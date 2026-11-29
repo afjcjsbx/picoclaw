@@ -410,7 +410,7 @@ func (b *toolBatch) asyncCallback(toolName, toolCallID string) tools.AsyncCallba
 // calls, so it touches nothing but pc and the (thread-safe) tool registry.
 func (b *toolBatch) run(pc *preparedCall) {
 	start := time.Now()
-	pc.result = b.ts.agent.Tools.ExecuteWithContext(
+	pc.result = b.ts.agent.Tools.ExecuteAuthorizedWithContext(
 		pc.execCtx,
 		pc.name,
 		pc.args,

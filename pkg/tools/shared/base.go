@@ -32,6 +32,14 @@ type PromptMetadataProvider interface {
 	PromptMetadata() PromptMetadata
 }
 
+// ExactNameExecutor is an optional interface for registered tools that may be
+// executed by their exact name before discovery promotes them. It affects
+// execution only: the tool's schema remains hidden while its TTL is zero.
+type ExactNameExecutor interface {
+	Tool
+	AllowExactNameExecution() bool
+}
+
 // --- Request-scoped tool context (channel / chatID) ---
 //
 // Carried via context.Value so that concurrent tool calls each receive

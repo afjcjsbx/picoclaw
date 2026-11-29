@@ -13,6 +13,7 @@ type (
 	Tool                   = toolshared.Tool
 	AsyncCallback          = toolshared.AsyncCallback
 	AsyncExecutor          = toolshared.AsyncExecutor
+	ExactNameExecutor      = toolshared.ExactNameExecutor
 	ParallelAware          = toolshared.ParallelAware
 	ParallelSafety         = toolshared.ParallelSafety
 	PathAccess             = toolshared.PathAccess

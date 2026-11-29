@@ -157,6 +157,13 @@ func (t *MCPTool) Parameters() map[string]any {
 	return schema
 }
 
+// AllowExactNameExecution lets an authorized agent call a registered MCP tool
+// by its exact name before discovery promotes it. This does not change the
+// tool's TTL or make its schema visible to the model.
+func (*MCPTool) AllowExactNameExecution() bool {
+	return true
+}
+
 // Execute executes the MCP tool
 func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
 	startedAt := time.Now()
