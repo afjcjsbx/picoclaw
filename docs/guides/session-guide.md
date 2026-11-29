@@ -112,7 +112,7 @@ Use this when:
 | `sender` | The message sender after normalization | Per-user context inside shared rooms |
 
 Not every channel provides every field.
-If a channel does not supply `space` or `topic`, those dimensions simply have no effect for that message.
+If a channel does not supply `space`, `topic`, or `conversation`, those dimensions simply have no effect for that message.
 
 ## Important Behavior
 

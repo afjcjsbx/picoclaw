@@ -104,10 +104,11 @@ Session 数据保存在工作区目录下，通常是：
 | `space` | workspace、guild 或类似的上层容器 | 一个 assistant 跨多个房间共享上下文 |
 | `chat` | 私聊、群聊或频道 | 默认按房间隔离 |
 | `topic` | 线程、topic 或 forum 子通道 | 让 threaded discussion 保持隔离 |
+| `conversation` | channel 特定的会话根节点，例如 Discord reply chain | 让每段独立会话使用自己的上下文 |
 | `sender` | 归一化后的消息发送者 | 在共享房间内按用户隔离 |
 
 并不是每个 channel 都会提供全部字段。
-如果某个 channel 没有 `space` 或 `topic`，对应维度对那条消息就不会生效。
+如果某个 channel 没有 `space`、`topic` 或 `conversation`，对应维度对那条消息就不会生效。
 
 ## 关键行为
 
@@ -165,6 +166,18 @@ legacy context manager 还会保护头部和尾部，而不是只保留最后 4 
   }
 }
 ```
+
+### Discord 按 tag 创建独立会话，并通过 reply 继续
+
+```json
+{
+  "session": {
+    "dimensions": ["chat", "sender", "conversation"]
+  }
+}
+```
+
+Discord 会把 reply chain 的根消息 ID 写入 `conversation`。每个新的顶层 tag 都会创建独立 session；回复该 tag 或同一 reply chain 中的后续消息时，会继续使用该 session。保留 `sender` 维度可以避免不同用户共享这段上下文。
 
 ### 在同一个 workspace / guild 内按用户保留上下文
 
