@@ -717,6 +717,7 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 		peerKind = "direct"
 	}
 
+	conversationID := c.conversationID(s, m.Message)
 	metadata := map[string]string{
 		"user_id":      senderID,
 		"username":     m.Author.Username,
@@ -725,14 +726,18 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 		"channel_id":   m.ChannelID,
 		"is_dm":        fmt.Sprintf("%t", m.GuildID == ""),
 	}
+	if conversationID != "" {
+		metadata["conversation_id"] = conversationID
+	}
 	inboundCtx := bus.InboundContext{
-		Channel:   c.Name(),
-		ChatID:    m.ChannelID,
-		ChatType:  peerKind,
-		SenderID:  senderID,
-		MessageID: m.ID,
-		Mentioned: isMentioned,
-		Raw:       metadata,
+		Channel:        c.Name(),
+		ChatID:         m.ChannelID,
+		ChatType:       peerKind,
+		ConversationID: conversationID,
+		SenderID:       senderID,
+		MessageID:      m.ID,
+		Mentioned:      isMentioned,
+		Raw:            metadata,
 	}
 	if m.GuildID != "" {
 		inboundCtx.SpaceID = m.GuildID
