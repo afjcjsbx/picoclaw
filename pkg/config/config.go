@@ -615,6 +615,9 @@ const (
 	DefaultLoopDetectionFailureRepeatThreshold   = 3
 	DefaultLoopDetectionFailureCriticalThreshold = 8
 
+	DefaultLoopDetectionMaxWebSearches = 50
+	DefaultLoopDetectionMaxSubagents   = 50
+
 	// DefaultMaxToolBudgetWarningRatio is the share of max_tool_iterations after
 	// which the model gets a one-time checkpoint notice.
 	DefaultMaxToolBudgetWarningRatio = 0.75
@@ -625,7 +628,8 @@ const (
 )
 
 // LoopDetectionConfig controls detection of consecutive identical tool calls
-// and of one tool failing over and over, whatever its arguments.
+// and of one tool failing over and over, whatever its arguments. It also caps
+// the web searches and subagent spawns of a single turn (0 disables a cap).
 // It is disabled by default to preserve the existing tool-loop behavior.
 type LoopDetectionConfig struct {
 	Enabled                  bool `json:"enabled"                    env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_ENABLED"`
@@ -634,6 +638,8 @@ type LoopDetectionConfig struct {
 	WindowSize               int  `json:"window_size"                env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_WINDOW_SIZE"`
 	FailureRepeatThreshold   int  `json:"failure_repeat_threshold"   env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_FAILURE_REPEAT_THRESHOLD"`
 	FailureCriticalThreshold int  `json:"failure_critical_threshold" env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_FAILURE_CRITICAL_THRESHOLD"`
+	MaxWebSearches           int  `json:"max_web_searches"           env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_MAX_WEB_SEARCHES"`
+	MaxSubagents             int  `json:"max_subagents"              env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_MAX_SUBAGENTS"`
 }
 
 // ValidateBudgetWarningRatio checks the budget warning ratios

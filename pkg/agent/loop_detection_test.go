@@ -361,3 +361,101 @@ func TestRunTurnLoopDetectionStopsRepeatedToolFailures(t *testing.T) {
 		t.Fatalf("provider calls = %d, want 4", provider.callCount)
 	}
 }
+
+func TestLoopCapRefusal(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{
+		Enabled: true, MaxWebSearches: 2, MaxSubagents: 1,
+	}}
+	for i := 0; i < 2; i++ {
+		if got := ts.loopCapRefusal("web_search"); got != "" {
+			t.Fatalf("web_search %d refused: %s", i+1, got)
+		}
+	}
+	if got := ts.loopCapRefusal("web_search"); !strings.Contains(got, "Blocked web_search") {
+		t.Fatalf("third web_search not refused: %q", got)
+	}
+	// spawn, subagent and delegate share one cap; other tools are never capped.
+	if got := ts.loopCapRefusal("spawn"); got != "" {
+		t.Fatalf("first spawn refused: %s", got)
+	}
+	for _, name := range []string{"spawn", "subagent", "delegate"} {
+		if got := ts.loopCapRefusal(name); got == "" {
+			t.Fatalf("%s past the cap was not refused", name)
+		}
+	}
+	if got := ts.loopCapRefusal("read_file"); got != "" {
+		t.Fatalf("uncapped tool refused: %s", got)
+	}
+
+	// 0 disables a cap; disabled detection and nil state never refuse.
+	free := &turnState{loopDetectionConfig: config.LoopDetectionConfig{Enabled: true}}
+	for i := 0; i < 100; i++ {
+		if got := free.loopCapRefusal("web_search"); got != "" {
+			t.Fatalf("cap 0 refused: %s", got)
+		}
+	}
+	off := &turnState{loopDetectionConfig: config.LoopDetectionConfig{MaxWebSearches: 1}}
+	off.loopCapRefusal("web_search")
+	if got := off.loopCapRefusal("web_search"); got != "" {
+		t.Fatalf("disabled detection refused: %s", got)
+	}
+	var nilState *turnState
+	if got := nilState.loopCapRefusal("web_search"); got != "" {
+		t.Fatalf("nil state refused: %s", got)
+	}
+}
+
+type searchCapProvider struct {
+	callCount int
+	refused   bool
+}
+
+func (p *searchCapProvider) Chat(
+	_ context.Context,
+	messages []providers.Message,
+	_ []providers.ToolDefinition,
+	_ string,
+	_ map[string]any,
+) (*providers.LLMResponse, error) {
+	p.callCount++
+	for _, msg := range messages {
+		if msg.Role == "tool" && strings.Contains(msg.Content, "Blocked web_search") {
+			p.refused = true
+		}
+	}
+	if p.refused {
+		return &providers.LLMResponse{Content: "answered", FinishReason: "stop"}, nil
+	}
+	return &providers.LLMResponse{
+		ToolCalls: []providers.ToolCall{{
+			ID:        fmt.Sprintf("call_%d", p.callCount),
+			Name:      "web_search",
+			Arguments: map[string]any{"query": fmt.Sprintf("q-%d", p.callCount)},
+		}},
+		FinishReason: "tool_calls",
+	}, nil
+}
+
+func (p *searchCapProvider) GetDefaultModel() string { return "search-cap-model" }
+
+func TestRunTurnRefusesWebSearchPastCap(t *testing.T) {
+	provider := &searchCapProvider{}
+	al, agent, cleanup := newTurnCoordTestLoop(t, provider)
+	defer cleanup()
+	agent.LoopDetection = config.LoopDetectionConfig{Enabled: true, MaxWebSearches: 2}
+
+	ts := newTurnState(agent, makeTestProcessOpts("test-loop-cap"), turnEventScope{
+		turnID: "turn-loop-cap", context: newTurnContext(nil, nil, nil),
+	})
+	result, err := al.runTurn(context.Background(), ts, NewPipeline(al))
+	if err != nil {
+		t.Fatalf("runTurn failed: %v", err)
+	}
+	if result.finalContent != "answered" {
+		t.Fatalf("final content = %q, want answered", result.finalContent)
+	}
+	// Two searches run, the third is refused, the fourth call answers.
+	if provider.callCount != 4 {
+		t.Fatalf("provider calls = %d, want 4", provider.callCount)
+	}
+}

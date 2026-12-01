@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 )
 
 type loopStatus uint8
@@ -29,6 +30,39 @@ func hashToolCall(toolName string, args map[string]any) uint64 {
 	}
 	sum := sha256.Sum256(payload)
 	return binary.BigEndian.Uint64(sum[:8])
+}
+
+// loopCapRefusal counts a call that is about to run against its per-turn cap
+// and returns the refusal to hand the model once the cap is reached, "" while
+// the call may run. Refused calls do not count.
+func (ts *turnState) loopCapRefusal(toolName string) string {
+	if ts == nil || !ts.loopDetectionConfig.Enabled {
+		return ""
+	}
+	cfg := ts.loopDetectionConfig
+	var used *int
+	var limit int
+	var what string
+	switch toolName {
+	case "web_search":
+		used, limit, what = &ts.loopWebSearches, cfg.MaxWebSearches, "web searches"
+	case "spawn", "subagent", "delegate":
+		used, limit, what = &ts.loopSubagents, cfg.MaxSubagents, "subagents"
+	default:
+		return ""
+	}
+	if limit <= 0 {
+		return ""
+	}
+	if *used >= limit {
+		return fmt.Sprintf(
+			"Blocked %s: this turn already ran %d %s, the per-turn limit. "+
+				"This looks like a runaway loop. Work with the results you already have and answer the user.",
+			toolName, *used, what,
+		)
+	}
+	*used++
+	return ""
 }
 
 // recordToolFailure counts consecutive failed calls of one tool whatever their

@@ -24,6 +24,10 @@ func TestDefaultConfigLoopDetection(t *testing.T) {
 		got.FailureCriticalThreshold != DefaultLoopDetectionFailureCriticalThreshold {
 		t.Fatalf("failure thresholds = %d/%d", got.FailureRepeatThreshold, got.FailureCriticalThreshold)
 	}
+	if got.MaxWebSearches != DefaultLoopDetectionMaxWebSearches ||
+		got.MaxSubagents != DefaultLoopDetectionMaxSubagents {
+		t.Fatalf("caps = %d/%d", got.MaxWebSearches, got.MaxSubagents)
+	}
 }
 
 func TestLoopDetectionConfigNormalized(t *testing.T) {

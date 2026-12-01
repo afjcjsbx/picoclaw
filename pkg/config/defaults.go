@@ -52,6 +52,8 @@ func DefaultConfig() *Config {
 					WindowSize:               DefaultLoopDetectionWindowSize,
 					FailureRepeatThreshold:   DefaultLoopDetectionFailureRepeatThreshold,
 					FailureCriticalThreshold: DefaultLoopDetectionFailureCriticalThreshold,
+					MaxWebSearches:           DefaultLoopDetectionMaxWebSearches,
+					MaxSubagents:             DefaultLoopDetectionMaxSubagents,
 				},
 				Memory: MemoryConfig{
 					Enabled:               true,

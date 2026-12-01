@@ -274,6 +274,10 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 	if b.denyByProfile(pc) {
 		return pc, toolStepContinue
 	}
+	if refusal := ts.loopCapRefusal(pc.name); refusal != "" {
+		b.deny(pc, refusal)
+		return pc, toolStepContinue
+	}
 
 	logger.InfoCF("agent", fmt.Sprintf("Tool call: %s", pc.name),
 		map[string]any{
