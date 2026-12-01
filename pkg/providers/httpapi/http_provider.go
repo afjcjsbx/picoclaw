@@ -89,6 +89,11 @@ func (p *HTTPProvider) SupportsNativeSearch() bool {
 	return p.delegate.SupportsNativeSearch()
 }
 
+// AcceptsFileMedia forwards the delegate's capability to stream file media.
+func (p *HTTPProvider) AcceptsFileMedia() bool {
+	return p != nil && p.delegate != nil && p.delegate.AcceptsFileMedia()
+}
+
 func (p *HTTPProvider) SupportsThinking() bool {
 	if p == nil || p.delegate == nil {
 		return false

@@ -21,6 +21,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/memlimit"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/providers/common"
 )
 
 // genericPlaceholderRegex matches generic media placeholders emitted by various
@@ -93,6 +94,11 @@ type mediaResolveOptions struct {
 	// jpegQuality is the JPEG quality used when an oversized image is
 	// recompressed. Ignored when maxImageDimension is 0.
 	jpegQuality int
+	// lazyFiles keeps an image that is sent as is (not downscaled) as a file
+	// reference instead of reading and base64-encoding it here. It is only for
+	// messages headed to providers.MessagesForProvider, which streams the file
+	// to the endpoint or inlines it for providers that cannot.
+	lazyFiles bool
 }
 
 // resolveMediaRefsWithOptions is resolveMediaRefs with explicit vision options.
@@ -212,7 +218,9 @@ func resolveMediaRefsWithOptions(
 // downscaling it when a vision dimension cap is configured. The size limit
 // applies to the payload actually sent, so an oversized original that
 // downscales under opts.maxSize is still inlined. Returns empty string if the
-// payload exceeds opts.maxSize or encoding fails.
+// payload exceeds opts.maxSize or encoding fails. With opts.lazyFiles, an image
+// that is not downscaled comes back as a file reference (common.FileMediaRef)
+// and is not read at all.
 func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaResolveOptions) string {
 	if dataURL, ok := downscaleToDataURL(localPath, mime, opts); ok {
 		return dataURL
@@ -225,6 +233,10 @@ func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaRe
 			"max_size": opts.maxSize,
 		})
 		return ""
+	}
+
+	if opts.lazyFiles {
+		return common.FileMediaRef(mime, localPath)
 	}
 
 	f, err := os.Open(localPath)

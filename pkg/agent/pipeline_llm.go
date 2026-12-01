@@ -30,6 +30,7 @@ func (p *Pipeline) CallLLM(
 ) (Control, error) {
 	al := p.al
 	mediaOpts := mediaResolveOptionsFor(p.Cfg)
+	mediaOpts.lazyFiles = true // these messages reach the LLM through providers.MessagesForProvider
 
 	// PreLLM: resolve media refs (except on iteration 1 where user media is already resolved)
 	if iteration > 1 {
@@ -1079,7 +1080,7 @@ func chatWithDuration(
 	options map[string]any,
 ) (*providers.LLMResponse, error) {
 	start := time.Now()
-	resp, err := llm.Chat(ctx, messages, tools, model, options)
+	resp, err := llm.Chat(ctx, providers.MessagesForProvider(llm, messages), tools, model, options)
 	recordProviderDuration(resp, time.Since(start))
 	return resp, err
 }

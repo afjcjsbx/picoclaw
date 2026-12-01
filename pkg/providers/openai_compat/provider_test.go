@@ -2,6 +2,7 @@ package openai_compat
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -2879,5 +2881,97 @@ func TestProviderChat_LargeImageIsSentWithContentLength(t *testing.T) {
 	parts := req.Messages[0].Content
 	if len(parts) != 2 || parts[1].Type != "image_url" || parts[1].ImageURL.URL != dataURL {
 		t.Fatalf("image part did not survive intact: %d parts", len(parts))
+	}
+}
+
+// A file media entry is streamed from disk on both the Chat and ChatStream
+// paths: the endpoint gets the bytes as a data URL, with a Content-Length.
+func TestProvider_FileMediaIsStreamedFromDisk(t *testing.T) {
+	dir := t.TempDir()
+	image := bytes.Repeat([]byte{0x89, 'P', 'N', 'G', 1, 2, 3}, 40<<10) // ~280 KB, not base64-friendly
+	video := bytes.Repeat([]byte("mp4!"), 30<<10)
+	imagePath, videoPath := filepath.Join(dir, "a.png"), filepath.Join(dir, "b.mp4")
+	if err := os.WriteFile(imagePath, image, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(videoPath, video, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	messages := []Message{{Role: "user", Content: "look", Media: []string{
+		common.FileMediaRef("image/png", imagePath),
+		common.FileMediaRef("video/mp4", videoPath),
+	}}}
+
+	var (
+		mu      sync.Mutex
+		chunked bool
+		length  int64
+		got     []byte
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		chunked, length = len(r.TransferEncoding) > 0, r.ContentLength
+		got, _ = io.ReadAll(r.Body)
+		if strings.Contains(string(got), `"stream":true`) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"seen\"}}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"seen"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+	p := NewProvider("key", server.URL, "")
+
+	check := func(t *testing.T) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if chunked || length != int64(len(got)) {
+			t.Fatalf("chunked=%v Content-Length=%d body=%d bytes", chunked, length, len(got))
+		}
+		var req struct {
+			Messages []struct {
+				Content []struct {
+					Type     string `json:"type"`
+					ImageURL struct {
+						URL string `json:"url"`
+					} `json:"image_url"`
+					VideoURL struct {
+						URL string `json:"url"`
+					} `json:"video_url"`
+				} `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(got, &req); err != nil {
+			t.Fatalf("request is not valid JSON: %v", err)
+		}
+		parts := req.Messages[0].Content
+		wantImage := "data:image/png;base64," + base64.StdEncoding.EncodeToString(image)
+		wantVideo := "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(video)
+		if len(parts) != 3 || parts[1].ImageURL.URL != wantImage || parts[2].Type != "video_url" ||
+			parts[2].VideoURL.URL != wantVideo {
+			t.Fatalf("media did not arrive intact (%d parts)", len(parts))
+		}
+	}
+
+	if resp, err := p.Chat(t.Context(), messages, nil, "m", nil); err != nil || resp.Content != "seen" {
+		t.Fatalf("Chat = %v, %v", resp, err)
+	}
+	t.Run("Chat", check)
+
+	if resp, err := p.ChatStream(t.Context(), messages, nil, "m", nil, func(string) {}); err != nil ||
+		resp.Content != "seen" {
+		t.Fatalf("ChatStream = %v, %v", resp, err)
+	}
+	t.Run("ChatStream", check)
+
+	if !p.AcceptsFileMedia() {
+		t.Fatal("a chat-completions provider must accept file media")
+	}
+	openai := NewProvider("key", "https://api.openai.com/v1", "")
+	openai.SetProviderName("openai")
+	if openai.AcceptsFileMedia() {
+		t.Fatal("the Responses API path serializes media itself and must not accept file entries")
 	}
 }
