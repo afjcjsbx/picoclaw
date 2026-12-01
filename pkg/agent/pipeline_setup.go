@@ -16,6 +16,7 @@ import (
 func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution, error) {
 	cfg := p.Cfg
 	mediaOpts := mediaResolveOptionsFor(cfg)
+	mediaOpts.lazyFiles = true // these messages reach the LLM through providers.MessagesForProvider
 
 	var history []providers.Message
 	var summary string

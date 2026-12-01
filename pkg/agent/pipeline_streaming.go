@@ -83,11 +83,14 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 	}
 	var response *providers.LLMResponse
 	var streamErr error
+	// Only the stream call gets the provider's form of the media: a fallback to
+	// Chat below converts for itself.
+	streamMessages := providers.MessagesForProvider(exec.activeProvider, messagesForCall)
 	streamStart := time.Now()
 	if eventProvider, ok := exec.activeProvider.(providers.StreamingEventProvider); ok {
 		response, streamErr = eventProvider.ChatStreamEvents(
 			ctx,
-			messagesForCall,
+			streamMessages,
 			toolDefsForCall,
 			exec.llmModel,
 			exec.llmOpts,
@@ -106,7 +109,7 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 	} else {
 		response, streamErr = streamProvider.ChatStream(
 			ctx,
-			messagesForCall,
+			streamMessages,
 			toolDefsForCall,
 			exec.llmModel,
 			exec.llmOpts,

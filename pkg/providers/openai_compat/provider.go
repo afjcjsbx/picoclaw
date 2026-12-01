@@ -1160,6 +1160,13 @@ func buildToolsList(tools []ToolDefinition, nativeSearch bool) []any {
 	return result
 }
 
+// AcceptsFileMedia reports whether file media entries are streamed to the
+// endpoint. That is the chat-completions path; the Responses API used for
+// api.openai.com serializes media itself and needs data URLs.
+func (p *Provider) AcceptsFileMedia() bool {
+	return p != nil && !p.usesResponsesAPI()
+}
+
 func (p *Provider) SupportsNativeSearch() bool {
 	return isNativeSearchHost(p.apiBase)
 }

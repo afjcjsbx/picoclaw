@@ -1,0 +1,240 @@
+package common
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"strings"
+)
+
+// FileMediaScheme starts a Message.Media entry that names a local file instead
+// of carrying its bytes: "pico-file:<mime>:<path>". It exists only in memory,
+// for the request being built; sessions keep media:// references.
+//
+// Chat-completions providers (see providers.FileMediaCapable) write such a file
+// to the socket as base64 without ever holding it, so a request's memory no
+// longer depends on the size of its media. For any other provider the entry is
+// turned back into a data URL by MaterializeFileMedia before the call.
+const FileMediaScheme = "pico-file:"
+
+// FileMediaRef builds the Media entry for a local file of the given MIME type.
+func FileMediaRef(mime, path string) string { return FileMediaScheme + mime + ":" + path }
+
+// ParseFileMediaRef splits a FileMediaRef entry. A MIME type never contains a
+// colon, so the first one ends it and the rest, colons included, is the path.
+func ParseFileMediaRef(entry string) (mime, path string, ok bool) {
+	rest, found := strings.CutPrefix(entry, FileMediaScheme)
+	if !found {
+		return "", "", false
+	}
+	mime, path, found = strings.Cut(rest, ":")
+	if !found || mime == "" || path == "" {
+		return "", "", false
+	}
+	return mime, path, true
+}
+
+// fileChunk is the raw bytes read per step; a multiple of 3 so only the last
+// chunk is padded and the pieces concatenate into valid base64.
+const fileChunk = 3 * 8192
+
+// StreamedFile is a local file sent as base64 text, optionally behind a fixed
+// header such as "data:image/png;base64,". The file is opened when the body is
+// first read and read once through a fixed buffer: memory use does not depend
+// on its size. Like StreamedString, it encodes as the real string anywhere but
+// in NewJSONRequest, which here means reading the whole file.
+//
+// If the file shrinks or disappears while the request is in flight, reading
+// fails and so does the request.
+type StreamedFile struct {
+	blobID
+	path   string
+	header string
+}
+
+func newStreamedFile(path, header string) *StreamedFile {
+	return &StreamedFile{blobID: newBlobID(), path: path, header: header}
+}
+
+// prepare reads the file's size once; the body then carries exactly that many
+// raw bytes, whatever happens to the file afterwards.
+func (b *StreamedFile) prepare() (int64, func() io.ReadCloser, error) {
+	info, err := os.Stat(b.path)
+	if err != nil {
+		return 0, nil, err
+	}
+	raw := info.Size()
+	length := int64(len(b.header)) + int64(base64.StdEncoding.EncodedLen(int(raw)))
+	return length, func() io.ReadCloser {
+		return &headedReader{header: b.header, body: &base64FileReader{path: b.path, left: raw}}
+	}, nil
+}
+
+func (b *StreamedFile) MarshalJSON() ([]byte, error) {
+	if b.armed.Load() {
+		return []byte(b.placeholder()), nil
+	}
+	text, err := readDataURL(b)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(text)
+}
+
+// headedReader is a fixed header followed by a reader.
+type headedReader struct {
+	header string
+	body   *base64FileReader
+}
+
+func (r *headedReader) Read(p []byte) (int, error) {
+	if r.header != "" {
+		n := copy(p, r.header)
+		r.header = r.header[n:]
+		return n, nil
+	}
+	return r.body.Read(p)
+}
+
+func (r *headedReader) Close() error { return r.body.Close() }
+
+// base64FileReader reads size bytes of a file as base64, chunk by chunk.
+type base64FileReader struct {
+	path string
+	f    *os.File
+	left int64 // raw bytes still to read, fixed from the size at open time
+	raw  []byte
+	enc  []byte
+	out  []byte // encoded bytes not yet handed out
+	err  error
+}
+
+func (r *base64FileReader) Read(p []byte) (int, error) {
+	for len(r.out) == 0 {
+		if r.err != nil {
+			return 0, r.err
+		}
+		if r.f == nil {
+			f, err := os.Open(r.path)
+			if err != nil {
+				r.err = err
+				continue
+			}
+			r.f = f
+			r.raw = make([]byte, fileChunk)
+			r.enc = make([]byte, base64.StdEncoding.EncodedLen(fileChunk))
+		}
+		if r.left == 0 {
+			r.err = io.EOF
+			continue
+		}
+		n := min(int64(len(r.raw)), r.left)
+		if _, err := io.ReadFull(r.f, r.raw[:n]); err != nil {
+			r.err = fmt.Errorf("media file %s changed while the request was sent: %w", r.path, err)
+			continue
+		}
+		r.left -= n
+		base64.StdEncoding.Encode(r.enc, r.raw[:n])
+		r.out = r.enc[:base64.StdEncoding.EncodedLen(int(n))]
+	}
+	n := copy(p, r.out)
+	r.out = r.out[n:]
+	return n, nil
+}
+
+func (r *base64FileReader) Close() error {
+	if r.f == nil {
+		return nil
+	}
+	err := r.f.Close()
+	r.f = nil
+	return err
+}
+
+// fileMediaPart is the chat-completions content part for a file media entry,
+// or nil when the type is unsupported or the file is unreadable.
+func fileMediaPart(mime, path string) map[string]any {
+	if _, err := os.Stat(path); err != nil {
+		log.Printf("common: skipping media file: %v", err)
+		return nil
+	}
+	data := "data:" + mime + ";base64,"
+	switch {
+	case strings.HasPrefix(mime, "image/"):
+		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": newStreamedFile(path, data)}}
+	case strings.HasPrefix(mime, "video/"):
+		return map[string]any{"type": "video_url", "video_url": map[string]any{"url": newStreamedFile(path, data)}}
+	case strings.HasPrefix(mime, "audio/"):
+		format, _, _ := strings.Cut(strings.TrimPrefix(mime, "audio/"), ";")
+		return map[string]any{
+			"type":        "input_audio",
+			"input_audio": map[string]any{"data": newStreamedFile(path, ""), "format": format},
+		}
+	}
+	log.Printf("common: skipping media file of unsupported type %q", mime)
+	return nil
+}
+
+// MaterializeFileMedia replaces every file media entry with the equivalent data
+// URL, reading the file in full: what providers without FileMediaCapable need.
+// Entries whose file cannot be read are dropped. Messages are copied, never
+// modified, and the input slice itself is returned when it has no such entry.
+func MaterializeFileMedia(messages []Message) []Message {
+	var out []Message
+	for i, m := range messages {
+		if !hasFileMedia(m.Media) {
+			continue
+		}
+		if out == nil {
+			out = append([]Message(nil), messages...)
+		}
+		media := make([]string, 0, len(m.Media))
+		for _, entry := range m.Media {
+			mime, path, ok := ParseFileMediaRef(entry)
+			if !ok {
+				media = append(media, entry)
+				continue
+			}
+			dataURL, err := readDataURL(newStreamedFile(path, "data:"+mime+";base64,"))
+			if err != nil {
+				log.Printf("common: dropping media file: %v", err)
+				continue
+			}
+			media = append(media, dataURL)
+		}
+		out[i].Media = media
+	}
+	if out == nil {
+		return messages
+	}
+	return out
+}
+
+// readDataURL reads a StreamedFile into one string, sized up front so the
+// result is the only copy.
+func readDataURL(b *StreamedFile) (string, error) {
+	n, open, err := b.prepare()
+	if err != nil {
+		return "", err
+	}
+	r := open()
+	defer r.Close()
+	var sb strings.Builder
+	sb.Grow(int(n))
+	if _, err = io.Copy(&sb, r); err != nil {
+		return "", err
+	}
+	return sb.String(), nil
+}
+
+func hasFileMedia(media []string) bool {
+	for _, entry := range media {
+		if strings.HasPrefix(entry, FileMediaScheme) {
+			return true
+		}
+	}
+	return false
+}

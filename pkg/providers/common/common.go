@@ -188,7 +188,9 @@ type SerializeOptions struct {
 
 // SerializeMessages converts internal Message structs to the OpenAI wire format.
 //   - Strips SystemParts (unknown to third-party endpoints)
-//   - Converts messages with Media to multipart content format (text + image_url parts)
+//   - Converts messages with Media to multipart content format (text + image_url,
+//     video_url and input_audio parts). A Media entry may be a data URL or a
+//     FileMediaRef; the latter is streamed from disk when the request is sent
 //   - Preserves ToolCallID, ToolCalls, and ReasoningContent for all messages
 func SerializeMessages(messages []Message) []any {
 	return SerializeMessagesWithOptions(messages, SerializeOptions{})
@@ -219,6 +221,21 @@ func SerializeMessagesWithOptions(messages []Message, opts SerializeOptions) []a
 			})
 		}
 		for _, mediaURL := range m.Media {
+			if mime, path, ok := ParseFileMediaRef(mediaURL); ok {
+				if part := fileMediaPart(mime, path); part != nil {
+					parts = append(parts, part)
+				}
+				continue
+			}
+			if strings.HasPrefix(mediaURL, "data:video/") {
+				parts = append(parts, map[string]any{
+					"type": "video_url",
+					"video_url": map[string]any{
+						"url": NewStreamedString(mediaURL),
+					},
+				})
+				continue
+			}
 			if strings.HasPrefix(mediaURL, "data:image/") {
 				parts = append(parts, map[string]any{
 					"type": "image_url",

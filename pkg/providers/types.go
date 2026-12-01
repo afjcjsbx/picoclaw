@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/sipeed/picoclaw/pkg/providers/common"
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 )
 
@@ -88,6 +89,25 @@ type ReasoningReplayCapable interface {
 // avoid duplicate search surfaces and use the provider's native search instead.
 type NativeSearchCapable interface {
 	SupportsNativeSearch() bool
+}
+
+// FileMediaCapable is an optional interface for providers that can send a
+// common.FileMediaRef Media entry by streaming the file into the request body.
+// Every other provider is given the file as a data URL instead (see
+// MessagesForProvider), which is what it always received.
+type FileMediaCapable interface {
+	AcceptsFileMedia() bool
+}
+
+// MessagesForProvider returns the messages in the form p can serialize: file
+// media entries stay references for providers that stream them, and become data
+// URLs for the rest. The input slice is returned as is when it has no such
+// entry, so the call is free on the common path.
+func MessagesForProvider(p LLMProvider, messages []Message) []Message {
+	if c, ok := p.(FileMediaCapable); ok && c.AcceptsFileMedia() {
+		return messages
+	}
+	return common.MaterializeFileMedia(messages)
 }
 
 // FailoverReason classifies why an LLM request failed for fallback decisions.
