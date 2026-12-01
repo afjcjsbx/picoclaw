@@ -1755,62 +1755,6 @@ func TestSaveConfig_PreservesMultiKeyAPIKeys(t *testing.T) {
 	}
 }
 
-// TestLoadConfig_LegacyMultiKeyMigrationKeepsAllKeys verifies that migrating a
-// legacy config with several api_keys does not drop keys or the inferred
-// enabled flag when the migrated config is saved back (issue #3373).
-func TestLoadConfig_LegacyMultiKeyMigrationKeepsAllKeys(t *testing.T) {
-	t.Setenv("PICOCLAW_KEY_PASSPHRASE", "")
-	t.Setenv("PICOCLAW_SSH_KEY_PATH", "")
-
-	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, "config.json")
-	cfgJSON := `{
-  "version": 3,
-  "model_list": [
-    {
-      "model_name": "multi-key-model",
-      "model": "openai/multi-key-model"
-    }
-  ]
-}`
-	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-	secYAML := `model_list:
-  multi-key-model:0:
-    api_keys:
-      - "sk-key-1"
-      - "sk-key-2"
-      - "sk-key-3"
-`
-	if err := os.WriteFile(filepath.Join(dir, SecurityConfigFile), []byte(secYAML), 0o600); err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-
-	// The first load migrates the legacy config and saves it back in the
-	// current format; the second load reads that saved file.
-	if _, err := LoadConfig(cfgPath); err != nil {
-		t.Fatalf("first LoadConfig: %v", err)
-	}
-	cfg, err := LoadConfig(cfgPath)
-	if err != nil {
-		t.Fatalf("second LoadConfig: %v", err)
-	}
-	if cfg.Version != CurrentVersion {
-		t.Fatalf("expected migrated config version %d, got %d", CurrentVersion, cfg.Version)
-	}
-
-	primary := findPrimaryModel(t, cfg, "multi-key-model")
-	// The legacy migration deduplicates api_keys through a map, so the key
-	// order after migration is not stable; only completeness is asserted.
-	assert.ElementsMatch(t, []string{"sk-key-1", "sk-key-2", "sk-key-3"}, primary.APIKeys.Values())
-	assert.True(t, primary.Enabled, "enabled inferred during migration must be persisted")
-	assert.Equal(t,
-		[]string{"multi-key-model__key_1", "multi-key-model__key_2"},
-		primary.Fallbacks)
-	assert.Len(t, cfg.ModelList, 3, "all keys should be expanded again after reload")
-}
-
 // TestConfig_Complete verifies all config fields are set
 func TestConfig_Complete(t *testing.T) {
 	cfg := DefaultConfig()
@@ -2287,8 +2231,8 @@ func TestLoadConfig_WebToolsProxy(t *testing.T) {
 	configPath := filepath.Join(tmpDir, "config.json")
 	configJSON := `{
   "version": 3,
-  "agents": {"defaults":{"workspace":"./workspace","model":"gpt4","max_tokens":8192,"max_tool_iterations":20}},
-  "model_list": [{"model_name":"gpt4","model":"openai/gpt-5.4","api_key":"x"}],
+  "agents": {"defaults":{"workspace":"./workspace","model_name":"gpt4","max_tokens":8192,"max_tool_iterations":20}},
+  "model_list": [{"model_name":"gpt4","model":"openai/gpt-5.4","api_keys":["x"]}],
   "tools": {"web":{"proxy":"http://127.0.0.1:7890"}}
 }`
 	if err := os.WriteFile(configPath, []byte(configJSON), 0o600); err != nil {
@@ -2840,16 +2784,19 @@ func TestLoadConfig_TelegramPlaceholderTextAcceptsSingleString(t *testing.T) {
 	cfgPath := filepath.Join(dir, "config.json")
 	data := `{
 		"version": 3,
-		"agents": { "defaults": { "workspace": "", "model": "", "max_tokens": 0, "max_tool_iterations": 0 } },
+		"agents": { "defaults": { "workspace": "", "model_name": "", "max_tokens": 0, "max_tool_iterations": 0 } },
 		"session": {},
-		"channels": {
+		"channel_list": {
 			"telegram": {
+				"type": "telegram",
 				"enabled": true,
-				"bot_token": "",
-				"allow_from": [],
 				"placeholder": {
 					"enabled": true,
 					"text": "Thinking..."
+				},
+				"settings": {
+					"bot_token": "",
+					"allow_from": []
 				}
 			}
 		},
@@ -2947,7 +2894,7 @@ func TestSaveConfig_EncryptsPlaintextAPIKey(t *testing.T) {
 func TestLoadConfig_NoSealWithoutPassphrase(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	data := `{"version":3,"model_list":[{"model_name":"test","model":"openai/gpt-4","api_key":"sk-plaintext"}]}`
+	data := `{"version":3,"model_list":[{"model_name":"test","model":"openai/gpt-4","api_keys":["sk-plaintext"]}]}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -3138,9 +3085,9 @@ func TestLoadConfig_MixedKeys_NoPassphrase(t *testing.T) {
 	mixed, _ := json.Marshal(map[string]any{
 		"version": 3,
 		"model_list": []map[string]any{
-			{"model_name": "enc", "model": "openai/gpt-4", "api_key": encValue},
-			{"model_name": "plain", "model": "openai/gpt-4", "api_key": "sk-plain"},
-			{"model_name": "file", "model": "openai/gpt-4", "api_key": "file://api.key"},
+			{"model_name": "enc", "model": "openai/gpt-4", "api_keys": []string{encValue}},
+			{"model_name": "plain", "model": "openai/gpt-4", "api_keys": []string{"sk-plain"}},
+			{"model_name": "file", "model": "openai/gpt-4", "api_keys": []string{"file://api.key"}},
 		},
 	})
 	if err = os.WriteFile(cfgPath, mixed, 0o600); err != nil {
@@ -3227,7 +3174,7 @@ func TestLoadConfig_UsesPassphraseProvider(t *testing.T) {
 	raw, _ := json.Marshal(map[string]any{
 		"version": 3,
 		"model_list": []map[string]any{
-			{"model_name": "test", "model": "openai/gpt-4", "api_key": encrypted},
+			{"model_name": "test", "model": "openai/gpt-4", "api_keys": []string{encrypted}},
 		},
 	})
 	if err = os.WriteFile(cfgPath, raw, 0o600); err != nil {
