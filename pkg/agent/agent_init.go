@@ -324,6 +324,15 @@ func registerSharedTools(
 			agent.Tools.Register(loadImageTool)
 		}
 
+		if cfg.Tools.IsToolEnabled("load_video") {
+			agent.Tools.Register(fstools.NewLoadVideoTool(
+				cfg,
+				agent.Workspace,
+				cfg.Agents.Defaults.RestrictToWorkspace,
+				allowReadPaths,
+			))
+		}
+
 		// Skill discovery and installation tools
 		skills_enabled := cfg.Tools.IsToolEnabled("skills")
 		find_skills_enable := cfg.Tools.IsToolEnabled("find_skills")

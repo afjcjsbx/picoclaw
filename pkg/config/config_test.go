@@ -4133,3 +4133,14 @@ func TestMemoryConfigDefaultsAndOverrides(t *testing.T) {
 		t.Errorf("unexpected overrides: %+v", m)
 	}
 }
+
+func TestDefaultConfig_LoadVideoDisabled(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Tools.IsToolEnabled("load_video") {
+		t.Fatal("load_video needs a video-capable model and must be off by default")
+	}
+	cfg.Tools.LoadVideo.Enabled = true
+	if !cfg.Tools.IsToolEnabled("load_video") {
+		t.Fatal("IsToolEnabled(load_video) should follow tools.load_video.enabled")
+	}
+}

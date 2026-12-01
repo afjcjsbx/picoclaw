@@ -1733,6 +1733,16 @@ type ImageGenerateToolConfig struct {
 	ModelName  string `                                                    json:"model_name" env:"PICOCLAW_TOOLS_IMAGE_GENERATE_MODEL_NAME"`
 }
 
+// LoadVideoToolConfig configures load_video. The tool is off by default and
+// posts the clip to ModelName (a model_list entry speaking OpenAI-style chat
+// completions with video_url parts); empty falls back to the agent's own model.
+type LoadVideoToolConfig struct {
+	ToolConfig     `         yaml:"-" envPrefix:"PICOCLAW_TOOLS_LOAD_VIDEO_"`
+	ModelName      string   `                                                json:"model_name,omitempty"      env:"PICOCLAW_TOOLS_LOAD_VIDEO_MODEL_NAME"`
+	TimeoutSeconds int      `                                                json:"timeout_seconds,omitempty" env:"PICOCLAW_TOOLS_LOAD_VIDEO_TIMEOUT_SECONDS"`
+	Temperature    *float64 `                                                json:"temperature,omitempty"`
+}
+
 const (
 	// ReadFileModeAuto returns line-numbered output for text files and falls
 	// back to raw byte output for binary files.
@@ -1793,6 +1803,7 @@ type ToolsConfig struct {
 	InstallSkill        ToolConfig              `json:"install_skill"          yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_INSTALL_SKILL_"`
 	ListDir             ToolConfig              `json:"list_dir"               yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_LIST_DIR_"`
 	LoadImage           ToolConfig              `json:"load_image"             yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_LOAD_IMAGE_"`
+	LoadVideo           LoadVideoToolConfig     `json:"load_video"             yaml:"-"`
 	Message             MessageToolsConfig      `json:"message"                yaml:"-"`
 	Reaction            ToolConfig              `json:"reaction"               yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_REACTION_"`
 	ReadFile            ReadFileToolConfig      `json:"read_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_READ_FILE_"`
@@ -2626,6 +2637,8 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 		return t.ListDir.Enabled
 	case "load_image":
 		return t.LoadImage.Enabled
+	case "load_video":
+		return t.LoadVideo.Enabled
 	case "message":
 		return t.Message.Enabled
 	case "reaction":
