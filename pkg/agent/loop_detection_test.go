@@ -286,3 +286,78 @@ func TestRunTurnLoopDetectionCriticalStopsCleanly(t *testing.T) {
 		t.Fatal("critical stop response was not persisted")
 	}
 }
+
+func TestTurnStateRecordToolFailureThresholds(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{
+		Enabled: true, FailureRepeatThreshold: 3, FailureCriticalThreshold: 5,
+	}}
+	want := []loopStatus{
+		loopStatusNone, loopStatusNone, loopStatusWarning, loopStatusNone, loopStatusCritical,
+	}
+	for i, expected := range want {
+		if status, count := ts.recordToolFailure("read_file", true); status != expected {
+			t.Fatalf("failure %d: status = %v, want %v (count %d)", i+1, status, expected, count)
+		}
+	}
+
+	// A success restarts the run, and so does a failure of another tool.
+	ts.recordToolFailure("read_file", false)
+	if _, count := ts.recordToolFailure("read_file", true); count != 1 {
+		t.Fatalf("success did not restart the failure run: count=%d", count)
+	}
+	if _, count := ts.recordToolFailure("exec", true); count != 1 {
+		t.Fatalf("other tool did not restart the failure run: count=%d", count)
+	}
+
+	off := &turnState{}
+	if status, _ := off.recordToolFailure("exec", true); status != loopStatusNone {
+		t.Fatalf("disabled detection reported %v", status)
+	}
+}
+
+type failingToolProvider struct{ callCount int }
+
+func (p *failingToolProvider) Chat(
+	_ context.Context,
+	_ []providers.Message,
+	_ []providers.ToolDefinition,
+	_ string,
+	_ map[string]any,
+) (*providers.LLMResponse, error) {
+	p.callCount++
+	return &providers.LLMResponse{
+		ToolCalls: []providers.ToolCall{{
+			ID:   fmt.Sprintf("call_%d", p.callCount),
+			Name: "missing_test_tool",
+			// Never the same call twice: only the failure run can stop this.
+			Arguments: map[string]any{"query": fmt.Sprintf("try-%d", p.callCount)},
+		}},
+		FinishReason: "tool_calls",
+	}, nil
+}
+
+func (p *failingToolProvider) GetDefaultModel() string { return "failing-tool-model" }
+
+func TestRunTurnLoopDetectionStopsRepeatedToolFailures(t *testing.T) {
+	provider := &failingToolProvider{}
+	al, agent, cleanup := newTurnCoordTestLoop(t, provider)
+	defer cleanup()
+	agent.LoopDetection = config.LoopDetectionConfig{
+		Enabled: true, RepeatThreshold: 3, CriticalThreshold: 6, WindowSize: 20,
+		FailureRepeatThreshold: 2, FailureCriticalThreshold: 4,
+	}
+
+	ts := newTurnState(agent, makeTestProcessOpts("test-loop-failure"), turnEventScope{
+		turnID: "turn-loop-failure", context: newTurnContext(nil, nil, nil),
+	})
+	result, err := al.runTurn(context.Background(), ts, NewPipeline(al))
+	if err != nil {
+		t.Fatalf("runTurn failed: %v", err)
+	}
+	if result.finalContent != loopFailureResponse {
+		t.Fatalf("final content = %q, want %q", result.finalContent, loopFailureResponse)
+	}
+	if provider.callCount != 4 {
+		t.Fatalf("provider calls = %d, want 4", provider.callCount)
+	}
+}

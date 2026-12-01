@@ -20,6 +20,10 @@ func TestDefaultConfigLoopDetection(t *testing.T) {
 	if got.WindowSize != DefaultLoopDetectionWindowSize {
 		t.Fatalf("window size = %d, want %d", got.WindowSize, DefaultLoopDetectionWindowSize)
 	}
+	if got.FailureRepeatThreshold != DefaultLoopDetectionFailureRepeatThreshold ||
+		got.FailureCriticalThreshold != DefaultLoopDetectionFailureCriticalThreshold {
+		t.Fatalf("failure thresholds = %d/%d", got.FailureRepeatThreshold, got.FailureCriticalThreshold)
+	}
 }
 
 func TestLoopDetectionConfigNormalized(t *testing.T) {
@@ -28,6 +32,9 @@ func TestLoopDetectionConfigNormalized(t *testing.T) {
 		RepeatThreshold:   10,
 		CriticalThreshold: 4,
 		WindowSize:        2,
+
+		FailureRepeatThreshold:   12,
+		FailureCriticalThreshold: 5,
 	}).Normalized()
 
 	if !got.Enabled {
@@ -38,6 +45,12 @@ func TestLoopDetectionConfigNormalized(t *testing.T) {
 	}
 	if got.WindowSize < got.CriticalThreshold {
 		t.Fatalf("window size %d must cover critical threshold %d", got.WindowSize, got.CriticalThreshold)
+	}
+	if got.FailureCriticalThreshold <= got.FailureRepeatThreshold {
+		t.Fatalf(
+			"failure critical threshold %d must exceed failure repeat threshold %d",
+			got.FailureCriticalThreshold, got.FailureRepeatThreshold,
+		)
 	}
 }
 

@@ -612,6 +612,9 @@ const (
 	DefaultLoopDetectionCriticalThreshold = 6
 	DefaultLoopDetectionWindowSize        = 20
 
+	DefaultLoopDetectionFailureRepeatThreshold   = 3
+	DefaultLoopDetectionFailureCriticalThreshold = 8
+
 	// DefaultMaxToolBudgetWarningRatio is the share of max_tool_iterations after
 	// which the model gets a one-time checkpoint notice.
 	DefaultMaxToolBudgetWarningRatio = 0.75
@@ -621,13 +624,16 @@ const (
 	DefaultRunBudgetWarningThreshold = 0.8
 )
 
-// LoopDetectionConfig controls detection of consecutive identical tool calls.
+// LoopDetectionConfig controls detection of consecutive identical tool calls
+// and of one tool failing over and over, whatever its arguments.
 // It is disabled by default to preserve the existing tool-loop behavior.
 type LoopDetectionConfig struct {
-	Enabled           bool `json:"enabled"            env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_ENABLED"`
-	RepeatThreshold   int  `json:"repeat_threshold"   env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_REPEAT_THRESHOLD"`
-	CriticalThreshold int  `json:"critical_threshold" env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_CRITICAL_THRESHOLD"`
-	WindowSize        int  `json:"window_size"        env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_WINDOW_SIZE"`
+	Enabled                  bool `json:"enabled"                    env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_ENABLED"`
+	RepeatThreshold          int  `json:"repeat_threshold"           env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_REPEAT_THRESHOLD"`
+	CriticalThreshold        int  `json:"critical_threshold"         env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_CRITICAL_THRESHOLD"`
+	WindowSize               int  `json:"window_size"                env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_WINDOW_SIZE"`
+	FailureRepeatThreshold   int  `json:"failure_repeat_threshold"   env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_FAILURE_REPEAT_THRESHOLD"`
+	FailureCriticalThreshold int  `json:"failure_critical_threshold" env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_FAILURE_CRITICAL_THRESHOLD"`
 }
 
 // ValidateBudgetWarningRatio checks the budget warning ratios
@@ -671,6 +677,12 @@ func (c LoopDetectionConfig) Normalized() LoopDetectionConfig {
 		if c.WindowSize < c.CriticalThreshold {
 			c.WindowSize = c.CriticalThreshold
 		}
+	}
+	if c.FailureRepeatThreshold < 2 {
+		c.FailureRepeatThreshold = DefaultLoopDetectionFailureRepeatThreshold
+	}
+	if c.FailureCriticalThreshold <= c.FailureRepeatThreshold {
+		c.FailureCriticalThreshold = max(DefaultLoopDetectionFailureCriticalThreshold, c.FailureRepeatThreshold+1)
 	}
 	return c
 }

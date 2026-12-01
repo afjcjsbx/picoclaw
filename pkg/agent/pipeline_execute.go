@@ -179,17 +179,25 @@ toolLoop:
 			})
 		exec.allResponsesHandled = false
 		exec.finalContent = loopDetectionResponse
+		if batch.loopFailure {
+			exec.finalContent = loopFailureResponse
+		}
 		return ToolControlBreak
 	}
 	if loopDetectionStatus == loopStatusWarning {
-		warning := providers.Message{
-			Role: "system",
-			Content: fmt.Sprintf(
-				"[Loop Warning] Tool %q was called %d consecutive times with identical arguments. If you are stuck, try a different approach.",
+		warningText := fmt.Sprintf(
+			"[Loop Warning] Tool %q was called %d consecutive times with identical arguments. If you are stuck, try a different approach.",
+			loopDetectionTool,
+			loopDetectionCount,
+		)
+		if batch.loopFailure {
+			warningText = fmt.Sprintf(
+				"[Loop Warning] Tool %q failed %d times in a row. Read the errors and change strategy instead of retrying it.",
 				loopDetectionTool,
 				loopDetectionCount,
-			),
+			)
 		}
+		warning := providers.Message{Role: "system", Content: warningText}
 		// The warning is deliberately turn-local: it guides the next LLM call but
 		// is not persisted into session history after the loop has been resolved.
 		messages = append(messages, warning)

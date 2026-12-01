@@ -1371,7 +1371,7 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 
 ### Tool Loop Detection
 
-Loop detection is an optional guard against consecutive identical tool calls within one turn:
+Loop detection is an optional guard against consecutive identical tool calls, and against one tool failing over and over, within one turn:
 
 ```json
 {
@@ -1381,7 +1381,9 @@ Loop detection is an optional guard against consecutive identical tool calls wit
         "enabled": true,
         "repeat_threshold": 3,
         "critical_threshold": 6,
-        "window_size": 20
+        "window_size": 20,
+        "failure_repeat_threshold": 3,
+        "failure_critical_threshold": 8
       }
     }
   }
@@ -1394,6 +1396,8 @@ Loop detection is an optional guard against consecutive identical tool calls wit
 | `repeat_threshold` | `3` | Number of consecutive identical tool calls that triggers a turn-local warning message to the model. |
 | `critical_threshold` | `6` | Number of consecutive identical tool calls that stops the loop and returns a final response. Must be greater than `repeat_threshold`; if not, the default is used. |
 | `window_size` | `20` | Size of the per-turn call-hash ring buffer. Must be at least as large as `critical_threshold`. |
+| `failure_repeat_threshold` | `3` | Number of consecutive failed calls of the same tool, with any arguments, that triggers a turn-local warning message to the model. |
+| `failure_critical_threshold` | `8` | Number of consecutive failed calls of the same tool that stops the turn. Must be greater than `failure_repeat_threshold`; if not, the default is used. A successful call, or a failure of another tool, restarts the count. |
 
 Calls are compared using the tool name and complete arguments, so legitimate pagination and different paths or IDs remain distinct. `spawn_status` polling is excluded because the same request can return a new task status; it also resets any preceding repeat streak. The feature is disabled by default and complements, rather than replaces, `max_tool_iterations`.
 

@@ -55,7 +55,9 @@
         "enabled": false,
         "repeat_threshold": 3,
         "critical_threshold": 6,
-        "window_size": 20
+        "window_size": 20,
+        "failure_repeat_threshold": 3,
+        "failure_critical_threshold": 8
       }
     }
   },
