@@ -1733,6 +1733,13 @@ type ImageGenerateToolConfig struct {
 	ModelName  string `                                                    json:"model_name" env:"PICOCLAW_TOOLS_IMAGE_GENERATE_MODEL_NAME"`
 }
 
+const (
+	// DefaultLoadVideoTimeoutSeconds bounds one load_video model request.
+	DefaultLoadVideoTimeoutSeconds = 180
+	// DefaultLoadVideoTemperature keeps video descriptions close to deterministic.
+	DefaultLoadVideoTemperature = 0.1
+)
+
 // LoadVideoToolConfig configures load_video. The tool is off by default and
 // posts the clip to ModelName (a model_list entry speaking OpenAI-style chat
 // completions with video_url parts); empty falls back to the agent's own model.

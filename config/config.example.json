@@ -589,6 +589,12 @@
       "enabled": false,
       "model_name": ""
     },
+    "load_video": {
+      "enabled": false,
+      "model_name": "",
+      "timeout_seconds": 180,
+      "temperature": 0.1
+    },
     "append_file": {
       "enabled": true
     },

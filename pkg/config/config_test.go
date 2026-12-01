@@ -4139,8 +4139,28 @@ func TestDefaultConfig_LoadVideoDisabled(t *testing.T) {
 	if cfg.Tools.IsToolEnabled("load_video") {
 		t.Fatal("load_video needs a video-capable model and must be off by default")
 	}
+	if lv := cfg.Tools.LoadVideo; lv.TimeoutSeconds != 180 || lv.Temperature == nil || *lv.Temperature != 0.1 {
+		t.Fatalf("load_video defaults = %+v, want timeout 180 and temperature 0.1", lv)
+	}
 	cfg.Tools.LoadVideo.Enabled = true
 	if !cfg.Tools.IsToolEnabled("load_video") {
 		t.Fatal("IsToolEnabled(load_video) should follow tools.load_video.enabled")
+	}
+}
+
+func TestConfigExample_LoadVideoMatchesDefaults(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "config.example.json"))
+	if err != nil {
+		t.Fatalf("ReadFile(config.example.json) error: %v", err)
+	}
+	var example Config
+	if err := json.Unmarshal(data, &example); err != nil {
+		t.Fatalf("Unmarshal(config.example.json) error: %v", err)
+	}
+	got, want := example.Tools.LoadVideo, DefaultConfig().Tools.LoadVideo
+	if got.Enabled != want.Enabled || got.ModelName != want.ModelName ||
+		got.TimeoutSeconds != want.TimeoutSeconds ||
+		got.Temperature == nil || *got.Temperature != *want.Temperature {
+		t.Fatalf("config.example.json tools.load_video = %+v, defaults = %+v", got, want)
 	}
 }

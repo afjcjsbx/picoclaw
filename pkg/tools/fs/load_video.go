@@ -36,8 +36,6 @@ const (
 	videoFetchTimeout  = 60 * time.Second // per attempt, includes the body read
 	videoFetchAttempts = 3
 	videoMaxRedirects  = 5
-	videoLLMTimeout    = 180 * time.Second
-	videoLLMTemp       = 0.1
 	videoOverallLimit  = 10 * time.Minute
 	videoMaxResponse   = 1 << 20 // the analysis is text; never buffer more than this
 
@@ -356,11 +354,11 @@ func (t *LoadVideoTool) analyze(ctx context.Context, file, mime, question string
 		return "", fmt.Errorf("model %q has no api_base", name)
 	}
 
-	temp := videoLLMTemp
+	temp := config.DefaultLoadVideoTemperature
 	if v := cfg.Tools.LoadVideo.Temperature; v != nil {
 		temp = *v
 	}
-	timeout := videoLLMTimeout
+	timeout := config.DefaultLoadVideoTimeoutSeconds * time.Second
 	if s := cfg.Tools.LoadVideo.TimeoutSeconds; s > 0 {
 		timeout = time.Duration(s) * time.Second
 	}
