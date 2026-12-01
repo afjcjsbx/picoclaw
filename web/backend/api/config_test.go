@@ -839,7 +839,7 @@ func TestHandleUpdateConfig_SucceedsWhenPicoTokenInSecurityOnly(t *testing.T) {
 
 	// PUT request with pico enabled but no token in JSON — token is in .security.yml
 	req := httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewBufferString(`{
-		"version": 1,
+		"version": 3,
 		"agents": {
 			"defaults": {
 				"workspace": "~/.picoclaw/workspace",
@@ -907,7 +907,7 @@ func TestHandlePatchConfig_SucceedsWhenPicoTokenInSecurityOnly(t *testing.T) {
 
 func TestHandleUpdateConfig_AppliesGatewayLogLevel(t *testing.T) {
 	assertGatewayLogLevelApplied(t, http.MethodPut, `{
-		"version": 1,
+		"version": 3,
 		"agents": {
 			"defaults": {
 				"workspace": "~/.picoclaw/workspace",
