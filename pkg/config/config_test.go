@@ -1929,7 +1929,8 @@ func TestLoadConfig_WebPreferNativeDefaultsTrueWhenUnset(t *testing.T) {
 func TestLoadConfig_WebPreferNativeCanBeDisabled(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(configPath, []byte(`{"version":3,"tools":{"web":{"prefer_native":false}}}`), 0o600); err != nil {
+	raw := `{"version":3,"tools":{"web":{"prefer_native":false}}}`
+	if err := os.WriteFile(configPath, []byte(raw), 0o600); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
 	}
 
@@ -3135,7 +3136,7 @@ func TestLoadConfig_MixedKeys_NoPassphrase(t *testing.T) {
 		t.Fatalf("setup: %v", err)
 	}
 	mixed, _ := json.Marshal(map[string]any{
-		"version":   3,
+		"version": 3,
 		"model_list": []map[string]any{
 			{"model_name": "enc", "model": "openai/gpt-4", "api_key": encValue},
 			{"model_name": "plain", "model": "openai/gpt-4", "api_key": "sk-plain"},
@@ -3224,7 +3225,7 @@ func TestLoadConfig_UsesPassphraseProvider(t *testing.T) {
 	}
 
 	raw, _ := json.Marshal(map[string]any{
-		"version":   3,
+		"version": 3,
 		"model_list": []map[string]any{
 			{"model_name": "test", "model": "openai/gpt-4", "api_key": encrypted},
 		},

@@ -160,41 +160,6 @@ func compareInt(v any, expected int) bool {
 	}
 }
 
-func toUniqueStrings(s any, ss any) []string {
-	set := make(map[string]struct{})
-
-	// process s
-	if str, ok := s.(string); ok && str != "" {
-		set[str] = struct{}{}
-	}
-
-	// process ss as []any (JSON arrays)
-	if slice, ok := ss.([]any); ok {
-		for _, item := range slice {
-			if str, ok := item.(string); ok && str != "" {
-				set[str] = struct{}{}
-			}
-		}
-	}
-
-	// process ss as []string
-	if slice, ok := ss.([]string); ok {
-		for _, item := range slice {
-			if item != "" {
-				set[item] = struct{}{}
-			}
-		}
-	}
-
-	// map to slice
-	result := make([]string, 0, len(set))
-	for k := range set {
-		result = append(result, k)
-	}
-
-	return result
-}
-
 // migrateV2ToV3 converts a V2 config JSON to V3 format:
 //  1. Renames "channels" key to "channel_list"
 //  2. Converts flat-format channel entries to nested format (wrapping
