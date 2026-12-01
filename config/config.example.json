@@ -52,7 +52,7 @@
         "separate_messages": false
       },
       "loop_detection": {
-        "enabled": false,
+        "enabled": true,
         "repeat_threshold": 3,
         "critical_threshold": 6,
         "window_size": 20,

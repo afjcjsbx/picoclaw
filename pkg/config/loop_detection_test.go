@@ -8,8 +8,8 @@ import (
 
 func TestDefaultConfigLoopDetection(t *testing.T) {
 	got := DefaultConfig().Agents.Defaults.LoopDetection
-	if got.Enabled {
-		t.Fatal("loop detection must remain opt-in")
+	if !got.Enabled {
+		t.Fatal("loop detection must be enabled by default")
 	}
 	if got.RepeatThreshold != DefaultLoopDetectionRepeatThreshold {
 		t.Fatalf("repeat threshold = %d, want %d", got.RepeatThreshold, DefaultLoopDetectionRepeatThreshold)

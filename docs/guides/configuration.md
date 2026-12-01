@@ -1371,7 +1371,7 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 
 ### Tool Loop Detection
 
-Loop detection is an optional guard within one turn against consecutive identical tool calls, one tool failing over and over, and runaway web searches or subagent spawns:
+Loop detection is a guard, on by default, within one turn against consecutive identical tool calls, one tool failing over and over, and runaway web searches or subagent spawns:
 
 ```json
 {
@@ -1395,7 +1395,7 @@ Loop detection is an optional guard within one turn against consecutive identica
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `enabled` | `false` | Enable loop detection. Disabled by default to preserve existing behavior. |
+| `enabled` | `true` | Enable loop detection, including the failure thresholds and the per-turn caps. Set to `false` to turn every check off. |
 | `repeat_threshold` | `3` | Number of consecutive identical tool calls that triggers a turn-local warning message to the model. |
 | `critical_threshold` | `6` | Number of consecutive identical tool calls that stops the loop and returns a final response. Must be greater than `repeat_threshold`; if not, the default is used. |
 | `window_size` | `20` | Size of the per-turn call-hash ring buffer. Must be at least as large as `critical_threshold`. |
@@ -1405,7 +1405,7 @@ Loop detection is an optional guard within one turn against consecutive identica
 | `max_subagents` | `50` | Per-turn ceiling on `spawn`, `subagent` and `delegate` calls combined. `0` disables the cap. |
 | `exempt_tools` | `[]` | Extra tool names that may repeat an identical call (pollers). Added to the built-in `spawn_status` and `*_poll` exemptions. |
 
-Calls are compared using the tool name, the complete arguments and the result, so legitimate pagination, different paths or IDs, and a file re-read after an edit all remain distinct. Output that embeds a timestamp or duration never repeats, so such a call is only caught by the failure thresholds. Pollers are excluded because waiting on a state that has not changed yet is not a loop: `spawn_status`, every tool whose name ends in `_poll`, and the tools listed in `exempt_tools`. An excluded call also resets any preceding repeat streak. The feature is disabled by default and complements, rather than replaces, `max_tool_iterations`.
+Calls are compared using the tool name, the complete arguments and the result, so legitimate pagination, different paths or IDs, and a file re-read after an edit all remain distinct. Output that embeds a timestamp or duration never repeats, so such a call is only caught by the failure thresholds. Pollers are excluded because waiting on a state that has not changed yet is not a loop: `spawn_status`, every tool whose name ends in `_poll`, and the tools listed in `exempt_tools`. An excluded call also resets any preceding repeat streak. The feature is enabled by default and complements, rather than replaces, `max_tool_iterations`.
 
 ### Scheduled Tasks / Reminders
 
