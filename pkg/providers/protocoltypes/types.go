@@ -97,6 +97,8 @@ type UsageInfo struct {
 	// ToolDurationMS is wall-clock time spent executing tools. Parallel tool
 	// batches count their shared wall span once rather than summing each call.
 	ToolDurationMS int64 `json:"tool_duration_ms,omitempty"`
+	// ToolCalls is the number of tool calls executed during the turn.
+	ToolCalls int `json:"tool_calls,omitempty"`
 	// AverageTTFTMS is the average time to first non-empty token across the
 	// turn's successful streaming model calls. Zero means no sample was observed.
 	AverageTTFTMS int64 `json:"average_ttft_ms,omitempty"`

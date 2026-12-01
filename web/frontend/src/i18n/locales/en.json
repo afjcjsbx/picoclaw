@@ -168,6 +168,7 @@
       "elapsed": "Elapsed",
       "modelTime": "Model time",
       "toolTime": "Tool time",
+      "toolCalls": "Tool calls",
       "averageTtft": "Average TTFT",
       "steps": "Steps",
       "tokens": "Tokens",

@@ -446,6 +446,7 @@ func (b *toolBatch) runOne(i int) toolStep {
 	if pc.kind == preparedRun {
 		b.run(pc)
 		b.ts.recordToolDuration(pc.duration)
+		b.ts.recordToolCalls(1)
 	}
 	return b.conclude([]*preparedCall{pc})
 }
@@ -472,6 +473,7 @@ func (b *toolBatch) runParallel(indexes []int, maxParallel int) toolStep {
 			if pc.kind == preparedRun {
 				b.run(pc)
 				b.ts.recordToolDuration(pc.duration)
+				b.ts.recordToolCalls(1)
 			}
 			if step := b.conclude([]*preparedCall{pc}); step != toolStepContinue {
 				return step
@@ -483,6 +485,7 @@ func (b *toolBatch) runParallel(indexes []int, maxParallel int) toolStep {
 	start := time.Now()
 	tools.RunConcurrent(len(pcs), maxParallel, func(n int) { b.run(pcs[n]) })
 	b.ts.recordToolDuration(time.Since(start))
+	b.ts.recordToolCalls(len(pcs))
 	return b.conclude(pcs)
 }
 

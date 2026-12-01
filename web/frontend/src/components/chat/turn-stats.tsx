@@ -91,6 +91,10 @@ export function TurnStats({
         : formatDuration(usage.tool_duration_ms),
     ],
     [
+      t("chat.turnStats.toolCalls"),
+      usage.tool_calls === undefined ? "—" : formatTokenCount(usage.tool_calls),
+    ],
+    [
       t("chat.turnStats.averageTtft"),
       usage.average_ttft_ms === undefined
         ? "—"

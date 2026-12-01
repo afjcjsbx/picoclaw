@@ -91,6 +91,7 @@ export function parseTokenUsage(
   const durationMs = toTokenCount(usage.duration_ms)
   const elapsedMs = toTokenCount(usage.elapsed_ms)
   const toolDurationMs = toTokenCount(usage.tool_duration_ms)
+  const toolCalls = toTokenCount(usage.tool_calls)
   const averageTtftMs = toTokenCount(usage.average_ttft_ms)
 
   return {
@@ -104,6 +105,7 @@ export function parseTokenUsage(
     ...(durationMs ? { duration_ms: durationMs } : {}),
     ...(elapsedMs ? { elapsed_ms: elapsedMs } : {}),
     ...(toolDurationMs ? { tool_duration_ms: toolDurationMs } : {}),
+    ...(toolCalls ? { tool_calls: toolCalls } : {}),
     ...(averageTtftMs ? { average_ttft_ms: averageTtftMs } : {}),
     ...(cost !== undefined ? { cost_usd: cost } : {}),
   }

@@ -595,6 +595,7 @@ func tokenUsageFromProviders(usage *providers.UsageInfo) *bus.TokenUsage {
 		DurationMS:          usage.DurationMS,
 		ElapsedMS:           usage.ElapsedMS,
 		ToolDurationMS:      usage.ToolDurationMS,
+		ToolCalls:           usage.ToolCalls,
 		AverageTTFTMS:       usage.AverageTTFTMS,
 	}
 }

@@ -70,6 +70,8 @@ export interface TokenUsage {
   elapsed_ms?: number
   /** Wall-clock time spent executing tools during the turn. */
   tool_duration_ms?: number
+  /** Number of tool calls executed during the turn. */
+  tool_calls?: number
   /** Average time to first token across successful streaming model calls. */
   average_ttft_ms?: number
   /** Absolute turn cost in USD when the backend reports it. */
