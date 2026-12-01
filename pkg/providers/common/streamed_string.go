@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"reflect"
 	"slices"
@@ -29,7 +30,6 @@ var (
 		return hex.EncodeToString(b[:])
 	})
 	streamedSerial atomic.Uint64
-	streamedType   = reflect.TypeFor[*StreamedString]()
 
 	// streamedSafe marks the bytes json.Encoder would copy verbatim: base64,
 	// plus the punctuation of a data URL header. No quote, backslash, control,
@@ -42,8 +42,44 @@ var (
 	}()
 )
 
-// StreamedString is a large base64 payload (a data URL, or the data of an
-// input_audio part) that NewJSONRequest writes to the wire in chunks.
+// streamedBlob is a JSON string value too large to encode in memory: the
+// request is encoded around a placeholder, and the text between the string's
+// quotes is written from open() instead.
+type streamedBlob interface {
+	json.Marshaler
+	// arm switches MarshalJSON between the placeholder (true) and the real
+	// string (false). NewJSONRequest arms a blob only while encoding the skeleton.
+	arm(on bool)
+	placeholder() string
+	// prepare fixes what will be sent: the length of the text between the
+	// quotes, and a function that opens it. Nothing is opened until the first
+	// Read of what open returns, and its Close releases whatever was. The
+	// length is read once, so a body can never disagree with it.
+	prepare() (length int64, open func() io.ReadCloser, err error)
+}
+
+var streamedBlobType = reflect.TypeFor[streamedBlob]()
+
+// blobID is the identity and armed state shared by every streamedBlob.
+type blobID struct {
+	id    uint64
+	armed atomic.Bool
+}
+
+func newBlobID() blobID { return blobID{id: streamedSerial.Add(1)} }
+
+func (b *blobID) arm(on bool) { b.armed.Store(on) }
+
+// placeholder is the JSON string (quotes included) the skeleton carries in the
+// blob's place. The per-process random nonce keeps request content from ever
+// forging it.
+func (b *blobID) placeholder() string {
+	return `"~pico-stream:` + streamedNonce() + ":" + strconv.FormatUint(b.id, 10) + `~"`
+}
+
+// StreamedString is a large base64 payload already held in memory (a data URL,
+// or the data of an input_audio part) that NewJSONRequest writes to the wire in
+// chunks.
 //
 // json.Encoder.Encode is not incremental: a 20 MiB string costs another 20 MiB
 // buffer while it is encoded. Here the request is encoded around the string,
@@ -53,9 +89,8 @@ var (
 // Anything that encodes a StreamedString without going through NewJSONRequest
 // (json.Marshal in a test, a debug dump) still gets the plain string.
 type StreamedString struct {
-	s     string
-	id    uint64
-	armed atomic.Bool // set only while NewJSONRequest encodes the skeleton
+	blobID
+	s string
 }
 
 // NewStreamedString returns s wrapped for streaming when it is big and needs no
@@ -69,14 +104,11 @@ func NewStreamedString(s string) any {
 			return s
 		}
 	}
-	return &StreamedString{s: s, id: streamedSerial.Add(1)}
+	return &StreamedString{blobID: newBlobID(), s: s}
 }
 
-// placeholder is the JSON string (quotes included) the skeleton carries in the
-// blob's place. The per-process random nonce keeps request content from ever
-// forging it.
-func (b *StreamedString) placeholder() string {
-	return `"~pico-stream:` + streamedNonce() + ":" + strconv.FormatUint(b.id, 10) + `~"`
+func (b *StreamedString) prepare() (int64, func() io.ReadCloser, error) {
+	return int64(len(b.s)), func() io.ReadCloser { return io.NopCloser(strings.NewReader(b.s)) }, nil
 }
 
 func (b *StreamedString) MarshalJSON() ([]byte, error) {
@@ -86,9 +118,9 @@ func (b *StreamedString) MarshalJSON() ([]byte, error) {
 	return json.Marshal(b.s)
 }
 
-// collectStreamed appends every *StreamedString reachable from v that
-// json would encode.
-func collectStreamed(v reflect.Value, depth int, out []*StreamedString) []*StreamedString {
+// collectStreamed appends every streamedBlob reachable from v that json would
+// encode.
+func collectStreamed(v reflect.Value, depth int, out []streamedBlob) []streamedBlob {
 	if depth > streamedMaxDepth {
 		return out
 	}
@@ -101,8 +133,8 @@ func collectStreamed(v reflect.Value, depth int, out []*StreamedString) []*Strea
 		if v.IsNil() {
 			return out
 		}
-		if v.Type() == streamedType {
-			return append(out, v.Interface().(*StreamedString))
+		if v.Type().Implements(streamedBlobType) {
+			return append(out, v.Interface().(streamedBlob))
 		}
 		out = collectStreamed(v.Elem(), depth+1, out)
 	case reflect.Map:
@@ -130,11 +162,12 @@ func collectStreamed(v reflect.Value, depth int, out []*StreamedString) []*Strea
 // jsonBody encodes v as a request body and returns its exact length, or -1
 // when it is not known up front.
 //
-// With no StreamedString inside, it is NewStreamingJSONReader's pipe. With
-// some, v is encoded once with a placeholder per blob, and the body is the
-// skeleton's pieces interleaved with the blobs themselves, so the payload is
-// never copied. If a placeholder cannot be located exactly once, it falls back
-// to the pipe, which encodes the real strings.
+// With no streamedBlob inside, it is NewStreamingJSONReader's pipe. With some,
+// v is encoded once with a placeholder per blob, and the body is the skeleton's
+// pieces interleaved with the blobs themselves, so the payload is never copied.
+// If a placeholder cannot be located exactly once, or a blob cannot report its
+// size (a media file that vanished), it falls back to the pipe, which encodes
+// the real strings and reports any error on the first read.
 func jsonBody(v any) (io.ReadCloser, int64) {
 	blobs := collectStreamed(reflect.ValueOf(v), 0, nil)
 	if len(blobs) == 0 {
@@ -142,12 +175,12 @@ func jsonBody(v any) (io.ReadCloser, int64) {
 	}
 
 	for _, b := range blobs {
-		b.armed.Store(true)
+		b.arm(true)
 	}
 	var skeleton bytes.Buffer
 	err := json.NewEncoder(&skeleton).Encode(v)
 	for _, b := range blobs {
-		b.armed.Store(false)
+		b.arm(false)
 	}
 	if err != nil {
 		return pipeJSON(v), -1 // the pipe reports the error on first read
@@ -155,7 +188,7 @@ func jsonBody(v any) (io.ReadCloser, int64) {
 
 	type cut struct {
 		from, to int // the placeholder's text between its quotes
-		blob     *StreamedString
+		open     func() io.ReadCloser
 	}
 	data := skeleton.Bytes()
 	cuts := make([]cut, 0, len(blobs))
@@ -163,20 +196,41 @@ func jsonBody(v any) (io.ReadCloser, int64) {
 	for _, b := range blobs {
 		ph := []byte(b.placeholder())
 		i := bytes.Index(data, ph)
-		if i < 0 || bytes.Contains(data[i+len(ph):], ph) {
+		n, open, prepErr := b.prepare()
+		if i < 0 || bytes.Contains(data[i+len(ph):], ph) || prepErr != nil {
 			return pipeJSON(v), -1
 		}
-		cuts = append(cuts, cut{i + 1, i + len(ph) - 1, b})
-		length += int64(len(b.s) - (len(ph) - 2))
+		cuts = append(cuts, cut{i + 1, i + len(ph) - 1, open})
+		length += n - int64(len(ph)-2)
 	}
 	slices.SortFunc(cuts, func(a, b cut) int { return a.from - b.from })
 
-	readers := make([]io.Reader, 0, 2*len(cuts)+1)
+	body := &multiBody{}
+	body.parts = make([]io.Reader, 0, 2*len(cuts)+1)
 	prev := 0
 	for _, c := range cuts {
-		readers = append(readers, bytes.NewReader(data[prev:c.from]), strings.NewReader(c.blob.s))
+		r := c.open()
+		body.parts = append(body.parts, bytes.NewReader(data[prev:c.from]), r)
+		body.closers = append(body.closers, r)
 		prev = c.to
 	}
-	readers = append(readers, bytes.NewReader(data[prev:]))
-	return io.NopCloser(io.MultiReader(readers...)), length
+	body.parts = append(body.parts, bytes.NewReader(data[prev:]))
+	body.Reader = io.MultiReader(body.parts...)
+	return body, length
+}
+
+// multiBody is a request body made of several readers; closing it closes the
+// blobs among them.
+type multiBody struct {
+	io.Reader
+	parts   []io.Reader
+	closers []io.Closer
+}
+
+func (b *multiBody) Close() error {
+	var err error
+	for _, c := range b.closers {
+		err = errors.Join(err, c.Close())
+	}
+	return err
 }

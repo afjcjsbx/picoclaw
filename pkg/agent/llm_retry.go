@@ -63,6 +63,7 @@ func chatRetryingTransient(
 	opts map[string]any,
 	retry llmRetry,
 ) (*providers.LLMResponse, error) {
+	messages = providers.MessagesForProvider(provider, messages)
 	for attempt := 0; ; attempt++ {
 		resp, err := provider.Chat(ctx, messages, toolDefs, model, opts)
 		reason, retryable := retry.shouldRetry(err, attempt)

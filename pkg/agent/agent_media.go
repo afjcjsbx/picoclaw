@@ -22,6 +22,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/media"
 	"github.com/afjcjsbx/picoclaw/pkg/memlimit"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
@@ -97,6 +98,11 @@ type mediaResolveOptions struct {
 	// audioMIMEOK reports whether the serving model's wire format can carry a
 	// clip of the given canonical MIME type. Nil accepts every audio type.
 	audioMIMEOK func(mime string) bool
+	// lazyFiles keeps an image that is sent as is (not downscaled) as a file
+	// reference instead of reading and base64-encoding it here. It is only for
+	// messages headed to providers.MessagesForProvider, which streams the file
+	// to the endpoint or inlines it for providers that cannot.
+	lazyFiles bool
 }
 
 // resolveMediaRefsWithOptions is resolveMediaRefs with explicit vision options.
@@ -250,10 +256,23 @@ func resolveMediaRefsWithOptions(
 // downscaling it when a vision dimension cap is configured. The size limit
 // applies to the payload actually sent, so an oversized original that
 // downscales under opts.maxSize is still inlined. Returns empty string if the
-// payload exceeds opts.maxSize or encoding fails.
+// payload exceeds opts.maxSize or encoding fails. With opts.lazyFiles, an image
+// that is not downscaled comes back as a file reference (common.FileMediaRef)
+// and is not read at all.
 func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaResolveOptions) string {
 	if dataURL, ok := downscaleToDataURL(localPath, mime, opts); ok {
 		return dataURL
+	}
+	if opts.lazyFiles {
+		if info.Size() > int64(opts.maxSize) {
+			logger.WarnCF("agent", "Media file too large, skipping", map[string]any{
+				"path":     localPath,
+				"size":     info.Size(),
+				"max_size": opts.maxSize,
+			})
+			return ""
+		}
+		return common.FileMediaRef(mime, localPath)
 	}
 	return encodeFileToDataURL(localPath, mime, info, opts.maxSize)
 }

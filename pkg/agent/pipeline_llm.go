@@ -30,6 +30,7 @@ func (p *Pipeline) CallLLM(
 ) (Control, error) {
 	al := p.al
 	mediaOpts := mediaResolveOptionsForActiveModel(p.Cfg, ts, exec)
+	mediaOpts.lazyFiles = true // these messages reach the LLM through providers.MessagesForProvider
 
 	if notice, exceeded := al.tokenBudgetBlockedNoticeForTurn(ts); notice != "" {
 		meta := ts.eventMeta("runTurn", "token_budget.blocked")
@@ -1168,7 +1169,7 @@ func chatWithDuration(
 	options map[string]any,
 ) (*providers.LLMResponse, error) {
 	start := time.Now()
-	resp, err := llm.Chat(ctx, messages, tools, model, options)
+	resp, err := llm.Chat(ctx, providers.MessagesForProvider(llm, messages), tools, model, options)
 	recordProviderDuration(resp, time.Since(start))
 	return resp, err
 }
