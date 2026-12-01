@@ -2119,6 +2119,9 @@ func setTokenUsagePayload(payload map[string]any, usage *bus.TokenUsage) {
 	if usage.ToolDurationMS > 0 {
 		block["tool_duration_ms"] = usage.ToolDurationMS
 	}
+	if usage.ToolCalls > 0 {
+		block["tool_calls"] = usage.ToolCalls
+	}
 	if usage.AverageTTFTMS > 0 {
 		block["average_ttft_ms"] = usage.AverageTTFTMS
 	}

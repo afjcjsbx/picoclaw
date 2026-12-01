@@ -98,6 +98,8 @@ type TokenUsage struct {
 	// ToolDurationMS is wall-clock time spent executing tools, counting each
 	// parallel batch once rather than summing overlapping calls.
 	ToolDurationMS int64 `json:"tool_duration_ms,omitempty"`
+	// ToolCalls is the number of tool calls executed during the turn.
+	ToolCalls int `json:"tool_calls,omitempty"`
 	// AverageTTFTMS is the average first-token latency of successful streams.
 	AverageTTFTMS int64 `json:"average_ttft_ms,omitempty"`
 }

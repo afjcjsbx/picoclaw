@@ -127,6 +127,9 @@ func TestTurnStateTimingAggregatesToolsAndTTFT(t *testing.T) {
 	ts.recordToolDuration(150 * time.Millisecond)
 	ts.recordToolDuration(50 * time.Millisecond)
 	ts.recordToolDuration(0)
+	ts.recordToolCalls(2)
+	ts.recordToolCalls(1)
+	ts.recordToolCalls(0)
 	ts.recordTTFT(2 * time.Second)
 	ts.recordTTFT(4 * time.Second)
 	ts.recordTTFT(0)
@@ -137,6 +140,9 @@ func TestTurnStateTimingAggregatesToolsAndTTFT(t *testing.T) {
 	}
 	if got.ToolDurationMS != 200 {
 		t.Fatalf("ToolDurationMS = %d, want 200", got.ToolDurationMS)
+	}
+	if got.ToolCalls != 3 {
+		t.Fatalf("ToolCalls = %d, want 3", got.ToolCalls)
 	}
 	if got.AverageTTFTMS != 3000 {
 		t.Fatalf("AverageTTFTMS = %d, want 3000", got.AverageTTFTMS)

@@ -91,6 +91,7 @@ describe("parseTokenUsage", () => {
           duration_ms: 48_300,
           elapsed_ms: 85_000,
           tool_duration_ms: 36_000,
+          tool_calls: 9,
           average_ttft_ms: 2000,
         },
       }),
@@ -101,6 +102,7 @@ describe("parseTokenUsage", () => {
       duration_ms: 48_300,
       elapsed_ms: 85_000,
       tool_duration_ms: 36_000,
+      tool_calls: 9,
       average_ttft_ms: 2000,
     })
   })

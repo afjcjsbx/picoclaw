@@ -202,6 +202,7 @@ func newTurnExecution(
 // than any individual provider response.
 type turnTiming struct {
 	toolDuration time.Duration
+	toolCalls    int
 	ttftTotal    time.Duration
 	ttftSamples  int
 	elapsed      time.Duration
@@ -1133,6 +1134,15 @@ func (ts *turnState) recordToolDuration(duration time.Duration) {
 	ts.timing.toolDuration += duration
 }
 
+func (ts *turnState) recordToolCalls(n int) {
+	if ts == nil || n <= 0 {
+		return
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	ts.timing.toolCalls += n
+}
+
 func (ts *turnState) recordTTFT(duration time.Duration) {
 	if ts == nil || duration <= 0 {
 		return
@@ -1206,6 +1216,7 @@ func (ts *turnState) GetTurnUsage() *providers.UsageInfo {
 	usage := *ts.turnUsage
 	usage.ByModel = nil
 	usage.ToolDurationMS = ts.timing.toolDuration.Milliseconds()
+	usage.ToolCalls = ts.timing.toolCalls
 	if ts.timing.ttftSamples > 0 {
 		usage.AverageTTFTMS = (ts.timing.ttftTotal / time.Duration(ts.timing.ttftSamples)).Milliseconds()
 	}

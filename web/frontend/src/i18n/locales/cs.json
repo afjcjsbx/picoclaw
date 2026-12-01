@@ -168,6 +168,7 @@
       "elapsed": "Uplynulý čas",
       "modelTime": "Čas modelu",
       "toolTime": "Čas nástrojů",
+      "toolCalls": "Volání nástrojů",
       "averageTtft": "Průměrný čas do prvního tokenu",
       "steps": "Kroky",
       "tokens": "Tokeny",

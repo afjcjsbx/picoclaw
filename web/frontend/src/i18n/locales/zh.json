@@ -134,6 +134,7 @@
       "elapsed": "总耗时",
       "modelTime": "模型耗时",
       "toolTime": "工具耗时",
+      "toolCalls": "工具调用",
       "averageTtft": "平均 TTFT",
       "steps": "步数",
       "tokens": "Tokens",

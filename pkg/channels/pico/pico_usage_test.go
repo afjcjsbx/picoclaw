@@ -19,6 +19,7 @@ func TestSetTokenUsagePayloadTurnCounters(t *testing.T) {
 			DurationMS:     4200,
 			ElapsedMS:      8500,
 			ToolDurationMS: 3600,
+			ToolCalls:      7,
 			AverageTTFTMS:  700,
 		})
 
@@ -53,6 +54,9 @@ func TestSetTokenUsagePayloadTurnCounters(t *testing.T) {
 		}
 		if usage["tool_duration_ms"] != int64(3600) {
 			t.Errorf("tool_duration_ms = %v, want 3600", usage["tool_duration_ms"])
+		}
+		if usage["tool_calls"] != 7 {
+			t.Errorf("tool_calls = %v, want 7", usage["tool_calls"])
 		}
 		if usage["average_ttft_ms"] != int64(700) {
 			t.Errorf("average_ttft_ms = %v, want 700", usage["average_ttft_ms"])

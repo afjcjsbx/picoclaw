@@ -340,6 +340,7 @@ func TestAgentLoop_EmitsMinimalTurnEvents(t *testing.T) {
 		CostUSD:          0.001 + 0.002,
 		Requests:         2,
 		ContextTokens:    200,
+		ToolCalls:        1,
 	}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("final message usage = %+v, want %+v", got, want)
 	}

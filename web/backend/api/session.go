@@ -90,6 +90,7 @@ type sessionUsage struct {
 	DurationMS          int64   `json:"duration_ms,omitempty"`
 	ElapsedMS           int64   `json:"elapsed_ms,omitempty"`
 	ToolDurationMS      int64   `json:"tool_duration_ms,omitempty"`
+	ToolCalls           int     `json:"tool_calls,omitempty"`
 	AverageTTFTMS       int64   `json:"average_ttft_ms,omitempty"`
 }
 
@@ -112,6 +113,7 @@ func sessionMessageUsage(usage *providers.UsageInfo) *sessionUsage {
 		DurationMS:          usage.DurationMS,
 		ElapsedMS:           usage.ElapsedMS,
 		ToolDurationMS:      usage.ToolDurationMS,
+		ToolCalls:           usage.ToolCalls,
 		AverageTTFTMS:       usage.AverageTTFTMS,
 	}
 }
