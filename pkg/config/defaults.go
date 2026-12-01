@@ -46,10 +46,14 @@ func DefaultConfig() *Config {
 					SeparateMessages: false,
 				},
 				LoopDetection: LoopDetectionConfig{
-					Enabled:           false,
-					RepeatThreshold:   DefaultLoopDetectionRepeatThreshold,
-					CriticalThreshold: DefaultLoopDetectionCriticalThreshold,
-					WindowSize:        DefaultLoopDetectionWindowSize,
+					Enabled:                  true,
+					RepeatThreshold:          DefaultLoopDetectionRepeatThreshold,
+					CriticalThreshold:        DefaultLoopDetectionCriticalThreshold,
+					WindowSize:               DefaultLoopDetectionWindowSize,
+					FailureRepeatThreshold:   DefaultLoopDetectionFailureRepeatThreshold,
+					FailureCriticalThreshold: DefaultLoopDetectionFailureCriticalThreshold,
+					MaxWebSearches:           DefaultLoopDetectionMaxWebSearches,
+					MaxSubagents:             DefaultLoopDetectionMaxSubagents,
 				},
 				Memory: MemoryConfig{
 					Enabled:               true,

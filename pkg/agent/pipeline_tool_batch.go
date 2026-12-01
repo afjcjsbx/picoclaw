@@ -82,17 +82,23 @@ type toolBatch struct {
 	feedback           *toolFeedbackBatch
 	toolMessages       int // tool messages appended so far; the last one carries the budget notice
 
-	loopStatus loopStatus
-	loopCount  int
-	loopTool   string
+	loopStatus  loopStatus
+	loopCount   int
+	loopTool    string
+	loopFailure bool // the loop is a tool failing, not an identical call repeated
 }
 
-func (b *toolBatch) recordLoopCall(toolName string, toolArgs map[string]any) bool {
-	status, count := b.ts.recordToolCall(toolName, toolArgs)
+func (b *toolBatch) recordLoopCall(toolName string, toolArgs map[string]any, result string, failed bool) bool {
+	status, count := b.ts.recordToolCall(toolName, toolArgs, result)
+	failure := false
+	if fStatus, fCount := b.ts.recordToolFailure(toolName, failed); fStatus > status {
+		status, count, failure = fStatus, fCount, true
+	}
 	if status > b.loopStatus {
 		b.loopStatus = status
 		b.loopCount = count
 		b.loopTool = toolName
+		b.loopFailure = failure
 	}
 	return status == loopStatusCritical
 }
@@ -266,6 +272,10 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 	}
 
 	if b.denyByProfile(pc) {
+		return pc, toolStepContinue
+	}
+	if refusal := ts.loopCapRefusal(pc.name); refusal != "" {
+		b.deny(pc, refusal)
 		return pc, toolStepContinue
 	}
 
@@ -723,7 +733,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 	)
 
 	b.appendToolMessage(toolResultMsg, true)
-	return b.recordLoopCall(toolName, toolArgs)
+	return b.recordLoopCall(toolName, toolArgs, contentForLLM, hookResult.IsError)
 }
 
 // finishRun completes an executed call: AfterTool hook, media and user
@@ -859,7 +869,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 		inferSkillNamesFromToolCall(ts, toolName, toolArgs),
 	)
 	b.appendToolMessage(toolResultMsg, true)
-	return toolStepContinue, b.recordLoopCall(pc.name, pc.loopArgs)
+	return toolStepContinue, b.recordLoopCall(pc.name, pc.loopArgs, contentForLLM, toolResult.IsError)
 }
 
 // planToolBatch splits the calls of one LLM response into execution segments.

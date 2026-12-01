@@ -612,6 +612,12 @@ const (
 	DefaultLoopDetectionCriticalThreshold = 6
 	DefaultLoopDetectionWindowSize        = 20
 
+	DefaultLoopDetectionFailureRepeatThreshold   = 3
+	DefaultLoopDetectionFailureCriticalThreshold = 8
+
+	DefaultLoopDetectionMaxWebSearches = 50
+	DefaultLoopDetectionMaxSubagents   = 50
+
 	// DefaultMaxToolBudgetWarningRatio is the share of max_tool_iterations after
 	// which the model gets a one-time checkpoint notice.
 	DefaultMaxToolBudgetWarningRatio = 0.75
@@ -621,13 +627,23 @@ const (
 	DefaultRunBudgetWarningThreshold = 0.8
 )
 
-// LoopDetectionConfig controls detection of consecutive identical tool calls.
-// It is disabled by default to preserve the existing tool-loop behavior.
+// LoopDetectionConfig controls detection of consecutive identical tool calls
+// (same arguments and same result) and of one tool failing over and over,
+// whatever its arguments. It also caps the web searches and subagent spawns of
+// a single turn (0 disables a cap).
+// It is enabled by default; set enabled to false to turn every check off.
 type LoopDetectionConfig struct {
-	Enabled           bool `json:"enabled"            env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_ENABLED"`
-	RepeatThreshold   int  `json:"repeat_threshold"   env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_REPEAT_THRESHOLD"`
-	CriticalThreshold int  `json:"critical_threshold" env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_CRITICAL_THRESHOLD"`
-	WindowSize        int  `json:"window_size"        env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_WINDOW_SIZE"`
+	Enabled                  bool `json:"enabled"                    env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_ENABLED"`
+	RepeatThreshold          int  `json:"repeat_threshold"           env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_REPEAT_THRESHOLD"`
+	CriticalThreshold        int  `json:"critical_threshold"         env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_CRITICAL_THRESHOLD"`
+	WindowSize               int  `json:"window_size"                env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_WINDOW_SIZE"`
+	FailureRepeatThreshold   int  `json:"failure_repeat_threshold"   env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_FAILURE_REPEAT_THRESHOLD"`
+	FailureCriticalThreshold int  `json:"failure_critical_threshold" env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_FAILURE_CRITICAL_THRESHOLD"`
+	MaxWebSearches           int  `json:"max_web_searches"           env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_MAX_WEB_SEARCHES"`
+	MaxSubagents             int  `json:"max_subagents"              env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_MAX_SUBAGENTS"`
+	// ExemptTools lists extra tools that legitimately repeat an identical call
+	// (pollers); they add to the built-in spawn_status and *_poll exemptions.
+	ExemptTools []string `json:"exempt_tools,omitempty"`
 }
 
 // ValidateBudgetWarningRatio checks the budget warning ratios
@@ -671,6 +687,12 @@ func (c LoopDetectionConfig) Normalized() LoopDetectionConfig {
 		if c.WindowSize < c.CriticalThreshold {
 			c.WindowSize = c.CriticalThreshold
 		}
+	}
+	if c.FailureRepeatThreshold < 2 {
+		c.FailureRepeatThreshold = DefaultLoopDetectionFailureRepeatThreshold
+	}
+	if c.FailureCriticalThreshold <= c.FailureRepeatThreshold {
+		c.FailureCriticalThreshold = max(DefaultLoopDetectionFailureCriticalThreshold, c.FailureRepeatThreshold+1)
 	}
 	return c
 }

@@ -292,6 +292,10 @@ type turnState struct {
 	loopDetectionHistory []uint64
 	loopDetectionNext    int
 	loopDetectionConfig  config.LoopDetectionConfig
+	loopFailureTool      string // tool of the current run of failed calls
+	loopFailureCount     int
+	loopWebSearches      int // web_search calls let through this turn
+	loopSubagents        int // spawn, subagent and delegate calls let through this turn
 
 	// Latest explanation shown in compact tool feedback (channels that cannot
 	// edit messages), used to avoid repeating it on every tool call.
