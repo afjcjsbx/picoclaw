@@ -935,7 +935,12 @@ func createHeartbeatHandler(agentLoop *agent.AgentLoop) func(prompt, channel, ch
 		if err != nil {
 			return tools.ErrorResult(fmt.Sprintf("Heartbeat error: %v", err))
 		}
-		return heartbeatToolResult(response)
+		result := heartbeatToolResult(response)
+		if result.ForUser != "" {
+			// The heartbeat service delivers this reply; its own turn keeps no history.
+			agentLoop.RecordDelivered(context.Background(), "heartbeat", channel, chatID, result.ForUser)
+		}
+		return result
 	}
 }
 

@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -213,7 +214,18 @@ func registerSharedTools(
 				ctx context.Context,
 				channel, chatID, content, replyToMessageID string,
 				mediaParts []bus.MediaPart,
-			) error {
+			) (err error) {
+				// A send from another session (cron, subagent) would otherwise be
+				// missing from the destination chat's own history.
+				defer func() {
+					if err == nil {
+						note := content
+						if n := len(mediaParts); n > 0 {
+							note = strings.TrimSpace(fmt.Sprintf("%s [%d attachment(s)]", content, n))
+						}
+						al.RecordDelivered(ctx, tools.ToolSessionKey(ctx), channel, chatID, note)
+					}
+				}()
 				outboundCtx := bus.NewOutboundContext(channel, chatID, replyToMessageID)
 				outboundAgentID, outboundSessionKey, outboundScope := outboundTurnMetadata(
 					tools.ToolAgentID(ctx),
