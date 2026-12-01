@@ -12,6 +12,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/constants"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/session"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
@@ -85,12 +86,78 @@ type publishResponseOptions struct {
 	surviveCanceledContext bool
 }
 
+// destinationChatTypes are the chat kinds tried, in order, to map a bare
+// channel+chatID onto its conversation: a sender knows the address but not
+// whether it is a DM or a group.
+var destinationChatTypes = []string{"direct", "group", "channel"}
+
+// RecordDelivered appends a message the user has just seen in channel:chatID
+// to the history of the conversation behind that chat. Without it, text sent
+// from another session (a cron job, the message tool aimed at another chat) is
+// missing from the chat's own history, and its agent cannot make sense of the
+// user's reply.
+//
+// The destination is the session an inbound message from that chat would use,
+// found by key rather than by address. Nothing is written when that is the
+// producer's own session (its turn already holds the text), when the chat has
+// no stored conversation, or when a turn is running on it: an append there
+// could land between a tool call and its result.
+func (al *AgentLoop) RecordDelivered(ctx context.Context, producerKey, channel, chatID, content string) {
+	content = strings.TrimSpace(content)
+	if content == "" || channel == "" || chatID == "" || constants.IsInternalChannel(channel) {
+		return
+	}
+	for _, chatType := range destinationChatTypes {
+		msg := bus.InboundMessage{Context: bus.InboundContext{
+			Channel:  channel,
+			ChatID:   chatID,
+			ChatType: chatType,
+			SenderID: chatID,
+		}}
+		route, agent, err := al.resolveMessageRoute(msg)
+		if err != nil {
+			return
+		}
+		key := al.allocateRouteSession(route, msg).SessionKey
+		if key == producerKey {
+			return
+		}
+		// The store can say whether a conversation exists; without that the
+		// chat type cannot be told apart, so nothing is recorded.
+		store, ok := agent.Sessions.(session.MetadataAwareSessionStore)
+		if !ok || store.GetSessionScope(key) == nil {
+			continue
+		}
+		if al.getActiveTurnState(key) != nil {
+			logger.DebugCF("agent", "Skipped recording delivered message (turn running)",
+				map[string]any{"session_key": key})
+			return
+		}
+		delivered := providers.Message{Role: "assistant", Content: content}
+		if err := agent.Sessions.AddFullMessage(ctx, key, delivered); err != nil {
+			warnSessionStoreError(key, "record delivered message", err)
+			return
+		}
+		if al.contextManager != nil {
+			if err := al.contextManager.Ingest(ctx, &IngestRequest{SessionKey: key, Message: delivered}); err != nil {
+				logger.WarnCF("agent", "Context manager ingest failed", map[string]any{
+					"session_key": key,
+					"error":       err.Error(),
+				})
+			}
+		}
+		return
+	}
+}
+
 // PublishResponseIfNeeded publishes a response unless the message tool already
 // delivered to the same chat during this round. It is the default path for
 // non-interactive turns (cron, CLI) where a synchronous tool result may be the
-// only delivery.
+// only delivery. A published response is also recorded in the destination
+// chat's history (see RecordDelivered), since these turns run in their own
+// session.
 func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatID, sessionKey, response string) {
-	al.publishResponseIfNeeded(
+	published := al.publishResponseIfNeeded(
 		ctx,
 		nil,
 		channel,
@@ -100,6 +167,9 @@ func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatI
 		al.latestAssistantUsage(ctx, sessionKey, response),
 		publishResponseOptions{},
 	)
+	if published {
+		al.RecordDelivered(ctx, sessionKey, channel, chatID, response)
+	}
 }
 
 // PublishResponseForInbound publishes the terminal reply of an interactive
