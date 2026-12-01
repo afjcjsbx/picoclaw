@@ -132,7 +132,7 @@ func TestSecurityConfigWithAPIKeysArray(t *testing.T) {
 		// Create config with APIKeys array
 		configPath := filepath.Join(tmpDir, "config.json")
 		configContent := `{
-  "version": 1,
+  "version": 3,
   "model_list": [
     {
       "model_name": "multi-key-model",
@@ -210,7 +210,7 @@ func TestAllSecurityKeysAccessible(t *testing.T) {
 		// Create config.json without sensitive values (they'll be in .security.yml)
 		configPath := filepath.Join(tmpDir, "config.json")
 		configContent := `{
-  "version": 1,
+  "version": 3,
   "model_list": [
     {
       "model_name": "test-model-1",
@@ -507,7 +507,7 @@ skills:
 
 		configPath := filepath.Join(tmpDir, "config.json")
 		configContent := `{
-  "version": 1,
+  "version": 3,
   "tools": {
     "skills": {
       "registries": {
@@ -549,7 +549,7 @@ skills:
 
 		configPath := filepath.Join(tmpDir, "config.json")
 		configContent := `{
-  "version": 1,
+  "version": 3,
   "tools": {
     "skills": {
       "registries": {
@@ -591,7 +591,7 @@ skills:
 
 		configPath := filepath.Join(tmpDir, "config.json")
 		configContent := `{
-  "version": 1,
+  "version": 3,
   "tools": {
     "skills": {
       "registries": {
@@ -627,7 +627,7 @@ skills:
 
 		configPath := filepath.Join(tmpDir, "config.json")
 		configContent := `{
-  "version": 1,
+  "version": 3,
   "tools": {
     "skills": {
       "registries": {
