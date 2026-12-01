@@ -7,7 +7,7 @@ Media tools move images, files, and generated audio between the workspace and th
 
 | Tool | What it does | Switch (default) |
 |------|--------------|------------------|
-| `load_image` | Load a local image into the model context (vision) | `tools.load_image.enabled` (`true`) |
+| `load_image` | Load a local image file or http(s) image URL into the model context (vision) | `tools.load_image.enabled` (`true`) |
 | `send_file` | Send a local file to the current chat | `tools.send_file.enabled` (`true`) |
 | `send_tts` | Synthesize speech and send it as an audio file | `tools.send_tts.enabled` (`false`) |
 | `image_generate` | Generate an image and send it to the chat | `tools.image_generate.enabled` (`false`) |
@@ -16,11 +16,13 @@ Media tools move images, files, and generated audio between the workspace and th
 
 ## `load_image`
 
-Adds a local image to the conversation so vision-capable models can see it. Supported formats: JPEG, PNG, GIF, WebP, and BMP; the agent is expected to analyze the image in its next response.
+Adds a local image (or an image fetched from an http(s) URL) to the conversation so vision-capable models can see it. Supported formats: JPEG, PNG, GIF, WebP, and BMP; the agent is expected to analyze the image in its next response.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
-| `path` | string | yes | Path to the local image file. Relative paths resolve from the workspace |
+| `path` | string | yes | Path to the local image file (relative paths resolve from the workspace) or an `http(s)` URL |
+
+URL loads stream straight into a `0600` file in the media dir (capped at `max_media_size`, 30 s timeout; only a 512-byte sniff buffer is held in memory) and the file is removed with the session's media scope. A response that is not an image, exceeds the cap, or returns a non-200 status leaves nothing on disk. Loopback, private, link-local, and CGNAT targets are refused (checked at dial time on every resolved address), at most 3 redirects are followed with each hop re-checked, and the type is sniffed from the bytes, not the `Content-Type` header.
 
 Oversized images are downscaled before they reach the model: `agents.defaults.vision_max_image_dimension` (default `1568` px longest edge) and `agents.defaults.vision_jpeg_quality` (default `85`) control the resize.
 
