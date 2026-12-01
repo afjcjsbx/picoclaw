@@ -615,7 +615,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 				opts.Dispatch.SessionAliases,
 			)
 			before, _ := al.currentContextUsage(agent, opts.SessionKey)
-			outcome := &CompactOutcome{}
+			outcome := &commands.CompactOutcome{}
 			defer func() {
 				state := channels.CompactionStateIdle
 				if outcome.Compacted {
@@ -644,17 +644,17 @@ func (al *AgentLoop) buildCommandsRuntime(
 			}
 			if errors.Is(err, ErrNothingToCompact) {
 				if outcome.Reason == "" {
-					outcome.Reason = CompactReasonNoCandidates
+					outcome.Reason = commands.CompactReasonNoCandidates
 				}
-				return commandCompactOutcome(outcome), nil
+				return *outcome, nil
 			}
 			if err != nil {
 				return commands.CompactOutcome{}, err
 			}
 			if outcome.Reason == "" {
-				outcome.Reason = CompactReasonCompacted
+				outcome.Reason = commands.CompactReasonCompacted
 			}
-			return commandCompactOutcome(outcome), nil
+			return *outcome, nil
 		}
 
 		rt.GetContextStats = func() *commands.ContextStats {
@@ -721,21 +721,6 @@ func (al *AgentLoop) setPendingSkills(sessionKey string, skillNames []string) {
 	}
 
 	al.pendingSkills.Store(sessionKey, filtered)
-}
-
-func commandCompactOutcome(outcome *CompactOutcome) commands.CompactOutcome {
-	if outcome == nil {
-		return commands.CompactOutcome{}
-	}
-	return commands.CompactOutcome{
-		Compacted:          outcome.Compacted,
-		Reason:             commands.CompactReason(outcome.Reason),
-		TokensBefore:       outcome.TokensBefore,
-		TokensAfter:        outcome.TokensAfter,
-		Target:             outcome.Target,
-		LeafSummaries:      outcome.LeafSummaries,
-		CondensedSummaries: outcome.CondensedSummaries,
-	}
 }
 
 func (al *AgentLoop) takePendingSkills(sessionKey string) []string {

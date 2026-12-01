@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/memory"
@@ -1576,7 +1577,7 @@ func TestSeahorseCompact_Manual(t *testing.T) {
 	)
 	defer closeRuntimeEvents()
 
-	emptyOutcome := &CompactOutcome{}
+	emptyOutcome := &commands.CompactOutcome{}
 	err = mgr.Compact(ctx, &CompactRequest{
 		SessionKey: "manual-test",
 		Reason:     ContextCompressReasonManual,
@@ -1585,8 +1586,8 @@ func TestSeahorseCompact_Manual(t *testing.T) {
 	if !errors.Is(err, ErrNothingToCompact) {
 		t.Fatalf("empty session: err = %v, want ErrNothingToCompact", err)
 	}
-	if emptyOutcome.Reason != CompactReasonTooShort {
-		t.Fatalf("empty session reason = %q, want %q", emptyOutcome.Reason, CompactReasonTooShort)
+	if emptyOutcome.Reason != commands.CompactReasonTooShort {
+		t.Fatalf("empty session reason = %q, want %q", emptyOutcome.Reason, commands.CompactReasonTooShort)
 	}
 
 	for i := 0; i < 40; i++ {
@@ -1599,7 +1600,7 @@ func TestSeahorseCompact_Manual(t *testing.T) {
 		}
 	}
 
-	outcome := &CompactOutcome{}
+	outcome := &commands.CompactOutcome{}
 	err = mgr.Compact(ctx, &CompactRequest{
 		SessionKey:   "manual-test",
 		Reason:       ContextCompressReasonManual,
@@ -1609,7 +1610,7 @@ func TestSeahorseCompact_Manual(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compact manual: %v", err)
 	}
-	if !outcome.Compacted || outcome.Reason != CompactReasonCompacted {
+	if !outcome.Compacted || outcome.Reason != commands.CompactReasonCompacted {
 		t.Fatalf("manual outcome = %+v, want compacted", outcome)
 	}
 	if outcome.LeafSummaries+outcome.CondensedSummaries == 0 {
@@ -1641,7 +1642,7 @@ func TestSeahorseCompact_Manual(t *testing.T) {
 			Message:    protocoltypes.Message{Role: "user", Content: fmt.Sprintf("short %d", i)},
 		})
 	}
-	belowOutcome := &CompactOutcome{}
+	belowOutcome := &commands.CompactOutcome{}
 	err = mgr.Compact(ctx, &CompactRequest{
 		SessionKey: belowSession,
 		Reason:     ContextCompressReasonManual,
@@ -1651,8 +1652,8 @@ func TestSeahorseCompact_Manual(t *testing.T) {
 	if !errors.Is(err, ErrNothingToCompact) {
 		t.Fatalf("below target: err = %v, want ErrNothingToCompact", err)
 	}
-	if belowOutcome.Reason != CompactReasonBelowTarget {
-		t.Fatalf("below target reason = %q, want %q", belowOutcome.Reason, CompactReasonBelowTarget)
+	if belowOutcome.Reason != commands.CompactReasonBelowTarget {
+		t.Fatalf("below target reason = %q, want %q", belowOutcome.Reason, commands.CompactReasonBelowTarget)
 	}
 	if belowOutcome.Target != 100000 {
 		t.Fatalf("below target target = %d, want 100000", belowOutcome.Target)
@@ -1671,7 +1672,7 @@ func TestSeahorseCompact_Manual(t *testing.T) {
 			})
 		}
 	}
-	forceOutcome := &CompactOutcome{}
+	forceOutcome := &commands.CompactOutcome{}
 	err = mgr.Compact(ctx, &CompactRequest{
 		SessionKey: forceSession,
 		Reason:     ContextCompressReasonManual,
@@ -1682,7 +1683,7 @@ func TestSeahorseCompact_Manual(t *testing.T) {
 	if err != nil {
 		t.Fatalf("forced compact: %v", err)
 	}
-	if !forceOutcome.Compacted || forceOutcome.Reason != CompactReasonCompacted {
+	if !forceOutcome.Compacted || forceOutcome.Reason != commands.CompactReasonCompacted {
 		t.Fatalf("forced outcome = %+v, want compacted", forceOutcome)
 	}
 	if forceOutcome.LeafSummaries+forceOutcome.CondensedSummaries == 0 {
