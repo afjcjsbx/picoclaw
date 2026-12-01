@@ -316,6 +316,8 @@ LLM 不会加载所有工具，而是获得一个轻量级搜索工具（使用 
 | `env_file` | string | 否       | stdio 进程的环境文件路径           |
 | `url`      | string | sse/http | `sse`/`http` 传输的端点 URL        |
 | `headers`  | object | 否       | `sse`/`http` 传输的 HTTP 头        |
+| `allow_tools` | array | 否 | 非空时，仅注册此服务器列出的原始工具名（不区分大小写）；其余工具一律忽略。为空表示允许全部。 |
+| `exclude_tools` | array | 否 | 不注册此服务器列出的原始工具名（不区分大小写）。在 `allow_tools` 之后应用，因此同名时排除优先生效。 |
 
 ### 传输行为
 

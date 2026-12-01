@@ -71,6 +71,14 @@ const mcpConfigSchemaJSON = `{
                   },
                   "env_file": { "type": "string" },
                   "inherit_env": { "type": "boolean" },
+                  "allow_tools": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  },
+                  "exclude_tools": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  },
                   "supports_parallel_tool_calls": { "type": "boolean" },
                   "type": {
                     "type": "string",

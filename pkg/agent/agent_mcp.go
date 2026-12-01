@@ -9,6 +9,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -180,15 +181,17 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 		agentCount := len(agentIDs)
 
 		for serverName, conn := range servers {
-			uniqueTools += len(conn.Tools)
-
 			// Determine whether this server's tools should be deferred (hidden).
 			// Per-server "deferred" field takes precedence over the global Discovery.Enabled.
 			serverCfg := mcpCfg.Servers[serverName]
+			// Apply the server's allow_tools/exclude_tools filters before any
+			// registration so filtered-out tools never reach an agent.
+			serverTools := filterMCPToolsByConfig(conn.Tools, serverCfg)
+			uniqueTools += len(serverTools)
 			registerAsHidden := serverCfg.EffectiveDeferred(al.cfg.Tools.MCP.Discovery.Enabled)
 			registeredToolsByAgent := make(map[string]map[string]struct{}, len(agentIDs))
 
-			for _, tool := range conn.Tools {
+			for _, tool := range serverTools {
 				for _, agentID := range agentIDs {
 					agent, ok := al.registry.GetAgent(agentID)
 					if !ok {
@@ -380,6 +383,38 @@ func toolRegistryIncludes(registry *tools.ToolRegistry, name string) bool {
 		return false
 	}
 	return registry.HasRegistered(name)
+}
+
+// filterMCPToolsByConfig applies a server's allow_tools/exclude_tools filters
+// to its discovered tools. allow_tools, when non-empty, keeps only the listed
+// raw MCP tool names; exclude_tools then removes any matching survivors, so an
+// exclude always wins over an allow on the same name. Matching is
+// case-insensitive on the raw tool name as exposed by the server (not the
+// mcp_<server>_<tool> runtime name). When neither filter is set the input is
+// returned unchanged.
+func filterMCPToolsByConfig(tools []*sdkmcp.Tool, cfg config.MCPServerConfig) []*sdkmcp.Tool {
+	allow := config.FilteredToolNameSet(cfg.AllowTools)
+	exclude := config.FilteredToolNameSet(cfg.ExcludeTools)
+	if len(allow) == 0 && len(exclude) == 0 {
+		return tools
+	}
+	filtered := make([]*sdkmcp.Tool, 0, len(tools))
+	for _, tool := range tools {
+		if tool == nil {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(tool.Name))
+		if len(allow) > 0 {
+			if _, ok := allow[name]; !ok {
+				continue
+			}
+		}
+		if _, ok := exclude[name]; ok {
+			continue
+		}
+		filtered = append(filtered, tool)
+	}
+	return filtered
 }
 
 func filterMCPConfigServers(
