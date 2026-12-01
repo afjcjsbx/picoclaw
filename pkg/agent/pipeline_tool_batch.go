@@ -88,8 +88,8 @@ type toolBatch struct {
 	loopFailure bool // the loop is a tool failing, not an identical call repeated
 }
 
-func (b *toolBatch) recordLoopCall(toolName string, toolArgs map[string]any, failed bool) bool {
-	status, count := b.ts.recordToolCall(toolName, toolArgs)
+func (b *toolBatch) recordLoopCall(toolName string, toolArgs map[string]any, result string, failed bool) bool {
+	status, count := b.ts.recordToolCall(toolName, toolArgs, result)
 	failure := false
 	if fStatus, fCount := b.ts.recordToolFailure(toolName, failed); fStatus > status {
 		status, count, failure = fStatus, fCount, true
@@ -733,7 +733,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 	)
 
 	b.appendToolMessage(toolResultMsg, true)
-	return b.recordLoopCall(toolName, toolArgs, hookResult.IsError)
+	return b.recordLoopCall(toolName, toolArgs, contentForLLM, hookResult.IsError)
 }
 
 // finishRun completes an executed call: AfterTool hook, media and user
@@ -869,7 +869,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 		inferSkillNamesFromToolCall(ts, toolName, toolArgs),
 	)
 	b.appendToolMessage(toolResultMsg, true)
-	return toolStepContinue, b.recordLoopCall(pc.name, pc.loopArgs, toolResult.IsError)
+	return toolStepContinue, b.recordLoopCall(pc.name, pc.loopArgs, contentForLLM, toolResult.IsError)
 }
 
 // planToolBatch splits the calls of one LLM response into execution segments.

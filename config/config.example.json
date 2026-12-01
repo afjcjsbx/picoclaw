@@ -59,7 +59,8 @@
         "failure_repeat_threshold": 3,
         "failure_critical_threshold": 8,
         "max_web_searches": 50,
-        "max_subagents": 50
+        "max_subagents": 50,
+        "exempt_tools": []
       }
     }
   },

@@ -628,7 +628,7 @@ const (
 )
 
 // LoopDetectionConfig controls detection of consecutive identical tool calls
-// and of one tool failing over and over, whatever its arguments. It also caps
+// (same arguments and same result) and of one tool failing over and over, whatever its arguments. It also caps
 // the web searches and subagent spawns of a single turn (0 disables a cap).
 // It is disabled by default to preserve the existing tool-loop behavior.
 type LoopDetectionConfig struct {
@@ -640,6 +640,9 @@ type LoopDetectionConfig struct {
 	FailureCriticalThreshold int  `json:"failure_critical_threshold" env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_FAILURE_CRITICAL_THRESHOLD"`
 	MaxWebSearches           int  `json:"max_web_searches"           env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_MAX_WEB_SEARCHES"`
 	MaxSubagents             int  `json:"max_subagents"              env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_MAX_SUBAGENTS"`
+	// ExemptTools lists extra tools that legitimately repeat an identical call
+	// (pollers); they add to the built-in spawn_status and *_poll exemptions.
+	ExemptTools []string `json:"exempt_tools,omitempty"`
 }
 
 // ValidateBudgetWarningRatio checks the budget warning ratios

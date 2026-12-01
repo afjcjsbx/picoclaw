@@ -5,7 +5,15 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/maphash"
+	"slices"
+	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/config"
 )
+
+// resultSeed keys the cheap hash of tool results; the history never outlives the process.
+var resultSeed = maphash.MakeSeed()
 
 type loopStatus uint8
 
@@ -95,13 +103,25 @@ func (ts *turnState) recordToolFailure(toolName string, failed bool) (loopStatus
 	}
 }
 
+// loopExempt reports whether a tool may repeat an identical call: pollers
+// (spawn_status, anything ending in _poll, plus exempt_tools) wait on a state
+// that has not changed yet, which is not a loop.
+func loopExempt(cfg config.LoopDetectionConfig, toolName string) bool {
+	return toolName == "spawn_status" || strings.HasSuffix(toolName, "_poll") ||
+		slices.Contains(cfg.ExemptTools, toolName)
+}
+
 // recordToolCall adds a call to the bounded history and reports a transition.
+// A call is the tool, its arguments and its result: repeating it for a new
+// result (re-reading a file after an edit) is progress, not a loop.
 // Warning is emitted once, when the repeat threshold is first reached.
-func (ts *turnState) recordToolCall(toolName string, args map[string]any) (loopStatus, int) {
+// ponytail: output that embeds a timestamp or duration never repeats, so such a
+// call is only caught by recordToolFailure; normalize the result if that bites.
+func (ts *turnState) recordToolCall(toolName string, args map[string]any, result string) (loopStatus, int) {
 	if ts == nil || !ts.loopDetectionConfig.Enabled {
 		return loopStatusNone, 0
 	}
-	if toolName == "spawn_status" {
+	if loopExempt(ts.loopDetectionConfig, toolName) {
 		// Polling the same task can return a new status without changing arguments.
 		ts.loopDetectionHistory = ts.loopDetectionHistory[:0]
 		ts.loopDetectionNext = 0
@@ -109,7 +129,7 @@ func (ts *turnState) recordToolCall(toolName string, args map[string]any) (loopS
 	}
 
 	cfg := ts.loopDetectionConfig.Normalized()
-	h := hashToolCall(toolName, args)
+	h := hashToolCall(toolName, args) ^ maphash.String(resultSeed, result)
 	if len(ts.loopDetectionHistory) < cfg.WindowSize {
 		ts.loopDetectionHistory = append(ts.loopDetectionHistory, h)
 		if len(ts.loopDetectionHistory) == cfg.WindowSize {
