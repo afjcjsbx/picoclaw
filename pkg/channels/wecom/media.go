@@ -21,6 +21,7 @@ import (
 	"github.com/h2non/filetype"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	mediashared "github.com/sipeed/picoclaw/pkg/channels/mediashared"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
@@ -172,20 +173,12 @@ func isGenericWeComContentType(value string) bool {
 	}
 }
 
-func sanitizeWeComFilename(name string) string {
-	name = filepath.Base(strings.TrimSpace(name))
-	if name == "." || name == "/" || name == "" {
-		return ""
-	}
-	return name
-}
-
 func candidateWeComFilename(resourceURL, contentDisposition, fallbackName string) string {
 	if _, params, err := mime.ParseMediaType(contentDisposition); err == nil {
-		if name := sanitizeWeComFilename(params["filename"]); name != "" {
+		if name := mediashared.SanitizeFilename(params["filename"]); name != "" {
 			return name
 		}
-		if name := sanitizeWeComFilename(params["filename*"]); name != "" {
+		if name := mediashared.SanitizeFilename(params["filename*"]); name != "" {
 			return name
 		}
 	}
@@ -193,16 +186,16 @@ func candidateWeComFilename(resourceURL, contentDisposition, fallbackName string
 	if parsed, err := url.Parse(resourceURL); err == nil {
 		query := parsed.Query()
 		for _, key := range []string{"filename", "file_name", "name"} {
-			if name := sanitizeWeComFilename(query.Get(key)); name != "" {
+			if name := mediashared.SanitizeFilename(query.Get(key)); name != "" {
 				return name
 			}
 		}
-		if name := sanitizeWeComFilename(parsed.Path); name != "" {
+		if name := mediashared.SanitizeFilename(parsed.Path); name != "" {
 			return name
 		}
 	}
 
-	return sanitizeWeComFilename(fallbackName)
+	return mediashared.SanitizeFilename(fallbackName)
 }
 
 func detectWeComFiletype(data []byte) (string, string) {
@@ -324,27 +317,14 @@ func (c *WeComChannel) storeRemoteMedia(
 		resourceURL,
 		resp.Header.Get("Content-Disposition"),
 	)
-	ext := filepath.Ext(filename)
-	if ext == "" {
-		ext = inferMediaExt(contentType, fallbackExt)
+	if ext := filepath.Ext(filename); ext == "" {
+		if fallback := inferMediaExt(contentType, fallbackExt); fallback != "" {
+			filename += fallback
+		}
 	}
-	mediaDir := filepath.Join(os.TempDir(), "picoclaw_media")
-	if mkdirErr := os.MkdirAll(mediaDir, 0o700); mkdirErr != nil {
-		return "", fmt.Errorf("mkdir media dir: %w", mkdirErr)
-	}
-	tmpFile, err := os.CreateTemp(mediaDir, msgID+"-*"+ext)
+	tmpPath, err := mediashared.WriteTempFile(msgID, filename, data)
 	if err != nil {
-		return "", fmt.Errorf("create temp file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	if _, writeErr := tmpFile.Write(data); writeErr != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("write temp file: %w", writeErr)
-	}
-	if closeErr := tmpFile.Close(); closeErr != nil {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("close temp file: %w", closeErr)
+		return "", fmt.Errorf("write temp file: %w", err)
 	}
 
 	ref, err := store.Store(tmpPath, media.MediaMeta{
@@ -360,192 +340,28 @@ func (c *WeComChannel) storeRemoteMedia(
 	return ref, nil
 }
 
-func detectLocalWeComContentType(localPath, hint string) string {
-	contentType := normalizeWeComContentType(hint)
-	if !isGenericWeComContentType(contentType) {
-		return contentType
-	}
-
-	if kind, err := filetype.MatchFile(localPath); err == nil && kind != filetype.Unknown {
-		return normalizeWeComContentType(kind.MIME.Value)
-	}
-
-	if ext := strings.ToLower(filepath.Ext(localPath)); ext != "" {
-		if byExt := normalizeWeComContentType(mime.TypeByExtension(ext)); byExt != "" {
-			return byExt
-		}
-	}
-
-	file, err := os.Open(localPath)
-	if err != nil {
-		return contentType
-	}
-	defer file.Close()
-
-	buf := make([]byte, 512)
-	n, err := file.Read(buf)
-	if err != nil && err != io.EOF {
-		return contentType
-	}
-	if n == 0 {
-		return contentType
-	}
-	return normalizeWeComContentType(http.DetectContentType(buf[:n]))
-}
-
-func writeWeComTempFile(prefix, filename string, data []byte) (string, error) {
-	mediaDir := filepath.Join(os.TempDir(), "picoclaw_media")
-	if err := os.MkdirAll(mediaDir, 0o700); err != nil {
-		return "", fmt.Errorf("mkdir media dir: %w", err)
-	}
-
-	ext := strings.ToLower(filepath.Ext(filename))
-	tmpFile, err := os.CreateTemp(mediaDir, prefix+"-*"+ext)
-	if err != nil {
-		return "", fmt.Errorf("create temp file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("close temp file: %w", err)
-	}
-	return tmpPath, nil
-}
-
 func (c *WeComChannel) downloadRemoteMediaToTemp(
 	ctx context.Context,
 	resourceURL, fallbackName string,
 ) (string, string, string, error) {
-	if err := utils.ValidateSafeHTTPURL(resourceURL, nil, nil); err != nil {
-		return "", "", "", fmt.Errorf("download media: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, resourceURL, nil)
-	if err != nil {
-		return "", "", "", fmt.Errorf("create request: %w", err)
-	}
-
-	resp, err := c.mediaClient.Do(req)
-	if err != nil {
-		return "", "", "", fmt.Errorf("download media: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return "", "", "", fmt.Errorf("download media returned HTTP %d: %s", resp.StatusCode, string(body))
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, wecomOutboundMediaMaxBytes+1))
-	if err != nil {
-		return "", "", "", fmt.Errorf("read media: %w", err)
-	}
-	if len(data) > wecomOutboundMediaMaxBytes {
-		return "", "", "", fmt.Errorf("media too large")
-	}
-
-	filename, contentType := detectWeComMediaMetadata(
-		data,
-		fallbackName,
-		resp.Header.Get("Content-Type"),
-		resourceURL,
-		resp.Header.Get("Content-Disposition"),
+	return mediashared.DownloadToTemp(
+		ctx, c.mediaClient, wecomOutboundMediaMaxBytes, "wecom-outbound", resourceURL, fallbackName,
+		func(data []byte, name, ct, resURL, disp string) (string, string) {
+			return detectWeComMediaMetadata(data, name, ct, resURL, disp)
+		},
 	)
-	tmpPath, err := writeWeComTempFile("wecom-outbound", filename, data)
-	if err != nil {
-		return "", "", "", err
-	}
-	return tmpPath, filename, contentType, nil
 }
 
 func (c *WeComChannel) resolveOutboundPart(
 	ctx context.Context,
 	part bus.MediaPart,
 ) (string, string, string, func(), error) {
-	cleanup := func() {}
-	filename := sanitizeWeComFilename(part.Filename)
-	contentType := normalizeWeComContentType(part.ContentType)
-	ref := strings.TrimSpace(part.Ref)
-
-	switch {
-	case ref == "":
-		return "", filename, contentType, cleanup, nil
-
-	case strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://"):
-		localPath, name, ct, err := c.downloadRemoteMediaToTemp(ctx, ref, filename)
-		if err != nil {
-			return "", "", "", cleanup, err
-		}
-		return localPath, name, ct, func() { _ = os.Remove(localPath) }, nil
-
-	case strings.HasPrefix(ref, "media://"):
-		store := c.GetMediaStore()
-		if store == nil {
-			return "", "", "", cleanup, fmt.Errorf("no media store available")
-		}
-
-		localPath, meta, err := store.ResolveWithMeta(ref)
-		if err != nil {
-			return "", "", "", cleanup, err
-		}
-		if filename == "" {
-			filename = sanitizeWeComFilename(meta.Filename)
-		}
-		if contentType == "" {
-			contentType = normalizeWeComContentType(meta.ContentType)
-		}
-		if strings.HasPrefix(localPath, "http://") || strings.HasPrefix(localPath, "https://") {
-			tmpPath, name, ct, err := c.downloadRemoteMediaToTemp(ctx, localPath, filename)
-			if err != nil {
-				return "", "", "", cleanup, err
-			}
-			return tmpPath, name, ct, func() { _ = os.Remove(tmpPath) }, nil
-		}
-		if _, err := os.Stat(localPath); err != nil {
-			return "", "", "", cleanup, err
-		}
-		if filename == "" {
-			filename = sanitizeWeComFilename(filepath.Base(localPath))
-		}
-		if contentType == "" {
-			contentType = detectLocalWeComContentType(localPath, "")
-		}
-		return localPath, filename, contentType, cleanup, nil
-
-	case strings.HasPrefix(ref, "file://"):
-		u, err := url.Parse(ref)
-		if err != nil {
-			return "", "", "", cleanup, err
-		}
-		localPath := u.Path
-		if _, err := os.Stat(localPath); err != nil {
-			return "", "", "", cleanup, err
-		}
-		if filename == "" {
-			filename = sanitizeWeComFilename(filepath.Base(localPath))
-		}
-		if contentType == "" {
-			contentType = detectLocalWeComContentType(localPath, "")
-		}
-		return localPath, filename, contentType, cleanup, nil
-
-	default:
-		if _, err := os.Stat(ref); err != nil {
-			return "", "", "", cleanup, err
-		}
-		if filename == "" {
-			filename = sanitizeWeComFilename(filepath.Base(ref))
-		}
-		if contentType == "" {
-			contentType = detectLocalWeComContentType(ref, "")
-		}
-		return ref, filename, contentType, cleanup, nil
-	}
+	return mediashared.ResolveOutboundPart(
+		ctx, part, c.GetMediaStore(),
+		mediashared.SanitizeFilename,
+		c.downloadRemoteMediaToTemp,
+		mediashared.DetectLocalContentType,
+	)
 }
 
 func canWeComSendImage(contentType, ext string, size int64) bool {
@@ -629,9 +445,9 @@ func trimWeComBytes(value string, limit int) string {
 }
 
 func ensureWeComOutboundFilename(filename, localPath, contentType string) string {
-	filename = sanitizeWeComFilename(filename)
+	filename = mediashared.SanitizeFilename(filename)
 	if filename == "" {
-		filename = sanitizeWeComFilename(filepath.Base(localPath))
+		filename = mediashared.SanitizeFilename(filepath.Base(localPath))
 	}
 	if filename == "" {
 		filename = "media"
@@ -681,7 +497,7 @@ func (c *WeComChannel) uploadOutboundMedia(
 ) (*wecomOutboundMedia, error) {
 	_ = ctx
 
-	contentType = detectLocalWeComContentType(localPath, contentType)
+	contentType = mediashared.DetectLocalContentType(localPath, contentType)
 	filename = ensureWeComOutboundFilename(filename, localPath, contentType)
 
 	data, err := os.ReadFile(localPath)
