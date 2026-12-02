@@ -110,12 +110,12 @@ type Manager struct {
 	httpServer                *http.Server
 	httpListeners             []net.Listener
 	mu                        sync.RWMutex
-	placeholders              sync.Map          // "channel:chatID" → placeholderID (string)
-	typingStops               sync.Map          // "channel:chatID" → func()
-	reactionUndos             sync.Map          // "channel:chatID" → reactionEntry
-	streamActive              sync.Map          // streamSuppressionKey → true (set when streamer.Finalize sent the message)
-	streamAuxiliaryTombstones sync.Map          // streamSuppressionKey → time.Time (drops late auxiliary messages after stream final)
-	channelHashes             map[string]string // channel name → config hash
+	placeholders              sync.Map              // "channel:chatID" → placeholderID (string)
+	typingStops               sync.Map              // "channel:chatID" → func()
+	reactionUndos             sync.Map              // "channel:chatID" → reactionEntry
+	streamActive              sync.Map              // streamSuppressionKey → true (set when streamer.Finalize sent the message)
+	streamAuxiliaryTombstones sync.Map              // streamSuppressionKey → time.Time (drops late auxiliary messages after stream final)
+	channelConfigs            config.ChannelsConfig // channel name → last-seen config
 }
 
 type mediaStoreSetter interface {
@@ -630,11 +630,11 @@ func NewManager(
 	opts ...ManagerOption,
 ) (*Manager, error) {
 	m := &Manager{
-		channels:      make(map[string]Channel),
-		workers:       make(map[string]*channelWorker),
-		bus:           messageBus,
-		mediaStore:    store,
-		channelHashes: make(map[string]string),
+		channels:       make(map[string]Channel),
+		workers:        make(map[string]*channelWorker),
+		bus:            messageBus,
+		mediaStore:     store,
+		channelConfigs: make(config.ChannelsConfig),
 	}
 	m.config.Store(cfg)
 	for _, opt := range opts {
@@ -650,8 +650,8 @@ func NewManager(
 		return nil, err
 	}
 
-	// Store initial config hashes for all channels
-	m.channelHashes = toChannelHashes(cfg)
+	// Snapshot initial channel configs for change detection on Reload.
+	m.channelConfigs = cfg.Channels
 
 	return m, nil
 }
@@ -1989,8 +1989,7 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 	// Update config early: initChannel uses m.config via factory(m.config, m.bus).
 	m.config.Store(cfg)
 
-	list := toChannelHashes(cfg)
-	added, removed := compareChannels(m.channelHashes, list)
+	added, removed := compareChannelConfigs(m.channelConfigs, cfg.Channels)
 
 	// Build the config for the added channels before stopping anything: a
 	// failure here must leave the running channels untouched, because the
@@ -2100,8 +2099,8 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 		})
 	}
 
-	// Commit hashes only on full success.
-	m.channelHashes = list
+	// Commit config snapshot only on full success.
+	m.channelConfigs = cfg.Channels
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
