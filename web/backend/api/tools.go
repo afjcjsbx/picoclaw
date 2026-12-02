@@ -165,6 +165,12 @@ var toolCatalog = []toolCatalogEntry{
 		ConfigKey:   "load_image",
 	},
 	{
+		Name:        "load_video",
+		Description: "Analyze a video from a URL or local file with a video-capable model.",
+		Category:    "media",
+		ConfigKey:   "load_video",
+	},
+	{
 		Name:        "send_tts",
 		Description: "Synthesize a spoken audio reply and send it to the active chat.",
 		Category:    "media",
@@ -472,6 +478,8 @@ func applyToolState(cfg *config.Config, toolName string, enabled bool) error {
 		cfg.Tools.SendFile.Enabled = enabled
 	case "load_image":
 		cfg.Tools.LoadImage.Enabled = enabled
+	case "load_video":
+		cfg.Tools.LoadVideo.Enabled = enabled
 	case "send_tts":
 		cfg.Tools.SendTTS.Enabled = enabled
 	case "image_generate":

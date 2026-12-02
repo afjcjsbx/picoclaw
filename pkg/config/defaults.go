@@ -507,6 +507,14 @@ func DefaultConfig() *Config {
 			LoadImage: ToolConfig{
 				Enabled: true,
 			},
+			LoadVideo: LoadVideoToolConfig{
+				ToolConfig:     ToolConfig{Enabled: false}, // needs a video-capable model
+				TimeoutSeconds: DefaultLoadVideoTimeoutSeconds,
+				Temperature: func() *float64 {
+					v := DefaultLoadVideoTemperature
+					return &v
+				}(),
+			},
 			Message: MessageToolsConfig{
 				ToolConfig: ToolConfig{
 					Enabled: true,

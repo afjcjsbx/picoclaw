@@ -14,7 +14,7 @@ PicoClaw registers its tools dynamically at runtime. Each one can be enabled or 
 | Command execution | `exec` | [Exec tool](exec.md) |
 | Scheduling | `cron` | [Cron tool](cron.md), [Scheduled tasks and cron jobs](../reference/cron.md) |
 | Messaging | `message`, `reaction` | [Messaging tools](messaging.md) |
-| Media | `load_image`, `send_file`, `send_tts`, `image_generate` | [Media tools](media.md), [Image generation](image-generation.md) |
+| Media | `load_image`, `load_video`, `send_file`, `send_tts`, `image_generate` | [Media tools](media.md), [Image generation](image-generation.md) |
 | Subagents | `spawn`, `subagent`, `spawn_status`, `delegate` | [Subagent tools](subagents.md) |
 | Skills registry | `find_skills`, `install_skill` | [Skills tools](skills.md) |
 | MCP | `mcp_<server>_<tool>`, `tool_search_tool_bm25`, `tool_search_tool_regex` | [MCP tools](mcp.md) |

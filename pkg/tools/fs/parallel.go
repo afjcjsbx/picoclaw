@@ -59,6 +59,15 @@ func (t *LoadImageTool) ParallelSafety(args map[string]any) toolshared.ParallelS
 	return pathSafety(t.workspace, pathArg(args), false)
 }
 
+// ParallelSafety: a URL only writes a temp file of its own; a local path is read.
+func (t *LoadVideoTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
+	src, _ := args["video_url"].(string)
+	if isRemoteURL(src) {
+		return toolshared.ParallelSafety{Safe: true}
+	}
+	return pathSafety(t.workspace, localVideoPath(strings.TrimSpace(src)), false)
+}
+
 func (t *WriteFileTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
 	path := pathArg(args)
 	if path == "" {

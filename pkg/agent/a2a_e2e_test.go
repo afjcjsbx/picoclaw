@@ -26,9 +26,11 @@ import (
 // a2aProvider answers "turn=<n> msgs=<len>" so a test can see how much history
 // each call carried; a request containing "block" waits for its context.
 type a2aProvider struct {
-	mu       sync.Mutex
-	calls    int
-	canceled chan struct{}
+	mu        sync.Mutex
+	calls     int
+	canceled  chan struct{}
+	reached   chan struct{}
+	reachOnce sync.Once
 }
 
 func (p *a2aProvider) Chat(
@@ -39,6 +41,9 @@ func (p *a2aProvider) Chat(
 	_ map[string]any,
 ) (*providers.LLMResponse, error) {
 	if last := msgs[len(msgs)-1].Content; strings.Contains(last, "block") {
+		// Signal that the turn has reached the model before blocking, so the
+		// test can CancelTask without racing the turn's startup.
+		p.reachOnce.Do(func() { close(p.reached) })
 		<-ctx.Done()
 		close(p.canceled)
 		return nil, ctx.Err()
@@ -97,7 +102,7 @@ func TestA2AChannelThroughRealAgentLoop(t *testing.T) {
 	defer os.RemoveAll(ws)
 	cfg.Agents.Defaults.Workspace = ws
 	msgBus := bus.NewMessageBus()
-	prov := &a2aProvider{canceled: make(chan struct{})}
+	prov := &a2aProvider{canceled: make(chan struct{}), reached: make(chan struct{})}
 	al := NewAgentLoop(cfg, msgBus, prov)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -139,7 +144,15 @@ func TestA2AChannelThroughRealAgentLoop(t *testing.T) {
 	st, _ := a2aResult(t, out)
 	require.Equal(t, proto.StateWorking, st)
 	id := out["result"].(map[string]any)["task"].(map[string]any)["id"]
-	time.Sleep(200 * time.Millisecond) // let the turn reach the provider
+	// Wait until the turn has actually reached the model instead of sleeping a
+	// fixed interval: under load the turn may not have started within 200ms, in
+	// which case CancelTask would abort it before the model call and the cancel
+	// would never be observed.
+	select {
+	case <-prov.reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn never reached the provider")
+	}
 	st, _ = a2aResult(t, a2aRPC(t, url, "CancelTask", map[string]any{"id": id}))
 	assert.Equal(t, proto.StateCanceled, st)
 	select {

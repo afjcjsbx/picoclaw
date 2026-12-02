@@ -18,6 +18,7 @@ Every built-in tool is enabled or disabled individually through `tools.<key>.ena
 | `list_dir` | `tools.list_dir.enabled` | `true` | [Filesystem tools](../tools/filesystem.md) |
 | `search_files` | `tools.search_files.enabled` | `true` | [Filesystem tools](../tools/filesystem.md) |
 | `load_image` | `tools.load_image.enabled` | `true` | [Media tools](../tools/media.md) |
+| `load_video` | `tools.load_video.enabled` | `false` | Needs a video-capable model (`tools.load_video.model_name`); see [Media tools](../tools/media.md) |
 | `send_file` | `tools.send_file.enabled` | `true` | [Media tools](../tools/media.md) |
 | `send_tts` | `tools.send_tts.enabled` | `false` | Registered only when a TTS provider is configured; see [Media tools](../tools/media.md) |
 | `image_generate` | `tools.image_generate.enabled` | `false` | Needs an image model under `tools.image_generate.model_name`; see [Image generation](../tools/image-generation.md) |
