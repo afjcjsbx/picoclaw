@@ -46,9 +46,7 @@ type DiscordChannel struct {
 	config     *config.DiscordSettings
 	ctx        context.Context
 	cancel     context.CancelFunc
-	typingMu   sync.Mutex
-	typingStop map[string]chan struct{} // chatID → stop signal
-	botUserID  string                   // stored for mention checking
+	botUserID  string // stored for mention checking
 	bus        *bus.MessageBus
 	tts        tts.TTSProvider
 	playTTSFn  func(context.Context, *discordgo.VoiceConnection, string, uint64)
@@ -114,7 +112,6 @@ func NewDiscordChannel(
 		session:     session,
 		config:      cfg,
 		ctx:         context.Background(),
-		typingStop:  make(map[string]chan struct{}),
 		bus:         bus,
 		voiceSSRC:   make(map[string]map[uint32]string),
 	}
@@ -167,14 +164,6 @@ func (c *DiscordChannel) Start(ctx context.Context) error {
 func (c *DiscordChannel) Stop(ctx context.Context) error {
 	logger.InfoC("discord", "Stopping Discord bot")
 	c.SetRunning(false)
-
-	// Stop all typing goroutines before closing session
-	c.typingMu.Lock()
-	for chatID, stop := range c.typingStop {
-		close(stop)
-		delete(c.typingStop, chatID)
-	}
-	c.typingMu.Unlock()
 
 	// Cancel our context so typing goroutines using c.ctx.Done() exit
 	if c.cancel != nil {
@@ -693,57 +682,15 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 	c.HandleInboundContext(c.ctx, m.ChannelID, content, mediaPaths, inboundCtx, sender)
 }
 
-// startTyping starts a continuous typing indicator loop for the given chatID.
-// It stops any existing typing loop for that chatID before starting a new one.
-func (c *DiscordChannel) startTyping(chatID string) {
-	c.typingMu.Lock()
-	// Stop existing loop for this chatID if any
-	if stop, ok := c.typingStop[chatID]; ok {
-		close(stop)
-	}
-	stop := make(chan struct{})
-	c.typingStop[chatID] = stop
-	c.typingMu.Unlock()
-
-	go func() {
+// StartTyping implements channels.TypingCapable.
+// It starts a continuous typing indicator and returns an idempotent stop function.
+func (c *DiscordChannel) StartTyping(_ context.Context, chatID string) (func(), error) {
+	stop := channels.RunTyping(c.ctx, 8*time.Second, 5*time.Minute, func(_ context.Context) {
 		if err := c.session.ChannelTyping(chatID); err != nil {
 			logger.DebugCF("discord", "ChannelTyping error", map[string]any{"chatID": chatID, "err": err})
 		}
-		ticker := time.NewTicker(8 * time.Second)
-		defer ticker.Stop()
-		timeout := time.After(5 * time.Minute)
-		for {
-			select {
-			case <-stop:
-				return
-			case <-timeout:
-				return
-			case <-c.ctx.Done():
-				return
-			case <-ticker.C:
-				if err := c.session.ChannelTyping(chatID); err != nil {
-					logger.DebugCF("discord", "ChannelTyping error", map[string]any{"chatID": chatID, "err": err})
-				}
-			}
-		}
-	}()
-}
-
-// stopTyping stops the typing indicator loop for the given chatID.
-func (c *DiscordChannel) stopTyping(chatID string) {
-	c.typingMu.Lock()
-	defer c.typingMu.Unlock()
-	if stop, ok := c.typingStop[chatID]; ok {
-		close(stop)
-		delete(c.typingStop, chatID)
-	}
-}
-
-// StartTyping implements channels.TypingCapable.
-// It starts a continuous typing indicator and returns an idempotent stop function.
-func (c *DiscordChannel) StartTyping(ctx context.Context, chatID string) (func(), error) {
-	c.startTyping(chatID)
-	return func() { c.stopTyping(chatID) }, nil
+	})
+	return stop, nil
 }
 
 func (c *DiscordChannel) downloadAttachment(url, filename string) string {
@@ -992,9 +939,4 @@ func (c *DiscordChannel) playTTS(ctx context.Context, vc *discordgo.VoiceConnect
 
 		prefetch = nextPrefetch
 	}
-}
-
-// VoiceCapabilities returns the voice capabilities of the channel.
-func (c *DiscordChannel) VoiceCapabilities() channels.VoiceCapabilities {
-	return channels.VoiceCapabilities{ASR: true, TTS: true}
 }

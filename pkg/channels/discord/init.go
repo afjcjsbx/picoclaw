@@ -9,29 +9,15 @@ import (
 )
 
 func init() {
-	channels.RegisterFactory(
+	channels.RegisterSafeFactoryFull(
 		config.ChannelDiscord,
-		func(channelName, channelType string, cfg *config.Config, b *bus.MessageBus) (channels.Channel, error) {
-			bc := cfg.Channels[channelName]
-			decoded, err := bc.GetDecoded()
-			if err != nil {
-				return nil, err
-			}
-			c, ok := decoded.(*config.DiscordSettings)
-			if !ok {
-				return nil, channels.ErrSendFailed
-			}
-			ch, err := NewDiscordChannel(
-				bc,
-				c,
-				b,
-				WithCommandDefinitionsProvider(func() []commands.Definition {
-					return commands.MergeCustomCommandDefinitions(
-						commands.BuiltinDefinitions(),
-						commands.LoadCustomCommands(cfg.WorkspacePath()),
-					)
-				}),
-			)
+		func(cfg *config.Config, bc *config.Channel, c *config.DiscordSettings, b *bus.MessageBus) (*DiscordChannel, error) {
+			ch, err := NewDiscordChannel(bc, c, b, WithCommandDefinitionsProvider(func() []commands.Definition {
+				return commands.MergeCustomCommandDefinitions(
+					commands.BuiltinDefinitions(),
+					commands.LoadCustomCommands(cfg.WorkspacePath()),
+				)
+			}))
 			if err == nil {
 				ch.tts = tts.DetectTTS(cfg)
 			}

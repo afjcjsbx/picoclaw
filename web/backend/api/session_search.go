@@ -72,7 +72,6 @@ type sessionSearchCandidate struct {
 	id      string
 	key     string
 	path    string
-	legacy  bool
 	skip    int
 	updated time.Time
 }
@@ -261,12 +260,7 @@ func (h *Handler) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 				candidate := chunk[i]
 				scanner := newSessionSearchScanner(query, maxArgs, maxSessionSearchPerSession)
 
-				var scanErr error
-				if candidate.legacy {
-					scanErr = h.scanSessionFileLegacy(ctx, candidate.path, scanner)
-				} else {
-					scanErr = h.scanSessionFileJSONL(ctx, candidate.path, candidate.skip, scanner)
-				}
+				scanErr := h.scanSessionFileJSONL(ctx, candidate.path, candidate.skip, scanner)
 				if scanErr != nil {
 					return
 				}
@@ -347,25 +341,6 @@ func (h *Handler) sessionSearchCandidates(dir string) []sessionSearchCandidate {
 		}
 	}
 
-	if legacyRefs, err := h.findLegacyPicoSessions(dir); err == nil {
-		for _, ref := range legacyRefs {
-			if _, exists := seen[ref.ID]; exists {
-				continue
-			}
-			updated := time.Time{}
-			if info, statErr := os.Stat(ref.Path); statErr == nil {
-				updated = info.ModTime()
-			}
-			seen[ref.ID] = struct{}{}
-			candidates = append(candidates, sessionSearchCandidate{
-				id:      ref.ID,
-				path:    ref.Path,
-				legacy:  true,
-				updated: updated,
-			})
-		}
-	}
-
 	// Most recent conversations first so early termination returns relevant hits.
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].updated.Equal(candidates[j].updated) {
@@ -418,27 +393,6 @@ func (h *Handler) scanSessionFileJSONL(
 		}
 	}
 	return lineScanner.Err()
-}
-
-func (h *Handler) scanSessionFileLegacy(
-	ctx context.Context,
-	path string,
-	scanner *sessionSearchScanner,
-) error {
-	sess, err := h.readLegacySession(path)
-	if err != nil {
-		return err
-	}
-	for _, msg := range sess.Messages {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		scanner.feed(msg)
-		if scanner.full() {
-			return nil
-		}
-	}
-	return nil
 }
 
 // indexFold finds query inside content case-insensitively, returning the byte

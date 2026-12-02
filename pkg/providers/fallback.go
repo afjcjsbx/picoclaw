@@ -79,76 +79,21 @@ func (fc *FallbackChain) Acquire(ctx context.Context, key string) error {
 	return fc.rl.Wait(ctx, key)
 }
 
-// ResolveCandidates parses model config into a deduplicated candidate list.
-func ResolveCandidates(cfg ModelConfig, defaultProvider string) []FallbackCandidate {
-	return ResolveCandidatesWithLookup(cfg, defaultProvider, nil)
-}
-
-func ResolveCandidatesWithLookup(
-	cfg ModelConfig,
-	defaultProvider string,
-	lookup func(raw string) (resolved string, ok bool),
-) []FallbackCandidate {
-	seen := make(map[string]bool)
-	var candidates []FallbackCandidate
-
-	addCandidate := func(raw string) {
-		candidateRaw := strings.TrimSpace(raw)
-		if lookup != nil {
-			if resolved, ok := lookup(candidateRaw); ok {
-				candidateRaw = resolved
-			}
-		}
-
-		ref := ParseModelRef(candidateRaw, defaultProvider)
-		if ref == nil {
-			return
-		}
-		key := ModelKey(ref.Provider, ref.Model)
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		candidates = append(candidates, FallbackCandidate{
-			Provider:    ref.Provider,
-			Model:       ref.Model,
-			DisplayName: candidateRaw,
-		})
+// tryRL enforces the per-candidate local rate limit.
+// Returns (skip=true, nil) when the caller should skip to the next candidate,
+// or (skip=true, err) when ctx was canceled and the chain must abort.
+// Returns (false, nil) when a token was acquired and execution can proceed.
+func (fc *FallbackChain) tryRL(ctx context.Context, key string, isLast bool) (skip bool, waitErr error) {
+	if fc.rl == nil {
+		return false, nil
 	}
-
-	// Primary first.
-	addCandidate(cfg.Primary)
-
-	// Then fallbacks.
-	for _, fb := range cfg.Fallbacks {
-		addCandidate(fb)
+	if fc.rl.TryAcquire(key) {
+		return false, nil
 	}
-
-	return candidates
-}
-
-// Execute runs the fallback chain for text/chat requests.
-// It tries each candidate in order, respecting cooldowns and error classification.
-//
-// Behavior:
-//   - Candidates in cooldown are skipped (logged as skipped attempt).
-//   - context.Canceled aborts immediately (user abort, no fallback).
-//   - Non-retriable errors (format) abort immediately.
-//   - Retriable errors trigger fallback to next candidate.
-//   - Success marks provider as good (resets cooldown).
-//   - If all fail, returns aggregate error with all attempts.
-func (fc *FallbackChain) Execute(
-	ctx context.Context,
-	candidates []FallbackCandidate,
-	run func(ctx context.Context, provider, model string) (*LLMResponse, error),
-) (*FallbackResult, error) {
-	return fc.ExecuteCandidate(
-		ctx,
-		candidates,
-		func(ctx context.Context, candidate FallbackCandidate) (*LLMResponse, error) {
-			return run(ctx, candidate.Provider, candidate.Model)
-		},
-	)
+	if !isLast {
+		return true, nil
+	}
+	return true, fc.rl.Wait(ctx, key)
 }
 
 // ExecuteCandidate runs the fallback chain and passes the complete candidate
@@ -193,29 +138,22 @@ func (fc *FallbackChain) ExecuteCandidate(
 
 		// Enforce per-candidate rate limit before calling the provider.
 		// If this candidate is locally saturated, try other candidates first.
-		if fc.rl != nil {
-			if !fc.rl.TryAcquire(cooldownKey) {
-				if i < len(candidates)-1 {
-					result.Attempts = append(result.Attempts, FallbackAttempt{
-						Provider: candidate.Provider,
-						Model:    candidate.Model,
-						Skipped:  true,
-						Reason:   FailoverRateLimit,
-						Error:    fmt.Errorf("%s waiting for local rate limit token", cooldownKey),
-					})
-					continue
-				}
-				if waitErr := fc.rl.Wait(ctx, cooldownKey); waitErr != nil {
-					result.Attempts = append(result.Attempts, FallbackAttempt{
-						Provider: candidate.Provider,
-						Model:    candidate.Model,
-						Skipped:  true,
-						Reason:   FailoverRateLimit,
-						Error:    waitErr,
-					})
-					return nil, waitErr
-				}
+		if skip, waitErr := fc.tryRL(ctx, cooldownKey, i == len(candidates)-1); skip {
+			errVal := waitErr
+			if errVal == nil {
+				errVal = fmt.Errorf("%s waiting for local rate limit token", cooldownKey)
 			}
+			result.Attempts = append(result.Attempts, FallbackAttempt{
+				Provider: candidate.Provider,
+				Model:    candidate.Model,
+				Skipped:  true,
+				Reason:   FailoverRateLimit,
+				Error:    errVal,
+			})
+			if waitErr != nil {
+				return nil, waitErr
+			}
+			continue
 		}
 
 		// Execute the run function.
@@ -300,23 +238,6 @@ func (fc *FallbackChain) ExecuteCandidate(
 	return nil, &FallbackExhaustedError{Attempts: result.Attempts}
 }
 
-// ExecuteImage runs the fallback chain for image/vision requests.
-// Simpler than Execute: no cooldown checks (image endpoints have different rate limits).
-// Image dimension/size errors abort immediately (non-retriable).
-func (fc *FallbackChain) ExecuteImage(
-	ctx context.Context,
-	candidates []FallbackCandidate,
-	run func(ctx context.Context, provider, model string) (*LLMResponse, error),
-) (*FallbackResult, error) {
-	return fc.ExecuteImageCandidate(
-		ctx,
-		candidates,
-		func(ctx context.Context, candidate FallbackCandidate) (*LLMResponse, error) {
-			return run(ctx, candidate.Provider, candidate.Model)
-		},
-	)
-}
-
 // ExecuteImageCandidate preserves model-list identity metadata for each image
 // fallback attempt.
 func (fc *FallbackChain) ExecuteImageCandidate(
@@ -340,29 +261,22 @@ func (fc *FallbackChain) ExecuteImageCandidate(
 		// Enforce per-candidate rate limit before calling the provider.
 		// If this candidate is locally saturated, try other candidates first.
 		imageKey := candidate.StableKey()
-		if fc.rl != nil {
-			if !fc.rl.TryAcquire(imageKey) {
-				if i < len(candidates)-1 {
-					result.Attempts = append(result.Attempts, FallbackAttempt{
-						Provider: candidate.Provider,
-						Model:    candidate.Model,
-						Skipped:  true,
-						Reason:   FailoverRateLimit,
-						Error:    fmt.Errorf("%s waiting for local rate limit token", imageKey),
-					})
-					continue
-				}
-				if waitErr := fc.rl.Wait(ctx, imageKey); waitErr != nil {
-					result.Attempts = append(result.Attempts, FallbackAttempt{
-						Provider: candidate.Provider,
-						Model:    candidate.Model,
-						Skipped:  true,
-						Reason:   FailoverRateLimit,
-						Error:    waitErr,
-					})
-					return nil, waitErr
-				}
+		if skip, waitErr := fc.tryRL(ctx, imageKey, i == len(candidates)-1); skip {
+			errVal := waitErr
+			if errVal == nil {
+				errVal = fmt.Errorf("%s waiting for local rate limit token", imageKey)
 			}
+			result.Attempts = append(result.Attempts, FallbackAttempt{
+				Provider: candidate.Provider,
+				Model:    candidate.Model,
+				Skipped:  true,
+				Reason:   FailoverRateLimit,
+				Error:    errVal,
+			})
+			if waitErr != nil {
+				return nil, waitErr
+			}
+			continue
 		}
 
 		start := time.Now()

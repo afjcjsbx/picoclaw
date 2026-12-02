@@ -302,11 +302,11 @@ func TestWebFetchNonPaymentStatusIgnoresPaymentHeader(t *testing.T) {
 		t.Fatalf("expected success, got %q", result.ForLLM)
 	}
 
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(result.ForLLM), &envelope); err != nil {
-		t.Fatalf("expected the regular web_fetch envelope, got %q: %v", result.ForLLM, err)
+	// A 200 response produces the plain-text header format, not a payment JSON.
+	if strings.Contains(result.ForLLM, "payment_required") {
+		t.Fatalf("unexpected payment_required info on a 200 response: %q", result.ForLLM)
 	}
-	if _, ok := envelope["payment_required"]; ok {
-		t.Fatalf("unexpected payment_required field on a 200 response: %v", envelope)
+	if !strings.Contains(result.ForLLM, "normal body") {
+		t.Fatalf("expected the page content in result, got %q", result.ForLLM)
 	}
 }

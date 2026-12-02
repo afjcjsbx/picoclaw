@@ -1234,11 +1234,6 @@ const (
 	writeErrorReadBackMismatch writeResultError = "read_back_mismatch"
 )
 
-// syntaxStatus is the verdict of a completed quick syntax check.
-type syntaxStatus string
-
-const syntaxStatusOK syntaxStatus = "ok"
-
 // writeFileConflict is the machine-readable payload returned when write_file
 // refuses to replace an existing file. The model can read path and
 // recommended_action without parsing the prose error, so it does not have to
@@ -1256,8 +1251,8 @@ type writeFileConflict struct {
 
 // writeFileResult is the machine-readable success payload. It tells the model
 // what actually happened (action), where the write landed (resolved_path), how
-// many bytes reached the file (bytes_written), whether a read-back matched
-// (verified), and whether the quick syntax check found a problem.
+// many bytes reached the file (bytes_written), and whether a read-back matched
+// (verified).
 type writeFileResult struct {
 	Success      bool        `json:"success"`
 	Action       writeAction `json:"action"`
@@ -1266,12 +1261,10 @@ type writeFileResult struct {
 	// Verified is true when the content was confirmed byte-for-byte: by a
 	// read-back after a write, or by the equality comparison for an unchanged
 	// no-op.
-	Verified    bool             `json:"verified"`
-	Syntax      syntaxStatus     `json:"syntax,omitempty"`
-	SyntaxError string           `json:"syntax_error,omitempty"`
-	Error       writeResultError `json:"error,omitempty"`
-	Message     string           `json:"message,omitempty"`
-	Detail      string           `json:"detail,omitempty"`
+	Verified bool             `json:"verified"`
+	Error    writeResultError `json:"error,omitempty"`
+	Message  string           `json:"message,omitempty"`
+	Detail   string           `json:"detail,omitempty"`
 }
 
 // pathResolver is implemented by filesystem backends that know where a tool
@@ -1348,7 +1341,7 @@ func (t *WriteFileTool) Name() string {
 func (t *WriteFileTool) Description() string {
 	desc := "Write content to a file, replacing any existing content. Content is written byte-for-byte after argument decoding. Standard JSON escaping applies: \\n for newline and \\\\n for a literal backslash-n sequence. " +
 		"If the file already exists, identical content is a no-op and content that only extends the existing file is accepted; any other replacement requires overwrite=true, which replaces the ENTIRE file. " +
-		"Returns JSON with the resolved absolute path, bytes_written, verified (a byte-for-byte read-back), and a quick syntax check for known extensions."
+		"Returns JSON with the resolved absolute path, bytes_written, and verified (a byte-for-byte read-back)."
 	if phrase := t.altToolsPhrase(); phrase != "" {
 		desc += fmt.Sprintf(
 			" To add to or change part of an existing file without losing its current contents, use %s instead.",
@@ -1511,13 +1504,12 @@ func (t *WriteFileTool) successResult(
 		BytesWritten: bytesWritten,
 		Verified:     true,
 	}
-	applySyntaxCheck(&result, path, content)
 	return jsonToolResult(result, false)
 }
 
 // unchangedResult reports the no-op path. The byte comparison that detected it
 // already proves the file matches, so no extra read-back is needed.
-func (t *WriteFileTool) unchangedResult(path string, content []byte) *ToolResult {
+func (t *WriteFileTool) unchangedResult(path string, _ []byte) *ToolResult {
 	result := writeFileResult{
 		Success:      true,
 		Action:       writeActionUnchanged,
@@ -1525,23 +1517,7 @@ func (t *WriteFileTool) unchangedResult(path string, content []byte) *ToolResult
 		BytesWritten: 0,
 		Verified:     true,
 	}
-	applySyntaxCheck(&result, path, content)
 	return jsonToolResult(result, false)
-}
-
-// applySyntaxCheck fills the advisory syntax fields for known extensions. A
-// skipped check is reported as absent rather than as a pass, so the model never
-// sees "ok" for a check that did not run.
-func applySyntaxCheck(result *writeFileResult, path string, content []byte) {
-	check := quickSyntaxCheck(path, content)
-	if !check.Checked || check.Skipped {
-		return
-	}
-	if check.Problem == "" {
-		result.Syntax = syntaxStatusOK
-	} else {
-		result.SyntaxError = check.Problem
-	}
 }
 
 func writeFileFailure(

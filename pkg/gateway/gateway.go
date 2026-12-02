@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/agent"
 	"github.com/sipeed/picoclaw/pkg/audio/asr"
-	"github.com/sipeed/picoclaw/pkg/audio/tts"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	_ "github.com/sipeed/picoclaw/pkg/channels/builtin"
@@ -82,27 +80,6 @@ func (s *services) getCronService() *cron.CronService {
 
 type startupBlockedProvider struct {
 	reason string
-}
-
-func logChannelVoiceCapabilities(cm *channels.Manager, asrAvailable bool, ttsAvailable bool) {
-	if cm == nil {
-		return
-	}
-
-	names := cm.GetEnabledChannels()
-	sort.Strings(names)
-	for _, name := range names {
-		ch, ok := cm.GetChannel(name)
-		if !ok {
-			continue
-		}
-		caps := channels.DetectVoiceCapabilities(name, ch, asrAvailable, ttsAvailable)
-		logger.InfoCF("voice", "Channel voice capabilities", map[string]any{
-			"channel": name,
-			"asr":     caps.ASR,
-			"tts":     caps.TTS,
-		})
-	}
 }
 
 func (p *startupBlockedProvider) Chat(
@@ -501,8 +478,6 @@ func setupAndStartServices(
 		logger.InfoCF("voice", "Transcription enabled (agent-level)", map[string]any{"provider": transcriber.Name()})
 	}
 
-	ttsAvailable := tts.DetectTTS(cfg) != nil
-
 	enabledChannels := runningServices.ChannelManager.GetEnabledChannels()
 	if len(enabledChannels) > 0 {
 		fmt.Printf("✓ Channels enabled: %s\n", enabledChannels)
@@ -531,8 +506,6 @@ func setupAndStartServices(
 	if err = runningServices.ChannelManager.StartAll(context.Background()); err != nil {
 		return nil, fmt.Errorf("error starting channels: %w", err)
 	}
-
-	logChannelVoiceCapabilities(runningServices.ChannelManager, transcriber != nil, ttsAvailable)
 
 	if transcriber != nil {
 		// Start Voice Agent Orchestrator after channels are ready.
@@ -774,8 +747,6 @@ func restartServices(
 		logger.InfoCF("voice", "Transcription disabled", nil)
 	}
 
-	ttsAvailable := tts.DetectTTS(cfg) != nil
-	logChannelVoiceCapabilities(runningServices.ChannelManager, transcriber != nil, ttsAvailable)
 	// NOTE: PID file is written once at startup and not updated on reload.
 	// Changing the gateway listen address requires a full restart.
 

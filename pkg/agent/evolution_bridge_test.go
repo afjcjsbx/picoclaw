@@ -120,7 +120,7 @@ func TestEvolutionBridge_TurnEndBypassesHookObserverBackpressure(t *testing.T) {
 		})
 	}
 
-	al.emitEvent(runtimeevents.KindAgentTurnEnd, EventMeta{
+	al.emitEvent(runtimeevents.KindAgentTurnEnd, HookMeta{
 		AgentID:    "main",
 		TurnID:     "turn-backpressure",
 		SessionKey: "session-backpressure",
@@ -263,7 +263,7 @@ func TestEvolutionBridge_DirectDeliveryFailureFallsBackToCurrentRuntimeBridge(t 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		al.emitEvent(runtimeevents.KindAgentTurnEnd, EventMeta{
+		al.emitEvent(runtimeevents.KindAgentTurnEnd, HookMeta{
 			AgentID:    "main",
 			TurnID:     "turn-direct-fallback",
 			SessionKey: "session-direct-fallback",
@@ -305,7 +305,7 @@ func TestEvolutionBridge_CloseCancelsPendingTurnEndRecord(t *testing.T) {
 		Mode:    "observe",
 	}, &simpleMockProvider{response: "ok"})
 
-	al.emitEvent(runtimeevents.KindAgentTurnEnd, EventMeta{
+	al.emitEvent(runtimeevents.KindAgentTurnEnd, HookMeta{
 		AgentID:    "main",
 		TurnID:     "turn-close-flush",
 		SessionKey: "session-close-flush",
@@ -355,8 +355,14 @@ func TestEvolutionBridge_ObserveTurnEndPayloadIncludesResolvedAttemptTrail(t *te
 	}
 	defaultAgent.SkillsFilter = []string{"missing-skill", "observe-skill", "observe-skill"}
 
-	sub := al.SubscribeEvents(16)
-	defer al.UnsubscribeEvents(sub.ID)
+	subCtx, subCancel := context.WithCancel(context.Background())
+	defer subCancel()
+	_, eventCh, err := al.RuntimeEventBus().Channel().
+		OfKind(runtimeevents.KindAgentTurnEnd).
+		SubscribeChan(subCtx, runtimeevents.SubscribeOptions{Name: "test-attempt-trail", Buffer: 16})
+	if err != nil {
+		t.Fatalf("SubscribeChan failed: %v", err)
+	}
 
 	resp, err := al.ProcessDirectWithChannel(
 		context.Background(),
@@ -372,9 +378,7 @@ func TestEvolutionBridge_ObserveTurnEndPayloadIncludesResolvedAttemptTrail(t *te
 		t.Fatalf("response = %q, want %q", resp, "ok")
 	}
 
-	turnEndEvt := waitForEvent(t, sub.C, 2*time.Second, func(evt Event) bool {
-		return evt.Kind == EventKindTurnEnd
-	})
+	turnEndEvt := waitForRuntimeEvent(t, eventCh, 2*time.Second, nil)
 	turnEndPayload, ok := turnEndEvt.Payload.(TurnEndPayload)
 	if !ok {
 		t.Fatalf("expected TurnEndPayload, got %T", turnEndEvt.Payload)
@@ -418,8 +422,14 @@ func TestEvolutionBridge_ObserveTurnEndUsesLatestSkillSnapshotAfterRetry(t *test
 	}
 	defaultAgent.SkillsFilter = []string{"base-skill", "late-skill"}
 
-	sub := al.SubscribeEvents(16)
-	defer al.UnsubscribeEvents(sub.ID)
+	subCtx2, subCancel2 := context.WithCancel(context.Background())
+	defer subCancel2()
+	_, eventCh2, err := al.RuntimeEventBus().Channel().
+		OfKind(runtimeevents.KindAgentTurnEnd).
+		SubscribeChan(subCtx2, runtimeevents.SubscribeOptions{Name: "test-retry-snapshot", Buffer: 16})
+	if err != nil {
+		t.Fatalf("SubscribeChan failed: %v", err)
+	}
 
 	resp, err := al.ProcessDirectWithChannel(
 		context.Background(),
@@ -435,9 +445,7 @@ func TestEvolutionBridge_ObserveTurnEndUsesLatestSkillSnapshotAfterRetry(t *test
 		t.Fatalf("response = %q, want %q", resp, "Recovered after retry")
 	}
 
-	turnEndEvt := waitForEvent(t, sub.C, 2*time.Second, func(evt Event) bool {
-		return evt.Kind == EventKindTurnEnd
-	})
+	turnEndEvt := waitForRuntimeEvent(t, eventCh2, 2*time.Second, nil)
 	turnEndPayload, ok := turnEndEvt.Payload.(TurnEndPayload)
 	if !ok {
 		t.Fatalf("expected TurnEndPayload, got %T", turnEndEvt.Payload)
@@ -822,9 +830,9 @@ func TestEvolutionBridge_TurnEndUsesPayloadWorkspace(t *testing.T) {
 		t.Fatalf("newEvolutionBridge: %v", err)
 	}
 
-	err = bridge.OnEvent(context.Background(), Event{
-		Kind: EventKindTurnEnd,
-		Meta: EventMeta{
+	err = bridge.OnRuntimeEvent(context.Background(), runtimeevents.Event{
+		Kind: runtimeevents.KindAgentTurnEnd,
+		Scope: runtimeevents.Scope{
 			AgentID:    "main",
 			TurnID:     "turn-1",
 			SessionKey: "session-1",
@@ -837,7 +845,7 @@ func TestEvolutionBridge_TurnEndUsesPayloadWorkspace(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("OnEvent: %v", err)
+		t.Fatalf("OnRuntimeEvent: %v", err)
 	}
 
 	record := waitForEvolutionRecord(t, filepath.Join(workspace, "state", "evolution", "task-records.jsonl"))
@@ -860,9 +868,9 @@ func TestEvolutionBridge_TurnEndUsesExplicitAttemptTrail(t *testing.T) {
 		t.Fatalf("newEvolutionBridge: %v", err)
 	}
 
-	err = bridge.OnEvent(context.Background(), Event{
-		Kind: EventKindTurnEnd,
-		Meta: EventMeta{
+	err = bridge.OnRuntimeEvent(context.Background(), runtimeevents.Event{
+		Kind: runtimeevents.KindAgentTurnEnd,
+		Scope: runtimeevents.Scope{
 			AgentID:    "main",
 			TurnID:     "turn-1",
 			SessionKey: "session-1",
@@ -885,7 +893,7 @@ func TestEvolutionBridge_TurnEndUsesExplicitAttemptTrail(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("OnEvent: %v", err)
+		t.Fatalf("OnRuntimeEvent: %v", err)
 	}
 
 	record := waitForEvolutionRecord(t, filepath.Join(workspace, "state", "evolution", "task-records.jsonl"))
@@ -945,9 +953,9 @@ func TestEvolutionBridge_CloseRejectsLateTurnEndEvents(t *testing.T) {
 		t.Fatalf("Close() error = %v", closeErr)
 	}
 
-	err = bridge.OnEvent(context.Background(), Event{
-		Kind: EventKindTurnEnd,
-		Meta: EventMeta{
+	err = bridge.OnRuntimeEvent(context.Background(), runtimeevents.Event{
+		Kind: runtimeevents.KindAgentTurnEnd,
+		Scope: runtimeevents.Scope{
 			TurnID:     "turn-after-close",
 			SessionKey: "session-after-close",
 			AgentID:    "agent-after-close",
@@ -958,7 +966,7 @@ func TestEvolutionBridge_CloseRejectsLateTurnEndEvents(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("OnEvent() error = %v", err)
+		t.Fatalf("OnRuntimeEvent() error = %v", err)
 	}
 
 	assertNotExists(t, filepath.Join(workspace, "state", "evolution", "task-records.jsonl"))
@@ -1272,26 +1280,6 @@ func assertNotExists(t *testing.T, path string) {
 	t.Helper()
 	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
 		t.Fatalf("%s should not exist, stat err = %v", path, statErr)
-	}
-}
-
-func waitForEvent(t *testing.T, ch <-chan Event, timeout time.Duration, match func(Event) bool) Event {
-	t.Helper()
-
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	for {
-		select {
-		case evt, ok := <-ch:
-			if !ok {
-				t.Fatal("event channel closed")
-			}
-			if match == nil || match(evt) {
-				return evt
-			}
-		case <-timer.C:
-			t.Fatal("timed out waiting for event")
-		}
 	}
 }
 

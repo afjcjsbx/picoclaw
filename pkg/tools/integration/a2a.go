@@ -2,7 +2,6 @@ package integrationtools
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -19,10 +18,8 @@ import (
 const (
 	a2aDefaultTimeout = 120 * time.Second
 	a2aMaxResult      = 16 << 10 // bytes of remote text handed back to the model per call
-	a2aMaxParallel    = 4        // concurrent remote calls in discover-all/orchestrate
-	a2aMaxTasks       = 8        // sub-tasks per a2a_orchestrate call
+	a2aMaxParallel    = 4        // concurrent remote calls in discover-all
 	a2aMaxWatch       = 8        // async tasks watched at once (one goroutine + idle socket each)
-	a2aRecentCap      = 32       // remembered calls (RAM only)
 )
 
 type a2aPeer struct {
@@ -32,18 +29,11 @@ type a2aPeer struct {
 	timeout time.Duration
 }
 
-type a2aCall struct {
-	agent, contextID, taskID, state, request string
-	at                                       time.Time
-}
-
-// a2aHub is the state shared by the a2a_* tools: the configured peers, the
-// async watcher slots and a small ring of recent calls. Nothing is persisted.
+// a2aHub is the state shared by the a2a_* tools: the configured peers and the
+// async watcher slots. Nothing is persisted.
 type a2aHub struct {
-	peers  map[string]*a2aPeer
-	watch  chan struct{}
-	mu     sync.Mutex
-	recent []a2aCall
+	peers map[string]*a2aPeer
+	watch chan struct{}
 }
 
 // NewA2ATools builds the a2a_* tools for the configured remote agents, or nil
@@ -76,8 +66,7 @@ func NewA2ATools(agents config.A2AAgents) []Tool {
 		return nil
 	}
 	return []Tool{
-		&a2aDiscoverTool{h}, &a2aCallTool{h}, &a2aListTool{h}, &a2aHistoryTool{h}, &a2aOrchestrateTool{h},
-		&a2aPollTool{h}, &a2aStreamTool{h}, &a2aCancelTool{h},
+		&a2aDiscoverTool{h}, &a2aCallTool{h}, &a2aPollTool{h}, &a2aCancelTool{h},
 	}
 }
 
@@ -112,34 +101,11 @@ func (h *a2aHub) target(args map[string]any) (*a2aPeer, string, *ToolResult) {
 	return p, id, nil
 }
 
-func (h *a2aHub) record(c a2aCall) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if len(h.recent) >= a2aRecentCap {
-		h.recent = append(h.recent[:0], h.recent[1:]...)
-	}
-	h.recent = append(h.recent, c)
-}
-
-// recordTask remembers a call for a2a_list; a nil task means it failed.
-func (h *a2aHub) recordTask(p *a2aPeer, contextID, msg string, t *a2a.Task) {
-	rec := a2aCall{agent: p.name, request: a2aClipRunes(msg, 80), at: time.Now(), state: "error", contextID: contextID}
-	if t != nil {
-		rec.taskID, rec.state = t.ID, strings.TrimPrefix(t.Status.State, "TASK_STATE_")
-		if t.ContextID != "" {
-			rec.contextID = t.ContextID
-		}
-	}
-	h.record(rec)
-}
-
-// ask runs one blocking exchange under the peer's deadline and records it.
+// ask runs one blocking exchange under the peer's deadline.
 func (h *a2aHub) ask(ctx context.Context, p *a2aPeer, contextID, msg string) (*a2a.Task, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
-	t, err := p.cl.Ask(ctx, contextID, msg)
-	h.recordTask(p, contextID, msg, t)
-	return t, err
+	return p.cl.Ask(ctx, contextID, msg)
 }
 
 // startAsync submits a task and returns at once; a watcher reports the outcome
@@ -160,14 +126,12 @@ func (h *a2aHub) startAsync(ctx context.Context, p *a2aPeer, cid, msg string, cb
 	cancel()
 	if err != nil {
 		<-h.watch
-		h.recordTask(p, cid, msg, nil)
 		return ErrorResult(fmt.Sprintf("a2a call to %s failed: %v", p.name, err))
 	}
 	task := res.Task
 	if task == nil { // plain message reply: nothing to wait for
 		task = &a2a.Task{ContextID: cid, Status: a2a.TaskStatus{State: a2a.StateCompleted, Message: res.Message}}
 	}
-	h.recordTask(p, cid, msg, task)
 	if a2a.IsSettled(task.Status.State) {
 		<-h.watch
 		return p.result(task)
@@ -186,7 +150,7 @@ func (h *a2aHub) startAsync(ctx context.Context, p *a2aPeer, cid, msg string, cb
 		cb(wctx, out)
 	}()
 	return AsyncResult(fmt.Sprintf("[%s] task_id=%s started (state=%s). Its outcome will arrive as a new message; "+
-		"meanwhile use a2a_poll, a2a_stream or a2a_cancel with this task_id.",
+		"meanwhile use a2a_poll or a2a_cancel with this task_id.",
 		p.name, task.ID, strings.ToLower(strings.TrimPrefix(task.Status.State, "TASK_STATE_"))))
 }
 
@@ -253,7 +217,7 @@ func a2aSchema(props map[string]any, required ...string) map[string]any {
 }
 
 var (
-	a2aTaskProp  = map[string]any{"type": "string", "description": "task_id from a2a_call, a2a_stream or a2a_list"}
+	a2aTaskProp  = map[string]any{"type": "string", "description": "task_id from a2a_call"}
 	a2aAgentProp = map[string]any{"type": "string", "description": "Name of a configured remote agent"}
 	a2aMsgProp   = map[string]any{"type": "string", "description": "The task or question, self-contained"}
 )
@@ -361,166 +325,6 @@ func (t *a2aCallTool) ExecuteAsync(ctx context.Context, args map[string]any, cb 
 	return p.result(task)
 }
 
-// ---- a2a_list ----
-
-type a2aListTool struct{ h *a2aHub }
-
-func (t *a2aListTool) Name() string { return "a2a_list" }
-func (t *a2aListTool) Description() string {
-	return "List configured remote A2A agents (no network access) and the most recent conversations with them."
-}
-func (t *a2aListTool) Parameters() map[string]any { return a2aSchema(map[string]any{}) }
-
-func (t *a2aListTool) Execute(context.Context, map[string]any) *ToolResult {
-	var b strings.Builder
-	for _, n := range strings.Split(t.h.names(), ", ") {
-		p := t.h.peers[n]
-		fmt.Fprintf(&b, "%s — %s", n, p.cfg.URL)
-		if len(p.cfg.Capabilities) > 0 {
-			fmt.Fprintf(&b, " — %s", strings.Join(p.cfg.Capabilities, ", "))
-		}
-		b.WriteByte('\n')
-	}
-	t.h.mu.Lock()
-	defer t.h.mu.Unlock()
-	if len(t.h.recent) > 0 {
-		b.WriteString("recent conversations (newest first):\n")
-	}
-	for i := len(t.h.recent) - 1; i >= 0; i-- {
-		c := t.h.recent[i]
-		fmt.Fprintf(&b, "  %s %s state=%s context_id=%s task_id=%s %q\n",
-			c.at.Format("15:04:05"), c.agent, c.state, c.contextID, c.taskID, c.request)
-	}
-	return NewToolResult(strings.TrimRight(b.String(), "\n"))
-}
-
-// ---- a2a_history ----
-
-type a2aHistoryTool struct{ h *a2aHub }
-
-func (t *a2aHistoryTool) Name() string { return "a2a_history" }
-func (t *a2aHistoryTool) Description() string {
-	return "Retrieve the message history of an earlier task from a remote A2A agent, by agent and task_id " +
-		"(task ids appear in a2a_call and a2a_list output)."
-}
-
-func (t *a2aHistoryTool) Parameters() map[string]any {
-	return a2aSchema(map[string]any{
-		"agent":   a2aAgentProp,
-		"task_id": map[string]any{"type": "string", "description": "Task id to fetch"},
-		"limit": map[string]any{
-			"type":        "integer",
-			"description": "Most recent messages to return (default 10)",
-			"minimum":     1.0,
-			"maximum":     50.0,
-		},
-	}, "agent", "task_id")
-}
-
-func (t *a2aHistoryTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	p, errRes := t.h.peer(args)
-	if errRes != nil {
-		return errRes
-	}
-	id, _ := args["task_id"].(string)
-	if strings.TrimSpace(id) == "" {
-		return ErrorResult("task_id is required")
-	}
-	limit := 10
-	if v, ok := args["limit"].(float64); ok && v >= 1 {
-		limit = min(int(v), 50)
-	}
-	ctx, cancel := context.WithTimeout(ctx, p.timeout)
-	defer cancel()
-	task, err := p.cl.GetTask(ctx, strings.TrimSpace(id), limit)
-	if err != nil {
-		return ErrorResult(fmt.Sprintf("a2a history from %s failed: %v", p.name, err))
-	}
-	var b strings.Builder
-	fmt.Fprintf(
-		&b,
-		"[%s] task %s state=%s\n",
-		p.name,
-		task.ID,
-		strings.ToLower(strings.TrimPrefix(task.Status.State, "TASK_STATE_")),
-	)
-	for _, m := range task.History {
-		fmt.Fprintf(&b, "%s: %s\n", strings.ToLower(strings.TrimPrefix(m.Role, "ROLE_")), m.Text())
-	}
-	return NewToolResult(a2aClipBytes(b.String(), a2aMaxResult))
-}
-
-// ---- a2a_orchestrate ----
-
-type a2aOrchestrateTool struct{ h *a2aHub }
-
-func (t *a2aOrchestrateTool) Name() string { return "a2a_orchestrate" }
-func (t *a2aOrchestrateTool) Description() string {
-	return fmt.Sprintf(
-		"Run independent tasks on several remote A2A agents in parallel (max %d per call, %d at a time) "+
-			"and collect all answers. Each task starts a fresh conversation. Configured agents: %s",
-		a2aMaxTasks,
-		a2aMaxParallel,
-		t.h.names(),
-	)
-}
-
-func (t *a2aOrchestrateTool) Parameters() map[string]any {
-	return a2aSchema(map[string]any{"tasks": map[string]any{
-		"type":        "array",
-		"description": "Independent tasks, one per remote agent call",
-		"maxItems":    a2aMaxTasks,
-		"items":       a2aSchema(map[string]any{"agent": a2aAgentProp, "message": a2aMsgProp}, "agent", "message"),
-	}}, "tasks")
-}
-
-func (t *a2aOrchestrateTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	raw, _ := args["tasks"].([]any)
-	if len(raw) == 0 || len(raw) > a2aMaxTasks {
-		return ErrorResult(fmt.Sprintf("tasks must contain 1-%d items", a2aMaxTasks))
-	}
-	type job struct {
-		peer *a2aPeer
-		msg  string
-	}
-	jobs := make([]job, len(raw))
-	for i, r := range raw {
-		m, _ := r.(map[string]any)
-		p, errRes := t.h.peer(m)
-		if errRes != nil {
-			return errRes
-		}
-		msg, _ := m["message"].(string)
-		if strings.TrimSpace(msg) == "" {
-			return ErrorResult(fmt.Sprintf("tasks[%d].message is required", i))
-		}
-		jobs[i] = job{p, msg}
-	}
-	out := make([]string, len(jobs))
-	failed := 0
-	var mu sync.Mutex
-	a2aFanOut(len(jobs), func(i int) {
-		task, err := t.h.ask(ctx, jobs[i].peer, "", jobs[i].msg)
-		switch {
-		case err != nil:
-			out[i] = fmt.Sprintf("[%s] failed: %v", jobs[i].peer.name, err)
-		case a2a.IsTerminal(task.Status.State) && task.Status.State != a2a.StateCompleted:
-			out[i] = jobs[i].peer.format(task)
-		default:
-			out[i] = jobs[i].peer.format(task)
-			return
-		}
-		mu.Lock()
-		failed++
-		mu.Unlock()
-	})
-	res := strings.Join(out, "\n\n")
-	if failed == len(jobs) {
-		return ErrorResult(res)
-	}
-	return NewToolResult(res)
-}
-
 // ---- a2a_poll ----
 
 type a2aPollTool struct{ h *a2aHub }
@@ -528,7 +332,7 @@ type a2aPollTool struct{ h *a2aHub }
 func (t *a2aPollTool) Name() string { return "a2a_poll" }
 func (t *a2aPollTool) Description() string {
 	return "Check once on a remote task (e.g. one started with a2a_call async): returns its state and the answer so " +
-		"far, without waiting. To wait for it without polling, use a2a_stream with the task_id."
+		"far, without waiting."
 }
 
 func (t *a2aPollTool) Parameters() map[string]any {
@@ -578,97 +382,4 @@ func (t *a2aCancelTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		return ErrorResult(fmt.Sprintf("a2a cancel on %s failed: %v", p.name, err))
 	}
 	return NewToolResult(p.format(task))
-}
-
-// ---- a2a_stream ----
-
-type a2aStreamTool struct{ h *a2aHub }
-
-func (t *a2aStreamTool) Name() string { return "a2a_stream" }
-func (t *a2aStreamTool) Description() string {
-	return "Like a2a_call, but over the A2A streaming transport: waits without polling and also reports the remote " +
-		"agent's progress notes. Give message to start a task, or task_id to attach to one already running " +
-		"(e.g. started with a2a_call async) and wait for it. Needs a peer with streaming=true in a2a_discover."
-}
-
-func (t *a2aStreamTool) Parameters() map[string]any {
-	return a2aSchema(map[string]any{
-		"agent":   a2aAgentProp,
-		"message": a2aMsgProp,
-		"context_id": map[string]any{
-			"type":        "string",
-			"description": "Continue an earlier conversation (with message)",
-		},
-		"task_id": a2aTaskProp,
-	}, "agent")
-}
-
-func (t *a2aStreamTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	p, errRes := t.h.peer(args)
-	if errRes != nil {
-		return errRes
-	}
-	msg, _ := args["message"].(string)
-	id, _ := args["task_id"].(string)
-	cid, _ := args["context_id"].(string)
-	msg, id, cid = strings.TrimSpace(msg), strings.TrimSpace(id), strings.TrimSpace(cid)
-	if (msg == "") == (id == "") {
-		return ErrorResult("provide exactly one of message (start a task) or task_id (attach to a task)")
-	}
-	method, params := "SubscribeToTask", any(map[string]any{"id": id})
-	if msg != "" {
-		method, params = "SendStreamingMessage", a2a.SendParams{
-			Message: a2a.Message{
-				MessageID: a2a.NewID(), ContextID: cid, Role: a2a.RoleUser, Parts: []a2a.Part{a2a.TextPart(msg)},
-			},
-			Configuration: &a2a.SendConfig{AcceptedOutputModes: []string{"text/plain"}},
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, p.timeout)
-	defer cancel()
-	var task a2a.Task
-	var notes []string
-	err := p.cl.Stream(ctx, method, params, func(r *a2a.StreamResult) bool {
-		task.Apply(r)
-		if su := r.StatusUpdate; su != nil && len(notes) < 8 {
-			if n := su.Status.Message.Text(); n != "" && (len(notes) == 0 || notes[len(notes)-1] != n) {
-				notes = append(notes, a2aClipRunes(n, 120))
-			}
-		}
-		return !a2a.IsSettled(task.Status.State)
-	})
-	if task.Status.State == "" { // nothing usable arrived
-		if err == nil {
-			err = errors.New("empty stream")
-		}
-		hint := "if the peer cannot stream, use a2a_call"
-		if id != "" {
-			hint = "if the task already finished, a2a_poll shows its result"
-		}
-		return ErrorResult(fmt.Sprintf("a2a stream to %s failed: %v (%s)", p.name, err, hint))
-	}
-	if !a2a.IsSettled(task.Status.State) && task.ID != "" && ctx.Err() == nil {
-		// The link dropped early: the poll fallback finishes the wait.
-		var final *a2a.Task
-		if final, err = p.cl.Wait(ctx, &task); final != nil {
-			task = *final
-		}
-	}
-	if msg != "" {
-		t.h.recordTask(p, cid, msg, &task)
-		if err != nil && ctx.Err() != nil && task.ID != "" {
-			p.cl.CancelDetached(ctx, task.ID) // we started it and gave up: do not leave it running
-		}
-	}
-	out := p.format(&task)
-	if len(notes) > 0 {
-		out += "\nprogress: " + strings.Join(notes, " | ")
-	}
-	if err != nil {
-		return ErrorResult(fmt.Sprintf("%s\nstream ended early: %v", out, err))
-	}
-	if a2a.IsTerminal(task.Status.State) && task.Status.State != a2a.StateCompleted {
-		return ErrorResult(out)
-	}
-	return NewToolResult(out)
 }

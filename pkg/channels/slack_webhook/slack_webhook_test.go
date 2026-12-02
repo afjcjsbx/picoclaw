@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -250,67 +249,6 @@ func TestSlackWebhookChannel_ErrorClassification(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSplitText_ChunkSizeLimit(t *testing.T) {
-	tests := []struct {
-		name   string
-		input  string
-		maxLen int
-	}{
-		{
-			name:   "plain text",
-			input:  strings.Repeat("a", 5000),
-			maxLen: 3000,
-		},
-		{
-			name:   "text with code block",
-			input:  "```\n" + strings.Repeat("x", 5000) + "\n```",
-			maxLen: 3000,
-		},
-		{
-			name: "multiple code blocks",
-			input: "text\n```\n" + strings.Repeat(
-				"code ",
-				800,
-			) + "\n```\nmore text\n```\n" + strings.Repeat(
-				"more ",
-				800,
-			) + "\n```",
-			maxLen: 3000,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			chunks := splitText(tt.input, tt.maxLen)
-			for i, chunk := range chunks {
-				runeLen := len([]rune(chunk))
-				assert.LessOrEqual(t, runeLen, tt.maxLen,
-					"chunk %d has %d runes, exceeds max %d", i, runeLen, tt.maxLen)
-			}
-		})
-	}
-}
-
-func TestSplitText_FenceIntegrity(t *testing.T) {
-	input := "```\n" + strings.Repeat("line of code\n", 300) + "```"
-
-	chunks := splitText(input, 3000)
-	require.Greater(t, len(chunks), 1, "expected multiple chunks")
-
-	for i, chunk := range chunks {
-		openCount := strings.Count(chunk, "```")
-		assert.Equal(t, 0, openCount%2,
-			"chunk %d has unbalanced fence markers (count=%d)", i, openCount)
-	}
-}
-
-func TestSplitText_ShortText(t *testing.T) {
-	input := "short text"
-	chunks := splitText(input, 3000)
-	require.Len(t, chunks, 1)
-	assert.Equal(t, input, chunks[0])
 }
 
 type trackingTransport struct {

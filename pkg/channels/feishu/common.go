@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
-
-	"github.com/sipeed/picoclaw/pkg/channels"
 )
 
 // mentionPlaceholderRegex matches @_user_N placeholders inserted by Feishu for mentions.
@@ -202,9 +200,4 @@ func extractImageKeysRecursive(v any, feishuKeys, externalURLs *[]string) {
 			extractImageKeysRecursive(item, feishuKeys, externalURLs)
 		}
 	}
-}
-
-// VoiceCapabilities returns the voice capabilities of the channel.
-func (c *FeishuChannel) VoiceCapabilities() channels.VoiceCapabilities {
-	return channels.VoiceCapabilities{ASR: true, TTS: true}
 }

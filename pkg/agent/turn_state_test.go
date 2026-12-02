@@ -259,7 +259,7 @@ func TestTrimHistoryToFitContextWindow_WithProtectedTurnTailKeepsActiveTurn(t *t
 	stable, protected := splitHistoryForActiveTurn(history, []providers.Message{
 		userPromptMessage(current, nil),
 	})
-	trimmedStable, messages, fit := trimHistoryToFitContextWindow(
+	trimmedStable, messages, fit := trimHistoryToFitContextWindowForProvider(nil,
 		stable,
 		func(trimmedHistory []providers.Message) []providers.Message {
 			return append(append([]providers.Message(nil), trimmedHistory...), protected...)
