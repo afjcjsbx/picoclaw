@@ -5,8 +5,9 @@ package agent
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -90,12 +91,7 @@ func inferSkillNamesFromToolCall(ts *turnState, toolName string, toolArgs map[st
 		return nil
 	}
 
-	names := make([]string, 0, len(found))
-	for skillName := range found {
-		names = append(names, skillName)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(found))
 }
 
 // ExecuteTools executes the tool loop, handling BeforeTool/ApproveTool/AfterTool hooks,

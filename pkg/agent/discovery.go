@@ -2,7 +2,7 @@ package agent
 
 import (
 	"encoding/json"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/routing"
@@ -42,7 +42,7 @@ func (r *AgentRegistry) ListSpawnableAgents(agentID string) []AgentDescriptor {
 		}
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 
 	descriptors := make([]AgentDescriptor, 0, len(ids))
 	for _, id := range ids {

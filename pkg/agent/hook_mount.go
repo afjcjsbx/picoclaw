@@ -3,8 +3,8 @@ package agent
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -268,7 +268,7 @@ func enabledBuiltinHookNames(specs map[string]config.BuiltinHookConfig) []string
 			names = append(names, name)
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -283,7 +283,7 @@ func enabledProcessHookNames(specs map[string]config.ProcessHookConfig) []string
 			names = append(names, name)
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -340,12 +340,7 @@ func processHookEnvFromMap(envMap map[string]string) []string {
 		return nil
 	}
 
-	keys := make([]string, 0, len(envMap))
-	for key := range envMap {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-
+	keys := slices.Sorted(maps.Keys(envMap))
 	env := make([]string, 0, len(keys))
 	for _, key := range keys {
 		env = append(env, key+"="+envMap[key])

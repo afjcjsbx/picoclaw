@@ -2,14 +2,11 @@ package channels
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/binary"
-	"encoding/hex"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync/atomic"
-	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -18,30 +15,11 @@ import (
 	"github.com/sipeed/picoclaw/pkg/media"
 )
 
-var (
-	uniqueIDCounter uint64
-	uniqueIDPrefix  string
-)
-
-func init() {
-	// One-time read from crypto/rand for a unique prefix (single syscall).
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		// fallback to time-based prefix
-		binary.BigEndian.PutUint64(b[:], uint64(time.Now().UnixNano()))
-	}
-	uniqueIDPrefix = hex.EncodeToString(b[:])
-}
-
 // audioAnnotationRe matches audio/voice annotations injected by channels (e.g. [voice], [audio: file.ogg]).
 var audioAnnotationRe = regexp.MustCompile(`\[(voice|audio)(?::[^\]]*)?\]`)
 
-// uniqueID generates a process-unique ID using a random prefix and an atomic counter.
-// This ID is intended for internal correlation (e.g. media scope keys) and is NOT
-// cryptographically secure — it must not be used in contexts where unpredictability matters.
 func uniqueID() string {
-	n := atomic.AddUint64(&uniqueIDCounter, 1)
-	return uniqueIDPrefix + strconv.FormatUint(n, 16)
+	return uuid.NewString()
 }
 
 type Channel interface {

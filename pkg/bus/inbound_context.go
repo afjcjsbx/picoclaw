@@ -1,6 +1,9 @@
 package bus
 
-import "strings"
+import (
+	"maps"
+	"strings"
+)
 
 // NormalizeInboundMessage ensures the inbound context is normalized and keeps
 // convenience mirrors in sync for runtime consumers.
@@ -68,12 +71,7 @@ func cloneStringMap(src map[string]string) map[string]string {
 	if len(src) == 0 {
 		return nil
 	}
-
-	dst := make(map[string]string, len(src))
-	for k, v := range src {
-		dst[k] = v
-	}
-	return dst
+	return maps.Clone(src)
 }
 
 func normalizeKind(kind string) string {
