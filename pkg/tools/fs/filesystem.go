@@ -751,16 +751,24 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 
 	// Skip lines before startLine.
 	for lineIndex < startLine {
-		line, skipErr := reader.ReadString('\n')
-		firstLineByteOffset += int64(len(line))
+		consumed, skipEOF, skipErr := consumeLine(reader)
+		firstLineByteOffset += consumed
 		lineIndex++
-		if errors.Is(skipErr, io.EOF) {
-			reachedEOF = true
-			break
-		}
 		if skipErr != nil {
 			return ErrorResult(fmt.Sprintf("failed to read file content: %v", skipErr))
 		}
+		if skipEOF {
+			reachedEOF = true
+			break
+		}
+	}
+
+	// Read at most enough bytes to apply maxLineLength without buffering a
+	// whole oversized line, and never more than the output budget plus the
+	// probe byte needed to detect that the line continues.
+	readCap := t.maxSize + 1
+	if lineCap := int64(t.maxLineLength)*int64(utf8.UTFMax) + 1; lineCap < readCap {
+		readCap = lineCap
 	}
 
 	var prefixBuf [24]byte
@@ -773,24 +781,23 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 			break
 		}
 
-		line, lineErr := reader.ReadString('\n')
-		isEOF := errors.Is(lineErr, io.EOF)
-		if lineErr != nil && !isEOF {
+		line, complete, isEOF, consumed, lineErr := readLinePrefix(reader, readCap)
+		if lineErr != nil {
 			return ErrorResult(fmt.Sprintf("failed to read file content: %v", lineErr))
 		}
-		if len(line) == 0 {
+		if len(line) == 0 && consumed == 0 {
 			reachedEOF = true
 			break
 		}
-		fileBytesRead += int64(len(line))
+		fileBytesRead += consumed
 
 		// Apply per-line length cap.
-		displayLine := line
-		if t.maxLineLength > 0 && len(displayLine) > t.maxLineLength {
+		displayLine := string(line)
+		if len(displayLine) > t.maxLineLength {
 			if cut := toolshared.RunePrefix(displayLine, t.maxLineLength); len(cut) < len(displayLine) {
-				hasNewline := displayLine[len(displayLine)-1] == '\n'
+				hasNewline := complete && len(line) > 0 && line[len(line)-1] == '\n'
 				displayLine = cut + lineTruncationMarker
-				if hasNewline {
+				if !complete || hasNewline {
 					displayLine += "\n"
 				}
 			}
@@ -967,6 +974,63 @@ func isBinaryReadFileData(data []byte) bool {
 	}
 
 	return float64(controlChars)/float64(len(sample)) > 0.1
+}
+
+// readLinePrefix reads at most maxBytes from the start of the next line and
+// always consumes the rest of the line so the reader is positioned at the next
+// line. complete reports whether the returned bytes cover the whole line;
+// consumed is the total number of raw bytes read for the line, including the
+// discarded tail. eof reports that the reader reached EOF while reading it.
+func readLinePrefix(
+	reader *bufio.Reader,
+	maxBytes int64,
+) (line []byte, complete, eof bool, consumed int64, err error) {
+	if maxBytes < 1 {
+		maxBytes = 1
+	}
+
+	for {
+		fragment, readErr := reader.ReadSlice('\n')
+		consumed += int64(len(fragment))
+		if int64(len(line)) < maxBytes {
+			take := len(fragment)
+			if int64(take) > maxBytes-int64(len(line)) {
+				take = int(maxBytes - int64(len(line)))
+			}
+			line = append(line, fragment[:take]...)
+		}
+
+		switch {
+		case readErr == nil:
+			return line, consumed == int64(len(line)), false, consumed, nil
+		case errors.Is(readErr, bufio.ErrBufferFull):
+			continue
+		case errors.Is(readErr, io.EOF):
+			return line, consumed == int64(len(line)), true, consumed, nil
+		default:
+			return nil, false, false, consumed, readErr
+		}
+	}
+}
+
+// consumeLine discards the rest of the current line (including its terminator)
+// without buffering it, so callers can skip lines in bounded memory.
+func consumeLine(reader *bufio.Reader) (consumed int64, eof bool, err error) {
+	for {
+		fragment, readErr := reader.ReadSlice('\n')
+		consumed += int64(len(fragment))
+
+		switch {
+		case readErr == nil:
+			return consumed, false, nil
+		case errors.Is(readErr, bufio.ErrBufferFull):
+			continue
+		case errors.Is(readErr, io.EOF):
+			return consumed, true, nil
+		default:
+			return consumed, false, readErr
+		}
+	}
 }
 
 type WriteFileTool struct {
