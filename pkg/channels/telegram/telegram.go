@@ -78,6 +78,7 @@ const (
 
 type TelegramChannel struct {
 	*channels.BaseChannel
+	channels.ToolFeedbackTracker
 	bot       *telego.Bot
 	bh        *th.BotHandler
 	bc        *config.Channel
@@ -86,7 +87,6 @@ type TelegramChannel struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	tgCfg     *config.TelegramSettings
-	progress  *channels.ToolFeedbackAnimator
 
 	registerFunc      func(context.Context, []commands.Definition) error
 	commandDefs       func() []commands.Definition
@@ -206,7 +206,10 @@ func NewTelegramChannel(
 		mediaGroups:     make(map[string]*telegramMediaGroup),
 		mediaGroupDelay: telegramMediaGroupDelay(telegramCfg),
 	}
-	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
+	ch.ToolFeedbackTracker = channels.NewToolFeedbackTracker(
+		channels.NewToolFeedbackAnimator(ch.EditMessage),
+		ch.DeleteMessage,
+	)
 	for _, opt := range channelOpts {
 		if opt != nil {
 			opt(ch)
@@ -297,8 +300,8 @@ func (c *TelegramChannel) Stop(ctx context.Context) error {
 	if c.cancel != nil {
 		c.cancel()
 	}
-	if c.progress != nil {
-		c.progress.StopAll()
+	if c.Progress != nil {
+		c.Progress.StopAll()
 	}
 	if c.commandRegCancel != nil {
 		c.commandRegCancel()
@@ -344,7 +347,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 	trackedChatID := telegramToolFeedbackChatKey(msg.ChatID, &msg.Context)
 	terminalToolFeedback := isToolFeedback && channels.OutboundToolFeedbackIsTerminal(msg)
 	if isToolFeedback && !terminalToolFeedback {
-		if msgID, handled, err := c.progress.Update(ctx, trackedChatID, toolFeedbackContent); handled {
+		if msgID, handled, err := c.Progress.Update(ctx, trackedChatID, toolFeedbackContent); handled {
 			if err != nil {
 				return nil, err
 			}
@@ -461,7 +464,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 	if isToolFeedback && !terminalToolFeedback && len(messageIDs) > 0 {
 		c.RecordToolFeedbackMessage(trackedChatID, messageIDs[0], toolFeedbackContent)
 	} else if !isToolFeedback && hasTrackedMsg {
-		c.dismissTrackedToolFeedbackMessage(ctx, trackedChatID, trackedMsgID)
+		c.DismissTracked(ctx, trackedChatID, trackedMsgID)
 	}
 
 	return messageIDs, nil
@@ -696,47 +699,7 @@ func (c *TelegramChannel) ReactToMessage(ctx context.Context, chatID, messageID 
 }
 
 func (c *TelegramChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
-	if c.progress == nil {
-		return "", false
-	}
-	return c.progress.Current(chatID)
-}
-
-func (c *TelegramChannel) takeToolFeedbackMessage(chatID string) (string, string, bool) {
-	if c.progress == nil {
-		return "", "", false
-	}
-	return c.progress.Take(chatID)
-}
-
-func (c *TelegramChannel) RecordToolFeedbackMessage(chatID, messageID, content string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Record(chatID, messageID, content)
-}
-
-func (c *TelegramChannel) ClearToolFeedbackMessage(chatID string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Clear(chatID)
-}
-
-func (c *TelegramChannel) DismissToolFeedbackMessage(ctx context.Context, chatID string) {
-	msgID, ok := c.currentToolFeedbackMessage(chatID)
-	if !ok {
-		return
-	}
-	c.dismissTrackedToolFeedbackMessage(ctx, chatID, msgID)
-}
-
-func (c *TelegramChannel) dismissTrackedToolFeedbackMessage(ctx context.Context, chatID, messageID string) {
-	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(messageID) == "" {
-		return
-	}
-	c.ClearToolFeedbackMessage(chatID)
-	_ = c.DeleteMessage(ctx, chatID, messageID)
+	return c.CurrentToolFeedbackMessage(chatID)
 }
 
 func (c *TelegramChannel) finalizeTrackedToolFeedbackMessage(
@@ -745,19 +708,14 @@ func (c *TelegramChannel) finalizeTrackedToolFeedbackMessage(
 	content string,
 	editFn func(context.Context, string, string, string) error,
 ) ([]string, bool) {
-	msgID, baseContent, ok := c.takeToolFeedbackMessage(chatID)
-	if !ok || editFn == nil {
-		return nil, false
+	ids, ok := c.FinalizeTracked(ctx, chatID, content, editFn)
+	if ok {
+		logger.InfoCF("telegram", "Finalized tracked tool feedback into reply", map[string]any{
+			"chat_id":    chatID,
+			"message_id": ids[0],
+		})
 	}
-	if err := editFn(ctx, chatID, msgID, content); err != nil {
-		c.RecordToolFeedbackMessage(chatID, msgID, baseContent)
-		return nil, false
-	}
-	logger.InfoCF("telegram", "Finalized tracked tool feedback into reply", map[string]any{
-		"chat_id":    chatID,
-		"message_id": msgID,
-	})
-	return []string{msgID}, true
+	return ids, ok
 }
 
 func (c *TelegramChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, bool) {
@@ -842,7 +800,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 		if len(groupIDs) > 0 {
 			messageIDs = append(messageIDs, groupIDs...)
 			if hasTrackedMsg {
-				c.dismissTrackedToolFeedbackMessage(ctx, trackedChatID, trackedMsgID)
+				c.DismissTracked(ctx, trackedChatID, trackedMsgID)
 			}
 			return messageIDs, nil
 		}
@@ -949,7 +907,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 	}
 
 	if hasTrackedMsg {
-		c.dismissTrackedToolFeedbackMessage(ctx, trackedChatID, trackedMsgID)
+		c.DismissTracked(ctx, trackedChatID, trackedMsgID)
 	}
 
 	return messageIDs, nil
