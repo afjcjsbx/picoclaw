@@ -8,8 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
@@ -71,37 +69,24 @@ type SpawnSubTurnFunc func(
 type SubagentManager struct {
 	tasks          map[string]*SubagentTask
 	mu             sync.RWMutex
-	provider       providers.LLMProvider
 	defaultModel   string
 	workspace      string
 	tools          *ToolRegistry
-	maxIterations  int
 	maxTokens      int
 	temperature    float64
 	hasMaxTokens   bool
 	hasTemperature bool
 	nextID         int
 	spawner        SpawnSubTurnFunc
-
-	// mediaResolver resolves media:// refs in tool-loop messages before
-	// each LLM call in the legacy RunToolLoop fallback path.
-	// This lets subagents reuse the same media handling behavior as the
-	// main agent loop without importing pkg/agent and creating a cycle.
-	mediaResolver func([]providers.Message) []providers.Message
 }
 
-func NewSubagentManager(
-	provider providers.LLMProvider,
-	defaultModel, workspace string,
-) *SubagentManager {
+func NewSubagentManager(defaultModel, workspace string) *SubagentManager {
 	return &SubagentManager{
-		tasks:         make(map[string]*SubagentTask),
-		provider:      provider,
-		defaultModel:  defaultModel,
-		workspace:     workspace,
-		tools:         NewToolRegistry(),
-		maxIterations: 10,
-		nextID:        1,
+		tasks:        make(map[string]*SubagentTask),
+		defaultModel: defaultModel,
+		workspace:    workspace,
+		tools:        NewToolRegistry(),
+		nextID:       1,
 	}
 }
 
@@ -109,17 +94,6 @@ func (sm *SubagentManager) SetSpawner(spawner SpawnSubTurnFunc) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	sm.spawner = spawner
-}
-
-// SetMediaResolver injects a message preprocessor that resolves media:// refs
-// into LLM-ready content before each tool-loop iteration.
-// This is only used by the legacy RunToolLoop fallback path.
-func (sm *SubagentManager) SetMediaResolver(
-	resolver func([]providers.Message) []providers.Message,
-) {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-	sm.mediaResolver = resolver
 }
 
 // SetLLMOptions sets max tokens and temperature for subagent LLM calls.
@@ -205,12 +179,10 @@ func (sm *SubagentManager) runTask(
 	sm.mu.RLock()
 	spawner := sm.spawner
 	tools := sm.tools
-	maxIter := sm.maxIterations
 	maxTokens := sm.maxTokens
 	temperature := sm.temperature
 	hasMaxTokens := sm.hasMaxTokens
 	hasTemperature := sm.hasTemperature
-	mediaResolver := sm.mediaResolver
 	sm.mu.RUnlock()
 
 	var result *ToolResult
@@ -229,66 +201,7 @@ func (sm *SubagentManager) runTask(
 			hasTemperature,
 		)
 	} else {
-		// Fallback to legacy RunToolLoop
-		// Give stateful tools a child identity instead of inheriting the parent's
-		// session. This also supports legacy callers without session metadata.
-		childAgentID := ToolAgentID(ctx)
-		if childAgentID == "" {
-			childAgentID = "subagent"
-		}
-		childSessionKey := "subagent:" + uuid.NewString()
-		childCtx := WithToolSessionContext(ctx, childAgentID, childSessionKey, nil)
-		if tools != nil {
-			if tool, ok := tools.Get("todo"); ok {
-				if todo, ok := tool.(*TodoTool); ok {
-					defer todo.ClearSession(childAgentID, childSessionKey)
-				}
-			}
-		}
-		systemPrompt := `You are a subagent. Complete the given task independently and report the result.
-You have access to tools - use them as needed to complete your task.
-After completing the task, provide a clear summary of what was done.`
-
-		messages := []providers.Message{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: task.Task},
-		}
-
-		var llmOptions map[string]any
-		if hasMaxTokens || hasTemperature {
-			llmOptions = map[string]any{}
-			if hasMaxTokens {
-				llmOptions["max_tokens"] = maxTokens
-			}
-			if hasTemperature {
-				llmOptions["temperature"] = temperature
-			}
-		}
-
-		var loopResult *ToolLoopResult
-		loopResult, err = RunToolLoop(childCtx, ToolLoopConfig{
-			Provider:      sm.provider,
-			Model:         sm.defaultModel,
-			Tools:         tools,
-			MaxIterations: maxIter,
-			LLMOptions:    llmOptions,
-			MediaResolver: mediaResolver,
-		}, messages, task.OriginChannel, task.OriginChatID)
-
-		if err == nil && loopResult != nil {
-			result = &ToolResult{
-				ForLLM: fmt.Sprintf(
-					"Subagent '%s' completed (iterations: %d): %s",
-					task.Label,
-					loopResult.Iterations,
-					loopResult.Content,
-				),
-				ForUser: loopResult.Content,
-				Silent:  false,
-				IsError: false,
-				Async:   false,
-			}
-		}
+		err = errors.New("no spawner configured; subagent cannot run")
 	}
 
 	// The spawner contract does not guarantee a result on success; guard the

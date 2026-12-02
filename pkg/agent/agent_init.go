@@ -354,16 +354,8 @@ func registerSharedTools(
 		spawnEnabled := cfg.Tools.IsToolEnabled("spawn")
 		spawnStatusEnabled := cfg.Tools.IsToolEnabled("spawn_status")
 		if (spawnEnabled || spawnStatusEnabled) && cfg.Tools.IsToolEnabled("subagent") {
-			subagentManager := tools.NewSubagentManager(provider, agent.Model, agent.Workspace)
+			subagentManager := tools.NewSubagentManager(agent.Model, agent.Workspace)
 			subagentManager.SetLLMOptions(agent.MaxTokens, agent.Temperature)
-
-			// Inject a media resolver so the legacy RunToolLoop fallback path can
-			// resolve media:// refs in the same way the main AgentLoop does.
-			// This keeps subagent vision support working even when the optimized
-			// sub-turn spawner path is unavailable.
-			subagentManager.SetMediaResolver(func(msgs []providers.Message) []providers.Message {
-				return resolveMediaRefsWithOptions(msgs, al.mediaStore, mediaResolveOptionsFor(cfg), 0)
-			})
 
 			// Set the spawner that links into AgentLoop's turnState
 			subagentManager.SetSpawner(func(

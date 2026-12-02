@@ -7,8 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
 func todoContext(agent, session string) context.Context {
@@ -174,65 +172,5 @@ func TestTodoConcurrentSessionsAndCapacity(t *testing.T) {
 	tool.Execute(todoContext("main", "0"), map[string]any{"action": "write", "todos": []any{}})
 	if r := tool.Execute(extra, todoArgs("x")); r.IsError {
 		t.Fatal(r.ForLLM)
-	}
-}
-
-// Exercise the legacy LLM/tool pipeline with real todo calls, not direct context simulation.
-type todoLegacyProvider struct {
-	MockLLMProvider
-	t     *testing.T
-	calls int
-}
-
-func (p *todoLegacyProvider) Chat(
-	ctx context.Context,
-	messages []providers.Message,
-	defs []providers.ToolDefinition,
-	model string,
-	options map[string]any,
-) (*providers.LLMResponse, error) {
-	p.calls++
-	switch p.calls {
-	case 1:
-		return &providers.LLMResponse{
-			ToolCalls: []providers.ToolCall{
-				{ID: "read-plan", Name: "todo", Arguments: map[string]any{"action": "read"}},
-			},
-		}, nil
-	case 2:
-		last := messages[len(messages)-1]
-		if last.Role != "tool" || !strings.Contains(last.Content, `"total_count":0`) {
-			p.t.Fatalf("child inherited parent plan: %+v", last)
-		}
-		return &providers.LLMResponse{
-			ToolCalls: []providers.ToolCall{{ID: "write-plan", Name: "todo", Arguments: todoArgs("child plan")}},
-		}, nil
-	default:
-		if !strings.Contains(messages[len(messages)-1].Content, "child plan") {
-			p.t.Fatal("child write failed")
-		}
-		return &providers.LLMResponse{Content: "done"}, nil
-	}
-}
-
-func TestTodoLegacySubagentIsolation(t *testing.T) {
-	tool := NewTodoTool()
-	ctx := todoContext("main", "parent")
-	tool.Execute(ctx, todoArgs("parent plan"))
-	registry := NewToolRegistry()
-	registry.Register(tool)
-	provider := &todoLegacyProvider{t: t}
-	manager := NewSubagentManager(provider, "test", t.TempDir())
-	manager.SetTools(registry)
-	task := &SubagentTask{ID: "child", Task: "do work"}
-	manager.runTask(ctx, task, nil)
-	if task.Status != "completed" || provider.calls != 3 {
-		t.Fatalf("task=%+v calls=%d", task, provider.calls)
-	}
-	if got := readTodo(t, tool, ctx); len(got) != 1 || got[0].Content != "parent plan" {
-		t.Fatalf("parent changed: %+v", got)
-	}
-	if len(tool.lists) != 1 {
-		t.Fatal("legacy child plan was not released")
 	}
 }
