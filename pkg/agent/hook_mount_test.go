@@ -12,6 +12,12 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 )
 
+func deleteBuiltinHookForTest(name string) {
+	builtinHookRegistryMu.Lock()
+	delete(builtinHookRegistry, name)
+	builtinHookRegistryMu.Unlock()
+}
+
 type builtinAutoHookConfig struct {
 	Model  string `json:"model"`
 	Suffix string `json:"suffix"`
@@ -95,7 +101,7 @@ func TestAgentLoop_ProcessDirectWithChannel_AutoMountsBuiltinHook(t *testing.T) 
 		t.Fatalf("RegisterBuiltinHook failed: %v", err)
 	}
 	t.Cleanup(func() {
-		unregisterBuiltinHook(hookName)
+		deleteBuiltinHookForTest(hookName)
 	})
 
 	rawCfg, err := json.Marshal(builtinAutoHookConfig{
@@ -262,7 +268,7 @@ func registerDenyApprovalBuiltin(t *testing.T, name string) {
 	}); err != nil {
 		t.Fatalf("RegisterBuiltinHook(%q) failed: %v", name, err)
 	}
-	t.Cleanup(func() { unregisterBuiltinHook(name) })
+	t.Cleanup(func() { deleteBuiltinHookForTest(name) })
 }
 
 func TestReloadProviderAndConfigKeepsApprovalHookWhenReinitializationFails(t *testing.T) {
@@ -287,7 +293,7 @@ func TestReloadProviderAndConfigKeepsApprovalHookWhenReinitializationFails(t *te
 	}
 
 	// Make the configured hook unavailable, then reload.
-	unregisterBuiltinHook(hookName)
+	deleteBuiltinHookForTest(hookName)
 
 	if err := al.ReloadProviderAndConfig(context.Background(), provider, cfg); err == nil {
 		t.Fatal("expected reload to fail when the approval hook cannot be rebuilt")
@@ -362,7 +368,7 @@ func TestReloadProviderAndConfigKeepsHookTimeoutsWhenReplacementFails(t *testing
 	}); err != nil {
 		t.Fatalf("RegisterBuiltinHook(%q) failed: %v", hookName, err)
 	}
-	t.Cleanup(func() { unregisterBuiltinHook(hookName) })
+	t.Cleanup(func() { deleteBuiltinHookForTest(hookName) })
 
 	provider := &llmHookTestProvider{}
 	al, cfg := newReloadableHookLoop(t, provider, config.HooksConfig{Enabled: true})

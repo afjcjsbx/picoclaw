@@ -68,13 +68,6 @@ func (al *AgentLoop) RecordLastChannel(channel string) error {
 	return al.state.SetLastChannel(channel)
 }
 
-func (al *AgentLoop) RecordLastChatID(chatID string) error {
-	if al.state == nil {
-		return nil
-	}
-	return al.state.SetLastChatID(chatID)
-}
-
 func (al *AgentLoop) GetStartupInfo() map[string]any {
 	info := make(map[string]any)
 

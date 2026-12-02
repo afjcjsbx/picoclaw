@@ -50,10 +50,6 @@ A parallel segment is atomic. Steering and graceful interrupts are polled after 
 
 Loop detection records calls in order during finish. If a call of a parallel segment trips the critical threshold, the rest of that segment keeps its (already computed) results and the following segments are skipped.
 
-## Subagent fallback loop
-
-`tools.RunToolLoop` (the legacy subagent path) uses the same planner. It used to run every call concurrently; now tools that do not implement `ParallelAware` run sequentially. `ToolLoopConfig.MaxParallel` is `0` for the default cap of 8 or `1` for sequential.
-
 ## Adding a tool
 
 Implement `ParallelSafety(args map[string]any) tools.ParallelSafety`. Mark a call `Safe` only if concurrent executions of it are race-free and its filesystem effects are fully described by `Paths`. If in doubt, do not implement the interface.

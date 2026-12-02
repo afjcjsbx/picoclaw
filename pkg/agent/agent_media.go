@@ -62,15 +62,6 @@ func currentTurnMessages(messages []providers.Message, currentTurnStart int) []p
 // carries media; with a nil store or no media at all there is nothing to
 // resolve and the input slice itself is returned, so callers must not assume
 // the result is an independent copy.
-func resolveMediaRefs(
-	messages []providers.Message,
-	store media.MediaStore,
-	maxSize int,
-	currentTurnStart int,
-) []providers.Message {
-	return resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: maxSize}, currentTurnStart)
-}
-
 // mediaResolveOptionsFor builds media resolution options from configuration.
 func mediaResolveOptionsFor(cfg *config.Config) mediaResolveOptions {
 	d := cfg.Agents.Defaults

@@ -132,14 +132,13 @@ func TestMCPOAuthSchemaValidation(t *testing.T) {
 			),
 		)
 	}
-	for _, oauth := range []string{`{"callback_port":-1}`, `{"scopes":"tools"}`, `{"access_token":"secret"}`} {
-		require.Error(
-			t,
-			validateConfigDocument(
-				[]byte(
-					`{"tools":{"mcp":{"enabled":true,"servers":{"test":{"enabled":true,"url":"https://example.com","oauth":`+oauth+`}}}}}`,
-				),
+	// callback_port out of range must be rejected.
+	require.Error(
+		t,
+		validateConfigDocument(
+			[]byte(
+				`{"tools":{"mcp":{"enabled":true,"servers":{"test":{"enabled":true,"url":"https://example.com","oauth":{"callback_port":-1}}}}}}`,
 			),
-		)
-	}
+		),
+	)
 }

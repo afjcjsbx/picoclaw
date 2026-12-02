@@ -1360,12 +1360,12 @@ func (rt *Runtime) applyCandidateDraft(
 				fmt.Sprintf("rollback audit failed: %v", auditErr),
 			)
 			if saveErr := store.SaveDrafts([]SkillDraft{draft}); saveErr != nil {
-				return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), auditErr, saveErr)
+				return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), auditErr, saveErr)
 			}
-			return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), auditErr)
+			return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), auditErr)
 		}
 		if saveErr := store.SaveDrafts([]SkillDraft{draft}); saveErr != nil {
-			return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), saveErr)
+			return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), saveErr)
 		}
 		return draft, fmt.Errorf("%w: %v", ErrApplyDraftFailed, err)
 	}
@@ -1380,7 +1380,7 @@ func (rt *Runtime) applyCandidateDraft(
 			"run_id":       runID,
 		})
 		if rollbackErr := rollbackApply(); rollbackErr != nil {
-			return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, saveErr), rollbackErr)
+			return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, saveErr), rollbackErr)
 		}
 		return draft, fmt.Errorf("%w: %v", ErrApplyDraftFailed, saveErr)
 	}
@@ -1401,12 +1401,12 @@ func (rt *Runtime) applyCandidateDraft(
 				fmt.Sprintf("apply rollback failed: %v", rollbackErr),
 			)
 			if saveErr := store.SaveDrafts([]SkillDraft{draft}); saveErr != nil {
-				return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), rollbackErr, saveErr)
+				return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), rollbackErr, saveErr)
 			}
-			return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), rollbackErr)
+			return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), rollbackErr)
 		}
 		if saveErr := store.SaveDrafts([]SkillDraft{draft}); saveErr != nil {
-			return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), saveErr)
+			return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), saveErr)
 		}
 		return draft, fmt.Errorf("%w: %v", ErrApplyDraftFailed, err)
 	}

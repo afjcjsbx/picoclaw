@@ -259,19 +259,7 @@ func (h *Handler) sessionUsageSummary(dir, sessionID string) (usage.Summary, err
 		}
 		return usageSummaryFromMessages(messages), nil
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return usage.Summary{}, err
-	}
-
-	legacyRef, legacyErr := h.findLegacyPicoSession(dir, sessionID)
-	if legacyErr != nil {
-		return usage.Summary{}, legacyErr
-	}
-	sess, legacyErr := h.readLegacySession(legacyRef.Path)
-	if legacyErr != nil {
-		return usage.Summary{}, legacyErr
-	}
-	return usageSummaryFromMessages(sess.Messages), nil
+	return usage.Summary{}, err
 }
 
 type sessionChatAttachment struct {
@@ -320,20 +308,6 @@ func sanitizeSessionKey(key string) string {
 	key = strings.ReplaceAll(key, "/", "_")
 	key = strings.ReplaceAll(key, "\\", "_")
 	return key
-}
-
-func (h *Handler) readLegacySession(path string) (sessionFile, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return sessionFile{}, err
-	}
-
-	var sess sessionFile
-	if err := json.Unmarshal(data, &sess); err != nil {
-		return sessionFile{}, err
-	}
-	sess.hasMetadata = true
-	return sess, nil
 }
 
 func (h *Handler) readSessionMeta(path, sessionKey string) (memory.SessionMeta, error) {
@@ -455,11 +429,6 @@ func (h *Handler) readJSONLSession(dir, sessionKey string) (sessionFile, error) 
 type picoJSONLSessionRef struct {
 	ID  string
 	Key string
-}
-
-type picoLegacySessionRef struct {
-	ID   string
-	Path string
 }
 
 func extractPicoSessionIDFromScope(scope session.SessionScope) (string, bool) {
@@ -596,39 +565,6 @@ func (h *Handler) findPicoJSONLSession(dir, sessionID string) (picoJSONLSessionR
 	return picoJSONLSessionRef{}, os.ErrNotExist
 }
 
-func (h *Handler) findLegacyPicoSessions(dir string) ([]picoLegacySessionRef, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-
-	refs := make([]picoLegacySessionRef, 0)
-	seen := make(map[string]struct{})
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || filepath.Ext(name) != ".json" || strings.HasSuffix(name, ".meta.json") {
-			continue
-		}
-
-		path := filepath.Join(dir, entry.Name())
-		sess, err := h.readLegacySession(path)
-		if err != nil {
-			continue
-		}
-
-		sessionID, ok := extractLegacyPicoSessionID(sess.Key)
-		if !ok || sessionID == "" {
-			continue
-		}
-		if _, exists := seen[sessionID]; exists {
-			continue
-		}
-		seen[sessionID] = struct{}{}
-		refs = append(refs, picoLegacySessionRef{ID: sessionID, Path: path})
-	}
-	return refs, nil
-}
-
 func jsonlSessionRefFromFilename(name string) (picoJSONLSessionRef, bool) {
 	if !strings.HasSuffix(name, ".jsonl") {
 		return picoJSONLSessionRef{}, false
@@ -660,28 +596,12 @@ func jsonlSessionRefFromFilename(name string) (picoJSONLSessionRef, bool) {
 	return picoJSONLSessionRef{}, false
 }
 
-func (h *Handler) findLegacyPicoSession(dir, sessionID string) (picoLegacySessionRef, error) {
-	refs, err := h.findLegacyPicoSessions(dir)
-	if err != nil {
-		return picoLegacySessionRef{}, err
-	}
-	for _, ref := range refs {
-		if ref.ID == sessionID {
-			return ref, nil
-		}
-	}
-	return picoLegacySessionRef{}, os.ErrNotExist
-}
-
 func (h *Handler) readPicoSession(dir, sessionID string) (sessionFile, error) {
-	if ref, err := h.findPicoJSONLSession(dir, sessionID); err == nil {
-		return h.readJSONLSession(dir, ref.Key)
-	}
-	ref, err := h.findLegacyPicoSession(dir, sessionID)
+	ref, err := h.findPicoJSONLSession(dir, sessionID)
 	if err != nil {
 		return sessionFile{}, err
 	}
-	return h.readLegacySession(ref.Path)
+	return h.readJSONLSession(dir, ref.Key)
 }
 
 func (h *Handler) hydrateForkDisplay(dir string, sess *sessionFile, toolFeedbackMaxArgsLength int) {
@@ -1185,21 +1105,6 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if legacyRefs, findErr := h.findLegacyPicoSessions(dir); findErr == nil {
-		for _, ref := range legacyRefs {
-			if _, exists := seen[ref.ID]; exists {
-				continue
-			}
-			sess, loadErr := h.readLegacySession(ref.Path)
-			if loadErr != nil || (isEmptySession(sess) && !sess.hasMetadata) {
-				continue
-			}
-			h.hydrateForkDisplay(dir, &sess, toolFeedbackMaxArgsLength)
-			seen[ref.ID] = struct{}{}
-			items = append(items, buildSessionListItem(ref.ID, sess, toolFeedbackMaxArgsLength))
-		}
-	}
-
 	// Sort by updated descending (most recent first)
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].Updated > items[j].Updated
@@ -1281,21 +1186,11 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			if legacyRef, legacyErr := h.findLegacyPicoSession(dir, sessionID); legacyErr == nil {
-				sess, err = h.readLegacySession(legacyRef.Path)
-			}
-			if err == nil && isEmptySession(sess) && !sess.hasMetadata {
-				err = os.ErrNotExist
-			}
+			http.Error(w, "session not found", http.StatusNotFound)
+		} else {
+			http.Error(w, "failed to parse session", http.StatusInternalServerError)
 		}
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				http.Error(w, "session not found", http.StatusNotFound)
-			} else {
-				http.Error(w, "failed to parse session", http.StatusInternalServerError)
-			}
-			return
-		}
+		return
 	}
 
 	for i := range sess.Messages {
@@ -1488,17 +1383,6 @@ func (h *Handler) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "failed to delete session", http.StatusInternalServerError)
 				return
 			}
-			removed = true
-		}
-	}
-
-	if legacyRef, err := h.findLegacyPicoSession(dir, sessionID); err == nil {
-		if err := os.Remove(legacyRef.Path); err != nil {
-			if !os.IsNotExist(err) {
-				http.Error(w, "failed to delete session", http.StatusInternalServerError)
-				return
-			}
-		} else {
 			removed = true
 		}
 	}

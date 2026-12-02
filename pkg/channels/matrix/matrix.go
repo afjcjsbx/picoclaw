@@ -154,23 +154,6 @@ func (c *roomKindCache) evictOldestLocked() bool {
 	return true
 }
 
-type typingSession struct {
-	stopCh chan struct{}
-	once   sync.Once
-}
-
-func newTypingSession() *typingSession {
-	return &typingSession{
-		stopCh: make(chan struct{}),
-	}
-}
-
-func (s *typingSession) stop() {
-	s.once.Do(func() {
-		close(s.stopCh)
-	})
-}
-
 // MatrixChannel implements the Channel interface for Matrix.
 type MatrixChannel struct {
 	*channels.BaseChannel
@@ -185,7 +168,7 @@ type MatrixChannel struct {
 	startTime time.Time
 
 	typingMu       sync.Mutex
-	typingSessions map[string]*typingSession // roomID -> session
+	typingSessions map[string]func() // roomID -> stop func
 
 	roomKindCache     *roomKindCache
 	localpartMentionR *regexp.Regexp
@@ -243,11 +226,10 @@ func NewMatrixChannel(
 		client:            client,
 		config:            cfg,
 		syncer:            syncer,
-		typingSessions:    make(map[string]*typingSession),
+		typingSessions:    make(map[string]func()),
 		startTime:         time.Now(),
 		roomKindCache:     newRoomKindCache(roomKindCacheMaxEntries, roomKindCacheTTL),
 		localpartMentionR: localpartMentionRegexp(matrixLocalpart(client.UserID)),
-		typingMu:          sync.Mutex{},
 		cryptoDbPath:      cryptoDatabasePath,
 	}
 	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
@@ -570,7 +552,7 @@ func (c *MatrixChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMess
 }
 
 // StartTyping implements channels.TypingCapable.
-func (c *MatrixChannel) StartTyping(ctx context.Context, chatID string) (func(), error) {
+func (c *MatrixChannel) StartTyping(_ context.Context, chatID string) (func(), error) {
 	if !c.IsRunning() {
 		return func() {}, nil
 	}
@@ -580,30 +562,34 @@ func (c *MatrixChannel) StartTyping(ctx context.Context, chatID string) (func(),
 		return func() {}, fmt.Errorf("matrix room ID is empty")
 	}
 
-	session := newTypingSession()
-
-	c.typingMu.Lock()
-	if prev := c.typingSessions[chatID]; prev != nil {
-		prev.stop()
-	}
-	c.typingSessions[chatID] = session
-	c.typingMu.Unlock()
-
 	parent := c.baseContext()
-	go c.typingLoop(parent, roomID, session)
+	rawStop := channels.RunTyping(parent, typingRefreshInterval, 0, func(sendCtx context.Context) {
+		_, err := c.client.UserTyping(sendCtx, roomID, true, typingServerTTL)
+		if err != nil {
+			logger.DebugCF("matrix", "Failed to send typing status", map[string]any{
+				"room_id": roomID.String(),
+				"error":   err.Error(),
+			})
+		}
+	})
 
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			session.stop()
+			rawStop()
 			c.typingMu.Lock()
-			if current := c.typingSessions[chatID]; current == session {
-				delete(c.typingSessions, chatID)
-			}
+			delete(c.typingSessions, chatID)
 			c.typingMu.Unlock()
 			_, _ = c.client.UserTyping(context.Background(), roomID, false, 0)
 		})
 	}
+
+	c.typingMu.Lock()
+	if prev := c.typingSessions[chatID]; prev != nil {
+		prev()
+	}
+	c.typingSessions[chatID] = stop
+	c.typingMu.Unlock()
 
 	return stop, nil
 }
@@ -1313,46 +1299,14 @@ func decodeMatrixMentionHref(v string) string {
 	return decoded
 }
 
-func (c *MatrixChannel) typingLoop(ctx context.Context, roomID id.RoomID, session *typingSession) {
-	sendTyping := func() {
-		_, err := c.client.UserTyping(ctx, roomID, true, typingServerTTL)
-		if err != nil {
-			logger.DebugCF("matrix", "Failed to send typing status", map[string]any{
-				"room_id": roomID.String(),
-				"error":   err.Error(),
-			})
-		}
-	}
-
-	sendTyping()
-	ticker := time.NewTicker(typingRefreshInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-session.stopCh:
-			return
-		case <-ticker.C:
-			sendTyping()
-		}
-	}
-}
-
-func (c *MatrixChannel) stopTypingSessions(ctx context.Context) {
+func (c *MatrixChannel) stopTypingSessions(_ context.Context) {
 	c.typingMu.Lock()
 	sessions := c.typingSessions
-	c.typingSessions = make(map[string]*typingSession)
+	c.typingSessions = make(map[string]func())
 	c.typingMu.Unlock()
 
-	stopCtx := ctx
-	if stopCtx == nil {
-		stopCtx = context.Background()
-	}
-	for roomID, session := range sessions {
-		session.stop()
-		_, _ = c.client.UserTyping(stopCtx, id.RoomID(roomID), false, 0)
+	for _, stop := range sessions {
+		stop()
 	}
 }
 
@@ -1422,9 +1376,4 @@ func stripUserMentionWithRegexp(text string, userID id.UserID, mentionR *regexp.
 	cleaned = strings.TrimSpace(cleaned)
 	cleaned = strings.TrimLeft(cleaned, ",:; ")
 	return strings.TrimSpace(cleaned)
-}
-
-// VoiceCapabilities returns the voice capabilities of the channel.
-func (c *MatrixChannel) VoiceCapabilities() channels.VoiceCapabilities {
-	return channels.VoiceCapabilities{ASR: true, TTS: true}
 }

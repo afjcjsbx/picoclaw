@@ -13,16 +13,6 @@ type toolDiscoveryPromptContributor struct {
 	useRegex bool
 }
 
-func (c toolDiscoveryPromptContributor) PromptSource() PromptSourceDescriptor {
-	return PromptSourceDescriptor{
-		ID:              PromptSourceToolDiscovery,
-		Owner:           "tools",
-		Description:     "Tool discovery instructions",
-		Allowed:         []PromptPlacement{{Layer: PromptLayerCapability, Slot: PromptSlotTooling}},
-		StableByDefault: true,
-	}
-}
-
 func (c toolDiscoveryPromptContributor) ContributePrompt(
 	_ context.Context,
 	req PromptBuildRequest,
@@ -45,10 +35,8 @@ func (c toolDiscoveryPromptContributor) ContributePrompt(
 			ID:      "capability.tool_discovery",
 			Layer:   PromptLayerCapability,
 			Slot:    PromptSlotTooling,
-			Source:  PromptSource{ID: PromptSourceToolDiscovery, Name: "tool_registry:discovery"},
-			Title:   "tool discovery",
+			Source:  PromptSource{ID: PromptSourceToolDiscovery},
 			Content: content,
-			Stable:  true,
 			Cache:   PromptCacheEphemeral,
 		},
 	}, nil
@@ -58,16 +46,6 @@ type mcpServerPromptContributor struct {
 	serverName string
 	toolCount  int
 	deferred   bool
-}
-
-func (c mcpServerPromptContributor) PromptSource() PromptSourceDescriptor {
-	return PromptSourceDescriptor{
-		ID:              mcpPromptSourceID(c.serverName),
-		Owner:           "mcp",
-		Description:     fmt.Sprintf("MCP server %q capability prompt", c.serverName),
-		Allowed:         []PromptPlacement{{Layer: PromptLayerCapability, Slot: PromptSlotMCP}},
-		StableByDefault: true,
-	}
 }
 
 func (c mcpServerPromptContributor) ContributePrompt(
@@ -96,16 +74,14 @@ func (c mcpServerPromptContributor) ContributePrompt(
 			ID:     "capability.mcp." + promptSourceComponent(serverName),
 			Layer:  PromptLayerCapability,
 			Slot:   PromptSlotMCP,
-			Source: PromptSource{ID: mcpPromptSourceID(serverName), Name: "mcp:" + serverName},
-			Title:  "MCP server capability",
+			Source: PromptSource{ID: mcpPromptSourceID(serverName)},
 			Content: fmt.Sprintf(
 				"MCP server `%s` is connected. It contributes %d tool(s), currently %s.",
 				serverName,
 				c.toolCount,
 				availability,
 			),
-			Stable: true,
-			Cache:  PromptCacheEphemeral,
+			Cache: PromptCacheEphemeral,
 		},
 	}, nil
 }
@@ -113,16 +89,6 @@ func (c mcpServerPromptContributor) ContributePrompt(
 type agentDiscoveryPromptContributor struct {
 	agentID  string
 	discover func(agentID string) []AgentDescriptor
-}
-
-func (c agentDiscoveryPromptContributor) PromptSource() PromptSourceDescriptor {
-	return PromptSourceDescriptor{
-		ID:              PromptSourceAgentDiscovery,
-		Owner:           "agent",
-		Description:     "Structured multi-agent discovery registry",
-		Allowed:         []PromptPlacement{{Layer: PromptLayerCapability, Slot: PromptSlotTooling}},
-		StableByDefault: false,
-	}
 }
 
 func (c agentDiscoveryPromptContributor) ContributePrompt(
@@ -148,10 +114,8 @@ func (c agentDiscoveryPromptContributor) ContributePrompt(
 			ID:      "capability.agent_discovery",
 			Layer:   PromptLayerCapability,
 			Slot:    PromptSlotTooling,
-			Source:  PromptSource{ID: PromptSourceAgentDiscovery, Name: "agent:discovery"},
-			Title:   "agent discovery",
+			Source:  PromptSource{ID: PromptSourceAgentDiscovery},
 			Content: content,
-			Stable:  false,
 			Cache:   PromptCacheNone,
 		},
 	}, nil
