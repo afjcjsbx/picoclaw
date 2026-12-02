@@ -2640,22 +2640,17 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	fullText := text
 	text, truncated := toolshared.TruncateHeadTail(text, maxChars, "CONTENT")
 
-	result := map[string]any{
-		"url":       urlStr,
-		"status":    resp.StatusCode,
-		"extractor": extractor,
-		"truncated": truncated,
-		"length":    len(text),
-		"text":      text,
+	truncatedStr := "false"
+	if truncated {
+		truncatedStr = "true"
 	}
-
-	resultJSON, marshalErr := json.MarshalIndent(result, "", "  ")
-	if marshalErr != nil {
-		return ErrorResult(fmt.Sprintf("failed to marshal result: %v", marshalErr))
-	}
+	header := fmt.Sprintf(
+		"URL: %s\nStatus: %d\nExtractor: %s\nTruncated: %s\nLength: %d\n\n",
+		urlStr, resp.StatusCode, extractor, truncatedStr, len(text),
+	)
 
 	toolResult := &ToolResult{
-		ForLLM: string(resultJSON),
+		ForLLM: header + text,
 		ForUser: fmt.Sprintf(
 			"Fetched %d bytes from %s (extractor: %s, truncated: %v)",
 			len(text),
