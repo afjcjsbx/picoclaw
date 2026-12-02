@@ -4,49 +4,10 @@ import (
 	"context"
 	"strings"
 	"testing"
-
-	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
-// MockLLMProvider is a test implementation of LLMProvider
-type MockLLMProvider struct {
-	lastOptions map[string]any
-}
-
-func (m *MockLLMProvider) Chat(
-	ctx context.Context,
-	messages []providers.Message,
-	tools []providers.ToolDefinition,
-	model string,
-	options map[string]any,
-) (*providers.LLMResponse, error) {
-	m.lastOptions = options
-	// Find the last user message to generate a response
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Role == "user" {
-			return &providers.LLMResponse{
-				Content: "Task completed: " + messages[i].Content,
-			}, nil
-		}
-	}
-	return &providers.LLMResponse{Content: "No task provided"}, nil
-}
-
-func (m *MockLLMProvider) GetDefaultModel() string {
-	return "test-model"
-}
-
-func (m *MockLLMProvider) SupportsTools() bool {
-	return false
-}
-
-func (m *MockLLMProvider) GetContextWindow() int {
-	return 4096
-}
-
-func TestSubagentManager_SetLLMOptions_AppliesToRunToolLoop(t *testing.T) {
-	provider := &MockLLMProvider{}
-	manager := NewSubagentManager(provider, "test-model", "/tmp/test")
+func TestSubagentManager_SetLLMOptions(t *testing.T) {
+	manager := NewSubagentManager("test-model", "/tmp/test")
 	manager.SetLLMOptions(2048, 0.6)
 
 	// Verify options are set on manager
@@ -66,8 +27,7 @@ func TestSubagentManager_SetLLMOptions_AppliesToRunToolLoop(t *testing.T) {
 
 // TestSubagentTool_Name verifies tool name
 func TestSubagentTool_Name(t *testing.T) {
-	provider := &MockLLMProvider{}
-	manager := NewSubagentManager(provider, "test-model", "/tmp/test")
+	manager := NewSubagentManager("test-model", "/tmp/test")
 	tool := NewSubagentTool(manager)
 
 	if tool.Name() != "subagent" {
@@ -77,8 +37,7 @@ func TestSubagentTool_Name(t *testing.T) {
 
 // TestSubagentTool_Description verifies tool description
 func TestSubagentTool_Description(t *testing.T) {
-	provider := &MockLLMProvider{}
-	manager := NewSubagentManager(provider, "test-model", "/tmp/test")
+	manager := NewSubagentManager("test-model", "/tmp/test")
 	tool := NewSubagentTool(manager)
 
 	desc := tool.Description()
@@ -92,8 +51,7 @@ func TestSubagentTool_Description(t *testing.T) {
 
 // TestSubagentTool_Parameters verifies tool parameters schema
 func TestSubagentTool_Parameters(t *testing.T) {
-	provider := &MockLLMProvider{}
-	manager := NewSubagentManager(provider, "test-model", "/tmp/test")
+	manager := NewSubagentManager("test-model", "/tmp/test")
 	tool := NewSubagentTool(manager)
 
 	params := tool.Parameters()
@@ -142,8 +100,7 @@ func TestSubagentTool_Parameters(t *testing.T) {
 
 // TestSubagentTool_Execute_Success tests successful execution
 func TestSubagentTool_Execute_Success(t *testing.T) {
-	provider := &MockLLMProvider{}
-	manager := NewSubagentManager(provider, "test-model", "/tmp/test")
+	manager := NewSubagentManager("test-model", "/tmp/test")
 	tool := NewSubagentTool(manager)
 	tool.SetSpawner(&mockSpawner{})
 
@@ -197,8 +154,7 @@ func TestSubagentTool_Execute_Success(t *testing.T) {
 
 // TestSubagentTool_Execute_NoLabel tests execution without label
 func TestSubagentTool_Execute_NoLabel(t *testing.T) {
-	provider := &MockLLMProvider{}
-	manager := NewSubagentManager(provider, "test-model", "/tmp/test")
+	manager := NewSubagentManager("test-model", "/tmp/test")
 	tool := NewSubagentTool(manager)
 	tool.SetSpawner(&mockSpawner{})
 
@@ -221,8 +177,7 @@ func TestSubagentTool_Execute_NoLabel(t *testing.T) {
 
 // TestSubagentTool_Execute_MissingTask tests error handling for missing task
 func TestSubagentTool_Execute_MissingTask(t *testing.T) {
-	provider := &MockLLMProvider{}
-	manager := NewSubagentManager(provider, "test-model", "/tmp/test")
+	manager := NewSubagentManager("test-model", "/tmp/test")
 	tool := NewSubagentTool(manager)
 
 	ctx := context.Background()
@@ -271,8 +226,7 @@ func TestSubagentTool_Execute_NilManager(t *testing.T) {
 
 // TestSubagentTool_Execute_ContextPassing verifies context is properly used
 func TestSubagentTool_Execute_ContextPassing(t *testing.T) {
-	provider := &MockLLMProvider{}
-	manager := NewSubagentManager(provider, "test-model", "/tmp/test")
+	manager := NewSubagentManager("test-model", "/tmp/test")
 	tool := NewSubagentTool(manager)
 	tool.SetSpawner(&mockSpawner{})
 
@@ -296,9 +250,7 @@ func TestSubagentTool_Execute_ContextPassing(t *testing.T) {
 
 // TestSubagentTool_ForUserTruncation verifies long content is truncated for user
 func TestSubagentTool_ForUserTruncation(t *testing.T) {
-	// Create a mock provider that returns very long content
-	provider := &MockLLMProvider{}
-	manager := NewSubagentManager(provider, "test-model", "/tmp/test")
+	manager := NewSubagentManager("test-model", "/tmp/test")
 	tool := NewSubagentTool(manager)
 	tool.SetSpawner(&mockSpawner{})
 
