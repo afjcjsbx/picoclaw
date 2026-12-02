@@ -39,6 +39,11 @@ const (
 	// even when the caller asks for a handful of lines, so the hint is capped
 	// at this many bytes.
 	lineOutputPreallocLimit = 8 * 1024
+	// lineContinuationPageSize is the raw byte page suggested when a line was
+	// cut by max_line_length or the output budget. It stays below the default
+	// max_inline_result_chars budget, so the follow-up read does not spill to
+	// an artifact that would hide the middle of the line.
+	lineContinuationPageSize = 8 * 1024
 )
 
 func ValidatePathWithAllowPaths(
@@ -746,8 +751,16 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	var fileBytesRead int64
 	var outputBytesRead int64
 	var reachedEOF bool
-	var cutMidLine bool // last written line was cut at the byte budget
 	var firstLineByteOffset int64
+	// budgetCutLine is set when the output budget cut a line mid-line. The
+	// continuation offset points at the first raw byte that was not shown.
+	var budgetCutLine int64
+	var budgetCutOffset int64
+	// truncatedLineNumber is the first line cut by max_line_length. The
+	// continuation offset points at the first raw byte of that line that was
+	// not shown, so the model can page the rest without re-reading the prefix.
+	var truncatedLineNumber int64
+	var truncatedLineOffset int64
 
 	// Skip lines before startLine.
 	for lineIndex < startLine {
@@ -781,6 +794,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 			break
 		}
 
+		lineStartOffset := firstLineByteOffset + fileBytesRead
 		line, complete, isEOF, consumed, lineErr := readLinePrefix(reader, readCap)
 		if lineErr != nil {
 			return ErrorResult(fmt.Sprintf("failed to read file content: %v", lineErr))
@@ -791,10 +805,16 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 		}
 		fileBytesRead += consumed
 
-		// Apply per-line length cap.
+		// Apply the per-line length cap. rawShown tracks how many raw line
+		// bytes back the displayed prefix, so the continuation offset below
+		// points at the first byte the model has not seen yet.
 		displayLine := string(line)
+		rawShown := len(line)
+		lineCutByLimit := false
 		if len(displayLine) > t.maxLineLength {
 			if cut := toolshared.RunePrefix(displayLine, t.maxLineLength); len(cut) < len(displayLine) {
+				rawShown = len(cut)
+				lineCutByLimit = true
 				hasNewline := complete && len(line) > 0 && line[len(line)-1] == '\n'
 				displayLine = cut + lineTruncationMarker
 				if !complete || hasNewline {
@@ -803,11 +823,18 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 			}
 		}
 
-		// Fit display line inside the remaining byte budget.
+		// Fit the display line inside the remaining byte budget.
 		remaining := t.maxSize - outputBytesRead - int64(len(prefix))
 		if int64(len(displayLine)) > remaining {
+			if remaining < int64(rawShown) {
+				rawShown = int(remaining)
+			}
 			displayLine = displayLine[:remaining]
-			cutMidLine = true
+			budgetCutLine = lineIndex
+			budgetCutOffset = lineStartOffset + int64(rawShown)
+		} else if lineCutByLimit && truncatedLineNumber == 0 {
+			truncatedLineNumber = lineIndex
+			truncatedLineOffset = lineStartOffset + int64(rawShown)
 		}
 
 		content.Write(prefix)
@@ -819,13 +846,13 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 		if isEOF {
 			reachedEOF = true
 		}
-		if cutMidLine || outputBytesRead >= t.maxSize {
+		if budgetCutLine > 0 || outputBytesRead >= t.maxSize {
 			break
 		}
 	}
 
 	// Detect EOF when the loop exited for a reason other than reading EOF.
-	if !reachedEOF && !cutMidLine {
+	if !reachedEOF && budgetCutLine == 0 {
 		_, peekErr := reader.Peek(1)
 		if errors.Is(peekErr, io.EOF) {
 			reachedEOF = true
@@ -849,15 +876,48 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 		displayPath, start, endLine, fileBytesRead, outputBytesRead, firstLineByteOffset,
 	)
 
-	if !reachedEOF || cutMidLine {
-		// More content exists or last line was cut: provide a single continuation hint.
-		// ponytail: single hint covers all cut cases; use raw byte mode if mid-line detail needed
-		nextLine := startLine + linesRead
-		if cutMidLine {
-			nextLine = startLine + linesRead - 1 // re-read the cut line from the beginning
+	pageSize := int64(lineContinuationPageSize)
+	if pageSize > t.maxSize {
+		pageSize = t.maxSize
+	}
+	if pageSize < 1 {
+		pageSize = 1
+	}
+
+	switch {
+	case budgetCutLine > 0:
+		// The last written line was cut mid-line, so start_line cannot make
+		// progress. Point at the first raw byte that was not shown instead.
+		header += fmt.Sprintf(
+			"\n[... line %d was cut at the %d-byte budget; call read_file with offset=%d and length=%d to continue it.]",
+			budgetCutLine,
+			t.maxSize,
+			budgetCutOffset,
+			pageSize,
+		)
+	case truncatedLineNumber > 0:
+		// A max_line_length cut always leaves a recoverable raw tail. Keep the
+		// line-mode continuation for the following lines and point at the
+		// first unseen byte of the truncated line.
+		if reachedEOF {
+			header += fmt.Sprintf(
+				"\n[... line %d was cut at max_line_length; call read_file with offset=%d and length=%d to read the rest of it.]",
+				truncatedLineNumber,
+				truncatedLineOffset,
+				pageSize,
+			)
+		} else {
+			header += fmt.Sprintf(
+				"\n[... continue with start_line=%d; line %d was cut at max_line_length, call read_file with offset=%d and length=%d to read the rest of it.]",
+				startLine+linesRead,
+				truncatedLineNumber,
+				truncatedLineOffset,
+				pageSize,
+			)
 		}
-		header += fmt.Sprintf("\n[... continue with start_line=%d]", nextLine)
-	} else {
+	case !reachedEOF:
+		header += fmt.Sprintf("\n[... continue with start_line=%d]", startLine+linesRead)
+	default:
 		header += "\n[END OF FILE - no further content.]"
 	}
 
