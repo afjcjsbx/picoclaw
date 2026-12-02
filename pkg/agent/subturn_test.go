@@ -1137,7 +1137,7 @@ func TestGetActiveTurn(t *testing.T) {
 		parentTurnID:   "",
 		depth:          0,
 		childTurnIDs:   []string{},
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1194,7 +1194,7 @@ func TestGetActiveTurn_WithChildren(t *testing.T) {
 		parentTurnID:   "",
 		depth:          0,
 		childTurnIDs:   []string{"child-1", "child-2"},
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1226,7 +1226,7 @@ func TestTurnStateInfo_ThreadSafety(t *testing.T) {
 		parentTurnID:   "parent",
 		depth:          1,
 		childTurnIDs:   []string{},
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1302,7 +1302,7 @@ func TestInterruptHard_Alias(t *testing.T) {
 		ctx:                  rootCtx,
 		turnID:               "test-turn",
 		depth:                0,
-		session:              newEphemeralSession(nil),
+		session:              newEphemeralSession(),
 		initialHistoryLength: 0,
 		pendingResults:       make(chan *tools.ToolResult, 16),
 		concurrencySem:       make(chan struct{}, testMaxConcurrentSubTurns),
@@ -1480,7 +1480,7 @@ func TestConcurrencySemaphore_Timeout(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-timeout-test",
 		depth:          0,
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1548,7 +1548,7 @@ func TestSubTurnCanceledParentStillUsesFreeSlot(t *testing.T) {
 		ctx:            parentCtx,
 		turnID:         "parent-canceled",
 		depth:          0,
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1568,7 +1568,7 @@ func TestSubTurnCanceledParentStillUsesFreeSlot(t *testing.T) {
 // TestEphemeralSession_AutoTruncate verifies that ephemeral sessions automatically
 // truncate their history to prevent memory accumulation.
 func TestEphemeralSession_AutoTruncate(t *testing.T) {
-	store := newEphemeralSession(nil).(*ephemeralSessionStore)
+	store := newEphemeralSession()
 
 	// Add more messages than the limit
 	for i := 0; i < maxEphemeralHistorySize+20; i++ {
@@ -1620,7 +1620,7 @@ func TestContextWrapping_SingleLayer(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-context-test",
 		depth:          0,
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1666,7 +1666,7 @@ func TestSyncSubTurn_NoChannelDelivery(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-sync-test",
 		depth:          0,
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1723,7 +1723,7 @@ func TestAsyncSubTurn_ChannelDelivery(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-async-test",
 		depth:          0,
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1788,7 +1788,7 @@ func TestGrandchildAbort_CascadingCancellation(t *testing.T) {
 		cancelFunc:     gpCancel,
 		turnID:         "grandparent",
 		depth:          0,
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 		childTurnIDs:   []string{"parent"},
@@ -1887,7 +1887,7 @@ func TestSpawnDuringAbort_RaceCondition(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-abort-race",
 		depth:          0,
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -2006,7 +2006,7 @@ func TestAsyncSubTurn_ParentFinishesEarly(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-fast",
 		depth:          0,
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -2079,7 +2079,7 @@ func TestAsyncSubTurn_ParentWaitsForChild(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-wait",
 		depth:          0,
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -2246,7 +2246,7 @@ func TestSubTurn_IndependentContext(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-independent",
 		depth:          0,
-		session:        newEphemeralSession(nil),
+		session:        newEphemeralSession(),
 		pendingResults: make(chan *tools.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
