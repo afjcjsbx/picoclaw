@@ -349,7 +349,7 @@ func TestExecuteTools_SteeringDuringParallelSegmentKeepsResultsAndSkipsLaterSegm
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for the parallel segment to start")
 	}
-	h.al.Steer(providers.Message{Role: "user", Content: "change course"})
+	_ = steerForTest(h.al, providers.Message{Role: "user", Content: "change course"})
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

@@ -1426,8 +1426,8 @@ func TestAgentLoop_HookRespond_InterruptSkipsRemaining(t *testing.T) {
 		t.Fatal("timeout waiting for tool execution to start")
 	}
 
-	if err := al.InterruptGraceful("stop now"); err != nil {
-		t.Fatalf("InterruptGraceful failed: %v", err)
+	if err := interruptGracefulForTest(al, "stop now"); err != nil {
+		t.Fatalf("interruptGracefulForTest: %v", err)
 	}
 
 	select {
@@ -1520,7 +1520,7 @@ func TestAgentLoop_HookRespond_SteeringSkipsRemaining(t *testing.T) {
 			if !ok || payload.Tool != "tool_one" {
 				continue
 			}
-			al.Steer(providers.Message{Role: "user", Content: "change direction"})
+			_ = steerForTest(al, providers.Message{Role: "user", Content: "change direction"})
 			steered = true
 		case <-deadline:
 			t.Fatal("timeout waiting for tool_one to finish before steering")

@@ -216,13 +216,6 @@ func (m *seahorseContextManager) Close() error {
 	return m.closeErr
 }
 
-// providerToCompleteFn wraps providers.LLMProvider as a seahorse.CompleteFn. A
-// transient upstream failure is retried with backoff, since seahorse does not
-// retry a failed summarization itself.
-func providerToCompleteFn(provider providers.LLMProvider, model string, retry llmRetry) seahorse.CompleteFn {
-	return providerToCompleteFnWithOptions(provider, model, retry, nil)
-}
-
 // providerToCompleteFnWithOptions is providerToCompleteFn with extra request
 // options (for example thinking_level) merged into every call.
 func providerToCompleteFnWithOptions(
@@ -615,11 +608,6 @@ func (m *seahorseContextManager) bootstrapSession(ctx context.Context, sessionKe
 			"error":   err.Error(),
 		})
 	}
-}
-
-// providerToSeahorseMessage converts a providers.Message to a seahorse.Message.
-func providerToSeahorseMessage(msg protocoltypes.Message) seahorse.Message {
-	return providerToSeahorseMessageWithProvider(nil, msg)
 }
 
 // providerToSeahorseMessageWithProvider counts only what the provider will

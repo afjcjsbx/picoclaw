@@ -47,18 +47,15 @@ func resultLen(content string) int {
 	return n
 }
 
-// pruneToolResultsBefore evicts tool outputs longer than minToolResultChars
-// that sit before end, in place: each is archived under workspace and replaced
-// by a per-tool stub pointing at the file. Media-carrying results are kept. It
-// also collapses older identical outputs into a back-reference stub and
+// pruneToolResultsInRange evicts tool outputs longer than minToolResultChars
+// that sit in history[start:end], in place: each is archived under workspace and
+// replaced by a per-tool stub pointing at the file. Media-carrying results are
+// kept. It also collapses older identical outputs into a back-reference stub and
 // compacts oversized tool-call arguments, so pruning is lossless: the model can
 // still recover the original text from the archive. It reports whether anything
 // changed.
-func pruneToolResultsBefore(history []providers.Message, end int, workspace string) bool {
-	return pruneToolResultsInRange(history, 0, end, workspace)
-}
-
-// pruneToolResultsInRange is pruneToolResultsBefore for history[start:end].
+// pruneToolResultsInRange is the range variant (formerly pruneToolResultsBefore was the
+// whole-range alias for history[0:end]).
 // Dedupe targets are limited to the range being archived, so a copy still in
 // the protected tail is never used as a recovery target.
 func pruneToolResultsInRange(
