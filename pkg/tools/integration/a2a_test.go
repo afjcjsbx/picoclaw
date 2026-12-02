@@ -76,7 +76,7 @@ func TestA2AToolsAgainstRealChannel(t *testing.T) {
 		},
 		"nokey": {URL: url}, // same server, no token: must be refused
 	})
-	require.Len(t, tools, 8)
+	require.Len(t, tools, 4)
 	ctx := context.Background()
 
 	res := tools["a2a_discover"].Execute(ctx, map[string]any{"agent": "researcher"})
@@ -96,31 +96,6 @@ func TestA2AToolsAgainstRealChannel(t *testing.T) {
 	res = tools["a2a_call"].Execute(ctx, map[string]any{"agent": "ghost", "message": "x"})
 	assert.True(t, res.IsError)
 	assert.Contains(t, res.ForLLM, "researcher")
-
-	res = tools["a2a_list"].Execute(ctx, nil)
-	assert.Contains(t, res.ForLLM, "researcher — "+url)
-	assert.Contains(t, res.ForLLM, "recent conversations")
-
-	taskID := fieldAfter(
-		tools["a2a_call"].Execute(ctx, map[string]any{"agent": "researcher", "message": "again"}).ForLLM,
-		"task_id=",
-	)
-	require.NotEmpty(t, taskID)
-	res = tools["a2a_history"].Execute(ctx, map[string]any{"agent": "researcher", "task_id": taskID})
-	assert.False(t, res.IsError, res.ForLLM)
-	assert.Contains(t, res.ForLLM, "user: again")
-	assert.Contains(t, res.ForLLM, "agent: echo: again")
-
-	res = tools["a2a_orchestrate"].Execute(ctx, map[string]any{"tasks": []any{
-		map[string]any{"agent": "researcher", "message": "one"},
-		map[string]any{"agent": "researcher", "message": "two"},
-	}})
-	assert.False(t, res.IsError, res.ForLLM)
-	assert.Contains(t, res.ForLLM, "echo: one")
-	assert.Contains(t, res.ForLLM, "echo: two")
-
-	res = tools["a2a_orchestrate"].Execute(ctx, map[string]any{"tasks": []any{}})
-	assert.True(t, res.IsError)
 }
 
 func TestA2AToolsSkipBadConfigAndAbsentWithoutAgents(t *testing.T) {
@@ -150,7 +125,7 @@ func startAsync(t *testing.T, tools map[string]Tool, msg string) (*ToolResult, <
 	return res, done
 }
 
-func TestA2AAsyncCallPollStreamAndCallback(t *testing.T) {
+func TestA2AAsyncCallPollAndCallback(t *testing.T) {
 	gate := make(chan struct{})
 	tools := a2aTools(t, config.A2AAgents{"r": {URL: startGated(t, "", gate)}})
 	ctx := context.Background()
@@ -164,11 +139,7 @@ func TestA2AAsyncCallPollStreamAndCallback(t *testing.T) {
 	assert.Contains(t, res.ForLLM, "state=working")
 	assert.Contains(t, res.ForLLM, "(still running)")
 
-	go func() { time.Sleep(100 * time.Millisecond); close(gate) }()
-	res = tools["a2a_stream"].Execute(ctx, map[string]any{"agent": "r", "task_id": id}) // attaches and waits
-	assert.False(t, res.IsError, res.ForLLM)
-	assert.Contains(t, res.ForLLM, "state=completed")
-	assert.Contains(t, res.ForLLM, "echo: slow job")
+	close(gate) // unblock the gated server so the task completes
 
 	select { // the async watcher reported on its own
 	case r := <-done:
@@ -206,21 +177,10 @@ func TestA2ACancelStopsAsyncTask(t *testing.T) {
 	assert.True(t, res.IsError, "second cancel: task already finished")
 }
 
-func TestA2AStreamStartsTaskAndValidatesArgs(t *testing.T) {
+func TestA2APollAndCancelValidateArgs(t *testing.T) {
 	tools := a2aTools(t, config.A2AAgents{"r": {URL: startRemote(t, "")}})
 	ctx := context.Background()
 
-	res := tools["a2a_stream"].Execute(ctx, map[string]any{"agent": "r", "message": "hi"})
-	assert.False(t, res.IsError, res.ForLLM)
-	assert.Contains(t, res.ForLLM, "state=completed")
-	assert.Contains(t, res.ForLLM, "echo: hi")
-
-	for _, args := range []map[string]any{
-		{"agent": "r"},
-		{"agent": "r", "message": "x", "task_id": "y"},
-	} {
-		assert.True(t, tools["a2a_stream"].Execute(ctx, args).IsError, "%v", args)
-	}
 	assert.True(t, tools["a2a_poll"].Execute(ctx, map[string]any{"agent": "r"}).IsError)
 	assert.True(t, tools["a2a_cancel"].Execute(ctx, map[string]any{"agent": "r", "task_id": "nope"}).IsError)
 }
