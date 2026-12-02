@@ -2,7 +2,6 @@ package tools
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -31,37 +30,6 @@ const (
 	// re-spill and loop.
 	largeResultPreviewHeadRunes = 2048
 	largeResultPreviewTailRunes = 1024
-
-	// webFetchMetadataTag delimits the sibling fields kept for the model when a
-	// web_fetch envelope is spilled as its pageable text. The values survive in
-	// the artifact; only the JSON envelope around them is replaced.
-	webFetchMetadataTag        = "<web-fetch-metadata>"
-	webFetchMetadataClosingTag = "</web-fetch-metadata>"
-)
-
-var (
-	// webFetchEnvelopeKeys is the complete key set of the web_fetch result
-	// envelope (pkg/tools/integration/web.go). A JSON object whose keys stay
-	// inside this set with a non-empty string "text" is that tool's own
-	// envelope, never an arbitrary tool's JSON payload.
-	webFetchEnvelopeKeys = map[string]struct{}{
-		"url":       {},
-		"status":    {},
-		"extractor": {},
-		"truncated": {},
-		"length":    {},
-		"text":      {},
-	}
-
-	// webFetchEnvelopeSpec lets the shared unwrapper parse the payload once and
-	// recognize the web_fetch shape without a separate key-set walk.
-	webFetchEnvelopeSpec = toolshared.EnvelopeSpec{
-		Keys:     webFetchEnvelopeKeys,
-		TextKey:  "text",
-		OpenTag:  webFetchMetadataTag,
-		CloseTag: webFetchMetadataClosingTag,
-		Validate: validateWebFetchEnvelope,
-	}
 )
 
 func normalizeToolResult(
@@ -175,10 +143,10 @@ func normalizeToolResult(
 // recover.
 //
 // Security note: this runs before the sensitive-data filter is applied, so the
-// artifact file on disk keeps the unredacted tool output — verbatim, or the
-// normalized pageable text for a recognized JSON envelope. Only the content
-// injected into the model context is filtered. Treat workspace artifacts as
-// sensitive data. See docs/security/sensitive_data_filtering.md.
+// artifact file on disk keeps the unredacted tool output verbatim (or as
+// pageable text for a recognized MCP envelope). Only the content injected into
+// the model context is filtered. Treat workspace artifacts as sensitive data.
+// See docs/security/sensitive_data_filtering.md.
 func persistLargeResultArtifact(result *ToolResult, toolName, workspace string, maxRunes int) {
 	if result == nil {
 		return
@@ -264,10 +232,10 @@ func persistLargeResultArtifact(result *ToolResult, toolName, workspace string, 
 		return
 	}
 
-	// A recognized JSON envelope (web_fetch, or an MCP tool's text payload) is
-	// spilled as the pageable text it wraps. The size decision above stays on
-	// the raw result — that is what would have cost context — but the artifact
-	// and preview both carry real newlines instead of one escaped line.
+	// An MCP tool's JSON text payload ({"result": <text>, ...}) is spilled as
+	// the pageable text it wraps. The size decision above stays on the raw
+	// result — that is what would have cost context — but the artifact and
+	// preview both carry real newlines instead of one escaped line.
 	if pageable := pageableToolResultText(text, toolName); pageable != text {
 		text = pageable
 		size = utf8.RuneCountInString(text)
@@ -426,49 +394,17 @@ func buildLargeResultPreview(text string, total, maxRunes int) (preview string, 
 		omitted, headRunes, tailRunes
 }
 
-// pageableToolResultText rewrites a recognized JSON envelope — the web_fetch
-// result {url, status, extractor, truncated, length, text} and, for MCP tools,
-// a text payload shaped like {"result": <text>, ...} — into the pageable text
-// it wraps: the payload's text with real newlines, followed by the sibling
-// fields in a metadata block.
-//
-// Persisting such an envelope verbatim would put the whole document on ONE
-// line with escaped newlines, so the read_file/search_files pagination the
-// spill notice recommends could not page it at all. The web_fetch envelope is
-// recognized by SHAPE: a JSON object whose keys stay inside its known key set,
-// with the envelope's discriminator fields present and well typed. That is
-// safe because {"url": ..., "status": ..., "text": ...} is not a generic shape.
-// The MCP text payload is recognized only for MCP tools (names prefixed mcp_):
-// {"result": "..."} is a common generic JSON shape, and an exec or hook result
-// must stay verbatim. Anything else — unparseable JSON, a non-object, an
-// unknown key, a missing or mistyped discriminator, or a missing, empty, or
-// non-string text field — is returned verbatim, so opaque JSON payloads from
-// other tools (exec, curl, ...) keep their exact bytes and stay jq-able.
+// pageableToolResultText rewrites a recognized MCP text payload —
+// {"result": <text>, ...} with only known keys and a non-empty string "result"
+// — into the pageable text it wraps. For non-MCP tools the content is returned
+// unchanged: web_fetch now returns a plain-text header followed by the content,
+// so no JSON unwrapping is needed there. See toolshared.PageableMCPServerText
+// for MCP recognition rules.
 func pageableToolResultText(content, toolName string) string {
-	specs := make([]toolshared.EnvelopeSpec, 0, 2)
-	if isMCPToolName(toolName) {
-		// {"result": "..."} is common outside MCP, so only MCP tools may use
-		// the MCP spec; the web_fetch shape remains shape-based for any tool.
-		specs = append(specs, toolshared.MCPEnvelopeSpec)
+	if !isMCPToolName(toolName) {
+		return content
 	}
-	specs = append(specs, webFetchEnvelopeSpec)
-	return toolshared.UnwrapEnvelopes(content, specs...)
-}
-
-// validateWebFetchEnvelope requires the producer's discriminator fields in
-// addition to the text member checked by the shared renderer. A bare
-// {"text": "..."} object from a hook or another tool is not this envelope.
-func validateWebFetchEnvelope(payload map[string]json.RawMessage) bool {
-	var pageURL string
-	if err := json.Unmarshal(payload["url"], &pageURL); err != nil || pageURL == "" {
-		return false
-	}
-	var status any
-	if err := json.Unmarshal(payload["status"], &status); err != nil {
-		return false
-	}
-	_, ok := status.(float64)
-	return ok
+	return toolshared.PageableMCPServerText(content)
 }
 
 // isMCPToolName reports whether toolName belongs to an MCP tool. MCPTool.Name

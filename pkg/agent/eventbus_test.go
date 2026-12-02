@@ -28,10 +28,13 @@ func TestAgentLoop_PublishesRuntimeEvents(t *testing.T) {
 		}
 	}()
 
-	runtimeSub, runtimeCh, err := al.RuntimeEvents().OfKind(runtimeevents.KindAgentToolExecStart).SubscribeChan(
-		context.Background(),
-		runtimeevents.SubscribeOptions{Name: "runtime", Buffer: 1},
-	)
+	runtimeSub, runtimeCh, err := al.RuntimeEventBus().
+		Channel().
+		OfKind(runtimeevents.KindAgentToolExecStart).
+		SubscribeChan(
+			context.Background(),
+			runtimeevents.SubscribeOptions{Name: "runtime", Buffer: 1},
+		)
 	if err != nil {
 		t.Fatalf("SubscribeChan failed: %v", err)
 	}
@@ -432,8 +435,8 @@ func TestAgentLoop_EmitsSteeringAndSkippedToolEvents(t *testing.T) {
 		t.Fatal("timeout waiting for tool_one to start")
 	}
 
-	if err := al.Steer(providers.Message{Role: "user", Content: "change course"}); err != nil {
-		t.Fatalf("Steer failed: %v", err)
+	if err := steerForTest(al, providers.Message{Role: "user", Content: "change course"}); err != nil {
+		t.Fatalf("enqueueSteeringMessage failed: %v", err)
 	}
 
 	select {

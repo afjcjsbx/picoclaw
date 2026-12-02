@@ -83,10 +83,8 @@ func promptOverlaysForOptions(opts processOptions) []PromptPart {
 			ID:      "instruction.subturn_profile",
 			Layer:   PromptLayerInstruction,
 			Slot:    PromptSlotWorkspace,
-			Source:  PromptSource{ID: PromptSourceSubTurnProfile, Name: "subturn.profile"},
-			Title:   "SubTurn System Instructions",
+			Source:  PromptSource{ID: PromptSourceSubTurnProfile},
 			Content: systemPrompt,
-			Stable:  false,
 			Cache:   PromptCacheNone,
 		},
 	}

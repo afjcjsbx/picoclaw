@@ -423,7 +423,6 @@ func TestFilesystemTool_WriteFile_IdenticalContentIsNoOp(t *testing.T) {
 		assert.Equal(t, 0, payload.BytesWritten)
 		assert.True(t, payload.Verified)
 		assert.Equal(t, testFile, payload.ResolvedPath)
-		assert.Equal(t, syntaxStatusOK, payload.Syntax)
 	}
 
 	data, err := os.ReadFile(testFile)
@@ -466,8 +465,7 @@ func TestFilesystemTool_WriteFile_AppendShapedContentAccepted(t *testing.T) {
 }
 
 // TestFilesystemTool_WriteFile_ResultReportsVerification verifies the success
-// payload carries the resolved path, byte count, read-back verdict, and the
-// quick syntax check for a known extension.
+// payload carries the resolved path, byte count, and read-back verdict.
 func TestFilesystemTool_WriteFile_ResultReportsVerification(t *testing.T) {
 	workspace := t.TempDir()
 	tool := NewWriteFileTool(workspace, true)
@@ -485,7 +483,6 @@ func TestFilesystemTool_WriteFile_ResultReportsVerification(t *testing.T) {
 	assert.Equal(t, filepath.Join(workspace, "nested", "main.go"), payload.ResolvedPath)
 	assert.Equal(t, len(content), payload.BytesWritten)
 	assert.True(t, payload.Verified)
-	assert.Equal(t, syntaxStatusOK, payload.Syntax)
 }
 
 // TestFilesystemTool_WriteFile_ResolvedPathIsReadable verifies the returned
@@ -565,49 +562,6 @@ func TestFilesystemTool_WriteFile_EmptyContent(t *testing.T) {
 	assert.True(t, payload.Verified)
 }
 
-// TestFilesystemTool_WriteFile_SyntaxErrorIsAdvisory verifies a syntax problem
-// is reported without failing a write that landed and verified correctly.
-func TestFilesystemTool_WriteFile_SyntaxErrorIsAdvisory(t *testing.T) {
-	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "broken.json")
-
-	tool := NewWriteFileTool("", false)
-	result := tool.Execute(context.Background(), map[string]any{
-		"path":    testFile,
-		"content": `{"a":}`,
-	})
-
-	assert.False(t, result.IsError, "syntax problems must not fail the write: %s", result.ForLLM)
-	payload := writeFileResultPayload(t, result.ForLLM)
-	assert.True(t, payload.Success)
-	assert.True(t, payload.Verified)
-	assert.Empty(t, payload.Syntax)
-	assert.Equal(t, "not strict JSON", payload.SyntaxError)
-
-	data, err := os.ReadFile(testFile)
-	assert.NoError(t, err)
-	assert.Equal(t, `{"a":}`, string(data))
-}
-
-// TestFilesystemTool_WriteFile_SkippedSyntaxCheckOmitsField verifies a check
-// that bails out at the nesting cap is not reported as a passing check.
-func TestFilesystemTool_WriteFile_SkippedSyntaxCheckOmitsField(t *testing.T) {
-	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "deep.go")
-
-	tool := NewWriteFileTool("", false)
-	result := tool.Execute(context.Background(), map[string]any{
-		"path":    testFile,
-		"content": strings.Repeat("(", maxSyntaxDepth+1),
-	})
-
-	assert.False(t, result.IsError, result.ForLLM)
-	payload := writeFileResultPayload(t, result.ForLLM)
-	assert.True(t, payload.Success)
-	assert.Empty(t, payload.Syntax)
-	assert.Empty(t, payload.SyntaxError)
-}
-
 // TestFilesystemTool_WriteFile_ReadBackMismatchIsError verifies that a write
 // whose read-back differs is reported as an error instead of a silent success.
 func TestFilesystemTool_WriteFile_ReadBackMismatchIsError(t *testing.T) {
@@ -661,8 +615,6 @@ func TestFilesystemTool_WriteFile_ReadBackFailureIsError(t *testing.T) {
 	assert.Equal(t, len("hello"), payload.BytesWritten)
 	assert.NotEmpty(t, payload.Message)
 	assert.Contains(t, payload.Detail, "open boom")
-	assert.Empty(t, payload.Syntax)
-	assert.Empty(t, payload.SyntaxError)
 }
 
 // TestVerifyWrittenFile verifies suffix comparison at an offset and the

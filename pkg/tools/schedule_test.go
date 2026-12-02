@@ -141,8 +141,8 @@ func TestPlanBatch_NilRegistryIsSequential(t *testing.T) {
 	}
 }
 
-// RunToolLoop runs sequential segments with limit 1 and relies on it keeping
-// the call order and surviving a panic in the middle.
+// Sequential segments run with limit 1; verify call order is kept and a panic
+// in the middle does not skip the remaining calls.
 func TestRunConcurrent_LimitOneRunsInOrderAndRecovers(t *testing.T) {
 	var order []int // no lock: limit 1 must never overlap calls
 	RunConcurrent(5, 1, func(i int) {

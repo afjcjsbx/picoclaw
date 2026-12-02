@@ -813,7 +813,7 @@ func TestPruneToolResultsArchivesBeforeEviction(t *testing.T) {
 		{Role: "tool", Content: bulky},
 		{Role: "tool", Content: "short"},
 	}
-	if !pruneToolResultsBefore(history, len(history), workspace) {
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("expected the bulky result to be evicted")
 	}
 	if got := readArchivedToolResult(t, history[0].Content); string(got) != bulky {
@@ -825,7 +825,7 @@ func TestPruneToolResultsArchivesBeforeEviction(t *testing.T) {
 	if history[1].Content != "short" {
 		t.Fatalf("short result changed: %q", history[1].Content)
 	}
-	if pruneToolResultsBefore(history, len(history), workspace) {
+	if pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("a stub must not be archived again")
 	}
 	files, _ := os.ReadDir(filepath.Join(workspace, ".artifacts", "evicted"))
@@ -840,7 +840,7 @@ func TestPruneToolResultsSkipsArchiveWhenStubIsLonger(t *testing.T) {
 	workspace := t.TempDir()
 	history := []providers.Message{{Role: "tool", Content: strings.Repeat("z", minToolResultChars+1)}}
 	workspace = filepath.Join(workspace, strings.Repeat("d", 200)) // deep path: the stub outgrows the output
-	if !pruneToolResultsBefore(history, 1, workspace) {
+	if !pruneToolResultsInRange(history, 0, 1, workspace) {
 		t.Fatal("expected eviction")
 	}
 	if history[0].Content != prunedToolResult {
@@ -860,7 +860,7 @@ func TestPruneToolResultsFallsBackWhenArchiveFails(t *testing.T) {
 	}
 	for _, workspace := range []string{"", blocked} { // no workspace; .artifacts under a regular file
 		history := []providers.Message{{Role: "tool", Content: strings.Repeat("z", 500)}}
-		if !pruneToolResultsBefore(history, 1, workspace) {
+		if !pruneToolResultsInRange(history, 0, 1, workspace) {
 			t.Fatalf("workspace %q: expected eviction", workspace)
 		}
 		if history[0].Content != prunedToolResult {
@@ -885,7 +885,7 @@ func TestPruneToolResultStubCarriesToolDetails(t *testing.T) {
 		},
 		{Role: "tool", ToolCallID: "c1", Content: original},
 	}
-	if !pruneToolResultsBefore(history, len(history), workspace) {
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("expected the bulky result to be evicted")
 	}
 	stub := history[1].Content
@@ -1002,7 +1002,7 @@ func TestPruneToolResultReusesRuntimeArtifactNote(t *testing.T) {
 		},
 		{Role: "tool", ToolCallID: "c1", Content: original},
 	}
-	if !pruneToolResultsBefore(history, len(history), workspace) {
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("expected the result to be evicted")
 	}
 	stub := history[1].Content
@@ -1048,7 +1048,7 @@ func TestPruneToolResultReusesExecArtifactHeader(t *testing.T) {
 		},
 		{Role: "tool", ToolCallID: "c1", Content: original},
 	}
-	if !pruneToolResultsBefore(history, len(history), workspace) {
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("expected the result to be evicted")
 	}
 	stub := history[1].Content
@@ -1094,7 +1094,7 @@ func TestPruneToolResultStubResolvesReusedCallIDs(t *testing.T) {
 		},
 		{Role: "tool", ToolCallID: "call_0", Content: second},
 	}
-	if !pruneToolResultsBefore(history, len(history), workspace) {
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("expected both results to be evicted")
 	}
 	if !strings.Contains(history[2].Content, "first-command") {
@@ -1128,7 +1128,7 @@ func TestPruneToolResultsDedupesIdenticalOutputs(t *testing.T) {
 		},
 		{Role: "tool", ToolCallID: "new", Content: bulky},
 	}
-	if !pruneToolResultsBefore(history, len(history), workspace) {
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("expected the duplicates to be pruned")
 	}
 	if !strings.HasPrefix(history[1].Content, duplicateToolResultPrefix) {
@@ -1163,7 +1163,7 @@ func TestPruneToolResultsArchivesDuplicateBeforeProtectedTail(t *testing.T) {
 		{Role: "assistant", Content: "boundary"},
 		{Role: "tool", Content: bulky},
 	}
-	if !pruneToolResultsBefore(history, 1, workspace) {
+	if !pruneToolResultsInRange(history, 0, 1, workspace) {
 		t.Fatal("expected the older duplicate to be pruned")
 	}
 	if !strings.HasPrefix(history[0].Content, archivedToolResultPrefix) {
@@ -1203,7 +1203,7 @@ func TestPruneToolCallArgumentsArchivesOversizedArgs(t *testing.T) {
 			}},
 		},
 	}
-	if !pruneToolResultsBefore(history, 1, workspace) {
+	if !pruneToolResultsInRange(history, 0, 1, workspace) {
 		t.Fatal("expected the oversized arguments to be compacted")
 	}
 	compact := history[0].ToolCalls[0].Function.Arguments
@@ -1254,7 +1254,7 @@ func TestPruneToolCallArgumentsKeepsBoundaryToolRound(t *testing.T) {
 		},
 		{Role: "tool", ToolCallID: "c1", Content: "short result"},
 	}
-	if pruneToolResultsBefore(history, 1, workspace) {
+	if pruneToolResultsInRange(history, 0, 1, workspace) {
 		t.Fatal("boundary tool round must not be pruned")
 	}
 	if got := history[0].ToolCalls[0].Function.Arguments; got != args {
@@ -1276,7 +1276,7 @@ func TestPruneToolCallArgumentsLeavesInvalidJSON(t *testing.T) {
 			}},
 		},
 	}
-	if pruneToolResultsBefore(history, 1, workspace) {
+	if pruneToolResultsInRange(history, 0, 1, workspace) {
 		t.Fatal("invalid JSON arguments must not be pruned")
 	}
 	if got := history[0].ToolCalls[0].Function.Arguments; got != args {
@@ -1366,7 +1366,9 @@ func TestLegacyCompact_PostTurnSummarizeIsNoOp(t *testing.T) {
 
 func TestComputeContextUsage_SummarizeAtIsPercentOfUsableWindow(t *testing.T) {
 	al := newSummarizeThresholdAgentLoop(t, 8000)
-	usage := computeContextUsage(al.registry.GetDefaultAgent(), "session-usage")
+	agent := al.registry.GetDefaultAgent()
+	historyUsage, summaryUsage := readSessionContext(agent, "session-usage")
+	usage := contextUsageFromMessages(agent, historyUsage, summaryUsage)
 	if usage == nil {
 		t.Fatal("expected usage")
 	}

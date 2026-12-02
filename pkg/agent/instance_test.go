@@ -16,6 +16,23 @@ import (
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
+// populateCandidateProvidersFromNames is the local test-only copy of the
+// removed production wrapper.
+func populateCandidateProvidersFromNames(
+	cfg *config.Config,
+	workspace string,
+	names []string,
+	out map[string]providers.LLMProvider,
+) {
+	if cfg == nil {
+		return
+	}
+	for _, name := range names {
+		candidates := resolveModelCandidates(cfg, cfg.Agents.Defaults.Provider, name, nil)
+		populateCandidateProvidersFromCandidates(cfg, workspace, candidates, out)
+	}
+}
+
 type countingStatefulProvider struct {
 	closeCount int
 }

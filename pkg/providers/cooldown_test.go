@@ -18,7 +18,7 @@ func TestCooldown_InitiallyAvailable(t *testing.T) {
 	if !ct.IsAvailable("openai") {
 		t.Error("new provider should be available")
 	}
-	if ct.ErrorCount("openai") != 0 {
+	if ct.entries["openai"] != nil && ct.entries["openai"].ErrorCount != 0 {
 		t.Error("new provider should have 0 errors")
 	}
 }
@@ -114,7 +114,7 @@ func TestCooldown_AmbiguousBillingDoesNotEscalateBillingCooldown(t *testing.T) {
 	ct, current := newTestTracker(now)
 
 	ct.MarkFailureWithoutBillingCooldown("anthropic", FailoverBilling)
-	if got := ct.FailureCount("anthropic", FailoverBilling); got != 0 {
+	if got := ct.entries["anthropic"].FailureCounts[FailoverBilling]; got != 0 {
 		t.Fatalf("billing failure count = %d, want 0 for an ambiguous verdict", got)
 	}
 	if ct.IsAvailable("anthropic") {
@@ -137,21 +137,21 @@ func TestCooldown_SuccessReset(t *testing.T) {
 
 	ct.MarkFailure("openai", FailoverRateLimit)
 	ct.MarkFailure("openai", FailoverBilling)
-	if ct.ErrorCount("openai") != 2 {
-		t.Errorf("error count = %d, want 2", ct.ErrorCount("openai"))
+	if ct.entries["openai"].ErrorCount != 2 {
+		t.Errorf("error count = %d, want 2", ct.entries["openai"].ErrorCount)
 	}
 
 	ct.MarkSuccess("openai")
-	if ct.ErrorCount("openai") != 0 {
-		t.Errorf("error count after success = %d, want 0", ct.ErrorCount("openai"))
+	if ct.entries["openai"].ErrorCount != 0 {
+		t.Errorf("error count after success = %d, want 0", ct.entries["openai"].ErrorCount)
 	}
 	if !ct.IsAvailable("openai") {
 		t.Error("should be available after success")
 	}
-	if ct.FailureCount("openai", FailoverRateLimit) != 0 {
+	if ct.entries["openai"].FailureCounts[FailoverRateLimit] != 0 {
 		t.Error("failure counts should be reset after success")
 	}
-	if ct.FailureCount("openai", FailoverBilling) != 0 {
+	if ct.entries["openai"].FailureCounts[FailoverBilling] != 0 {
 		t.Error("billing failure count should be reset after success")
 	}
 }
@@ -165,8 +165,8 @@ func TestCooldown_FailureWindowReset(t *testing.T) {
 		ct.MarkFailure("openai", FailoverRateLimit)
 		*current = current.Add(2 * time.Second) // small advance between errors
 	}
-	if ct.ErrorCount("openai") != 4 {
-		t.Errorf("error count = %d, want 4", ct.ErrorCount("openai"))
+	if ct.entries["openai"].ErrorCount != 4 {
+		t.Errorf("error count = %d, want 4", ct.entries["openai"].ErrorCount)
 	}
 
 	// Advance 25 hours (past 24h failure window)
@@ -174,8 +174,8 @@ func TestCooldown_FailureWindowReset(t *testing.T) {
 
 	// Next error should reset counters first, then increment to 1
 	ct.MarkFailure("openai", FailoverRateLimit)
-	if ct.ErrorCount("openai") != 1 {
-		t.Errorf("error count after window reset = %d, want 1 (reset + 1)", ct.ErrorCount("openai"))
+	if ct.entries["openai"].ErrorCount != 1 {
+		t.Errorf("error count after window reset = %d, want 1 (reset + 1)", ct.entries["openai"].ErrorCount)
 	}
 }
 
@@ -187,17 +187,17 @@ func TestCooldown_PerReasonTracking(t *testing.T) {
 	ct.MarkFailure("openai", FailoverBilling)
 	ct.MarkFailure("openai", FailoverAuth)
 
-	if ct.FailureCount("openai", FailoverRateLimit) != 2 {
-		t.Errorf("rate_limit count = %d, want 2", ct.FailureCount("openai", FailoverRateLimit))
+	if ct.entries["openai"].FailureCounts[FailoverRateLimit] != 2 {
+		t.Errorf("rate_limit count = %d, want 2", ct.entries["openai"].FailureCounts[FailoverRateLimit])
 	}
-	if ct.FailureCount("openai", FailoverBilling) != 1 {
-		t.Errorf("billing count = %d, want 1", ct.FailureCount("openai", FailoverBilling))
+	if ct.entries["openai"].FailureCounts[FailoverBilling] != 1 {
+		t.Errorf("billing count = %d, want 1", ct.entries["openai"].FailureCounts[FailoverBilling])
 	}
-	if ct.FailureCount("openai", FailoverAuth) != 1 {
-		t.Errorf("auth count = %d, want 1", ct.FailureCount("openai", FailoverAuth))
+	if ct.entries["openai"].FailureCounts[FailoverAuth] != 1 {
+		t.Errorf("auth count = %d, want 1", ct.entries["openai"].FailureCounts[FailoverAuth])
 	}
-	if ct.ErrorCount("openai") != 4 {
-		t.Errorf("total error count = %d, want 4", ct.ErrorCount("openai"))
+	if ct.entries["openai"].ErrorCount != 4 {
+		t.Errorf("total error count = %d, want 4", ct.entries["openai"].ErrorCount)
 	}
 }
 
