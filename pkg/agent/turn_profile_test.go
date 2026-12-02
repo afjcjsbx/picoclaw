@@ -99,8 +99,7 @@ func TestTurnProfile_DisabledPreservesDefaultHistoryAndPrompt(t *testing.T) {
 	}
 
 	got, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      sessionKey,
-		UserMessage:     "new user",
+		Dispatch:        DispatchRequest{SessionKey: sessionKey, UserMessage: "new user"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 	})
@@ -156,8 +155,7 @@ func TestTurnProfile_HistoryOffSuppressesHistoryAndPersistence(t *testing.T) {
 	}
 
 	_, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      sessionKey,
-		UserMessage:     "new user",
+		Dispatch:        DispatchRequest{SessionKey: sessionKey, UserMessage: "new user"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   true,
 	})
@@ -293,8 +291,10 @@ func TestTurnProfile_SystemPromptOffUsesExternalPromptOnly(t *testing.T) {
 	agent := al.GetRegistry().GetDefaultAgent()
 
 	_, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:           "agent:default:test-external-prompt",
-		UserMessage:          "hello",
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:test-external-prompt",
+			UserMessage: "hello",
+		},
 		DefaultResponse:      defaultResponse,
 		SystemPromptOverride: "External prompt only.",
 	})
@@ -326,11 +326,17 @@ func TestTurnProfile_SystemPromptOffBlankTurnStillSendsMessage(t *testing.T) {
 	provider := &turnProfileCaptureProvider{}
 	al := newTurnProfileAgentLoop(t, cfg, provider)
 
-	_, err := al.runAgentLoop(context.Background(), al.GetRegistry().GetDefaultAgent(), processOptions{
-		SessionKey:      "agent:default:test-blank-system-off",
-		UserMessage:     "",
-		DefaultResponse: defaultResponse,
-	})
+	_, err := al.runAgentLoop(
+		context.Background(),
+		al.GetRegistry().GetDefaultAgent(),
+		processOptions{
+			Dispatch: DispatchRequest{
+				SessionKey:  "agent:default:test-blank-system-off",
+				UserMessage: "",
+			},
+			DefaultResponse: defaultResponse,
+		},
+	)
 	if err != nil {
 		t.Fatalf("runAgentLoop() error = %v", err)
 	}
@@ -369,8 +375,10 @@ func TestTurnProfile_SystemPromptOffAddsToolFallbackWhenToolsVisible(t *testing.
 	agent := al.GetRegistry().GetDefaultAgent()
 
 	_, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "agent:default:test-tool-fallback",
-		UserMessage:     "hello",
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:test-tool-fallback",
+			UserMessage: "hello",
+		},
 		DefaultResponse: defaultResponse,
 	})
 	if err != nil {
@@ -417,8 +425,10 @@ func TestTurnProfile_SkillsOffAndCustomControlCatalogAndActiveSkills(t *testing.
 	agent := al.GetRegistry().GetDefaultAgent()
 
 	_, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "agent:default:test-skills-off",
-		UserMessage:     "hello",
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:test-skills-off",
+			UserMessage: "hello",
+		},
 		DefaultResponse: defaultResponse,
 		ForcedSkills:    []string{"shell"},
 	})
@@ -440,8 +450,10 @@ func TestTurnProfile_SkillsOffAndCustomControlCatalogAndActiveSkills(t *testing.
 	agent = al.GetRegistry().GetDefaultAgent()
 
 	_, err = al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "agent:default:test-skills-custom",
-		UserMessage:     "hello",
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:test-skills-custom",
+			UserMessage: "hello",
+		},
 		DefaultResponse: defaultResponse,
 		ForcedSkills:    []string{"shell", "paint"},
 	})
@@ -576,8 +588,10 @@ func TestTurnProfile_ToolsCustomFiltersProviderToolsAndHookAdditions(t *testing.
 		context.Background(),
 		al.GetRegistry().GetDefaultAgent(),
 		processOptions{
-			SessionKey:      "agent:default:test-tools-filter",
-			UserMessage:     "hello",
+			Dispatch: DispatchRequest{
+				SessionKey:  "agent:default:test-tools-filter",
+				UserMessage: "hello",
+			},
 			DefaultResponse: defaultResponse,
 		},
 	)
@@ -621,8 +635,10 @@ func TestTurnProfile_ToolsOffDisablesProviderAndNativeSearchTools(t *testing.T) 
 		context.Background(),
 		al.GetRegistry().GetDefaultAgent(),
 		processOptions{
-			SessionKey:      "agent:default:test-tools-off",
-			UserMessage:     "hello",
+			Dispatch: DispatchRequest{
+				SessionKey:  "agent:default:test-tools-off",
+				UserMessage: "hello",
+			},
 			DefaultResponse: defaultResponse,
 		},
 	)
@@ -654,8 +670,10 @@ func TestTurnProfile_ToolsOffSuppressesToolUsePromptRule(t *testing.T) {
 		context.Background(),
 		al.GetRegistry().GetDefaultAgent(),
 		processOptions{
-			SessionKey:      "agent:default:test-tools-off-prompt",
-			UserMessage:     "hello",
+			Dispatch: DispatchRequest{
+				SessionKey:  "agent:default:test-tools-off-prompt",
+				UserMessage: "hello",
+			},
 			DefaultResponse: defaultResponse,
 		},
 	)
@@ -670,7 +688,10 @@ func TestTurnProfile_ToolsOffSuppressesToolUsePromptRule(t *testing.T) {
 	}
 	if strings.Contains(provider.messages[0].Content, toolUseSystemPromptRule()) ||
 		strings.Contains(provider.messages[0].Content, "**ALWAYS use tools**") {
-		t.Fatalf("tools-off system prompt still asks the model to use tools:\n%s", provider.messages[0].Content)
+		t.Fatalf(
+			"tools-off system prompt still asks the model to use tools:\n%s",
+			provider.messages[0].Content,
+		)
 	}
 }
 
@@ -697,8 +718,10 @@ func TestTurnProfile_ToolsCustomMissingToolSuppressesToolUsePromptRule(t *testin
 		context.Background(),
 		al.GetRegistry().GetDefaultAgent(),
 		processOptions{
-			SessionKey:      "agent:default:test-tools-custom-missing-prompt",
-			UserMessage:     "hello",
+			Dispatch: DispatchRequest{
+				SessionKey:  "agent:default:test-tools-custom-missing-prompt",
+				UserMessage: "hello",
+			},
 			DefaultResponse: defaultResponse,
 		},
 	)
@@ -749,8 +772,10 @@ func TestTurnProfile_ToolsCustomAllowsNativeWebSearch(t *testing.T) {
 		context.Background(),
 		al.GetRegistry().GetDefaultAgent(),
 		processOptions{
-			SessionKey:      "agent:default:test-native-web-allowed",
-			UserMessage:     "search",
+			Dispatch: DispatchRequest{
+				SessionKey:  "agent:default:test-native-web-allowed",
+				UserMessage: "search",
+			},
 			DefaultResponse: defaultResponse,
 		},
 	)
@@ -796,8 +821,10 @@ func TestTurnProfile_SystemPromptOffAddsToolFallbackForNativeWebSearch(t *testin
 		context.Background(),
 		al.GetRegistry().GetDefaultAgent(),
 		processOptions{
-			SessionKey:      "agent:default:test-native-web-fallback",
-			UserMessage:     "search",
+			Dispatch: DispatchRequest{
+				SessionKey:  "agent:default:test-native-web-fallback",
+				UserMessage: "search",
+			},
 			DefaultResponse: defaultResponse,
 		},
 	)
@@ -844,8 +871,10 @@ func TestTurnProfile_BeforeLLMHookCannotReenableNativeSearchWhenToolsOff(t *test
 		context.Background(),
 		al.GetRegistry().GetDefaultAgent(),
 		processOptions{
-			SessionKey:      "agent:default:test-native-web-hook-denied",
-			UserMessage:     "search",
+			Dispatch: DispatchRequest{
+				SessionKey:  "agent:default:test-native-web-hook-denied",
+				UserMessage: "search",
+			},
 			DefaultResponse: defaultResponse,
 		},
 	)
@@ -853,7 +882,10 @@ func TestTurnProfile_BeforeLLMHookCannotReenableNativeSearchWhenToolsOff(t *test
 		t.Fatalf("runAgentLoop() error = %v", err)
 	}
 	if provider.lastOpts["native_search"] == true {
-		t.Fatalf("native_search option enabled by hook despite tools.mode=off: %#v", provider.lastOpts)
+		t.Fatalf(
+			"native_search option enabled by hook despite tools.mode=off: %#v",
+			provider.lastOpts,
+		)
 	}
 }
 
@@ -894,8 +926,10 @@ func TestTurnProfile_BeforeLLMHookCannotReenableNativeSearchWhenCustomToolsResol
 		context.Background(),
 		al.GetRegistry().GetDefaultAgent(),
 		processOptions{
-			SessionKey:      "agent:default:test-native-web-hook-custom-empty",
-			UserMessage:     "search",
+			Dispatch: DispatchRequest{
+				SessionKey:  "agent:default:test-native-web-hook-custom-empty",
+				UserMessage: "search",
+			},
 			DefaultResponse: defaultResponse,
 		},
 	)
@@ -934,8 +968,10 @@ func TestTurnProfile_ToolExecutionRejectsDisallowedToolCalls(t *testing.T) {
 		context.Background(),
 		al.GetRegistry().GetDefaultAgent(),
 		processOptions{
-			SessionKey:      "agent:default:test-tool-exec-deny",
-			UserMessage:     "run tool",
+			Dispatch: DispatchRequest{
+				SessionKey:  "agent:default:test-tool-exec-deny",
+				UserMessage: "run tool",
+			},
 			DefaultResponse: defaultResponse,
 		},
 	)
@@ -988,8 +1024,10 @@ func TestTurnProfile_BeforeToolRespondCannotBypassDisallowedTool(t *testing.T) {
 		context.Background(),
 		al.GetRegistry().GetDefaultAgent(),
 		processOptions{
-			SessionKey:      "agent:default:test-tool-hook-respond-denied",
-			UserMessage:     "run tool",
+			Dispatch: DispatchRequest{
+				SessionKey:  "agent:default:test-tool-hook-respond-denied",
+				UserMessage: "run tool",
+			},
 			DefaultResponse: defaultResponse,
 		},
 	)

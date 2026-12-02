@@ -342,7 +342,6 @@ func spawnSubTurn(
 	}
 	opts := processOptions{
 		Dispatch:                dispatch,
-		SenderID:                parentTS.opts.Dispatch.SenderID(),
 		SenderDisplayName:       parentTS.opts.SenderDisplayName,
 		TurnProfile:             parentTS.profile,
 		SystemPromptOverride:    cfg.ActualSystemPrompt,

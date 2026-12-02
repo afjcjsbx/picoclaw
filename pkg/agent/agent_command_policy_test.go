@@ -25,7 +25,13 @@ func TestHandleCommand_CommandsCanBeDisabledPerChannel(t *testing.T) {
 				SenderID: "user-1",
 			}, agent, &processOptions{})
 			if !handled || reply != commandsDisabledReply {
-				t.Fatalf("handleCommand(%s) = %q, %v; want handled %q", text, reply, handled, commandsDisabledReply)
+				t.Fatalf(
+					"handleCommand(%s) = %q, %v; want handled %q",
+					text,
+					reply,
+					handled,
+					commandsDisabledReply,
+				)
 			}
 		})
 	}
@@ -43,7 +49,7 @@ func TestHandleCommand_CommandsCanBeDisabledPerChannel(t *testing.T) {
 		ChatID:   "chat-1",
 		Content:  "/clear",
 		SenderID: "user-1",
-	}, agent, &processOptions{SessionKey: sessionKey})
+	}, agent, &processOptions{Dispatch: DispatchRequest{SessionKey: sessionKey}})
 	if !handled || reply != "Chat history cleared!" {
 		t.Fatalf("/clear on discord = %q, %v; want allowed clear confirmation", reply, handled)
 	}
@@ -80,7 +86,7 @@ func TestCommandsDisabled_DoNotExpandCustomCommandsOrReachProvider(t *testing.T)
 	if !handled || reply != commandsDisabledReply {
 		t.Fatalf("disabled custom command = %q, %v", reply, handled)
 	}
-	if opts.UserMessage != "" || opts.Dispatch.UserMessage != "" {
+	if opts.Dispatch.UserMessage != "" {
 		t.Fatalf("disabled custom command was expanded: %+v", opts)
 	}
 	if len(provider.lastMessages) != 0 {
@@ -109,7 +115,12 @@ func TestActiveTurnCommands_RespectCommandsEnabled(t *testing.T) {
 				},
 				Content: text,
 			})
-			if !al.tryHandleActiveTurnCommand(context.Background(), msg, "agent:main:telegram:chat-1", "main") {
+			if !al.tryHandleActiveTurnCommand(
+				context.Background(),
+				msg,
+				"agent:main:telegram:chat-1",
+				"main",
+			) {
 				t.Fatalf("disabled %s was not consumed during an active turn", text)
 			}
 			assertActiveTurnReply(t, msgBus, commandsDisabledReply)
