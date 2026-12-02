@@ -27,7 +27,6 @@ type ContextBuilder struct {
 	skillsLoader   *skills.SkillsLoader
 	memory         *MemoryStore
 	splitOnMarker  bool
-	agentDiscovery func(agentID string) []AgentDescriptor
 	promptRegistry *PromptRegistry
 
 	isolationBoundary         *isolation.Boundary
@@ -127,7 +126,6 @@ func (cb *ContextBuilder) WithAgentDiscovery(
 	agentID string,
 	discover func(agentID string) []AgentDescriptor,
 ) *ContextBuilder {
-	cb.agentDiscovery = discover
 	if discover != nil {
 		if err := cb.RegisterPromptContributor(agentDiscoveryPromptContributor{
 			agentID:  agentID,
@@ -171,14 +169,6 @@ func NewContextBuilder(workspace string) *ContextBuilder {
 		memory:         NewMemoryStore(workspace),
 		promptRegistry: NewPromptRegistry(),
 	}
-}
-
-func (cb *ContextBuilder) RegisterPromptSource(desc PromptSourceDescriptor) error {
-	err := cb.promptRegistryOrDefault().RegisterSource(desc)
-	if err == nil {
-		cb.InvalidateCache()
-	}
-	return err
 }
 
 func (cb *ContextBuilder) RegisterPromptContributor(contributor PromptContributor) error {
@@ -1048,27 +1038,6 @@ func (cb *ContextBuilder) buildDynamicContext(
 	return sb.String()
 }
 
-func (cb *ContextBuilder) BuildMessages(
-	history []providers.Message,
-	summary string,
-	currentMessage string,
-	media []string,
-	channel, chatID, senderID, senderDisplayName string,
-	activeSkills ...string,
-) []providers.Message {
-	return cb.BuildMessagesFromPrompt(PromptBuildRequest{
-		History:           history,
-		Summary:           summary,
-		CurrentMessage:    currentMessage,
-		Media:             media,
-		Channel:           channel,
-		ChatID:            chatID,
-		SenderID:          senderID,
-		SenderDisplayName: senderDisplayName,
-		ActiveSkills:      append([]string(nil), activeSkills...),
-	})
-}
-
 func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []providers.Message {
 	messages := []providers.Message{}
 
@@ -1437,32 +1406,6 @@ func sanitizeHistoryForProvider(history []providers.Message) []providers.Message
 	}
 
 	return final
-}
-
-func (cb *ContextBuilder) AddToolResult(
-	messages []providers.Message,
-	toolCallID, toolName, result string,
-) []providers.Message {
-	messages = append(messages, providers.Message{
-		Role:       "tool",
-		Content:    result,
-		ToolCallID: toolCallID,
-	})
-	return messages
-}
-
-func (cb *ContextBuilder) AddAssistantMessage(
-	messages []providers.Message,
-	content string,
-	toolCalls []map[string]any,
-) []providers.Message {
-	msg := providers.Message{
-		Role:    "assistant",
-		Content: content,
-	}
-	// Always add assistant message, whether or not it has tool calls
-	messages = append(messages, msg)
-	return messages
 }
 
 func (cb *ContextBuilder) buildActiveSkillsContext(skillNames []string) string {

@@ -212,8 +212,6 @@ Manages installed skills, builtin skills, and registry installs. See the [Skills
 | `skills show <name>` | Show skill details |
 | `skills search [query]` | Search available skills |
 | `skills install <owner>/<repo>/<path>` | Install a skill from GitHub, or `--registry <name> <slug>` from a configured registry |
-| `skills install-builtin` | Install all builtin skills to the workspace |
-| `skills list-builtin` | List available builtin skills |
 | `skills remove <name>` | Remove an installed skill (aliases: `rm`, `uninstall`) |
 
 ```bash

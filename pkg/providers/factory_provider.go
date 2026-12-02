@@ -13,6 +13,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	anthropicprovider "github.com/sipeed/picoclaw/pkg/providers/anthropic"
 	anthropicmessages "github.com/sipeed/picoclaw/pkg/providers/anthropic_messages"
 	"github.com/sipeed/picoclaw/pkg/providers/azure"
 	"github.com/sipeed/picoclaw/pkg/providers/bedrock"
@@ -31,10 +32,17 @@ func createClaudeAuthProvider() (LLMProvider, error) {
 	if cred == nil {
 		return nil, fmt.Errorf("no credentials for anthropic. Run: picoclaw auth login --provider anthropic")
 	}
-	return oauthprovider.NewClaudeProviderWithTokenSource(
-		cred.AccessToken,
-		oauthprovider.CreateClaudeTokenSource(getCredential),
-	), nil
+	tokenSource := func() (string, error) {
+		c, err := getCredential("anthropic")
+		if err != nil {
+			return "", fmt.Errorf("loading auth credentials: %w", err)
+		}
+		if c == nil {
+			return "", fmt.Errorf("no credentials for anthropic. Run: picoclaw auth login --provider anthropic")
+		}
+		return c.AccessToken, nil
+	}
+	return anthropicprovider.NewProviderWithTokenSource(cred.AccessToken, tokenSource), nil
 }
 
 // createCodexAuthProvider creates a Codex provider using OAuth credentials from auth store.

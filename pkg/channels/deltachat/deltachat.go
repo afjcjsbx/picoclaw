@@ -100,10 +100,9 @@ type dcProfileConfig struct {
 }
 
 // Ensure DeltaChatChannel satisfies the optional capability interfaces so the
-// Manager routes media to it and the gateway advertises voice support.
+// Manager routes media to it.
 var (
-	_ channels.MediaSender             = (*DeltaChatChannel)(nil)
-	_ channels.VoiceCapabilityProvider = (*DeltaChatChannel)(nil)
+	_ channels.MediaSender = (*DeltaChatChannel)(nil)
 )
 
 // DeltaChatChannel implements channels.Channel on top of deltachat-rpc-server.
@@ -849,14 +848,6 @@ func deltaChatViewtype(part bus.MediaPart, meta media.MediaMeta) string {
 		return "Voice"
 	}
 	return ""
-}
-
-// VoiceCapabilities implements channels.VoiceCapabilityProvider. Delta Chat can
-// receive voice notes (which the agent's ASR transcribes) and deliver
-// synthesized speech as voice messages, so it advertises both ASR and TTS. The
-// gateway still gates actual availability on configured ASR/TTS providers.
-func (c *DeltaChatChannel) VoiceCapabilities() channels.VoiceCapabilities {
-	return channels.VoiceCapabilities{ASR: true, TTS: true}
 }
 
 // StartTyping implements channels.TypingCapable. Delta Chat has no typing

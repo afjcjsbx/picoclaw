@@ -9,6 +9,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
+	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/session"
@@ -578,8 +579,14 @@ func TestRunTurn_FinalizeSaveErrorEmitsErrorTurnEnd(t *testing.T) {
 		err:          saveErr,
 	}
 
-	sub := al.SubscribeEvents(8)
-	defer al.UnsubscribeEvents(sub.ID)
+	runtimeSub, runtimeCh, err := al.RuntimeEventBus().Channel().OfKind(runtimeevents.KindAgentTurnEnd).SubscribeChan(
+		context.Background(),
+		runtimeevents.SubscribeOptions{Name: "test-turn-end", Buffer: 8},
+	)
+	if err != nil {
+		t.Fatalf("SubscribeChan failed: %v", err)
+	}
+	defer runtimeSub.Close()
 
 	if _, err := al.ProcessDirect(context.Background(), "hello", "session-save-fail"); err == nil {
 		t.Fatal("expected ProcessDirect to fail")
@@ -588,10 +595,7 @@ func TestRunTurn_FinalizeSaveErrorEmitsErrorTurnEnd(t *testing.T) {
 	deadline := time.After(2 * time.Second)
 	for {
 		select {
-		case evt := <-sub.C:
-			if evt.Kind != EventKindTurnEnd {
-				continue
-			}
+		case evt := <-runtimeCh:
 			payload, ok := evt.Payload.(TurnEndPayload)
 			if !ok {
 				t.Fatalf("TurnEnd payload type = %T", evt.Payload)
@@ -1079,7 +1083,7 @@ func TestRunTurn_SteeringMessageInjection(t *testing.T) {
 		Role:    "user",
 		Content: "Steering message",
 	}
-	al.Steer(steeringMsg)
+	_ = steerForTest(al, steeringMsg)
 
 	result, err := al.runTurn(context.Background(), ts, pipeline)
 	if err != nil {
@@ -1121,7 +1125,7 @@ func TestRunTurn_GracefulInterrupt(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 
 	// Request graceful interrupt
-	ts.requestGracefulInterrupt("Please stop")
+	_ = interruptGracefulForTest(al, "Please stop")
 
 	select {
 	case <-done:
@@ -1152,7 +1156,10 @@ func TestTurnState_GracefulInterruptRequested(t *testing.T) {
 	}
 
 	// Request interrupt
-	ts.requestGracefulInterrupt("test hint")
+	ts.mu.Lock()
+	ts.gracefulInterrupt = true
+	ts.gracefulInterruptHint = "test hint"
+	ts.mu.Unlock()
 
 	requested, hint := ts.gracefulInterruptRequested()
 	if !requested {

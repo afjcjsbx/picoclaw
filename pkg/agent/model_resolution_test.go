@@ -7,18 +7,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
-func TestModelNameFromIdentityKey_LegacyProviderModel(t *testing.T) {
-	if got := modelNameFromIdentityKey("openai/gpt-5.4"); got != "gpt-5.4" {
-		t.Fatalf("modelNameFromIdentityKey() = %q, want %q", got, "gpt-5.4")
-	}
-}
-
-func TestModelNameFromIdentityKey_PreservesNonLegacyIdentity(t *testing.T) {
-	if got := modelNameFromIdentityKey("model_name:primary"); got != "model_name:primary" {
-		t.Fatalf("modelNameFromIdentityKey() = %q, want %q", got, "model_name:primary")
-	}
-}
-
 func TestModelAliasFromCandidateIdentityKey(t *testing.T) {
 	if got := modelAliasFromCandidateIdentityKey("model_name:primary"); got != "primary" {
 		t.Fatalf("modelAliasFromCandidateIdentityKey() = %q, want %q", got, "primary")

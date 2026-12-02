@@ -2,10 +2,7 @@ package agent
 
 import (
 	"encoding/json"
-	"maps"
-	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/routing"
@@ -17,45 +14,6 @@ type AgentDescriptor struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
-}
-
-// ListAgents returns structured descriptors for every agent in the current
-// PicoClaw instance. The current workspace, when provided, is used only to
-// order the matching agent first for prompt readability.
-func (r *AgentRegistry) ListAgents(workspace string) []AgentDescriptor {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	ids := slices.Sorted(maps.Keys(r.agents))
-
-	selfWorkspace := cleanWorkspacePath(workspace)
-	descriptors := make([]AgentDescriptor, 0, len(ids))
-	for _, id := range ids {
-		agent := r.agents[id]
-		if agent == nil {
-			continue
-		}
-		descriptors = append(descriptors, r.buildAgentDescriptorLocked(agent))
-	}
-
-	if selfWorkspace == "" {
-		return descriptors
-	}
-
-	sort.SliceStable(descriptors, func(i, j int) bool {
-		leftSelf := cleanWorkspacePath(
-			r.workspaceForAgentIDLocked(descriptors[i].ID),
-		) == selfWorkspace
-		rightSelf := cleanWorkspacePath(
-			r.workspaceForAgentIDLocked(descriptors[j].ID),
-		) == selfWorkspace
-		if leftSelf != rightSelf {
-			return leftSelf
-		}
-		return descriptors[i].ID < descriptors[j].ID
-	})
-
-	return descriptors
 }
 
 // ListSpawnableAgents returns descriptors only when the current agent can call
@@ -190,14 +148,6 @@ func firstMeaningfulParagraph(content string) string {
 	return ""
 }
 
-func (r *AgentRegistry) workspaceForAgentIDLocked(agentID string) string {
-	agent, ok := r.agents[routing.NormalizeAgentID(agentID)]
-	if !ok || agent == nil {
-		return ""
-	}
-	return agent.Workspace
-}
-
 func (r *AgentRegistry) defaultAgentIDLocked() string {
 	if _, ok := r.agents[routing.DefaultAgentID]; ok {
 		return routing.DefaultAgentID
@@ -221,14 +171,6 @@ func (r *AgentRegistry) defaultAgentIDLocked() string {
 		return id
 	}
 	return ""
-}
-
-func cleanWorkspacePath(path string) string {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return ""
-	}
-	return filepath.Clean(path)
 }
 
 func formatAgentDiscoverySection(agents []AgentDescriptor) string {

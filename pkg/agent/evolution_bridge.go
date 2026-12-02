@@ -136,24 +136,6 @@ func (b *evolutionBridge) Close() error {
 	return closeErr
 }
 
-func (b *evolutionBridge) OnEvent(_ context.Context, evt Event) error {
-	if b == nil || !b.cfg.Enabled || b.runtime == nil {
-		return nil
-	}
-
-	switch evt.Kind {
-	case EventKindTurnEnd:
-		payload, ok := evt.Payload.(TurnEndPayload)
-		if !ok {
-			return nil
-		}
-		b.handleTurnEndAsync(evt.Meta, payload)
-		return nil
-	}
-
-	return nil
-}
-
 func (b *evolutionBridge) OnRuntimeEvent(_ context.Context, evt runtimeevents.Event) error {
 	if b == nil || !b.cfg.Enabled || b.runtime == nil || evt.Kind != runtimeevents.KindAgentTurnEnd {
 		return nil
@@ -183,7 +165,7 @@ func (b *evolutionBridge) handleRuntimeTurnEnd(evt runtimeevents.Event) bool {
 	return b.handleTurnEndAsync(hookMetaFromRuntimeEvent(evt), payload)
 }
 
-func (b *evolutionBridge) handleTurnEndAsync(meta EventMeta, payload TurnEndPayload) bool {
+func (b *evolutionBridge) handleTurnEndAsync(meta HookMeta, payload TurnEndPayload) bool {
 	if b == nil || b.runtime == nil {
 		return false
 	}

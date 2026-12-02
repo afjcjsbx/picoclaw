@@ -18,6 +18,18 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
+func mountProcessHookForTest(ctx context.Context, al *AgentLoop, name string, opts ProcessHookOptions) error {
+	processHook, err := NewProcessHook(ctx, name, opts)
+	if err != nil {
+		return err
+	}
+	if err := al.MountHook(HookRegistration{Name: name, Source: HookSourceProcess, Hook: processHook}); err != nil {
+		_ = processHook.Close()
+		return err
+	}
+	return nil
+}
+
 func TestProcessHook_HelperProcess(t *testing.T) {
 	if os.Getenv("PICOCLAW_HOOK_HELPER") != "1" {
 		return
@@ -35,7 +47,7 @@ func TestAgentLoop_MountProcessHook_LLMAndObserver(t *testing.T) {
 	defer cleanup()
 
 	eventLog := filepath.Join(t.TempDir(), "events.log")
-	if err := al.MountProcessHook(context.Background(), "ipc-llm", ProcessHookOptions{
+	if err := mountProcessHookForTest(context.Background(), al, "ipc-llm", ProcessHookOptions{
 		Command:      processHookHelperCommand(),
 		Env:          processHookHelperEnv("rewrite", eventLog),
 		Observe:      true,
@@ -76,7 +88,7 @@ func TestAgentLoop_MountProcessHook_ToolRewrite(t *testing.T) {
 	defer cleanup()
 
 	al.RegisterTool(&echoTextTool{})
-	if err := al.MountProcessHook(context.Background(), "ipc-tool", ProcessHookOptions{
+	if err := mountProcessHookForTest(context.Background(), al, "ipc-tool", ProcessHookOptions{
 		Command:       processHookHelperCommand(),
 		Env:           processHookHelperEnv("rewrite", ""),
 		InterceptTool: true,
@@ -139,7 +151,7 @@ func TestAgentLoop_MountProcessHook_ApprovalDeny(t *testing.T) {
 	al, agent, cleanup := newHookTestLoop(t, provider)
 	defer cleanup()
 
-	if err := al.MountProcessHook(context.Background(), "ipc-approval", ProcessHookOptions{
+	if err := mountProcessHookForTest(context.Background(), al, "ipc-approval", ProcessHookOptions{
 		Command:     processHookHelperCommand(),
 		Env:         processHookHelperEnv("deny", ""),
 		ApproveTool: true,
@@ -224,7 +236,7 @@ func TestAgentLoop_MountProcessHook_IsolationSupportsRelativeDirAndCommand(t *te
 		t.Fatal(err)
 	}
 
-	mountErr := al.MountProcessHook(context.Background(), "ipc-relative", ProcessHookOptions{
+	mountErr := mountProcessHookForTest(context.Background(), al, "ipc-relative", ProcessHookOptions{
 		Command:      []string{"./hook-helper", "-test.run=TestProcessHook_HelperProcess", "--"},
 		Dir:          relHookDir,
 		Env:          processHookHelperEnv("rewrite", ""),
