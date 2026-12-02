@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1201,77 +1200,7 @@ func readerHasMoreContent(reader *bufio.Reader) (bool, error) {
 }
 
 type WriteFileTool struct {
-	fs       fileSystem
-	altTools []string
-}
-
-// maxWriteFileCompareBytes bounds how much write_file reads from an existing
-// file to detect identical or append-shaped content. Bigger files fall back to
-// the overwrite guard instead of paying an extra full read.
-const maxWriteFileCompareBytes = 8 << 20
-
-// writeVerifyChunkSize bounds the read-back buffer. The verification streams
-// the file through this buffer instead of reading it into a second []byte, so
-// a large write costs one fixed allocation rather than twice the content size.
-const writeVerifyChunkSize = 32 * 1024
-
-// writeAction is the action a successful write_file call performed.
-type writeAction string
-
-const (
-	writeActionCreated     writeAction = "created"
-	writeActionOverwritten writeAction = "overwritten"
-	writeActionAppended    writeAction = "appended"
-	writeActionUnchanged   writeAction = "unchanged"
-)
-
-// writeResultError is the machine-readable error code in a write_file result.
-type writeResultError string
-
-const (
-	writeErrorFileExists       writeResultError = "file_exists"
-	writeErrorReadBackFailed   writeResultError = "read_back_failed"
-	writeErrorReadBackMismatch writeResultError = "read_back_mismatch"
-)
-
-// syntaxStatus is the verdict of a completed quick syntax check.
-type syntaxStatus string
-
-const syntaxStatusOK syntaxStatus = "ok"
-
-// writeFileConflict is the machine-readable payload returned when write_file
-// refuses to replace an existing file. The model can read path and
-// recommended_action without parsing the prose error, so it does not have to
-// probe the filesystem to pick its next call.
-type writeFileConflict struct {
-	Error             writeResultError `json:"error"`
-	Path              string           `json:"path"`
-	ResolvedPath      string           `json:"resolved_path"`
-	RecommendedAction string           `json:"recommended_action"`
-	AvailableActions  []string         `json:"available_actions"`
-	ExistingBytes     int64            `json:"existing_bytes"`
-	NewBytes          int              `json:"new_bytes"`
-	OverwriteRequired bool             `json:"overwrite_required"`
-}
-
-// writeFileResult is the machine-readable success payload. It tells the model
-// what actually happened (action), where the write landed (resolved_path), how
-// many bytes reached the file (bytes_written), whether a read-back matched
-// (verified), and whether the quick syntax check found a problem.
-type writeFileResult struct {
-	Success      bool        `json:"success"`
-	Action       writeAction `json:"action"`
-	ResolvedPath string      `json:"resolved_path"`
-	BytesWritten int         `json:"bytes_written"`
-	// Verified is true when the content was confirmed byte-for-byte: by a
-	// read-back after a write, or by the equality comparison for an unchanged
-	// no-op.
-	Verified    bool             `json:"verified"`
-	Syntax      syntaxStatus     `json:"syntax,omitempty"`
-	SyntaxError string           `json:"syntax_error,omitempty"`
-	Error       writeResultError `json:"error,omitempty"`
-	Message     string           `json:"message,omitempty"`
-	Detail      string           `json:"detail,omitempty"`
+	fs fileSystem
 }
 
 // pathResolver is implemented by filesystem backends that know where a tool
@@ -1309,36 +1238,13 @@ func NewWriteFileTool(
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	// Default to both alternatives so standalone callers keep the full guidance;
-	// the agent wiring narrows this to the tools actually registered.
 	return &WriteFileTool{
 		fs: &protectedWriteFs{
 			fileSystem: buildBaseFs(workspace, restrict, patterns),
 			workspace:  workspace,
 			restrict:   restrict,
 		},
-		altTools: []string{"append_file", "edit_file"},
 	}
-}
-
-// SetAlternativeTools limits which alternatives the copy names, so it never
-// directs the model to tools that are not available.
-func (t *WriteFileTool) SetAlternativeTools(names []string) {
-	present := make(map[string]bool, len(names))
-	for _, name := range names {
-		present[name] = true
-	}
-	ordered := make([]string, 0, 2)
-	for _, name := range []string{"append_file", "edit_file"} {
-		if present[name] {
-			ordered = append(ordered, name)
-		}
-	}
-	t.altTools = ordered
-}
-
-func (t *WriteFileTool) altToolsPhrase() string {
-	return strings.Join(t.altTools, " or ")
 }
 
 func (t *WriteFileTool) Name() string {
@@ -1346,26 +1252,11 @@ func (t *WriteFileTool) Name() string {
 }
 
 func (t *WriteFileTool) Description() string {
-	desc := "Write content to a file, replacing any existing content. Content is written byte-for-byte after argument decoding. Standard JSON escaping applies: \\n for newline and \\\\n for a literal backslash-n sequence. " +
-		"If the file already exists, identical content is a no-op and content that only extends the existing file is accepted; any other replacement requires overwrite=true, which replaces the ENTIRE file. " +
-		"Returns JSON with the resolved absolute path, bytes_written, verified (a byte-for-byte read-back), and a quick syntax check for known extensions."
-	if phrase := t.altToolsPhrase(); phrase != "" {
-		desc += fmt.Sprintf(
-			" To add to or change part of an existing file without losing its current contents, use %s instead.",
-			phrase,
-		)
-	}
-	return desc
+	return "Write content to a file, replacing any existing content. Content is written byte-for-byte after argument decoding. Standard JSON escaping applies: \\n for newline and \\\\n for a literal backslash-n sequence. " +
+		"If the file already exists, overwrite=true is required to replace it; use append_file or edit_file to add to or change part of it without losing the current contents."
 }
 
 func (t *WriteFileTool) Parameters() map[string]any {
-	overwriteDesc := "Set to true to replace an existing file in full, discarding its current contents. Omit it for new files, unchanged content, or content that only extends the existing file."
-	if phrase := t.altToolsPhrase(); phrase != "" {
-		overwriteDesc = fmt.Sprintf(
-			"Set to true to replace an existing file in full, discarding its current contents. Omit it for new files, unchanged content, or content that only extends the existing file; to preserve the current contents, use %s instead.",
-			phrase,
-		)
-	}
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -1379,7 +1270,7 @@ func (t *WriteFileTool) Parameters() map[string]any {
 			},
 			"overwrite": map[string]any{
 				"type":        "boolean",
-				"description": overwriteDesc,
+				"description": "Set to true to replace an existing file in full, discarding its current contents. Omit it for new files; to preserve the current contents, use append_file or edit_file instead.",
 				"default":     false,
 			},
 		},
@@ -1401,8 +1292,8 @@ func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	overwrite, _ := args["overwrite"].(bool)
 	contentBytes := []byte(content)
 
-	// Apply the write policy before stat/read so a refused path reports the
-	// policy error instead of a misleading "file already exists" conflict.
+	// Apply the write policy before stat so a refused path reports the policy
+	// error instead of a misleading "file already exists" conflict.
 	checker, hasPolicy := t.fs.(writePolicyChecker)
 	if hasPolicy {
 		if err := checker.checkWrite(path); err != nil {
@@ -1418,258 +1309,24 @@ func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	if exists && info.IsDir() {
 		return ErrorResult(fmt.Sprintf("path is a directory, expected a file: %s", path))
 	}
-	regular := exists && info.Mode().IsRegular()
-
-	// Only read when the existing file can possibly be identical to, or a
-	// prefix of, the incoming content. A bigger file cannot be either, and the
-	// cap keeps a large existing file from doubling the write's memory cost.
-	// The read policy can forbid inspecting a path that the write policy allows
-	// (for example .env.example), in which case the content is not compared.
-	readAllowed := !hasPolicy || checker.checkRead(path) == nil
-	var existing []byte
-	canCompare := readAllowed && regular && info.Size() <= int64(len(contentBytes)) &&
-		info.Size() <= maxWriteFileCompareBytes
-	if canCompare {
-		var readErr error
-		existing, readErr = t.fs.ReadFile(path)
-		if readErr != nil {
-			return ErrorResult(readErr.Error())
-		}
-	}
-
-	if exists && canCompare {
-		if bytes.Equal(existing, contentBytes) {
-			// Writing identical bytes would only churn the mtime and wake file
-			// watchers, so treat it as a successful no-op. The comparison above
-			// already proves the file matches, so no read-back is needed.
-			return t.unchangedResult(path, contentBytes)
-		}
-		if bytes.HasPrefix(contentBytes, existing) {
-			// The caller sent the old file plus a suffix: this is an append in
-			// disguise, and applying only the suffix cannot lose existing data.
-			appended := len(contentBytes) - len(existing)
-			if err := appendFile(t.fs, path, contentBytes[len(existing):]); err != nil {
-				return ErrorResult(err.Error())
-			}
-			// Verify only the appended suffix: seeking past the old end keeps
-			// the read-back proportional to what this call actually wrote.
-			return t.successResult(writeActionAppended, path, appended, contentBytes, len(existing))
-		}
-	}
 
 	if exists && !overwrite {
-		return t.conflictResult(path, info.Size(), len(contentBytes))
+		return ErrorResult(fmt.Sprintf(
+			"file: %s already exists. Use overwrite=true to replace the entire file, or use append_file or edit_file to add to or change part of it without losing the current contents.",
+			path,
+		))
 	}
 
 	if err := t.fs.WriteFile(path, contentBytes); err != nil {
 		return ErrorResult(err.Error())
 	}
 
-	action := writeActionCreated
-	if exists {
-		action = writeActionOverwritten
-	}
-	return t.successResult(action, path, len(contentBytes), contentBytes, 0)
-}
-
-// successResult verifies the write and returns the structured payload. content
-// is the full post-write file; verifyFrom is the offset where this call started
-// writing, so an append only re-reads its suffix.
-func (t *WriteFileTool) successResult(
-	action writeAction, path string,
-	bytesWritten int,
-	content []byte,
-	verifyFrom int,
-) *ToolResult {
 	resolved := resolveToolPath(t.fs, path)
-	verified, err := verifyWrittenFile(t.fs, path, content[verifyFrom:], int64(verifyFrom))
-	if err != nil {
-		return writeFileFailure(
-			action,
-			resolved,
-			bytesWritten,
-			writeErrorReadBackFailed,
-			"the file was written but the read-back failed; inspect it before retrying",
-			err.Error(),
-		)
+	action := "created"
+	if exists {
+		action = "overwritten"
 	}
-	if !verified {
-		return writeFileFailure(
-			action,
-			resolved,
-			bytesWritten,
-			writeErrorReadBackMismatch,
-			"the file was written but the read-back did not match; inspect it before retrying",
-			"",
-		)
-	}
-
-	result := writeFileResult{
-		Success:      true,
-		Action:       action,
-		ResolvedPath: resolved,
-		BytesWritten: bytesWritten,
-		Verified:     true,
-	}
-	applySyntaxCheck(&result, path, content)
-	return jsonToolResult(result, false)
-}
-
-// unchangedResult reports the no-op path. The byte comparison that detected it
-// already proves the file matches, so no extra read-back is needed.
-func (t *WriteFileTool) unchangedResult(path string, content []byte) *ToolResult {
-	result := writeFileResult{
-		Success:      true,
-		Action:       writeActionUnchanged,
-		ResolvedPath: resolveToolPath(t.fs, path),
-		BytesWritten: 0,
-		Verified:     true,
-	}
-	applySyntaxCheck(&result, path, content)
-	return jsonToolResult(result, false)
-}
-
-// applySyntaxCheck fills the advisory syntax fields for known extensions. A
-// skipped check is reported as absent rather than as a pass, so the model never
-// sees "ok" for a check that did not run.
-func applySyntaxCheck(result *writeFileResult, path string, content []byte) {
-	check := quickSyntaxCheck(path, content)
-	if !check.Checked || check.Skipped {
-		return
-	}
-	if check.Problem == "" {
-		result.Syntax = syntaxStatusOK
-	} else {
-		result.SyntaxError = check.Problem
-	}
-}
-
-func writeFileFailure(
-	action writeAction,
-	resolved string,
-	bytesWritten int,
-	code writeResultError,
-	message, detail string,
-) *ToolResult {
-	result := writeFileResult{
-		Success:      false,
-		Action:       action,
-		ResolvedPath: resolved,
-		BytesWritten: bytesWritten,
-		Verified:     false,
-		Error:        code,
-		Message:      message,
-		Detail:       detail,
-	}
-	return jsonToolResult(result, true)
-}
-
-// jsonToolResult encodes a structured tool payload. The payload types contain
-// only strings, bools, and ints, so encoding cannot fail today; the error path
-// keeps the tool contract explicit if a future field changes that.
-func jsonToolResult(payload any, isError bool) *ToolResult {
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return ErrorResult(fmt.Sprintf("failed to encode tool result: %v", err))
-	}
-	if isError {
-		return ErrorResult(string(encoded))
-	}
-	return SilentResult(string(encoded))
-}
-
-// verifyWrittenFile streams the file back from offset and compares it with
-// expected. The fixed buffer keeps the check's memory flat regardless of file
-// size. Appends need a seekable file; every production backend opens a regular
-// file through *os.File, so a non-seeker is a backend contract violation.
-func verifyWrittenFile(sysFs fileSystem, path string, expected []byte, offset int64) (bool, error) {
-	f, err := sysFs.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-
-	if offset > 0 {
-		seeker, ok := f.(io.Seeker)
-		if !ok {
-			return false, fmt.Errorf("read-back of appended content requires a seekable file")
-		}
-		if _, err := seeker.Seek(offset, io.SeekStart); err != nil {
-			return false, err
-		}
-	}
-
-	bufSize := len(expected)
-	if bufSize == 0 {
-		bufSize = 1 // one spare byte detects content past an empty expected value
-	}
-	if bufSize > writeVerifyChunkSize {
-		bufSize = writeVerifyChunkSize
-	}
-	buf := make([]byte, bufSize)
-	matched := 0
-	for {
-		n, readErr := f.Read(buf)
-		if n > 0 {
-			if matched+n > len(expected) || !bytes.Equal(buf[:n], expected[matched:matched+n]) {
-				return false, nil
-			}
-			matched += n
-		}
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				break
-			}
-			return false, readErr
-		}
-	}
-	return matched == len(expected), nil
-}
-
-// conflictResult builds the "file already exists" error. The first line stays
-// human-readable and backward compatible; the second is a structured payload
-// that names the path and the safest next action.
-func (t *WriteFileTool) conflictResult(path string, existingBytes int64, newBytes int) *ToolResult {
-	available := make([]string, 0, len(t.altTools)+1)
-	recommended := "overwrite"
-	if len(t.altTools) > 0 {
-		recommended = t.altTools[0]
-		for _, name := range t.altTools {
-			if name == "edit_file" {
-				recommended = name
-				break
-			}
-		}
-		available = append(available, t.altTools...)
-	}
-	available = append(available, "overwrite")
-
-	message := fmt.Sprintf(
-		"file: %s already exists. Set overwrite=true only if you intend to replace the entire file, which discards its current contents.",
-		path,
-	)
-	if phrase := t.altToolsPhrase(); phrase != "" {
-		message = fmt.Sprintf(
-			"file: %s already exists. To add to it or change part of it without losing the current contents, use %s. Only set overwrite=true if you intend to replace the entire file.",
-			path,
-			phrase,
-		)
-	}
-
-	payload, err := json.Marshal(writeFileConflict{
-		Error:             writeErrorFileExists,
-		Path:              path,
-		ResolvedPath:      resolveToolPath(t.fs, path),
-		RecommendedAction: recommended,
-		AvailableActions:  available,
-		ExistingBytes:     existingBytes,
-		NewBytes:          newBytes,
-		OverwriteRequired: true,
-	})
-	if err != nil {
-		return ErrorResult(message)
-	}
-	return ErrorResult(fmt.Sprintf("%s\nstructured: %s", message, payload))
+	return SilentResult(fmt.Sprintf("%s: wrote %d bytes to %s", action, len(contentBytes), resolved))
 }
 
 type ListDirTool struct {
