@@ -1,7 +1,6 @@
 package oauthprovider
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -156,48 +155,13 @@ func (p *AntigravityProvider) GetDefaultModel() string {
 
 // --- Request building ---
 
+// antigravityRequest is the inner Gemini-format body placed in the envelope's
+// "request" field. It uses the shared Gemini wire types from pkg/providers/common.
 type antigravityRequest struct {
-	Contents     []antigravityContent     `json:"contents"`
-	Tools        []antigravityTool        `json:"tools,omitempty"`
-	SystemPrompt *antigravitySystemPrompt `json:"systemInstruction,omitempty"`
-	Config       *antigravityGenConfig    `json:"generationConfig,omitempty"`
-}
-
-type antigravityContent struct {
-	Role  string            `json:"role"`
-	Parts []antigravityPart `json:"parts"`
-}
-
-type antigravityPart struct {
-	Text                  string                       `json:"text,omitempty"`
-	ThoughtSignature      string                       `json:"thoughtSignature,omitempty"`
-	ThoughtSignatureSnake string                       `json:"thought_signature,omitempty"`
-	FunctionCall          *antigravityFunctionCall     `json:"functionCall,omitempty"`
-	FunctionResponse      *antigravityFunctionResponse `json:"functionResponse,omitempty"`
-}
-
-type antigravityFunctionCall struct {
-	Name string         `json:"name"`
-	Args map[string]any `json:"args"`
-}
-
-type antigravityFunctionResponse struct {
-	Name     string         `json:"name"`
-	Response map[string]any `json:"response"`
-}
-
-type antigravityTool struct {
-	FunctionDeclarations []antigravityFuncDecl `json:"functionDeclarations"`
-}
-
-type antigravityFuncDecl struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Parameters  any    `json:"parameters,omitempty"`
-}
-
-type antigravitySystemPrompt struct {
-	Parts []antigravityPart `json:"parts"`
+	Contents     []common.GeminiContent `json:"contents"`
+	Tools        []common.GeminiTool    `json:"tools,omitempty"`
+	SystemPrompt *common.GeminiContent  `json:"systemInstruction,omitempty"`
+	Config       *antigravityGenConfig  `json:"generationConfig,omitempty"`
 }
 
 type antigravityGenConfig struct {
@@ -214,99 +178,29 @@ func (p *AntigravityProvider) buildRequest(
 	req := antigravityRequest{}
 	toolCallNames := make(map[string]string)
 
-	// Build contents from messages
-	for _, msg := range messages {
-		switch msg.Role {
-		case "system":
-			req.SystemPrompt = &antigravitySystemPrompt{
-				Parts: []antigravityPart{{Text: msg.Content}},
-			}
-		case "user":
-			if msg.ToolCallID != "" {
-				toolName := common.ResolveToolResponseName(msg.ToolCallID, toolCallNames)
-				// Tool result
-				req.Contents = append(req.Contents, antigravityContent{
-					Role: "user",
-					Parts: []antigravityPart{{
-						FunctionResponse: &antigravityFunctionResponse{
-							Name: toolName,
-							Response: map[string]any{
-								"result": msg.Content,
-							},
-						},
-					}},
-				})
-			} else {
-				req.Contents = append(req.Contents, antigravityContent{
-					Role:  "user",
-					Parts: []antigravityPart{{Text: msg.Content}},
-				})
-			}
-		case "assistant":
-			content := antigravityContent{
-				Role: "model",
-			}
-			if msg.Content != "" {
-				content.Parts = append(content.Parts, antigravityPart{Text: msg.Content})
-			}
-			for _, tc := range msg.ToolCalls {
-				toolName, toolArgs, thoughtSignature := common.NormalizeStoredToolCall(tc)
-				if toolName == "" {
-					logger.WarnCF(
-						"provider.antigravity",
-						"Skipping tool call with empty name in history",
-						map[string]any{
-							"tool_call_id": tc.ID,
-						},
-					)
-					continue
-				}
-				if tc.ID != "" {
-					toolCallNames[tc.ID] = toolName
-				}
-				content.Parts = append(content.Parts, antigravityPart{
-					ThoughtSignature:      thoughtSignature,
-					ThoughtSignatureSnake: thoughtSignature,
-					FunctionCall: &antigravityFunctionCall{
-						Name: toolName,
-						Args: toolArgs,
-					},
-				})
-			}
-			if len(content.Parts) > 0 {
-				req.Contents = append(req.Contents, content)
-			}
-		case "tool":
-			toolName := common.ResolveToolResponseName(msg.ToolCallID, toolCallNames)
-			req.Contents = append(req.Contents, antigravityContent{
-				Role: "user",
-				Parts: []antigravityPart{{
-					FunctionResponse: &antigravityFunctionResponse{
-						Name: toolName,
-						Response: map[string]any{
-							"result": msg.Content,
-						},
-					},
-				}},
-			})
-		}
+	// Build contents from messages using the shared Gemini wire builder.
+	// Media is not supported by Antigravity, so mediaFns is nil.
+	var systemParts []common.GeminiPart
+	req.Contents, systemParts = common.BuildGeminiContents(messages, toolCallNames, nil)
+	if len(systemParts) > 0 {
+		req.SystemPrompt = &common.GeminiContent{Parts: systemParts}
 	}
 
 	// Build tools
 	if len(tools) > 0 {
-		var funcDecls []antigravityFuncDecl
+		var funcDecls []common.GeminiFunctionDeclaration
 		for _, t := range tools {
 			if t.Type != "function" {
 				continue
 			}
-			funcDecls = append(funcDecls, antigravityFuncDecl{
+			funcDecls = append(funcDecls, common.GeminiFunctionDeclaration{
 				Name:        t.Function.Name,
 				Description: t.Function.Description,
 				Parameters:  t.Function.Parameters,
 			})
 		}
 		if len(funcDecls) > 0 {
-			req.Tools = []antigravityTool{{FunctionDeclarations: funcDecls}}
+			req.Tools = []common.GeminiTool{{FunctionDeclarations: funcDecls}}
 		}
 	}
 
@@ -331,119 +225,27 @@ func (p *AntigravityProvider) buildRequest(
 
 // --- Response parsing ---
 
-type antigravityJSONResponse struct {
-	Candidates []struct {
-		Content struct {
-			Parts []struct {
-				Text                  string                   `json:"text,omitempty"`
-				Thought               bool                     `json:"thought,omitempty"`
-				ThoughtSignature      string                   `json:"thoughtSignature,omitempty"`
-				ThoughtSignatureSnake string                   `json:"thought_signature,omitempty"`
-				FunctionCall          *antigravityFunctionCall `json:"functionCall,omitempty"`
-			} `json:"parts"`
-			Role string `json:"role"`
-		} `json:"content"`
-		FinishReason string `json:"finishReason"`
-	} `json:"candidates"`
-	UsageMetadata struct {
-		PromptTokenCount     int `json:"promptTokenCount"`
-		CandidatesTokenCount int `json:"candidatesTokenCount"`
-		TotalTokenCount      int `json:"totalTokenCount"`
-	} `json:"usageMetadata"`
-}
-
+// parseSSEResponse parses the antigravity v1internal SSE response body.
+// Each SSE data line wraps a Gemini response in a "response" field.
 func (p *AntigravityProvider) parseSSEResponse(body string) (*LLMResponse, error) {
-	var contentParts []string
-	var reasoningParts []string
-	var toolCalls []ToolCall
-	var usage *UsageInfo
-	var finishReason string
-
-	scanner := bufio.NewScanner(strings.NewReader(body))
-	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
-			continue
-		}
-		data := strings.TrimPrefix(line, "data: ")
-		if data == "[DONE]" {
-			break
-		}
-
-		// v1internal SSE wraps the Gemini response in a "response" field
-		var sseChunk struct {
-			Response antigravityJSONResponse `json:"response"`
-		}
-		if err := json.Unmarshal([]byte(data), &sseChunk); err != nil {
-			continue
-		}
-		resp := sseChunk.Response
-
-		for _, candidate := range resp.Candidates {
-			for _, part := range candidate.Content.Parts {
-				if part.Text != "" {
-					if part.Thought {
-						reasoningParts = append(reasoningParts, part.Text)
-					} else {
-						contentParts = append(contentParts, part.Text)
-					}
-				}
-				if part.FunctionCall != nil {
-					argumentsJSON, _ := json.Marshal(part.FunctionCall.Args)
-					toolCalls = append(toolCalls, ToolCall{
-						ID:        fmt.Sprintf("call_%s_%d", part.FunctionCall.Name, time.Now().UnixNano()),
-						Name:      part.FunctionCall.Name,
-						Arguments: part.FunctionCall.Args,
-						Function: &FunctionCall{
-							Name:      part.FunctionCall.Name,
-							Arguments: string(argumentsJSON),
-							ThoughtSignature: extractPartThoughtSignature(
-								part.ThoughtSignature,
-								part.ThoughtSignatureSnake,
-							),
-						},
-					})
-				}
-			}
-			if candidate.FinishReason != "" {
-				finishReason = candidate.FinishReason
-			}
-		}
-
-		if resp.UsageMetadata.TotalTokenCount > 0 {
-			usage = &UsageInfo{
-				PromptTokens:     resp.UsageMetadata.PromptTokenCount,
-				CompletionTokens: resp.UsageMetadata.CandidatesTokenCount,
-				TotalTokens:      resp.UsageMetadata.TotalTokenCount,
-			}
-		}
-	}
-
-	mappedFinish := "stop"
-	if len(toolCalls) > 0 {
-		mappedFinish = "tool_calls"
-	}
-	if finishReason == "MAX_TOKENS" {
-		mappedFinish = "length"
-	}
-
-	return &LLMResponse{
-		Content:          strings.Join(contentParts, ""),
-		ReasoningContent: strings.Join(reasoningParts, ""),
-		ToolCalls:        toolCalls,
-		FinishReason:     mappedFinish,
-		Usage:            usage,
-	}, nil
+	return common.ParseGeminiSSEBody(
+		context.Background(),
+		strings.NewReader(body),
+		antigravityExtractSSEChunk,
+		nil,
+	)
 }
 
-func extractPartThoughtSignature(thoughtSignature string, thoughtSignatureSnake string) string {
-	if thoughtSignature != "" {
-		return thoughtSignature
+// antigravityExtractSSEChunk unwraps the v1internal SSE envelope.
+// Malformed lines are silently skipped (return nil, nil).
+func antigravityExtractSSEChunk(data string) (*common.GeminiGenerateContentResponse, error) {
+	var wrapper struct {
+		Response common.GeminiGenerateContentResponse `json:"response"`
 	}
-	if thoughtSignatureSnake != "" {
-		return thoughtSignatureSnake
+	if json.Unmarshal([]byte(data), &wrapper) == nil {
+		return &wrapper.Response, nil
 	}
-	return ""
+	return nil, nil // skip malformed envelope line
 }
 
 // --- Token source ---
