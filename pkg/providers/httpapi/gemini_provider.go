@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -51,8 +52,8 @@ func NewGeminiProvider(
 		apiKey:        strings.TrimSpace(apiKey),
 		apiBase:       strings.TrimRight(strings.TrimSpace(apiBase), "/"),
 		httpClient:    client,
-		extraBody:     cloneAnyMap(extraBody),
-		customHeaders: cloneStringMap(customHeaders),
+		extraBody:     maps.Clone(extraBody),
+		customHeaders: maps.Clone(customHeaders),
 		userAgent:     strings.TrimSpace(userAgent),
 	}
 }
@@ -782,28 +783,6 @@ func parseBase64DataURL(mediaURL string) (mimeType string, data string, ok bool)
 		return "", "", false
 	}
 	return mimeType, data, true
-}
-
-func cloneAnyMap(in map[string]any) map[string]any {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]any, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
-func cloneStringMap(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
 }
 
 type geminiGenerateContentResponse struct {

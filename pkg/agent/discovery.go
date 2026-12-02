@@ -2,7 +2,9 @@ package agent
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -24,11 +26,7 @@ func (r *AgentRegistry) ListAgents(workspace string) []AgentDescriptor {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	ids := make([]string, 0, len(r.agents))
-	for id := range r.agents {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
+	ids := slices.Sorted(maps.Keys(r.agents))
 
 	selfWorkspace := cleanWorkspacePath(workspace)
 	descriptors := make([]AgentDescriptor, 0, len(ids))
@@ -86,7 +84,7 @@ func (r *AgentRegistry) ListSpawnableAgents(agentID string) []AgentDescriptor {
 		}
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 
 	descriptors := make([]AgentDescriptor, 0, len(ids))
 	for _, id := range ids {
