@@ -1,17 +1,31 @@
 package httpapi
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers/common"
+)
+
+// Type aliases for Gemini wire types defined in pkg/providers/common.
+// All providers that emit Gemini-format requests share these types so that
+// the same JSON is produced from a single definition.
+type (
+	geminiContent                 = common.GeminiContent
+	geminiPart                    = common.GeminiPart
+	geminiInlineData              = common.GeminiInlineData
+	geminiFunctionResponse        = common.GeminiFunctionResponse
+	geminiFunctionResponsePart    = common.GeminiFunctionResponsePart
+	geminiTool                    = common.GeminiTool
+	geminiFunctionDeclaration     = common.GeminiFunctionDeclaration
+	geminiGenerateContentResponse = common.GeminiGenerateContentResponse
 )
 
 const (
@@ -51,8 +65,8 @@ func NewGeminiProvider(
 		apiKey:        strings.TrimSpace(apiKey),
 		apiBase:       strings.TrimRight(strings.TrimSpace(apiBase), "/"),
 		httpClient:    client,
-		extraBody:     cloneAnyMap(extraBody),
-		customHeaders: cloneStringMap(customHeaders),
+		extraBody:     maps.Clone(extraBody),
+		customHeaders: maps.Clone(customHeaders),
 		userAgent:     strings.TrimSpace(userAgent),
 	}
 }
@@ -168,36 +182,7 @@ func (p *GeminiProvider) ChatStreamEvents(
 }
 
 func withGeminiStreamingReadIdleTimeout(body io.ReadCloser, timeout time.Duration) io.ReadCloser {
-	if body == nil || timeout <= 0 {
-		return body
-	}
-	return &geminiStreamingReadIdleTimeoutBody{
-		body:    body,
-		timeout: timeout,
-	}
-}
-
-type geminiStreamingReadIdleTimeoutBody struct {
-	body    io.ReadCloser
-	timeout time.Duration
-}
-
-func (b *geminiStreamingReadIdleTimeoutBody) Read(p []byte) (int, error) {
-	timedOut := make(chan struct{})
-	timer := time.AfterFunc(b.timeout, func() {
-		close(timedOut)
-		_ = b.body.Close()
-	})
-	n, err := b.body.Read(p)
-	if !timer.Stop() {
-		<-timedOut
-		return n, fmt.Errorf("gemini stream idle timeout after %s", b.timeout)
-	}
-	return n, err
-}
-
-func (b *geminiStreamingReadIdleTimeoutBody) Close() error {
-	return b.body.Close()
+	return common.WithStreamingReadIdleTimeout(body, timeout)
 }
 
 // SetSessionHeader makes every request carry options["session_key"] (or
@@ -229,87 +214,17 @@ func (p *GeminiProvider) buildRequestBody(
 	model string,
 	options map[string]any,
 ) map[string]any {
-	contents := make([]geminiContent, 0, len(messages))
 	toolCallNames := make(map[string]string)
-	systemPrompts := make([]string, 0, 1)
-
-	for _, msg := range messages {
-		switch msg.Role {
-		case "system":
-			if strings.TrimSpace(msg.Content) != "" {
-				systemPrompts = append(systemPrompts, msg.Content)
-			}
-
-		case "user":
-			if msg.ToolCallID != "" {
-				toolName := common.ResolveToolResponseName(msg.ToolCallID, toolCallNames)
-				contents = append(contents, geminiContent{
-					Role: "user",
-					Parts: []geminiPart{{
-						FunctionResponse: buildGeminiFunctionResponse(toolName, msg.ToolCallID, msg.Content, msg.Media),
-					}},
-				})
-				continue
-			}
-
-			parts := make([]geminiPart, 0, 1+len(msg.Media))
-			if strings.TrimSpace(msg.Content) != "" {
-				parts = append(parts, geminiPart{Text: msg.Content})
-			}
-			parts = append(parts, buildInlineMediaParts(msg.Media)...)
-			if len(parts) > 0 {
-				contents = append(contents, geminiContent{Role: "user", Parts: parts})
-			}
-
-		case "assistant":
-			content := geminiContent{Role: "model"}
-			if strings.TrimSpace(msg.Content) != "" {
-				content.Parts = append(content.Parts, geminiPart{Text: msg.Content})
-			}
-			for _, tc := range msg.ToolCalls {
-				toolName, toolArgs, thoughtSignature := common.NormalizeStoredToolCall(tc)
-				if toolName == "" {
-					continue
-				}
-				if tc.ID != "" {
-					toolCallNames[tc.ID] = toolName
-				}
-				part := geminiPart{
-					FunctionCall: &geminiFunctionCall{
-						Name: toolName,
-						Args: toolArgs,
-						ID:   tc.ID,
-					},
-				}
-				if thoughtSignature != "" {
-					part.ThoughtSignature = thoughtSignature
-					part.ThoughtSignatureSnake = thoughtSignature
-				}
-				content.Parts = append(content.Parts, part)
-			}
-			if len(content.Parts) > 0 {
-				contents = append(contents, content)
-			}
-
-		case "tool":
-			toolName := common.ResolveToolResponseName(msg.ToolCallID, toolCallNames)
-			contents = append(contents, geminiContent{
-				Role: "user",
-				Parts: []geminiPart{{
-					FunctionResponse: buildGeminiFunctionResponse(toolName, msg.ToolCallID, msg.Content, msg.Media),
-				}},
-			})
-		}
+	mediaFns := &common.GeminiMediaFns{
+		BuildInlineMediaParts: buildInlineMediaParts,
+		BuildFunctionResponse: buildGeminiFunctionResponse,
 	}
+	contents, systemParts := common.BuildGeminiContents(messages, toolCallNames, mediaFns)
 
 	body := map[string]any{
 		"contents": contents,
 	}
-	if len(systemPrompts) > 0 {
-		systemParts := make([]geminiPart, 0, len(systemPrompts))
-		for _, prompt := range systemPrompts {
-			systemParts = append(systemParts, geminiPart{Text: prompt})
-		}
+	if len(systemParts) > 0 {
 		body["systemInstruction"] = &geminiContent{Parts: systemParts}
 	}
 
@@ -373,11 +288,8 @@ func (p *GeminiProvider) buildRequestBody(
 func normalizeGeminiModel(model string) string {
 	model = strings.TrimSpace(model)
 	model = strings.TrimPrefix(model, "models/")
-	if strings.Contains(model, "/") {
-		_, modelID := extractProtocol(model)
-		if modelID != "" {
-			return modelID
-		}
+	if _, modelID, found := strings.Cut(model, "/"); found && modelID != "" {
+		return modelID
 	}
 	if model == "" {
 		return geminiDefaultModel
@@ -521,7 +433,7 @@ func parseGeminiResponse(resp *geminiGenerateContentResponse) *LLMResponse {
 		Content:          strings.Join(contentParts, ""),
 		ReasoningContent: strings.Join(reasoningParts, ""),
 		ToolCalls:        toolCalls,
-		FinishReason:     normalizeGeminiFinishReason(finishReason, len(toolCalls)),
+		FinishReason:     common.NormalizeGeminiFinishReason(finishReason, len(toolCalls)),
 		Usage:            usage,
 	}
 }
@@ -531,126 +443,15 @@ func parseGeminiStreamResponse(
 	reader io.Reader,
 	onChunk func(StreamChunk),
 ) (*LLMResponse, error) {
-	var contentBuilder strings.Builder
-	var reasoningBuilder strings.Builder
-	var finishReason string
-	var usage *UsageInfo
-
-	toolCallsByID := make(map[string]ToolCall)
-	toolCallOrder := make([]string, 0)
-	fallbackIndex := 0
-
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 0, 1024*1024), 10*1024*1024)
-	for scanner.Scan() {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data: "))
-		if data == "" {
-			continue
-		}
-		if data == "[DONE]" {
-			break
-		}
-
-		var chunk geminiGenerateContentResponse
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return nil, fmt.Errorf("invalid gemini stream chunk: %w", err)
-		}
-
-		for _, candidate := range chunk.Candidates {
-			for _, part := range candidate.Content.Parts {
-				if part.Text != "" {
-					if part.Thought {
-						reasoningBuilder.WriteString(part.Text)
-						if onChunk != nil {
-							onChunk(StreamChunk{ReasoningContent: reasoningBuilder.String()})
-						}
-					} else {
-						contentBuilder.WriteString(part.Text)
-						if onChunk != nil {
-							onChunk(StreamChunk{Content: contentBuilder.String()})
-						}
-					}
-				}
-				if part.FunctionCall != nil {
-					tc := buildGeminiToolCall(part)
-					if strings.TrimSpace(tc.Name) == "" {
-						continue
-					}
-
-					key := strings.TrimSpace(part.FunctionCall.ID)
-					if key == "" {
-						if len(toolCallOrder) > 0 {
-							lastKey := toolCallOrder[len(toolCallOrder)-1]
-							if lastTC, exists := toolCallsByID[lastKey]; exists && lastTC.Name == tc.Name {
-								key = lastKey
-							}
-						}
-						if key == "" {
-							fallbackIndex++
-							key = fmt.Sprintf("%s#%d", tc.Name, fallbackIndex)
-						}
-					}
-
-					tc.ID = key
-					if _, exists := toolCallsByID[key]; !exists {
-						toolCallOrder = append(toolCallOrder, key)
-					}
-					toolCallsByID[key] = tc
-				}
-			}
-			if candidate.FinishReason != "" {
-				finishReason = candidate.FinishReason
-			}
-		}
-
-		if chunk.UsageMetadata.TotalTokenCount > 0 {
-			usage = &UsageInfo{
-				PromptTokens:     chunk.UsageMetadata.PromptTokenCount,
-				CompletionTokens: chunk.UsageMetadata.CandidatesTokenCount,
-				TotalTokens:      chunk.UsageMetadata.TotalTokenCount,
-			}
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("streaming read error: %w", err)
-	}
-
-	toolCalls := make([]ToolCall, 0, len(toolCallOrder))
-	for _, key := range toolCallOrder {
-		toolCalls = append(toolCalls, toolCallsByID[key])
-	}
-
-	return &LLMResponse{
-		Content:          contentBuilder.String(),
-		ReasoningContent: reasoningBuilder.String(),
-		ToolCalls:        toolCalls,
-		FinishReason:     normalizeGeminiFinishReason(finishReason, len(toolCalls)),
-		Usage:            usage,
-	}, nil
+	return common.ParseGeminiSSEBody(ctx, reader, geminiExtractSSEChunk, onChunk)
 }
 
-func normalizeGeminiFinishReason(reason string, toolCalls int) string {
-	if toolCalls > 0 {
-		return "tool_calls"
+func geminiExtractSSEChunk(data string) (*common.GeminiGenerateContentResponse, error) {
+	var chunk common.GeminiGenerateContentResponse
+	if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+		return nil, fmt.Errorf("invalid gemini stream chunk: %w", err)
 	}
-
-	switch strings.ToUpper(strings.TrimSpace(reason)) {
-	case "MAX_TOKENS":
-		return "length"
-	case "", "STOP":
-		return "stop"
-	default:
-		return strings.ToLower(strings.TrimSpace(reason))
-	}
+	return &chunk, nil
 }
 
 func buildGeminiToolCall(part geminiPart) ToolCall {
@@ -663,7 +464,7 @@ func buildGeminiToolCall(part geminiPart) ToolCall {
 		args = make(map[string]any)
 	}
 	argsJSON, _ := json.Marshal(args)
-	thoughtSignature := extractPartThoughtSignature(part.ThoughtSignature, part.ThoughtSignatureSnake)
+	thoughtSignature := common.ExtractPartThoughtSignature(part.ThoughtSignature, part.ThoughtSignatureSnake)
 
 	toolCall := ToolCall{
 		ID:               part.FunctionCall.ID,
@@ -782,90 +583,4 @@ func parseBase64DataURL(mediaURL string) (mimeType string, data string, ok bool)
 		return "", "", false
 	}
 	return mimeType, data, true
-}
-
-func cloneAnyMap(in map[string]any) map[string]any {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]any, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
-func cloneStringMap(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
-type geminiGenerateContentResponse struct {
-	Candidates []struct {
-		Content struct {
-			Role  string       `json:"role"`
-			Parts []geminiPart `json:"parts"`
-		} `json:"content"`
-		FinishReason string `json:"finishReason"`
-	} `json:"candidates"`
-	UsageMetadata struct {
-		PromptTokenCount     int `json:"promptTokenCount"`
-		CandidatesTokenCount int `json:"candidatesTokenCount"`
-		TotalTokenCount      int `json:"totalTokenCount"`
-	} `json:"usageMetadata"`
-}
-
-type geminiContent struct {
-	Role  string       `json:"role,omitempty"`
-	Parts []geminiPart `json:"parts"`
-}
-
-type geminiPart struct {
-	Text                  string                  `json:"text,omitempty"`
-	Thought               bool                    `json:"thought,omitempty"`
-	ThoughtSignature      string                  `json:"thoughtSignature,omitempty"`
-	ThoughtSignatureSnake string                  `json:"thought_signature,omitempty"`
-	InlineData            *geminiInlineData       `json:"inlineData,omitempty"`
-	FunctionCall          *geminiFunctionCall     `json:"functionCall,omitempty"`
-	FunctionResponse      *geminiFunctionResponse `json:"functionResponse,omitempty"`
-}
-
-type geminiInlineData struct {
-	MIMEType    string `json:"mimeType"`
-	Data        string `json:"data"`
-	DisplayName string `json:"displayName,omitempty"`
-}
-
-type geminiFunctionCall struct {
-	ID   string         `json:"id,omitempty"`
-	Name string         `json:"name"`
-	Args map[string]any `json:"args,omitempty"`
-}
-
-type geminiFunctionResponse struct {
-	ID       string                       `json:"id,omitempty"`
-	Name     string                       `json:"name"`
-	Response map[string]any               `json:"response"`
-	Parts    []geminiFunctionResponsePart `json:"parts,omitempty"`
-}
-
-type geminiFunctionResponsePart struct {
-	InlineData *geminiInlineData `json:"inlineData,omitempty"`
-}
-
-type geminiTool struct {
-	FunctionDeclarations []geminiFunctionDeclaration `json:"functionDeclarations"`
-}
-
-type geminiFunctionDeclaration struct {
-	Name                 string `json:"name"`
-	Description          string `json:"description,omitempty"`
-	Parameters           any    `json:"parameters,omitempty"`
-	ParametersJSONSchema any    `json:"parametersJsonSchema,omitempty"`
 }
