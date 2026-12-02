@@ -205,7 +205,6 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 			UserMessage:    msg.Content,
 			Media:          append([]string(nil), msg.Media...),
 		},
-		SenderID:                msg.SenderID,
 		SenderDisplayName:       msg.Sender.DisplayName,
 		DefaultResponse:         defaultResponse,
 		EnableSummary:           true,

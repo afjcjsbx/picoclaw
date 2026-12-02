@@ -27,8 +27,6 @@ func (al *AgentLoop) handleCommand(
 	agent *AgentInstance,
 	opts *processOptions,
 ) (string, bool) {
-	normalizeProcessOptionsInPlace(opts)
-
 	if !commands.HasCommandPrefix(msg.Content) {
 		return "", false
 	}
@@ -120,7 +118,6 @@ func (al *AgentLoop) expandCustomCommand(
 	}
 
 	opts.Dispatch.UserMessage = expanded
-	opts.UserMessage = expanded
 	logger.InfoCF("agent", "Expanded custom command", map[string]any{
 		"command": command.Name,
 		"source":  command.Source,
@@ -219,8 +216,6 @@ func (al *AgentLoop) applyExplicitSkillCommand(
 	agent *AgentInstance,
 	opts *processOptions,
 ) (matched bool, handled bool, reply string) {
-	normalizeProcessOptionsInPlace(opts)
-
 	cmdName, ok := commands.CommandName(raw)
 	if !ok || cmdName != "use" {
 		return false, false, ""
@@ -267,7 +262,6 @@ func (al *AgentLoop) applyExplicitSkillCommand(
 	if opts != nil {
 		opts.ForcedSkills = append(opts.ForcedSkills, skillName)
 		opts.Dispatch.UserMessage = message
-		opts.UserMessage = message
 	}
 
 	return true, false, ""
@@ -279,8 +273,6 @@ func (al *AgentLoop) buildCommandsRuntime(
 	opts *processOptions,
 	channel string,
 ) *commands.Runtime {
-	normalizeProcessOptionsInPlace(opts)
-
 	registry := al.GetRegistry()
 	cfg := al.GetConfig()
 	rt := &commands.Runtime{
@@ -579,21 +571,21 @@ func (al *AgentLoop) buildCommandsRuntime(
 				opts.Dispatch.SessionScope,
 				opts.Dispatch.SessionAliases,
 			)
-			if err := al.contextManager.Clear(ctx, opts.SessionKey); err != nil {
+			if err := al.contextManager.Clear(ctx, opts.Dispatch.SessionKey); err != nil {
 				return err
 			}
-			al.clearUsageAnchor(agent.ID, opts.SessionKey)
+			al.clearUsageAnchor(agent.ID, opts.Dispatch.SessionKey)
 			if tool, ok := agent.Tools.Get("todo"); ok {
 				if todo, ok := tool.(*tools.TodoTool); ok {
-					todo.ClearSession(agent.ID, opts.SessionKey)
+					todo.ClearSession(agent.ID, opts.Dispatch.SessionKey)
 				}
 			}
 			if tool, ok := agent.Tools.Get("exec"); ok {
 				if execTool, ok := tool.(*tools.ExecTool); ok {
-					execTool.ClearSession(agent.ID, opts.SessionKey)
+					execTool.ClearSession(agent.ID, opts.Dispatch.SessionKey)
 				}
 			}
-			agent.ContextBuilder.ForgetMemorySnapshot(opts.SessionKey)
+			agent.ContextBuilder.ForgetMemorySnapshot(opts.Dispatch.SessionKey)
 			return nil
 		}
 
@@ -614,7 +606,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 				opts.Dispatch.SessionScope,
 				opts.Dispatch.SessionAliases,
 			)
-			before, _ := al.currentContextUsage(agent, opts.SessionKey)
+			before, _ := al.currentContextUsage(agent, opts.Dispatch.SessionKey)
 			outcome := &commands.CompactOutcome{}
 			defer func() {
 				state := channels.CompactionStateIdle
@@ -627,18 +619,18 @@ func (al *AgentLoop) buildCommandsRuntime(
 				outcome.TokensBefore = before.HistoryTokens
 			}
 			err := al.contextManager.Compact(ctx, &CompactRequest{
-				SessionKey:         opts.SessionKey,
+				SessionKey:         opts.Dispatch.SessionKey,
 				Reason:             ContextCompressReasonManual,
 				Budget:             usableContextTokens(agent),
-				ActiveTurnMessages: al.activeTurnMessageCountForSession(opts.SessionKey),
+				ActiveTurnMessages: al.activeTurnMessageCountForSession(opts.Dispatch.SessionKey),
 				Instructions:       focus,
 				Force:              force,
 				Outcome:            outcome,
 			})
 			if err == nil {
-				al.invalidateUsageAnchor(agent.ID, opts.SessionKey)
+				al.invalidateUsageAnchor(agent.ID, opts.Dispatch.SessionKey)
 			}
-			after, _ := al.currentContextUsage(agent, opts.SessionKey)
+			after, _ := al.currentContextUsage(agent, opts.Dispatch.SessionKey)
 			if after != nil {
 				outcome.TokensAfter = after.HistoryTokens
 			}
@@ -661,7 +653,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 			if opts == nil || agent.Sessions == nil {
 				return nil
 			}
-			contextUsage, messageCount := al.currentContextUsage(agent, opts.SessionKey)
+			contextUsage, messageCount := al.currentContextUsage(agent, opts.Dispatch.SessionKey)
 			if contextUsage == nil {
 				return nil
 			}
@@ -680,7 +672,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 			if opts == nil {
 				return nil, nil
 			}
-			return sessionUsageSummary(ctx, agent, opts.SessionKey)
+			return sessionUsageSummary(ctx, agent, opts.Dispatch.SessionKey)
 		}
 	}
 	return rt

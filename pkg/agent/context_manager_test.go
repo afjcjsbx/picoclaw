@@ -49,9 +49,12 @@ func TestRegisterContextManager_EmptyName(t *testing.T) {
 	cleanup := resetCMRegistry()
 	defer cleanup()
 
-	err := RegisterContextManager("", func(cfg json.RawMessage, al *AgentLoop) (ContextManager, error) {
-		return &noopContextManager{}, nil
-	})
+	err := RegisterContextManager(
+		"",
+		func(cfg json.RawMessage, al *AgentLoop) (ContextManager, error) {
+			return &noopContextManager{}, nil
+		},
+	)
 	if err == nil {
 		t.Fatal("expected error for empty name")
 	}
@@ -231,7 +234,10 @@ func TestResolveContextManager_FactoryError(t *testing.T) {
 
 	// Should fall back to legacy when factory returns error
 	if _, ok := al.contextManager.(*legacyContextManager); !ok {
-		t.Fatalf("expected fallback to *legacyContextManager on factory error, got %T", al.contextManager)
+		t.Fatalf(
+			"expected fallback to *legacyContextManager on factory error, got %T",
+			al.contextManager,
+		)
 	}
 }
 
@@ -337,7 +343,11 @@ func TestLegacyCompact_Overflow(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(newHistory) >= len(history) {
-		t.Fatalf("expected compressed history, got %d messages (was %d)", len(newHistory), len(history))
+		t.Fatalf(
+			"expected compressed history, got %d messages (was %d)",
+			len(newHistory),
+			len(history),
+		)
 	}
 
 	// Overflow recovery should summarize before it drops anything.
@@ -349,7 +359,10 @@ func TestLegacyCompact_Overflow(t *testing.T) {
 		t.Fatal("expected a summary after overflow recovery")
 	}
 	if strings.Contains(summary, "Emergency compression") {
-		t.Fatalf("overflow recovery dropped turns even though summarization was possible: %q", summary)
+		t.Fatalf(
+			"overflow recovery dropped turns even though summarization was possible: %q",
+			summary,
+		)
 	}
 
 	events := collectRuntimeEventStream(runtimeCh)
@@ -407,7 +420,11 @@ func TestLegacyCompact_PrunesOldToolResultsBeforeDroppingTurns(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(got) != len(history) || result.DroppedMessages != 0 {
-		t.Fatalf("pruning dropped messages: got %d messages, dropped %d", len(got), result.DroppedMessages)
+		t.Fatalf(
+			"pruning dropped messages: got %d messages, dropped %d",
+			len(got),
+			result.DroppedMessages,
+		)
 	}
 	data := readArchivedToolResult(t, got[2].Content)
 	if string(data) != largeOutput || got[2].ToolCallID != "old-call" {
@@ -501,7 +518,11 @@ func TestLegacyCompact_Overflow_TooShortToCompress(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(newHistory) != len(history) {
-		t.Fatalf("expected history unchanged, got %d messages (was %d)", len(newHistory), len(history))
+		t.Fatalf(
+			"expected history unchanged, got %d messages (was %d)",
+			len(newHistory),
+			len(history),
+		)
 	}
 }
 
@@ -523,7 +544,10 @@ func TestLegacyCompact_Overflow_ArchivesTranscriptBeforeFallback(t *testing.T) {
 		t.Fatalf("SetHistory: %v", err)
 	}
 
-	result, ok := al.contextManager.(*legacyContextManager).forceCompression(context.Background(), sessionKey)
+	result, ok := al.contextManager.(*legacyContextManager).forceCompression(
+		context.Background(),
+		sessionKey,
+	)
 	if !ok {
 		t.Fatal("expected the drop fallback to run")
 	}
@@ -601,7 +625,11 @@ func TestLegacyCompact_Overflow_CanceledTurnDoesNotDrop(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(kept) != len(history) {
-		t.Fatalf("history changed after cancellation: got %d messages, want %d", len(kept), len(history))
+		t.Fatalf(
+			"history changed after cancellation: got %d messages, want %d",
+			len(kept),
+			len(history),
+		)
 	}
 }
 
@@ -635,7 +663,11 @@ func TestLegacyCompact_Overflow_RefusesDropWhenArchiveFails(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(kept) != len(history) {
-		t.Fatalf("history changed without an archive: got %d messages, want %d", len(kept), len(history))
+		t.Fatalf(
+			"history changed without an archive: got %d messages, want %d",
+			len(kept),
+			len(history),
+		)
 	}
 }
 
@@ -719,7 +751,11 @@ func TestLegacyCompact_Threshold_NothingToSummarize(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(newHistory) != len(history) {
-		t.Fatalf("expected unchanged history, got %d messages (was %d)", len(newHistory), len(history))
+		t.Fatalf(
+			"expected unchanged history, got %d messages (was %d)",
+			len(newHistory),
+			len(history),
+		)
 	}
 }
 
@@ -778,7 +814,11 @@ func TestLegacyCompact_Threshold_SummarizesSynchronously(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(newHistory) >= len(history) {
-		t.Fatalf("expected summarization to reduce history from %d messages, got %d", len(history), len(newHistory))
+		t.Fatalf(
+			"expected summarization to reduce history from %d messages, got %d",
+			len(history),
+			len(newHistory),
+		)
 	}
 	summary, err := defaultAgent.Sessions.GetSummary(context.Background(), "session-threshold")
 	if err != nil {
@@ -820,7 +860,11 @@ func TestPruneToolResultsArchivesBeforeEviction(t *testing.T) {
 		t.Fatalf("archived output = %q, want the original", got)
 	}
 	if len(history[0].Content) >= len(bulky) {
-		t.Fatalf("stub is %d chars, want it shorter than the %d chars it replaces", len(history[0].Content), len(bulky))
+		t.Fatalf(
+			"stub is %d chars, want it shorter than the %d chars it replaces",
+			len(history[0].Content),
+			len(bulky),
+		)
 	}
 	if history[1].Content != "short" {
 		t.Fatalf("short result changed: %q", history[1].Content)
@@ -864,7 +908,12 @@ func TestPruneToolResultsFallsBackWhenArchiveFails(t *testing.T) {
 			t.Fatalf("workspace %q: expected eviction", workspace)
 		}
 		if history[0].Content != prunedToolResult {
-			t.Fatalf("workspace %q: content = %q, want %q", workspace, history[0].Content, prunedToolResult)
+			t.Fatalf(
+				"workspace %q: content = %q, want %q",
+				workspace,
+				history[0].Content,
+				prunedToolResult,
+			)
 		}
 	}
 }
@@ -879,8 +928,11 @@ func TestPruneToolResultStubCarriesToolDetails(t *testing.T) {
 		{
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{{
-				ID:       "c1",
-				Function: &providers.FunctionCall{Name: "exec", Arguments: `{"command":"go test ./..."}`},
+				ID: "c1",
+				Function: &providers.FunctionCall{
+					Name:      "exec",
+					Arguments: `{"command":"go test ./..."}`,
+				},
 			}},
 		},
 		{Role: "tool", ToolCallID: "c1", Content: original},
@@ -996,8 +1048,11 @@ func TestPruneToolResultReusesRuntimeArtifactNote(t *testing.T) {
 		{
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{{
-				ID:       "c1",
-				Function: &providers.FunctionCall{Name: "web_fetch", Arguments: `{"url":"https://example.test"}`},
+				ID: "c1",
+				Function: &providers.FunctionCall{
+					Name:      "web_fetch",
+					Arguments: `{"url":"https://example.test"}`,
+				},
 			}},
 		},
 		{Role: "tool", ToolCallID: "c1", Content: original},
@@ -1042,8 +1097,11 @@ func TestPruneToolResultReusesExecArtifactHeader(t *testing.T) {
 		{
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{{
-				ID:       "c1",
-				Function: &providers.FunctionCall{Name: "exec", Arguments: `{"command":"cat full.log"}`},
+				ID: "c1",
+				Function: &providers.FunctionCall{
+					Name:      "exec",
+					Arguments: `{"command":"cat full.log"}`,
+				},
 			}},
 		},
 		{Role: "tool", ToolCallID: "c1", Content: original},
@@ -1079,8 +1137,11 @@ func TestPruneToolResultStubResolvesReusedCallIDs(t *testing.T) {
 		{
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{{
-				ID:       "call_0",
-				Function: &providers.FunctionCall{Name: "exec", Arguments: `{"command":"first-command"}`},
+				ID: "call_0",
+				Function: &providers.FunctionCall{
+					Name:      "exec",
+					Arguments: `{"command":"first-command"}`,
+				},
 			}},
 		},
 		{Role: "tool", ToolCallID: "call_0", Content: first},
@@ -1088,8 +1149,11 @@ func TestPruneToolResultStubResolvesReusedCallIDs(t *testing.T) {
 		{
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{{
-				ID:       "call_0",
-				Function: &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"second.txt"}`},
+				ID: "call_0",
+				Function: &providers.FunctionCall{
+					Name:      "read_file",
+					Arguments: `{"path":"second.txt"}`,
+				},
 			}},
 		},
 		{Role: "tool", ToolCallID: "call_0", Content: second},
@@ -1309,7 +1373,10 @@ func TestLegacyCompact_Threshold_PrunesToolOutputsOfSingleTurn(t *testing.T) {
 		t.Fatalf("SetHistory: %v", err)
 	}
 
-	req := &CompactRequest{SessionKey: "session-single-turn", Reason: ContextCompressReasonThreshold}
+	req := &CompactRequest{
+		SessionKey: "session-single-turn",
+		Reason:     ContextCompressReasonThreshold,
+	}
 	if err := al.contextManager.Compact(context.Background(), req); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1328,7 +1395,10 @@ func TestLegacyCompact_Threshold_PrunesToolOutputsOfSingleTurn(t *testing.T) {
 		t.Fatalf("recent tool output must be kept, got %q", got[6].Content)
 	}
 
-	if err := al.contextManager.Compact(context.Background(), req); !errors.Is(err, ErrNothingToCompact) {
+	if err := al.contextManager.Compact(context.Background(), req); !errors.Is(
+		err,
+		ErrNothingToCompact,
+	) {
 		t.Fatalf("second compaction err = %v, want ErrNothingToCompact", err)
 	}
 }
@@ -1360,7 +1430,11 @@ func TestLegacyCompact_PostTurnSummarizeIsNoOp(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(newHistory) != len(history) {
-		t.Fatalf("expected history unchanged, got %d messages (was %d)", len(newHistory), len(history))
+		t.Fatalf(
+			"expected history unchanged, got %d messages (was %d)",
+			len(newHistory),
+			len(history),
+		)
 	}
 }
 
@@ -1500,10 +1574,10 @@ func TestIngestCalledDuringTurn(t *testing.T) {
 
 	// Run a turn — ingestMessage is called for user message and final assistant message
 	_, err := al.runAgentLoop(context.Background(), defaultAgent, processOptions{
-		SessionKey:      "session-ingest-turn",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "test ingest",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-ingest-turn",
+			UserMessage: "test ingest",
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -1650,7 +1724,10 @@ func TestLegacyCompact_Overflow_SingleTurnKeepsLastUserMessage(t *testing.T) {
 // noopContextManager is a minimal ContextManager that does nothing.
 type noopContextManager struct{}
 
-func (m *noopContextManager) Assemble(_ context.Context, req *AssembleRequest) (*AssembleResponse, error) {
+func (m *noopContextManager) Assemble(
+	_ context.Context,
+	req *AssembleRequest,
+) (*AssembleResponse, error) {
 	return &AssembleResponse{}, nil
 }
 func (m *noopContextManager) Compact(_ context.Context, _ *CompactRequest) error { return nil }
@@ -1670,7 +1747,10 @@ type trackingContextManager struct {
 	lastClearKey  string
 }
 
-func (m *trackingContextManager) Assemble(_ context.Context, req *AssembleRequest) (*AssembleResponse, error) {
+func (m *trackingContextManager) Assemble(
+	_ context.Context,
+	req *AssembleRequest,
+) (*AssembleResponse, error) {
 	m.assembleCalls.Add(1)
 	m.mu.Lock()
 	m.lastAssemble = req
@@ -1768,7 +1848,11 @@ func TestContextFeedback_PublishedWhenToolFeedbackEnabled(t *testing.T) {
 			t.Fatalf("unexpected target: %+v", out)
 		}
 		if out.Context.Raw[metadataKeyMessageKind] != messageKindToolFeedback {
-			t.Fatalf("kind = %q, want %q", out.Context.Raw[metadataKeyMessageKind], messageKindToolFeedback)
+			t.Fatalf(
+				"kind = %q, want %q",
+				out.Context.Raw[metadataKeyMessageKind],
+				messageKindToolFeedback,
+			)
 		}
 		if out.Context.Raw[channels.ToolFeedbackTerminalKey] != "true" {
 			t.Fatalf(
@@ -1790,7 +1874,12 @@ func TestContextFeedback_PublishedOnPicoChannel(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 	al := NewAgentLoop(cfg, msgBus, &simpleMockProvider{response: "test"})
 	agent := al.registry.GetDefaultAgent()
-	ts := &turnState{agent: agent, sessionKey: "sk-feedback-pico", channel: "pico", chatID: "chat-pico"}
+	ts := &turnState{
+		agent:      agent,
+		sessionKey: "sk-feedback-pico",
+		channel:    "pico",
+		chatID:     "chat-pico",
+	}
 
 	al.notifyContextFeedback(ts, "notice")
 
@@ -1800,7 +1889,11 @@ func TestContextFeedback_PublishedOnPicoChannel(t *testing.T) {
 			t.Fatalf("unexpected target: %+v", out)
 		}
 		if out.Context.Raw[metadataKeyMessageKind] != messageKindToolFeedback {
-			t.Fatalf("kind = %q, want %q", out.Context.Raw[metadataKeyMessageKind], messageKindToolFeedback)
+			t.Fatalf(
+				"kind = %q, want %q",
+				out.Context.Raw[metadataKeyMessageKind],
+				messageKindToolFeedback,
+			)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected context feedback outbound on pico")
@@ -1813,7 +1906,11 @@ type compactionStateChannel struct {
 	states []channels.CompactionState
 }
 
-func (c *compactionStateChannel) SetCompactionState(_ context.Context, _ string, state channels.CompactionState) error {
+func (c *compactionStateChannel) SetCompactionState(
+	_ context.Context,
+	_ string,
+	state channels.CompactionState,
+) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.states = append(c.states, state)
@@ -1845,7 +1942,12 @@ func TestCompactionState_ForwardedToCapableChannel(t *testing.T) {
 	agent := al.registry.GetDefaultAgent()
 	ch := &compactionStateChannel{}
 	al.channelManager = &staticChannelManager{channel: ch}
-	ts := &turnState{agent: agent, sessionKey: "sk-compaction", channel: "pico", chatID: "pico:sk-compaction"}
+	ts := &turnState{
+		agent:      agent,
+		sessionKey: "sk-compaction",
+		channel:    "pico",
+		chatID:     "pico:sk-compaction",
+	}
 
 	al.notifyCompactionState(ts, channels.CompactionStateRunning)
 	al.notifyCompactionState(ts, channels.CompactionStateIdle)
@@ -1865,7 +1967,12 @@ func TestCompactionState_FromCtxUsesTurnTarget(t *testing.T) {
 	agent := al.registry.GetDefaultAgent()
 	ch := &compactionStateChannel{}
 	al.channelManager = &staticChannelManager{channel: ch}
-	ts := &turnState{agent: agent, sessionKey: "sk-compaction-ctx", channel: "pico", chatID: "pico:sk-compaction-ctx"}
+	ts := &turnState{
+		agent:      agent,
+		sessionKey: "sk-compaction-ctx",
+		channel:    "pico",
+		chatID:     "pico:sk-compaction-ctx",
+	}
 
 	al.notifyCompactionStateFromCtx(
 		withTurnState(context.Background(), ts),
@@ -1899,7 +2006,12 @@ func TestCompactionState_IgnoredForUncapableChannel(t *testing.T) {
 	al := NewAgentLoop(cfg, msgBus, &simpleMockProvider{response: "test"})
 	agent := al.registry.GetDefaultAgent()
 	al.channelManager = &staticChannelManager{channel: &fakeChannel{}}
-	ts := &turnState{agent: agent, sessionKey: "sk-compaction-noop", channel: "pico", chatID: "pico:sk-compaction-noop"}
+	ts := &turnState{
+		agent:      agent,
+		sessionKey: "sk-compaction-noop",
+		channel:    "pico",
+		chatID:     "pico:sk-compaction-noop",
+	}
 
 	al.notifyCompactionState(ts, channels.CompactionStateRunning)
 }
@@ -1909,7 +2021,12 @@ func TestContextFeedback_SuppressedWhenToolFeedbackDisabled(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 	al := NewAgentLoop(cfg, msgBus, &simpleMockProvider{response: "test"})
 	agent := al.registry.GetDefaultAgent()
-	ts := &turnState{agent: agent, sessionKey: "sk-feedback-off", channel: "telegram", chatID: "chat-1"}
+	ts := &turnState{
+		agent:      agent,
+		sessionKey: "sk-feedback-off",
+		channel:    "telegram",
+		chatID:     "chat-1",
+	}
 
 	al.notifyContextFeedback(ts, "notice")
 
@@ -2003,7 +2120,11 @@ func TestLegacyCompact_PublishesFeedbackWhenToolFeedbackEnabled(t *testing.T) {
 			t.Fatalf("unexpected target: %+v", out)
 		}
 		if out.Context.Raw[metadataKeyMessageKind] != messageKindToolFeedback {
-			t.Fatalf("kind = %q, want %q", out.Context.Raw[metadataKeyMessageKind], messageKindToolFeedback)
+			t.Fatalf(
+				"kind = %q, want %q",
+				out.Context.Raw[metadataKeyMessageKind],
+				messageKindToolFeedback,
+			)
 		}
 		if !strings.Contains(out.Content, contextFeedbackToolSummarize) {
 			t.Fatalf("content = %q, want summarization notice", out.Content)
@@ -2138,7 +2259,12 @@ func TestLegacyCompact_Manual_RejectsConcurrentSummarization(t *testing.T) {
 func TestProcessMessage_CompactCommand(t *testing.T) {
 	al, agent, provider := newManualCompactLoop(t)
 	msg := testInboundMessage(bus.InboundMessage{
-		Context: bus.InboundContext{Channel: "telegram", ChatID: "chat1", ChatType: "direct", SenderID: "user1"},
+		Context: bus.InboundContext{
+			Channel:  "telegram",
+			ChatID:   "chat1",
+			ChatType: "direct",
+			SenderID: "user1",
+		},
 		Content: "/compact focus on database migration",
 	})
 	route, _, err := al.resolveMessageRoute(msg)
@@ -2176,7 +2302,8 @@ func TestProcessMessage_CompactCommand(t *testing.T) {
 	if err != nil || !strings.HasPrefix(resp, "Context compacted") {
 		t.Fatalf("long history: resp=%q err=%v", resp, err)
 	}
-	if len(provider.prompts) == 0 || !strings.Contains(provider.prompts[0], "focus on database migration") {
+	if len(provider.prompts) == 0 ||
+		!strings.Contains(provider.prompts[0], "focus on database migration") {
 		t.Fatalf("summarizer prompt missing focus: %q", provider.prompts)
 	}
 }

@@ -230,7 +230,10 @@ func (p *failOnceLLMProvider) GetDefaultModel() string {
 // Test Helper Functions
 // =============================================================================
 
-func newTurnCoordTestLoop(t *testing.T, provider providers.LLMProvider) (*AgentLoop, *AgentInstance, func()) {
+func newTurnCoordTestLoop(
+	t *testing.T,
+	provider providers.LLMProvider,
+) (*AgentLoop, *AgentInstance, func()) {
 	t.Helper()
 	tmpDir := t.TempDir()
 
@@ -259,10 +262,10 @@ func newTurnCoordTestLoop(t *testing.T, provider providers.LLMProvider) (*AgentL
 
 func makeTestProcessOpts(sessionKey string) processOptions {
 	return processOptions{
-		SessionKey:      sessionKey,
-		Channel:         "cli",
-		ChatID:          "test-chat",
-		UserMessage:     "test message",
+		Dispatch: DispatchRequest{
+			SessionKey:  sessionKey,
+			UserMessage: "test message",
+		},
 		DefaultResponse: "I couldn't process your request.",
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -507,7 +510,12 @@ func TestPipeline_CallLLM_UsesSuccessfulFallbackDisplayNameWithoutAlias(t *testi
 
 	agent.Model = "primary-model"
 	agent.Candidates = []providers.FallbackCandidate{
-		{Provider: "openai", Model: "gpt-5.4", IdentityKey: "model_name:primary", DisplayName: "primary-model"},
+		{
+			Provider:    "openai",
+			Model:       "gpt-5.4",
+			IdentityKey: "model_name:primary",
+			DisplayName: "primary-model",
+		},
 		{Provider: "anthropic", Model: "claude-sonnet", DisplayName: "anthropic/claude-sonnet"},
 	}
 	agent.CandidateProviders[candidateProviderKey(agent.Candidates[1])] = provider
@@ -542,16 +550,26 @@ func TestPipeline_SetupTurn_UsesLightCandidateDisplayName(t *testing.T) {
 
 	agent.Model = "primary-model"
 	agent.Candidates = []providers.FallbackCandidate{
-		{Provider: "openai", Model: "gpt-5.4", IdentityKey: "model_name:primary", DisplayName: "primary-model"},
+		{
+			Provider:    "openai",
+			Model:       "gpt-5.4",
+			IdentityKey: "model_name:primary",
+			DisplayName: "primary-model",
+		},
 	}
 	agent.LightCandidates = []providers.FallbackCandidate{
-		{Provider: "openai", Model: "gpt-5.4-mini", IdentityKey: "model_name:light-model", DisplayName: "light-model"},
+		{
+			Provider:    "openai",
+			Model:       "gpt-5.4-mini",
+			IdentityKey: "model_name:light-model",
+			DisplayName: "light-model",
+		},
 	}
 	agent.Router = routing.New(routing.RouterConfig{LightModel: "light-model", Threshold: 1})
 
 	pipeline := NewPipeline(al)
 	opts := makeTestProcessOpts("test-session")
-	opts.UserMessage = ""
+	opts.Dispatch.UserMessage = ""
 	ts := newTurnState(agent, opts, turnEventScope{
 		turnID:  "turn-1",
 		context: newTurnContext(nil, nil, nil),
@@ -1190,14 +1208,19 @@ func TestTurnState_SkillContextSnapshotsTrackLatestSuccessfulPath(t *testing.T) 
 	ts := &turnState{}
 
 	ts.recordSkillContextSnapshot(skillContextTriggerInitialBuild, []string{"skill-a"})
-	ts.recordSkillContextSnapshot(skillContextTriggerContextRetryRebuild, []string{"skill-b", "skill-c"})
+	ts.recordSkillContextSnapshot(
+		skillContextTriggerContextRetryRebuild,
+		[]string{"skill-b", "skill-c"},
+	)
 
-	if got := ts.attemptedSkillsSnapshot(); len(got) != 3 || got[0] != "skill-a" || got[1] != "skill-b" ||
+	if got := ts.attemptedSkillsSnapshot(); len(got) != 3 || got[0] != "skill-a" ||
+		got[1] != "skill-b" ||
 		got[2] != "skill-c" {
 		t.Fatalf("attemptedSkillsSnapshot = %v, want [skill-a skill-b skill-c]", got)
 	}
 
-	if got := ts.latestSkillContextSnapshot(); len(got) != 2 || got[0] != "skill-b" || got[1] != "skill-c" {
+	if got := ts.latestSkillContextSnapshot(); len(got) != 2 || got[0] != "skill-b" ||
+		got[1] != "skill-c" {
 		t.Fatalf("latestSkillContextSnapshot = %v, want [skill-b skill-c]", got)
 	}
 
@@ -1206,9 +1229,18 @@ func TestTurnState_SkillContextSnapshotsTrackLatestSuccessfulPath(t *testing.T) 
 		t.Fatalf("len(skillContextSnapshotsSnapshot()) = %d, want 2", len(snapshots))
 	}
 	if snapshots[0].Sequence != 1 || snapshots[0].Trigger != skillContextTriggerInitialBuild {
-		t.Fatalf("snapshots[0] = %+v, want sequence=1 trigger=%q", snapshots[0], skillContextTriggerInitialBuild)
+		t.Fatalf(
+			"snapshots[0] = %+v, want sequence=1 trigger=%q",
+			snapshots[0],
+			skillContextTriggerInitialBuild,
+		)
 	}
-	if snapshots[1].Sequence != 2 || snapshots[1].Trigger != skillContextTriggerContextRetryRebuild {
-		t.Fatalf("snapshots[1] = %+v, want sequence=2 trigger=%q", snapshots[1], skillContextTriggerContextRetryRebuild)
+	if snapshots[1].Sequence != 2 ||
+		snapshots[1].Trigger != skillContextTriggerContextRetryRebuild {
+		t.Fatalf(
+			"snapshots[1] = %+v, want sequence=2 trigger=%q",
+			snapshots[1],
+			skillContextTriggerContextRetryRebuild,
+		)
 	}
 }

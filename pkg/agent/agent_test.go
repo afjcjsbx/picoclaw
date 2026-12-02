@@ -55,7 +55,10 @@ func (f *fakeMediaChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([
 	return nil, nil
 }
 
-func (f *fakeMediaChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) ([]string, error) {
+func (f *fakeMediaChannel) SendMedia(
+	ctx context.Context,
+	msg bus.OutboundMediaMessage,
+) ([]string, error) {
 	f.sentMedia = append(f.sentMedia, msg)
 	return nil, nil
 }
@@ -78,11 +81,17 @@ func (m *recordingChannelManager) SendMessage(ctx context.Context, msg bus.Outbo
 	return nil
 }
 
-func (m *recordingChannelManager) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) error {
+func (m *recordingChannelManager) SendMedia(
+	ctx context.Context,
+	msg bus.OutboundMediaMessage,
+) error {
 	return nil
 }
 
-func (m *recordingChannelManager) SendPlaceholder(ctx context.Context, channel, chatID string) bool {
+func (m *recordingChannelManager) SendPlaceholder(
+	ctx context.Context,
+	channel, chatID string,
+) bool {
 	return false
 }
 
@@ -406,7 +415,13 @@ func TestPublishResponseIfNeeded_DismissesToolFeedbackWhenMessageToolAlreadySent
 	if result == nil || result.IsError {
 		t.Fatalf("message tool execute failed: %+v", result)
 	}
-	al.PublishResponseIfNeeded(context.Background(), "telegram", "-100123", "session-1", "final reply")
+	al.PublishResponseIfNeeded(
+		context.Background(),
+		"telegram",
+		"-100123",
+		"session-1",
+		"final reply",
+	)
 
 	if got := cm.dismissed; len(got) != 1 || got[0] != "telegram:-100123" {
 		t.Fatalf("dismissed = %v, want [telegram:-100123]", got)
@@ -502,7 +517,13 @@ func TestPublishResponseIfNeeded_StillSuppressesDuplicateFinal(t *testing.T) {
 		t.Fatalf("message tool execute failed: %+v", result)
 	}
 
-	al.PublishResponseIfNeeded(context.Background(), "telegram", "-100123", "session-1", "duplicate reply")
+	al.PublishResponseIfNeeded(
+		context.Background(),
+		"telegram",
+		"-100123",
+		"session-1",
+		"duplicate reply",
+	)
 
 	select {
 	case outbound := <-msgBus.OutboundChan():
@@ -516,7 +537,13 @@ func TestPublishResponseIfNeeded_MarksFinalOutbound(t *testing.T) {
 	defer cleanup()
 	_ = provider
 
-	al.PublishResponseIfNeeded(context.Background(), "pico", "pico:session-1", "session-1", "final reply")
+	al.PublishResponseIfNeeded(
+		context.Background(),
+		"pico",
+		"pico:session-1",
+		"session-1",
+		"final reply",
+	)
 
 	select {
 	case outbound := <-msgBus.OutboundChan():
@@ -524,7 +551,11 @@ func TestPublishResponseIfNeeded_MarksFinalOutbound(t *testing.T) {
 			t.Fatalf("outbound content = %q, want final reply", outbound.Content)
 		}
 		if outbound.Context.Raw[metadataKeyOutboundKind] != outboundKindFinal {
-			t.Fatalf("outbound kind = %q, want %q", outbound.Context.Raw[metadataKeyOutboundKind], outboundKindFinal)
+			t.Fatalf(
+				"outbound kind = %q, want %q",
+				outbound.Context.Raw[metadataKeyOutboundKind],
+				outboundKindFinal,
+			)
 		}
 		if outbound.SessionKey != "session-1" {
 			t.Fatalf("outbound session key = %q, want session-1", outbound.SessionKey)
@@ -559,7 +590,13 @@ func TestPublishResponseIfNeeded_IncludesMatchingAssistantUsage(t *testing.T) {
 		t.Fatalf("AddFullMessage() error = %v", err)
 	}
 
-	al.PublishResponseIfNeeded(context.Background(), "pico", "pico:"+sessionKey, sessionKey, "final reply")
+	al.PublishResponseIfNeeded(
+		context.Background(),
+		"pico",
+		"pico:"+sessionKey,
+		sessionKey,
+		"final reply",
+	)
 
 	select {
 	case outbound := <-msgBus.OutboundChan():
@@ -623,7 +660,13 @@ func TestPublishResponseIfNeeded_OmitsUsageForDifferentResponse(t *testing.T) {
 		t.Fatalf("AddFullMessage() error = %v", err)
 	}
 
-	al.PublishResponseIfNeeded(context.Background(), "pico", "pico:"+sessionKey, sessionKey, "Stopped.")
+	al.PublishResponseIfNeeded(
+		context.Background(),
+		"pico",
+		"pico:"+sessionKey,
+		sessionKey,
+		"Stopped.",
+	)
 
 	select {
 	case outbound := <-msgBus.OutboundChan():
@@ -654,7 +697,11 @@ func TestPublishPicoReasoningIncludesSessionKey(t *testing.T) {
 			t.Fatalf("outbound session key = %q, want session-1", outbound.SessionKey)
 		}
 		if outbound.Context.Raw[metadataKeyMessageKind] != messageKindThought {
-			t.Fatalf("message kind = %q, want %q", outbound.Context.Raw[metadataKeyMessageKind], messageKindThought)
+			t.Fatalf(
+				"message kind = %q, want %q",
+				outbound.Context.Raw[metadataKeyMessageKind],
+				messageKindThought,
+			)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected pico reasoning outbound")
@@ -741,7 +788,10 @@ func TestProcessMessage_DoesNotPassImplicitThinkingOffToCapableProvider(t *testi
 		t.Fatalf("processMessage() response = %q, want %q", response, "Mock response")
 	}
 	if _, ok := provider.lastOptions["thinking_level"]; ok {
-		t.Fatalf("thinking_level option should be omitted when unset, got %#v", provider.lastOptions["thinking_level"])
+		t.Fatalf(
+			"thinking_level option should be omitted when unset, got %#v",
+			provider.lastOptions["thinking_level"],
+		)
 	}
 }
 
@@ -878,10 +928,14 @@ func TestProcessMessage_SuppressesReasoningWhenThinkingOff(t *testing.T) {
 		context.Background(),
 		al.GetRegistry().GetDefaultAgent(),
 		processOptions{
-			SessionKey:      "agent:main:pico:chat-1",
-			Channel:         "pico",
-			ChatID:          "chat-1",
-			UserMessage:     "hello",
+			Dispatch: DispatchRequest{
+				SessionKey:  "agent:main:pico:chat-1",
+				UserMessage: "hello",
+				InboundContext: &bus.InboundContext{
+					Channel: "pico",
+					ChatID:  "chat-1",
+				},
+			},
 			SendResponse:    false,
 			DefaultResponse: defaultResponse,
 			NoHistory:       true,
@@ -947,7 +1001,10 @@ func TestProcessMessage_BeforeLLMModelRewriteReevaluatesThinkingOff(t *testing.T
 	}
 	select {
 	case outbound := <-msgBus.OutboundChan():
-		t.Fatalf("expected no reasoning outbound after hook rewrote to off model, got %+v", outbound)
+		t.Fatalf(
+			"expected no reasoning outbound after hook rewrote to off model, got %+v",
+			outbound,
+		)
 	case <-time.After(50 * time.Millisecond):
 	}
 }
@@ -1187,7 +1244,7 @@ func TestApplyExplicitSkillCommand_ArmsSkillForNextMessage(t *testing.T) {
 		t.Fatal("expected default agent")
 	}
 
-	opts := &processOptions{SessionKey: "agent:main:test"}
+	opts := &processOptions{Dispatch: DispatchRequest{SessionKey: "agent:main:test"}}
 	matched, handled, reply := al.applyExplicitSkillCommand("/use finance-news", agent, opts)
 	if !matched {
 		t.Fatal("expected /use command to match")
@@ -1199,7 +1256,7 @@ func TestApplyExplicitSkillCommand_ArmsSkillForNextMessage(t *testing.T) {
 		t.Fatalf("unexpected reply: %q", reply)
 	}
 
-	pending := al.takePendingSkills(opts.SessionKey)
+	pending := al.takePendingSkills(opts.Dispatch.SessionKey)
 	if len(pending) != 1 || pending[0] != "finance-news" {
 		t.Fatalf("pending skills = %#v, want [finance-news]", pending)
 	}
@@ -1226,10 +1283,12 @@ func TestApplyExplicitSkillCommand_InlineMessageMutatesOptions(t *testing.T) {
 	}
 
 	opts := &processOptions{
-		SessionKey:  "agent:main:test",
-		UserMessage: "/use finance-news dammi le ultime news",
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:main:test",
+			UserMessage: "/use finance-news dammi le ultime news",
+		},
 	}
-	matched, handled, reply := al.applyExplicitSkillCommand(opts.UserMessage, agent, opts)
+	matched, handled, reply := al.applyExplicitSkillCommand(opts.Dispatch.UserMessage, agent, opts)
 	if !matched {
 		t.Fatal("expected /use command to match")
 	}
@@ -1239,8 +1298,12 @@ func TestApplyExplicitSkillCommand_InlineMessageMutatesOptions(t *testing.T) {
 	if reply != "" {
 		t.Fatalf("unexpected reply: %q", reply)
 	}
-	if opts.UserMessage != "dammi le ultime news" {
-		t.Fatalf("opts.UserMessage = %q, want %q", opts.UserMessage, "dammi le ultime news")
+	if opts.Dispatch.UserMessage != "dammi le ultime news" {
+		t.Fatalf(
+			"opts.Dispatch.UserMessage = %q, want %q",
+			opts.Dispatch.UserMessage,
+			"dammi le ultime news",
+		)
 	}
 	if len(opts.ForcedSkills) != 1 || opts.ForcedSkills[0] != "finance-news" {
 		t.Fatalf("opts.ForcedSkills = %#v, want [finance-news]", opts.ForcedSkills)
@@ -1430,7 +1493,9 @@ func TestProcessMessage_MediaToolHandledSkipsFollowUpLLMAndFinalText(t *testing.
 	store := media.NewFileMediaStore()
 	al.SetMediaStore(store)
 	telegramChannel := &fakeMediaChannel{fakeChannel: fakeChannel{id: "rid-telegram"}}
-	al.SetChannelManager(newStartedTestChannelManager(t, msgBus, store, "telegram", telegramChannel))
+	al.SetChannelManager(
+		newStartedTestChannelManager(t, msgBus, store, "telegram", telegramChannel),
+	)
 
 	imagePath := filepath.Join(tmpDir, "screen.png")
 	if err := os.WriteFile(imagePath, []byte("fake screenshot"), 0o644); err != nil {
@@ -1452,7 +1517,10 @@ func TestProcessMessage_MediaToolHandledSkipsFollowUpLLMAndFinalText(t *testing.
 		t.Fatalf("processMessage() error = %v", err)
 	}
 	if response != "" {
-		t.Fatalf("expected no final response when media tool already handled delivery, got %q", response)
+		t.Fatalf(
+			"expected no final response when media tool already handled delivery, got %q",
+			response,
+		)
 	}
 	if provider.calls != 1 {
 		t.Fatalf("expected exactly 1 LLM call, got %d", provider.calls)
@@ -1465,13 +1533,20 @@ func TestProcessMessage_MediaToolHandledSkipsFollowUpLLMAndFinalText(t *testing.
 	}
 
 	if len(telegramChannel.sentMedia) != 1 {
-		t.Fatalf("expected exactly 1 synchronously sent media message, got %d", len(telegramChannel.sentMedia))
+		t.Fatalf(
+			"expected exactly 1 synchronously sent media message, got %d",
+			len(telegramChannel.sentMedia),
+		)
 	}
-	if telegramChannel.sentMedia[0].Channel != "telegram" || telegramChannel.sentMedia[0].ChatID != "chat1" {
+	if telegramChannel.sentMedia[0].Channel != "telegram" ||
+		telegramChannel.sentMedia[0].ChatID != "chat1" {
 		t.Fatalf("unexpected sent media target: %+v", telegramChannel.sentMedia[0])
 	}
 	if len(telegramChannel.sentMedia[0].Parts) != 1 {
-		t.Fatalf("expected exactly 1 sent media part, got %d", len(telegramChannel.sentMedia[0].Parts))
+		t.Fatalf(
+			"expected exactly 1 sent media part, got %d",
+			len(telegramChannel.sentMedia[0].Parts),
+		)
 	}
 
 	select {
@@ -1493,12 +1568,15 @@ func TestProcessMessage_MediaToolHandledSkipsFollowUpLLMAndFinalText(t *testing.
 	if err != nil {
 		t.Fatalf("resolveMessageRoute() error = %v", err)
 	}
-	sessionKey := resolveScopeKey(al.allocateRouteSession(route, testInboundMessage(bus.InboundMessage{
-		Channel:  "telegram",
-		ChatID:   "chat1",
-		SenderID: "user1",
-		Content:  "take a screenshot of the screen and send it to me",
-	})).SessionKey, "")
+	sessionKey := resolveScopeKey(
+		al.allocateRouteSession(route, testInboundMessage(bus.InboundMessage{
+			Channel:  "telegram",
+			ChatID:   "chat1",
+			SenderID: "user1",
+			Content:  "take a screenshot of the screen and send it to me",
+		})).SessionKey,
+		"",
+	)
 	history, err := defaultAgent.Sessions.GetHistory(context.Background(), sessionKey)
 	if err != nil {
 		t.Fatalf("GetHistory: %v", err)
@@ -1507,11 +1585,15 @@ func TestProcessMessage_MediaToolHandledSkipsFollowUpLLMAndFinalText(t *testing.
 		t.Fatal("expected session history to be saved")
 	}
 	last := history[len(history)-1]
-	if last.Role != "assistant" || last.Content != "Requested output delivered via tool attachment." {
+	if last.Role != "assistant" ||
+		last.Content != "Requested output delivered via tool attachment." {
 		t.Fatalf("expected handled assistant summary in history, got %+v", last)
 	}
 	if len(last.Attachments) != 1 {
-		t.Fatalf("expected handled assistant summary attachments in history, got %+v", last.Attachments)
+		t.Fatalf(
+			"expected handled assistant summary attachments in history, got %+v",
+			last.Attachments,
+		)
 	}
 }
 
@@ -1535,7 +1617,9 @@ func TestProcessMessage_HandledToolProcessesQueuedSteeringBeforeReturning(t *tes
 	store := media.NewFileMediaStore()
 	al.SetMediaStore(store)
 	telegramChannel := &fakeMediaChannel{fakeChannel: fakeChannel{id: "rid-telegram"}}
-	al.SetChannelManager(newStartedTestChannelManager(t, msgBus, store, "telegram", telegramChannel))
+	al.SetChannelManager(
+		newStartedTestChannelManager(t, msgBus, store, "telegram", telegramChannel),
+	)
 
 	imagePath := filepath.Join(tmpDir, "screen-steering.png")
 	if err := os.WriteFile(imagePath, []byte("fake screenshot"), 0o644); err != nil {
@@ -1564,7 +1648,10 @@ func TestProcessMessage_HandledToolProcessesQueuedSteeringBeforeReturning(t *tes
 		t.Fatalf("expected 2 LLM calls after queued steering, got %d", provider.calls)
 	}
 	if len(telegramChannel.sentMedia) != 1 {
-		t.Fatalf("expected exactly 1 synchronously sent media message, got %d", len(telegramChannel.sentMedia))
+		t.Fatalf(
+			"expected exactly 1 synchronously sent media message, got %d",
+			len(telegramChannel.sentMedia),
+		)
 	}
 }
 
@@ -1583,7 +1670,9 @@ func TestRunAgentLoop_ResponseHandledToolPublishesForUserWhenSendResponseDisable
 	store := media.NewFileMediaStore()
 	al.SetMediaStore(store)
 	telegramChannel := &fakeMediaChannel{fakeChannel: fakeChannel{id: "rid-telegram"}}
-	al.SetChannelManager(newStartedTestChannelManager(t, msgBus, store, "telegram", telegramChannel))
+	al.SetChannelManager(
+		newStartedTestChannelManager(t, msgBus, store, "telegram", telegramChannel),
+	)
 	al.RegisterTool(&handledUserTool{})
 
 	defaultAgent := al.registry.GetDefaultAgent()
@@ -1633,10 +1722,17 @@ func TestRunAgentLoop_ResponseHandledToolPublishesForUserWhenSendResponseDisable
 		t.Fatalf("unexpected sent text message: %+v", telegramChannel.sentMessages[0])
 	}
 	if telegramChannel.sentMessages[0].AgentID != defaultAgent.ID {
-		t.Fatalf("sent text agent_id = %q, want %q", telegramChannel.sentMessages[0].AgentID, defaultAgent.ID)
+		t.Fatalf(
+			"sent text agent_id = %q, want %q",
+			telegramChannel.sentMessages[0].AgentID,
+			defaultAgent.ID,
+		)
 	}
 	if telegramChannel.sentMessages[0].SessionKey != "session-1" {
-		t.Fatalf("sent text session_key = %q, want session-1", telegramChannel.sentMessages[0].SessionKey)
+		t.Fatalf(
+			"sent text session_key = %q, want session-1",
+			telegramChannel.sentMessages[0].SessionKey,
+		)
 	}
 	if telegramChannel.sentMessages[0].Scope == nil ||
 		telegramChannel.sentMessages[0].Scope.Values["chat"] != "direct:chat1" {
@@ -1774,7 +1870,9 @@ func TestProcessMessage_MediaArtifactCanBeForwardedBySendFile(t *testing.T) {
 	store := media.NewFileMediaStore()
 	al.SetMediaStore(store)
 	telegramChannel := &fakeMediaChannel{fakeChannel: fakeChannel{id: "rid-telegram"}}
-	al.SetChannelManager(newStartedTestChannelManager(t, msgBus, store, "telegram", telegramChannel))
+	al.SetChannelManager(
+		newStartedTestChannelManager(t, msgBus, store, "telegram", telegramChannel),
+	)
 
 	mediaDir := media.TempDir()
 	if err := os.MkdirAll(mediaDir, 0o700); err != nil {
@@ -1807,13 +1905,20 @@ func TestProcessMessage_MediaArtifactCanBeForwardedBySendFile(t *testing.T) {
 	}
 
 	if len(telegramChannel.sentMedia) != 1 {
-		t.Fatalf("expected exactly 1 synchronously sent media message, got %d", len(telegramChannel.sentMedia))
+		t.Fatalf(
+			"expected exactly 1 synchronously sent media message, got %d",
+			len(telegramChannel.sentMedia),
+		)
 	}
-	if telegramChannel.sentMedia[0].Channel != "telegram" || telegramChannel.sentMedia[0].ChatID != "chat1" {
+	if telegramChannel.sentMedia[0].Channel != "telegram" ||
+		telegramChannel.sentMedia[0].ChatID != "chat1" {
 		t.Fatalf("unexpected sent media target: %+v", telegramChannel.sentMedia[0])
 	}
 	if len(telegramChannel.sentMedia[0].Parts) != 1 {
-		t.Fatalf("expected exactly 1 sent media part, got %d", len(telegramChannel.sentMedia[0].Parts))
+		t.Fatalf(
+			"expected exactly 1 sent media part, got %d",
+			len(telegramChannel.sentMedia[0].Parts),
+		)
 	}
 
 	select {
@@ -2263,10 +2368,16 @@ func TestToolFeedbackExplanationForToolCall_PrefersToolSpecificExtraContent(t *t
 	got1 := toolFeedbackExplanationForToolCall(response, response.ToolCalls[0], nil)
 	got2 := toolFeedbackExplanationForToolCall(response, response.ToolCalls[1], nil)
 	if got1 != "Read README.md first." {
-		t.Fatalf("toolFeedbackExplanationForToolCall() first = %q, want tool-specific explanation", got1)
+		t.Fatalf(
+			"toolFeedbackExplanationForToolCall() first = %q, want tool-specific explanation",
+			got1,
+		)
 	}
 	if got2 != "Update config example after reading it." {
-		t.Fatalf("toolFeedbackExplanationForToolCall() second = %q, want tool-specific explanation", got2)
+		t.Fatalf(
+			"toolFeedbackExplanationForToolCall() second = %q, want tool-specific explanation",
+			got2,
+		)
 	}
 }
 
@@ -2334,7 +2445,8 @@ func TestToolFeedbackArgsPreview_DoesNotHTMLEscapeJSON(t *testing.T) {
 	if got != want {
 		t.Fatalf("toolFeedbackArgsPreview() = %q, want %q", got, want)
 	}
-	if strings.Contains(got, `\u003c`) || strings.Contains(got, `\u003e`) || strings.Contains(got, `\u0026`) {
+	if strings.Contains(got, `\u003c`) || strings.Contains(got, `\u003e`) ||
+		strings.Contains(got, `\u0026`) {
 		t.Fatalf("toolFeedbackArgsPreview() = %q, want no HTML-escaped runes", got)
 	}
 }
@@ -2711,7 +2823,11 @@ func newStrictChatCompletionTestServer(
 	}))
 }
 
-func (h testHelper) executeAndGetResponse(tb testing.TB, ctx context.Context, msg bus.InboundMessage) string {
+func (h testHelper) executeAndGetResponse(
+	tb testing.TB,
+	ctx context.Context,
+	msg bus.InboundMessage,
+) string {
 	// Use a short timeout to avoid hanging
 	timeoutCtx, cancel := context.WithTimeout(ctx, responseTimeout)
 	defer cancel()
@@ -2870,7 +2986,10 @@ func TestProcessMessage_CommandOutcomes(t *testing.T) {
 		t.Fatalf("unexpected /foo reply: %q", fooResp)
 	}
 	if provider.calls != 1 {
-		t.Fatalf("LLM should be called exactly once after /foo passthrough, calls=%d", provider.calls)
+		t.Fatalf(
+			"LLM should be called exactly once after /foo passthrough, calls=%d",
+			provider.calls,
+		)
 	}
 
 	unknownResp := helper.executeAndGetResponse(t, context.Background(), bus.InboundMessage{
@@ -2886,7 +3005,10 @@ func TestProcessMessage_CommandOutcomes(t *testing.T) {
 		t.Fatalf("unexpected /unknowncommand reply: %q", unknownResp)
 	}
 	if provider.calls != 2 {
-		t.Fatalf("LLM should be called for passthrough /unknowncommand command, calls=%d", provider.calls)
+		t.Fatalf(
+			"LLM should be called for passthrough /unknowncommand command, calls=%d",
+			provider.calls,
+		)
 	}
 }
 
@@ -2974,8 +3096,13 @@ func TestProcessMessage_ClearCommandClearsRoutedAgentSession(t *testing.T) {
 
 	for _, a := range []*AgentInstance{mainAgent, supportAgent} {
 		tool, _ := a.Tools.Get("todo")
-		r := tool.Execute(tools.WithToolSessionContext(context.Background(), a.ID, sessionKey, nil),
-			map[string]any{"action": "write", "todos": []any{map[string]any{"id": "1", "content": "keep working"}}})
+		r := tool.Execute(
+			tools.WithToolSessionContext(context.Background(), a.ID, sessionKey, nil),
+			map[string]any{
+				"action": "write",
+				"todos":  []any{map[string]any{"id": "1", "content": "keep working"}},
+			},
+		)
 		if r.IsError {
 			t.Fatal(r.ForLLM)
 		}
@@ -3276,7 +3403,10 @@ func TestProcessMessage_SwitchModelRejectsUnknownAlias(t *testing.T) {
 	}
 
 	if provider.calls != 0 {
-		t.Fatalf("LLM should not be called for rejected /switch and /show, calls=%d", provider.calls)
+		t.Fatalf(
+			"LLM should not be called for rejected /switch and /show, calls=%d",
+			provider.calls,
+		)
 	}
 }
 
@@ -3294,7 +3424,13 @@ func TestProcessMessage_SwitchModelRoutesSubsequentRequestsToSelectedProvider(t 
 
 	remoteCalls := 0
 	remoteModel := ""
-	remoteServer := newChatCompletionTestServer(t, "remote", "remote reply", &remoteCalls, &remoteModel)
+	remoteServer := newChatCompletionTestServer(
+		t,
+		"remote",
+		"remote reply",
+		&remoteCalls,
+		&remoteModel,
+	)
 	defer remoteServer.Close()
 
 	cfg := &config.Config{
@@ -3368,7 +3504,10 @@ func TestProcessMessage_SwitchModelRoutesSubsequentRequestsToSelectedProvider(t 
 	agent := al.registry.GetDefaultAgent()
 	for _, candidate := range agent.Candidates[1:] {
 		if agent.CandidateProviders[candidateProviderKey(candidate)] == nil {
-			t.Fatalf("candidate provider %q was not initialized after model switch", candidate.DisplayName)
+			t.Fatalf(
+				"candidate provider %q was not initialized after model switch",
+				candidate.DisplayName,
+			)
 		}
 	}
 
@@ -3665,18 +3804,20 @@ func TestProcessMessage_FallbackUsesPerCandidateProvider(t *testing.T) {
 	workspace := t.TempDir()
 
 	primaryCalls := 0
-	primaryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		primaryCalls++
-		// Return 429 so FallbackChain classifies this as retriable and moves on.
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error": map[string]any{
-				"message": "rate limit exceeded",
-				"type":    "rate_limit_error",
-			},
-		})
-	}))
+	primaryServer := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			primaryCalls++
+			// Return 429 so FallbackChain classifies this as retriable and moves on.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"message": "rate limit exceeded",
+					"type":    "rate_limit_error",
+				},
+			})
+		}),
+	)
 	defer primaryServer.Close()
 
 	fallbackCalls := 0
@@ -3742,53 +3883,57 @@ func TestProcessMessage_FallbackUsesPerCandidateProvider(t *testing.T) {
 func TestProcessMessage_FallbackReceivesExplicitThinkingOff(t *testing.T) {
 	workspace := t.TempDir()
 
-	primaryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error": map[string]any{
-				"message": "rate limit exceeded",
-				"type":    "rate_limit_error",
-			},
-		})
-	}))
+	primaryServer := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"message": "rate limit exceeded",
+					"type":    "rate_limit_error",
+				},
+			})
+		}),
+	)
 	defer primaryServer.Close()
 
 	fallbackCalls := 0
-	fallbackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fallbackCalls++
-		if r.URL.Path != "/chat/completions" {
-			t.Fatalf("fallback server path = %q, want /chat/completions", r.URL.Path)
-		}
-		defer r.Body.Close()
+	fallbackServer := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fallbackCalls++
+			if r.URL.Path != "/chat/completions" {
+				t.Fatalf("fallback server path = %q, want /chat/completions", r.URL.Path)
+			}
+			defer r.Body.Close()
 
-		var req map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("decode fallback request: %v", err)
-		}
-		if got := req["model"]; got != "doubao-seed-1-6-flash-250828" {
-			t.Fatalf("fallback request model = %#v, want doubao-seed-1-6-flash-250828", got)
-		}
-		thinking, ok := req["thinking"].(map[string]any)
-		if !ok {
-			t.Fatalf("fallback request thinking = %#v, want map", req["thinking"])
-		}
-		if got := thinking["type"]; got != "disabled" {
-			t.Fatalf("fallback request thinking.type = %#v, want disabled", got)
-		}
+			var req map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode fallback request: %v", err)
+			}
+			if got := req["model"]; got != "doubao-seed-1-6-flash-250828" {
+				t.Fatalf("fallback request model = %#v, want doubao-seed-1-6-flash-250828", got)
+			}
+			thinking, ok := req["thinking"].(map[string]any)
+			if !ok {
+				t.Fatalf("fallback request thinking = %#v, want map", req["thinking"])
+			}
+			if got := thinking["type"]; got != "disabled" {
+				t.Fatalf("fallback request thinking.type = %#v, want disabled", got)
+			}
 
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{
-				{
-					"message":       map[string]any{"content": "fallback reply"},
-					"finish_reason": "stop",
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{
+						"message":       map[string]any{"content": "fallback reply"},
+						"finish_reason": "stop",
+					},
 				},
-			},
-		}); err != nil {
-			t.Fatalf("encode fallback response: %v", err)
-		}
-	}))
+			}); err != nil {
+				t.Fatalf("encode fallback response: %v", err)
+			}
+		}),
+	)
 	defer fallbackServer.Close()
 
 	cfg := &config.Config{
@@ -3845,44 +3990,51 @@ func TestProcessMessage_FallbackReceivesExplicitThinkingOff(t *testing.T) {
 func TestProcessMessage_PrimaryThinkingOffDoesNotLeakToFallback(t *testing.T) {
 	workspace := t.TempDir()
 
-	primaryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error": map[string]any{
-				"message": "rate limit exceeded",
-				"type":    "rate_limit_error",
-			},
-		})
-	}))
+	primaryServer := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"message": "rate limit exceeded",
+					"type":    "rate_limit_error",
+				},
+			})
+		}),
+	)
 	defer primaryServer.Close()
 
-	fallbackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/chat/completions" {
-			t.Fatalf("fallback server path = %q, want /chat/completions", r.URL.Path)
-		}
-		defer r.Body.Close()
+	fallbackServer := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/chat/completions" {
+				t.Fatalf("fallback server path = %q, want /chat/completions", r.URL.Path)
+			}
+			defer r.Body.Close()
 
-		var req map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("decode fallback request: %v", err)
-		}
-		if _, ok := req["thinking"]; ok {
-			t.Fatalf("fallback request should not inherit primary thinking off, got thinking=%#v", req["thinking"])
-		}
+			var req map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode fallback request: %v", err)
+			}
+			if _, ok := req["thinking"]; ok {
+				t.Fatalf(
+					"fallback request should not inherit primary thinking off, got thinking=%#v",
+					req["thinking"],
+				)
+			}
 
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{
-				{
-					"message":       map[string]any{"content": "fallback reply"},
-					"finish_reason": "stop",
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{
+						"message":       map[string]any{"content": "fallback reply"},
+						"finish_reason": "stop",
+					},
 				},
-			},
-		}); err != nil {
-			t.Fatalf("encode fallback response: %v", err)
-		}
-	}))
+			}); err != nil {
+				t.Fatalf("encode fallback response: %v", err)
+			}
+		}),
+	)
 	defer fallbackServer.Close()
 
 	cfg := &config.Config{
@@ -3935,48 +4087,52 @@ func TestProcessMessage_PrimaryThinkingOffDoesNotLeakToFallback(t *testing.T) {
 func TestProcessMessage_FallbackThinkingOffUsesCandidateIdentity(t *testing.T) {
 	workspace := t.TempDir()
 
-	primaryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error": map[string]any{
-				"message": "rate limit exceeded",
-				"type":    "rate_limit_error",
-			},
-		})
-	}))
+	primaryServer := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"message": "rate limit exceeded",
+					"type":    "rate_limit_error",
+				},
+			})
+		}),
+	)
 	defer primaryServer.Close()
 
-	fallbackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/chat/completions" {
-			t.Fatalf("fallback server path = %q, want /chat/completions", r.URL.Path)
-		}
-		defer r.Body.Close()
+	fallbackServer := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/chat/completions" {
+				t.Fatalf("fallback server path = %q, want /chat/completions", r.URL.Path)
+			}
+			defer r.Body.Close()
 
-		var req map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("decode fallback request: %v", err)
-		}
-		thinking, ok := req["thinking"].(map[string]any)
-		if !ok {
-			t.Fatalf("fallback request thinking = %#v, want map", req["thinking"])
-		}
-		if got := thinking["type"]; got != "disabled" {
-			t.Fatalf("fallback request thinking.type = %#v, want disabled", got)
-		}
+			var req map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode fallback request: %v", err)
+			}
+			thinking, ok := req["thinking"].(map[string]any)
+			if !ok {
+				t.Fatalf("fallback request thinking = %#v, want map", req["thinking"])
+			}
+			if got := thinking["type"]; got != "disabled" {
+				t.Fatalf("fallback request thinking.type = %#v, want disabled", got)
+			}
 
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{
-				{
-					"message":       map[string]any{"content": "fallback reply"},
-					"finish_reason": "stop",
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{
+						"message":       map[string]any{"content": "fallback reply"},
+						"finish_reason": "stop",
+					},
 				},
-			},
-		}); err != nil {
-			t.Fatalf("encode fallback response: %v", err)
-		}
-	}))
+			}); err != nil {
+				t.Fatalf("encode fallback response: %v", err)
+			}
+		}),
+	)
 	defer fallbackServer.Close()
 
 	cfg := &config.Config{
@@ -4043,23 +4199,28 @@ func TestProcessMessage_FallbackUsesActiveProviderWhenCandidateNotRegistered(t *
 	// Both the primary and the unregistered fallback share this server
 	// (same api_base) so activeProvider routes both calls here.
 	callCount := 0
-	primaryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		callCount++
-		w.Header().Set("Content-Type", "application/json")
-		if callCount == 1 {
-			w.WriteHeader(http.StatusTooManyRequests)
+	primaryServer := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			callCount++
+			w.Header().Set("Content-Type", "application/json")
+			if callCount == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]any{"message": "rate limit", "type": "rate_limit_error"},
+				})
+				return
+			}
+			// Second call (fallback via activeProvider) succeeds.
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error": map[string]any{"message": "rate limit", "type": "rate_limit_error"},
+				"choices": []map[string]any{
+					{
+						"message":       map[string]any{"content": "active provider reply"},
+						"finish_reason": "stop",
+					},
+				},
 			})
-			return
-		}
-		// Second call (fallback via activeProvider) succeeds.
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{
-				{"message": map[string]any{"content": "active provider reply"}, "finish_reason": "stop"},
-			},
-		})
-	}))
+		}),
+	)
 	defer primaryServer.Close()
 
 	cfg := &config.Config{
@@ -4103,7 +4264,10 @@ func TestProcessMessage_FallbackUsesActiveProviderWhenCandidateNotRegistered(t *
 		t.Fatalf("response = %q, want %q", resp, "active provider reply")
 	}
 	if callCount < 2 {
-		t.Fatalf("primary server calls = %d, want >= 2 (one 429 + one success via activeProvider)", callCount)
+		t.Fatalf(
+			"primary server calls = %d, want >= 2 (one 429 + one success via activeProvider)",
+			callCount,
+		)
 	}
 }
 
@@ -4242,7 +4406,9 @@ func TestAgentLoop_ContextExhaustionRetry(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 
 	// Create a provider that fails once with a context error
-	contextErr := fmt.Errorf("InvalidParameter: Total tokens of image and text exceed max message tokens")
+	contextErr := fmt.Errorf(
+		"InvalidParameter: Total tokens of image and text exceed max message tokens",
+	)
 	provider := &failFirstMockProvider{
 		failures:    1,
 		failError:   contextErr,
@@ -4472,7 +4638,9 @@ func (p *resolvedImagePathVisionProvider) Chat(
 		return nil, fmt.Errorf("vision provider expected resolved image path tag %q", pathTag)
 	}
 	if hasMedia {
-		return nil, fmt.Errorf("vision provider expected resolved attachment turn without raw media refs")
+		return nil, fmt.Errorf(
+			"vision provider expected resolved attachment turn without raw media refs",
+		)
 	}
 
 	return &providers.LLMResponse{
@@ -4575,10 +4743,14 @@ func (p *loadImageThenTextFollowUpProvider) Chat(
 		}, nil
 	case 2:
 		if hasMedia {
-			return nil, fmt.Errorf("text-only follow-up unexpectedly retained media from prior turn")
+			return nil, fmt.Errorf(
+				"text-only follow-up unexpectedly retained media from prior turn",
+			)
 		}
 		if hasSynthetic {
-			return nil, fmt.Errorf("text-only follow-up unexpectedly rebuilt synthetic tool image message from history")
+			return nil, fmt.Errorf(
+				"text-only follow-up unexpectedly rebuilt synthetic tool image message from history",
+			)
 		}
 		return &providers.LLMResponse{
 			Content:   "text follow-up",
@@ -4695,7 +4867,11 @@ func TestAgentLoop_UserAttachmentRoutesToImageModelAfterMediaResolution(t *testi
 
 	store := media.NewFileMediaStore()
 	al.SetMediaStore(store)
-	ref, err := store.Store(pngPath, media.MediaMeta{ContentType: "image/png"}, "test:user-attachment")
+	ref, err := store.Store(
+		pngPath,
+		media.MediaMeta{ContentType: "image/png"},
+		"test:user-attachment",
+	)
 	if err != nil {
 		t.Fatalf("Store() error = %v", err)
 	}
@@ -4739,10 +4915,18 @@ func TestAgentLoop_UserAttachmentRoutesToImageModelAfterMediaResolution(t *testi
 		t.Fatalf("visionProvider calls = %d, want %d", visionProvider.calls, 1)
 	}
 	if !slices.Equal(visionProvider.models, []string{"vision-model"}) {
-		t.Fatalf("visionProvider models = %v, want %v", visionProvider.models, []string{"vision-model"})
+		t.Fatalf(
+			"visionProvider models = %v, want %v",
+			visionProvider.models,
+			[]string{"vision-model"},
+		)
 	}
 	if !slices.Equal(visionProvider.pathTagSeen, []bool{true}) {
-		t.Fatalf("visionProvider pathTagSeen = %v, want %v", visionProvider.pathTagSeen, []bool{true})
+		t.Fatalf(
+			"visionProvider pathTagSeen = %v, want %v",
+			visionProvider.pathTagSeen,
+			[]bool{true},
+		)
 	}
 	if !slices.Equal(visionProvider.mediaSeen, []bool{false}) {
 		t.Fatalf("visionProvider mediaSeen = %v, want %v", visionProvider.mediaSeen, []bool{false})
@@ -4784,7 +4968,11 @@ func TestAgentLoop_TextFollowUpAfterUserAttachmentStaysOnTextModel(t *testing.T)
 
 	store := media.NewFileMediaStore()
 	al.SetMediaStore(store)
-	ref, err := store.Store(pngPath, media.MediaMeta{ContentType: "image/png"}, "test:user-attachment-followup")
+	ref, err := store.Store(
+		pngPath,
+		media.MediaMeta{ContentType: "image/png"},
+		"test:user-attachment-followup",
+	)
 	if err != nil {
 		t.Fatalf("Store() error = %v", err)
 	}
@@ -5001,13 +5189,25 @@ func TestAgentLoop_TextFollowUpAfterLoadImageStaysOnTextModel(t *testing.T) {
 		t.Fatalf("textProvider calls = %d, want %d", textProvider.calls, 2)
 	}
 	if !slices.Equal(textProvider.models, []string{"text-model", "text-model"}) {
-		t.Fatalf("textProvider models = %v, want %v", textProvider.models, []string{"text-model", "text-model"})
+		t.Fatalf(
+			"textProvider models = %v, want %v",
+			textProvider.models,
+			[]string{"text-model", "text-model"},
+		)
 	}
 	if !slices.Equal(textProvider.mediaSeen, []bool{false, false}) {
-		t.Fatalf("textProvider mediaSeen = %v, want %v", textProvider.mediaSeen, []bool{false, false})
+		t.Fatalf(
+			"textProvider mediaSeen = %v, want %v",
+			textProvider.mediaSeen,
+			[]bool{false, false},
+		)
 	}
 	if !slices.Equal(textProvider.syntheticMsgSeen, []bool{false, false}) {
-		t.Fatalf("textProvider syntheticMsgSeen = %v, want %v", textProvider.syntheticMsgSeen, []bool{false, false})
+		t.Fatalf(
+			"textProvider syntheticMsgSeen = %v, want %v",
+			textProvider.syntheticMsgSeen,
+			[]bool{false, false},
+		)
 	}
 	if visionProvider.calls != 1 {
 		t.Fatalf("visionProvider calls = %d, want %d", visionProvider.calls, 1)
@@ -5089,7 +5289,11 @@ func TestAgentLoop_LoadImageFollowUpRoutesToImageModel(t *testing.T) {
 		t.Fatalf("visionProvider calls = %d, want %d", visionProvider.calls, 1)
 	}
 	if !slices.Equal(visionProvider.models, []string{"vision-model"}) {
-		t.Fatalf("visionProvider models = %v, want %v", visionProvider.models, []string{"vision-model"})
+		t.Fatalf(
+			"visionProvider models = %v, want %v",
+			visionProvider.models,
+			[]string{"vision-model"},
+		)
 	}
 	if !slices.Equal(visionProvider.mediaSeen, []bool{true}) {
 		t.Fatalf("visionProvider mediaSeen = %v, want %v", visionProvider.mediaSeen, []bool{true})
@@ -5186,7 +5390,13 @@ func TestAgentLoop_EmptyModelResponseUsesAccurateFallback(t *testing.T) {
 	provider := &simpleMockProvider{response: ""}
 	al := NewAgentLoop(cfg, msgBus, provider)
 
-	response, err := al.ProcessDirectWithChannel(context.Background(), "hello", "empty-response", "test", "chat1")
+	response, err := al.ProcessDirectWithChannel(
+		context.Background(),
+		"hello",
+		"empty-response",
+		"test",
+		"chat1",
+	)
 	if err != nil {
 		t.Fatalf("ProcessDirectWithChannel failed: %v", err)
 	}
@@ -5274,7 +5484,13 @@ func TestAgentLoop_ToolLimitUsesDedicatedFallback(t *testing.T) {
 	al := NewAgentLoop(cfg, msgBus, provider)
 	al.RegisterTool(&toolLimitTestTool{})
 
-	response, err := al.ProcessDirectWithChannel(context.Background(), "hello", "tool-limit", "test", "chat1")
+	response, err := al.ProcessDirectWithChannel(
+		context.Background(),
+		"hello",
+		"tool-limit",
+		"test",
+		"chat1",
+	)
 	if err != nil {
 		t.Fatalf("ProcessDirectWithChannel failed: %v", err)
 	}
@@ -5356,7 +5572,13 @@ func TestAgentLoop_IterationBudgetGetsSummaryCall(t *testing.T) {
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
 	al.RegisterTool(&toolLimitTestTool{})
 
-	response, err := al.ProcessDirectWithChannel(context.Background(), "hello", "grace", "test", "chat1")
+	response, err := al.ProcessDirectWithChannel(
+		context.Background(),
+		"hello",
+		"grace",
+		"test",
+		"chat1",
+	)
 	if err != nil {
 		t.Fatalf("ProcessDirectWithChannel failed: %v", err)
 	}
@@ -5463,12 +5685,17 @@ func TestPruneIgnoresBudgetNoticeLength(t *testing.T) {
 	notice := "\n\n" + fmt.Sprintf(iterationBudgetWarningTemplate, 3, 6)
 	short := strings.Repeat("v", 60)
 	if len(short) > minToolResultChars || len(short+notice) <= minToolResultChars {
-		t.Fatal("short result must fit the prune limit only without the notice for this test to mean anything")
+		t.Fatal(
+			"short result must fit the prune limit only without the notice for this test to mean anything",
+		)
 	}
 	long := strings.Repeat("x", minToolResultChars+1)
 	history := []providers.Message{
-		{Role: "tool", Content: short + notice}, // short result: the notice must not make it prunable
-		{Role: "tool", Content: long + notice},  // genuinely bulky: still pruned
+		{
+			Role:    "tool",
+			Content: short + notice,
+		}, // short result: the notice must not make it prunable
+		{Role: "tool", Content: long + notice}, // genuinely bulky: still pruned
 		{Role: "tool", Content: long},
 	}
 	if !pruneToolResultsInRange(history, 0, len(history), "") {
@@ -5503,7 +5730,13 @@ func TestBudgetWarnIteration(t *testing.T) {
 	}
 	for _, tt := range tests {
 		if got := budgetWarnIteration(tt.maxIter, tt.ratio); got != tt.want {
-			t.Errorf("budgetWarnIteration(%d, %v) = %d, want %d", tt.maxIter, tt.ratio, got, tt.want)
+			t.Errorf(
+				"budgetWarnIteration(%d, %v) = %d, want %d",
+				tt.maxIter,
+				tt.ratio,
+				got,
+				tt.want,
+			)
 		}
 	}
 }
@@ -5796,7 +6029,9 @@ func TestHandleReasoning(t *testing.T) {
 					break
 				}
 				if msg.Content == "should timeout" {
-					t.Fatal("expected reasoning message to be dropped when bus is full, but it was published")
+					t.Fatal(
+						"expected reasoning message to be dropped when bus is full, but it was published",
+					)
 				}
 			}
 		}
@@ -5911,7 +6146,11 @@ func TestProcessMessage_PicoPublishesReasoningAsThoughtMessage(t *testing.T) {
 	}
 
 	if thoughtMsg.Channel != "pico" || thoughtMsg.ChatID != "pico:test-session" {
-		t.Fatalf("thought message route = %s/%s, want pico/pico:test-session", thoughtMsg.Channel, thoughtMsg.ChatID)
+		t.Fatalf(
+			"thought message route = %s/%s, want pico/pico:test-session",
+			thoughtMsg.Channel,
+			thoughtMsg.ChatID,
+		)
 	}
 	if thoughtMsg.Context.Raw[metadataKeyMessageKind] != messageKindThought {
 		t.Fatalf(
@@ -5953,7 +6192,12 @@ func TestProcessHeartbeat_DoesNotPublishToolFeedback(t *testing.T) {
 	provider := &toolFeedbackProvider{filePath: heartbeatFile}
 	al := NewAgentLoop(cfg, msgBus, provider)
 
-	response, err := al.ProcessHeartbeat(context.Background(), "check heartbeat tasks", "telegram", "chat-1")
+	response, err := al.ProcessHeartbeat(
+		context.Background(),
+		"check heartbeat tasks",
+		"telegram",
+		"chat-1",
+	)
 	if err != nil {
 		t.Fatalf("ProcessHeartbeat() error = %v", err)
 	}
@@ -6028,10 +6272,16 @@ func TestProcessMessage_PublishesToolFeedbackWhenEnabled(t *testing.T) {
 			t.Fatalf("tool feedback content = %q, want read_file summary", outbound.Content)
 		}
 		if !strings.Contains(outbound.Content, utils.ToolFeedbackContinuationHint) {
-			t.Fatalf("tool feedback content = %q, want continuation hint fallback", outbound.Content)
+			t.Fatalf(
+				"tool feedback content = %q, want continuation hint fallback",
+				outbound.Content,
+			)
 		}
 		if !strings.Contains(outbound.Content, "check tool feedback") {
-			t.Fatalf("tool feedback content = %q, want current user intent fallback", outbound.Content)
+			t.Fatalf(
+				"tool feedback content = %q, want current user intent fallback",
+				outbound.Content,
+			)
 		}
 		if !strings.Contains(outbound.Content, "\"path\":") {
 			t.Fatalf("tool feedback content = %q, want serialized tool arguments", outbound.Content)
@@ -6040,7 +6290,10 @@ func TestProcessMessage_PublishesToolFeedbackWhenEnabled(t *testing.T) {
 			t.Fatalf("tool feedback content = %q, want tool argument value", outbound.Content)
 		}
 		if strings.Contains(outbound.Content, "Previous turn explanation") {
-			t.Fatalf("tool feedback content = %q, want no previous assistant fallback", outbound.Content)
+			t.Fatalf(
+				"tool feedback content = %q, want no previous assistant fallback",
+				outbound.Content,
+			)
 		}
 		if outbound.AgentID != "main" {
 			t.Fatalf("tool feedback agent_id = %q, want main", outbound.AgentID)
@@ -6048,7 +6301,8 @@ func TestProcessMessage_PublishesToolFeedbackWhenEnabled(t *testing.T) {
 		if outbound.SessionKey == "" {
 			t.Fatal("expected tool feedback to carry session_key")
 		}
-		if outbound.Scope == nil || outbound.Scope.AgentID != "main" || outbound.Scope.Channel != "telegram" {
+		if outbound.Scope == nil || outbound.Scope.AgentID != "main" ||
+			outbound.Scope.Channel != "telegram" {
 			t.Fatalf("expected tool feedback scope, got %+v", outbound.Scope)
 		}
 	case <-time.After(2 * time.Second):
@@ -6110,7 +6364,11 @@ func TestProcessMessage_PersistsReasoningContentInSessionHistory(t *testing.T) {
 		t.Fatalf("last message content = %q, want %q", last.Content, "final answer")
 	}
 	if last.ReasoningContent != "thinking trace" {
-		t.Fatalf("last message reasoning_content = %q, want %q", last.ReasoningContent, "thinking trace")
+		t.Fatalf(
+			"last message reasoning_content = %q, want %q",
+			last.ReasoningContent,
+			"thinking trace",
+		)
 	}
 }
 
@@ -6170,16 +6428,29 @@ func TestProcessMessage_PersistsReasoningToolResponseAsSingleAssistantRecord(t *
 		t.Fatal("expected assistant history record with tool_calls")
 	}
 	if assistantWithToolCall.Content != "I'll inspect that file now." {
-		t.Fatalf("assistant content = %q, want %q", assistantWithToolCall.Content, "I'll inspect that file now.")
+		t.Fatalf(
+			"assistant content = %q, want %q",
+			assistantWithToolCall.Content,
+			"I'll inspect that file now.",
+		)
 	}
 	if assistantWithToolCall.ReasoningContent != "Read the file before answering." {
-		t.Fatalf("assistant reasoning_content = %q, want preserved", assistantWithToolCall.ReasoningContent)
+		t.Fatalf(
+			"assistant reasoning_content = %q, want preserved",
+			assistantWithToolCall.ReasoningContent,
+		)
 	}
 	if len(assistantWithToolCall.ToolCalls) != 1 {
-		t.Fatalf("assistant tool calls = %+v, want single read_file tool", assistantWithToolCall.ToolCalls)
+		t.Fatalf(
+			"assistant tool calls = %+v, want single read_file tool",
+			assistantWithToolCall.ToolCalls,
+		)
 	}
 	if got := cliprovider.NormalizeToolCall(assistantWithToolCall.ToolCalls[0]).Name; got != "read_file" {
-		t.Fatalf("assistant tool calls = %+v, want single read_file tool", assistantWithToolCall.ToolCalls)
+		t.Fatalf(
+			"assistant tool calls = %+v, want single read_file tool",
+			assistantWithToolCall.ToolCalls,
+		)
 	}
 
 	sessionDir := filepath.Join(tmpDir, "sessions")
@@ -6219,7 +6490,8 @@ func TestProcessMessage_PersistsReasoningToolResponseAsSingleAssistantRecord(t *
 		if msg.Role != "assistant" {
 			continue
 		}
-		if msg.Content == "I'll inspect that file now." || msg.ReasoningContent == "Read the file before answering." {
+		if msg.Content == "I'll inspect that file now." ||
+			msg.ReasoningContent == "Read the file before answering." {
 			matchingRecords++
 			toolName := ""
 			if len(msg.ToolCalls) == 1 {
@@ -6229,12 +6501,18 @@ func TestProcessMessage_PersistsReasoningToolResponseAsSingleAssistantRecord(t *
 				msg.ReasoningContent != "Read the file before answering." ||
 				len(msg.ToolCalls) != 1 ||
 				toolName != "read_file" {
-				t.Fatalf("assistant jsonl record = %+v, want content+reasoning+tool_calls in one line", msg)
+				t.Fatalf(
+					"assistant jsonl record = %+v, want content+reasoning+tool_calls in one line",
+					msg,
+				)
 			}
 		}
 	}
 	if matchingRecords != 1 {
-		t.Fatalf("matching assistant jsonl records = %d, want exactly 1 canonical assistant record", matchingRecords)
+		t.Fatalf(
+			"matching assistant jsonl records = %d, want exactly 1 canonical assistant record",
+			matchingRecords,
+		)
 	}
 }
 
@@ -6289,10 +6567,16 @@ func TestProcessMessage_DoesNotLeakReasoningContentInToolFeedback(t *testing.T) 
 			t.Fatalf("tool feedback content = %q, want read_file summary", outbound.Content)
 		}
 		if !strings.Contains(outbound.Content, utils.ToolFeedbackContinuationHint) {
-			t.Fatalf("tool feedback content = %q, want continuation hint fallback", outbound.Content)
+			t.Fatalf(
+				"tool feedback content = %q, want continuation hint fallback",
+				outbound.Content,
+			)
 		}
 		if !strings.Contains(outbound.Content, "check reasoning fallback") {
-			t.Fatalf("tool feedback content = %q, want current user intent fallback", outbound.Content)
+			t.Fatalf(
+				"tool feedback content = %q, want current user intent fallback",
+				outbound.Content,
+			)
 		}
 		if !strings.Contains(outbound.Content, "\"path\":") {
 			t.Fatalf("tool feedback content = %q, want serialized tool arguments", outbound.Content)
@@ -6301,7 +6585,10 @@ func TestProcessMessage_DoesNotLeakReasoningContentInToolFeedback(t *testing.T) 
 			t.Fatalf("tool feedback content = %q, want tool argument value", outbound.Content)
 		}
 		if strings.Contains(outbound.Content, "Read README.md first") {
-			t.Fatalf("tool feedback content = %q, should not leak hidden reasoning", outbound.Content)
+			t.Fatalf(
+				"tool feedback content = %q, should not leak hidden reasoning",
+				outbound.Content,
+			)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected outbound tool feedback without leaking reasoning")
@@ -6356,7 +6643,11 @@ func assertToolFeedbackNotPublishedWhenDisabled(t *testing.T, channel string) {
 
 	select {
 	case outbound := <-msgBus.OutboundChan():
-		t.Fatalf("expected no outbound tool feedback for %s when disabled, got %+v", channel, outbound)
+		t.Fatalf(
+			"expected no outbound tool feedback for %s when disabled, got %+v",
+			channel,
+			outbound,
+		)
 	case <-time.After(200 * time.Millisecond):
 	}
 }
@@ -6469,13 +6760,20 @@ func TestRun_PicoPublishesAssistantContentDuringToolCallsWithoutFinalDuplicate(t
 	}
 
 	if outputs[0].Content != "intermediate model text" {
-		t.Fatalf("first outbound content = %q, want %q", outputs[0].Content, "intermediate model text")
+		t.Fatalf(
+			"first outbound content = %q, want %q",
+			outputs[0].Content,
+			"intermediate model text",
+		)
 	}
 	if outputs[1].Context.Raw[metadataKeyMessageKind] != messageKindToolCalls {
 		t.Fatalf("second outbound = %+v, want tool_calls message", outputs[1])
 	}
 	if !strings.Contains(outputs[1].Context.Raw[metadataKeyToolCalls], "tool_limit_test_tool") {
-		t.Fatalf("second outbound tool_calls = %q, want tool name", outputs[1].Context.Raw[metadataKeyToolCalls])
+		t.Fatalf(
+			"second outbound tool_calls = %q, want tool name",
+			outputs[1].Context.Raw[metadataKeyToolCalls],
+		)
 	}
 	if outputs[2].Context.Raw[metadataKeyMessageKind] != messageKindToolResult {
 		t.Fatalf("third outbound = %+v, want tool_result message", outputs[2])
@@ -6531,10 +6829,14 @@ func TestRunAgentLoop_PicoSkipsInterimPublishWhenNotAllowed(t *testing.T) {
 	agent.Tools.Register(&toolLimitTestTool{})
 
 	response, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:              "agent:main:pico:session-1",
-		Channel:                 "pico",
-		ChatID:                  "session-1",
-		UserMessage:             "run with tools",
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:main:pico:session-1",
+			UserMessage: "run with tools",
+			InboundContext: &bus.InboundContext{
+				Channel: "pico",
+				ChatID:  "session-1",
+			},
+		},
 		DefaultResponse:         defaultResponse,
 		EnableSummary:           false,
 		SendResponse:            false,
@@ -6617,7 +6919,10 @@ func TestRun_PicoToolFeedbackSuppressesDuplicateInterimAssistantContent(t *testi
 		t.Fatalf("first outbound content = %q, want empty tool_calls content", outputs[0].Content)
 	}
 	if !strings.Contains(outputs[0].Context.Raw[metadataKeyToolCalls], "tool_limit_test_tool") {
-		t.Fatalf("first outbound tool_calls = %q, want tool name", outputs[0].Context.Raw[metadataKeyToolCalls])
+		t.Fatalf(
+			"first outbound tool_calls = %q, want tool name",
+			outputs[0].Context.Raw[metadataKeyToolCalls],
+		)
 	}
 	if outputs[1].Context.Raw[metadataKeyMessageKind] != messageKindToolResult {
 		t.Fatalf("second outbound = %+v, want tool_result message", outputs[1])
@@ -6756,7 +7061,10 @@ func TestResolveMediaRefs_HistoricalToolRoleImageDoesNotAppendAsUserMessage(t *t
 	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 1)
 
 	if len(result) != 2 {
-		t.Fatalf("expected historical tool message plus current follow-up, got %d messages", len(result))
+		t.Fatalf(
+			"expected historical tool message plus current follow-up, got %d messages",
+			len(result),
+		)
 	}
 	if len(result[0].Media) != 0 {
 		t.Fatalf("expected 0 media in historical tool message, got %d", len(result[0].Media))
@@ -6794,15 +7102,22 @@ func TestResolveMediaRefs_HistoricalAndCurrentToolImagesOnlyRehydrateCurrentTurn
 	currentRef, _ := store.Store(currentPath, media.MediaMeta{}, "test")
 
 	messages := []providers.Message{
-		toolResultPromptMessage("Historical image loaded", "call_hist_image", []string{historicalRef}),
+		toolResultPromptMessage(
+			"Historical image loaded",
+			"call_hist_image",
+			[]string{historicalRef},
+		),
 		{Role: "assistant", Content: "Now I will inspect a new image."},
 		toolResultPromptMessage("Current image loaded", "call_current_image", []string{currentRef}),
 	}
 	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 1)
 
 	if len(result) != 4 {
-		t.Fatalf("expected 4 messages (historical tool + assistant + current tool + synthetic user), "+
-			"got %d", len(result))
+		t.Fatalf(
+			"expected 4 messages (historical tool + assistant + current tool + synthetic user), "+
+				"got %d",
+			len(result),
+		)
 	}
 	if result[0].Role != "tool" || len(result[0].Media) != 0 {
 		t.Fatalf("historical tool message = %#v, want path-tagged tool without media", result[0])
@@ -6821,7 +7136,11 @@ func TestResolveMediaRefs_HistoricalAndCurrentToolImagesOnlyRehydrateCurrentTurn
 		t.Fatalf("current tool message = %#v, want path-tagged tool without media", result[2])
 	}
 	if !strings.Contains(result[2].Content, "[image:"+currentPath+"]") {
-		t.Fatalf("expected current tool content to contain %q, got %q", "[image:"+currentPath+"]", result[2].Content)
+		t.Fatalf(
+			"expected current tool content to contain %q, got %q",
+			"[image:"+currentPath+"]",
+			result[2].Content,
+		)
 	}
 	if result[3].Role != "user" || len(result[3].Media) != 1 {
 		t.Fatalf("synthetic follow-up = %#v, want one-media user message", result[3])
@@ -6849,7 +7168,11 @@ func TestResolveMediaRefs_MultiToolCallPreservesOrdering(t *testing.T) {
 	// Simulate: assistant called load_image + read_file, two tool results follow
 	messages := []providers.Message{
 		{Role: "assistant", Content: "Let me load the image and read the file."},
-		toolResultPromptMessage("Image loaded [image: photo]", "call_load_image_multi_tool", []string{imgRef}),
+		toolResultPromptMessage(
+			"Image loaded [image: photo]",
+			"call_load_image_multi_tool",
+			[]string{imgRef},
+		),
 		toolResultPromptMessage("file contents here", "call_read_file_multi_tool", nil),
 	}
 	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
@@ -6872,7 +7195,8 @@ func TestResolveMediaRefs_MultiToolCallPreservesOrdering(t *testing.T) {
 	if result[3].Role != "user" {
 		t.Fatalf("result[3] expected user, got %q", result[3].Role)
 	}
-	if len(result[3].Media) != 1 || !strings.HasPrefix(result[3].Media[0], "data:image/png;base64,") {
+	if len(result[3].Media) != 1 ||
+		!strings.HasPrefix(result[3].Media[0], "data:image/png;base64,") {
 		t.Fatal("expected synthetic user message to contain base64 image")
 	}
 }
@@ -6908,7 +7232,10 @@ func TestResolveMediaRefs_MultipleCurrentToolImagesShareSingleSyntheticFollowUp(
 	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	if len(result) != 4 {
-		t.Fatalf("expected assistant + 2 tool results + 1 synthetic follow-up, got %d messages", len(result))
+		t.Fatalf(
+			"expected assistant + 2 tool results + 1 synthetic follow-up, got %d messages",
+			len(result),
+		)
 	}
 	if result[3].Role != "user" {
 		t.Fatalf("synthetic follow-up role = %q, want user", result[3].Role)
@@ -7868,7 +8195,11 @@ func TestAgentLoop_Run_ReleasesMediaScopeAfterTurn(t *testing.T) {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 	scope := "test:media-release-scope"
-	ref, err := store.Store(mediaPath, media.MediaMeta{Filename: "inbound.png", ContentType: "image/png"}, scope)
+	ref, err := store.Store(
+		mediaPath,
+		media.MediaMeta{Filename: "inbound.png", ContentType: "image/png"},
+		scope,
+	)
 	if err != nil {
 		t.Fatalf("Store failed: %v", err)
 	}
@@ -7910,7 +8241,11 @@ func TestAgentLoop_Run_ReleasesMediaScopeAfterTurn(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("media scope not released after turn: resolveErr=%v statErr=%v", resolveErr, statErr)
+			t.Fatalf(
+				"media scope not released after turn: resolveErr=%v statErr=%v",
+				resolveErr,
+				statErr,
+			)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

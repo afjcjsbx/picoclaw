@@ -117,10 +117,7 @@ func setThresholdAbove(t *testing.T, agent *AgentInstance, sessionKey string, he
 func runCompactionTurn(t *testing.T, al *AgentLoop, agent *AgentInstance, sessionKey string) {
 	t.Helper()
 	if _, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      sessionKey,
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run the bulky tool",
+		Dispatch:        DispatchRequest{SessionKey: sessionKey, UserMessage: "run the bulky tool"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   true,
 	}); err != nil {
@@ -155,7 +152,10 @@ func TestCompactBeforeLLM_MidTurnSummarizesAndContinues(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		seed = append(
 			seed,
-			providers.Message{Role: "user", Content: fmt.Sprintf("seed-question-%d %s", i, strings.Repeat("q", 300))},
+			providers.Message{
+				Role:    "user",
+				Content: fmt.Sprintf("seed-question-%d %s", i, strings.Repeat("q", 300)),
+			},
 			providers.Message{
 				Role:    "assistant",
 				Content: fmt.Sprintf("seed-answer-%d %s", i, strings.Repeat("a", 300)),
@@ -256,7 +256,8 @@ func TestCompactBeforeLLM_TurnStartSummarizes(t *testing.T) {
 	if provider.summaryCalls == 0 {
 		t.Fatal("expected summarization before the first LLM call")
 	}
-	if len(provider.loopRequests) != 1 || !requestContains(provider.loopRequests[0], midTurnSummary) {
+	if len(provider.loopRequests) != 1 ||
+		!requestContains(provider.loopRequests[0], midTurnSummary) {
 		t.Fatal("the first LLM call must already carry the summary")
 	}
 }
@@ -292,7 +293,8 @@ func TestCompactBeforeLLM_SummarizesMiddleOfSingleTurn(t *testing.T) {
 	if !requestContains(fourth, "round-2") || !requestContains(fourth, "round-3") {
 		t.Fatal("fourth call must keep the two newest rounds verbatim")
 	}
-	if requestContains(fifth, "round-2") || !requestContains(fifth, "round-3") || !requestContains(fifth, "round-4") {
+	if requestContains(fifth, "round-2") || !requestContains(fifth, "round-3") ||
+		!requestContains(fifth, "round-4") {
 		t.Fatal("fifth call must have folded round 2 away and kept rounds 3 and 4")
 	}
 	for i, req := range provider.loopRequests[3:] {
@@ -303,7 +305,10 @@ func TestCompactBeforeLLM_SummarizesMiddleOfSingleTurn(t *testing.T) {
 
 	if !strings.Contains(provider.summaryReqs[0], "[called bulky_tool(") ||
 		!strings.Contains(provider.summaryReqs[0], "[bulky_tool result] round-1") {
-		t.Fatalf("summarizer must see the tool calls and results of the middle:\n%.400s", provider.summaryReqs[0])
+		t.Fatalf(
+			"summarizer must see the tool calls and results of the middle:\n%.400s",
+			provider.summaryReqs[0],
+		)
 	}
 	if !strings.Contains(provider.summaryReqs[1], "Existing context: "+midTurnSummary) {
 		t.Fatal("the second summary must be rolled into the first")
@@ -320,7 +325,10 @@ func TestCompactBeforeLLM_SummarizesMiddleOfSingleTurn(t *testing.T) {
 	}
 }
 
-func activeTurnFixture(t *testing.T, rounds int) (*AgentLoop, *AgentInstance, *turnState, []providers.Message) {
+func activeTurnFixture(
+	t *testing.T,
+	rounds int,
+) (*AgentLoop, *AgentInstance, *turnState, []providers.Message) {
 	t.Helper()
 	provider := &midTurnProvider{}
 	al := newMidTurnAgentLoop(t, provider, 100)
@@ -370,7 +378,11 @@ func TestLegacyCompact_Threshold_SummarizesActiveTurnMiddle(t *testing.T) {
 	}
 	got, _ := agent.Sessions.GetHistory(context.Background(), "active-turn")
 	if len(got) != len(turn) || got[0].Content != "run the bulky tool" {
-		t.Fatalf("after the first pass history = %d messages, want the %d of the turn", len(got), len(turn))
+		t.Fatalf(
+			"after the first pass history = %d messages, want the %d of the turn",
+			len(got),
+			len(turn),
+		)
 	}
 
 	// ...then the middle of the turn itself.
@@ -380,14 +392,23 @@ func TestLegacyCompact_Threshold_SummarizesActiveTurnMiddle(t *testing.T) {
 	got, _ = agent.Sessions.GetHistory(context.Background(), "active-turn")
 	// user + the two newest rounds
 	assertRoles(t, got, "user", "assistant", "tool", "assistant", "tool")
-	if !strings.HasPrefix(got[2].Content, "round-3 ") || !strings.HasPrefix(got[4].Content, "round-4 ") {
-		t.Fatalf("kept tool results = %.12q / %.12q, want rounds 3 and 4", got[2].Content, got[4].Content)
+	if !strings.HasPrefix(got[2].Content, "round-3 ") ||
+		!strings.HasPrefix(got[4].Content, "round-4 ") {
+		t.Fatalf(
+			"kept tool results = %.12q / %.12q, want rounds 3 and 4",
+			got[2].Content,
+			got[4].Content,
+		)
 	}
 	if summary, _ := agent.Sessions.GetSummary(context.Background(), "active-turn"); summary != midTurnSummary {
 		t.Fatalf("summary = %q, want %q", summary, midTurnSummary)
 	}
 	if persisted := ts.persistedMessagesSnapshot(); len(persisted) != len(got) {
-		t.Fatalf("persisted record = %d messages, want it to follow the session (%d)", len(persisted), len(got))
+		t.Fatalf(
+			"persisted record = %d messages, want it to follow the session (%d)",
+			len(persisted),
+			len(got),
+		)
 	}
 
 	// Nothing left to fold: the two kept rounds are protected.
@@ -428,7 +449,10 @@ func TestRefreshRestorePoint_FollowsCompactedHistoryLength(t *testing.T) {
 	ts.refreshRestorePointFromSession(agent)
 
 	if got := ts.initialHistoryLen(); got != 1 {
-		t.Fatalf("initial history length = %d, want 1 so a hard abort rolls back to the compacted history", got)
+		t.Fatalf(
+			"initial history length = %d, want 1 so a hard abort rolls back to the compacted history",
+			got,
+		)
 	}
 }
 
@@ -580,7 +604,9 @@ func TestLegacyCompact_Threshold_PruneKeepsTurnRecordInStep(t *testing.T) {
 	if !isEvictedToolResult(got[2].Content) {
 		t.Fatalf("round 1 result = %.12q, want it cleared", got[2].Content)
 	}
-	if matched := matchingTurnMessageTail(got, ts.persistedMessagesSnapshot()); matched != len(turn) {
+	if matched := matchingTurnMessageTail(got, ts.persistedMessagesSnapshot()); matched != len(
+		turn,
+	) {
 		t.Fatalf("turn record matches %d messages of the session, want all %d", matched, len(turn))
 	}
 	ts.refreshRestorePointFromSession(agent)
