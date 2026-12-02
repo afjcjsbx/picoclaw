@@ -101,10 +101,11 @@ func picoGatewayProtocol() string {
 
 var (
 	gatewayStartupWindow          = 15 * time.Second
-	gatewayRestartGracePeriod     = 5 * time.Second
+	gatewayRestartGracePeriod     = 15 * time.Second
 	gatewayRestartForceKillWindow = 3 * time.Second
 	gatewayRestartPollInterval    = 100 * time.Millisecond
 	gatewayExecCommand            = exec.Command
+	gatewayKillProcessGroup       = utils.KillLauncherProcessGroup
 )
 
 var gatewayHealthGet = func(url string, timeout time.Duration) (*http.Response, error) {
@@ -1051,14 +1052,12 @@ func stopGatewayProcessForRestart(cmd *exec.Cmd) error {
 		return nil
 	}
 
-	if runtime.GOOS != "windows" {
-		killErr := cmd.Process.Signal(syscall.SIGKILL)
-		if killErr != nil && isCmdProcessAliveLocked(cmd) {
-			return fmt.Errorf("failed to force-stop existing gateway: %w", killErr)
-		}
-		if waitForGatewayProcessExit(cmd, gatewayRestartForceKillWindow) {
-			return nil
-		}
+	killErr := gatewayKillProcessGroup(cmd)
+	if killErr != nil && isCmdProcessAliveLocked(cmd) {
+		return fmt.Errorf("failed to force-stop existing gateway: %w", killErr)
+	}
+	if waitForGatewayProcessExit(cmd, gatewayRestartForceKillWindow) {
+		return nil
 	}
 
 	return fmt.Errorf("existing gateway did not exit before restart")
