@@ -2449,66 +2449,27 @@ func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
 			suffix := fmt.Sprintf("__key_%d", i)
 			expandedName := originalName + suffix
 
-			// Create a copy for the additional key
-			additionalEntry := &ModelConfig{
-				ModelName:           expandedName,
-				Provider:            m.Provider,
-				Model:               m.Model,
-				APIBase:             m.APIBase,
-				APIKeys:             SimpleSecureStrings(keys[i]),
-				Proxy:               m.Proxy,
-				AuthMethod:          m.AuthMethod,
-				ConnectMode:         m.ConnectMode,
-				Workspace:           m.Workspace,
-				RPM:                 m.RPM,
-				MaxTokensField:      m.MaxTokensField,
-				RequestTimeout:      m.RequestTimeout,
-				ProviderSort:        m.ProviderSort,
-				MaxTokens:           m.MaxTokens,
-				Temperature:         m.Temperature,
-				ContextWindow:       m.ContextWindow,
-				ThinkingLevel:       m.ThinkingLevel,
-				ToolSchemaTransform: m.ToolSchemaTransform,
-				Streaming:           m.Streaming,
-				ExtraBody:           m.ExtraBody,
-				CustomHeaders:       m.CustomHeaders,
-				UserAgent:           m.UserAgent,
-				SessionHeader:       m.SessionHeader,
-				isVirtual:           true,
-			}
-			expanded = append(expanded, additionalEntry)
+			// Clone all shared fields; then apply per-key overrides.
+			// Fields deliberately absent from the original literal are reset:
+			// virtual copies are never directly enabled and have no fallbacks.
+			additionalEntry := *m
+			additionalEntry.ModelName = expandedName
+			additionalEntry.APIKeys = SimpleSecureStrings(keys[i])
+			additionalEntry.isVirtual = true
+			additionalEntry.Enabled = false
+			additionalEntry.Fallbacks = nil
+			additionalEntry.generatedFallbacks = nil
+			expanded = append(expanded, &additionalEntry)
 			fallbackNames = append(fallbackNames, expandedName)
 		}
 
 		// Create the primary entry with fallbacks. It keeps the original
 		// APIKeys (APIKey() still returns the first one) so that SaveConfig
 		// persists every key, including enc:// and file:// references.
-		primaryEntry := &ModelConfig{
-			ModelName:           originalName,
-			Provider:            m.Provider,
-			Model:               m.Model,
-			APIBase:             m.APIBase,
-			Proxy:               m.Proxy,
-			AuthMethod:          m.AuthMethod,
-			ConnectMode:         m.ConnectMode,
-			Workspace:           m.Workspace,
-			RPM:                 m.RPM,
-			MaxTokensField:      m.MaxTokensField,
-			RequestTimeout:      m.RequestTimeout,
-			ProviderSort:        m.ProviderSort,
-			MaxTokens:           m.MaxTokens,
-			Temperature:         m.Temperature,
-			ContextWindow:       m.ContextWindow,
-			ThinkingLevel:       m.ThinkingLevel,
-			ToolSchemaTransform: m.ToolSchemaTransform,
-			Streaming:           m.Streaming,
-			ExtraBody:           m.ExtraBody,
-			CustomHeaders:       m.CustomHeaders,
-			UserAgent:           m.UserAgent,
-			SessionHeader:       m.SessionHeader,
-			APIKeys:             m.APIKeys,
-			Enabled:             m.Enabled,
-		}
+		primaryEntry := *m
+		primaryEntry.isVirtual = false
+		primaryEntry.generatedFallbacks = nil
+		primaryEntry.Fallbacks = nil
 
 		// Prepend new fallbacks to existing ones
 		if len(fallbackNames) > 0 {
@@ -2518,7 +2479,7 @@ func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
 			primaryEntry.Fallbacks = m.Fallbacks
 		}
 
-		expanded = append(expanded, primaryEntry)
+		expanded = append(expanded, &primaryEntry)
 	}
 
 	return expanded
