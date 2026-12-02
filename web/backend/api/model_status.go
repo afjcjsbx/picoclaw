@@ -14,25 +14,15 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/common"
 )
 
 const (
-	anthropicAPIVersion           = "2023-06-01"
-	modelProbeTimeout             = 800 * time.Millisecond
-	modelProbeSuccessBaseInterval = 2 * time.Second
-	modelProbeSuccessMaxInterval  = 60 * time.Second
-	modelProbeFailureBaseInterval = 1 * time.Second
-	modelProbeFailureMaxInterval  = 30 * time.Second
-	modelProbeBackoffMaxShift     = 8
-	modelProbeCacheMaxEntries     = 1024
-	modelProbeCacheEntryTTL       = 30 * time.Minute
-	modelProbeCacheTrimToEntries  = modelProbeCacheMaxEntries * 8 / 10
-	modelProbeTTLGCInterval       = 1 * time.Minute
+	anthropicAPIVersion = "2023-06-01"
+	modelProbeTimeout   = 800 * time.Millisecond
+	modelProbeCacheTTL  = 30 * time.Second
 )
 
 const (
@@ -55,35 +45,24 @@ var (
 	modelProbeState                = newModelProbeCacheState()
 )
 
-type modelProbeCacheState struct {
-	mu          sync.RWMutex
-	cache       map[string]*modelProbeCacheEntry
-	group       singleflight.Group
-	nextTTLGCAt time.Time
+type modelProbeCacheEntry struct {
+	ok      bool
+	expires time.Time
 }
 
-type modelProbeCacheEntry struct {
-	lastResult    bool
-	hasResult     bool
-	successStreak int
-	failureStreak int
-	nextProbeAt   time.Time
-	updatedAt     time.Time
+type modelProbeCacheState struct {
+	mu      sync.Mutex
+	entries map[string]modelProbeCacheEntry
 }
 
 func newModelProbeCacheState() *modelProbeCacheState {
-	return &modelProbeCacheState{cache: map[string]*modelProbeCacheEntry{}}
+	return &modelProbeCacheState{entries: map[string]modelProbeCacheEntry{}}
 }
 
 func resetModelProbeCache() {
-	modelProbeState.resetForTest()
-}
-
-func (s *modelProbeCacheState) resetForTest() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.cache = map[string]*modelProbeCacheEntry{}
-	s.nextTTLGCAt = time.Time{}
+	modelProbeState.mu.Lock()
+	modelProbeState.entries = map[string]modelProbeCacheEntry{}
+	modelProbeState.mu.Unlock()
 }
 
 func hasModelConfiguration(m *config.ModelConfig) bool {
@@ -205,32 +184,21 @@ func requiresRuntimeProbe(m *config.ModelConfig) bool {
 
 func probeLocalModelAvailability(m *config.ModelConfig) bool {
 	cacheKey := modelProbeCacheKey(m)
-	return modelProbeState.probe(cacheKey, func() bool {
-		return runLocalModelProbe(m)
-	})
-}
-
-func (s *modelProbeCacheState) probe(cacheKey string, probeFunc func() bool) bool {
 	now := modelProbeNowFunc()
-	if cachedResult, ok := s.getCachedResult(cacheKey, now); ok {
-		return cachedResult
+
+	modelProbeState.mu.Lock()
+	if e, ok := modelProbeState.entries[cacheKey]; ok && now.Before(e.expires) {
+		modelProbeState.mu.Unlock()
+		return e.ok
 	}
+	modelProbeState.mu.Unlock()
 
-	v, _, _ := s.group.Do(cacheKey, func() (any, error) {
-		now = modelProbeNowFunc()
-		if cachedResult, ok := s.getCachedResult(cacheKey, now); ok {
-			return cachedResult, nil
-		}
+	result := runLocalModelProbe(m)
 
-		result := probeFunc()
-		s.setCachedResult(cacheKey, result, now)
-		return result, nil
-	})
+	modelProbeState.mu.Lock()
+	modelProbeState.entries[cacheKey] = modelProbeCacheEntry{ok: result, expires: now.Add(modelProbeCacheTTL)}
+	modelProbeState.mu.Unlock()
 
-	result, ok := v.(bool)
-	if !ok {
-		return false
-	}
 	return result
 }
 
@@ -295,164 +263,6 @@ func modelProbeAPIKeyFingerprint(raw string) string {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(apiKey))
 	return strconv.FormatUint(h.Sum64(), 36)
-}
-
-func (s *modelProbeCacheState) getCachedResult(cacheKey string, now time.Time) (bool, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	entry, ok := s.cache[cacheKey]
-	if !ok || !entry.hasResult {
-		return false, false
-	}
-	if now.Before(entry.nextProbeAt) {
-		return entry.lastResult, true
-	}
-	return false, false
-}
-
-func (s *modelProbeCacheState) setCachedResult(cacheKey string, result bool, now time.Time) {
-	s.mu.Lock()
-
-	entry, ok := s.cache[cacheKey]
-	if !ok {
-		entry = &modelProbeCacheEntry{}
-		s.cache[cacheKey] = entry
-	}
-
-	entry.lastResult = result
-	entry.hasResult = true
-	entry.updatedAt = now
-
-	var delay time.Duration
-	if result {
-		entry.successStreak++
-		entry.failureStreak = 0
-		delay = modelProbeBackoffDelay(
-			modelProbeSuccessBaseInterval,
-			modelProbeSuccessMaxInterval,
-			entry.successStreak,
-		)
-	} else {
-		entry.failureStreak++
-		entry.successStreak = 0
-		delay = modelProbeBackoffDelay(
-			modelProbeFailureBaseInterval,
-			modelProbeFailureMaxInterval,
-			entry.failureStreak,
-		)
-	}
-
-	entry.nextProbeAt = now.Add(delay)
-
-	shouldRunTTLGC := modelProbeCacheEntryTTL > 0 && (s.nextTTLGCAt.IsZero() || !now.Before(s.nextTTLGCAt))
-	if shouldRunTTLGC {
-		s.nextTTLGCAt = now.Add(modelProbeTTLGCInterval)
-	}
-	shouldRunSizeGC := len(s.cache) > modelProbeCacheMaxEntries
-	s.mu.Unlock()
-
-	if shouldRunTTLGC || shouldRunSizeGC {
-		s.gc(now, shouldRunTTLGC)
-	}
-}
-
-func (s *modelProbeCacheState) gc(now time.Time, runTTL bool) {
-	type evictionCandidate struct {
-		key       string
-		updatedAt time.Time
-	}
-
-	var expireBefore time.Time
-	if runTTL && modelProbeCacheEntryTTL > 0 {
-		expireBefore = now.Add(-modelProbeCacheEntryTTL)
-	}
-
-	s.mu.RLock()
-	cacheLen := len(s.cache)
-	if cacheLen == 0 {
-		s.mu.RUnlock()
-		return
-	}
-
-	expiredKeys := make([]string, 0)
-	if !expireBefore.IsZero() {
-		expiredKeys = make([]string, 0, min(cacheLen/8+1, 64))
-		for key, entry := range s.cache {
-			if entry.updatedAt.Before(expireBefore) {
-				expiredKeys = append(expiredKeys, key)
-			}
-		}
-	}
-
-	effectiveLen := cacheLen - len(expiredKeys)
-	removeCount := max(effectiveLen-modelProbeCacheTrimToEntries, 0)
-
-	candidates := make([]evictionCandidate, 0)
-	if removeCount > 0 {
-		candidates = make([]evictionCandidate, 0, effectiveLen)
-		for key, entry := range s.cache {
-			if !expireBefore.IsZero() && entry.updatedAt.Before(expireBefore) {
-				continue
-			}
-			candidates = append(candidates, evictionCandidate{key: key, updatedAt: entry.updatedAt})
-		}
-	}
-	s.mu.RUnlock()
-
-	if len(expiredKeys) == 0 && len(candidates) == 0 {
-		return
-	}
-
-	toEvict := map[string]time.Time{}
-	for i := 0; i < removeCount && len(candidates) > 0; i++ {
-		oldest := 0
-		for j := 1; j < len(candidates); j++ {
-			if candidates[j].updatedAt.Before(candidates[oldest].updatedAt) {
-				oldest = j
-			}
-		}
-		victim := candidates[oldest]
-		toEvict[victim.key] = victim.updatedAt
-		candidates[oldest] = candidates[len(candidates)-1]
-		candidates = candidates[:len(candidates)-1]
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if !expireBefore.IsZero() {
-		for _, key := range expiredKeys {
-			entry, ok := s.cache[key]
-			if ok && entry.updatedAt.Before(expireBefore) {
-				delete(s.cache, key)
-			}
-		}
-	}
-
-	for key, victimUpdatedAt := range toEvict {
-		entry, ok := s.cache[key]
-		if ok && !entry.updatedAt.After(victimUpdatedAt) {
-			delete(s.cache, key)
-		}
-	}
-}
-
-func modelProbeBackoffDelay(base, maxDelay time.Duration, streak int) time.Duration {
-	if streak <= 0 {
-		streak = 1
-	}
-
-	shift := min(streak-1, modelProbeBackoffMaxShift)
-
-	delay := base * time.Duration(1<<shift)
-	if maxDelay > 0 && (delay > maxDelay || delay < 0) {
-		return maxDelay
-	}
-	if delay <= 0 {
-		return base
-	}
-	return delay
 }
 
 func modelProbeAPIBase(m *config.ModelConfig) string {
@@ -573,7 +383,7 @@ func probeOllamaModel(apiBase, modelID string) bool {
 			Model string `json:"model"`
 		} `json:"models"`
 	}
-	if err := getJSON(root+"/api/tags", &resp, ""); err != nil {
+	if err := getJSON(root+"/api/tags", &resp, nil); err != nil {
 		return false
 	}
 
@@ -590,13 +400,18 @@ func probeOpenAICompatibleModel(apiBase, modelID, apiKey string) bool {
 		return false
 	}
 
+	var headers map[string]string
+	if apiKey = strings.TrimSpace(apiKey); apiKey != "" {
+		headers = map[string]string{"Authorization": "Bearer " + apiKey}
+	}
+
 	var respEnvelope struct {
 		Data []struct {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
 	fetchURL := strings.TrimRight(strings.TrimSpace(apiBase), "/") + "/models"
-	if err := getJSON(fetchURL, &respEnvelope, apiKey); err == nil {
+	if err := getJSON(fetchURL, &respEnvelope, headers); err == nil {
 		for _, model := range respEnvelope.Data {
 			if strings.EqualFold(strings.TrimSpace(model.ID), modelID) {
 				return true
@@ -608,7 +423,7 @@ func probeOpenAICompatibleModel(apiBase, modelID, apiKey string) bool {
 	var respArray []struct {
 		ID string `json:"id"`
 	}
-	if err := getJSON(fetchURL, &respArray, apiKey); err != nil {
+	if err := getJSON(fetchURL, &respArray, headers); err != nil {
 		return false
 	}
 
@@ -635,7 +450,11 @@ func probeAnthropicModel(apiBase, modelID, apiKey string) bool {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	if err := getJSONAnthropic(base+"/models?limit=1000", &respEnvelope, apiKey); err != nil {
+	headers := map[string]string{
+		"X-Api-Key":         apiKey,
+		"Anthropic-Version": anthropicAPIVersion,
+	}
+	if err := getJSON(base+"/models?limit=1000", &respEnvelope, headers); err != nil {
 		return false
 	}
 
@@ -666,7 +485,7 @@ func probeGeminiModel(apiBase, modelID, apiKey string) bool {
 		} `json:"models"`
 	}
 	fetchURL := baseURL + "/models"
-	if err := getJSONGemini(fetchURL, &respEnvelope, apiKey); err == nil {
+	if err := getJSON(fetchURL, &respEnvelope, map[string]string{"X-Goog-Api-Key": apiKey}); err == nil {
 		for _, model := range respEnvelope.Models {
 			if strings.EqualFold(strings.TrimSpace(model.Name), modelID) ||
 				strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(model.Name, "models/")), modelID) {
@@ -678,7 +497,7 @@ func probeGeminiModel(apiBase, modelID, apiKey string) bool {
 
 	// Fallback: try with key as query parameter
 	fetchURL = baseURL + "/models?key=" + url.QueryEscape(apiKey)
-	if err := getJSONRaw(fetchURL, &respEnvelope); err == nil {
+	if err := getJSON(fetchURL, &respEnvelope, nil); err == nil {
 		for _, model := range respEnvelope.Models {
 			if strings.EqualFold(strings.TrimSpace(model.Name), modelID) ||
 				strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(model.Name, "models/")), modelID) {
@@ -691,7 +510,9 @@ func probeGeminiModel(apiBase, modelID, apiKey string) bool {
 	return false
 }
 
-func getJSONGemini(rawURL string, out any, apiKey string) error {
+// getJSON performs a GET request to rawURL, sets headers from the headers map,
+// and JSON-decodes a 200 response into out.
+func getJSON(rawURL string, out any, headers map[string]string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), modelProbeTimeout)
 	defer cancel()
 
@@ -699,83 +520,9 @@ func getJSONGemini(rawURL string, out any, apiKey string) error {
 	if err != nil {
 		return err
 	}
-	if apiKey = strings.TrimSpace(apiKey); apiKey != "" {
-		req.Header.Set("X-Goog-Api-Key", apiKey)
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
-
-	client := &http.Client{}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status %d", resp.StatusCode)
-	}
-
-	return json.NewDecoder(resp.Body).Decode(out)
-}
-
-func getJSONRaw(rawURL string, out any) error {
-	ctx, cancel := context.WithTimeout(context.Background(), modelProbeTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return err
-	}
-
-	client := &http.Client{}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status %d", resp.StatusCode)
-	}
-
-	return json.NewDecoder(resp.Body).Decode(out)
-}
-
-func getJSON(rawURL string, out any, apiKey string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), modelProbeTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return err
-	}
-	if apiKey = strings.TrimSpace(apiKey); apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-
-	client := &http.Client{}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status %d", resp.StatusCode)
-	}
-
-	return json.NewDecoder(resp.Body).Decode(out)
-}
-
-func getJSONAnthropic(rawURL string, out any, apiKey string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), modelProbeTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("X-Api-Key", apiKey)
-	req.Header.Set("Anthropic-Version", anthropicAPIVersion)
 
 	client := &http.Client{}
 	resp, err := client.Do(req)
