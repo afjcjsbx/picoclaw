@@ -260,7 +260,9 @@ func (c *BaseChannel) IsAllowedSender(sender bus.SenderInfo) bool {
 	return false
 }
 
-func (c *BaseChannel) HandleMessageWithContext(
+// HandleInboundContext publishes a normalized inbound message using only the
+// structured context.
+func (c *BaseChannel) HandleInboundContext(
 	ctx context.Context,
 	deliveryChatID, content string,
 	media []string,
@@ -355,18 +357,6 @@ func (c *BaseChannel) HandleMessageWithContext(
 	return nil
 }
 
-// HandleInboundContext publishes a normalized inbound message using only the
-// structured context.
-func (c *BaseChannel) HandleInboundContext(
-	ctx context.Context,
-	deliveryChatID, content string,
-	media []string,
-	inboundCtx bus.InboundContext,
-	senderOpts ...bus.SenderInfo,
-) error {
-	return c.HandleMessageWithContext(ctx, deliveryChatID, content, media, inboundCtx, senderOpts...)
-}
-
 func (c *BaseChannel) SetRunning(running bool) {
 	c.running.Store(running)
 }
@@ -380,11 +370,6 @@ func (c *BaseChannel) GetMediaStore() media.MediaStore { return c.mediaStore }
 // SetPlaceholderRecorder injects a PlaceholderRecorder into the channel.
 func (c *BaseChannel) SetPlaceholderRecorder(r PlaceholderRecorder) {
 	c.placeholderRecorder = r
-}
-
-// GetPlaceholderRecorder returns the injected PlaceholderRecorder (may be nil).
-func (c *BaseChannel) GetPlaceholderRecorder() PlaceholderRecorder {
-	return c.placeholderRecorder
 }
 
 // SetOwner injects the concrete channel that embeds this BaseChannel.
