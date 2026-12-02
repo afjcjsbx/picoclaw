@@ -14,16 +14,13 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
+	"github.com/sipeed/picoclaw/pkg/channels/tablemd"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
 // statusCodeRe extracts HTTP status codes from error messages like "401 Unauthorized".
 var statusCodeRe = regexp.MustCompile(`\b([45]\d{2})\b`)
-
-// markdownTableRe matches a markdown table block (header + separator + rows).
-// It captures the entire table including all rows.
-var markdownTableRe = regexp.MustCompile(`(?m)^(\|[^\n]+\|)\n(\|[-:\|\s]+\|)\n((?:\|[^\n]+\|\n?)+)`)
 
 // teamsMessageSender abstracts the Teams client for testability.
 type teamsMessageSender interface {
@@ -225,18 +222,18 @@ func (c *TeamsWebhookChannel) buildAdaptiveCard(
 	// Split content into text segments and tables
 	// TextBlocks support: bold, italic, bullet/numbered lists, links
 	// TextBlocks do NOT support: headers, tables, images
-	segments := splitContentWithTables(content)
+	segments := tablemd.SplitContentWithTables(content)
 
 	for _, seg := range segments {
-		if seg.isTable {
+		if seg.IsTable {
 			// Convert markdown table to Adaptive Card Table element
-			tableElement, err := parseMarkdownTable(seg.content)
+			tableElement, err := parseMarkdownTable(seg.Content)
 			if err != nil {
 				// Fallback: render as preformatted text if parsing fails
 				logger.WarnCF("teams_webhook", "Failed to parse markdown table, using fallback", map[string]any{
 					"error": err.Error(),
 				})
-				block := adaptivecard.NewTextBlock("```\n"+seg.content+"\n```", true)
+				block := adaptivecard.NewTextBlock("```\n"+seg.Content+"\n```", true)
 				block.Wrap = true
 				if err := card.AddElement(false, block); err != nil {
 					return card, err
@@ -248,7 +245,7 @@ func (c *TeamsWebhookChannel) buildAdaptiveCard(
 			}
 		} else {
 			// Regular text content
-			text := strings.TrimSpace(seg.content)
+			text := strings.TrimSpace(seg.Content)
 			if text == "" {
 				continue
 			}
@@ -261,50 +258,6 @@ func (c *TeamsWebhookChannel) buildAdaptiveCard(
 	}
 
 	return card, nil
-}
-
-// contentSegment represents either a text block or a table in the message content.
-type contentSegment struct {
-	content string
-	isTable bool
-}
-
-// splitContentWithTables splits content into alternating text and table segments.
-func splitContentWithTables(content string) []contentSegment {
-	var segments []contentSegment
-
-	matches := markdownTableRe.FindAllStringSubmatchIndex(content, -1)
-	if len(matches) == 0 {
-		// No tables found, return entire content as text
-		return []contentSegment{{content: content, isTable: false}}
-	}
-
-	lastEnd := 0
-	for _, match := range matches {
-		// Text before this table
-		if match[0] > lastEnd {
-			segments = append(segments, contentSegment{
-				content: content[lastEnd:match[0]],
-				isTable: false,
-			})
-		}
-		// The table itself
-		segments = append(segments, contentSegment{
-			content: content[match[0]:match[1]],
-			isTable: true,
-		})
-		lastEnd = match[1]
-	}
-
-	// Text after the last table
-	if lastEnd < len(content) {
-		segments = append(segments, contentSegment{
-			content: content[lastEnd:],
-			isTable: false,
-		})
-	}
-
-	return segments
 }
 
 // parseMarkdownTable converts a markdown table string to an Adaptive Card Table element.
@@ -321,11 +274,11 @@ func parseMarkdownTable(tableStr string) (adaptivecard.Element, error) {
 	var allRows [][]adaptivecard.TableCell
 	for i, line := range lines {
 		// Skip separator row (contains only |, -, :, and spaces)
-		if i == 1 && isSeparatorRow(line) {
+		if i == 1 && tablemd.IsSeparatorRow(line) {
 			continue
 		}
 
-		cells := parseTableRow(line)
+		cells := tablemd.ParseTableRow(line)
 		if len(cells) == 0 {
 			continue
 		}
@@ -393,33 +346,4 @@ func calculateColumnWidths(maxLengths []int) []adaptivecard.Column {
 	}
 
 	return columns
-}
-
-// isSeparatorRow checks if a line is a markdown table separator (e.g., |---|---|).
-func isSeparatorRow(line string) bool {
-	// Remove pipes and spaces, check if only dashes and colons remain
-	cleaned := strings.ReplaceAll(line, "|", "")
-	cleaned = strings.ReplaceAll(cleaned, " ", "")
-	cleaned = strings.ReplaceAll(cleaned, "-", "")
-	cleaned = strings.ReplaceAll(cleaned, ":", "")
-	return cleaned == ""
-}
-
-// parseTableRow extracts cell values from a markdown table row.
-func parseTableRow(line string) []string {
-	// Trim leading/trailing pipes and split by |
-	line = strings.TrimSpace(line)
-	line = strings.TrimPrefix(line, "|")
-	line = strings.TrimSuffix(line, "|")
-
-	if line == "" {
-		return nil
-	}
-
-	parts := strings.Split(line, "|")
-	var cells []string
-	for _, p := range parts {
-		cells = append(cells, strings.TrimSpace(p))
-	}
-	return cells
 }
