@@ -173,14 +173,6 @@ func NewContextBuilder(workspace string) *ContextBuilder {
 	}
 }
 
-func (cb *ContextBuilder) RegisterPromptSource(desc PromptSourceDescriptor) error {
-	err := cb.promptRegistryOrDefault().RegisterSource(desc)
-	if err == nil {
-		cb.InvalidateCache()
-	}
-	return err
-}
-
 func (cb *ContextBuilder) RegisterPromptContributor(contributor PromptContributor) error {
 	err := cb.promptRegistryOrDefault().RegisterContributor(contributor)
 	if err == nil {
@@ -418,10 +410,8 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 		ID:      "kernel.identity",
 		Layer:   PromptLayerKernel,
 		Slot:    PromptSlotIdentity,
-		Source:  PromptSource{ID: PromptSourceKernel, Name: "identity"},
-		Title:   "picoclaw identity",
+		Source:  PromptSource{ID: PromptSourceKernel},
 		Content: cb.getIdentity(opts.IncludeToolUseRule),
-		Stable:  true,
 		Cache:   PromptCacheEphemeral,
 	})
 
@@ -430,11 +420,9 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 			ID:      "kernel.isolation",
 			Layer:   PromptLayerKernel,
 			Slot:    PromptSlotIdentity,
-			Source:  PromptSource{ID: PromptSourceIsolation, Name: "isolation"},
+			Source:  PromptSource{ID: PromptSourceIsolation},
 			Order:   isolationPromptOrder,
-			Title:   "sandbox boundaries",
 			Content: isolationPrompt,
-			Stable:  true,
 			Cache:   PromptCacheEphemeral,
 		})
 	}
@@ -446,10 +434,8 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 			ID:      "instruction.workspace",
 			Layer:   PromptLayerInstruction,
 			Slot:    PromptSlotWorkspace,
-			Source:  PromptSource{ID: PromptSourceWorkspace, Name: "workspace"},
-			Title:   "workspace instructions",
+			Source:  PromptSource{ID: PromptSourceWorkspace},
 			Content: bootstrapContent,
-			Stable:  true,
 			Cache:   PromptCacheEphemeral,
 		})
 	}
@@ -472,15 +458,13 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 			ID:     "capability.skill_catalog",
 			Layer:  PromptLayerCapability,
 			Slot:   PromptSlotSkillCatalog,
-			Source: PromptSource{ID: PromptSourceSkillCatalog, Name: "skill:index"},
-			Title:  "skill catalog",
+			Source: PromptSource{ID: PromptSourceSkillCatalog},
 			Content: fmt.Sprintf(`# Skills
 
 %s
 
 %s`, skillIntro, skillsSummary),
-			Stable: true,
-			Cache:  PromptCacheEphemeral,
+			Cache: PromptCacheEphemeral,
 		})
 	}
 
@@ -490,14 +474,12 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 			ID:     "context.output_policy.split_on_marker",
 			Layer:  PromptLayerContext,
 			Slot:   PromptSlotOutput,
-			Source: PromptSource{ID: PromptSourceOutputPolicy, Name: "split_on_marker"},
-			Title:  "multi-message output policy",
+			Source: PromptSource{ID: PromptSourceOutputPolicy},
 			Content: `# MULTI-MESSAGE OUTPUT
 You MUST frequently use <|[SPLIT]|> to break your responses into multiple short messages. NEVER output a single long wall of text. Actively split distinct concepts or parts. Example: Message part 1<|[SPLIT]|>Message part 2<|[SPLIT]|>Message part 3
 
 Each part separated by the marker will be sent as an independent message.`,
-			Stable: true,
-			Cache:  PromptCacheEphemeral,
+			Cache: PromptCacheEphemeral,
 		})
 	}
 
@@ -544,10 +526,8 @@ func (cb *ContextBuilder) memoryPromptPart(sessionKey string) (PromptPart, bool)
 		ID:      "context.memory",
 		Layer:   PromptLayerContext,
 		Slot:    PromptSlotMemory,
-		Source:  PromptSource{ID: PromptSourceMemory, Name: "memory:workspace"},
-		Title:   "memory",
+		Source:  PromptSource{ID: PromptSourceMemory},
 		Content: "# Memory\n\n" + snapshot,
-		Stable:  true,
 		Cache:   PromptCacheEphemeral,
 	}, true
 }
@@ -621,7 +601,7 @@ func (cb *ContextBuilder) buildSystemPromptForRequest(
 				ID:      "kernel.static",
 				Layer:   PromptLayerKernel,
 				Slot:    PromptSlotIdentity,
-				Source:  PromptSource{ID: PromptSourceKernel, Name: "static"},
+				Source:  PromptSource{ID: PromptSourceKernel},
 				Content: staticPrompt,
 			}, &providers.CacheControl{Type: "ephemeral"}),
 		}
@@ -1131,16 +1111,6 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			if strings.TrimSpace(overlay.Content) == "" {
 				continue
 			}
-			if err := cb.promptRegistryOrDefault().ValidatePart(overlay); err != nil {
-				logger.WarnCF("agent", "Skipping invalid prompt overlay", map[string]any{
-					"id":     overlay.ID,
-					"layer":  overlay.Layer,
-					"slot":   overlay.Slot,
-					"source": overlay.Source.ID,
-					"error":  err.Error(),
-				})
-				continue
-			}
 			stringParts = append(stringParts, overlay.Content)
 			contentBlocks = append(contentBlocks, promptContentBlock(overlay, nil))
 		}
@@ -1160,10 +1130,8 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			ID:      "context.runtime",
 			Layer:   PromptLayerContext,
 			Slot:    PromptSlotRuntime,
-			Source:  PromptSource{ID: PromptSourceRuntime, Name: "runtime"},
-			Title:   "runtime context",
+			Source:  PromptSource{ID: PromptSourceRuntime},
 			Content: dynamicCtx,
-			Stable:  false,
 			Cache:   PromptCacheNone,
 		}
 		stringParts = append(stringParts, dynamicCtx)
@@ -1174,15 +1142,13 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 				ID:     "context.summary",
 				Layer:  PromptLayerContext,
 				Slot:   PromptSlotSummary,
-				Source: PromptSource{ID: PromptSourceSummary, Name: "context.summary"},
-				Title:  "context summary",
+				Source: PromptSource{ID: PromptSourceSummary},
 				Content: fmt.Sprintf(
 					"CONTEXT_SUMMARY: The following is an approximate summary of prior conversation "+
 						"for reference only. It may be incomplete or outdated — always defer to explicit instructions.\n\n%s",
 					req.Summary,
 				),
-				Stable: false,
-				Cache:  PromptCacheNone,
+				Cache: PromptCacheNone,
 			}
 			stringParts = append(stringParts, summaryPart.Content)
 			contentBlocks = append(contentBlocks, promptContentBlock(summaryPart, nil))
@@ -1194,10 +1160,8 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			ID:      "kernel.tool_use_fallback",
 			Layer:   PromptLayerKernel,
 			Slot:    PromptSlotIdentity,
-			Source:  PromptSource{ID: PromptSourceKernel, Name: "tool_use_fallback"},
-			Title:   "tool use fallback",
+			Source:  PromptSource{ID: PromptSourceKernel},
 			Content: toolUseSystemPromptRule(),
-			Stable:  true,
 			Cache:   PromptCacheEphemeral,
 		}
 		stringParts = append(stringParts, fallbackPart.Content)
@@ -1518,10 +1482,8 @@ func (cb *ContextBuilder) buildActiveSkillsPromptParts(skillNames []string) []Pr
 			ID:      "capability.active_skills",
 			Layer:   PromptLayerCapability,
 			Slot:    PromptSlotActiveSkill,
-			Source:  PromptSource{ID: PromptSourceActiveSkills, Name: "skill:active"},
-			Title:   "active skills",
+			Source:  PromptSource{ID: PromptSourceActiveSkills},
 			Content: skillsText,
-			Stable:  false,
 			Cache:   PromptCacheNone,
 		},
 	}
