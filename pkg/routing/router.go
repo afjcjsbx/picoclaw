@@ -42,7 +42,7 @@ type RouterConfig struct {
 // It is safe for concurrent use from multiple goroutines.
 type Router struct {
 	cfg        RouterConfig
-	classifier Classifier
+	classifier *RuleClassifier
 }
 
 // New creates a Router with the given config and the default RuleClassifier.
@@ -63,45 +63,10 @@ func New(cfg RouterConfig) *Router {
 	}
 }
 
-// newWithClassifier creates a Router with a custom Classifier.
-// Intended for unit tests that need to inject a deterministic scorer.
-func newWithClassifier(cfg RouterConfig, c Classifier) *Router {
-	if cfg.Threshold <= 0 {
-		cfg.Threshold = defaultThreshold
-	}
-	return &Router{cfg: cfg, classifier: c}
-}
-
-// SelectModel returns the model to use for this conversation turn along with
-// the computed complexity score (for logging and debugging).
-//
-//   - If score < cfg.Threshold: returns (cfg.LightModel, true, score)
-//   - Otherwise:               returns (primaryModel, false, score)
-//
-// The caller is responsible for resolving the returned model name into
-// provider candidates (see AgentInstance.LightCandidates).
-func (r *Router) SelectModel(
-	msg string,
-	history []providers.Message,
-	primaryModel string,
-) (model string, usedLight bool, score float64) {
-	return r.SelectModelWithMedia(msg, history, primaryModel, false)
-}
-
-// SelectModelWithMedia is SelectModel plus an explicit signal that the current
-// turn carries real media (providers.Message.Media / turnState.media).
-//
-// The text-only detection in ExtractFeatures cannot see media delivered as a
-// structured field, so it would score an image-only turn as trivial and select
-// the light model up front. hasMedia makes the tier decision itself correct: it
-// is treated as a hard gate, so the primary model is selected and the reported
-// score reflects it, matching the documented "attachments force the heavy
-// model" behavior.
-//
-// This is not the only guard: before the LLM call the agent pipeline
-// (routeMediaTurn) can still switch an already-selected light model to the
-// primary or image model. That switch is a later safety net that also covers
-// configured image models; it does not replace selecting the right tier here.
+// SelectModelWithMedia selects the model for a conversation turn.
+// Set hasMedia=true when the turn carries real media (image, audio) delivered
+// as a structured field rather than inline text; that acts as a hard gate to
+// the primary model even when the text message is empty or trivial.
 func (r *Router) SelectModelWithMedia(
 	msg string,
 	history []providers.Message,

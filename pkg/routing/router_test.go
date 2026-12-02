@@ -367,7 +367,7 @@ func TestRouter_EscalationOverrides(t *testing.T) {
 func TestRouter_SelectModel_SimpleMessageUsesLight(t *testing.T) {
 	r := New(RouterConfig{LightModel: "gemini-flash", Threshold: 0.35})
 	msg := "hi"
-	model, usedLight, _ := r.SelectModel(msg, nil, "claude-sonnet-4-6")
+	model, usedLight, _ := r.SelectModelWithMedia(msg, nil, "claude-sonnet-4-6", false)
 	if !usedLight {
 		t.Error("simple message: expected light model to be selected")
 	}
@@ -379,7 +379,7 @@ func TestRouter_SelectModel_SimpleMessageUsesLight(t *testing.T) {
 func TestRouter_SelectModel_CodeBlockUsesPrimary(t *testing.T) {
 	r := New(RouterConfig{LightModel: "gemini-flash", Threshold: 0.35})
 	msg := "```go\nfmt.Println(\"hello\")\n```"
-	model, usedLight, _ := r.SelectModel(msg, nil, "claude-sonnet-4-6")
+	model, usedLight, _ := r.SelectModelWithMedia(msg, nil, "claude-sonnet-4-6", false)
 	if usedLight {
 		t.Error("code block: expected primary model to be selected")
 	}
@@ -391,7 +391,7 @@ func TestRouter_SelectModel_CodeBlockUsesPrimary(t *testing.T) {
 func TestRouter_SelectModel_AttachmentUsesPrimary(t *testing.T) {
 	r := New(RouterConfig{LightModel: "gemini-flash", Threshold: 0.35})
 	msg := "can you analyze this? data:image/png;base64,abc123"
-	model, usedLight, _ := r.SelectModel(msg, nil, "claude-sonnet-4-6")
+	model, usedLight, _ := r.SelectModelWithMedia(msg, nil, "claude-sonnet-4-6", false)
 	if usedLight {
 		t.Error("attachment: expected primary model to be selected")
 	}
@@ -418,7 +418,7 @@ func TestRouter_SelectModelWithMedia_EmptyTextWithRealMediaUsesPrimary(t *testin
 
 func TestRouter_SelectModel_EmptyTextWithoutMediaStaysLight(t *testing.T) {
 	r := New(RouterConfig{LightModel: "gemini-flash", Threshold: 0.35})
-	model, usedLight, _ := r.SelectModel("", nil, "claude-sonnet-4-6")
+	model, usedLight, _ := r.SelectModelWithMedia("", nil, "claude-sonnet-4-6", false)
 	if !usedLight {
 		t.Error("no media, empty text: expected light model to be selected")
 	}
@@ -431,7 +431,7 @@ func TestRouter_SelectModel_LongMessageUsesPrimary(t *testing.T) {
 	r := New(RouterConfig{LightModel: "gemini-flash", Threshold: 0.35})
 	// >200 token estimate: 210 * 3 = 630 chars
 	msg := strings.Repeat("word ", 210)
-	model, usedLight, _ := r.SelectModel(msg, nil, "claude-sonnet-4-6")
+	model, usedLight, _ := r.SelectModelWithMedia(msg, nil, "claude-sonnet-4-6", false)
 	if usedLight {
 		t.Error("long message: expected primary model to be selected")
 	}
@@ -449,7 +449,7 @@ func TestRouter_SelectModel_DeepToolChainUsesLight(t *testing.T) {
 		{Role: "assistant", ToolCalls: []providers.ToolCall{{Name: "exec"}, {Name: "search"}}},
 	}
 	msg := "ok"
-	_, usedLight, _ := r.SelectModel(msg, history, "claude-sonnet-4-6")
+	_, usedLight, _ := r.SelectModelWithMedia(msg, history, "claude-sonnet-4-6", false)
 	if !usedLight {
 		t.Error("short message + moderate tool calls: expected light model (score 0.20 < 0.35)")
 	}
@@ -465,7 +465,7 @@ func TestRouter_SelectModel_ToolChainPlusMediumUsesHeavy(t *testing.T) {
 	}
 	// ~55 tokens * 3 = 165 chars
 	msg := strings.Repeat("word ", 55)
-	_, usedLight, _ := r.SelectModel(msg, history, "claude-sonnet-4-6")
+	_, usedLight, _ := r.SelectModelWithMedia(msg, history, "claude-sonnet-4-6", false)
 	if usedLight {
 		t.Error("tool chain + medium message: expected primary model (score >= 0.35)")
 	}
@@ -475,7 +475,7 @@ func TestRouter_SelectModel_CustomThreshold(t *testing.T) {
 	// Very low threshold: even a short message triggers heavy model
 	r := New(RouterConfig{LightModel: "gemini-flash", Threshold: 0.05})
 	msg := strings.Repeat("word ", 55) // medium message → 0.15 >= 0.05
-	_, usedLight, _ := r.SelectModel(msg, nil, "claude-sonnet-4-6")
+	_, usedLight, _ := r.SelectModelWithMedia(msg, nil, "claude-sonnet-4-6", false)
 	if usedLight {
 		t.Error("low threshold: medium message should use primary model")
 	}
@@ -485,7 +485,7 @@ func TestRouter_SelectModel_HighThreshold(t *testing.T) {
 	// Very high threshold: even code blocks route to light
 	r := New(RouterConfig{LightModel: "gemini-flash", Threshold: 0.99})
 	msg := "```go\nfmt.Println()\n```"
-	_, usedLight, _ := r.SelectModel(msg, nil, "claude-sonnet-4-6")
+	_, usedLight, _ := r.SelectModelWithMedia(msg, nil, "claude-sonnet-4-6", false)
 	if !usedLight {
 		t.Error("very high threshold: code block (0.40) should route to light model")
 	}
@@ -495,56 +495,5 @@ func TestRouter_LightModel(t *testing.T) {
 	r := New(RouterConfig{LightModel: "my-fast-model", Threshold: 0.35})
 	if r.LightModel() != "my-fast-model" {
 		t.Errorf("LightModel: got %q, want %q", r.LightModel(), "my-fast-model")
-	}
-}
-
-// ── newWithClassifier (internal testing hook) ─────────────────────────────────
-
-type fixedScoreClassifier struct{ score float64 }
-
-func (f *fixedScoreClassifier) Score(_ Features) float64 { return f.score }
-
-func TestRouter_CustomClassifier_LowScore_SelectsLight(t *testing.T) {
-	r := newWithClassifier(
-		RouterConfig{LightModel: "light", Threshold: 0.5},
-		&fixedScoreClassifier{score: 0.2},
-	)
-	_, usedLight, _ := r.SelectModel("anything", nil, "heavy")
-	if !usedLight {
-		t.Error("low score with custom classifier: expected light model")
-	}
-}
-
-func TestRouter_CustomClassifier_HighScore_SelectsPrimary(t *testing.T) {
-	r := newWithClassifier(
-		RouterConfig{LightModel: "light", Threshold: 0.5},
-		&fixedScoreClassifier{score: 0.8},
-	)
-	_, usedLight, _ := r.SelectModel("anything", nil, "heavy")
-	if usedLight {
-		t.Error("high score with custom classifier: expected primary model")
-	}
-}
-
-func TestRouter_CustomClassifier_ExactThreshold_SelectsPrimary(t *testing.T) {
-	// score == threshold → primary (uses >= comparison)
-	r := newWithClassifier(
-		RouterConfig{LightModel: "light", Threshold: 0.5},
-		&fixedScoreClassifier{score: 0.5},
-	)
-	_, usedLight, _ := r.SelectModel("anything", nil, "heavy")
-	if usedLight {
-		t.Error("score == threshold: expected primary model (>= threshold → primary)")
-	}
-}
-
-func TestRouter_SelectModel_ReturnsScore(t *testing.T) {
-	r := newWithClassifier(
-		RouterConfig{LightModel: "light", Threshold: 0.5},
-		&fixedScoreClassifier{score: 0.42},
-	)
-	_, _, score := r.SelectModel("anything", nil, "heavy")
-	if score != 0.42 {
-		t.Errorf("score: got %f, want 0.42", score)
 	}
 }
