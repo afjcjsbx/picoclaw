@@ -1038,8 +1038,3 @@ func (c *DiscordChannel) playTTS(ctx context.Context, vc *discordgo.VoiceConnect
 		prefetch = nextPrefetch
 	}
 }
-
-// VoiceCapabilities returns the voice capabilities of the channel.
-func (c *DiscordChannel) VoiceCapabilities() channels.VoiceCapabilities {
-	return channels.VoiceCapabilities{ASR: true, TTS: true}
-}

@@ -289,7 +289,3 @@ func (c *VKChannel) processAttachments(attachments []object.MessagesMessageAttac
 
 	return strings.Join(parts, " ")
 }
-
-func (c *VKChannel) VoiceCapabilities() channels.VoiceCapabilities {
-	return channels.VoiceCapabilities{ASR: true, TTS: true}
-}
