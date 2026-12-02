@@ -16,16 +16,9 @@ Skills are discovered one level deep: each direct subdirectory of a skills root 
 | 1 | Plugin-provided skills (see [Plugins](plugins.md)) | `plugin` |
 | 2 | `~/.picoclaw/workspace/skills` (or your configured workspace) | `workspace` |
 | 3 | `~/.picoclaw/skills` | `global` |
-| 4 | Builtin skills embedded at build time (`picoclaw skills list-builtin`) | `builtin` |
+| 4 | Builtin skills embedded at build time | `builtin` |
 
 Plugin-provided skills appear on the Web UI **Skills** page with the `Plugin` origin once both `plugins.enabled` and the plugin entry's `enabled` are true. They are read-only there because they live inside the plugin package; change the plugin entry or its `skill_names` filter to control them.
-
-Copy builtin skills into your workspace to customize them:
-
-```bash
-picoclaw skills list-builtin
-picoclaw skills install-builtin
-```
 
 A skill folder that fails validation is skipped, and the Gateway emits a warning in its logs (for example `invalid skill from workspace ...`) — check the [logs](../operations/debug.md) when a skill does not appear.
 
@@ -109,7 +102,7 @@ This means two things for authors:
 Two ready-to-read examples ship in the repository:
 
 - [`examples/plugins/demo-plugin/skills/greet/SKILL.md`](https://github.com/afjcjsbx/picoclaw/blob/main/examples/plugins/demo-plugin/skills/greet/SKILL.md) — minimal skill with a `references/` file.
-- The builtin `skill-creator` skill (`picoclaw skills list-builtin`) — a detailed authoring process you can ask the agent to use directly.
+- The builtin `skill-creator` skill — a detailed authoring process you can ask the agent to use directly.
 
 ## Sharing Skills
 

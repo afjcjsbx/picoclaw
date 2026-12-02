@@ -461,8 +461,6 @@ Skills 工具配置通过 ClawHub 等注册表进行技能发现和安装。
 | 配置项                     | 类型 | 默认值 | 描述                     |
 |----------------------------|------|--------|--------------------------|
 | `max_concurrent_searches`  | int  | 2      | 最大并发技能搜索请求数   |
-| `search_cache.max_size`    | int  | 50     | 最大缓存搜索结果数       |
-| `search_cache.ttl_seconds` | int  | 300    | 缓存 TTL（秒）           |
 
 ### 配置示例
 
@@ -481,11 +479,7 @@ Skills 工具配置通过 ClawHub 等注册表进行技能发现和安装。
         "proxy": "",
         "token": ""
       },
-      "max_concurrent_searches": 2,
-      "search_cache": {
-        "max_size": 50,
-        "ttl_seconds": 300
-      }
+      "max_concurrent_searches": 2
     }
   }
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
+	"github.com/sipeed/picoclaw/pkg/channels/tablemd"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
@@ -201,21 +202,21 @@ func (c *SlackWebhookChannel) buildPayload(msg bus.OutboundMessage, target confi
 func (c *SlackWebhookChannel) buildBlocks(content string) []map[string]any {
 	var blocks []map[string]any
 
-	segments := splitContentWithTables(content)
+	segments := tablemd.SplitContentWithTables(content)
 
 	for _, seg := range segments {
-		if seg.isTable {
-			tableText := renderTable(seg.content)
-			for _, chunk := range splitText(tableText, maxTextBlockLength) {
+		if seg.IsTable {
+			tableText := renderTable(seg.Content)
+			for _, chunk := range channels.SplitMessage(tableText, maxTextBlockLength) {
 				blocks = append(blocks, c.textSection(chunk))
 			}
 		} else {
-			text := strings.TrimSpace(seg.content)
+			text := strings.TrimSpace(seg.Content)
 			if text == "" {
 				continue
 			}
 			converted := convertMarkdownToMrkdwn(text)
-			for _, chunk := range splitText(converted, maxTextBlockLength) {
+			for _, chunk := range channels.SplitMessage(converted, maxTextBlockLength) {
 				blocks = append(blocks, c.textSection(chunk))
 			}
 		}
@@ -236,87 +237,4 @@ func (c *SlackWebhookChannel) textSection(text string) map[string]any {
 			"text": text,
 		},
 	}
-}
-
-func splitText(text string, maxLen int) []string {
-	runes := []rune(text)
-	if len(runes) <= maxLen {
-		return []string{text}
-	}
-
-	const fencePrefix = "```\n"
-	const fenceSuffix = "\n```"
-	fencePrefixLen := len([]rune(fencePrefix))
-	fenceSuffixLen := len([]rune(fenceSuffix))
-
-	var chunks []string
-	inFence := false
-
-	for len(runes) > 0 {
-		// Calculate content budget reserving space for fence markers
-		prefixLen := 0
-		if inFence {
-			prefixLen = fencePrefixLen
-		}
-		contentBudget := maxLen - prefixLen - fenceSuffixLen
-		if contentBudget <= 0 {
-			contentBudget = maxLen
-		}
-
-		splitAt := len(runes)
-		if splitAt > contentBudget {
-			splitAt = findSplitPoint(runes, contentBudget)
-			if splitAt <= 0 || splitAt > contentBudget {
-				splitAt = contentBudget
-			}
-		}
-
-		chunkBody := string(runes[:splitAt])
-		chunkEndsInFence := endsInsideFence(chunkBody, inFence)
-		chunk := wrapFenceChunk(chunkBody, inFence, chunkEndsInFence)
-
-		chunks = append(chunks, chunk)
-		inFence = chunkEndsInFence
-		runes = runes[splitAt:]
-	}
-
-	return chunks
-}
-
-func wrapFenceChunk(text string, wasInFence bool, endsInFence bool) string {
-	if wasInFence && !strings.HasPrefix(strings.TrimSpace(text), "```") {
-		text = "```\n" + text
-	}
-	if endsInFence {
-		text = strings.TrimSuffix(text, "\n") + "\n```"
-	}
-	return text
-}
-
-func findSplitPoint(runes []rune, maxLen int) int {
-	if len(runes) <= maxLen {
-		return len(runes)
-	}
-	window := string(runes[:maxLen])
-
-	// Try splitting on newline
-	if idx := strings.LastIndex(window, "\n"); idx > 0 {
-		return len([]rune(window[:idx])) + 1
-	}
-
-	// Try splitting on space
-	if idx := strings.LastIndex(window, " "); idx > 0 {
-		return len([]rune(window[:idx])) + 1
-	}
-
-	// Try to split before a fence marker
-	if idx := strings.LastIndex(window, "```"); idx > 0 {
-		return len([]rune(window[:idx]))
-	}
-
-	return maxLen
-}
-
-func endsInsideFence(text string, wasInFence bool) bool {
-	return wasInFence != (strings.Count(text, "```")%2 == 1)
 }

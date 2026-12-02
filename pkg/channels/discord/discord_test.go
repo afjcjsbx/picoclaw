@@ -283,7 +283,6 @@ func TestSend_NonToolFeedbackDeletesTrackedProgressMessage(t *testing.T) {
 		BaseChannel: channels.NewBaseChannel("discord", nil, bus.NewMessageBus(), nil),
 		session:     session,
 		ctx:         context.Background(),
-		typingStop:  make(map[string]chan struct{}),
 		voiceSSRC:   make(map[string]map[uint32]string),
 	}
 	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
@@ -428,7 +427,6 @@ func TestSend_NonToolFeedbackFinalizerStillStartsTTS(t *testing.T) {
 		BaseChannel: channels.NewBaseChannel("discord", nil, bus.NewMessageBus(), nil),
 		session:     session,
 		ctx:         context.Background(),
-		typingStop:  make(map[string]chan struct{}),
 		voiceSSRC:   make(map[string]map[uint32]string),
 		tts:         tts.TTSProvider(stubTTSProvider{}),
 	}

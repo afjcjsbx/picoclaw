@@ -72,7 +72,7 @@ func TestProviderToSeahorseMessage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := providerToSeahorseMessage(tt.input)
+			result := providerToSeahorseMessageWithProvider(nil, tt.input)
 			if result.Role != tt.wantRole {
 				t.Errorf("Role = %q, want %q", result.Role, tt.wantRole)
 			}
@@ -98,7 +98,7 @@ func TestProviderToSeahorseMessageWithToolCalls(t *testing.T) {
 		},
 	}
 
-	result := providerToSeahorseMessage(msg)
+	result := providerToSeahorseMessageWithProvider(nil, msg)
 	if result.Role != "assistant" {
 		t.Errorf("Role = %q, want assistant", result.Role)
 	}
@@ -123,7 +123,7 @@ func TestProviderToSeahorseMessageWithToolResult(t *testing.T) {
 		ToolCallID: "tc_456",
 	}
 
-	result := providerToSeahorseMessage(msg)
+	result := providerToSeahorseMessageWithProvider(nil, msg)
 	if result.Role != "tool" {
 		t.Errorf("Role = %q, want tool", result.Role)
 	}
@@ -146,7 +146,7 @@ func TestProviderToSeahorseMessageWithMedia(t *testing.T) {
 		Media:   []string{"data:image/png;base64,abc123"},
 	}
 
-	result := providerToSeahorseMessage(msg)
+	result := providerToSeahorseMessageWithProvider(nil, msg)
 	if result.Role != "user" {
 		t.Errorf("Role = %q, want user", result.Role)
 	}
@@ -177,7 +177,7 @@ func TestProviderToSeahorseMessageWithReasoning(t *testing.T) {
 		CreatedAt:        &createdAt,
 	}
 
-	result := providerToSeahorseMessage(msg)
+	result := providerToSeahorseMessageWithProvider(nil, msg)
 	if result.ReasoningContent != "I thought about this carefully" {
 		t.Errorf("ReasoningContent = %q, want 'I thought about this carefully'", result.ReasoningContent)
 	}
@@ -454,7 +454,7 @@ func TestProviderToCompleteFn(t *testing.T) {
 		},
 	}
 
-	completeFn := providerToCompleteFn(mp, "test-model-v1", llmRetry{})
+	completeFn := providerToCompleteFnWithOptions(mp, "test-model-v1", llmRetry{}, nil)
 	result, err := completeFn(context.Background(), "Summarize this text", seahorse.CompleteOptions{
 		MaxTokens:   500,
 		Temperature: 0.3,
@@ -525,7 +525,7 @@ func TestProviderToCompleteFnError(t *testing.T) {
 		},
 	}
 
-	completeFn := providerToCompleteFn(mp, "test-model", llmRetry{})
+	completeFn := providerToCompleteFnWithOptions(mp, "test-model", llmRetry{}, nil)
 	_, err := completeFn(context.Background(), "test prompt", seahorse.CompleteOptions{})
 	if err == nil {
 		t.Error("expected error from canceled context")
@@ -899,7 +899,7 @@ func TestProviderToSeahorseMessageTokenCountIncludesAllFields(t *testing.T) {
 		Role:    "assistant",
 		Content: "This is a simple response with some text content.",
 	}
-	resultContentOnly := providerToSeahorseMessage(msgContentOnly)
+	resultContentOnly := providerToSeahorseMessageWithProvider(nil, msgContentOnly)
 
 	// Message with Content + ToolCalls
 	msgWithToolCalls := protocoltypes.Message{
@@ -915,7 +915,7 @@ func TestProviderToSeahorseMessageTokenCountIncludesAllFields(t *testing.T) {
 			},
 		},
 	}
-	resultWithToolCalls := providerToSeahorseMessage(msgWithToolCalls)
+	resultWithToolCalls := providerToSeahorseMessageWithProvider(nil, msgWithToolCalls)
 
 	if resultWithToolCalls.TokenCount <= resultContentOnly.TokenCount {
 		t.Errorf("TokenCount with ToolCalls = %d, should be > Content-only = %d",
@@ -928,7 +928,7 @@ func TestProviderToSeahorseMessageTokenCountIncludesAllFields(t *testing.T) {
 		Content:    "This is a simple response with some text content.",
 		ToolCallID: "tc_456",
 	}
-	resultWithToolResult := providerToSeahorseMessage(msgWithToolResult)
+	resultWithToolResult := providerToSeahorseMessageWithProvider(nil, msgWithToolResult)
 
 	if resultWithToolResult.TokenCount <= resultContentOnly.TokenCount {
 		t.Errorf("TokenCount with ToolCallID = %d, should be > Content-only = %d",
@@ -941,7 +941,7 @@ func TestProviderToSeahorseMessageTokenCountIncludesAllFields(t *testing.T) {
 		Content: "This is a simple response with some text content.",
 		Media:   []string{"data:image/png;base64,abc123"},
 	}
-	resultWithMedia := providerToSeahorseMessage(msgWithMedia)
+	resultWithMedia := providerToSeahorseMessageWithProvider(nil, msgWithMedia)
 
 	if resultWithMedia.TokenCount <= resultContentOnly.TokenCount {
 		t.Errorf("TokenCount with Media = %d, should be > Content-only = %d",
@@ -1094,12 +1094,12 @@ func TestSeahorseSteeringMessageIngested(t *testing.T) {
 	}
 
 	// Inject a steering message
-	steerErr := al.InjectSteering(providers.Message{
+	steerErr := steerForTest(al, providers.Message{
 		Role:    "user",
 		Content: "steering message content",
 	})
 	if steerErr != nil {
-		t.Fatalf("InjectSteering failed: %v", steerErr)
+		t.Fatalf("enqueueSteeringMessage failed: %v", steerErr)
 	}
 
 	// Second turn: should process steering message

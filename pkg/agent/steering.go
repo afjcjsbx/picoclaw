@@ -12,7 +12,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
 // SteeringMode controls how queued steering messages are dequeued.
@@ -63,11 +62,6 @@ func normalizeSteeringScope(scope string) string {
 	return scope
 }
 
-// push enqueues a steering message in the legacy fallback scope.
-func (sq *steeringQueue) push(msg providers.Message) error {
-	return sq.pushScope(manualSteeringScope, msg)
-}
-
 // pushScope enqueues a steering message for the provided scope.
 func (sq *steeringQueue) pushScope(scope string, msg providers.Message) error {
 	sq.mu.Lock()
@@ -91,12 +85,6 @@ func (sq *steeringQueue) requeueScope(scope string, msgs []providers.Message) {
 
 	scope = normalizeSteeringScope(scope)
 	sq.queues[scope] = append(append([]providers.Message(nil), msgs...), sq.queues[scope]...)
-}
-
-// dequeue removes and returns pending steering messages from the legacy
-// fallback scope according to the configured mode.
-func (sq *steeringQueue) dequeue() []providers.Message {
-	return sq.dequeueScope(manualSteeringScope)
 }
 
 // dequeueScope removes and returns pending steering messages for the provided
@@ -148,18 +136,6 @@ func (sq *steeringQueue) dequeueLocked(scope string) []providers.Message {
 	}
 }
 
-// len returns the number of queued messages across all scopes.
-func (sq *steeringQueue) len() int {
-	sq.mu.Lock()
-	defer sq.mu.Unlock()
-
-	total := 0
-	for _, queue := range sq.queues {
-		total += len(queue)
-	}
-	return total
-}
-
 // lenScope returns the number of queued messages for a specific scope.
 func (sq *steeringQueue) lenScope(scope string) int {
 	sq.mu.Lock()
@@ -177,33 +153,6 @@ func (sq *steeringQueue) clearScope(scope string) int {
 		delete(sq.queues, scope)
 	}
 	return count
-}
-
-// setMode updates the steering mode.
-func (sq *steeringQueue) setMode(mode SteeringMode) {
-	sq.mu.Lock()
-	defer sq.mu.Unlock()
-	sq.mode = mode
-}
-
-// getMode returns the current steering mode.
-func (sq *steeringQueue) getMode() SteeringMode {
-	sq.mu.Lock()
-	defer sq.mu.Unlock()
-	return sq.mode
-}
-
-// Steer enqueues a user message to be injected into the currently running
-// agent loop. The message will be picked up after the current tool finishes
-// executing, causing any remaining tool calls in the batch to be skipped.
-func (al *AgentLoop) Steer(msg providers.Message) error {
-	scope := ""
-	agentID := ""
-	if ts := al.getAnyActiveTurnState(); ts != nil {
-		scope = ts.sessionKey
-		agentID = ts.agentID
-	}
-	return al.enqueueSteeringMessage(scope, agentID, msg)
 }
 
 func (al *AgentLoop) enqueueSteeringMessage(scope, agentID string, msg providers.Message) error {
@@ -265,31 +214,6 @@ func (al *AgentLoop) enqueueSteeringMessage(scope, agentID string, msg providers
 	)
 
 	return nil
-}
-
-// SteeringMode returns the current steering mode.
-func (al *AgentLoop) SteeringMode() SteeringMode {
-	if al.steering == nil {
-		return SteeringOneAtATime
-	}
-	return al.steering.getMode()
-}
-
-// SetSteeringMode updates the steering mode.
-func (al *AgentLoop) SetSteeringMode(mode SteeringMode) {
-	if al.steering == nil {
-		return
-	}
-	al.steering.setMode(mode)
-}
-
-// dequeueSteeringMessages is the internal method called by the agent loop
-// to poll for steering messages in the legacy fallback scope.
-func (al *AgentLoop) dequeueSteeringMessages() []providers.Message {
-	if al.steering == nil {
-		return nil
-	}
-	return al.steering.dequeue()
 }
 
 func (al *AgentLoop) dequeueSteeringMessagesForScope(scope string) []providers.Message {
@@ -437,85 +361,6 @@ func (al *AgentLoop) Continue(ctx context.Context, sessionKey, channel, chatID s
 	return al.continueWithSteeringMessages(ctx, agent, sessionKey, channel, chatID, scope, steeringMsgs)
 }
 
-func (al *AgentLoop) InterruptGraceful(hint string) error {
-	ts := al.getAnyActiveTurnState()
-	if ts == nil {
-		return fmt.Errorf("no active turn")
-	}
-	if !ts.requestGracefulInterrupt(hint) {
-		return fmt.Errorf("turn %s cannot accept graceful interrupt", ts.turnID)
-	}
-
-	al.emitEvent(
-		runtimeevents.KindAgentInterruptReceived,
-		ts.eventMeta("InterruptGraceful", "turn.interrupt.received"),
-		InterruptReceivedPayload{
-			Kind:    InterruptKindGraceful,
-			HintLen: len(hint),
-		},
-	)
-
-	return nil
-}
-
-// InterruptHard aborts an arbitrary active turn. In parallel mode this may
-// target the wrong session. Prefer HardAbort(sessionKey) instead.
-//
-// Deprecated: Use HardAbort(sessionKey) for session-safe aborts.
-func (al *AgentLoop) InterruptHard() error {
-	ts := al.getAnyActiveTurnState()
-	if ts == nil {
-		return fmt.Errorf("no active turn")
-	}
-	if strings.HasPrefix(ts.turnID, "pending-") {
-		return fmt.Errorf("turn is still initializing for session %s", ts.sessionKey)
-	}
-	if !ts.requestHardAbort() {
-		return fmt.Errorf("turn %s is already aborting", ts.turnID)
-	}
-
-	al.emitEvent(
-		runtimeevents.KindAgentInterruptReceived,
-		ts.eventMeta("InterruptHard", "turn.interrupt.received"),
-		InterruptReceivedPayload{
-			Kind: InterruptKindHard,
-		},
-	)
-
-	return nil
-}
-
-// ====================== SubTurn Result Polling ======================
-
-// dequeuePendingSubTurnResults polls the SubTurn result channel for the given
-// session and returns all available results without blocking.
-// Returns nil if no active turn state exists for this session.
-func (al *AgentLoop) dequeuePendingSubTurnResults(sessionKey string) []*tools.ToolResult {
-	tsInterface, ok := al.activeTurnStates.Load(sessionKey)
-	if !ok {
-		return nil
-	}
-	ts, ok := tsInterface.(*turnState)
-	if !ok {
-		return nil
-	}
-
-	var results []*tools.ToolResult
-	for {
-		select {
-		case result, ok := <-ts.pendingResults:
-			if !ok {
-				return results
-			}
-			if result != nil {
-				results = append(results, result)
-			}
-		default:
-			return results
-		}
-	}
-}
-
 // ====================== Hard Abort ======================
 
 // HardAbort immediately cancels the running agent loop for the given session,
@@ -524,7 +369,7 @@ func (al *AgentLoop) dequeuePendingSubTurnResults(sessionKey string) []*tools.To
 //
 // Use this when the user explicitly requests immediate termination (e.g., "stop now", "abort").
 // For graceful interruption that allows the agent to finish the current tool and summarize,
-// use Steer() instead.
+// use enqueueSteeringMessage with a session scope instead.
 func (al *AgentLoop) HardAbort(sessionKey string) error {
 	tsInterface, ok := al.activeTurnStates.Load(sessionKey)
 	if !ok {
@@ -572,35 +417,4 @@ func (al *AgentLoop) HardAbort(sessionKey string) error {
 	}
 
 	return nil
-}
-
-// ====================== Follow-Up Injection ======================
-
-// InjectFollowUp enqueues a message to be automatically processed after the current
-// turn completes. Unlike Steer(), which interrupts the current execution, InjectFollowUp
-// waits for the current turn to finish naturally before processing the message.
-//
-// This is useful for:
-// - Automated workflows that need to chain multiple turns
-// - Background tasks that should run after the main task completes
-// - Scheduled follow-up actions
-//
-// The message will be processed via Continue() when the agent becomes idle.
-func (al *AgentLoop) InjectFollowUp(msg providers.Message) error {
-	// InjectFollowUp uses the same steering queue mechanism as Steer(),
-	// but the semantic difference is in when it's called:
-	// - Steer() is called during active execution to interrupt
-	// - InjectFollowUp() is called when planning future work
-	//
-	// Both end up in the same queue and are processed by Continue()
-	// when the agent is idle.
-	return al.Steer(msg)
-}
-
-// ====================== API Aliases for Design Document Compatibility ======================
-
-// InjectSteering is an alias for Steer() to match the design document naming.
-// It injects a steering message into the currently running agent loop.
-func (al *AgentLoop) InjectSteering(msg providers.Message) error {
-	return al.Steer(msg)
 }

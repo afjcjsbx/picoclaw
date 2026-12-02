@@ -14,7 +14,7 @@ func (r *recTracker) Begin() func(*ToolResult) {
 }
 
 func TestSpawnTool_TrackedAckAndAttribution(t *testing.T) {
-	tool := NewSpawnTool(NewSubagentManager(&MockLLMProvider{}, "m", "/tmp/test"))
+	tool := NewSpawnTool(NewSubagentManager("m", "/tmp/test"))
 	tool.SetSpawner(&mockSpawner{})
 	tr := &recTracker{got: make(chan *ToolResult, 1)}
 
@@ -46,7 +46,7 @@ func (s *sharedResultSpawner) SpawnSubTurn(context.Context, SubTurnConfig) (*Too
 // the parent's pendingResults, so the attribution prefix must not mutate it.
 func TestSpawnTool_AttributionDoesNotMutateSharedResult(t *testing.T) {
 	shared := &ToolResult{ForLLM: "body"}
-	tool := NewSpawnTool(NewSubagentManager(&MockLLMProvider{}, "m", "/tmp/test"))
+	tool := NewSpawnTool(NewSubagentManager("m", "/tmp/test"))
 	tool.SetSpawner(&sharedResultSpawner{res: shared})
 
 	got := make(chan *ToolResult, 1)

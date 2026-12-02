@@ -265,8 +265,8 @@ func (c *QQChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]string
 
 // StartTyping implements channels.TypingCapable.
 // It sends an InputNotify (msg_type=6) immediately and re-sends every 8 seconds.
-// The returned stop function is idempotent and cancels the goroutine.
-func (c *QQChannel) StartTyping(ctx context.Context, chatID string) (func(), error) {
+// The returned stop function is idempotent.
+func (c *QQChannel) StartTyping(_ context.Context, chatID string) (func(), error) {
 	// We need a stored msg_id for passive InputNotify; skip if none available.
 	v, ok := c.lastMsgID.Load(chatID)
 	if !ok {
@@ -279,7 +279,7 @@ func (c *QQChannel) StartTyping(ctx context.Context, chatID string) (func(), err
 
 	chatKind := c.getChatKind(chatID)
 
-	sendTyping := func(sendCtx context.Context) {
+	send := func(sendCtx context.Context) {
 		typingMsg := &dto.MessageToCreate{
 			MsgType: dto.InputNotifyMsg,
 			MsgID:   msgID,
@@ -288,7 +288,6 @@ func (c *QQChannel) StartTyping(ctx context.Context, chatID string) (func(), err
 				InputSecond: typingSeconds,
 			},
 		}
-
 		var err error
 		if chatKind == "group" {
 			_, err = c.api.PostGroupMessage(sendCtx, chatID, typingMsg)
@@ -303,24 +302,7 @@ func (c *QQChannel) StartTyping(ctx context.Context, chatID string) (func(), err
 		}
 	}
 
-	// Send immediately.
-	sendTyping(c.ctx)
-
-	typingCtx, cancel := context.WithCancel(c.ctx)
-	go func() {
-		ticker := time.NewTicker(typingResend)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-typingCtx.Done():
-				return
-			case <-ticker.C:
-				sendTyping(typingCtx)
-			}
-		}
-	}()
-
-	return cancel, nil
+	return channels.RunTyping(c.ctx, typingResend, 0, send), nil
 }
 
 // SendMedia implements the channels.MediaSender interface.
@@ -1015,9 +997,4 @@ func sanitizeURLs(text string) string {
 
 		return scheme + domain + path
 	})
-}
-
-// VoiceCapabilities returns the voice capabilities of the channel.
-func (c *QQChannel) VoiceCapabilities() channels.VoiceCapabilities {
-	return channels.VoiceCapabilities{ASR: true, TTS: true}
 }

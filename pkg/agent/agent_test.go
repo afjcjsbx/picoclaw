@@ -25,7 +25,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	cliprovider "github.com/sipeed/picoclaw/pkg/providers/cli"
-	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/tools"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
@@ -1265,23 +1264,6 @@ func TestRecordLastChannel(t *testing.T) {
 	}
 }
 
-func TestRecordLastChatID(t *testing.T) {
-	al, cfg, msgBus, provider, cleanup := newTestAgentLoop(t)
-	defer cleanup()
-
-	testChatID := "test-chat-id-123"
-	if err := al.RecordLastChatID(testChatID); err != nil {
-		t.Fatalf("RecordLastChatID failed: %v", err)
-	}
-	if got := al.state.GetLastChatID(); got != testChatID {
-		t.Errorf("Expected chat ID '%s', got '%s'", testChatID, got)
-	}
-	al2 := NewAgentLoop(cfg, msgBus, provider)
-	if got := al2.state.GetLastChatID(); got != testChatID {
-		t.Errorf("Expected persistent chat ID '%s', got '%s'", testChatID, got)
-	}
-}
-
 func TestNewAgentLoop_StateInitialized(t *testing.T) {
 	// Create temp workspace
 	tmpDir, err := os.MkdirTemp("", "agent-test-*")
@@ -1659,72 +1641,6 @@ func TestRunAgentLoop_ResponseHandledToolPublishesForUserWhenSendResponseDisable
 	if telegramChannel.sentMessages[0].Scope == nil ||
 		telegramChannel.sentMessages[0].Scope.Values["chat"] != "direct:chat1" {
 		t.Fatalf("unexpected sent text scope: %+v", telegramChannel.sentMessages[0].Scope)
-	}
-}
-
-func TestAppendEventContextFields_IncludesInboundRouteAndScope(t *testing.T) {
-	fields := map[string]any{}
-
-	appendEventContextFields(fields, &TurnContext{
-		Inbound: &bus.InboundContext{
-			Channel:   "slack",
-			Account:   "workspace-a",
-			ChatID:    "C123",
-			ChatType:  "channel",
-			TopicID:   "thread-42",
-			SpaceType: "workspace",
-			SpaceID:   "T001",
-			SenderID:  "U123",
-			Mentioned: true,
-		},
-		Route: &routing.ResolvedRoute{
-			AgentID:   "support",
-			Channel:   "slack",
-			AccountID: "workspace-a",
-			MatchedBy: "default",
-			SessionPolicy: routing.SessionPolicy{
-				Dimensions: []string{"chat", "sender"},
-				IdentityLinks: map[string][]string{
-					"canonical-user": {"slack:U123"},
-				},
-			},
-		},
-		Scope: &session.SessionScope{
-			Version:    session.ScopeVersionV1,
-			AgentID:    "support",
-			Channel:    "slack",
-			Account:    "workspace-a",
-			Dimensions: []string{"chat", "sender"},
-			Values: map[string]string{
-				"chat":   "channel:c123",
-				"sender": "u123",
-			},
-		},
-	})
-
-	if fields["inbound_channel"] != "slack" {
-		t.Fatalf("inbound_channel = %v, want slack", fields["inbound_channel"])
-	}
-	if fields["inbound_topic_id"] != "thread-42" {
-		t.Fatalf("inbound_topic_id = %v, want thread-42", fields["inbound_topic_id"])
-	}
-	if fields["route_matched_by"] != "default" {
-		t.Fatalf("route_matched_by = %v, want default", fields["route_matched_by"])
-	}
-	if fields["route_dimensions"] != "chat,sender" {
-		t.Fatalf("route_dimensions = %v, want chat,sender", fields["route_dimensions"])
-	}
-	if fields["route_identity_link_count"] != 1 {
-		t.Fatalf("route_identity_link_count = %v, want 1", fields["route_identity_link_count"])
-	}
-	if fields["scope_dimensions"] != "chat,sender" {
-		t.Fatalf("scope_dimensions = %v, want chat,sender", fields["scope_dimensions"])
-	}
-	if fields["scope_chat"] != "channel:c123" {
-		t.Fatalf("scope_chat = %v, want channel:c123", fields["scope_chat"])
-	}
-	if fields["scope_sender"] != "u123" {
-		t.Fatalf("scope_sender = %v, want u123", fields["scope_sender"])
 	}
 }
 
@@ -2312,23 +2228,6 @@ func (m *toolFeedbackReasoningProvider) GetDefaultModel() string {
 	return "tool-feedback-reasoning-model"
 }
 
-func TestToolFeedbackExplanationFromResponse_UsesCurrentContentFirst(t *testing.T) {
-	response := &providers.LLMResponse{
-		Content:          "Read README.md first",
-		ReasoningContent: "current reasoning fallback",
-	}
-	messages := []providers.Message{
-		{Role: "user", Content: "check file"},
-		{Role: "assistant", Content: "Previous turn explanation"},
-		{Role: "tool", Content: "tool output", ToolCallID: "call_1"},
-	}
-
-	got := toolFeedbackExplanationFromResponse(response, messages)
-	if got != "Read README.md first" {
-		t.Fatalf("toolFeedbackExplanationFromResponse() = %q, want current content", got)
-	}
-}
-
 func TestResponseReasoningContent_FallsBackWhenReasoningIsWhitespace(t *testing.T) {
 	response := &providers.LLMResponse{
 		Reasoning:        " \n\t ",
@@ -2337,28 +2236,6 @@ func TestResponseReasoningContent_FallsBackWhenReasoningIsWhitespace(t *testing.
 
 	if got := responseReasoningContent(response); got != "structured reasoning fallback" {
 		t.Fatalf("responseReasoningContent() = %q, want %q", got, "structured reasoning fallback")
-	}
-}
-
-func TestToolFeedbackExplanationFromResponse_UsesExplicitToolCallExtraContent(t *testing.T) {
-	response := &providers.LLMResponse{
-		ToolCalls: []providers.ToolCall{{
-			ID:   "call_1",
-			Name: "read_file",
-			ExtraContent: &providers.ExtraContent{
-				ToolFeedbackExplanation: "Read README.md first to confirm the current project structure.",
-			},
-		}},
-	}
-	messages := []providers.Message{
-		{Role: "user", Content: "check file"},
-		{Role: "assistant", Content: ""},
-		{Role: "tool", Content: "tool output", ToolCallID: "call_1"},
-	}
-
-	got := toolFeedbackExplanationFromResponse(response, messages)
-	if got != "Read README.md first to confirm the current project structure." {
-		t.Fatalf("toolFeedbackExplanationFromResponse() = %q, want explicit tool feedback explanation", got)
 	}
 }
 
@@ -2417,25 +2294,6 @@ func TestToolFeedbackExplanationForToolCall_DoesNotReuseAnotherToolCallExplanati
 	want := utils.ToolFeedbackContinuationHint + ": inspect the config and update the example"
 	if got != want {
 		t.Fatalf("toolFeedbackExplanationForToolCall() = %q, want %q", got, want)
-	}
-}
-
-func TestToolFeedbackExplanationFromResponse_DoesNotUseReasoningContent(t *testing.T) {
-	response := &providers.LLMResponse{
-		Content:          "",
-		ReasoningContent: "hidden reasoning should not be shown",
-	}
-	messages := []providers.Message{
-		{Role: "user", Content: "check file"},
-		{Role: "assistant", Content: "Previous turn explanation"},
-		{Role: "user", Content: "Inspect README.md and update the config example."},
-		{Role: "tool", Content: "tool output", ToolCallID: "call_1"},
-	}
-
-	got := toolFeedbackExplanationFromResponse(response, messages)
-	want := utils.ToolFeedbackContinuationHint + ": Inspect README.md and update the config example."
-	if got != want {
-		t.Fatalf("toolFeedbackExplanationFromResponse() = %q, want latest user content fallback", got)
 	}
 }
 
@@ -2701,7 +2559,7 @@ func (m *handledMediaWithSteeringTool) Parameters() map[string]any {
 }
 
 func (m *handledMediaWithSteeringTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
-	if err := m.loop.Steer(providers.Message{Role: "user", Content: "what about this instead?"}); err != nil {
+	if err := steerForTest(m.loop, providers.Message{Role: "user", Content: "what about this instead?"}); err != nil {
 		return tools.ErrorResult(err.Error()).WithError(err)
 	}
 
@@ -5613,7 +5471,7 @@ func TestPruneIgnoresBudgetNoticeLength(t *testing.T) {
 		{Role: "tool", Content: long + notice},  // genuinely bulky: still pruned
 		{Role: "tool", Content: long},
 	}
-	if !pruneToolResultsBefore(history, len(history), "") {
+	if !pruneToolResultsInRange(history, 0, len(history), "") {
 		t.Fatal("expected the bulky results to be pruned")
 	}
 	if history[0].Content != short+notice {
@@ -5686,7 +5544,7 @@ func TestProcessDirectWithChannel_TriggersMCPInitialization(t *testing.T) {
 	al := NewAgentLoop(cfg, msgBus, provider)
 	defer al.Close()
 
-	if al.mcp.hasManager() {
+	if al.mcp.manager != nil {
 		t.Fatal("expected MCP manager to be nil before first direct processing")
 	}
 
@@ -5702,7 +5560,7 @@ func TestProcessDirectWithChannel_TriggersMCPInitialization(t *testing.T) {
 	}
 
 	// Manager should not be initialized when no servers are configured
-	if al.mcp.hasManager() {
+	if al.mcp.manager != nil {
 		t.Fatal("expected MCP manager to be nil when no servers are configured")
 	}
 }
@@ -6814,7 +6672,7 @@ func TestResolveMediaRefs_ImageInjectsPathTag(t *testing.T) {
 	messages := []providers.Message{
 		{Role: "user", Content: "describe this", Media: []string{ref}},
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	if len(result[0].Media) != 0 {
 		t.Fatalf("expected 0 media (images use path tags), got %d", len(result[0].Media))
@@ -6847,7 +6705,7 @@ func TestResolveMediaRefs_ToolRoleImageAppendedAsUserMessage(t *testing.T) {
 	messages := []providers.Message{
 		toolResultPromptMessage("Image loaded", "call_tool_result_image", []string{ref}),
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	// Tool message should have path tag but no base64
 	if len(result[0].Media) != 0 {
@@ -6895,7 +6753,7 @@ func TestResolveMediaRefs_HistoricalToolRoleImageDoesNotAppendAsUserMessage(t *t
 		toolResultPromptMessage("Image loaded", "call_historical_tool_result_image", []string{ref}),
 		{Role: "user", Content: "now summarize it in one sentence"},
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 1)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 1)
 
 	if len(result) != 2 {
 		t.Fatalf("expected historical tool message plus current follow-up, got %d messages", len(result))
@@ -6940,7 +6798,7 @@ func TestResolveMediaRefs_HistoricalAndCurrentToolImagesOnlyRehydrateCurrentTurn
 		{Role: "assistant", Content: "Now I will inspect a new image."},
 		toolResultPromptMessage("Current image loaded", "call_current_image", []string{currentRef}),
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 1)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 1)
 
 	if len(result) != 4 {
 		t.Fatalf("expected 4 messages (historical tool + assistant + current tool + synthetic user), "+
@@ -6994,7 +6852,7 @@ func TestResolveMediaRefs_MultiToolCallPreservesOrdering(t *testing.T) {
 		toolResultPromptMessage("Image loaded [image: photo]", "call_load_image_multi_tool", []string{imgRef}),
 		toolResultPromptMessage("file contents here", "call_read_file_multi_tool", nil),
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	// assistant, tool#1, tool#2 must remain contiguous — no user in between
 	if result[0].Role != "assistant" {
@@ -7047,7 +6905,7 @@ func TestResolveMediaRefs_MultipleCurrentToolImagesShareSingleSyntheticFollowUp(
 		toolResultPromptMessage("First image loaded", "call_first_image", []string{firstRef}),
 		toolResultPromptMessage("Second image loaded", "call_second_image", []string{secondRef}),
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	if len(result) != 4 {
 		t.Fatalf("expected assistant + 2 tool results + 1 synthetic follow-up, got %d messages", len(result))
@@ -7082,7 +6940,7 @@ func TestResolveMediaRefs_OversizedImageSkipsBase64KeepsPathTag(t *testing.T) {
 		{Role: "user", Content: "hi", Media: []string{ref}},
 	}
 	// Use a tiny limit (1KB) so the file is oversized
-	result := resolveMediaRefs(messages, store, 1024, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: 1024}, 0)
 
 	if len(result[0].Media) != 0 {
 		t.Fatalf("expected 0 media (oversized), got %d", len(result[0].Media))
@@ -7107,7 +6965,7 @@ func TestResolveMediaRefs_UnknownTypeInjectsPath(t *testing.T) {
 	messages := []providers.Message{
 		{Role: "user", Content: "hi", Media: []string{ref}},
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	if len(result[0].Media) != 0 {
 		t.Fatalf("expected 0 media entries, got %d", len(result[0].Media))
@@ -7122,7 +6980,7 @@ func TestResolveMediaRefs_PassesThroughNonMediaRefs(t *testing.T) {
 	messages := []providers.Message{
 		{Role: "user", Content: "hi", Media: []string{"https://example.com/img.png"}},
 	}
-	result := resolveMediaRefs(messages, nil, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, nil, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	if len(result[0].Media) != 1 || result[0].Media[0] != "https://example.com/img.png" {
 		t.Fatalf("expected passthrough of non-media:// URL, got %v", result[0].Media)
@@ -7147,7 +7005,7 @@ func TestResolveMediaRefs_DoesNotMutateOriginal(t *testing.T) {
 	}
 	originalRef := original[0].Media[0]
 
-	resolveMediaRefs(original, store, config.DefaultMaxMediaSize, 0)
+	resolveMediaRefsWithOptions(original, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	if original[0].Media[0] != originalRef {
 		t.Fatal("resolveMediaRefs mutated original message slice")
@@ -7167,7 +7025,7 @@ func TestResolveMediaRefs_UsesMetaContentType(t *testing.T) {
 	messages := []providers.Message{
 		{Role: "user", Content: "hi", Media: []string{ref}},
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	if len(result[0].Media) != 0 {
 		t.Fatalf("expected 0 media (images use path tags), got %d", len(result[0].Media))
@@ -7191,7 +7049,7 @@ func TestResolveMediaRefs_PDFInjectsFilePath(t *testing.T) {
 	messages := []providers.Message{
 		{Role: "user", Content: "report.pdf [file]", Media: []string{ref}},
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	if len(result[0].Media) != 0 {
 		t.Fatalf("expected 0 media (non-image), got %d", len(result[0].Media))
@@ -7213,7 +7071,7 @@ func TestResolveMediaRefs_AudioInjectsAudioPath(t *testing.T) {
 	messages := []providers.Message{
 		{Role: "user", Content: "voice.ogg [audio]", Media: []string{ref}},
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	if len(result[0].Media) != 0 {
 		t.Fatalf("expected 0 media, got %d", len(result[0].Media))
@@ -7235,7 +7093,7 @@ func TestResolveMediaRefs_VideoInjectsVideoPath(t *testing.T) {
 	messages := []providers.Message{
 		{Role: "user", Content: "clip.mp4 [video]", Media: []string{ref}},
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	if len(result[0].Media) != 0 {
 		t.Fatalf("expected 0 media, got %d", len(result[0].Media))
@@ -7257,7 +7115,7 @@ func TestResolveMediaRefs_NoGenericTagAppendsPath(t *testing.T) {
 	messages := []providers.Message{
 		{Role: "user", Content: "here is my data", Media: []string{ref}},
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	expected := "here is my data [file:" + csvPath + "]"
 	if result[0].Content != expected {
@@ -7349,7 +7207,7 @@ func TestResolveMediaRefs_JSONContentPrependsPathTag(t *testing.T) {
 	messages := []providers.Message{
 		{Role: "user", Content: jsonContent, Media: []string{ref}},
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	want := "[image:" + pngPath + "]\n" + jsonContent
 	if result[0].Content != want {
@@ -7369,7 +7227,7 @@ func TestResolveMediaRefs_EmptyContentGetsPathTag(t *testing.T) {
 	messages := []providers.Message{
 		{Role: "user", Content: "", Media: []string{ref}},
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	expected := "[file:" + docPath + "]"
 	if result[0].Content != expected {
@@ -7398,7 +7256,7 @@ func TestResolveMediaRefs_MixedImageAndFile(t *testing.T) {
 	messages := []providers.Message{
 		{Role: "user", Content: "check these [file]", Media: []string{imgRef, fileRef}},
 	}
-	result := resolveMediaRefs(messages, store, config.DefaultMaxMediaSize, 0)
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
 	if len(result[0].Media) != 0 {
 		t.Fatalf("expected 0 media (all types use path tags), got %d", len(result[0].Media))
@@ -7472,24 +7330,6 @@ func TestProcessMessage_NativeSearchHandlesHookClearingOptions(t *testing.T) {
 	}
 	if got := provider.lastOpts["native_search"]; got != true {
 		t.Fatalf("native_search option = %#v, want true", got)
-	}
-}
-
-func TestIsNativeSearchProvider_Supported(t *testing.T) {
-	if !isNativeSearchProvider(&nativeSearchProvider{supported: true}) {
-		t.Fatal("expected true for provider that supports native search")
-	}
-}
-
-func TestIsNativeSearchProvider_NotSupported(t *testing.T) {
-	if isNativeSearchProvider(&nativeSearchProvider{supported: false}) {
-		t.Fatal("expected false for provider that does not support native search")
-	}
-}
-
-func TestIsNativeSearchProvider_NoInterface(t *testing.T) {
-	if isNativeSearchProvider(&plainProvider{}) {
-		t.Fatal("expected false for provider that does not implement NativeSearchCapable")
 	}
 }
 

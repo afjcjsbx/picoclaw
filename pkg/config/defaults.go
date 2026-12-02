@@ -461,10 +461,6 @@ func DefaultConfig() *Config {
 					},
 				},
 				MaxConcurrentSearches: 2,
-				SearchCache: SearchCacheConfig{
-					MaxSize:    50,
-					TTLSeconds: 300,
-				},
 			},
 			SendFile: ToolConfig{
 				Enabled: true,

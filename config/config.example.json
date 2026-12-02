@@ -574,11 +574,7 @@
         "proxy": "http://127.0.0.1:7891",
         "token": ""
       },
-      "max_concurrent_searches": 2,
-      "search_cache": {
-        "max_size": 50,
-        "ttl_seconds": 300
-      }
+      "max_concurrent_searches": 2
     },
     "media_cleanup": {
       "enabled": true,
