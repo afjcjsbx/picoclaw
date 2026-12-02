@@ -37,16 +37,17 @@ type (
 )
 
 type Provider struct {
-	apiKey         string
-	apiBase        string
-	providerName   string
-	maxTokensField string // Field name for max tokens (e.g., "max_completion_tokens" for o1/glm models)
-	httpClient     *http.Client
-	extraBody      map[string]any // Additional fields to inject into request body
-	providerSort   string         // OpenRouter provider routing sort: price|throughput|latency
-	customHeaders  map[string]string
-	userAgent      string
-	session        common.SessionHeader
+	apiKey            string
+	apiBase           string
+	providerName      string
+	maxTokensField    string // Field name for max tokens (e.g., "max_completion_tokens" for o1/glm models)
+	httpClient        *http.Client
+	extraBody         map[string]any // Additional fields to inject into request body
+	providerSort      string         // OpenRouter provider routing sort: price|throughput|latency
+	customHeaders     map[string]string
+	userAgent         string
+	session           common.SessionHeader
+	forceResponsesAPI bool // Always use the Responses API regardless of hostname
 }
 
 type Option func(*Provider)
@@ -118,6 +119,15 @@ func WithCustomHeaders(customHeaders map[string]string) Option {
 func WithProviderName(providerName string) Option {
 	return func(p *Provider) {
 		p.providerName = strings.ToLower(strings.TrimSpace(providerName))
+	}
+}
+
+// WithForceResponsesAPI makes Chat and ChatStream always use the Responses API
+// regardless of the hostname, omitting temperature (Responses-family models on
+// gateways like OpenCode Go are mostly reasoning models that reject it).
+func WithForceResponsesAPI() Option {
+	return func(p *Provider) {
+		p.forceResponsesAPI = true
 	}
 }
 
@@ -619,6 +629,9 @@ func (p *Provider) Chat(
 }
 
 func (p *Provider) usesResponsesAPI() bool {
+	if p.forceResponsesAPI {
+		return true
+	}
 	u, err := url.Parse(strings.TrimSpace(p.apiBase))
 	return p.providerName == "openai" && err == nil && u.Hostname() == "api.openai.com"
 }
@@ -642,8 +655,12 @@ func (p *Provider) responsesRequestBody(
 	if maxTokens, ok := common.AsInt(options["max_tokens"]); ok {
 		body["max_output_tokens"] = maxTokens
 	}
-	if temperature, ok := common.AsFloat(options["temperature"]); ok && !common.ModelDeprecatesTemperature(model) {
-		body["temperature"] = temperature
+	// Skip temperature when forceResponsesAPI: gateway Responses-family models
+	// (e.g. OpenCode Go grok/gpt families) are reasoning models that reject it.
+	if !p.forceResponsesAPI {
+		if temperature, ok := common.AsFloat(options["temperature"]); ok && !common.ModelDeprecatesTemperature(model) {
+			body["temperature"] = temperature
+		}
 	}
 	if topP, ok := common.AsFloat(options["top_p"]); ok {
 		body["top_p"] = topP

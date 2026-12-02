@@ -23,6 +23,25 @@ func NewHTTPProvider(apiKey, apiBase, proxy string) *HTTPProvider {
 	}
 }
 
+// NewHTTPResponsesProvider creates an HTTPProvider that always routes requests
+// through the Responses API (POST {apiBase}/responses) and omits temperature,
+// as required by reasoning-model gateways (e.g. OpenCode Go grok/gpt families).
+func NewHTTPResponsesProvider(
+	apiKey, apiBase, proxy, userAgent string,
+	requestTimeoutSeconds int,
+	customHeaders map[string]string,
+) *HTTPProvider {
+	return &HTTPProvider{
+		delegate: openai_compat.NewProvider(
+			apiKey, apiBase, proxy,
+			openai_compat.WithUserAgent(userAgent),
+			openai_compat.WithRequestTimeout(time.Duration(requestTimeoutSeconds)*time.Second),
+			openai_compat.WithCustomHeaders(customHeaders),
+			openai_compat.WithForceResponsesAPI(),
+		),
+	}
+}
+
 func NewHTTPProviderWithMaxTokensField(apiKey, apiBase, proxy, maxTokensField string) *HTTPProvider {
 	return NewHTTPProviderWithMaxTokensFieldAndRequestTimeout(apiKey, apiBase, proxy, maxTokensField, "", 0, nil, nil)
 }

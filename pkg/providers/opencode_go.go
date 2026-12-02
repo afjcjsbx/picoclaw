@@ -12,7 +12,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	anthropicmessages "github.com/sipeed/picoclaw/pkg/providers/anthropic_messages"
 	"github.com/sipeed/picoclaw/pkg/providers/httpapi"
-	openairesponses "github.com/sipeed/picoclaw/pkg/providers/openai_responses"
 )
 
 // OpenCode Go (https://opencode.ai/docs/go/) serves every model through one
@@ -90,7 +89,7 @@ func newOpenCodeGoProvider(cfg *config.ModelConfig, modelID, userAgent string) (
 
 	switch family {
 	case opencodeGoResponses:
-		p := openairesponses.NewProvider(
+		p := httpapi.NewHTTPResponsesProvider(
 			cfg.APIKey(), apiBase, cfg.Proxy, userAgent, cfg.RequestTimeout, cfg.CustomHeaders,
 		)
 		p.SetSessionHeader(opencodeGoSessionHeader, fallbackSession)
