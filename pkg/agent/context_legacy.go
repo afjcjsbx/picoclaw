@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/channels"
+	"github.com/sipeed/picoclaw/pkg/commands"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -413,9 +414,9 @@ func (m *legacyContextManager) Compact(ctx context.Context, req *CompactRequest)
 			switch {
 			case err == nil:
 				req.Outcome.Compacted = true
-				req.Outcome.Reason = CompactReasonCompacted
+				req.Outcome.Reason = commands.CompactReasonCompacted
 			case errors.Is(err, ErrNothingToCompact):
-				req.Outcome.Reason = CompactReasonNoCandidates
+				req.Outcome.Reason = commands.CompactReasonNoCandidates
 			}
 		}
 		return err

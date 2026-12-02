@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/channels"
+	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -404,21 +405,21 @@ func (m *seahorseContextManager) manualCompactNoopReason(
 	req *CompactRequest,
 	result *seahorse.CompactResult,
 	budget int,
-) CompactReason {
+) commands.CompactReason {
 	if result != nil && result.CondensedInProgress {
-		return CompactReasonInProgress
+		return commands.CompactReasonInProgress
 	}
 	tokens, err := m.engine.ContextTokens(ctx, req.SessionKey)
 	if err != nil {
-		return CompactReasonNoCandidates
+		return commands.CompactReasonNoCandidates
 	}
 	if tokens == 0 {
-		return CompactReasonTooShort
+		return commands.CompactReasonTooShort
 	}
 	if budget > 0 && tokens <= budget {
-		return CompactReasonBelowTarget
+		return commands.CompactReasonBelowTarget
 	}
-	return CompactReasonNoCandidates
+	return commands.CompactReasonNoCandidates
 }
 
 // Compact compresses conversation history via seahorse summarization.
@@ -473,7 +474,7 @@ func (m *seahorseContextManager) Compact(ctx context.Context, req *CompactReques
 			req.Outcome.CondensedSummaries = result.CondensedSummaries
 			if created > 0 {
 				req.Outcome.Compacted = true
-				req.Outcome.Reason = CompactReasonCompacted
+				req.Outcome.Reason = commands.CompactReasonCompacted
 			} else {
 				req.Outcome.Reason = m.manualCompactNoopReason(ctx, req, result, budget)
 			}
