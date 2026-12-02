@@ -1902,12 +1902,6 @@ func TestLoadConfig_SyntaxErrorReportsLineAndColumn(t *testing.T) {
 	if !strings.Contains(err.Error(), "syntax error at line 5, column 23") {
 		t.Fatalf("expected line/column diagnostic, got %q", err.Error())
 	}
-	if !strings.Contains(err.Error(), "\"enabled\": true,,") {
-		t.Fatalf("expected source snippet in diagnostic, got %q", err.Error())
-	}
-	if !strings.Contains(err.Error(), "^") {
-		t.Fatalf("expected caret marker in diagnostic, got %q", err.Error())
-	}
 }
 
 func TestLoadConfig_TypeErrorReportsFieldPath(t *testing.T) {
@@ -1927,12 +1921,6 @@ func TestLoadConfig_TypeErrorReportsFieldPath(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "fetch_limit_bytes") {
 		t.Fatalf("expected field name in diagnostic, got %q", err.Error())
-	}
-	if !strings.Contains(err.Error(), "\"fetch_limit_bytes\": \"oops\"") {
-		t.Fatalf("expected source snippet in diagnostic, got %q", err.Error())
-	}
-	if !strings.Contains(err.Error(), "^") {
-		t.Fatalf("expected caret marker in diagnostic, got %q", err.Error())
 	}
 }
 

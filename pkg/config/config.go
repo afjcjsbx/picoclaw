@@ -2077,7 +2077,7 @@ func LoadConfig(path string) (*Config, error) {
 		e = wrapJSONError(data, e, "config.json")
 		logger.ErrorCF(
 			"config",
-			formatDiagnosticLogMessage("Malformed config file", e),
+			"Malformed config file: "+e.Error(),
 			map[string]any{"path": path},
 		)
 		return nil, e
@@ -2099,7 +2099,7 @@ func LoadConfig(path string) (*Config, error) {
 		if err = validateLegacyConfigDiagnostics(data); err != nil {
 			logger.ErrorCF(
 				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
+				"Failed to load config: "+err.Error(),
 				map[string]any{"path": path},
 			)
 			return nil, err
@@ -2109,7 +2109,7 @@ func LoadConfig(path string) (*Config, error) {
 		if err != nil {
 			logger.ErrorCF(
 				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
+				"Failed to load config: "+err.Error(),
 				map[string]any{"path": path},
 			)
 			return nil, err
@@ -2148,7 +2148,7 @@ func LoadConfig(path string) (*Config, error) {
 		if err != nil {
 			logger.ErrorCF(
 				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
+				"Failed to load config: "+err.Error(),
 				map[string]any{"path": path},
 			)
 			return nil, err
