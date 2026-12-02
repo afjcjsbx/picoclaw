@@ -40,12 +40,12 @@ var (
 
 type DiscordChannel struct {
 	*channels.BaseChannel
+	channels.ToolFeedbackTracker
 	bc         *config.Channel
 	session    *discordgo.Session
 	config     *config.DiscordSettings
 	ctx        context.Context
 	cancel     context.CancelFunc
-	progress   *channels.ToolFeedbackAnimator
 	botUserID  string // stored for mention checking
 	bus        *bus.MessageBus
 	tts        tts.TTSProvider
@@ -117,7 +117,10 @@ func NewDiscordChannel(
 	}
 	ch.playTTSFn = ch.playTTS
 	ch.ttsVoiceFn = ch.voiceConnectionForTTS
-	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
+	ch.ToolFeedbackTracker = channels.NewToolFeedbackTracker(
+		channels.NewToolFeedbackAnimator(ch.EditMessage),
+		ch.DeleteMessage,
+	)
 	for _, opt := range channelOpts {
 		if opt != nil {
 			opt(ch)
@@ -166,8 +169,8 @@ func (c *DiscordChannel) Stop(ctx context.Context) error {
 	if c.cancel != nil {
 		c.cancel()
 	}
-	if c.progress != nil {
-		c.progress.StopAll()
+	if c.Progress != nil {
+		c.Progress.StopAll()
 	}
 
 	if err := c.session.Close(); err != nil {
@@ -193,7 +196,7 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 
 	isToolFeedback := bus.OutboundMessageIsToolFeedback(msg)
 	if isToolFeedback {
-		if msgID, handled, err := c.progress.Update(ctx, channelID, msg.Content); handled {
+		if msgID, handled, err := c.Progress.Update(ctx, channelID, msg.Content); handled {
 			if err != nil {
 				return nil, err
 			}
@@ -219,7 +222,7 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 	if isToolFeedback {
 		c.RecordToolFeedbackMessage(channelID, msgID, msg.Content)
 	} else if hasTrackedMsg {
-		c.dismissTrackedToolFeedbackMessage(ctx, channelID, trackedMsgID)
+		c.DismissTracked(ctx, channelID, trackedMsgID)
 	}
 	return []string{msgID}, nil
 }
@@ -366,7 +369,7 @@ func (c *DiscordChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMes
 			return nil, fmt.Errorf("discord send media: %w", channels.ErrTemporary)
 		}
 		if hasTrackedMsg {
-			c.dismissTrackedToolFeedbackMessage(ctx, channelID, trackedMsgID)
+			c.DismissTracked(ctx, channelID, trackedMsgID)
 		}
 		return []string{r.id}, nil
 	case <-sendCtx.Done():
@@ -410,47 +413,7 @@ func (c *DiscordChannel) SendPlaceholder(ctx context.Context, chatID string) (st
 }
 
 func (c *DiscordChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
-	if c.progress == nil {
-		return "", false
-	}
-	return c.progress.Current(chatID)
-}
-
-func (c *DiscordChannel) takeToolFeedbackMessage(chatID string) (string, string, bool) {
-	if c.progress == nil {
-		return "", "", false
-	}
-	return c.progress.Take(chatID)
-}
-
-func (c *DiscordChannel) RecordToolFeedbackMessage(chatID, messageID, content string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Record(chatID, messageID, content)
-}
-
-func (c *DiscordChannel) ClearToolFeedbackMessage(chatID string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Clear(chatID)
-}
-
-func (c *DiscordChannel) DismissToolFeedbackMessage(ctx context.Context, chatID string) {
-	msgID, ok := c.currentToolFeedbackMessage(chatID)
-	if !ok {
-		return
-	}
-	c.dismissTrackedToolFeedbackMessage(ctx, chatID, msgID)
-}
-
-func (c *DiscordChannel) dismissTrackedToolFeedbackMessage(ctx context.Context, chatID, messageID string) {
-	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(messageID) == "" {
-		return
-	}
-	c.ClearToolFeedbackMessage(chatID)
-	_ = c.DeleteMessage(ctx, chatID, messageID)
+	return c.CurrentToolFeedbackMessage(chatID)
 }
 
 func (c *DiscordChannel) finalizeTrackedToolFeedbackMessage(
@@ -459,15 +422,7 @@ func (c *DiscordChannel) finalizeTrackedToolFeedbackMessage(
 	content string,
 	editFn func(context.Context, string, string, string) error,
 ) ([]string, bool) {
-	msgID, baseContent, ok := c.takeToolFeedbackMessage(chatID)
-	if !ok || editFn == nil {
-		return nil, false
-	}
-	if err := editFn(ctx, chatID, msgID, content); err != nil {
-		c.RecordToolFeedbackMessage(chatID, msgID, baseContent)
-		return nil, false
-	}
-	return []string{msgID}, true
+	return c.FinalizeTracked(ctx, chatID, content, editFn)
 }
 
 func (c *DiscordChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, bool) {

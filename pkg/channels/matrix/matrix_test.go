@@ -44,7 +44,7 @@ func TestMatrixLocalpartMentionRegexp(t *testing.T) {
 
 func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T) {
 	ch := &MatrixChannel{
-		progress: channels.NewToolFeedbackAnimator(nil),
+		ToolFeedbackTracker: channels.NewToolFeedbackTracker(channels.NewToolFeedbackAnimator(nil), nil),
 	}
 	ch.RecordToolFeedbackMessage("!room:matrix.org", "$event1", "🔧 `read_file`")
 
@@ -53,7 +53,7 @@ func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T
 		"!room:matrix.org",
 		"final reply",
 		func(_ context.Context, chatID, messageID, content string) error {
-			if _, ok := ch.currentToolFeedbackMessage(chatID); ok {
+			if _, ok := ch.CurrentToolFeedbackMessage(chatID); ok {
 				t.Fatal("expected tracked tool feedback to be stopped before edit")
 			}
 			if chatID != "!room:matrix.org" || messageID != "$event1" || content != "final reply" {
