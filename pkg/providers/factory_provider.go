@@ -20,6 +20,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers/common"
 	"github.com/sipeed/picoclaw/pkg/providers/httpapi"
 	oauthprovider "github.com/sipeed/picoclaw/pkg/providers/oauth"
+	"github.com/sipeed/picoclaw/pkg/providers/openai_compat"
 )
 
 // createClaudeAuthProvider creates a Claude provider using OAuth credentials from auth store.
@@ -148,15 +149,15 @@ func CreateProviderFromConfig(cfg *config.ModelConfig) (LLMProvider, string, err
 		if cfg.APIKey() == "" && requiresAPIKeyForEndpoint(protocol, apiBase) {
 			return nil, "", missingAPIKeyError(protocol, apiBase)
 		}
-		provider := httpapi.NewHTTPProviderWithMaxTokensFieldAndRequestTimeout(
+		provider := openai_compat.NewProvider(
 			cfg.APIKey(),
 			apiBase,
 			cfg.Proxy,
-			cfg.MaxTokensField,
-			userAgent,
-			cfg.RequestTimeout,
-			cfg.ExtraBody,
-			cfg.CustomHeaders,
+			openai_compat.WithMaxTokensField(cfg.MaxTokensField),
+			openai_compat.WithUserAgent(userAgent),
+			openai_compat.WithRequestTimeout(time.Duration(cfg.RequestTimeout)*time.Second),
+			openai_compat.WithExtraBody(cfg.ExtraBody),
+			openai_compat.WithCustomHeaders(cfg.CustomHeaders),
 		)
 		provider.SetProviderName(protocol)
 		return finalizeProviderFromConfig(provider, modelID, cfg)
@@ -237,15 +238,15 @@ func CreateProviderFromConfig(cfg *config.ModelConfig) (LLMProvider, string, err
 		if cfg.APIKey() == "" && requiresAPIKeyForEndpoint(protocol, apiBase) {
 			return nil, "", missingAPIKeyError(protocol, apiBase)
 		}
-		provider := httpapi.NewHTTPProviderWithMaxTokensFieldAndRequestTimeout(
+		provider := openai_compat.NewProvider(
 			cfg.APIKey(),
 			apiBase,
 			cfg.Proxy,
-			cfg.MaxTokensField,
-			userAgent,
-			cfg.RequestTimeout,
-			cfg.ExtraBody,
-			cfg.CustomHeaders,
+			openai_compat.WithMaxTokensField(cfg.MaxTokensField),
+			openai_compat.WithUserAgent(userAgent),
+			openai_compat.WithRequestTimeout(time.Duration(cfg.RequestTimeout)*time.Second),
+			openai_compat.WithExtraBody(cfg.ExtraBody),
+			openai_compat.WithCustomHeaders(cfg.CustomHeaders),
 		)
 		provider.SetProviderName(protocol)
 		return finalizeProviderFromConfig(provider, modelID, cfg)
@@ -291,15 +292,15 @@ func CreateProviderFromConfig(cfg *config.ModelConfig) (LLMProvider, string, err
 		if _, ok := extraBody["reasoning_split"]; !ok {
 			extraBody["reasoning_split"] = true
 		}
-		provider := httpapi.NewHTTPProviderWithMaxTokensFieldAndRequestTimeout(
+		provider := openai_compat.NewProvider(
 			cfg.APIKey(),
 			apiBase,
 			cfg.Proxy,
-			cfg.MaxTokensField,
-			userAgent,
-			cfg.RequestTimeout,
-			extraBody,
-			cfg.CustomHeaders,
+			openai_compat.WithMaxTokensField(cfg.MaxTokensField),
+			openai_compat.WithUserAgent(userAgent),
+			openai_compat.WithRequestTimeout(time.Duration(cfg.RequestTimeout)*time.Second),
+			openai_compat.WithExtraBody(extraBody),
+			openai_compat.WithCustomHeaders(cfg.CustomHeaders),
 		)
 		provider.SetProviderName(protocol)
 		return finalizeProviderFromConfig(provider, modelID, cfg)
@@ -318,15 +319,15 @@ func CreateProviderFromConfig(cfg *config.ModelConfig) (LLMProvider, string, err
 		if cfg.APIKey() == "" {
 			return nil, "", fmt.Errorf("api_key is required for anthropic protocol (model: %s)", cfg.Model)
 		}
-		provider := httpapi.NewHTTPProviderWithMaxTokensFieldAndRequestTimeout(
+		provider := openai_compat.NewProvider(
 			cfg.APIKey(),
 			apiBase,
 			cfg.Proxy,
-			cfg.MaxTokensField,
-			userAgent,
-			cfg.RequestTimeout,
-			cfg.ExtraBody,
-			cfg.CustomHeaders,
+			openai_compat.WithMaxTokensField(cfg.MaxTokensField),
+			openai_compat.WithUserAgent(userAgent),
+			openai_compat.WithRequestTimeout(time.Duration(cfg.RequestTimeout)*time.Second),
+			openai_compat.WithExtraBody(cfg.ExtraBody),
+			openai_compat.WithCustomHeaders(cfg.CustomHeaders),
 		)
 		provider.SetProviderName(protocol)
 		return finalizeProviderFromConfig(provider, modelID, cfg)
