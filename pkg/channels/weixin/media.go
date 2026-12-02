@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -1080,11 +1081,30 @@ func (c *WeixinChannel) StartTyping(ctx context.Context, chatID string) (func(),
 		return func() {}, nil
 	}
 
-	typingCtx, cancel := context.WithCancel(ctx)
+	// Verify the initial send succeeds before starting the loop.
+	if err := c.sendTypingStatus(ctx, chatID, ticket, TypingStatusTyping); err != nil {
+		return func() {}, err
+	}
+
+	// RunTyping calls send immediately; skip that first call since we already sent above.
+	var skipFirst atomic.Bool
+	skipFirst.Store(true)
+	rawStop := basechannels.RunTyping(ctx, weixinTypingKeepAlive, 0, func(sendCtx context.Context) {
+		if skipFirst.Swap(false) {
+			return
+		}
+		if err := c.sendTypingStatus(sendCtx, chatID, ticket, TypingStatusTyping); err != nil {
+			logger.DebugCF("weixin", "Failed to refresh typing indicator", map[string]any{
+				"chat_id": chatID,
+				"error":   err.Error(),
+			})
+		}
+	})
+
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			cancel()
+			rawStop()
 			stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer stopCancel()
 			if err := c.sendTypingStatus(stopCtx, chatID, ticket, TypingStatusCancel); err != nil {
@@ -1095,29 +1115,6 @@ func (c *WeixinChannel) StartTyping(ctx context.Context, chatID string) (func(),
 			}
 		})
 	}
-
-	if err := c.sendTypingStatus(typingCtx, chatID, ticket, TypingStatusTyping); err != nil {
-		stop()
-		return func() {}, err
-	}
-
-	ticker := time.NewTicker(weixinTypingKeepAlive)
-	go func() {
-		defer ticker.Stop()
-		for {
-			select {
-			case <-typingCtx.Done():
-				return
-			case <-ticker.C:
-				if err := c.sendTypingStatus(typingCtx, chatID, ticket, TypingStatusTyping); err != nil {
-					logger.DebugCF("weixin", "Failed to refresh typing indicator", map[string]any{
-						"chat_id": chatID,
-						"error":   err.Error(),
-					})
-				}
-			}
-		}
-	}()
 
 	return stop, nil
 }
