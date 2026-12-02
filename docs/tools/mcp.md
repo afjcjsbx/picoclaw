@@ -56,6 +56,8 @@ Oversized MCP text results are bounded, not dropped: the model keeps the first 4
 > **Note:** If `discovery.enabled` is `true`, you MUST enable at least one search engine (`use_bm25` or `use_regex`),
 > otherwise the application will fail to start.
 
+Deferred MCP tools stay out of model tool definitions until discovery promotes them. An authorized agent may still execute a registered deferred MCP tool when the model supplies its exact name; this does not promote the tool or expose its schema. Agent allowlists, turn profiles, approval hooks, and argument validation still apply.
+
 ## Per-Server Config
 
 | Config     | Type    | Required | Description                                                                                                                                                     |

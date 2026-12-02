@@ -301,18 +301,24 @@ func (r *ToolRegistry) SnapshotHiddenTools() HiddenToolSnapshot {
 	}
 }
 
-func (r *ToolRegistry) Get(name string) (Tool, bool) {
+func (r *ToolRegistry) get(name string, allowExactName bool) (Tool, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	entry, ok := r.tools[name]
-	if !ok {
+	if !ok || !r.toolAllowedLocked(name) {
 		return nil, false
 	}
-	// Hidden tools with expired TTL are not callable.
 	if !entry.IsCore && entry.TTL <= 0 {
-		return nil, false
+		executor, ok := entry.Tool.(ExactNameExecutor)
+		if !allowExactName || !ok || !executor.AllowExactNameExecution() {
+			return nil, false
+		}
 	}
 	return entry.Tool, true
+}
+
+func (r *ToolRegistry) Get(name string) (Tool, bool) {
+	return r.get(name, false)
 }
 
 func (r *ToolRegistry) Execute(ctx context.Context, name string, args map[string]any) *ToolResult {
@@ -331,6 +337,31 @@ func (r *ToolRegistry) ExecuteWithContext(
 	channel, chatID string,
 	asyncCallback AsyncCallback,
 ) *ToolResult {
+	return r.executeWithContext(ctx, name, args, channel, chatID, asyncCallback, false)
+}
+
+// ExecuteAuthorizedWithContext executes a tool after the caller has applied
+// turn-level policy and approval hooks. Unlike ExecuteWithContext, it permits
+// an exact-name call to a registered hidden tool that opts into exact-name
+// execution. It does not promote the tool or expose its schema.
+func (r *ToolRegistry) ExecuteAuthorizedWithContext(
+	ctx context.Context,
+	name string,
+	args map[string]any,
+	channel, chatID string,
+	asyncCallback AsyncCallback,
+) *ToolResult {
+	return r.executeWithContext(ctx, name, args, channel, chatID, asyncCallback, true)
+}
+
+func (r *ToolRegistry) executeWithContext(
+	ctx context.Context,
+	name string,
+	args map[string]any,
+	channel, chatID string,
+	asyncCallback AsyncCallback,
+	allowExactName bool,
+) *ToolResult {
 	logger.InfoCF("tool", "Tool execution started",
 		map[string]any{
 			"tool":      name,
@@ -338,7 +369,7 @@ func (r *ToolRegistry) ExecuteWithContext(
 			"arg_count": len(args),
 		})
 
-	tool, ok := r.Get(name)
+	tool, ok := r.get(name, allowExactName)
 	if !ok {
 		logger.ErrorCF("tool", "Tool not found",
 			map[string]any{
