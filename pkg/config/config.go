@@ -2005,6 +2005,31 @@ type MCPServerConfig struct {
 	// concurrently when the model emits several in one response. Off by default:
 	// the server must tolerate overlapping requests.
 	SupportsParallelToolCalls bool `json:"supports_parallel_tool_calls,omitempty"`
+	// AllowTools, when non-empty, restricts this server's registered tools to
+	// the listed raw MCP tool names (case-insensitive). Every other tool the
+	// server exposes is ignored. An empty list means "allow all".
+	AllowTools []string `json:"allow_tools,omitempty"`
+	// ExcludeTools removes the listed raw MCP tool names (case-insensitive)
+	// from registration. Applied after AllowTools, so an exclude always wins
+	// over an allow on the same name.
+	ExcludeTools []string `json:"exclude_tools,omitempty"`
+}
+
+// FilteredToolNameSet normalizes a list of tool names into a lower-cased set
+// for case-insensitive matching against raw MCP tool names.
+func FilteredToolNameSet(names []string) map[string]struct{} {
+	if len(names) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		trimmed := strings.ToLower(strings.TrimSpace(name))
+		if trimmed == "" {
+			continue
+		}
+		set[trimmed] = struct{}{}
+	}
+	return set
 }
 
 // MCPConfig defines configuration for all MCP servers

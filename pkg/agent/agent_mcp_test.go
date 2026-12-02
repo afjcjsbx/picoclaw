@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/mcp"
@@ -410,5 +412,70 @@ func TestAgentLoopRun_DoesNotExitOnMCPInitFailure(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for Run() to return after cancel")
+	}
+}
+
+func TestFilterMCPToolsByConfig(t *testing.T) {
+	tools := []*sdkmcp.Tool{
+		{Name: "search"},
+		{Name: "fetch"},
+		{Name: "create_issue"},
+		nil,
+	}
+
+	tests := []struct {
+		name string
+		cfg  config.MCPServerConfig
+		want []string
+	}{
+		{
+			name: "no filters keeps all non-nil tools",
+			cfg:  config.MCPServerConfig{},
+			want: []string{"search", "fetch", "create_issue"},
+		},
+		{
+			name: "allow_tools keeps only listed, case-insensitive",
+			cfg:  config.MCPServerConfig{AllowTools: []string{"SEARCH"}},
+			want: []string{"search"},
+		},
+		{
+			name: "exclude_tools removes listed tools",
+			cfg:  config.MCPServerConfig{ExcludeTools: []string{"fetch", "create_issue"}},
+			want: []string{"search"},
+		},
+		{
+			name: "exclude wins over allow on the same name",
+			cfg: config.MCPServerConfig{
+				AllowTools:   []string{"search", "fetch"},
+				ExcludeTools: []string{"fetch"},
+			},
+			want: []string{"search"},
+		},
+		{
+			name: "allow list matching nothing yields empty",
+			cfg:  config.MCPServerConfig{AllowTools: []string{"missing"}},
+			want: []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := filterMCPToolsByConfig(tools, tt.cfg)
+			names := make([]string, 0, len(got))
+			for _, tool := range got {
+				if tool == nil {
+					continue
+				}
+				names = append(names, tool.Name)
+			}
+			if len(names) != len(tt.want) {
+				t.Fatalf("filterMCPToolsByConfig() names = %v, want %v", names, tt.want)
+			}
+			for i := range names {
+				if names[i] != tt.want[i] {
+					t.Fatalf("filterMCPToolsByConfig() names = %v, want %v", names, tt.want)
+				}
+			}
+		})
 	}
 }
