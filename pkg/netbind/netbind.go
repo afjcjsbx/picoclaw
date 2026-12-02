@@ -148,11 +148,6 @@ func ResolveAdaptiveLoopbackHost() string {
 	return SelectAdaptiveLoopbackHost(hasIPv4, hasIPv6)
 }
 
-func ResolveAdaptiveAnyHost() string {
-	hasIPv4, hasIPv6 := DetectIPFamilies()
-	return SelectAdaptiveAnyHost(hasIPv4, hasIPv6)
-}
-
 func IsLoopbackHost(host string) bool {
 	host = strings.TrimSpace(host)
 	if host == "" {
