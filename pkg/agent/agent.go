@@ -561,23 +561,53 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.mu.Unlock()
 	al.refreshRuntimeEventLogger(cfg)
 
-	oldMCPManager := al.mcp.reset()
+	// An interrupted reload must release the old MCP processes instead of
+	// leaving them attached to a runtime that is being torn down.
+	oldMCPManager := al.mcp.getManager()
 	al.closePlugins(false)
-	if oldMCPManager != nil {
-		if err := oldMCPManager.Close(); err != nil {
-			logger.WarnCF("agent", "Failed to close previous MCP manager during reload",
-				map[string]any{"error": err.Error()})
+	if err := ctx.Err(); err != nil {
+		al.mcp.reset()
+		if oldMCPManager != nil {
+			_ = oldMCPManager.CloseWithContext(ctx)
 		}
+		return err
 	}
+
 	if oldEvolution != nil {
 		if err := oldEvolution.Close(); err != nil {
 			logger.WarnCF("agent", "Failed to close previous evolution bridge during reload",
 				map[string]any{"error": err.Error()})
 		}
 	}
-	if err := al.ensureMCPInitialized(ctx); err != nil {
-		logger.WarnCF("agent", "MCP failed to reinitialize after reload",
-			map[string]any{"error": err.Error()})
+
+	// Reuse live MCP connections when the connection-relevant configuration did
+	// not change. Rebuilding tool registries is cheap; reconnecting ten servers
+	// on a small board is not.
+	mcpCfg, workspacePath, mcpReady := al.mcpInitializationConfig()
+	reuseMCP := false
+	if mcpReady {
+		signature := mcpConnectionSignature(cfg, mcpCfg, workspacePath)
+		reuseMCP = al.mcp.matchesSignature(signature)
+	}
+	if reuseMCP {
+		logger.InfoCF("agent", "Reusing existing MCP server connections after reload",
+			map[string]any{"servers": len(mcpCfg.Servers)})
+		if err := al.registerMCPTools(oldMCPManager, mcpCfg); err != nil {
+			logger.WarnCF("agent", "Failed to re-register MCP tools after reload",
+				map[string]any{"error": err.Error()})
+		}
+	} else {
+		al.mcp.reset()
+		if oldMCPManager != nil {
+			if err := oldMCPManager.CloseWithContext(ctx); err != nil {
+				logger.WarnCF("agent", "Failed to close previous MCP manager during reload",
+					map[string]any{"error": err.Error()})
+			}
+		}
+		if err := al.ensureMCPInitialized(ctx); err != nil {
+			logger.WarnCF("agent", "MCP failed to reinitialize after reload",
+				map[string]any{"error": err.Error()})
+		}
 	}
 	al.startPlugins()
 

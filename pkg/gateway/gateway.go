@@ -96,6 +96,70 @@ func (p *startupBlockedProvider) GetDefaultModel() string {
 	return ""
 }
 
+// gatewayReloadJob tracks a configuration reload running in the background.
+// The signal path cancels it and waits for it to unwind before shutting down,
+// so shutdown never races with a reload mutating the same services.
+type gatewayReloadJob struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (j *gatewayReloadJob) cancelAndWait() {
+	if j == nil {
+		return
+	}
+	if j.cancel != nil {
+		j.cancel()
+	}
+	<-j.done
+}
+
+// gatewayReloadLoop owns the main select loop. A reload runs in a goroutine so
+// SIGTERM is still processed immediately: the job is canceled and the loop
+// returns only once the reload has unwound.
+type gatewayReloadLoop struct {
+	signals       <-chan os.Signal
+	configChanges <-chan *config.Config
+	manualReloads <-chan struct{}
+	reloading     *atomic.Bool
+	// reload runs one reload. A nil cfg means "manual reload": the callback
+	// loads and validates the file itself.
+	reload func(context.Context, *config.Config) error
+}
+
+func (l *gatewayReloadLoop) run(ctx context.Context) {
+	var current *gatewayReloadJob
+	for {
+		select {
+		case <-l.signals:
+			current.cancelAndWait()
+			return
+		case newCfg := <-l.configChanges:
+			if !l.reloading.CompareAndSwap(false, true) {
+				logger.Warn("Config reload skipped: another reload is in progress")
+				continue
+			}
+			current = l.start(ctx, newCfg)
+		case <-l.manualReloads:
+			// reloadTrigger already set the reloading flag for manual reloads.
+			current = l.start(ctx, nil)
+		}
+	}
+}
+
+func (l *gatewayReloadLoop) start(ctx context.Context, cfg *config.Config) *gatewayReloadJob {
+	reloadCtx, cancel := context.WithCancel(ctx)
+	job := &gatewayReloadJob{cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(job.done)
+		defer l.reloading.Store(false)
+		if err := l.reload(reloadCtx, cfg); err != nil {
+			logger.Errorf("Config reload failed: %v", err)
+		}
+	}()
+	return job
+}
+
 // Run starts the gateway runtime using the configuration loaded from configPath.
 func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runErr error) {
 	startedAt := time.Now()
@@ -254,42 +318,48 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 
-	for {
-		select {
-		case <-sigChan:
-			logger.Info("Shutting down...")
-			shutdownGateway(runningServices, agentLoop, provider, msgBus, true)
-			return nil
-		case newCfg := <-configReloadChan:
-			if !runningServices.reloading.CompareAndSwap(false, true) {
-				logger.Warn("Config reload skipped: another reload is in progress")
-				continue
-			}
-			err := executeReload(ctx, agentLoop, newCfg, &provider, runningServices, msgBus, allowEmptyStartup, debug)
-			if err != nil {
-				logger.Errorf("Config reload failed: %v", err)
-			}
-		case <-manualReloadChan:
+	reload := func(reloadCtx context.Context, newCfg *config.Config) error {
+		manual := newCfg == nil
+		if manual {
 			logger.Info("Manual reload triggered via /reload endpoint")
-			newCfg, err := config.LoadConfig(configPath)
+			loaded, err := config.LoadConfig(configPath)
 			if err != nil {
-				logger.Errorf("Error loading config for manual reload: %v", err)
-				runningServices.reloading.Store(false)
-				continue
+				return fmt.Errorf("error loading config for manual reload: %w", err)
 			}
-			if err = newCfg.ValidateModelList(); err != nil {
-				logger.Errorf("Config validation failed: %v", err)
-				runningServices.reloading.Store(false)
-				continue
+			if err = loaded.ValidateModelList(); err != nil {
+				return fmt.Errorf("config validation failed: %w", err)
 			}
-			err = executeReload(ctx, agentLoop, newCfg, &provider, runningServices, msgBus, allowEmptyStartup, debug)
-			if err != nil {
-				logger.Errorf("Manual reload failed: %v", err)
-			} else {
-				logger.Info("Manual reload completed successfully")
-			}
+			newCfg = loaded
 		}
+
+		err := executeReload(
+			reloadCtx,
+			agentLoop,
+			newCfg,
+			&provider,
+			runningServices,
+			msgBus,
+			allowEmptyStartup,
+			debug,
+		)
+		if err == nil && manual {
+			logger.Info("Manual reload completed successfully")
+		}
+		return err
 	}
+
+	loop := &gatewayReloadLoop{
+		signals:       sigChan,
+		configChanges: configReloadChan,
+		manualReloads: manualReloadChan,
+		reloading:     &runningServices.reloading,
+		reload:        reload,
+	}
+	loop.run(ctx)
+
+	logger.Info("Shutting down...")
+	shutdownGateway(runningServices, agentLoop, provider, msgBus, true)
+	return nil
 }
 
 func preCheckConfig(cfg *config.Config) error {
@@ -598,6 +668,10 @@ func handleConfigReload(
 	allowEmptyStartup bool,
 	debug bool,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	logger.Info("🔄 Config file changed, reloading...")
 
 	newModel := newCfg.Agents.Defaults.ModelName
@@ -607,11 +681,18 @@ func handleConfigReload(
 	logger.Info("  Stopping all services...")
 	stopAndCleanupServices(runningServices, serviceShutdownTimeout, true)
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	newProvider, newModelID, err := createStartupProvider(newCfg, allowEmptyStartup)
 	if err != nil {
 		logger.Errorf("  ⚠ Error creating new provider: %v", err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		logger.Warn("  Attempting to restart services with old provider and config...")
-		if restartErr := restartServices(al, runningServices, msgBus); restartErr != nil {
+		if restartErr := restartServices(ctx, al, runningServices, msgBus); restartErr != nil {
 			logger.Errorf("  ⚠ Failed to restart services: %v", restartErr)
 		}
 		return fmt.Errorf("error creating new provider: %w", err)
@@ -619,7 +700,7 @@ func handleConfigReload(
 
 	newCfg.Agents.Defaults.ModelName = providers.DefaultModelRef(newCfg, newModelID)
 
-	reloadCtx, reloadCancel := context.WithTimeout(context.Background(), providerReloadTimeout)
+	reloadCtx, reloadCancel := context.WithTimeout(ctx, providerReloadTimeout)
 	defer reloadCancel()
 
 	if err := al.ReloadProviderAndConfig(reloadCtx, newProvider, newCfg); err != nil {
@@ -627,8 +708,11 @@ func handleConfigReload(
 		if cp, ok := newProvider.(providers.StatefulProvider); ok {
 			cp.Close()
 		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		logger.Warn("  Attempting to restart services with old provider and config...")
-		if restartErr := restartServices(al, runningServices, msgBus); restartErr != nil {
+		if restartErr := restartServices(ctx, al, runningServices, msgBus); restartErr != nil {
 			logger.Errorf("  ⚠ Failed to restart services: %v", restartErr)
 		}
 		return fmt.Errorf("error reloading agent loop: %w", err)
@@ -636,8 +720,12 @@ func handleConfigReload(
 
 	*providerRef = newProvider
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	logger.Info("  Restarting all services with new configuration...")
-	if err := restartServices(al, runningServices, msgBus); err != nil {
+	if err := restartServices(ctx, al, runningServices, msgBus); err != nil {
 		logger.Errorf("  ⚠ Error restarting services: %v", err)
 		return fmt.Errorf("error restarting services: %w", err)
 	}
@@ -656,10 +744,14 @@ func handleConfigReload(
 }
 
 func restartServices(
+	ctx context.Context,
 	al *agent.AgentLoop,
 	runningServices *services,
 	msgBus *bus.MessageBus,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cfg := al.GetConfig()
 
 	execTimeout := time.Duration(cfg.Tools.Cron.ExecTimeoutMinutes) * time.Minute
@@ -709,7 +801,10 @@ func restartServices(
 
 	al.SetChannelManager(runningServices.ChannelManager)
 
-	if err = runningServices.ChannelManager.Reload(context.Background(), cfg); err != nil {
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if err = runningServices.ChannelManager.Reload(ctx, cfg); err != nil {
 		return fmt.Errorf("error reload channels: %w", err)
 	}
 	fmt.Println("  ✓ Channels restarted.")
