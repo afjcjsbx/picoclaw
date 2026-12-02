@@ -18,6 +18,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
+	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/usage"
 	"github.com/sipeed/picoclaw/pkg/utils"
@@ -35,15 +36,17 @@ func (h *Handler) registerSessionRoutes(mux *http.ServeMux) {
 
 // sessionFile mirrors the legacy on-disk session JSON structure (sessions/*.json).
 type sessionFile struct {
-	Key        string              `json:"key"`
-	Messages   []providers.Message `json:"messages"`
-	Summary    string              `json:"summary,omitempty"`
-	ForkedFrom string              `json:"forked_from,omitempty"`
-	ForkIndex  int                 `json:"fork_index,omitempty"`
-	ForkTitle  string              `json:"fork_title,omitempty"`
-	ForkDepth  int                 `json:"fork_depth,omitempty"`
-	Created    time.Time           `json:"created"`
-	Updated    time.Time           `json:"updated"`
+	Key        string               `json:"key"`
+	Messages   []providers.Message  `json:"messages"`
+	Summary    string               `json:"summary,omitempty"`
+	ForkedFrom string               `json:"forked_from,omitempty"`
+	ForkIndex  int                  `json:"fork_index,omitempty"`
+	ForkTitle  string               `json:"fork_title,omitempty"`
+	ForkDepth  int                  `json:"fork_depth,omitempty"`
+	Created    time.Time            `json:"created"`
+	Updated    time.Time            `json:"updated"`
+	AgentID    string               `json:"agent_id,omitempty"`
+	Scope      session.SessionScope `json:"-"`
 
 	// hasMetadata reports whether the session has persisted metadata on disk.
 	// A session cleared with /clear keeps its metadata while its message
@@ -63,6 +66,7 @@ type sessionListItem struct {
 	ForkedFrom   string `json:"forked_from,omitempty"`
 	ForkIndex    int    `json:"fork_index,omitempty"`
 	ForkDepth    int    `json:"fork_depth,omitempty"`
+	AgentID      string `json:"agent_id,omitempty"`
 }
 
 type sessionChatMessage struct {
@@ -97,7 +101,8 @@ func sessionMessageUsage(usage *providers.UsageInfo) *sessionUsage {
 	if usage == nil {
 		return nil
 	}
-	if usage.PromptTokens <= 0 && usage.CompletionTokens <= 0 && usage.TotalTokens <= 0 && usage.CostUSD <= 0 {
+	if usage.PromptTokens <= 0 && usage.CompletionTokens <= 0 && usage.TotalTokens <= 0 &&
+		usage.CostUSD <= 0 {
 		return nil
 	}
 	return &sessionUsage{
@@ -144,7 +149,10 @@ type sessionContextUsage struct {
 // provider-reported prompt size persisted on the last assistant turn. Live Pico
 // messages carry this data, but without it the composer ring disappeared on
 // reload or when switching conversations.
-func latestSessionContextUsage(cfg *config.Config, messages []providers.Message) *sessionContextUsage {
+func latestSessionContextUsage(
+	cfg *config.Config,
+	messages []providers.Message,
+) *sessionContextUsage {
 	if cfg == nil {
 		return nil
 	}
@@ -192,7 +200,10 @@ func latestSessionContextUsage(cfg *config.Config, messages []providers.Message)
 
 // sessionContextLimits resolves the effective context window and output reserve
 // for a model, matching pkg/agent resolveContextWindow semantics.
-func sessionContextLimits(cfg *config.Config, modelCfg *config.ModelConfig) (contextWindow, maxTokens int) {
+func sessionContextLimits(
+	cfg *config.Config,
+	modelCfg *config.ModelConfig,
+) (contextWindow, maxTokens int) {
 	if modelCfg != nil {
 		maxTokens = modelCfg.MaxTokens
 	}
@@ -227,13 +238,17 @@ func usageSummaryFromMessages(messages []providers.Message) usage.Summary {
 	return summary
 }
 
-// sessionUsageSummary returns the cumulative usage of a stored session. The
-// metadata counters are authoritative because they also cover turns truncated
-// or cleared from the transcript. Sessions written before counters existed are
-// summed from their messages.
-func (h *Handler) sessionUsageSummary(dir, sessionID string) (usage.Summary, error) {
-	ref, err := h.findPicoJSONLSession(dir, sessionID)
+// sessionUsageSummaryInDirs returns the cumulative usage of a stored session.
+// The metadata counters are authoritative because they also cover turns
+// truncated or cleared from the transcript. Sessions written before counters
+// existed are summed from their messages.
+func (h *Handler) sessionUsageSummaryInDirs(
+	dirs []string,
+	sessionID string,
+) (usage.Summary, error) {
+	ref, err := h.findPicoJSONLSessionInDirs(dirs, sessionID)
 	if err == nil {
+		dir := ref.Dir
 		metaPath := filepath.Join(dir, sanitizeSessionKey(ref.Key)+".meta.json")
 		meta, metaErr := h.readSessionMeta(metaPath, ref.Key)
 		if metaErr != nil {
@@ -261,7 +276,7 @@ func (h *Handler) sessionUsageSummary(dir, sessionID string) (usage.Summary, err
 		return usage.Summary{}, err
 	}
 
-	legacyRef, legacyErr := h.findLegacyPicoSession(dir, sessionID)
+	legacyRef, legacyErr := h.findLegacyPicoSessionInDirs(dirs, sessionID)
 	if legacyErr != nil {
 		return usage.Summary{}, legacyErr
 	}
@@ -304,13 +319,22 @@ func defaultToolFeedbackMaxArgsLength() int {
 	return defaults.GetToolFeedbackMaxArgsLength()
 }
 
-// extractLegacyPicoSessionID extracts the session UUID from an old Pico key.
-// Returns the UUID and true if the key matches the Pico session pattern.
-func extractLegacyPicoSessionID(key string) (string, bool) {
-	if strings.HasPrefix(key, legacyPicoSessionPrefix) {
-		return strings.TrimPrefix(key, legacyPicoSessionPrefix), true
+// extractLegacyPicoSessionID extracts the public session ID and owning agent
+// from an old Pico key such as agent:support:pico:direct:pico:<session-id>.
+func extractLegacyPicoSessionID(key string) (sessionID, agentID string, ok bool) {
+	rest, ok := strings.CutPrefix(key, "agent:")
+	if !ok {
+		return "", "", false
 	}
-	return "", false
+	parts := strings.SplitN(rest, ":", 4)
+	if len(parts) != 4 || parts[1] != "pico" || parts[2] != "direct" {
+		return "", "", false
+	}
+	sessionID, ok = strings.CutPrefix(parts[3], "pico:")
+	if !ok || sessionID == "" {
+		return "", "", false
+	}
+	return sessionID, routing.NormalizeAgentID(parts[0]), true
 }
 
 func sanitizeSessionKey(key string) string {
@@ -331,6 +355,13 @@ func (h *Handler) readLegacySession(path string) (sessionFile, error) {
 		return sessionFile{}, err
 	}
 	sess.hasMetadata = true
+	if sess.AgentID == "" {
+		if _, agentID, ok := extractLegacyPicoSessionID(sess.Key); ok {
+			sess.AgentID = agentID
+		} else {
+			sess.AgentID = routing.DefaultAgentID
+		}
+	}
 	return sess, nil
 }
 
@@ -403,6 +434,26 @@ func (h *Handler) readJSONLSession(dir, sessionKey string) (sessionFile, error) 
 	if err != nil {
 		return sessionFile{}, err
 	}
+	var scope session.SessionScope
+	if len(meta.Scope) > 0 {
+		if err = json.Unmarshal(meta.Scope, &scope); err != nil {
+			return sessionFile{}, err
+		}
+	}
+	agentID := routing.NormalizeAgentID(scope.AgentID)
+	if len(meta.Scope) == 0 {
+		agentID = routing.DefaultAgentID
+		if _, legacyAgentID, ok := extractLegacyPicoSessionID(meta.Key); ok {
+			agentID = legacyAgentID
+		} else {
+			for _, alias := range meta.Aliases {
+				if _, legacyAgentID, ok := extractLegacyPicoSessionID(alias); ok {
+					agentID = legacyAgentID
+					break
+				}
+			}
+		}
+	}
 	if meta.ForkedFrom == "" {
 		for _, alias := range meta.Aliases {
 			aliasPath := filepath.Join(dir, sanitizeSessionKey(alias)+".meta.json")
@@ -445,19 +496,25 @@ func (h *Handler) readJSONLSession(dir, sessionKey string) (sessionFile, error) 
 		ForkDepth:  meta.ForkDepth,
 		Created:    created,
 		Updated:    updated,
+		AgentID:    agentID,
+		Scope:      scope,
 
 		hasMetadata: hasMetadata,
 	}, nil
 }
 
 type picoJSONLSessionRef struct {
-	ID  string
-	Key string
+	ID      string
+	Key     string
+	Dir     string
+	AgentID string
 }
 
 type picoLegacySessionRef struct {
-	ID   string
-	Path string
+	ID      string
+	Path    string
+	Dir     string
+	AgentID string
 }
 
 func extractPicoSessionIDFromScope(scope session.SessionScope) (string, bool) {
@@ -490,12 +547,12 @@ func sessionRefFromMeta(meta memory.SessionMeta) (picoJSONLSessionRef, bool) {
 		return picoJSONLSessionRef{ID: sanitizeSessionKey(meta.Key), Key: meta.Key}, true
 	}
 	if len(meta.Scope) == 0 {
-		if sessionID, ok := extractLegacyPicoSessionID(meta.Key); ok {
-			return picoJSONLSessionRef{ID: sessionID, Key: meta.Key}, true
+		if sessionID, agentID, ok := extractLegacyPicoSessionID(meta.Key); ok {
+			return picoJSONLSessionRef{ID: sessionID, Key: meta.Key, AgentID: agentID}, true
 		}
 		for _, alias := range meta.Aliases {
-			if sessionID, ok := extractLegacyPicoSessionID(alias); ok {
-				return picoJSONLSessionRef{ID: sessionID, Key: meta.Key}, true
+			if sessionID, agentID, ok := extractLegacyPicoSessionID(alias); ok {
+				return picoJSONLSessionRef{ID: sessionID, Key: meta.Key, AgentID: agentID}, true
 			}
 		}
 		return picoJSONLSessionRef{}, false
@@ -506,17 +563,25 @@ func sessionRefFromMeta(meta memory.SessionMeta) (picoJSONLSessionRef, bool) {
 	}
 	sessionID, ok := extractPicoSessionIDFromScope(scope)
 	if !ok {
-		if legacySessionID, ok := extractLegacyPicoSessionID(meta.Key); ok {
-			return picoJSONLSessionRef{ID: legacySessionID, Key: meta.Key}, true
+		if legacySessionID, agentID, ok := extractLegacyPicoSessionID(meta.Key); ok {
+			return picoJSONLSessionRef{ID: legacySessionID, Key: meta.Key, AgentID: agentID}, true
 		}
 		for _, alias := range meta.Aliases {
-			if legacySessionID, ok := extractLegacyPicoSessionID(alias); ok {
-				return picoJSONLSessionRef{ID: legacySessionID, Key: meta.Key}, true
+			if legacySessionID, agentID, ok := extractLegacyPicoSessionID(alias); ok {
+				return picoJSONLSessionRef{
+					ID:      legacySessionID,
+					Key:     meta.Key,
+					AgentID: agentID,
+				}, true
 			}
 		}
 		return picoJSONLSessionRef{}, false
 	}
-	return picoJSONLSessionRef{ID: sessionID, Key: meta.Key}, true
+	return picoJSONLSessionRef{
+		ID:      sessionID,
+		Key:     meta.Key,
+		AgentID: routing.NormalizeAgentID(scope.AgentID),
+	}, true
 }
 
 func (h *Handler) findPicoJSONLSessions(dir string) ([]picoJSONLSessionRef, error) {
@@ -543,6 +608,7 @@ func (h *Handler) findPicoJSONLSessions(dir string) ([]picoJSONLSessionRef, erro
 		if !ok || ref.Key == "" || ref.ID == "" {
 			continue
 		}
+		ref.Dir = dir
 		metaBackedBases[strings.TrimSuffix(name, ".meta.json")] = struct{}{}
 		index, exists := refIndexes[ref.ID]
 		if exists {
@@ -572,6 +638,7 @@ func (h *Handler) findPicoJSONLSessions(dir string) ([]picoJSONLSessionRef, erro
 		if !ok || ref.Key == "" || ref.ID == "" {
 			continue
 		}
+		ref.Dir = dir
 		if _, exists := refIndexes[ref.ID]; exists {
 			continue
 		}
@@ -589,6 +656,22 @@ func (h *Handler) findPicoJSONLSession(dir, sessionID string) (picoJSONLSessionR
 	for _, ref := range refs {
 		if ref.ID == sessionID {
 			return ref, nil
+		}
+	}
+	return picoJSONLSessionRef{}, os.ErrNotExist
+}
+
+func (h *Handler) findPicoJSONLSessionInDirs(
+	dirs []string,
+	sessionID string,
+) (picoJSONLSessionRef, error) {
+	for _, dir := range dirs {
+		ref, err := h.findPicoJSONLSession(dir, sessionID)
+		if err == nil {
+			return ref, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return picoJSONLSessionRef{}, err
 		}
 	}
 	return picoJSONLSessionRef{}, os.ErrNotExist
@@ -614,7 +697,7 @@ func (h *Handler) findLegacyPicoSessions(dir string) ([]picoLegacySessionRef, er
 			continue
 		}
 
-		sessionID, ok := extractLegacyPicoSessionID(sess.Key)
+		sessionID, agentID, ok := extractLegacyPicoSessionID(sess.Key)
 		if !ok || sessionID == "" {
 			continue
 		}
@@ -622,7 +705,10 @@ func (h *Handler) findLegacyPicoSessions(dir string) ([]picoLegacySessionRef, er
 			continue
 		}
 		seen[sessionID] = struct{}{}
-		refs = append(refs, picoLegacySessionRef{ID: sessionID, Path: path})
+		refs = append(
+			refs,
+			picoLegacySessionRef{ID: sessionID, Path: path, Dir: dir, AgentID: agentID},
+		)
 	}
 	return refs, nil
 }
@@ -636,16 +722,19 @@ func jsonlSessionRefFromFilename(name string) (picoJSONLSessionRef, bool) {
 		return picoJSONLSessionRef{}, false
 	}
 
-	legacyPrefix := sanitizeSessionKey(legacyPicoSessionPrefix)
-	if strings.HasPrefix(base, legacyPrefix) {
-		sessionID := strings.TrimPrefix(base, legacyPrefix)
-		if sessionID == "" {
-			return picoJSONLSessionRef{}, false
+	const legacyMarker = "_pico_direct_pico_"
+	if strings.HasPrefix(base, "agent_") {
+		if markerIndex := strings.LastIndex(base, legacyMarker); markerIndex > len("agent_") {
+			agentID := routing.NormalizeAgentID(base[len("agent_"):markerIndex])
+			sessionID := base[markerIndex+len(legacyMarker):]
+			if sessionID != "" {
+				return picoJSONLSessionRef{
+					ID:      sessionID,
+					Key:     "agent:" + agentID + ":pico:direct:pico:" + sessionID,
+					AgentID: agentID,
+				}, true
+			}
 		}
-		return picoJSONLSessionRef{
-			ID:  sessionID,
-			Key: legacyPicoSessionPrefix + sessionID,
-		}, true
 	}
 
 	if session.IsOpaqueSessionKey(base) {
@@ -671,6 +760,22 @@ func (h *Handler) findLegacyPicoSession(dir, sessionID string) (picoLegacySessio
 	return picoLegacySessionRef{}, os.ErrNotExist
 }
 
+func (h *Handler) findLegacyPicoSessionInDirs(
+	dirs []string,
+	sessionID string,
+) (picoLegacySessionRef, error) {
+	for _, dir := range dirs {
+		ref, err := h.findLegacyPicoSession(dir, sessionID)
+		if err == nil {
+			return ref, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return picoLegacySessionRef{}, err
+		}
+	}
+	return picoLegacySessionRef{}, os.ErrNotExist
+}
+
 func (h *Handler) readPicoSession(dir, sessionID string) (sessionFile, error) {
 	if ref, err := h.findPicoJSONLSession(dir, sessionID); err == nil {
 		return h.readJSONLSession(dir, ref.Key)
@@ -680,6 +785,26 @@ func (h *Handler) readPicoSession(dir, sessionID string) (sessionFile, error) {
 		return sessionFile{}, err
 	}
 	return h.readLegacySession(ref.Path)
+}
+
+func (h *Handler) readPicoSessionInDirs(
+	dirs []string,
+	sessionID string,
+) (sessionFile, string, error) {
+	ref, err := h.findPicoJSONLSessionInDirs(dirs, sessionID)
+	if err == nil {
+		sess, readErr := h.readJSONLSession(ref.Dir, ref.Key)
+		return sess, ref.Dir, readErr
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return sessionFile{}, "", err
+	}
+	legacyRef, err := h.findLegacyPicoSessionInDirs(dirs, sessionID)
+	if err != nil {
+		return sessionFile{}, "", err
+	}
+	sess, readErr := h.readLegacySession(legacyRef.Path)
+	return sess, legacyRef.Dir, readErr
 }
 
 func (h *Handler) hydrateForkDisplay(dir string, sess *sessionFile, toolFeedbackMaxArgsLength int) {
@@ -708,7 +833,11 @@ func (h *Handler) hydrateForkDisplay(dir string, sess *sessionFile, toolFeedback
 	}
 }
 
-func buildSessionListItem(sessionID string, sess sessionFile, toolFeedbackMaxArgsLength int) sessionListItem {
+func buildSessionListItem(
+	sessionID string,
+	sess sessionFile,
+	toolFeedbackMaxArgsLength int,
+) sessionListItem {
 	transcript := visibleSessionMessages(sess.Messages, toolFeedbackMaxArgsLength)
 
 	preview := ""
@@ -747,6 +876,7 @@ func buildSessionListItem(sessionID string, sess sessionFile, toolFeedbackMaxArg
 		ForkedFrom:   sess.ForkedFrom,
 		ForkIndex:    sess.ForkIndex,
 		ForkDepth:    sess.ForkDepth,
+		AgentID:      sess.AgentID,
 	}
 }
 
@@ -794,11 +924,17 @@ func sessionChatMessagePreview(msg sessionChatMessage) string {
 	return ""
 }
 
-func visibleSessionMessages(messages []providers.Message, toolFeedbackMaxArgsLength int) []sessionChatMessage {
+func visibleSessionMessages(
+	messages []providers.Message,
+	toolFeedbackMaxArgsLength int,
+) []sessionChatMessage {
 	return sessionTranscriptMessages(messages, toolFeedbackMaxArgsLength, false)
 }
 
-func detailSessionMessages(messages []providers.Message, toolFeedbackMaxArgsLength int) []sessionChatMessage {
+func detailSessionMessages(
+	messages []providers.Message,
+	toolFeedbackMaxArgsLength int,
+) []sessionChatMessage {
 	return sessionTranscriptMessages(messages, toolFeedbackMaxArgsLength, true)
 }
 
@@ -858,7 +994,11 @@ func sessionTranscriptMessages(
 					toolOutputs[callID] = outputs[1:]
 				}
 			}
-			visibleToolMessages := visibleAssistantToolMessages(msg.ToolCalls, msg.ModelName, msg.CreatedAt)
+			visibleToolMessages := visibleAssistantToolMessages(
+				msg.ToolCalls,
+				msg.ModelName,
+				msg.CreatedAt,
+			)
 
 			// Pico web chat can persist both visible `message` tool output and a
 			// later plain assistant reply in the same turn. Hide only the fixed
@@ -876,7 +1016,8 @@ func sessionTranscriptMessages(
 				}
 				content = ""
 			}
-			if hasToolCallsMsg && utils.ToolCallExplanationDuplicatesContent(content, msg.ToolCalls) {
+			if hasToolCallsMsg &&
+				utils.ToolCallExplanationDuplicatesContent(content, msg.ToolCalls) {
 				content = ""
 			}
 
@@ -1098,24 +1239,9 @@ func parseMessageToolContent(argsJSON string) (string, bool) {
 	return args.Content, true
 }
 
-// sessionsDir resolves the path to the gateway's session storage directory.
-// It reads the workspace from config, falling back to ~/.picoclaw/workspace.
-func (h *Handler) sessionsDir() (string, error) {
-	cfg, err := config.LoadConfig(h.configPath)
-	if err != nil {
-		return "", err
-	}
-
-	return resolveSessionsDir(cfg.Agents.Defaults.Workspace), nil
-}
-
-func (h *Handler) sessionRuntimeSettings() (string, int, error) {
-	dir, toolFeedbackMaxArgsLength, _, err := h.sessionRuntimeSettingsWithConfig()
-	return dir, toolFeedbackMaxArgsLength, err
-}
-
-// sessionRuntimeSettingsWithConfig is sessionRuntimeSettings plus the loaded
-// config, so callers that also need model settings avoid loading it twice.
+// sessionRuntimeSettingsWithConfig resolves the session storage directory and
+// the tool-feedback argument limit, plus the loaded config, so callers that
+// also need model settings avoid loading the config twice.
 func (h *Handler) sessionRuntimeSettingsWithConfig() (string, int, *config.Config, error) {
 	cfg, err := config.LoadConfig(h.configPath)
 	if err != nil {
@@ -1126,6 +1252,21 @@ func (h *Handler) sessionRuntimeSettingsWithConfig() (string, int, *config.Confi
 		cfg.Agents.Defaults.GetToolFeedbackMaxArgsLength(),
 		cfg,
 		nil
+}
+
+func sessionDirs(cfg *config.Config) []string {
+	dirs := []string{resolveSessionsDir(cfg.Agents.Defaults.Workspace)}
+	seen := map[string]struct{}{filepath.Clean(dirs[0]): {}}
+	for i := range cfg.Agents.List {
+		dir := resolveSessionsDir(effectiveAgentWorkspace(cfg, &cfg.Agents.List[i]))
+		clean := filepath.Clean(dir)
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		dirs = append(dirs, dir)
+	}
+	return dirs
 }
 
 func resolveSessionsDir(workspace string) string {
@@ -1151,50 +1292,58 @@ func resolveSessionsDir(workspace string) string {
 //
 //	GET /api/sessions
 func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	dir, toolFeedbackMaxArgsLength, err := h.sessionRuntimeSettings()
+	_, toolFeedbackMaxArgsLength, cfg, err := h.sessionRuntimeSettingsWithConfig()
 	if err != nil {
 		http.Error(w, "failed to resolve sessions directory", http.StatusInternalServerError)
 		return
 	}
 
-	if _, err := os.ReadDir(dir); err != nil {
-		// Directory doesn't exist yet = no sessions
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode([]sessionListItem{})
-		return
+	agentFilter := strings.TrimSpace(r.URL.Query().Get("agent_id"))
+	if agentFilter != "" {
+		agentFilter = routing.NormalizeAgentID(agentFilter)
 	}
-
 	items := []sessionListItem{}
 	seen := make(map[string]struct{})
 
-	if refs, findErr := h.findPicoJSONLSessions(dir); findErr == nil {
-		for _, ref := range refs {
-			sess, loadErr := h.readJSONLSession(dir, ref.Key)
-			if loadErr != nil || (isEmptySession(sess) && !sess.hasMetadata) {
-				continue
+	for _, dir := range sessionDirs(cfg) {
+		if refs, findErr := h.findPicoJSONLSessions(dir); findErr == nil {
+			for _, ref := range refs {
+				if _, exists := seen[ref.ID]; exists {
+					continue
+				}
+				sess, loadErr := h.readJSONLSession(dir, ref.Key)
+				if loadErr != nil || (isEmptySession(sess) && !sess.hasMetadata) {
+					continue
+				}
+				if agentFilter != "" && sess.AgentID != agentFilter {
+					continue
+				}
+				h.hydrateForkDisplay(dir, &sess, toolFeedbackMaxArgsLength)
+				seen[ref.ID] = struct{}{}
+				item := buildSessionListItem(ref.ID, sess, toolFeedbackMaxArgsLength)
+				if strings.HasPrefix(ref.Key, cronSessionKeyPrefix) {
+					item.Title = cronSessionTitlePrefix + item.Title
+				}
+				items = append(items, item)
 			}
-			h.hydrateForkDisplay(dir, &sess, toolFeedbackMaxArgsLength)
-			seen[ref.ID] = struct{}{}
-			item := buildSessionListItem(ref.ID, sess, toolFeedbackMaxArgsLength)
-			if strings.HasPrefix(ref.Key, cronSessionKeyPrefix) {
-				item.Title = cronSessionTitlePrefix + item.Title
-			}
-			items = append(items, item)
 		}
-	}
 
-	if legacyRefs, findErr := h.findLegacyPicoSessions(dir); findErr == nil {
-		for _, ref := range legacyRefs {
-			if _, exists := seen[ref.ID]; exists {
-				continue
+		if legacyRefs, findErr := h.findLegacyPicoSessions(dir); findErr == nil {
+			for _, ref := range legacyRefs {
+				if _, exists := seen[ref.ID]; exists {
+					continue
+				}
+				sess, loadErr := h.readLegacySession(ref.Path)
+				if loadErr != nil || (isEmptySession(sess) && !sess.hasMetadata) {
+					continue
+				}
+				if agentFilter != "" && sess.AgentID != agentFilter {
+					continue
+				}
+				h.hydrateForkDisplay(dir, &sess, toolFeedbackMaxArgsLength)
+				seen[ref.ID] = struct{}{}
+				items = append(items, buildSessionListItem(ref.ID, sess, toolFeedbackMaxArgsLength))
 			}
-			sess, loadErr := h.readLegacySession(ref.Path)
-			if loadErr != nil || (isEmptySession(sess) && !sess.hasMetadata) {
-				continue
-			}
-			h.hydrateForkDisplay(dir, &sess, toolFeedbackMaxArgsLength)
-			seen[ref.ID] = struct{}{}
-			items = append(items, buildSessionListItem(ref.ID, sess, toolFeedbackMaxArgsLength))
 		}
 	}
 
@@ -1262,38 +1411,23 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		before = parsed
 	}
 
-	dir, toolFeedbackMaxArgsLength, cfg, err := h.sessionRuntimeSettingsWithConfig()
+	_, toolFeedbackMaxArgsLength, cfg, err := h.sessionRuntimeSettingsWithConfig()
 	if err != nil {
 		http.Error(w, "failed to resolve sessions directory", http.StatusInternalServerError)
 		return
 	}
 
-	ref, refErr := h.findPicoJSONLSession(dir, sessionID)
-	var sess sessionFile
-	err = refErr
-	if refErr == nil {
-		sess, err = h.readJSONLSession(dir, ref.Key)
-	}
+	sess, _, err := h.readPicoSessionInDirs(sessionDirs(cfg), sessionID)
 	if err == nil && isEmptySession(sess) && !sess.hasMetadata {
 		err = os.ErrNotExist
 	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			if legacyRef, legacyErr := h.findLegacyPicoSession(dir, sessionID); legacyErr == nil {
-				sess, err = h.readLegacySession(legacyRef.Path)
-			}
-			if err == nil && isEmptySession(sess) && !sess.hasMetadata {
-				err = os.ErrNotExist
-			}
+			http.Error(w, "session not found", http.StatusNotFound)
+		} else {
+			http.Error(w, "failed to parse session", http.StatusInternalServerError)
 		}
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				http.Error(w, "session not found", http.StatusNotFound)
-			} else {
-				http.Error(w, "failed to parse session", http.StatusInternalServerError)
-			}
-			return
-		}
+		return
 	}
 
 	for i := range sess.Messages {
@@ -1321,6 +1455,7 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		"updated":     sess.Updated.Format(time.RFC3339),
 		"forked_from": sess.ForkedFrom,
 		"fork_index":  sess.ForkIndex,
+		"agent_id":    sess.AgentID,
 	}
 	if contextUsage := latestSessionContextUsage(cfg, sess.Messages); contextUsage != nil {
 		response["context_usage"] = contextUsage
@@ -1340,13 +1475,13 @@ func (h *Handler) handleGetSessionUsage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	dir, _, err := h.sessionRuntimeSettings()
+	_, _, cfg, err := h.sessionRuntimeSettingsWithConfig()
 	if err != nil {
 		http.Error(w, "failed to resolve sessions directory", http.StatusInternalServerError)
 		return
 	}
 
-	summary, err := h.sessionUsageSummary(dir, sessionID)
+	summary, err := h.sessionUsageSummaryInDirs(sessionDirs(cfg), sessionID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			http.Error(w, "session not found", http.StatusNotFound)
@@ -1365,17 +1500,18 @@ func (h *Handler) handleForkSession(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		MessageIndex int `json:"message_index"`
 	}
-	if parentID == "" || json.NewDecoder(r.Body).Decode(&request) != nil || request.MessageIndex < 0 {
+	if parentID == "" || json.NewDecoder(r.Body).Decode(&request) != nil ||
+		request.MessageIndex < 0 {
 		http.Error(w, "invalid fork request", http.StatusBadRequest)
 		return
 	}
 
-	dir, toolFeedbackMaxArgsLength, err := h.sessionRuntimeSettings()
+	_, toolFeedbackMaxArgsLength, cfg, err := h.sessionRuntimeSettingsWithConfig()
 	if err != nil {
 		http.Error(w, "failed to resolve sessions directory", http.StatusInternalServerError)
 		return
 	}
-	parent, err := h.readPicoSession(dir, parentID)
+	parent, dir, err := h.readPicoSessionInDirs(sessionDirs(cfg), parentID)
 	if err != nil || isEmptySession(parent) {
 		http.Error(w, "session not found", http.StatusNotFound)
 		return
@@ -1395,7 +1531,9 @@ func (h *Handler) handleForkSession(w http.ResponseWriter, r *http.Request) {
 	cut := -1
 	visibleCount := 0
 	for i, msg := range parent.Messages {
-		visibleCount += len(detailSessionMessages([]providers.Message{msg}, toolFeedbackMaxArgsLength))
+		visibleCount += len(
+			detailSessionMessages([]providers.Message{msg}, toolFeedbackMaxArgsLength),
+		)
 		if visibleCount > request.MessageIndex {
 			cut = i
 			break
@@ -1417,10 +1555,30 @@ func (h *Handler) handleForkSession(w http.ResponseWriter, r *http.Request) {
 	}
 	id := hex.EncodeToString(idBytes[:])
 	id = id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
-	key := legacyPicoSessionPrefix + id
+	agentID := parent.AgentID
+	if agentID == "" {
+		agentID = routing.DefaultAgentID
+	}
+	if agentID != routing.DefaultAgentID {
+		id = "v1:" + agentID + ":" + id
+	}
+	scope := session.SessionScope{
+		Version:    session.ScopeVersionV1,
+		AgentID:    agentID,
+		Channel:    "pico",
+		Account:    routing.NormalizeAccountID(parent.Scope.Account),
+		Dimensions: []string{"chat"},
+		Values:     map[string]string{"chat": "direct:pico:" + id},
+	}
+	key := session.BuildSessionKey(scope)
 	base := filepath.Join(dir, sanitizeSessionKey(key))
 	created := time.Now().UTC()
 	messages := parent.Messages[:cut+1]
+	scopeData, scopeErr := json.Marshal(scope)
+	if scopeErr != nil {
+		http.Error(w, "failed to create fork", http.StatusInternalServerError)
+		return
+	}
 
 	file, err := os.OpenFile(base+".jsonl", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -1441,7 +1599,7 @@ func (h *Handler) handleForkSession(w http.ResponseWriter, r *http.Request) {
 		Key: key, Summary: parent.Summary, Count: len(messages),
 		CreatedAt: created, UpdatedAt: created, ForkedFrom: parentID,
 		ForkIndex: request.MessageIndex, ForkTitle: transcript[request.MessageIndex].Content,
-		ForkDepth: parent.ForkDepth + 1,
+		ForkDepth: parent.ForkDepth + 1, Scope: scopeData,
 	}
 	metaData, metaErr := json.Marshal(meta)
 	if err == nil && metaErr == nil {
@@ -1456,7 +1614,8 @@ func (h *Handler) handleForkSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"id": id, "forked_from": parentID, "fork_index": request.MessageIndex})
+	json.NewEncoder(w).
+		Encode(map[string]any{"id": id, "forked_from": parentID, "fork_index": request.MessageIndex, "agent_id": agentID})
 }
 
 // handleDeleteSession deletes a specific session.
@@ -1469,15 +1628,16 @@ func (h *Handler) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dir, err := h.sessionsDir()
+	_, _, cfg, err := h.sessionRuntimeSettingsWithConfig()
 	if err != nil {
 		http.Error(w, "failed to resolve sessions directory", http.StatusInternalServerError)
 		return
 	}
 
+	dirs := sessionDirs(cfg)
 	removed := false
-	if ref, err := h.findPicoJSONLSession(dir, sessionID); err == nil {
-		base := filepath.Join(dir, sanitizeSessionKey(ref.Key))
+	if ref, err := h.findPicoJSONLSessionInDirs(dirs, sessionID); err == nil {
+		base := filepath.Join(ref.Dir, sanitizeSessionKey(ref.Key))
 		for _, path := range []string{base + ".jsonl", base + ".meta.json"} {
 			if err := os.Remove(path); err != nil {
 				if os.IsNotExist(err) {
@@ -1490,7 +1650,7 @@ func (h *Handler) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if legacyRef, err := h.findLegacyPicoSession(dir, sessionID); err == nil {
+	if legacyRef, err := h.findLegacyPicoSessionInDirs(dirs, sessionID); err == nil {
 		if err := os.Remove(legacyRef.Path); err != nil {
 			if !os.IsNotExist(err) {
 				http.Error(w, "failed to delete session", http.StatusInternalServerError)

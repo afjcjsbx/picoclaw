@@ -217,6 +217,51 @@ func TestResolveRoute_DefaultAgentSelection(t *testing.T) {
 	}
 }
 
+func TestResolveRoute_PicoExplicitAgentOverridesDispatch(t *testing.T) {
+	cfg := testConfig([]config.AgentConfig{
+		{ID: "main", Default: true},
+		{ID: "support"},
+	})
+	cfg.Agents.Dispatch = &config.DispatchConfig{
+		Rules: []config.DispatchRule{{
+			Agent: "main",
+			When:  config.DispatchSelector{Channel: "pico"},
+		}},
+	}
+	r := NewRouteResolver(cfg)
+
+	route := r.ResolveRoute(bus.InboundContext{
+		Channel:  "pico",
+		ChatID:   "pico:session-1",
+		ChatType: "direct",
+		Raw:      map[string]string{"agent_id": "Support"},
+	})
+
+	if route.AgentID != "support" {
+		t.Fatalf("AgentID = %q, want support", route.AgentID)
+	}
+	if route.MatchedBy != "pico.agent" {
+		t.Fatalf("MatchedBy = %q, want pico.agent", route.MatchedBy)
+	}
+	if len(route.SessionPolicy.Dimensions) != 1 || route.SessionPolicy.Dimensions[0] != "chat" {
+		t.Fatalf("SessionPolicy.Dimensions = %v, want [chat]", route.SessionPolicy.Dimensions)
+	}
+}
+
+func TestResolveRoute_PicoInvalidExplicitAgentIsNotSilentlyRerouted(t *testing.T) {
+	cfg := testConfig([]config.AgentConfig{{ID: "main", Default: true}, {ID: "support"}})
+	r := NewRouteResolver(cfg)
+
+	route := r.ResolveRoute(bus.InboundContext{
+		Channel: "pico",
+		Raw:     map[string]string{"agent_id": "missing"},
+	})
+
+	if route.AgentID != "missing" {
+		t.Fatalf("AgentID = %q, want missing", route.AgentID)
+	}
+}
+
 func TestResolveRoute_NoDefaultUsesFirst(t *testing.T) {
 	agents := []config.AgentConfig{
 		{ID: "alpha"},

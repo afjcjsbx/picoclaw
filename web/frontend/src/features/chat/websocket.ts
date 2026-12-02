@@ -1,3 +1,12 @@
+export function buildPicoSocketUrl(sessionId: string, agentId = ""): string {
+  const wsScheme = window.location.protocol === "https:" ? "wss:" : "ws:"
+  const params = new URLSearchParams({ session_id: sessionId })
+  if (agentId) {
+    params.set("agent_id", agentId)
+  }
+  return `${wsScheme}//${window.location.host}/pico/ws?${params.toString()}`
+}
+
 export function normalizeWsUrlForBrowser(wsUrl: string): string {
   let finalWsUrl = wsUrl
 

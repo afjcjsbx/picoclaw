@@ -1,6 +1,7 @@
 {
   "navigation": {
     "chat": "Chat",
+    "agents": "Agents",
     "model_group": "Models",
     "models": "Models",
     "credentials": "Credentials",
@@ -16,7 +17,8 @@
     "show_more_channels": "More",
     "show_less_channels": "Less",
     "config": "Config",
-    "logs": "Logs"
+    "logs": "Logs",
+    "usage": "Usage"
   },
   "cron": {
     "gatewayUnavailable": "Gateway is not running",
@@ -1028,6 +1030,28 @@
         },
         "automatic": "Automatic"
       },
+      "agents": {
+        "title": "Agents",
+        "description": "Choose a configured agent and start a dedicated conversation with its own model, workspace, and history.",
+        "refresh": "Refresh",
+        "retry": "Retry",
+        "load_error": "Failed to load agents.",
+        "not_found": "Agent not found.",
+        "back": "Back to agents",
+        "search": "Search agents...",
+        "empty": "No agents match your search.",
+        "default": "Default",
+        "implicit": "Implicit",
+        "model": "Model",
+        "workspace": "Workspace",
+        "not_set": "Not set",
+        "recent": "Recent conversations",
+        "start_chat": "Start chat",
+        "chatWith": "Chat with {{name}}",
+        "chatWithDescription": "This conversation is handled directly by {{name}}, using its configured model and workspace.",
+        "implicit_hint": "PicoClaw is using the implicit main agent. Add agents.list to configure more agents.",
+        "open_config": "Open raw config"
+      },
       "subagents": {
         "title": "Subagents",
         "description": "Inspect the agent roster, delegate permissions, and the runtime limits shared by every sub-turn.",
@@ -1455,6 +1479,21 @@
       "resume_tail": "Resume tail",
       "new_lines": "New lines: {{total}}",
       "no_matches": "No logs match your search."
+    },
+    "usage": {
+      "granularity": {
+        "day": "Day",
+        "week": "Week",
+        "month": "Month"
+      },
+      "refresh": "Refresh",
+      "total_tokens": "Total tokens",
+      "input_tokens": "Input",
+      "output_tokens": "Output",
+      "cost": "Cost",
+      "empty": "No token usage recorded yet.",
+      "error": "Failed to load usage: {{message}}",
+      "model_ranking": "Models by token usage"
     }
   },
   "tour": {

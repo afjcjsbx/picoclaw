@@ -52,6 +52,11 @@ type subagentDashboardResponse struct {
 	Configured bool                 `json:"configured"`
 }
 
+type agentRosterResponse struct {
+	Agents     []subagentAgentItem `json:"agents"`
+	Configured bool                `json:"configured"`
+}
+
 type subagentAgentUpdate struct {
 	ID            string                 `json:"id"`
 	AllowAgents   []string               `json:"allow_agents"`
@@ -89,9 +94,24 @@ const gatewaySubagentsStatusPath = "/internal/subagents/status"
 var gatewaySubagentsDo = (&http.Client{Timeout: 3 * time.Second}).Do
 
 func (h *Handler) registerSubagentRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/agents", h.handleGetAgents)
 	mux.HandleFunc("GET /api/agents/subagents", h.handleGetSubagents)
 	mux.HandleFunc("GET /api/agents/subagents/active", h.handleGetActiveSubagents)
 	mux.HandleFunc("PUT /api/agents/subagents", h.handleUpdateSubagents)
+}
+
+func (h *Handler) handleGetAgents(w http.ResponseWriter, r *http.Request) {
+	cfg, err := config.LoadConfig(h.configPath)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to load config: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	dashboard := buildSubagentDashboard(cfg)
+	writeJSON(w, agentRosterResponse{
+		Agents:     dashboard.Agents,
+		Configured: dashboard.Configured,
+	})
 }
 
 func (h *Handler) handleGetSubagents(w http.ResponseWriter, r *http.Request) {

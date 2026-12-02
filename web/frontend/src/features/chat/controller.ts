@@ -13,11 +13,16 @@ import {
 } from "@/features/chat/protocol"
 import { clearsConversationHistory } from "@/features/chat/slash-commands"
 import {
+  agentIdFromSessionId,
   clearStoredSessionId,
   generateSessionId,
   readStoredSessionId,
 } from "@/features/chat/state"
-import { invalidateSocket, isCurrentSocket } from "@/features/chat/websocket"
+import {
+  buildPicoSocketUrl,
+  invalidateSocket,
+  isCurrentSocket,
+} from "@/features/chat/websocket"
 import i18n from "@/i18n"
 import {
   type ChatAttachment,
@@ -27,8 +32,10 @@ import {
   clearSessionRunning,
   composerFocusSignalAtom,
   getChatState,
+  getSessionAgentId,
   initializeSplitSessionState,
   markSessionRead,
+  setSessionAgentId,
   setSessionRunning,
   splitConversationsAtom,
   splitSessionStatesAtom,
@@ -42,6 +49,7 @@ const store = getDefaultStore()
 let wsRef: WebSocket | null = null
 let isConnecting = false
 let msgIdCounter = 0
+let sessionSwitchGeneration = 0
 let activeSessionIdRef = getChatState().activeSessionId
 let initialized = false
 let unsubscribeGateway: (() => void) | null = null
@@ -297,9 +305,11 @@ function needsActiveSessionHydration(): boolean {
 }
 
 function setActiveSessionId(sessionId: string, patch: Partial<ChatStoreState>) {
+  const activeAgentId = patch.activeAgentId ?? agentIdFromSessionId(sessionId)
   activeSessionIdRef = sessionId
   markSessionRead(sessionId)
-  updateChatStore({ ...patch, activeSessionId: sessionId })
+  setSessionAgentId(sessionId, activeAgentId)
+  updateChatStore({ ...patch, activeSessionId: sessionId, activeAgentId })
 }
 
 function splitSessionIds(): Set<string> {
@@ -543,12 +553,15 @@ async function connectSplitSession(
     return
   }
 
+  const agentId =
+    store.get(splitSessionStatesAtom)[sessionId]?.agentId ||
+    getSessionAgentId(sessionId) ||
+    agentIdFromSessionId(sessionId)
+  setSessionAgentId(sessionId, agentId)
+
   const generation = ++connection.generation
   try {
-    const wsScheme = window.location.protocol === "https:" ? "wss:" : "ws:"
-    const socket = new WebSocket(
-      `${wsScheme}//${window.location.host}/pico/ws?session_id=${encodeURIComponent(sessionId)}`,
-    )
+    const socket = new WebSocket(buildPicoSocketUrl(sessionId, agentId))
     attachSplitSocket(sessionId, connection, socket, generation)
   } catch (error) {
     connection.connecting = false
@@ -702,10 +715,9 @@ export async function connectChat() {
       return
     }
 
-    const wsScheme = window.location.protocol === "https:" ? "wss:" : "ws:"
-    const wsUrl = `${wsScheme}//${window.location.host}/pico/ws`
-    const url = `${wsUrl}?session_id=${encodeURIComponent(sessionId)}`
-    const socket = new WebSocket(url)
+    const socket = new WebSocket(
+      buildPicoSocketUrl(sessionId, getChatState().activeAgentId),
+    )
 
     if (generation !== connectionGeneration) {
       isConnecting = false
@@ -848,9 +860,13 @@ export async function hydrateActiveSession() {
       if (currentState.activeSessionId !== storedSessionId) {
         return
       }
+      const agentId =
+        historyPage.agentId ?? agentIdFromSessionId(storedSessionId)
+      setSessionAgentId(storedSessionId, agentId)
 
       if (currentState.messages.length > 0) {
         updateChatStore({
+          activeAgentId: agentId,
           messages: mergeHistoryMessages(
             historyPage.messages,
             currentState.messages,
@@ -866,6 +882,7 @@ export async function hydrateActiveSession() {
       }
 
       updateChatStore({
+        activeAgentId: agentId,
         messages: historyPage.messages,
         isTyping: false,
         isCompacting: false,
@@ -1045,8 +1062,21 @@ export function sendChatMessage({
   }
 }
 
-export async function switchChatSession(sessionId: string) {
+export async function switchChatSession(sessionId: string, agentId?: string) {
+  const generation = ++sessionSwitchGeneration
   if (sessionId === activeSessionIdRef) {
+    const currentAgentId = getChatState().activeAgentId
+    const resolvedAgentId = agentId ?? currentAgentId
+    if (!resolvedAgentId || resolvedAgentId === currentAgentId) {
+      return
+    }
+    setSessionAgentId(sessionId, resolvedAgentId)
+    updateChatStore({ activeAgentId: resolvedAgentId })
+    disconnectChatInternal({ clearDesiredConnection: false })
+    if (store.get(gatewayAtom).status === "running") {
+      shouldMaintainConnection = true
+      await connectChat()
+    }
     return
   }
 
@@ -1055,14 +1085,26 @@ export async function switchChatSession(sessionId: string) {
     const cachedSplitState = isSplitTarget
       ? store.get(splitSessionStatesAtom)[sessionId]
       : undefined
-    const historyPage = cachedSplitState
+    const historyPage: SessionHistoryPage = cachedSplitState
       ? {
           messages: cachedSplitState.messages,
           start: cachedSplitState.historyStart,
           hasMore: cachedSplitState.hasMoreHistory,
+          agentId:
+            cachedSplitState.agentId ||
+            getSessionAgentId(sessionId) ||
+            agentIdFromSessionId(sessionId) ||
+            agentId ||
+            "",
           contextUsage: cachedSplitState.contextUsage,
         }
       : await loadSessionMessages(sessionId)
+    if (generation !== sessionSwitchGeneration) {
+      return
+    }
+    const resolvedAgentId =
+      historyPage.agentId || agentId || agentIdFromSessionId(sessionId) || ""
+    const agentBindingChanged = setSessionAgentId(sessionId, resolvedAgentId)
     const currentState = getChatState()
     const sharesSplitGroup = store
       .get(splitConversationsAtom)
@@ -1073,6 +1115,7 @@ export async function switchChatSession(sessionId: string) {
       )
     if (sharesSplitGroup && currentState.hasHydratedActiveSession) {
       updateSplitSessionState(currentState.activeSessionId, {
+        agentId: currentState.activeAgentId,
         messages: currentState.messages,
         isTyping: currentState.isTyping,
         isCompacting: currentState.isCompacting,
@@ -1083,13 +1126,20 @@ export async function switchChatSession(sessionId: string) {
       })
     }
 
-    const targetSplitConnection = splitConnections.get(sessionId)
+    const existingTargetConnection = splitConnections.get(sessionId)
+    if (agentBindingChanged && existingTargetConnection) {
+      closeSplitConnection(sessionId)
+    }
+    const targetSplitConnection = agentBindingChanged
+      ? undefined
+      : existingTargetConnection
     const keptCurrentSocket =
       sharesSplitGroup && demoteActiveSocket(currentState.activeSessionId)
     if (!keptCurrentSocket) {
       disconnectChatInternal({ clearDesiredConnection: false })
     }
     setActiveSessionId(sessionId, {
+      activeAgentId: resolvedAgentId,
       messages: historyPage.messages,
       isTyping: cachedSplitState?.isTyping ?? false,
       isCompacting: cachedSplitState?.isCompacting ?? false,
@@ -1129,20 +1179,27 @@ export async function switchChatSession(sessionId: string) {
       }
     }
   } catch (error) {
+    if (generation !== sessionSwitchGeneration) return
     console.error("Failed to load session history:", error)
     toast.error(i18n.t("chat.historyOpenFailed"))
   }
 }
 
-export async function newChatSession(force = false) {
+export async function newChatSession(force = false, agentId = "") {
+  sessionSwitchGeneration += 1
   store.set(composerFocusSignalAtom, (signal) => signal + 1)
-  if (!force && getChatState().messages.length === 0) {
+  if (
+    !force &&
+    getChatState().messages.length === 0 &&
+    getChatState().activeAgentId === agentId
+  ) {
     return undefined
   }
 
   disconnectChatInternal({ clearDesiredConnection: false })
-  const sessionId = generateSessionId()
+  const sessionId = generateSessionId(agentId)
   setActiveSessionId(sessionId, {
+    activeAgentId: agentId,
     messages: [],
     isTyping: false,
     isCompacting: false,
@@ -1167,6 +1224,7 @@ export function initializeChatStore() {
 
   initialized = true
   activeSessionIdRef = getChatState().activeSessionId
+  setSessionAgentId(activeSessionIdRef, getChatState().activeAgentId)
   let lastGatewayStatus: GatewayState | null = null
 
   onlineListener = () => {

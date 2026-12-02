@@ -25,6 +25,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/identity"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	mediastore "github.com/sipeed/picoclaw/pkg/media"
+	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
@@ -38,6 +39,7 @@ type picoConn struct {
 	id        string
 	conn      *websocket.Conn
 	sessionID string
+	agentID   string
 	writeMu   sync.Mutex
 	closed    atomic.Bool
 	cancel    context.CancelFunc // cancels per-connection goroutines (e.g. pingLoop)
@@ -97,21 +99,30 @@ func outboundMessageIsToolCalls(msg bus.OutboundMessage) bool {
 	if len(msg.Context.Raw) == 0 {
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindToolCalls)
+	return strings.EqualFold(
+		strings.TrimSpace(msg.Context.Raw["message_kind"]),
+		MessageKindToolCalls,
+	)
 }
 
 func outboundMessageIsToolResult(msg bus.OutboundMessage) bool {
 	if len(msg.Context.Raw) == 0 {
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindToolResult)
+	return strings.EqualFold(
+		strings.TrimSpace(msg.Context.Raw["message_kind"]),
+		MessageKindToolResult,
+	)
 }
 
 func outboundMessageIsApproval(msg bus.OutboundMessage) bool {
 	if len(msg.Context.Raw) == 0 {
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindApproval)
+	return strings.EqualFold(
+		strings.TrimSpace(msg.Context.Raw["message_kind"]),
+		MessageKindApproval,
+	)
 }
 
 func picoApprovalPayload(msg bus.OutboundMessage) map[string]any {
@@ -184,6 +195,7 @@ type PicoChannel struct {
 	bc                 *config.Channel
 	config             *config.PicoSettings
 	workspace          string
+	agentWorkspaces    map[string]string
 	upgrader           websocket.Upgrader
 	connections        map[string]*picoConn            // connID -> *picoConn
 	sessionConnections map[string]map[string]*picoConn // sessionID -> connID -> *picoConn
@@ -245,7 +257,11 @@ func NewPicoChannel(
 }
 
 // createAndAddConnection checks MaxConnections and registers a connection atomically.
-func (c *PicoChannel) createAndAddConnection(conn *websocket.Conn, sessionID string, maxConns int) (*picoConn, error) {
+func (c *PicoChannel) createAndAddConnection(
+	conn *websocket.Conn,
+	sessionID, agentID string,
+	maxConns int,
+) (*picoConn, error) {
 	c.connsMu.Lock()
 	defer c.connsMu.Unlock()
 	if len(c.connections) >= maxConns {
@@ -264,6 +280,7 @@ func (c *PicoChannel) createAndAddConnection(conn *websocket.Conn, sessionID str
 		id:        connID,
 		conn:      conn,
 		sessionID: sessionID,
+		agentID:   agentID,
 	}
 
 	c.connections[pc.id] = pc
@@ -477,7 +494,12 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 }
 
 // EditMessage implements channels.MessageEditor.
-func (c *PicoChannel) EditMessage(ctx context.Context, chatID string, messageID string, content string) error {
+func (c *PicoChannel) EditMessage(
+	ctx context.Context,
+	chatID string,
+	messageID string,
+	content string,
+) error {
 	return c.editMessage(ctx, chatID, messageID, content, nil)
 }
 
@@ -534,7 +556,10 @@ func (c *PicoChannel) DismissToolFeedbackMessage(ctx context.Context, chatID str
 	c.dismissTrackedToolFeedbackMessage(ctx, chatID, msgID)
 }
 
-func (c *PicoChannel) dismissTrackedToolFeedbackMessage(ctx context.Context, chatID, messageID string) {
+func (c *PicoChannel) dismissTrackedToolFeedbackMessage(
+	ctx context.Context,
+	chatID, messageID string,
+) {
 	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(messageID) == "" {
 		return
 	}
@@ -573,7 +598,10 @@ func (c *PicoChannel) finalizeTrackedToolFeedbackMessage(
 	return []string{msgID}, true
 }
 
-func (c *PicoChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, bool) {
+func (c *PicoChannel) FinalizeToolFeedbackMessage(
+	ctx context.Context,
+	msg bus.OutboundMessage,
+) ([]string, bool) {
 	if !outboundMessageFinalizesTrackedToolFeedback(msg) {
 		return nil, false
 	}
@@ -694,7 +722,11 @@ func (c *PicoChannel) sendTypingSnapshot(pc *picoConn) {
 // an ephemeral session-scoped state update so the Web UI can render a
 // "Compacting..." divider while context summarization is running and a
 // "Context compacted" marker once it finishes.
-func (c *PicoChannel) SetCompactionState(ctx context.Context, chatID string, state channels.CompactionState) error {
+func (c *PicoChannel) SetCompactionState(
+	ctx context.Context,
+	chatID string,
+	state channels.CompactionState,
+) error {
 	msg := newMessage(TypeSessionCompaction, map[string]any{
 		PayloadKeyCompactionPhase: string(state),
 	})
@@ -791,7 +823,11 @@ func (s *picoStreamer) Finalize(ctx context.Context, content string) error {
 	return s.FinalizeWithContext(ctx, content, nil)
 }
 
-func (s *picoStreamer) FinalizeWithContext(ctx context.Context, content string, contextUsage *bus.ContextUsage) error {
+func (s *picoStreamer) FinalizeWithContext(
+	ctx context.Context,
+	content string,
+	contextUsage *bus.ContextUsage,
+) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.updateLocked(ctx, content, true, contextUsage, true)
@@ -856,7 +892,11 @@ func (s *picoStreamer) updateLocked(
 	return s.sendLocked(ctx, content, contextUsage, final)
 }
 
-func (s *picoStreamer) updateReasoningLocked(ctx context.Context, content string, force bool) error {
+func (s *picoStreamer) updateReasoningLocked(
+	ctx context.Context,
+	content string,
+	force bool,
+) error {
 	if s == nil || s.channel == nil {
 		return fmt.Errorf("streamer is not initialized")
 	}
@@ -970,7 +1010,10 @@ func (s *picoStreamer) sendReasoningLocked(ctx context.Context, content string) 
 // SendMedia implements channels.MediaSender for the Pico web UI.
 // Media is delivered as a normal assistant message carrying structured
 // attachments plus an authenticated same-origin download URL.
-func (c *PicoChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) ([]string, error) {
+func (c *PicoChannel) SendMedia(
+	ctx context.Context,
+	msg bus.OutboundMediaMessage,
+) ([]string, error) {
 	if !c.IsRunning() {
 		return nil, channels.ErrNotRunning
 	}
@@ -1122,7 +1165,9 @@ func (c *PicoChannel) handleMediaDownload(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	refID := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/pico/media/"), "/"))
+	refID := strings.TrimSpace(
+		strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/pico/media/"), "/"),
+	)
 	if refID == "" {
 		http.NotFound(w, r)
 		return
@@ -1244,9 +1289,22 @@ func (c *PicoChannel) broadcastToSession(chatID string, msg PicoMessage) error {
 	c.broadcastSessionActivity(sessionID, msg)
 
 	if !sent {
-		return fmt.Errorf("no active connections for session %s: %w", sessionID, channels.ErrSendFailed)
+		return fmt.Errorf(
+			"no active connections for session %s: %w",
+			sessionID,
+			channels.ErrSendFailed,
+		)
 	}
 	return nil
+}
+
+func (c *PicoChannel) workspaceForAgent(agentID string) string {
+	if agentID != "" {
+		if workspace := c.agentWorkspaces[agentID]; workspace != "" {
+			return workspace
+		}
+	}
+	return c.workspace
 }
 
 // handleWebSocket upgrades the HTTP connection and manages the WebSocket lifecycle.
@@ -1276,14 +1334,34 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// observer connection is indexed under a reserved ID and only receives
 	// lightweight session.activity events.
 	sessionID := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	agentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
 	allSessions := r.URL.Query().Get("all_sessions")
 	if allSessions == "1" || strings.EqualFold(allSessions, "true") {
 		sessionID = allSessionsSessionID
+		agentID = ""
 	} else if sessionID == allSessionsSessionID {
 		http.Error(w, "invalid session_id", http.StatusBadRequest)
 		return
 	} else if sessionID == "" {
 		sessionID = uuid.New().String()
+	}
+
+	if agentID != "" {
+		agentID = routing.NormalizeAgentID(agentID)
+	}
+	if parts := strings.SplitN(sessionID, ":", 3); len(parts) == 3 && parts[0] == "v1" {
+		sessionAgentID := routing.NormalizeAgentID(parts[1])
+		if agentID != "" && agentID != sessionAgentID {
+			http.Error(w, "agent_id does not match session_id", http.StatusBadRequest)
+			return
+		}
+		agentID = sessionAgentID
+	}
+	if agentID != "" && c.agentWorkspaces != nil {
+		if _, ok := c.agentWorkspaces[agentID]; !ok {
+			http.Error(w, "invalid agent_id", http.StatusBadRequest)
+			return
+		}
 	}
 
 	// Echo the matched subprotocol back so the browser accepts the upgrade.
@@ -1300,7 +1378,7 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pc, err := c.createAndAddConnection(conn, sessionID, maxConns)
+	pc, err := c.createAndAddConnection(conn, sessionID, agentID, maxConns)
 	if err != nil {
 		_ = conn.WriteControl(
 			websocket.CloseMessage,
@@ -1314,6 +1392,7 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	logger.InfoCF("pico", "WebSocket client connected", map[string]any{
 		"conn_id":    pc.id,
 		"session_id": sessionID,
+		"agent_id":   agentID,
 	})
 
 	c.sendTypingSnapshot(pc)
@@ -1405,7 +1484,11 @@ func (c *PicoChannel) readLoop(pc *picoConn) {
 
 		_, rawMsg, err := pc.conn.ReadMessage()
 		if err != nil {
-			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseNormalClosure) {
+			if websocket.IsUnexpectedCloseError(
+				err,
+				websocket.CloseGoingAway,
+				websocket.CloseNormalClosure,
+			) {
 				logger.DebugCF("pico", "WebSocket read error", map[string]any{
 					"conn_id": pc.id,
 					"error":   err.Error(),
@@ -1505,6 +1588,18 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 	if sessionID == "" {
 		sessionID = pc.sessionID
 	}
+	if pc.agentID != "" && sessionID != pc.sessionID {
+		pc.writeJSON(
+			newErrorWithPayload(
+				"invalid_session",
+				"session_id does not match the agent connection",
+				map[string]any{
+					"request_id": msg.ID,
+				},
+			),
+		)
+		return
+	}
 
 	chatID := "pico:" + sessionID
 
@@ -1523,11 +1618,12 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 	content = appendAudioAnnotations(content, audioAttachments)
 	media = append(media, audioMedia...)
 
-	// Persisting uploads needs a workspace to write into. When none is
-	// configured, fall back to forwarding the inline media as-is instead of
-	// rejecting the message.
-	if strings.TrimSpace(c.workspace) != "" {
-		uploadedFiles, storeErr := c.storeInlineAttachments(attachmentsToStore)
+	// Persisting uploads needs the selected agent's workspace to write into.
+	// When none is configured, fall back to forwarding the inline media as-is
+	// instead of rejecting the message.
+	workspace := c.workspaceForAgent(pc.agentID)
+	if strings.TrimSpace(workspace) != "" {
+		uploadedFiles, storeErr := c.storeInlineAttachments(attachmentsToStore, workspace)
 		if storeErr != nil {
 			pc.writeJSON(newErrorWithPayload("upload_failed", storeErr.Error(), map[string]any{
 				"request_id": msg.ID,
@@ -1554,6 +1650,9 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 		"platform":   "pico",
 		"session_id": sessionID,
 		"conn_id":    pc.id,
+	}
+	if pc.agentID != "" {
+		metadata["agent_id"] = pc.agentID
 	}
 
 	logger.DebugCF("pico", "Received message", map[string]any{
@@ -1633,7 +1732,10 @@ func picoAttachmentsToStore(raw any, mediaURLs []string) ([]any, error) {
 func appendUploadedFiles(content string, files []picoUploadedFile) string {
 	paths := make([]picoUploadedFile, 0, len(files))
 	for _, file := range files {
-		paths = append(paths, picoUploadedFile{Filename: file.Filename, Path: file.Path, Type: file.Type})
+		paths = append(
+			paths,
+			picoUploadedFile{Filename: file.Filename, Path: file.Path, Type: file.Type},
+		)
 	}
 	serialized, _ := json.Marshal(paths)
 	return content + "\n\n<uploaded_files>\n" + string(serialized) + "\n</uploaded_files>"
@@ -1778,7 +1880,10 @@ func (c *PicoChannel) storeInlineAudioAttachments(
 		if err != nil {
 			return nil, fmt.Errorf("attachments[%d]: %w", i, err)
 		}
-		localPath := filepath.Join(audioDir, uuid.NewString()+picoAudioExtension(attachment.ContentType))
+		localPath := filepath.Join(
+			audioDir,
+			uuid.NewString()+picoAudioExtension(attachment.ContentType),
+		)
 		if writeErr := os.WriteFile(localPath, data, 0o600); writeErr != nil {
 			return nil, fmt.Errorf("save audio attachment: %w", writeErr)
 		}
@@ -1797,7 +1902,10 @@ func (c *PicoChannel) storeInlineAudioAttachments(
 	return refs, nil
 }
 
-func (c *PicoChannel) storeInlineAttachments(raw any) (files []picoUploadedFile, err error) {
+func (c *PicoChannel) storeInlineAttachments(
+	raw any,
+	workspacePath string,
+) (files []picoUploadedFile, err error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -1808,7 +1916,7 @@ func (c *PicoChannel) storeInlineAttachments(raw any) (files []picoUploadedFile,
 	if len(values) == 0 {
 		return nil, nil
 	}
-	if strings.TrimSpace(c.workspace) == "" {
+	if strings.TrimSpace(workspacePath) == "" {
 		return nil, fmt.Errorf("workspace is unavailable for saving uploaded files")
 	}
 
@@ -1822,7 +1930,7 @@ func (c *PicoChannel) storeInlineAttachments(raw any) (files []picoUploadedFile,
 		}
 	}()
 
-	workspace, err := filepath.Abs(c.workspace)
+	workspace, err := filepath.Abs(workspacePath)
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace: %w", err)
 	}
@@ -1838,7 +1946,8 @@ func (c *PicoChannel) storeInlineAttachments(raw any) (files []picoUploadedFile,
 	if err != nil {
 		return nil, fmt.Errorf("resolve artifact directory: %w", err)
 	}
-	if relative, relErr := filepath.Rel(workspace, artifactDir); relErr != nil || !filepath.IsLocal(relative) {
+	if relative, relErr := filepath.Rel(workspace, artifactDir); relErr != nil ||
+		!filepath.IsLocal(relative) {
 		return nil, fmt.Errorf("artifact directory is outside the workspace")
 	}
 	uploadDir := filepath.Join(artifactDir, "uploads")
@@ -1849,7 +1958,8 @@ func (c *PicoChannel) storeInlineAttachments(raw any) (files []picoUploadedFile,
 	if err != nil {
 		return nil, fmt.Errorf("resolve upload directory: %w", err)
 	}
-	if relative, relErr := filepath.Rel(workspace, uploadDir); relErr != nil || !filepath.IsLocal(relative) {
+	if relative, relErr := filepath.Rel(workspace, uploadDir); relErr != nil ||
+		!filepath.IsLocal(relative) {
 		return nil, fmt.Errorf("upload directory is outside the workspace")
 	}
 
@@ -1874,7 +1984,8 @@ func (c *PicoChannel) storeInlineAttachments(raw any) (files []picoUploadedFile,
 
 		filename, _ := attachment["filename"].(string)
 		filename = filepath.Base(strings.ReplaceAll(strings.TrimSpace(filename), `\`, "/"))
-		if filename == "" || filename == "." || filename == ".." || filename == string(filepath.Separator) {
+		if filename == "" || filename == "." || filename == ".." ||
+			filename == string(filepath.Separator) {
 			filename = fmt.Sprintf("attachment-%d", i+1)
 		}
 		dir := filepath.Join(uploadDir, uuid.NewString())

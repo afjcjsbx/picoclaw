@@ -139,6 +139,21 @@ func SimpleSecureStrings(val ...string) SecureStrings {
 	return vv
 }
 
+// firstKey returns the first API key from keys, or "" when none is set.
+// Shared by the provider configs that expose an APIKey() accessor.
+func firstKey(keys SecureStrings) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	return keys[0].String()
+}
+
+// setKeys replaces the SecureStrings pointed to by dst with the given values.
+// Shared by the provider configs that expose SetAPIKey/SetAPIKeys accessors.
+func setKeys(dst *SecureStrings, values ...string) {
+	*dst = SimpleSecureStrings(values...)
+}
+
 // unique returns a new slice with duplicate elements removed.
 func unique[T comparable](input []T) []T {
 	m := make(map[T]struct{})

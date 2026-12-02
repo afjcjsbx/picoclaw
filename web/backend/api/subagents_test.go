@@ -37,6 +37,45 @@ func TestGetSubagentsReturnsImplicitMainAgent(t *testing.T) {
 	}
 }
 
+func TestGetAgentsReturnsConfiguredRoster(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agents.List = []config.AgentConfig{
+		{ID: "main", Default: true},
+		{ID: "research", Name: "Research", Model: &config.AgentModelConfig{Primary: "fast"}},
+	}
+	if err := config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.registerSubagentRoutes(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var resp agentRosterResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Configured || len(resp.Agents) != 2 {
+		t.Fatalf("response = %#v, want two configured agents", resp)
+	}
+	if resp.Agents[0].ID != "main" || !resp.Agents[0].Default {
+		t.Fatalf("default agent = %#v", resp.Agents[0])
+	}
+	if resp.Agents[1].Name != "Research" || resp.Agents[1].Model != "fast" {
+		t.Fatalf("research agent = %#v", resp.Agents[1])
+	}
+}
+
 func TestUpdateSubagentsPersistsSettingsAndPermissions(t *testing.T) {
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()

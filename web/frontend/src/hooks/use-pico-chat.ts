@@ -39,6 +39,10 @@ export function formatMessageTime(dateRaw: number | string | Date): string {
   return date.isValid() ? date.format("MMM D, YYYY, h:mm A") : ""
 }
 
+function startNewChat(agentId?: string, force = false) {
+  return newChatSession(force, agentId)
+}
+
 export function usePicoChat() {
   const {
     messages,
@@ -47,6 +51,7 @@ export function usePicoChat() {
     isCompacting,
     compactionMarkers,
     activeSessionId,
+    activeAgentId,
     hasHydratedActiveSession,
     hasMoreHistory,
     contextUsage,
@@ -60,6 +65,7 @@ export function usePicoChat() {
     isCompacting,
     compactionMarkers,
     activeSessionId,
+    activeAgentId,
     hasHydratedActiveSession,
     hasMoreHistory,
     contextUsage,
@@ -67,6 +73,6 @@ export function usePicoChat() {
     sendMessage: sendChatMessage,
     switchSession: switchChatSession,
     loadOlderHistory: loadOlderChatHistory,
-    newChat: newChatSession,
+    newChat: startNewChat,
   }
 }

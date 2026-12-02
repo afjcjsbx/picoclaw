@@ -9,6 +9,7 @@ export interface SessionSummary {
   updated: string
   forked_from?: string
   fork_index?: number
+  agent_id?: string
 }
 
 export interface SessionDetail {
@@ -61,6 +62,7 @@ export interface SessionDetail {
   updated: string
   forked_from?: string
   fork_index?: number
+  agent_id?: string
   context_usage?: {
     used_tokens: number
     total_tokens: number
@@ -105,7 +107,12 @@ export interface SessionSearchResponse {
 export async function forkSession(
   id: string,
   messageIndex: number,
-): Promise<{ id: string; forked_from: string; fork_index: number }> {
+): Promise<{
+  id: string
+  forked_from: string
+  fork_index: number
+  agent_id?: string
+}> {
   const res = await launcherFetch(
     `/api/sessions/${encodeURIComponent(id)}/fork`,
     {
@@ -121,11 +128,15 @@ export async function forkSession(
 export async function getSessions(
   offset: number = 0,
   limit: number = 20,
+  agentId?: string,
 ): Promise<SessionSummary[]> {
   const params = new URLSearchParams({
     offset: offset.toString(),
     limit: limit.toString(),
   })
+  if (agentId) {
+    params.set("agent_id", agentId)
+  }
 
   const res = await launcherFetch(`/api/sessions?${params.toString()}`)
   if (!res.ok) {

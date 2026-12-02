@@ -2,6 +2,7 @@ import { atom, getDefaultStore } from "jotai"
 import { atomWithStorage } from "jotai/utils"
 
 import {
+  agentIdFromSessionId,
   getInitialActiveSessionId,
   writeStoredSessionId,
 } from "@/features/chat/state"
@@ -104,6 +105,7 @@ export interface ChatStoreState {
   isCompacting: boolean
   compactionMarkers: CompactionMarker[]
   activeSessionId: string
+  activeAgentId: string
   hasHydratedActiveSession: boolean
   historyStart: number
   hasMoreHistory: boolean
@@ -111,6 +113,7 @@ export interface ChatStoreState {
 }
 
 export interface SplitSessionState {
+  agentId?: string
   messages: ChatMessage[]
   isTyping: boolean
   isCompacting: boolean
@@ -144,6 +147,12 @@ export const splitSessionStatesAtom = atom<Record<string, SplitSessionState>>(
   {},
 )
 export const sessionTitlesAtom = atom<Record<string, string>>({})
+export const sessionAgentIdsAtom = atomWithStorage<Record<string, string>>(
+  "picoclaw:session-agent-ids",
+  {},
+  undefined,
+  { getOnInit: true },
+)
 export const unreadSessionIdsAtom = atom<Set<string>>(new Set<string>())
 export const sessionRunningAtom = atom<Record<string, boolean>>({})
 // Start time (epoch milliseconds) of the current turn for each running session.
@@ -172,13 +181,16 @@ export const pendingScrollTargetAtom = atom<PendingScrollTarget | null>(null)
 
 type ChatStorePatch = Partial<ChatStoreState>
 
+const initialActiveSessionId = getInitialActiveSessionId()
+
 const DEFAULT_CHAT_STATE: ChatStoreState = {
   messages: [],
   connectionState: "disconnected",
   isTyping: false,
   isCompacting: false,
   compactionMarkers: [],
-  activeSessionId: getInitialActiveSessionId(),
+  activeSessionId: initialActiveSessionId,
+  activeAgentId: agentIdFromSessionId(initialActiveSessionId),
   hasHydratedActiveSession: false,
   historyStart: 0,
   hasMoreHistory: false,
@@ -187,6 +199,27 @@ const DEFAULT_CHAT_STATE: ChatStoreState = {
 export const chatAtom = atom<ChatStoreState>(DEFAULT_CHAT_STATE)
 
 const store = getDefaultStore()
+
+export function setSessionAgentId(sessionId: string, agentId: string): boolean {
+  if (!sessionId) return false
+  let changed = false
+  store.set(sessionAgentIdsAtom, (current) => {
+    if ((current[sessionId] ?? "") === agentId) return current
+    changed = true
+    const next = { ...current }
+    if (agentId) {
+      next[sessionId] = agentId
+    } else {
+      delete next[sessionId]
+    }
+    return next
+  })
+  return changed
+}
+
+export function getSessionAgentId(sessionId: string): string {
+  return store.get(sessionAgentIdsAtom)[sessionId] ?? ""
+}
 
 export function markSessionUnread(sessionId: string) {
   if (!sessionId || getChatState().activeSessionId === sessionId) {
@@ -291,27 +324,38 @@ export function initializeSplitSessionState(
     messages: ChatMessage[]
     start: number
     hasMore: boolean
+    agentId?: string
     contextUsage?: ContextUsage
   },
 ) {
-  store.set(splitSessionStatesAtom, (states) =>
-    sessionId in states
-      ? states
-      : {
-          ...states,
-          [sessionId]: {
-            messages: history.messages,
-            isTyping: false,
-            isCompacting: false,
-            compactionMarkers: [],
-            historyStart: history.start,
-            hasMoreHistory: history.hasMore,
-            ...(history.contextUsage
-              ? { contextUsage: history.contextUsage }
-              : {}),
-          },
-        },
-  )
+  if (history.agentId) {
+    setSessionAgentId(sessionId, history.agentId)
+  }
+  store.set(splitSessionStatesAtom, (states) => {
+    const existing = states[sessionId]
+    if (existing) {
+      if (!history.agentId || existing.agentId === history.agentId) {
+        return states
+      }
+      return {
+        ...states,
+        [sessionId]: { ...existing, agentId: history.agentId },
+      }
+    }
+    return {
+      ...states,
+      [sessionId]: {
+        agentId: history.agentId,
+        messages: history.messages,
+        isTyping: false,
+        isCompacting: false,
+        compactionMarkers: [],
+        historyStart: history.start,
+        hasMoreHistory: history.hasMore,
+        ...(history.contextUsage ? { contextUsage: history.contextUsage } : {}),
+      },
+    }
+  })
 }
 
 export function getChatState() {

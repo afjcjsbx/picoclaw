@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
+  agentIdFromSessionId,
   clearStoredSessionId,
   generateSessionId,
   getInitialActiveSessionId,
@@ -53,6 +54,17 @@ describe("getInitialActiveSessionId", () => {
 })
 
 describe("generateSessionId", () => {
+  it("creates agent-aware ids for direct agent conversations", () => {
+    vi.stubGlobal("crypto", {
+      randomUUID: () => "11111111-2222-4333-8444-555555555555",
+    })
+
+    const id = generateSessionId("support")
+    expect(id).toBe("v1:support:11111111-2222-4333-8444-555555555555")
+    expect(agentIdFromSessionId(id)).toBe("support")
+    expect(agentIdFromSessionId("legacy-session")).toBe("")
+  })
+
   it("prefers crypto.randomUUID", () => {
     vi.stubGlobal("crypto", {
       randomUUID: () => "11111111-2222-4333-8444-555555555555",

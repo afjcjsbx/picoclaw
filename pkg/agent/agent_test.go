@@ -1428,6 +1428,30 @@ func TestToolRegistry_GetDefinitions(t *testing.T) {
 	}
 }
 
+func TestResolveMessageRoute_PicoUnknownAgentReturnsError(t *testing.T) {
+	cfg := &config.Config{
+		Agents: config.AgentsConfig{
+			Defaults: config.AgentDefaults{Workspace: t.TempDir(), ModelName: "test-model"},
+			List: []config.AgentConfig{
+				{ID: "main", Default: true},
+				{ID: "support"},
+			},
+		},
+	}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockProvider{})
+	_, _, err := al.resolveMessageRoute(testInboundMessage(bus.InboundMessage{
+		Context: bus.InboundContext{
+			Channel:  "pico",
+			ChatID:   "pico:unknown-agent-session",
+			SenderID: "pico-user",
+			Raw:      map[string]string{"agent_id": "missing"},
+		},
+	}))
+	if err == nil || !strings.Contains(err.Error(), "configured agent not found") {
+		t.Fatalf("resolveMessageRoute() error = %v, want unknown-agent error", err)
+	}
+}
+
 func TestProcessMessage_MediaToolHandledSkipsFollowUpLLMAndFinalText(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg := &config.Config{

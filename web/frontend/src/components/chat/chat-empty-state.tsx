@@ -8,12 +8,14 @@ interface ChatEmptyStateProps {
   hasAvailableModels: boolean
   defaultModelName: string
   isConnected: boolean
+  agentName?: string
 }
 
 export function ChatEmptyState({
   hasAvailableModels,
   defaultModelName,
   isConnected,
+  agentName,
 }: ChatEmptyStateProps) {
   const { t } = useTranslation()
 
@@ -71,10 +73,14 @@ export function ChatEmptyState({
   return (
     <div className="flex flex-col items-center justify-center px-4 py-20 text-center">
       <h3 className="mb-3 text-3xl font-medium tracking-tight sm:text-4xl">
-        {t("chat.welcome")}
+        {agentName
+          ? t("pages.agents.chatWith", { name: agentName })
+          : t("chat.welcome")}
       </h3>
       <p className="text-muted-foreground max-w-lg text-[15px] leading-relaxed">
-        {t("chat.welcomeDesc")}
+        {agentName
+          ? t("pages.agents.chatWithDescription", { name: agentName })
+          : t("chat.welcomeDesc")}
       </p>
     </div>
   )

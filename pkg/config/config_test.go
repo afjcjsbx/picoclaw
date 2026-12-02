@@ -311,7 +311,11 @@ func TestDefaultConfig_MaxInlineResultChars(t *testing.T) {
 func TestDefaultConfig_ArtifactRetention(t *testing.T) {
 	cfg := DefaultConfig()
 	if got := cfg.Tools.GetArtifactMaxFiles(); got != DefaultArtifactMaxFiles {
-		t.Fatalf("DefaultConfig().Tools.GetArtifactMaxFiles() = %d, want %d", got, DefaultArtifactMaxFiles)
+		t.Fatalf(
+			"DefaultConfig().Tools.GetArtifactMaxFiles() = %d, want %d",
+			got,
+			DefaultArtifactMaxFiles,
+		)
 	}
 	if got := cfg.Tools.GetArtifactMaxAge(); got != DefaultArtifactMaxAgeHours*time.Hour {
 		t.Fatalf("DefaultConfig().Tools.GetArtifactMaxAge() = %s, want %s",
@@ -349,10 +353,18 @@ func TestConfig_TruncationLimits(t *testing.T) {
 		zeroRead ReadFileToolConfig
 	)
 	if got := zeroExec.GetMaxOutputChars(); got != DefaultExecMaxOutputChars {
-		t.Fatalf("zero ExecConfig.GetMaxOutputChars() = %d, want %d", got, DefaultExecMaxOutputChars)
+		t.Fatalf(
+			"zero ExecConfig.GetMaxOutputChars() = %d, want %d",
+			got,
+			DefaultExecMaxOutputChars,
+		)
 	}
 	if got := zeroRead.GetMaxLines(); got != DefaultReadFileMaxLines {
-		t.Fatalf("zero ReadFileToolConfig.GetMaxLines() = %d, want %d", got, DefaultReadFileMaxLines)
+		t.Fatalf(
+			"zero ReadFileToolConfig.GetMaxLines() = %d, want %d",
+			got,
+			DefaultReadFileMaxLines,
+		)
 	}
 	if got := zeroRead.GetMaxLineLength(); got != DefaultReadFileMaxLineLength {
 		t.Fatalf(
@@ -378,7 +390,11 @@ func TestDefaultConfig_ExecTimeout(t *testing.T) {
 
 	// Zero values fall back to the default instead of disabling the timeout.
 	if got := (ExecConfig{}).GetTimeoutSeconds(); got != DefaultExecTimeoutSeconds {
-		t.Fatalf("zero ExecConfig.GetTimeoutSeconds() = %d, want %d", got, DefaultExecTimeoutSeconds)
+		t.Fatalf(
+			"zero ExecConfig.GetTimeoutSeconds() = %d, want %d",
+			got,
+			DefaultExecTimeoutSeconds,
+		)
 	}
 	if got := (ExecConfig{TimeoutSeconds: 42}).GetTimeoutSeconds(); got != 42 {
 		t.Fatalf("ExecConfig.GetTimeoutSeconds() = %d, want 42", got)
@@ -756,6 +772,7 @@ func TestLoadConfig_MCPMaxInlineTextChars(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
 	raw := `{
+		"version": 3,
 		"tools": {
 			"mcp": {
 				"enabled": true,
@@ -780,6 +797,7 @@ func TestLoadConfig_MaxInlineResultChars(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
 	raw := `{
+		"version": 3,
 		"tools": {
 			"max_inline_result_chars": 2048
 		}
@@ -801,6 +819,7 @@ func TestLoadConfig_MaxInlineResultCharsDefaultsWhenAbsent(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
 	raw := `{
+		"version": 3,
 		"tools": {
 			"exec": {
 				"enabled": true
@@ -828,6 +847,7 @@ func TestLoadConfig_ArtifactRetention(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
 	raw := `{
+		"version": 3,
 		"tools": {
 			"artifact_max_files": 12,
 			"artifact_max_age_hours": 3
@@ -852,7 +872,7 @@ func TestLoadConfig_ArtifactRetention(t *testing.T) {
 func TestLoadConfig_ArtifactRetentionDefaultsWhenAbsent(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
-	raw := `{"tools": {"exec": {"enabled": true}}}`
+	raw := `{"version": 3, "tools": {"exec": {"enabled": true}}}`
 	if err := os.WriteFile(configPath, []byte(raw), 0o644); err != nil {
 		t.Fatalf("WriteFile(configPath): %v", err)
 	}
@@ -862,7 +882,11 @@ func TestLoadConfig_ArtifactRetentionDefaultsWhenAbsent(t *testing.T) {
 		t.Fatalf("LoadConfig() error: %v", err)
 	}
 	if got := cfg.Tools.GetArtifactMaxFiles(); got != DefaultArtifactMaxFiles {
-		t.Fatalf("cfg.Tools.GetArtifactMaxFiles() = %d, want default %d", got, DefaultArtifactMaxFiles)
+		t.Fatalf(
+			"cfg.Tools.GetArtifactMaxFiles() = %d, want default %d",
+			got,
+			DefaultArtifactMaxFiles,
+		)
 	}
 	if got := cfg.Tools.GetArtifactMaxAge(); got != DefaultArtifactMaxAgeHours*time.Hour {
 		t.Fatalf("cfg.Tools.GetArtifactMaxAge() = %s, want default %s",
@@ -944,193 +968,6 @@ func TestAgentConfig_ParsesDispatchRules(t *testing.T) {
 	}
 	if got := rule.SessionDimensions; len(got) != 2 || got[0] != "chat" || got[1] != "sender" {
 		t.Fatalf("rule.SessionDimensions = %v, want [chat sender]", got)
-	}
-}
-
-func TestLoadConfig_MigratesLegacyBindingsToDispatchRules(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config.json")
-	raw := `{
-		"version": 2,
-		"agents": {
-			"defaults": {
-				"workspace": "~/.picoclaw/workspace",
-				"model": "glm-4.7"
-			},
-			"list": [
-				{ "id": "main", "default": true },
-				{ "id": "support" },
-				{ "id": "ops" },
-				{ "id": "slack" }
-			]
-		},
-		"bindings": [
-			{
-				"agent_id": "support",
-				"match": {
-					"channel": "telegram",
-					"peer": { "kind": "group", "id": "-100123" }
-				}
-			},
-			{
-				"agent_id": "ops",
-				"match": {
-					"channel": "discord",
-					"guild_id": "guild-1"
-				}
-			},
-			{
-				"agent_id": "slack",
-				"match": {
-					"channel": "slack",
-					"account_id": "*"
-				}
-			}
-		]
-	}`
-	if err := os.WriteFile(configPath, []byte(raw), 0o644); err != nil {
-		t.Fatalf("WriteFile(configPath): %v", err)
-	}
-
-	cfg, err := LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error: %v", err)
-	}
-	if cfg.Agents.Dispatch == nil {
-		t.Fatal("Agents.Dispatch should not be nil")
-	}
-	if len(cfg.Agents.Dispatch.Rules) != 3 {
-		t.Fatalf("Dispatch.Rules len = %d, want 3", len(cfg.Agents.Dispatch.Rules))
-	}
-
-	first := cfg.Agents.Dispatch.Rules[0]
-	if first.Agent != "support" {
-		t.Fatalf("first.Agent = %q, want %q", first.Agent, "support")
-	}
-	if first.When.Channel != "telegram" || first.When.Chat != "group:-100123" {
-		t.Fatalf("first.When = %+v", first.When)
-	}
-	if first.When.Account != legacyDefaultAccountID {
-		t.Fatalf("first.When.Account = %q, want %q", first.When.Account, legacyDefaultAccountID)
-	}
-
-	second := cfg.Agents.Dispatch.Rules[1]
-	if second.Agent != "ops" || second.When.Space != "guild:guild-1" {
-		t.Fatalf("second = %+v", second)
-	}
-
-	third := cfg.Agents.Dispatch.Rules[2]
-	if third.Agent != "slack" {
-		t.Fatalf("third.Agent = %q, want %q", third.Agent, "slack")
-	}
-	if third.When.Channel != "slack" || third.When.Account != "" {
-		t.Fatalf("third.When = %+v", third.When)
-	}
-}
-
-func TestLoadConfig_PrefersDispatchRulesOverLegacyBindings(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config.json")
-	raw := `{
-		"version": 2,
-		"agents": {
-			"defaults": {
-				"workspace": "~/.picoclaw/workspace",
-				"model": "glm-4.7"
-			},
-			"list": [
-				{ "id": "main", "default": true },
-				{ "id": "support" }
-			],
-			"dispatch": {
-				"rules": [
-					{
-						"name": "explicit",
-						"agent": "support",
-						"when": {
-							"channel": "telegram",
-							"chat": "group:-100123"
-						}
-					}
-				]
-			}
-		},
-		"bindings": [
-			{
-				"agent_id": "main",
-				"match": {
-					"channel": "telegram",
-					"account_id": "*"
-				}
-			}
-		]
-	}`
-	if err := os.WriteFile(configPath, []byte(raw), 0o644); err != nil {
-		t.Fatalf("WriteFile(configPath): %v", err)
-	}
-
-	cfg, err := LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error: %v", err)
-	}
-	if cfg.Agents.Dispatch == nil {
-		t.Fatal("Agents.Dispatch should not be nil")
-	}
-	if len(cfg.Agents.Dispatch.Rules) != 1 {
-		t.Fatalf("Dispatch.Rules len = %d, want 1", len(cfg.Agents.Dispatch.Rules))
-	}
-	if cfg.Agents.Dispatch.Rules[0].Name != "explicit" {
-		t.Fatalf(
-			"Dispatch.Rules[0].Name = %q, want %q",
-			cfg.Agents.Dispatch.Rules[0].Name,
-			"explicit",
-		)
-	}
-}
-
-func TestLoadConfig_MigratesLegacyDirectBindingsWithIdentityLinks(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config.json")
-	raw := `{
-		"version": 2,
-		"agents": {
-			"defaults": {
-				"workspace": "~/.picoclaw/workspace",
-				"model": "glm-4.7"
-			},
-			"list": [
-				{ "id": "main", "default": true },
-				{ "id": "support" }
-			]
-		},
-		"session": {
-			"identity_links": {
-				"john": ["telegram:123", "123"]
-			}
-		},
-		"bindings": [
-			{
-				"agent_id": "support",
-				"match": {
-					"channel": "telegram",
-					"peer": { "kind": "direct", "id": "123" }
-				}
-			}
-		]
-	}`
-	if err := os.WriteFile(configPath, []byte(raw), 0o644); err != nil {
-		t.Fatalf("WriteFile(configPath): %v", err)
-	}
-
-	cfg, err := LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error: %v", err)
-	}
-	if cfg.Agents.Dispatch == nil || len(cfg.Agents.Dispatch.Rules) != 1 {
-		t.Fatalf("Dispatch.Rules = %+v, want 1 migrated rule", cfg.Agents.Dispatch)
-	}
-	if got := cfg.Agents.Dispatch.Rules[0].When.Sender; got != "john" {
-		t.Fatalf("migrated sender selector = %q, want %q", got, "john")
 	}
 }
 
@@ -1751,62 +1588,6 @@ func TestSaveConfig_PreservesMultiKeyAPIKeys(t *testing.T) {
 	}
 }
 
-// TestLoadConfig_LegacyMultiKeyMigrationKeepsAllKeys verifies that migrating a
-// legacy config with several api_keys does not drop keys or the inferred
-// enabled flag when the migrated config is saved back (issue #3373).
-func TestLoadConfig_LegacyMultiKeyMigrationKeepsAllKeys(t *testing.T) {
-	t.Setenv("PICOCLAW_KEY_PASSPHRASE", "")
-	t.Setenv("PICOCLAW_SSH_KEY_PATH", "")
-
-	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, "config.json")
-	cfgJSON := `{
-  "version": 1,
-  "model_list": [
-    {
-      "model_name": "multi-key-model",
-      "model": "openai/multi-key-model"
-    }
-  ]
-}`
-	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-	secYAML := `model_list:
-  multi-key-model:0:
-    api_keys:
-      - "sk-key-1"
-      - "sk-key-2"
-      - "sk-key-3"
-`
-	if err := os.WriteFile(filepath.Join(dir, SecurityConfigFile), []byte(secYAML), 0o600); err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-
-	// The first load migrates the legacy config and saves it back in the
-	// current format; the second load reads that saved file.
-	if _, err := LoadConfig(cfgPath); err != nil {
-		t.Fatalf("first LoadConfig: %v", err)
-	}
-	cfg, err := LoadConfig(cfgPath)
-	if err != nil {
-		t.Fatalf("second LoadConfig: %v", err)
-	}
-	if cfg.Version != CurrentVersion {
-		t.Fatalf("expected migrated config version %d, got %d", CurrentVersion, cfg.Version)
-	}
-
-	primary := findPrimaryModel(t, cfg, "multi-key-model")
-	// The legacy migration deduplicates api_keys through a map, so the key
-	// order after migration is not stable; only completeness is asserted.
-	assert.ElementsMatch(t, []string{"sk-key-1", "sk-key-2", "sk-key-3"}, primary.APIKeys.Values())
-	assert.True(t, primary.Enabled, "enabled inferred during migration must be persisted")
-	assert.Equal(t,
-		[]string{"multi-key-model__key_1", "multi-key-model__key_2"},
-		primary.Fallbacks)
-	assert.Len(t, cfg.ModelList, 3, "all keys should be expanded again after reload")
-}
-
 // TestConfig_Complete verifies all config fields are set
 func TestConfig_Complete(t *testing.T) {
 	cfg := DefaultConfig()
@@ -1850,7 +1631,10 @@ func TestDefaultConfig_WebProviderIsAuto(t *testing.T) {
 		t.Fatalf("DefaultConfig().Tools.Web.Provider = %q, want auto", cfg.Tools.Web.Provider)
 	}
 	if cfg.Tools.Web.MultiConcurrency != 3 {
-		t.Fatalf("DefaultConfig().Tools.Web.MultiConcurrency = %d, want 3", cfg.Tools.Web.MultiConcurrency)
+		t.Fatalf(
+			"DefaultConfig().Tools.Web.MultiConcurrency = %d, want 3",
+			cfg.Tools.Web.MultiConcurrency,
+		)
 	}
 }
 
@@ -1884,7 +1668,7 @@ func TestLoadConfig_ToolFeedbackDefaultsFalseWhenUnset(t *testing.T) {
 	configPath := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(
 		configPath,
-		[]byte(`{"version":1,"agents":{"defaults":{"workspace":"./workspace"}}}`),
+		[]byte(`{"version":3,"agents":{"defaults":{"workspace":"./workspace"}}}`),
 		0o600,
 	); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
@@ -1909,7 +1693,7 @@ func TestLoadConfig_ToolFeedbackDefaultsFalseWhenUnset(t *testing.T) {
 func TestLoadConfig_WebPreferNativeDefaultsTrueWhenUnset(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(configPath, []byte(`{"version":1,"tools":{"web":{"enabled":true}}}`), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte(`{"version":3,"tools":{"web":{"enabled":true}}}`), 0o600); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
 	}
 
@@ -1925,7 +1709,8 @@ func TestLoadConfig_WebPreferNativeDefaultsTrueWhenUnset(t *testing.T) {
 func TestLoadConfig_WebPreferNativeCanBeDisabled(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(configPath, []byte(`{"tools":{"web":{"prefer_native":false}}}`), 0o600); err != nil {
+	cfgJSON := `{"version":3,"tools":{"web":{"prefer_native":false}}}`
+	if err := os.WriteFile(configPath, []byte(cfgJSON), 0o600); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
 	}
 
@@ -2189,7 +1974,7 @@ func TestDefaultConfig_LogLevel(t *testing.T) {
 func TestLoadConfig_ExecAllowRemoteDefaultsFalseWhenUnset(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(configPath, []byte(`{"version":1,"tools":{"exec":{"enable_deny_patterns":true}}}`),
+	if err := os.WriteFile(configPath, []byte(`{"version":3,"tools":{"exec":{"enable_deny_patterns":true}}}`),
 		0o600); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
 	}
@@ -2208,7 +1993,7 @@ func TestLoadConfig_ExecAllowRemoteExplicitTrueIsPreserved(t *testing.T) {
 	configPath := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(
 		configPath,
-		[]byte(`{"version":1,"tools":{"exec":{"allow_remote":true}}}`),
+		[]byte(`{"version":3,"tools":{"exec":{"allow_remote":true}}}`),
 		0o600,
 	); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
@@ -2228,7 +2013,7 @@ func TestLoadConfig_CronAllowCommandDefaultsTrueWhenUnset(t *testing.T) {
 	configPath := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(
 		configPath,
-		[]byte(`{"version":1,"tools":{"cron":{"exec_timeout_minutes":5}}}`),
+		[]byte(`{"version":3,"tools":{"cron":{"exec_timeout_minutes":5}}}`),
 		0o600,
 	); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
@@ -2248,7 +2033,7 @@ func TestLoadConfig_CronCommandAllowedRemotes(t *testing.T) {
 	configPath := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(
 		configPath,
-		[]byte(`{"version":1,"tools":{"cron":{"command_allowed_remotes":["telegram:1234567890","discord"]}}}`),
+		[]byte(`{"version":3,"tools":{"cron":{"command_allowed_remotes":["telegram:1234567890","discord"]}}}`),
 		0o600,
 	); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
@@ -2281,8 +2066,9 @@ func TestLoadConfig_WebToolsProxy(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.json")
 	configJSON := `{
-  "agents": {"defaults":{"workspace":"./workspace","model":"gpt4","max_tokens":8192,"max_tool_iterations":20}},
-  "model_list": [{"model_name":"gpt4","model":"openai/gpt-5.4","api_key":"x"}],
+  "version": 3,
+  "agents": {"defaults":{"workspace":"./workspace","model_name":"gpt4","max_tokens":8192,"max_tool_iterations":20}},
+  "model_list": [{"model_name":"gpt4","model":"openai/gpt-5.4","api_keys":["x"]}],
   "tools": {"web":{"proxy":"http://127.0.0.1:7890"}}
 }`
 	if err := os.WriteFile(configPath, []byte(configJSON), 0o600); err != nil {
@@ -2302,7 +2088,7 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.json")
 	configJSON := `{
-  "version": 1,
+  "version": 3,
   "hooks": {
     "processes": {
       "review-gate": {
@@ -2833,13 +2619,13 @@ func TestLoadConfig_TelegramPlaceholderTextAcceptsSingleString(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
 	data := `{
-		"version": 1,
-		"agents": { "defaults": { "workspace": "", "model": "", "max_tokens": 0, "max_tool_iterations": 0 } },
+		"version": 3,
+		"agents": { "defaults": { "workspace": "", "model_name": "", "max_tokens": 0, "max_tool_iterations": 0 } },
 		"session": {},
-		"channels": {
+		"channel_list": {
 			"telegram": {
 				"enabled": true,
-				"bot_token": "",
+				"type": "telegram",
 				"allow_from": [],
 				"placeholder": {
 					"enabled": true,
@@ -2936,12 +2722,12 @@ func TestSaveConfig_EncryptsPlaintextAPIKey(t *testing.T) {
 	}
 }
 
-// TestLoadConfig_NoSealWithoutPassphrase verifies that api_key values are left
+// TestLoadConfig_NoSealWithoutPassphrase verifies that api_keys values are left
 // unchanged when PICOCLAW_KEY_PASSPHRASE is not set.
 func TestLoadConfig_NoSealWithoutPassphrase(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	data := `{"model_list":[{"model_name":"test","model":"openai/gpt-4","api_key":"sk-plaintext"}]}`
+	data := `{"version":3,"model_list":[{"model_name":"test","model":"openai/gpt-4","api_keys":["sk-plaintext"]}]}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -2968,7 +2754,7 @@ func TestLoadConfig_FileRefNotSealed(t *testing.T) {
 	if err := os.WriteFile(keyFile, []byte("sk-from-file"), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	data := `{"version":1,"model_list":[{"model_name":"test","model":"openai/gpt-4"}]}`
+	data := `{"version":3,"model_list":[{"model_name":"test","model":"openai/gpt-4"}]}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -3130,10 +2916,11 @@ func TestLoadConfig_MixedKeys_NoPassphrase(t *testing.T) {
 		t.Fatalf("setup: %v", err)
 	}
 	mixed, _ := json.Marshal(map[string]any{
+		"version": CurrentVersion,
 		"model_list": []map[string]any{
-			{"model_name": "enc", "model": "openai/gpt-4", "api_key": encValue},
-			{"model_name": "plain", "model": "openai/gpt-4", "api_key": "sk-plain"},
-			{"model_name": "file", "model": "openai/gpt-4", "api_key": "file://api.key"},
+			{"model_name": "enc", "model": "openai/gpt-4", "api_keys": []string{encValue}},
+			{"model_name": "plain", "model": "openai/gpt-4", "api_keys": []string{"sk-plain"}},
+			{"model_name": "file", "model": "openai/gpt-4", "api_keys": []string{"file://api.key"}},
 		},
 	})
 	if err = os.WriteFile(cfgPath, mixed, 0o600); err != nil {
@@ -3218,8 +3005,9 @@ func TestLoadConfig_UsesPassphraseProvider(t *testing.T) {
 	}
 
 	raw, _ := json.Marshal(map[string]any{
+		"version": CurrentVersion,
 		"model_list": []map[string]any{
-			{"model_name": "test", "model": "openai/gpt-4", "api_key": encrypted},
+			{"model_name": "test", "model": "openai/gpt-4", "api_keys": []string{encrypted}},
 		},
 	})
 	if err = os.WriteFile(cfgPath, raw, 0o600); err != nil {
@@ -3245,7 +3033,7 @@ func TestLoadConfig_UsesPassphraseProvider(t *testing.T) {
 func TestConfigParsesLogLevel(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	data := `{"version":1,"gateway":{"log_level":"debug"}}`
+	data := `{"version":3,"gateway":{"log_level":"debug"}}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -3262,7 +3050,7 @@ func TestConfigParsesLogLevel(t *testing.T) {
 func TestConfigLogLevelEmpty(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	data := `{"version":1}`
+	data := `{"version":3}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -3280,7 +3068,7 @@ func TestConfigLogLevelEmpty(t *testing.T) {
 func TestResolveGatewayLogLevel(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	data := `{"version":1,"gateway":{"log_level":"debug"}}`
+	data := `{"version":3,"gateway":{"log_level":"debug"}}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -3293,7 +3081,7 @@ func TestResolveGatewayLogLevel(t *testing.T) {
 func TestResolveGatewayLogLevel_UsesEnvOverrideAndNormalizesInvalid(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	data := `{"version":1,"gateway":{"log_level":"debug"}}`
+	data := `{"version":3,"gateway":{"log_level":"debug"}}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -3970,7 +3758,12 @@ func TestSessionPruneConfig_SurvivesMarshalWithoutOtherSessionSettings(t *testin
 	var raw map[string]any
 	assert.NoError(t, json.Unmarshal(data, &raw))
 	session, ok := raw["session"].(map[string]any)
-	if !assert.True(t, ok, "session section with only prune settings must still be saved: %s", data) {
+	if !assert.True(
+		t,
+		ok,
+		"session section with only prune settings must still be saved: %s",
+		data,
+	) {
 		return
 	}
 	prune, ok := session["prune"].(map[string]any)
@@ -4085,7 +3878,10 @@ func TestSaveConfig_PreservesDisabledLLMRetryOptions(t *testing.T) {
 		t.Fatalf("ReadFile failed: %v", err)
 	}
 	if !strings.Contains(string(data), `"llm_retry_on_empty_content": false`) {
-		t.Fatalf("saved config should persist llm_retry_on_empty_content=false, got: %s", string(data))
+		t.Fatalf(
+			"saved config should persist llm_retry_on_empty_content=false, got: %s",
+			string(data),
+		)
 	}
 	if !strings.Contains(string(data), `"llm_retry_on_finish_reasons": []`) {
 		t.Fatalf("saved config should persist an empty finish-reason list, got: %s", string(data))
@@ -4123,13 +3919,15 @@ func TestMemoryConfigDefaultsAndOverrides(t *testing.T) {
 	// A config written before the memory block existed keeps memory on.
 	m := load(t, `{"version": 3, "agents": {"defaults": {"model_name": "x"}}}`)
 	if !m.Enabled || !m.DailyNotesEnabled || m.GetMemoryCharLimit() != 2200 || m.GetUserCharLimit() != 1375 ||
-		m.GetRecentDailyNotesCount() != 3 || m.GetDailyNotesCharLimit() != 1000 {
+		m.GetRecentDailyNotesCount() != 3 ||
+		m.GetDailyNotesCharLimit() != 1000 {
 		t.Errorf("unexpected defaults: %+v", m)
 	}
 
 	m = load(t, `{"version": 3, "agents": {"defaults": {"model_name": "x",
 		"memory": {"memory_enabled": false, "memory_char_limit": 500, "recent_daily_notes_count": 2}}}}`)
-	if m.Enabled || m.GetMemoryCharLimit() != 500 || m.GetRecentDailyNotesCount() != 2 || m.GetUserCharLimit() != 1375 {
+	if m.Enabled || m.GetMemoryCharLimit() != 500 || m.GetRecentDailyNotesCount() != 2 ||
+		m.GetUserCharLimit() != 1375 {
 		t.Errorf("unexpected overrides: %+v", m)
 	}
 }

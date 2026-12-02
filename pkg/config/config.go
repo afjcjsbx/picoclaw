@@ -1245,12 +1245,7 @@ type ModelConfig struct {
 }
 
 // APIKey returns the first API key from apiKeys
-func (c *ModelConfig) APIKey() string {
-	if len(c.APIKeys) > 0 {
-		return c.APIKeys[0].String()
-	}
-	return ""
-}
+func (c *ModelConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // IsVirtual returns true if this model was generated from multi-key expansion.
 func (c *ModelConfig) IsVirtual() bool {
@@ -1351,21 +1346,13 @@ type BraveConfig struct {
 }
 
 // APIKey returns the Brave API key
-func (c *BraveConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *BraveConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Brave API key
-func (c *BraveConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *BraveConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
-func (c *BraveConfig) SetAPIKeys(keys []string) {
-	c.APIKeys = SimpleSecureStrings(keys...)
-}
+// SetAPIKeys sets the Brave API keys
+func (c *BraveConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 type TavilyConfig struct {
 	Enabled    bool          `json:"enabled"           yaml:"-"                  env:"PICOCLAW_TOOLS_WEB_TAVILY_ENABLED"`
@@ -1375,25 +1362,13 @@ type TavilyConfig struct {
 }
 
 // APIKey returns the Tavily API key
-func (c *TavilyConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *TavilyConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Tavily API key
-func (c *TavilyConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *TavilyConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
 // SetAPIKeys sets the Tavily API keys
-func (c *TavilyConfig) SetAPIKeys(keys []string) {
-	c.APIKeys = make(SecureStrings, len(keys))
-	for i, k := range keys {
-		c.APIKeys[i] = NewSecureString(k)
-	}
-}
+func (c *TavilyConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 type KagiConfig struct {
 	Enabled    bool          `json:"enabled"           yaml:"-"                  env:"PICOCLAW_TOOLS_WEB_KAGI_ENABLED"`
@@ -1403,22 +1378,13 @@ type KagiConfig struct {
 }
 
 // APIKey returns the Kagi API key
-func (c *KagiConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *KagiConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Kagi API key
-func (c *KagiConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *KagiConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
 // SetAPIKeys sets the Kagi API keys
-func (c *KagiConfig) SetAPIKeys(keys []string) {
-	c.APIKeys = SimpleSecureStrings(keys...)
-}
+func (c *KagiConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 // KeenableConfig configures the Keenable web search provider. An API key is
 // optional: without one, requests go to Keenable's public endpoint, which is
@@ -1431,22 +1397,13 @@ type KeenableConfig struct {
 }
 
 // APIKey returns the Keenable API key
-func (c *KeenableConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *KeenableConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Keenable API key
-func (c *KeenableConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *KeenableConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
 // SetAPIKeys sets the Keenable API keys
-func (c *KeenableConfig) SetAPIKeys(keys []string) {
-	c.APIKeys = SimpleSecureStrings(keys...)
-}
+func (c *KeenableConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 type DuckDuckGoConfig struct {
 	Enabled    bool `json:"enabled"     env:"PICOCLAW_TOOLS_WEB_DUCKDUCKGO_ENABLED"`
@@ -1472,17 +1429,10 @@ type PerplexityConfig struct {
 }
 
 // APIKey returns the Perplexity API key
-func (c *PerplexityConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *PerplexityConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Perplexity API key
-func (c *PerplexityConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *PerplexityConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
 type SearXNGConfig struct {
 	Enabled    bool   `json:"enabled"     env:"PICOCLAW_TOOLS_WEB_SEARXNG_ENABLED"`
@@ -1965,6 +1915,31 @@ type MCPServerConfig struct {
 	// concurrently when the model emits several in one response. Off by default:
 	// the server must tolerate overlapping requests.
 	SupportsParallelToolCalls bool `json:"supports_parallel_tool_calls,omitempty"`
+	// AllowTools, when non-empty, restricts this server's registered tools to
+	// the listed raw MCP tool names (case-insensitive). Every other tool the
+	// server exposes is ignored. An empty list means "allow all".
+	AllowTools []string `json:"allow_tools,omitempty"`
+	// ExcludeTools removes the listed raw MCP tool names (case-insensitive)
+	// from registration. Applied after AllowTools, so an exclude always wins
+	// over an allow on the same name.
+	ExcludeTools []string `json:"exclude_tools,omitempty"`
+}
+
+// FilteredToolNameSet normalizes a list of tool names into a lower-cased set
+// for case-insensitive matching against raw MCP tool names.
+func FilteredToolNameSet(names []string) map[string]struct{} {
+	if len(names) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		trimmed := strings.ToLower(strings.TrimSpace(name))
+		if trimmed == "" {
+			continue
+		}
+		set[trimmed] = struct{}{}
+	}
+	return set
 }
 
 // MCPConfig defines configuration for all MCP servers
@@ -2022,121 +1997,6 @@ func LoadConfig(path string) (*Config, error) {
 	// Load config based on detected version
 	var cfg *Config
 	switch versionInfo.Version {
-	case 0:
-		logger.InfoF(
-			"config migrate start",
-			map[string]any{"from": versionInfo.Version, "to": CurrentVersion},
-		)
-		if err = validateLegacyConfigDiagnostics(data); err != nil {
-			logger.ErrorCF(
-				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
-				map[string]any{"path": path},
-			)
-			return nil, err
-		}
-
-		var m map[string]any
-		m, err = loadConfigMap(path)
-		if err != nil {
-			logger.ErrorCF(
-				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
-				map[string]any{"path": path},
-			)
-			return nil, err
-		}
-
-		migrateErr := migrateV0ToV1(m)
-		if migrateErr != nil {
-			return nil, fmt.Errorf("V0→V1 migration failed: %w", migrateErr)
-		}
-		migrateErr = migrateV1ToV2(m)
-		if migrateErr != nil {
-			return nil, fmt.Errorf("V1→V2 migration failed: %w", migrateErr)
-		}
-		migrateErr = migrateV2ToV3(m)
-		if migrateErr != nil {
-			return nil, fmt.Errorf("V2→V3 migration failed: %w", migrateErr)
-		}
-
-		var migrated []byte
-		migrated, err = json.Marshal(m)
-		if err != nil {
-			return nil, err
-		}
-
-		cfg, err = loadConfig(migrated)
-		if err != nil {
-			return nil, err
-		}
-
-		err = MakeBackup(path)
-		if err != nil {
-			return nil, err
-		}
-
-		defer func(cfg *Config) {
-			_ = SaveConfig(path, cfg)
-		}(cfg)
-	case 1:
-		// V1→V3 migration: rename channels→channel_list, infer Enabled, migrate channel configs
-		logger.InfoF(
-			"config migrate start",
-			map[string]any{"from": versionInfo.Version, "to": CurrentVersion},
-		)
-		if err = validateLegacyConfigDiagnostics(data); err != nil {
-			logger.ErrorCF(
-				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
-				map[string]any{"path": path},
-			)
-			return nil, err
-		}
-
-		var m map[string]any
-		m, err = loadConfigMap(path)
-		if err != nil {
-			logger.ErrorCF(
-				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
-				map[string]any{"path": path},
-			)
-			return nil, err
-		}
-
-		migrateErr := migrateV1ToV2(m)
-		if migrateErr != nil {
-			return nil, fmt.Errorf("V1→V2 migration failed: %w", migrateErr)
-		}
-		migrateErr = migrateV2ToV3(m)
-		if migrateErr != nil {
-			return nil, fmt.Errorf("V2→V3 migration failed: %w", migrateErr)
-		}
-
-		var migrated []byte
-		migrated, err = json.Marshal(m)
-		if err != nil {
-			return nil, err
-		}
-
-		cfg, err = loadConfig(migrated)
-		if err != nil {
-			return nil, err
-		}
-
-		err = MakeBackup(path)
-		if err != nil {
-			return nil, err
-		}
-
-		defer func(cfg *Config) {
-			_ = SaveConfig(path, cfg)
-		}(cfg)
-		logger.InfoF(
-			"config migrate success",
-			map[string]any{"from": versionInfo.Version, "to": CurrentVersion},
-		)
 	case 2:
 		// V2→V3 migration: rename channels→channel_list, convert flat→nested
 		logger.InfoF(
@@ -2210,8 +2070,6 @@ func LoadConfig(path string) (*Config, error) {
 	default:
 		return nil, fmt.Errorf("unsupported config version: %d", versionInfo.Version)
 	}
-
-	applyLegacyBindingsMigration(data, cfg)
 
 	gatewayHostBeforeEnv := cfg.Gateway.Host
 
