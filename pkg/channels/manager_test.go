@@ -3165,6 +3165,96 @@ func TestPreSendStillWorksWithWrappedTypes(t *testing.T) {
 	}
 }
 
+func TestPreSendRefreshesTypingTTLForNonFinalMessages(t *testing.T) {
+	m := newTestManager()
+
+	var stopCalled atomic.Bool
+	m.RecordTypingStop("test", "chat1", func() { stopCalled.Store(true) })
+
+	// Age the entry well past typingStopTTL so the janitor would evict it.
+	key := "test:chat1"
+	v, loaded := m.typingStops.Load(key)
+	if !loaded {
+		t.Fatal("expected typing entry to be registered")
+	}
+	entry := v.(typingEntry)
+	entry.createdAt = time.Now().Add(-10 * time.Minute)
+	m.typingStops.Store(key, entry)
+
+	ch := &mockChannel{
+		sendFn: func(_ context.Context, _ bus.OutboundMessage) error { return nil },
+	}
+
+	// A non-final auxiliary message (tool call) flows through preSend while the
+	// turn is still running.
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "chat1",
+		Context: bus.InboundContext{
+			Channel: "test",
+			ChatID:  "chat1",
+			Raw: map[string]string{
+				"message_kind": "tool_calls",
+			},
+		},
+	})
+	m.preSend(context.Background(), "test", msg, ch)
+
+	if stopCalled.Load() {
+		t.Fatal("typing stop must not be called for a non-final message")
+	}
+
+	v, loaded = m.typingStops.Load(key)
+	if !loaded {
+		t.Fatal("typing entry must remain after a non-final message")
+	}
+	refreshed := v.(typingEntry)
+	if age := time.Since(refreshed.createdAt); age > time.Minute {
+		t.Fatalf("typing entry createdAt was not refreshed, age = %v", age)
+	}
+
+	// The janitor must no longer evict the refreshed entry.
+	now := time.Now()
+	m.typingStops.Range(func(k, value any) bool {
+		if e, ok := value.(typingEntry); ok && now.Sub(e.createdAt) > typingStopTTL {
+			t.Fatalf("refreshed typing entry should not be evicted by the janitor")
+		}
+		return true
+	})
+}
+
+func TestPreSendFinalStillStopsTyping(t *testing.T) {
+	m := newTestManager()
+
+	var stopCalled atomic.Bool
+	m.RecordTypingStop("test", "chat1", func() { stopCalled.Store(true) })
+
+	ch := &mockChannel{
+		sendFn: func(_ context.Context, _ bus.OutboundMessage) error { return nil },
+	}
+
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "chat1",
+		Content: "done",
+		Context: bus.InboundContext{
+			Channel: "test",
+			ChatID:  "chat1",
+			Raw: map[string]string{
+				"outbound_kind": "final",
+			},
+		},
+	})
+	m.preSend(context.Background(), "test", msg, ch)
+
+	if !stopCalled.Load() {
+		t.Fatal("typing stop must be called for a final message")
+	}
+	if _, loaded := m.typingStops.Load("test:chat1"); loaded {
+		t.Fatal("typing entry must be removed after a final message")
+	}
+}
+
 // --- Lazy worker creation tests (Step 6) ---
 
 func TestLazyWorkerCreation(t *testing.T) {
