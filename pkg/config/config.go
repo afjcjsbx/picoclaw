@@ -1687,7 +1687,8 @@ type SkillsToolsConfig struct {
 	// Deprecated: use registries.github instead.
 	Github                SkillsGithubConfig `yaml:"github,omitempty" json:"github"`
 	MaxConcurrentSearches int                `yaml:"-"                json:"max_concurrent_searches" env:"PICOCLAW_TOOLS_SKILLS_MAX_CONCURRENT_SEARCHES"`
-	SearchCache           SearchCacheConfig  `yaml:"-"                json:"search_cache"`
+	// Deprecated: search_cache is no longer used; field retained for backward config compatibility only.
+	SearchCache SearchCacheConfig `yaml:"-" json:"search_cache"`
 }
 
 type MediaCleanupConfig struct {
@@ -1872,6 +1873,8 @@ func (c *ToolsConfig) GetArtifactMaxAge() time.Duration {
 	return time.Duration(c.ArtifactMaxAgeHours) * time.Hour
 }
 
+// SearchCacheConfig is retained solely for backward JSON config compatibility.
+// The search cache has been removed; these fields are parsed but ignored.
 type SearchCacheConfig struct {
 	MaxSize    int `json:"max_size"    env:"PICOCLAW_SKILLS_SEARCH_CACHE_MAX_SIZE"`
 	TTLSeconds int `json:"ttl_seconds" env:"PICOCLAW_SKILLS_SEARCH_CACHE_TTL_SECONDS"`
