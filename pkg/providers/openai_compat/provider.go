@@ -115,12 +115,6 @@ func WithCustomHeaders(customHeaders map[string]string) Option {
 	}
 }
 
-func WithProviderName(providerName string) Option {
-	return func(p *Provider) {
-		p.providerName = strings.ToLower(strings.TrimSpace(providerName))
-	}
-}
-
 func NewProvider(apiKey, apiBase, proxy string, opts ...Option) *Provider {
 	p := &Provider{
 		apiKey:     apiKey,
@@ -135,23 +129,6 @@ func NewProvider(apiKey, apiBase, proxy string, opts ...Option) *Provider {
 	}
 
 	return p
-}
-
-func NewProviderWithMaxTokensField(apiKey, apiBase, proxy, maxTokensField string) *Provider {
-	return NewProvider(apiKey, apiBase, proxy, WithMaxTokensField(maxTokensField))
-}
-
-func NewProviderWithMaxTokensFieldAndTimeout(
-	apiKey, apiBase, proxy, maxTokensField string,
-	requestTimeoutSeconds int,
-) *Provider {
-	return NewProvider(
-		apiKey,
-		apiBase,
-		proxy,
-		WithMaxTokensField(maxTokensField),
-		WithRequestTimeout(time.Duration(requestTimeoutSeconds)*time.Second),
-	)
 }
 
 // nativeSearchEnabled reports whether the native web search tool should be injected.
@@ -1130,6 +1107,8 @@ func buildToolsList(tools []ToolDefinition, nativeSearch bool) []any {
 	}
 	return result
 }
+
+func (p *Provider) GetDefaultModel() string { return "" }
 
 func (p *Provider) SupportsNativeSearch() bool {
 	return isNativeSearchHost(p.apiBase)
