@@ -4,7 +4,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"sync"
@@ -38,7 +37,7 @@ type seahorseContextManager struct {
 }
 
 // newSeahorseContextManager creates a seahorse-backed ContextManager.
-func newSeahorseContextManager(_ json.RawMessage, al *AgentLoop) (ContextManager, error) {
+func newSeahorseContextManager(al *AgentLoop) (ContextManager, error) {
 	if al == nil {
 		return nil, fmt.Errorf("seahorse: AgentLoop is required")
 	}
@@ -720,10 +719,4 @@ func seahorseToProviderMessages(result *seahorse.AssembleResult) []protocoltypes
 	}
 
 	return messages
-}
-
-func init() {
-	if err := RegisterContextManager("seahorse", newSeahorseContextManager); err != nil {
-		panic(fmt.Sprintf("register seahorse context manager: %v", err))
-	}
 }

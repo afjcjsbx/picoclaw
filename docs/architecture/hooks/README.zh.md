@@ -355,62 +355,6 @@ if err := al.MountHook(agent.NamedHook("example-logger", hook)); err != nil {
 }
 ```
 
-### 如果你还想用配置挂载
-
-当前 hook 系统支持 builtin hook，但这要求你自己把 factory 编进二进制。也就是说，下面这段注册代码需要和上面的 hook 定义一起放进你的工程里：
-
-```go
-package myhooks
-
-import (
-	"context"
-	"encoding/json"
-	"fmt"
-
-	"github.com/sipeed/picoclaw/pkg/agent"
-	"github.com/sipeed/picoclaw/pkg/config"
-)
-
-func init() {
-	if err := agent.RegisterBuiltinHook("example_logger", func(
-		ctx context.Context,
-		spec config.BuiltinHookConfig,
-	) (any, error) {
-		_ = ctx
-
-		var opts ExampleLoggerHookOptions
-		if len(spec.Config) > 0 {
-			if err := json.Unmarshal(spec.Config, &opts); err != nil {
-				return nil, fmt.Errorf("decode example_logger config: %w", err)
-			}
-		}
-		return NewExampleLoggerHook(opts), nil
-	}); err != nil {
-		panic(err)
-	}
-}
-```
-
-只有在你自己注册了 builtin 之后，下面的配置才会生效：
-
-```json
-{
-  "hooks": {
-    "enabled": true,
-    "builtins": {
-      "example_logger": {
-        "enabled": true,
-        "priority": 10,
-        "config": {
-          "log_file": "/tmp/picoclaw-hook-example-logger.log",
-          "log_events": true
-        }
-      }
-    }
-  }
-}
-```
-
 ### 如何观察它是否生效
 
 - 如果设置了 `log_file`，它会把每次 hook 调用按 JSON Lines 写入文件
@@ -693,12 +637,6 @@ if __name__ == "__main__":
 
 ## 配置字段
 
-### `hooks.builtins.<name>`
-
-- `enabled`
-- `priority`
-- `config`
-
 ### `hooks.processes.<name>`
 
 - `enabled`
@@ -716,7 +654,7 @@ if __name__ == "__main__":
 当你觉得“hook 没触发”时，优先按这个顺序排查：
 
 1. `hooks.enabled` 是否为 `true`
-2. 对应的 builtin/process hook 是否 `enabled`
+2. 对应的 process hook 是否 `enabled`
 3. process hook 的 `command` 路径是否正确
 4. 你看的是否是正确的日志文件
 5. 当前请求是否真的走到了对应阶段

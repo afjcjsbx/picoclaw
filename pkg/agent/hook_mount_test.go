@@ -2,45 +2,13 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 )
-
-type builtinAutoHookConfig struct {
-	Model  string `json:"model"`
-	Suffix string `json:"suffix"`
-}
-
-type builtinAutoHook struct {
-	model  string
-	suffix string
-}
-
-func (h *builtinAutoHook) BeforeLLM(
-	ctx context.Context,
-	req *LLMHookRequest,
-) (*LLMHookRequest, HookDecision, error) {
-	next := req.Clone()
-	next.Model = h.model
-	return next, HookDecision{Action: HookActionModify}, nil
-}
-
-func (h *builtinAutoHook) AfterLLM(
-	ctx context.Context,
-	resp *LLMHookResponse,
-) (*LLMHookResponse, HookDecision, error) {
-	next := resp.Clone()
-	if next.Response != nil {
-		next.Response.Content += h.suffix
-	}
-	return next, HookDecision{Action: HookActionModify}, nil
-}
 
 func newHookLoopConfig(workspace string, hooks config.HooksConfig) *config.Config {
 	return &config.Config{
@@ -72,66 +40,6 @@ func newConfiguredHookLoop(t *testing.T, provider *llmHookTestProvider, hooks co
 
 	al, _ := newReloadableHookLoop(t, provider, hooks)
 	return al
-}
-
-func TestAgentLoop_ProcessDirectWithChannel_AutoMountsBuiltinHook(t *testing.T) {
-	const hookName = "test-auto-builtin-hook"
-
-	if err := RegisterBuiltinHook(hookName, func(
-		ctx context.Context,
-		spec config.BuiltinHookConfig,
-	) (any, error) {
-		var hookCfg builtinAutoHookConfig
-		if len(spec.Config) > 0 {
-			if err := json.Unmarshal(spec.Config, &hookCfg); err != nil {
-				return nil, err
-			}
-		}
-		return &builtinAutoHook{
-			model:  hookCfg.Model,
-			suffix: hookCfg.Suffix,
-		}, nil
-	}); err != nil {
-		t.Fatalf("RegisterBuiltinHook failed: %v", err)
-	}
-	t.Cleanup(func() {
-		unregisterBuiltinHook(hookName)
-	})
-
-	rawCfg, err := json.Marshal(builtinAutoHookConfig{
-		Model:  "builtin-model",
-		Suffix: "|builtin",
-	})
-	if err != nil {
-		t.Fatalf("json.Marshal failed: %v", err)
-	}
-
-	provider := &llmHookTestProvider{}
-	al := newConfiguredHookLoop(t, provider, config.HooksConfig{
-		Enabled: true,
-		Builtins: map[string]config.BuiltinHookConfig{
-			hookName: {
-				Enabled: true,
-				Config:  rawCfg,
-			},
-		},
-	})
-	defer al.Close()
-
-	resp, err := al.ProcessDirectWithChannel(context.Background(), "hello", "session-1", "cli", "direct")
-	if err != nil {
-		t.Fatalf("ProcessDirectWithChannel failed: %v", err)
-	}
-	if resp != "provider content|builtin" {
-		t.Fatalf("expected builtin-hooked content, got %q", resp)
-	}
-
-	provider.mu.Lock()
-	lastModel := provider.lastModel
-	provider.mu.Unlock()
-	if lastModel != "builtin-model" {
-		t.Fatalf("expected builtin model, got %q", lastModel)
-	}
 }
 
 func TestAgentLoop_ProcessDirectWithChannel_AutoMountsProcessHook(t *testing.T) {
@@ -248,144 +156,5 @@ func TestAgentLoop_ProcessDirectWithChannel_InvalidConfiguredHookFails(t *testin
 	_, err := al.ProcessDirectWithChannel(context.Background(), "hello", "session-1", "cli", "direct")
 	if err == nil {
 		t.Fatal("expected invalid configured hook error")
-	}
-}
-
-func registerDenyApprovalBuiltin(t *testing.T, name string) {
-	t.Helper()
-
-	if err := RegisterBuiltinHook(name, func(
-		context.Context,
-		config.BuiltinHookConfig,
-	) (any, error) {
-		return &denyApprovalHook{}, nil
-	}); err != nil {
-		t.Fatalf("RegisterBuiltinHook(%q) failed: %v", name, err)
-	}
-	t.Cleanup(func() { unregisterBuiltinHook(name) })
-}
-
-func TestReloadProviderAndConfigKeepsApprovalHookWhenReinitializationFails(t *testing.T) {
-	const hookName = "test-reload-approval-gate"
-
-	registerDenyApprovalBuiltin(t, hookName)
-
-	provider := &llmHookTestProvider{}
-	al, cfg := newReloadableHookLoop(t, provider, config.HooksConfig{
-		Enabled: true,
-		Builtins: map[string]config.BuiltinHookConfig{
-			hookName: {Enabled: true},
-		},
-	})
-	defer al.Close()
-
-	if err := al.ensureHooksInitialized(context.Background()); err != nil {
-		t.Fatalf("ensureHooksInitialized failed: %v", err)
-	}
-	if decision := al.hooks.ApproveTool(context.Background(), &ToolApprovalRequest{Tool: "exec"}); decision.Approved {
-		t.Fatal("baseline: approval hook should deny exec")
-	}
-
-	// Make the configured hook unavailable, then reload.
-	unregisterBuiltinHook(hookName)
-
-	if err := al.ReloadProviderAndConfig(context.Background(), provider, cfg); err == nil {
-		t.Fatal("expected reload to fail when the approval hook cannot be rebuilt")
-	}
-
-	if decision := al.hooks.ApproveTool(context.Background(), &ToolApprovalRequest{Tool: "exec"}); decision.Approved {
-		t.Fatal("approval gate disappeared after a failed reload")
-	}
-	if got := al.hookRuntime.mountedNames(); !slices.Equal(got, []string{hookName}) {
-		t.Fatalf("mounted hooks = %v, want %q", got, hookName)
-	}
-}
-
-func TestReloadProviderAndConfigReplacesConfiguredHooks(t *testing.T) {
-	const oldHookName = "test-reload-approval-gate-old"
-	const newHookName = "test-reload-approval-gate-new"
-
-	registerDenyApprovalBuiltin(t, oldHookName)
-	registerDenyApprovalBuiltin(t, newHookName)
-
-	provider := &llmHookTestProvider{}
-	al, cfg := newReloadableHookLoop(t, provider, config.HooksConfig{
-		Enabled: true,
-		Builtins: map[string]config.BuiltinHookConfig{
-			oldHookName: {Enabled: true},
-		},
-	})
-	defer al.Close()
-
-	if err := al.ensureHooksInitialized(context.Background()); err != nil {
-		t.Fatalf("ensureHooksInitialized failed: %v", err)
-	}
-
-	reloadedCfg := newHookLoopConfig(cfg.Agents.Defaults.Workspace, config.HooksConfig{
-		Enabled: true,
-		Builtins: map[string]config.BuiltinHookConfig{
-			newHookName: {Enabled: true},
-		},
-	})
-	if err := al.ReloadProviderAndConfig(context.Background(), provider, reloadedCfg); err != nil {
-		t.Fatalf("ReloadProviderAndConfig failed: %v", err)
-	}
-
-	if got := al.hookRuntime.mountedNames(); !slices.Equal(got, []string{newHookName}) {
-		t.Fatalf("mounted hooks = %v, want %q", got, newHookName)
-	}
-	hooks := al.hooks.snapshotHooks()
-	names := make([]string, 0, len(hooks))
-	for _, hook := range hooks {
-		names = append(names, hook.Name)
-	}
-	slices.Sort(names)
-	want := []string{"exec-unknown-command-approval", newHookName}
-	if !slices.Equal(names, want) {
-		t.Fatalf("mounted hook registrations = %v, want %v", names, want)
-	}
-	if decision := al.hooks.ApproveTool(context.Background(), &ToolApprovalRequest{Tool: "exec"}); decision.Approved {
-		t.Fatal("replacement approval hook should deny exec")
-	}
-}
-
-func TestReloadProviderAndConfigKeepsHookTimeoutsWhenReplacementFails(t *testing.T) {
-	const hookName = "test-reload-nil-hook"
-
-	if err := RegisterBuiltinHook(hookName, func(
-		context.Context,
-		config.BuiltinHookConfig,
-	) (any, error) {
-		// A factory that yields no hook passes construction but fails validation
-		// when the pre-built set is applied.
-		return nil, nil
-	}); err != nil {
-		t.Fatalf("RegisterBuiltinHook(%q) failed: %v", hookName, err)
-	}
-	t.Cleanup(func() { unregisterBuiltinHook(hookName) })
-
-	provider := &llmHookTestProvider{}
-	al, cfg := newReloadableHookLoop(t, provider, config.HooksConfig{Enabled: true})
-	defer al.Close()
-
-	sentinel := time.Duration(1234) * time.Millisecond
-	al.hooks.ConfigureTimeouts(0, 0, sentinel)
-
-	reloadedCfg := newHookLoopConfig(cfg.Agents.Defaults.Workspace, config.HooksConfig{
-		Enabled: true,
-		Defaults: config.HookDefaultsConfig{
-			ApprovalTimeoutMS: 9000,
-		},
-		Builtins: map[string]config.BuiltinHookConfig{
-			hookName: {Enabled: true},
-		},
-	})
-
-	if err := al.ReloadProviderAndConfig(context.Background(), provider, reloadedCfg); err == nil {
-		t.Fatal("expected reload to fail when the hook set cannot be applied")
-	}
-
-	if got := al.hooks.approvalTimeout; got != sentinel {
-		t.Fatalf("approval timeout = %v, want %v", got, sentinel)
 	}
 }

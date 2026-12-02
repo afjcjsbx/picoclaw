@@ -115,50 +115,6 @@ func (r *hookRuntime) replace(al *AgentLoop, regs []HookRegistration) error {
 	return nil
 }
 
-// BuiltinHookFactory constructs an in-process hook from config.
-type BuiltinHookFactory func(ctx context.Context, spec config.BuiltinHookConfig) (any, error)
-
-var (
-	builtinHookRegistryMu sync.RWMutex
-	builtinHookRegistry   = map[string]BuiltinHookFactory{}
-)
-
-// RegisterBuiltinHook registers a named in-process hook factory for config-driven mounting.
-func RegisterBuiltinHook(name string, factory BuiltinHookFactory) error {
-	if name == "" {
-		return fmt.Errorf("builtin hook name is required")
-	}
-	if factory == nil {
-		return fmt.Errorf("builtin hook %q factory is nil", name)
-	}
-
-	builtinHookRegistryMu.Lock()
-	defer builtinHookRegistryMu.Unlock()
-
-	if _, exists := builtinHookRegistry[name]; exists {
-		return fmt.Errorf("builtin hook %q is already registered", name)
-	}
-	builtinHookRegistry[name] = factory
-	return nil
-}
-
-func unregisterBuiltinHook(name string) {
-	if name == "" {
-		return
-	}
-	builtinHookRegistryMu.Lock()
-	delete(builtinHookRegistry, name)
-	builtinHookRegistryMu.Unlock()
-}
-
-func lookupBuiltinHook(name string) (BuiltinHookFactory, bool) {
-	builtinHookRegistryMu.RLock()
-	defer builtinHookRegistryMu.RUnlock()
-
-	factory, ok := builtinHookRegistry[name]
-	return factory, ok
-}
-
 func configureHookManagerFromConfig(hm *HookManager, cfg *config.Config) {
 	if hm == nil || cfg == nil {
 		return
@@ -215,27 +171,6 @@ func (al *AgentLoop) buildConfiguredHooks(
 	}
 
 	var regs []HookRegistration
-	for _, name := range enabledBuiltinHookNames(cfg.Hooks.Builtins) {
-		spec := cfg.Hooks.Builtins[name]
-		factory, ok := lookupBuiltinHook(name)
-		if !ok {
-			closeHookRegistrations(regs)
-			return nil, fmt.Errorf("builtin hook %q is not registered", name)
-		}
-
-		hook, factoryErr := factory(ctx, spec)
-		if factoryErr != nil {
-			closeHookRegistrations(regs)
-			return nil, fmt.Errorf("build builtin hook %q: %w", name, factoryErr)
-		}
-		regs = append(regs, HookRegistration{
-			Name:     name,
-			Priority: spec.Priority,
-			Source:   HookSourceInProcess,
-			Hook:     hook,
-		})
-	}
-
 	for _, name := range enabledProcessHookNames(cfg.Hooks.Processes) {
 		spec := cfg.Hooks.Processes[name]
 		opts, buildErr := processHookOptionsFromConfig(spec)
@@ -264,21 +199,6 @@ func closeHookRegistrations(regs []HookRegistration) {
 	for _, reg := range regs {
 		closeHookIfPossible(reg.Hook)
 	}
-}
-
-func enabledBuiltinHookNames(specs map[string]config.BuiltinHookConfig) []string {
-	if len(specs) == 0 {
-		return nil
-	}
-
-	names := make([]string, 0, len(specs))
-	for name, spec := range specs {
-		if spec.Enabled {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	return names
 }
 
 func enabledProcessHookNames(specs map[string]config.ProcessHookConfig) []string {
