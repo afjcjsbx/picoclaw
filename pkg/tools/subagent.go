@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,11 +34,8 @@ type SubTurnConfig struct {
 	Async              bool          // true for async (spawn), false for sync (subagent)
 	Critical           bool          // continue running after parent finishes gracefully
 	Timeout            time.Duration // 0 = use default (5 minutes)
-	MaxContextRunes    int           // 0 = auto, -1 = no limit, >0 = explicit limit
 	ActualSystemPrompt string
-	InitialMessages    []providers.Message
-	InitialTokenBudget *atomic.Int64 // Shared token budget for team members; nil if no budget
-	TargetAgentID      string        // If set, run as this agent (its workspace, model, tools)
+	TargetAgentID      string // If set, run as this agent (its workspace, model, tools)
 
 	// SlotHeld means the caller already reserved a concurrency slot through
 	// SubTurnSlotWaiter. SlotRelease releases it exactly once.
