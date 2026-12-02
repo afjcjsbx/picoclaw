@@ -589,31 +589,19 @@ func probeOpenAICompatibleModel(apiBase, modelID, apiKey string) bool {
 	if strings.TrimSpace(apiBase) == "" {
 		return false
 	}
-
-	var respEnvelope struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
 	fetchURL := strings.TrimRight(strings.TrimSpace(apiBase), "/") + "/models"
-	if err := getJSON(fetchURL, &respEnvelope, apiKey); err == nil {
-		for _, model := range respEnvelope.Data {
-			if strings.EqualFold(strings.TrimSpace(model.ID), modelID) {
-				return true
-			}
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), modelProbeTimeout)
+	defer cancel()
+	h := http.Header{}
+	if k := strings.TrimSpace(apiKey); k != "" {
+		h.Set("Authorization", "Bearer "+k)
+	}
+	entries, err := providers.ListUpstreamModels(ctx, fetchURL, nil, h)
+	if err != nil {
 		return false
 	}
-
-	var respArray []struct {
-		ID string `json:"id"`
-	}
-	if err := getJSON(fetchURL, &respArray, apiKey); err != nil {
-		return false
-	}
-
-	for _, model := range respArray {
-		if strings.EqualFold(strings.TrimSpace(model.ID), modelID) {
+	for _, e := range entries {
+		if strings.EqualFold(strings.TrimSpace(e.ID), modelID) {
 			return true
 		}
 	}
