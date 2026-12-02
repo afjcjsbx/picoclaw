@@ -27,9 +27,8 @@ var (
 
 const defaultBusBufferSize = 64
 
-// defaultAudioPublishTimeout is the default backpressure drop budget for audio
-// chunks. It seeds the per-stream budget registry (see SetBackpressureTimeout)
-// and can be overridden via SetBackpressureTimeout(StreamAudioChunk, d).
+// defaultAudioPublishTimeout is the backpressure drop budget for audio chunks.
+// A full queue causes an audio publish to be dropped after this duration.
 const defaultAudioPublishTimeout = 150 * time.Millisecond
 
 // Stream identifiers used in publish policies, stats, per-stream backpressure
@@ -44,37 +43,12 @@ const (
 
 type publishPolicy struct {
 	stream string
-	// timeout is the per-stream backpressure drop budget resolved at publish
-	// time from the budget registry (see SetBackpressureTimeout). When
-	// positive, a full channel causes the message to be dropped after this
-	// duration. When zero, the publish blocks until context cancellation or
-	// bus close (no drop). Defaults: 0 for critical streams (inbound,
-	// outbound, outbound_media, voice_control) and defaultAudioPublishTimeout
-	// for audio_chunk; both are overridable per stream.
+	// timeout is the backpressure drop budget. When positive, a full channel
+	// causes the message to be dropped after this duration. When zero, the
+	// publish blocks until context cancellation or bus close (no drop).
+	// Critical streams (inbound, outbound, outbound_media, voice_control) use
+	// 0 (block). Audio chunks use defaultAudioPublishTimeout.
 	timeout time.Duration
-}
-
-type streamStats struct {
-	dropped       atomic.Uint64
-	lastDropped   atomic.Int64
-	lastWaitNanos atomic.Int64
-}
-
-type MessageBusStats struct {
-	Inbound       StreamStats `json:"inbound"`
-	Outbound      StreamStats `json:"outbound"`
-	OutboundMedia StreamStats `json:"outbound_media"`
-	AudioChunks   StreamStats `json:"audio_chunks"`
-	VoiceControls StreamStats `json:"voice_controls"`
-}
-
-type StreamStats struct {
-	Depth              int       `json:"depth"`
-	Capacity           int       `json:"capacity"`
-	DroppedTotal       uint64    `json:"dropped_total"`
-	LastDroppedAt      time.Time `json:"last_dropped_at,omitempty"`
-	LastDropWait       string    `json:"last_drop_wait,omitempty"`
-	LastDropWaitMillis int64     `json:"last_drop_wait_ms,omitempty"`
 }
 
 // StreamDelegate is implemented by the channel Manager to provide streaming
@@ -121,13 +95,6 @@ type MessageBus struct {
 	publishMu      sync.Mutex
 	streamDelegate atomic.Value // stores StreamDelegate
 	eventPublisher atomic.Value // stores EventPublisher
-	backpressureMu sync.Mutex
-	backpressure   atomic.Value // stores map[string]time.Duration
-	inboundStats   streamStats
-	outboundStats  streamStats
-	mediaStats     streamStats
-	audioStats     streamStats
-	voiceStats     streamStats
 }
 
 // EventPublisher is the minimal runtime event publisher used by MessageBus.
@@ -137,7 +104,7 @@ type EventPublisher interface {
 }
 
 func NewMessageBus() *MessageBus {
-	mb := &MessageBus{
+	return &MessageBus{
 		inbound:       make(chan InboundMessage, defaultBusBufferSize),
 		outbound:      make(chan OutboundMessage, defaultBusBufferSize),
 		outboundMedia: make(chan OutboundMediaMessage, defaultBusBufferSize),
@@ -145,10 +112,6 @@ func NewMessageBus() *MessageBus {
 		voiceControls: make(chan VoiceControl, defaultBusBufferSize),
 		done:          make(chan struct{}),
 	}
-	mb.backpressure.Store(map[string]time.Duration{
-		StreamAudioChunk: defaultAudioPublishTimeout,
-	})
-	return mb
 }
 
 func (mb *MessageBus) enterPublish(ctx context.Context) error {
@@ -176,7 +139,6 @@ func publish[T any](
 	ch chan T,
 	msg T,
 	policy publishPolicy,
-	stats *streamStats,
 	scope runtimeevents.Scope,
 ) error {
 	if ctx == nil {
@@ -190,9 +152,8 @@ func publish[T any](
 	// timeout == 0 means no backpressure drop budget; block until context
 	// cancellation or bus close. This is the default for critical streams
 	// (inbound, outbound, outbound_media, voice_control) where dropping
-	// messages silently is undesirable. A positive budget (as configured for
-	// audio chunks) drops the message once the queue stays full for the
-	// budget. Override either behavior with SetBackpressureTimeout.
+	// messages silently is undesirable. A positive budget (audio chunks)
+	// drops the message once the queue stays full for the budget.
 	if policy.timeout > 0 {
 		timer := time.NewTimer(policy.timeout)
 		defer timer.Stop()
@@ -203,22 +164,17 @@ func publish[T any](
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
-			droppedTotal := stats.dropped.Add(1)
-			now := time.Now()
-			stats.lastDropped.Store(now.UnixNano())
-			stats.lastWaitNanos.Store(policy.timeout.Nanoseconds())
 			queueDepth := len(ch)
 			queueCap := cap(ch)
 			mb.publishDrop(
 				policy.stream, scope, "queue_full_timeout",
-				policy.timeout, queueDepth, queueCap, droppedTotal,
+				policy.timeout, queueDepth, queueCap,
 			)
 			logger.WarnCF("bus", "Dropped bus message due to backpressure", map[string]any{
 				"stream":         policy.stream,
 				"wait_ms":        policy.timeout.Milliseconds(),
 				"queue_depth":    queueDepth,
 				"queue_capacity": queueCap,
-				"dropped_total":  droppedTotal,
 			})
 			return fmt.Errorf("%w: %s queue full after %s", ErrBusBackpressure, policy.stream, policy.timeout)
 		case <-mb.done:
@@ -243,9 +199,8 @@ func (mb *MessageBus) PublishInbound(ctx context.Context, msg InboundMessage) er
 		return ErrMissingInboundContext
 	}
 	if err := publish(ctx, mb, mb.inbound, msg, publishPolicy{
-		stream:  StreamInbound,
-		timeout: mb.backpressureTimeout(StreamInbound),
-	}, &mb.inboundStats, runtimeScopeFromInboundContext(msg.Context)); err != nil {
+		stream: StreamInbound,
+	}, runtimeScopeFromInboundContext(msg.Context)); err != nil {
 		scope := runtimeScopeFromInboundContext(msg.Context)
 		if !errors.Is(err, ErrBusBackpressure) {
 			mb.publishFailure(StreamInbound, scope, err)
@@ -266,9 +221,8 @@ func (mb *MessageBus) PublishOutbound(ctx context.Context, msg OutboundMessage) 
 		return ErrMissingOutboundContext
 	}
 	if err := publish(ctx, mb, mb.outbound, msg, publishPolicy{
-		stream:  StreamOutbound,
-		timeout: mb.backpressureTimeout(StreamOutbound),
-	}, &mb.outboundStats, runtimeScopeFromInboundContext(msg.Context)); err != nil {
+		stream: StreamOutbound,
+	}, runtimeScopeFromInboundContext(msg.Context)); err != nil {
 		scope := runtimeScopeFromInboundContext(msg.Context)
 		if !errors.Is(err, ErrBusBackpressure) {
 			mb.publishFailure(StreamOutbound, scope, err)
@@ -293,9 +247,8 @@ func (mb *MessageBus) PublishOutboundMedia(ctx context.Context, msg OutboundMedi
 		return ErrMissingOutboundMediaContext
 	}
 	if err := publish(ctx, mb, mb.outboundMedia, msg, publishPolicy{
-		stream:  StreamOutboundMedia,
-		timeout: mb.backpressureTimeout(StreamOutboundMedia),
-	}, &mb.mediaStats, runtimeScopeFromInboundContext(msg.Context)); err != nil {
+		stream: StreamOutboundMedia,
+	}, runtimeScopeFromInboundContext(msg.Context)); err != nil {
 		scope := runtimeScopeFromInboundContext(msg.Context)
 		if !errors.Is(err, ErrBusBackpressure) {
 			mb.publishFailure(StreamOutboundMedia, scope, err)
@@ -312,8 +265,8 @@ func (mb *MessageBus) OutboundMediaChan() <-chan OutboundMediaMessage {
 func (mb *MessageBus) PublishAudioChunk(ctx context.Context, chunk AudioChunk) error {
 	if err := publish(ctx, mb, mb.audioChunks, chunk, publishPolicy{
 		stream:  StreamAudioChunk,
-		timeout: mb.backpressureTimeout(StreamAudioChunk),
-	}, &mb.audioStats, runtimeScopeFromAudioChunk(chunk)); err != nil {
+		timeout: defaultAudioPublishTimeout,
+	}, runtimeScopeFromAudioChunk(chunk)); err != nil {
 		scope := runtimeScopeFromAudioChunk(chunk)
 		if !errors.Is(err, ErrBusBackpressure) {
 			mb.publishFailure(StreamAudioChunk, scope, err)
@@ -329,9 +282,8 @@ func (mb *MessageBus) AudioChunksChan() <-chan AudioChunk {
 
 func (mb *MessageBus) PublishVoiceControl(ctx context.Context, ctrl VoiceControl) error {
 	if err := publish(ctx, mb, mb.voiceControls, ctrl, publishPolicy{
-		stream:  StreamVoiceControl,
-		timeout: mb.backpressureTimeout(StreamVoiceControl),
-	}, &mb.voiceStats, runtimeScopeFromVoiceControl(ctrl)); err != nil {
+		stream: StreamVoiceControl,
+	}, runtimeScopeFromVoiceControl(ctrl)); err != nil {
 		scope := runtimeScopeFromVoiceControl(ctrl)
 		if !errors.Is(err, ErrBusBackpressure) {
 			mb.publishFailure(StreamVoiceControl, scope, err)
@@ -355,118 +307,12 @@ func (mb *MessageBus) SetEventPublisher(p EventPublisher) {
 	mb.eventPublisher.Store(p)
 }
 
-// SetBackpressureTimeout overrides the backpressure drop budget for a stream
-// (see the StreamXxx constants). When timeout > 0, a publish that cannot
-// enqueue within the budget while its queue is full is dropped with
-// ErrBusBackpressure. When timeout <= 0 the publish blocks until context
-// cancellation or bus close (no drop). Streams without an explicit override
-// block (timeout 0).
-func (mb *MessageBus) SetBackpressureTimeout(stream string, timeout time.Duration) {
-	if timeout < 0 {
-		timeout = 0
-	}
-	mb.backpressureMu.Lock()
-	defer mb.backpressureMu.Unlock()
-
-	current, _ := mb.backpressure.Load().(map[string]time.Duration)
-	next := make(map[string]time.Duration, len(current)+1)
-	for name, value := range current {
-		next[name] = value
-	}
-	next[stream] = timeout
-	mb.backpressure.Store(next)
-}
-
-// backpressureTimeout returns the configured drop budget for a stream, or 0
-// (block until cancellation/close) when the stream has no override.
-func (mb *MessageBus) backpressureTimeout(stream string) time.Duration {
-	if timeouts, ok := mb.backpressure.Load().(map[string]time.Duration); ok {
-		return timeouts[stream]
-	}
-	return 0
-}
-
 // GetStreamer returns a Streamer for the given channel+chatID+session via the delegate.
 func (mb *MessageBus) GetStreamer(ctx context.Context, channel, chatID, sessionKey string) (Streamer, bool) {
 	if d, ok := mb.streamDelegate.Load().(StreamDelegate); ok && d != nil {
 		return d.GetStreamer(ctx, channel, chatID, sessionKey)
 	}
 	return nil, false
-}
-
-func (mb *MessageBus) Stats() MessageBusStats {
-	if mb == nil {
-		return MessageBusStats{}
-	}
-	return MessageBusStats{
-		Inbound:       snapshotStreamStats(mb.inbound, &mb.inboundStats),
-		Outbound:      snapshotStreamStats(mb.outbound, &mb.outboundStats),
-		OutboundMedia: snapshotStreamStats(mb.outboundMedia, &mb.mediaStats),
-		AudioChunks:   snapshotStreamStats(mb.audioChunks, &mb.audioStats),
-		VoiceControls: snapshotStreamStats(mb.voiceControls, &mb.voiceStats),
-	}
-}
-
-// HealthCheck returns a snapshot of queue depths and cumulative drop counts
-// across all streams. It always reports ok=true: backpressure-induced drops are
-// reflected in the message string for telemetry but do not affect the boolean.
-// Callers that need readiness semantics (e.g. returning 503 when drops occur)
-// should use HealthCheckWithThreshold.
-func (mb *MessageBus) HealthCheck() (bool, string) {
-	_, message := mb.healthSnapshot()
-	return true, message
-}
-
-// HealthCheckWithThreshold behaves like HealthCheck but reports ok=false when
-// the cumulative number of dropped messages across all streams exceeds
-// maxDrops. Use maxDrops=0 to fail readiness on the first drop.
-func (mb *MessageBus) HealthCheckWithThreshold(maxDrops uint64) (bool, string) {
-	totalDropped, message := mb.healthSnapshot()
-	return totalDropped <= maxDrops, message
-}
-
-func (mb *MessageBus) healthSnapshot() (uint64, string) {
-	stats := mb.Stats()
-	totalDropped := stats.Inbound.DroppedTotal +
-		stats.Outbound.DroppedTotal +
-		stats.OutboundMedia.DroppedTotal +
-		stats.AudioChunks.DroppedTotal +
-		stats.VoiceControls.DroppedTotal
-	message := fmt.Sprintf(
-		"in=%d/%d out=%d/%d media=%d/%d audio=%d/%d voice=%d/%d dropped=%d",
-		stats.Inbound.Depth,
-		stats.Inbound.Capacity,
-		stats.Outbound.Depth,
-		stats.Outbound.Capacity,
-		stats.OutboundMedia.Depth,
-		stats.OutboundMedia.Capacity,
-		stats.AudioChunks.Depth,
-		stats.AudioChunks.Capacity,
-		stats.VoiceControls.Depth,
-		stats.VoiceControls.Capacity,
-		totalDropped,
-	)
-
-	return totalDropped, message
-}
-
-func snapshotStreamStats[T any](ch chan T, stats *streamStats) StreamStats {
-	snapshot := StreamStats{
-		DroppedTotal: stats.dropped.Load(),
-	}
-	if ch != nil {
-		snapshot.Depth = len(ch)
-		snapshot.Capacity = cap(ch)
-	}
-	if unixNano := stats.lastDropped.Load(); unixNano > 0 {
-		snapshot.LastDroppedAt = time.Unix(0, unixNano)
-	}
-	if waitNanos := stats.lastWaitNanos.Load(); waitNanos > 0 {
-		wait := time.Duration(waitNanos)
-		snapshot.LastDropWait = wait.String()
-		snapshot.LastDropWaitMillis = wait.Milliseconds()
-	}
-	return snapshot
 }
 
 func (mb *MessageBus) Close() {
