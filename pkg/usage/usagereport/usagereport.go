@@ -59,20 +59,19 @@ func (r *Report) AddPeriod(sessionsDir string, days int, now time.Time) error {
 	year, month, day := now.Date()
 	since := time.Date(year, month, day-(days-1), 0, 0, 0, 0, now.Location())
 
-	entries, first, err := memory.ReadUsageLedger(sessionsDir, since)
+	rollup := usage.NewRollup(now.Location())
+	first, err := memory.ScanUsageLedger(sessionsDir, since, rollup.Add)
 	if err != nil {
 		return err
 	}
 	period := &Period{
 		Days:   days,
 		Since:  since,
+		Totals: rollup.Totals,
 		Models: []usage.ModelTotals{},
-		Daily:  usage.DailyTotals(entries, now.Location()),
+		Daily:  rollup.Daily(),
 	}
-	for _, e := range entries {
-		period.Totals.Merge(e.Totals)
-	}
-	if models := usage.ModelsOf(entries); len(models) > 0 {
+	if models := rollup.Models(); len(models) > 0 {
 		period.Models = models
 	}
 	if !first.IsZero() {
