@@ -65,14 +65,3 @@ func getFactory(name string) (ChannelFactory, bool) {
 	f, ok := factories[name]
 	return f, ok
 }
-
-// GetRegisteredFactoryNames returns a slice of all registered channel factory names.
-func GetRegisteredFactoryNames() []string {
-	factoriesMu.RLock()
-	defer factoriesMu.RUnlock()
-	names := make([]string, 0, len(factories))
-	for name := range factories {
-		names = append(names, name)
-	}
-	return names
-}
