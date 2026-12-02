@@ -422,6 +422,22 @@ func (m *Manager) preSend(ctx context.Context, name string, msg bus.OutboundMess
 	isFinalMessage := outboundMessageIsFinal(msg)
 	separateToolFeedbackMessages := m.toolFeedbackSeparateMessagesEnabled()
 
+	// 0. Refresh the typing indicator's TTL on any non-final activity. The
+	// janitor evicts typing stops after typingStopTTL to avoid leaking an
+	// indicator when a turn dies without delivering a final response, but a
+	// turn that keeps producing output (thoughts, tool calls, progress) is
+	// still alive and must keep showing "Working for…". Without this, a turn
+	// longer than typingStopTTL is force-stopped mid-turn and the Web UI flips
+	// to "Worked" while tools are still running.
+	if !isFinalMessage {
+		if v, loaded := m.typingStops.Load(key); loaded {
+			if entry, ok := v.(typingEntry); ok {
+				entry.createdAt = time.Now()
+				m.typingStops.Store(key, entry)
+			}
+		}
+	}
+
 	// 1. Stop typing only when the final response is delivered. Auxiliary
 	// messages (thoughts, tool calls, progress) keep the indicator alive for
 	// the rest of the turn, including background conversations.
