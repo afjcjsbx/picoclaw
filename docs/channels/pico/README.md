@@ -81,6 +81,8 @@ picoclaw gateway
 
 The pico server binds on the shared gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`) under the path `/ws`.
 
+A client can pin a conversation to a configured agent with the `agent_id` query parameter, for example `/ws?session_id=<id>&agent_id=support`. The selected agent is used for every message on that connection, and the conversation is isolated in the agent's workspace. Omitting `agent_id` keeps the normal dispatch rules and default-agent behavior.
+
 ---
 
 ## pico_client (outbound connector)

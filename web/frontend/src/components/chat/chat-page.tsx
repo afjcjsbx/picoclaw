@@ -1,6 +1,7 @@
 import {
   IconActivity,
   IconArrowBackUp,
+  IconArrowLeft,
   IconChevronDown,
   IconGitFork,
   IconLayoutColumns,
@@ -11,6 +12,8 @@ import {
   IconPlus,
   IconX,
 } from "@tabler/icons-react"
+import { useQuery } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import type { TFunction } from "i18next"
 import { useAtom, useAtomValue } from "jotai"
 import {
@@ -29,6 +32,7 @@ import {
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
+import { getAgents } from "@/api/agents"
 import { forkSession, getSessionHistory } from "@/api/sessions"
 import { ApprovalMessage } from "@/components/chat/approval-message"
 import { AssistantMessage } from "@/components/chat/assistant-message"
@@ -869,7 +873,7 @@ function SplitConversationPane({
   )
 }
 
-export function ChatPage() {
+export function ChatPage({ agentId }: { agentId?: string }) {
   const { t } = useTranslation()
   const scrollRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -917,6 +921,7 @@ export function ChatPage() {
     isCompacting,
     compactionMarkers,
     activeSessionId,
+    activeAgentId,
     historyStart,
     hasHydratedActiveSession,
     hasMoreHistory,
@@ -926,6 +931,32 @@ export function ChatPage() {
     loadOlderHistory,
     newChat,
   } = usePicoChat()
+  const activeAgent = agentId ?? activeAgentId
+  const agentsQuery = useQuery({
+    queryKey: ["agents"],
+    queryFn: getAgents,
+    enabled: Boolean(activeAgent),
+    staleTime: 60_000,
+  })
+  const selectedAgent = agentsQuery.data?.agents.find(
+    (agent) => agent.id === activeAgent,
+  )
+  const showAgentChrome = Boolean(
+    activeAgent && (agentId || (selectedAgent && !selectedAgent.default)),
+  )
+
+  useEffect(() => {
+    if (
+      !agentId ||
+      !selectedAgent ||
+      !hasHydratedActiveSession ||
+      activeAgentId === agentId
+    ) {
+      return
+    }
+    void newChat(agentId)
+  }, [agentId, selectedAgent, hasHydratedActiveSession, activeAgentId, newChat])
+
   const promptHistory = useMemo(() => getPromptHistory(messages), [messages])
   const { summary: sessionUsage, refresh: refreshSessionUsage } =
     useSessionUsage(activeSessionId, contextUsage)
@@ -1100,7 +1131,7 @@ export function ChatPage() {
   const handleFork = async (sessionId: string, messageIndex: number) => {
     try {
       const fork = await forkSession(sessionId, messageIndex)
-      await switchSession(fork.id)
+      await switchSession(fork.id, fork.agent_id)
     } catch (error) {
       console.error("Failed to fork conversation:", error)
       toast.error(t("chat.forkFailed"))
@@ -1675,7 +1706,7 @@ export function ChatPage() {
   ) => {
     if (activeSplitGroup && activeSplitGroup.length >= 4) return
 
-    const newSessionId = await newChat(true)
+    const newSessionId = await newChat(activeAgentId, true)
     if (!newSessionId) return
 
     const nextGroup = [...(activeSplitGroup ?? [activeSessionId]), newSessionId]
@@ -1703,14 +1734,32 @@ export function ChatPage() {
   const activeEmptyState = (
     <ChatEmptyState
       hasAvailableModels={hasAvailableModels}
-      defaultModelName={defaultModelName}
+      defaultModelName={selectedAgent?.model || defaultModelName}
       isConnected={isGatewayRunning}
+      agentName={
+        showAgentChrome ? selectedAgent?.name || selectedAgent?.id : undefined
+      }
     />
   )
 
   return (
     <div className="chat-font relative flex h-full flex-col bg-[var(--conversation-background)]">
-      <PageHeader title="" className="bg-[var(--conversation-background)]">
+      <PageHeader
+        title={
+          showAgentChrome
+            ? selectedAgent?.name || selectedAgent?.id || activeAgent
+            : ""
+        }
+        className="bg-[var(--conversation-background)]"
+      >
+        {agentId && (
+          <Button asChild variant="ghost" size="sm" className="gap-1.5">
+            <Link to="/agents">
+              <IconArrowLeft className="size-4" />
+              {t("navigation.agents", "Agents")}
+            </Link>
+          </Button>
+        )}
         <div className="flex items-center gap-0.5">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -1880,7 +1929,13 @@ export function ChatPage() {
             onSteerFollowUp={handleSteerFollowUp}
             onRemoveFollowUp={handleRemoveFollowUp}
             modelSelector={
-              hasAvailableModels ? (
+              showAgentChrome ? (
+                selectedAgent?.model ? (
+                  <span className="text-muted-foreground max-w-[220px] truncate px-2 text-xs">
+                    {selectedAgent.model}
+                  </span>
+                ) : null
+              ) : hasAvailableModels ? (
                 <ModelSelector
                   defaultModelName={defaultModelName}
                   apiKeyModels={apiKeyModels}
@@ -1967,6 +2022,7 @@ export function ChatPage() {
             </div>
             <FilePreviewPanel
               activePath={filePreviewPath}
+              agentId={activeAgentId}
               onClose={() => setFilePreviewPath("")}
               width={filePreviewWidth}
             />

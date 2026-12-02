@@ -11,6 +11,7 @@ export interface SessionHistoryPage {
   messages: ChatMessage[]
   start: number
   hasMore: boolean
+  agentId?: string
   contextUsage?: ContextUsage
 }
 
@@ -155,6 +156,7 @@ export function loadSessionMessages(
       }),
       start: detail.start,
       hasMore: detail.start > 0,
+      agentId: detail.agent_id,
       ...(contextUsage ? { contextUsage } : {}),
     }
   })

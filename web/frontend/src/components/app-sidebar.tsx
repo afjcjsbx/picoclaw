@@ -1,6 +1,7 @@
 import { IconChevronRight } from "@tabler/icons-react"
 import {
   IconAtom,
+  IconChartBar,
   IconChevronsDown,
   IconChevronsUp,
   IconClock,
@@ -10,6 +11,7 @@ import {
   IconMessageCircle,
   IconPlugConnected,
   IconPlus,
+  IconRobot,
   IconSearch,
   IconSettings,
   IconSparkles,
@@ -178,8 +180,14 @@ export function AppSidebar({
   const { isMobile, setOpen, setOpenMobile, state: sidebarState } = useSidebar()
   const currentPath = routerState.location.pathname
   const showSessionHistory = isMobile || sidebarState === "expanded"
-  const { activeSessionId, isTyping, messages, newChat, switchSession } =
-    usePicoChat()
+  const {
+    activeSessionId,
+    activeAgentId,
+    isTyping,
+    messages,
+    newChat,
+    switchSession,
+  } = usePicoChat()
   const [splitGroups, setSplitGroups] = useAtom(splitConversationsAtom)
   const setSessionTitles = useSetAtom(sessionTitlesAtom)
   const setPendingScrollTarget = useSetAtom(pendingScrollTargetAtom)
@@ -209,7 +217,9 @@ export function AppSidebar({
     handleDeleteSession,
   } = useSessionHistory({
     activeSessionId,
-    onDeletedActiveSession: newChat,
+    onDeletedActiveSession: () => {
+      void newChat(activeAgentId, true)
+    },
   })
   const latestMessageId = messages[messages.length - 1]?.id
 
@@ -286,7 +296,9 @@ export function AppSidebar({
     <Link
       to="/"
       onClick={() => {
-        if (session.id !== activeSessionId) void switchSession(session.id)
+        if (session.id !== activeSessionId) {
+          void switchSession(session.id, session.agent_id)
+        }
         handleNavItemClick()
       }}
       draggable
@@ -392,6 +404,12 @@ export function AppSidebar({
         ...baseNavGroups[1],
         items: [
           {
+            title: "navigation.agents",
+            url: "/agents",
+            icon: IconRobot,
+            translateTitle: true,
+          },
+          {
             title: "navigation.hub",
             url: "/agent/hub",
             icon: IconSearch,
@@ -442,6 +460,12 @@ export function AppSidebar({
             title: "navigation.logs",
             url: "/logs",
             icon: IconListDetails,
+            translateTitle: true,
+          },
+          {
+            title: "navigation.usage",
+            url: "/usage",
+            icon: IconChartBar,
             translateTitle: true,
           },
         ],

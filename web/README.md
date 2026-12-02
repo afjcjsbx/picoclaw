@@ -39,6 +39,8 @@ The current frontend exposes these major pages and flows:
 
 - `/`
   - Chat UI with session history, default model selection, and Pico channel messaging.
+- `/agents`
+  - Browse configured agents and start or resume dedicated conversations with each agent's own model, workspace, and session history.
 - `/models`
   - Add, edit, delete, and set the default model.
   - Supports API-key models, OAuth-backed models, and local/CLI-backed models.

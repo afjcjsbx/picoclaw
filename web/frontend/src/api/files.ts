@@ -6,8 +6,14 @@ export interface FilePreview {
   truncated?: boolean
 }
 
-export async function getFilePreview(path: string): Promise<FilePreview> {
+export async function getFilePreview(
+  path: string,
+  agentId?: string,
+): Promise<FilePreview> {
   const params = new URLSearchParams({ path })
+  if (agentId) {
+    params.set("agent_id", agentId)
+  }
   const res = await launcherFetch(`/api/files/preview?${params.toString()}`)
   if (!res.ok) {
     throw new Error(

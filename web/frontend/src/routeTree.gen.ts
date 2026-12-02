@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AgentRouteImport } from './routes/agent'
+import { Route as AgentsRouteImport } from './routes/agents'
 import { Route as ChannelsRouteRouteImport } from './routes/channels/route'
 import { Route as ConfigRouteImport } from './routes/config'
 import { Route as CredentialsRouteImport } from './routes/credentials'
@@ -24,6 +25,8 @@ import { Route as AgentMcpRouteImport } from './routes/agent/mcp'
 import { Route as AgentSkillsRouteImport } from './routes/agent/skills'
 import { Route as AgentSubagentsRouteImport } from './routes/agent/subagents'
 import { Route as AgentToolsRouteImport } from './routes/agent/tools'
+import { Route as AgentsIndexRouteImport } from './routes/agents.index'
+import { Route as AgentsAgentIdRouteImport } from './routes/agents.$agentId'
 import { Route as ChannelsNameRouteImport } from './routes/channels/$name'
 import { Route as ConfigRawRouteImport } from './routes/config.raw'
 
@@ -35,6 +38,11 @@ const IndexRoute = IndexRouteImport.update({
 const AgentRoute = AgentRouteImport.update({
   id: '/agent',
   path: '/agent',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AgentsRoute = AgentsRouteImport.update({
+  id: '/agents',
+  path: '/agents',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ChannelsRouteRoute = ChannelsRouteRouteImport.update({
@@ -102,6 +110,16 @@ const AgentToolsRoute = AgentToolsRouteImport.update({
   path: '/tools',
   getParentRoute: () => AgentRoute,
 } as any)
+const AgentsIndexRoute = AgentsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AgentsRoute,
+} as any)
+const AgentsAgentIdRoute = AgentsAgentIdRouteImport.update({
+  id: '/$agentId',
+  path: '/$agentId',
+  getParentRoute: () => AgentsRoute,
+} as any)
 const ChannelsNameRoute = ChannelsNameRouteImport.update({
   id: '/$name',
   path: '/$name',
@@ -117,6 +135,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/channels': typeof ChannelsRouteRouteWithChildren
   '/agent': typeof AgentRouteWithChildren
+  '/agents': typeof AgentsRouteWithChildren
   '/config': typeof ConfigRouteWithChildren
   '/credentials': typeof CredentialsRoute
   '/launcher-login': typeof LauncherLoginRoute
@@ -129,8 +148,10 @@ export interface FileRoutesByFullPath {
   '/agent/skills': typeof AgentSkillsRoute
   '/agent/subagents': typeof AgentSubagentsRoute
   '/agent/tools': typeof AgentToolsRoute
+  '/agents/$agentId': typeof AgentsAgentIdRoute
   '/channels/$name': typeof ChannelsNameRoute
   '/config/raw': typeof ConfigRawRoute
+  '/agents/': typeof AgentsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -148,14 +169,17 @@ export interface FileRoutesByTo {
   '/agent/skills': typeof AgentSkillsRoute
   '/agent/subagents': typeof AgentSubagentsRoute
   '/agent/tools': typeof AgentToolsRoute
+  '/agents/$agentId': typeof AgentsAgentIdRoute
   '/channels/$name': typeof ChannelsNameRoute
   '/config/raw': typeof ConfigRawRoute
+  '/agents': typeof AgentsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/channels': typeof ChannelsRouteRouteWithChildren
   '/agent': typeof AgentRouteWithChildren
+  '/agents': typeof AgentsRouteWithChildren
   '/config': typeof ConfigRouteWithChildren
   '/credentials': typeof CredentialsRoute
   '/launcher-login': typeof LauncherLoginRoute
@@ -168,8 +192,10 @@ export interface FileRoutesById {
   '/agent/skills': typeof AgentSkillsRoute
   '/agent/subagents': typeof AgentSubagentsRoute
   '/agent/tools': typeof AgentToolsRoute
+  '/agents/$agentId': typeof AgentsAgentIdRoute
   '/channels/$name': typeof ChannelsNameRoute
   '/config/raw': typeof ConfigRawRoute
+  '/agents/': typeof AgentsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -177,6 +203,7 @@ export interface FileRouteTypes {
     | '/'
     | '/channels'
     | '/agent'
+    | '/agents'
     | '/config'
     | '/credentials'
     | '/launcher-login'
@@ -189,8 +216,10 @@ export interface FileRouteTypes {
     | '/agent/skills'
     | '/agent/subagents'
     | '/agent/tools'
+    | '/agents/$agentId'
     | '/channels/$name'
     | '/config/raw'
+    | '/agents/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -208,13 +237,16 @@ export interface FileRouteTypes {
     | '/agent/skills'
     | '/agent/subagents'
     | '/agent/tools'
+    | '/agents/$agentId'
     | '/channels/$name'
     | '/config/raw'
+    | '/agents'
   id:
     | '__root__'
     | '/'
     | '/channels'
     | '/agent'
+    | '/agents'
     | '/config'
     | '/credentials'
     | '/launcher-login'
@@ -227,14 +259,17 @@ export interface FileRouteTypes {
     | '/agent/skills'
     | '/agent/subagents'
     | '/agent/tools'
+    | '/agents/$agentId'
     | '/channels/$name'
     | '/config/raw'
+    | '/agents/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ChannelsRouteRoute: typeof ChannelsRouteRouteWithChildren
   AgentRoute: typeof AgentRouteWithChildren
+  AgentsRoute: typeof AgentsRouteWithChildren
   ConfigRoute: typeof ConfigRouteWithChildren
   CredentialsRoute: typeof CredentialsRoute
   LauncherLoginRoute: typeof LauncherLoginRoute
@@ -257,6 +292,13 @@ declare module '@tanstack/react-router' {
       path: '/agent'
       fullPath: '/agent'
       preLoaderRoute: typeof AgentRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/agents': {
+      id: '/agents'
+      path: '/agents'
+      fullPath: '/agents'
+      preLoaderRoute: typeof AgentsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/channels': {
@@ -350,6 +392,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AgentToolsRouteImport
       parentRoute: typeof AgentRoute
     }
+    '/agents/': {
+      id: '/agents/'
+      path: '/'
+      fullPath: '/agents/'
+      preLoaderRoute: typeof AgentsIndexRouteImport
+      parentRoute: typeof AgentsRoute
+    }
+    '/agents/$agentId': {
+      id: '/agents/$agentId'
+      path: '/$agentId'
+      fullPath: '/agents/$agentId'
+      preLoaderRoute: typeof AgentsAgentIdRouteImport
+      parentRoute: typeof AgentsRoute
+    }
     '/channels/$name': {
       id: '/channels/$name'
       path: '/$name'
@@ -399,6 +455,19 @@ const AgentRouteChildren: AgentRouteChildren = {
 
 const AgentRouteWithChildren = AgentRoute._addFileChildren(AgentRouteChildren)
 
+interface AgentsRouteChildren {
+  AgentsAgentIdRoute: typeof AgentsAgentIdRoute
+  AgentsIndexRoute: typeof AgentsIndexRoute
+}
+
+const AgentsRouteChildren: AgentsRouteChildren = {
+  AgentsAgentIdRoute: AgentsAgentIdRoute,
+  AgentsIndexRoute: AgentsIndexRoute,
+}
+
+const AgentsRouteWithChildren =
+  AgentsRoute._addFileChildren(AgentsRouteChildren)
+
 interface ConfigRouteChildren {
   ConfigRawRoute: typeof ConfigRawRoute
 }
@@ -414,6 +483,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ChannelsRouteRoute: ChannelsRouteRouteWithChildren,
   AgentRoute: AgentRouteWithChildren,
+  AgentsRoute: AgentsRouteWithChildren,
   ConfigRoute: ConfigRouteWithChildren,
   CredentialsRoute: CredentialsRoute,
   LauncherLoginRoute: LauncherLoginRoute,

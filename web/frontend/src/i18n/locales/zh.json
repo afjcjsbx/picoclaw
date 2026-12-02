@@ -1,6 +1,7 @@
 {
   "navigation": {
     "chat": "对话",
+    "agents": "智能体",
     "model_group": "模型",
     "models": "模型",
     "credentials": "凭据",
@@ -15,7 +16,8 @@
     "show_more_channels": "更多",
     "show_less_channels": "收起",
     "config": "配置",
-    "logs": "日志"
+    "logs": "日志",
+    "usage": "用量"
   },
   "launcherLogin": {
     "title": "登录",
@@ -1128,6 +1130,28 @@
           }
         }
       },
+      "agents": {
+        "title": "智能体",
+        "description": "选择一个已配置的智能体，使用它自己的模型、工作区和历史记录开始独立对话。",
+        "refresh": "刷新",
+        "retry": "重试",
+        "load_error": "加载智能体失败。",
+        "not_found": "未找到智能体。",
+        "back": "返回智能体列表",
+        "search": "搜索智能体...",
+        "empty": "没有匹配的智能体。",
+        "default": "默认",
+        "implicit": "隐式",
+        "model": "模型",
+        "workspace": "工作区",
+        "not_set": "未设置",
+        "recent": "最近对话",
+        "start_chat": "开始对话",
+        "chatWith": "与 {{name}} 对话",
+        "chatWithDescription": "此对话由 {{name}} 直接处理，使用其配置的模型和工作区。",
+        "implicit_hint": "PicoClaw 正在使用隐式主智能体。请添加 agents.list 以配置更多智能体。",
+        "open_config": "打开原始配置"
+      },
       "subagents": {
         "title": "子代理",
         "description": "查看代理列表、委派权限以及所有子回合共享的运行时限制。",
@@ -1390,6 +1414,21 @@
       "resume_tail": "恢复跟踪",
       "new_lines": "新日志：{{total}} 条",
       "no_matches": "没有匹配的日志。"
+    },
+    "usage": {
+      "granularity": {
+        "day": "日",
+        "week": "周",
+        "month": "月"
+      },
+      "refresh": "刷新",
+      "total_tokens": "总 Token 数",
+      "input_tokens": "输入",
+      "output_tokens": "输出",
+      "cost": "费用",
+      "empty": "尚未记录任何 Token 用量。",
+      "error": "加载用量失败：{{message}}",
+      "model_ranking": "按 Token 用量排列的模型"
     }
   },
   "tour": {

@@ -1,14 +1,12 @@
 const LAST_SESSION_STORAGE_KEY = "picoclaw:last-session-id"
 const UNIX_MS_THRESHOLD = 1e12
 
-function readStorageValue() {
-  return (
-    globalThis.localStorage?.getItem(LAST_SESSION_STORAGE_KEY)?.trim() || ""
-  )
+function readStorageValueForKey(key: string) {
+  return globalThis.localStorage?.getItem(key)?.trim() || ""
 }
 
 export function readStoredSessionId(): string {
-  return readStorageValue()
+  return readStorageValueForKey(LAST_SESSION_STORAGE_KEY)
 }
 
 export function writeStoredSessionId(sessionId: string) {
@@ -24,7 +22,17 @@ export function clearStoredSessionId() {
   globalThis.localStorage?.removeItem(LAST_SESSION_STORAGE_KEY)
 }
 
-export function generateSessionId(): string {
+export function agentIdFromSessionId(sessionId: string): string {
+  const match = /^v1:([a-z0-9_-]+):/i.exec(sessionId)
+  return match?.[1] ?? ""
+}
+
+export function generateSessionId(agentId = ""): string {
+  const id = generateRawSessionId()
+  return agentId ? `v1:${agentId}:${id}` : id
+}
+
+function generateRawSessionId(): string {
   const webCrypto = globalThis.crypto
   if (webCrypto && typeof webCrypto.randomUUID === "function") {
     return webCrypto.randomUUID()
@@ -51,7 +59,7 @@ export function generateSessionId(): string {
 }
 
 export function getInitialActiveSessionId(): string {
-  return readStorageValue() || generateSessionId()
+  return readStoredSessionId() || generateSessionId()
 }
 
 export function normalizeUnixTimestamp(timestamp: number): number {

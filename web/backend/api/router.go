@@ -122,6 +122,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// Runtime build/version metadata
 	h.registerVersionRoutes(mux)
 
+	// Token usage analytics (per-model, per-day/week/month)
+	h.registerUsageRoutes(mux)
+
 	// WeChat QR login flow
 	h.registerWeixinRoutes(mux)
 

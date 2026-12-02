@@ -38,6 +38,30 @@ func newTestPicoChannel(t *testing.T) *PicoChannel {
 	return ch
 }
 
+func TestPicoAgentWorkspaces(t *testing.T) {
+	cfg := &config.Config{
+		Agents: config.AgentsConfig{
+			Defaults: config.AgentDefaults{Workspace: "/tmp/picoclaw-default"},
+			List: []config.AgentConfig{
+				{ID: "main", Default: true},
+				{ID: "support"},
+				{ID: "research", Workspace: "/tmp/picoclaw-research"},
+			},
+		},
+	}
+
+	workspaces := picoAgentWorkspaces(cfg)
+	if workspaces["main"] != "/tmp/picoclaw-default" {
+		t.Fatalf("main workspace = %q", workspaces["main"])
+	}
+	if workspaces["support"] != filepath.Join("/tmp", "workspace-support") {
+		t.Fatalf("support workspace = %q", workspaces["support"])
+	}
+	if workspaces["research"] != "/tmp/picoclaw-research" {
+		t.Fatalf("research workspace = %q", workspaces["research"])
+	}
+}
+
 func TestHandleMessageSend_ForwardsMessageMetadata(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
@@ -49,14 +73,17 @@ func TestHandleMessageSend_ForwardsMessageMetadata(t *testing.T) {
 	}
 	ch.ctx = context.Background()
 
-	ch.handleMessageSend(&picoConn{id: "conn-1", sessionID: "sess-1"}, PicoMessage{
-		Type:      TypeMessageSend,
-		ID:        "msg-1",
-		SessionID: "sess-1",
-		Payload: map[string]any{
-			PayloadKeyContent: "hello",
+	ch.handleMessageSend(
+		&picoConn{id: "conn-1", sessionID: "sess-1", agentID: "support"},
+		PicoMessage{
+			Type:      TypeMessageSend,
+			ID:        "msg-1",
+			SessionID: "sess-1",
+			Payload: map[string]any{
+				PayloadKeyContent: "hello",
+			},
 		},
-	})
+	)
 
 	select {
 	case inbound := <-msgBus.InboundChan():
@@ -65,6 +92,9 @@ func TestHandleMessageSend_ForwardsMessageMetadata(t *testing.T) {
 		}
 		if got := inbound.Context.Raw["session_id"]; got != "sess-1" {
 			t.Fatalf("session_id raw = %q, want sess-1", got)
+		}
+		if got := inbound.Context.Raw["agent_id"]; got != "support" {
+			t.Fatalf("agent_id raw = %q, want support", got)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected inbound pico message")
@@ -146,14 +176,30 @@ func TestPicoAudioFilename(t *testing.T) {
 		{name: "keeps webm", raw: "voice.webm", contentType: "audio/webm", want: "voice.webm"},
 		{name: "maps mp4 to m4a", raw: "voice.mp4", contentType: "audio/mp4", want: "voice.m4a"},
 		{name: "defaults empty name", raw: "", contentType: "audio/ogg", want: "voice.ogg"},
-		{name: "strips path and brackets", raw: "../evil[1].mp3", contentType: "audio/mpeg", want: "evil_1_.mp3"},
-		{name: "strips control characters", raw: "voice\nname", contentType: "audio/wav", want: "voice_name.wav"},
+		{
+			name:        "strips path and brackets",
+			raw:         "../evil[1].mp3",
+			contentType: "audio/mpeg",
+			want:        "evil_1_.mp3",
+		},
+		{
+			name:        "strips control characters",
+			raw:         "voice\nname",
+			contentType: "audio/wav",
+			want:        "voice_name.wav",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := picoAudioFilename(tt.raw, tt.contentType); got != tt.want {
-				t.Fatalf("picoAudioFilename(%q, %q) = %q, want %q", tt.raw, tt.contentType, got, tt.want)
+				t.Fatalf(
+					"picoAudioFilename(%q, %q) = %q, want %q",
+					tt.raw,
+					tt.contentType,
+					got,
+					tt.want,
+				)
 			}
 		})
 	}
@@ -928,7 +974,7 @@ func TestCreateAndAddConnection_RespectsMaxConnectionsConcurrently(t *testing.T)
 		go func() {
 			defer wg.Done()
 
-			pc, err := ch.createAndAddConnection(nil, sessionID, maxConns)
+			pc, err := ch.createAndAddConnection(nil, sessionID, "", maxConns)
 			mu.Lock()
 			defer mu.Unlock()
 
@@ -952,7 +998,13 @@ func TestCreateAndAddConnection_RespectsMaxConnectionsConcurrently(t *testing.T)
 		t.Fatalf("successCount=%d > maxConns=%d", successCount, maxConns)
 	}
 	if successCount+errCount != goroutines {
-		t.Fatalf("success=%d err=%d total=%d want=%d", successCount, errCount, successCount+errCount, goroutines)
+		t.Fatalf(
+			"success=%d err=%d total=%d want=%d",
+			successCount,
+			errCount,
+			successCount+errCount,
+			goroutines,
+		)
 	}
 	if got := ch.currentConnCount(); got != maxConns {
 		t.Fatalf("currentConnCount=%d want=%d", got, maxConns)
@@ -962,7 +1014,7 @@ func TestCreateAndAddConnection_RespectsMaxConnectionsConcurrently(t *testing.T)
 func TestRemoveConnection_CleansBothIndexes(t *testing.T) {
 	ch := newTestPicoChannel(t)
 
-	pc, err := ch.createAndAddConnection(nil, "session-cleanup", 10)
+	pc, err := ch.createAndAddConnection(nil, "session-cleanup", "", 10)
 	if err != nil {
 		t.Fatalf("createAndAddConnection: %v", err)
 	}
@@ -996,7 +1048,10 @@ func TestBroadcastToSession_TargetsOnlyRequestedSession(t *testing.T) {
 	other := &picoConn{id: "other", sessionID: "s-other"}
 	ch.addConnForTest(other)
 
-	err := ch.broadcastToSession("pico:s-target", newMessage(TypeMessageCreate, map[string]any{"content": "hello"}))
+	err := ch.broadcastToSession(
+		"pico:s-target",
+		newMessage(TypeMessageCreate, map[string]any{"content": "hello"}),
+	)
 	if err == nil {
 		t.Fatal("expected send failure due to closed target connection")
 	}
@@ -1087,7 +1142,9 @@ func TestSetCompactionState_BroadcastsSessionCompaction(t *testing.T) {
 	if gotMsg.Type != TypeSessionCompaction {
 		t.Fatalf("type = %q, want %q", gotMsg.Type, TypeSessionCompaction)
 	}
-	if got := gotMsg.Payload[PayloadKeyCompactionPhase]; got != string(channels.CompactionStateCompleted) {
+	if got := gotMsg.Payload[PayloadKeyCompactionPhase]; got != string(
+		channels.CompactionStateCompleted,
+	) {
 		t.Fatalf("phase = %#v, want completed", got)
 	}
 }
@@ -1118,7 +1175,10 @@ func TestStartTyping_EmitsActivityWithoutSessionClient(t *testing.T) {
 		t.Fatalf("activity event = %#v, want %q", got, TypeTypingStart)
 	}
 	if startedAt, ok := started.Payload[PayloadKeyStartedAt].(float64); !ok || startedAt <= 0 {
-		t.Fatalf("started_at = %#v, want positive epoch milliseconds", started.Payload[PayloadKeyStartedAt])
+		t.Fatalf(
+			"started_at = %#v, want positive epoch milliseconds",
+			started.Payload[PayloadKeyStartedAt],
+		)
 	}
 
 	stop()
@@ -1149,7 +1209,10 @@ func TestTypingSnapshotReplaysActiveTurnToNewConnections(t *testing.T) {
 		t.Fatalf("session_id = %q, want s-target", started.SessionID)
 	}
 	if startedAt, ok := started.Payload[PayloadKeyStartedAt].(float64); !ok || startedAt <= 0 {
-		t.Fatalf("started_at = %#v, want positive epoch milliseconds", started.Payload[PayloadKeyStartedAt])
+		t.Fatalf(
+			"started_at = %#v, want positive epoch milliseconds",
+			started.Payload[PayloadKeyStartedAt],
+		)
 	}
 
 	observerConn, observerMessages, observerCleanup := newTestPicoWebSocket(t)
@@ -1270,6 +1333,36 @@ func TestHandleWebSocket_AllSessionsObserverReceivesActivity(t *testing.T) {
 	}
 	if got := activity.Payload[PayloadKeyEvent]; got != TypeMessageCreate {
 		t.Fatalf("activity event = %#v, want %q", got, TypeMessageCreate)
+	}
+}
+
+func TestHandleWebSocket_RejectsAgentSessionMismatch(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	server := httptest.NewServer(ch)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(
+		server.URL,
+		"http",
+	) + "/pico/ws?session_id=v1%3Asupport%3Asession-1&agent_id=main"
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization": {"Bearer test-token"},
+	})
+	if conn != nil {
+		conn.Close()
+	}
+	if resp != nil {
+		defer resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("expected mismatched agent connection to be rejected")
+	}
+	if resp == nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("response = %#v, want HTTP 400", resp)
 	}
 }
 

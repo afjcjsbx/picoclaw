@@ -5,6 +5,7 @@ import {
   IconMessageCircle,
   IconPlugConnected,
   IconPlus,
+  IconRobot,
   IconSearch,
   IconSettings,
   IconSparkles,
@@ -52,6 +53,7 @@ type PagePath =
   | "/"
   | "/models"
   | "/credentials"
+  | "/agents"
   | "/agent/hub"
   | "/agent/skills"
   | "/agent/tools"
@@ -70,6 +72,7 @@ const PALETTE_PAGES: PalettePage[] = [
   { labelKey: "navigation.chat", to: "/", icon: IconMessageCircle },
   { labelKey: "navigation.models", to: "/models", icon: IconAtom },
   { labelKey: "navigation.credentials", to: "/credentials", icon: IconKey },
+  { labelKey: "navigation.agents", to: "/agents", icon: IconRobot },
   { labelKey: "navigation.hub", to: "/agent/hub", icon: IconSearch },
   { labelKey: "navigation.skills", to: "/agent/skills", icon: IconSparkles },
   { labelKey: "navigation.tools", to: "/agent/tools", icon: IconTools },
@@ -166,7 +169,10 @@ export function CommandPalette() {
 
   const handleSelectSession = (sessionId: string) => {
     setOpen(false)
-    if (sessionId !== activeSessionId) void switchSession(sessionId)
+    if (sessionId !== activeSessionId) {
+      const session = sessions.find((item) => item.id === sessionId)
+      void switchSession(sessionId, session?.agent_id)
+    }
     void navigate({ to: "/" })
   }
 

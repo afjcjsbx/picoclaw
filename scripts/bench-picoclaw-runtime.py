@@ -98,7 +98,7 @@ def _run_once(settle, long_idle=0.0):
     try:
         cfg = os.path.join(d, "config.json")
         with open(cfg, "w") as f:
-            json.dump({"version": 1, "gateway": {"host": "127.0.0.1", "port": port, "log_level": "error"}}, f)
+            json.dump({"version": 3, "gateway": {"host": "127.0.0.1", "port": port, "log_level": "error"}}, f)
         env = dict(os.environ, PICOCLAW_HOME=os.path.join(d, "home"), PICOCLAW_CONFIG=cfg)
         log = open(os.path.join(d, "gw.log"), "w")
 
@@ -207,7 +207,7 @@ def cli_coldstart(n, args):
     try:
         cfg = os.path.join(d, "config.json")
         with open(cfg, "w") as f:
-            json.dump({"version": 1, "gateway": {"host": "127.0.0.1", "log_level": "error"}}, f)
+            json.dump({"version": 3, "gateway": {"host": "127.0.0.1", "log_level": "error"}}, f)
         env = dict(os.environ, PICOCLAW_HOME=os.path.join(d, "home"), PICOCLAW_CONFIG=cfg)
         for _ in range(n):
             t0 = time.perf_counter()

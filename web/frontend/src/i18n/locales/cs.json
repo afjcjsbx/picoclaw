@@ -1,6 +1,7 @@
 {
   "navigation": {
     "chat": "Chat",
+    "agents": "Agenti",
     "model_group": "Modely",
     "models": "Modely",
     "credentials": "Přihlašovací údaje",
@@ -1027,6 +1028,28 @@
           "requires_spawn": "Před spuštěním nástroje subagent povolte `tools.spawn` nebo `tools.spawn_status`."
         },
         "automatic": "Automatické"
+      },
+      "agents": {
+        "title": "Agenti",
+        "description": "Vyberte nakonfigurovaného agenta a začněte samostatnou konverzaci s jeho vlastním modelem, pracovním prostorem a historií.",
+        "refresh": "Obnovit",
+        "retry": "Zkusit znovu",
+        "load_error": "Agenti se nepodařilo načíst.",
+        "not_found": "Agent nebyl nalezen.",
+        "back": "Zpět k agentům",
+        "search": "Hledat agenty...",
+        "empty": "Žádní agenti neodpovídají hledání.",
+        "default": "Výchozí",
+        "implicit": "Implicitní",
+        "model": "Model",
+        "workspace": "Pracovní prostor",
+        "not_set": "Nenastaveno",
+        "recent": "Nedávné konverzace",
+        "start_chat": "Začít konverzaci",
+        "chatWith": "Konverzace s {{name}}",
+        "chatWithDescription": "Tuto konverzaci přímo obsluhuje {{name}} s nakonfigurovaným modelem a pracovním prostorem.",
+        "implicit_hint": "PicoClaw používá implicitního hlavního agenta. Přidejte agents.list pro konfiguraci dalších agentů.",
+        "open_config": "Otevřít raw konfiguraci"
       },
       "subagents": {
         "title": "Subagenti",

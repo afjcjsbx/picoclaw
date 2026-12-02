@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/routing"
 	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
 )
 
@@ -33,6 +34,25 @@ func (h *Handler) handleFilePreview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	requested := strings.TrimSpace(r.URL.Query().Get("path"))
+	agentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
+	if agentID != "" {
+		agentID = routing.NormalizeAgentID(agentID)
+	}
+	workspace := cfg.WorkspacePath()
+	if agentID != "" {
+		found := len(cfg.Agents.List) == 0 && agentID == routing.DefaultAgentID
+		for i := range cfg.Agents.List {
+			if routing.NormalizeAgentID(cfg.Agents.List[i].ID) == agentID {
+				workspace = effectiveAgentWorkspace(cfg, &cfg.Agents.List[i])
+				found = true
+				break
+			}
+		}
+		if !found {
+			http.Error(w, "invalid agent_id", http.StatusBadRequest)
+			return
+		}
+	}
 	if requested == "" {
 		http.Error(w, "File path is required", http.StatusBadRequest)
 		return
@@ -55,7 +75,7 @@ func (h *Handler) handleFilePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	path, err = fstools.ValidateReadablePathWithAllowPaths(
 		path,
-		cfg.WorkspacePath(),
+		workspace,
 		cfg.Agents.Defaults.RestrictToWorkspace,
 		nil,
 	)
@@ -99,8 +119,9 @@ func (h *Handler) handleFilePreview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	previewPath := path
-	if workspace, workspaceErr := filepath.EvalSymlinks(cfg.WorkspacePath()); workspaceErr == nil {
-		if relativePath, relErr := filepath.Rel(workspace, path); relErr == nil && filepath.IsLocal(relativePath) {
+	if resolvedWorkspace, workspaceErr := filepath.EvalSymlinks(workspace); workspaceErr == nil {
+		if relativePath, relErr := filepath.Rel(resolvedWorkspace, path); relErr == nil &&
+			filepath.IsLocal(relativePath) {
 			previewPath = relativePath
 		}
 	}

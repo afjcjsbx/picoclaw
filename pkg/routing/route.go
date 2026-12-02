@@ -42,6 +42,24 @@ func (r *RouteResolver) ResolveRoute(inbound bus.InboundContext) ResolvedRoute {
 	identityLinks := cloneIdentityLinks(r.cfg.Session.IdentityLinks)
 	view := buildDispatchView(inbound, identityLinks)
 
+	// Pico Web conversations may explicitly select a configured agent. The
+	// channel authenticates the connection before setting this metadata, and
+	// keeping the override here ensures every turn in that conversation uses
+	// the same agent-scoped session key.
+	if channel == "pico" {
+		if agentID := strings.TrimSpace(inbound.Raw["agent_id"]); agentID != "" {
+			policy := r.sessionPolicy(nil)
+			policy.Dimensions = []string{"chat"}
+			return ResolvedRoute{
+				AgentID:       NormalizeAgentID(agentID),
+				Channel:       channel,
+				AccountID:     accountID,
+				SessionPolicy: policy,
+				MatchedBy:     "pico.agent",
+			}
+		}
+	}
+
 	if rule := r.matchDispatchRule(view); rule != nil {
 		return ResolvedRoute{
 			AgentID:       r.pickAgentID(rule.Agent),

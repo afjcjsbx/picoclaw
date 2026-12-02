@@ -78,9 +78,12 @@ func TestSessionTranscriptMessagesIncludesToolInputsAndOutputs(t *testing.T) {
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{
 				{
-					ID:       "call_exec",
-					Type:     "function",
-					Function: &providers.FunctionCall{Name: "exec", Arguments: `{"command":"pnpm build"}`},
+					ID:   "call_exec",
+					Type: "function",
+					Function: &providers.FunctionCall{
+						Name:      "exec",
+						Arguments: `{"command":"pnpm build"}`,
+					},
 				},
 			},
 		},
@@ -293,7 +296,10 @@ func TestHandleListSessions_TransientThoughtDoesNotInflateMessageCount(t *testin
 		t.Fatalf("items[0].ID = %q, want %q", items[0].ID, "history-jsonl-transient")
 	}
 	if items[0].MessageCount != 2 {
-		t.Fatalf("items[0].MessageCount = %d, want 2 after dropping transient thought", items[0].MessageCount)
+		t.Fatalf(
+			"items[0].MessageCount = %d, want 2 after dropping transient thought",
+			items[0].MessageCount,
+		)
 	}
 }
 
@@ -745,7 +751,11 @@ func TestHandleGetSession_ExposesHandledToolAttachmentsWithDurableURL(t *testing
 		)
 	}
 	if assistant.Attachments[0].Filename != "report.txt" {
-		t.Fatalf("attachment filename = %q, want %q", assistant.Attachments[0].Filename, "report.txt")
+		t.Fatalf(
+			"attachment filename = %q, want %q",
+			assistant.Attachments[0].Filename,
+			"report.txt",
+		)
 	}
 }
 
@@ -795,7 +805,12 @@ func TestHandleSessions_JSONLScopeDiscovery(t *testing.T) {
 	listReq := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
 	mux.ServeHTTP(listRec, listReq)
 	if listRec.Code != http.StatusOK {
-		t.Fatalf("list status = %d, want %d, body=%s", listRec.Code, http.StatusOK, listRec.Body.String())
+		t.Fatalf(
+			"list status = %d, want %d, body=%s",
+			listRec.Code,
+			http.StatusOK,
+			listRec.Body.String(),
+		)
 	}
 
 	var items []sessionListItem
@@ -813,14 +828,244 @@ func TestHandleSessions_JSONLScopeDiscovery(t *testing.T) {
 	detailReq := httptest.NewRequest(http.MethodGet, "/api/sessions/scope-jsonl", nil)
 	mux.ServeHTTP(detailRec, detailReq)
 	if detailRec.Code != http.StatusOK {
-		t.Fatalf("detail status = %d, want %d, body=%s", detailRec.Code, http.StatusOK, detailRec.Body.String())
+		t.Fatalf(
+			"detail status = %d, want %d, body=%s",
+			detailRec.Code,
+			http.StatusOK,
+			detailRec.Body.String(),
+		)
 	}
 
 	deleteRec := httptest.NewRecorder()
 	deleteReq := httptest.NewRequest(http.MethodDelete, "/api/sessions/scope-jsonl", nil)
 	mux.ServeHTTP(deleteRec, deleteReq)
 	if deleteRec.Code != http.StatusNoContent {
-		t.Fatalf("delete status = %d, want %d, body=%s", deleteRec.Code, http.StatusNoContent, deleteRec.Body.String())
+		t.Fatalf(
+			"delete status = %d, want %d, body=%s",
+			deleteRec.Code,
+			http.StatusNoContent,
+			deleteRec.Body.String(),
+		)
+	}
+}
+
+func TestHandleSessions_DiscoversNamedAgentWorkspaceAndPreservesForkAgent(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	cfg, loadErr := config.LoadConfig(configPath)
+	if loadErr != nil {
+		t.Fatalf("LoadConfig() error = %v", loadErr)
+	}
+	supportWorkspace := filepath.Join(
+		filepath.Dir(cfg.Agents.Defaults.Workspace),
+		"workspace-support",
+	)
+	cfg.Agents.List = []config.AgentConfig{
+		{ID: "main", Default: true},
+		{ID: "support", Name: "Support", Workspace: supportWorkspace},
+	}
+	if err := config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig() error = %v", err)
+	}
+
+	dir := filepath.Join(supportWorkspace, "sessions")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	store, storeErr := memory.NewJSONLStore(dir)
+	if storeErr != nil {
+		t.Fatalf("NewJSONLStore() error = %v", storeErr)
+	}
+	sessionID := "v1:support:multi-workspace"
+	scope := session.SessionScope{
+		Version:    session.ScopeVersionV1,
+		AgentID:    "support",
+		Channel:    "pico",
+		Dimensions: []string{"chat"},
+		Values:     map[string]string{"chat": "direct:pico:" + sessionID},
+	}
+	sessionKey := session.BuildSessionKey(scope)
+	for _, msg := range []providers.Message{
+		{Role: "user", Content: "help me"},
+		{Role: "assistant", Content: "support answer"},
+	} {
+		if err := store.AddFullMessage(nil, sessionKey, msg); err != nil {
+			t.Fatalf("AddFullMessage() error = %v", err)
+		}
+	}
+	scopeData, err := json.Marshal(scope)
+	if err != nil {
+		t.Fatalf("Marshal(scope) error = %v", err)
+	}
+	if err := store.UpsertSessionMeta(nil, sessionKey, scopeData, nil); err != nil {
+		t.Fatalf("UpsertSessionMeta() error = %v", err)
+	}
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	listRec := httptest.NewRecorder()
+	mux.ServeHTTP(
+		listRec,
+		httptest.NewRequest(http.MethodGet, "/api/sessions?agent_id=support", nil),
+	)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf(
+			"list status = %d, want %d, body=%s",
+			listRec.Code,
+			http.StatusOK,
+			listRec.Body.String(),
+		)
+	}
+	var items []sessionListItem
+	if err := json.Unmarshal(listRec.Body.Bytes(), &items); err != nil {
+		t.Fatalf("Unmarshal(list) error = %v", err)
+	}
+	if len(items) != 1 || items[0].ID != sessionID || items[0].AgentID != "support" {
+		t.Fatalf("items = %#v, want named-agent session", items)
+	}
+
+	forkRec := httptest.NewRecorder()
+	forkReq := httptest.NewRequest(
+		http.MethodPost,
+		"/api/sessions/"+sessionID+"/fork",
+		strings.NewReader(`{"message_index":1}`),
+	)
+	forkReq.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(forkRec, forkReq)
+	if forkRec.Code != http.StatusOK {
+		t.Fatalf(
+			"fork status = %d, want %d, body=%s",
+			forkRec.Code,
+			http.StatusOK,
+			forkRec.Body.String(),
+		)
+	}
+	var fork struct {
+		ID      string `json:"id"`
+		AgentID string `json:"agent_id"`
+	}
+	if err := json.Unmarshal(forkRec.Body.Bytes(), &fork); err != nil {
+		t.Fatalf("Unmarshal(fork) error = %v", err)
+	}
+	if fork.AgentID != "support" || !strings.HasPrefix(fork.ID, "v1:support:") {
+		t.Fatalf("fork = %#v, want support-scoped ID", fork)
+	}
+
+	detailRec := httptest.NewRecorder()
+	mux.ServeHTTP(detailRec, httptest.NewRequest(http.MethodGet, "/api/sessions/"+fork.ID, nil))
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf(
+			"detail status = %d, want %d, body=%s",
+			detailRec.Code,
+			http.StatusOK,
+			detailRec.Body.String(),
+		)
+	}
+	var detail map[string]any
+	if err := json.Unmarshal(detailRec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("Unmarshal(detail) error = %v", err)
+	}
+	if detail["agent_id"] != "support" {
+		t.Fatalf("detail agent_id = %#v, want support", detail["agent_id"])
+	}
+	forkScope := session.SessionScope{
+		Version:    session.ScopeVersionV1,
+		AgentID:    "support",
+		Channel:    "pico",
+		Account:    "default",
+		Dimensions: []string{"chat"},
+		Values:     map[string]string{"chat": "direct:pico:" + fork.ID},
+	}
+	forkPath := filepath.Join(dir, sanitizeSessionKey(session.BuildSessionKey(forkScope))+".jsonl")
+	if _, err := os.Stat(forkPath); err != nil {
+		t.Fatalf("fork session key does not match future route allocation: %v", err)
+	}
+}
+
+func TestHandleSessions_DiscoversLegacyNamedAgentKeys(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	cfg, loadErr := config.LoadConfig(configPath)
+	if loadErr != nil {
+		t.Fatalf("LoadConfig() error = %v", loadErr)
+	}
+	supportWorkspace := filepath.Join(
+		filepath.Dir(cfg.Agents.Defaults.Workspace),
+		"workspace-support",
+	)
+	cfg.Agents.List = []config.AgentConfig{
+		{ID: "main", Default: true},
+		{ID: "support", Workspace: supportWorkspace},
+	}
+	if err := config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig() error = %v", err)
+	}
+	dir := filepath.Join(supportWorkspace, "sessions")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+
+	legacyKey := "agent:support:pico:direct:pico:legacy-support"
+	legacyData, err := json.Marshal(sessionFile{
+		Key:      legacyKey,
+		Messages: []providers.Message{{Role: "user", Content: "legacy support chat"}},
+		Created:  time.Now().UTC(),
+		Updated:  time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("Marshal(legacy) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "legacy-support.json"), legacyData, 0o600); err != nil {
+		t.Fatalf("WriteFile(legacy) error = %v", err)
+	}
+	filenameKey := "agent_support_pico_direct_pico_filename-support"
+	filenamePath := filepath.Join(dir, filenameKey+".jsonl")
+	filenameLine := "{\"role\":\"user\",\"content\":\"filename support chat\"}\n"
+	if err := os.WriteFile(filenamePath, []byte(filenameLine), 0o600); err != nil {
+		t.Fatalf("WriteFile(jsonl) error = %v", err)
+	}
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	listRec := httptest.NewRecorder()
+	mux.ServeHTTP(
+		listRec,
+		httptest.NewRequest(http.MethodGet, "/api/sessions?agent_id=support", nil),
+	)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list status = %d, body=%s", listRec.Code, listRec.Body.String())
+	}
+	var items []sessionListItem
+	if err := json.Unmarshal(listRec.Body.Bytes(), &items); err != nil {
+		t.Fatalf("Unmarshal(list) error = %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("items = %#v, want two legacy named-agent sessions", items)
+	}
+	for _, item := range items {
+		if item.AgentID != "support" {
+			t.Fatalf("item = %#v, want support agent", item)
+		}
+	}
+	for _, sessionID := range []string{"legacy-support", "filename-support"} {
+		detailRec := httptest.NewRecorder()
+		mux.ServeHTTP(
+			detailRec,
+			httptest.NewRequest(http.MethodGet, "/api/sessions/"+sessionID, nil),
+		)
+		if detailRec.Code != http.StatusOK {
+			t.Fatalf(
+				"detail %s status = %d, body=%s",
+				sessionID,
+				detailRec.Code,
+				detailRec.Body.String(),
+			)
+		}
 	}
 }
 
@@ -891,13 +1136,20 @@ func TestHandleSessions_CronRunListedSeparatelyFromPicoChat(t *testing.T) {
 	}
 
 	detailRec := httptest.NewRecorder()
-	mux.ServeHTTP(detailRec, httptest.NewRequest(http.MethodGet, "/api/sessions/agent_cron-job1-run1", nil))
-	if detailRec.Code != http.StatusOK || !strings.Contains(detailRec.Body.String(), "cron prompt") {
+	mux.ServeHTTP(
+		detailRec,
+		httptest.NewRequest(http.MethodGet, "/api/sessions/agent_cron-job1-run1", nil),
+	)
+	if detailRec.Code != http.StatusOK ||
+		!strings.Contains(detailRec.Body.String(), "cron prompt") {
 		t.Fatalf("cron detail status = %d, body=%s", detailRec.Code, detailRec.Body.String())
 	}
 
 	deleteRec := httptest.NewRecorder()
-	mux.ServeHTTP(deleteRec, httptest.NewRequest(http.MethodDelete, "/api/sessions/agent_cron-job1-run1", nil))
+	mux.ServeHTTP(
+		deleteRec,
+		httptest.NewRequest(http.MethodDelete, "/api/sessions/agent_cron-job1-run1", nil),
+	)
 	if deleteRec.Code != http.StatusNoContent {
 		t.Fatalf("cron delete status = %d, body=%s", deleteRec.Code, deleteRec.Body.String())
 	}
@@ -1000,7 +1252,10 @@ func TestHandleGetSession_ReconstructsThoughtFromAssistantReasoningContent(t *te
 	if resp.Messages[1].Role != "assistant" ||
 		resp.Messages[1].Content != "internal chain of thought" ||
 		resp.Messages[1].Kind != "thought" {
-		t.Fatalf("thought message = %#v, want assistant thought/internal chain of thought", resp.Messages[1])
+		t.Fatalf(
+			"thought message = %#v, want assistant thought/internal chain of thought",
+			resp.Messages[1],
+		)
 	}
 	if resp.Messages[1].ModelName != "gpt-5.4" {
 		t.Fatalf("thought model_name = %q, want %q", resp.Messages[1].ModelName, "gpt-5.4")
@@ -1103,7 +1358,14 @@ func TestHandleGetSession_ReconstructsRefreshMatrixForThoughtAndToolSummary(t *t
 		t.Helper()
 		msg := resp.Messages[index]
 		if msg.Role != role || msg.Kind != kind || msg.Content != content {
-			t.Fatalf("messages[%d] = %#v, want role=%q kind=%q content=%q", index, msg, role, kind, content)
+			t.Fatalf(
+				"messages[%d] = %#v, want role=%q kind=%q content=%q",
+				index,
+				msg,
+				role,
+				kind,
+				content,
+			)
 		}
 	}
 
@@ -1122,7 +1384,9 @@ func TestHandleGetSession_ReconstructsRefreshMatrixForThoughtAndToolSummary(t *t
 	assertVisibleToolCallMessage(t, resp.Messages[12], "exec")
 }
 
-func TestHandleGetSession_ReconstructsVisibleMessageToolOutputWithoutDuplicateSummary(t *testing.T) {
+func TestHandleGetSession_ReconstructsVisibleMessageToolOutputWithoutDuplicateSummary(
+	t *testing.T,
+) {
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()
 
@@ -1190,7 +1454,11 @@ func TestHandleGetSession_ReconstructsVisibleMessageToolOutputWithoutDuplicateSu
 		t.Fatalf("assistant message = %#v, want visible tool output", resp.Messages[2])
 	}
 	if resp.Messages[2].ModelName != "gpt-5.4-mini" {
-		t.Fatalf("visible tool output model_name = %q, want %q", resp.Messages[2].ModelName, "gpt-5.4-mini")
+		t.Fatalf(
+			"visible tool output model_name = %q, want %q",
+			resp.Messages[2].ModelName,
+			"gpt-5.4-mini",
+		)
 	}
 }
 
@@ -1319,7 +1587,9 @@ func TestHandleListSessions_MessageCountUsesVisibleTranscript(t *testing.T) {
 	}
 }
 
-func TestHandleListSessions_DeduplicatesAssistantToolCallContentFromVisibleTranscript(t *testing.T) {
+func TestHandleListSessions_DeduplicatesAssistantToolCallContentFromVisibleTranscript(
+	t *testing.T,
+) {
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()
 
@@ -1489,7 +1759,11 @@ func TestHandleGetSession_PreservesDistinctAssistantToolCallContent(t *testing.T
 	h.RegisterRoutes(mux)
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/sessions/detail-tool-summary-distinct-content", nil)
+	req := httptest.NewRequest(
+		http.MethodGet,
+		"/api/sessions/detail-tool-summary-distinct-content",
+		nil,
+	)
 	mux.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -1512,7 +1786,9 @@ func TestHandleGetSession_PreservesDistinctAssistantToolCallContent(t *testing.T
 	assertVisibleToolCallMessage(t, resp.Messages[2], "read_file")
 }
 
-func TestHandleGetSession_PreservesMediaWhenAssistantToolCallContentDuplicatesSummary(t *testing.T) {
+func TestHandleGetSession_PreservesMediaWhenAssistantToolCallContentDuplicatesSummary(
+	t *testing.T,
+) {
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()
 
@@ -1554,7 +1830,11 @@ func TestHandleGetSession_PreservesMediaWhenAssistantToolCallContentDuplicatesSu
 	h.RegisterRoutes(mux)
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/sessions/detail-tool-summary-duplicate-content-with-media", nil)
+	req := httptest.NewRequest(
+		http.MethodGet,
+		"/api/sessions/detail-tool-summary-duplicate-content-with-media",
+		nil,
+	)
 	mux.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -1574,15 +1854,21 @@ func TestHandleGetSession_PreservesMediaWhenAssistantToolCallContentDuplicatesSu
 		t.Fatalf("assistant message role = %q, want assistant", resp.Messages[1].Role)
 	}
 	if resp.Messages[1].Content != "" {
-		t.Fatalf("assistant content = %q, want duplicate content suppressed", resp.Messages[1].Content)
+		t.Fatalf(
+			"assistant content = %q, want duplicate content suppressed",
+			resp.Messages[1].Content,
+		)
 	}
-	if len(resp.Messages[1].Media) != 1 || resp.Messages[1].Media[0] != "data:image/png;base64,abc123" {
+	if len(resp.Messages[1].Media) != 1 ||
+		resp.Messages[1].Media[0] != "data:image/png;base64,abc123" {
 		t.Fatalf("assistant media = %#v, want preserved media", resp.Messages[1].Media)
 	}
 	assertVisibleToolCallMessage(t, resp.Messages[2], "view_image")
 }
 
-func TestHandleGetSession_PreservesAttachmentsWhenAssistantToolCallContentDuplicatesSummary(t *testing.T) {
+func TestHandleGetSession_PreservesAttachmentsWhenAssistantToolCallContentDuplicatesSummary(
+	t *testing.T,
+) {
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()
 
@@ -1653,7 +1939,10 @@ func TestHandleGetSession_PreservesAttachmentsWhenAssistantToolCallContentDuplic
 		t.Fatalf("assistant message role = %q, want assistant", resp.Messages[1].Role)
 	}
 	if resp.Messages[1].Content != "" {
-		t.Fatalf("assistant content = %q, want duplicate content suppressed", resp.Messages[1].Content)
+		t.Fatalf(
+			"assistant content = %q, want duplicate content suppressed",
+			resp.Messages[1].Content,
+		)
 	}
 	if len(resp.Messages[1].Attachments) != 1 {
 		t.Fatalf("len(assistant.Attachments) = %d, want 1", len(resp.Messages[1].Attachments))
@@ -1687,7 +1976,11 @@ func TestHandleGetSession_UsesConfiguredToolFeedbackMaxArgsLength(t *testing.T) 
 	argsJSON := `{"path":"README.md","start_line":1,"end_line":10,"extra":"abcdefghijklmnopqrstuvwxyz"}`
 	explanation := "Read README.md first to confirm the current project structure before editing the config example."
 	sessionKey := picoSessionPrefix + "detail-tool-summary-max-args"
-	err = store.AddFullMessage(nil, sessionKey, providers.Message{Role: "user", Content: "check file"})
+	err = store.AddFullMessage(
+		nil,
+		sessionKey,
+		providers.Message{Role: "user", Content: "check file"},
+	)
 	if err != nil {
 		t.Fatalf("AddFullMessage(user) error = %v", err)
 	}
@@ -1736,7 +2029,8 @@ func TestHandleGetSession_UsesConfiguredToolFeedbackMaxArgsLength(t *testing.T) 
 		Function: &providers.FunctionCall{Arguments: argsJSON},
 	}, 20)
 	toolCall := assertVisibleToolCallMessage(t, resp.Messages[1], "read_file")
-	if toolCall.ExtraContent == nil || toolCall.ExtraContent.ToolFeedbackExplanation != explanation {
+	if toolCall.ExtraContent == nil ||
+		toolCall.ExtraContent.ToolFeedbackExplanation != explanation {
 		t.Fatalf("tool call = %#v, want full explanation %q", toolCall, explanation)
 	}
 	if toolCall.Function == nil || toolCall.Function.Arguments != wantArgsPreview {
@@ -1894,7 +2188,12 @@ func TestHandleSessions_SupportsJSONLMessagesUpToStoreCap(t *testing.T) {
 	mux.ServeHTTP(listRec, listReq)
 
 	if listRec.Code != http.StatusOK {
-		t.Fatalf("list status = %d, want %d, body=%s", listRec.Code, http.StatusOK, listRec.Body.String())
+		t.Fatalf(
+			"list status = %d, want %d, body=%s",
+			listRec.Code,
+			http.StatusOK,
+			listRec.Body.String(),
+		)
 	}
 
 	var items []sessionListItem
@@ -2079,7 +2378,12 @@ func TestHandleSessions_FiltersEmptyJSONLFiles(t *testing.T) {
 	mux.ServeHTTP(listRec, listReq)
 
 	if listRec.Code != http.StatusOK {
-		t.Fatalf("list status = %d, want %d, body=%s", listRec.Code, http.StatusOK, listRec.Body.String())
+		t.Fatalf(
+			"list status = %d, want %d, body=%s",
+			listRec.Code,
+			http.StatusOK,
+			listRec.Body.String(),
+		)
 	}
 
 	var items []sessionListItem
@@ -2095,7 +2399,12 @@ func TestHandleSessions_FiltersEmptyJSONLFiles(t *testing.T) {
 	mux.ServeHTTP(detailRec, detailReq)
 
 	if detailRec.Code != http.StatusNotFound {
-		t.Fatalf("detail status = %d, want %d, body=%s", detailRec.Code, http.StatusNotFound, detailRec.Body.String())
+		t.Fatalf(
+			"detail status = %d, want %d, body=%s",
+			detailRec.Code,
+			http.StatusNotFound,
+			detailRec.Body.String(),
+		)
 	}
 }
 
@@ -2140,7 +2449,12 @@ func TestHandleSessions_ListsClearedSession(t *testing.T) {
 	mux.ServeHTTP(listRec, listReq)
 
 	if listRec.Code != http.StatusOK {
-		t.Fatalf("list status = %d, want %d, body=%s", listRec.Code, http.StatusOK, listRec.Body.String())
+		t.Fatalf(
+			"list status = %d, want %d, body=%s",
+			listRec.Code,
+			http.StatusOK,
+			listRec.Body.String(),
+		)
 	}
 
 	var items []sessionListItem
@@ -2154,7 +2468,11 @@ func TestHandleSessions_ListsClearedSession(t *testing.T) {
 		t.Fatalf("items[0].ID = %q, want %q", items[0].ID, "cleared-session")
 	}
 	if items[0].Title != "" || items[0].Preview != "" {
-		t.Fatalf("cleared session title/preview = %q/%q, want empty", items[0].Title, items[0].Preview)
+		t.Fatalf(
+			"cleared session title/preview = %q/%q, want empty",
+			items[0].Title,
+			items[0].Preview,
+		)
 	}
 	if items[0].MessageCount != 0 {
 		t.Fatalf("items[0].MessageCount = %d, want 0", items[0].MessageCount)
@@ -2165,7 +2483,12 @@ func TestHandleSessions_ListsClearedSession(t *testing.T) {
 	mux.ServeHTTP(detailRec, detailReq)
 
 	if detailRec.Code != http.StatusOK {
-		t.Fatalf("detail status = %d, want %d, body=%s", detailRec.Code, http.StatusOK, detailRec.Body.String())
+		t.Fatalf(
+			"detail status = %d, want %d, body=%s",
+			detailRec.Code,
+			http.StatusOK,
+			detailRec.Body.String(),
+		)
 	}
 	var detail struct {
 		Messages []sessionChatMessage `json:"messages"`
@@ -2203,7 +2526,12 @@ func TestHandleSessions_ListsLegacyJSONLWithoutMeta(t *testing.T) {
 	mux.ServeHTTP(listRec, listReq)
 
 	if listRec.Code != http.StatusOK {
-		t.Fatalf("list status = %d, want %d, body=%s", listRec.Code, http.StatusOK, listRec.Body.String())
+		t.Fatalf(
+			"list status = %d, want %d, body=%s",
+			listRec.Code,
+			http.StatusOK,
+			listRec.Body.String(),
+		)
 	}
 
 	var items []sessionListItem
@@ -2222,7 +2550,12 @@ func TestHandleSessions_ListsLegacyJSONLWithoutMeta(t *testing.T) {
 	mux.ServeHTTP(detailRec, detailReq)
 
 	if detailRec.Code != http.StatusOK {
-		t.Fatalf("detail status = %d, want %d, body=%s", detailRec.Code, http.StatusOK, detailRec.Body.String())
+		t.Fatalf(
+			"detail status = %d, want %d, body=%s",
+			detailRec.Code,
+			http.StatusOK,
+			detailRec.Body.String(),
+		)
 	}
 }
 
@@ -2232,7 +2565,9 @@ func TestHandleSessions_IgnoresMetaJSONInLegacyFallback(t *testing.T) {
 
 	dir := sessionsTestDir(t, configPath)
 	metaOnly := filepath.Join(dir, "agent_main_pico_direct_pico_meta-only.meta.json")
-	metaOnlyContent := []byte(`{"key":"agent:main:pico:direct:pico:meta-only","summary":"meta only"}`)
+	metaOnlyContent := []byte(
+		`{"key":"agent:main:pico:direct:pico:meta-only","summary":"meta only"}`,
+	)
 	if err := os.WriteFile(metaOnly, metaOnlyContent, 0o644); err != nil {
 		t.Fatalf("WriteFile(meta) error = %v", err)
 	}
@@ -2246,7 +2581,12 @@ func TestHandleSessions_IgnoresMetaJSONInLegacyFallback(t *testing.T) {
 	mux.ServeHTTP(listRec, listReq)
 
 	if listRec.Code != http.StatusOK {
-		t.Fatalf("list status = %d, want %d, body=%s", listRec.Code, http.StatusOK, listRec.Body.String())
+		t.Fatalf(
+			"list status = %d, want %d, body=%s",
+			listRec.Code,
+			http.StatusOK,
+			listRec.Body.String(),
+		)
 	}
 
 	var items []sessionListItem

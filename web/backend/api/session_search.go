@@ -195,17 +195,13 @@ func (h *Handler) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dir, maxArgs, err := h.sessionRuntimeSettings()
+	_, maxArgs, cfg, err := h.sessionRuntimeSettingsWithConfig()
 	if err != nil {
 		http.Error(w, "failed to resolve sessions directory", http.StatusInternalServerError)
 		return
 	}
-	if _, err := os.ReadDir(dir); err != nil {
-		writeResponse(nil, false, false)
-		return
-	}
 
-	candidates := h.sessionSearchCandidates(dir)
+	candidates := h.sessionSearchCandidatesInDirs(sessionDirs(cfg))
 	if len(candidates) == 0 {
 		writeResponse(nil, false, false)
 		return
@@ -319,50 +315,55 @@ func (h *Handler) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 	writeResponse(results, hasMore, truncated)
 }
 
-func (h *Handler) sessionSearchCandidates(dir string) []sessionSearchCandidate {
+func (h *Handler) sessionSearchCandidatesInDirs(dirs []string) []sessionSearchCandidate {
 	candidates := make([]sessionSearchCandidate, 0)
 	seen := make(map[string]struct{})
 
-	if refs, err := h.findPicoJSONLSessions(dir); err == nil {
-		for _, ref := range refs {
-			base := filepath.Join(dir, sanitizeSessionKey(ref.Key))
-			path := base + ".jsonl"
-			meta, _ := h.readSessionMeta(base+".meta.json", ref.Key)
+	for _, dir := range dirs {
+		if refs, err := h.findPicoJSONLSessions(dir); err == nil {
+			for _, ref := range refs {
+				if _, exists := seen[ref.ID]; exists {
+					continue
+				}
+				base := filepath.Join(dir, sanitizeSessionKey(ref.Key))
+				path := base + ".jsonl"
+				meta, _ := h.readSessionMeta(base+".meta.json", ref.Key)
 
-			updated := meta.UpdatedAt
-			if updated.IsZero() {
-				if info, statErr := os.Stat(path); statErr == nil {
+				updated := meta.UpdatedAt
+				if updated.IsZero() {
+					if info, statErr := os.Stat(path); statErr == nil {
+						updated = info.ModTime()
+					}
+				}
+
+				seen[ref.ID] = struct{}{}
+				candidates = append(candidates, sessionSearchCandidate{
+					id:      ref.ID,
+					key:     ref.Key,
+					path:    path,
+					skip:    meta.Skip,
+					updated: updated,
+				})
+			}
+		}
+
+		if legacyRefs, err := h.findLegacyPicoSessions(dir); err == nil {
+			for _, ref := range legacyRefs {
+				if _, exists := seen[ref.ID]; exists {
+					continue
+				}
+				updated := time.Time{}
+				if info, statErr := os.Stat(ref.Path); statErr == nil {
 					updated = info.ModTime()
 				}
+				seen[ref.ID] = struct{}{}
+				candidates = append(candidates, sessionSearchCandidate{
+					id:      ref.ID,
+					path:    ref.Path,
+					legacy:  true,
+					updated: updated,
+				})
 			}
-
-			seen[ref.ID] = struct{}{}
-			candidates = append(candidates, sessionSearchCandidate{
-				id:      ref.ID,
-				key:     ref.Key,
-				path:    path,
-				skip:    meta.Skip,
-				updated: updated,
-			})
-		}
-	}
-
-	if legacyRefs, err := h.findLegacyPicoSessions(dir); err == nil {
-		for _, ref := range legacyRefs {
-			if _, exists := seen[ref.ID]; exists {
-				continue
-			}
-			updated := time.Time{}
-			if info, statErr := os.Stat(ref.Path); statErr == nil {
-				updated = info.ModTime()
-			}
-			seen[ref.ID] = struct{}{}
-			candidates = append(candidates, sessionSearchCandidate{
-				id:      ref.ID,
-				path:    ref.Path,
-				legacy:  true,
-				updated: updated,
-			})
 		}
 	}
 

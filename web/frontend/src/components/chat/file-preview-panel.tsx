@@ -17,10 +17,12 @@ function fileName(path: string) {
 
 export function FilePreviewPanel({
   activePath,
+  agentId,
   onClose,
   width,
 }: {
   activePath: string
+  agentId?: string
   onClose: () => void
   width: number
 }) {
@@ -33,7 +35,7 @@ export function FilePreviewPanel({
   useEffect(() => {
     let cancelled = false
     setState({ path: activePath, status: "loading" })
-    void getFilePreview(activePath)
+    void getFilePreview(activePath, agentId)
       .then((preview) => {
         if (!cancelled) setState({ path: activePath, status: "ready", preview })
       })
@@ -49,7 +51,7 @@ export function FilePreviewPanel({
     return () => {
       cancelled = true
     }
-  }, [activePath])
+  }, [activePath, agentId])
 
   const currentState =
     state.path === activePath

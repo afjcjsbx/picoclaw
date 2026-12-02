@@ -243,6 +243,9 @@ func (al *AgentLoop) resolveMessageRoute(msg bus.InboundMessage) (routing.Resolv
 	route := registry.ResolveRoute(inboundCtx)
 
 	agent, ok := registry.GetAgent(route.AgentID)
+	if !ok && route.MatchedBy == "pico.agent" {
+		return routing.ResolvedRoute{}, nil, fmt.Errorf("configured agent not found (agent_id=%s)", route.AgentID)
+	}
 	if !ok {
 		agent = registry.GetDefaultAgent()
 	}
