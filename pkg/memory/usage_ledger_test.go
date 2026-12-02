@@ -7,7 +7,15 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/usage"
 )
+
+// readLedger collects what ScanUsageLedger streams.
+func readLedger(dir string, since time.Time) ([]usage.LedgerEntry, time.Time, error) {
+	var entries []usage.LedgerEntry
+	first, err := ScanUsageLedger(dir, since, func(e usage.LedgerEntry) { entries = append(entries, e) })
+	return entries, first, err
+}
 
 func TestLedgerRecordsOneEntryPerUsageMessage(t *testing.T) {
 	store := newTestStore(t)
@@ -27,9 +35,9 @@ func TestLedgerRecordsOneEntryPerUsageMessage(t *testing.T) {
 		}
 	}
 
-	entries, first, err := ReadUsageLedger(store.dir, time.Time{})
+	entries, first, err := readLedger(store.dir, time.Time{})
 	if err != nil {
-		t.Fatalf("ReadUsageLedger: %v", err)
+		t.Fatalf("ScanUsageLedger: %v", err)
 	}
 	if len(entries) != 2 {
 		t.Fatalf("entries = %d, want 2 (messages without usage are skipped)", len(entries))
@@ -60,9 +68,9 @@ func TestLedgerSplitsMessageByModel(t *testing.T) {
 		t.Fatalf("AddFullMessage: %v", err)
 	}
 
-	entries, _, err := ReadUsageLedger(store.dir, time.Time{})
+	entries, _, err := readLedger(store.dir, time.Time{})
 	if err != nil {
-		t.Fatalf("ReadUsageLedger: %v", err)
+		t.Fatalf("ScanUsageLedger: %v", err)
 	}
 	if len(entries) != 2 || entries[0].Model != "light" || entries[1].Model != "heavy" {
 		t.Fatalf("entries = %+v, want one per model", entries)
@@ -80,9 +88,9 @@ func TestLedgerFiltersBySinceButKeepsFirst(t *testing.T) {
 		}
 	}
 
-	entries, first, err := ReadUsageLedger(store.dir, recent)
+	entries, first, err := readLedger(store.dir, recent)
 	if err != nil {
-		t.Fatalf("ReadUsageLedger: %v", err)
+		t.Fatalf("ScanUsageLedger: %v", err)
 	}
 	if len(entries) != 1 || !entries[0].Time.Equal(recent) {
 		t.Fatalf("entries = %+v, want only the recent one", entries)
@@ -105,7 +113,7 @@ func TestLedgerSurvivesDeleteAndTruncate(t *testing.T) {
 		t.Fatalf("DeleteSession: %v", err)
 	}
 
-	entries, _, err := ReadUsageLedger(store.dir, time.Time{})
+	entries, _, err := readLedger(store.dir, time.Time{})
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("entries = %d, err = %v; want the spend to outlive the session", len(entries), err)
 	}
@@ -113,7 +121,7 @@ func TestLedgerSurvivesDeleteAndTruncate(t *testing.T) {
 
 func TestLedgerSkipsMalformedLinesAndMissingFile(t *testing.T) {
 	dir := t.TempDir()
-	if entries, first, err := ReadUsageLedger(dir, time.Time{}); err != nil || len(entries) != 0 || !first.IsZero() {
+	if entries, first, err := readLedger(dir, time.Time{}); err != nil || len(entries) != 0 || !first.IsZero() {
 		t.Fatalf("missing ledger = %v, %v, %v; want empty", entries, first, err)
 	}
 
@@ -123,7 +131,7 @@ func TestLedgerSkipsMalformedLinesAndMissingFile(t *testing.T) {
 	if err := os.WriteFile(ledgerPath(dir), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	entries, _, err := ReadUsageLedger(dir, time.Time{})
+	entries, _, err := readLedger(dir, time.Time{})
 	if err != nil || len(entries) != 1 || entries[0].InputTokens != 5 {
 		t.Fatalf("entries = %+v, err = %v; want the one intact line", entries, err)
 	}

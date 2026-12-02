@@ -22,7 +22,7 @@ import (
 // written after the ledger existed is in it; older usage is in the counters
 // alone. A failed ledger write is logged and never fails the message.
 //
-// ponytail: unbounded file, read whole per report. Roll old lines up into daily
+// ponytail: unbounded file, scanned whole per report. Roll old lines up into daily
 // buckets if it grows past what a report can scan quickly.
 
 // ledgerFile is not a *.jsonl or *.meta.json name, so the session scans of this
@@ -75,22 +75,23 @@ func (s *JSONLStore) recordLedger(sessionKey string, msg providers.Message) {
 	}
 }
 
-// ReadUsageLedger returns the ledger entries of dir at or after since, and the
-// time of the oldest entry of the whole ledger (zero when it is empty). It only
-// reads, so it can run while a gateway appends. A missing ledger is empty and a
-// malformed line, such as a partial write after a crash, is skipped.
-func ReadUsageLedger(dir string, since time.Time) ([]usage.LedgerEntry, time.Time, error) {
+// ScanUsageLedger calls fn for each ledger entry of dir at or after since, in
+// file order, and returns the time of the oldest entry of the whole ledger
+// (zero when it is empty). Entries are streamed, never held, so memory does not
+// grow with the ledger. It only reads, so it can run while a gateway appends. A
+// missing ledger is empty and a malformed line, such as a partial write after a
+// crash, is skipped.
+func ScanUsageLedger(dir string, since time.Time, fn func(usage.LedgerEntry)) (time.Time, error) {
 	f, err := os.Open(ledgerPath(dir))
 	if os.IsNotExist(err) {
-		return nil, time.Time{}, nil
+		return time.Time{}, nil
 	}
 	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("memory: open usage ledger: %w", err)
+		return time.Time{}, fmt.Errorf("memory: open usage ledger: %w", err)
 	}
 	defer f.Close()
 
 	var (
-		entries   []usage.LedgerEntry
 		first     time.Time
 		malformed int
 	)
@@ -106,14 +107,14 @@ func ReadUsageLedger(dir string, since time.Time) ([]usage.LedgerEntry, time.Tim
 			first = e.Time
 		}
 		if !e.Time.Before(since) {
-			entries = append(entries, e)
+			fn(e)
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, time.Time{}, fmt.Errorf("memory: read usage ledger: %w", err)
+		return time.Time{}, fmt.Errorf("memory: read usage ledger: %w", err)
 	}
 	if malformed > 0 {
 		log.Printf("memory: skipped %d malformed usage ledger line(s)", malformed)
 	}
-	return entries, first, nil
+	return first, nil
 }
