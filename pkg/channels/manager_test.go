@@ -3765,14 +3765,14 @@ func TestOutboundToolFeedbackIsTerminal(t *testing.T) {
 		"message_kind":          "tool_feedback",
 		ToolFeedbackTerminalKey: "true",
 	}}}
-	if !outboundMessageIsToolFeedback(terminal) || !OutboundToolFeedbackIsTerminal(terminal) {
+	if !bus.OutboundMessageIsToolFeedback(terminal) || !OutboundToolFeedbackIsTerminal(terminal) {
 		t.Fatal("expected terminal tool feedback to be detected")
 	}
 
 	reusable := bus.OutboundMessage{Context: bus.InboundContext{Raw: map[string]string{
 		"message_kind": "tool_feedback",
 	}}}
-	if !outboundMessageIsToolFeedback(reusable) || OutboundToolFeedbackIsTerminal(reusable) {
+	if !bus.OutboundMessageIsToolFeedback(reusable) || OutboundToolFeedbackIsTerminal(reusable) {
 		t.Fatal("regular tool feedback must stay reusable")
 	}
 }
