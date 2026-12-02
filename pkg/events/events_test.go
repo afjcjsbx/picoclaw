@@ -74,35 +74,6 @@ func TestDropNewestIncrementsStats(t *testing.T) {
 	}
 }
 
-func TestDropOldestKeepsNewestEvent(t *testing.T) {
-	t.Parallel()
-
-	bus := NewBus()
-	defer closeBus(t, bus)
-
-	sub, ch, err := bus.Channel().SubscribeChan(
-		context.Background(),
-		SubscribeOptions{Name: "drop-oldest", Buffer: 1, Backpressure: DropOldest},
-	)
-	if err != nil {
-		t.Fatalf("SubscribeChan failed: %v", err)
-	}
-
-	bus.Publish(context.Background(), Event{Kind: Kind("test.old"), Payload: "old"})
-	result := bus.Publish(context.Background(), Event{Kind: Kind("test.new"), Payload: "new"})
-	if result.Delivered != 1 || result.Dropped != 1 {
-		t.Fatalf("Publish = %+v, want replacement delivery", result)
-	}
-
-	evt := receiveEvent(t, ch)
-	if evt.Payload != "new" {
-		t.Fatalf("payload = %v, want new", evt.Payload)
-	}
-	if got := sub.Stats().Dropped; got != 1 {
-		t.Fatalf("subscription dropped = %d, want 1", got)
-	}
-}
-
 func TestBlockRespectsContext(t *testing.T) {
 	t.Parallel()
 

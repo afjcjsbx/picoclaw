@@ -131,7 +131,7 @@ Token counts on `agent.llm.response` come from the provider usage report. They s
 | Event | Trigger | Details |
 | ----- | ------- | ------- |
 | `bus.publish.failed` | Publishing inbound, outbound, media, audio, or voice-control data fails, or required context is missing. | `stream`, `error`; scope is derived from message context when possible |
-| `bus.message.dropped` | A publish exceeds its backpressure wait budget while the queue is full, so the message is dropped. Audio chunks use a 150 ms default budget (overridable via `SetBackpressureTimeout`). | `stream`, `reason`, `wait_ms`, `queue_depth`, `queue_capacity`, `dropped_total`; severity is `warn`; scope is derived from the message context when possible |
+| `bus.message.dropped` | A publish exceeds its backpressure wait budget while the queue is full, so the message is dropped. Audio chunks use a fixed 150 ms budget. | `stream`, `reason`, `wait_ms`, `queue_depth`, `queue_capacity`; severity is `warn`; scope is derived from the message context when possible |
 | `bus.close.started` | Message bus shutdown begins. | `drained` is usually `0` |
 | `bus.close.drained` | Shutdown waits for buffered messages to drain and at least one buffered message was drained. | `drained` |
 | `bus.close.completed` | Message bus shutdown completes. | `drained` |
