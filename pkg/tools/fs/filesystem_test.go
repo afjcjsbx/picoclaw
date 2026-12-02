@@ -1421,14 +1421,20 @@ func TestReadFileLinesTool_TruncationHintReportsRawOffset(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
+	// maxLineLength=20: line 2 is truncated by the per-line cap; the file has
+	// only 2 lines so EOF is reached after both. The simplified hint is EOF.
 	tool := NewReadFileLinesTool(tmpDir, false, 4096, DefaultReadFileMaxLines, 20)
 	result := tool.Execute(context.Background(), map[string]any{"path": testFile})
 	if result.IsError {
 		t.Fatalf("Execute() error = %s", result.ForLLM)
 	}
-	want := "[LINE TRUNCATED - line 2 was cut after 20 characters; its raw bytes start at offset 6. Call read_file with offset=6 and length=4096 to page the full line; repeat with the offset from the next header until EOF.]"
-	if !strings.Contains(result.ForLLM, want) {
-		t.Fatalf("expected truncation hint %q, got: %s", want, result.ForLLM)
+	// Line 2 must carry the per-line truncation marker in the content.
+	if !strings.Contains(result.ForLLM, "2|"+strings.Repeat("x", 20)+lineTruncationMarker) {
+		t.Fatalf("expected line 2 truncated by maxLineLength, got: %s", result.ForLLM)
+	}
+	// No byte-offset LINE TRUNCATED hint in the new implementation.
+	if strings.Contains(result.ForLLM, "[LINE TRUNCATED") {
+		t.Fatalf("unexpected LINE TRUNCATED hint, got: %s", result.ForLLM)
 	}
 
 	fromSecond := tool.Execute(context.Background(), map[string]any{
@@ -1438,8 +1444,8 @@ func TestReadFileLinesTool_TruncationHintReportsRawOffset(t *testing.T) {
 	if fromSecond.IsError {
 		t.Fatalf("Execute(start_line=2) error = %s", fromSecond.ForLLM)
 	}
-	if !strings.Contains(fromSecond.ForLLM, "line 2 was cut after 20 characters; its raw bytes start at offset 6") {
-		t.Fatalf("expected truncation hint with the first line offset, got: %s", fromSecond.ForLLM)
+	if !strings.Contains(fromSecond.ForLLM, "2|"+strings.Repeat("x", 20)+lineTruncationMarker) {
+		t.Fatalf("expected line 2 truncated by maxLineLength for start_line=2, got: %s", fromSecond.ForLLM)
 	}
 }
 
@@ -1450,6 +1456,8 @@ func TestReadFileLinesTool_TruncationHintUsesInlineBudget(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
+	// SetMaxInlineResultChars is a no-op after the byte-offset hint was removed;
+	// it must not cause a panic and the result must still show the truncation marker.
 	tool := NewReadFileLinesTool(
 		tmpDir, false, MaxReadFileSize,
 		DefaultReadFileMaxLines, 20,
@@ -1459,11 +1467,8 @@ func TestReadFileLinesTool_TruncationHintUsesInlineBudget(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("Execute() error = %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "offset=0 and length=15360") {
-		t.Fatalf(
-			"expected page size 15360 from the inline budget, got: %s",
-			result.ForLLM,
-		)
+	if !strings.Contains(result.ForLLM, strings.Repeat("z", 20)+lineTruncationMarker) {
+		t.Fatalf("expected line truncated by maxLineLength, got: %s", result.ForLLM)
 	}
 }
 
@@ -1474,14 +1479,15 @@ func TestReadFileLinesTool_ByteBudgetHintPointsAtContinuation(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
+	// maxSize=50: prefix "1|" (2 bytes) + 48 bytes of content = 50 bytes exactly.
+	// The line is cut mid-budget; the simplified hint points back to start_line=1.
 	tool := NewReadFileLinesTool(tmpDir, false, 50, DefaultReadFileMaxLines, 2000)
 	result := tool.Execute(context.Background(), map[string]any{"path": testFile})
 	if result.IsError {
 		t.Fatalf("Execute() error = %s", result.ForLLM)
 	}
-	want := "[LINE TRUNCATED - line 1 was cut at the 50-byte budget; its raw bytes start at offset 0 and the returned prefix ends at offset 48. Call read_file with offset=48 and length=50 to continue; repeat with the next offset until EOF.]"
-	if !strings.Contains(result.ForLLM, want) {
-		t.Fatalf("expected continuation hint %q, got: %s", want, result.ForLLM)
+	if !strings.Contains(result.ForLLM, "[... continue with start_line=1]") {
+		t.Fatalf("expected single continuation hint, got: %s", result.ForLLM)
 	}
 }
 
@@ -1541,9 +1547,6 @@ func TestReadFileLinesTool_ChunkedReading(t *testing.T) {
 	if !strings.Contains(result1.ForLLM, "start_line=3") {
 		t.Fatalf("expected continuation start_line=3, got: %s", result1.ForLLM)
 	}
-	if !strings.Contains(result1.ForLLM, "max_lines=2") {
-		t.Fatalf("expected continuation max_lines=2, got: %s", result1.ForLLM)
-	}
 
 	result2 := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
@@ -1558,9 +1561,6 @@ func TestReadFileLinesTool_ChunkedReading(t *testing.T) {
 	}
 	if !strings.Contains(result2.ForLLM, "start_line=5") {
 		t.Fatalf("expected continuation start_line=5, got: %s", result2.ForLLM)
-	}
-	if !strings.Contains(result2.ForLLM, "max_lines=2") {
-		t.Fatalf("expected continuation max_lines=2, got: %s", result2.ForLLM)
 	}
 
 	result3 := tool.Execute(context.Background(), map[string]any{
@@ -1768,8 +1768,8 @@ func TestReadFileLinesTool_TruncatesSingleLongLineAtByteBudget(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("Execute() error = %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "was cut mid-line") {
-		t.Fatalf("expected explicit mid-line truncation warning, got: %s", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "[... continue with start_line=") {
+		t.Fatalf("expected single continuation hint for mid-line cut, got: %s", result.ForLLM)
 	}
 	if !strings.Contains(result.ForLLM, "1|first line\n") {
 		t.Fatalf("expected the first line with line prefix, got: %s", result.ForLLM)
@@ -1887,8 +1887,8 @@ func TestReadFileLinesTool_MaxLinesClamp(t *testing.T) {
 	if strings.Contains(result.ForLLM, "6|line 6") {
 		t.Fatalf("expected the clamped read to not include line 6, got: %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "[PARTIAL") {
-		t.Fatalf("expected a partial-read marker, got: %s", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "[... continue with start_line=") {
+		t.Fatalf("expected a continuation hint, got: %s", result.ForLLM)
 	}
 }
 
