@@ -1080,6 +1080,10 @@ func (m *Manager) initChannel(typeName, channelName string) {
 		if setter, ok := ch.(interface{ SetOwner(ch Channel) }); ok {
 			setter.SetOwner(ch)
 		}
+		// Inject config-key name so runtime Name() matches the config entry.
+		if setter, ok := ch.(interface{ SetName(name string) }); ok {
+			setter.SetName(channelName)
+		}
 		m.channels[channelName] = ch
 		m.publishChannelEvent(
 			runtimeevents.KindChannelLifecycleInitialized,
