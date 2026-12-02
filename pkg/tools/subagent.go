@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"sync"
 	"time"
-
-	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
 // SubTurnSpawner is an interface for spawning sub-turns.
