@@ -341,11 +341,7 @@ func registerSharedTools(
 			registryMgr := skills.NewRegistryManagerFromToolsConfig(cfg.Tools.Skills)
 
 			if find_skills_enable {
-				searchCache := skills.NewSearchCache(
-					cfg.Tools.Skills.SearchCache.MaxSize,
-					time.Duration(cfg.Tools.Skills.SearchCache.TTLSeconds)*time.Second,
-				)
-				agent.Tools.Register(integrationtools.NewFindSkillsTool(registryMgr, searchCache))
+				agent.Tools.Register(integrationtools.NewFindSkillsTool(registryMgr))
 			}
 
 			if install_skills_enable {
