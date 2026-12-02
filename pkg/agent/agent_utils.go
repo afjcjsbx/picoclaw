@@ -206,12 +206,7 @@ func cloneEventArguments(args map[string]any) map[string]any {
 	if len(args) == 0 {
 		return nil
 	}
-
-	cloned := make(map[string]any, len(args))
-	for k, v := range args {
-		cloned[k] = v
-	}
-	return cloned
+	return maps.Clone(args)
 }
 
 func hookDeniedToolContent(prefix, reason string) string {
@@ -491,9 +486,10 @@ func tokenUsageFromProviders(usage *providers.UsageInfo) *bus.TokenUsage {
 }
 
 func shallowCloneLLMOptions(opts map[string]any) map[string]any {
-	clone := make(map[string]any, len(opts))
-	maps.Copy(clone, opts)
-	return clone
+	if opts == nil {
+		return map[string]any{}
+	}
+	return maps.Clone(opts)
 }
 
 func hasMediaRefs(messages []providers.Message) bool {

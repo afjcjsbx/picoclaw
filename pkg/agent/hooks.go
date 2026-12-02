@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
 	"sort"
 	"sync"
@@ -1007,15 +1008,10 @@ func cloneLLMResponse(resp *providers.LLMResponse) *providers.LLMResponse {
 }
 
 func cloneStringAnyMap(src map[string]any) map[string]any {
-	if len(src) == 0 {
+	if src == nil {
 		return map[string]any{}
 	}
-
-	cloned := make(map[string]any, len(src))
-	for k, v := range src {
-		cloned[k] = v
-	}
-	return cloned
+	return maps.Clone(src)
 }
 
 func cloneToolResult(result *tools.ToolResult) *tools.ToolResult {

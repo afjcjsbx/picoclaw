@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -314,12 +316,7 @@ func (b *evolutionBridge) scheduledColdPathWorkspaces() []string {
 	}
 	b.scheduledMu.Lock()
 	defer b.scheduledMu.Unlock()
-	out := make([]string, 0, len(b.scheduledWorkspaces))
-	for workspace := range b.scheduledWorkspaces {
-		out = append(out, workspace)
-	}
-	sort.Strings(out)
-	return out
+	return slices.Sorted(maps.Keys(b.scheduledWorkspaces))
 }
 
 func registryWorkspaces(registry *AgentRegistry) []string {
