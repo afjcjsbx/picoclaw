@@ -181,6 +181,7 @@ func (pc *picoConn) close() {
 // It serves as the reference implementation for all optional capability interfaces.
 type PicoChannel struct {
 	*channels.BaseChannel
+	channels.ToolFeedbackTracker
 	bc                 *config.Channel
 	config             *config.PicoSettings
 	workspace          string
@@ -190,7 +191,6 @@ type PicoChannel struct {
 	connsMu            sync.RWMutex
 	ctx                context.Context
 	cancel             context.CancelFunc
-	progress           *channels.ToolFeedbackAnimator
 	deleteMessageFn    func(context.Context, string, string) error
 	// typingStartedAt tracks active turns per session so a refreshed Web UI can
 	// restore the "Working for…" indicator instead of losing it.
@@ -239,8 +239,11 @@ func NewPicoChannel(
 		sessionConnections: make(map[string]map[string]*picoConn),
 		typingStartedAt:    make(map[string]int64),
 	}
-	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
 	ch.deleteMessageFn = ch.DeleteMessage
+	ch.ToolFeedbackTracker = channels.NewToolFeedbackTracker(
+		channels.NewToolFeedbackAnimator(ch.EditMessage),
+		nil, // dismiss path is handled by the per-channel DismissToolFeedbackMessage override
+	)
 	return ch, nil
 }
 
@@ -363,8 +366,8 @@ func (c *PicoChannel) Stop(ctx context.Context) error {
 	if c.cancel != nil {
 		c.cancel()
 	}
-	if c.progress != nil {
-		c.progress.StopAll()
+	if c.Progress != nil {
+		c.Progress.StopAll()
 	}
 
 	logger.InfoC("pico", "Pico Protocol channel stopped")
@@ -401,7 +404,7 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 	isToolResult := outboundMessageIsToolResult(msg)
 	isApproval := outboundMessageIsApproval(msg)
 	if isToolFeedback {
-		if msgID, handled, err := c.progress.Update(ctx, msg.ChatID, msg.Content); handled {
+		if msgID, handled, err := c.Progress.Update(ctx, msg.ChatID, msg.Content); handled {
 			if err != nil {
 				return nil, err
 			}
@@ -499,35 +502,13 @@ func (c *PicoChannel) DeleteMessage(ctx context.Context, chatID string, messageI
 }
 
 func (c *PicoChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
-	if c.progress == nil {
-		return "", false
-	}
-	return c.progress.Current(chatID)
+	return c.CurrentToolFeedbackMessage(chatID)
 }
 
-func (c *PicoChannel) takeToolFeedbackMessage(chatID string) (string, string, bool) {
-	if c.progress == nil {
-		return "", "", false
-	}
-	return c.progress.Take(chatID)
-}
-
-func (c *PicoChannel) RecordToolFeedbackMessage(chatID, messageID, content string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Record(chatID, messageID, content)
-}
-
-func (c *PicoChannel) ClearToolFeedbackMessage(chatID string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Clear(chatID)
-}
-
+// DismissToolFeedbackMessage overrides the promoted ToolFeedbackTracker method
+// to use the pico-specific deleteMessageFn which supports test injection.
 func (c *PicoChannel) DismissToolFeedbackMessage(ctx context.Context, chatID string) {
-	msgID, ok := c.currentToolFeedbackMessage(chatID)
+	msgID, ok := c.CurrentToolFeedbackMessage(chatID)
 	if !ok {
 		return
 	}
@@ -554,7 +535,7 @@ func (c *PicoChannel) finalizeTrackedToolFeedbackMessage(
 	payload map[string]any,
 	contextUsage *bus.ContextUsage,
 ) ([]string, bool) {
-	msgID, baseContent, ok := c.takeToolFeedbackMessage(chatID)
+	msgID, baseContent, ok := c.TakeToolFeedbackMessage(chatID)
 	if !ok || editFn == nil {
 		return nil, false
 	}
