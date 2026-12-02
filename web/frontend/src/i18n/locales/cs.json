@@ -1047,11 +1047,7 @@
         "retry": "Zkusit znovu",
         "load_error": "Načtení dat o spotřebě selhalo.",
         "empty": "Zatím nejsou zaznamenána žádná data o spotřebě tokenů.",
-        "range_7": "7 dní",
-        "range_30": "30 dní",
-        "range_90": "90 dní",
         "section_alltime": "Celkové součty",
-        "section_period": "Posledních {{days}} dní",
         "section_models": "Podle modelu",
         "section_sessions": "Sezení",
         "history_since": "Historie se zaznamenává od {{date}}; dřívější spotřeba je zahrnuta pouze v celkových součtech.",
@@ -1061,7 +1057,9 @@
           "input": "Vstup",
           "output": "Výstup",
           "cost": "Náklady",
-          "llm_calls": "Volání LLM"
+          "llm_calls": "Volání LLM",
+          "tracked_since": "Sledováno od",
+          "models_used": "Použité modely"
         },
         "categories": {
           "title": "Kategorie tokenů",
@@ -1085,7 +1083,20 @@
           "show_less": "Zobrazit méně"
         },
         "chart": {
-          "aria_label": "Denní spotřeba tokenů za posledních {{days}} dní"
+          "title": "Spotřeba tokenů podle modelu",
+          "daily": "Denně",
+          "weekly": "Týdně",
+          "monthly": "Měsíčně",
+          "total": "Celkem",
+          "other": "Ostatní",
+          "empty": "V tomto období žádná spotřeba tokenů."
+        },
+        "section_history": "Spotřeba v čase",
+        "ranking": {
+          "daily": "Nejpoužívanější modely, posledních 30 dní",
+          "weekly": "Nejpoužívanější modely, posledních 12 týdnů",
+          "monthly": "Nejpoužívanější modely, posledních 12 měsíců",
+          "tokens": "tokenů"
         }
       },
       "mcp": {

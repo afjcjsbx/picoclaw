@@ -904,11 +904,7 @@
         "retry": "重试",
         "load_error": "加载用量数据失败。",
         "empty": "暂无 Token 用量记录。",
-        "range_7": "7 天",
-        "range_30": "30 天",
-        "range_90": "90 天",
         "section_alltime": "全时段统计",
-        "section_period": "近 {{days}} 天",
         "section_models": "按模型",
         "section_sessions": "会话",
         "history_since": "历史记录从 {{date}} 起开始计入，之前的用量仅包含在全时段统计中。",
@@ -918,7 +914,9 @@
           "input": "输入",
           "output": "输出",
           "cost": "费用",
-          "llm_calls": "模型调用次数"
+          "llm_calls": "模型调用次数",
+          "tracked_since": "记录起始",
+          "models_used": "使用的模型"
         },
         "categories": {
           "title": "Token 分类",
@@ -942,7 +940,20 @@
           "show_less": "收起"
         },
         "chart": {
-          "aria_label": "近 {{days}} 天的每日 Token 用量图表"
+          "title": "各模型 Token 用量",
+          "daily": "按日",
+          "weekly": "按周",
+          "monthly": "按月",
+          "total": "合计",
+          "other": "其他",
+          "empty": "此期间没有 Token 用量。"
+        },
+        "section_history": "用量趋势",
+        "ranking": {
+          "daily": "近 30 天热门模型",
+          "weekly": "近 12 周热门模型",
+          "monthly": "近 12 个月热门模型",
+          "tokens": "Token"
         }
       },
       "mcp": {

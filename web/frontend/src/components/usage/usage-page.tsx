@@ -1,17 +1,24 @@
-import { IconChartBar, IconDatabase, IconRefresh } from "@tabler/icons-react"
+import {
+  IconCalendar,
+  IconChartBar,
+  IconCoin,
+  IconCpu,
+  IconRefresh,
+} from "@tabler/icons-react"
 import { useQuery } from "@tanstack/react-query"
 import { type ComponentType, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import type { DailyRow, ModelTotals, SessionRow, Totals } from "@/api/usage"
+import type { ModelTotals, SessionRow, Totals } from "@/api/usage"
 import { getUsage } from "@/api/usage"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
+import { ModelUsage } from "@/components/usage/model-usage"
 import {
+  HISTORY_DAYS,
   compactTokens,
-  fillDays,
   fmtInt,
   formatCost,
   sharePercent,
@@ -27,8 +34,6 @@ const CAT_COLORS = {
   answer: "var(--chart-1)",
   reasoning: "var(--chart-5)",
 } as const
-
-const CHART_H = 128
 
 // ─── small helpers ────────────────────────────────────────────────────────────
 
@@ -55,41 +60,6 @@ function StatCard({
         </div>
       </CardContent>
     </Card>
-  )
-}
-
-function RangeSelector({
-  value,
-  onChange,
-}: {
-  value: number
-  onChange: (days: number) => void
-}) {
-  const { t } = useTranslation()
-  const options = [
-    { days: 7, label: t("pages.agent.usage.range_7") },
-    { days: 30, label: t("pages.agent.usage.range_30") },
-    { days: 90, label: t("pages.agent.usage.range_90") },
-  ]
-  return (
-    <div className="border-border flex shrink-0 overflow-hidden rounded-lg border">
-      {options.map(({ days, label }) => (
-        <button
-          key={days}
-          type="button"
-          onClick={() => onChange(days)}
-          className={cn(
-            "px-3 py-1.5 text-sm transition-colors",
-            days !== options[0].days && "border-border border-l",
-            value === days
-              ? "bg-primary text-primary-foreground font-medium"
-              : "text-muted-foreground hover:bg-accent hover:text-foreground",
-          )}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
   )
 }
 
@@ -210,99 +180,6 @@ function TokenCategoriesCard({ totals }: { totals: Totals }) {
   )
 }
 
-// ─── daily bar chart ──────────────────────────────────────────────────────────
-
-function DailyChart({
-  days,
-  filledDays,
-}: {
-  days: number
-  filledDays: DailyRow[]
-}) {
-  const { t } = useTranslation()
-  const maxTotal = Math.max(...filledDays.map((d) => d.total_tokens ?? 0), 1)
-
-  return (
-    <div
-      role="img"
-      aria-label={t("pages.agent.usage.chart.aria_label", { days })}
-    >
-      <div
-        className="flex items-end gap-[1px] overflow-hidden rounded"
-        style={{ height: CHART_H }}
-      >
-        {filledDays.map((day) => {
-          const cats = tokenCategories(day)
-          const total = day.total_tokens ?? 0
-          const barH = (total / maxTotal) * CHART_H
-
-          if (barH < 1) {
-            return (
-              <div
-                key={day.date}
-                className="bg-muted/30 min-w-0 flex-1"
-                style={{ height: 2 }}
-                title={`${day.date}: 0`}
-              />
-            )
-          }
-
-          const segs = [
-            { v: cats.reasoning, c: CAT_COLORS.reasoning },
-            { v: cats.answer, c: CAT_COLORS.answer },
-            { v: cats.cacheWrite, c: CAT_COLORS.cacheWrite },
-            { v: cats.cacheRead, c: CAT_COLORS.cacheRead },
-            { v: cats.freshInput, c: CAT_COLORS.freshInput },
-          ].filter((s) => s.v > 0)
-
-          const catSum =
-            cats.freshInput +
-            cats.cacheRead +
-            cats.cacheWrite +
-            cats.answer +
-            cats.reasoning
-
-          return (
-            <div
-              key={day.date}
-              className="flex min-w-0 flex-1 flex-col"
-              style={{ height: barH }}
-              title={`${day.date}: ${fmtInt(total)} tokens`}
-            >
-              {segs.map((seg) => (
-                <div
-                  key={seg.c}
-                  style={{
-                    flex: `${catSum > 0 ? seg.v : 1} 0 0`,
-                    backgroundColor: seg.c,
-                  }}
-                />
-              ))}
-            </div>
-          )
-        })}
-      </div>
-
-      {/* x-axis: first / last labels */}
-      {filledDays.length >= 2 && (
-        <div className="text-muted-foreground mt-1 flex justify-between text-[10px]">
-          <span>{filledDays[0]?.date}</span>
-          <span>{filledDays[filledDays.length - 1]?.date}</span>
-        </div>
-      )}
-
-      {/* accessible text summary */}
-      <p className="sr-only">
-        {t("pages.agent.usage.chart.aria_label", { days })}.{" "}
-        {filledDays
-          .filter((d) => (d.total_tokens ?? 0) > 0)
-          .map((d) => `${d.date}: ${fmtInt(d.total_tokens)} tokens`)
-          .join("; ")}
-      </p>
-    </div>
-  )
-}
-
 // ─── generic data table ───────────────────────────────────────────────────────
 
 function UsageTable({
@@ -396,8 +273,8 @@ function UsageTable({
 function LoadingState() {
   return (
     <div className="space-y-4">
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-        {Array.from({ length: 5 }).map((_, i) => (
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, i) => (
           <Card key={i} className="shadow-none">
             <CardContent className="py-4">
               <Skeleton className="mb-2 h-4 w-24" />
@@ -418,25 +295,27 @@ function LoadingState() {
 // ─── main page ────────────────────────────────────────────────────────────────
 
 export function UsagePage() {
-  const { t } = useTranslation()
-  const [days, setDays] = useState(30)
+  const { t, i18n } = useTranslation()
   const [showAllSessions, setShowAllSessions] = useState(false)
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
-    queryKey: ["usage", days],
-    queryFn: () => getUsage(days),
+    queryKey: ["usage"],
+    queryFn: () => getUsage(HISTORY_DAYS),
     staleTime: 60_000,
   })
 
   const period = data?.period
-  const filledDays =
-    period && period.daily.length >= 0
-      ? fillDays(period.daily, period.since)
-      : []
-
   const sessions: SessionRow[] = data?.sessions ?? []
   const models: ModelTotals[] = data?.models ?? []
   const visibleSessions = showAllSessions ? sessions : sessions.slice(0, 20)
+  // Models by size over the whole history: it fixes the chart colors.
+  const colorOrder = period?.models.map((m) => m.model) ?? []
+  const trackedSince = period?.tracked_since
+    ? new Date(period.tracked_since).toLocaleDateString(i18n.language, {
+        month: "short",
+        year: "numeric",
+      })
+    : "—"
 
   // Determine if the tracked_since note should be shown
   let trackedSinceNote: string | null = null
@@ -452,7 +331,6 @@ export function UsagePage() {
   return (
     <div className="bg-background flex h-full flex-col">
       <PageHeader title={t("navigation.usage", "Usage")}>
-        <RangeSelector value={days} onChange={setDays} />
         <Button
           type="button"
           variant="outline"
@@ -524,47 +402,37 @@ export function UsagePage() {
                     <h2 className="text-muted-foreground mb-3 text-sm font-semibold tracking-wide uppercase">
                       {t("pages.agent.usage.section_alltime")}
                     </h2>
-                    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+                    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                       <StatCard
                         icon={IconChartBar}
                         label={t("pages.agent.usage.stats.total_tokens")}
                         value={compactTokens(data.totals.total_tokens ?? 0)}
                       />
                       <StatCard
-                        icon={IconDatabase}
-                        label={t("pages.agent.usage.stats.input")}
-                        value={compactTokens(data.totals.input_tokens ?? 0)}
-                      />
-                      <StatCard
-                        icon={IconChartBar}
-                        label={t("pages.agent.usage.stats.output")}
-                        value={compactTokens(data.totals.output_tokens ?? 0)}
-                      />
-                      <StatCard
-                        icon={IconChartBar}
+                        icon={IconCoin}
                         label={t("pages.agent.usage.stats.cost")}
                         value={formatCost(data.totals.cost_usd)}
                       />
                       <StatCard
-                        icon={IconChartBar}
-                        label={t("pages.agent.usage.stats.llm_calls")}
-                        value={fmtInt(data.totals.requests)}
+                        icon={IconCalendar}
+                        label={t("pages.agent.usage.stats.tracked_since")}
+                        value={trackedSince}
+                      />
+                      <StatCard
+                        icon={IconCpu}
+                        label={t("pages.agent.usage.stats.models_used")}
+                        value={models.length}
                       />
                     </div>
                   </section>
 
-                  {/* token categories card */}
-                  <TokenCategoriesCard totals={data.totals} />
-
-                  {/* period section */}
+                  {/* usage over time, per model */}
                   {period && (
                     <section
-                      aria-label={t("pages.agent.usage.section_period", {
-                        days,
-                      })}
+                      aria-label={t("pages.agent.usage.section_history")}
                     >
                       <h2 className="text-muted-foreground mb-3 text-sm font-semibold tracking-wide uppercase">
-                        {t("pages.agent.usage.section_period", { days })}
+                        {t("pages.agent.usage.section_history")}
                       </h2>
 
                       {trackedSinceNote && (
@@ -573,66 +441,12 @@ export function UsagePage() {
                         </p>
                       )}
 
-                      {filledDays.length > 0 && (
-                        <Card className="shadow-none">
-                          <CardContent className="space-y-4 py-5">
-                            <DailyChart days={days} filledDays={filledDays} />
-
-                            {/* period totals inline */}
-                            <div className="border-border/50 grid grid-cols-2 gap-x-6 gap-y-1 border-t pt-4 text-sm sm:grid-cols-4">
-                              <div>
-                                <span className="text-muted-foreground text-xs">
-                                  {t("pages.agent.usage.stats.total_tokens")}
-                                </span>
-                                <p className="font-medium tabular-nums">
-                                  {compactTokens(
-                                    period.totals.total_tokens ?? 0,
-                                  )}
-                                </p>
-                              </div>
-                              <div>
-                                <span className="text-muted-foreground text-xs">
-                                  {t("pages.agent.usage.stats.input")}
-                                </span>
-                                <p className="font-medium tabular-nums">
-                                  {compactTokens(
-                                    period.totals.input_tokens ?? 0,
-                                  )}
-                                </p>
-                              </div>
-                              <div>
-                                <span className="text-muted-foreground text-xs">
-                                  {t("pages.agent.usage.stats.output")}
-                                </span>
-                                <p className="font-medium tabular-nums">
-                                  {compactTokens(
-                                    period.totals.output_tokens ?? 0,
-                                  )}
-                                </p>
-                              </div>
-                              <div>
-                                <span className="text-muted-foreground text-xs">
-                                  {t("pages.agent.usage.stats.cost")}
-                                </span>
-                                <p className="font-medium tabular-nums">
-                                  {formatCost(period.totals.cost_usd)}
-                                </p>
-                              </div>
-                            </div>
-                          </CardContent>
-                        </Card>
-                      )}
-
-                      {/* period per-model table */}
-                      {period.models.length > 0 && (
-                        <Card className="mt-4 shadow-none">
-                          <CardContent className="py-5">
-                            <UsageTable rows={period.models} showModel />
-                          </CardContent>
-                        </Card>
-                      )}
+                      <ModelUsage daily={period.daily} order={colorOrder} />
                     </section>
                   )}
+
+                  {/* token categories card */}
+                  <TokenCategoriesCard totals={data.totals} />
 
                   {/* all-time by model */}
                   {models.length > 0 && (

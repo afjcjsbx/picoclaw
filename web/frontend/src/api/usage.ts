@@ -24,6 +24,8 @@ export interface SessionRow {
 
 export interface DailyRow extends Totals {
   date: string
+  /** The day split by model, largest first. */
+  models?: ModelTotals[]
 }
 
 export interface UsagePeriod {
