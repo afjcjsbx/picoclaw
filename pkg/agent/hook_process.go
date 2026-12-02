@@ -510,25 +510,6 @@ func (ph *ProcessHook) removePending(id uint64) {
 	}
 }
 
-func (al *AgentLoop) MountProcessHook(ctx context.Context, name string, opts ProcessHookOptions) error {
-	if al == nil {
-		return fmt.Errorf("agent loop is nil")
-	}
-	processHook, err := NewProcessHook(ctx, name, opts)
-	if err != nil {
-		return err
-	}
-	if err := al.MountHook(HookRegistration{
-		Name:   name,
-		Source: HookSourceProcess,
-		Hook:   processHook,
-	}); err != nil {
-		_ = processHook.Close()
-		return err
-	}
-	return nil
-}
-
 func newProcessHookObserveKinds(kinds []string) map[string]struct{} {
 	if len(kinds) == 0 {
 		return nil

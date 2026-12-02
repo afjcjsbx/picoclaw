@@ -105,7 +105,8 @@ func newMidTurnAgentLoop(t *testing.T, provider providers.LLMProvider, toolSize 
 // `headroom` tokens above what the session currently costs.
 func setThresholdAbove(t *testing.T, agent *AgentInstance, sessionKey string, headroom int) {
 	t.Helper()
-	usage := computeContextUsage(agent, sessionKey)
+	hist, summ := readSessionContext(agent, sessionKey)
+	usage := contextUsageFromMessages(agent, hist, summ)
 	if usage == nil {
 		t.Fatal("expected context usage")
 	}

@@ -18,6 +18,33 @@ import (
 	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
+// dequeuePendingSubTurnResultsForTest is the local test-only copy of the
+// removed production method.
+func dequeuePendingSubTurnResultsForTest(al *AgentLoop, sessionKey string) []*tools.ToolResult {
+	tsInterface, ok := al.activeTurnStates.Load(sessionKey)
+	if !ok {
+		return nil
+	}
+	ts, ok := tsInterface.(*turnState)
+	if !ok {
+		return nil
+	}
+	var results []*tools.ToolResult
+	for {
+		select {
+		case result, ok := <-ts.pendingResults:
+			if !ok {
+				return results
+			}
+			if result != nil {
+				results = append(results, result)
+			}
+		default:
+			return results
+		}
+	}
+}
+
 // Test constants (use defaults from subturn.go)
 const (
 	testMaxConcurrentSubTurns = defaultMaxConcurrentSubTurns
@@ -369,7 +396,7 @@ func TestSubTurnResultChannelRegistration(t *testing.T) {
 	cfg := SubTurnConfig{Model: "gpt-4o-mini", Tools: []tools.Tool{}}
 
 	// Before spawn: channel should not be registered
-	if results := al.dequeuePendingSubTurnResults(parent.turnID); results != nil {
+	if results := dequeuePendingSubTurnResultsForTest(al, parent.turnID); results != nil {
 		t.Error("expected no channel before spawnSubTurn")
 	}
 
@@ -385,7 +412,7 @@ func TestDequeuePendingSubTurnResults(t *testing.T) {
 	sessionKey := "test-session-dequeue"
 
 	// Empty (no turnState registered) returns nil
-	if results := al.dequeuePendingSubTurnResults(sessionKey); len(results) != 0 {
+	if results := dequeuePendingSubTurnResultsForTest(al, sessionKey); len(results) != 0 {
 		t.Errorf("expected empty results, got %d", len(results))
 	}
 
@@ -405,7 +432,7 @@ func TestDequeuePendingSubTurnResults(t *testing.T) {
 	ts.pendingResults <- &tools.ToolResult{ForLLM: "result-2"}
 	ts.pendingResults <- &tools.ToolResult{ForLLM: "result-3"}
 
-	results := al.dequeuePendingSubTurnResults(sessionKey)
+	results := dequeuePendingSubTurnResultsForTest(al, sessionKey)
 	if len(results) != 3 {
 		t.Errorf("expected 3 results, got %d", len(results))
 	}
@@ -414,13 +441,13 @@ func TestDequeuePendingSubTurnResults(t *testing.T) {
 	}
 
 	// Channel should be drained now
-	if results := al.dequeuePendingSubTurnResults(sessionKey); len(results) != 0 {
+	if results := dequeuePendingSubTurnResultsForTest(al, sessionKey); len(results) != 0 {
 		t.Errorf("expected empty after drain, got %d", len(results))
 	}
 
 	// After removing from activeTurnStates, returns nil
 	al.activeTurnStates.Delete(sessionKey)
-	if results := al.dequeuePendingSubTurnResults(sessionKey); results != nil {
+	if results := dequeuePendingSubTurnResultsForTest(al, sessionKey); results != nil {
 		t.Error("expected nil for unregistered session")
 	}
 }
@@ -979,14 +1006,14 @@ func TestFinalPollCapturesLateResults(t *testing.T) {
 	ts.pendingResults <- &tools.ToolResult{ForLLM: "result 2"}
 
 	// Dequeue should capture both results
-	results := al.dequeuePendingSubTurnResults(sessionKey)
+	results := dequeuePendingSubTurnResultsForTest(al, sessionKey)
 
 	if len(results) != 2 {
 		t.Errorf("expected 2 results, got %d", len(results))
 	}
 
 	// Verify channel is now empty
-	results = al.dequeuePendingSubTurnResults(sessionKey)
+	results = dequeuePendingSubTurnResultsForTest(al, sessionKey)
 	if len(results) != 0 {
 		t.Errorf("expected 0 results on second poll, got %d", len(results))
 	}
@@ -1247,53 +1274,14 @@ func TestInjectFollowUp(t *testing.T) {
 		Content: "Follow-up task",
 	}
 
-	err := al.InjectFollowUp(msg)
+	err := al.enqueueSteeringMessage("", "", msg)
 	if err != nil {
-		t.Fatalf("InjectFollowUp failed: %v", err)
+		t.Fatalf("enqueueSteeringMessage failed: %v", err)
 	}
 
 	// Verify message was enqueued
-	if al.steering.len() != 1 {
-		t.Errorf("Expected 1 message in queue, got %d", al.steering.len())
-	}
-}
-
-// TestAPIAliases verifies that API aliases work correctly
-func TestAPIAliases(t *testing.T) {
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				ModelName: "gpt-4o-mini",
-				Provider:  "mock",
-			},
-		},
-	}
-
-	al := NewAgentLoop(cfg, nil, &simpleMockProviderAPI{response: "ok"})
-
-	msg := providers.Message{
-		Role:    "user",
-		Content: "Test message",
-	}
-
-	// Test InterruptGraceful: requires active turn, so error is expected here
-	_ = al.InterruptGraceful(msg.Content)
-
-	// Test InjectSteering (enqueues a steering message)
-	err := al.InjectSteering(msg)
-	if err != nil {
-		t.Errorf("InjectSteering failed: %v", err)
-	}
-
-	// Also enqueue via Steer to verify second message
-	err = al.Steer(msg)
-	if err != nil {
-		t.Errorf("Steer failed: %v", err)
-	}
-
-	// Verify both messages were enqueued
-	if al.steering.len() != 2 {
-		t.Errorf("Expected 2 messages in queue, got %d", al.steering.len())
+	if al.steering.lenScope(manualSteeringScope) != 1 {
+		t.Errorf("Expected 1 message in queue, got %d", al.steering.lenScope(manualSteeringScope))
 	}
 }
 
@@ -1323,10 +1311,9 @@ func TestInterruptHard_Alias(t *testing.T) {
 	sessionKey := "test-session-interrupt"
 	al.activeTurnStates.Store(sessionKey, rootTS)
 
-	// Test InterruptHard (alias for HardAbort)
-	err := al.InterruptHard()
-	if err != nil {
-		t.Errorf("InterruptHard failed: %v", err)
+	// Test requestHardAbort (InterruptHard was removed)
+	if !rootTS.requestHardAbort() {
+		t.Errorf("requestHardAbort returned false")
 	}
 
 	// Verify turn was finished (removed from activeTurnStates)
