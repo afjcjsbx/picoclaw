@@ -151,7 +151,6 @@ func NewAgentInstance(
 				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
 				allowReadPaths,
 			)
-			readTool.SetMaxInlineResultChars(cfg.Tools.GetMaxInlineResultChars())
 			toolsRegistry.Register(readTool)
 		case config.ReadFileModeBytes:
 			toolsRegistry.Register(fstools.NewReadFileTool(
@@ -163,7 +162,6 @@ func NewAgentInstance(
 				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
 				allowReadPaths,
 			)
-			readTool.SetMaxInlineResultChars(cfg.Tools.GetMaxInlineResultChars())
 			toolsRegistry.Register(readTool)
 		}
 	}

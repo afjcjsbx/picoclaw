@@ -333,12 +333,11 @@ type ReadFileTool struct {
 }
 
 type ReadFileLinesTool struct {
-	fs                   fileSystem
-	workspace            string
-	maxSize              int64
-	maxLines             int
-	maxLineLength        int
-	maxInlineResultChars int
+	fs            fileSystem
+	workspace     string
+	maxSize       int64
+	maxLines      int
+	maxLineLength int
 }
 
 // ReadFileAutoTool is the default read_file implementation: it returns
@@ -421,15 +420,11 @@ func NewReadFileAutoTool(
 	}
 }
 
-// SetMaxInlineResultChars is retained for API compatibility; it no longer
-// affects output since the byte-offset page-size hint has been removed.
-func (t *ReadFileLinesTool) SetMaxInlineResultChars(maxChars int) {
-	t.maxInlineResultChars = maxChars
-}
+// SetMaxInlineResultChars is retained for API compatibility. The truncation
+// hint now uses a fixed page size capped by the read budget.
+func (t *ReadFileLinesTool) SetMaxInlineResultChars(_ int) {}
 
-func (t *ReadFileAutoTool) SetMaxInlineResultChars(maxChars int) {
-	t.lines.SetMaxInlineResultChars(maxChars)
-}
+func (t *ReadFileAutoTool) SetMaxInlineResultChars(_ int) {}
 
 func (t *ReadFileTool) Name() string {
 	return "read_file"
@@ -789,12 +784,18 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 		prefix := strconv.AppendInt(prefixBuf[:0], lineIndex, 10)
 		prefix = append(prefix, '|')
 
-		// Check byte budget for at least the prefix.
-		if outputBytesRead+int64(len(prefix)) > t.maxSize {
+		lineStartOffset := firstLineByteOffset + fileBytesRead
+		remaining := t.maxSize - outputBytesRead - int64(len(prefix))
+		if remaining <= 0 {
+			// No room for even one content byte. Point raw byte mode at the
+			// current line instead of emitting a bare line-number prefix.
+			if linesRead == 0 {
+				budgetCutLine = lineIndex
+				budgetCutOffset = lineStartOffset
+			}
 			break
 		}
 
-		lineStartOffset := firstLineByteOffset + fileBytesRead
 		line, complete, isEOF, consumed, lineErr := readLinePrefix(reader, readCap)
 		if lineErr != nil {
 			return ErrorResult(fmt.Sprintf("failed to read file content: %v", lineErr))
@@ -823,13 +824,13 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 			}
 		}
 
-		// Fit the display line inside the remaining byte budget.
-		remaining := t.maxSize - outputBytesRead - int64(len(prefix))
+		// Fit the display line inside the remaining byte budget. Cut on a rune
+		// boundary so the model never receives invalid UTF-8.
 		if int64(len(displayLine)) > remaining {
-			if remaining < int64(rawShown) {
-				rawShown = int(remaining)
+			displayLine = truncateToByteBudget(displayLine, remaining)
+			if int64(rawShown) > remaining {
+				rawShown = len(displayLine)
 			}
-			displayLine = displayLine[:remaining]
 			budgetCutLine = lineIndex
 			budgetCutOffset = lineStartOffset + int64(rawShown)
 		} else if lineCutByLimit && truncatedLineNumber == 0 {
@@ -861,7 +862,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 		}
 	}
 
-	if linesRead == 0 && content.Len() == 0 {
+	if linesRead == 0 && content.Len() == 0 && budgetCutLine == 0 {
 		if totalSize == 0 || (totalSize < 0 && startLine == 1) {
 			return NewToolResult("[file is empty (0 bytes); do not retry]")
 		}
@@ -1034,6 +1035,23 @@ func isBinaryReadFileData(data []byte) bool {
 	}
 
 	return float64(controlChars)/float64(len(sample)) > 0.1
+}
+
+// truncateToByteBudget returns the longest prefix of s that fits in maxBytes
+// without splitting a UTF-8 rune.
+func truncateToByteBudget(s string, maxBytes int64) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if int64(len(s)) <= maxBytes {
+		return s
+	}
+
+	end := int(maxBytes)
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }
 
 // readLinePrefix reads at most maxBytes from the start of the next line and
