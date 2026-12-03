@@ -237,6 +237,36 @@ func selfProtectionHardlinePatterns() []*regexp.Regexp {
 	return patterns
 }
 
+// compileCommandRules compiles the unified allow/deny list. Patterns are
+// anchored to the whole command, like custom allow patterns.
+func compileCommandRules(
+	rules []config.ExecCommandRule,
+) (allow, deny []*regexp.Regexp, err error) {
+	for _, rule := range rules {
+		pattern := strings.TrimSpace(rule.Pattern)
+		if pattern == "" {
+			return nil, nil, fmt.Errorf("command rule pattern must not be empty")
+		}
+		re, compileErr := compileFullMatchPattern(pattern)
+		if compileErr != nil {
+			return nil, nil, fmt.Errorf(
+				"invalid command rule pattern %q: %w", rule.Pattern, compileErr,
+			)
+		}
+		switch strings.ToLower(strings.TrimSpace(rule.Action)) {
+		case "allow":
+			allow = append(allow, re)
+		case "deny":
+			deny = append(deny, re)
+		default:
+			return nil, nil, fmt.Errorf(
+				"command rule action for %q must be allow or deny", rule.Pattern,
+			)
+		}
+	}
+	return allow, deny, nil
+}
+
 // compilePatterns compiles each pattern, naming the failing one in the error.
 func compilePatterns(
 	patterns []string,

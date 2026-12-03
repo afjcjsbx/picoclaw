@@ -172,12 +172,15 @@ Exec 工具用于执行 shell 命令。
 | 配置项                 | 类型  | 默认值 | 描述                           |
 |------------------------|-------|--------|--------------------------------|
 | `enabled`              | bool  | true   | 启用 exec 工具                 |
-| `enable_deny_patterns` | bool  | true   | 启用内置 shell 结构拦截（命令替换、管道到 shell、shell heredoc）和 AST 风险分类器 |
-| `unknown_command_policy` | string | "ask" | 分类器无法解析命令时的处理方式：`ask`（默认）请求用户批准，`allow` 直接运行，`block` 直接拒绝 |
+| `enable_deny_patterns` | bool  | true   | **已弃用。** 同时控制默认 shell 结构拦截和 AST 风险分类器；未设置下列专用开关时仍生效 |
+| `default_deny_enabled` | bool  | true   | 启用内置 shell 结构拦截（命令替换、管道到 shell、shell heredoc）；设置后覆盖 `enable_deny_patterns` |
+| `risk_classifier_enabled` | bool  | true   | 启用 AST 风险分类器；设置后覆盖 `enable_deny_patterns` |
+| `unknown_command_policy` | string | "ask" | 分类器无法解析命令时的处理方式：`ask`（默认）、`allow`、`block`；`command_rules` 的 allow 规则会绕过此审批 |
 | `approval_timeout_seconds` | int | 300 | 未知命令批准请求等待用户回复的秒数，超时后命令被拒绝 |
-| `custom_deny_patterns` | array | []     | 自定义拒绝模式（正则表达式），始终生效 |
-| `custom_allow_patterns` | array | []     | 整条命令匹配，仅豁免默认拒绝规则；自动锚定 |
-| `risk_overrides` | array | []     | 通过配置扩展命令风险表（仅 JSON）。每项包含 `pattern`（正则，自动锚定）和 `level`（风险级别，或 `allow` 始终批准、`block` 始终拒绝）；`block` 优先于 `allow` |
+| `custom_deny_patterns` | array | []     | **已弃用。** 请改用 `command_rules` 的 `action: "deny"`；始终生效 |
+| `custom_allow_patterns` | array | []     | **已弃用。** 请改用 `command_rules` 的 `action: "allow"`；整条命令匹配，仅豁免默认拒绝规则 |
+| `command_rules` | array | []     | 统一的允许/拒绝列表（仅 JSON）。每项包含 `pattern`（正则，自动锚定）和 `action`（`allow` 或 `deny`）；`deny` 优先于 `allow` |
+| `risk_overrides` | array | []     | 通过配置扩展命令风险表（仅 JSON）。每项包含 `pattern`（正则，自动锚定）和 `level`（风险级别，或 `allow`/`block`） |
 
 ### 禁用 Exec 工具
 
@@ -207,7 +210,8 @@ PICOCLAW_TOOLS_EXEC_ENABLED=false
 - **`unknown_command_policy`**：`ask`（默认）会向发起命令的用户发送带令牌的批准请求；超时、渠道不可用或自动化发送者（cron、heartbeat）都会拒绝。`allow` 恢复无审批运行，`block` 直接拒绝未知命令
 - **`custom_deny_patterns`**：添加自定义拒绝正则模式；即使关闭内置拦截也始终生效，且不会被自定义允许规则豁免
 - **`custom_allow_patterns`**：整条命令匹配，仅豁免默认 shell 结构拦截规则；不会豁免风险分类器
-- **`risk_overrides`**：为命令或命令模式固定风险策略。`allow` 视为已知低风险，绕过 `risk_threshold` 与未知命令审批；`block` 无论阈值一律拒绝；风险级别则替换内置评级。多条匹配时 `block` > `allow` > 级别
+- **`command_rules`**：统一的允许/拒绝列表。`allow` 豁免默认拦截、风险分类器与未知命令审批；`deny` 始终拒绝且优先于 `allow`
+- **`risk_overrides`**：为命令或命令模式固定风险策略。`allow` 视为已知低风险；`block` 一律拒绝；风险级别则替换内置评级
 
 ### 始终生效的硬性底线规则
 
