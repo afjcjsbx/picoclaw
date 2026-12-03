@@ -446,12 +446,6 @@ func artifactSpillWarning(
 }
 
 const (
-	// largeResultSafeReadPageBytes is the page size suggested for reading an
-	// artifact back. It stays well below the default 16 KiB budget and gives the
-	// metadata header room even on smaller model-aware budgets.
-	largeResultSafeReadPageBytes = 8 * 1024
-	// largeResultGuidanceMinPageBytes is the smallest useful page suggestion.
-	largeResultGuidanceMinPageBytes = 1024
 	// largeResultSearchSuggestBytes is where reading every page becomes
 	// expensive enough that search/exec is the better recovery path.
 	largeResultSearchSuggestBytes = 256 * 1024
@@ -459,16 +453,7 @@ const (
 
 // artifactSafePageBytes returns a read page that stays inline under readBudgetRunes.
 func artifactSafePageBytes(readBudgetRunes int) int {
-	page := largeResultSafeReadPageBytes
-	if readBudgetRunes > 0 {
-		if safe := readBudgetRunes - largeResultGuidanceMinPageBytes; safe < page {
-			page = safe
-		}
-	}
-	if page < largeResultGuidanceMinPageBytes {
-		page = largeResultGuidanceMinPageBytes
-	}
-	return page
+	return int(toolshared.ReadPageBytes(readBudgetRunes, toolshared.DefaultReadPageBytes))
 }
 
 // artifactPaging says how the model can page a spill artifact with the read

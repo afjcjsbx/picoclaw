@@ -43,7 +43,7 @@ const (
 	// cut by max_line_length or the output budget. It stays below the default
 	// max_inline_result_chars budget, so the follow-up read does not spill to
 	// an artifact that would hide the middle of the line.
-	lineContinuationPageSize = 8 * 1024
+	lineContinuationPageSize = toolshared.DefaultReadPageBytes
 )
 
 func ValidatePathWithAllowPaths(
@@ -428,14 +428,6 @@ func NewReadFileAutoTool(
 	}
 }
 
-// readFilePageHeaderReserveBytes leaves room for the metadata header and
-// continuation hint the read tools prepend to the page. The page content itself
-// is counted in bytes, so a byte budget at or below the inline rune budget keeps
-// the formatted result inline (runes <= bytes) once the reserve is removed. A
-// small budget reserves at most a quarter of itself, so it still leaves a page
-// that carries content.
-const readFilePageHeaderReserveBytes = 512
-
 // SetMaxInlineResultChars sets the inline budget that caps one read page when
 // the call carries no per-turn budget of its own. read_file is not spilled by
 // the generic large-result layer: reading a spill artifact with read_file must
@@ -485,15 +477,7 @@ func readPageBudget(ctx context.Context, maxSize int64, staticLimit int) int64 {
 }
 
 func clampReadPageBudget(maxSize int64, inlineRunes int) int64 {
-	if inlineRunes <= 0 {
-		return maxSize
-	}
-	reserve := min(int64(readFilePageHeaderReserveBytes), int64(inlineRunes)/4)
-	page := max(int64(inlineRunes)-reserve, 1)
-	if page < maxSize {
-		return page
-	}
-	return maxSize
+	return toolshared.ReadPageBytes(inlineRunes, maxSize)
 }
 
 func (t *ReadFileTool) Name() string {

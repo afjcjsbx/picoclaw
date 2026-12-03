@@ -181,13 +181,15 @@ func TestSpillGuidanceIncludesOffsetsAndSafePage(t *testing.T) {
 	result := SilentResult(payload)
 	reg.SpillLargeResultWithLimit(result, "exec", 4096)
 
+	page := artifactSafePageBytes(4096)
+	tailStart := 300*1024 - largeResultPreviewTailRunes
 	for _, want := range []string{
 		"HOW TO READ THE ARTIFACT",
-		"Use length=3072 or less",
-		"Next omitted bytes: read_file(offset=2048, length=3072)",
+		fmt.Sprintf("Use length=%d or less", page),
+		fmt.Sprintf("Next omitted bytes: read_file(offset=2048, length=%d)", page),
 		// The tail is already inline in the preview; the second range covers the
 		// last page of the omitted section, right before it.
-		"End of the omitted section: read_file(offset=303104, length=3072)",
+		fmt.Sprintf("End of the omitted section: read_file(offset=%d, length=%d)", tailStart-page, page),
 		"use search_files or exec (grep/sed)",
 		"do not read it end-to-end",
 	} {
@@ -209,8 +211,10 @@ func tail(s string, n int) string {
 
 // A small omitted section fits the first page: no second range is offered.
 func TestArtifactReadGuidanceOmitsEndRangeForSmallGap(t *testing.T) {
-	got := artifactReadGuidance(10_000, 2048, 8976, 4096, pagingBytes) // gap 6928 > page 3072
-	if !strings.Contains(got, "End of the omitted section: read_file(offset=5904, length=3072)") {
+	page := artifactSafePageBytes(4096)
+	got := artifactReadGuidance(10_000, 2048, 8976, 4096, pagingBytes) // gap 6928 > page
+	want := fmt.Sprintf("End of the omitted section: read_file(offset=%d, length=%d)", 8976-page, page)
+	if !strings.Contains(got, want) {
 		t.Fatalf("expected an end range for a gap larger than one page:\n%s", got)
 	}
 	got = artifactReadGuidance(5_000, 2048, 3976, 4096, pagingBytes) // gap 1928 <= page 3072

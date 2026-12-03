@@ -47,7 +47,30 @@ const (
 	// the model does not declare context_window. It preserves the historical
 	// 16 KiB cap instead of trusting the max_tokens*4 fallback.
 	unknownWindowResultBudgetRunes = 16 * 1024
+
+	// ReadPageHeaderReserveBytes leaves room for the metadata header and the
+	// continuation hint a read page carries.
+	ReadPageHeaderReserveBytes = 512
+	// DefaultReadPageBytes is the largest page a tool suggests when it points
+	// at a stored artifact, and the raw byte page used to continue a cut line.
+	DefaultReadPageBytes = 8 * 1024
 )
+
+// ReadPageBytes returns the byte page a tool can return inline under
+// budgetRunes once the page header is reserved. A non-positive budget means
+// spilling is disabled and returns maxBytes uncapped; a positive maxBytes caps
+// the result.
+func ReadPageBytes(budgetRunes int, maxBytes int64) int64 {
+	if budgetRunes <= 0 {
+		return maxBytes
+	}
+	reserve := min(int64(ReadPageHeaderReserveBytes), int64(budgetRunes)/4)
+	page := max(int64(budgetRunes)-reserve, 1)
+	if maxBytes > 0 && page > maxBytes {
+		return maxBytes
+	}
+	return page
+}
 
 // ResultBudgetRunes returns the effective per-tool-result inline budget in
 // runes. configured is tools.max_inline_result_chars and acts as an absolute
