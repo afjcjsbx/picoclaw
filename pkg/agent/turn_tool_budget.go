@@ -40,7 +40,7 @@ func (exec *turnExecution) setActiveToolBudget(
 		windowKnown,
 		cfg.Tools.GetMaxInlineResultChars(),
 	)
-	turn := toolshared.TurnBudgetRunes(contextWindow)
+	turn := toolshared.TurnBudgetRunes(contextWindow, windowKnown)
 	if inline <= 0 {
 		turn = 0
 	}

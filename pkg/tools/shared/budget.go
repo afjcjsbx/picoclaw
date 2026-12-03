@@ -64,28 +64,30 @@ func ResultBudgetRunes(contextWindow int, windowKnown bool, configured int) int 
 		return min(configured, unknownWindowResultBudgetRunes)
 	}
 
-	budget := contextWindow * 3 / 8
-	if budget < DefaultResultBudgetFloorRunes {
-		budget = DefaultResultBudgetFloorRunes
-	}
-	if budget > DefaultResultBudgetCeilingRunes {
-		budget = DefaultResultBudgetCeilingRunes
-	}
+	budget := clampBudgetRunes(
+		contextWindow*3/8, DefaultResultBudgetFloorRunes, DefaultResultBudgetCeilingRunes, contextWindow,
+	)
 	return min(budget, configured)
 }
 
 // TurnBudgetRunes returns the aggregate inline budget for all tool results in
-// one turn. A non-positive context window disables the aggregate check.
-func TurnBudgetRunes(contextWindow int) int {
-	if contextWindow <= 0 {
+// one turn. Like ResultBudgetRunes it only trusts a declared window: with none
+// (or a non-positive one) the aggregate check is disabled, because a window
+// guessed from max_tokens must not start reducing results that the per-result
+// cap used to leave inline.
+func TurnBudgetRunes(contextWindow int, windowKnown bool) int {
+	if contextWindow <= 0 || !windowKnown {
 		return 0
 	}
-	budget := contextWindow * 3 / 4
-	if budget < DefaultTurnBudgetFloorRunes {
-		budget = DefaultTurnBudgetFloorRunes
-	}
-	if budget > DefaultTurnBudgetCeilingRunes {
-		budget = DefaultTurnBudgetCeilingRunes
-	}
-	return budget
+	return clampBudgetRunes(
+		contextWindow*3/4, DefaultTurnBudgetFloorRunes, DefaultTurnBudgetCeilingRunes, contextWindow,
+	)
+}
+
+// clampBudgetRunes bounds a budget to [floor, ceiling]. The floor never exceeds
+// half of the window (2.5 runes per token), so a tiny window is not promised a
+// budget that is most of what it can hold.
+func clampBudgetRunes(budget, floor, ceiling, contextWindow int) int {
+	floor = min(floor, contextWindow*5/4)
+	return min(max(budget, floor), ceiling)
 }

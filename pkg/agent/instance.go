@@ -146,7 +146,7 @@ func NewAgentInstance(
 	maxInlineResultRunes := toolshared.ResultBudgetRunes(
 		contextWindow, contextWindowKnown, cfg.Tools.GetMaxInlineResultChars(),
 	)
-	toolTurnBudgetRunes := toolshared.TurnBudgetRunes(contextWindow)
+	toolTurnBudgetRunes := toolshared.TurnBudgetRunes(contextWindow, contextWindowKnown)
 	if maxInlineResultRunes <= 0 {
 		toolTurnBudgetRunes = 0
 	}

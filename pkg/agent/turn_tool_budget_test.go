@@ -28,7 +28,7 @@ func TestTurnExecutionSetActiveToolBudget(t *testing.T) {
 		t.Fatalf("active context = %d/%d, want 32000/4096", exec.contextWindow, exec.maxTokens)
 	}
 	wantInline := toolshared.ResultBudgetRunes(32_000, true, 64*1024)
-	wantTurn := toolshared.TurnBudgetRunes(32_000)
+	wantTurn := toolshared.TurnBudgetRunes(32_000, true)
 	if exec.toolResultBudgetRunes != wantInline || exec.toolTurnBudgetRunes != wantTurn {
 		t.Fatalf("active budgets = %d/%d, want %d/%d",
 			exec.toolResultBudgetRunes, exec.toolTurnBudgetRunes, wantInline, wantTurn)
@@ -55,5 +55,10 @@ func TestTurnExecutionSetActiveToolBudget(t *testing.T) {
 	exec.setActiveToolBudget(&config.ModelConfig{MaxTokens: 4096}, cfg, agent)
 	if exec.toolResultBudgetRunes != 16*1024 {
 		t.Fatalf("undeclared-window budget = %d, want 16384", exec.toolResultBudgetRunes)
+	}
+	// Nor does a window guessed from max_tokens drive the aggregate budget: with
+	// no declared window only the per-result cap applies, as before the feature.
+	if exec.toolTurnBudgetRunes != 0 {
+		t.Fatalf("undeclared-window turn budget = %d, want the aggregate check disabled", exec.toolTurnBudgetRunes)
 	}
 }

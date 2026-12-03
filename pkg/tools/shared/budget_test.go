@@ -42,6 +42,13 @@ func TestResultBudgetRunes(t *testing.T) {
 			configured:    64 * 1024,
 			want:          DefaultResultBudgetFloorRunes,
 		},
+		{
+			name:          "floor never exceeds half the window",
+			contextWindow: 2_000,
+			windowKnown:   true,
+			configured:    64 * 1024,
+			want:          2_500,
+		},
 		{name: "128k", contextWindow: 128_000, windowKnown: true, configured: 64 * 1024, want: 48_000},
 		{
 			name:          "200k hits ceiling",
@@ -77,18 +84,23 @@ func TestTurnBudgetRunes(t *testing.T) {
 	tests := []struct {
 		name          string
 		contextWindow int
+		windowKnown   bool
 		want          int
 	}{
-		{name: "missing window", contextWindow: 0, want: 0},
-		{name: "tiny window hits floor", contextWindow: 8_000, want: DefaultTurnBudgetFloorRunes},
-		{name: "32k", contextWindow: 32_000, want: 24_000},
-		{name: "128k", contextWindow: 128_000, want: 96_000},
-		{name: "200k hits ceiling", contextWindow: 200_000, want: DefaultTurnBudgetCeilingRunes},
+		{name: "missing window", contextWindow: 0, windowKnown: true, want: 0},
+		{name: "tiny window floor stays within half", contextWindow: 8_000, windowKnown: true, want: 10_000},
+		{name: "small window hits floor", contextWindow: 16_000, windowKnown: true, want: DefaultTurnBudgetFloorRunes},
+		{name: "32k", contextWindow: 32_000, windowKnown: true, want: 24_000},
+		{name: "128k", contextWindow: 128_000, windowKnown: true, want: 96_000},
+		{name: "200k hits ceiling", contextWindow: 200_000, windowKnown: true, want: DefaultTurnBudgetCeilingRunes},
+		// A window inferred from max_tokens is a guess: it must not start
+		// spilling results the per-result cap keeps inline.
+		{name: "undeclared window disables it", contextWindow: 131_072, windowKnown: false, want: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := TurnBudgetRunes(tt.contextWindow); got != tt.want {
-				t.Fatalf("TurnBudgetRunes(%d) = %d, want %d", tt.contextWindow, got, tt.want)
+			if got := TurnBudgetRunes(tt.contextWindow, tt.windowKnown); got != tt.want {
+				t.Fatalf("TurnBudgetRunes(%d, %v) = %d, want %d", tt.contextWindow, tt.windowKnown, got, tt.want)
 			}
 		})
 	}
