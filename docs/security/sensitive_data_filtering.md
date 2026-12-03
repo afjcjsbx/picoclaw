@@ -83,7 +83,7 @@ Tool call logs (registry, tool loop and agent execution pipeline) record only th
 
 ## Large tool-result artifacts
 
-Large tool results (over the effective tool-result budget, derived from the model's context window and capped by `tools.max_inline_result_chars`, default `65536`) are saved to the agent workspace under `<workspace>/.artifacts/tool/`, while a bounded head+tail preview and a pointer stay inline in the model context. `web_fetch` defaults `maxChars` to that same effective budget and may only lower it per call; a smaller preview still writes an artifact even when the page is under the threshold (capped at `2,000,000` characters), so the full page remains recoverable. See [Large tool results](../reference/tools_configuration.md#large-tool-results) for the full behavior.
+Large tool results (over the effective tool-result budget, derived from the model's context window and capped by `tools.max_inline_result_chars`, default `65536`) are saved to the agent workspace under `<workspace>/.artifacts/tool/`, while a bounded head+tail preview and a pointer stay inline in the model context. `web_fetch` defaults `maxChars` to that same effective budget and may only lower it per call; a smaller preview still writes an artifact even when the page is under the threshold (capped at `2,000,000` characters), so the full page remains recoverable. Exec streaming spills live under the exec tool's working directory `.artifacts/tool/` and fall back to `<tmp>/picoclaw-artifacts/tool`, and are also unfiltered. See [Large tool results](../reference/tools_configuration.md#large-tool-results) for the full behavior.
 
 The spill happens inside tool-result normalization, **before** `filter_sensitive_data` is applied. The filter runs later and only on the content that is injected into the model context, so the two surfaces diverge:
 
@@ -91,9 +91,9 @@ The spill happens inside tool-result normalization, **before** `filter_sensitive
 - **Artifact on disk**: **not filtered** — it contains the full tool output (verbatim, or the normalized pageable text for a recognized JSON envelope), including any secret that the filter would otherwise have replaced with `[FILTERED]`.
 - **Model access**: the artifact path is exposed to the model (a structured `[file:...]` tag plus an inline pointer). The model can read it with `read_file` or forward it with `send_file`; `send_file` delivers the raw file without filtering.
 
-This applies to every tool. It was already true for MCP large-text artifacts, but the behavior is now generalized to all tools (for example, a large `exec` result can persist raw credentials to the workspace even when filtering is enabled). The artifact directory is created with `0700` and files with `0600`, but permissions do not redact content.
+This applies to every tool. It was already true for MCP large-text artifacts, but the behavior is now generalized to all tools (for example, a large `exec` result can persist raw credentials to the workspace or the temp fallback directory even when filtering is enabled). The artifact directory is created with `0700` and files with `0600`, but permissions do not redact content.
 
-If your threat model requires that secrets never reach disk unfiltered, disable the spill (`max_inline_result_chars: 0`), avoid running commands that echo credentials, and treat `<workspace>/.artifacts/` as sensitive data. A future improvement would be to apply the filter (or an equivalent redaction) to the artifact text before it is written.
+If your threat model requires that secrets never reach disk unfiltered, disable the spill (`max_inline_result_chars: 0`), avoid running commands that echo credentials, and treat `<workspace>/.artifacts/` (and any exec spill directory) as sensitive data. A future improvement would be to apply the filter (or an equivalent redaction) to the artifact text before it is written.
 
 ---
 
