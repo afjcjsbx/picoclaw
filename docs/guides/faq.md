@@ -19,8 +19,8 @@ Use the one-line installer (Linux/macOS/PowerShell), download the binaries from 
 **macOS says the launcher cannot be opened — what do I do?**
 Approve it once in System Settings → Privacy & Security → **Open Anyway**; the [repository README](https://github.com/afjcjsbx/picoclaw#readme) walks through it with screenshots.
 
-**Can I switch from OpenClaw?**
-Yes: `picoclaw migrate` imports config and workspace files (`--dry-run` first). See the [CLI Reference](../reference/cli.md#migrate).
+**Can I switch from OpenClaw or Hermes?**
+Yes, but PicoClaw has no one-shot migration command. The supported path is a guided migration run by a coding agent with both repositories and your real config paths, so the mapping follows the current schemas instead of a stale converter. See [Migrating from OpenClaw, Hermes, or another agent](../migration/from-other-agents.md).
 
 ## Configuration
 

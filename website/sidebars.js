@@ -129,6 +129,7 @@ const sidebars = {
       d('design/provider-refactoring-tests', 'Provider Refactoring Tests'),
     ]),
     cat('Migration', 'migration/README', [
+      d('migration/from-other-agents', 'From OpenClaw, Hermes & others'),
       d('migration/from-sipeed-picoclaw', 'From sipeed/picoclaw'),
       d('migration/model-list-migration', 'providers → model_list'),
     ]),
