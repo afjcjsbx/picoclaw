@@ -95,3 +95,18 @@ func TestReadDedupExpires(t *testing.T) {
 		t.Fatalf("expired lookup = %v, want none", status)
 	}
 }
+
+func TestReadDedupStaysBlockedPastByteRange(t *testing.T) {
+	cache := newReadDedup()
+	key := "key"
+	cache.record(key)
+	for i := 1; i <= 600; i++ {
+		status, hits := cache.lookup(key)
+		if i >= readDedupBlockHits && status != readDedupBlock {
+			t.Fatalf("lookup %d = %v, want block", i, status)
+		}
+		if hits != i {
+			t.Fatalf("lookup %d reported %d hits", i, hits)
+		}
+	}
+}

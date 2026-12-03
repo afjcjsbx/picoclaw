@@ -34,7 +34,7 @@ const (
 )
 
 type readDedupEntry struct {
-	hits   uint8
+	hits   int
 	seenAt time.Time
 }
 
@@ -78,9 +78,9 @@ func (d *readDedup) lookup(key string) (readDedupStatus, int) {
 	entry.seenAt = now
 	d.entries[key] = entry
 	if entry.hits >= readDedupBlockHits {
-		return readDedupBlock, int(entry.hits)
+		return readDedupBlock, entry.hits
 	}
-	return readDedupStub, int(entry.hits)
+	return readDedupStub, entry.hits
 }
 
 // record stores a successful read. An existing entry is left alone so a
