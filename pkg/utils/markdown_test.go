@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -306,6 +307,16 @@ func TestHtmlToMarkdown(t *testing.T) {
 			expected: "See [¶](#notes)",
 		},
 		{
+			name:     "Drops Sphinx signature permalinks",
+			input:    `<dl><dt id="foo"><code>foo()</code><a class="headerlink" href="#foo" title="Link to this heading">¶</a></dt></dl>`,
+			expected: "`foo()`",
+		},
+		{
+			name:     "Drops empty fragment links outside headings",
+			input:    `<p>Before<a href="#unused"></a> after.</p>`,
+			expected: "Before after.",
+		},
+		{
 			name: "Drops TOC heading and fragment list",
 			input: `<div><h2>Contents</h2><ul>` +
 				`<li><a href="#alpha">Alpha</a></li>` +
@@ -342,6 +353,43 @@ func TestHtmlToMarkdown(t *testing.T) {
 				`<li><a href="https://example.com/c">C</a></li>` +
 				`</ul>`,
 			expected: "- [A](https://example.com/a)\n- [B](https://example.com/b)\n- [C](https://example.com/c)",
+		},
+		{
+			name: "Prefers semantic main over surrounding chrome",
+			input: `<body><nav><a href="/a">A</a><a href="/b">B</a></nav>` +
+				`<main><h1>Title</h1><p>Article body.</p></main>` +
+				`<aside><p>Related links</p></aside></body>`,
+			expected: "# Title\n\nArticle body.",
+		},
+		{
+			name: "Selects generic content container without semantic landmarks",
+			input: `<body><div class="links"><a href="/a">A</a><a href="/b">B</a><a href="/c">C</a></div>` +
+				`<div class="post"><h1>Title</h1><p>` +
+				strings.Repeat("This is the article body. ", 10) +
+				`</p></div><div class="more"><a href="/d">D</a><a href="/e">E</a><a href="/f">F</a></div></body>`,
+			expected: "# Title\n\n" + strings.TrimSpace(strings.Repeat("This is the article body. ", 10)),
+		},
+		{
+			name: "Keeps title outside a generic content container",
+			input: `<body><h1>Title</h1><div class="post"><p>` +
+				strings.Repeat("This is the article body. ", 10) +
+				`</p></div><nav><a href="/a">A</a><a href="/b">B</a></nav></body>`,
+			expected: "# Title\n\n" + strings.TrimSpace(strings.Repeat("This is the article body. ", 10)),
+		},
+		{
+			name: "Keeps sibling content sections",
+			input: `<body>` +
+				`<div class="part"><h2>First</h2><p>` + strings.Repeat("First section prose. ", 8) + `</p></div>` +
+				`<div class="part"><h2>Second</h2><p>` + strings.Repeat("Second section prose. ", 8) + `</p></div>` +
+				`</body>`,
+			expected: "## First\n\n" + strings.TrimSpace(strings.Repeat("First section prose. ", 8)) +
+				"\n\n## Second\n\n" + strings.TrimSpace(strings.Repeat("Second section prose. ", 8)),
+		},
+		{
+			name: "Treats role main as a semantic content root",
+			input: `<div role="main"><h1>Title</h1><p>Body</p></div>` +
+				`<nav><a href="/a">A</a><a href="/b">B</a></nav>`,
+			expected: "# Title\n\nBody",
 		},
 		{
 			name:     "Keeps external links in headings",
