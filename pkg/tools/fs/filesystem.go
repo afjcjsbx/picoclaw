@@ -329,14 +329,18 @@ func isWithinWorkspace(candidate, workspace string) bool {
 type ReadFileTool struct {
 	fs        fileSystem
 	workspace string
-	maxSize   int64
-	dedup     *readDedup
+	maxSize   int64 // max_read_file_size: the hard bound, never lowered by the inline budget
+	// inlineLimit is the static inline budget used when the call carries none;
+	// the agent's per-turn budget (from ctx) replaces it, up or down.
+	inlineLimit int
+	dedup       *readDedup
 }
 
 type ReadFileLinesTool struct {
 	fs            fileSystem
 	workspace     string
-	maxSize       int64
+	maxSize       int64 // max_read_file_size: the hard bound, never lowered by the inline budget
+	inlineLimit   int   // static inline budget used when the call carries none
 	maxLines      int
 	maxLineLength int
 	dedup         *readDedup
@@ -427,19 +431,23 @@ func NewReadFileAutoTool(
 // readFilePageHeaderReserveBytes leaves room for the metadata header and
 // continuation hint the read tools prepend to the page. The page content itself
 // is counted in bytes, so a byte budget at or below the inline rune budget keeps
-// the formatted result inline (runes <= bytes) once the reserve is removed.
+// the formatted result inline (runes <= bytes) once the reserve is removed. A
+// small budget reserves at most a quarter of itself, so it still leaves a page
+// that carries content.
 const readFilePageHeaderReserveBytes = 512
 
-// SetMaxInlineResultChars caps one read page so the read_file result stays
-// inline. read_file is not spilled by the generic large-result layer: reading a
-// spill artifact with read_file must never create another artifact. The tool's
-// own max_read_file_size remains the hard upper bound.
+// SetMaxInlineResultChars sets the inline budget that caps one read page when
+// the call carries no per-turn budget of its own. read_file is not spilled by
+// the generic large-result layer: reading a spill artifact with read_file must
+// never create another artifact. The tool's own max_read_file_size stays the
+// hard upper bound and is never lowered, so a turn served by a larger model
+// than the one the tool was built for gets larger pages again.
 func (t *ReadFileTool) SetMaxInlineResultChars(limit int) {
-	t.maxSize = clampReadPageBudget(t.maxSize, limit)
+	t.inlineLimit = limit
 }
 
 func (t *ReadFileLinesTool) SetMaxInlineResultChars(limit int) {
-	t.maxSize = clampReadPageBudget(t.maxSize, limit)
+	t.inlineLimit = limit
 }
 
 func (t *ReadFileAutoTool) SetMaxInlineResultChars(limit int) {
@@ -460,14 +468,22 @@ func (t *ReadFileAutoTool) ForgetReads(sessionKey string) {
 	t.lines.ForgetReads(sessionKey)
 }
 
+// readPageBudget is the page size for one call: the agent's per-turn inline
+// budget when ctx carries one, else the static limit, within maxSize.
+func readPageBudget(ctx context.Context, maxSize int64, staticLimit int) int64 {
+	limit := staticLimit
+	if fromCtx, _, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
+		limit = fromCtx
+	}
+	return clampReadPageBudget(maxSize, limit)
+}
+
 func clampReadPageBudget(maxSize int64, inlineRunes int) int64 {
 	if inlineRunes <= 0 {
 		return maxSize
 	}
-	page := int64(inlineRunes) - readFilePageHeaderReserveBytes
-	if page < 1 {
-		page = 1
-	}
+	reserve := min(int64(readFilePageHeaderReserveBytes), int64(inlineRunes)/4)
+	page := max(int64(inlineRunes)-reserve, 1)
 	if page < maxSize {
 		return page
 	}
@@ -514,7 +530,7 @@ func (t *ReadFileTool) Parameters() map[string]any {
 			"length": map[string]any{
 				"type":        "integer",
 				"description": "Maximum number of bytes to read.",
-				"default":     t.maxSize,
+				"default":     clampReadPageBudget(t.maxSize, t.inlineLimit),
 			},
 		},
 		"required": []string{"path"},
@@ -568,7 +584,7 @@ func (t *ReadFileAutoTool) Parameters() map[string]any {
 			"length": map[string]any{
 				"type":        "integer",
 				"description": "Binary files or raw reads: maximum number of bytes to read. Omit to use the default read size.",
-				"default":     t.bytes.maxSize,
+				"default":     clampReadPageBudget(t.bytes.maxSize, t.bytes.inlineLimit),
 			},
 		},
 		"required": []string{"path"},
@@ -598,10 +614,7 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	if length <= 0 {
 		return ErrorResult("length must be > 0")
 	}
-	maxSize := t.maxSize
-	if limit, _, ok := toolshared.ToolResultBudgetFromContext(ctx); ok && limit > 0 {
-		maxSize = clampReadPageBudget(maxSize, limit)
-	}
+	maxSize := readPageBudget(ctx, t.maxSize, t.inlineLimit)
 	if length > maxSize {
 		length = maxSize
 	}
@@ -770,10 +783,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	if limit > int64(t.maxLines) {
 		limit = int64(t.maxLines)
 	}
-	maxSize := t.maxSize
-	if limitFromContext, _, ok := toolshared.ToolResultBudgetFromContext(ctx); ok && limitFromContext > 0 {
-		maxSize = clampReadPageBudget(maxSize, limitFromContext)
-	}
+	maxSize := readPageBudget(ctx, t.maxSize, t.inlineLimit)
 
 	file, err := t.fs.Open(path)
 	if err != nil {

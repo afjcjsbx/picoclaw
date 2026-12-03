@@ -2320,3 +2320,73 @@ func TestReadFileAutoTool_RejectsMixedPaginationArgs(t *testing.T) {
 		t.Fatalf("expected mixed-args guidance, got: %s", result.ForLLM)
 	}
 }
+
+func TestReadFileTools_PageFollowsTheActiveBudgetUpAndDown(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "big.txt")
+	var content strings.Builder
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&content, "line %d abcdefghijklmnopqrstuvwxyz\n", i)
+	}
+	if err := os.WriteFile(testFile, []byte(content.String()), 0o644); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+
+	tools := map[string]interface {
+		Execute(ctx context.Context, args map[string]any) *ToolResult
+		SetMaxInlineResultChars(limit int)
+	}{
+		"bytes": NewReadFileTool(tmpDir, false, MaxReadFileSize),
+		"lines": NewReadFileLinesTool(
+			tmpDir, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+		),
+	}
+	for name, tool := range tools {
+		t.Run(name, func(t *testing.T) {
+			// Built for a small primary model: 4 KiB pages without a turn budget.
+			tool.SetMaxInlineResultChars(4096)
+			args := map[string]any{"path": testFile}
+
+			static := utf8.RuneCountInString(tool.Execute(context.Background(), args).ForLLM)
+			if static > 4096 {
+				t.Fatalf("page without a turn budget = %d runes, want <= 4096", static)
+			}
+
+			// A turn served by a larger model must not stay on the primary's page.
+			larger := tool.Execute(
+				toolshared.WithToolResultBudget(context.Background(), 48*1024, 96*1024), args,
+			)
+			if got := utf8.RuneCountInString(larger.ForLLM); got <= 4096 || got > 48*1024 {
+				t.Fatalf("page under a 48 KiB turn budget = %d runes, want in (4096, 49152]", got)
+			}
+
+			smaller := tool.Execute(
+				toolshared.WithToolResultBudget(context.Background(), 2048, 4096), args,
+			)
+			if got := utf8.RuneCountInString(smaller.ForLLM); got > 2048 {
+				t.Fatalf("page under a 2 KiB turn budget = %d runes, want <= 2048", got)
+			}
+		})
+	}
+}
+
+func TestClampReadPageBudgetKeepsSmallBudgetsUsable(t *testing.T) {
+	tests := []struct {
+		inline  int
+		maxSize int64
+		want    int64
+	}{
+		{inline: 0, maxSize: 65536, want: 65536},   // no budget: the tool's own bound
+		{inline: 4096, maxSize: 65536, want: 3584}, // full 512-byte header reserve
+		{inline: 1000, maxSize: 65536, want: 750},  // reserve shrinks to a quarter
+		{inline: 400, maxSize: 65536, want: 300},
+		{inline: 3, maxSize: 65536, want: 3},
+		{inline: 1, maxSize: 65536, want: 1},
+		{inline: 100000, maxSize: 4096, want: 4096}, // never above max_read_file_size
+	}
+	for _, tt := range tests {
+		if got := clampReadPageBudget(tt.maxSize, tt.inline); got != tt.want {
+			t.Errorf("clampReadPageBudget(%d, %d) = %d, want %d", tt.maxSize, tt.inline, got, tt.want)
+		}
+	}
+}

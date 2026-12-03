@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // TestCallLLM_BudgetsFollowTheModelThatAnswered pins that the turn's context
@@ -158,5 +160,62 @@ func TestFinalizeCompactsToTheAgentWindowNotTheActiveModel(t *testing.T) {
 	}
 	if cm.lastRequest.Protection != nil {
 		t.Fatalf("post-turn protection = %+v, want the agent's own policy", cm.lastRequest.Protection)
+	}
+}
+
+// TestWebFetchBudgetIsNotPinnedToThePrimaryModel pins that web_fetch is built
+// with the configured ceiling, not the primary model's budget: the model serving
+// the turn lowers it per call through the context, so a turn on a larger model
+// than the primary gets a larger page again.
+func TestWebFetchBudgetIsNotPinnedToThePrimaryModel(t *testing.T) {
+	page := strings.Repeat("0123456789 ", 3000) // 33,000 chars
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(page))
+	}))
+	defer server.Close()
+
+	workspace := t.TempDir()
+	cfg := &config.Config{
+		Agents: config.AgentsConfig{
+			Defaults: config.AgentDefaults{
+				Workspace: workspace,
+				ModelName: "small-primary",
+				MaxTokens: 1024,
+			},
+		},
+		ModelList: []*config.ModelConfig{{
+			ModelName:     "small-primary",
+			Model:         "openrouter/small",
+			APIBase:       server.URL,
+			APIKeys:       config.SimpleSecureStrings("k"),
+			Workspace:     workspace,
+			ContextWindow: 8192, // 4 KiB per-result budget
+		}},
+	}
+	cfg.Tools.MaxInlineResultChars = 64 * 1024
+	cfg.Tools.WebFetch.Enabled = true
+	cfg.Tools.Web.PrivateHostWhitelist = config.FlexibleStringSlice{"127.0.0.0/8"}
+	provider, _, err := providers.CreateProvider(cfg)
+	if err != nil {
+		t.Fatalf("CreateProvider() error = %v", err)
+	}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	agent := al.registry.GetDefaultAgent()
+	if agent == nil {
+		t.Fatal("no default agent")
+	}
+	if agent.MaxInlineResultRunes != 4096 {
+		t.Fatalf("primary budget = %d, want 4096", agent.MaxInlineResultRunes)
+	}
+
+	// The turn escalated to a 200k model: its per-result budget is 64 KiB.
+	ctx := toolshared.WithToolResultBudget(context.Background(), 64*1024, 128*1024)
+	result := agent.Tools.ExecuteWithContext(ctx, "web_fetch", map[string]any{"url": server.URL}, "", "", nil)
+	if result.IsError {
+		t.Fatalf("web_fetch failed: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "Truncated: false") {
+		t.Fatalf("a 33k page on a 64 KiB budget was truncated at the primary's size:\n%.300s", result.ForLLM)
 	}
 }
