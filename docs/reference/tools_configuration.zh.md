@@ -177,6 +177,7 @@ Exec 工具用于执行 shell 命令。
 | `approval_timeout_seconds` | int | 300 | 未知命令批准请求等待用户回复的秒数，超时后命令被拒绝 |
 | `custom_deny_patterns` | array | []     | 自定义拒绝模式（正则表达式），始终生效 |
 | `custom_allow_patterns` | array | []     | 整条命令匹配，仅豁免默认拒绝规则；自动锚定 |
+| `risk_overrides` | array | []     | 通过配置扩展命令风险表（仅 JSON）。每项包含 `pattern`（正则，自动锚定）和 `level`（风险级别，或 `allow` 始终批准、`block` 始终拒绝）；`block` 优先于 `allow` |
 
 ### 禁用 Exec 工具
 
@@ -206,6 +207,7 @@ PICOCLAW_TOOLS_EXEC_ENABLED=false
 - **`unknown_command_policy`**：`ask`（默认）会向发起命令的用户发送带令牌的批准请求；超时、渠道不可用或自动化发送者（cron、heartbeat）都会拒绝。`allow` 恢复无审批运行，`block` 直接拒绝未知命令
 - **`custom_deny_patterns`**：添加自定义拒绝正则模式；即使关闭内置拦截也始终生效，且不会被自定义允许规则豁免
 - **`custom_allow_patterns`**：整条命令匹配，仅豁免默认 shell 结构拦截规则；不会豁免风险分类器
+- **`risk_overrides`**：为命令或命令模式固定风险策略。`allow` 视为已知低风险，绕过 `risk_threshold` 与未知命令审批；`block` 无论阈值一律拒绝；风险级别则替换内置评级。多条匹配时 `block` > `allow` > 级别
 
 ### 始终生效的硬性底线规则
 

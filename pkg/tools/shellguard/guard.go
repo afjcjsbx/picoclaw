@@ -1,6 +1,8 @@
 package shellguard
 
 import (
+	"strings"
+
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -15,15 +17,26 @@ const maxShellNesting = 8
 // Guard classifies commands against a configured risk threshold.
 type Guard struct {
 	threshold RiskLevel
+	overrides []compiledRiskOverride
 }
 
 // NewGuard builds a Guard. The threshold defaults to "medium" when empty.
 func NewGuard(threshold string) (*Guard, error) {
+	return NewGuardWithOverrides(threshold, nil)
+}
+
+// NewGuardWithOverrides builds a Guard with operator-defined risk overrides.
+// The threshold defaults to "medium" when empty.
+func NewGuardWithOverrides(threshold string, overrides []RiskOverride) (*Guard, error) {
 	level, err := ParseRiskLevel(threshold)
 	if err != nil {
 		return nil, err
 	}
-	return &Guard{threshold: level}, nil
+	compiled, err := compileRiskOverrides(overrides)
+	if err != nil {
+		return nil, err
+	}
+	return &Guard{threshold: level, overrides: compiled}, nil
 }
 
 // Verdict says how far an Assessment can be trusted.
@@ -218,6 +231,9 @@ func (g *Guard) classify(words []word) Assessment {
 		return assessment
 	}
 	args := wordTexts(words)
+	if assessment, ok := g.overrideAssessment(args); ok {
+		return assessment
+	}
 	level, known := classifyCommand(args)
 	if !known {
 		return unknownAssessment(args, "command is not in the risk table")
@@ -225,6 +241,65 @@ func (g *Guard) classify(words []word) Assessment {
 	return Assessment{
 		Level:   level,
 		Command: formatCommand(args),
+	}
+}
+
+// overrideAssessment returns the most severe matching override for a command.
+// Block beats allow, which beats a level override, so a broad allow rule cannot
+// mask a specific block rule.
+func (g *Guard) overrideAssessment(args []string) (Assessment, bool) {
+	if g == nil || len(g.overrides) == 0 || len(args) == 0 {
+		return Assessment{}, false
+	}
+	command := strings.Join(args, " ")
+	bestRank := -1
+	var best Assessment
+	found := false
+	for _, override := range g.overrides {
+		if !override.re.MatchString(command) {
+			continue
+		}
+		rank := override.action.rank()
+		if !found || rank > bestRank || (rank == bestRank && override.level > best.Level) {
+			best = override.assessment(args)
+			bestRank = rank
+			found = true
+		}
+	}
+	return best, found
+}
+
+func (o compiledRiskOverride) assessment(args []string) Assessment {
+	switch o.action {
+	case OverrideBlock:
+		return Assessment{
+			Level:   RiskCritical,
+			Command: formatCommand(args),
+			Reason:  "command is blocked by tools.exec.risk_overrides",
+			Verdict: VerdictReject,
+		}
+	case OverrideAllow:
+		return Assessment{
+			Level:   RiskLow,
+			Command: formatCommand(args),
+		}
+	default:
+		return Assessment{
+			Level:   o.level,
+			Command: formatCommand(args),
+		}
+	}
+}
+
+// rank orders override actions so the most severe match wins.
+func (a OverrideAction) rank() int {
+	switch a {
+	case OverrideBlock:
+		return 2
+	case OverrideAllow:
+		return 1
+	default:
+		return 0
 	}
 }
 

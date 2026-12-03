@@ -12,6 +12,7 @@ The exec tool is used to execute shell commands.
 | `custom_deny_patterns` | string[] | `[]` | Additional deny patterns (regular expressions); always enforced and they take priority over allow rules |
 | `custom_allow_patterns` | string[] | `[]` | Full-command allow patterns (regular expressions, anchored automatically). They exempt only the built-in shell-construct deny set. They do not exempt the AST risk classifier; hardline and custom deny patterns still win |
 | `risk_threshold` | string | `"medium"` | Highest risk level the AST classifier allows: `low`, `medium`, `high` or `critical`. Part of the built-in guard set, so it is inactive when `enable_deny_patterns` is `false`. Empty means `medium` |
+| `risk_overrides` | object[] | `[]` | Operator-defined command overrides (JSON only). Each entry has `pattern` (regular expression, anchored automatically) and `level`: a risk level, or `allow` to always approve, or `block` to always reject. `block` wins over `allow`; otherwise the most severe match wins. Inactive when `enable_deny_patterns` is `false` or on Windows |
 | `unknown_command_policy` | string | `"ask"` | What to do with a command the AST classifier cannot resolve: `ask` (default) requests approval from the originating user, `allow` runs it without approval, `block` rejects it. With `ask`, a missing interactive user denies the command. Inactive when `enable_deny_patterns` is `false` or on Windows |
 | `approval_timeout_seconds` | int | `300` | How long an unknown-command approval prompt waits for the user before the command is denied. `0` means the default (300s). It overrides `hooks.defaults.approval_timeout_ms` for this prompt |
 | `allow_remote` | bool | `false` | When `false`, exec only accepts commands that originate from internal channels (`cli`, `system`, `subagent`). Remote channels are then blocked (fail-closed): an empty channel is also rejected. Set it to `true` only when remote command execution is explicitly intended |
@@ -88,6 +89,33 @@ Custom threshold:
 }
 ```
 
+### Risk overrides
+
+`tools.exec.risk_overrides` extends the built-in table from `config.json`, so a command or command pattern can be pinned without a rebuild. Each entry has two fields:
+
+- `pattern`: a regular expression matched against the whole normalized command (`^(?:...)$`). A bare `gh` matches only `gh`, not `gh api ...`.
+- `level`: `low`, `medium`, `high`, `critical`, or the special actions `allow` and `block`.
+
+`allow` treats the command as known and low risk, so neither `risk_threshold` nor the unknown-command approval gate applies. `block` rejects the command regardless of the threshold. A level replaces the built-in rating, so it can raise or lower it.
+
+When several patterns match, `block` wins over `allow`, which wins over a level; between levels the higher risk wins. Hardline rules, `custom_deny_patterns` and the workspace boundary still apply, and a dynamic operand for a destructive command is still rejected.
+
+```json
+{
+  "tools": {
+    "exec": {
+      "risk_overrides": [
+        { "pattern": "^gh\\b.*", "level": "allow" },
+        { "pattern": "^gh\\s+repo\\s+delete\\b.*", "level": "block" },
+        { "pattern": "^git\\s+push\\b.*", "level": "critical" }
+      ]
+    }
+  }
+}
+```
+
+`risk_overrides` is JSON-only: the list of objects has no environment representation. It is inactive when `enable_deny_patterns` is `false` or on Windows.
+
 ### Unknown-command approval
 
 When the classifier returns unknown and `unknown_command_policy` is `ask` (the default), PicoClaw sends a prompt to the conversation that requested the command:
@@ -108,7 +136,7 @@ Only unknown commands use this gate. Commands above `risk_threshold` stay blocke
 
 The CLI (`picoclaw agent`, both one-shot and interactive) does not run the gateway inbound loop, so it has no channel to answer the prompt and denies unknown commands. Use `allow` there, or run the gateway and approve from a chat channel.
 
-`custom_allow_patterns` is anchored to the whole command (`^(?:...)$`). A bare `git` pattern matches only the command `git`, not `git push --force`. It exempts the default regex deny set only and does not affect the AST risk classifier. To allow a high-risk or unclassifiable command, raise `risk_threshold` globally. Hardline and custom deny patterns always win.
+`custom_allow_patterns` is anchored to the whole command (`^(?:...)$`). A bare `git` pattern matches only the command `git`, not `git push --force`. It exempts the default regex deny set only and does not affect the AST risk classifier. To allow a high-risk or unclassifiable command, use `risk_overrides` (or raise `risk_threshold` globally). Hardline and custom deny patterns always win.
 
 Limits worth knowing:
 

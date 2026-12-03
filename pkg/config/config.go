@@ -1582,8 +1582,14 @@ type ExecConfig struct {
 	AllowRemote         bool     `                                 json:"allow_remote"          env:"PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE"`
 	CustomDenyPatterns  []string `                                 json:"custom_deny_patterns"  env:"PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS"`
 	CustomAllowPatterns []string `                                 json:"custom_allow_patterns" env:"PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS"`
-	TimeoutSeconds      int      `                                 json:"timeout_seconds"       env:"PICOCLAW_TOOLS_EXEC_TIMEOUT_SECONDS"`  // 0 means use default (180s)
-	MaxOutputChars      int      `                                 json:"max_output_chars"      env:"PICOCLAW_TOOLS_EXEC_MAX_OUTPUT_CHARS"` // 0 means use default (50000 chars)
+	// RiskOverrides extends the built-in command risk table from configuration.
+	// Each entry maps a regular expression, matched against the whole normalized
+	// command, to a risk level. A command absent from the table becomes known at
+	// that level; a known command is raised to it. JSON only: the list shape has
+	// no environment representation.
+	RiskOverrides  []ExecRiskOverride `json:"risk_overrides,omitempty" yaml:"-" env:"-"`
+	TimeoutSeconds int                `json:"timeout_seconds"                   env:"PICOCLAW_TOOLS_EXEC_TIMEOUT_SECONDS"`  // 0 means use default (180s)
+	MaxOutputChars int                `json:"max_output_chars"                  env:"PICOCLAW_TOOLS_EXEC_MAX_OUTPUT_CHARS"` // 0 means use default (50000 chars)
 
 	// RiskThreshold is the highest risk level allowed when the built-in
 	// dangerous-command guard is enabled: low, medium, high or critical.
@@ -1606,6 +1612,14 @@ type ExecConfig struct {
 	// variable names inherited by exec child processes. Use explicit names,
 	// never wildcards: allowlisting a secret exposes it to every command.
 	EnvAllowlist []string `json:"env_allowlist,omitempty" yaml:"-" env:"PICOCLAW_TOOLS_EXEC_ENV_ALLOWLIST"`
+}
+
+// ExecRiskOverride is one operator-defined entry in the exec risk table.
+// Pattern is a regular expression matched against the whole normalized command;
+// Level is one of low, medium, high or critical.
+type ExecRiskOverride struct {
+	Pattern string `json:"pattern"`
+	Level   string `json:"level"`
 }
 
 // DefaultExecTimeoutSeconds is the foreground command timeout used when
