@@ -68,6 +68,17 @@ func ResultBudgetRunes(contextWindow int, windowKnown bool, configured int) int 
 	return min(budget, configured)
 }
 
+// ResultBudgets returns the effective per-result and per-turn inline budgets
+// for a model window. A non-positive per-result cap disables spilling, so the
+// aggregate check is disabled with it.
+func ResultBudgets(contextWindow int, windowKnown bool, configured int) (inline, turn int) {
+	inline = ResultBudgetRunes(contextWindow, windowKnown, configured)
+	if inline <= 0 {
+		return inline, 0
+	}
+	return inline, TurnBudgetRunes(contextWindow, windowKnown)
+}
+
 // TurnBudgetRunes returns the aggregate inline budget for all tool results in
 // one turn. Like ResultBudgetRunes it only trusts a declared window: with none
 // (or a non-positive one) the aggregate check is disabled, because a window

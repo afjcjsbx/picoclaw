@@ -33,17 +33,13 @@ func (exec *turnExecution) setActiveToolBudget(
 	if mc != nil {
 		maxTokens = resolveMaxTokens(defaults, mc)
 		contextWindow = resolveContextWindow(defaults, mc, maxTokens)
-		windowKnown = mc.ContextWindow > 0 || defaults.ContextWindow > 0
+		windowKnown = resolveContextWindowKnown(defaults, mc)
 	}
-	inline := toolshared.ResultBudgetRunes(
+	inline, turn := toolshared.ResultBudgets(
 		contextWindow,
 		windowKnown,
 		cfg.Tools.GetMaxInlineResultChars(),
 	)
-	turn := toolshared.TurnBudgetRunes(contextWindow, windowKnown)
-	if inline <= 0 {
-		turn = 0
-	}
 	exec.contextWindow = contextWindow
 	exec.contextWindowKnown = windowKnown
 	exec.maxTokens = maxTokens

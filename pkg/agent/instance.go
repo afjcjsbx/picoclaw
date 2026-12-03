@@ -141,15 +141,10 @@ func NewAgentInstance(
 	maxTokens := resolveMaxTokens(defaults, primaryCfg)
 	contextWindow := resolveContextWindow(defaults, primaryCfg, maxTokens)
 	temperature := resolveTemperature(defaults, primaryCfg)
-	contextWindowKnown := (primaryCfg != nil && primaryCfg.ContextWindow > 0) ||
-		(defaults != nil && defaults.ContextWindow > 0)
-	maxInlineResultRunes := toolshared.ResultBudgetRunes(
+	contextWindowKnown := resolveContextWindowKnown(defaults, primaryCfg)
+	maxInlineResultRunes, toolTurnBudgetRunes := toolshared.ResultBudgets(
 		contextWindow, contextWindowKnown, cfg.Tools.GetMaxInlineResultChars(),
 	)
-	toolTurnBudgetRunes := toolshared.TurnBudgetRunes(contextWindow, contextWindowKnown)
-	if maxInlineResultRunes <= 0 {
-		toolTurnBudgetRunes = 0
-	}
 
 	restrict := defaults.RestrictToWorkspace
 	readRestrict := restrict && !defaults.AllowReadOutsideWorkspace
