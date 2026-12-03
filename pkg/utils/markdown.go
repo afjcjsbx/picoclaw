@@ -21,8 +21,8 @@ var (
 
 var skipTags = map[string]bool{
 	"script": true, "style": true, "head": true,
-	"template": true,
-	"nav":      true, "footer": true, "header": true, "form": true, "dialog": true,
+	"template": true, "button": true,
+	"nav": true, "footer": true, "header": true, "form": true, "dialog": true,
 }
 
 func isSafeHref(href string) bool {
@@ -79,6 +79,29 @@ func normalizeAttr(val string) string {
 	return strings.TrimSpace(val)
 }
 
+func isHeadingNode(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode || len(n.Data) != 2 || n.Data[0] != 'h' {
+		return false
+	}
+	return n.Data[1] >= '1' && n.Data[1] <= '6'
+}
+
+// headingLabelsNav reports whether a heading exists only to label an adjacent
+// navigation block, such as a page's "In this article" mini table of contents.
+func headingLabelsNav(n *html.Node) bool {
+	id := normalizeAttr(getAttr(n, "id"))
+	if id == "" {
+		return false
+	}
+	for sib := n.NextSibling; sib != nil; sib = sib.NextSibling {
+		if sib.Type != html.ElementNode {
+			continue
+		}
+		return sib.Data == "nav" && normalizeAttr(getAttr(sib, "aria-labelledby")) == id
+	}
+	return false
+}
+
 func isUnlikelyNode(n *html.Node) bool {
 	if n.Type != html.ElementNode {
 		return false
@@ -87,6 +110,11 @@ func isUnlikelyNode(n *html.Node) bool {
 	// Hidden nodes add no readable content, but can carry duplicated
 	// navigation or modal text.
 	if hasAttr(n, "hidden") || strings.EqualFold(normalizeAttr(getAttr(n, "aria-hidden")), "true") {
+		return true
+	}
+
+	// A heading that only labels an adjacent navigation block is chrome.
+	if isHeadingNode(n) && headingLabelsNav(n) {
 		return true
 	}
 
@@ -125,7 +153,15 @@ func isUnlikelyNode(n *html.Node) bool {
 			"modal",
 			"newsletter",
 			"share",
-			"social":
+			"social",
+			// Accessibility-only text (skip links, screen-reader labels) is
+			// hidden for sighted readers and only adds chrome to extraction.
+			"visually-hidden",
+			"sr-only",
+			"screen-reader-only",
+			"screen-reader-text",
+			"skip-link",
+			"skip-button":
 			return true
 		}
 	}
@@ -210,7 +246,11 @@ func (c *converter) walk(n *html.Node) {
 		if href != "" && !isSafeHref(href) {
 			href = "#"
 		}
-		hasHref := href != ""
+		// Documentation sites often wrap the whole heading in a permalink
+		// anchor. The link is useful in a browser but adds noise to Markdown;
+		// keep the heading text and drop only the same-page wrapper.
+		selfLink := strings.HasPrefix(href, "#") && isHeadingNode(n.Parent)
+		hasHref := href != "" && !selfLink
 		c.linkStates = append(c.linkStates, hasHref)
 		if hasHref {
 			c.linkHrefs = append(c.linkHrefs, href)

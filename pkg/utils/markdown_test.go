@@ -263,6 +263,39 @@ func TestHtmlToMarkdown(t *testing.T) {
 			expected: "[![Photo](photo.jpg)](https://example.com)",
 		},
 		{
+			name: "Skips visually hidden skip links",
+			input: `<a class="visually-hidden skip-button" href="#main-content">Skip to main content</a>` +
+				`<main><h1>Title</h1></main>`,
+			expected: "# Title",
+		},
+		{
+			name:     "Skips buttons",
+			input:    `<p>Before</p><button>Copy markdown</button><p>After</p>`,
+			expected: "Before\n\nAfter",
+		},
+		{
+			name: "Drops heading that labels an adjacent nav",
+			input: `<div><h2 id="toc">In this article</h2><nav aria-labelledby="toc">` +
+				`<a href="#section">Section</a></nav></div>` +
+				`<main><h2>Content</h2><p>Body</p></main>`,
+			expected: "## Content\n\nBody",
+		},
+		{
+			name:     "Unwraps heading self-links",
+			input:    `<h3 id="require-lockfile"><a class="heading-link" href="#require-lockfile">Require lockfile<span></span></a></h3>`,
+			expected: "### Require lockfile",
+		},
+		{
+			name:     "Keeps external links in headings",
+			input:    `<h3><a href="https://example.com">External</a></h3>`,
+			expected: "### [External](https://example.com)",
+		},
+		{
+			name:     "Keeps fragment links outside headings",
+			input:    `<p><a href="#section">Jump</a></p>`,
+			expected: "[Jump](#section)",
+		},
+		{
 			name:     "Empty content or only whitespace",
 			input:    `   <p>  </p>  <div>   </div>  `,
 			expected: "",
