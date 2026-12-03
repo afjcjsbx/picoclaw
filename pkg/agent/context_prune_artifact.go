@@ -35,11 +35,11 @@ func archiveToolResult(workspace, toolName, toolArgs, content string) (string, s
 	// before anything is written. Writing first and deleting a stub that does
 	// not pay off could remove a file an earlier identical result already points
 	// at, leaving that stub dangling.
-	predicted := toolshared.ArtifactPathFor(dir, pattern, content)
+	predicted, digest := toolshared.ArtifactPathFor(dir, pattern, content)
 	if len(archivedToolResultStub(predicted, toolName, toolArgs, content)) >= len(content) {
 		return prunedToolResult, ""
 	}
-	path, err := toolshared.PersistTextArtifact(dir, pattern, content)
+	path, err := toolshared.PersistTextArtifactDigest(dir, pattern, digest, content)
 	if err != nil {
 		return prunedToolResult, ""
 	}

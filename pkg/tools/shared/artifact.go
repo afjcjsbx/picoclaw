@@ -96,7 +96,14 @@ func pruneArtifactsAfterWrite(dir string) {
 // consecutive writes). It returns the created file path. The caller is
 // responsible for choosing dir and pattern.
 func PersistTextArtifact(dir, pattern, text string) (string, error) {
-	return writeArtifactParts(dir, pattern, text)
+	return persistTextArtifact(dir, pattern, nil, text)
+}
+
+// PersistTextArtifactDigest is PersistTextArtifact for content whose SHA-256
+// digest is already known, so a caller that sized a pointer to the artifact
+// does not hash the same bytes twice.
+func PersistTextArtifactDigest(dir, pattern string, digest []byte, text string) (string, error) {
+	return persistTextArtifact(dir, pattern, digest, text)
 }
 
 // artifactDirName is the directory spills and archives live in, under the
@@ -117,16 +124,19 @@ func IsArtifactPath(path string) bool {
 	return false
 }
 
-// ArtifactPathFor returns the path PersistTextArtifact would use for text in dir
-// with pattern, without writing anything. Names are content-addressed, so the
-// path is a pure function of dir, pattern and text. A caller can size a pointer
-// to the artifact before deciding to create it, instead of writing the file and
-// deleting it again: another result with the same content may already point at
-// that path, and removing it would leave that pointer dangling.
-func ArtifactPathFor(dir, pattern, text string) string {
+// ArtifactPathFor returns the path PersistTextArtifact would use for text in
+// dir with pattern, and the SHA-256 digest that names it, without writing
+// anything. Names are content-addressed, so the path is a pure function of dir,
+// pattern and text. A caller can size a pointer to the artifact before deciding
+// to create it, instead of writing the file and deleting it again: another
+// result with the same content may already point at that path, and removing it
+// would leave that pointer dangling. The digest lets PersistTextArtifactDigest
+// write the same content without hashing it a second time.
+func ArtifactPathFor(dir, pattern, text string) (path string, digest []byte) {
 	hasher := sha256.New()
 	_, _ = io.WriteString(hasher, text)
-	return filepath.Join(dir, contentArtifactName(pattern, hasher.Sum(nil)))
+	digest = hasher.Sum(nil)
+	return filepath.Join(dir, contentArtifactName(pattern, digest)), digest
 }
 
 // PersistTextArtifactWindow is PersistTextArtifact with an optional rune cap.
@@ -139,13 +149,13 @@ func ArtifactPathFor(dir, pattern, text string) string {
 // multi-megabyte page does not allocate a second copy of the kept window.
 func PersistTextArtifactWindow(dir, pattern, text string, maxRunes int, label string) (string, bool, error) {
 	if maxRunes <= 0 {
-		path, err := writeArtifactParts(dir, pattern, text)
+		path, err := persistTextArtifact(dir, pattern, nil, text)
 		return path, false, err
 	}
 
 	total := utf8.RuneCountInString(text)
 	if total <= maxRunes {
-		path, err := writeArtifactParts(dir, pattern, text)
+		path, err := persistTextArtifact(dir, pattern, nil, text)
 		return path, false, err
 	}
 
@@ -155,9 +165,10 @@ func PersistTextArtifactWindow(dir, pattern, text string, maxRunes int, label st
 		label, formatCount(total-headBudget-tailBudget), formatCount(total),
 	)
 
-	path, err := writeArtifactParts(
+	path, err := persistTextArtifact(
 		dir,
 		pattern,
+		nil,
 		text[:runePrefixBytes(text, headBudget)],
 		notice,
 		text[runeSuffixStart(text, tailBudget):],
@@ -165,16 +176,17 @@ func PersistTextArtifactWindow(dir, pattern, text string, maxRunes int, label st
 	return path, true, err
 }
 
-// writeArtifactParts creates one artifact file and writes the parts in order.
+// persistTextArtifact creates one artifact file and writes the parts in order.
 // Writing a bounded window as separate parts keeps the kept content as views
-// into the original string instead of a concatenated copy.
+// into the original string instead of a concatenated copy. A nil digest is
+// computed while the content is written; otherwise the caller's digest names
+// the file and the bytes are not hashed again.
 //
 // The final name is content-addressed. Persisting the same bytes again reuses
 // the same path instead of minting a new file, so the loop detector can see a
 // repeated result and artifact-heavy turns do not fill the directory with
-// duplicates. The content is hashed while it is written, so this adds one hash
-// pass rather than buffering a second copy.
-func writeArtifactParts(dir, pattern string, parts ...string) (string, error) {
+// duplicates.
+func persistTextArtifact(dir, pattern string, digest []byte, parts ...string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -185,7 +197,10 @@ func writeArtifactParts(dir, pattern string, parts ...string) (string, error) {
 	}
 	tmpPath := tmpFile.Name()
 	hasher := sha256.New()
-	writer := io.MultiWriter(tmpFile, hasher)
+	writer := io.Writer(tmpFile)
+	if digest == nil {
+		writer = io.MultiWriter(tmpFile, hasher)
+	}
 	for _, part := range parts {
 		if _, err = io.WriteString(writer, part); err != nil {
 			_ = tmpFile.Close()
@@ -197,21 +212,20 @@ func writeArtifactParts(dir, pattern string, parts ...string) (string, error) {
 		_ = os.Remove(tmpPath)
 		return "", err
 	}
+	if digest == nil {
+		digest = hasher.Sum(nil)
+	}
 
-	path := filepath.Join(dir, contentArtifactName(pattern, hasher.Sum(nil)))
+	path := filepath.Join(dir, contentArtifactName(pattern, digest))
 	if _, err := os.Stat(path); err == nil {
-		_ = os.Remove(tmpPath)
-		touchArtifact(path)
-		pruneArtifactsAfterWrite(dir)
+		reuseArtifact(tmpPath, path, dir)
 		return path, nil
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		// Another writer may have created the same content between the stat
 		// and the rename (notably on Windows, where rename does not replace).
 		if _, statErr := os.Stat(path); statErr == nil {
-			_ = os.Remove(tmpPath)
-			touchArtifact(path)
-			pruneArtifactsAfterWrite(dir)
+			reuseArtifact(tmpPath, path, dir)
 			return path, nil
 		}
 		_ = os.Remove(tmpPath)
@@ -220,6 +234,15 @@ func writeArtifactParts(dir, pattern string, parts ...string) (string, error) {
 
 	pruneArtifactsAfterWrite(dir)
 	return path, nil
+}
+
+// reuseArtifact drops the temp copy and keeps an existing content-addressed
+// file alive. The retention clock is refreshed because a still-referenced
+// artifact must not be pruned while a fresh result points at it.
+func reuseArtifact(tmpPath, path, dir string) {
+	_ = os.Remove(tmpPath)
+	touchArtifact(path)
+	pruneArtifactsAfterWrite(dir)
 }
 
 // touchArtifact refreshes the retention clock when a deduplicated write reuses

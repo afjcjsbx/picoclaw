@@ -88,7 +88,7 @@ func archiveAndCompactToolArgs(workspace, args string) (string, bool) {
 	// before writing, so an arguments blob that does not shrink never creates (or
 	// deletes) a file that an earlier identical call already points at.
 	dir := filepath.Join(workspace, ".artifacts", "evicted")
-	archivePath := toolshared.ArtifactPathFor(dir, "tool_args_*.json", args)
+	archivePath, digest := toolshared.ArtifactPathFor(dir, "tool_args_*.json", args)
 
 	compact := compactJSONObject(parsed)
 	compact[archivedArgsKey] = archivePath
@@ -104,7 +104,7 @@ func archiveAndCompactToolArgs(workspace, args string) (string, bool) {
 		}
 		encoded = minimal
 	}
-	if _, err := toolshared.PersistTextArtifact(dir, "tool_args_*.json", args); err != nil {
+	if _, err := toolshared.PersistTextArtifactDigest(dir, "tool_args_*.json", digest, args); err != nil {
 		return "", false
 	}
 	return string(encoded), true
