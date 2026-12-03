@@ -37,12 +37,23 @@ func TestPersistTextArtifact_ContentAddressed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PersistTextArtifact: %v", err)
 	}
+	old := time.Now().Add(-time.Hour)
+	if err = os.Chtimes(first, old, old); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
 	second, err := PersistTextArtifact(dir, "sample_*.txt", "same content")
 	if err != nil {
 		t.Fatalf("PersistTextArtifact again: %v", err)
 	}
 	if first != second {
 		t.Fatalf("same content produced different paths: %q and %q", first, second)
+	}
+	info, err := os.Stat(second)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if !info.ModTime().After(old.Add(time.Minute)) {
+		t.Fatalf("deduplicated artifact mtime was not refreshed: %v", info.ModTime())
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

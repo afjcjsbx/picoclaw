@@ -173,6 +173,7 @@ func writeArtifactParts(dir, pattern string, parts ...string) (string, error) {
 	path := filepath.Join(dir, artifactName(pattern, digest))
 	if _, err := os.Stat(path); err == nil {
 		_ = os.Remove(tmpPath)
+		touchArtifact(path)
 		pruneArtifactsAfterWrite(dir)
 		return path, nil
 	}
@@ -181,6 +182,7 @@ func writeArtifactParts(dir, pattern string, parts ...string) (string, error) {
 		// and the rename (notably on Windows, where rename does not replace).
 		if _, statErr := os.Stat(path); statErr == nil {
 			_ = os.Remove(tmpPath)
+			touchArtifact(path)
 			pruneArtifactsAfterWrite(dir)
 			return path, nil
 		}
@@ -190,6 +192,14 @@ func writeArtifactParts(dir, pattern string, parts ...string) (string, error) {
 
 	pruneArtifactsAfterWrite(dir)
 	return path, nil
+}
+
+// touchArtifact refreshes the retention clock when a deduplicated write reuses
+// an existing content-addressed file. Without it, a reused artifact could be
+// pruned while a fresh result still points at it.
+func touchArtifact(path string) {
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
 }
 
 // artifactName replaces the first '*' in an os.CreateTemp-style pattern with
