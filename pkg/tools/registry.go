@@ -205,9 +205,12 @@ func (r *ToolRegistry) SpillLargeResultForced(result *ToolResult, toolName strin
 	}
 	r.mu.RLock()
 	workspace := r.workspace
+	maxInlineResultRunes := r.maxInlineResultRunes
 	r.mu.RUnlock()
 	return persistLargeResultArtifactForced(
-		result, toolName, workspace, largeResultPreviewHeadRunes+largeResultPreviewTailRunes,
+		result, toolName, workspace,
+		largeResultPreviewHeadRunes+largeResultPreviewTailRunes,
+		maxInlineResultRunes,
 	)
 }
 

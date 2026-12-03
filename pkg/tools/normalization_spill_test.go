@@ -133,6 +133,30 @@ func TestSpillLargeResultForcedReducesSubCapResult(t *testing.T) {
 	}
 }
 
+func TestSpillGuidanceIncludesOffsetsAndSafePage(t *testing.T) {
+	workspace := t.TempDir()
+	reg := NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(4096)
+
+	payload := strings.Repeat("x", 300*1024)
+	result := SilentResult(payload)
+	reg.SpillLargeResult(result, "exec")
+
+	for _, want := range []string{
+		"HOW TO READ THE ARTIFACT",
+		"Use length=3072 or less",
+		"Next omitted bytes: read_file(offset=",
+		"Tail starts at offset=",
+		"use search_files or exec (grep/sed)",
+		"do not read it end-to-end",
+	} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Fatalf("spill guidance missing %q:\n%s", want, result.ForLLM)
+		}
+	}
+}
+
 func TestSpillLargeResultReusesContentAddressedPath(t *testing.T) {
 	workspace := t.TempDir()
 	reg := NewToolRegistry()

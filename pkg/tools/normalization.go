@@ -148,7 +148,7 @@ func normalizeToolResult(
 // the model context is filtered. Treat workspace artifacts as sensitive data.
 // See docs/security/sensitive_data_filtering.md.
 func persistLargeResultArtifact(result *ToolResult, toolName, workspace string, maxRunes int) {
-	persistLargeResultArtifactMode(result, toolName, workspace, maxRunes, false)
+	persistLargeResultArtifactMode(result, toolName, workspace, maxRunes, false, maxRunes)
 }
 
 // persistLargeResultArtifactForced reduces a result to a bounded preview even
@@ -156,16 +156,26 @@ func persistLargeResultArtifact(result *ToolResult, toolName, workspace string, 
 // spill the largest results first until the turn fits. It bypasses the read_file
 // pin because the aggregate limit is the last-resort context guard; the read
 // tool itself still never re-spills a page it reads back.
-func persistLargeResultArtifactForced(result *ToolResult, toolName, workspace string, previewRunes int) bool {
+func persistLargeResultArtifactForced(
+	result *ToolResult,
+	toolName, workspace string,
+	previewRunes, readBudgetRunes int,
+) bool {
 	if result == nil {
 		return false
 	}
 	before := result.LargeResultSpilled
-	persistLargeResultArtifactMode(result, toolName, workspace, previewRunes, true)
+	persistLargeResultArtifactMode(result, toolName, workspace, previewRunes, true, readBudgetRunes)
 	return !before && result.LargeResultSpilled
 }
 
-func persistLargeResultArtifactMode(result *ToolResult, toolName, workspace string, maxRunes int, force bool) {
+func persistLargeResultArtifactMode(
+	result *ToolResult,
+	toolName, workspace string,
+	maxRunes int,
+	force bool,
+	readBudgetRunes int,
+) {
 	if result == nil {
 		return
 	}
@@ -261,6 +271,7 @@ func persistLargeResultArtifactMode(result *ToolResult, toolName, workspace stri
 	// as that budget; keeping it would undo the spill's job of keeping model
 	// context small, so those fall through to the generic preview below.
 	if forceArtifact && utf8.RuneCountInString(result.ForLLM) <= maxRunes {
+		previewBytes := len(result.ForLLM)
 		path, artifactTruncated, err := persistSpillArtifact(
 			toolName, workspace, text, artifactMaxRunes,
 		)
@@ -276,10 +287,14 @@ func persistLargeResultArtifactMode(result *ToolResult, toolName, workspace stri
 			return
 		}
 
+		guidance := artifactReadHint(readBudgetRunes)
+		if !artifactTruncated {
+			guidance = artifactReadGuidance(len(text), previewBytes, 0, readBudgetRunes)
+		}
 		result.ArtifactTags = append(result.ArtifactTags, "[file:"+path+"]")
 		result.ForLLM = artifactSpillWarning(
 			toolName, size, artifactMaxRunes, artifactTruncated, true, true,
-		) + "\n\n" + result.ForLLM
+		) + guidance + "\n\n" + result.ForLLM
 		result.LargeResultSpilled = true
 		return
 	}
@@ -299,7 +314,7 @@ func persistLargeResultArtifactMode(result *ToolResult, toolName, workspace stri
 		}
 	}
 
-	preview, omitted, headRunes, tailRunes := buildLargeResultPreview(text, size, maxRunes)
+	window := buildLargeResultPreviewWindow(text, size, maxRunes)
 
 	path, artifactTruncated, err := persistSpillArtifact(
 		toolName, workspace, text, artifactMaxRunes,
@@ -316,7 +331,7 @@ func persistLargeResultArtifactMode(result *ToolResult, toolName, workspace stri
 		result.ForLLM = fmt.Sprintf(
 			"%s [Tool returned a large result (%d chars, %d omitted); "+
 				"showing a bounded preview because artifact persistence failed.]\n\n%s",
-			largeResultSpillSentinel, size, omitted, preview,
+			largeResultSpillSentinel, size, window.omitted, window.text,
 		)
 		if forceArtifact {
 			result.ForLLM = artifactSpillWarning(
@@ -330,9 +345,8 @@ func persistLargeResultArtifactMode(result *ToolResult, toolName, workspace stri
 	result.ForLLM = fmt.Sprintf(
 		"%s [Tool returned a large result (%d chars, %d omitted); "+
 			"showing first %d and last %d characters.]\n\n%s\n\n"+
-			"💾 [Full output saved as a local artifact (path listed below) — "+
-			"use read_file (offset/length) to read more.]",
-		largeResultSpillSentinel, size, omitted, headRunes, tailRunes, preview,
+			"💾 [Full output saved as a local artifact (path listed below).]",
+		largeResultSpillSentinel, size, window.omitted, window.headRunes, window.tailRunes, window.text,
 	)
 	if forceArtifact {
 		result.ForLLM = artifactSpillWarning(
@@ -342,6 +356,13 @@ func persistLargeResultArtifactMode(result *ToolResult, toolName, workspace stri
 		result.ForLLM = artifactSpillWarning(
 			toolName, size, artifactMaxRunes, true, false, true,
 		) + "\n\n" + result.ForLLM
+	}
+	if artifactTruncated {
+		result.ForLLM += artifactReadHint(readBudgetRunes)
+	} else {
+		result.ForLLM += artifactReadGuidance(
+			len(text), window.headEnd, window.tailStart, readBudgetRunes,
+		)
 	}
 	result.ArtifactTags = append(result.ArtifactTags, "[file:"+path+"]")
 	result.LargeResultSpilled = true
@@ -406,6 +427,62 @@ func artifactSpillWarning(
 	}
 }
 
+const (
+	// largeResultSafeReadPageBytes is the page size suggested for reading an
+	// artifact back. It stays well below the default 16 KiB budget and gives the
+	// metadata header room even on smaller model-aware budgets.
+	largeResultSafeReadPageBytes = 8 * 1024
+	// largeResultGuidanceMinPageBytes is the smallest useful page suggestion.
+	largeResultGuidanceMinPageBytes = 1024
+	// largeResultSearchSuggestBytes is where reading every page becomes
+	// expensive enough that search/exec is the better recovery path.
+	largeResultSearchSuggestBytes = 256 * 1024
+)
+
+// artifactSafePageBytes returns a read page that stays inline under readBudgetRunes.
+func artifactSafePageBytes(readBudgetRunes int) int {
+	page := largeResultSafeReadPageBytes
+	if readBudgetRunes > 0 {
+		if safe := readBudgetRunes - largeResultGuidanceMinPageBytes; safe < page {
+			page = safe
+		}
+	}
+	if page < largeResultGuidanceMinPageBytes {
+		page = largeResultGuidanceMinPageBytes
+	}
+	return page
+}
+
+// artifactReadHint is the offset-less recovery hint used when the stored
+// artifact itself hit its cap.
+func artifactReadHint(readBudgetRunes int) string {
+	return fmt.Sprintf(
+		"\n\nHOW TO READ THE ARTIFACT: the stored copy is capped, so do not read it end-to-end. "+
+			"Page it with read_file (offset/length) using length=%d or less, and use search_files "+
+			"or exec (grep/sed) for very large results. The head/tail preview above is already inline.",
+		artifactSafePageBytes(readBudgetRunes),
+	)
+}
+
+// artifactReadGuidance gives exact byte ranges for the next omitted section and
+// the tail, so the model can page the artifact without re-reading the preview
+// or guessing a length that would spill again.
+func artifactReadGuidance(totalBytes, headEnd, tailStart, readBudgetRunes int) string {
+	page := artifactSafePageBytes(readBudgetRunes)
+	var b strings.Builder
+	b.WriteString("\n\nHOW TO READ THE ARTIFACT: do not read it end-to-end; page it with read_file and a byte range on the artifact path listed below. ")
+	fmt.Fprintf(&b, "Use length=%d or less. ", page)
+	fmt.Fprintf(&b, "Next omitted bytes: read_file(offset=%d, length=%d). ", headEnd, page)
+	if tailStart > headEnd && tailStart < totalBytes {
+		fmt.Fprintf(&b, "Tail starts at offset=%d. ", tailStart)
+	}
+	if totalBytes > largeResultSearchSuggestBytes {
+		b.WriteString("This artifact is large: use search_files or exec (grep/sed) to find the needed section instead of reading every page. ")
+	}
+	b.WriteString("Reading it end-to-end wastes context and can trigger the per-turn tool-output budget; the head/tail preview above is already inline.")
+	return b.String()
+}
+
 // buildLargeResultPreview returns a head+tail preview of text, the number of
 // runes omitted between the two fragments, and the head/tail sizes. The preview
 // is bounded so inline context stays small while keeping the most useful parts:
@@ -416,6 +493,22 @@ func artifactSpillWarning(
 // headBudget+tailBudget <= maxRunes < total, so something is always omitted and
 // both budgets are positive.
 func buildLargeResultPreview(text string, total, maxRunes int) (preview string, omitted, headRunes, tailRunes int) {
+	window := buildLargeResultPreviewWindow(text, total, maxRunes)
+	return window.text, window.omitted, window.headRunes, window.tailRunes
+}
+
+type largeResultPreviewWindow struct {
+	text      string
+	omitted   int
+	headRunes int
+	tailRunes int
+	// headEnd and tailStart are byte offsets into text. They are the exact
+	// ranges the model can read next without seeing the preview twice.
+	headEnd   int
+	tailStart int
+}
+
+func buildLargeResultPreviewWindow(text string, total, maxRunes int) largeResultPreviewWindow {
 	headBudget := largeResultPreviewHeadRunes
 	tailBudget := largeResultPreviewTailRunes
 	if headBudget+tailBudget > maxRunes {
@@ -424,26 +517,28 @@ func buildLargeResultPreview(text string, total, maxRunes int) (preview string, 
 		tailBudget = maxRunes - headBudget
 	}
 
-	headRunes = headBudget
-	tailRunes = tailBudget
-	omitted = total - headBudget - tailBudget
+	window := largeResultPreviewWindow{
+		omitted:   total - headBudget - tailBudget,
+		headRunes: headBudget,
+		tailRunes: tailBudget,
+	}
 
 	// Walk only the head and tail windows instead of converting the whole text
 	// to []rune: tool output can be tens of MB while the preview is ~3KB.
-	headEnd := 0
+	window.headEnd = 0
 	for i := 0; i < headBudget; i++ {
-		_, w := utf8.DecodeRuneInString(text[headEnd:])
-		headEnd += w
+		_, w := utf8.DecodeRuneInString(text[window.headEnd:])
+		window.headEnd += w
 	}
-	tailStart := len(text)
+	window.tailStart = len(text)
 	for i := 0; i < tailBudget; i++ {
-		_, w := utf8.DecodeLastRuneInString(text[:tailStart])
-		tailStart -= w
+		_, w := utf8.DecodeLastRuneInString(text[:window.tailStart])
+		window.tailStart -= w
 	}
 
-	head, tail := text[:headEnd], text[tailStart:]
-	return fmt.Sprintf("%s\n\n[... %d characters truncated ...]\n\n%s", head, omitted, tail),
-		omitted, headRunes, tailRunes
+	head, tail := text[:window.headEnd], text[window.tailStart:]
+	window.text = fmt.Sprintf("%s\n\n[... %d characters truncated ...]\n\n%s", head, window.omitted, tail)
+	return window
 }
 
 // pageableToolResultText rewrites a recognized MCP text payload —
