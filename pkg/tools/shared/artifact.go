@@ -99,6 +99,18 @@ func PersistTextArtifact(dir, pattern, text string) (string, error) {
 	return writeArtifactParts(dir, pattern, text)
 }
 
+// ArtifactPathFor returns the path PersistTextArtifact would use for text in dir
+// with pattern, without writing anything. Names are content-addressed, so the
+// path is a pure function of dir, pattern and text. A caller can size a pointer
+// to the artifact before deciding to create it, instead of writing the file and
+// deleting it again: another result with the same content may already point at
+// that path, and removing it would leave that pointer dangling.
+func ArtifactPathFor(dir, pattern, text string) string {
+	hasher := sha256.New()
+	_, _ = io.WriteString(hasher, text)
+	return filepath.Join(dir, contentArtifactName(pattern, hasher.Sum(nil)))
+}
+
 // PersistTextArtifactWindow is PersistTextArtifact with an optional rune cap.
 // When text is longer than maxRunes, it stores the first 40% and the last 60%
 // of the budget around an "[LABEL TRUNCATED - N chars omitted out of T total]"
@@ -168,8 +180,7 @@ func writeArtifactParts(dir, pattern string, parts ...string) (string, error) {
 		return "", err
 	}
 
-	digest := hex.EncodeToString(hasher.Sum(nil))[:16]
-	path := filepath.Join(dir, artifactName(pattern, digest))
+	path := filepath.Join(dir, contentArtifactName(pattern, hasher.Sum(nil)))
 	if _, err := os.Stat(path); err == nil {
 		_ = os.Remove(tmpPath)
 		touchArtifact(path)
@@ -199,6 +210,11 @@ func writeArtifactParts(dir, pattern string, parts ...string) (string, error) {
 func touchArtifact(path string) {
 	now := time.Now()
 	_ = os.Chtimes(path, now, now)
+}
+
+// contentArtifactName names an artifact after the SHA-256 of its content.
+func contentArtifactName(pattern string, sum []byte) string {
+	return artifactName(pattern, hex.EncodeToString(sum)[:16])
 }
 
 // artifactName replaces the first '*' in an os.CreateTemp-style pattern with

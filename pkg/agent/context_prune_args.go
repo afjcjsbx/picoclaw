@@ -5,7 +5,6 @@ package agent
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -85,11 +84,11 @@ func archiveAndCompactToolArgs(workspace, args string) (string, bool) {
 	if err := json.Unmarshal([]byte(args), &parsed); err != nil || parsed == nil {
 		return "", false
 	}
-	archivePath, err := toolshared.PersistTextArtifact(
-		filepath.Join(workspace, ".artifacts", "evicted"), "tool_args_*.json", args)
-	if err != nil {
-		return "", false
-	}
+	// The archive name is content-addressed: size the pointer with the path
+	// before writing, so an arguments blob that does not shrink never creates (or
+	// deletes) a file that an earlier identical call already points at.
+	dir := filepath.Join(workspace, ".artifacts", "evicted")
+	archivePath := toolshared.ArtifactPathFor(dir, "tool_args_*.json", args)
 
 	compact := compactJSONObject(parsed)
 	compact[archivedArgsKey] = archivePath
@@ -101,10 +100,12 @@ func archiveAndCompactToolArgs(workspace, args string) (string, bool) {
 			"_picoclaw_original_chars": len(args),
 		})
 		if minimalErr != nil || len(minimal) >= len(args) {
-			_ = os.Remove(archivePath)
 			return "", false
 		}
 		encoded = minimal
+	}
+	if _, err := toolshared.PersistTextArtifact(dir, "tool_args_*.json", args); err != nil {
+		return "", false
 	}
 	return string(encoded), true
 }

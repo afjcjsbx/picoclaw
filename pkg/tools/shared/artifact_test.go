@@ -328,3 +328,23 @@ func TestPersistTextArtifact_PrunesAfterInterval(t *testing.T) {
 		t.Fatalf("after interval: %d artifacts, want %d", got, DefaultArtifactMaxFiles)
 	}
 }
+
+func TestArtifactPathFor_MatchesPersistedPathWithoutWriting(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "artifacts")
+
+	predicted := ArtifactPathFor(dir, "sample_*.txt", "hello artifact")
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("ArtifactPathFor must not create %q (stat err = %v)", dir, err)
+	}
+
+	path, err := PersistTextArtifact(dir, "sample_*.txt", "hello artifact")
+	if err != nil {
+		t.Fatalf("PersistTextArtifact: %v", err)
+	}
+	if path != predicted {
+		t.Fatalf("persisted path = %q, predicted %q", path, predicted)
+	}
+	if other := ArtifactPathFor(dir, "sample_*.txt", "other content"); other == predicted {
+		t.Fatal("different content must map to a different path")
+	}
+}
