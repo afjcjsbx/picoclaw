@@ -305,9 +305,12 @@ func persistLargeResultArtifactMode(
 		// Exact offsets only exist when the tool said where its preview cut the
 		// text and the artifact holds that text whole; otherwise stay offset-less
 		// rather than point the model past content it has never seen.
-		guidance := artifactReadHint(readBudgetRunes, paging, artifactTruncated)
+		guidance := artifactReadInstructions(readBudgetRunes, paging, artifactTruncated, 0, 0, 0)
 		if !artifactTruncated && previewHeadEnd > 0 {
-			guidance = artifactReadGuidance(len(text), previewHeadEnd, previewTailStart, readBudgetRunes, paging)
+			guidance = artifactReadInstructions(
+				readBudgetRunes, paging, false,
+				len(text), previewHeadEnd, previewTailStart,
+			)
 		}
 		result.ArtifactTags = append(result.ArtifactTags, "[file:"+path+"]")
 		result.ForLLM = artifactSpillWarning(
@@ -376,10 +379,11 @@ func persistLargeResultArtifactMode(
 		) + "\n\n" + result.ForLLM
 	}
 	if artifactTruncated {
-		result.ForLLM += artifactReadHint(readBudgetRunes, paging, true)
+		result.ForLLM += artifactReadInstructions(readBudgetRunes, paging, true, 0, 0, 0)
 	} else {
-		result.ForLLM += artifactReadGuidance(
-			len(text), window.headEnd, window.tailStart, readBudgetRunes, paging,
+		result.ForLLM += artifactReadInstructions(
+			readBudgetRunes, paging, false,
+			len(text), window.headEnd, window.tailStart,
 		)
 	}
 	result.ArtifactTags = append(result.ArtifactTags, "[file:"+path+"]")
@@ -471,16 +475,43 @@ const (
 	pagingNone
 )
 
-// artifactReadHint is the offset-less recovery hint, used when the stored
-// artifact itself hit its cap (capped), when no exact range is known, or when the
-// read tool cannot take one.
-func artifactReadHint(readBudgetRunes int, paging artifactPaging, capped bool) string {
+// artifactReadInstructions builds the "HOW TO READ THE ARTIFACT" guidance. A
+// non-zero headEnd means the caller knows the exact omitted range, so a
+// byte-range read_file gets offsets instead of length-only advice; other read
+// tools always get the offset-less form. capped says the stored copy itself was
+// truncated.
+func artifactReadInstructions(
+	readBudgetRunes int,
+	paging artifactPaging,
+	capped bool,
+	totalBytes, headEnd, tailStart int,
+) string {
 	var b strings.Builder
 	b.WriteString("\n\nHOW TO READ THE ARTIFACT: ")
 	if capped {
 		b.WriteString("the stored copy is capped, so ")
 	}
 	b.WriteString("do not read it end-to-end. ")
+
+	page := artifactSafePageBytes(readBudgetRunes)
+	if headEnd > 0 && paging == pagingBytes {
+		b.WriteString("Page it with read_file and a byte range on the artifact path listed below. ")
+		fmt.Fprintf(&b, "Use length=%d or less. ", page)
+		fmt.Fprintf(&b, "Next omitted bytes: read_file(offset=%d, length=%d). ", headEnd, page)
+		if tailStart <= totalBytes && tailStart-headEnd > page {
+			fmt.Fprintf(&b, "End of the omitted section: read_file(offset=%d, length=%d). ", tailStart-page, page)
+		}
+		if totalBytes > largeResultSearchSuggestBytes {
+			b.WriteString(
+				"This artifact is large: use search_files or exec (grep/sed) to find the needed section instead of reading every page. ",
+			)
+		}
+		b.WriteString(
+			"Reading it end-to-end wastes context and can trigger the per-turn tool-output budget; the head/tail preview already in this result is inline.",
+		)
+		return b.String()
+	}
+
 	switch paging {
 	case pagingTool:
 		b.WriteString(
@@ -497,41 +528,10 @@ func artifactReadHint(readBudgetRunes int, paging artifactPaging, capped bool) s
 		fmt.Fprintf(&b,
 			"Page it with read_file (offset/length) using length=%d or less, and use search_files "+
 				"or exec (grep/sed) for very large results. ",
-			artifactSafePageBytes(readBudgetRunes),
+			page,
 		)
 	}
 	b.WriteString("The head/tail preview already in this result is inline.")
-	return b.String()
-}
-
-// artifactReadGuidance gives exact byte ranges for the omitted section, so the
-// model can page the artifact without re-reading the preview or guessing a
-// length that would spill again. Only a byte-range read_file can be told exact
-// offsets; other tools get the offset-less advice. The tail is not offered as a
-// range: the preview already shows it inline, so the second hint points at the
-// end of the omitted section instead.
-func artifactReadGuidance(totalBytes, headEnd, tailStart, readBudgetRunes int, paging artifactPaging) string {
-	if paging != pagingBytes {
-		return artifactReadHint(readBudgetRunes, paging, false)
-	}
-	page := artifactSafePageBytes(readBudgetRunes)
-	var b strings.Builder
-	b.WriteString(
-		"\n\nHOW TO READ THE ARTIFACT: do not read it end-to-end; page it with read_file and a byte range on the artifact path listed below. ",
-	)
-	fmt.Fprintf(&b, "Use length=%d or less. ", page)
-	fmt.Fprintf(&b, "Next omitted bytes: read_file(offset=%d, length=%d). ", headEnd, page)
-	if tailStart <= totalBytes && tailStart-headEnd > page {
-		fmt.Fprintf(&b, "End of the omitted section: read_file(offset=%d, length=%d). ", tailStart-page, page)
-	}
-	if totalBytes > largeResultSearchSuggestBytes {
-		b.WriteString(
-			"This artifact is large: use search_files or exec (grep/sed) to find the needed section instead of reading every page. ",
-		)
-	}
-	b.WriteString(
-		"Reading it end-to-end wastes context and can trigger the per-turn tool-output budget; the head/tail preview already in this result is inline.",
-	)
 	return b.String()
 }
 

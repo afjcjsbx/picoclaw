@@ -212,12 +212,12 @@ func tail(s string, n int) string {
 // A small omitted section fits the first page: no second range is offered.
 func TestArtifactReadGuidanceOmitsEndRangeForSmallGap(t *testing.T) {
 	page := artifactSafePageBytes(4096)
-	got := artifactReadGuidance(10_000, 2048, 8976, 4096, pagingBytes) // gap 6928 > page
+	got := artifactReadInstructions(4096, pagingBytes, false, 10_000, 2048, 8976) // gap 6928 > page
 	want := fmt.Sprintf("End of the omitted section: read_file(offset=%d, length=%d)", 8976-page, page)
 	if !strings.Contains(got, want) {
 		t.Fatalf("expected an end range for a gap larger than one page:\n%s", got)
 	}
-	got = artifactReadGuidance(5_000, 2048, 3976, 4096, pagingBytes) // gap 1928 <= page 3072
+	got = artifactReadInstructions(4096, pagingBytes, false, 5_000, 2048, 3976) // gap 1928 <= page
 	if strings.Contains(got, "End of the omitted section") {
 		t.Fatalf("a gap that fits one page needs no end range:\n%s", got)
 	}
