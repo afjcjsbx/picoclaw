@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -184,18 +185,82 @@ func isStandalonePermalink(n *html.Node) bool {
 	return hasPermalinkHint(n)
 }
 
-// headingLabelsNav reports whether a heading exists only to label an adjacent
-// navigation block, such as a page's "In this article" mini table of contents.
-func headingLabelsNav(n *html.Node) bool {
-	id := normalizeAttr(getAttr(n, "id"))
-	if id == "" {
+type tocStats struct {
+	links         int
+	fragmentLinks int
+	text          int
+	linkText      int
+}
+
+func collectTOCStats(n *html.Node, s *tocStats) {
+	if n == nil {
+		return
+	}
+	if n.Type == html.TextNode {
+		s.text += utf8.RuneCountInString(strings.TrimSpace(n.Data))
+		return
+	}
+	if n.Type != html.ElementNode {
+		return
+	}
+	if n.Data == "script" || n.Data == "style" || n.Data == "template" {
+		return
+	}
+	if n.Data == "a" {
+		s.links++
+		if strings.HasPrefix(normalizeAttr(getAttr(n, "href")), "#") {
+			s.fragmentLinks++
+		}
+		before := s.text
+		for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+			collectTOCStats(ch, s)
+		}
+		s.linkText += s.text - before
+		return
+	}
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		collectTOCStats(ch, s)
+	}
+}
+
+// isTOCList detects a table of contents without relying on site-specific
+// classes: it needs several links, mostly same-page fragments, and text that
+// is mostly link text rather than prose.
+func isTOCList(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode || (n.Data != "ul" && n.Data != "ol") {
 		return false
 	}
+	// Nested lists are part of the parent list; checking only top-level lists
+	// keeps the scan linear and avoids dropping a sublist independently.
+	if n.Parent != nil && n.Parent.Data == "li" {
+		return false
+	}
+	var stats tocStats
+	collectTOCStats(n, &stats)
+	if stats.links < 3 {
+		return false
+	}
+	if stats.fragmentLinks*100 < stats.links*80 {
+		return false
+	}
+	if stats.text == 0 || stats.linkText*100 < stats.text*50 {
+		return false
+	}
+	return true
+}
+
+// headingLabelsTOC reports whether a heading exists only to label an adjacent
+// table of contents, either through ARIA or through a link-heavy list.
+func headingLabelsTOC(n *html.Node) bool {
 	for sib := n.NextSibling; sib != nil; sib = sib.NextSibling {
 		if sib.Type != html.ElementNode {
 			continue
 		}
-		return sib.Data == "nav" && normalizeAttr(getAttr(sib, "aria-labelledby")) == id
+		id := normalizeAttr(getAttr(n, "id"))
+		if id != "" && sib.Data == "nav" && normalizeAttr(getAttr(sib, "aria-labelledby")) == id {
+			return true
+		}
+		return isTOCList(sib)
 	}
 	return false
 }
@@ -211,8 +276,12 @@ func isUnlikelyNode(n *html.Node) bool {
 		return true
 	}
 
-	// A heading that only labels an adjacent navigation block is chrome.
-	if isHeadingNode(n) && headingLabelsNav(n) {
+	// A heading that only labels a table of contents is chrome, and a
+	// link-heavy fragment list is the table itself.
+	if isHeadingNode(n) && headingLabelsTOC(n) {
+		return true
+	}
+	if isTOCList(n) {
 		return true
 	}
 

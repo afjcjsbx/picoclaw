@@ -306,6 +306,44 @@ func TestHtmlToMarkdown(t *testing.T) {
 			expected: "See [¶](#notes)",
 		},
 		{
+			name: "Drops TOC heading and fragment list",
+			input: `<div><h2>Contents</h2><ul>` +
+				`<li><a href="#alpha">Alpha</a></li>` +
+				`<li><a href="#beta">Beta</a></li>` +
+				`<li><a href="#gamma">Gamma</a></li>` +
+				`</ul></div><main><h2>Alpha</h2><p>Body</p></main>`,
+			expected: "## Alpha\n\nBody",
+		},
+		{
+			name: "Drops a TOC list without a heading",
+			input: `<main><ul>` +
+				`<li><a href="#alpha">Alpha</a></li>` +
+				`<li><a href="#beta">Beta</a></li>` +
+				`<li><a href="#gamma">Gamma</a></li>` +
+				`</ul><h2>Content</h2></main>`,
+			expected: "## Content",
+		},
+		{
+			name: "Keeps prose lists with same-page links",
+			input: `<ul>` +
+				`<li><a href="#alpha">Alpha</a> is described below with enough ordinary prose to keep this item.</li>` +
+				`<li><a href="#beta">Beta</a> is described below with enough ordinary prose to keep this item.</li>` +
+				`<li><a href="#gamma">Gamma</a> is described below with enough ordinary prose to keep this item.</li>` +
+				`</ul>`,
+			expected: "- [Alpha](#alpha) is described below with enough ordinary prose to keep this item.\n" +
+				"- [Beta](#beta) is described below with enough ordinary prose to keep this item.\n" +
+				"- [Gamma](#gamma) is described below with enough ordinary prose to keep this item.",
+		},
+		{
+			name: "Keeps external link lists",
+			input: `<ul>` +
+				`<li><a href="https://example.com/a">A</a></li>` +
+				`<li><a href="https://example.com/b">B</a></li>` +
+				`<li><a href="https://example.com/c">C</a></li>` +
+				`</ul>`,
+			expected: "- [A](https://example.com/a)\n- [B](https://example.com/b)\n- [C](https://example.com/c)",
+		},
+		{
 			name:     "Keeps external links in headings",
 			input:    `<h3><a href="https://example.com">External</a></h3>`,
 			expected: "### [External](https://example.com)",
