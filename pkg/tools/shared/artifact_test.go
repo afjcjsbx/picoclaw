@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -26,6 +27,40 @@ func TestPersistTextArtifact_WritesAndReadsBack(t *testing.T) {
 	}
 	if string(data) != "hello artifact" {
 		t.Fatalf("artifact contents = %q", string(data))
+	}
+}
+
+func TestPersistTextArtifact_ContentAddressed(t *testing.T) {
+	dir := t.TempDir()
+
+	first, err := PersistTextArtifact(dir, "sample_*.txt", "same content")
+	if err != nil {
+		t.Fatalf("PersistTextArtifact: %v", err)
+	}
+	second, err := PersistTextArtifact(dir, "sample_*.txt", "same content")
+	if err != nil {
+		t.Fatalf("PersistTextArtifact again: %v", err)
+	}
+	if first != second {
+		t.Fatalf("same content produced different paths: %q and %q", first, second)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("artifact directory has %d entries, want 1: %v", len(entries), entries)
+	}
+	if name := filepath.Base(first); len(name) != len("sample_")+16+len(".txt") {
+		t.Fatalf("artifact name %q does not look content-addressed", name)
+	}
+
+	different, err := PersistTextArtifact(dir, "sample_*.txt", "other content")
+	if err != nil {
+		t.Fatalf("PersistTextArtifact different: %v", err)
+	}
+	if different == first {
+		t.Fatal("different content reused the same artifact path")
 	}
 }
 
@@ -197,9 +232,12 @@ func forgetArtifactPruneState(t *testing.T, dir string) {
 	t.Cleanup(func() { artifactPruneStates.Delete(dir) })
 }
 
+var artifactTestContent atomic.Uint64
+
 func persistArtifact(t *testing.T, dir string) {
 	t.Helper()
-	if _, err := PersistTextArtifact(dir, "artifact_*.txt", "payload"); err != nil {
+	content := fmt.Sprintf("payload-%d", artifactTestContent.Add(1))
+	if _, err := PersistTextArtifact(dir, "artifact_*.txt", content); err != nil {
 		t.Fatalf("PersistTextArtifact: %v", err)
 	}
 }

@@ -133,6 +133,27 @@ func TestSpillLargeResultForcedReducesSubCapResult(t *testing.T) {
 	}
 }
 
+func TestSpillLargeResultReusesContentAddressedPath(t *testing.T) {
+	workspace := t.TempDir()
+	reg := NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(4096)
+
+	payload := strings.Repeat("same spilled payload\n", 400)
+	first := SilentResult(payload)
+	reg.SpillLargeResult(first, "exec")
+	second := SilentResult(payload)
+	reg.SpillLargeResult(second, "exec")
+
+	if len(first.ArtifactTags) != 1 || len(second.ArtifactTags) != 1 {
+		t.Fatalf("artifact tags: first=%v second=%v", first.ArtifactTags, second.ArtifactTags)
+	}
+	if first.ArtifactTags[0] != second.ArtifactTags[0] {
+		t.Fatalf("same content reused different artifacts: %q and %q",
+			first.ArtifactTags[0], second.ArtifactTags[0])
+	}
+}
+
 func TestSpillLargeResultForcedBypassesReadFilePin(t *testing.T) {
 	workspace := t.TempDir()
 	reg := NewToolRegistry()

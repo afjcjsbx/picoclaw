@@ -1,10 +1,14 @@
 package toolshared
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -135,30 +139,66 @@ func PersistTextArtifactWindow(dir, pattern, text string, maxRunes int, label st
 // writeArtifactParts creates one artifact file and writes the parts in order.
 // Writing a bounded window as separate parts keeps the kept content as views
 // into the original string instead of a concatenated copy.
+//
+// The final name is content-addressed. Persisting the same bytes again reuses
+// the same path instead of minting a new file, so the loop detector can see a
+// repeated result and artifact-heavy turns do not fill the directory with
+// duplicates. The content is hashed while it is written, so this adds one hash
+// pass rather than buffering a second copy.
 func writeArtifactParts(dir, pattern string, parts ...string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 
-	tmpFile, err := os.CreateTemp(dir, pattern)
+	tmpFile, err := os.CreateTemp(dir, ".artifact-*")
 	if err != nil {
 		return "", err
 	}
-	path := tmpFile.Name()
+	tmpPath := tmpFile.Name()
+	hasher := sha256.New()
+	writer := io.MultiWriter(tmpFile, hasher)
 	for _, part := range parts {
-		if _, err = tmpFile.WriteString(part); err != nil {
+		if _, err = io.WriteString(writer, part); err != nil {
 			_ = tmpFile.Close()
-			_ = os.Remove(path)
+			_ = os.Remove(tmpPath)
 			return "", err
 		}
 	}
 	if err = tmpFile.Close(); err != nil {
-		_ = os.Remove(path)
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+
+	digest := hex.EncodeToString(hasher.Sum(nil))[:16]
+	path := filepath.Join(dir, artifactName(pattern, digest))
+	if _, err := os.Stat(path); err == nil {
+		_ = os.Remove(tmpPath)
+		pruneArtifactsAfterWrite(dir)
+		return path, nil
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		// Another writer may have created the same content between the stat
+		// and the rename (notably on Windows, where rename does not replace).
+		if _, statErr := os.Stat(path); statErr == nil {
+			_ = os.Remove(tmpPath)
+			pruneArtifactsAfterWrite(dir)
+			return path, nil
+		}
+		_ = os.Remove(tmpPath)
 		return "", err
 	}
 
 	pruneArtifactsAfterWrite(dir)
 	return path, nil
+}
+
+// artifactName replaces the first '*' in an os.CreateTemp-style pattern with
+// the content digest. Patterns without a '*' get a digest suffix.
+func artifactName(pattern, digest string) string {
+	if i := strings.IndexByte(pattern, '*'); i >= 0 {
+		return pattern[:i] + digest + pattern[i+1:]
+	}
+	return pattern + "_" + digest
 }
 
 // PruneArtifacts bounds an artifact directory: it removes files older than
