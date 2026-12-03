@@ -54,3 +54,66 @@ func TestToolBatchEnforceTurnBudgetSpillsLargestFirst(t *testing.T) {
 		t.Fatalf("aggregate tool output = %d runes, want <= %d", total, ts.agent.ToolTurnBudgetRunes)
 	}
 }
+
+func TestToolBatchEnforceTurnBudgetKeepsArtifactReadInline(t *testing.T) {
+	workspace := t.TempDir()
+	reg := tools.NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(64 * 1024)
+
+	ts := &turnState{agent: &AgentInstance{
+		Tools:     reg,
+		Workspace: workspace,
+	}}
+	b := &toolBatch{
+		ts: ts,
+		exec: &turnExecution{
+			toolResultBudgetRunes: 64 * 1024,
+			toolTurnBudgetRunes:   16 * 1024,
+		},
+	}
+	page := strings.Repeat("a", 12*1024)
+	artifactArgs := map[string]any{"path": ".artifacts/tool/exec_1.txt"}
+	pcs := []*preparedCall{
+		{name: "read_file", kind: preparedRun, args: artifactArgs, result: &tools.ToolResult{ForLLM: page}},
+		{
+			name: "read_file", kind: preparedRun,
+			args:   map[string]any{"path": "notes.txt"},
+			result: &tools.ToolResult{ForLLM: page},
+		},
+	}
+
+	b.enforceTurnBudget(pcs)
+
+	if pcs[0].result.LargeResultSpilled {
+		t.Fatal("a read_file page of an artifact must stay inline")
+	}
+	if !pcs[1].result.LargeResultSpilled {
+		t.Fatal("a read_file page of a regular file should still be forced to a preview")
+	}
+}
+
+func TestReadsSpillArtifact(t *testing.T) {
+	ws := t.TempDir()
+	tests := []struct {
+		name string
+		tool string
+		path string
+		want bool
+	}{
+		{"relative artifact", "read_file", ".artifacts/tool/a.txt", true},
+		{"absolute artifact", "read_file", ws + "/.artifacts/mcp/a.txt", true},
+		{"regular file", "read_file", "notes.txt", false},
+		{"escape via dotdot", "read_file", ".artifacts/../notes.txt", false},
+		{"sibling prefix", "read_file", ".artifacts-old/a.txt", false},
+		{"other tool", "exec", ".artifacts/tool/a.txt", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := readsSpillArtifact(ws, tt.tool, map[string]any{"path": tt.path})
+			if got != tt.want {
+				t.Fatalf("readsSpillArtifact(%q, %q) = %v, want %v", tt.tool, tt.path, got, tt.want)
+			}
+		})
+	}
+}

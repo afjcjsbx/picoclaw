@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -526,7 +527,8 @@ func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
 		}
 		size := utf8.RuneCountInString(pc.result.ContentForLLM())
 		total += size
-		if size > turnBudgetSpillMinRunes && !pc.result.LargeResultSpilled {
+		if size > turnBudgetSpillMinRunes && !pc.result.LargeResultSpilled &&
+			!readsSpillArtifact(b.ts.agent.Workspace, pc.name, pc.args) {
 			candidates = append(candidates, candidate{pc: pc, size: size})
 		}
 	}
@@ -552,11 +554,33 @@ func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
 	}
 }
 
+// readsSpillArtifact reports whether a call pages a file under the workspace
+// .artifacts directory. The page is already bounded by the read budget, and
+// forcing it into another artifact would only point the model at a copy of a
+// copy, so the aggregate budget leaves it alone.
+func readsSpillArtifact(workspace, toolName string, args map[string]any) bool {
+	if toolName != "read_file" || workspace == "" {
+		return false
+	}
+	path, _ := args["path"].(string)
+	if path == "" {
+		return false
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(workspace, path)
+	}
+	rel, err := filepath.Rel(filepath.Join(workspace, ".artifacts"), path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
 // spillForTurnBudgetIfNeeded covers a result that a hook replaced after the
 // batch check (or a sequential batch that just crossed the aggregate budget).
-func (b *toolBatch) spillForTurnBudgetIfNeeded(result *tools.ToolResult, toolName string) {
+func (b *toolBatch) spillForTurnBudgetIfNeeded(result *tools.ToolResult, toolName string, args map[string]any) {
 	budget := b.exec.toolTurnBudgetRunes
 	if budget <= 0 || result == nil || result.ResponseHandled || result.LargeResultSpilled {
+		return
+	}
+	if readsSpillArtifact(b.ts.agent.Workspace, toolName, args) {
 		return
 	}
 	size := utf8.RuneCountInString(result.ContentForLLM())
@@ -776,7 +800,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 	// A hook-respond result bypasses tool execution, so apply the
 	// large-result spill here too (no-op for already-bounded results).
 	ts.agent.Tools.SpillLargeResultWithLimit(hookResult, toolName, b.exec.toolResultBudgetRunes)
-	b.spillForTurnBudgetIfNeeded(hookResult, toolName)
+	b.spillForTurnBudgetIfNeeded(hookResult, toolName, toolArgs)
 
 	contentForLLM := hookResult.ContentForLLM()
 	if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
@@ -875,7 +899,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	// original result, but an AfterTool hook may have replaced it with a
 	// fresh oversized payload. Spilling here keeps every code path bounded.
 	ts.agent.Tools.SpillLargeResultWithLimit(toolResult, toolName, b.exec.toolResultBudgetRunes)
-	b.spillForTurnBudgetIfNeeded(toolResult, toolName)
+	b.spillForTurnBudgetIfNeeded(toolResult, toolName, toolArgs)
 
 	if len(toolResult.Media) > 0 && toolResult.ResponseHandled {
 		outboundMedia := b.outboundMediaMessage(toolResult.Media)

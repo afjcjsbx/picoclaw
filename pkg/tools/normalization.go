@@ -154,8 +154,9 @@ func persistLargeResultArtifact(result *ToolResult, toolName, workspace string, 
 // persistLargeResultArtifactForced reduces a result to a bounded preview even
 // when it is below the per-result cap. The per-turn aggregate budget uses it to
 // spill the largest results first until the turn fits. It bypasses the read_file
-// pin because the aggregate limit is the last-resort context guard; the read
-// tool itself still never re-spills a page it reads back.
+// pin because the aggregate limit is the last-resort context guard. The caller
+// must not force a read_file page of an artifact, which would nest a copy of a
+// copy; the agent's turn batch skips those.
 func persistLargeResultArtifactForced(
 	result *ToolResult,
 	toolName, workspace string,
