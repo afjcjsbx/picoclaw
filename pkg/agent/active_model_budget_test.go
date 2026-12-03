@@ -123,3 +123,40 @@ func TestCallLLM_BudgetsFollowTheModelThatAnswered(t *testing.T) {
 			exec.toolTurnBudgetRunes, shrunkBudget)
 	}
 }
+
+// TestFinalizeCompactsToTheAgentWindowNotTheActiveModel pins that the post-turn
+// compaction, which reshapes the shared session, does not shrink it to the
+// window of a light or fallback model that answered this turn.
+func TestFinalizeCompactsToTheAgentWindowNotTheActiveModel(t *testing.T) {
+	al, agent, cleanup := newTurnCoordTestLoop(t, &issue3445FinalProvider{content: "done"})
+	defer cleanup()
+	agent.ContextWindow = 200_000
+	cm := &recordingContextManager{}
+	al.contextManager = cm
+
+	opts := makeTestProcessOpts("finalize-window")
+	opts.EnableSummary = true
+	ts := newTurnState(agent, opts, turnEventScope{
+		turnID:  "turn-finalize-window",
+		context: newTurnContext(nil, nil, nil),
+	})
+	exec := newTurnExecution(agent, opts, nil, "", nil)
+	exec.contextWindow, exec.maxTokens = 32_000, 4096
+
+	pipeline := NewPipeline(al)
+	if _, err := pipeline.Finalize(
+		context.Background(), context.Background(), ts, exec, TurnEndStatusCompleted, "done",
+	); err != nil {
+		t.Fatalf("Finalize failed: %v", err)
+	}
+
+	if cm.lastRequest == nil {
+		t.Fatal("expected a post-turn compaction request")
+	}
+	if got, want := cm.lastRequest.Budget, usableContextTokens(agent); got != want {
+		t.Fatalf("post-turn budget = %d, want the agent's %d", got, want)
+	}
+	if cm.lastRequest.Protection != nil {
+		t.Fatalf("post-turn protection = %+v, want the agent's own policy", cm.lastRequest.Protection)
+	}
+}

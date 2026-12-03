@@ -72,13 +72,15 @@ func (p *Pipeline) Finalize(
 	}
 
 	if !ts.opts.NoHistory && ts.opts.EnableSummary {
+		// Post-turn compaction reshapes the shared session for later turns, so
+		// it sizes to the agent's own window, not to whichever model (a light
+		// tier, an escalation or a fallback) happened to answer this turn.
 		al.contextManager.Compact(
 			turnCtx,
 			&CompactRequest{
 				SessionKey: ts.sessionKey,
 				Reason:     ContextCompressReasonSummarize,
-				Budget:     exec.activePromptBudget(ts.agent),
-				Protection: exec.activeProtection(al.cfg),
+				Budget:     usableContextTokens(ts.agent),
 			},
 		)
 	}

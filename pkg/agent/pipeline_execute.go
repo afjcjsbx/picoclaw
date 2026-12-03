@@ -254,11 +254,12 @@ toolLoop:
 			}
 		}
 		if !ts.opts.NoHistory && ts.opts.EnableSummary {
+			// Sized to the agent's own window, like the post-turn compaction in
+			// Finalize: the session outlives the model that served this turn.
 			al.contextManager.Compact(turnCtx, &CompactRequest{
 				SessionKey: ts.sessionKey,
 				Reason:     ContextCompressReasonSummarize,
-				Budget:     exec.activePromptBudget(ts.agent),
-				Protection: exec.activeProtection(al.cfg),
+				Budget:     usableContextTokens(ts.agent),
 			})
 		}
 		ts.setPhase(TurnPhaseCompleted)
