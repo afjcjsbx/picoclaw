@@ -125,7 +125,9 @@ func NewExecToolWithConfig(
 		denyPatterns = platformDenyPatterns()
 	}
 
-	riskGuard, err := newRiskGuard(execConfig.RiskThreshold, enableDefaultGuard)
+	riskGuard, err := newRiskGuard(
+		execConfig.RiskThreshold, enableDefaultGuard, execConfig.RiskOverrides,
+	)
 	if err != nil {
 		return nil, err
 	}

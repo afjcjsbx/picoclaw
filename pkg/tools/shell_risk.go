@@ -1,8 +1,10 @@
 package tools
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
@@ -16,12 +18,54 @@ import (
 // An empty threshold means medium. Windows is skipped because the exec tool
 // runs PowerShell there and the classifier's command table describes POSIX
 // tools.
-func newRiskGuard(threshold string, enabled bool) (*shellguard.Guard, error) {
+func newRiskGuard(
+	threshold string,
+	enabled bool,
+	overrides []config.ExecRiskOverride,
+) (*shellguard.Guard, error) {
 	if !enabled || !posixShell {
 		return nil, nil
 	}
 
-	return shellguard.NewGuard(threshold)
+	compiled, err := compileRiskOverrides(overrides)
+	if err != nil {
+		return nil, err
+	}
+	return shellguard.NewGuardWithOverrides(threshold, compiled)
+}
+
+// compileRiskOverrides converts configuration entries into shellguard overrides,
+// naming the failing entry in the error. The level accepts a risk level or the
+// special actions "allow" and "block".
+func compileRiskOverrides(overrides []config.ExecRiskOverride) ([]shellguard.RiskOverride, error) {
+	if len(overrides) == 0 {
+		return nil, nil
+	}
+	compiled := make([]shellguard.RiskOverride, 0, len(overrides))
+	for _, override := range overrides {
+		action := shellguard.OverrideLevel
+		level := shellguard.RiskMedium
+		switch strings.ToLower(strings.TrimSpace(override.Level)) {
+		case "allow":
+			action = shellguard.OverrideAllow
+		case "block":
+			action = shellguard.OverrideBlock
+		default:
+			parsed, err := shellguard.ParseRiskLevel(override.Level)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"tools.exec.risk_overrides level for %q: %w", override.Pattern, err,
+				)
+			}
+			level = parsed
+		}
+		compiled = append(compiled, shellguard.RiskOverride{
+			Pattern: override.Pattern,
+			Level:   level,
+			Action:  action,
+		})
+	}
+	return compiled, nil
 }
 
 // ExecRiskAssessment is the subset of the AST risk evaluation that the
@@ -54,7 +98,7 @@ func AssessExecCommand(command string, cfg *config.Config) (ExecRiskAssessment, 
 		return ExecRiskAssessment{}, false
 	}
 
-	guard, err := newRiskGuard(cfg.Tools.Exec.RiskThreshold, true)
+	guard, err := newRiskGuard(cfg.Tools.Exec.RiskThreshold, true, cfg.Tools.Exec.RiskOverrides)
 	if err != nil {
 		return ExecRiskAssessment{}, false
 	}
