@@ -275,6 +275,11 @@ func TestHtmlToMarkdown(t *testing.T) {
 			expected: "Before\n\nAfter",
 		},
 		{
+			name:     "Preserves content inside role button containers",
+			input:    `<div role="button"><span>Open</span><p>Panel content</p></div>`,
+			expected: "Open\n\nPanel content",
+		},
+		{
 			name: "Drops heading that labels an adjacent nav",
 			input: `<div><h2 id="toc">In this article</h2><nav aria-labelledby="toc">` +
 				`<a href="#section">Section</a></nav></div>` +
