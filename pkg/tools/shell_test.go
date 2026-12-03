@@ -113,6 +113,39 @@ func TestExecParametersDeclareBooleanFlags(t *testing.T) {
 	}
 }
 
+// TestExecCommandOnlyDefaultsToRun pins the tolerance for models that emit the
+// single-argument shell shape: registry validation must accept command without
+// action, and the call must execute as run.
+func TestExecCommandOnlyDefaultsToRun(t *testing.T) {
+	tool, err := newTestExecTool(t.TempDir(), false)
+	require.NoError(t, err)
+	registry := NewToolRegistry()
+	registry.Register(tool)
+
+	result := registry.ExecuteWithContext(context.Background(), "exec", map[string]any{
+		"command": "echo action-defaulted",
+	}, "cli", "test", nil)
+
+	require.False(t, result.IsError, result.ForLLM)
+	require.Contains(t, result.ForLLM, "action-defaulted")
+}
+
+// TestExecMissingActionWithoutCommandIsRejected keeps session actions explicit:
+// only a call with a command gets the run default.
+func TestExecMissingActionWithoutCommandIsRejected(t *testing.T) {
+	tool, err := newTestExecTool(t.TempDir(), false)
+	require.NoError(t, err)
+	registry := NewToolRegistry()
+	registry.Register(tool)
+
+	result := registry.ExecuteWithContext(
+		context.Background(), "exec", map[string]any{}, "cli", "test", nil,
+	)
+
+	require.True(t, result.IsError)
+	require.Contains(t, result.ForLLM, "action is required when command is not set")
+}
+
 func TestBoolArgAcceptsLegacyStrings(t *testing.T) {
 	require.True(t, boolArg(map[string]any{"flag": true}, "flag"))
 	require.True(t, boolArg(map[string]any{"flag": "true"}, "flag"))
