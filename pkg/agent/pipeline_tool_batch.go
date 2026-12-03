@@ -497,20 +497,26 @@ func (b *toolBatch) runParallel(indexes []int, maxParallel int) toolStep {
 // Below it the preview and its warning would save little or nothing.
 const turnBudgetSpillMinRunes = 6 * 1024
 
-// turnToolRunes is the inline size of the tool results the turn still carries:
-// the tool messages from the start of the current turn, this batch included. It
-// is measured from the live messages rather than summed as results arrive, so
+// turnToolSize adds up size(content) over the tool messages the turn still
+// carries: those from the start of the current turn, this batch included. It is
+// measured from the live messages rather than summed as results arrive, so
 // compaction, pruning and eviction that shrink or drop old results also free
 // budget, and a switch to another model never inherits a stale total.
-func (b *toolBatch) turnToolRunes() int {
+//
+// A byte count is an upper bound of the rune count and costs O(1) per message,
+// so callers compare byte totals with the budget first and only pay for exact
+// rune counts when the budget could actually be crossed.
+func (b *toolBatch) turnToolSize(size func(string) int) int {
 	total := 0
 	for _, m := range currentTurnMessages(b.messages, b.exec.currentTurnStart) {
 		if m.Role == "tool" {
-			total += utf8.RuneCountInString(m.Content)
+			total += size(m.Content)
 		}
 	}
 	return total
 }
+
+func byteLen(s string) int { return len(s) }
 
 // enforceTurnBudget spills the largest results of the batch first until the
 // turn's aggregate inline size fits the model-aware tool-output budget. It runs
@@ -522,16 +528,27 @@ func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
 	if budget <= 0 {
 		return
 	}
-	total := b.turnToolRunes()
-	type candidate struct {
-		pc   *preparedCall
-		size int
-	}
-	candidates := make([]candidate, 0, len(pcs))
+	batch := make([]*preparedCall, 0, len(pcs))
+	upperBound := b.turnToolSize(byteLen)
 	for _, pc := range pcs {
 		if pc.kind != preparedRun || pc.result == nil || pc.result.ResponseHandled {
 			continue
 		}
+		batch = append(batch, pc)
+		upperBound += len(pc.result.ContentForLLM())
+	}
+	if upperBound <= budget {
+		// Runes never outnumber bytes: the turn fits without counting either.
+		return
+	}
+
+	total := b.turnToolSize(utf8.RuneCountInString)
+	type candidate struct {
+		pc   *preparedCall
+		size int
+	}
+	candidates := make([]candidate, 0, len(batch))
+	for _, pc := range batch {
 		size := utf8.RuneCountInString(pc.result.ContentForLLM())
 		total += size
 		if size > turnBudgetSpillMinRunes && !pc.result.LargeResultSpilled && !pc.result.PagesArtifact {
@@ -568,8 +585,14 @@ func (b *toolBatch) spillForTurnBudgetIfNeeded(result *tools.ToolResult, toolNam
 		result.PagesArtifact {
 		return
 	}
-	size := utf8.RuneCountInString(result.ContentForLLM())
-	if size <= turnBudgetSpillMinRunes || b.turnToolRunes()+size <= budget {
+	content := result.ContentForLLM()
+	// Runes never outnumber bytes, so a result under the spill minimum, or one
+	// that keeps the turn in budget even counted in bytes, needs no rune count.
+	if len(content) <= turnBudgetSpillMinRunes || b.turnToolSize(byteLen)+len(content) <= budget {
+		return
+	}
+	size := utf8.RuneCountInString(content)
+	if size <= turnBudgetSpillMinRunes || b.turnToolSize(utf8.RuneCountInString)+size <= budget {
 		return
 	}
 	b.ts.agent.Tools.SpillLargeResultForcedWithLimit(

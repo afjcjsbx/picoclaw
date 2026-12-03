@@ -150,3 +150,46 @@ func TestToolBatchTurnBudgetMeasuresLiveToolResults(t *testing.T) {
 		})
 	}
 }
+
+// The budget is in runes. The byte count is only a cheap upper bound used to
+// skip the rune count: multi-byte text that is over the budget in bytes but well
+// under it in runes must not be spilled.
+func TestToolBatchTurnBudgetCountsRunesNotBytes(t *testing.T) {
+	const budget = 16 * 1024
+	tests := []struct {
+		name      string
+		content   string
+		wantSpill bool
+	}{
+		{"ascii under budget", strings.Repeat("a", 10*1024), false},
+		{"ascii over budget", strings.Repeat("a", budget+1), true},
+		{"multibyte over budget in bytes only", strings.Repeat("字", 7*1024), false}, // 21 KiB, 7168 runes
+		{"multibyte over budget in runes", strings.Repeat("字", budget+1), true},
+		{"below the spill minimum", strings.Repeat("a", turnBudgetSpillMinRunes), false},
+	}
+	for _, tt := range tests {
+		newBatch := func() *toolBatch {
+			reg := tools.NewToolRegistry()
+			reg.SetWorkspace(t.TempDir())
+			reg.SetMaxInlineResultRunes(64 * 1024)
+			return &toolBatch{
+				ts:   &turnState{agent: &AgentInstance{Tools: reg}},
+				exec: &turnExecution{toolResultBudgetRunes: 64 * 1024, toolTurnBudgetRunes: budget},
+			}
+		}
+		t.Run("sequential "+tt.name, func(t *testing.T) {
+			result := &tools.ToolResult{ForLLM: tt.content}
+			newBatch().spillForTurnBudgetIfNeeded(result, "exec")
+			if result.LargeResultSpilled != tt.wantSpill {
+				t.Fatalf("spilled = %v, want %v", result.LargeResultSpilled, tt.wantSpill)
+			}
+		})
+		t.Run("batch "+tt.name, func(t *testing.T) {
+			pc := &preparedCall{name: "exec", kind: preparedRun, result: &tools.ToolResult{ForLLM: tt.content}}
+			newBatch().enforceTurnBudget([]*preparedCall{pc})
+			if pc.result.LargeResultSpilled != tt.wantSpill {
+				t.Fatalf("spilled = %v, want %v", pc.result.LargeResultSpilled, tt.wantSpill)
+			}
+		})
+	}
+}
