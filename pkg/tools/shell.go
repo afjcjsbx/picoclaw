@@ -188,10 +188,28 @@ func (t *ExecTool) executeScheduled(ctx context.Context, args map[string]any) *T
 	return t.execute(ctx, args, true, nil)
 }
 
-func (t *ExecTool) execute(ctx context.Context, args map[string]any, scheduled bool, cb AsyncCallback) *ToolResult {
+// execAction resolves the requested action. A call that supplies only a
+// command is treated as run: some models follow the single-argument shape used
+// by other shell tools and omit action, which is unambiguous when command is
+// set. Session actions still require an explicit action.
+func execAction(args map[string]any) string {
 	action, _ := args["action"].(string)
+	if action != "" {
+		return action
+	}
+	command, _ := args["command"].(string)
+	if strings.TrimSpace(command) != "" {
+		return "run"
+	}
+	return ""
+}
+
+func (t *ExecTool) execute(ctx context.Context, args map[string]any, scheduled bool, cb AsyncCallback) *ToolResult {
+	action := execAction(args)
 	if action == "" {
-		return ErrorResult("action is required")
+		return ErrorResult(
+			"action is required when command is not set (one of: run, list, poll, wait, read, write, kill, send-keys)",
+		)
 	}
 
 	// GHSA-pv8c-p6jf-3fpp: block the whole exec tool from remote channels

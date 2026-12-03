@@ -174,7 +174,7 @@ Limits worth knowing:
 
 ## Tool arguments
 
-The `exec` tool executes shell commands and manages **background sessions** (long-running commands) and **PTY sessions** (interactive programs). For a one-shot command only `command` is needed; the other arguments operate on sessions created with `background=true`.
+The `exec` tool executes shell commands and manages **background sessions** (long-running commands) and **PTY sessions** (interactive programs). For a one-shot command only `command` is needed: `action` defaults to `run`. The other arguments operate on sessions created with `background=true` and require an explicit action.
 
 ## Foreground result format
 
@@ -212,7 +212,7 @@ Background session actions (`poll`, `wait`, `read`, `kill`) return a JSON `ExecR
 
 | Argument | Type | Required for | Description |
 |----------|------|--------------|-------------|
-| `action` | string | every call | `run` (execute a command), `list` (show sessions), `poll` (check a session's status; returns immediately), `wait` (block until a session exits or the timeout elapses), `read` (get a session's output), `write` (send input to a session's stdin), `kill` (terminate a session), `send-keys` (send keys to a PTY session) |
+| `action` | string | session actions | `run` (execute a command), `list` (show sessions), `poll` (check a session's status; returns immediately), `wait` (block until a session exits or the timeout elapses), `read` (get a session's output), `write` (send input to a session's stdin), `kill` (terminate a session), `send-keys` (send keys to a PTY session). Defaults to `run` when `command` is set |
 | `command` | string | `run` | Shell command to execute |
 | `sessionId` | string | `poll`, `wait`, `read`, `write`, `kill`, `send-keys` | Session ID returned by a background `run` |
 | `data` | string | `write` | Data to write to the session's stdin |
