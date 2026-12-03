@@ -5,7 +5,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -540,7 +539,7 @@ func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
 		size := utf8.RuneCountInString(pc.result.ContentForLLM())
 		total += size
 		if size > turnBudgetSpillMinRunes && !pc.result.LargeResultSpilled &&
-			!readsSpillArtifact(b.ts.agent.Workspace, pc.name, pc.args) {
+			!readsSpillArtifact(pc.name, pc.args) {
 			candidates = append(candidates, candidate{pc: pc, size: size})
 		}
 	}
@@ -566,23 +565,17 @@ func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
 	}
 }
 
-// readsSpillArtifact reports whether a call pages a file under the workspace
-// .artifacts directory. The page is already bounded by the read budget, and
-// forcing it into another artifact would only point the model at a copy of a
-// copy, so the aggregate budget leaves it alone.
-func readsSpillArtifact(workspace, toolName string, args map[string]any) bool {
-	if toolName != "read_file" || workspace == "" {
+// readsSpillArtifact reports whether a call pages a spill artifact. The page is
+// already bounded by the read budget, and forcing it into another artifact
+// would only point the model at a copy of a copy, so the aggregate budget
+// leaves it alone. Exec spills under its own working directory and the other
+// tools under the workspace, so the check is on the path, not on one root.
+func readsSpillArtifact(toolName string, args map[string]any) bool {
+	if toolName != "read_file" {
 		return false
 	}
 	path, _ := args["path"].(string)
-	if path == "" {
-		return false
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(workspace, path)
-	}
-	rel, err := filepath.Rel(filepath.Join(workspace, ".artifacts"), path)
-	return err == nil && filepath.IsLocal(rel)
+	return path != "" && toolshared.IsArtifactPath(path)
 }
 
 // spillForTurnBudgetIfNeeded covers a result that a hook replaced after the
@@ -592,7 +585,7 @@ func (b *toolBatch) spillForTurnBudgetIfNeeded(result *tools.ToolResult, toolNam
 	if budget <= 0 || result == nil || result.ResponseHandled || result.LargeResultSpilled {
 		return
 	}
-	if readsSpillArtifact(b.ts.agent.Workspace, toolName, args) {
+	if readsSpillArtifact(toolName, args) {
 		return
 	}
 	size := utf8.RuneCountInString(result.ContentForLLM())

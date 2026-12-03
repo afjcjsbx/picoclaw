@@ -104,14 +104,17 @@ func TestReadsSpillArtifact(t *testing.T) {
 	}{
 		{"relative artifact", "read_file", ".artifacts/tool/a.txt", true},
 		{"absolute artifact", "read_file", ws + "/.artifacts/mcp/a.txt", true},
+		// Exec spills under its own working directory, not the workspace.
+		{"exec working directory artifact", "read_file", "/srv/project/.artifacts/tool/exec_1.txt", true},
 		{"regular file", "read_file", "notes.txt", false},
 		{"escape via dotdot", "read_file", ".artifacts/../notes.txt", false},
 		{"sibling prefix", "read_file", ".artifacts-old/a.txt", false},
 		{"other tool", "exec", ".artifacts/tool/a.txt", false},
+		{"no path", "read_file", "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := readsSpillArtifact(ws, tt.tool, map[string]any{"path": tt.path})
+			got := readsSpillArtifact(tt.tool, map[string]any{"path": tt.path})
 			if got != tt.want {
 				t.Fatalf("readsSpillArtifact(%q, %q) = %v, want %v", tt.tool, tt.path, got, tt.want)
 			}
