@@ -22,94 +22,10 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// Factory registry tests
-// ---------------------------------------------------------------------------
-
-func TestRegisterContextManager_Success(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
-	factory := func(cfg json.RawMessage, al *AgentLoop) (ContextManager, error) {
-		return &noopContextManager{}, nil
-	}
-	if err := RegisterContextManager("test_cm", factory); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	f, ok := lookupContextManager("test_cm")
-	if !ok {
-		t.Fatal("expected factory to be registered")
-	}
-	if f == nil {
-		t.Fatal("expected non-nil factory")
-	}
-}
-
-func TestRegisterContextManager_EmptyName(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
-	err := RegisterContextManager("", func(cfg json.RawMessage, al *AgentLoop) (ContextManager, error) {
-		return &noopContextManager{}, nil
-	})
-	if err == nil {
-		t.Fatal("expected error for empty name")
-	}
-	if !strings.Contains(err.Error(), "name is required") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func TestRegisterContextManager_NilFactory(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
-	err := RegisterContextManager("nil_factory", nil)
-	if err == nil {
-		t.Fatal("expected error for nil factory")
-	}
-	if !strings.Contains(err.Error(), "factory is nil") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func TestRegisterContextManager_Duplicate(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
-	factory := func(cfg json.RawMessage, al *AgentLoop) (ContextManager, error) {
-		return &noopContextManager{}, nil
-	}
-	if err := RegisterContextManager("dup_cm", factory); err != nil {
-		t.Fatalf("first registration failed: %v", err)
-	}
-	err := RegisterContextManager("dup_cm", factory)
-	if err == nil {
-		t.Fatal("expected error for duplicate registration")
-	}
-	if !strings.Contains(err.Error(), "already registered") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func TestLookupContextManager_Unknown(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
-	_, ok := lookupContextManager("nonexistent")
-	if ok {
-		t.Fatal("expected lookup to fail for unknown name")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // resolveContextManager tests
 // ---------------------------------------------------------------------------
 
 func TestResolveContextManager_Default(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{
@@ -133,9 +49,6 @@ func TestResolveContextManager_Default(t *testing.T) {
 }
 
 func TestResolveContextManager_ExplicitLegacy(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{
@@ -155,9 +68,6 @@ func TestResolveContextManager_ExplicitLegacy(t *testing.T) {
 }
 
 func TestResolveContextManager_UnknownFallsBackToLegacy(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{
@@ -173,65 +83,6 @@ func TestResolveContextManager_UnknownFallsBackToLegacy(t *testing.T) {
 
 	if _, ok := al.contextManager.(*legacyContextManager); !ok {
 		t.Fatalf("expected fallback to *legacyContextManager, got %T", al.contextManager)
-	}
-}
-
-func TestResolveContextManager_RegisteredFactory(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
-	factory := func(cfg json.RawMessage, al *AgentLoop) (ContextManager, error) {
-		return &noopContextManager{}, nil
-	}
-	if err := RegisterContextManager("custom_cm", factory); err != nil {
-		t.Fatalf("register failed: %v", err)
-	}
-
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				Workspace:         t.TempDir(),
-				ModelName:         "test-model",
-				MaxTokens:         4096,
-				MaxToolIterations: 10,
-				ContextManager:    "custom_cm",
-			},
-		},
-	}
-	al := newCMTestAgentLoop(cfg)
-
-	if _, ok := al.contextManager.(*noopContextManager); !ok {
-		t.Fatalf("expected *noopContextManager, got %T", al.contextManager)
-	}
-}
-
-func TestResolveContextManager_FactoryError(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
-	factory := func(cfg json.RawMessage, al *AgentLoop) (ContextManager, error) {
-		return nil, os.ErrPermission
-	}
-	if err := RegisterContextManager("broken_cm", factory); err != nil {
-		t.Fatalf("register failed: %v", err)
-	}
-
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				Workspace:         t.TempDir(),
-				ModelName:         "test-model",
-				MaxTokens:         4096,
-				MaxToolIterations: 10,
-				ContextManager:    "broken_cm",
-			},
-		},
-	}
-	al := newCMTestAgentLoop(cfg)
-
-	// Should fall back to legacy when factory returns error
-	if _, ok := al.contextManager.(*legacyContextManager); !ok {
-		t.Fatalf("expected fallback to *legacyContextManager on factory error, got %T", al.contextManager)
 	}
 }
 
@@ -337,7 +188,11 @@ func TestLegacyCompact_Overflow(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(newHistory) >= len(history) {
-		t.Fatalf("expected compressed history, got %d messages (was %d)", len(newHistory), len(history))
+		t.Fatalf(
+			"expected compressed history, got %d messages (was %d)",
+			len(newHistory),
+			len(history),
+		)
 	}
 
 	// Overflow recovery should summarize before it drops anything.
@@ -349,7 +204,10 @@ func TestLegacyCompact_Overflow(t *testing.T) {
 		t.Fatal("expected a summary after overflow recovery")
 	}
 	if strings.Contains(summary, "Emergency compression") {
-		t.Fatalf("overflow recovery dropped turns even though summarization was possible: %q", summary)
+		t.Fatalf(
+			"overflow recovery dropped turns even though summarization was possible: %q",
+			summary,
+		)
 	}
 
 	events := collectRuntimeEventStream(runtimeCh)
@@ -398,6 +256,7 @@ func TestLegacyCompact_PrunesOldToolResultsBeforeDroppingTurns(t *testing.T) {
 	result, ok := al.contextManager.(*legacyContextManager).forceCompression(
 		context.Background(),
 		"session-prune-tools",
+		nil,
 	)
 	if !ok {
 		t.Fatal("expected old tool output to be pruned")
@@ -407,7 +266,11 @@ func TestLegacyCompact_PrunesOldToolResultsBeforeDroppingTurns(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(got) != len(history) || result.DroppedMessages != 0 {
-		t.Fatalf("pruning dropped messages: got %d messages, dropped %d", len(got), result.DroppedMessages)
+		t.Fatalf(
+			"pruning dropped messages: got %d messages, dropped %d",
+			len(got),
+			result.DroppedMessages,
+		)
 	}
 	data := readArchivedToolResult(t, got[2].Content)
 	if string(data) != largeOutput || got[2].ToolCallID != "old-call" {
@@ -501,7 +364,11 @@ func TestLegacyCompact_Overflow_TooShortToCompress(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(newHistory) != len(history) {
-		t.Fatalf("expected history unchanged, got %d messages (was %d)", len(newHistory), len(history))
+		t.Fatalf(
+			"expected history unchanged, got %d messages (was %d)",
+			len(newHistory),
+			len(history),
+		)
 	}
 }
 
@@ -523,7 +390,11 @@ func TestLegacyCompact_Overflow_ArchivesTranscriptBeforeFallback(t *testing.T) {
 		t.Fatalf("SetHistory: %v", err)
 	}
 
-	result, ok := al.contextManager.(*legacyContextManager).forceCompression(context.Background(), sessionKey)
+	result, ok := al.contextManager.(*legacyContextManager).forceCompression(
+		context.Background(),
+		sessionKey,
+		nil,
+	)
 	if !ok {
 		t.Fatal("expected the drop fallback to run")
 	}
@@ -592,7 +463,7 @@ func TestLegacyCompact_Overflow_CanceledTurnDoesNotDrop(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(ctx, sessionKey); ok {
+	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(ctx, sessionKey, nil); ok {
 		t.Fatal("expected a canceled turn to keep the transcript intact")
 	}
 
@@ -601,7 +472,11 @@ func TestLegacyCompact_Overflow_CanceledTurnDoesNotDrop(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(kept) != len(history) {
-		t.Fatalf("history changed after cancellation: got %d messages, want %d", len(kept), len(history))
+		t.Fatalf(
+			"history changed after cancellation: got %d messages, want %d",
+			len(kept),
+			len(history),
+		)
 	}
 }
 
@@ -626,7 +501,7 @@ func TestLegacyCompact_Overflow_RefusesDropWhenArchiveFails(t *testing.T) {
 		t.Fatalf("SetHistory: %v", err)
 	}
 
-	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(context.Background(), sessionKey); ok {
+	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(context.Background(), sessionKey, nil); ok {
 		t.Fatal("expected the fallback to be refused without a transcript archive")
 	}
 
@@ -635,7 +510,11 @@ func TestLegacyCompact_Overflow_RefusesDropWhenArchiveFails(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(kept) != len(history) {
-		t.Fatalf("history changed without an archive: got %d messages, want %d", len(kept), len(history))
+		t.Fatalf(
+			"history changed without an archive: got %d messages, want %d",
+			len(kept),
+			len(history),
+		)
 	}
 }
 
@@ -657,6 +536,7 @@ func TestLegacyCompact_Overflow_PruneKeepsActiveTurnSnapshot(t *testing.T) {
 	result, ok := al.contextManager.(*legacyContextManager).forceCompression(
 		withTurnState(context.Background(), ts),
 		sessionKey,
+		nil,
 	)
 	if !ok {
 		t.Fatal("expected old tool outputs to be pruned")
@@ -719,7 +599,11 @@ func TestLegacyCompact_Threshold_NothingToSummarize(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(newHistory) != len(history) {
-		t.Fatalf("expected unchanged history, got %d messages (was %d)", len(newHistory), len(history))
+		t.Fatalf(
+			"expected unchanged history, got %d messages (was %d)",
+			len(newHistory),
+			len(history),
+		)
 	}
 }
 
@@ -778,7 +662,11 @@ func TestLegacyCompact_Threshold_SummarizesSynchronously(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(newHistory) >= len(history) {
-		t.Fatalf("expected summarization to reduce history from %d messages, got %d", len(history), len(newHistory))
+		t.Fatalf(
+			"expected summarization to reduce history from %d messages, got %d",
+			len(history),
+			len(newHistory),
+		)
 	}
 	summary, err := defaultAgent.Sessions.GetSummary(context.Background(), "session-threshold")
 	if err != nil {
@@ -813,19 +701,23 @@ func TestPruneToolResultsArchivesBeforeEviction(t *testing.T) {
 		{Role: "tool", Content: bulky},
 		{Role: "tool", Content: "short"},
 	}
-	if !pruneToolResultsBefore(history, len(history), workspace) {
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("expected the bulky result to be evicted")
 	}
 	if got := readArchivedToolResult(t, history[0].Content); string(got) != bulky {
 		t.Fatalf("archived output = %q, want the original", got)
 	}
 	if len(history[0].Content) >= len(bulky) {
-		t.Fatalf("stub is %d chars, want it shorter than the %d chars it replaces", len(history[0].Content), len(bulky))
+		t.Fatalf(
+			"stub is %d chars, want it shorter than the %d chars it replaces",
+			len(history[0].Content),
+			len(bulky),
+		)
 	}
 	if history[1].Content != "short" {
 		t.Fatalf("short result changed: %q", history[1].Content)
 	}
-	if pruneToolResultsBefore(history, len(history), workspace) {
+	if pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("a stub must not be archived again")
 	}
 	files, _ := os.ReadDir(filepath.Join(workspace, ".artifacts", "evicted"))
@@ -840,7 +732,7 @@ func TestPruneToolResultsSkipsArchiveWhenStubIsLonger(t *testing.T) {
 	workspace := t.TempDir()
 	history := []providers.Message{{Role: "tool", Content: strings.Repeat("z", minToolResultChars+1)}}
 	workspace = filepath.Join(workspace, strings.Repeat("d", 200)) // deep path: the stub outgrows the output
-	if !pruneToolResultsBefore(history, 1, workspace) {
+	if !pruneToolResultsInRange(history, 0, 1, workspace) {
 		t.Fatal("expected eviction")
 	}
 	if history[0].Content != prunedToolResult {
@@ -860,11 +752,16 @@ func TestPruneToolResultsFallsBackWhenArchiveFails(t *testing.T) {
 	}
 	for _, workspace := range []string{"", blocked} { // no workspace; .artifacts under a regular file
 		history := []providers.Message{{Role: "tool", Content: strings.Repeat("z", 500)}}
-		if !pruneToolResultsBefore(history, 1, workspace) {
+		if !pruneToolResultsInRange(history, 0, 1, workspace) {
 			t.Fatalf("workspace %q: expected eviction", workspace)
 		}
 		if history[0].Content != prunedToolResult {
-			t.Fatalf("workspace %q: content = %q, want %q", workspace, history[0].Content, prunedToolResult)
+			t.Fatalf(
+				"workspace %q: content = %q, want %q",
+				workspace,
+				history[0].Content,
+				prunedToolResult,
+			)
 		}
 	}
 }
@@ -879,13 +776,16 @@ func TestPruneToolResultStubCarriesToolDetails(t *testing.T) {
 		{
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{{
-				ID:       "c1",
-				Function: &providers.FunctionCall{Name: "exec", Arguments: `{"command":"go test ./..."}`},
+				ID: "c1",
+				Function: &providers.FunctionCall{
+					Name:      "exec",
+					Arguments: `{"command":"go test ./..."}`,
+				},
 			}},
 		},
 		{Role: "tool", ToolCallID: "c1", Content: original},
 	}
-	if !pruneToolResultsBefore(history, len(history), workspace) {
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("expected the bulky result to be evicted")
 	}
 	stub := history[1].Content
@@ -996,13 +896,16 @@ func TestPruneToolResultReusesRuntimeArtifactNote(t *testing.T) {
 		{
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{{
-				ID:       "c1",
-				Function: &providers.FunctionCall{Name: "web_fetch", Arguments: `{"url":"https://example.test"}`},
+				ID: "c1",
+				Function: &providers.FunctionCall{
+					Name:      "web_fetch",
+					Arguments: `{"url":"https://example.test"}`,
+				},
 			}},
 		},
 		{Role: "tool", ToolCallID: "c1", Content: original},
 	}
-	if !pruneToolResultsBefore(history, len(history), workspace) {
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("expected the result to be evicted")
 	}
 	stub := history[1].Content
@@ -1042,13 +945,16 @@ func TestPruneToolResultReusesExecArtifactHeader(t *testing.T) {
 		{
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{{
-				ID:       "c1",
-				Function: &providers.FunctionCall{Name: "exec", Arguments: `{"command":"cat full.log"}`},
+				ID: "c1",
+				Function: &providers.FunctionCall{
+					Name:      "exec",
+					Arguments: `{"command":"cat full.log"}`,
+				},
 			}},
 		},
 		{Role: "tool", ToolCallID: "c1", Content: original},
 	}
-	if !pruneToolResultsBefore(history, len(history), workspace) {
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("expected the result to be evicted")
 	}
 	stub := history[1].Content
@@ -1079,8 +985,11 @@ func TestPruneToolResultStubResolvesReusedCallIDs(t *testing.T) {
 		{
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{{
-				ID:       "call_0",
-				Function: &providers.FunctionCall{Name: "exec", Arguments: `{"command":"first-command"}`},
+				ID: "call_0",
+				Function: &providers.FunctionCall{
+					Name:      "exec",
+					Arguments: `{"command":"first-command"}`,
+				},
 			}},
 		},
 		{Role: "tool", ToolCallID: "call_0", Content: first},
@@ -1088,13 +997,16 @@ func TestPruneToolResultStubResolvesReusedCallIDs(t *testing.T) {
 		{
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{{
-				ID:       "call_0",
-				Function: &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"second.txt"}`},
+				ID: "call_0",
+				Function: &providers.FunctionCall{
+					Name:      "read_file",
+					Arguments: `{"path":"second.txt"}`,
+				},
 			}},
 		},
 		{Role: "tool", ToolCallID: "call_0", Content: second},
 	}
-	if !pruneToolResultsBefore(history, len(history), workspace) {
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("expected both results to be evicted")
 	}
 	if !strings.Contains(history[2].Content, "first-command") {
@@ -1128,7 +1040,7 @@ func TestPruneToolResultsDedupesIdenticalOutputs(t *testing.T) {
 		},
 		{Role: "tool", ToolCallID: "new", Content: bulky},
 	}
-	if !pruneToolResultsBefore(history, len(history), workspace) {
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
 		t.Fatal("expected the duplicates to be pruned")
 	}
 	if !strings.HasPrefix(history[1].Content, duplicateToolResultPrefix) {
@@ -1163,7 +1075,7 @@ func TestPruneToolResultsArchivesDuplicateBeforeProtectedTail(t *testing.T) {
 		{Role: "assistant", Content: "boundary"},
 		{Role: "tool", Content: bulky},
 	}
-	if !pruneToolResultsBefore(history, 1, workspace) {
+	if !pruneToolResultsInRange(history, 0, 1, workspace) {
 		t.Fatal("expected the older duplicate to be pruned")
 	}
 	if !strings.HasPrefix(history[0].Content, archivedToolResultPrefix) {
@@ -1203,7 +1115,7 @@ func TestPruneToolCallArgumentsArchivesOversizedArgs(t *testing.T) {
 			}},
 		},
 	}
-	if !pruneToolResultsBefore(history, 1, workspace) {
+	if !pruneToolResultsInRange(history, 0, 1, workspace) {
 		t.Fatal("expected the oversized arguments to be compacted")
 	}
 	compact := history[0].ToolCalls[0].Function.Arguments
@@ -1254,7 +1166,7 @@ func TestPruneToolCallArgumentsKeepsBoundaryToolRound(t *testing.T) {
 		},
 		{Role: "tool", ToolCallID: "c1", Content: "short result"},
 	}
-	if pruneToolResultsBefore(history, 1, workspace) {
+	if pruneToolResultsInRange(history, 0, 1, workspace) {
 		t.Fatal("boundary tool round must not be pruned")
 	}
 	if got := history[0].ToolCalls[0].Function.Arguments; got != args {
@@ -1276,7 +1188,7 @@ func TestPruneToolCallArgumentsLeavesInvalidJSON(t *testing.T) {
 			}},
 		},
 	}
-	if pruneToolResultsBefore(history, 1, workspace) {
+	if pruneToolResultsInRange(history, 0, 1, workspace) {
 		t.Fatal("invalid JSON arguments must not be pruned")
 	}
 	if got := history[0].ToolCalls[0].Function.Arguments; got != args {
@@ -1309,7 +1221,10 @@ func TestLegacyCompact_Threshold_PrunesToolOutputsOfSingleTurn(t *testing.T) {
 		t.Fatalf("SetHistory: %v", err)
 	}
 
-	req := &CompactRequest{SessionKey: "session-single-turn", Reason: ContextCompressReasonThreshold}
+	req := &CompactRequest{
+		SessionKey: "session-single-turn",
+		Reason:     ContextCompressReasonThreshold,
+	}
 	if err := al.contextManager.Compact(context.Background(), req); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1328,7 +1243,10 @@ func TestLegacyCompact_Threshold_PrunesToolOutputsOfSingleTurn(t *testing.T) {
 		t.Fatalf("recent tool output must be kept, got %q", got[6].Content)
 	}
 
-	if err := al.contextManager.Compact(context.Background(), req); !errors.Is(err, ErrNothingToCompact) {
+	if err := al.contextManager.Compact(context.Background(), req); !errors.Is(
+		err,
+		ErrNothingToCompact,
+	) {
 		t.Fatalf("second compaction err = %v, want ErrNothingToCompact", err)
 	}
 }
@@ -1360,13 +1278,19 @@ func TestLegacyCompact_PostTurnSummarizeIsNoOp(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(newHistory) != len(history) {
-		t.Fatalf("expected history unchanged, got %d messages (was %d)", len(newHistory), len(history))
+		t.Fatalf(
+			"expected history unchanged, got %d messages (was %d)",
+			len(newHistory),
+			len(history),
+		)
 	}
 }
 
 func TestComputeContextUsage_SummarizeAtIsPercentOfUsableWindow(t *testing.T) {
 	al := newSummarizeThresholdAgentLoop(t, 8000)
-	usage := computeContextUsage(al.registry.GetDefaultAgent(), "session-usage")
+	agent := al.registry.GetDefaultAgent()
+	historyUsage, summaryUsage := readSessionContext(agent, "session-usage")
+	usage := contextUsageFromMessages(agent, historyUsage, summaryUsage)
 	if usage == nil {
 		t.Fatal("expected usage")
 	}
@@ -1400,16 +1324,7 @@ func TestLegacyIngest_NoOp(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestAgentLoop_UsesCustomContextManager(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
 	mock := &trackingContextManager{}
-	factory := func(cfg json.RawMessage, al *AgentLoop) (ContextManager, error) {
-		return mock, nil
-	}
-	if err := RegisterContextManager("tracking_cm", factory); err != nil {
-		t.Fatalf("register failed: %v", err)
-	}
 
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
@@ -1418,16 +1333,11 @@ func TestAgentLoop_UsesCustomContextManager(t *testing.T) {
 				ModelName:         "test-model",
 				MaxTokens:         4096,
 				MaxToolIterations: 10,
-				ContextManager:    "tracking_cm",
 			},
 		},
 	}
 	al := newCMTestAgentLoop(cfg)
-
-	// Verify the mock was installed
-	if al.contextManager != mock {
-		t.Fatalf("expected mock context manager, got %T", al.contextManager)
-	}
+	al.contextManager = mock
 
 	// Direct method calls
 	_, err := mock.Assemble(context.Background(), &AssembleRequest{
@@ -1466,16 +1376,7 @@ func TestAgentLoop_UsesCustomContextManager(t *testing.T) {
 }
 
 func TestIngestCalledDuringTurn(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
 	mock := &trackingContextManager{}
-	factory := func(cfg json.RawMessage, al *AgentLoop) (ContextManager, error) {
-		return mock, nil
-	}
-	if err := RegisterContextManager("ingest_track_cm", factory); err != nil {
-		t.Fatalf("register failed: %v", err)
-	}
 
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
@@ -1484,13 +1385,13 @@ func TestIngestCalledDuringTurn(t *testing.T) {
 				ModelName:         "test-model",
 				MaxTokens:         4096,
 				MaxToolIterations: 10,
-				ContextManager:    "ingest_track_cm",
 			},
 		},
 	}
 
 	msgBus := bus.NewMessageBus()
 	al := NewAgentLoop(cfg, msgBus, &simpleMockProvider{response: "done"})
+	al.contextManager = mock
 	defaultAgent := al.registry.GetDefaultAgent()
 	if defaultAgent == nil {
 		t.Fatal("expected default agent")
@@ -1498,10 +1399,10 @@ func TestIngestCalledDuringTurn(t *testing.T) {
 
 	// Run a turn — ingestMessage is called for user message and final assistant message
 	_, err := al.runAgentLoop(context.Background(), defaultAgent, processOptions{
-		SessionKey:      "session-ingest-turn",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "test ingest",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-ingest-turn",
+			UserMessage: "test ingest",
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -1517,16 +1418,7 @@ func TestIngestCalledDuringTurn(t *testing.T) {
 }
 
 func TestClearCommandRoutedAgentCallsContextManagerClear(t *testing.T) {
-	cleanup := resetCMRegistry()
-	defer cleanup()
-
 	mock := &trackingContextManager{}
-	factory := func(cfg json.RawMessage, al *AgentLoop) (ContextManager, error) {
-		return mock, nil
-	}
-	if err := RegisterContextManager("clear_track_cm", factory); err != nil {
-		t.Fatalf("register failed: %v", err)
-	}
 
 	workspace := t.TempDir()
 	cfg := &config.Config{
@@ -1536,7 +1428,6 @@ func TestClearCommandRoutedAgentCallsContextManagerClear(t *testing.T) {
 				ModelName:         "test-model",
 				MaxTokens:         4096,
 				MaxToolIterations: 10,
-				ContextManager:    "clear_track_cm",
 			},
 			List: []config.AgentConfig{
 				{
@@ -1567,9 +1458,7 @@ func TestClearCommandRoutedAgentCallsContextManagerClear(t *testing.T) {
 	}
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "done"})
-	if al.contextManager != mock {
-		t.Fatalf("expected mock context manager, got %T", al.contextManager)
-	}
+	al.contextManager = mock
 
 	msg := testInboundMessage(bus.InboundMessage{
 		Context: bus.InboundContext{
@@ -1645,16 +1534,6 @@ func TestLegacyCompact_Overflow_SingleTurnKeepsLastUserMessage(t *testing.T) {
 // Test helpers
 // ---------------------------------------------------------------------------
 
-// noopContextManager is a minimal ContextManager that does nothing.
-type noopContextManager struct{}
-
-func (m *noopContextManager) Assemble(_ context.Context, req *AssembleRequest) (*AssembleResponse, error) {
-	return &AssembleResponse{}, nil
-}
-func (m *noopContextManager) Compact(_ context.Context, _ *CompactRequest) error { return nil }
-func (m *noopContextManager) Ingest(_ context.Context, _ *IngestRequest) error   { return nil }
-func (m *noopContextManager) Clear(_ context.Context, _ string) error            { return nil }
-
 // trackingContextManager tracks call counts for each method.
 type trackingContextManager struct {
 	assembleCalls atomic.Int64
@@ -1668,7 +1547,10 @@ type trackingContextManager struct {
 	lastClearKey  string
 }
 
-func (m *trackingContextManager) Assemble(_ context.Context, req *AssembleRequest) (*AssembleResponse, error) {
+func (m *trackingContextManager) Assemble(
+	_ context.Context,
+	req *AssembleRequest,
+) (*AssembleResponse, error) {
 	m.assembleCalls.Add(1)
 	m.mu.Lock()
 	m.lastAssemble = req
@@ -1698,24 +1580,6 @@ func (m *trackingContextManager) Clear(_ context.Context, sessionKey string) err
 	m.lastClearKey = sessionKey
 	m.mu.Unlock()
 	return nil
-}
-
-// resetCMRegistry clears the global factory registry and returns a cleanup
-// function that restores the original state after the test.
-func resetCMRegistry() func() {
-	cmRegistryMu.Lock()
-	original := make(map[string]ContextManagerFactory, len(cmRegistry))
-	for k, v := range cmRegistry {
-		original[k] = v
-	}
-	cmRegistry = make(map[string]ContextManagerFactory)
-	cmRegistryMu.Unlock()
-
-	return func() {
-		cmRegistryMu.Lock()
-		cmRegistry = original
-		cmRegistryMu.Unlock()
-	}
 }
 
 // legacyProtectionOff reproduces the pre-head/tail-protection behavior for
@@ -1766,7 +1630,11 @@ func TestContextFeedback_PublishedWhenToolFeedbackEnabled(t *testing.T) {
 			t.Fatalf("unexpected target: %+v", out)
 		}
 		if out.Context.Raw[metadataKeyMessageKind] != messageKindToolFeedback {
-			t.Fatalf("kind = %q, want %q", out.Context.Raw[metadataKeyMessageKind], messageKindToolFeedback)
+			t.Fatalf(
+				"kind = %q, want %q",
+				out.Context.Raw[metadataKeyMessageKind],
+				messageKindToolFeedback,
+			)
 		}
 		if out.Context.Raw[channels.ToolFeedbackTerminalKey] != "true" {
 			t.Fatalf(
@@ -1788,7 +1656,12 @@ func TestContextFeedback_PublishedOnPicoChannel(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 	al := NewAgentLoop(cfg, msgBus, &simpleMockProvider{response: "test"})
 	agent := al.registry.GetDefaultAgent()
-	ts := &turnState{agent: agent, sessionKey: "sk-feedback-pico", channel: "pico", chatID: "chat-pico"}
+	ts := &turnState{
+		agent:      agent,
+		sessionKey: "sk-feedback-pico",
+		channel:    "pico",
+		chatID:     "chat-pico",
+	}
 
 	al.notifyContextFeedback(ts, "notice")
 
@@ -1798,7 +1671,11 @@ func TestContextFeedback_PublishedOnPicoChannel(t *testing.T) {
 			t.Fatalf("unexpected target: %+v", out)
 		}
 		if out.Context.Raw[metadataKeyMessageKind] != messageKindToolFeedback {
-			t.Fatalf("kind = %q, want %q", out.Context.Raw[metadataKeyMessageKind], messageKindToolFeedback)
+			t.Fatalf(
+				"kind = %q, want %q",
+				out.Context.Raw[metadataKeyMessageKind],
+				messageKindToolFeedback,
+			)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected context feedback outbound on pico")
@@ -1811,7 +1688,11 @@ type compactionStateChannel struct {
 	states []channels.CompactionState
 }
 
-func (c *compactionStateChannel) SetCompactionState(_ context.Context, _ string, state channels.CompactionState) error {
+func (c *compactionStateChannel) SetCompactionState(
+	_ context.Context,
+	_ string,
+	state channels.CompactionState,
+) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.states = append(c.states, state)
@@ -1843,7 +1724,12 @@ func TestCompactionState_ForwardedToCapableChannel(t *testing.T) {
 	agent := al.registry.GetDefaultAgent()
 	ch := &compactionStateChannel{}
 	al.channelManager = &staticChannelManager{channel: ch}
-	ts := &turnState{agent: agent, sessionKey: "sk-compaction", channel: "pico", chatID: "pico:sk-compaction"}
+	ts := &turnState{
+		agent:      agent,
+		sessionKey: "sk-compaction",
+		channel:    "pico",
+		chatID:     "pico:sk-compaction",
+	}
 
 	al.notifyCompactionState(ts, channels.CompactionStateRunning)
 	al.notifyCompactionState(ts, channels.CompactionStateIdle)
@@ -1863,7 +1749,12 @@ func TestCompactionState_FromCtxUsesTurnTarget(t *testing.T) {
 	agent := al.registry.GetDefaultAgent()
 	ch := &compactionStateChannel{}
 	al.channelManager = &staticChannelManager{channel: ch}
-	ts := &turnState{agent: agent, sessionKey: "sk-compaction-ctx", channel: "pico", chatID: "pico:sk-compaction-ctx"}
+	ts := &turnState{
+		agent:      agent,
+		sessionKey: "sk-compaction-ctx",
+		channel:    "pico",
+		chatID:     "pico:sk-compaction-ctx",
+	}
 
 	al.notifyCompactionStateFromCtx(
 		withTurnState(context.Background(), ts),
@@ -1897,7 +1788,12 @@ func TestCompactionState_IgnoredForUncapableChannel(t *testing.T) {
 	al := NewAgentLoop(cfg, msgBus, &simpleMockProvider{response: "test"})
 	agent := al.registry.GetDefaultAgent()
 	al.channelManager = &staticChannelManager{channel: &fakeChannel{}}
-	ts := &turnState{agent: agent, sessionKey: "sk-compaction-noop", channel: "pico", chatID: "pico:sk-compaction-noop"}
+	ts := &turnState{
+		agent:      agent,
+		sessionKey: "sk-compaction-noop",
+		channel:    "pico",
+		chatID:     "pico:sk-compaction-noop",
+	}
 
 	al.notifyCompactionState(ts, channels.CompactionStateRunning)
 }
@@ -1907,7 +1803,12 @@ func TestContextFeedback_SuppressedWhenToolFeedbackDisabled(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 	al := NewAgentLoop(cfg, msgBus, &simpleMockProvider{response: "test"})
 	agent := al.registry.GetDefaultAgent()
-	ts := &turnState{agent: agent, sessionKey: "sk-feedback-off", channel: "telegram", chatID: "chat-1"}
+	ts := &turnState{
+		agent:      agent,
+		sessionKey: "sk-feedback-off",
+		channel:    "telegram",
+		chatID:     "chat-1",
+	}
 
 	al.notifyContextFeedback(ts, "notice")
 
@@ -2001,7 +1902,11 @@ func TestLegacyCompact_PublishesFeedbackWhenToolFeedbackEnabled(t *testing.T) {
 			t.Fatalf("unexpected target: %+v", out)
 		}
 		if out.Context.Raw[metadataKeyMessageKind] != messageKindToolFeedback {
-			t.Fatalf("kind = %q, want %q", out.Context.Raw[metadataKeyMessageKind], messageKindToolFeedback)
+			t.Fatalf(
+				"kind = %q, want %q",
+				out.Context.Raw[metadataKeyMessageKind],
+				messageKindToolFeedback,
+			)
 		}
 		if !strings.Contains(out.Content, contextFeedbackToolSummarize) {
 			t.Fatalf("content = %q, want summarization notice", out.Content)
@@ -2136,7 +2041,12 @@ func TestLegacyCompact_Manual_RejectsConcurrentSummarization(t *testing.T) {
 func TestProcessMessage_CompactCommand(t *testing.T) {
 	al, agent, provider := newManualCompactLoop(t)
 	msg := testInboundMessage(bus.InboundMessage{
-		Context: bus.InboundContext{Channel: "telegram", ChatID: "chat1", ChatType: "direct", SenderID: "user1"},
+		Context: bus.InboundContext{
+			Channel:  "telegram",
+			ChatID:   "chat1",
+			ChatType: "direct",
+			SenderID: "user1",
+		},
 		Content: "/compact focus on database migration",
 	})
 	route, _, err := al.resolveMessageRoute(msg)
@@ -2174,7 +2084,52 @@ func TestProcessMessage_CompactCommand(t *testing.T) {
 	if err != nil || !strings.HasPrefix(resp, "Context compacted") {
 		t.Fatalf("long history: resp=%q err=%v", resp, err)
 	}
-	if len(provider.prompts) == 0 || !strings.Contains(provider.prompts[0], "focus on database migration") {
+	if len(provider.prompts) == 0 ||
+		!strings.Contains(provider.prompts[0], "focus on database migration") {
 		t.Fatalf("summarizer prompt missing focus: %q", provider.prompts)
+	}
+}
+
+// Artifacts are content-addressed: a later identical output whose stub does not
+// pay off (long exec command in the stub) must not delete the file an earlier
+// stub already points at.
+func TestArchiveToolResultKeepsFileSharedWithEarlierStub(t *testing.T) {
+	workspace := t.TempDir()
+	longArgs := `{"command":"` + strings.Repeat("x", 300) + `"}`
+	probe := filepath.Join(workspace, ".artifacts", "evicted", "tool_result_0123456789abcdef.txt")
+	short := len(archivedToolResultStub(probe, "", "", ""))
+	long := len(archivedToolResultStub(probe, "exec", longArgs, ""))
+	size := (short + long) / 2
+	content := strings.Repeat("q", size)
+	if shortStub := len(archivedToolResultStub(probe, "", "", content)); shortStub >= size {
+		t.Fatalf("setup: short stub %d must be shorter than the %d-char content", shortStub, size)
+	}
+	if longStub := len(archivedToolResultStub(probe, "exec", longArgs, content)); longStub < size {
+		t.Fatalf("setup: long stub %d must not be shorter than the %d-char content", longStub, size)
+	}
+
+	stub, path := archiveToolResult(workspace, "", "", content)
+	if path == "" || stub == prunedToolResult {
+		t.Fatalf("first result was not archived: stub=%q path=%q", stub, path)
+	}
+
+	second, secondPath := archiveToolResult(workspace, "exec", longArgs, content)
+	if second != prunedToolResult || secondPath != "" {
+		t.Fatalf("second result = %q (%q), want it cleared without a path", second, secondPath)
+	}
+	if got := readArchivedToolResult(t, stub); string(got) != content {
+		t.Fatalf("the earlier stub no longer resolves to the archived output: %q", got)
+	}
+}
+
+// An arguments blob that does not shrink is left alone and never written.
+func TestArchiveAndCompactToolArgsWritesNothingWhenNotSmaller(t *testing.T) {
+	workspace := t.TempDir()
+	if encoded, ok := archiveAndCompactToolArgs(workspace, `{"a":"b"}`); ok {
+		t.Fatalf("tiny arguments were compacted to %q", encoded)
+	}
+	files, _ := os.ReadDir(filepath.Join(workspace, ".artifacts", "evicted"))
+	if len(files) != 0 {
+		t.Fatalf("archive files = %d, want 0", len(files))
 	}
 }

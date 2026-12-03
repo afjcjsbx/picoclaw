@@ -88,8 +88,10 @@ func TestAgentLoopExecutesDeferredToolByExactName(t *testing.T) {
 	agent.Tools.RegisterHidden(tool)
 
 	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
-		SessionKey:      "agent:default:deferred-exact-name",
-		UserMessage:     "run the registered deferred tool",
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:deferred-exact-name",
+			UserMessage: "run the registered deferred tool",
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -133,8 +135,10 @@ func TestAgentLoopDeferredExactNameExecutionHonorsTurnProfile(t *testing.T) {
 	agent.Tools.RegisterHidden(tool)
 
 	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
-		SessionKey:      "agent:default:deferred-exact-name-profile",
-		UserMessage:     "run the deferred tool",
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:deferred-exact-name-profile",
+			UserMessage: "run the deferred tool",
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -173,8 +177,10 @@ func TestAgentLoopDeferredExactNameExecutionHonorsApprovalHook(t *testing.T) {
 	}
 
 	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
-		SessionKey:      "agent:default:deferred-exact-name-approval",
-		UserMessage:     "run the deferred tool",
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:deferred-exact-name-approval",
+			UserMessage: "run the deferred tool",
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,

@@ -12,6 +12,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -179,20 +180,59 @@ func (r *ToolRegistry) SetMaxInlineResultRunes(limit int) {
 	r.maxInlineResultRunes = limit
 }
 
-// SpillLargeResult re-applies the large-result artifact spill to a result that a
-// hook may have produced or replaced after tool execution. Execution already
-// spills the original result, but an AfterTool (or hook-respond) result bypasses
-// that path; calling this keeps every code path bounded. It is a no-op when
-// spilling is disabled or the result is already a bounded preview.
-func (r *ToolRegistry) SpillLargeResult(result *ToolResult, toolName string) {
+// SpillLargeResultWithLimit re-applies the large-result artifact spill, with the
+// active model's per-result budget, to a result that a hook may have produced or
+// replaced after tool execution. Execution already spills the original result,
+// but an AfterTool (or hook-respond) result bypasses that path, and there is no
+// tool execution context to carry the budget; calling this keeps every code path
+// bounded. It is a no-op when spilling is disabled or the result is already a
+// bounded preview.
+func (r *ToolRegistry) SpillLargeResultWithLimit(result *ToolResult, toolName string, maxInlineResultRunes int) {
 	if result == nil {
 		return
 	}
 	r.mu.RLock()
 	workspace := r.workspace
-	maxInlineResultRunes := r.maxInlineResultRunes
 	r.mu.RUnlock()
-	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes)
+	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes, r.artifactPaging())
+}
+
+// SpillLargeResultForcedWithLimit reduces a result that fits the per-result cap
+// to a bounded preview. The per-turn aggregate budget calls it on the largest
+// results first, so one tool-heavy turn cannot fill the context window; the
+// active model's per-result budget sizes the page guidance. It reports whether
+// the result was changed.
+func (r *ToolRegistry) SpillLargeResultForcedWithLimit(
+	result *ToolResult,
+	toolName string,
+	maxInlineResultRunes int,
+) bool {
+	if result == nil {
+		return false
+	}
+	r.mu.RLock()
+	workspace := r.workspace
+	r.mu.RUnlock()
+	return persistLargeResultArtifactForced(
+		result, toolName, workspace,
+		largeResultPreviewHeadRunes+largeResultPreviewTailRunes,
+		maxInlineResultRunes,
+		r.artifactPaging(),
+	)
+}
+
+// artifactPaging reports how the model can page a spill artifact with the
+// read_file this registry exposes: by byte range, by the tool's own arguments
+// (line mode), or not at all when read_file is not available.
+func (r *ToolRegistry) artifactPaging() artifactPaging {
+	tool, ok := r.Get("read_file")
+	if !ok {
+		return pagingNone
+	}
+	if _, ok := tool.(toolshared.ByteRangeReader); ok {
+		return pagingBytes
+	}
+	return pagingTool
 }
 
 // PromoteTools atomically sets the TTL for multiple non-core tools.
@@ -451,7 +491,15 @@ func (r *ToolRegistry) executeWithContext(
 	workspace := r.workspace
 	maxInlineResultRunes := r.maxInlineResultRunes
 	r.mu.RUnlock()
-	result = normalizeToolResult(result, name, mediaStore, channel, chatID, workspace, maxInlineResultRunes)
+	if limit, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
+		// The agent pipeline resolves the budget from the model serving this
+		// turn. It overrides the registry default so a fallback or the routing
+		// light model does not inherit the primary model's larger window.
+		maxInlineResultRunes = limit
+	}
+	result = normalizeToolResult(
+		result, name, mediaStore, channel, chatID, workspace, maxInlineResultRunes, r.artifactPaging(),
+	)
 
 	duration := time.Since(start)
 

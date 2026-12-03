@@ -40,6 +40,7 @@ func (m *legacyContextManager) summarizeActiveTurn(
 	agent *AgentInstance,
 	sessionKey string,
 	ts *turnState,
+	protection *ContextProtection,
 ) bool {
 	ctx, cancel := context.WithTimeout(parent, 120*time.Second)
 	defer cancel()
@@ -67,12 +68,18 @@ func (m *legacyContextManager) summarizeActiveTurn(
 	cut := len(rounds) - keepActiveRounds
 	middle := flattenRounds(rounds[:cut])
 
-	// An LLM call is only worth paying for when it reclaims a real share of the threshold.
+	// An LLM call is only worth paying for when it reclaims a real share of the
+	// threshold of the model that is being relieved, which is not always the
+	// agent's primary one.
+	threshold := summarizeThresholdTokens(agent)
+	if protection != nil && protection.SummarizeThreshold > 0 {
+		threshold = protection.SummarizeThreshold
+	}
 	middleTokens := 0
 	for _, msg := range middle {
 		middleTokens += estimateMessageTokensForProvider(agent.Provider, msg)
 	}
-	if middleTokens < summarizeThresholdTokens(agent)/10 {
+	if middleTokens < threshold/10 {
 		return false
 	}
 

@@ -43,16 +43,6 @@ func (m *seahorseTestProvider) GetDefaultModel() string {
 	return "mock-model"
 }
 
-func TestSeahorseCMRegistration(t *testing.T) {
-	factory, ok := lookupContextManager("seahorse")
-	if !ok {
-		t.Error("expected 'seahorse' context manager to be registered")
-	}
-	if factory == nil {
-		t.Error("expected non-nil factory")
-	}
-}
-
 func TestProviderToSeahorseMessage(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -73,8 +63,12 @@ func TestProviderToSeahorseMessage(t *testing.T) {
 			wantContent: "response text",
 		},
 		{
-			name:        "tool result message",
-			input:       protocoltypes.Message{Role: "tool", Content: "tool output", ToolCallID: "tc_123"},
+			name: "tool result message",
+			input: protocoltypes.Message{
+				Role:       "tool",
+				Content:    "tool output",
+				ToolCallID: "tc_123",
+			},
 			wantRole:    "tool",
 			wantContent: "tool output",
 		},
@@ -82,7 +76,7 @@ func TestProviderToSeahorseMessage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := providerToSeahorseMessage(tt.input)
+			result := providerToSeahorseMessageWithProvider(nil, tt.input)
 			if result.Role != tt.wantRole {
 				t.Errorf("Role = %q, want %q", result.Role, tt.wantRole)
 			}
@@ -108,7 +102,7 @@ func TestProviderToSeahorseMessageWithToolCalls(t *testing.T) {
 		},
 	}
 
-	result := providerToSeahorseMessage(msg)
+	result := providerToSeahorseMessageWithProvider(nil, msg)
 	if result.Role != "assistant" {
 		t.Errorf("Role = %q, want assistant", result.Role)
 	}
@@ -133,7 +127,7 @@ func TestProviderToSeahorseMessageWithToolResult(t *testing.T) {
 		ToolCallID: "tc_456",
 	}
 
-	result := providerToSeahorseMessage(msg)
+	result := providerToSeahorseMessageWithProvider(nil, msg)
 	if result.Role != "tool" {
 		t.Errorf("Role = %q, want tool", result.Role)
 	}
@@ -156,7 +150,7 @@ func TestProviderToSeahorseMessageWithMedia(t *testing.T) {
 		Media:   []string{"data:image/png;base64,abc123"},
 	}
 
-	result := providerToSeahorseMessage(msg)
+	result := providerToSeahorseMessageWithProvider(nil, msg)
 	if result.Role != "user" {
 		t.Errorf("Role = %q, want user", result.Role)
 	}
@@ -187,9 +181,12 @@ func TestProviderToSeahorseMessageWithReasoning(t *testing.T) {
 		CreatedAt:        &createdAt,
 	}
 
-	result := providerToSeahorseMessage(msg)
+	result := providerToSeahorseMessageWithProvider(nil, msg)
 	if result.ReasoningContent != "I thought about this carefully" {
-		t.Errorf("ReasoningContent = %q, want 'I thought about this carefully'", result.ReasoningContent)
+		t.Errorf(
+			"ReasoningContent = %q, want 'I thought about this carefully'",
+			result.ReasoningContent,
+		)
 	}
 	if result.ModelName != "gpt-5.4-mini" {
 		t.Errorf("ModelName = %q, want %q", result.ModelName, "gpt-5.4-mini")
@@ -415,7 +412,10 @@ func TestSeahorseAssemblePreservesActiveToolTurnAcrossSanitization(t *testing.T)
 	}
 	assertRoles(t, sanitized, "user", "assistant", "tool", "assistant")
 	if len(sanitized[1].ToolCalls) != 1 || sanitized[1].ToolCalls[0].ID != "tc_1" {
-		t.Fatalf("assistant tool calls = %+v, want preserved tool call tc_1", sanitized[1].ToolCalls)
+		t.Fatalf(
+			"assistant tool calls = %+v, want preserved tool call tc_1",
+			sanitized[1].ToolCalls,
+		)
 	}
 	if sanitized[2].ToolCallID != "tc_1" {
 		t.Fatalf("tool result id = %q, want tc_1", sanitized[2].ToolCallID)
@@ -464,7 +464,7 @@ func TestProviderToCompleteFn(t *testing.T) {
 		},
 	}
 
-	completeFn := providerToCompleteFn(mp, "test-model-v1", llmRetry{})
+	completeFn := providerToCompleteFnWithOptions(mp, "test-model-v1", llmRetry{}, nil)
 	result, err := completeFn(context.Background(), "Summarize this text", seahorse.CompleteOptions{
 		MaxTokens:   500,
 		Temperature: 0.3,
@@ -535,7 +535,7 @@ func TestProviderToCompleteFnError(t *testing.T) {
 		},
 	}
 
-	completeFn := providerToCompleteFn(mp, "test-model", llmRetry{})
+	completeFn := providerToCompleteFnWithOptions(mp, "test-model", llmRetry{}, nil)
 	_, err := completeFn(context.Background(), "test prompt", seahorse.CompleteOptions{})
 	if err == nil {
 		t.Error("expected error from canceled context")
@@ -671,7 +671,10 @@ func TestSeahorseCompactProtectsActiveTurnMessages(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		_ = mgr.Ingest(ctx, &IngestRequest{
 			SessionKey: "active-turn-boundary",
-			Message:    protocoltypes.Message{Role: "assistant", Content: fmt.Sprintf("old context %d", i)},
+			Message: protocoltypes.Message{
+				Role:    "assistant",
+				Content: fmt.Sprintf("old context %d", i),
+			},
 		})
 	}
 	_ = mgr.Ingest(ctx, &IngestRequest{
@@ -681,7 +684,10 @@ func TestSeahorseCompactProtectsActiveTurnMessages(t *testing.T) {
 	for i := 0; i < 39; i++ {
 		_ = mgr.Ingest(ctx, &IngestRequest{
 			SessionKey: "active-turn-boundary",
-			Message:    protocoltypes.Message{Role: "tool", Content: fmt.Sprintf("tool result %d", i)},
+			Message: protocoltypes.Message{
+				Role:    "tool",
+				Content: fmt.Sprintf("tool result %d", i),
+			},
 		})
 	}
 
@@ -694,7 +700,11 @@ func TestSeahorseCompactProtectsActiveTurnMessages(t *testing.T) {
 		t.Fatalf("Compact: %v", compactErr)
 	}
 
-	assembled, err := engine.Assemble(ctx, "active-turn-boundary", seahorse.AssembleInput{Budget: 100000})
+	assembled, err := engine.Assemble(
+		ctx,
+		"active-turn-boundary",
+		seahorse.AssembleInput{Budget: 100000},
+	)
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
@@ -740,10 +750,10 @@ func TestSeahorseRealLoopNoDuplicateMessages(t *testing.T) {
 
 	// Run a turn: user message -> LLM response
 	_, err := al.runAgentLoop(ctx, defaultAgent, processOptions{
-		SessionKey:      sessionKey,
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "hello",
+		Dispatch: DispatchRequest{
+			SessionKey:  sessionKey,
+			UserMessage: "hello",
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -838,9 +848,24 @@ func TestSeahorseAssembleReturnsAllSummaries(t *testing.T) {
 		depth   int
 		token   int
 	}{
-		{"First summary about early conversation discussing topics A and B", seahorse.SummaryKindLeaf, 0, 100},
-		{"Second summary covering middle conversation about topics C and D", seahorse.SummaryKindLeaf, 0, 150},
-		{"Third summary is condensed from first two summaries about topics A-D", seahorse.SummaryKindCondensed, 1, 200},
+		{
+			"First summary about early conversation discussing topics A and B",
+			seahorse.SummaryKindLeaf,
+			0,
+			100,
+		},
+		{
+			"Second summary covering middle conversation about topics C and D",
+			seahorse.SummaryKindLeaf,
+			0,
+			150,
+		},
+		{
+			"Third summary is condensed from first two summaries about topics A-D",
+			seahorse.SummaryKindCondensed,
+			1,
+			200,
+		},
 	}
 
 	summaryIDs := make([]string, 0, len(testSummaries))
@@ -909,7 +934,7 @@ func TestProviderToSeahorseMessageTokenCountIncludesAllFields(t *testing.T) {
 		Role:    "assistant",
 		Content: "This is a simple response with some text content.",
 	}
-	resultContentOnly := providerToSeahorseMessage(msgContentOnly)
+	resultContentOnly := providerToSeahorseMessageWithProvider(nil, msgContentOnly)
 
 	// Message with Content + ToolCalls
 	msgWithToolCalls := protocoltypes.Message{
@@ -925,7 +950,7 @@ func TestProviderToSeahorseMessageTokenCountIncludesAllFields(t *testing.T) {
 			},
 		},
 	}
-	resultWithToolCalls := providerToSeahorseMessage(msgWithToolCalls)
+	resultWithToolCalls := providerToSeahorseMessageWithProvider(nil, msgWithToolCalls)
 
 	if resultWithToolCalls.TokenCount <= resultContentOnly.TokenCount {
 		t.Errorf("TokenCount with ToolCalls = %d, should be > Content-only = %d",
@@ -938,7 +963,7 @@ func TestProviderToSeahorseMessageTokenCountIncludesAllFields(t *testing.T) {
 		Content:    "This is a simple response with some text content.",
 		ToolCallID: "tc_456",
 	}
-	resultWithToolResult := providerToSeahorseMessage(msgWithToolResult)
+	resultWithToolResult := providerToSeahorseMessageWithProvider(nil, msgWithToolResult)
 
 	if resultWithToolResult.TokenCount <= resultContentOnly.TokenCount {
 		t.Errorf("TokenCount with ToolCallID = %d, should be > Content-only = %d",
@@ -951,7 +976,7 @@ func TestProviderToSeahorseMessageTokenCountIncludesAllFields(t *testing.T) {
 		Content: "This is a simple response with some text content.",
 		Media:   []string{"data:image/png;base64,abc123"},
 	}
-	resultWithMedia := providerToSeahorseMessage(msgWithMedia)
+	resultWithMedia := providerToSeahorseMessageWithProvider(nil, msgWithMedia)
 
 	if resultWithMedia.TokenCount <= resultContentOnly.TokenCount {
 		t.Errorf("TokenCount with Media = %d, should be > Content-only = %d",
@@ -1091,10 +1116,10 @@ func TestSeahorseSteeringMessageIngested(t *testing.T) {
 
 	// First turn: establish conversation
 	_, err := al.runAgentLoop(ctx, defaultAgent, processOptions{
-		SessionKey:      sessionKey,
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "hello",
+		Dispatch: DispatchRequest{
+			SessionKey:  sessionKey,
+			UserMessage: "hello",
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -1104,20 +1129,20 @@ func TestSeahorseSteeringMessageIngested(t *testing.T) {
 	}
 
 	// Inject a steering message
-	steerErr := al.InjectSteering(providers.Message{
+	steerErr := steerForTest(al, providers.Message{
 		Role:    "user",
 		Content: "steering message content",
 	})
 	if steerErr != nil {
-		t.Fatalf("InjectSteering failed: %v", steerErr)
+		t.Fatalf("enqueueSteeringMessage failed: %v", steerErr)
 	}
 
 	// Second turn: should process steering message
 	_, err = al.runAgentLoop(ctx, defaultAgent, processOptions{
-		SessionKey:      sessionKey,
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "continue",
+		Dispatch: DispatchRequest{
+			SessionKey:  sessionKey,
+			UserMessage: "continue",
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -1163,7 +1188,9 @@ func TestSeahorseSteeringMessageIngested(t *testing.T) {
 	}
 
 	if !foundSteering {
-		t.Error("STEERING MESSAGE NOT IN SEAHORSE DB: steering message should be ingested into SQLite")
+		t.Error(
+			"STEERING MESSAGE NOT IN SEAHORSE DB: steering message should be ingested into SQLite",
+		)
 	}
 }
 
@@ -1247,10 +1274,10 @@ func TestSeahorseSummarizeSkipsCondensedWhenBelowThreshold(t *testing.T) {
 
 	// Trigger Summarize
 	_, err = al.runAgentLoop(ctx, defaultAgent, processOptions{
-		SessionKey:      sessionKey,
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "trigger",
+		Dispatch: DispatchRequest{
+			SessionKey:  sessionKey,
+			UserMessage: "trigger",
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   true,
 		SendResponse:    false,
@@ -1276,7 +1303,11 @@ func TestSeahorseSummarizeSkipsCondensedWhenBelowThreshold(t *testing.T) {
 	t.Logf("Condensed summaries: %d", condensedCount)
 
 	if tokensBefore < threshold && condensedCount > 0 {
-		t.Errorf("BUG: condensed created when tokens (%d) < threshold (%d)", tokensBefore, threshold)
+		t.Errorf(
+			"BUG: condensed created when tokens (%d) < threshold (%d)",
+			tokensBefore,
+			threshold,
+		)
 	}
 }
 
@@ -1316,7 +1347,10 @@ func newPruneTestManager(t *testing.T) (*seahorseContextManager, *session.JSONLB
 		t.Fatalf("NewJSONLStore: %v", err)
 	}
 	backend := session.NewJSONLBackend(store)
-	eng, err := seahorse.NewEngine(seahorse.Config{DBPath: filepath.Join(dir, "sessions", "seahorse.db")}, nil)
+	eng, err := seahorse.NewEngine(
+		seahorse.Config{DBPath: filepath.Join(dir, "sessions", "seahorse.db")},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -1382,7 +1416,10 @@ func TestSeahorsePruneLoopRunsInBackgroundUntilClose(t *testing.T) {
 		time.Sleep(2 * time.Millisecond) // distinct activity times
 	}
 
-	mgr.startPruneLoop(config.SessionPruneConfig{Enabled: true, MaxSessions: 1}, 10*time.Millisecond)
+	mgr.startPruneLoop(
+		config.SessionPruneConfig{Enabled: true, MaxSessions: 1},
+		10*time.Millisecond,
+	)
 	waitForSessionCount(t, backend, 1)
 	if got := backend.ListSessions(); len(got) != 1 || got[0] != "agent:main:c" {
 		t.Fatalf("remaining sessions = %v, want only the newest (agent:main:c)", got)
@@ -1531,7 +1568,12 @@ func TestSeahorsePruneReachesEveryAgentStore(t *testing.T) {
 	if !ok || len(stores) < 2 {
 		t.Fatalf("pruneStores = (%d stores, ok=%v), want a store per agent", len(stores), ok)
 	}
-	res := pruner.Run(ctx, mgr.engine, stores, config.SessionPruneConfig{Enabled: true, MaxSessions: 1})
+	res := pruner.Run(
+		ctx,
+		mgr.engine,
+		stores,
+		config.SessionPruneConfig{Enabled: true, MaxSessions: 1},
+	)
 	if len(res.Deleted) != 2 {
 		t.Fatalf("Deleted = %v, want the two oldest sessions", res.Deleted)
 	}
@@ -1587,7 +1629,11 @@ func TestSeahorseCompact_Manual(t *testing.T) {
 		t.Fatalf("empty session: err = %v, want ErrNothingToCompact", err)
 	}
 	if emptyOutcome.Reason != commands.CompactReasonTooShort {
-		t.Fatalf("empty session reason = %q, want %q", emptyOutcome.Reason, commands.CompactReasonTooShort)
+		t.Fatalf(
+			"empty session reason = %q, want %q",
+			emptyOutcome.Reason,
+			commands.CompactReasonTooShort,
+		)
 	}
 
 	for i := 0; i < 40; i++ {
@@ -1653,7 +1699,11 @@ func TestSeahorseCompact_Manual(t *testing.T) {
 		t.Fatalf("below target: err = %v, want ErrNothingToCompact", err)
 	}
 	if belowOutcome.Reason != commands.CompactReasonBelowTarget {
-		t.Fatalf("below target reason = %q, want %q", belowOutcome.Reason, commands.CompactReasonBelowTarget)
+		t.Fatalf(
+			"below target reason = %q, want %q",
+			belowOutcome.Reason,
+			commands.CompactReasonBelowTarget,
+		)
 	}
 	if belowOutcome.Target != 100000 {
 		t.Fatalf("below target target = %d, want 100000", belowOutcome.Target)
@@ -1753,13 +1803,25 @@ func TestSeahorseContextUsage_ReflectsManualCompaction(t *testing.T) {
 		t.Fatal("expected usage after compaction")
 	}
 	if afterCount >= beforeCount {
-		t.Fatalf("assembled message count after compaction = %d, want fewer than %d", afterCount, beforeCount)
+		t.Fatalf(
+			"assembled message count after compaction = %d, want fewer than %d",
+			afterCount,
+			beforeCount,
+		)
 	}
 	if after.HistoryTokens >= before.HistoryTokens {
-		t.Fatalf("history tokens after compaction = %d, want fewer than %d", after.HistoryTokens, before.HistoryTokens)
+		t.Fatalf(
+			"history tokens after compaction = %d, want fewer than %d",
+			after.HistoryTokens,
+			before.HistoryTokens,
+		)
 	}
 	if after.UsedTokens >= before.UsedTokens {
-		t.Fatalf("used tokens after compaction = %d, want fewer than %d", after.UsedTokens, before.UsedTokens)
+		t.Fatalf(
+			"used tokens after compaction = %d, want fewer than %d",
+			after.UsedTokens,
+			before.UsedTokens,
+		)
 	}
 
 	// The JSONL history is intentionally untouched; reading it directly is what
@@ -1801,6 +1863,10 @@ func TestSeahorseAssemble_IgnoredSession(t *testing.T) {
 		t.Fatal("expected non-nil response")
 	}
 	if len(resp.History) != 0 || resp.Summary != "" {
-		t.Fatalf("ignored session context = %d messages, summary %q; want empty", len(resp.History), resp.Summary)
+		t.Fatalf(
+			"ignored session context = %d messages, summary %q; want empty",
+			len(resp.History),
+			resp.Summary,
+		)
 	}
 }

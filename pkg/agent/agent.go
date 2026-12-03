@@ -26,8 +26,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/routing"
-	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/state"
 	"github.com/sipeed/picoclaw/pkg/tools"
 	"github.com/sipeed/picoclaw/pkg/utils"
@@ -99,31 +97,19 @@ type AgentLoop struct {
 // processOptions configures how a message is processed
 type processOptions struct {
 	Dispatch                DispatchRequest // Normalized routed request boundary for this turn
-	SessionKey              string          // Session identifier for history/context
-	SessionAliases          []string        // Compatibility aliases for the session key
-	Channel                 string          // Target channel for tool execution
-	ChatID                  string          // Target chat ID for tool execution
-	MessageID               string          // Current inbound platform message ID
-	ReplyToMessageID        string          // Current inbound reply target message ID
-	SenderID                string          // Current sender ID for dynamic context
 	SenderDisplayName       string          // Current sender display name for dynamic context
-	UserMessage             string          // User message content (may include prefix)
 	ForcedSkills            []string        // Skills explicitly requested for this message
 	TurnProfile             config.EffectiveTurnProfile
-	SystemPromptOverride    string                 // Override the default system prompt (Used by SubTurns)
-	Media                   []string               // media:// refs from inbound message
-	InitialSteeringMessages []providers.Message    // Steering messages from refactor/agent
-	DefaultResponse         string                 // Response when LLM returns empty
-	EnableSummary           bool                   // Whether to trigger summarization
-	SendResponse            bool                   // Whether to send response via bus
-	AllowInterimPicoPublish bool                   // Whether pico tool-call interim text can be published when SendResponse is false
-	SuppressToolFeedback    bool                   // Whether to suppress inline tool feedback messages
-	NoHistory               bool                   // If true, don't load session history (for heartbeat)
-	SkipInitialSteeringPoll bool                   // If true, skip the steering poll at loop start (used by Continue)
-	JoinSubTurns            bool                   // Root turn waits for spawned children before answering (CLI)
-	InboundContext          *bus.InboundContext    // Normalized inbound facts for events/hooks
-	RouteResult             *routing.ResolvedRoute // Route decision snapshot for events/hooks
-	SessionScope            *session.SessionScope  // Session scope snapshot for events/hooks
+	SystemPromptOverride    string              // Override the default system prompt (Used by SubTurns)
+	InitialSteeringMessages []providers.Message // Steering messages from refactor/agent
+	DefaultResponse         string              // Response when LLM returns empty
+	EnableSummary           bool                // Whether to trigger summarization
+	SendResponse            bool                // Whether to send response via bus
+	AllowInterimPicoPublish bool                // Whether pico tool-call interim text can be published when SendResponse is false
+	SuppressToolFeedback    bool                // Whether to suppress inline tool feedback messages
+	NoHistory               bool                // If true, don't load session history (for heartbeat)
+	SkipInitialSteeringPoll bool                // If true, skip the steering poll at loop start (used by Continue)
+	JoinSubTurns            bool                // Root turn waits for spawned children before answering (CLI)
 }
 
 type continuationTarget struct {
@@ -575,23 +561,53 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.mu.Unlock()
 	al.refreshRuntimeEventLogger(cfg)
 
-	oldMCPManager := al.mcp.reset()
+	// An interrupted reload must release the old MCP processes instead of
+	// leaving them attached to a runtime that is being torn down.
+	oldMCPManager := al.mcp.getManager()
 	al.closePlugins(false)
-	if oldMCPManager != nil {
-		if err := oldMCPManager.Close(); err != nil {
-			logger.WarnCF("agent", "Failed to close previous MCP manager during reload",
-				map[string]any{"error": err.Error()})
+	if err := ctx.Err(); err != nil {
+		al.mcp.reset()
+		if oldMCPManager != nil {
+			_ = oldMCPManager.CloseWithContext(ctx)
 		}
+		return err
 	}
+
 	if oldEvolution != nil {
 		if err := oldEvolution.Close(); err != nil {
 			logger.WarnCF("agent", "Failed to close previous evolution bridge during reload",
 				map[string]any{"error": err.Error()})
 		}
 	}
-	if err := al.ensureMCPInitialized(ctx); err != nil {
-		logger.WarnCF("agent", "MCP failed to reinitialize after reload",
-			map[string]any{"error": err.Error()})
+
+	// Reuse live MCP connections when the connection-relevant configuration did
+	// not change. Rebuilding tool registries is cheap; reconnecting ten servers
+	// on a small board is not.
+	mcpCfg, workspacePath, mcpReady := al.mcpInitializationConfig()
+	reuseMCP := false
+	if mcpReady {
+		signature := mcpConnectionSignature(cfg, mcpCfg, workspacePath)
+		reuseMCP = al.mcp.matchesSignature(signature)
+	}
+	if reuseMCP {
+		logger.InfoCF("agent", "Reusing existing MCP server connections after reload",
+			map[string]any{"servers": len(mcpCfg.Servers)})
+		if err := al.registerMCPTools(oldMCPManager, mcpCfg); err != nil {
+			logger.WarnCF("agent", "Failed to re-register MCP tools after reload",
+				map[string]any{"error": err.Error()})
+		}
+	} else {
+		al.mcp.reset()
+		if oldMCPManager != nil {
+			if err := oldMCPManager.CloseWithContext(ctx); err != nil {
+				logger.WarnCF("agent", "Failed to close previous MCP manager during reload",
+					map[string]any{"error": err.Error()})
+			}
+		}
+		if err := al.ensureMCPInitialized(ctx); err != nil {
+			logger.WarnCF("agent", "MCP failed to reinitialize after reload",
+				map[string]any{"error": err.Error()})
+		}
 	}
 	al.startPlugins()
 
@@ -638,9 +654,6 @@ var audioAnnotationRe = regexp.MustCompile(`\[(voice|audio)(?::[^\]]*)?\]`)
 // RecordLastChannel records the last active channel for this workspace.
 // This uses the atomic state save mechanism to prevent data loss on crash.
 
-// RecordLastChatID records the last active chat ID for this workspace.
-// This uses the atomic state save mechanism to prevent data loss on crash.
-
 // ProcessHeartbeat processes a heartbeat request without session history.
 // Each heartbeat is independent and doesn't accumulate context.
 
@@ -651,7 +664,6 @@ func (al *AgentLoop) runAgentLoop(
 	agent *AgentInstance,
 	opts processOptions,
 ) (string, error) {
-	opts = normalizeProcessOptions(opts)
 	var err error
 	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)
 	if err != nil {

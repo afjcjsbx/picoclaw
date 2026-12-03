@@ -612,7 +612,7 @@ Parameters:
 Behavior notes:
 
 * Binary-looking files are rejected with guidance to switch `read_file` to `mode = bytes` or `mode = auto`
-* Extremely long single lines are cut after `tools.read_file.max_line_length` characters with a ` ... [truncated]` marker, and the read continues with the next line; if the byte budget runs out mid-line, the header reports that cut instead
+* Extremely long single lines are cut after `tools.read_file.max_line_length` characters with a ` ... [truncated]` marker, and the read continues with the next line; if the byte budget runs out mid-line, the header gives the raw byte offset needed to continue the line in bytes mode
 
 Use `mode = lines` when:
 
@@ -1438,4 +1438,4 @@ Command cron jobs can execute shell commands. By default, remote channels cannot
 | [Steering](../architecture/steering.md) | Inject messages into a running agent loop between tool calls |
 | [SubTurn](../architecture/subturn.md) | Subagent coordination, concurrency control, lifecycle |
 | [Context Management](../architecture/agent-refactor/context.md) | Context boundary detection, proactive budget check, compression |
-| [Tools Configuration](../reference/tools_configuration.md) | Tool-result artifact settings: `max_inline_result_chars` (default `16384`), `artifact_max_files` (default `128`), `artifact_max_age_hours` (default `24`) |
+| [Tools Configuration](../reference/tools_configuration.md) | Tool-result artifact settings: `max_inline_result_chars` (absolute ceiling, default `65536`; the effective budget scales with the model's context window), `artifact_max_files` (default `128`), `artifact_max_age_hours` (default `24`) |

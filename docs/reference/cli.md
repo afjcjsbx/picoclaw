@@ -25,7 +25,8 @@ Every command accepts the global `--no-color` flag, which disables ANSI colors i
 | [`cron`](#cron) | Manage scheduled tasks |
 | [`plugin`](#plugin) | Manage agent plugins |
 | [`mcp`](#mcp) | Manage MCP servers |
-| [`migrate`](#migrate) | Migrate from OpenClaw |
+
+PicoClaw does not include a configuration migration command. Moving from OpenClaw, Hermes, or another agent is a guided process run by a coding agent with access to both repositories; see [Migrating from OpenClaw, Hermes, or another agent](../migration/from-other-agents.md).
 
 ## Onboard
 
@@ -212,8 +213,6 @@ Manages installed skills, builtin skills, and registry installs. See the [Skills
 | `skills show <name>` | Show skill details |
 | `skills search [query]` | Search available skills |
 | `skills install <owner>/<repo>/<path>` | Install a skill from GitHub, or `--registry <name> <slug>` from a configured registry |
-| `skills install-builtin` | Install all builtin skills to the workspace |
-| `skills list-builtin` | List available builtin skills |
 | `skills remove <name>` | Remove an installed skill (aliases: `rm`, `uninstall`) |
 
 ```bash
@@ -286,23 +285,4 @@ Manages MCP server entries in `config.json`. The dedicated workflow with example
 picoclaw mcp add filesystem npx -y @modelcontextprotocol/server-filesystem ~/notes
 picoclaw mcp add remote https://example.com/mcp --transport http
 picoclaw mcp list --status
-```
-
-## Migrate
-
-Migrates configuration and workspace files from OpenClaw into PicoClaw.
-
-| Flag | Description |
-| --- | --- |
-| `--from` | Source to migrate from (default `openclaw`) |
-| `--source-home` | Override source home directory (default: `~/.openclaw`) |
-| `--target-home` | Override target home directory (default: `~/.picoclaw`) |
-| `--dry-run` | Show what would be migrated without making changes |
-| `--config-only` / `--workspace-only` | Migrate only config or only workspace files |
-| `--refresh` | Re-sync workspace files from OpenClaw (repeatable) |
-| `--force` | Skip confirmation prompts |
-
-```bash
-picoclaw migrate --dry-run
-picoclaw migrate --from openclaw
 ```

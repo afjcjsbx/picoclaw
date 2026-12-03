@@ -223,8 +223,11 @@ func (c *Config) FilterSensitiveData(content string) string {
 }
 
 type HooksConfig struct {
-	Enabled   bool                         `json:"enabled"`
-	Defaults  HookDefaultsConfig           `json:"defaults,omitempty"`
+	Enabled  bool               `json:"enabled"`
+	Defaults HookDefaultsConfig `json:"defaults,omitempty"`
+	// Deprecated: Builtins is a no-op; in-process hook factories are no longer
+	// supported. The field is kept so existing configs that contain hooks.builtins
+	// are still accepted rather than failing the unknown-field check.
 	Builtins  map[string]BuiltinHookConfig `json:"builtins,omitempty"`
 	Processes map[string]ProcessHookConfig `json:"processes,omitempty"`
 }
@@ -1574,13 +1577,34 @@ type CronToolsConfig struct {
 // shell-construct deny patterns and the AST risk classifier. Hardline patterns
 // and CustomDenyPatterns still apply when it is false.
 type ExecConfig struct {
-	ToolConfig          `         envPrefix:"PICOCLAW_TOOLS_EXEC_"`
-	EnableDenyPatterns  bool     `                                 json:"enable_deny_patterns"  env:"PICOCLAW_TOOLS_EXEC_ENABLE_DENY_PATTERNS"`
-	AllowRemote         bool     `                                 json:"allow_remote"          env:"PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE"`
-	CustomDenyPatterns  []string `                                 json:"custom_deny_patterns"  env:"PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS"`
-	CustomAllowPatterns []string `                                 json:"custom_allow_patterns" env:"PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS"`
-	TimeoutSeconds      int      `                                 json:"timeout_seconds"       env:"PICOCLAW_TOOLS_EXEC_TIMEOUT_SECONDS"`  // 0 means use default (180s)
-	MaxOutputChars      int      `                                 json:"max_output_chars"      env:"PICOCLAW_TOOLS_EXEC_MAX_OUTPUT_CHARS"` // 0 means use default (50000 chars)
+	ToolConfig `envPrefix:"PICOCLAW_TOOLS_EXEC_"`
+	// EnableDenyPatterns is the deprecated combined switch. It is still honored
+	// when the specific toggles below are unset. Prefer DefaultDenyEnabled and
+	// RiskClassifierEnabled.
+	EnableDenyPatterns bool `json:"enable_deny_patterns" env:"PICOCLAW_TOOLS_EXEC_ENABLE_DENY_PATTERNS"`
+	// DefaultDenyEnabled controls the built-in shell-construct deny set. When
+	// nil, EnableDenyPatterns is used.
+	DefaultDenyEnabled *bool `json:"default_deny_enabled,omitempty" env:"PICOCLAW_TOOLS_EXEC_DEFAULT_DENY_ENABLED"`
+	// RiskClassifierEnabled controls the AST risk classifier. When nil,
+	// EnableDenyPatterns is used.
+	RiskClassifierEnabled *bool    `json:"risk_classifier_enabled,omitempty" env:"PICOCLAW_TOOLS_EXEC_RISK_CLASSIFIER_ENABLED"`
+	AllowRemote           bool     `json:"allow_remote"                      env:"PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE"`
+	CustomDenyPatterns    []string `json:"custom_deny_patterns"              env:"PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS"`
+	CustomAllowPatterns   []string `json:"custom_allow_patterns"             env:"PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS"`
+	// CommandRules is the unified allow/deny list. Each entry maps a
+	// full-command regular expression to "allow" or "deny". Deny wins over
+	// allow. An allow rule exempts the default deny set, the risk classifier
+	// and the unknown-command approval gate; hardline rules, custom deny
+	// patterns and the workspace boundary still apply. JSON only.
+	CommandRules []ExecCommandRule `json:"command_rules,omitempty" yaml:"-" env:"-"`
+	// RiskOverrides extends the built-in command risk table from configuration.
+	// Each entry maps a regular expression, matched against the whole normalized
+	// command, to a risk level. A command absent from the table becomes known at
+	// that level; a known command is raised to it. JSON only: the list shape has
+	// no environment representation.
+	RiskOverrides  []ExecRiskOverride `json:"risk_overrides,omitempty" yaml:"-" env:"-"`
+	TimeoutSeconds int                `json:"timeout_seconds"                   env:"PICOCLAW_TOOLS_EXEC_TIMEOUT_SECONDS"`  // 0 means use default (180s)
+	MaxOutputChars int                `json:"max_output_chars"                  env:"PICOCLAW_TOOLS_EXEC_MAX_OUTPUT_CHARS"` // 0 means use default (50000 chars)
 
 	// RiskThreshold is the highest risk level allowed when the built-in
 	// dangerous-command guard is enabled: low, medium, high or critical.
@@ -1603,6 +1627,40 @@ type ExecConfig struct {
 	// variable names inherited by exec child processes. Use explicit names,
 	// never wildcards: allowlisting a secret exposes it to every command.
 	EnvAllowlist []string `json:"env_allowlist,omitempty" yaml:"-" env:"PICOCLAW_TOOLS_EXEC_ENV_ALLOWLIST"`
+}
+
+// ExecRiskOverride is one operator-defined entry in the exec risk table.
+// Pattern is a regular expression matched against the whole normalized command;
+// Level is one of low, medium, high or critical.
+type ExecRiskOverride struct {
+	Pattern string `json:"pattern"`
+	Level   string `json:"level"`
+}
+
+// ExecCommandRule is one operator-defined allow or deny rule. Pattern is a
+// regular expression matched against the whole normalized command; Action is
+// "allow" or "deny".
+type ExecCommandRule struct {
+	Pattern string `json:"pattern"`
+	Action  string `json:"action"`
+}
+
+// IsDefaultDenyEnabled reports whether the built-in shell-construct deny set is
+// active, honoring the deprecated combined switch.
+func (c ExecConfig) IsDefaultDenyEnabled() bool {
+	if c.DefaultDenyEnabled != nil {
+		return *c.DefaultDenyEnabled
+	}
+	return c.EnableDenyPatterns
+}
+
+// IsRiskClassifierEnabled reports whether the AST risk classifier is active,
+// honoring the deprecated combined switch.
+func (c ExecConfig) IsRiskClassifierEnabled() bool {
+	if c.RiskClassifierEnabled != nil {
+		return *c.RiskClassifierEnabled
+	}
+	return c.EnableDenyPatterns
 }
 
 // DefaultExecTimeoutSeconds is the foreground command timeout used when
@@ -1687,7 +1745,8 @@ type SkillsToolsConfig struct {
 	// Deprecated: use registries.github instead.
 	Github                SkillsGithubConfig `yaml:"github,omitempty" json:"github"`
 	MaxConcurrentSearches int                `yaml:"-"                json:"max_concurrent_searches" env:"PICOCLAW_TOOLS_SKILLS_MAX_CONCURRENT_SEARCHES"`
-	SearchCache           SearchCacheConfig  `yaml:"-"                json:"search_cache"`
+	// Deprecated: search_cache is no longer used; field retained for backward config compatibility only.
+	SearchCache SearchCacheConfig `yaml:"-" json:"search_cache"`
 }
 
 type MediaCleanupConfig struct {
@@ -1782,11 +1841,13 @@ type ToolsConfig struct {
 	// Content shorter than this will be returned unchanged for performance.
 	// Default: 8
 	FilterMinLength int `json:"filter_min_length" yaml:"-" env:"PICOCLAW_TOOLS_FILTER_MIN_LENGTH"`
-	// MaxInlineResultChars caps how much tool-result text stays inline in the
-	// model context. Larger results are saved as workspace artifacts and kept
-	// inline as a bounded head+tail preview plus a pointer to the full artifact.
-	// The limit is counted in Unicode characters (Go runes), not bytes.
-	// Default: 16384. A non-positive value disables the protection.
+	// MaxInlineResultChars is the absolute ceiling on how much tool-result text
+	// stays inline in the model context. The effective budget is scaled to the
+	// model's context window (about 15%, clamped to 4-64 KiB) and capped by this
+	// value. Larger results are saved as workspace artifacts and kept inline as
+	// a bounded head+tail preview plus a pointer to the full artifact. The limit
+	// is counted in Unicode characters (Go runes), not bytes. Default: 65536. A
+	// non-positive value disables the protection.
 	MaxInlineResultChars int `json:"max_inline_result_chars" yaml:"-" env:"PICOCLAW_TOOLS_MAX_INLINE_RESULT_CHARS"`
 	// ArtifactMaxFiles caps how many files are kept in each artifact directory
 	// (for example <workspace>/.artifacts/tool and .artifacts/mcp) after
@@ -1840,13 +1901,15 @@ func (c *ToolsConfig) GetFilterMinLength() int {
 	return c.FilterMinLength
 }
 
-// DefaultMaxInlineResultChars is the default cap, in runes, on how much
-// tool-result text stays inline in model context. Larger results are spilled to
-// a workspace artifact.
-const DefaultMaxInlineResultChars = 16 * 1024
+// DefaultMaxInlineResultChars is the absolute default cap, in runes, on how
+// much tool-result text stays inline in model context. The effective budget is
+// derived from the model's context window (about 15% of it, clamped to
+// 4-64 KiB); this value is the ceiling that bounds the scaled budget. Larger
+// results are spilled to a workspace artifact.
+const DefaultMaxInlineResultChars = 64 * 1024
 
-// GetMaxInlineResultChars returns the inline tool-result cap in runes.
-// A non-positive value disables large-result artifact persistence.
+// GetMaxInlineResultChars returns the configured inline tool-result ceiling in
+// runes. A non-positive value disables large-result artifact persistence.
 func (c *ToolsConfig) GetMaxInlineResultChars() int {
 	return c.MaxInlineResultChars
 }
@@ -1872,6 +1935,8 @@ func (c *ToolsConfig) GetArtifactMaxAge() time.Duration {
 	return time.Duration(c.ArtifactMaxAgeHours) * time.Hour
 }
 
+// SearchCacheConfig is retained solely for backward JSON config compatibility.
+// The search cache has been removed; these fields are parsed but ignored.
 type SearchCacheConfig struct {
 	MaxSize    int `json:"max_size"    env:"PICOCLAW_SKILLS_SEARCH_CACHE_MAX_SIZE"`
 	TTLSeconds int `json:"ttl_seconds" env:"PICOCLAW_SKILLS_SEARCH_CACHE_TTL_SECONDS"`
@@ -2074,7 +2139,7 @@ func LoadConfig(path string) (*Config, error) {
 		e = wrapJSONError(data, e, "config.json")
 		logger.ErrorCF(
 			"config",
-			formatDiagnosticLogMessage("Malformed config file", e),
+			"Malformed config file: "+e.Error(),
 			map[string]any{"path": path},
 		)
 		return nil, e
@@ -2096,7 +2161,7 @@ func LoadConfig(path string) (*Config, error) {
 		if err = validateLegacyConfigDiagnostics(data); err != nil {
 			logger.ErrorCF(
 				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
+				"Failed to load config: "+err.Error(),
 				map[string]any{"path": path},
 			)
 			return nil, err
@@ -2106,7 +2171,7 @@ func LoadConfig(path string) (*Config, error) {
 		if err != nil {
 			logger.ErrorCF(
 				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
+				"Failed to load config: "+err.Error(),
 				map[string]any{"path": path},
 			)
 			return nil, err
@@ -2145,7 +2210,7 @@ func LoadConfig(path string) (*Config, error) {
 		if err != nil {
 			logger.ErrorCF(
 				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
+				"Failed to load config: "+err.Error(),
 				map[string]any{"path": path},
 			)
 			return nil, err
@@ -2449,66 +2514,27 @@ func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
 			suffix := fmt.Sprintf("__key_%d", i)
 			expandedName := originalName + suffix
 
-			// Create a copy for the additional key
-			additionalEntry := &ModelConfig{
-				ModelName:           expandedName,
-				Provider:            m.Provider,
-				Model:               m.Model,
-				APIBase:             m.APIBase,
-				APIKeys:             SimpleSecureStrings(keys[i]),
-				Proxy:               m.Proxy,
-				AuthMethod:          m.AuthMethod,
-				ConnectMode:         m.ConnectMode,
-				Workspace:           m.Workspace,
-				RPM:                 m.RPM,
-				MaxTokensField:      m.MaxTokensField,
-				RequestTimeout:      m.RequestTimeout,
-				ProviderSort:        m.ProviderSort,
-				MaxTokens:           m.MaxTokens,
-				Temperature:         m.Temperature,
-				ContextWindow:       m.ContextWindow,
-				ThinkingLevel:       m.ThinkingLevel,
-				ToolSchemaTransform: m.ToolSchemaTransform,
-				Streaming:           m.Streaming,
-				ExtraBody:           m.ExtraBody,
-				CustomHeaders:       m.CustomHeaders,
-				UserAgent:           m.UserAgent,
-				SessionHeader:       m.SessionHeader,
-				isVirtual:           true,
-			}
-			expanded = append(expanded, additionalEntry)
+			// Clone all shared fields; then apply per-key overrides.
+			// Fields deliberately absent from the original literal are reset:
+			// virtual copies are never directly enabled and have no fallbacks.
+			additionalEntry := *m
+			additionalEntry.ModelName = expandedName
+			additionalEntry.APIKeys = SimpleSecureStrings(keys[i])
+			additionalEntry.isVirtual = true
+			additionalEntry.Enabled = false
+			additionalEntry.Fallbacks = nil
+			additionalEntry.generatedFallbacks = nil
+			expanded = append(expanded, &additionalEntry)
 			fallbackNames = append(fallbackNames, expandedName)
 		}
 
 		// Create the primary entry with fallbacks. It keeps the original
 		// APIKeys (APIKey() still returns the first one) so that SaveConfig
 		// persists every key, including enc:// and file:// references.
-		primaryEntry := &ModelConfig{
-			ModelName:           originalName,
-			Provider:            m.Provider,
-			Model:               m.Model,
-			APIBase:             m.APIBase,
-			Proxy:               m.Proxy,
-			AuthMethod:          m.AuthMethod,
-			ConnectMode:         m.ConnectMode,
-			Workspace:           m.Workspace,
-			RPM:                 m.RPM,
-			MaxTokensField:      m.MaxTokensField,
-			RequestTimeout:      m.RequestTimeout,
-			ProviderSort:        m.ProviderSort,
-			MaxTokens:           m.MaxTokens,
-			Temperature:         m.Temperature,
-			ContextWindow:       m.ContextWindow,
-			ThinkingLevel:       m.ThinkingLevel,
-			ToolSchemaTransform: m.ToolSchemaTransform,
-			Streaming:           m.Streaming,
-			ExtraBody:           m.ExtraBody,
-			CustomHeaders:       m.CustomHeaders,
-			UserAgent:           m.UserAgent,
-			SessionHeader:       m.SessionHeader,
-			APIKeys:             m.APIKeys,
-			Enabled:             m.Enabled,
-		}
+		primaryEntry := *m
+		primaryEntry.isVirtual = false
+		primaryEntry.generatedFallbacks = nil
+		primaryEntry.Fallbacks = nil
 
 		// Prepend new fallbacks to existing ones
 		if len(fallbackNames) > 0 {
@@ -2518,7 +2544,7 @@ func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
 			primaryEntry.Fallbacks = m.Fallbacks
 		}
 
-		expanded = append(expanded, primaryEntry)
+		expanded = append(expanded, &primaryEntry)
 	}
 
 	return expanded

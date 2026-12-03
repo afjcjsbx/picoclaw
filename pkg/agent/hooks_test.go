@@ -212,7 +212,10 @@ type dualRuntimeObserverHook struct {
 	runtimeCh chan runtimeevents.Event
 }
 
-func (h *dualRuntimeObserverHook) OnRuntimeEvent(ctx context.Context, evt runtimeevents.Event) error {
+func (h *dualRuntimeObserverHook) OnRuntimeEvent(
+	ctx context.Context,
+	evt runtimeevents.Event,
+) error {
 	if evt.Kind == runtimeevents.KindAgentTurnEnd {
 		select {
 		case h.runtimeCh <- evt:
@@ -248,7 +251,10 @@ func (h *llmUserAppendHook) BeforeLLM(
 	req *LLMHookRequest,
 ) (*LLMHookRequest, HookDecision, error) {
 	next := req.Clone()
-	next.Messages = append(next.Messages, providers.Message{Role: "user", Content: "extra user context"})
+	next.Messages = append(
+		next.Messages,
+		providers.Message{Role: "user", Content: "extra user context"},
+	)
 	return next, HookDecision{Action: HookActionModify}, nil
 }
 
@@ -288,7 +294,10 @@ func (h *llmJSONRoundTripUserAppendHook) BeforeLLM(
 	next.Model = decoded.Model
 	next.Messages = decoded.Messages
 	next.Tools = decoded.Tools
-	next.Messages = append(next.Messages, providers.Message{Role: "user", Content: "json extra user context"})
+	next.Messages = append(
+		next.Messages,
+		providers.Message{Role: "user", Content: "json extra user context"},
+	)
 	return next, HookDecision{Action: HookActionModify}, nil
 }
 
@@ -483,7 +492,8 @@ func TestHookManager_BeforeLLMControlsToolDefinitionMutation(t *testing.T) {
 	if got.Tools[0].Function.Description != "create issue" {
 		t.Fatalf("tool description = %q, want original", got.Tools[0].Function.Description)
 	}
-	if got.Tools[0].PromptSource != "mcp:github" || got.Tools[0].PromptSlot != string(PromptSlotMCP) {
+	if got.Tools[0].PromptSource != "mcp:github" ||
+		got.Tools[0].PromptSlot != string(PromptSlotMCP) {
 		t.Fatalf("tool prompt metadata = %#v, want original mcp metadata", got.Tools[0])
 	}
 	if got.Tools[1].Function.Name != "hook_tool" {
@@ -550,38 +560,38 @@ func TestAgentLoop_Hooks_ObserverAndLLMInterceptor(t *testing.T) {
 	}
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "hello",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-1",
+			UserMessage: "hello",
+			InboundContext: &bus.InboundContext{
+				Channel:  "cli",
+				ChatID:   "direct",
+				ChatType: "direct",
+				SenderID: "hook-user",
+			},
+			RouteResult: &routing.ResolvedRoute{
+				AgentID:   "main",
+				Channel:   "cli",
+				AccountID: routing.DefaultAccountID,
+				SessionPolicy: routing.SessionPolicy{
+					Dimensions: []string{"sender"},
+				},
+				MatchedBy: "default",
+			},
+			SessionScope: &session.SessionScope{
+				Version:    session.ScopeVersionV1,
+				AgentID:    "main",
+				Channel:    "cli",
+				Account:    routing.DefaultAccountID,
+				Dimensions: []string{"sender"},
+				Values: map[string]string{
+					"sender": "hook-user",
+				},
+			},
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
-		InboundContext: &bus.InboundContext{
-			Channel:  "cli",
-			ChatID:   "direct",
-			ChatType: "direct",
-			SenderID: "hook-user",
-		},
-		RouteResult: &routing.ResolvedRoute{
-			AgentID:   "main",
-			Channel:   "cli",
-			AccountID: routing.DefaultAccountID,
-			SessionPolicy: routing.SessionPolicy{
-				Dimensions: []string{"sender"},
-			},
-			MatchedBy: "default",
-		},
-		SessionScope: &session.SessionScope{
-			Version:    session.ScopeVersionV1,
-			AgentID:    "main",
-			Channel:    "cli",
-			Account:    routing.DefaultAccountID,
-			Dimensions: []string{"sender"},
-			Values: map[string]string{
-				"sender": "hook-user",
-			},
-		},
 	})
 	if err != nil {
 		t.Fatalf("runAgentLoop failed: %v", err)
@@ -636,21 +646,21 @@ func TestAgentLoop_Hooks_RuntimeObserverReceivesEvents(t *testing.T) {
 	}
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "hello",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-1",
+			UserMessage: "hello",
+			InboundContext: &bus.InboundContext{
+				Channel:   "cli",
+				Account:   "default",
+				ChatID:    "direct",
+				ChatType:  "direct",
+				SenderID:  "hook-user",
+				MessageID: "msg-1",
+			},
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
-		InboundContext: &bus.InboundContext{
-			Channel:   "cli",
-			Account:   "default",
-			ChatID:    "direct",
-			ChatType:  "direct",
-			SenderID:  "hook-user",
-			MessageID: "msg-1",
-		},
 	})
 	if err != nil {
 		t.Fatalf("runAgentLoop failed: %v", err)
@@ -788,10 +798,7 @@ func TestAgentLoop_Hooks_ToolInterceptorCanRewrite(t *testing.T) {
 	}
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run tool",
+		Dispatch:        DispatchRequest{SessionKey: "session-1", UserMessage: "run tool"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -825,7 +832,10 @@ func (t *echoTextRewrittenTool) Parameters() map[string]any {
 	}
 }
 
-func (t *echoTextRewrittenTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *echoTextRewrittenTool) Execute(
+	ctx context.Context,
+	args map[string]any,
+) *tools.ToolResult {
 	text, _ := args["text"].(string)
 	return tools.SilentResult("rewritten:" + text)
 }
@@ -843,10 +853,14 @@ func TestAgentLoop_Hooks_ToolFeedbackUsesRewrittenToolName(t *testing.T) {
 	}
 
 	_, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run tool",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-1",
+			UserMessage: "run tool",
+			InboundContext: &bus.InboundContext{
+				Channel: "cli",
+				ChatID:  "direct",
+			},
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -875,7 +889,10 @@ func TestAgentLoop_Hooks_ToolFeedbackUsesRewrittenToolName(t *testing.T) {
 
 type denyApprovalHook struct{}
 
-func (h *denyApprovalHook) ApproveTool(ctx context.Context, req *ToolApprovalRequest) (ApprovalDecision, error) {
+func (h *denyApprovalHook) ApproveTool(
+	ctx context.Context,
+	req *ToolApprovalRequest,
+) (ApprovalDecision, error) {
 	return ApprovalDecision{
 		Approved: false,
 		Reason:   "blocked",
@@ -901,10 +918,7 @@ func TestAgentLoop_Hooks_ToolApproverCanDeny(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run tool",
+		Dispatch:        DispatchRequest{SessionKey: "session-1", UserMessage: "run tool"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -982,10 +996,7 @@ func TestAgentLoop_Hooks_ToolRespondAction(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run tool",
+		Dispatch:        DispatchRequest{SessionKey: "session-1", UserMessage: "run tool"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -1053,10 +1064,7 @@ func TestAgentLoop_Hooks_ToolDenyAction(t *testing.T) {
 	}
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run tool",
+		Dispatch:        DispatchRequest{SessionKey: "session-1", UserMessage: "run tool"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -1138,7 +1146,10 @@ type errorMediaChannel struct {
 	sendErr error
 }
 
-func (f *errorMediaChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) ([]string, error) {
+func (f *errorMediaChannel) SendMedia(
+	ctx context.Context,
+	msg bus.OutboundMediaMessage,
+) ([]string, error) {
 	return nil, f.sendErr
 }
 
@@ -1176,10 +1187,14 @@ func TestAgentLoop_HookRespond_MediaError(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	_, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-media-err",
-		Channel:         "discord",
-		ChatID:          "chat1",
-		UserMessage:     "send media",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-media-err",
+			UserMessage: "send media",
+			InboundContext: &bus.InboundContext{
+				Channel: "discord",
+				ChatID:  "chat1",
+			},
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -1236,10 +1251,10 @@ func TestAgentLoop_HookRespond_BusFallback(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-bus-fallback",
-		Channel:         "cli",
-		ChatID:          "chat1",
-		UserMessage:     "send media",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-bus-fallback",
+			UserMessage: "send media",
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -1324,7 +1339,8 @@ func TestAgentLoop_HookRespond_ResponseHandledMediaPreservesOutboundContext(t *t
 		t.Fatalf("expected exactly 1 sent media message, got %d", len(telegramChannel.sentMedia))
 	}
 	sent := telegramChannel.sentMedia[0]
-	if sent.Context.Channel != "telegram" || sent.Context.ChatID != "-100123" || sent.Context.TopicID != "42" {
+	if sent.Context.Channel != "telegram" || sent.Context.ChatID != "-100123" ||
+		sent.Context.TopicID != "42" {
 		t.Fatalf("unexpected media context: %+v", sent.Context)
 	}
 	if sent.AgentID != agent.ID {
@@ -1384,7 +1400,9 @@ func TestAgentLoop_HookRespond_InterruptSkipsRemaining(t *testing.T) {
 	defer cleanup()
 
 	tool1ExecCh := make(chan struct{}, 1)
-	al.RegisterTool(&slowTool{name: "tool_two", duration: 100 * time.Millisecond, execCh: tool1ExecCh})
+	al.RegisterTool(
+		&slowTool{name: "tool_two", duration: 100 * time.Millisecond, execCh: tool1ExecCh},
+	)
 	al.RegisterTool(&slowTool{name: "tool_three", duration: 100 * time.Millisecond})
 
 	hook := &respondHook{
@@ -1426,8 +1444,8 @@ func TestAgentLoop_HookRespond_InterruptSkipsRemaining(t *testing.T) {
 		t.Fatal("timeout waiting for tool execution to start")
 	}
 
-	if err := al.InterruptGraceful("stop now"); err != nil {
-		t.Fatalf("InterruptGraceful failed: %v", err)
+	if err := interruptGracefulForTest(al, "stop now"); err != nil {
+		t.Fatalf("interruptGracefulForTest: %v", err)
 	}
 
 	select {
@@ -1520,7 +1538,7 @@ func TestAgentLoop_HookRespond_SteeringSkipsRemaining(t *testing.T) {
 			if !ok || payload.Tool != "tool_one" {
 				continue
 			}
-			al.Steer(providers.Message{Role: "user", Content: "change direction"})
+			_ = steerForTest(al, providers.Message{Role: "user", Content: "change direction"})
 			steered = true
 		case <-deadline:
 			t.Fatal("timeout waiting for tool_one to finish before steering")

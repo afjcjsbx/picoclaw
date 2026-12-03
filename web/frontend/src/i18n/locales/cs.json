@@ -310,6 +310,7 @@
     }
   },
   "header": {
+    "github": "GitHub repozitář",
     "logout": {
       "tooltip": "Odhlásit se",
       "confirm": "Odhlásit se",

@@ -53,7 +53,7 @@ func execDescriptionFor(goos string) string {
 		"Truncated output is saved as an artifact; use `read_file` on its path.",
 		"",
 		fmt.Sprintf(
-			"`run` requires `command`. Timeout is in seconds; foreground max is %ds. "+
+			"`command` alone runs it: `action` defaults to `run`. Timeout is in seconds; foreground max is %ds. "+
 				"`timeout=0` or above %ds starts a tracked background session. "+
 				"`timeout` and `background=true` are incompatible.",
 			capSeconds, capSeconds,
@@ -79,7 +79,7 @@ func (t *ExecTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        execActions,
-				"description": "Action: run (execute command), list (show sessions), poll (check status, returns immediately), wait (block until a session exits or timeout), read (get output), write (send input), kill (terminate), send-keys (send keys to PTY)",
+				"description": "Action: run (execute command), list (show sessions), poll (check status, returns immediately), wait (block until a session exits or timeout), read (get output), write (send input), kill (terminate), send-keys (send keys to PTY). Defaults to run when command is set.",
 			},
 			"command": map[string]any{
 				"type":        "string",
@@ -129,7 +129,6 @@ func (t *ExecTool) Parameters() map[string]any {
 				"description": "With read: maximum bytes to return. Defaults to the configured foreground output cap.",
 			},
 		},
-		"required": []string{"action"},
 	}
 }
 

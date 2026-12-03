@@ -276,6 +276,7 @@
     }
   },
   "header": {
+    "github": "GitHub 仓库",
     "logout": {
       "tooltip": "退出登录",
       "confirm": "退出登录",

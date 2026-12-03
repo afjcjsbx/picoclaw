@@ -40,14 +40,12 @@ var (
 
 type DiscordChannel struct {
 	*channels.BaseChannel
+	channels.ToolFeedbackTracker
 	bc         *config.Channel
 	session    *discordgo.Session
 	config     *config.DiscordSettings
 	ctx        context.Context
 	cancel     context.CancelFunc
-	typingMu   sync.Mutex
-	typingStop map[string]chan struct{} // chatID → stop signal
-	progress   *channels.ToolFeedbackAnimator
 	botUserID  string // stored for mention checking
 	bus        *bus.MessageBus
 	tts        tts.TTSProvider
@@ -114,13 +112,15 @@ func NewDiscordChannel(
 		session:     session,
 		config:      cfg,
 		ctx:         context.Background(),
-		typingStop:  make(map[string]chan struct{}),
 		bus:         bus,
 		voiceSSRC:   make(map[string]map[uint32]string),
 	}
 	ch.playTTSFn = ch.playTTS
 	ch.ttsVoiceFn = ch.voiceConnectionForTTS
-	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
+	ch.ToolFeedbackTracker = channels.NewToolFeedbackTracker(
+		channels.NewToolFeedbackAnimator(ch.EditMessage),
+		ch.DeleteMessage,
+	)
 	for _, opt := range channelOpts {
 		if opt != nil {
 			opt(ch)
@@ -165,20 +165,12 @@ func (c *DiscordChannel) Stop(ctx context.Context) error {
 	logger.InfoC("discord", "Stopping Discord bot")
 	c.SetRunning(false)
 
-	// Stop all typing goroutines before closing session
-	c.typingMu.Lock()
-	for chatID, stop := range c.typingStop {
-		close(stop)
-		delete(c.typingStop, chatID)
-	}
-	c.typingMu.Unlock()
-
 	// Cancel our context so typing goroutines using c.ctx.Done() exit
 	if c.cancel != nil {
 		c.cancel()
 	}
-	if c.progress != nil {
-		c.progress.StopAll()
+	if c.Progress != nil {
+		c.Progress.StopAll()
 	}
 
 	if err := c.session.Close(); err != nil {
@@ -204,7 +196,7 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 
 	isToolFeedback := bus.OutboundMessageIsToolFeedback(msg)
 	if isToolFeedback {
-		if msgID, handled, err := c.progress.Update(ctx, channelID, msg.Content); handled {
+		if msgID, handled, err := c.Progress.Update(ctx, channelID, msg.Content); handled {
 			if err != nil {
 				return nil, err
 			}
@@ -230,7 +222,7 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 	if isToolFeedback {
 		c.RecordToolFeedbackMessage(channelID, msgID, msg.Content)
 	} else if hasTrackedMsg {
-		c.dismissTrackedToolFeedbackMessage(ctx, channelID, trackedMsgID)
+		c.DismissTracked(ctx, channelID, trackedMsgID)
 	}
 	return []string{msgID}, nil
 }
@@ -377,7 +369,7 @@ func (c *DiscordChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMes
 			return nil, fmt.Errorf("discord send media: %w", channels.ErrTemporary)
 		}
 		if hasTrackedMsg {
-			c.dismissTrackedToolFeedbackMessage(ctx, channelID, trackedMsgID)
+			c.DismissTracked(ctx, channelID, trackedMsgID)
 		}
 		return []string{r.id}, nil
 	case <-sendCtx.Done():
@@ -421,47 +413,7 @@ func (c *DiscordChannel) SendPlaceholder(ctx context.Context, chatID string) (st
 }
 
 func (c *DiscordChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
-	if c.progress == nil {
-		return "", false
-	}
-	return c.progress.Current(chatID)
-}
-
-func (c *DiscordChannel) takeToolFeedbackMessage(chatID string) (string, string, bool) {
-	if c.progress == nil {
-		return "", "", false
-	}
-	return c.progress.Take(chatID)
-}
-
-func (c *DiscordChannel) RecordToolFeedbackMessage(chatID, messageID, content string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Record(chatID, messageID, content)
-}
-
-func (c *DiscordChannel) ClearToolFeedbackMessage(chatID string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Clear(chatID)
-}
-
-func (c *DiscordChannel) DismissToolFeedbackMessage(ctx context.Context, chatID string) {
-	msgID, ok := c.currentToolFeedbackMessage(chatID)
-	if !ok {
-		return
-	}
-	c.dismissTrackedToolFeedbackMessage(ctx, chatID, msgID)
-}
-
-func (c *DiscordChannel) dismissTrackedToolFeedbackMessage(ctx context.Context, chatID, messageID string) {
-	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(messageID) == "" {
-		return
-	}
-	c.ClearToolFeedbackMessage(chatID)
-	_ = c.DeleteMessage(ctx, chatID, messageID)
+	return c.CurrentToolFeedbackMessage(chatID)
 }
 
 func (c *DiscordChannel) finalizeTrackedToolFeedbackMessage(
@@ -470,15 +422,7 @@ func (c *DiscordChannel) finalizeTrackedToolFeedbackMessage(
 	content string,
 	editFn func(context.Context, string, string, string) error,
 ) ([]string, bool) {
-	msgID, baseContent, ok := c.takeToolFeedbackMessage(chatID)
-	if !ok || editFn == nil {
-		return nil, false
-	}
-	if err := editFn(ctx, chatID, msgID, content); err != nil {
-		c.RecordToolFeedbackMessage(chatID, msgID, baseContent)
-		return nil, false
-	}
-	return []string{msgID}, true
+	return c.FinalizeTracked(ctx, chatID, content, editFn)
 }
 
 func (c *DiscordChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, bool) {
@@ -738,57 +682,15 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 	c.HandleInboundContext(c.ctx, m.ChannelID, content, mediaPaths, inboundCtx, sender)
 }
 
-// startTyping starts a continuous typing indicator loop for the given chatID.
-// It stops any existing typing loop for that chatID before starting a new one.
-func (c *DiscordChannel) startTyping(chatID string) {
-	c.typingMu.Lock()
-	// Stop existing loop for this chatID if any
-	if stop, ok := c.typingStop[chatID]; ok {
-		close(stop)
-	}
-	stop := make(chan struct{})
-	c.typingStop[chatID] = stop
-	c.typingMu.Unlock()
-
-	go func() {
+// StartTyping implements channels.TypingCapable.
+// It starts a continuous typing indicator and returns an idempotent stop function.
+func (c *DiscordChannel) StartTyping(_ context.Context, chatID string) (func(), error) {
+	stop := channels.RunTyping(c.ctx, 8*time.Second, 5*time.Minute, func(_ context.Context) {
 		if err := c.session.ChannelTyping(chatID); err != nil {
 			logger.DebugCF("discord", "ChannelTyping error", map[string]any{"chatID": chatID, "err": err})
 		}
-		ticker := time.NewTicker(8 * time.Second)
-		defer ticker.Stop()
-		timeout := time.After(5 * time.Minute)
-		for {
-			select {
-			case <-stop:
-				return
-			case <-timeout:
-				return
-			case <-c.ctx.Done():
-				return
-			case <-ticker.C:
-				if err := c.session.ChannelTyping(chatID); err != nil {
-					logger.DebugCF("discord", "ChannelTyping error", map[string]any{"chatID": chatID, "err": err})
-				}
-			}
-		}
-	}()
-}
-
-// stopTyping stops the typing indicator loop for the given chatID.
-func (c *DiscordChannel) stopTyping(chatID string) {
-	c.typingMu.Lock()
-	defer c.typingMu.Unlock()
-	if stop, ok := c.typingStop[chatID]; ok {
-		close(stop)
-		delete(c.typingStop, chatID)
-	}
-}
-
-// StartTyping implements channels.TypingCapable.
-// It starts a continuous typing indicator and returns an idempotent stop function.
-func (c *DiscordChannel) StartTyping(ctx context.Context, chatID string) (func(), error) {
-	c.startTyping(chatID)
-	return func() { c.stopTyping(chatID) }, nil
+	})
+	return stop, nil
 }
 
 func (c *DiscordChannel) downloadAttachment(url, filename string) string {
@@ -1037,9 +939,4 @@ func (c *DiscordChannel) playTTS(ctx context.Context, vc *discordgo.VoiceConnect
 
 		prefetch = nextPrefetch
 	}
-}
-
-// VoiceCapabilities returns the voice capabilities of the channel.
-func (c *DiscordChannel) VoiceCapabilities() channels.VoiceCapabilities {
-	return channels.VoiceCapabilities{ASR: true, TTS: true}
 }

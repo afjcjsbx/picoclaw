@@ -4,7 +4,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"sync"
@@ -38,7 +37,7 @@ type seahorseContextManager struct {
 }
 
 // newSeahorseContextManager creates a seahorse-backed ContextManager.
-func newSeahorseContextManager(_ json.RawMessage, al *AgentLoop) (ContextManager, error) {
+func newSeahorseContextManager(al *AgentLoop) (ContextManager, error) {
 	if al == nil {
 		return nil, fmt.Errorf("seahorse: AgentLoop is required")
 	}
@@ -214,13 +213,6 @@ func (m *seahorseContextManager) Close() error {
 		}
 	})
 	return m.closeErr
-}
-
-// providerToCompleteFn wraps providers.LLMProvider as a seahorse.CompleteFn. A
-// transient upstream failure is retried with backoff, since seahorse does not
-// retry a failed summarization itself.
-func providerToCompleteFn(provider providers.LLMProvider, model string, retry llmRetry) seahorse.CompleteFn {
-	return providerToCompleteFnWithOptions(provider, model, retry, nil)
 }
 
 // providerToCompleteFnWithOptions is providerToCompleteFn with extra request
@@ -617,11 +609,6 @@ func (m *seahorseContextManager) bootstrapSession(ctx context.Context, sessionKe
 	}
 }
 
-// providerToSeahorseMessage converts a providers.Message to a seahorse.Message.
-func providerToSeahorseMessage(msg protocoltypes.Message) seahorse.Message {
-	return providerToSeahorseMessageWithProvider(nil, msg)
-}
-
 // providerToSeahorseMessageWithProvider counts only what the provider will
 // send, so reasoning that is stripped on replay does not inflate seahorse's
 // budgets or make compaction run earlier than necessary. ReasoningContent is
@@ -720,10 +707,4 @@ func seahorseToProviderMessages(result *seahorse.AssembleResult) []protocoltypes
 	}
 
 	return messages
-}
-
-func init() {
-	if err := RegisterContextManager("seahorse", newSeahorseContextManager); err != nil {
-		panic(fmt.Sprintf("register seahorse context manager: %v", err))
-	}
 }

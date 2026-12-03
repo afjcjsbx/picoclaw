@@ -14,6 +14,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/isolation"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
 )
 
@@ -127,16 +128,20 @@ func newExecResult(
 
 // foregroundOutputChars is the size of the inline output window of a
 // foreground run.
-func (t *ExecTool) foregroundOutputChars() int {
+func (t *ExecTool) foregroundOutputChars(ctx context.Context) int {
 	maxOutputChars := t.maxOutputChars
 	if maxOutputChars <= 0 {
 		maxOutputChars = config.DefaultExecMaxOutputChars
 	}
-	// The inline view also respects the global tool-result cap. The artifact
-	// keeps the full stream, so a smaller in-memory window does not lose the
-	// omitted middle.
-	if t.maxInlineResultChars > 0 && t.maxInlineResultChars < maxOutputChars {
-		maxOutputChars = t.maxInlineResultChars
+	// The inline view also respects the active model's tool-result budget. The
+	// artifact keeps the full stream, so a smaller in-memory window does not
+	// lose the omitted middle.
+	maxInline := t.maxInlineResultChars
+	if limit, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
+		maxInline = limit
+	}
+	if maxInline > 0 && maxInline < maxOutputChars {
+		maxOutputChars = maxInline
 	}
 	return maxOutputChars
 }
@@ -169,7 +174,7 @@ func (t *ExecTool) runSync(
 		return ErrorResult(err.Error())
 	}
 
-	collector := newBoundedOutput(t.foregroundOutputChars(), t.outputSpillDir())
+	collector := newBoundedOutput(t.foregroundOutputChars(ctx), t.outputSpillDir())
 	run, err := startForeground(cmd, collector)
 	if err != nil {
 		return ErrorResult(err.Error())

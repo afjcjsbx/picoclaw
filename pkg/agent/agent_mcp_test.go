@@ -26,7 +26,7 @@ import (
 func TestMCPRuntimeResetClearsState(t *testing.T) {
 	var rt mcpRuntime
 	manager := mcp.NewManager()
-	rt.setManager(manager)
+	rt.setManager(manager, "stale-signature")
 	rt.setInitErr(errors.New("stale init error"))
 	rt.initOnce.Do(func() {})
 
@@ -34,11 +34,14 @@ func TestMCPRuntimeResetClearsState(t *testing.T) {
 	if got != manager {
 		t.Fatalf("reset() manager = %p, want %p", got, manager)
 	}
-	if rt.hasManager() {
+	if rt.manager != nil {
 		t.Fatal("expected manager to be cleared after reset")
 	}
 	if err := rt.getInitErr(); err != nil {
 		t.Fatalf("getInitErr() = %v, want nil", err)
+	}
+	if rt.matchesSignature("stale-signature") {
+		t.Fatal("expected signature to be cleared after reset")
 	}
 
 	reran := false
@@ -54,11 +57,11 @@ func TestReloadProviderAndConfig_ResetsMCPRuntime(t *testing.T) {
 	defer al.Close()
 
 	manager := mcp.NewManager()
-	al.mcp.setManager(manager)
+	al.mcp.setManager(manager, "stale-signature")
 	al.mcp.setInitErr(errors.New("stale init error"))
 	al.mcp.initOnce.Do(func() {})
 
-	if !al.mcp.hasManager() {
+	if al.mcp.manager == nil {
 		t.Fatal("expected MCP manager to exist before reload")
 	}
 
@@ -66,7 +69,7 @@ func TestReloadProviderAndConfig_ResetsMCPRuntime(t *testing.T) {
 		t.Fatalf("ReloadProviderAndConfig() error = %v", err)
 	}
 
-	if al.mcp.hasManager() {
+	if al.mcp.manager != nil {
 		t.Fatal("expected MCP manager to be cleared when reloaded config has MCP disabled")
 	}
 	if err := al.mcp.getInitErr(); err != nil {
@@ -77,6 +80,91 @@ func TestReloadProviderAndConfig_ResetsMCPRuntime(t *testing.T) {
 	al.mcp.initOnce.Do(func() { reran = true })
 	if !reran {
 		t.Fatal("expected MCP initOnce to be reset after reload")
+	}
+}
+
+func TestReloadProviderAndConfig_ReusesMCPManagerWhenConnectionsUnchanged(t *testing.T) {
+	al, cfg, _, provider, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+	defer al.Close()
+
+	cfg.Tools.MCP = config.MCPConfig{
+		ToolConfig: config.ToolConfig{Enabled: true},
+		Servers: map[string]config.MCPServerConfig{
+			"remote": {
+				Enabled: true,
+				Type:    "http",
+				URL:     "https://example.invalid/mcp",
+			},
+		},
+	}
+
+	mcpCfg := filterMCPConfigServers(cfg.Tools.MCP, al.registry.allowedMCPServers())
+	signature := mcpConnectionSignature(cfg, mcpCfg, cfg.WorkspacePath())
+	manager := mcp.NewManager()
+	al.mcp.setManager(manager, signature)
+
+	if err := al.ReloadProviderAndConfig(context.Background(), provider, cfg); err != nil {
+		t.Fatalf("ReloadProviderAndConfig() error = %v", err)
+	}
+
+	if got := al.mcp.getManager(); got != manager {
+		t.Fatalf("MCP manager = %p, want the existing manager %p", got, manager)
+	}
+	if manager.IsClosed() {
+		t.Fatal("reused MCP manager was closed")
+	}
+}
+
+func TestMCPConnectionSignatureIgnoresRegistrationOnlyChanges(t *testing.T) {
+	cfg := &config.Config{}
+	workspace := "/tmp/workspace"
+	newMCPConfig := func() config.MCPConfig {
+		return config.MCPConfig{
+			ToolConfig: config.ToolConfig{Enabled: true},
+			Servers: map[string]config.MCPServerConfig{
+				"github": {
+					Enabled: true,
+					Type:    "stdio",
+					Command: "/opt/github-mcp-server",
+					Args:    []string{"stdio"},
+					Env:     map[string]string{"TOKEN": "one"},
+				},
+			},
+		}
+	}
+
+	base := mcpConnectionSignature(cfg, newMCPConfig(), workspace)
+	if base == "" {
+		t.Fatal("expected a non-empty signature")
+	}
+
+	deferred := true
+	registrationOnly := newMCPConfig()
+	registrationOnly.Discovery = config.ToolDiscoveryConfig{Enabled: true, UseBM25: true}
+	registrationOnly.MaxInlineTextChars = 4096
+	server := registrationOnly.Servers["github"]
+	server.Deferred = &deferred
+	server.AllowTools = []string{"search"}
+	server.ExcludeTools = []string{"delete"}
+	server.SupportsParallelToolCalls = true
+	registrationOnly.Servers["github"] = server
+	if got := mcpConnectionSignature(cfg, registrationOnly, workspace); got != base {
+		t.Fatal("registration-only changes must not require reconnecting MCP servers")
+	}
+
+	connectionChanged := newMCPConfig()
+	server = connectionChanged.Servers["github"]
+	server.Command = "/opt/other-mcp-server"
+	connectionChanged.Servers["github"] = server
+	if got := mcpConnectionSignature(cfg, connectionChanged, workspace); got == base {
+		t.Fatal("command change must invalidate the MCP connection signature")
+	}
+
+	isolationChanged := *cfg
+	isolationChanged.Isolation.Enabled = true
+	if got := mcpConnectionSignature(&isolationChanged, newMCPConfig(), workspace); got == base {
+		t.Fatal("isolation change must invalidate the MCP connection signature")
 	}
 }
 

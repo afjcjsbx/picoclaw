@@ -38,8 +38,8 @@ const (
 
 	// defaultMaxChars is a flood-guard fallback used only when the caller does
 	// not supply a preview budget (for example when large-result spilling is
-	// disabled). Normal runtime constructs the tool with
-	// tools.max_inline_result_chars, so maxChars defaults to the same threshold
+	// disabled). Normal runtime constructs the tool with the agent's effective,
+	// model-aware tool-result budget, so maxChars defaults to the same threshold
 	// as the spill layer. A per-call maxChars may only lower that budget; the
 	// full page is still persisted up to maxArtifactChars, so an explicit small
 	// preview remains recoverable from the artifact.
@@ -2459,6 +2459,9 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	// disable truncation entirely. Requests below the advertised floor are
 	// raised to it, but never above the configured budget.
 	maxChars := t.maxChars
+	if limit, ok := toolshared.ToolResultBudgetFromContext(ctx); ok && limit > 0 && limit < maxChars {
+		maxChars = limit
+	}
 	if mc, ok := args["maxChars"].(float64); ok {
 		if mc < minMaxChars {
 			mc = minMaxChars
@@ -2638,24 +2641,19 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	}
 
 	fullText := text
-	text, truncated := toolshared.TruncateHeadTail(text, maxChars, "CONTENT")
+	text, headEnd, tailStart, truncated := toolshared.TruncateHeadTailWithBounds(text, maxChars, "CONTENT")
 
-	result := map[string]any{
-		"url":       urlStr,
-		"status":    resp.StatusCode,
-		"extractor": extractor,
-		"truncated": truncated,
-		"length":    len(text),
-		"text":      text,
+	truncatedStr := "false"
+	if truncated {
+		truncatedStr = "true"
 	}
-
-	resultJSON, marshalErr := json.MarshalIndent(result, "", "  ")
-	if marshalErr != nil {
-		return ErrorResult(fmt.Sprintf("failed to marshal result: %v", marshalErr))
-	}
+	header := fmt.Sprintf(
+		"URL: %s\nStatus: %d\nExtractor: %s\nTruncated: %s\nLength: %d\n\n",
+		urlStr, resp.StatusCode, extractor, truncatedStr, len(text),
+	)
 
 	toolResult := &ToolResult{
-		ForLLM: string(resultJSON),
+		ForLLM: header + text,
 		ForUser: fmt.Sprintf(
 			"Fetched %d bytes from %s (extractor: %s, truncated: %v)",
 			len(text),
@@ -2675,6 +2673,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		// budget; ForceArtifact persists the full text even when it would
 		// otherwise fit under that budget.
 		toolResult.FullText = fullText
+		toolResult.FullTextHeadEnd, toolResult.FullTextTailStart = headEnd, tailStart
 		toolResult.ForceArtifact = true
 	}
 	return toolResult

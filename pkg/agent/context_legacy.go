@@ -355,7 +355,7 @@ func (m *legacyContextManager) Compact(ctx context.Context, req *CompactRequest)
 	case ContextCompressReasonProactive, ContextCompressReasonRetry:
 		// Sync emergency compression — budget exceeded. Hard-budget paths bypass
 		// the threshold throttle so a provider overflow can still recover.
-		if result, ok := m.forceCompression(ctx, req.SessionKey); ok {
+		if result, ok := m.forceCompression(ctx, req.SessionKey, req.Protection); ok {
 			completed = true
 			m.recordCompactionSuccess(agent, req.SessionKey)
 			m.al.emitEvent(
@@ -463,15 +463,15 @@ func (m *legacyContextManager) compactSessionLocked(
 	if req.Reason == ContextCompressReasonThreshold {
 		ts = m.turnForSession(ctx, req.SessionKey)
 	}
-	if m.summarizeSession(ctx, agent, req.SessionKey, ts, req.Instructions) {
+	if m.summarizeSession(ctx, agent, req.SessionKey, ts, req.Instructions, req.Protection) {
 		return nil
 	}
 	if req.Reason == ContextCompressReasonThreshold {
 		// Nothing older than the turn left: summarize the turn's own middle.
-		if ts != nil && m.summarizeActiveTurn(ctx, agent, req.SessionKey, ts) {
+		if ts != nil && m.summarizeActiveTurn(ctx, agent, req.SessionKey, ts, req.Protection) {
 			return nil
 		}
-		if remaining, ok := m.pruneSessionToolResults(ctx, agent, req.SessionKey, ts); ok {
+		if remaining, ok := m.pruneSessionToolResults(ctx, agent, req.SessionKey, ts, req.Protection); ok {
 			m.al.emitEvent(
 				runtimeevents.KindAgentContextCompress,
 				m.al.newTurnEventScope(agent.ID, req.SessionKey, nil).
@@ -553,6 +553,7 @@ func (m *legacyContextManager) pruneSessionToolResults(
 	agent *AgentInstance,
 	sessionKey string,
 	ts *turnState,
+	protectionOverride *ContextProtection,
 ) (remaining int, ok bool) {
 	history, err := agent.Sessions.GetHistory(ctx, sessionKey)
 	if err != nil {
@@ -568,7 +569,7 @@ func (m *legacyContextManager) pruneSessionToolResults(
 		activeEnd = activeTurnPruneEnd(history, ts.persistedMessagesSnapshot())
 	}
 
-	protection := computeHistoryProtection(history, compactableEnd, agent)
+	protection := computeHistoryProtectionWith(history, compactableEnd, agent, protectionOverride)
 	pruned := pruneProtectedHistory(history, protection, agent)
 	if activeEnd > compactableEnd {
 		if pruneToolResultsInRange(history, compactableEnd, activeEnd, agent.Workspace) {
@@ -622,7 +623,11 @@ func storedHistoryLen(agent *AgentInstance, sessionKey string, fallback int) int
 // a complete user→LLM→response cycle, as defined in #1316), keeping the
 // protected head and active turn where possible, so tool-call sequences are
 // never split and the dropped content stays recoverable.
-func (m *legacyContextManager) forceCompression(ctx context.Context, sessionKey string) (compressionResult, bool) {
+func (m *legacyContextManager) forceCompression(
+	ctx context.Context,
+	sessionKey string,
+	protection *ContextProtection,
+) (compressionResult, bool) {
 	agent := m.al.agentForSession(sessionKey)
 	if agent == nil || agent.Sessions == nil {
 		return compressionResult{}, false
@@ -637,7 +642,7 @@ func (m *legacyContextManager) forceCompression(ctx context.Context, sessionKey 
 	var result compressionResult
 	var ok bool
 	if err := m.withSummarizeLock(agent, sessionKey, func() error {
-		result, ok = m.forceCompressionLocked(ctx, agent, sessionKey)
+		result, ok = m.forceCompressionLocked(ctx, agent, sessionKey, protection)
 		return nil
 	}); err != nil {
 		logger.WarnCF("agent", "Overflow compression skipped; another summarization is in progress", map[string]any{
@@ -653,6 +658,7 @@ func (m *legacyContextManager) forceCompressionLocked(
 	ctx context.Context,
 	agent *AgentInstance,
 	sessionKey string,
+	protection *ContextProtection,
 ) (compressionResult, bool) {
 	history, err := agent.Sessions.GetHistory(ctx, sessionKey)
 	if err != nil {
@@ -671,7 +677,7 @@ func (m *legacyContextManager) forceCompressionLocked(
 	ts := m.turnForSession(ctx, sessionKey)
 
 	// 1. Lossless tool-output pruning: no LLM call, no message loss.
-	if remaining, pruned := m.pruneSessionToolResults(ctx, agent, sessionKey, ts); pruned {
+	if remaining, pruned := m.pruneSessionToolResults(ctx, agent, sessionKey, ts, protection); pruned {
 		result.RemainingMessages = remaining
 		logger.InfoCF("agent", "Overflow compression pruned old tool outputs", map[string]any{
 			"session_key": sessionKey,
@@ -684,7 +690,7 @@ func (m *legacyContextManager) forceCompressionLocked(
 	// 2. Summarize earlier Turns, then the active Turn's middle. This mirrors
 	// threshold compaction and never splits a tool-call sequence.
 	result.Attempts = 2
-	if m.summarizeSession(ctx, agent, sessionKey, ts, "") {
+	if m.summarizeSession(ctx, agent, sessionKey, ts, "", protection) {
 		remaining := storedHistoryLen(agent, sessionKey, len(originalHistory))
 		result.RemainingMessages = remaining
 		if remaining < len(originalHistory) {
@@ -700,7 +706,7 @@ func (m *legacyContextManager) forceCompressionLocked(
 	}
 	if ts != nil {
 		result.Attempts = 3
-		if m.summarizeActiveTurn(ctx, agent, sessionKey, ts) {
+		if m.summarizeActiveTurn(ctx, agent, sessionKey, ts, protection) {
 			remaining := storedHistoryLen(agent, sessionKey, len(originalHistory))
 			result.RemainingMessages = remaining
 			if remaining < len(originalHistory) {
@@ -741,7 +747,7 @@ func (m *legacyContextManager) forceCompressionLocked(
 	}
 
 	compactableEnd, _ := historyLimitForTurn(history, ts)
-	protection := computeHistoryProtection(history, compactableEnd, agent)
+	historyProtection := computeHistoryProtectionWith(history, compactableEnd, agent, protection)
 	turns := parseTurnBoundaries(history)
 	var mid int
 	if len(turns) >= 2 {
@@ -764,12 +770,12 @@ func (m *legacyContextManager) forceCompressionLocked(
 				break
 			}
 		}
-	} else if mid > protection.headEnd {
+	} else if mid > historyProtection.headEnd {
 		// Keep the protected opening and the newest half: drop the middle,
 		// not the first instruction. The fallback below still drops the head
 		// when there is no room for a middle.
-		keptHistory = keepHeadAndTail(history, protection.headEnd, mid)
-		keptHead = protection.headEnd > 0
+		keptHistory = keepHeadAndTail(history, historyProtection.headEnd, mid)
+		keptHead = historyProtection.headEnd > 0
 	} else {
 		keptHistory = history[mid:]
 	}
@@ -860,6 +866,7 @@ func (m *legacyContextManager) summarizeSession(
 	sessionKey string,
 	ts *turnState,
 	focus string,
+	protectionOverride *ContextProtection,
 ) bool {
 	ctx, cancel := context.WithTimeout(parent, 120*time.Second)
 	defer cancel()
@@ -878,7 +885,7 @@ func (m *legacyContextManager) summarizeSession(
 	// The turn in progress is never cut: a steering message inside it is a user
 	// message too, and would otherwise look like a Turn boundary.
 	compactableEnd, _ := historyLimitForTurn(history, ts)
-	protection := computeHistoryProtection(history, compactableEnd, agent)
+	protection := computeHistoryProtectionWith(history, compactableEnd, agent, protectionOverride)
 	if !protection.ok {
 		return false
 	}

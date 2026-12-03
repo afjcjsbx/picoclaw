@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/net/html"
 )
@@ -21,8 +22,36 @@ var (
 
 var skipTags = map[string]bool{
 	"script": true, "style": true, "head": true,
-	"template": true,
-	"nav":      true, "footer": true, "header": true, "form": true, "dialog": true,
+	"template": true, "button": true,
+	"nav": true, "footer": true, "header": true, "form": true, "dialog": true,
+}
+
+var contentClassTokens = map[string]bool{
+	"article": true,
+	"main":    true,
+	"content": true,
+}
+
+var noiseClassTokens = map[string]bool{
+	"menu":               true,
+	"nav":                true,
+	"footer":             true,
+	"sidebar":            true,
+	"cookie":             true,
+	"banner":             true,
+	"sponsor":            true,
+	"advert":             true,
+	"popup":              true,
+	"modal":              true,
+	"newsletter":         true,
+	"share":              true,
+	"social":             true,
+	"visually-hidden":    true,
+	"sr-only":            true,
+	"screen-reader-only": true,
+	"screen-reader-text": true,
+	"skip-link":          true,
+	"skip-button":        true,
 }
 
 func isSafeHref(href string) bool {
@@ -79,13 +108,141 @@ func normalizeAttr(val string) string {
 	return strings.TrimSpace(val)
 }
 
-func isUnlikelyNode(n *html.Node) bool {
-	if n.Type != html.ElementNode {
+func isHeadingNode(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode || len(n.Data) != 2 || n.Data[0] != 'h' {
+		return false
+	}
+	return n.Data[1] >= '1' && n.Data[1] <= '6'
+}
+
+func nodeText(n *html.Node) string {
+	if n == nil {
+		return ""
+	}
+	if n.Type == html.TextNode {
+		return n.Data
+	}
+	var b strings.Builder
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		if ch.Type == html.ElementNode && (ch.Data == "script" || ch.Data == "style") {
+			continue
+		}
+		b.WriteString(nodeText(ch))
+	}
+	return b.String()
+}
+
+func cleanAnchorText(s string) string {
+	s = strings.ReplaceAll(s, "\u200b", "")
+	s = strings.ReplaceAll(s, "\ufeff", "")
+	return strings.TrimSpace(s)
+}
+
+func countContentRunes(s string) int {
+	count := 0
+	for _, r := range s {
+		if !unicode.IsSpace(r) {
+			count++
+		}
+	}
+	return count
+}
+
+func isPermalinkSymbol(s string) bool {
+	switch strings.ToLower(cleanAnchorText(s)) {
+	case "", "#", "¶", "§", "🔗", "⚓", "permalink", "link":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasPermalinkHint(n *html.Node) bool {
+	hint := strings.ToLower(getAttr(n, "class") + " " +
+		getAttr(n, "title") + " " + getAttr(n, "aria-label") + " " + getAttr(n, "rel"))
+	for _, word := range []string{
+		"anchor", "headerlink", "permalink", "hash-link", "heading-link",
+		"header-anchor", "anchor-link", "link to this heading", "link to heading", "direct link",
+	} {
+		if strings.Contains(hint, word) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTOCList(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode || (n.Data != "ul" && n.Data != "ol") {
+		return false
+	}
+	// Nested lists are part of the parent list; checking only top-level lists
+	// keeps the scan linear and avoids dropping a sublist independently.
+	if n.Parent != nil && n.Parent.Data == "li" {
 		return false
 	}
 
-	// Hidden nodes add no readable content, but can carry duplicated
-	// navigation or modal text.
+	var links, fragments, text, linkText int
+	var walk func(*html.Node)
+	walk = func(node *html.Node) {
+		if node == nil {
+			return
+		}
+		if node.Type == html.TextNode {
+			text += countContentRunes(node.Data)
+			return
+		}
+		if node.Type != html.ElementNode {
+			return
+		}
+		switch node.Data {
+		case "script", "style", "template":
+			return
+		case "a":
+			links++
+			if strings.HasPrefix(normalizeAttr(getAttr(node, "href")), "#") {
+				fragments++
+			}
+			before := text
+			for ch := node.FirstChild; ch != nil; ch = ch.NextSibling {
+				walk(ch)
+			}
+			linkText += text - before
+			return
+		}
+		for ch := node.FirstChild; ch != nil; ch = ch.NextSibling {
+			walk(ch)
+		}
+	}
+	walk(n)
+
+	return links >= 3 &&
+		fragments*100 >= links*80 &&
+		text > 0 && linkText*100 >= text*50
+}
+
+// headingLabelsTOC reports whether a heading exists only to label an adjacent
+// table of contents, either through ARIA or through a link-heavy list.
+func headingLabelsTOC(n *html.Node) bool {
+	for sib := n.NextSibling; sib != nil; sib = sib.NextSibling {
+		if sib.Type != html.ElementNode {
+			continue
+		}
+		id := normalizeAttr(getAttr(n, "id"))
+		if id != "" && sib.Data == "nav" && normalizeAttr(getAttr(sib, "aria-labelledby")) == id {
+			return true
+		}
+		return isTOCList(sib)
+	}
+	return false
+}
+
+func isStaticNoise(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode {
+		return false
+	}
+	if skipTags[n.Data] {
+		return true
+	}
 	if hasAttr(n, "hidden") || strings.EqualFold(normalizeAttr(getAttr(n, "aria-hidden")), "true") {
 		return true
 	}
@@ -101,35 +258,33 @@ func isUnlikelyNode(n *html.Node) bool {
 		return true
 	}
 
-	// Match whole class/id tokens. Substring matching drops legitimate content
-	// when layout classes such as "sidebar__container" or "skip_popup" contain
-	// a noise keyword.
-	classTokens := strings.Fields(strings.ToLower(getAttr(n, "class") + " " + getAttr(n, "id")))
-	for _, token := range classTokens {
-		switch token {
-		case "article", "main", "content":
-			return false
+	content, noise := false, false
+	for _, token := range classTokens(n) {
+		if contentClassTokens[token] {
+			content = true
+		}
+		if noiseClassTokens[token] {
+			noise = true
 		}
 	}
-	for _, token := range classTokens {
-		switch token {
-		case "menu",
-			"nav",
-			"footer",
-			"sidebar",
-			"cookie",
-			"banner",
-			"sponsor",
-			"advert",
-			"popup",
-			"modal",
-			"newsletter",
-			"share",
-			"social":
-			return true
-		}
+	return noise && !content
+}
+
+func isUnlikelyNode(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode {
+		return false
 	}
-	return false
+	if isStaticNoise(n) {
+		return true
+	}
+	if isHeadingNode(n) && headingLabelsTOC(n) {
+		return true
+	}
+	return isTOCList(n)
+}
+
+func classTokens(n *html.Node) []string {
+	return strings.Fields(strings.ToLower(getAttr(n, "class") + " " + getAttr(n, "id")))
 }
 
 type converter struct {
@@ -210,7 +365,18 @@ func (c *converter) walk(n *html.Node) {
 		if href != "" && !isSafeHref(href) {
 			href = "#"
 		}
-		hasHref := href != ""
+		headingAnchor := isHeadingNode(n.Parent)
+		if strings.HasPrefix(href, "#") {
+			anchorText := cleanAnchorText(nodeText(n))
+			wrapsHeading := headingAnchor && anchorText == cleanAnchorText(nodeText(n.Parent))
+			if !wrapsHeading && isPermalinkSymbol(anchorText) &&
+				(headingAnchor || anchorText == "" || hasPermalinkHint(n)) {
+				return
+			}
+		}
+		// A same-page wrapper adds no navigation value for the reader.
+		selfLink := strings.HasPrefix(href, "#") && headingAnchor
+		hasHref := href != "" && !selfLink
 		c.linkStates = append(c.linkStates, hasHref)
 		if hasHref {
 			c.linkHrefs = append(c.linkHrefs, href)
@@ -397,6 +563,192 @@ func (c *converter) walk(n *html.Node) {
 	}
 }
 
+type contentStats struct {
+	text     int
+	linkText int
+}
+
+func (s *contentStats) add(other contentStats) {
+	s.text += other.text
+	s.linkText += other.linkText
+}
+
+type contentPick struct {
+	node  *html.Node
+	stats contentStats
+	score int
+}
+
+type contentSelection struct {
+	semantic contentPick
+	generic  contentPick
+}
+
+func (p *contentPick) consider(n *html.Node, stats contentStats) {
+	score := stats.text - 2*stats.linkText
+	if p.node == nil || score > p.score {
+		p.node, p.stats, p.score = n, stats, score
+	}
+}
+
+func isSemanticContentRoot(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode {
+		return false
+	}
+	if n.Data == "main" || n.Data == "article" {
+		return true
+	}
+	switch strings.ToLower(normalizeAttr(getAttr(n, "role"))) {
+	case "main", "article":
+		return true
+	}
+	return strings.EqualFold(normalizeAttr(getAttr(n, "itemprop")), "articleBody")
+}
+
+func isGenericContentRoot(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode {
+		return false
+	}
+	switch n.Data {
+	case "div", "section", "td":
+		return true
+	default:
+		return false
+	}
+}
+
+func measureContent(n *html.Node, sel *contentSelection) contentStats {
+	if n == nil {
+		return contentStats{}
+	}
+	if n.Type == html.TextNode {
+		return contentStats{text: countContentRunes(n.Data)}
+	}
+	if n.Type != html.ElementNode {
+		var s contentStats
+		for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+			s.add(measureContent(ch, sel))
+		}
+		return s
+	}
+	if isStaticNoise(n) {
+		return contentStats{}
+	}
+
+	var s contentStats
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		s.add(measureContent(ch, sel))
+	}
+	if n.Data == "a" {
+		s.linkText = s.text
+	}
+
+	if sel != nil {
+		switch {
+		case isSemanticContentRoot(n):
+			sel.semantic.consider(n, s)
+		case isGenericContentRoot(n) && s.text >= 200:
+			sel.generic.consider(n, s)
+		}
+	}
+	return s
+}
+
+func linkDensity(s contentStats) int {
+	if s.text == 0 {
+		return 0
+	}
+	return s.linkText * 100 / s.text
+}
+
+func findBody(n *html.Node) *html.Node {
+	if n == nil {
+		return nil
+	}
+	if n.Type == html.ElementNode && n.Data == "body" {
+		return n
+	}
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		if body := findBody(ch); body != nil {
+			return body
+		}
+	}
+	return nil
+}
+
+func findFirstContentH1(n *html.Node) *html.Node {
+	if n == nil {
+		return nil
+	}
+	if n.Type == html.ElementNode {
+		if isStaticNoise(n) {
+			return nil
+		}
+		if n.Data == "h1" {
+			return n
+		}
+	}
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		if h1 := findFirstContentH1(ch); h1 != nil {
+			return h1
+		}
+	}
+	return nil
+}
+
+func containsNode(root, target *html.Node) bool {
+	if root == nil {
+		return false
+	}
+	if root == target {
+		return true
+	}
+	for ch := root.FirstChild; ch != nil; ch = ch.NextSibling {
+		if containsNode(ch, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func selectContentRoot(doc *html.Node) *html.Node {
+	body := findBody(doc)
+	if body == nil {
+		return doc
+	}
+
+	// Keep the first content h1 inside the chosen root. This prevents trimming
+	// a title that lives in a sibling wrapper just outside the content div.
+	h1 := findFirstContentH1(body)
+	sel := &contentSelection{}
+	total := measureContent(body, sel)
+	if total.text == 0 {
+		return body
+	}
+
+	// Trust a semantic root unless it is a tiny widget next to the real
+	// article content, or it would drop the page title.
+	if c := sel.semantic; c.node != nil &&
+		(c.stats.text >= 200 || c.stats.text*100 >= total.text*20) &&
+		(h1 == nil || containsNode(c.node, h1)) {
+		return c.node
+	}
+
+	// A generic root should carry most of the page and be less link-heavy than
+	// the whole body, otherwise the body plus the noise filters is safer.
+	minText := total.text * 60 / 100
+	if minText < 200 {
+		minText = 200
+	}
+	if c := sel.generic; c.node != nil &&
+		c.stats.text >= minText &&
+		linkDensity(c.stats) <= linkDensity(total) &&
+		(h1 == nil || containsNode(c.node, h1)) {
+		return c.node
+	}
+	return body
+}
+
 func HtmlToMarkdown(htmlStr string) (string, error) {
 	doc, err := html.ParseWithOptions(
 		strings.NewReader(htmlStr),
@@ -407,7 +759,7 @@ func HtmlToMarkdown(htmlStr string) (string, error) {
 	}
 
 	c := newConverter()
-	c.walk(doc)
+	c.walk(selectContentRoot(doc))
 
 	res := c.stack[0].String()
 

@@ -166,7 +166,7 @@ func TestLegacySummarize_KeepsProtectedHeadAndTokenTail(t *testing.T) {
 	}
 
 	lcm := al.contextManager.(*legacyContextManager)
-	if !lcm.summarizeSession(context.Background(), agent, sessionKey, nil, "") {
+	if !lcm.summarizeSession(context.Background(), agent, sessionKey, nil, "", nil) {
 		t.Fatal("expected a summary")
 	}
 
@@ -214,7 +214,7 @@ func TestLegacySummarize_CompactsShortHistoryWhenTailAllows(t *testing.T) {
 	}
 
 	lcm := al.contextManager.(*legacyContextManager)
-	if !lcm.summarizeSession(context.Background(), agent, sessionKey, nil, "") {
+	if !lcm.summarizeSession(context.Background(), agent, sessionKey, nil, "", nil) {
 		t.Fatal("expected a summary for a four-message history with a two-message tail")
 	}
 
@@ -280,7 +280,7 @@ func TestLegacySummarize_PreservesMessagesAppendedDuringSummary(t *testing.T) {
 	}
 
 	lcm := al.contextManager.(*legacyContextManager)
-	if !lcm.summarizeSession(context.Background(), agent, sessionKey, nil, "") {
+	if !lcm.summarizeSession(context.Background(), agent, sessionKey, nil, "", nil) {
 		t.Fatal("expected a summary")
 	}
 
@@ -318,7 +318,7 @@ func TestLegacyForceCompression_DoesNotCutActiveTurn(t *testing.T) {
 	}
 
 	lcm := al.contextManager.(*legacyContextManager)
-	result, ok := lcm.forceCompression(withTurnState(context.Background(), ts), sessionKey)
+	result, ok := lcm.forceCompression(withTurnState(context.Background(), ts), sessionKey, nil)
 	if !ok {
 		t.Fatal("expected compression")
 	}
@@ -371,7 +371,7 @@ func TestLegacyForceCompression_PreservesHeadAndTail(t *testing.T) {
 	}
 
 	lcm := al.contextManager.(*legacyContextManager)
-	result, ok := lcm.forceCompression(context.Background(), sessionKey)
+	result, ok := lcm.forceCompression(context.Background(), sessionKey, nil)
 	if !ok {
 		t.Fatal("expected compression")
 	}

@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openai/openai-go/v3/responses"
-
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers/common"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
@@ -115,12 +113,6 @@ func WithCustomHeaders(customHeaders map[string]string) Option {
 	}
 }
 
-func WithProviderName(providerName string) Option {
-	return func(p *Provider) {
-		p.providerName = strings.ToLower(strings.TrimSpace(providerName))
-	}
-}
-
 func NewProvider(apiKey, apiBase, proxy string, opts ...Option) *Provider {
 	p := &Provider{
 		apiKey:     apiKey,
@@ -135,23 +127,6 @@ func NewProvider(apiKey, apiBase, proxy string, opts ...Option) *Provider {
 	}
 
 	return p
-}
-
-func NewProviderWithMaxTokensField(apiKey, apiBase, proxy, maxTokensField string) *Provider {
-	return NewProvider(apiKey, apiBase, proxy, WithMaxTokensField(maxTokensField))
-}
-
-func NewProviderWithMaxTokensFieldAndTimeout(
-	apiKey, apiBase, proxy, maxTokensField string,
-	requestTimeoutSeconds int,
-) *Provider {
-	return NewProvider(
-		apiKey,
-		apiBase,
-		proxy,
-		WithMaxTokensField(maxTokensField),
-		WithRequestTimeout(time.Duration(requestTimeoutSeconds)*time.Second),
-	)
 }
 
 // nativeSearchEnabled reports whether the native web search tool should be injected.
@@ -711,7 +686,7 @@ func (p *Provider) responsesStream(
 		return nil, common.HandleErrorResponse(resp, p.apiBase)
 	}
 
-	var result *responses.Response
+	var result *orc.Response
 	var textContent, reasoning strings.Builder
 	scanner := bufio.NewScanner(withStreamingReadIdleTimeout(resp.Body, defaultStreamingReadIdleTimeout))
 	scanner.Buffer(make([]byte, 4096), 10*1024*1024)
@@ -721,10 +696,10 @@ func (p *Provider) responsesStream(
 			return nil
 		}
 		var payload struct {
-			Type     string              `json:"type"`
-			Delta    string              `json:"delta"`
-			Message  string              `json:"message"` // "error" events carry it top-level
-			Response *responses.Response `json:"response"`
+			Type     string        `json:"type"`
+			Delta    string        `json:"delta"`
+			Message  string        `json:"message"` // "error" events carry it top-level
+			Response *orc.Response `json:"response"`
 		}
 		if err := json.Unmarshal([]byte(data), &payload); err != nil {
 			return fmt.Errorf("failed to decode Responses stream event: %w", err)
@@ -750,7 +725,7 @@ func (p *Provider) responsesStream(
 			}
 		case "response.failed":
 			msg := ""
-			if payload.Response != nil {
+			if payload.Response != nil && payload.Response.Error != nil {
 				msg = payload.Response.Error.Message
 			}
 			return fmt.Errorf("Responses API stream failed: %s", msg)
@@ -873,36 +848,7 @@ func (p *Provider) ChatStreamEvents(
 }
 
 func withStreamingReadIdleTimeout(body io.ReadCloser, timeout time.Duration) io.ReadCloser {
-	if body == nil || timeout <= 0 {
-		return body
-	}
-	return &streamingReadIdleTimeoutBody{
-		body:    body,
-		timeout: timeout,
-	}
-}
-
-type streamingReadIdleTimeoutBody struct {
-	body    io.ReadCloser
-	timeout time.Duration
-}
-
-func (b *streamingReadIdleTimeoutBody) Read(p []byte) (int, error) {
-	timedOut := make(chan struct{})
-	timer := time.AfterFunc(b.timeout, func() {
-		close(timedOut)
-		_ = b.body.Close()
-	})
-	n, err := b.body.Read(p)
-	if !timer.Stop() {
-		<-timedOut
-		return n, fmt.Errorf("stream idle timeout after %s", b.timeout)
-	}
-	return n, err
-}
-
-func (b *streamingReadIdleTimeoutBody) Close() error {
-	return b.body.Close()
+	return common.WithStreamingReadIdleTimeout(body, timeout)
 }
 
 // parseStreamResponse parses an OpenAI-compatible SSE stream.
@@ -1159,6 +1105,8 @@ func buildToolsList(tools []ToolDefinition, nativeSearch bool) []any {
 	}
 	return result
 }
+
+func (p *Provider) GetDefaultModel() string { return "" }
 
 func (p *Provider) SupportsNativeSearch() bool {
 	return isNativeSearchHost(p.apiBase)

@@ -505,7 +505,6 @@ picoclaw mcp test browserbase
 | `picoclaw cron remove`    | 删除定时任务                         |
 | `picoclaw skills list`    | 列出已安装的 Skills                  |
 | `picoclaw skills install` | 安装 Skill                           |
-| `picoclaw migrate`        | 从旧版本迁移数据                     |
 | `picoclaw auth login`     | 与 Provider 进行身份验证             |
 
 ### 定时任务与提醒

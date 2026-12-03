@@ -139,6 +139,15 @@ type turnExecution struct {
 	activeProvider    providers.LLMProvider
 	usedLight         bool
 
+	// Active-model context and tool-result budgets. They follow the model that
+	// actually serves the turn, including a routing light model or a fallback
+	// candidate, so a smaller window never inherits the primary's limits.
+	contextWindow         int
+	contextWindowKnown    bool
+	maxTokens             int
+	toolResultBudgetRunes int
+	toolTurnBudgetRunes   int
+
 	// Mid-turn routing guards. toolIterationStreak counts consecutive
 	// light-model responses that requested tools.
 	toolIterationStreak int
@@ -188,13 +197,18 @@ func newTurnExecution(
 	messages []providers.Message,
 ) *turnExecution {
 	return &turnExecution{
-		history:          history,
-		summary:          summary,
-		messages:         messages,
-		pendingMessages:  append([]providers.Message(nil), opts.InitialSteeringMessages...),
-		currentTurnStart: len(messages),
-		iteration:        0,
-		phase:            LLMPhaseSetup,
+		history:               history,
+		summary:               summary,
+		messages:              messages,
+		pendingMessages:       append([]providers.Message(nil), opts.InitialSteeringMessages...),
+		currentTurnStart:      len(messages),
+		iteration:             0,
+		phase:                 LLMPhaseSetup,
+		contextWindow:         agent.ContextWindow,
+		contextWindowKnown:    agent.ContextWindowKnown,
+		maxTokens:             agent.MaxTokens,
+		toolResultBudgetRunes: agent.MaxInlineResultRunes,
+		toolTurnBudgetRunes:   agent.ToolTurnBudgetRunes,
 	}
 }
 
@@ -415,24 +429,6 @@ func (al *AgentLoop) getAnyActiveTurnState() *turnState {
 		return true
 	})
 	return firstTS
-}
-
-func (al *AgentLoop) GetActiveTurn() *ActiveTurnInfo {
-	// For backward compatibility, return the first active turn found
-	// In the new architecture, there can be multiple concurrent turns
-	var firstTS *turnState
-	al.activeTurnStates.Range(func(key, value any) bool {
-		if ts, ok := value.(*turnState); ok {
-			firstTS = ts
-			return false
-		}
-		return true
-	})
-	if firstTS == nil {
-		return nil
-	}
-	info := firstTS.snapshot()
-	return &info
 }
 
 func (al *AgentLoop) GetActiveTurnBySession(sessionKey string) *ActiveTurnInfo {
@@ -739,17 +735,6 @@ func (ts *turnState) clearProviderCancel(_ context.CancelFunc) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	ts.providerCancel = nil
-}
-
-func (ts *turnState) requestGracefulInterrupt(hint string) bool {
-	ts.mu.Lock()
-	defer ts.mu.Unlock()
-	if ts.hardAbort {
-		return false
-	}
-	ts.gracefulInterrupt = true
-	ts.gracefulInterruptHint = hint
-	return true
 }
 
 // requestIterationLimitSummary arms the one tool-less terminal call used to
@@ -1244,11 +1229,6 @@ func withTurnState(ctx context.Context, ts *turnState) context.Context {
 func turnStateFromContext(ctx context.Context) *turnState {
 	ts, _ := ctx.Value(turnStateKey).(*turnState)
 	return ts
-}
-
-// TurnStateFromContext retrieves turnState from context (exported for tools)
-func TurnStateFromContext(ctx context.Context) *turnState {
-	return turnStateFromContext(ctx)
 }
 
 // repeatsToolFeedbackExplanation records explanation as the latest tool

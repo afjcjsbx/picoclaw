@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
 )
 
@@ -111,6 +112,39 @@ func TestExecParametersDeclareBooleanFlags(t *testing.T) {
 		require.True(t, ok, "%s must be an object", name)
 		require.Equal(t, "boolean", prop["type"], "%s must be declared as boolean", name)
 	}
+}
+
+// TestExecCommandOnlyDefaultsToRun pins the tolerance for models that emit the
+// single-argument shell shape: registry validation must accept command without
+// action, and the call must execute as run.
+func TestExecCommandOnlyDefaultsToRun(t *testing.T) {
+	tool, err := newTestExecTool(t.TempDir(), false)
+	require.NoError(t, err)
+	registry := NewToolRegistry()
+	registry.Register(tool)
+
+	result := registry.ExecuteWithContext(context.Background(), "exec", map[string]any{
+		"command": "echo action-defaulted",
+	}, "cli", "test", nil)
+
+	require.False(t, result.IsError, result.ForLLM)
+	require.Contains(t, result.ForLLM, "action-defaulted")
+}
+
+// TestExecMissingActionWithoutCommandIsRejected keeps session actions explicit:
+// only a call with a command gets the run default.
+func TestExecMissingActionWithoutCommandIsRejected(t *testing.T) {
+	tool, err := newTestExecTool(t.TempDir(), false)
+	require.NoError(t, err)
+	registry := NewToolRegistry()
+	registry.Register(tool)
+
+	result := registry.ExecuteWithContext(
+		context.Background(), "exec", map[string]any{}, "cli", "test", nil,
+	)
+
+	require.True(t, result.IsError)
+	require.Contains(t, result.ForLLM, "action is required when command is not set")
 }
 
 func TestBoolArgAcceptsLegacyStrings(t *testing.T) {
@@ -803,6 +837,17 @@ func TestShellTool_BackgroundMergesStderrWithoutBlocking(t *testing.T) {
 	require.Contains(t, readResp.Output, "done")
 	require.NotNil(t, readResp.ExitCode)
 	require.Equal(t, 0, *readResp.ExitCode)
+}
+
+func TestExecForegroundOutputCharsUsesContextBudget(t *testing.T) {
+	tool := &ExecTool{maxOutputChars: 50_000, maxInlineResultChars: 48_000}
+	if got := tool.foregroundOutputChars(context.Background()); got != 48_000 {
+		t.Fatalf("static foreground cap = %d, want 48000", got)
+	}
+	ctx := toolshared.WithToolResultBudget(context.Background(), 12_000)
+	if got := tool.foregroundOutputChars(ctx); got != 12_000 {
+		t.Fatalf("context foreground cap = %d, want 12000", got)
+	}
 }
 
 // TestShellTool_OutputTruncation verifies foreground output is bounded by the

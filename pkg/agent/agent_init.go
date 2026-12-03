@@ -172,10 +172,12 @@ func registerSharedTools(
 		}
 		if cfg.Tools.IsToolEnabled("web_fetch") {
 			fetchTool, err := integrationtools.NewWebFetchToolWithProxy(
-				// Default maxChars to the generic inline budget; a per-call
-				// maxChars may lower it further. A non-positive value keeps
-				// the tool's flood-guard fallback (used when spilling is
-				// disabled).
+				// Default maxChars to the configured inline ceiling. The model
+				// serving the turn lowers it to its own budget per call, so a
+				// turn on a larger model than the primary is not held to the
+				// primary's size; a per-call maxChars may lower it further. A
+				// non-positive value keeps the tool's flood-guard fallback (used
+				// when spilling is disabled).
 				cfg.Tools.GetMaxInlineResultChars(),
 				cfg.Tools.Web.Proxy,
 				cfg.Tools.Web.Format,
@@ -341,11 +343,7 @@ func registerSharedTools(
 			registryMgr := skills.NewRegistryManagerFromToolsConfig(cfg.Tools.Skills)
 
 			if find_skills_enable {
-				searchCache := skills.NewSearchCache(
-					cfg.Tools.Skills.SearchCache.MaxSize,
-					time.Duration(cfg.Tools.Skills.SearchCache.TTLSeconds)*time.Second,
-				)
-				agent.Tools.Register(integrationtools.NewFindSkillsTool(registryMgr, searchCache))
+				agent.Tools.Register(integrationtools.NewFindSkillsTool(registryMgr))
 			}
 
 			if install_skills_enable {
@@ -358,16 +356,8 @@ func registerSharedTools(
 		spawnEnabled := cfg.Tools.IsToolEnabled("spawn")
 		spawnStatusEnabled := cfg.Tools.IsToolEnabled("spawn_status")
 		if (spawnEnabled || spawnStatusEnabled) && cfg.Tools.IsToolEnabled("subagent") {
-			subagentManager := tools.NewSubagentManager(provider, agent.Model, agent.Workspace)
+			subagentManager := tools.NewSubagentManager(agent.Model, agent.Workspace)
 			subagentManager.SetLLMOptions(agent.MaxTokens, agent.Temperature)
-
-			// Inject a media resolver so the legacy RunToolLoop fallback path can
-			// resolve media:// refs in the same way the main AgentLoop does.
-			// This keeps subagent vision support working even when the optimized
-			// sub-turn spawner path is unavailable.
-			subagentManager.SetMediaResolver(func(msgs []providers.Message) []providers.Message {
-				return resolveMediaRefsWithOptions(msgs, al.mediaStore, mediaResolveOptionsFor(cfg), 0)
-			})
 
 			// Set the spawner that links into AgentLoop's turnState
 			subagentManager.SetSpawner(func(
