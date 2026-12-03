@@ -60,6 +60,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import {
+  type ChatRenderItem,
+  buildChatRenderItems,
+} from "@/features/chat/activity-groups"
 import { isExecApprovalReply } from "@/features/chat/approval"
 import {
   type PendingFollowUp,
@@ -1182,42 +1186,9 @@ export function ChatPage() {
     )
     const turnKey =
       visibleMessages[lastUserIndex]?.message.id ?? `session-${sessionId}`
-    const renderItems: Array<
-      | {
-          type: "message"
-          item: (typeof visibleMessages)[number]
-        }
-      | {
-          type: "activity"
-          items: Array<(typeof visibleMessages)[number]>
-          label: string
-          startIndex: number
-        }
-      | {
-          type: "compaction"
-        }
-    > = []
+    const renderItems: Array<ChatRenderItem | { type: "compaction" }> =
+      buildChatRenderItems(visibleMessages)
 
-    visibleMessages.forEach((item, index) => {
-      const kind = item.message.kind
-      const isActivity =
-        item.message.role === "assistant" &&
-        ["thought", "tool_calls", "tool_feedback"].includes(kind ?? "")
-      const previous = renderItems.at(-1)
-
-      if (isActivity && previous?.type === "activity") {
-        previous.items.push(item)
-      } else if (isActivity) {
-        renderItems.push({
-          type: "activity",
-          items: [item],
-          label: "",
-          startIndex: index,
-        })
-      } else {
-        renderItems.push({ type: "message", item })
-      }
-    })
     renderItems.forEach((item) => {
       if (item.type !== "activity") return
       const kinds = new Set(item.items.map(({ message }) => message.kind))
