@@ -910,23 +910,25 @@ func TestShellTool_OutputTruncation(t *testing.T) {
 
 // TestShellTool_TruncatedOutputSpillsFullText verifies that foreground output
 // beyond the configured cap stays recoverable and that the inline view honors
-// the global max_inline_result_chars cap: the artifact keeps the full stream,
+// the model-aware tool-result budget: the artifact keeps the full stream,
 // so the omitted middle remains readable without expanding model context.
 func TestShellTool_TruncatedOutputSpillsFullText(t *testing.T) {
+	const inlineBudget = 512
+
 	cfg := &config.Config{}
 	cfg.Tools.Exec.AllowRemote = true
 	cfg.Tools.Exec.MaxOutputChars = 1000
-	cfg.Tools.MaxInlineResultChars = 512
 
 	tool, err := NewExecToolWithConfig("", false, cfg)
 	if err != nil {
 		t.Fatalf("unable to configure exec tool: %s", err)
 	}
+	tool.SetMaxInlineResultChars(inlineBudget)
 
 	workspace := t.TempDir()
 	reg := NewToolRegistry()
 	reg.SetWorkspace(workspace)
-	reg.SetMaxInlineResultRunes(512)
+	reg.SetMaxInlineResultRunes(inlineBudget)
 	reg.Register(tool)
 
 	full := strings.Repeat("A", 900) + strings.Repeat("M", 20000) + strings.Repeat("Z", 900)
@@ -950,9 +952,9 @@ func TestShellTool_TruncatedOutputSpillsFullText(t *testing.T) {
 		t.Fatalf("expected the artifact to hold the full output, got %d chars (want %d)", len(got), len(full))
 	}
 	// Inline stays bounded and keeps the real head and tail of the full output.
-	if got := len([]rune(result.ForLLM)); got > cfg.Tools.MaxInlineResultChars+500 {
+	if got := len([]rune(result.ForLLM)); got > inlineBudget+500 {
 		t.Fatalf("inline output has %d runes, want at most %d plus the header and truncation notice",
-			got, cfg.Tools.MaxInlineResultChars)
+			got, inlineBudget)
 	}
 	if !strings.Contains(result.ForLLM, strings.Repeat("A", 100)) {
 		t.Fatal("expected the real output head in the preview")
@@ -971,10 +973,10 @@ func TestShellTool_HeaderDoesNotTriggerGenericSpill(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Tools.Exec.AllowRemote = true
 	cfg.Tools.Exec.MaxOutputChars = 4096
-	cfg.Tools.MaxInlineResultChars = 1024
 
 	tool, err := NewExecToolWithConfig(workspace, false, cfg)
 	require.NoError(t, err)
+	tool.SetMaxInlineResultChars(1024)
 
 	reg := NewToolRegistry()
 	reg.SetWorkspace(workspace)

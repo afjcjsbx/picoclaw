@@ -41,8 +41,8 @@ const (
 	lineOutputPreallocLimit = 8 * 1024
 	// lineContinuationPageSize is the raw byte page suggested when a line was
 	// cut by max_line_length or the output budget. It stays below the default
-	// max_inline_result_chars budget, so the follow-up read does not spill to
-	// an artifact that would hide the middle of the line.
+	// per-result budget, so the follow-up read does not spill to an artifact
+	// that would hide the middle of the line.
 	lineContinuationPageSize = toolshared.DefaultReadPageBytes
 )
 

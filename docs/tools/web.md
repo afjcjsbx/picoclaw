@@ -268,7 +268,7 @@ Search results are normalized before they are returned: runs of blank lines in p
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `url` | string | yes | URL to fetch |
-| `maxChars` | integer | no | Maximum characters to extract (minimum `1500`). Defaults to the effective model-aware tool-result budget (capped by `tools.max_inline_result_chars`); a smaller value returns a shorter inline preview while the full page is still saved as an artifact. |
+| `maxChars` | integer | no | Maximum characters to extract (minimum `1500`). Defaults to the effective model-aware tool-result budget; a smaller value returns a shorter inline preview while the full page is still saved as an artifact. |
 
 `maxChars` defaults to the effective model-aware budget used by the spill layer, so pages that fit stay inline. A per-call value may only lower that budget, which is useful when the model needs less context; values below the `1500` minimum are raised to it, unless the effective budget is already lower. The tool's requested preview stays inline as long as it fits the inline budget, and the full pre-truncation page is still saved as an artifact, even when the page is smaller than the effective budget.
 

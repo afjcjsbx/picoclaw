@@ -341,11 +341,10 @@ func DefaultConfig() *Config {
 			Logging: defaultEventLoggingConfig(),
 		},
 		Tools: ToolsConfig{
-			FilterSensitiveData:  true,
-			FilterMinLength:      8,
-			MaxInlineResultChars: DefaultMaxInlineResultChars,
-			ArtifactMaxFiles:     DefaultArtifactMaxFiles,
-			ArtifactMaxAgeHours:  DefaultArtifactMaxAgeHours,
+			FilterSensitiveData: true,
+			FilterMinLength:     8,
+			ArtifactMaxFiles:    DefaultArtifactMaxFiles,
+			ArtifactMaxAgeHours: DefaultArtifactMaxAgeHours,
 			MediaCleanup: MediaCleanupConfig{
 				ToolConfig: ToolConfig{
 					Enabled: true,

@@ -297,17 +297,6 @@ func TestDefaultConfig_MCPMaxInlineTextChars(t *testing.T) {
 	}
 }
 
-func TestDefaultConfig_MaxInlineResultChars(t *testing.T) {
-	cfg := DefaultConfig()
-	if got := cfg.Tools.GetMaxInlineResultChars(); got != DefaultMaxInlineResultChars {
-		t.Fatalf(
-			"DefaultConfig().Tools.GetMaxInlineResultChars() = %d, want %d",
-			got,
-			DefaultMaxInlineResultChars,
-		)
-	}
-}
-
 func TestDefaultConfig_ArtifactRetention(t *testing.T) {
 	cfg := DefaultConfig()
 	if got := cfg.Tools.GetArtifactMaxFiles(); got != DefaultArtifactMaxFiles {
@@ -774,56 +763,6 @@ func TestLoadConfig_MCPMaxInlineTextChars(t *testing.T) {
 	}
 	if got := cfg.Tools.MCP.GetMaxInlineTextChars(); got != 2048 {
 		t.Fatalf("cfg.Tools.MCP.GetMaxInlineTextChars() = %d, want 2048", got)
-	}
-}
-
-func TestLoadConfig_MaxInlineResultChars(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config.json")
-	raw := `{
-		"version": 3,
-		"tools": {
-			"max_inline_result_chars": 2048
-		}
-	}`
-	if err := os.WriteFile(configPath, []byte(raw), 0o644); err != nil {
-		t.Fatalf("WriteFile(configPath): %v", err)
-	}
-
-	cfg, err := LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error: %v", err)
-	}
-	if got := cfg.Tools.GetMaxInlineResultChars(); got != 2048 {
-		t.Fatalf("cfg.Tools.GetMaxInlineResultChars() = %d, want 2048", got)
-	}
-}
-
-func TestLoadConfig_MaxInlineResultCharsDefaultsWhenAbsent(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config.json")
-	raw := `{
-		"version": 3,
-		"tools": {
-			"exec": {
-				"enabled": true
-			}
-		}
-	}`
-	if err := os.WriteFile(configPath, []byte(raw), 0o644); err != nil {
-		t.Fatalf("WriteFile(configPath): %v", err)
-	}
-
-	cfg, err := LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error: %v", err)
-	}
-	if got := cfg.Tools.GetMaxInlineResultChars(); got != DefaultMaxInlineResultChars {
-		t.Fatalf(
-			"cfg.Tools.GetMaxInlineResultChars() = %d, want default %d",
-			got,
-			DefaultMaxInlineResultChars,
-		)
 	}
 }
 
@@ -1939,6 +1878,31 @@ func TestLoadConfig_UnknownFieldsReportsExactPaths(t *testing.T) {
 	if !strings.Contains(err.Error(), "tools.weeb") ||
 		!strings.Contains(err.Error(), "tools.web.fatch_limit_bytes") {
 		t.Fatalf("expected exact unknown field paths, got %q", err.Error())
+	}
+}
+
+func TestLoadConfig_AcceptsRemovedMaxInlineResultChars(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	raw := `{
+		"version": 3,
+		"tools": {
+			"max_inline_result_chars": 2048,
+			"exec": {
+				"enabled": true
+			}
+		}
+	}`
+	if err := os.WriteFile(configPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want a config that still loads", err)
+	}
+	if !cfg.Tools.Exec.Enabled {
+		t.Fatal("known fields around the removed key were not loaded")
 	}
 }
 

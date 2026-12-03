@@ -143,7 +143,7 @@ func NewAgentInstance(
 	temperature := resolveTemperature(defaults, primaryCfg)
 	contextWindowKnown := resolveContextWindowKnown(defaults, primaryCfg)
 	maxInlineResultRunes, toolTurnBudgetRunes := toolshared.ResultBudgets(
-		contextWindow, contextWindowKnown, cfg.Tools.GetMaxInlineResultChars(),
+		contextWindow, contextWindowKnown,
 	)
 
 	restrict := defaults.RestrictToWorkspace

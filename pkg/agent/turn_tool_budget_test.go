@@ -9,7 +9,6 @@ import (
 
 func TestTurnExecutionSetActiveToolBudget(t *testing.T) {
 	cfg := &config.Config{}
-	cfg.Tools.MaxInlineResultChars = 64 * 1024
 	cfg.Agents.Defaults.MaxTokens = 8192
 	agent := &AgentInstance{
 		ContextWindow:         200_000,
@@ -27,7 +26,7 @@ func TestTurnExecutionSetActiveToolBudget(t *testing.T) {
 	if exec.contextWindow != 32_000 || exec.maxTokens != 4096 {
 		t.Fatalf("active context = %d/%d, want 32000/4096", exec.contextWindow, exec.maxTokens)
 	}
-	wantInline := toolshared.ResultBudgetRunes(32_000, true, 64*1024)
+	wantInline := toolshared.ResultBudgetRunes(32_000, true)
 	wantTurn := toolshared.TurnBudgetRunes(32_000, true)
 	if exec.toolResultBudgetRunes != wantInline || exec.toolTurnBudgetRunes != wantTurn {
 		t.Fatalf("active budgets = %d/%d, want %d/%d",
