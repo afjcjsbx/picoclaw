@@ -77,7 +77,8 @@ func (p *Pipeline) Finalize(
 			&CompactRequest{
 				SessionKey: ts.sessionKey,
 				Reason:     ContextCompressReasonSummarize,
-				Budget:     usableContextTokens(ts.agent),
+				Budget:     exec.activePromptBudget(ts.agent),
+				Protection: exec.activeProtection(al.cfg),
 			},
 		)
 	}

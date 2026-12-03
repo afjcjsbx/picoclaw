@@ -585,8 +585,12 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	if length <= 0 {
 		return ErrorResult("length must be > 0")
 	}
-	if length > t.maxSize {
-		length = t.maxSize
+	maxSize := t.maxSize
+	if limit, _, ok := toolshared.ToolResultBudgetFromContext(ctx); ok && limit > 0 {
+		maxSize = clampReadPageBudget(maxSize, limit)
+	}
+	if length > maxSize {
+		length = maxSize
 	}
 
 	file, err := t.fs.Open(path)
@@ -602,7 +606,7 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		totalSize = info.Size()
 		fileInfo = info
 	}
-	dedupKey := readDedupKey(ctx, "bytes", filepath.Clean(path), offset, length, fileInfo)
+	dedupKey := readDedupKey(ctx, "bytes", filepath.Clean(path), offset, length, maxSize, fileInfo)
 	if status, hits := t.dedup.lookup(dedupKey); status != readDedupNone {
 		return readDedupResult(status, hits, path)
 	}
@@ -753,6 +757,10 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	if limit > int64(t.maxLines) {
 		limit = int64(t.maxLines)
 	}
+	maxSize := t.maxSize
+	if limitFromContext, _, ok := toolshared.ToolResultBudgetFromContext(ctx); ok && limitFromContext > 0 {
+		maxSize = clampReadPageBudget(maxSize, limitFromContext)
+	}
 
 	file, err := t.fs.Open(path)
 	if err != nil {
@@ -769,7 +777,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 		totalSize = info.Size()
 		fileInfo = info
 	}
-	dedupKey := readDedupKey(ctx, "lines", filepath.Clean(path), startLine, limit, fileInfo)
+	dedupKey := readDedupKey(ctx, "lines", filepath.Clean(path), startLine, limit, maxSize, fileInfo)
 	if status, hits := t.dedup.lookup(dedupKey); status != readDedupNone {
 		return readDedupResult(status, hits, path)
 	}
@@ -788,7 +796,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 
 	var content strings.Builder
 	if totalSize > 0 {
-		content.Grow(int(min(totalSize, t.maxSize, int64(lineOutputPreallocLimit))))
+		content.Grow(int(min(totalSize, maxSize, int64(lineOutputPreallocLimit))))
 	}
 	lineIndex := int64(1)
 	var linesRead int64
@@ -823,7 +831,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	// Read at most enough bytes to apply maxLineLength without buffering a
 	// whole oversized line, and never more than the output budget plus the
 	// probe byte needed to detect that the line continues.
-	readCap := t.maxSize + 1
+	readCap := maxSize + 1
 	if lineCap := int64(t.maxLineLength)*int64(utf8.UTFMax) + 1; lineCap < readCap {
 		readCap = lineCap
 	}
@@ -834,7 +842,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 		prefix = append(prefix, '|')
 
 		lineStartOffset := firstLineByteOffset + fileBytesRead
-		remaining := t.maxSize - outputBytesRead - int64(len(prefix))
+		remaining := maxSize - outputBytesRead - int64(len(prefix))
 		if remaining <= 0 {
 			// No room for even one content byte. Point raw byte mode at the
 			// current line instead of emitting a bare line-number prefix.
@@ -896,7 +904,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 		if isEOF {
 			reachedEOF = true
 		}
-		if budgetCutLine > 0 || outputBytesRead >= t.maxSize {
+		if budgetCutLine > 0 || outputBytesRead >= maxSize {
 			break
 		}
 	}
@@ -928,8 +936,8 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	)
 
 	pageSize := int64(lineContinuationPageSize)
-	if pageSize > t.maxSize {
-		pageSize = t.maxSize
+	if pageSize > maxSize {
+		pageSize = maxSize
 	}
 	if pageSize < 1 {
 		pageSize = 1
@@ -942,7 +950,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 		header += fmt.Sprintf(
 			"\n[... line %d was cut at the %d-byte budget; call read_file with offset=%d and length=%d to continue it.]",
 			budgetCutLine,
-			t.maxSize,
+			maxSize,
 			budgetCutOffset,
 			pageSize,
 		)

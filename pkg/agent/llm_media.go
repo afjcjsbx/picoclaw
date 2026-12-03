@@ -156,6 +156,7 @@ func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
 	)
 	exec.llmModelName = resolvedModelName
 	exec.usedLight = false
+	exec.setActiveToolBudget(exec.activeModelConfig, p.Cfg, ts.agent)
 
 	logger.InfoCF("agent", "Media turn routing selected model", map[string]any{
 		"agent_id":       ts.agent.ID,

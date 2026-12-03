@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -16,6 +17,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // TestFilesystemTool_ReadFile_Success verifies successful file reading
@@ -1439,6 +1442,31 @@ func TestReadFileLinesTool_SetMaxInlineResultCharsCapsPage(t *testing.T) {
 	if !strings.Contains(result.ForLLM, "continue with start_line=") &&
 		!strings.Contains(result.ForLLM, "call read_file with offset=") {
 		t.Fatalf("expected a continuation hint, got: %s", result.ForLLM)
+	}
+}
+
+func TestReadFileLinesTool_ContextBudgetCapsPage(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "context_budget.txt")
+	var content strings.Builder
+	for i := 0; i < 1000; i++ {
+		fmt.Fprintf(&content, "line %d abcdefghijklmnopqrstuvwxyz\n", i)
+	}
+	if err := os.WriteFile(testFile, []byte(content.String()), 0o644); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+
+	tool := NewReadFileLinesTool(
+		tmpDir, false, MaxReadFileSize,
+		DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+	)
+	ctx := toolshared.WithToolResultBudget(context.Background(), 4096, 8192)
+	result := tool.Execute(ctx, map[string]any{"path": testFile})
+	if result.IsError {
+		t.Fatalf("Execute() error = %s", result.ForLLM)
+	}
+	if got := utf8.RuneCountInString(result.ForLLM); got > 4096 {
+		t.Fatalf("context-budgeted read_file page = %d runes, want <= 4096", got)
 	}
 }
 

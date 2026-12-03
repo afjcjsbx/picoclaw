@@ -12,6 +12,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -195,17 +196,42 @@ func (r *ToolRegistry) SpillLargeResult(result *ToolResult, toolName string) {
 	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes)
 }
 
+// SpillLargeResultWithLimit is SpillLargeResult with the active model's
+// per-result budget. The agent passes it for hook-produced results, where there
+// is no tool execution context to carry the budget.
+func (r *ToolRegistry) SpillLargeResultWithLimit(result *ToolResult, toolName string, maxInlineResultRunes int) {
+	if result == nil {
+		return
+	}
+	r.mu.RLock()
+	workspace := r.workspace
+	r.mu.RUnlock()
+	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes)
+}
+
 // SpillLargeResultForced reduces a result that fits the per-result cap to a
 // bounded preview. The per-turn aggregate budget calls it on the largest
 // results first, so one tool-heavy turn cannot fill the context window. It
 // reports whether the result was changed.
 func (r *ToolRegistry) SpillLargeResultForced(result *ToolResult, toolName string) bool {
+	r.mu.RLock()
+	maxInlineResultRunes := r.maxInlineResultRunes
+	r.mu.RUnlock()
+	return r.SpillLargeResultForcedWithLimit(result, toolName, maxInlineResultRunes)
+}
+
+// SpillLargeResultForcedWithLimit is SpillLargeResultForced using the active
+// model's per-result budget for the page-size guidance.
+func (r *ToolRegistry) SpillLargeResultForcedWithLimit(
+	result *ToolResult,
+	toolName string,
+	maxInlineResultRunes int,
+) bool {
 	if result == nil {
 		return false
 	}
 	r.mu.RLock()
 	workspace := r.workspace
-	maxInlineResultRunes := r.maxInlineResultRunes
 	r.mu.RUnlock()
 	return persistLargeResultArtifactForced(
 		result, toolName, workspace,
@@ -470,6 +496,12 @@ func (r *ToolRegistry) executeWithContext(
 	workspace := r.workspace
 	maxInlineResultRunes := r.maxInlineResultRunes
 	r.mu.RUnlock()
+	if limit, _, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
+		// The agent pipeline resolves the budget from the model serving this
+		// turn. It overrides the registry default so a fallback or the routing
+		// light model does not inherit the primary model's larger window.
+		maxInlineResultRunes = limit
+	}
 	result = normalizeToolResult(result, name, mediaStore, channel, chatID, workspace, maxInlineResultRunes)
 
 	duration := time.Since(start)

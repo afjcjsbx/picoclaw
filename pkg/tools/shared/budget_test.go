@@ -1,6 +1,9 @@
 package toolshared
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestResultBudgetRunes(t *testing.T) {
 	tests := []struct {
@@ -56,6 +59,17 @@ func TestResultBudgetRunes(t *testing.T) {
 					tt.contextWindow, tt.windowKnown, tt.configured, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestToolResultBudgetContext(t *testing.T) {
+	if _, _, ok := ToolResultBudgetFromContext(context.Background()); ok {
+		t.Fatal("empty context unexpectedly carried a budget")
+	}
+	ctx := WithToolResultBudget(context.Background(), 48*1024, 96*1024)
+	inline, turn, ok := ToolResultBudgetFromContext(ctx)
+	if !ok || inline != 48*1024 || turn != 96*1024 {
+		t.Fatalf("budget = (%d, %d, %v), want (49152, 98304, true)", inline, turn, ok)
 	}
 }
 

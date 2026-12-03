@@ -52,6 +52,10 @@ type CompactRequest struct {
 	// summary; it is zero when no turn is active (for example post-turn
 	// compaction).
 	ActiveTurnMessages int
+	// Protection optionally overrides the agent's head/tail policy for this
+	// request. The pipeline fills it with the active model's window so a
+	// fallback or light model does not retain the primary model's tail budget.
+	Protection *ContextProtection
 	// Instructions optionally steers what the summary should focus on (manual only).
 	Instructions string
 	// Force makes a manual request ignore the budget target and compact until

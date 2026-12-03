@@ -138,9 +138,14 @@ func readDedupResult(status readDedupStatus, hits int, path string) *ToolResult 
 	))
 }
 
-func readDedupKey(ctx context.Context, mode, path string, offset, limit int64, info fs.FileInfo) string {
+func readDedupKey(
+	ctx context.Context,
+	mode, path string,
+	offset, limit, pageSize int64,
+	info fs.FileInfo,
+) string {
 	var b strings.Builder
-	b.Grow(len(path) + 64)
+	b.Grow(len(path) + 80)
 	b.WriteString(toolshared.ToolSessionKey(ctx))
 	b.WriteByte(0)
 	b.WriteString(mode)
@@ -150,6 +155,8 @@ func readDedupKey(ctx context.Context, mode, path string, offset, limit int64, i
 	b.WriteString(strconv.FormatInt(offset, 10))
 	b.WriteByte(0)
 	b.WriteString(strconv.FormatInt(limit, 10))
+	b.WriteByte(0)
+	b.WriteString(strconv.FormatInt(pageSize, 10))
 	b.WriteByte(0)
 	if info != nil {
 		b.WriteString(strconv.FormatInt(info.Size(), 10))

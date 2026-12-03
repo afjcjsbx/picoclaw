@@ -17,7 +17,13 @@ func TestToolBatchEnforceTurnBudgetSpillsLargestFirst(t *testing.T) {
 		Tools:               reg,
 		ToolTurnBudgetRunes: 16 * 1024,
 	}}
-	b := &toolBatch{ts: ts}
+	b := &toolBatch{
+		ts: ts,
+		exec: &turnExecution{
+			toolResultBudgetRunes: 64 * 1024,
+			toolTurnBudgetRunes:   16 * 1024,
+		},
+	}
 	pcs := []*preparedCall{
 		{
 			name:   "first",

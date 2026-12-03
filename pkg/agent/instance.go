@@ -43,6 +43,7 @@ type AgentInstance struct {
 	ThinkingLevel           ThinkingLevel
 	ThinkingLevelConfigured bool
 	ContextWindow           int
+	ContextWindowKnown      bool
 	// MaxInlineResultRunes is the effective per-tool-result inline budget for
 	// this agent's context window. ToolTurnBudgetRunes is the aggregate budget
 	// for all tool results in one turn.
@@ -426,6 +427,7 @@ func NewAgentInstance(
 		ThinkingLevel:           thinkingLevel,
 		ThinkingLevelConfigured: thinkingLevelConfigured,
 		ContextWindow:           contextWindow,
+		ContextWindowKnown:      contextWindowKnown,
 		MaxInlineResultRunes:    maxInlineResultRunes,
 		ToolTurnBudgetRunes:     toolTurnBudgetRunes,
 		SummarizeTokenPercent:   summarizeTokenPercent,

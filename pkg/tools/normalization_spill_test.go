@@ -133,6 +133,32 @@ func TestSpillLargeResultForcedReducesSubCapResult(t *testing.T) {
 	}
 }
 
+func TestExecuteWithContext_UsesActiveModelBudget(t *testing.T) {
+	workspace := t.TempDir()
+	reg := NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(64 * 1024)
+
+	payload := strings.Repeat("tool output line\n", 1200)
+	reg.Register(newSpillTool("exec", SilentResult(payload)))
+
+	ctx := toolshared.WithToolResultBudget(context.Background(), 8*1024, 16*1024)
+	result := reg.ExecuteWithContext(ctx, "exec", nil, "", "", nil)
+	if !result.LargeResultSpilled {
+		t.Fatal("the active-model budget must override the larger registry default")
+	}
+	if got := utf8.RuneCountInString(result.ForLLM); got >= utf8.RuneCountInString(payload) {
+		t.Fatalf("result = %d runes, want a bounded preview", got)
+	}
+
+	// Without a context budget the registry default applies and the result
+	// stays inline.
+	inline := reg.Execute(context.Background(), "exec", nil)
+	if inline.LargeResultSpilled {
+		t.Fatal("the registry default should keep this result inline")
+	}
+}
+
 func TestSpillGuidanceIncludesOffsetsAndSafePage(t *testing.T) {
 	workspace := t.TempDir()
 	reg := NewToolRegistry()

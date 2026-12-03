@@ -2459,6 +2459,9 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	// disable truncation entirely. Requests below the advertised floor are
 	// raised to it, but never above the configured budget.
 	maxChars := t.maxChars
+	if limit, _, ok := toolshared.ToolResultBudgetFromContext(ctx); ok && limit > 0 && limit < maxChars {
+		maxChars = limit
+	}
 	if mc, ok := args["maxChars"].(float64); ok {
 		if mc < minMaxChars {
 			mc = minMaxChars

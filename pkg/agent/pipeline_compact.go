@@ -32,7 +32,7 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 		provider = ts.agent.Provider
 	}
 	toolTokens := EstimateToolDefsTokens(toolDefs)
-	threshold := summarizeThresholdTokens(ts.agent)
+	threshold := exec.activeSummarizeThreshold(ts.agent)
 	promptTokensNow := func() (int, bool) {
 		if promptTokens, anchored := p.anchoredPromptTokens(ts, exec, toolTokens); anchored {
 			return promptTokens, true
@@ -102,7 +102,8 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 		if err := p.ContextManager.Compact(ctx, &CompactRequest{
 			SessionKey:         ts.sessionKey,
 			Reason:             ContextCompressReasonThreshold,
-			Budget:             usableContextTokens(ts.agent),
+			Budget:             exec.activePromptBudget(ts.agent),
+			Protection:         exec.activeProtection(p.Cfg),
 			ActiveTurnMessages: activeTurnMessageCount(ts, exec),
 		}); err != nil {
 			switch {
@@ -192,11 +193,18 @@ func (p *Pipeline) reassembleActiveTurn(
 	trigger string,
 ) activeTurnPrompt {
 	ts.refreshRestorePointFromSession(ts.agent)
+	contextWindow, maxTokens := exec.contextWindow, exec.maxTokens
+	if contextWindow <= 0 {
+		contextWindow = ts.agent.ContextWindow
+	}
+	if maxTokens <= 0 {
+		maxTokens = ts.agent.MaxTokens
+	}
 	assembled := true
 	if asmResp, asmErr := p.ContextManager.Assemble(ctx, &AssembleRequest{
 		SessionKey: ts.sessionKey,
-		Budget:     ts.agent.ContextWindow,
-		MaxTokens:  ts.agent.MaxTokens,
+		Budget:     contextWindow,
+		MaxTokens:  maxTokens,
 	}); asmErr == nil && asmResp != nil {
 		exec.history = asmResp.History
 		exec.summary = asmResp.Summary

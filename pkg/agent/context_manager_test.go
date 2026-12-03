@@ -256,6 +256,7 @@ func TestLegacyCompact_PrunesOldToolResultsBeforeDroppingTurns(t *testing.T) {
 	result, ok := al.contextManager.(*legacyContextManager).forceCompression(
 		context.Background(),
 		"session-prune-tools",
+		nil,
 	)
 	if !ok {
 		t.Fatal("expected old tool output to be pruned")
@@ -392,6 +393,7 @@ func TestLegacyCompact_Overflow_ArchivesTranscriptBeforeFallback(t *testing.T) {
 	result, ok := al.contextManager.(*legacyContextManager).forceCompression(
 		context.Background(),
 		sessionKey,
+		nil,
 	)
 	if !ok {
 		t.Fatal("expected the drop fallback to run")
@@ -461,7 +463,7 @@ func TestLegacyCompact_Overflow_CanceledTurnDoesNotDrop(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(ctx, sessionKey); ok {
+	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(ctx, sessionKey, nil); ok {
 		t.Fatal("expected a canceled turn to keep the transcript intact")
 	}
 
@@ -499,7 +501,7 @@ func TestLegacyCompact_Overflow_RefusesDropWhenArchiveFails(t *testing.T) {
 		t.Fatalf("SetHistory: %v", err)
 	}
 
-	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(context.Background(), sessionKey); ok {
+	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(context.Background(), sessionKey, nil); ok {
 		t.Fatal("expected the fallback to be refused without a transcript archive")
 	}
 
@@ -534,6 +536,7 @@ func TestLegacyCompact_Overflow_PruneKeepsActiveTurnSnapshot(t *testing.T) {
 	result, ok := al.contextManager.(*legacyContextManager).forceCompression(
 		withTurnState(context.Background(), ts),
 		sessionKey,
+		nil,
 	)
 	if !ok {
 		t.Fatal("expected old tool outputs to be pruned")

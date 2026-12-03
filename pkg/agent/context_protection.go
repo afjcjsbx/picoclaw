@@ -116,6 +116,17 @@ func computeHistoryProtection(
 	compactableEnd int,
 	agent *AgentInstance,
 ) historyProtection {
+	return computeHistoryProtectionWith(history, compactableEnd, agent, nil)
+}
+
+// computeHistoryProtectionWith applies an optional active-model protection
+// override. A nil override keeps the agent's resolved primary-model policy.
+func computeHistoryProtectionWith(
+	history []providers.Message,
+	compactableEnd int,
+	agent *AgentInstance,
+	override *ContextProtection,
+) historyProtection {
 	if compactableEnd < 0 {
 		compactableEnd = 0
 	}
@@ -123,6 +134,9 @@ func computeHistoryProtection(
 		compactableEnd = len(history)
 	}
 	cfg := agent.Protection
+	if override != nil {
+		cfg = *override
+	}
 	headEnd := alignHeadEnd(history, min(cfg.ProtectFirstN, compactableEnd), compactableEnd)
 
 	// Resolve the tail against the full history. The active turn

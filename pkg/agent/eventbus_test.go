@@ -663,7 +663,7 @@ func TestAgentLoop_EmitsSessionSummarizeEvent(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	lcm := &legacyContextManager{al: al}
-	lcm.summarizeSession(context.Background(), defaultAgent, "session-1", nil, "")
+	lcm.summarizeSession(context.Background(), defaultAgent, "session-1", nil, "", nil)
 
 	events := collectRuntimeEventStream(runtimeCh)
 	summaryEvt, ok := findRuntimeEvent(events, runtimeevents.KindAgentSessionSummarize)

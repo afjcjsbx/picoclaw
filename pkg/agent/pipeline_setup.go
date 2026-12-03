@@ -183,6 +183,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	exec.llmModelName = activeModelName
 	exec.activeProvider = activeProvider
 	exec.usedLight = usedLight
+	exec.setActiveToolBudget(exec.activeModelConfig, p.Cfg, ts.agent)
 
 	return exec, nil
 }

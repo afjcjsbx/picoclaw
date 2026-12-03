@@ -16,6 +16,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -317,6 +318,11 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		ts.sessionKey,
 		ts.opts.Dispatch.SessionScope,
 	)
+	pc.execCtx = toolshared.WithToolResultBudget(
+		pc.execCtx,
+		b.exec.toolResultBudgetRunes,
+		b.exec.toolTurnBudgetRunes,
+	)
 	if ts.parentTurnState != nil || ts.joinSubTurns {
 		// SubTurns and CLI root turns join their async children before
 		// finishing; other root turns keep the fire-and-forget follow-up.
@@ -504,7 +510,7 @@ const turnBudgetSpillMinRunes = 6 * 1024
 // same bounded content. Results already reduced by the per-result cap are left
 // alone; they are cheap and still count toward the total.
 func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
-	budget := b.ts.agent.ToolTurnBudgetRunes
+	budget := b.exec.toolTurnBudgetRunes
 	if budget <= 0 {
 		return
 	}
@@ -534,7 +540,9 @@ func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
 		if total <= budget {
 			return
 		}
-		if !b.ts.agent.Tools.SpillLargeResultForced(c.pc.result, c.pc.name) {
+		if !b.ts.agent.Tools.SpillLargeResultForcedWithLimit(
+			c.pc.result, c.pc.name, b.exec.toolResultBudgetRunes,
+		) {
 			continue
 		}
 		newSize := utf8.RuneCountInString(c.pc.result.ContentForLLM())
@@ -547,7 +555,7 @@ func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
 // spillForTurnBudgetIfNeeded covers a result that a hook replaced after the
 // batch check (or a sequential batch that just crossed the aggregate budget).
 func (b *toolBatch) spillForTurnBudgetIfNeeded(result *tools.ToolResult, toolName string) {
-	budget := b.ts.agent.ToolTurnBudgetRunes
+	budget := b.exec.toolTurnBudgetRunes
 	if budget <= 0 || result == nil || result.ResponseHandled || result.LargeResultSpilled {
 		return
 	}
@@ -555,7 +563,9 @@ func (b *toolBatch) spillForTurnBudgetIfNeeded(result *tools.ToolResult, toolNam
 	if size <= turnBudgetSpillMinRunes || b.ts.toolResultRunes+size <= budget {
 		return
 	}
-	b.ts.agent.Tools.SpillLargeResultForced(result, toolName)
+	b.ts.agent.Tools.SpillLargeResultForcedWithLimit(
+		result, toolName, b.exec.toolResultBudgetRunes,
+	)
 }
 
 // conclude finishes already-run calls in order, then applies the checkpoint
@@ -765,7 +775,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 
 	// A hook-respond result bypasses tool execution, so apply the
 	// large-result spill here too (no-op for already-bounded results).
-	ts.agent.Tools.SpillLargeResult(hookResult, toolName)
+	ts.agent.Tools.SpillLargeResultWithLimit(hookResult, toolName, b.exec.toolResultBudgetRunes)
 	b.spillForTurnBudgetIfNeeded(hookResult, toolName)
 
 	contentForLLM := hookResult.ContentForLLM()
@@ -864,7 +874,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	// Re-apply the large-result spill: the registry already spilled the
 	// original result, but an AfterTool hook may have replaced it with a
 	// fresh oversized payload. Spilling here keeps every code path bounded.
-	ts.agent.Tools.SpillLargeResult(toolResult, toolName)
+	ts.agent.Tools.SpillLargeResultWithLimit(toolResult, toolName, b.exec.toolResultBudgetRunes)
 	b.spillForTurnBudgetIfNeeded(toolResult, toolName)
 
 	if len(toolResult.Media) > 0 && toolResult.ResponseHandled {

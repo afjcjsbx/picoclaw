@@ -319,6 +319,16 @@ func (p *Pipeline) CallLLM(
 					}
 				}
 			}
+			// The candidate that answered owns the rest of this turn: its
+			// context window must drive the next tool-result and compaction
+			// budgets. Keep the smaller window if the active chain can still
+			// retry a different candidate on the next call.
+			previousWindow, previousMax, previousKnown :=
+				exec.contextWindow, exec.maxTokens, exec.contextWindowKnown
+			exec.setActiveToolBudget(candidateCfg, p.Cfg, ts.agent)
+			if previousWindow > 0 && previousWindow < exec.contextWindow {
+				exec.setActiveToolBudgetFor(previousWindow, previousMax, previousKnown, p.Cfg, ts.agent)
+			}
 			return resp, nil
 		}
 
@@ -502,7 +512,8 @@ func (p *Pipeline) CallLLM(
 				if compactErr := p.ContextManager.Compact(ctx, &CompactRequest{
 					SessionKey:         ts.sessionKey,
 					Reason:             ContextCompressReasonRetry,
-					Budget:             usableContextTokens(ts.agent),
+					Budget:             exec.activePromptBudget(ts.agent),
+					Protection:         exec.activeProtection(p.Cfg),
 					ActiveTurnMessages: activeTurnMessageCount(ts, exec),
 				}); compactErr != nil {
 					logger.WarnCF("agent", "Context overflow compact failed", map[string]any{
@@ -531,9 +542,9 @@ func (p *Pipeline) CallLLM(
 						}
 						return rebuilt
 					},
-					ts.agent.ContextWindow,
+					exec.contextWindow,
 					exec.providerToolDefs,
-					ts.agent.MaxTokens,
+					exec.maxTokens,
 				)
 				exec.history = append(trimmedStableHistory, protectedTurnTail...)
 				exec.messages = buildMessages(trimmedStableHistory)
@@ -548,8 +559,8 @@ func (p *Pipeline) CallLLM(
 						"retry":           retry,
 						"dropped_msgs":    dropped,
 						"remaining_msgs":  len(exec.history),
-						"context_window":  ts.agent.ContextWindow,
-						"max_tokens":      ts.agent.MaxTokens,
+						"context_window":  exec.contextWindow,
+						"max_tokens":      exec.maxTokens,
 						"still_overlimit": !fit,
 					})
 				} else if !fit {
@@ -561,8 +572,8 @@ func (p *Pipeline) CallLLM(
 							"retry":               retry,
 							"history_msgs":        len(exec.history),
 							"protected_turn_msgs": len(protectedTurnTail),
-							"context_window":      ts.agent.ContextWindow,
-							"max_tokens":          ts.agent.MaxTokens,
+							"context_window":      exec.contextWindow,
+							"max_tokens":          exec.maxTokens,
 						},
 					)
 				}
@@ -944,6 +955,7 @@ func (p *Pipeline) applyBeforeLLMModelRewrite(ts *turnState, exec *turnExecution
 	exec.activeModel = resolvedCandidateModel(candidates, rawModel)
 	exec.llmModel = exec.activeModel
 	exec.activeModelConfig = resolveActiveModelConfig(p.Cfg, ts.agent.Workspace, candidates, rawModel, defaultProvider)
+	exec.setActiveToolBudget(exec.activeModelConfig, p.Cfg, ts.agent)
 	return nil
 }
 
