@@ -1410,34 +1410,35 @@ func TestReadFileLinesTool_TruncationHintReportsRawOffset(t *testing.T) {
 	}
 }
 
-func TestReadFileLinesTool_SetMaxInlineResultCharsIsNoOp(t *testing.T) {
+func TestReadFileLinesTool_SetMaxInlineResultCharsCapsPage(t *testing.T) {
 	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "long_line.txt")
-	if err := os.WriteFile(testFile, []byte(strings.Repeat("z", 100)+"\n"), 0o644); err != nil {
+	testFile := filepath.Join(tmpDir, "many_lines.txt")
+	var content strings.Builder
+	for i := 0; i < 1000; i++ {
+		content.WriteString("line ")
+		content.WriteString(strconv.Itoa(i))
+		content.WriteString(" abcdefghijklmnopqrstuvwxyz\n")
+	}
+	if err := os.WriteFile(testFile, []byte(content.String()), 0o644); err != nil {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
 	tool := NewReadFileLinesTool(
 		tmpDir, false, MaxReadFileSize,
-		DefaultReadFileMaxLines, 20,
+		DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
 	)
-	control := tool.Execute(context.Background(), map[string]any{"path": testFile})
-	if control.IsError {
-		t.Fatalf("Execute() error = %s", control.ForLLM)
-	}
+	tool.SetMaxInlineResultChars(4096)
 
-	// SetMaxInlineResultChars is kept for API compatibility and must not change
-	// the hint or the rendered content.
-	tool.SetMaxInlineResultChars(16384)
 	result := tool.Execute(context.Background(), map[string]any{"path": testFile})
 	if result.IsError {
 		t.Fatalf("Execute() error = %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, strings.Repeat("z", 20)+lineTruncationMarker) {
-		t.Fatalf("expected line truncated by maxLineLength, got: %s", result.ForLLM)
+	if got := utf8.RuneCountInString(result.ForLLM); got > 4096 {
+		t.Fatalf("read_file page = %d runes, want <= 4096", got)
 	}
-	if result.ForLLM != control.ForLLM {
-		t.Fatalf("SetMaxInlineResultChars changed the result:\ncontrol: %s\nresult:  %s", control.ForLLM, result.ForLLM)
+	if !strings.Contains(result.ForLLM, "continue with start_line=") &&
+		!strings.Contains(result.ForLLM, "call read_file with offset=") {
+		t.Fatalf("expected a continuation hint, got: %s", result.ForLLM)
 	}
 }
 

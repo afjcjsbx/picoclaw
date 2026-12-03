@@ -133,10 +133,11 @@ func NewAgentInstance(
 	agentToolAllowlist := resolveAgentToolAllowlist(definition)
 	agentMCPServerAllowlist := resolveAgentMCPServerAllowlist(definition)
 
+	maxInlineResultRunes := cfg.Tools.GetMaxInlineResultChars()
 	toolsRegistry := tools.NewToolRegistry()
 	toolsRegistry.SetAllowlist(agentToolAllowlist)
 	toolsRegistry.SetWorkspace(workspace)
-	toolsRegistry.SetMaxInlineResultRunes(cfg.Tools.GetMaxInlineResultChars())
+	toolsRegistry.SetMaxInlineResultRunes(maxInlineResultRunes)
 
 	if cfg.Tools.IsToolEnabled("todo") {
 		toolsRegistry.Register(tools.NewTodoTool())
@@ -151,17 +152,21 @@ func NewAgentInstance(
 				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
 				allowReadPaths,
 			)
+			readTool.SetMaxInlineResultChars(maxInlineResultRunes)
 			toolsRegistry.Register(readTool)
 		case config.ReadFileModeBytes:
-			toolsRegistry.Register(fstools.NewReadFileTool(
+			readTool := fstools.NewReadFileTool(
 				workspace, readRestrict, maxReadFileSize, allowReadPaths,
-			))
+			)
+			readTool.SetMaxInlineResultChars(maxInlineResultRunes)
+			toolsRegistry.Register(readTool)
 		default:
 			readTool := fstools.NewReadFileAutoTool(
 				workspace, readRestrict, maxReadFileSize,
 				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
 				allowReadPaths,
 			)
+			readTool.SetMaxInlineResultChars(maxInlineResultRunes)
 			toolsRegistry.Register(readTool)
 		}
 	}

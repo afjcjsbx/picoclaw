@@ -124,14 +124,14 @@ func TestExecuteWithContext_SpillIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestExecuteWithContext_SpillKeepsReadFileTruncationGuidance(t *testing.T) {
+func TestExecuteWithContext_ReadFileIsPinnedFromSpill(t *testing.T) {
 	workspace := t.TempDir()
 	reg := NewToolRegistry()
 	reg.SetWorkspace(workspace)
 	reg.SetMaxInlineResultRunes(4096)
 
-	// Mimic read_file bytes-mode output: the native truncation/offset hint sits
-	// at the start, followed by a large body. The head preview must preserve it.
+	// read_file pages the original file itself. Spilling it would send the
+	// model to a formatted copy, where each oversized page spills again.
 	large := "[file: big.txt | total: 100000 bytes | read: bytes 0-65535]\n" +
 		"[TRUNCATED - file has more content. Call read_file again with offset=1234 to continue.]\n\n" +
 		strings.Repeat("body line\n", 5000)
@@ -139,11 +139,17 @@ func TestExecuteWithContext_SpillKeepsReadFileTruncationGuidance(t *testing.T) {
 	reg.Register(newSpillTool("read_file", SilentResult(large)))
 	result := reg.Execute(context.Background(), "read_file", nil)
 
+	if result.LargeResultSpilled {
+		t.Fatal("read_file result must not be spilled")
+	}
+	if len(result.ArtifactTags) != 0 {
+		t.Fatalf("read_file result must not create an artifact, got %v", result.ArtifactTags)
+	}
+	if result.ForLLM != large {
+		t.Fatalf("read_file result was modified: got %d runes, want %d", len([]rune(result.ForLLM)), len([]rune(large)))
+	}
 	if !strings.Contains(result.ForLLM, "offset=1234") {
 		t.Fatalf("expected native read_file offset guidance preserved, got %q", result.ForLLM)
-	}
-	if !strings.Contains(result.ForLLM, largeResultSpillSentinel) {
-		t.Fatalf("expected spill sentinel, got %q", result.ForLLM)
 	}
 }
 

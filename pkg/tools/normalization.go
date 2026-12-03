@@ -164,6 +164,14 @@ func persistLargeResultArtifact(result *ToolResult, toolName, workspace string, 
 	fullText := strings.TrimSpace(result.FullText)
 	result.FullText = ""
 
+	// read_file pages the original file itself and is bounded by its own byte
+	// budget. Spilling it would write a formatted copy and send the model back
+	// to that copy, where every oversized page spills again: the loop Hermes
+	// avoids with a pinned threshold.
+	if toolName == "read_file" {
+		return
+	}
+
 	if result.ResponseHandled {
 		// The tool already delivered its payload to the user; the model only
 		// needs the short confirmation.

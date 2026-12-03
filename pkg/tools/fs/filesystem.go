@@ -420,11 +420,42 @@ func NewReadFileAutoTool(
 	}
 }
 
-// SetMaxInlineResultChars is retained for API compatibility. The truncation
-// hint now uses a fixed page size capped by the read budget.
-func (t *ReadFileLinesTool) SetMaxInlineResultChars(_ int) {}
+// readFilePageHeaderReserveBytes leaves room for the metadata header and
+// continuation hint the read tools prepend to the page. The page content itself
+// is counted in bytes, so a byte budget at or below the inline rune budget keeps
+// the formatted result inline (runes <= bytes) once the reserve is removed.
+const readFilePageHeaderReserveBytes = 512
 
-func (t *ReadFileAutoTool) SetMaxInlineResultChars(_ int) {}
+// SetMaxInlineResultChars caps one read page so the read_file result stays
+// inline. read_file is not spilled by the generic large-result layer: reading a
+// spill artifact with read_file must never create another artifact. The tool's
+// own max_read_file_size remains the hard upper bound.
+func (t *ReadFileTool) SetMaxInlineResultChars(limit int) {
+	t.maxSize = clampReadPageBudget(t.maxSize, limit)
+}
+
+func (t *ReadFileLinesTool) SetMaxInlineResultChars(limit int) {
+	t.maxSize = clampReadPageBudget(t.maxSize, limit)
+}
+
+func (t *ReadFileAutoTool) SetMaxInlineResultChars(limit int) {
+	t.bytes.SetMaxInlineResultChars(limit)
+	t.lines.SetMaxInlineResultChars(limit)
+}
+
+func clampReadPageBudget(maxSize int64, inlineRunes int) int64 {
+	if inlineRunes <= 0 {
+		return maxSize
+	}
+	page := int64(inlineRunes) - readFilePageHeaderReserveBytes
+	if page < 1 {
+		page = 1
+	}
+	if page < maxSize {
+		return page
+	}
+	return maxSize
+}
 
 func (t *ReadFileTool) Name() string {
 	return "read_file"
