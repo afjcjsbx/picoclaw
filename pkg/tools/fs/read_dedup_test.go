@@ -110,3 +110,18 @@ func TestReadDedupStaysBlockedPastByteRange(t *testing.T) {
 		}
 	}
 }
+
+func TestReadDedupSkippedWithoutFileVersion(t *testing.T) {
+	ctx := dedupTestContext("session-a")
+	key := readDedupKey(ctx, "bytes", "notes.txt", 0, 10, 10, nil)
+	if key != "" {
+		t.Fatalf("key without file info = %q, want empty", key)
+	}
+	cache := newReadDedup()
+	cache.record(key)
+	for i := 0; i < 3; i++ {
+		if status, _ := cache.lookup(key); status != readDedupNone {
+			t.Fatalf("lookup %d = %v, want none", i, status)
+		}
+	}
+}

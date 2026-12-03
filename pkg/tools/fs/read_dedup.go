@@ -57,9 +57,10 @@ func newReadDedup() *readDedup {
 
 // lookup reports whether key repeats an unchanged read. The first repeat is a
 // stub; the next is a block. A miss is not recorded until the read succeeds, so
-// a transient read error can be retried.
+// a transient read error can be retried. An empty key (no file version) is
+// never deduplicated.
 func (d *readDedup) lookup(key string) (readDedupStatus, int) {
-	if d == nil {
+	if d == nil || key == "" {
 		return readDedupNone, 0
 	}
 	now := d.now()
@@ -86,7 +87,7 @@ func (d *readDedup) lookup(key string) (readDedupStatus, int) {
 // record stores a successful read. An existing entry is left alone so a
 // concurrent duplicate cannot reset the repeat count.
 func (d *readDedup) record(key string) {
-	if d == nil {
+	if d == nil || key == "" {
 		return
 	}
 	now := d.now()
@@ -138,12 +139,18 @@ func readDedupResult(status readDedupStatus, hits int, path string) *ToolResult 
 	))
 }
 
+// readDedupKey identifies one read of one file version. Without file info (Stat
+// failed) a change cannot be detected, so it returns "" and the read is not
+// deduplicated.
 func readDedupKey(
 	ctx context.Context,
 	mode, path string,
 	offset, limit, pageSize int64,
 	info fs.FileInfo,
 ) string {
+	if info == nil {
+		return ""
+	}
 	var b strings.Builder
 	b.Grow(len(path) + 80)
 	b.WriteString(toolshared.ToolSessionKey(ctx))
@@ -158,10 +165,8 @@ func readDedupKey(
 	b.WriteByte(0)
 	b.WriteString(strconv.FormatInt(pageSize, 10))
 	b.WriteByte(0)
-	if info != nil {
-		b.WriteString(strconv.FormatInt(info.Size(), 10))
-		b.WriteByte(0)
-		b.WriteString(strconv.FormatInt(info.ModTime().UnixNano(), 10))
-	}
+	b.WriteString(strconv.FormatInt(info.Size(), 10))
+	b.WriteByte(0)
+	b.WriteString(strconv.FormatInt(info.ModTime().UnixNano(), 10))
 	return b.String()
 }
