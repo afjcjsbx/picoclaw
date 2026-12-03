@@ -15,6 +15,12 @@ func dedupTestContext(session string) context.Context {
 	return toolshared.WithToolSessionContext(context.Background(), "agent", session, nil)
 }
 
+// testReadDedupKey is a valid key for cache-only tests: a read always has a
+// path, and the path is what makes a key valid.
+func testReadDedupKey() readDedupKey {
+	return readDedupKey{session: "session", path: "notes.txt"}
+}
+
 func TestReadFileLinesTool_DedupStubBlockAndFileChange(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "notes.txt")
@@ -81,7 +87,7 @@ func TestReadDedupExpires(t *testing.T) {
 	now := time.Unix(1000, 0)
 	cache.now = func() time.Time { return now }
 
-	key := "key"
+	key := testReadDedupKey()
 	if status, _ := cache.lookup(key); status != readDedupNone {
 		t.Fatalf("first lookup = %v, want none", status)
 	}
@@ -98,7 +104,7 @@ func TestReadDedupExpires(t *testing.T) {
 
 func TestReadDedupStaysBlockedPastByteRange(t *testing.T) {
 	cache := newReadDedup()
-	key := "key"
+	key := testReadDedupKey()
 	cache.record(key)
 	for i := 1; i <= 600; i++ {
 		status, hits := cache.lookup(key)
@@ -113,9 +119,9 @@ func TestReadDedupStaysBlockedPastByteRange(t *testing.T) {
 
 func TestReadDedupSkippedWithoutFileVersion(t *testing.T) {
 	ctx := dedupTestContext("session-a")
-	key := readDedupKey(ctx, "bytes", "notes.txt", 0, 10, 10, nil)
-	if key != "" {
-		t.Fatalf("key without file info = %q, want empty", key)
+	key := newReadDedupKey(ctx, "bytes", "notes.txt", 0, 10, 10, nil)
+	if key.valid() {
+		t.Fatalf("key without file info = %+v, want invalid", key)
 	}
 	cache := newReadDedup()
 	cache.record(key)
@@ -131,7 +137,7 @@ func TestReadDedupRepeatsDoNotExtendTTL(t *testing.T) {
 	now := time.Unix(1000, 0)
 	cache.now = func() time.Time { return now }
 
-	key := "key"
+	key := testReadDedupKey()
 	cache.record(key)
 	// A model that keeps repeating the read must not keep the entry alive: the
 	// TTL runs from the read, not from the latest repeat.

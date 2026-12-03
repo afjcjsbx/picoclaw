@@ -628,7 +628,7 @@ func (t *ReadFileTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		totalSize = info.Size()
 		fileInfo = info
 	}
-	dedupKey := readDedupKey(ctx, "bytes", filepath.Clean(path), offset, length, maxSize, fileInfo)
+	dedupKey := newReadDedupKey(ctx, "bytes", filepath.Clean(path), offset, length, maxSize, fileInfo)
 	if status, hits := t.dedup.lookup(dedupKey); status != readDedupNone {
 		return readDedupResult(status, hits, path)
 	}
@@ -800,7 +800,7 @@ func (t *ReadFileLinesTool) readPage(ctx context.Context, args map[string]any) *
 		totalSize = info.Size()
 		fileInfo = info
 	}
-	dedupKey := readDedupKey(ctx, "lines", filepath.Clean(path), startLine, limit, maxSize, fileInfo)
+	dedupKey := newReadDedupKey(ctx, "lines", filepath.Clean(path), startLine, limit, maxSize, fileInfo)
 	if status, hits := t.dedup.lookup(dedupKey); status != readDedupNone {
 		return readDedupResult(status, hits, path)
 	}
