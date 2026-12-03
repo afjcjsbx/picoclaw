@@ -48,6 +48,11 @@ type ExecTool struct {
 	hardlineDenyPatterns []*regexp.Regexp
 	customDenyPatterns   []*regexp.Regexp
 	customAllowPatterns  []*regexp.Regexp
+	// commandAllowPatterns and commandDenyPatterns come from command_rules.
+	// An allow rule exempts the default deny set and the risk classifier; a
+	// deny rule is enforced by the custom-deny layer.
+	commandAllowPatterns []*regexp.Regexp
+	commandDenyPatterns  []*regexp.Regexp
 	// allowedPathPatterns are paths exec may read or modify. exec can mutate
 	// any path it receives, so callers must pass write grants, not a read-only
 	// allowlist.
@@ -86,7 +91,7 @@ func NewExecToolWithConfig(
 		execConfig = cfg.Tools.Exec
 		maxInlineResultChars = cfg.Tools.GetMaxInlineResultChars()
 	}
-	enableDefaultGuard := execConfig.EnableDenyPatterns
+	enableDefaultGuard := execConfig.IsDefaultDenyEnabled()
 
 	var allowedPathPatterns []*regexp.Regexp
 	if len(allowPaths) > 0 {
@@ -119,6 +124,10 @@ func NewExecToolWithConfig(
 	if err != nil {
 		return nil, err
 	}
+	commandAllowPatterns, commandDenyPatterns, err := compileCommandRules(execConfig.CommandRules)
+	if err != nil {
+		return nil, err
+	}
 
 	var denyPatterns []*regexp.Regexp
 	if enableDefaultGuard {
@@ -126,7 +135,7 @@ func NewExecToolWithConfig(
 	}
 
 	riskGuard, err := newRiskGuard(
-		execConfig.RiskThreshold, enableDefaultGuard, execConfig.RiskOverrides,
+		execConfig.RiskThreshold, execConfig.IsRiskClassifierEnabled(), execConfig.RiskOverrides,
 	)
 	if err != nil {
 		return nil, err
@@ -151,6 +160,8 @@ func NewExecToolWithConfig(
 		hardlineDenyPatterns: hardlinePatterns,
 		customDenyPatterns:   customDenyPatterns,
 		customAllowPatterns:  customAllowPatterns,
+		commandAllowPatterns: commandAllowPatterns,
+		commandDenyPatterns:  commandDenyPatterns,
 		allowedPathPatterns:  allowedPathPatterns,
 		restrictToWorkspace:  restrict,
 		allowRemote:          execConfig.AllowRemote,

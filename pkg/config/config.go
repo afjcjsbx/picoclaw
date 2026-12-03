@@ -1577,11 +1577,26 @@ type CronToolsConfig struct {
 // shell-construct deny patterns and the AST risk classifier. Hardline patterns
 // and CustomDenyPatterns still apply when it is false.
 type ExecConfig struct {
-	ToolConfig          `         envPrefix:"PICOCLAW_TOOLS_EXEC_"`
-	EnableDenyPatterns  bool     `                                 json:"enable_deny_patterns"  env:"PICOCLAW_TOOLS_EXEC_ENABLE_DENY_PATTERNS"`
-	AllowRemote         bool     `                                 json:"allow_remote"          env:"PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE"`
-	CustomDenyPatterns  []string `                                 json:"custom_deny_patterns"  env:"PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS"`
-	CustomAllowPatterns []string `                                 json:"custom_allow_patterns" env:"PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS"`
+	ToolConfig `envPrefix:"PICOCLAW_TOOLS_EXEC_"`
+	// EnableDenyPatterns is the deprecated combined switch. It is still honored
+	// when the specific toggles below are unset. Prefer DefaultDenyEnabled and
+	// RiskClassifierEnabled.
+	EnableDenyPatterns bool `json:"enable_deny_patterns" env:"PICOCLAW_TOOLS_EXEC_ENABLE_DENY_PATTERNS"`
+	// DefaultDenyEnabled controls the built-in shell-construct deny set. When
+	// nil, EnableDenyPatterns is used.
+	DefaultDenyEnabled *bool `json:"default_deny_enabled,omitempty" env:"PICOCLAW_TOOLS_EXEC_DEFAULT_DENY_ENABLED"`
+	// RiskClassifierEnabled controls the AST risk classifier. When nil,
+	// EnableDenyPatterns is used.
+	RiskClassifierEnabled *bool    `json:"risk_classifier_enabled,omitempty" env:"PICOCLAW_TOOLS_EXEC_RISK_CLASSIFIER_ENABLED"`
+	AllowRemote           bool     `json:"allow_remote"                      env:"PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE"`
+	CustomDenyPatterns    []string `json:"custom_deny_patterns"              env:"PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS"`
+	CustomAllowPatterns   []string `json:"custom_allow_patterns"             env:"PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS"`
+	// CommandRules is the unified allow/deny list. Each entry maps a
+	// full-command regular expression to "allow" or "deny". Deny wins over
+	// allow. An allow rule exempts the default deny set, the risk classifier
+	// and the unknown-command approval gate; hardline rules, custom deny
+	// patterns and the workspace boundary still apply. JSON only.
+	CommandRules []ExecCommandRule `json:"command_rules,omitempty" yaml:"-" env:"-"`
 	// RiskOverrides extends the built-in command risk table from configuration.
 	// Each entry maps a regular expression, matched against the whole normalized
 	// command, to a risk level. A command absent from the table becomes known at
@@ -1620,6 +1635,32 @@ type ExecConfig struct {
 type ExecRiskOverride struct {
 	Pattern string `json:"pattern"`
 	Level   string `json:"level"`
+}
+
+// ExecCommandRule is one operator-defined allow or deny rule. Pattern is a
+// regular expression matched against the whole normalized command; Action is
+// "allow" or "deny".
+type ExecCommandRule struct {
+	Pattern string `json:"pattern"`
+	Action  string `json:"action"`
+}
+
+// IsDefaultDenyEnabled reports whether the built-in shell-construct deny set is
+// active, honoring the deprecated combined switch.
+func (c ExecConfig) IsDefaultDenyEnabled() bool {
+	if c.DefaultDenyEnabled != nil {
+		return *c.DefaultDenyEnabled
+	}
+	return c.EnableDenyPatterns
+}
+
+// IsRiskClassifierEnabled reports whether the AST risk classifier is active,
+// honoring the deprecated combined switch.
+func (c ExecConfig) IsRiskClassifierEnabled() bool {
+	if c.RiskClassifierEnabled != nil {
+		return *c.RiskClassifierEnabled
+	}
+	return c.EnableDenyPatterns
 }
 
 // DefaultExecTimeoutSeconds is the foreground command timeout used when

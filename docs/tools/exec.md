@@ -8,12 +8,15 @@ The exec tool is used to execute shell commands.
 | Config | Type | Default | Description |
 |--------|------|---------|-------------|
 | `enabled` | bool | `true` | Enable the exec tool |
-| `enable_deny_patterns` | bool | `true` | Enable the built-in shell-construct deny set (command substitution, pipe-to-shell, shell heredocs) and the AST risk classifier |
-| `custom_deny_patterns` | string[] | `[]` | Additional deny patterns (regular expressions); always enforced and they take priority over allow rules |
-| `custom_allow_patterns` | string[] | `[]` | Full-command allow patterns (regular expressions, anchored automatically). They exempt only the built-in shell-construct deny set. They do not exempt the AST risk classifier; hardline and custom deny patterns still win |
-| `risk_threshold` | string | `"medium"` | Highest risk level the AST classifier allows: `low`, `medium`, `high` or `critical`. Part of the built-in guard set, so it is inactive when `enable_deny_patterns` is `false`. Empty means `medium` |
-| `risk_overrides` | object[] | `[]` | Operator-defined command overrides (JSON only). Each entry has `pattern` (regular expression, anchored automatically) and `level`: a risk level, or `allow` to always approve, or `block` to always reject. `block` wins over `allow`; otherwise the most severe match wins. Inactive when `enable_deny_patterns` is `false` or on Windows |
-| `unknown_command_policy` | string | `"ask"` | What to do with a command the AST classifier cannot resolve: `ask` (default) requests approval from the originating user, `allow` runs it without approval, `block` rejects it. With `ask`, a missing interactive user denies the command. Inactive when `enable_deny_patterns` is `false` or on Windows |
+| `enable_deny_patterns` | bool | `true` | **Deprecated.** Combined switch for the default deny set and the risk classifier. Still honored when the specific toggles below are unset |
+| `default_deny_enabled` | bool | `true` | Enable the built-in shell-construct deny set (command substitution, pipe-to-shell, shell heredocs). Overrides `enable_deny_patterns` when set |
+| `risk_classifier_enabled` | bool | `true` | Enable the AST risk classifier. Overrides `enable_deny_patterns` when set |
+| `custom_deny_patterns` | string[] | `[]` | **Deprecated.** Use `command_rules` with `action: "deny"`. Always enforced and takes priority over allow rules |
+| `custom_allow_patterns` | string[] | `[]` | **Deprecated.** Use `command_rules` with `action: "allow"`. Full-command patterns (anchored automatically). They exempt only the built-in shell-construct deny set; hardline and custom deny patterns still win |
+| `command_rules` | object[] | `[]` | Unified allow/deny list (JSON only). Each entry has `pattern` (regular expression, anchored automatically) and `action`: `allow` or `deny`. `deny` wins over `allow`. An `allow` rule exempts the default deny set, the risk classifier and the unknown-command approval gate; hardline rules, custom deny patterns and the workspace boundary still apply |
+| `risk_threshold` | string | `"medium"` | Highest risk level the AST classifier allows: `low`, `medium`, `high` or `critical`. Part of the built-in guard set, so it is inactive when `risk_classifier_enabled` is `false`. Empty means `medium` |
+| `risk_overrides` | object[] | `[]` | Operator-defined command overrides (JSON only). Each entry has `pattern` (regular expression, anchored automatically) and `level`: a risk level, or `allow` to always approve, or `block` to always reject. `block` wins over `allow`; otherwise the most severe match wins. Inactive when `risk_classifier_enabled` is `false` or on Windows |
+| `unknown_command_policy` | string | `"ask"` | What to do with a command the AST classifier cannot resolve: `ask` (default), `allow`, or `block`. A `command_rules` allow match bypasses this gate. Inactive when `risk_classifier_enabled` is `false` or on Windows |
 | `approval_timeout_seconds` | int | `300` | How long an unknown-command approval prompt waits for the user before the command is denied. `0` means the default (300s). It overrides `hooks.defaults.approval_timeout_ms` for this prompt |
 | `allow_remote` | bool | `false` | When `false`, exec only accepts commands that originate from internal channels (`cli`, `system`, `subagent`). Remote channels are then blocked (fail-closed): an empty channel is also rejected. Set it to `true` only when remote command execution is explicitly intended |
 | `timeout_seconds` | int | `180` | Command timeout in seconds. `0` means the default (180s). Foreground runs are capped at `600`s; a larger configured timeout promotes commands to a tracked background session |
@@ -29,7 +32,7 @@ Environment variables use the `PICOCLAW_TOOLS_EXEC_` prefix: `PICOCLAW_TOOLS_EXE
 
 ### Risk classification
 
-When the built-in guard is enabled (`enable_deny_patterns: true`, the default), PicoClaw parses every Unix command with `mvdan.cc/sh/v3/syntax` before execution and classifies each simple command in the AST. Pipelines, `&&`/`||`/`;` lists, loops, functions and command substitutions are all walked. This catches indirection that regex deny lists cannot resolve, for example `x=rm; $x -rf /` or `"r"'m' -rf /`.
+When the risk classifier is enabled (`risk_classifier_enabled: true`, the default), PicoClaw parses every Unix command with `mvdan.cc/sh/v3/syntax` before execution and classifies each simple command in the AST. Pipelines, `&&`/`||`/`;` lists, loops, functions and command substitutions are all walked. This catches indirection that regex deny lists cannot resolve, for example `x=rm; $x -rf /` or `"r"'m' -rf /`.
 
 On Unix the AST classifier is the **single source of truth for command danger**. The default deny set only covers shell constructs that hide a command from the AST: command substitution, pipe-to-shell and shell heredocs. Command names such as `sudo`, `chmod`, `git push` or `rm -rf` follow `risk_threshold`.
 
@@ -48,7 +51,7 @@ Commands above `risk_threshold` are rejected before any process starts, with a s
 Command blocked by risk classifier: command="chmod +x script.sh" risk_level=high threshold=medium reason=command risk exceeds configured threshold
 ```
 
-A command that is not in the table, a dynamic command name, a shell that reads commands from stdin or a script file, and an unparseable command are classified as unknown. `tools.exec.unknown_command_policy` decides what happens next: `ask` (default) requests approval from the user, `allow` runs the command, and `block` rejects it. Set `enable_deny_patterns: false` to disable the built-in guard set.
+A command that is not in the table, a dynamic command name, a shell that reads commands from stdin or a script file, and an unparseable command are classified as unknown. `tools.exec.unknown_command_policy` decides what happens next: `ask` (default) requests approval from the user, `allow` runs the command, and `block` rejects it. A `command_rules` allow match bypasses this gate. Set `risk_classifier_enabled: false` to disable the risk classifier, and `default_deny_enabled: false` to disable the default deny set.
 
 The classifier also:
 
@@ -89,6 +92,31 @@ Custom threshold:
 }
 ```
 
+### Command rules
+
+`tools.exec.command_rules` is the unified allow/deny list. It replaces `custom_allow_patterns` and `custom_deny_patterns`, which remain supported as deprecated aliases. Each entry has two fields:
+
+- `pattern`: a regular expression matched against the whole normalized command (`^(?:...)$`). A bare `gh` matches only `gh`, not `gh api ...`.
+- `action`: `allow` or `deny`.
+
+`deny` rejects the command in the custom-deny layer, so it wins over any allow rule and cannot be exempted. `allow` exempts the default deny set (layer 3), the risk classifier (layer 5) and the unknown-command approval gate. Hardline rules, the workspace boundary and dynamic destructive operands still apply.
+
+```json
+{
+  "tools": {
+    "exec": {
+      "command_rules": [
+        { "pattern": "^gh\\b.*", "action": "allow" },
+        { "pattern": "^gh\\s+repo\\s+delete\\b.*", "action": "deny" },
+        { "pattern": "^echo \\$\\(date\\)$", "action": "allow" }
+      ]
+    }
+  }
+}
+```
+
+`command_rules` is JSON-only: the list of objects has no environment representation.
+
 ### Risk overrides
 
 `tools.exec.risk_overrides` extends the built-in table from `config.json`, so a command or command pattern can be pinned without a rebuild. Each entry has two fields:
@@ -114,7 +142,7 @@ When several patterns match, `block` wins over `allow`, which wins over a level;
 }
 ```
 
-`risk_overrides` is JSON-only: the list of objects has no environment representation. It is inactive when `enable_deny_patterns` is `false` or on Windows.
+`risk_overrides` is JSON-only: the list of objects has no environment representation. It is inactive when `risk_classifier_enabled` is `false` or on Windows.
 
 ### Unknown-command approval
 
@@ -136,7 +164,7 @@ Only unknown commands use this gate. Commands above `risk_threshold` stay blocke
 
 The CLI (`picoclaw agent`, both one-shot and interactive) does not run the gateway inbound loop, so it has no channel to answer the prompt and denies unknown commands. Use `allow` there, or run the gateway and approve from a chat channel.
 
-`custom_allow_patterns` is anchored to the whole command (`^(?:...)$`). A bare `git` pattern matches only the command `git`, not `git push --force`. It exempts the default regex deny set only and does not affect the AST risk classifier. To allow a high-risk or unclassifiable command, use `risk_overrides` (or raise `risk_threshold` globally). Hardline and custom deny patterns always win.
+`custom_allow_patterns` is anchored to the whole command (`^(?:...)$`). A bare `git` pattern matches only the command `git`, not `git push --force`. It exempts the default regex deny set only and does not affect the AST risk classifier. Prefer `command_rules` with `action: "allow"`, which also exempts the risk classifier and the approval gate. To allow a high-risk or unclassifiable command, use `command_rules` or `risk_overrides` (or raise `risk_threshold` globally). Hardline and custom deny patterns always win.
 
 Limits worth knowing:
 
@@ -280,8 +308,11 @@ PICOCLAW_TOOLS_EXEC_ENABLED=false
 
 ## Functionality
 
-- **`enable_deny_patterns`**: Set to `false` to disable the optional built-in guard set (the shell-construct deny patterns and the AST risk classifier). The hardline floor and `custom_deny_patterns` still apply.
-- **`custom_deny_patterns`**: Add custom deny regex patterns. These are always enforced, even when `enable_deny_patterns` is `false`, and custom allow patterns cannot exempt them.
+- **`default_deny_enabled`**: Set to `false` to disable the shell-construct deny patterns. The hardline floor and deny rules still apply.
+- **`risk_classifier_enabled`**: Set to `false` to disable the AST risk classifier. The default deny set and hardline floor still apply.
+- **`enable_deny_patterns`**: Deprecated combined switch, honored when the two toggles above are unset.
+- **`command_rules`**: Unified allow/deny list; `deny` always wins and `allow` exempts the default deny set, risk classifier and approval gate.
+- **`custom_deny_patterns`**: Deprecated alias for `command_rules` deny entries. Always enforced, even when the classifier is disabled, and allow rules cannot exempt them.
 
 ## Hardline Always-On Patterns
 
@@ -314,7 +345,7 @@ This is a static best-effort layer, not an OS sandbox: child processes, scripts 
 
 ## Default Blocked Shell Constructs
 
-On Unix the AST risk classifier is the source of truth for command danger. The default deny set only covers constructs it cannot inspect; it is enabled by default and can be disabled with `enable_deny_patterns: false`. The constructs are read from the parse of the command, including the scripts it runs through `sh -c`, `eval` and wrappers, so quoted text is not a hit:
+On Unix the AST risk classifier is the source of truth for command danger. The default deny set only covers constructs it cannot inspect; it is enabled by default and can be disabled with `risk_classifier_enabled: false`. The constructs are read from the parse of the command, including the scripts it runs through `sh -c`, `eval` and wrappers, so quoted text is not a hit:
 
 - Command substitution: `$()` and backticks. `echo '$(date)'` and arithmetic expansion `$((1+2))` are not substitutions.
 - Pipe to shell: a pipe into a shell that executes its stdin, such as `| sh`, `| bash -s`, `| /bin/sh` or `| env bash`. A shell with its own `-c` script is classified by that script instead.
