@@ -5,6 +5,18 @@ import (
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
+// setActiveModelConfig records the model config that serves the turn and
+// derives its context and tool-result budgets. Every model switch goes through
+// this method, so a caller cannot change the model and leave the budgets stale.
+func (exec *turnExecution) setActiveModelConfig(
+	mc *config.ModelConfig,
+	cfg *config.Config,
+	agent *AgentInstance,
+) {
+	exec.activeModelConfig = mc
+	exec.setActiveToolBudget(mc, cfg, agent)
+}
+
 // setActiveToolBudget resolves the context window and tool-result budgets for
 // the model that is actually serving the turn. It is called whenever the active
 // model changes: initial selection, routing escalation, image routing, a

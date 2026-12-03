@@ -46,15 +46,15 @@ func (p *Pipeline) useBaseCandidates(ts *turnState, exec *turnExecution) string 
 
 	exec.activeCandidates = candidates
 	exec.activeModel = model
-	exec.activeModelConfig = resolveActiveModelConfig(
+	modelCfg := resolveActiveModelConfig(
 		p.Cfg,
 		ts.agent.Workspace,
 		candidates,
 		model,
 		defaultProvider,
 	)
+	exec.setActiveModelConfig(modelCfg, p.Cfg, ts.agent)
 	exec.activeProvider = ts.agent.Provider
-	exec.setActiveToolBudget(exec.activeModelConfig, p.Cfg, ts.agent)
 	return resolvedCandidateModelName(candidates, ts.agent.Model)
 }
 

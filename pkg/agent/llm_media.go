@@ -147,16 +147,16 @@ func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
 	exec.activeCandidates = targetCandidates
 	exec.activeModel = targetModel
 	exec.activeProvider = targetProvider
-	exec.activeModelConfig = resolveActiveModelConfig(
+	modelCfg := resolveActiveModelConfig(
 		p.Cfg,
 		ts.agent.Workspace,
 		targetCandidates,
 		targetModel,
 		p.Cfg.Agents.Defaults.Provider,
 	)
+	exec.setActiveModelConfig(modelCfg, p.Cfg, ts.agent)
 	exec.llmModelName = resolvedModelName
 	exec.usedLight = false
-	exec.setActiveToolBudget(exec.activeModelConfig, p.Cfg, ts.agent)
 
 	logger.InfoCF("agent", "Media turn routing selected model", map[string]any{
 		"agent_id":       ts.agent.ID,

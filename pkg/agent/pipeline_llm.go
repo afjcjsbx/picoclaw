@@ -956,8 +956,8 @@ func (p *Pipeline) applyBeforeLLMModelRewrite(ts *turnState, exec *turnExecution
 	exec.activeProvider = provider
 	exec.activeModel = resolvedCandidateModel(candidates, rawModel)
 	exec.llmModel = exec.activeModel
-	exec.activeModelConfig = resolveActiveModelConfig(p.Cfg, ts.agent.Workspace, candidates, rawModel, defaultProvider)
-	exec.setActiveToolBudget(exec.activeModelConfig, p.Cfg, ts.agent)
+	modelCfg := resolveActiveModelConfig(p.Cfg, ts.agent.Workspace, candidates, rawModel, defaultProvider)
+	exec.setActiveModelConfig(modelCfg, p.Cfg, ts.agent)
 	return nil
 }
 
