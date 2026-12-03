@@ -459,7 +459,7 @@ func artifactReadHint(readBudgetRunes int) string {
 	return fmt.Sprintf(
 		"\n\nHOW TO READ THE ARTIFACT: the stored copy is capped, so do not read it end-to-end. "+
 			"Page it with read_file (offset/length) using length=%d or less, and use search_files "+
-			"or exec (grep/sed) for very large results. The head/tail preview above is already inline.",
+			"or exec (grep/sed) for very large results. The head/tail preview already in this result is inline.",
 		artifactSafePageBytes(readBudgetRunes),
 	)
 }
@@ -470,16 +470,22 @@ func artifactReadHint(readBudgetRunes int) string {
 func artifactReadGuidance(totalBytes, headEnd, tailStart, readBudgetRunes int) string {
 	page := artifactSafePageBytes(readBudgetRunes)
 	var b strings.Builder
-	b.WriteString("\n\nHOW TO READ THE ARTIFACT: do not read it end-to-end; page it with read_file and a byte range on the artifact path listed below. ")
+	b.WriteString(
+		"\n\nHOW TO READ THE ARTIFACT: do not read it end-to-end; page it with read_file and a byte range on the artifact path listed below. ",
+	)
 	fmt.Fprintf(&b, "Use length=%d or less. ", page)
 	fmt.Fprintf(&b, "Next omitted bytes: read_file(offset=%d, length=%d). ", headEnd, page)
 	if tailStart > headEnd && tailStart < totalBytes {
 		fmt.Fprintf(&b, "Tail starts at offset=%d. ", tailStart)
 	}
 	if totalBytes > largeResultSearchSuggestBytes {
-		b.WriteString("This artifact is large: use search_files or exec (grep/sed) to find the needed section instead of reading every page. ")
+		b.WriteString(
+			"This artifact is large: use search_files or exec (grep/sed) to find the needed section instead of reading every page. ",
+		)
 	}
-	b.WriteString("Reading it end-to-end wastes context and can trigger the per-turn tool-output budget; the head/tail preview above is already inline.")
+	b.WriteString(
+		"Reading it end-to-end wastes context and can trigger the per-turn tool-output budget; the head/tail preview already in this result is inline.",
+	)
 	return b.String()
 }
 

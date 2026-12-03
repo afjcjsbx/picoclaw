@@ -21,10 +21,10 @@ const (
 	maxUserDiffPreviewBytes    = 16 * 1024
 
 	// maxModelDiffRunes bounds the diff echoed back to the model. It stays
-	// below the default tools.max_inline_result_chars (16 KiB) once the
-	// summary line and fences are added, so an edit result is not spilled to
-	// an artifact just because the diff is large. Over-budget diffs keep 40%
-	// of the head and 60% of the tail around an explicit omission notice.
+	// below the historical 16 KiB inline budget once the summary line and
+	// fences are added; a smaller model-aware budget or the turn aggregate can
+	// still reduce it to a preview. Over-budget diffs keep 40% of the head and
+	// 60% of the tail around an explicit omission notice.
 	maxModelDiffRunes = 12 * 1024
 )
 

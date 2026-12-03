@@ -11,12 +11,42 @@ func TestResultBudgetRunes(t *testing.T) {
 		want          int
 	}{
 		{name: "disabled", contextWindow: 128_000, windowKnown: true, configured: 0, want: 0},
-		{name: "unknown window keeps legacy cap", contextWindow: 32_000, windowKnown: false, configured: 64 * 1024, want: 16 * 1024},
-		{name: "explicit user cap wins", contextWindow: 128_000, windowKnown: true, configured: 16 * 1024, want: 16 * 1024},
-		{name: "small window scales down", contextWindow: 32_000, windowKnown: true, configured: 64 * 1024, want: 12_000},
-		{name: "tiny window hits floor", contextWindow: 8_000, windowKnown: true, configured: 64 * 1024, want: DefaultResultBudgetFloorRunes},
+		{
+			name:          "unknown window keeps legacy cap",
+			contextWindow: 32_000,
+			windowKnown:   false,
+			configured:    64 * 1024,
+			want:          16 * 1024,
+		},
+		{
+			name:          "explicit user cap wins",
+			contextWindow: 128_000,
+			windowKnown:   true,
+			configured:    16 * 1024,
+			want:          16 * 1024,
+		},
+		{
+			name:          "small window scales down",
+			contextWindow: 32_000,
+			windowKnown:   true,
+			configured:    64 * 1024,
+			want:          12_000,
+		},
+		{
+			name:          "tiny window hits floor",
+			contextWindow: 8_000,
+			windowKnown:   true,
+			configured:    64 * 1024,
+			want:          DefaultResultBudgetFloorRunes,
+		},
 		{name: "128k", contextWindow: 128_000, windowKnown: true, configured: 64 * 1024, want: 48_000},
-		{name: "200k hits ceiling", contextWindow: 200_000, windowKnown: true, configured: 64 * 1024, want: DefaultResultBudgetCeilingRunes},
+		{
+			name:          "200k hits ceiling",
+			contextWindow: 200_000,
+			windowKnown:   true,
+			configured:    64 * 1024,
+			want:          DefaultResultBudgetCeilingRunes,
+		},
 		{name: "missing window", contextWindow: 0, windowKnown: true, configured: 64 * 1024, want: 16 * 1024},
 	}
 	for _, tt := range tests {

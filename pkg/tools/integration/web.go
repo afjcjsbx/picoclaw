@@ -38,8 +38,8 @@ const (
 
 	// defaultMaxChars is a flood-guard fallback used only when the caller does
 	// not supply a preview budget (for example when large-result spilling is
-	// disabled). Normal runtime constructs the tool with
-	// tools.max_inline_result_chars, so maxChars defaults to the same threshold
+	// disabled). Normal runtime constructs the tool with the agent's effective,
+	// model-aware tool-result budget, so maxChars defaults to the same threshold
 	// as the spill layer. A per-call maxChars may only lower that budget; the
 	// full page is still persisted up to maxArtifactChars, so an explicit small
 	// preview remains recoverable from the artifact.
