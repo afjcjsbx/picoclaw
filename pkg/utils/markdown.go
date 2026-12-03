@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -25,6 +24,34 @@ var skipTags = map[string]bool{
 	"script": true, "style": true, "head": true,
 	"template": true, "button": true,
 	"nav": true, "footer": true, "header": true, "form": true, "dialog": true,
+}
+
+var contentClassTokens = map[string]bool{
+	"article": true,
+	"main":    true,
+	"content": true,
+}
+
+var noiseClassTokens = map[string]bool{
+	"menu":               true,
+	"nav":                true,
+	"footer":             true,
+	"sidebar":            true,
+	"cookie":             true,
+	"banner":             true,
+	"sponsor":            true,
+	"advert":             true,
+	"popup":              true,
+	"modal":              true,
+	"newsletter":         true,
+	"share":              true,
+	"social":             true,
+	"visually-hidden":    true,
+	"sr-only":            true,
+	"screen-reader-only": true,
+	"screen-reader-text": true,
+	"skip-link":          true,
+	"skip-button":        true,
 }
 
 func isSafeHref(href string) bool {
@@ -111,6 +138,16 @@ func cleanAnchorText(s string) string {
 	return strings.TrimSpace(s)
 }
 
+func countContentRunes(s string) int {
+	count := 0
+	for _, r := range s {
+		if !unicode.IsSpace(r) {
+			count++
+		}
+	}
+	return count
+}
+
 func isPermalinkSymbol(s string) bool {
 	switch strings.ToLower(cleanAnchorText(s)) {
 	case "", "#", "¶", "§", "🔗", "⚓", "permalink", "link":
@@ -121,112 +158,19 @@ func isPermalinkSymbol(s string) bool {
 }
 
 func hasPermalinkHint(n *html.Node) bool {
-	classWords := make(map[string]struct{})
-	for _, token := range strings.Fields(strings.ToLower(getAttr(n, "class"))) {
-		for _, part := range strings.FieldsFunc(token, func(r rune) bool {
-			return r == '-' || r == '_'
-		}) {
-			classWords[part] = struct{}{}
-		}
-	}
+	hint := strings.ToLower(getAttr(n, "class") + " " +
+		getAttr(n, "title") + " " + getAttr(n, "aria-label") + " " + getAttr(n, "rel"))
 	for _, word := range []string{
-		"anchor", "headerlink", "permalink", "hashlink", "headinglink", "headeranchor", "anchorlink",
+		"anchor", "headerlink", "permalink", "hash-link", "heading-link",
+		"header-anchor", "anchor-link", "link to this heading", "link to heading", "direct link",
 	} {
-		if _, ok := classWords[word]; ok {
-			return true
-		}
-	}
-
-	for _, attr := range []string{"title", "aria-label", "rel"} {
-		hint := strings.ToLower(normalizeAttr(getAttr(n, attr)))
-		if strings.Contains(hint, "permalink") ||
-			strings.Contains(hint, "link to this heading") ||
-			strings.Contains(hint, "link to heading") ||
-			strings.Contains(hint, "direct link") ||
-			strings.Contains(hint, "anchor link") {
+		if strings.Contains(hint, word) {
 			return true
 		}
 	}
 	return false
 }
 
-// anchorWrapsHeading reports whether the anchor is the only meaningful child
-// of its heading, which is how many documentation sites build heading
-// permalinks.
-func anchorWrapsHeading(n *html.Node) bool {
-	if n == nil || n.Parent == nil || !isHeadingNode(n.Parent) {
-		return false
-	}
-	for sib := n.Parent.FirstChild; sib != nil; sib = sib.NextSibling {
-		if sib == n {
-			continue
-		}
-		if sib.Type == html.TextNode {
-			if cleanAnchorText(sib.Data) != "" {
-				return false
-			}
-			continue
-		}
-		if sib.Type == html.ElementNode && cleanAnchorText(nodeText(sib)) != "" {
-			return false
-		}
-	}
-	return true
-}
-
-// isStandalonePermalink reports whether an anchor inside a heading is only a
-// permalink affordance (a symbol or an empty link), not heading text.
-func isStandalonePermalink(n *html.Node) bool {
-	if n == nil || n.Parent == nil || !isHeadingNode(n.Parent) || anchorWrapsHeading(n) {
-		return false
-	}
-	if isPermalinkSymbol(nodeText(n)) {
-		return true
-	}
-	return hasPermalinkHint(n)
-}
-
-type tocStats struct {
-	links         int
-	fragmentLinks int
-	text          int
-	linkText      int
-}
-
-func collectTOCStats(n *html.Node, s *tocStats) {
-	if n == nil {
-		return
-	}
-	if n.Type == html.TextNode {
-		s.text += utf8.RuneCountInString(strings.TrimSpace(n.Data))
-		return
-	}
-	if n.Type != html.ElementNode {
-		return
-	}
-	if n.Data == "script" || n.Data == "style" || n.Data == "template" {
-		return
-	}
-	if n.Data == "a" {
-		s.links++
-		if strings.HasPrefix(normalizeAttr(getAttr(n, "href")), "#") {
-			s.fragmentLinks++
-		}
-		before := s.text
-		for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
-			collectTOCStats(ch, s)
-		}
-		s.linkText += s.text - before
-		return
-	}
-	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
-		collectTOCStats(ch, s)
-	}
-}
-
-// isTOCList detects a table of contents without relying on site-specific
-// classes: it needs several links, mostly same-page fragments, and text that
-// is mostly link text rather than prose.
 func isTOCList(n *html.Node) bool {
 	if n == nil || n.Type != html.ElementNode || (n.Data != "ul" && n.Data != "ol") {
 		return false
@@ -236,18 +180,44 @@ func isTOCList(n *html.Node) bool {
 	if n.Parent != nil && n.Parent.Data == "li" {
 		return false
 	}
-	var stats tocStats
-	collectTOCStats(n, &stats)
-	if stats.links < 3 {
-		return false
+
+	var links, fragments, text, linkText int
+	var walk func(*html.Node)
+	walk = func(node *html.Node) {
+		if node == nil {
+			return
+		}
+		if node.Type == html.TextNode {
+			text += countContentRunes(node.Data)
+			return
+		}
+		if node.Type != html.ElementNode {
+			return
+		}
+		switch node.Data {
+		case "script", "style", "template":
+			return
+		case "a":
+			links++
+			if strings.HasPrefix(normalizeAttr(getAttr(node, "href")), "#") {
+				fragments++
+			}
+			before := text
+			for ch := node.FirstChild; ch != nil; ch = ch.NextSibling {
+				walk(ch)
+			}
+			linkText += text - before
+			return
+		}
+		for ch := node.FirstChild; ch != nil; ch = ch.NextSibling {
+			walk(ch)
+		}
 	}
-	if stats.fragmentLinks*100 < stats.links*80 {
-		return false
-	}
-	if stats.text == 0 || stats.linkText*100 < stats.text*50 {
-		return false
-	}
-	return true
+	walk(n)
+
+	return links >= 3 &&
+		fragments*100 >= links*80 &&
+		text > 0 && linkText*100 >= text*50
 }
 
 // headingLabelsTOC reports whether a heading exists only to label an adjacent
@@ -266,23 +236,14 @@ func headingLabelsTOC(n *html.Node) bool {
 	return false
 }
 
-func isUnlikelyNode(n *html.Node) bool {
-	if n.Type != html.ElementNode {
+func isStaticNoise(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode {
 		return false
 	}
-
-	// Hidden nodes add no readable content, but can carry duplicated
-	// navigation or modal text.
+	if skipTags[n.Data] {
+		return true
+	}
 	if hasAttr(n, "hidden") || strings.EqualFold(normalizeAttr(getAttr(n, "aria-hidden")), "true") {
-		return true
-	}
-
-	// A heading that only labels a table of contents is chrome, and a
-	// link-heavy fragment list is the table itself.
-	if isHeadingNode(n) && headingLabelsTOC(n) {
-		return true
-	}
-	if isTOCList(n) {
 		return true
 	}
 
@@ -297,58 +258,33 @@ func isUnlikelyNode(n *html.Node) bool {
 		return true
 	}
 
-	// Match whole class/id tokens. Substring matching drops legitimate content
-	// when layout classes such as "sidebar__container" or "skip_popup" contain
-	// a noise keyword.
-	classTokens := classTokens(n)
-	if hasContentClassToken(classTokens) {
+	content, noise := false, false
+	for _, token := range classTokens(n) {
+		if contentClassTokens[token] {
+			content = true
+		}
+		if noiseClassTokens[token] {
+			noise = true
+		}
+	}
+	return noise && !content
+}
+
+func isUnlikelyNode(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode {
 		return false
 	}
-	return hasNoiseClassToken(classTokens)
+	if isStaticNoise(n) {
+		return true
+	}
+	if isHeadingNode(n) && headingLabelsTOC(n) {
+		return true
+	}
+	return isTOCList(n)
 }
 
 func classTokens(n *html.Node) []string {
 	return strings.Fields(strings.ToLower(getAttr(n, "class") + " " + getAttr(n, "id")))
-}
-
-func hasContentClassToken(tokens []string) bool {
-	for _, token := range tokens {
-		switch token {
-		case "article", "main", "content":
-			return true
-		}
-	}
-	return false
-}
-
-func hasNoiseClassToken(tokens []string) bool {
-	for _, token := range tokens {
-		switch token {
-		case "menu",
-			"nav",
-			"footer",
-			"sidebar",
-			"cookie",
-			"banner",
-			"sponsor",
-			"advert",
-			"popup",
-			"modal",
-			"newsletter",
-			"share",
-			"social",
-			// Accessibility-only text (skip links, screen-reader labels) is
-			// hidden for sighted readers and only adds chrome to extraction.
-			"visually-hidden",
-			"sr-only",
-			"screen-reader-only",
-			"screen-reader-text",
-			"skip-link",
-			"skip-button":
-			return true
-		}
-	}
-	return false
 }
 
 type converter struct {
@@ -432,15 +368,9 @@ func (c *converter) walk(n *html.Node) {
 		headingAnchor := isHeadingNode(n.Parent)
 		if strings.HasPrefix(href, "#") {
 			anchorText := cleanAnchorText(nodeText(n))
-			switch {
-			case headingAnchor && anchorWrapsHeading(n):
-				// Keep the heading text and drop only the permalink wrapper below.
-			case headingAnchor && isStandalonePermalink(n):
-				return
-			case !headingAnchor && isPermalinkSymbol(anchorText) &&
-				(anchorText == "" || hasPermalinkHint(n)):
-				// Sphinx-style function signatures carry the permalink in a
-				// <dt>, not a heading.
+			wrapsHeading := headingAnchor && anchorText == cleanAnchorText(nodeText(n.Parent))
+			if !wrapsHeading && isPermalinkSymbol(anchorText) &&
+				(headingAnchor || anchorText == "" || hasPermalinkHint(n)) {
 				return
 			}
 		}
@@ -633,31 +563,32 @@ func (c *converter) walk(n *html.Node) {
 	}
 }
 
-type contentMetrics struct {
-	text       int
-	linkText   int
-	paragraphs int
-	headings   int
+type contentStats struct {
+	text     int
+	linkText int
 }
 
-type contentCandidate struct {
-	node    *html.Node
-	metrics contentMetrics
+func (s *contentStats) add(other contentStats) {
+	s.text += other.text
+	s.linkText += other.linkText
 }
 
-type contentCollector struct {
-	semantic []contentCandidate
-	generic  []contentCandidate
+type contentPick struct {
+	node  *html.Node
+	stats contentStats
+	score int
 }
 
-func countContentRunes(s string) int {
-	count := 0
-	for _, r := range s {
-		if !unicode.IsSpace(r) {
-			count++
-		}
+type contentSelection struct {
+	semantic contentPick
+	generic  contentPick
+}
+
+func (p *contentPick) consider(n *html.Node, stats contentStats) {
+	score := stats.text - 2*stats.linkText
+	if p.node == nil || score > p.score {
+		p.node, p.stats, p.score = n, stats, score
 	}
-	return count
 }
 
 func isSemanticContentRoot(n *html.Node) bool {
@@ -686,102 +617,48 @@ func isGenericContentRoot(n *html.Node) bool {
 	}
 }
 
-// isMetricNoise mirrors the static noise filters without the structural TOC
-// checks, so measuring a subtree never triggers another full subtree scan.
-func isMetricNoise(n *html.Node) bool {
-	if n == nil || n.Type != html.ElementNode {
-		return false
-	}
-	if skipTags[n.Data] {
-		return true
-	}
-	if hasAttr(n, "hidden") || strings.EqualFold(normalizeAttr(getAttr(n, "aria-hidden")), "true") {
-		return true
-	}
-	if n.Data == "main" || n.Data == "article" {
-		return false
-	}
-	switch strings.ToLower(normalizeAttr(getAttr(n, "role"))) {
-	case "main", "article":
-		return false
-	case "navigation", "banner", "contentinfo", "complementary", "search", "dialog", "menu", "menubar":
-		return true
-	}
-	tokens := classTokens(n)
-	if hasContentClassToken(tokens) {
-		return false
-	}
-	return hasNoiseClassToken(tokens)
-}
-
-func (m *contentMetrics) add(other contentMetrics) {
-	m.text += other.text
-	m.linkText += other.linkText
-	m.paragraphs += other.paragraphs
-	m.headings += other.headings
-}
-
-func measureContent(n *html.Node, col *contentCollector) contentMetrics {
+func measureContent(n *html.Node, sel *contentSelection) contentStats {
 	if n == nil {
-		return contentMetrics{}
+		return contentStats{}
 	}
 	if n.Type == html.TextNode {
-		return contentMetrics{text: countContentRunes(n.Data)}
+		return contentStats{text: countContentRunes(n.Data)}
 	}
 	if n.Type != html.ElementNode {
-		var m contentMetrics
+		var s contentStats
 		for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
-			m.add(measureContent(ch, col))
+			s.add(measureContent(ch, sel))
 		}
-		return m
+		return s
 	}
-	if isMetricNoise(n) {
-		return contentMetrics{}
+	if isStaticNoise(n) {
+		return contentStats{}
 	}
 
-	var m contentMetrics
+	var s contentStats
 	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
-		m.add(measureContent(ch, col))
+		s.add(measureContent(ch, sel))
 	}
-	switch n.Data {
-	case "a":
-		m.linkText = m.text
-	case "p":
-		if m.text > 0 {
-			m.paragraphs++
-		}
-	case "h1", "h2", "h3", "h4", "h5", "h6":
-		if m.text > 0 {
-			m.headings++
-		}
+	if n.Data == "a" {
+		s.linkText = s.text
 	}
 
-	if col != nil {
+	if sel != nil {
 		switch {
 		case isSemanticContentRoot(n):
-			col.semantic = append(col.semantic, contentCandidate{node: n, metrics: m})
-		case isGenericContentRoot(n) && m.text >= 200:
-			col.generic = append(col.generic, contentCandidate{node: n, metrics: m})
+			sel.semantic.consider(n, s)
+		case isGenericContentRoot(n) && s.text >= 200:
+			sel.generic.consider(n, s)
 		}
 	}
-	return m
+	return s
 }
 
-func linkDensity(m contentMetrics) float64 {
-	if m.text == 0 {
+func linkDensity(s contentStats) int {
+	if s.text == 0 {
 		return 0
 	}
-	return float64(m.linkText) / float64(m.text)
-}
-
-// contentScore prefers prose over link-heavy chrome while still rewarding
-// structural prose signals (paragraphs and headings).
-func contentScore(m contentMetrics) float64 {
-	prose := m.text - m.linkText
-	if prose < 0 {
-		prose = 0
-	}
-	return float64(prose) + 25*float64(m.paragraphs) + 10*float64(m.headings) - 50*linkDensity(m)
+	return s.linkText * 100 / s.text
 }
 
 func findBody(n *html.Node) *html.Node {
@@ -804,7 +681,7 @@ func findFirstContentH1(n *html.Node) *html.Node {
 		return nil
 	}
 	if n.Type == html.ElementNode {
-		if isMetricNoise(n) {
+		if isStaticNoise(n) {
 			return nil
 		}
 		if n.Data == "h1" {
@@ -819,40 +696,19 @@ func findFirstContentH1(n *html.Node) *html.Node {
 	return nil
 }
 
-func headingAncestors(h1 *html.Node) map[*html.Node]struct{} {
-	if h1 == nil {
-		return nil
+func containsNode(root, target *html.Node) bool {
+	if root == nil {
+		return false
 	}
-	ancestors := make(map[*html.Node]struct{})
-	for n := h1.Parent; n != nil; n = n.Parent {
-		ancestors[n] = struct{}{}
+	if root == target {
+		return true
 	}
-	return ancestors
-}
-
-func bestSemanticCandidate(
-	candidates []contentCandidate,
-	h1Ancestors map[*html.Node]struct{},
-) (*contentCandidate, bool) {
-	var best *contentCandidate
-	bestScore := 0.0
-	for i := range candidates {
-		c := &candidates[i]
-		if c.metrics.text == 0 {
-			continue
-		}
-		if h1Ancestors != nil {
-			if _, ok := h1Ancestors[c.node]; !ok {
-				continue
-			}
-		}
-		score := contentScore(c.metrics)
-		if best == nil || score > bestScore {
-			best = c
-			bestScore = score
+	for ch := root.FirstChild; ch != nil; ch = ch.NextSibling {
+		if containsNode(ch, target) {
+			return true
 		}
 	}
-	return best, best != nil
+	return false
 }
 
 func selectContentRoot(doc *html.Node) *html.Node {
@@ -861,55 +717,34 @@ func selectContentRoot(doc *html.Node) *html.Node {
 		return doc
 	}
 
-	col := &contentCollector{}
-	total := measureContent(body, col)
+	// Keep the first content h1 inside the chosen root. This prevents trimming
+	// a title that lives in a sibling wrapper just outside the content div.
+	h1 := findFirstContentH1(body)
+	sel := &contentSelection{}
+	total := measureContent(body, sel)
 	if total.text == 0 {
 		return body
 	}
 
-	// Keep the first content h1 inside the chosen root. This prevents trimming
-	// a title that lives in a sibling wrapper just outside the content div.
-	h1 := findFirstContentH1(body)
-	h1Ancestors := headingAncestors(h1)
-	if best, ok := bestSemanticCandidate(col.semantic, h1Ancestors); ok {
-		// Trust a semantic root unless it is a tiny widget next to the real
-		// article content.
-		if best.metrics.text >= 200 || best.metrics.text*100 >= total.text*20 {
-			return best.node
-		}
+	// Trust a semantic root unless it is a tiny widget next to the real
+	// article content, or it would drop the page title.
+	if c := sel.semantic; c.node != nil &&
+		(c.stats.text >= 200 || c.stats.text*100 >= total.text*20) &&
+		(h1 == nil || containsNode(c.node, h1)) {
+		return c.node
 	}
 
 	// A generic root should carry most of the page and be less link-heavy than
 	// the whole body, otherwise the body plus the noise filters is safer.
-	minGenericText := total.text * 60 / 100
-	if minGenericText < 200 {
-		minGenericText = 200
+	minText := total.text * 60 / 100
+	if minText < 200 {
+		minText = 200
 	}
-	bodyDensity := linkDensity(total)
-
-	var best *contentCandidate
-	bestScore := 0.0
-	for i := range col.generic {
-		c := &col.generic[i]
-		if c.metrics.text < minGenericText {
-			continue
-		}
-		if h1Ancestors != nil {
-			if _, ok := h1Ancestors[c.node]; !ok {
-				continue
-			}
-		}
-		if linkDensity(c.metrics) > bodyDensity {
-			continue
-		}
-		score := contentScore(c.metrics)
-		if best == nil || score > bestScore {
-			best = c
-			bestScore = score
-		}
-	}
-	if best != nil {
-		return best.node
+	if c := sel.generic; c.node != nil &&
+		c.stats.text >= minText &&
+		linkDensity(c.stats) <= linkDensity(total) &&
+		(h1 == nil || containsNode(c.node, h1)) {
+		return c.node
 	}
 	return body
 }
