@@ -71,6 +71,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			} else {
 				p.invalidateUsageAnchor(ts)
 			}
+			forgetSeenReads(ts.agent, ts.sessionKey)
 			ts.refreshRestorePointFromSession(ts.agent)
 			if resp, err := p.ContextManager.Assemble(ctx, &AssembleRequest{
 				SessionKey: ts.sessionKey,
@@ -173,13 +174,14 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	exec.currentTurnStart = currentTurnStart
 	exec.activeCandidates = activeCandidates
 	exec.activeModel = activeModel
-	exec.activeModelConfig = resolveActiveModelConfig(
+	modelCfg := resolveActiveModelConfig(
 		p.Cfg,
 		ts.agent.Workspace,
 		activeCandidates,
 		activeModel,
 		p.Cfg.Agents.Defaults.Provider,
 	)
+	exec.setActiveModelConfig(modelCfg, p.Cfg, ts.agent)
 	exec.llmModelName = activeModelName
 	exec.activeProvider = activeProvider
 	exec.usedLight = usedLight

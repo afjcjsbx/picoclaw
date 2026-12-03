@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -16,6 +17,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // TestFilesystemTool_ReadFile_Success verifies successful file reading
@@ -1410,34 +1413,60 @@ func TestReadFileLinesTool_TruncationHintReportsRawOffset(t *testing.T) {
 	}
 }
 
-func TestReadFileLinesTool_SetMaxInlineResultCharsIsNoOp(t *testing.T) {
+func TestReadFileLinesTool_SetMaxInlineResultCharsCapsPage(t *testing.T) {
 	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "long_line.txt")
-	if err := os.WriteFile(testFile, []byte(strings.Repeat("z", 100)+"\n"), 0o644); err != nil {
+	testFile := filepath.Join(tmpDir, "many_lines.txt")
+	var content strings.Builder
+	for i := 0; i < 1000; i++ {
+		content.WriteString("line ")
+		content.WriteString(strconv.Itoa(i))
+		content.WriteString(" abcdefghijklmnopqrstuvwxyz\n")
+	}
+	if err := os.WriteFile(testFile, []byte(content.String()), 0o644); err != nil {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
 	tool := NewReadFileLinesTool(
 		tmpDir, false, MaxReadFileSize,
-		DefaultReadFileMaxLines, 20,
+		DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
 	)
-	control := tool.Execute(context.Background(), map[string]any{"path": testFile})
-	if control.IsError {
-		t.Fatalf("Execute() error = %s", control.ForLLM)
-	}
+	tool.SetMaxInlineResultChars(4096)
 
-	// SetMaxInlineResultChars is kept for API compatibility and must not change
-	// the hint or the rendered content.
-	tool.SetMaxInlineResultChars(16384)
 	result := tool.Execute(context.Background(), map[string]any{"path": testFile})
 	if result.IsError {
 		t.Fatalf("Execute() error = %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, strings.Repeat("z", 20)+lineTruncationMarker) {
-		t.Fatalf("expected line truncated by maxLineLength, got: %s", result.ForLLM)
+	if got := utf8.RuneCountInString(result.ForLLM); got > 4096 {
+		t.Fatalf("read_file page = %d runes, want <= 4096", got)
 	}
-	if result.ForLLM != control.ForLLM {
-		t.Fatalf("SetMaxInlineResultChars changed the result:\ncontrol: %s\nresult:  %s", control.ForLLM, result.ForLLM)
+	if !strings.Contains(result.ForLLM, "continue with start_line=") &&
+		!strings.Contains(result.ForLLM, "call read_file with offset=") {
+		t.Fatalf("expected a continuation hint, got: %s", result.ForLLM)
+	}
+}
+
+func TestReadFileLinesTool_ContextBudgetCapsPage(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "context_budget.txt")
+	var content strings.Builder
+	for i := 0; i < 1000; i++ {
+		fmt.Fprintf(&content, "line %d abcdefghijklmnopqrstuvwxyz\n", i)
+	}
+	if err := os.WriteFile(testFile, []byte(content.String()), 0o644); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+
+	tool := NewReadFileLinesTool(
+		tmpDir, false, MaxReadFileSize,
+		DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+	)
+	ctx := toolshared.WithToolResultBudget(context.Background(), 4096)
+	result := tool.Execute(ctx, map[string]any{"path": testFile})
+	if result.IsError {
+		t.Fatalf("Execute() error = %s", result.ForLLM)
+	}
+	if got := utf8.RuneCountInString(result.ForLLM); got > 4096 {
+		t.Fatalf("context-budgeted read_file page = %d runes, want <= 4096", got)
 	}
 }
 
@@ -2289,5 +2318,137 @@ func TestReadFileAutoTool_RejectsMixedPaginationArgs(t *testing.T) {
 	}
 	if !strings.Contains(result.ForLLM, "not both") {
 		t.Fatalf("expected mixed-args guidance, got: %s", result.ForLLM)
+	}
+}
+
+func TestReadFileTools_PageFollowsTheActiveBudgetUpAndDown(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "big.txt")
+	var content strings.Builder
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&content, "line %d abcdefghijklmnopqrstuvwxyz\n", i)
+	}
+	if err := os.WriteFile(testFile, []byte(content.String()), 0o644); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+
+	tools := map[string]interface {
+		Execute(ctx context.Context, args map[string]any) *ToolResult
+		SetMaxInlineResultChars(limit int)
+	}{
+		"bytes": NewReadFileTool(tmpDir, false, MaxReadFileSize),
+		"lines": NewReadFileLinesTool(
+			tmpDir, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+		),
+	}
+	for name, tool := range tools {
+		t.Run(name, func(t *testing.T) {
+			// Built for a small primary model: 4 KiB pages without a turn budget.
+			tool.SetMaxInlineResultChars(4096)
+			args := map[string]any{"path": testFile}
+
+			static := utf8.RuneCountInString(tool.Execute(context.Background(), args).ForLLM)
+			if static > 4096 {
+				t.Fatalf("page without a turn budget = %d runes, want <= 4096", static)
+			}
+
+			// A turn served by a larger model must not stay on the primary's page.
+			larger := tool.Execute(
+				toolshared.WithToolResultBudget(context.Background(), 48*1024), args,
+			)
+			if got := utf8.RuneCountInString(larger.ForLLM); got <= 4096 || got > 48*1024 {
+				t.Fatalf("page under a 48 KiB turn budget = %d runes, want in (4096, 49152]", got)
+			}
+
+			smaller := tool.Execute(
+				toolshared.WithToolResultBudget(context.Background(), 2048), args,
+			)
+			if got := utf8.RuneCountInString(smaller.ForLLM); got > 2048 {
+				t.Fatalf("page under a 2 KiB turn budget = %d runes, want <= 2048", got)
+			}
+		})
+	}
+}
+
+func TestClampReadPageBudgetKeepsSmallBudgetsUsable(t *testing.T) {
+	tests := []struct {
+		inline  int
+		maxSize int64
+		want    int64
+	}{
+		{inline: 0, maxSize: 65536, want: 65536},   // no budget: the tool's own bound
+		{inline: 4096, maxSize: 65536, want: 3584}, // full 512-byte header reserve
+		{inline: 1000, maxSize: 65536, want: 750},  // reserve shrinks to a quarter
+		{inline: 400, maxSize: 65536, want: 300},
+		{inline: 3, maxSize: 65536, want: 3},
+		{inline: 1, maxSize: 65536, want: 1},
+		{inline: 100000, maxSize: 4096, want: 4096}, // never above max_read_file_size
+	}
+	for _, tt := range tests {
+		if got := clampReadPageBudget(tt.maxSize, tt.inline); got != tt.want {
+			t.Errorf("clampReadPageBudget(%d, %d) = %d, want %d", tt.maxSize, tt.inline, got, tt.want)
+		}
+	}
+}
+
+func TestReadFileToolsAdvertiseByteRangeSupport(t *testing.T) {
+	// The spill guidance names offset/length only for a read_file that takes
+	// them; the line-only mode rejects both.
+	if _, ok := any(&ReadFileTool{}).(toolshared.ByteRangeReader); !ok {
+		t.Error("the bytes tool reads byte ranges")
+	}
+	if _, ok := any(&ReadFileAutoTool{}).(toolshared.ByteRangeReader); !ok {
+		t.Error("the auto tool reads byte ranges")
+	}
+	if _, ok := any(&ReadFileLinesTool{}).(toolshared.ByteRangeReader); ok {
+		t.Error("the line tool rejects offset and length")
+	}
+}
+
+// The read tools mark their own pages: the generic spill pins on that mark, not
+// on the tool name, and the aggregate budget skips pages of spill artifacts.
+func TestReadFileTools_MarkSelfPagedPages(t *testing.T) {
+	workspace := t.TempDir()
+	artifact := filepath.Join(workspace, ".artifacts", "tool", "exec_1.txt")
+	if err := os.MkdirAll(filepath.Dir(artifact), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(workspace, "notes.txt")
+	for _, path := range []string{artifact, notes} {
+		if err := os.WriteFile(path, []byte("line one\nline two\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tools := map[string]interface {
+		Execute(ctx context.Context, args map[string]any) *ToolResult
+	}{
+		"bytes": NewReadFileTool(workspace, false, MaxReadFileSize),
+		"lines": NewReadFileLinesTool(
+			workspace, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+		),
+		"auto": NewReadFileAutoTool(
+			workspace, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+		),
+	}
+	for name, tool := range tools {
+		t.Run(name, func(t *testing.T) {
+			page := tool.Execute(context.Background(), map[string]any{"path": notes})
+			if page.IsError || !page.SelfPaged || page.PagesArtifact {
+				t.Fatalf("regular page: error=%v selfPaged=%v pagesArtifact=%v, want a self-paged non-artifact page",
+					page.IsError, page.SelfPaged, page.PagesArtifact)
+			}
+			page = tool.Execute(context.Background(), map[string]any{"path": artifact})
+			if page.IsError || !page.SelfPaged || !page.PagesArtifact {
+				t.Fatalf("artifact page: error=%v selfPaged=%v pagesArtifact=%v, want a self-paged artifact page",
+					page.IsError, page.SelfPaged, page.PagesArtifact)
+			}
+			missing := map[string]any{"path": filepath.Join(workspace, "missing.txt")}
+			failed := tool.Execute(context.Background(), missing)
+			if !failed.IsError || failed.SelfPaged {
+				t.Fatalf("error result: error=%v selfPaged=%v, want an unmarked error",
+					failed.IsError, failed.SelfPaged)
+			}
+		})
 	}
 }

@@ -5,8 +5,10 @@ package agent
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/constants"
@@ -14,6 +16,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -312,6 +315,7 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		ts.sessionKey,
 		ts.opts.Dispatch.SessionScope,
 	)
+	pc.execCtx = toolshared.WithToolResultBudget(pc.execCtx, b.exec.toolResultBudgetRunes)
 	if ts.parentTurnState != nil || ts.joinSubTurns {
 		// SubTurns and CLI root turns join their async children before
 		// finishing; other root turns keep the fire-and-forget follow-up.
@@ -489,10 +493,118 @@ func (b *toolBatch) runParallel(indexes []int, maxParallel int) toolStep {
 	return b.conclude(pcs)
 }
 
+// turnBudgetSpillMinRunes is the smallest result worth forcing into a preview.
+// Below it the preview and its warning would save little or nothing.
+const turnBudgetSpillMinRunes = 6 * 1024
+
+// turnToolSize adds up size(content) over the tool messages the turn still
+// carries: those from the start of the current turn, this batch included. It is
+// measured from the live messages rather than summed as results arrive, so
+// compaction, pruning and eviction that shrink or drop old results also free
+// budget, and a switch to another model never inherits a stale total.
+//
+// A byte count is an upper bound of the rune count and costs O(1) per message,
+// so callers compare byte totals with the budget first and only pay for exact
+// rune counts when the budget could actually be crossed.
+func (b *toolBatch) turnToolSize(size func(string) int) int {
+	total := 0
+	for _, m := range currentTurnMessages(b.messages, b.exec.currentTurnStart) {
+		if m.Role == "tool" {
+			total += size(m.Content)
+		}
+	}
+	return total
+}
+
+func byteLen(s string) int { return len(s) }
+
+// enforceTurnBudget spills the largest results of the batch first until the
+// turn's aggregate inline size fits the model-aware tool-output budget. It runs
+// before the messages are appended so the persisted rows and the prompt see the
+// same bounded content. Results already reduced by the per-result cap are left
+// alone; they are cheap and still count toward the total.
+func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
+	budget := b.exec.toolTurnBudgetRunes
+	if budget <= 0 {
+		return
+	}
+	batch := make([]*preparedCall, 0, len(pcs))
+	upperBound := b.turnToolSize(byteLen)
+	for _, pc := range pcs {
+		if pc.kind != preparedRun || pc.result == nil || pc.result.ResponseHandled {
+			continue
+		}
+		batch = append(batch, pc)
+		upperBound += len(pc.result.ContentForLLM())
+	}
+	if upperBound <= budget {
+		// Runes never outnumber bytes: the turn fits without counting either.
+		return
+	}
+
+	total := b.turnToolSize(utf8.RuneCountInString)
+	type candidate struct {
+		pc   *preparedCall
+		size int
+	}
+	candidates := make([]candidate, 0, len(batch))
+	for _, pc := range batch {
+		size := utf8.RuneCountInString(pc.result.ContentForLLM())
+		total += size
+		if size > turnBudgetSpillMinRunes && !pc.result.LargeResultSpilled && !pc.result.PagesArtifact {
+			candidates = append(candidates, candidate{pc: pc, size: size})
+		}
+	}
+	if total <= budget {
+		return
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].size > candidates[j].size
+	})
+	for _, c := range candidates {
+		if total <= budget {
+			return
+		}
+		if !b.ts.agent.Tools.SpillLargeResultForcedWithLimit(
+			c.pc.result, c.pc.name, b.exec.toolResultBudgetRunes,
+		) {
+			continue
+		}
+		newSize := utf8.RuneCountInString(c.pc.result.ContentForLLM())
+		if newSize < c.size {
+			total -= c.size - newSize
+		}
+	}
+}
+
+// spillForTurnBudgetIfNeeded covers a result that a hook replaced after the
+// batch check (or a sequential batch that just crossed the aggregate budget).
+func (b *toolBatch) spillForTurnBudgetIfNeeded(result *tools.ToolResult, toolName string) {
+	budget := b.exec.toolTurnBudgetRunes
+	if budget <= 0 || result == nil || result.ResponseHandled || result.LargeResultSpilled ||
+		result.PagesArtifact {
+		return
+	}
+	content := result.ContentForLLM()
+	// Runes never outnumber bytes, so a result under the spill minimum, or one
+	// that keeps the turn in budget even counted in bytes, needs no rune count.
+	if len(content) <= turnBudgetSpillMinRunes || b.turnToolSize(byteLen)+len(content) <= budget {
+		return
+	}
+	size := utf8.RuneCountInString(content)
+	if size <= turnBudgetSpillMinRunes || b.turnToolSize(utf8.RuneCountInString)+size <= budget {
+		return
+	}
+	b.ts.agent.Tools.SpillLargeResultForcedWithLimit(
+		result, toolName, b.exec.toolResultBudgetRunes,
+	)
+}
+
 // conclude finishes already-run calls in order, then applies the checkpoint
 // once for the last of them: a parallel segment is atomic, its results exist
 // and every tool call needs its tool message.
 func (b *toolBatch) conclude(pcs []*preparedCall) toolStep {
+	b.enforceTurnBudget(pcs)
 	critical := false
 	checkpoint := false
 	for n, pc := range pcs {
@@ -695,7 +807,8 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 
 	// A hook-respond result bypasses tool execution, so apply the
 	// large-result spill here too (no-op for already-bounded results).
-	ts.agent.Tools.SpillLargeResult(hookResult, toolName)
+	ts.agent.Tools.SpillLargeResultWithLimit(hookResult, toolName, b.exec.toolResultBudgetRunes)
+	b.spillForTurnBudgetIfNeeded(hookResult, toolName)
 
 	contentForLLM := hookResult.ContentForLLM()
 	if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
@@ -793,7 +906,8 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	// Re-apply the large-result spill: the registry already spilled the
 	// original result, but an AfterTool hook may have replaced it with a
 	// fresh oversized payload. Spilling here keeps every code path bounded.
-	ts.agent.Tools.SpillLargeResult(toolResult, toolName)
+	ts.agent.Tools.SpillLargeResultWithLimit(toolResult, toolName, b.exec.toolResultBudgetRunes)
+	b.spillForTurnBudgetIfNeeded(toolResult, toolName)
 
 	if len(toolResult.Media) > 0 && toolResult.ResponseHandled {
 		outboundMedia := b.outboundMediaMessage(toolResult.Media)

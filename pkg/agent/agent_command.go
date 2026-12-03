@@ -575,6 +575,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 				return err
 			}
 			al.clearUsageAnchor(agent.ID, opts.Dispatch.SessionKey)
+			forgetSeenReads(agent, opts.Dispatch.SessionKey)
 			if tool, ok := agent.Tools.Get("todo"); ok {
 				if todo, ok := tool.(*tools.TodoTool); ok {
 					todo.ClearSession(agent.ID, opts.Dispatch.SessionKey)
@@ -630,6 +631,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 			if err == nil {
 				al.invalidateUsageAnchor(agent.ID, opts.Dispatch.SessionKey)
 			}
+			forgetSeenReads(agent, opts.Dispatch.SessionKey)
 			after, _ := al.currentContextUsage(agent, opts.Dispatch.SessionKey)
 			if after != nil {
 				outcome.TokensAfter = after.HistoryTokens

@@ -43,7 +43,7 @@ const (
 	// cut by max_line_length or the output budget. It stays below the default
 	// max_inline_result_chars budget, so the follow-up read does not spill to
 	// an artifact that would hide the middle of the line.
-	lineContinuationPageSize = 8 * 1024
+	lineContinuationPageSize = toolshared.DefaultReadPageBytes
 )
 
 func ValidatePathWithAllowPaths(
@@ -329,15 +329,21 @@ func isWithinWorkspace(candidate, workspace string) bool {
 type ReadFileTool struct {
 	fs        fileSystem
 	workspace string
-	maxSize   int64
+	maxSize   int64 // max_read_file_size: the hard bound, never lowered by the inline budget
+	// inlineLimit is the static inline budget used when the call carries none;
+	// the agent's per-turn budget (from ctx) replaces it, up or down.
+	inlineLimit int
+	dedup       *readDedup
 }
 
 type ReadFileLinesTool struct {
 	fs            fileSystem
 	workspace     string
-	maxSize       int64
+	maxSize       int64 // max_read_file_size: the hard bound, never lowered by the inline budget
+	inlineLimit   int   // static inline budget used when the call carries none
 	maxLines      int
 	maxLineLength int
+	dedup         *readDedup
 }
 
 // ReadFileAutoTool is the default read_file implementation: it returns
@@ -369,6 +375,7 @@ func NewReadFileTool(
 		fs:        buildFs(workspace, restrict, patterns),
 		workspace: workspace,
 		maxSize:   maxSize,
+		dedup:     newReadDedup(),
 	}
 }
 
@@ -402,6 +409,7 @@ func NewReadFileLinesTool(
 		maxSize:       maxSize,
 		maxLines:      maxLines,
 		maxLineLength: maxLineLength,
+		dedup:         newReadDedup(),
 	}
 }
 
@@ -420,11 +428,57 @@ func NewReadFileAutoTool(
 	}
 }
 
-// SetMaxInlineResultChars is retained for API compatibility. The truncation
-// hint now uses a fixed page size capped by the read budget.
-func (t *ReadFileLinesTool) SetMaxInlineResultChars(_ int) {}
+// SetMaxInlineResultChars sets the inline budget that caps one read page when
+// the call carries no per-turn budget of its own. read_file is not spilled by
+// the generic large-result layer: reading a spill artifact with read_file must
+// never create another artifact. The tool's own max_read_file_size stays the
+// hard upper bound and is never lowered, so a turn served by a larger model
+// than the one the tool was built for gets larger pages again.
+func (t *ReadFileTool) SetMaxInlineResultChars(limit int) {
+	t.inlineLimit = limit
+}
 
-func (t *ReadFileAutoTool) SetMaxInlineResultChars(_ int) {}
+func (t *ReadFileLinesTool) SetMaxInlineResultChars(limit int) {
+	t.inlineLimit = limit
+}
+
+func (t *ReadFileAutoTool) SetMaxInlineResultChars(limit int) {
+	t.bytes.SetMaxInlineResultChars(limit)
+	t.lines.SetMaxInlineResultChars(limit)
+}
+
+// ReadsByteRange marks the tools that read a byte range (offset/length). The
+// line-only tool rejects those arguments, and the auto tool switches to raw bytes.
+func (t *ReadFileTool) ReadsByteRange() {}
+
+func (t *ReadFileAutoTool) ReadsByteRange() {}
+
+// ForgetReads drops the remembered reads of one session. The agent calls it
+// when the session's context was compacted, evicted or cleared, because an
+// earlier read result may no longer be visible to the model and a repeated read
+// must then return the content again instead of an "unchanged" stub.
+func (t *ReadFileTool) ForgetReads(sessionKey string) { t.dedup.forget(sessionKey) }
+
+func (t *ReadFileLinesTool) ForgetReads(sessionKey string) { t.dedup.forget(sessionKey) }
+
+func (t *ReadFileAutoTool) ForgetReads(sessionKey string) {
+	t.bytes.ForgetReads(sessionKey)
+	t.lines.ForgetReads(sessionKey)
+}
+
+// readPageBudget is the page size for one call: the agent's per-turn inline
+// budget when ctx carries one, else the static limit, within maxSize.
+func readPageBudget(ctx context.Context, maxSize int64, staticLimit int) int64 {
+	limit := staticLimit
+	if fromCtx, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
+		limit = fromCtx
+	}
+	return clampReadPageBudget(maxSize, limit)
+}
+
+func clampReadPageBudget(maxSize int64, inlineRunes int) int64 {
+	return toolshared.ReadPageBytes(inlineRunes, maxSize)
+}
 
 func (t *ReadFileTool) Name() string {
 	return "read_file"
@@ -466,7 +520,7 @@ func (t *ReadFileTool) Parameters() map[string]any {
 			"length": map[string]any{
 				"type":        "integer",
 				"description": "Maximum number of bytes to read.",
-				"default":     t.maxSize,
+				"default":     clampReadPageBudget(t.maxSize, t.inlineLimit),
 			},
 		},
 		"required": []string{"path"},
@@ -520,14 +574,20 @@ func (t *ReadFileAutoTool) Parameters() map[string]any {
 			"length": map[string]any{
 				"type":        "integer",
 				"description": "Binary files or raw reads: maximum number of bytes to read. Omit to use the default read size.",
-				"default":     t.bytes.maxSize,
+				"default":     clampReadPageBudget(t.bytes.maxSize, t.bytes.inlineLimit),
 			},
 		},
 		"required": []string{"path"},
 	}
 }
 
+// Execute reads one page and marks it as self-paged: the page is bounded by the
+// tool's own budget, so the generic large-result spill must not touch it.
 func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	return markSelfPaged(t.readPage(ctx, args), args)
+}
+
+func (t *ReadFileTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
 	path, ok := args["path"].(string)
 	if !ok {
 		return ErrorResult("path is required")
@@ -550,8 +610,9 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	if length <= 0 {
 		return ErrorResult("length must be > 0")
 	}
-	if length > t.maxSize {
-		length = t.maxSize
+	maxSize := readPageBudget(ctx, t.maxSize, t.inlineLimit)
+	if length > maxSize {
+		length = maxSize
 	}
 
 	file, err := t.fs.Open(path)
@@ -562,8 +623,14 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 
 	// measure total size
 	totalSize := int64(-1) // -1 means unknown
+	var fileInfo fs.FileInfo
 	if info, statErr := file.Stat(); statErr == nil {
 		totalSize = info.Size()
+		fileInfo = info
+	}
+	dedupKey := newReadDedupKey(ctx, "bytes", filepath.Clean(path), offset, length, maxSize, fileInfo)
+	if status, hits := t.dedup.lookup(dedupKey); status != readDedupNone {
+		return readDedupResult(status, hits, path)
 	}
 
 	// sniff the first 512 bytes to detect binary content before loading
@@ -624,6 +691,7 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	data := probe[:min(int64(n), length)]
 
 	if len(data) == 0 {
+		t.dedup.record(dedupKey)
 		if totalSize == 0 || (totalSize < 0 && offset == 0) {
 			return NewToolResult("[file is empty (0 bytes); do not retry]")
 		}
@@ -671,10 +739,15 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	// Scrub credential-looking values found in the file before the content
 	// reaches the model. The header above is built from the raw byte counts,
 	// so the reported range and the pagination offsets stay valid.
+	t.dedup.record(dedupKey)
 	return NewToolResult(header + "\n\n" + redactSecrets(string(data)))
 }
 
 func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	return markSelfPaged(t.readPage(ctx, args), args)
+}
+
+func (t *ReadFileLinesTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
 	path, ok := args["path"].(string)
 	if !ok {
 		return ErrorResult("path is required")
@@ -710,6 +783,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	if limit > int64(t.maxLines) {
 		limit = int64(t.maxLines)
 	}
+	maxSize := readPageBudget(ctx, t.maxSize, t.inlineLimit)
 
 	file, err := t.fs.Open(path)
 	if err != nil {
@@ -718,11 +792,17 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	defer file.Close()
 
 	totalSize := int64(-1)
+	var fileInfo fs.FileInfo
 	if info, statErr := file.Stat(); statErr == nil {
 		if info.IsDir() {
 			return ErrorResult(fmt.Sprintf("failed to open file: path is a directory: %s", path))
 		}
 		totalSize = info.Size()
+		fileInfo = info
+	}
+	dedupKey := newReadDedupKey(ctx, "lines", filepath.Clean(path), startLine, limit, maxSize, fileInfo)
+	if status, hits := t.dedup.lookup(dedupKey); status != readDedupNone {
+		return readDedupResult(status, hits, path)
 	}
 
 	sample := make([]byte, 512)
@@ -739,7 +819,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 
 	var content strings.Builder
 	if totalSize > 0 {
-		content.Grow(int(min(totalSize, t.maxSize, int64(lineOutputPreallocLimit))))
+		content.Grow(int(min(totalSize, maxSize, int64(lineOutputPreallocLimit))))
 	}
 	lineIndex := int64(1)
 	var linesRead int64
@@ -774,7 +854,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	// Read at most enough bytes to apply maxLineLength without buffering a
 	// whole oversized line, and never more than the output budget plus the
 	// probe byte needed to detect that the line continues.
-	readCap := t.maxSize + 1
+	readCap := maxSize + 1
 	if lineCap := int64(t.maxLineLength)*int64(utf8.UTFMax) + 1; lineCap < readCap {
 		readCap = lineCap
 	}
@@ -785,7 +865,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 		prefix = append(prefix, '|')
 
 		lineStartOffset := firstLineByteOffset + fileBytesRead
-		remaining := t.maxSize - outputBytesRead - int64(len(prefix))
+		remaining := maxSize - outputBytesRead - int64(len(prefix))
 		if remaining <= 0 {
 			// No room for even one content byte. Point raw byte mode at the
 			// current line instead of emitting a bare line-number prefix.
@@ -847,7 +927,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 		if isEOF {
 			reachedEOF = true
 		}
-		if budgetCutLine > 0 || outputBytesRead >= t.maxSize {
+		if budgetCutLine > 0 || outputBytesRead >= maxSize {
 			break
 		}
 	}
@@ -863,6 +943,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	}
 
 	if linesRead == 0 && content.Len() == 0 && budgetCutLine == 0 {
+		t.dedup.record(dedupKey)
 		if totalSize == 0 || (totalSize < 0 && startLine == 1) {
 			return NewToolResult("[file is empty (0 bytes); do not retry]")
 		}
@@ -878,8 +959,8 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	)
 
 	pageSize := int64(lineContinuationPageSize)
-	if pageSize > t.maxSize {
-		pageSize = t.maxSize
+	if pageSize > maxSize {
+		pageSize = maxSize
 	}
 	if pageSize < 1 {
 		pageSize = 1
@@ -892,7 +973,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 		header += fmt.Sprintf(
 			"\n[... line %d was cut at the %d-byte budget; call read_file with offset=%d and length=%d to continue it.]",
 			budgetCutLine,
-			t.maxSize,
+			maxSize,
 			budgetCutOffset,
 			pageSize,
 		)
@@ -932,6 +1013,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 			"tool":                   t.Name(),
 		})
 
+	t.dedup.record(dedupKey)
 	return NewToolResult(header + "\n\n" + content.String())
 }
 
@@ -986,6 +1068,18 @@ func (t *ReadFileAutoTool) isBinary(path string) (bool, *ToolResult) {
 		return false, ErrorResult(fmt.Sprintf("failed to read file: %v", readErr))
 	}
 	return isBinaryReadFileData(sample[:n]), nil
+}
+
+// markSelfPaged flags a successful read page as bounded by the tool itself, and
+// records whether it read a spill artifact.
+func markSelfPaged(result *ToolResult, args map[string]any) *ToolResult {
+	if result == nil || result.IsError {
+		return result
+	}
+	result.SelfPaged = true
+	path, _ := args["path"].(string)
+	result.PagesArtifact = path != "" && toolshared.IsArtifactPath(path)
+	return result
 }
 
 func hasReadFileArg(args map[string]any, names ...string) bool {

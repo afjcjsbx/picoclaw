@@ -39,8 +39,7 @@ func newBoundedOutput(maxChars int, spillDir string) *boundedOutput {
 	if maxChars <= 0 {
 		maxChars = 1
 	}
-	headRunes := int(float64(maxChars) * toolshared.HeadTailHeadRatio)
-	tailRunes := maxChars - headRunes
+	headRunes, tailRunes := toolshared.HeadTailBudgets(maxChars)
 	return &boundedOutput{
 		maxRunes:       maxChars,
 		headRunes:      headRunes,

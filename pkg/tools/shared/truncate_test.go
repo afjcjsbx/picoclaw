@@ -59,6 +59,28 @@ func TestTruncateHeadTail_RuneSafe(t *testing.T) {
 	}
 }
 
+func TestHeadTailBounds_MatchesTruncateHeadTail(t *testing.T) {
+	for _, text := range []string{strings.Repeat("ab", 5000), strings.Repeat("è", 100)} {
+		got, cut := TruncateHeadTail(text, 10, "CONTENT")
+		headEnd, tailStart, ok := HeadTailBounds(text, 10)
+		if !cut || !ok {
+			t.Fatalf("expected truncation, got cut=%v ok=%v", cut, ok)
+		}
+		if !strings.HasPrefix(got, text[:headEnd]) || !strings.HasSuffix(got, text[tailStart:]) {
+			t.Fatalf("bounds %d,%d do not match the kept head/tail of %q", headEnd, tailStart, got)
+		}
+		if headEnd >= tailStart {
+			t.Fatalf("expected an omitted middle, got head %d tail %d", headEnd, tailStart)
+		}
+	}
+	if _, _, ok := HeadTailBounds("short", 100); ok {
+		t.Fatal("expected no bounds when the text fits")
+	}
+	if _, _, ok := HeadTailBounds("short", 0); ok {
+		t.Fatal("expected no bounds when truncation is disabled")
+	}
+}
+
 func TestFormatCount(t *testing.T) {
 	cases := map[int]string{
 		0:       "0",

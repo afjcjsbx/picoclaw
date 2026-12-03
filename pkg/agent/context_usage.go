@@ -128,10 +128,14 @@ func contextUsageFromMessages(
 // usableContextTokens is the prompt budget left once the output reserve
 // (MaxTokens) is taken out of the context window.
 func usableContextTokens(agent *AgentInstance) int {
-	if usable := agent.ContextWindow - agent.MaxTokens; usable >= 0 {
+	return usableContextTokensFor(agent.ContextWindow, agent.MaxTokens)
+}
+
+func usableContextTokensFor(contextWindow, maxTokens int) int {
+	if usable := contextWindow - maxTokens; usable >= 0 {
 		return usable
 	}
-	return agent.ContextWindow
+	return contextWindow
 }
 
 // summarizeThresholdTokens is the prompt size at which summarization starts:
@@ -141,8 +145,12 @@ func usableContextTokens(agent *AgentInstance) int {
 // usage anchor when the provider reported one, and against the heuristic
 // otherwise.
 func summarizeThresholdTokens(agent *AgentInstance) int {
-	usable := usableContextTokens(agent)
-	threshold := usable * agent.SummarizeTokenPercent / 100
+	return summarizeThresholdFor(agent.ContextWindow, agent.MaxTokens, agent.SummarizeTokenPercent)
+}
+
+func summarizeThresholdFor(contextWindow, maxTokens, percent int) int {
+	usable := usableContextTokensFor(contextWindow, maxTokens)
+	threshold := usable * percent / 100
 	if threshold <= 0 || threshold > usable {
 		return usable
 	}

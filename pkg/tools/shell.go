@@ -277,6 +277,13 @@ func (t *ExecTool) SetTimeout(timeout time.Duration) {
 	t.timeout = timeout
 }
 
+// SetMaxInlineResultChars sets the model-aware inline cap used by foreground
+// output. It is applied after construction, once the agent has resolved the
+// context window and the configured ceiling.
+func (t *ExecTool) SetMaxInlineResultChars(limit int) {
+	t.maxInlineResultChars = limit
+}
+
 // DisableBackgroundPromotion makes foreground runs keep their configured
 // timeout instead of being promoted to a tracked background session past the
 // foreground cap. Callers that consume the output in the same call need it.

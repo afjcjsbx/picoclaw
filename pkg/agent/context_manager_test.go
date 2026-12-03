@@ -256,6 +256,7 @@ func TestLegacyCompact_PrunesOldToolResultsBeforeDroppingTurns(t *testing.T) {
 	result, ok := al.contextManager.(*legacyContextManager).forceCompression(
 		context.Background(),
 		"session-prune-tools",
+		nil,
 	)
 	if !ok {
 		t.Fatal("expected old tool output to be pruned")
@@ -392,6 +393,7 @@ func TestLegacyCompact_Overflow_ArchivesTranscriptBeforeFallback(t *testing.T) {
 	result, ok := al.contextManager.(*legacyContextManager).forceCompression(
 		context.Background(),
 		sessionKey,
+		nil,
 	)
 	if !ok {
 		t.Fatal("expected the drop fallback to run")
@@ -461,7 +463,7 @@ func TestLegacyCompact_Overflow_CanceledTurnDoesNotDrop(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(ctx, sessionKey); ok {
+	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(ctx, sessionKey, nil); ok {
 		t.Fatal("expected a canceled turn to keep the transcript intact")
 	}
 
@@ -499,7 +501,7 @@ func TestLegacyCompact_Overflow_RefusesDropWhenArchiveFails(t *testing.T) {
 		t.Fatalf("SetHistory: %v", err)
 	}
 
-	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(context.Background(), sessionKey); ok {
+	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(context.Background(), sessionKey, nil); ok {
 		t.Fatal("expected the fallback to be refused without a transcript archive")
 	}
 
@@ -534,6 +536,7 @@ func TestLegacyCompact_Overflow_PruneKeepsActiveTurnSnapshot(t *testing.T) {
 	result, ok := al.contextManager.(*legacyContextManager).forceCompression(
 		withTurnState(context.Background(), ts),
 		sessionKey,
+		nil,
 	)
 	if !ok {
 		t.Fatal("expected old tool outputs to be pruned")
@@ -2084,5 +2087,49 @@ func TestProcessMessage_CompactCommand(t *testing.T) {
 	if len(provider.prompts) == 0 ||
 		!strings.Contains(provider.prompts[0], "focus on database migration") {
 		t.Fatalf("summarizer prompt missing focus: %q", provider.prompts)
+	}
+}
+
+// Artifacts are content-addressed: a later identical output whose stub does not
+// pay off (long exec command in the stub) must not delete the file an earlier
+// stub already points at.
+func TestArchiveToolResultKeepsFileSharedWithEarlierStub(t *testing.T) {
+	workspace := t.TempDir()
+	longArgs := `{"command":"` + strings.Repeat("x", 300) + `"}`
+	probe := filepath.Join(workspace, ".artifacts", "evicted", "tool_result_0123456789abcdef.txt")
+	short := len(archivedToolResultStub(probe, "", "", ""))
+	long := len(archivedToolResultStub(probe, "exec", longArgs, ""))
+	size := (short + long) / 2
+	content := strings.Repeat("q", size)
+	if shortStub := len(archivedToolResultStub(probe, "", "", content)); shortStub >= size {
+		t.Fatalf("setup: short stub %d must be shorter than the %d-char content", shortStub, size)
+	}
+	if longStub := len(archivedToolResultStub(probe, "exec", longArgs, content)); longStub < size {
+		t.Fatalf("setup: long stub %d must not be shorter than the %d-char content", longStub, size)
+	}
+
+	stub, path := archiveToolResult(workspace, "", "", content)
+	if path == "" || stub == prunedToolResult {
+		t.Fatalf("first result was not archived: stub=%q path=%q", stub, path)
+	}
+
+	second, secondPath := archiveToolResult(workspace, "exec", longArgs, content)
+	if second != prunedToolResult || secondPath != "" {
+		t.Fatalf("second result = %q (%q), want it cleared without a path", second, secondPath)
+	}
+	if got := readArchivedToolResult(t, stub); string(got) != content {
+		t.Fatalf("the earlier stub no longer resolves to the archived output: %q", got)
+	}
+}
+
+// An arguments blob that does not shrink is left alone and never written.
+func TestArchiveAndCompactToolArgsWritesNothingWhenNotSmaller(t *testing.T) {
+	workspace := t.TempDir()
+	if encoded, ok := archiveAndCompactToolArgs(workspace, `{"a":"b"}`); ok {
+		t.Fatalf("tiny arguments were compacted to %q", encoded)
+	}
+	files, _ := os.ReadDir(filepath.Join(workspace, ".artifacts", "evicted"))
+	if len(files) != 0 {
+		t.Fatalf("archive files = %d, want 0", len(files))
 	}
 }

@@ -21,12 +21,31 @@ const (
 	maxUserDiffPreviewBytes    = 16 * 1024
 
 	// maxModelDiffRunes bounds the diff echoed back to the model. It stays
-	// below the default tools.max_inline_result_chars (16 KiB) once the
-	// summary line and fences are added, so an edit result is not spilled to
-	// an artifact just because the diff is large. Over-budget diffs keep 40%
-	// of the head and 60% of the tail around an explicit omission notice.
+	// below the historical 16 KiB inline budget once the summary line and
+	// fences are added; a smaller model-aware budget lowers it further (see
+	// modelDiffCap). Over-budget diffs keep 40% of the head and 60% of the tail
+	// around an explicit omission notice.
 	maxModelDiffRunes = 12 * 1024
+
+	// modelDiffEnvelopeRunes is what the fences and the truncation notices add
+	// around the diff, so the whole result still fits a per-result budget.
+	modelDiffEnvelopeRunes = 256
+	// minModelDiffRunes keeps a diff useful when the budget is tiny.
+	minModelDiffRunes = 512
 )
+
+// modelDiffCap is the number of diff runes echoed to the model: maxModelDiffRunes,
+// lowered so the summary line, fences and notices still fit inlineBudgetRunes.
+// Without it a diff at the cap would exceed a small model's per-result budget
+// and be replaced by a generic preview that loses the context lines this result
+// exists to return. A non-positive budget (spilling off) keeps the default.
+func modelDiffCap(summary string, inlineBudgetRunes int) int {
+	if inlineBudgetRunes <= 0 {
+		return maxModelDiffRunes
+	}
+	room := inlineBudgetRunes - utf8.RuneCountInString(summary) - modelDiffEnvelopeRunes
+	return min(maxModelDiffRunes, max(room, minModelDiffRunes))
+}
 
 // DiffResult creates a tool result containing a unified diff for a successful
 // file edit. Unlike a plain "File edited: <path>" summary, the model-facing
@@ -55,6 +74,19 @@ func DiffResultWithContextRedactor(
 	before, after []byte,
 	redactContextLine func(string) string,
 ) *ToolResult {
+	return DiffResultWithBudget(path, before, after, redactContextLine, 0)
+}
+
+// DiffResultWithBudget is DiffResultWithContextRedactor for a model whose
+// per-result inline budget is inlineBudgetRunes: the model-facing diff is cut
+// to fit it, so the result is not later replaced by a generic head+tail
+// preview. Zero or less keeps the default cap.
+func DiffResultWithBudget(
+	path string,
+	before, after []byte,
+	redactContextLine func(string) string,
+	inlineBudgetRunes int,
+) *ToolResult {
 	summary := fmt.Sprintf("File edited: %s", path)
 	if exceedsDiffPreviewLimits(before, after) {
 		return SilentResult(summary + "\n" + diffPreviewSkippedMessage)
@@ -74,7 +106,7 @@ func DiffResultWithContextRedactor(
 
 	modelSource := redactDiffContextLines(diff, redactContextLine)
 	userDiff, userTruncated := truncateDiffPreview(diff, maxUserDiffPreviewBytes)
-	modelDiff, modelTruncated := TruncateHeadTail(modelSource, maxModelDiffRunes, "DIFF")
+	modelDiff, modelTruncated := TruncateHeadTail(modelSource, modelDiffCap(summary, inlineBudgetRunes), "DIFF")
 
 	// A diff that fits both budgets and needs no redaction is rendered once
 	// and shared by the model and the UI: one allocation instead of two
