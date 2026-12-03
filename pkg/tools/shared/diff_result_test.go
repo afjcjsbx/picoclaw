@@ -305,3 +305,54 @@ func TestDiffDisplayPath(t *testing.T) {
 		})
 	}
 }
+
+func TestDiffResultWithBudget_FitsASmallPerResultBudget(t *testing.T) {
+	// A diff at the default cap would be about 12 KiB of model-facing text; a
+	// model with a 4 KiB per-result budget would have it replaced by a generic
+	// preview. The diff itself is cut to fit instead, keeping its head and tail.
+	after := []byte(strings.Repeat("abcd", maxModelDiffRunes/4) + "\n")
+	const budget = 4096
+
+	result := DiffResultWithBudget("big.txt", []byte("before\n"), after, nil, budget)
+
+	if got := utf8.RuneCountInString(result.ForLLM); got > budget {
+		t.Fatalf("model-facing diff = %d runes, want <= the %d-rune budget", got, budget)
+	}
+	for _, want := range []string{modelDiffTruncatedNote, "[DIFF TRUNCATED", "--- a/big.txt", "+++ b/big.txt"} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Fatalf("expected the budgeted diff to contain %q, got %.300q", want, result.ForLLM)
+		}
+	}
+	if strings.Contains(result.ForUser, "[DIFF TRUNCATED") {
+		t.Fatal("the user preview has its own budget and must not be cut to the model's")
+	}
+}
+
+func TestDiffResultWithBudget_LargeBudgetAndNoBudgetKeepTheDefaultCap(t *testing.T) {
+	after := []byte(strings.Repeat("abcd", maxModelDiffRunes/4) + "\n")
+	want := DiffResult("big.txt", []byte("before\n"), after).ForLLM
+
+	for _, budget := range []int{0, -1, 64 * 1024} {
+		got := DiffResultWithBudget("big.txt", []byte("before\n"), after, nil, budget).ForLLM
+		if got != want {
+			t.Fatalf("budget %d changed the diff (%d vs %d runes)",
+				budget, utf8.RuneCountInString(got), utf8.RuneCountInString(want))
+		}
+	}
+}
+
+func TestModelDiffCap(t *testing.T) {
+	const summary = "File edited: a.txt"
+	if got := modelDiffCap(summary, 0); got != maxModelDiffRunes {
+		t.Fatalf("no budget = %d, want %d", got, maxModelDiffRunes)
+	}
+	if got := modelDiffCap(summary, 64*1024); got != maxModelDiffRunes {
+		t.Fatalf("large budget = %d, want the default cap", got)
+	}
+	if got := modelDiffCap(summary, 12_000); got <= minModelDiffRunes || got >= maxModelDiffRunes {
+		t.Fatalf("32k-window budget = %d, want a cap between the floor and the default", got)
+	}
+	if got := modelDiffCap(summary, 100); got != minModelDiffRunes {
+		t.Fatalf("tiny budget = %d, want the %d floor", got, minModelDiffRunes)
+	}
+}

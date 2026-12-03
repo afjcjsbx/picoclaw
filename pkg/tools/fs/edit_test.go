@@ -7,8 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // TestEditTool_EditFile_Success verifies successful file editing
@@ -503,4 +506,29 @@ func TestEditFileTool_Restricted_FileNotFound(t *testing.T) {
 	result := tool.Execute(ctx, args)
 	assert.True(t, result.IsError)
 	assert.Contains(t, result.ForLLM, "not found")
+}
+
+// A model with a small per-result budget gets a diff cut to fit it: at the
+// default 12 KiB cap the result would exceed the budget and be replaced by a
+// generic preview that drops the context lines the diff exists to return.
+func TestEditFileTool_DiffFitsThePerResultBudget(t *testing.T) {
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "big.txt")
+	before := strings.Repeat("old line\n", 2000)
+	assert.NoError(t, os.WriteFile(path, []byte(before), 0o644))
+
+	tool := NewEditFileTool(workspace, true)
+	args := map[string]any{
+		"path":     "big.txt",
+		"old_text": before,
+		"new_text": strings.Repeat("new line\n", 2000),
+	}
+	const budget = 4096
+	ctx := toolshared.WithToolResultBudget(context.Background(), budget, 2*budget)
+
+	result := tool.Execute(ctx, args)
+
+	assert.False(t, result.IsError, result.ForLLM)
+	assert.LessOrEqual(t, utf8.RuneCountInString(result.ForLLM), budget)
+	assert.Contains(t, result.ForLLM, "[diff truncated")
 }
