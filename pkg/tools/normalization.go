@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -191,7 +192,13 @@ func persistLargeResultArtifactMode(
 	// Capture the side channel and release its backing memory before any early
 	// return, so a skipped spill cannot pin a multi-megabyte page.
 	fullText := strings.TrimSpace(result.FullText)
+	// The preview offsets were taken on the untrimmed text; shift them past any
+	// leading whitespace the artifact will not contain.
+	lead := len(result.FullText) - len(strings.TrimLeftFunc(result.FullText, unicode.IsSpace))
+	previewHeadEnd := max(result.FullTextHeadEnd-lead, 0)
+	previewTailStart := min(max(result.FullTextTailStart-lead, 0), len(fullText))
 	result.FullText = ""
+	result.FullTextHeadEnd, result.FullTextTailStart = 0, 0
 
 	// read_file pages the original file itself and is bounded by its own byte
 	// budget. Spilling it would write a formatted copy and send the model back
@@ -272,7 +279,6 @@ func persistLargeResultArtifactMode(
 	// as that budget; keeping it would undo the spill's job of keeping model
 	// context small, so those fall through to the generic preview below.
 	if forceArtifact && utf8.RuneCountInString(result.ForLLM) <= maxRunes {
-		previewBytes := len(result.ForLLM)
 		path, artifactTruncated, err := persistSpillArtifact(
 			toolName, workspace, text, artifactMaxRunes,
 		)
@@ -288,9 +294,12 @@ func persistLargeResultArtifactMode(
 			return
 		}
 
+		// Exact offsets only exist when the tool said where its preview cut the
+		// text and the artifact holds that text whole; otherwise stay offset-less
+		// rather than point the model past content it has never seen.
 		guidance := artifactReadHint(readBudgetRunes)
-		if !artifactTruncated {
-			guidance = artifactReadGuidance(len(text), previewBytes, 0, readBudgetRunes)
+		if !artifactTruncated && previewHeadEnd > 0 {
+			guidance = artifactReadGuidance(len(text), previewHeadEnd, previewTailStart, readBudgetRunes)
 		}
 		result.ArtifactTags = append(result.ArtifactTags, "[file:"+path+"]")
 		result.ForLLM = artifactSpillWarning(

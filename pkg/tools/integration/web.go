@@ -2673,6 +2673,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		// budget; ForceArtifact persists the full text even when it would
 		// otherwise fit under that budget.
 		toolResult.FullText = fullText
+		toolResult.FullTextHeadEnd, toolResult.FullTextTailStart, _ = toolshared.HeadTailBounds(fullText, maxChars)
 		toolResult.ForceArtifact = true
 	}
 	return toolResult

@@ -26,14 +26,32 @@ func TruncateHeadTail(text string, maxRunes int, label string) (string, bool) {
 		return text, false
 	}
 
-	headBudget := int(float64(maxRunes) * HeadTailHeadRatio)
-	tailBudget := maxRunes - headBudget
+	headBudget, tailBudget := headTailBudgets(maxRunes)
 	notice := fmt.Sprintf(
 		"\n\n... [%s TRUNCATED - %s chars omitted out of %s total] ...\n\n",
 		label, formatCount(total-headBudget-tailBudget), formatCount(total),
 	)
 
 	return RunePrefix(text, headBudget) + notice + RuneSuffix(text, tailBudget), true
+}
+
+// headTailBudgets splits maxRunes into the head and tail shares kept by a
+// head+tail truncation.
+func headTailBudgets(maxRunes int) (head, tail int) {
+	head = int(float64(maxRunes) * HeadTailHeadRatio)
+	return head, maxRunes - head
+}
+
+// HeadTailBounds returns the byte offsets TruncateHeadTail keeps from text: the
+// head is text[:headEnd] and the tail is text[tailStart:]. The omitted middle
+// is text[headEnd:tailStart]. ok is false when text fits maxRunes and is not
+// truncated.
+func HeadTailBounds(text string, maxRunes int) (headEnd, tailStart int, ok bool) {
+	if maxRunes <= 0 || utf8.RuneCountInString(text) <= maxRunes {
+		return 0, 0, false
+	}
+	headBudget, tailBudget := headTailBudgets(maxRunes)
+	return runePrefixBytes(text, headBudget), runeSuffixStart(text, tailBudget), true
 }
 
 // RunePrefix returns the first n runes of s, cut on a rune boundary.

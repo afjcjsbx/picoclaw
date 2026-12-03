@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -397,6 +398,81 @@ func TestExecuteWithContext_ForceArtifactPersistsFullTextBelowInlineBudget(t *te
 	content := got.ContentForLLM()
 	if n := strings.Count(content, path); n != 1 {
 		t.Fatalf("expected artifact path once in model content, got %d times", n)
+	}
+}
+
+// TestExecuteWithContext_ForceArtifactGuidanceUsesPreviewOffsets pins the exact
+// resume offset for a tool preview: the omitted middle starts where the head of
+// the preview ends in the artifact, not at the length of the formatted preview.
+func TestExecuteWithContext_ForceArtifactGuidanceUsesPreviewOffsets(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; sb.Len() < 130_000; i++ {
+		fmt.Fprintf(&sb, "%06d|", i)
+	}
+	full := sb.String()
+
+	for _, tt := range []struct {
+		name string
+		lead string
+	}{
+		{"plain", ""},
+		{"leading whitespace is not in the artifact", "\n\n  "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			reg := NewToolRegistry()
+			reg.SetWorkspace(workspace)
+			reg.SetMaxInlineResultRunes(8192)
+
+			text := tt.lead + full
+			const maxChars = 4000
+			preview, truncated := toolshared.TruncateHeadTail(text, maxChars, "CONTENT")
+			if !truncated {
+				t.Fatal("expected the page to be truncated")
+			}
+			result := SilentResult("URL: x\nTruncated: true\n\n" + preview)
+			result.FullText = text
+			result.ForceArtifact = true
+			result.FullTextHeadEnd, result.FullTextTailStart, _ = toolshared.HeadTailBounds(text, maxChars)
+			reg.Register(newSpillTool("web_fetch", result))
+
+			got := reg.Execute(context.Background(), "web_fetch", nil)
+
+			// The artifact is the trimmed text, while the head the model saw also
+			// covers the leading whitespace: the omitted middle starts that much
+			// earlier in the artifact.
+			headEnd := len(toolshared.RunePrefix(text, int(maxChars*toolshared.HeadTailHeadRatio))) - len(tt.lead)
+			want := fmt.Sprintf("Next omitted bytes: read_file(offset=%d,", headEnd)
+			if !strings.Contains(got.ForLLM, want) {
+				t.Fatalf("guidance missing %q:\n%s", want, got.ForLLM)
+			}
+			if got.FullTextHeadEnd != 0 || got.FullTextTailStart != 0 {
+				t.Fatalf("one-shot offsets not cleared: %d, %d", got.FullTextHeadEnd, got.FullTextTailStart)
+			}
+		})
+	}
+}
+
+// TestExecuteWithContext_ForceArtifactWithoutPreviewOffsetsStaysOffsetless keeps
+// the honest fallback: no offsets from the tool, no invented read ranges.
+func TestExecuteWithContext_ForceArtifactWithoutPreviewOffsetsStaysOffsetless(t *testing.T) {
+	workspace := t.TempDir()
+	reg := NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(4096)
+
+	result := SilentResult("short preview")
+	result.FullText = strings.Repeat("m", 10_000)
+	result.ForceArtifact = true
+	reg.Register(newSpillTool("web_fetch", result))
+
+	got := reg.Execute(context.Background(), "web_fetch", nil)
+
+	if strings.Contains(got.ForLLM, "Next omitted bytes") {
+		t.Fatalf("no offsets were provided, guidance must not invent one:\n%s", got.ForLLM)
+	}
+	if !strings.Contains(got.ForLLM, "HOW TO READ THE ARTIFACT") {
+		t.Fatalf("expected the offset-less hint:\n%s", got.ForLLM)
 	}
 }
 
