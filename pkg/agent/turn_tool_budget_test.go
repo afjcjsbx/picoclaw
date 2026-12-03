@@ -41,7 +41,7 @@ func TestTurnExecutionSetActiveToolBudget(t *testing.T) {
 		t.Fatalf("activeSummarizeThreshold = %d, want %d", got, want)
 	}
 	primaryProtection := resolveContextProtection(&cfg.Agents.Defaults, 200_000, 8192)
-	activeProtection := exec.activeProtection(cfg)
+	activeProtection := exec.activeProtection(cfg, agent)
 	if activeProtection == nil {
 		t.Fatal("activeProtection = nil, want the active model's policy")
 	}

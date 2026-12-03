@@ -35,6 +35,12 @@ type ContextProtection struct {
 	ProtectLastN        int
 	MinTailUserMessages int
 	TailTokenBudget     int
+	// SummarizeThreshold is the prompt size at which the model this policy was
+	// resolved for starts summarizing. Only a per-request override carries it:
+	// summarizing the active turn's middle is gated on a share of it, so a
+	// smaller serving model than the agent's primary does not wait for a middle
+	// the primary's threshold would call big enough. Zero means the agent's own.
+	SummarizeThreshold int
 }
 
 // historyProtection describes where the protected head and tail start in a

@@ -512,7 +512,7 @@ func (p *Pipeline) CallLLM(
 					SessionKey:         ts.sessionKey,
 					Reason:             ContextCompressReasonRetry,
 					Budget:             exec.activePromptBudget(ts.agent),
-					Protection:         exec.activeProtection(p.Cfg),
+					Protection:         exec.activeProtection(p.Cfg, ts.agent),
 					ActiveTurnMessages: activeTurnMessageCount(ts, exec),
 				}); compactErr != nil {
 					logger.WarnCF("agent", "Context overflow compact failed", map[string]any{

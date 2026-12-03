@@ -698,3 +698,45 @@ func activeTurnRound(i int) []providers.Message {
 		},
 	}
 }
+
+// Summarizing the turn's middle is gated on a share of the summarize threshold.
+// The threshold that triggered compaction is the active model's, so a small
+// light model must not wait for a middle that only the primary's 150k threshold
+// would call big enough, or compaction keeps making no progress.
+func TestLegacyCompact_ActiveTurnGateFollowsTheActiveModel(t *testing.T) {
+	tests := []struct {
+		name        string
+		protection  *ContextProtection
+		wantSummary bool
+	}{
+		// The middle is below the primary's gate: it is only pruned, not summarized.
+		{name: "primary threshold"},
+		{name: "light model threshold", protection: &ContextProtection{SummarizeThreshold: 3000}, wantSummary: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			al, agent, ts, turn := activeTurnFixture(t, 4)
+			agent.ContextWindow = 200_000 // primary threshold: 149k tokens, gate 14.9k
+			if err := agent.Sessions.SetHistory(context.Background(), "active-turn", turn); err != nil {
+				t.Fatalf("SetHistory: %v", err)
+			}
+
+			err := al.contextManager.Compact(
+				withTurnState(context.Background(), ts),
+				&CompactRequest{
+					SessionKey: "active-turn",
+					Reason:     ContextCompressReasonThreshold,
+					Protection: tt.protection,
+				},
+			)
+			if err != nil {
+				t.Fatalf("Compact: %v", err)
+			}
+
+			summary, _ := agent.Sessions.GetSummary(context.Background(), "active-turn")
+			if gotSummary := summary != ""; gotSummary != tt.wantSummary {
+				t.Fatalf("summary = %q, want a summary: %v", summary, tt.wantSummary)
+			}
+		})
+	}
+}

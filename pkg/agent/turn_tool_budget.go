@@ -83,13 +83,14 @@ func (exec *turnExecution) activeSummarizeThreshold(agent *AgentInstance) int {
 	return summarizeThresholdFor(contextWindow, maxTokens, agent.SummarizeTokenPercent)
 }
 
-// activeProtection resolves the head/tail policy for the active model. It
-// returns nil when the active window is unknown, leaving the agent's policy in
-// place.
-func (exec *turnExecution) activeProtection(cfg *config.Config) *ContextProtection {
+// activeProtection resolves the head/tail policy, and the summarize threshold
+// that goes with it, for the active model. It returns nil when the active window
+// is unknown, leaving the agent's policy in place.
+func (exec *turnExecution) activeProtection(cfg *config.Config, agent *AgentInstance) *ContextProtection {
 	if exec == nil || cfg == nil || exec.contextWindow <= 0 {
 		return nil
 	}
 	protection := resolveContextProtection(&cfg.Agents.Defaults, exec.contextWindow, exec.maxTokens)
+	protection.SummarizeThreshold = exec.activeSummarizeThreshold(agent)
 	return &protection
 }

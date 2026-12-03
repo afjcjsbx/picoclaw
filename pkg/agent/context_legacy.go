@@ -468,7 +468,7 @@ func (m *legacyContextManager) compactSessionLocked(
 	}
 	if req.Reason == ContextCompressReasonThreshold {
 		// Nothing older than the turn left: summarize the turn's own middle.
-		if ts != nil && m.summarizeActiveTurn(ctx, agent, req.SessionKey, ts) {
+		if ts != nil && m.summarizeActiveTurn(ctx, agent, req.SessionKey, ts, req.Protection) {
 			return nil
 		}
 		if remaining, ok := m.pruneSessionToolResults(ctx, agent, req.SessionKey, ts, req.Protection); ok {
@@ -706,7 +706,7 @@ func (m *legacyContextManager) forceCompressionLocked(
 	}
 	if ts != nil {
 		result.Attempts = 3
-		if m.summarizeActiveTurn(ctx, agent, sessionKey, ts) {
+		if m.summarizeActiveTurn(ctx, agent, sessionKey, ts, protection) {
 			remaining := storedHistoryLen(agent, sessionKey, len(originalHistory))
 			result.RemainingMessages = remaining
 			if remaining < len(originalHistory) {

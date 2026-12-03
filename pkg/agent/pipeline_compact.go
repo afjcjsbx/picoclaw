@@ -103,7 +103,7 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 			SessionKey:         ts.sessionKey,
 			Reason:             ContextCompressReasonThreshold,
 			Budget:             exec.activePromptBudget(ts.agent),
-			Protection:         exec.activeProtection(p.Cfg),
+			Protection:         exec.activeProtection(p.Cfg, ts.agent),
 			ActiveTurnMessages: activeTurnMessageCount(ts, exec),
 		}); err != nil {
 			switch {
