@@ -86,6 +86,104 @@ func isHeadingNode(n *html.Node) bool {
 	return n.Data[1] >= '1' && n.Data[1] <= '6'
 }
 
+func nodeText(n *html.Node) string {
+	if n == nil {
+		return ""
+	}
+	if n.Type == html.TextNode {
+		return n.Data
+	}
+	var b strings.Builder
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		if ch.Type == html.ElementNode && (ch.Data == "script" || ch.Data == "style") {
+			continue
+		}
+		b.WriteString(nodeText(ch))
+	}
+	return b.String()
+}
+
+func cleanAnchorText(s string) string {
+	s = strings.ReplaceAll(s, "\u200b", "")
+	s = strings.ReplaceAll(s, "\ufeff", "")
+	return strings.TrimSpace(s)
+}
+
+func isPermalinkSymbol(s string) bool {
+	switch strings.ToLower(cleanAnchorText(s)) {
+	case "", "#", "¶", "§", "🔗", "⚓", "permalink", "link":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasPermalinkHint(n *html.Node) bool {
+	classWords := make(map[string]struct{})
+	for _, token := range strings.Fields(strings.ToLower(getAttr(n, "class"))) {
+		for _, part := range strings.FieldsFunc(token, func(r rune) bool {
+			return r == '-' || r == '_'
+		}) {
+			classWords[part] = struct{}{}
+		}
+	}
+	for _, word := range []string{
+		"anchor", "headerlink", "permalink", "hashlink", "headinglink", "headeranchor", "anchorlink",
+	} {
+		if _, ok := classWords[word]; ok {
+			return true
+		}
+	}
+
+	for _, attr := range []string{"title", "aria-label", "rel"} {
+		hint := strings.ToLower(normalizeAttr(getAttr(n, attr)))
+		if strings.Contains(hint, "permalink") ||
+			strings.Contains(hint, "link to this heading") ||
+			strings.Contains(hint, "link to heading") ||
+			strings.Contains(hint, "direct link") ||
+			strings.Contains(hint, "anchor link") {
+			return true
+		}
+	}
+	return false
+}
+
+// anchorWrapsHeading reports whether the anchor is the only meaningful child
+// of its heading, which is how many documentation sites build heading
+// permalinks.
+func anchorWrapsHeading(n *html.Node) bool {
+	if n == nil || n.Parent == nil || !isHeadingNode(n.Parent) {
+		return false
+	}
+	for sib := n.Parent.FirstChild; sib != nil; sib = sib.NextSibling {
+		if sib == n {
+			continue
+		}
+		if sib.Type == html.TextNode {
+			if cleanAnchorText(sib.Data) != "" {
+				return false
+			}
+			continue
+		}
+		if sib.Type == html.ElementNode && cleanAnchorText(nodeText(sib)) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// isStandalonePermalink reports whether an anchor inside a heading is only a
+// permalink affordance (a symbol or an empty link), not heading text.
+func isStandalonePermalink(n *html.Node) bool {
+	if n == nil || n.Parent == nil || !isHeadingNode(n.Parent) || anchorWrapsHeading(n) {
+		return false
+	}
+	if isPermalinkSymbol(nodeText(n)) {
+		return true
+	}
+	return hasPermalinkHint(n)
+}
+
 // headingLabelsNav reports whether a heading exists only to label an adjacent
 // navigation block, such as a page's "In this article" mini table of contents.
 func headingLabelsNav(n *html.Node) bool {
@@ -246,9 +344,13 @@ func (c *converter) walk(n *html.Node) {
 		if href != "" && !isSafeHref(href) {
 			href = "#"
 		}
-		// Documentation sites often wrap the whole heading in a permalink
-		// anchor. The link is useful in a browser but adds noise to Markdown;
-		// keep the heading text and drop only the same-page wrapper.
+		// Documentation sites often add a permalink anchor to each heading.
+		// Drop a standalone symbol (¶, #, an empty link), but keep the text
+		// when the anchor wraps the entire heading.
+		if strings.HasPrefix(href, "#") && isHeadingNode(n.Parent) && isStandalonePermalink(n) {
+			return
+		}
+		// A same-page wrapper adds no navigation value for the reader.
 		selfLink := strings.HasPrefix(href, "#") && isHeadingNode(n.Parent)
 		hasHref := href != "" && !selfLink
 		c.linkStates = append(c.linkStates, hasHref)

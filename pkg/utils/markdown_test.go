@@ -286,6 +286,26 @@ func TestHtmlToMarkdown(t *testing.T) {
 			expected: "### Require lockfile",
 		},
 		{
+			name:     "Drops Sphinx heading permalinks",
+			input:    `<h2 id="intro">Intro <a class="headerlink" href="#intro" title="Link to this heading">¶</a></h2>`,
+			expected: "## Intro",
+		},
+		{
+			name:     "Drops MkDocs heading permalinks",
+			input:    `<h2 id="intro">Intro<a class="headerlink" href="#intro">&para;</a></h2>`,
+			expected: "## Intro",
+		},
+		{
+			name:     "Drops empty heading permalinks",
+			input:    `<h2 id="intro">Intro<a href="#intro"></a></h2>`,
+			expected: "## Intro",
+		},
+		{
+			name:     "Keeps fragment symbols outside headings",
+			input:    `<p>See <a href="#notes">¶</a></p>`,
+			expected: "See [¶](#notes)",
+		},
+		{
 			name:     "Keeps external links in headings",
 			input:    `<h3><a href="https://example.com">External</a></h3>`,
 			expected: "### [External](https://example.com)",
