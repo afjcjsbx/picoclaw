@@ -35,21 +35,6 @@ func (exec *turnExecution) setActiveToolBudget(
 		contextWindow = resolveContextWindow(defaults, mc, maxTokens)
 		windowKnown = mc.ContextWindow > 0 || defaults.ContextWindow > 0
 	}
-	exec.setActiveToolBudgetFor(contextWindow, maxTokens, windowKnown, cfg, agent)
-}
-
-// setActiveToolBudgetFor applies budgets for an explicit window. The fallback
-// chain uses it to keep the smaller window when the next request may retry a
-// different candidate.
-func (exec *turnExecution) setActiveToolBudgetFor(
-	contextWindow, maxTokens int,
-	windowKnown bool,
-	cfg *config.Config,
-	agent *AgentInstance,
-) {
-	if exec == nil || agent == nil || cfg == nil {
-		return
-	}
 	inline := toolshared.ResultBudgetRunes(
 		contextWindow,
 		windowKnown,

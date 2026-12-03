@@ -319,15 +319,14 @@ func (p *Pipeline) CallLLM(
 					}
 				}
 			}
-			// The candidate that answered owns the rest of this turn: its
-			// context window must drive the next tool-result and compaction
-			// budgets. Keep the smaller window if the active chain can still
-			// retry a different candidate on the next call.
-			previousWindow, previousMax, previousKnown :=
-				exec.contextWindow, exec.maxTokens, exec.contextWindowKnown
-			exec.setActiveToolBudget(candidateCfg, p.Cfg, ts.agent)
-			if previousWindow > 0 && previousWindow < exec.contextWindow {
-				exec.setActiveToolBudgetFor(previousWindow, previousMax, previousKnown, p.Cfg, ts.agent)
+			// The candidate that answered serves the next request too: its
+			// context window drives the tool-result and compaction budgets, and
+			// they follow it back up when a larger candidate answers again, so one
+			// transient failover does not pin the rest of the turn to the
+			// fallback's small window. A candidate with no model config says
+			// nothing about its window, so the current budgets stay.
+			if candidateCfg != nil {
+				exec.setActiveToolBudget(candidateCfg, p.Cfg, ts.agent)
 			}
 			return resp, nil
 		}
