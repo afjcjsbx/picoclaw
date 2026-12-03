@@ -13,7 +13,6 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
-	anthropicprovider "github.com/sipeed/picoclaw/pkg/providers/anthropic"
 	anthropicmessages "github.com/sipeed/picoclaw/pkg/providers/anthropic_messages"
 	"github.com/sipeed/picoclaw/pkg/providers/azure"
 	"github.com/sipeed/picoclaw/pkg/providers/bedrock"
@@ -43,7 +42,13 @@ func createClaudeAuthProvider() (LLMProvider, error) {
 		}
 		return c.AccessToken, nil
 	}
-	return anthropicprovider.NewProviderWithTokenSource(cred.AccessToken, tokenSource), nil
+	return anthropicmessages.NewProviderWithOptions(
+		"",
+		"",
+		"",
+		0,
+		anthropicmessages.WithTokenSource(tokenSource),
+	), nil
 }
 
 // createCodexAuthProvider creates a Codex provider using OAuth credentials from auth store.

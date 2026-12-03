@@ -5,7 +5,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/auth"
 	"github.com/sipeed/picoclaw/pkg/config"
-	anthropicprovider "github.com/sipeed/picoclaw/pkg/providers/anthropic"
+	anthropicmessages "github.com/sipeed/picoclaw/pkg/providers/anthropic_messages"
 	cliprovider "github.com/sipeed/picoclaw/pkg/providers/cli"
 	"github.com/sipeed/picoclaw/pkg/providers/openai_compat"
 )
@@ -258,8 +258,8 @@ func TestCreateProviderReturnsClaudeProviderForAnthropicOAuth(t *testing.T) {
 		t.Fatalf("CreateProvider() error = %v", err)
 	}
 
-	if _, ok := provider.(*anthropicprovider.Provider); !ok {
-		t.Fatalf("provider type = %T, want *anthropicprovider.Provider", provider)
+	if _, ok := provider.(*anthropicmessages.Provider); !ok {
+		t.Fatalf("provider type = %T, want *anthropicmessages.Provider", provider)
 	}
 	// TODO: Test custom APIBase when createClaudeAuthProvider supports it
 }

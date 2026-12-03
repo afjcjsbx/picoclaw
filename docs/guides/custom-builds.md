@@ -175,13 +175,17 @@ DWARF debug data. All builds used the same target and linker settings:
 
 | Profile | Build tags | Size |
 | --- | --- | ---: |
-| Full default channels and Seahorse | `goolm,stdjson` | 39,920,562 bytes (38.07 MiB) |
-| Telegram only, with Seahorse | `goolm,stdjson,custom_channels,channel_telegram` | 31,298,242 bytes (29.85 MiB) |
-| Telegram only, without Seahorse | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse` | 27,098,626 bytes (25.84 MiB) |
+| Full default channels and Seahorse | `goolm,stdjson` | 35,310,242 bytes (33.67 MiB) |
+| Telegram only, with Seahorse | `goolm,stdjson,custom_channels,channel_telegram` | 26,512,146 bytes (25.28 MiB) |
+| Telegram only, without Seahorse | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse` | 22,308,130 bytes (21.27 MiB) |
 
-In this measurement, selecting Telegram alone reduced the binary by 8.22 MiB
-(21.6%). Omitting Seahorse from that profile saved a further 4.00 MiB (13.4%).
-The final profile was 12.23 MiB (32.1%) smaller than the full default build.
+In this measurement, selecting Telegram alone reduced the binary by 8.39 MiB
+(24.9%). Omitting Seahorse from that profile saved a further 4.01 MiB (15.9%).
+The final profile was 12.40 MiB (36.8%) smaller than the full default build.
+
+The full profile is about 4.4 MiB smaller than the previous reference
+measurement because the OpenAI and Anthropic provider SDKs were replaced by the
+existing raw HTTP clients.
 
 `-trimpath` keeps local filesystem paths out of the binary and is a prerequisite
 for reproducible builds. On the full profile it saves about 0.20 MiB compared
