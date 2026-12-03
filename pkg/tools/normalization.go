@@ -476,7 +476,7 @@ func artifactReadGuidance(totalBytes, headEnd, tailStart, readBudgetRunes int) s
 	fmt.Fprintf(&b, "Use length=%d or less. ", page)
 	fmt.Fprintf(&b, "Next omitted bytes: read_file(offset=%d, length=%d). ", headEnd, page)
 	if tailStart > headEnd && tailStart < totalBytes {
-		fmt.Fprintf(&b, "Tail starts at offset=%d. ", tailStart)
+		fmt.Fprintf(&b, "Tail: read_file(offset=%d, length=%d). ", tailStart, page)
 	}
 	if totalBytes > largeResultSearchSuggestBytes {
 		b.WriteString(

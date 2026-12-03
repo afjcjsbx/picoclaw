@@ -147,7 +147,7 @@ func TestSpillGuidanceIncludesOffsetsAndSafePage(t *testing.T) {
 		"HOW TO READ THE ARTIFACT",
 		"Use length=3072 or less",
 		"Next omitted bytes: read_file(offset=",
-		"Tail starts at offset=",
+		"Tail: read_file(offset=",
 		"use search_files or exec (grep/sed)",
 		"do not read it end-to-end",
 	} {
