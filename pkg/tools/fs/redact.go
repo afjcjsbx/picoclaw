@@ -72,6 +72,12 @@ var secretPatterns = []secretPattern{
 // be masked, so the repetition count must not exceed that smallest length.
 var highEntropyRunPattern = regexp.MustCompile(`[A-Za-z0-9+/=_-]{32,}`)
 
+// highEntropyURLPattern is the same rule without "/". A URL path is full of
+// slashes, and letting the run span them joined a normal CNBC article URL into
+// one high-entropy token and replaced the path with [FILTERED]. Token-like
+// values outside URL-bearing lines keep the standard base64 alphabet.
+var highEntropyURLPattern = regexp.MustCompile(`[A-Za-z0-9+=_-]{32,}`)
+
 // secretHintPattern detects a secret-like identifier on the line
 // (api_key, token, password, ...), which lowers the entropy threshold: on a
 // line that talks about a key, a shorter or slightly less random token is
@@ -120,10 +126,15 @@ func redactSecretLine(line string) string {
 }
 
 func redactHighEntropyRuns(line string) string {
+	// A URL line is scanned without "/" so its path is not one candidate run.
+	pattern := highEntropyRunPattern
+	if strings.Contains(line, "://") || strings.Contains(line, "www.") {
+		pattern = highEntropyURLPattern
+	}
 	// The hint regexp is costly and most lines hold no candidate run, so it
 	// runs lazily, once, on the first candidate.
 	var hinted, hintChecked bool
-	return highEntropyRunPattern.ReplaceAllStringFunc(line, func(token string) string {
+	return pattern.ReplaceAllStringFunc(line, func(token string) string {
 		minEntropy, minLength := opaqueMinEntropy, opaqueMinLength
 		if !hintChecked {
 			hinted, hintChecked = secretHintPattern.MatchString(line), true

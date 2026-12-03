@@ -62,6 +62,8 @@ A real browser also helps with sites that treat non-browser clients differently,
 | `enabled`     | bool | false   | Enable DuckDuckGo search  |
 | `max_results` | int  | 5       | Maximum number of results |
 
+DuckDuckGo result links are unwrapped from the `uddg` redirect and the `rut` tracking parameter is removed, so the model receives the destination URL rather than a redirect URL with escaped separators.
+
 ## Sogou
 
 | Config        | Type | Default | Description               |

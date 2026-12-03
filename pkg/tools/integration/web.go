@@ -1294,18 +1294,8 @@ func (p *DuckDuckGoSearchProvider) extractResults(
 	lines := []string{fmt.Sprintf("Results for: %s (via DuckDuckGo)", query)}
 	for i := range min(len(links), count) {
 		link := links[i]
-		urlStr := html[link[2]:link[3]]
+		urlStr := cleanDuckDuckGoURL(html[link[2]:link[3]])
 		title := strings.TrimSpace(stripTags(html[link[4]:link[5]]))
-
-		// URL decoding if needed
-		if strings.Contains(urlStr, "uddg=") {
-			if u, err := url.QueryUnescape(urlStr); err == nil {
-				_, after, ok := strings.Cut(u, "uddg=")
-				if ok {
-					urlStr = after
-				}
-			}
-		}
 
 		// Attach the snippet that sits between this result's link and the next
 		// one, so a result without a snippet cannot borrow its neighbour's text.
@@ -1321,6 +1311,34 @@ func (p *DuckDuckGoSearchProvider) extractResults(
 	}
 
 	return strings.Join(lines, "\n"), nil
+}
+
+// cleanDuckDuckGoURL unwraps DuckDuckGo's /l/?uddg= result redirect and drops
+// its tracking parameters. DDG HTML escapes the separators as &amp;, so the
+// href is unescaped before parsing; otherwise the target keeps "&rut=..." (or
+// "&amp;rut=...") and the model receives a broken URL. Direct result URLs keep
+// their own query string, minus DDG's rut token.
+func cleanDuckDuckGoURL(raw string) string {
+	raw = strings.TrimSpace(html.UnescapeString(raw))
+	if raw == "" {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	if u.Host == "duckduckgo.com" || strings.HasSuffix(u.Host, ".duckduckgo.com") {
+		if target := u.Query().Get("uddg"); target != "" {
+			return target
+		}
+	}
+	q := u.Query()
+	if !q.Has("rut") {
+		return raw
+	}
+	q.Del("rut")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func stripTags(content string) string {

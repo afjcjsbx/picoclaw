@@ -2430,6 +2430,63 @@ func TestApplySogouRangeHint(t *testing.T) {
 	}
 }
 
+func TestCleanDuckDuckGoURL(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "protocol-relative redirect",
+			in:   "//duckduckgo.com/l/?uddg=https%3A%2F%2Fcryptoticker.io%2Fen%2Fbitcoin-crash-reasons-nsa-quantum-52000%2F&rut=abc",
+			want: "https://cryptoticker.io/en/bitcoin-crash-reasons-nsa-quantum-52000/",
+		},
+		{
+			name: "html escaped separators and target query",
+			in:   "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage%3Fid%3D7%26name%3Dtest&amp;rut=abc",
+			want: "https://example.com/page?id=7&name=test",
+		},
+		{
+			name: "absolute redirect",
+			in:   "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage&rut=abc",
+			want: "https://example.com/page",
+		},
+		{
+			name: "direct url keeps own query and drops rut",
+			in:   "https://example.com/page?x=1&amp;rut=abc",
+			want: "https://example.com/page?x=1",
+		},
+		{
+			name: "plain url unchanged",
+			in:   "https://example.com/page?x=1",
+			want: "https://example.com/page?x=1",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := cleanDuckDuckGoURL(tt.in); got != tt.want {
+				t.Fatalf("cleanDuckDuckGoURL(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDuckDuckGoExtractResultsCleansURLs(t *testing.T) {
+	page := `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage%3Fid%3D7%26name%3Dtest&amp;rut=abc">Example title</a>` +
+		`<a class="result__snippet" href="#">Example snippet</a>`
+	provider := &DuckDuckGoSearchProvider{}
+	got, err := provider.extractResults(page, 1, "query")
+	if err != nil {
+		t.Fatalf("extractResults: %v", err)
+	}
+	if strings.Contains(got, "rut=") || strings.Contains(got, "&amp;") {
+		t.Fatalf("result URL kept DuckDuckGo tracking data:\n%s", got)
+	}
+	if !strings.Contains(got, "https://example.com/page?id=7&name=test") {
+		t.Fatalf("result URL not unwrapped:\n%s", got)
+	}
+}
+
 func TestPrefersDuckDuckGoQuery(t *testing.T) {
 	tests := []struct {
 		name  string
