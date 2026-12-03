@@ -2390,3 +2390,17 @@ func TestClampReadPageBudgetKeepsSmallBudgetsUsable(t *testing.T) {
 		}
 	}
 }
+
+func TestReadFileToolsAdvertiseByteRangeSupport(t *testing.T) {
+	// The spill guidance names offset/length only for a read_file that takes
+	// them; the line-only mode rejects both.
+	if _, ok := any(&ReadFileTool{}).(toolshared.ByteRangeReader); !ok {
+		t.Error("the bytes tool reads byte ranges")
+	}
+	if _, ok := any(&ReadFileAutoTool{}).(toolshared.ByteRangeReader); !ok {
+		t.Error("the auto tool reads byte ranges")
+	}
+	if _, ok := any(&ReadFileLinesTool{}).(toolshared.ByteRangeReader); ok {
+		t.Error("the line tool rejects offset and length")
+	}
+}

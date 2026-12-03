@@ -14,6 +14,16 @@ import (
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
+// byteRangeReadFile stands in for the bytes and auto read_file modes, which read
+// a byte range with offset and length.
+type byteRangeReadFile struct{ *mockRegistryTool }
+
+func (byteRangeReadFile) ReadsByteRange() {}
+
+func registerByteRangeReadFile(reg *ToolRegistry) {
+	reg.Register(byteRangeReadFile{newMockTool("read_file", "reads files")})
+}
+
 func newSpillTool(name string, result *ToolResult) *mockRegistryTool {
 	tool := newMockTool(name, "spill test tool")
 	tool.result = result
@@ -165,6 +175,7 @@ func TestSpillGuidanceIncludesOffsetsAndSafePage(t *testing.T) {
 	reg := NewToolRegistry()
 	reg.SetWorkspace(workspace)
 	reg.SetMaxInlineResultRunes(4096)
+	registerByteRangeReadFile(reg)
 
 	payload := strings.Repeat("x", 300*1024)
 	result := SilentResult(payload)
@@ -173,14 +184,79 @@ func TestSpillGuidanceIncludesOffsetsAndSafePage(t *testing.T) {
 	for _, want := range []string{
 		"HOW TO READ THE ARTIFACT",
 		"Use length=3072 or less",
-		"Next omitted bytes: read_file(offset=",
-		"Tail: read_file(offset=",
+		"Next omitted bytes: read_file(offset=2048, length=3072)",
+		// The tail is already inline in the preview; the second range covers the
+		// last page of the omitted section, right before it.
+		"End of the omitted section: read_file(offset=303104, length=3072)",
 		"use search_files or exec (grep/sed)",
 		"do not read it end-to-end",
 	} {
 		if !strings.Contains(result.ForLLM, want) {
-			t.Fatalf("spill guidance missing %q:\n%s", want, result.ForLLM)
+			t.Fatalf("spill guidance missing %q:\n%.1500s", want, tail(result.ForLLM, 1500))
 		}
+	}
+	if strings.Contains(result.ForLLM, "Tail: read_file") {
+		t.Fatal("the tail is inline in the preview and must not be offered as a read")
+	}
+}
+
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[len(s)-n:]
+}
+
+// A small omitted section fits the first page: no second range is offered.
+func TestArtifactReadGuidanceOmitsEndRangeForSmallGap(t *testing.T) {
+	got := artifactReadGuidance(10_000, 2048, 8976, 4096, pagingBytes) // gap 6928 > page 3072
+	if !strings.Contains(got, "End of the omitted section: read_file(offset=5904, length=3072)") {
+		t.Fatalf("expected an end range for a gap larger than one page:\n%s", got)
+	}
+	got = artifactReadGuidance(5_000, 2048, 3976, 4096, pagingBytes) // gap 1928 <= page 3072
+	if strings.Contains(got, "End of the omitted section") {
+		t.Fatalf("a gap that fits one page needs no end range:\n%s", got)
+	}
+}
+
+// read_file_mode "lines" rejects offset/length, and without read_file there is
+// nothing to call: the guidance must not name byte ranges in either case.
+func TestSpillGuidanceFollowsTheAvailableReadTool(t *testing.T) {
+	tests := []struct {
+		name     string
+		register func(*ToolRegistry)
+		want     string
+	}{
+		{
+			name:     "line mode",
+			register: func(reg *ToolRegistry) { reg.Register(newMockTool("read_file", "reads files")) },
+			want:     "start_line and max_lines",
+		},
+		{
+			name:     "no read_file",
+			register: func(*ToolRegistry) {},
+			want:     "read_file is not available",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := NewToolRegistry()
+			reg.SetWorkspace(t.TempDir())
+			reg.SetMaxInlineResultRunes(4096)
+			tt.register(reg)
+
+			result := SilentResult(strings.Repeat("x", 300*1024))
+			reg.SpillLargeResult(result, "exec")
+
+			if !strings.Contains(result.ForLLM, tt.want) {
+				t.Fatalf("guidance missing %q:\n%s", tt.want, tail(result.ForLLM, 1000))
+			}
+			for _, banned := range []string{"offset=", "length=", "Next omitted bytes"} {
+				if strings.Contains(tail(result.ForLLM, 1000), banned) {
+					t.Fatalf("guidance must not name %q for this read tool:\n%s", banned, tail(result.ForLLM, 1000))
+				}
+			}
+		})
 	}
 }
 
@@ -423,6 +499,7 @@ func TestExecuteWithContext_ForceArtifactGuidanceUsesPreviewOffsets(t *testing.T
 			reg := NewToolRegistry()
 			reg.SetWorkspace(workspace)
 			reg.SetMaxInlineResultRunes(8192)
+			registerByteRangeReadFile(reg)
 
 			text := tt.lead + full
 			const maxChars = 4000

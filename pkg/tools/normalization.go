@@ -41,6 +41,7 @@ func normalizeToolResult(
 	chatID string,
 	workspace string,
 	maxInlineResultRunes int,
+	paging artifactPaging,
 ) *ToolResult {
 	if result == nil {
 		return nil
@@ -114,7 +115,7 @@ func normalizeToolResult(
 		result.ForLLM = "[Tool returned media content; omitted from model context and registered as a media attachment.]"
 	}
 
-	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes)
+	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes, paging)
 
 	return result
 }
@@ -148,8 +149,13 @@ func normalizeToolResult(
 // pageable text for a recognized MCP envelope). Only the content injected into
 // the model context is filtered. Treat workspace artifacts as sensitive data.
 // See docs/security/sensitive_data_filtering.md.
-func persistLargeResultArtifact(result *ToolResult, toolName, workspace string, maxRunes int) {
-	persistLargeResultArtifactMode(result, toolName, workspace, maxRunes, false, maxRunes)
+func persistLargeResultArtifact(
+	result *ToolResult,
+	toolName, workspace string,
+	maxRunes int,
+	paging artifactPaging,
+) {
+	persistLargeResultArtifactMode(result, toolName, workspace, maxRunes, false, maxRunes, paging)
 }
 
 // persistLargeResultArtifactForced reduces a result to a bounded preview even
@@ -162,12 +168,13 @@ func persistLargeResultArtifactForced(
 	result *ToolResult,
 	toolName, workspace string,
 	previewRunes, readBudgetRunes int,
+	paging artifactPaging,
 ) bool {
 	if result == nil {
 		return false
 	}
 	before := result.LargeResultSpilled
-	persistLargeResultArtifactMode(result, toolName, workspace, previewRunes, true, readBudgetRunes)
+	persistLargeResultArtifactMode(result, toolName, workspace, previewRunes, true, readBudgetRunes, paging)
 	return !before && result.LargeResultSpilled
 }
 
@@ -177,6 +184,7 @@ func persistLargeResultArtifactMode(
 	maxRunes int,
 	force bool,
 	readBudgetRunes int,
+	paging artifactPaging,
 ) {
 	if result == nil {
 		return
@@ -297,9 +305,9 @@ func persistLargeResultArtifactMode(
 		// Exact offsets only exist when the tool said where its preview cut the
 		// text and the artifact holds that text whole; otherwise stay offset-less
 		// rather than point the model past content it has never seen.
-		guidance := artifactReadHint(readBudgetRunes)
+		guidance := artifactReadHint(readBudgetRunes, paging, artifactTruncated)
 		if !artifactTruncated && previewHeadEnd > 0 {
-			guidance = artifactReadGuidance(len(text), previewHeadEnd, previewTailStart, readBudgetRunes)
+			guidance = artifactReadGuidance(len(text), previewHeadEnd, previewTailStart, readBudgetRunes, paging)
 		}
 		result.ArtifactTags = append(result.ArtifactTags, "[file:"+path+"]")
 		result.ForLLM = artifactSpillWarning(
@@ -368,10 +376,10 @@ func persistLargeResultArtifactMode(
 		) + "\n\n" + result.ForLLM
 	}
 	if artifactTruncated {
-		result.ForLLM += artifactReadHint(readBudgetRunes)
+		result.ForLLM += artifactReadHint(readBudgetRunes, paging, true)
 	} else {
 		result.ForLLM += artifactReadGuidance(
-			len(text), window.headEnd, window.tailStart, readBudgetRunes,
+			len(text), window.headEnd, window.tailStart, readBudgetRunes, paging,
 		)
 	}
 	result.ArtifactTags = append(result.ArtifactTags, "[file:"+path+"]")
@@ -411,8 +419,8 @@ func artifactSpillWarning(
 	case previewTruncated && !artifactTruncated:
 		return fmt.Sprintf(
 			"WARNING: %s preview truncated; the full result is %d chars and was saved as a "+
-				"local artifact (path listed below). Read it with read_file (offset/length) "+
-				"before answering from the preview.",
+				"local artifact (path listed below). Page it as described under HOW TO READ THE "+
+				"ARTIFACT before answering from the preview.",
 			toolName, fullRunes,
 		)
 	case previewTruncated:
@@ -463,21 +471,64 @@ func artifactSafePageBytes(readBudgetRunes int) int {
 	return page
 }
 
-// artifactReadHint is the offset-less recovery hint used when the stored
-// artifact itself hit its cap.
-func artifactReadHint(readBudgetRunes int) string {
-	return fmt.Sprintf(
-		"\n\nHOW TO READ THE ARTIFACT: the stored copy is capped, so do not read it end-to-end. "+
+// artifactPaging says how the model can page a spill artifact with the read
+// tool the agent actually has. The guidance names only calls that tool accepts.
+type artifactPaging uint8
+
+const (
+	// pagingBytes: read_file reads a byte range (offset/length): bytes and auto mode.
+	pagingBytes artifactPaging = iota
+	// pagingTool: read_file exists but pages by its own arguments (line mode
+	// rejects offset/length), so the guidance cannot name byte ranges.
+	pagingTool
+	// pagingNone: no read_file is available; only search_files or exec reach the
+	// artifact.
+	pagingNone
+)
+
+// artifactReadHint is the offset-less recovery hint, used when the stored
+// artifact itself hit its cap (capped), when no exact range is known, or when the
+// read tool cannot take one.
+func artifactReadHint(readBudgetRunes int, paging artifactPaging, capped bool) string {
+	var b strings.Builder
+	b.WriteString("\n\nHOW TO READ THE ARTIFACT: ")
+	if capped {
+		b.WriteString("the stored copy is capped, so ")
+	}
+	b.WriteString("do not read it end-to-end. ")
+	switch paging {
+	case pagingTool:
+		b.WriteString(
+			"Page it with read_file on the artifact path listed below, using the paging arguments " +
+				"of that tool (for example start_line and max_lines), and use search_files or exec " +
+				"(grep/sed) for very large results. ",
+		)
+	case pagingNone:
+		b.WriteString(
+			"read_file is not available: use search_files or exec (grep, sed -n, head -c, tail -c) " +
+				"on the artifact path listed below. ",
+		)
+	default:
+		fmt.Fprintf(&b,
 			"Page it with read_file (offset/length) using length=%d or less, and use search_files "+
-			"or exec (grep/sed) for very large results. The head/tail preview already in this result is inline.",
-		artifactSafePageBytes(readBudgetRunes),
-	)
+				"or exec (grep/sed) for very large results. ",
+			artifactSafePageBytes(readBudgetRunes),
+		)
+	}
+	b.WriteString("The head/tail preview already in this result is inline.")
+	return b.String()
 }
 
-// artifactReadGuidance gives exact byte ranges for the next omitted section and
-// the tail, so the model can page the artifact without re-reading the preview
-// or guessing a length that would spill again.
-func artifactReadGuidance(totalBytes, headEnd, tailStart, readBudgetRunes int) string {
+// artifactReadGuidance gives exact byte ranges for the omitted section, so the
+// model can page the artifact without re-reading the preview or guessing a
+// length that would spill again. Only a byte-range read_file can be told exact
+// offsets; other tools get the offset-less advice. The tail is not offered as a
+// range: the preview already shows it inline, so the second hint points at the
+// end of the omitted section instead.
+func artifactReadGuidance(totalBytes, headEnd, tailStart, readBudgetRunes int, paging artifactPaging) string {
+	if paging != pagingBytes {
+		return artifactReadHint(readBudgetRunes, paging, false)
+	}
 	page := artifactSafePageBytes(readBudgetRunes)
 	var b strings.Builder
 	b.WriteString(
@@ -485,8 +536,8 @@ func artifactReadGuidance(totalBytes, headEnd, tailStart, readBudgetRunes int) s
 	)
 	fmt.Fprintf(&b, "Use length=%d or less. ", page)
 	fmt.Fprintf(&b, "Next omitted bytes: read_file(offset=%d, length=%d). ", headEnd, page)
-	if tailStart > headEnd && tailStart < totalBytes {
-		fmt.Fprintf(&b, "Tail: read_file(offset=%d, length=%d). ", tailStart, page)
+	if tailStart <= totalBytes && tailStart-headEnd > page {
+		fmt.Fprintf(&b, "End of the omitted section: read_file(offset=%d, length=%d). ", tailStart-page, page)
 	}
 	if totalBytes > largeResultSearchSuggestBytes {
 		b.WriteString(

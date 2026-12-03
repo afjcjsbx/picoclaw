@@ -193,7 +193,7 @@ func (r *ToolRegistry) SpillLargeResult(result *ToolResult, toolName string) {
 	workspace := r.workspace
 	maxInlineResultRunes := r.maxInlineResultRunes
 	r.mu.RUnlock()
-	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes)
+	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes, r.artifactPaging())
 }
 
 // SpillLargeResultWithLimit is SpillLargeResult with the active model's
@@ -206,7 +206,7 @@ func (r *ToolRegistry) SpillLargeResultWithLimit(result *ToolResult, toolName st
 	r.mu.RLock()
 	workspace := r.workspace
 	r.mu.RUnlock()
-	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes)
+	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes, r.artifactPaging())
 }
 
 // SpillLargeResultForced reduces a result that fits the per-result cap to a
@@ -237,7 +237,22 @@ func (r *ToolRegistry) SpillLargeResultForcedWithLimit(
 		result, toolName, workspace,
 		largeResultPreviewHeadRunes+largeResultPreviewTailRunes,
 		maxInlineResultRunes,
+		r.artifactPaging(),
 	)
+}
+
+// artifactPaging reports how the model can page a spill artifact with the
+// read_file this registry exposes: by byte range, by the tool's own arguments
+// (line mode), or not at all when read_file is not available.
+func (r *ToolRegistry) artifactPaging() artifactPaging {
+	tool, ok := r.Get("read_file")
+	if !ok {
+		return pagingNone
+	}
+	if _, ok := tool.(toolshared.ByteRangeReader); ok {
+		return pagingBytes
+	}
+	return pagingTool
 }
 
 // PromoteTools atomically sets the TTL for multiple non-core tools.
@@ -502,7 +517,9 @@ func (r *ToolRegistry) executeWithContext(
 		// light model does not inherit the primary model's larger window.
 		maxInlineResultRunes = limit
 	}
-	result = normalizeToolResult(result, name, mediaStore, channel, chatID, workspace, maxInlineResultRunes)
+	result = normalizeToolResult(
+		result, name, mediaStore, channel, chatID, workspace, maxInlineResultRunes, r.artifactPaging(),
+	)
 
 	duration := time.Since(start)
 

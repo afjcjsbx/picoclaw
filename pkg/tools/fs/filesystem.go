@@ -455,6 +455,12 @@ func (t *ReadFileAutoTool) SetMaxInlineResultChars(limit int) {
 	t.lines.SetMaxInlineResultChars(limit)
 }
 
+// ReadsByteRange marks the tools that read a byte range (offset/length). The
+// line-only tool rejects those arguments, and the auto tool switches to raw bytes.
+func (t *ReadFileTool) ReadsByteRange() {}
+
+func (t *ReadFileAutoTool) ReadsByteRange() {}
+
 // ForgetReads drops the remembered reads of one session. The agent calls it
 // when the session's context was compacted, evicted or cleared, because an
 // earlier read result may no longer be visible to the model and a repeated read
