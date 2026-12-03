@@ -93,12 +93,12 @@ func normalizeToolResult(
 		notes = append(notes, extractedNotes...)
 	}
 
-	// read_file echoes file content: a long base64-like run in it (hex, DNA,
-	// low-entropy blobs; random base64 is already masked by the tool) is text
-	// the model asked for, not an inline media payload. Its size is bounded by
-	// the read limits and the large-result spill below. MCP tools are prefixed
-	// (mcp_<server>_<tool>), so only the built-in tool matches this name.
-	if toolName == "read_file" {
+	// A self-paged result (read_file) echoes file content: a long base64-like run
+	// in it (hex, DNA, low-entropy blobs; random base64 is already masked by the
+	// tool) is text the model asked for, not an inline media payload. Its size is
+	// bounded by the read limits. The tool sets the flag on its own output, so a
+	// result a hook builds, or an MCP tool of the same name, does not get this.
+	if result.SelfPaged {
 		result.ForLLM = toolshared.SanitizeToolLLMContentAllowLargeBase64Like(result.ForLLM)
 	} else {
 		result.ForLLM = toolshared.SanitizeToolLLMContent(result.ForLLM)
@@ -160,10 +160,10 @@ func persistLargeResultArtifact(
 
 // persistLargeResultArtifactForced reduces a result to a bounded preview even
 // when it is below the per-result cap. The per-turn aggregate budget uses it to
-// spill the largest results first until the turn fits. It bypasses the read_file
-// pin because the aggregate limit is the last-resort context guard. The caller
-// must not force a read_file page of an artifact, which would nest a copy of a
-// copy; the agent's turn batch skips those.
+// spill the largest results first until the turn fits. It bypasses the
+// self-paged pin because the aggregate limit is the last-resort context guard.
+// The caller must not force a page of an artifact (PagesArtifact), which would
+// nest a copy of a copy; the agent's turn batch skips those.
 func persistLargeResultArtifactForced(
 	result *ToolResult,
 	toolName, workspace string,
@@ -208,11 +208,11 @@ func persistLargeResultArtifactMode(
 	result.FullText = ""
 	result.FullTextHeadEnd, result.FullTextTailStart = 0, 0
 
-	// read_file pages the original file itself and is bounded by its own byte
-	// budget. Spilling it would write a formatted copy and send the model back
-	// to that copy, where every oversized page spills again: the loop Hermes
-	// avoids with a pinned threshold.
-	if !force && toolName == "read_file" {
+	// A self-paged result (read_file) pages the original file itself and is
+	// bounded by its own byte budget. Spilling it would write a formatted copy
+	// and send the model back to that copy, where every oversized page spills
+	// again: the loop Hermes avoids with a pinned threshold.
+	if !force && result.SelfPaged {
 		return
 	}
 

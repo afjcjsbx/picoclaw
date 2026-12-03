@@ -288,6 +288,7 @@ func TestSpillLargeResultForcedBypassesReadFilePin(t *testing.T) {
 	reg.SetMaxInlineResultRunes(64 * 1024)
 
 	result := SilentResult(strings.Repeat("read_file aggregate spill\n", 600))
+	result.SelfPaged = true
 	if !reg.SpillLargeResultForcedWithLimit(result, "read_file", 64*1024) {
 		t.Fatal("the aggregate budget must be able to force a read_file result into a preview")
 	}
@@ -332,7 +333,9 @@ func TestExecuteWithContext_ReadFileIsPinnedFromSpill(t *testing.T) {
 		"[TRUNCATED - file has more content. Call read_file again with offset=1234 to continue.]\n\n" +
 		strings.Repeat("body line\n", 5000)
 
-	reg.Register(newSpillTool("read_file", SilentResult(large)))
+	selfPaged := SilentResult(large)
+	selfPaged.SelfPaged = true // what the read tools set on their own page
+	reg.Register(newSpillTool("read_file", selfPaged))
 	result := reg.Execute(context.Background(), "read_file", nil)
 
 	if result.LargeResultSpilled {
@@ -346,6 +349,23 @@ func TestExecuteWithContext_ReadFileIsPinnedFromSpill(t *testing.T) {
 	}
 	if !strings.Contains(result.ForLLM, "offset=1234") {
 		t.Fatalf("expected native read_file offset guidance preserved, got %q", result.ForLLM)
+	}
+}
+
+// The pin is the tool's own claim about its output, not a property of the name:
+// a result under the read_file name that the tool did not mark (for example one
+// a hook built in its place) is bounded like any other.
+func TestExecuteWithContext_UnmarkedReadFileResultIsSpilled(t *testing.T) {
+	reg := NewToolRegistry()
+	reg.SetWorkspace(t.TempDir())
+	reg.SetMaxInlineResultRunes(4096)
+
+	reg.Register(newSpillTool("read_file", SilentResult(strings.Repeat("hooked payload\n", 5000))))
+	result := reg.Execute(context.Background(), "read_file", nil)
+
+	if !result.LargeResultSpilled || len(result.ArtifactTags) != 1 {
+		t.Fatalf("spilled=%v tags=%v, want an unmarked read_file result spilled",
+			result.LargeResultSpilled, result.ArtifactTags)
 	}
 }
 

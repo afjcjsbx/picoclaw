@@ -2404,3 +2404,51 @@ func TestReadFileToolsAdvertiseByteRangeSupport(t *testing.T) {
 		t.Error("the line tool rejects offset and length")
 	}
 }
+
+// The read tools mark their own pages: the generic spill pins on that mark, not
+// on the tool name, and the aggregate budget skips pages of spill artifacts.
+func TestReadFileTools_MarkSelfPagedPages(t *testing.T) {
+	workspace := t.TempDir()
+	artifact := filepath.Join(workspace, ".artifacts", "tool", "exec_1.txt")
+	if err := os.MkdirAll(filepath.Dir(artifact), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(workspace, "notes.txt")
+	for _, path := range []string{artifact, notes} {
+		if err := os.WriteFile(path, []byte("line one\nline two\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tools := map[string]interface {
+		Execute(ctx context.Context, args map[string]any) *ToolResult
+	}{
+		"bytes": NewReadFileTool(workspace, false, MaxReadFileSize),
+		"lines": NewReadFileLinesTool(
+			workspace, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+		),
+		"auto": NewReadFileAutoTool(
+			workspace, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+		),
+	}
+	for name, tool := range tools {
+		t.Run(name, func(t *testing.T) {
+			page := tool.Execute(context.Background(), map[string]any{"path": notes})
+			if page.IsError || !page.SelfPaged || page.PagesArtifact {
+				t.Fatalf("regular page: error=%v selfPaged=%v pagesArtifact=%v, want a self-paged non-artifact page",
+					page.IsError, page.SelfPaged, page.PagesArtifact)
+			}
+			page = tool.Execute(context.Background(), map[string]any{"path": artifact})
+			if page.IsError || !page.SelfPaged || !page.PagesArtifact {
+				t.Fatalf("artifact page: error=%v selfPaged=%v pagesArtifact=%v, want a self-paged artifact page",
+					page.IsError, page.SelfPaged, page.PagesArtifact)
+			}
+			missing := map[string]any{"path": filepath.Join(workspace, "missing.txt")}
+			failed := tool.Execute(context.Background(), missing)
+			if !failed.IsError || failed.SelfPaged {
+				t.Fatalf("error result: error=%v selfPaged=%v, want an unmarked error",
+					failed.IsError, failed.SelfPaged)
+			}
+		})
+	}
+}
