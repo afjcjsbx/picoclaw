@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -128,17 +130,18 @@ func (t *SearchFilesTool) Parameters() map[string]any {
 }
 
 type searchFilesOptions struct {
-	pattern     string
-	target      string
-	path        string
-	fileGlob    string
-	namePattern searchPattern
-	filePattern searchPattern
-	limit       int
-	offset      int
-	order       string
-	outputMode  string
-	context     int
+	pattern        string
+	target         string
+	path           string
+	fileGlob       string
+	namePattern    searchPattern
+	filePattern    searchPattern
+	limit          int
+	offset         int
+	order          string
+	outputMode     string
+	context        int
+	maxOutputBytes int
 }
 
 type searchFileEntry struct {
@@ -150,6 +153,12 @@ func (t *SearchFilesTool) Execute(ctx context.Context, args map[string]any) *Too
 	opts, err := parseSearchFilesOptions(args)
 	if err != nil {
 		return ErrorResult(err.Error())
+	}
+	// Content results are self-paged: they are bounded to the model's inline
+	// budget here instead of being written to a numbered artifact.
+	opts.maxOutputBytes = maxSearchOutputBytes
+	if budget, ok := toolshared.ToolResultBudgetFromContext(ctx); ok && budget > 0 {
+		opts.maxOutputBytes = int(toolshared.ReadPageBytes(budget, maxSearchOutputBytes))
 	}
 	if opts.target == "files" {
 		return t.searchNames(ctx, opts)
@@ -300,7 +309,7 @@ func (t *SearchFilesTool) searchNames(ctx context.Context, opts searchFilesOptio
 	if len(paths) == 0 {
 		return NewToolResult(fmt.Sprintf("No matching files (%d files scanned).", filesScanned))
 	}
-	result, shown, outputCapped := capSearchRows(paths)
+	result, shown, outputCapped := capSearchRows(paths, opts.maxOutputBytes)
 	if shown == 0 {
 		return ErrorResult("a single result exceeds the search output limit; search a narrower path")
 	}
@@ -352,19 +361,24 @@ func (t *SearchFilesTool) searchContents(ctx context.Context, opts searchFilesOp
 		}
 		return NewToolResult(fmt.Sprintf("No matches found (%d files scanned).", filesScanned))
 	}
-	result, shown, outputCapped := capSearchRows(rows)
+	result, shown, outputCapped := capSearchRows(rows, opts.maxOutputBytes)
 	if shown == 0 {
 		return ErrorResult("a single result exceeds the search output limit; reduce context")
 	}
 	if outputCapped {
-		result += fmt.Sprintf("\n[Output capped at 64 KiB; use offset=%d to continue.]", opts.offset+shown)
+		result += fmt.Sprintf(
+			"\n[Output capped at %d KiB; use offset=%d to continue.]",
+			opts.maxOutputBytes/1024, opts.offset+shown,
+		)
 	} else if truncated {
 		result += "\n[Search stopped at a safety limit. Use offset to continue when the result limit was reached.]"
 	}
-	return NewToolResult(fmt.Sprintf("%s\n\n%d result(s), %d files scanned.", result, shown, filesScanned))
+	toolResult := NewToolResult(fmt.Sprintf("%s\n\n%d result(s), %d files scanned.", result, shown, filesScanned))
+	toolResult.SelfPaged = true
+	return toolResult
 }
 
-func capSearchRows(rows []string) (string, int, bool) {
+func capSearchRows(rows []string, maxBytes int) (string, int, bool) {
 	const footerBytes = 256
 	var result strings.Builder
 	shown := 0
@@ -373,7 +387,7 @@ func capSearchRows(rows []string) (string, int, bool) {
 		if shown > 0 {
 			separator = 1
 		}
-		if result.Len()+separator+len(row) > maxSearchOutputBytes-footerBytes {
+		if result.Len()+separator+len(row) > maxBytes-footerBytes {
 			return result.String(), shown, true
 		}
 		if separator > 0 {

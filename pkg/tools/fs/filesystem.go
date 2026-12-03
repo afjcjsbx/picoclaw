@@ -584,7 +584,7 @@ func (t *ReadFileAutoTool) Parameters() map[string]any {
 // Execute reads one page and marks it as self-paged: the page is bounded by the
 // tool's own budget, so the generic large-result spill must not touch it.
 func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	return markSelfPaged(t.readPage(ctx, args), args)
+	return markSelfPaged(t.readPage(ctx, args))
 }
 
 func (t *ReadFileTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
@@ -744,7 +744,7 @@ func (t *ReadFileTool) readPage(ctx context.Context, args map[string]any) *ToolR
 }
 
 func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	return markSelfPaged(t.readPage(ctx, args), args)
+	return markSelfPaged(t.readPage(ctx, args))
 }
 
 func (t *ReadFileLinesTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
@@ -1070,15 +1070,12 @@ func (t *ReadFileAutoTool) isBinary(path string) (bool, *ToolResult) {
 	return isBinaryReadFileData(sample[:n]), nil
 }
 
-// markSelfPaged flags a successful read page as bounded by the tool itself, and
-// records whether it read a spill artifact.
-func markSelfPaged(result *ToolResult, args map[string]any) *ToolResult {
+// markSelfPaged flags a successful read page as bounded by the tool itself.
+func markSelfPaged(result *ToolResult) *ToolResult {
 	if result == nil || result.IsError {
 		return result
 	}
 	result.SelfPaged = true
-	path, _ := args["path"].(string)
-	result.PagesArtifact = path != "" && toolshared.IsArtifactPath(path)
 	return result
 }
 

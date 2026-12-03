@@ -551,7 +551,7 @@ func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
 	for _, pc := range batch {
 		size := utf8.RuneCountInString(pc.result.ContentForLLM())
 		total += size
-		if size > turnBudgetSpillMinRunes && !pc.result.LargeResultSpilled && !pc.result.PagesArtifact {
+		if size > turnBudgetSpillMinRunes && !pc.result.LargeResultSpilled && !pc.result.SelfPaged {
 			candidates = append(candidates, candidate{pc: pc, size: size})
 		}
 	}
@@ -582,7 +582,7 @@ func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
 func (b *toolBatch) spillForTurnBudgetIfNeeded(result *tools.ToolResult, toolName string) {
 	budget := b.exec.toolTurnBudgetRunes
 	if budget <= 0 || result == nil || result.ResponseHandled || result.LargeResultSpilled ||
-		result.PagesArtifact {
+		result.SelfPaged {
 		return
 	}
 	content := result.ContentForLLM()

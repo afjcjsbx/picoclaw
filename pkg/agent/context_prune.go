@@ -80,6 +80,11 @@ func pruneToolResultsInRange(
 			continue
 		}
 		call := toolCallInfoForResult(history, i)
+		if sourceBackedTool(call.name) {
+			msg.Content = sourceToolStub(call, msg.Content)
+			pruned = true
+			continue
+		}
 		sum := sha256.Sum256([]byte(msg.Content))
 		if target, ok := dedupeTargets[sum]; ok {
 			stub := duplicateToolResultStub(target, call.name)
@@ -140,7 +145,11 @@ func pruneToolResultsToBudget(
 		}
 		call := toolCallInfoForResult(history, i)
 		before := estimateMessageTokensForProvider(provider, history[i])
-		history[i].Content, _ = archiveToolResult(workspace, call.name, call.args, history[i].Content)
+		if sourceBackedTool(call.name) {
+			history[i].Content = sourceToolStub(call, history[i].Content)
+		} else {
+			history[i].Content, _ = archiveToolResult(workspace, call.name, call.args, history[i].Content)
+		}
 		after := estimateMessageTokensForProvider(provider, history[i])
 		tokens -= before - after
 		pruned = true
@@ -154,6 +163,42 @@ func isPruneCandidate(msg providers.Message) bool {
 		len(msg.Media) == 0 &&
 		len(msg.Attachments) == 0 &&
 		!isEvictedToolResult(msg.Content)
+}
+
+// sourceBackedTool reports whether a tool result can be recovered from its
+// source instead of an eviction archive. read_file and search_files format
+// their output with line numbers, so archiving it would persist a numbered copy;
+// a stub that names the file or search is smaller and keeps the artifact
+// directory free of presentation text.
+func sourceBackedTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "read_file", "search_files":
+		return true
+	default:
+		return false
+	}
+}
+
+// sourceToolStub replaces an evicted source-backed result with a pointer to the
+// call that produced it. It falls back to prunedToolResult when the path-bearing
+// stub would not be shorter than the output it replaces.
+func sourceToolStub(call toolCallInfo, content string) string {
+	details := toolResultDetails(call.name, call.args, content)
+	hint := "re-run the tool if needed"
+	switch strings.ToLower(strings.TrimSpace(call.name)) {
+	case "read_file":
+		hint = "re-read the file if needed"
+	case "search_files":
+		hint = "re-run the search if needed"
+	}
+	stub := "[Old tool output cleared; " + hint + "]"
+	if details != "" {
+		stub = "[Old " + details + "; " + hint + "]"
+	}
+	if len(stub) >= resultLen(content) {
+		return prunedToolResult
+	}
+	return stub
 }
 
 type toolCallInfo struct {
