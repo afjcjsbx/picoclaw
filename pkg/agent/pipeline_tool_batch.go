@@ -148,9 +148,6 @@ func (b *toolBatch) appendToolMessage(msg providers.Message, ingest bool) {
 	if b.toolMessages == len(b.calls) {
 		msg.Content += b.budgetNotice() + b.runBudgetNotice()
 	}
-	if msg.Role == "tool" {
-		b.ts.toolResultRunes += utf8.RuneCountInString(msg.Content)
-	}
 	b.messages = append(b.messages, msg)
 	if b.ts.opts.NoHistory {
 		return
@@ -505,6 +502,21 @@ func (b *toolBatch) runParallel(indexes []int, maxParallel int) toolStep {
 // Below it the preview and its warning would save little or nothing.
 const turnBudgetSpillMinRunes = 6 * 1024
 
+// turnToolRunes is the inline size of the tool results the turn still carries:
+// the tool messages from the start of the current turn, this batch included. It
+// is measured from the live messages rather than summed as results arrive, so
+// compaction, pruning and eviction that shrink or drop old results also free
+// budget, and a switch to another model never inherits a stale total.
+func (b *toolBatch) turnToolRunes() int {
+	total := 0
+	for _, m := range currentTurnMessages(b.messages, b.exec.currentTurnStart) {
+		if m.Role == "tool" {
+			total += utf8.RuneCountInString(m.Content)
+		}
+	}
+	return total
+}
+
 // enforceTurnBudget spills the largest results of the batch first until the
 // turn's aggregate inline size fits the model-aware tool-output budget. It runs
 // before the messages are appended so the persisted rows and the prompt see the
@@ -515,7 +527,7 @@ func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
 	if budget <= 0 {
 		return
 	}
-	total := b.ts.toolResultRunes
+	total := b.turnToolRunes()
 	type candidate struct {
 		pc   *preparedCall
 		size int
@@ -584,7 +596,7 @@ func (b *toolBatch) spillForTurnBudgetIfNeeded(result *tools.ToolResult, toolNam
 		return
 	}
 	size := utf8.RuneCountInString(result.ContentForLLM())
-	if size <= turnBudgetSpillMinRunes || b.ts.toolResultRunes+size <= budget {
+	if size <= turnBudgetSpillMinRunes || b.turnToolRunes()+size <= budget {
 		return
 	}
 	b.ts.agent.Tools.SpillLargeResultForcedWithLimit(

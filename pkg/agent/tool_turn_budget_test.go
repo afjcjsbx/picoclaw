@@ -5,6 +5,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
@@ -113,6 +114,64 @@ func TestReadsSpillArtifact(t *testing.T) {
 			got := readsSpillArtifact(ws, tt.tool, map[string]any{"path": tt.path})
 			if got != tt.want {
 				t.Fatalf("readsSpillArtifact(%q, %q) = %v, want %v", tt.tool, tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestToolBatchTurnBudgetMeasuresLiveToolResults(t *testing.T) {
+	big := strings.Repeat("a", 10*1024)
+	evicted := "[Old tool output archived at /w/.artifacts/evicted/tool_result_1.txt; read_file it, or re-run the tool]"
+	tests := []struct {
+		name      string
+		messages  []providers.Message
+		turnStart int
+		wantSpill bool
+	}{
+		{
+			name: "earlier results of the turn still in context",
+			messages: []providers.Message{
+				{Role: "user", Content: "go"},
+				{Role: "tool", Content: big},
+			},
+			wantSpill: true,
+		},
+		{
+			name: "earlier results evicted from context",
+			messages: []providers.Message{
+				{Role: "user", Content: "go"},
+				{Role: "tool", Content: evicted},
+			},
+		},
+		{
+			name: "results from before the turn do not count",
+			messages: []providers.Message{
+				{Role: "tool", Content: big},
+				{Role: "user", Content: "go"},
+			},
+			turnStart: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := tools.NewToolRegistry()
+			reg.SetWorkspace(t.TempDir())
+			reg.SetMaxInlineResultRunes(64 * 1024)
+			b := &toolBatch{
+				ts:       &turnState{agent: &AgentInstance{Tools: reg}},
+				messages: tt.messages,
+				exec: &turnExecution{
+					currentTurnStart:      tt.turnStart,
+					toolResultBudgetRunes: 64 * 1024,
+					toolTurnBudgetRunes:   16 * 1024,
+				},
+			}
+			result := &tools.ToolResult{ForLLM: strings.Repeat("b", 8*1024)}
+
+			b.spillForTurnBudgetIfNeeded(result, "exec", nil)
+
+			if result.LargeResultSpilled != tt.wantSpill {
+				t.Fatalf("spilled = %v, want %v", result.LargeResultSpilled, tt.wantSpill)
 			}
 		})
 	}
