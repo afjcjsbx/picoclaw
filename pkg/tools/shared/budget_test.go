@@ -70,13 +70,17 @@ func TestResultBudgetRunes(t *testing.T) {
 }
 
 func TestToolResultBudgetContext(t *testing.T) {
-	if _, _, ok := ToolResultBudgetFromContext(context.Background()); ok {
+	if _, ok := ToolResultBudgetFromContext(context.Background()); ok {
 		t.Fatal("empty context unexpectedly carried a budget")
 	}
-	ctx := WithToolResultBudget(context.Background(), 48*1024, 96*1024)
-	inline, turn, ok := ToolResultBudgetFromContext(ctx)
-	if !ok || inline != 48*1024 || turn != 96*1024 {
-		t.Fatalf("budget = (%d, %d, %v), want (49152, 98304, true)", inline, turn, ok)
+	ctx := WithToolResultBudget(context.Background(), 48*1024)
+	inline, ok := ToolResultBudgetFromContext(ctx)
+	if !ok || inline != 48*1024 {
+		t.Fatalf("budget = (%d, %v), want (49152, true)", inline, ok)
+	}
+	// A disabled budget is still a budget: the caller must not fall back.
+	if inline, ok := ToolResultBudgetFromContext(WithToolResultBudget(context.Background(), 0)); !ok || inline != 0 {
+		t.Fatalf("disabled budget = (%d, %v), want (0, true)", inline, ok)
 	}
 }
 

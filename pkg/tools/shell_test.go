@@ -811,7 +811,7 @@ func TestExecForegroundOutputCharsUsesContextBudget(t *testing.T) {
 	if got := tool.foregroundOutputChars(context.Background()); got != 48_000 {
 		t.Fatalf("static foreground cap = %d, want 48000", got)
 	}
-	ctx := toolshared.WithToolResultBudget(context.Background(), 12_000, 24_000)
+	ctx := toolshared.WithToolResultBudget(context.Background(), 12_000)
 	if got := tool.foregroundOutputChars(ctx); got != 12_000 {
 		t.Fatalf("context foreground cap = %d, want 12000", got)
 	}

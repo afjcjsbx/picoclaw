@@ -210,7 +210,7 @@ func TestWebFetchBudgetIsNotPinnedToThePrimaryModel(t *testing.T) {
 	}
 
 	// The turn escalated to a 200k model: its per-result budget is 64 KiB.
-	ctx := toolshared.WithToolResultBudget(context.Background(), 64*1024, 128*1024)
+	ctx := toolshared.WithToolResultBudget(context.Background(), 64*1024)
 	result := agent.Tools.ExecuteWithContext(ctx, "web_fetch", map[string]any{"url": server.URL}, "", "", nil)
 	if result.IsError {
 		t.Fatalf("web_fetch failed: %s", result.ForLLM)

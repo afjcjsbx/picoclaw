@@ -511,7 +511,7 @@ func (p *Pipeline) CallLLM(
 				if compactErr := p.ContextManager.Compact(ctx, &CompactRequest{
 					SessionKey:         ts.sessionKey,
 					Reason:             ContextCompressReasonRetry,
-					Budget:             exec.activePromptBudget(ts.agent),
+					Budget:             exec.activePromptBudget(),
 					Protection:         exec.activeProtection(p.Cfg, ts.agent),
 					ActiveTurnMessages: activeTurnMessageCount(ts, exec),
 				}); compactErr != nil {

@@ -33,7 +33,7 @@ func TestTurnExecutionSetActiveToolBudget(t *testing.T) {
 		t.Fatalf("active budgets = %d/%d, want %d/%d",
 			exec.toolResultBudgetRunes, exec.toolTurnBudgetRunes, wantInline, wantTurn)
 	}
-	if got, want := exec.activePromptBudget(agent), 32_000-4096; got != want {
+	if got, want := exec.activePromptBudget(), 32_000-4096; got != want {
 		t.Fatalf("activePromptBudget = %d, want %d", got, want)
 	}
 	promptBudget := 32_000 - 4096

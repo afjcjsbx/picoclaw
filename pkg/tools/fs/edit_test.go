@@ -524,7 +524,7 @@ func TestEditFileTool_DiffFitsThePerResultBudget(t *testing.T) {
 		"new_text": strings.Repeat("new line\n", 2000),
 	}
 	const budget = 4096
-	ctx := toolshared.WithToolResultBudget(context.Background(), budget, 2*budget)
+	ctx := toolshared.WithToolResultBudget(context.Background(), budget)
 
 	result := tool.Execute(ctx, args)
 

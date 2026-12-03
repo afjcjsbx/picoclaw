@@ -180,25 +180,13 @@ func (r *ToolRegistry) SetMaxInlineResultRunes(limit int) {
 	r.maxInlineResultRunes = limit
 }
 
-// SpillLargeResult re-applies the large-result artifact spill to a result that a
-// hook may have produced or replaced after tool execution. Execution already
-// spills the original result, but an AfterTool (or hook-respond) result bypasses
-// that path; calling this keeps every code path bounded. It is a no-op when
-// spilling is disabled or the result is already a bounded preview.
-func (r *ToolRegistry) SpillLargeResult(result *ToolResult, toolName string) {
-	if result == nil {
-		return
-	}
-	r.mu.RLock()
-	workspace := r.workspace
-	maxInlineResultRunes := r.maxInlineResultRunes
-	r.mu.RUnlock()
-	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes, r.artifactPaging())
-}
-
-// SpillLargeResultWithLimit is SpillLargeResult with the active model's
-// per-result budget. The agent passes it for hook-produced results, where there
-// is no tool execution context to carry the budget.
+// SpillLargeResultWithLimit re-applies the large-result artifact spill, with the
+// active model's per-result budget, to a result that a hook may have produced or
+// replaced after tool execution. Execution already spills the original result,
+// but an AfterTool (or hook-respond) result bypasses that path, and there is no
+// tool execution context to carry the budget; calling this keeps every code path
+// bounded. It is a no-op when spilling is disabled or the result is already a
+// bounded preview.
 func (r *ToolRegistry) SpillLargeResultWithLimit(result *ToolResult, toolName string, maxInlineResultRunes int) {
 	if result == nil {
 		return
@@ -209,19 +197,11 @@ func (r *ToolRegistry) SpillLargeResultWithLimit(result *ToolResult, toolName st
 	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes, r.artifactPaging())
 }
 
-// SpillLargeResultForced reduces a result that fits the per-result cap to a
-// bounded preview. The per-turn aggregate budget calls it on the largest
-// results first, so one tool-heavy turn cannot fill the context window. It
-// reports whether the result was changed.
-func (r *ToolRegistry) SpillLargeResultForced(result *ToolResult, toolName string) bool {
-	r.mu.RLock()
-	maxInlineResultRunes := r.maxInlineResultRunes
-	r.mu.RUnlock()
-	return r.SpillLargeResultForcedWithLimit(result, toolName, maxInlineResultRunes)
-}
-
-// SpillLargeResultForcedWithLimit is SpillLargeResultForced using the active
-// model's per-result budget for the page-size guidance.
+// SpillLargeResultForcedWithLimit reduces a result that fits the per-result cap
+// to a bounded preview. The per-turn aggregate budget calls it on the largest
+// results first, so one tool-heavy turn cannot fill the context window; the
+// active model's per-result budget sizes the page guidance. It reports whether
+// the result was changed.
 func (r *ToolRegistry) SpillLargeResultForcedWithLimit(
 	result *ToolResult,
 	toolName string,
@@ -511,7 +491,7 @@ func (r *ToolRegistry) executeWithContext(
 	workspace := r.workspace
 	maxInlineResultRunes := r.maxInlineResultRunes
 	r.mu.RUnlock()
-	if limit, _, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
+	if limit, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
 		// The agent pipeline resolves the budget from the model serving this
 		// turn. It overrides the registry default so a fallback or the routing
 		// light model does not inherit the primary model's larger window.

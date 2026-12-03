@@ -1460,7 +1460,7 @@ func TestReadFileLinesTool_ContextBudgetCapsPage(t *testing.T) {
 		tmpDir, false, MaxReadFileSize,
 		DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
 	)
-	ctx := toolshared.WithToolResultBudget(context.Background(), 4096, 8192)
+	ctx := toolshared.WithToolResultBudget(context.Background(), 4096)
 	result := tool.Execute(ctx, map[string]any{"path": testFile})
 	if result.IsError {
 		t.Fatalf("Execute() error = %s", result.ForLLM)
@@ -2354,14 +2354,14 @@ func TestReadFileTools_PageFollowsTheActiveBudgetUpAndDown(t *testing.T) {
 
 			// A turn served by a larger model must not stay on the primary's page.
 			larger := tool.Execute(
-				toolshared.WithToolResultBudget(context.Background(), 48*1024, 96*1024), args,
+				toolshared.WithToolResultBudget(context.Background(), 48*1024), args,
 			)
 			if got := utf8.RuneCountInString(larger.ForLLM); got <= 4096 || got > 48*1024 {
 				t.Fatalf("page under a 48 KiB turn budget = %d runes, want in (4096, 49152]", got)
 			}
 
 			smaller := tool.Execute(
-				toolshared.WithToolResultBudget(context.Background(), 2048, 4096), args,
+				toolshared.WithToolResultBudget(context.Background(), 2048), args,
 			)
 			if got := utf8.RuneCountInString(smaller.ForLLM); got > 2048 {
 				t.Fatalf("page under a 2 KiB turn budget = %d runes, want <= 2048", got)

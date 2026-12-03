@@ -52,6 +52,8 @@ func newUsageAnchorTestPipeline() (*Pipeline, *turnState, *turnExecution, *recor
 	exec := &turnExecution{
 		activeProvider: agent.Provider,
 		llmModelName:   "anchor-test-model",
+		contextWindow:  agent.ContextWindow,
+		maxTokens:      agent.MaxTokens,
 	}
 	cm := &recordingContextManager{}
 	return &Pipeline{al: al, ContextManager: cm}, ts, exec, cm
@@ -179,6 +181,7 @@ func TestCompactBeforeLLMUsesHeuristicWithoutUsageAnchor(t *testing.T) {
 func TestCompactBeforeLLMTrustsRealUsageBelowHeuristic(t *testing.T) {
 	p, ts, exec, cm := newUsageAnchorTestPipeline()
 	ts.agent.ContextWindow = 2_000 // threshold 1000
+	exec.contextWindow = ts.agent.ContextWindow
 	prompt := []providers.Message{
 		{Role: "system", Content: "static prompt"},
 		{Role: "user", Content: strings.Repeat("x", 6_000)}, // ≈2400 heuristic tokens
@@ -201,6 +204,7 @@ func TestCompactBeforeLLMTrustsRealUsageBelowHeuristic(t *testing.T) {
 func TestCompactBeforeLLMAddsDeltaToUsageAnchor(t *testing.T) {
 	p, ts, exec, cm := newUsageAnchorTestPipeline()
 	ts.agent.ContextWindow = 4_000 // threshold 2000
+	exec.contextWindow = ts.agent.ContextWindow
 	prompt := []providers.Message{
 		{Role: "system", Content: "static prompt"},
 		{Role: "user", Content: "short question"},

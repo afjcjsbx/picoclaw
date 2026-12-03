@@ -2,26 +2,24 @@ package toolshared
 
 import "context"
 
-// resultBudgetContextKey carries the active model's tool-result budgets to a
+// resultBudgetContextKey carries the active model's per-result budget to a
 // single tool execution. The registry and tools read it from ctx, so concurrent
 // sessions with different models never mutate shared tool state.
 type resultBudgetContextKey struct{}
 
-// WithToolResultBudget attaches the active per-result and per-turn budgets to
-// ctx. A non-positive per-result budget means large-result spilling is disabled.
-func WithToolResultBudget(ctx context.Context, maxInlineRunes, turnRunes int) context.Context {
-	return context.WithValue(ctx, resultBudgetContextKey{}, [2]int{maxInlineRunes, turnRunes})
+// WithToolResultBudget attaches the active per-result budget to ctx. A
+// non-positive budget means large-result spilling is disabled.
+func WithToolResultBudget(ctx context.Context, maxInlineRunes int) context.Context {
+	return context.WithValue(ctx, resultBudgetContextKey{}, maxInlineRunes)
 }
 
-// ToolResultBudgetFromContext returns the per-result and per-turn budgets
-// attached by the agent pipeline. ok is false when the caller must use its
-// static fallback.
-func ToolResultBudgetFromContext(ctx context.Context) (maxInlineRunes, turnRunes int, ok bool) {
-	value, ok := ctx.Value(resultBudgetContextKey{}).([2]int)
-	if !ok {
-		return 0, 0, false
-	}
-	return value[0], value[1], true
+// ToolResultBudgetFromContext returns the per-result budget attached by the
+// agent pipeline. ok is false when the caller must use its static fallback. The
+// per-turn budget is enforced by the pipeline between calls, so tools never
+// need it.
+func ToolResultBudgetFromContext(ctx context.Context) (maxInlineRunes int, ok bool) {
+	maxInlineRunes, ok = ctx.Value(resultBudgetContextKey{}).(int)
+	return maxInlineRunes, ok
 }
 
 // Tool-result context budgets. They are derived from the model's context

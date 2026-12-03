@@ -51,20 +51,10 @@ func (exec *turnExecution) setActiveToolBudget(
 	exec.toolTurnBudgetRunes = turn
 }
 
-// activePromptBudget is the prompt budget for the model serving the turn. A
-// zero-valued execution (for example a test or an injected provider) falls back
-// to the agent's resolved primary values.
-func (exec *turnExecution) activePromptBudget(agent *AgentInstance) int {
-	contextWindow, maxTokens := exec.contextWindow, exec.maxTokens
-	if agent != nil {
-		if contextWindow <= 0 {
-			contextWindow = agent.ContextWindow
-		}
-		if maxTokens <= 0 {
-			maxTokens = agent.MaxTokens
-		}
-	}
-	return usableContextTokensFor(contextWindow, maxTokens)
+// activePromptBudget is the prompt budget for the model serving the turn.
+// newTurnExecution seeds the window from the agent, so it is always set.
+func (exec *turnExecution) activePromptBudget() int {
+	return usableContextTokensFor(exec.contextWindow, exec.maxTokens)
 }
 
 // activeSummarizeThreshold is the soft summarization trigger for the active
@@ -73,14 +63,7 @@ func (exec *turnExecution) activeSummarizeThreshold(agent *AgentInstance) int {
 	if agent == nil {
 		return 0
 	}
-	contextWindow, maxTokens := exec.contextWindow, exec.maxTokens
-	if contextWindow <= 0 {
-		contextWindow = agent.ContextWindow
-	}
-	if maxTokens <= 0 {
-		maxTokens = agent.MaxTokens
-	}
-	return summarizeThresholdFor(contextWindow, maxTokens, agent.SummarizeTokenPercent)
+	return summarizeThresholdFor(exec.contextWindow, exec.maxTokens, agent.SummarizeTokenPercent)
 }
 
 // activeProtection resolves the head/tail policy, and the summarize threshold

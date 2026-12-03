@@ -119,8 +119,8 @@ func TestSpillLargeResultForcedReducesSubCapResult(t *testing.T) {
 
 	payload := strings.Repeat("forced spill line\n", 600)
 	result := SilentResult(payload)
-	if !reg.SpillLargeResultForced(result, "exec") {
-		t.Fatal("SpillLargeResultForced() = false, want true")
+	if !reg.SpillLargeResultForcedWithLimit(result, "exec", 64*1024) {
+		t.Fatal("SpillLargeResultForcedWithLimit() = false, want true")
 	}
 	if !result.LargeResultSpilled {
 		t.Fatal("result was not marked as spilled")
@@ -153,7 +153,7 @@ func TestExecuteWithContext_UsesActiveModelBudget(t *testing.T) {
 	payload := strings.Repeat("tool output line\n", 1200)
 	reg.Register(newSpillTool("exec", SilentResult(payload)))
 
-	ctx := toolshared.WithToolResultBudget(context.Background(), 8*1024, 16*1024)
+	ctx := toolshared.WithToolResultBudget(context.Background(), 8*1024)
 	result := reg.ExecuteWithContext(ctx, "exec", nil, "", "", nil)
 	if !result.LargeResultSpilled {
 		t.Fatal("the active-model budget must override the larger registry default")
@@ -179,7 +179,7 @@ func TestSpillGuidanceIncludesOffsetsAndSafePage(t *testing.T) {
 
 	payload := strings.Repeat("x", 300*1024)
 	result := SilentResult(payload)
-	reg.SpillLargeResult(result, "exec")
+	reg.SpillLargeResultWithLimit(result, "exec", 4096)
 
 	for _, want := range []string{
 		"HOW TO READ THE ARTIFACT",
@@ -246,7 +246,7 @@ func TestSpillGuidanceFollowsTheAvailableReadTool(t *testing.T) {
 			tt.register(reg)
 
 			result := SilentResult(strings.Repeat("x", 300*1024))
-			reg.SpillLargeResult(result, "exec")
+			reg.SpillLargeResultWithLimit(result, "exec", 4096)
 
 			if !strings.Contains(result.ForLLM, tt.want) {
 				t.Fatalf("guidance missing %q:\n%s", tt.want, tail(result.ForLLM, 1000))
@@ -268,9 +268,9 @@ func TestSpillLargeResultReusesContentAddressedPath(t *testing.T) {
 
 	payload := strings.Repeat("same spilled payload\n", 400)
 	first := SilentResult(payload)
-	reg.SpillLargeResult(first, "exec")
+	reg.SpillLargeResultWithLimit(first, "exec", 4096)
 	second := SilentResult(payload)
-	reg.SpillLargeResult(second, "exec")
+	reg.SpillLargeResultWithLimit(second, "exec", 4096)
 
 	if len(first.ArtifactTags) != 1 || len(second.ArtifactTags) != 1 {
 		t.Fatalf("artifact tags: first=%v second=%v", first.ArtifactTags, second.ArtifactTags)
@@ -288,7 +288,7 @@ func TestSpillLargeResultForcedBypassesReadFilePin(t *testing.T) {
 	reg.SetMaxInlineResultRunes(64 * 1024)
 
 	result := SilentResult(strings.Repeat("read_file aggregate spill\n", 600))
-	if !reg.SpillLargeResultForced(result, "read_file") {
+	if !reg.SpillLargeResultForcedWithLimit(result, "read_file", 64*1024) {
 		t.Fatal("the aggregate budget must be able to force a read_file result into a preview")
 	}
 	if !result.LargeResultSpilled || len(result.ArtifactTags) != 1 {
@@ -310,7 +310,7 @@ func TestExecuteWithContext_SpillIsIdempotent(t *testing.T) {
 	firstTag := result.ArtifactTags[0]
 
 	// Simulate a second normalization pass (for example after an AfterTool hook).
-	reg.SpillLargeResult(result, "big_tool")
+	reg.SpillLargeResultWithLimit(result, "big_tool", 32)
 
 	if result.ForLLM != first {
 		t.Fatalf("expected idempotent spill, got %q", result.ForLLM)
@@ -717,7 +717,7 @@ func TestSpillLargeResult_AppliesToPostHookResult(t *testing.T) {
 
 	// A hook-provided result that never went through tool execution.
 	hookResult := SilentResult(strings.Repeat("hook payload line\n", 100))
-	reg.SpillLargeResult(hookResult, "hooked_tool")
+	reg.SpillLargeResultWithLimit(hookResult, "hooked_tool", 64)
 
 	if !strings.Contains(hookResult.ForLLM, largeResultSpillSentinel) {
 		t.Fatalf("expected post-hook result spilled, got %q", hookResult.ForLLM)

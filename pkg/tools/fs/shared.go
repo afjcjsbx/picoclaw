@@ -114,7 +114,7 @@ func SilentResult(forLLM string) *ToolResult {
 // lines the model sees. The user preview keeps the raw diff. The model-facing
 // diff is cut to fit the per-result budget the call carries, when it has one.
 func DiffResult(ctx context.Context, path string, before, after []byte) *ToolResult {
-	budget, _, _ := toolshared.ToolResultBudgetFromContext(ctx)
+	budget, _ := toolshared.ToolResultBudgetFromContext(ctx)
 	return toolshared.DiffResultWithBudget(path, before, after, redactSecrets, budget)
 }
 

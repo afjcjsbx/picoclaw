@@ -102,7 +102,7 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 		if err := p.ContextManager.Compact(ctx, &CompactRequest{
 			SessionKey:         ts.sessionKey,
 			Reason:             ContextCompressReasonThreshold,
-			Budget:             exec.activePromptBudget(ts.agent),
+			Budget:             exec.activePromptBudget(),
 			Protection:         exec.activeProtection(p.Cfg, ts.agent),
 			ActiveTurnMessages: activeTurnMessageCount(ts, exec),
 		}); err != nil {
@@ -194,18 +194,11 @@ func (p *Pipeline) reassembleActiveTurn(
 	trigger string,
 ) activeTurnPrompt {
 	ts.refreshRestorePointFromSession(ts.agent)
-	contextWindow, maxTokens := exec.contextWindow, exec.maxTokens
-	if contextWindow <= 0 {
-		contextWindow = ts.agent.ContextWindow
-	}
-	if maxTokens <= 0 {
-		maxTokens = ts.agent.MaxTokens
-	}
 	assembled := true
 	if asmResp, asmErr := p.ContextManager.Assemble(ctx, &AssembleRequest{
 		SessionKey: ts.sessionKey,
-		Budget:     contextWindow,
-		MaxTokens:  maxTokens,
+		Budget:     exec.contextWindow,
+		MaxTokens:  exec.maxTokens,
 	}); asmErr == nil && asmResp != nil {
 		exec.history = asmResp.History
 		exec.summary = asmResp.Summary

@@ -315,11 +315,7 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		ts.sessionKey,
 		ts.opts.Dispatch.SessionScope,
 	)
-	pc.execCtx = toolshared.WithToolResultBudget(
-		pc.execCtx,
-		b.exec.toolResultBudgetRunes,
-		b.exec.toolTurnBudgetRunes,
-	)
+	pc.execCtx = toolshared.WithToolResultBudget(pc.execCtx, b.exec.toolResultBudgetRunes)
 	if ts.parentTurnState != nil || ts.joinSubTurns {
 		// SubTurns and CLI root turns join their async children before
 		// finishing; other root turns keep the fire-and-forget follow-up.

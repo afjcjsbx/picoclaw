@@ -478,7 +478,7 @@ func (t *ReadFileAutoTool) ForgetReads(sessionKey string) {
 // budget when ctx carries one, else the static limit, within maxSize.
 func readPageBudget(ctx context.Context, maxSize int64, staticLimit int) int64 {
 	limit := staticLimit
-	if fromCtx, _, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
+	if fromCtx, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
 		limit = fromCtx
 	}
 	return clampReadPageBudget(maxSize, limit)

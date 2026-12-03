@@ -137,7 +137,7 @@ func (t *ExecTool) foregroundOutputChars(ctx context.Context) int {
 	// artifact keeps the full stream, so a smaller in-memory window does not
 	// lose the omitted middle.
 	maxInline := t.maxInlineResultChars
-	if limit, _, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
+	if limit, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
 		maxInline = limit
 	}
 	if maxInline > 0 && maxInline < maxOutputChars {
