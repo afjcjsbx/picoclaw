@@ -310,6 +310,7 @@
     }
   },
   "header": {
+    "github": "GitHub repository",
     "logout": {
       "tooltip": "Sign out",
       "confirm": "Sign out",
