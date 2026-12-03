@@ -223,8 +223,11 @@ func (c *Config) FilterSensitiveData(content string) string {
 }
 
 type HooksConfig struct {
-	Enabled   bool                         `json:"enabled"`
-	Defaults  HookDefaultsConfig           `json:"defaults,omitempty"`
+	Enabled  bool               `json:"enabled"`
+	Defaults HookDefaultsConfig `json:"defaults,omitempty"`
+	// Deprecated: Builtins is a no-op; in-process hook factories are no longer
+	// supported. The field is kept so existing configs that contain hooks.builtins
+	// are still accepted rather than failing the unknown-field check.
 	Builtins  map[string]BuiltinHookConfig `json:"builtins,omitempty"`
 	Processes map[string]ProcessHookConfig `json:"processes,omitempty"`
 }

@@ -43,16 +43,6 @@ func (m *seahorseTestProvider) GetDefaultModel() string {
 	return "mock-model"
 }
 
-func TestSeahorseCMRegistration(t *testing.T) {
-	factory, ok := lookupContextManager("seahorse")
-	if !ok {
-		t.Error("expected 'seahorse' context manager to be registered")
-	}
-	if factory == nil {
-		t.Error("expected non-nil factory")
-	}
-}
-
 func TestProviderToSeahorseMessage(t *testing.T) {
 	tests := []struct {
 		name        string

@@ -425,25 +425,25 @@ func (al *AgentLoop) selectCandidates(
 
 func (al *AgentLoop) resolveContextManager() ContextManager {
 	name := al.cfg.Agents.Defaults.ContextManager
-	if name == "" || name == "legacy" {
+	switch name {
+	case "seahorse":
+		cm, err := newSeahorseContextManager(al)
+		if err != nil {
+			logger.WarnCF("agent", "Failed to create context manager, falling back to legacy", map[string]any{
+				"name":  name,
+				"error": err.Error(),
+			})
+			return &legacyContextManager{al: al}
+		}
+		return cm
+	default:
+		if name != "" && name != "legacy" {
+			logger.WarnCF("agent", "Unknown context manager, falling back to legacy", map[string]any{
+				"name": name,
+			})
+		}
 		return &legacyContextManager{al: al}
 	}
-	factory, ok := lookupContextManager(name)
-	if !ok {
-		logger.WarnCF("agent", "Unknown context manager, falling back to legacy", map[string]any{
-			"name": name,
-		})
-		return &legacyContextManager{al: al}
-	}
-	cm, err := factory(al.cfg.Agents.Defaults.ContextManagerConfig, al)
-	if err != nil {
-		logger.WarnCF("agent", "Failed to create context manager, falling back to legacy", map[string]any{
-			"name":  name,
-			"error": err.Error(),
-		})
-		return &legacyContextManager{al: al}
-	}
-	return cm
 }
 
 // steeringIterationHardCap bounds how far steering/graceful interrupts can

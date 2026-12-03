@@ -2,10 +2,7 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"sync"
 
 	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -110,41 +107,4 @@ type CompactionHealthReporter interface {
 type IngestRequest struct {
 	SessionKey string            // session identifier
 	Message    providers.Message // the message just persisted
-}
-
-// ContextManagerFactory constructs a ContextManager from config.
-// al provides access to the AgentLoop's runtime resources (provider, model, workspace, etc.)
-// cfg is the raw JSON configuration from config.json (may be nil).
-type ContextManagerFactory func(cfg json.RawMessage, al *AgentLoop) (ContextManager, error)
-
-var (
-	cmRegistryMu sync.RWMutex
-	cmRegistry   = map[string]ContextManagerFactory{}
-)
-
-// RegisterContextManager registers a named ContextManager factory.
-func RegisterContextManager(name string, factory ContextManagerFactory) error {
-	if name == "" {
-		return fmt.Errorf("context manager name is required")
-	}
-	if factory == nil {
-		return fmt.Errorf("context manager %q factory is nil", name)
-	}
-
-	cmRegistryMu.Lock()
-	defer cmRegistryMu.Unlock()
-
-	if _, exists := cmRegistry[name]; exists {
-		return fmt.Errorf("context manager %q is already registered", name)
-	}
-	cmRegistry[name] = factory
-	return nil
-}
-
-func lookupContextManager(name string) (ContextManagerFactory, bool) {
-	cmRegistryMu.RLock()
-	defer cmRegistryMu.RUnlock()
-
-	f, ok := cmRegistry[name]
-	return f, ok
 }
