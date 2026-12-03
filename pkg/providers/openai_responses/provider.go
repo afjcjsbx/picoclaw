@@ -15,9 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/responses"
-
 	"github.com/sipeed/picoclaw/pkg/providers/common"
 	orc "github.com/sipeed/picoclaw/pkg/providers/openai_responses_common"
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
@@ -84,27 +81,25 @@ func (p *Provider) Chat(
 	}
 
 	input, instructions := orc.TranslateMessages(messages)
-	params := responses.ResponseNewParams{
+	params := orc.Request{
 		Model: model,
-		Input: responses.ResponseNewParamsInputUnion{OfInputItemList: input},
-		Store: openai.Opt(false),
+		Input: input,
+		Store: false,
 	}
 	if instructions != "" {
-		params.Instructions = openai.Opt(instructions)
+		params.Instructions = instructions
 	}
 	if len(tools) > 0 {
 		params.Tools = orc.TranslateTools(tools, false)
-		params.ToolChoice = responses.ResponseNewParamsToolChoiceUnion{
-			OfToolChoiceMode: openai.Opt(responses.ToolChoiceOptionsAuto),
-		}
+		params.ToolChoice = "auto"
 	}
 	if maxTokens, ok := common.AsInt(options["max_tokens"]); ok {
-		params.MaxOutputTokens = openai.Opt(int64(maxTokens))
+		params.MaxOutputTokens = &maxTokens
 	}
 	// Temperature is deliberately not sent: Responses-family models are mostly
 	// reasoning models that reject sampling parameters (Codex omits it too).
 	if key, ok := options["prompt_cache_key"].(string); ok && key != "" {
-		params.PromptCacheKey = openai.Opt(key)
+		params.PromptCacheKey = key
 	}
 
 	req, err := common.NewJSONRequest(ctx, http.MethodPost, p.apiBase+"/responses", params)

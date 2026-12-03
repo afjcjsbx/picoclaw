@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openai/openai-go/v3/responses"
-
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers/common"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
@@ -688,7 +686,7 @@ func (p *Provider) responsesStream(
 		return nil, common.HandleErrorResponse(resp, p.apiBase)
 	}
 
-	var result *responses.Response
+	var result *orc.Response
 	var textContent, reasoning strings.Builder
 	scanner := bufio.NewScanner(withStreamingReadIdleTimeout(resp.Body, defaultStreamingReadIdleTimeout))
 	scanner.Buffer(make([]byte, 4096), 10*1024*1024)
@@ -698,10 +696,10 @@ func (p *Provider) responsesStream(
 			return nil
 		}
 		var payload struct {
-			Type     string              `json:"type"`
-			Delta    string              `json:"delta"`
-			Message  string              `json:"message"` // "error" events carry it top-level
-			Response *responses.Response `json:"response"`
+			Type     string        `json:"type"`
+			Delta    string        `json:"delta"`
+			Message  string        `json:"message"` // "error" events carry it top-level
+			Response *orc.Response `json:"response"`
 		}
 		if err := json.Unmarshal([]byte(data), &payload); err != nil {
 			return fmt.Errorf("failed to decode Responses stream event: %w", err)
@@ -727,7 +725,7 @@ func (p *Provider) responsesStream(
 			}
 		case "response.failed":
 			msg := ""
-			if payload.Response != nil {
+			if payload.Response != nil && payload.Response.Error != nil {
 				msg = payload.Response.Error.Message
 			}
 			return fmt.Errorf("Responses API stream failed: %s", msg)
