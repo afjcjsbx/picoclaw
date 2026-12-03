@@ -125,3 +125,66 @@ func TestReadDedupSkippedWithoutFileVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestReadDedupRepeatsDoNotExtendTTL(t *testing.T) {
+	cache := newReadDedup()
+	now := time.Unix(1000, 0)
+	cache.now = func() time.Time { return now }
+
+	key := "key"
+	cache.record(key)
+	// A model that keeps repeating the read must not keep the entry alive: the
+	// TTL runs from the read, not from the latest repeat.
+	for _, step := range []time.Duration{readDedupTTL / 2, readDedupTTL / 3} {
+		now = now.Add(step)
+		if status, _ := cache.lookup(key); status == readDedupNone {
+			t.Fatalf("lookup at +%v = none, want a repeat", step)
+		}
+	}
+	now = now.Add(readDedupTTL / 4) // past the TTL of the original read
+	if status, _ := cache.lookup(key); status != readDedupNone {
+		t.Fatalf("lookup past the TTL of the read = %v, want none", status)
+	}
+}
+
+func TestReadFileTools_ForgetReadsAllowsAnotherRead(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(path, []byte("one\ntwo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tools := map[string]interface {
+		Execute(ctx context.Context, args map[string]any) *ToolResult
+		ForgetReads(sessionKey string)
+	}{
+		"bytes": NewReadFileTool(dir, false, MaxReadFileSize),
+		"lines": NewReadFileLinesTool(
+			dir, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+		),
+		"auto": NewReadFileAutoTool(
+			dir, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+		),
+	}
+	for name, tool := range tools {
+		t.Run(name, func(t *testing.T) {
+			a, b := dedupTestContext("session-a"), dedupTestContext("session-b")
+			args := map[string]any{"path": path}
+			for _, ctx := range []context.Context{a, b} {
+				tool.Execute(ctx, args)
+				if stub := tool.Execute(ctx, args); !strings.Contains(stub.ForLLM, "unchanged") {
+					t.Fatalf("repeat = %q, want the unchanged stub", stub.ForLLM)
+				}
+			}
+
+			tool.ForgetReads("session-a")
+
+			if got := tool.Execute(a, args); strings.Contains(got.ForLLM, "unchanged") ||
+				strings.Contains(got.ForLLM, "BLOCKED") || !strings.Contains(got.ForLLM, "one") {
+				t.Fatalf("read after forgetting = %q, want the content again", got.ForLLM)
+			}
+			if got := tool.Execute(b, args); !strings.Contains(got.ForLLM, "BLOCKED") {
+				t.Fatalf("other session = %q, want its dedup state kept", got.ForLLM)
+			}
+		})
+	}
+}

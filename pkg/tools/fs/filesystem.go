@@ -447,6 +447,19 @@ func (t *ReadFileAutoTool) SetMaxInlineResultChars(limit int) {
 	t.lines.SetMaxInlineResultChars(limit)
 }
 
+// ForgetReads drops the remembered reads of one session. The agent calls it
+// when the session's context was compacted, evicted or cleared, because an
+// earlier read result may no longer be visible to the model and a repeated read
+// must then return the content again instead of an "unchanged" stub.
+func (t *ReadFileTool) ForgetReads(sessionKey string) { t.dedup.forget(sessionKey) }
+
+func (t *ReadFileLinesTool) ForgetReads(sessionKey string) { t.dedup.forget(sessionKey) }
+
+func (t *ReadFileAutoTool) ForgetReads(sessionKey string) {
+	t.bytes.ForgetReads(sessionKey)
+	t.lines.ForgetReads(sessionKey)
+}
+
 func clampReadPageBudget(maxSize int64, inlineRunes int) int64 {
 	if inlineRunes <= 0 {
 		return maxSize

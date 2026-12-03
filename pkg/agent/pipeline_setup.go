@@ -71,6 +71,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			} else {
 				p.invalidateUsageAnchor(ts)
 			}
+			forgetSeenReads(ts.agent, ts.sessionKey)
 			ts.refreshRestorePointFromSession(ts.agent)
 			if resp, err := p.ContextManager.Assemble(ctx, &AssembleRequest{
 				SessionKey: ts.sessionKey,

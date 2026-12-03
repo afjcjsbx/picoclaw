@@ -35,7 +35,7 @@ const (
 
 type readDedupEntry struct {
 	hits   int
-	seenAt time.Time
+	seenAt time.Time // when the read was recorded; repeats do not move it
 }
 
 // readDedup remembers exact (session, mode, path, range, file version) reads
@@ -75,8 +75,10 @@ func (d *readDedup) lookup(key string) (readDedupStatus, int) {
 		delete(d.entries, key)
 		return readDedupNone, 0
 	}
+	// A repeat does not refresh seenAt: the TTL runs from the read itself, so a
+	// model that keeps repeating a read cannot keep the entry (and its claim that
+	// the earlier result is still in context) alive indefinitely.
 	entry.hits++
-	entry.seenAt = now
 	d.entries[key] = entry
 	if entry.hits >= readDedupBlockHits {
 		return readDedupBlock, entry.hits
@@ -100,6 +102,22 @@ func (d *readDedup) record(key string) {
 		d.evictOldestLocked()
 	}
 	d.entries[key] = readDedupEntry{seenAt: now}
+}
+
+// forget drops every remembered read of one session. The agent calls it when
+// the session's earlier tool results may have left the model's context.
+func (d *readDedup) forget(sessionKey string) {
+	if d == nil {
+		return
+	}
+	prefix := sessionKey + "\x00"
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for key := range d.entries {
+		if strings.HasPrefix(key, prefix) {
+			delete(d.entries, key)
+		}
+	}
 }
 
 func (d *readDedup) evictOldestLocked() {

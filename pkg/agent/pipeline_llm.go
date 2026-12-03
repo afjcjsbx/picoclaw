@@ -522,6 +522,9 @@ func (p *Pipeline) CallLLM(
 				} else {
 					p.invalidateUsageAnchor(ts)
 				}
+				// The retry compacts and trims the prompt, so earlier read
+				// results may no longer be visible.
+				forgetSeenReads(ts.agent, ts.sessionKey)
 				rebuilt := p.reassembleActiveTurn(ctx, ts, exec, skillContextTriggerContextRetryRebuild)
 				stableHistory, protectedTurnTail, buildMessages := rebuilt.stable, rebuilt.protected, rebuilt.build
 				originalHistoryCount := len(exec.history)

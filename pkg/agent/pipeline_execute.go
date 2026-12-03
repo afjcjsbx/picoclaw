@@ -261,6 +261,7 @@ toolLoop:
 				Reason:     ContextCompressReasonSummarize,
 				Budget:     usableContextTokens(ts.agent),
 			})
+			forgetSeenReads(ts.agent, ts.sessionKey)
 		}
 		ts.setPhase(TurnPhaseCompleted)
 		ts.setFinalContent("")

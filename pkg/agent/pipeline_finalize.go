@@ -83,6 +83,7 @@ func (p *Pipeline) Finalize(
 				Budget:     usableContextTokens(ts.agent),
 			},
 		)
+		forgetSeenReads(ts.agent, ts.sessionKey)
 	}
 
 	contextUsage, _ := al.currentContextUsage(ts.agent, ts.sessionKey)

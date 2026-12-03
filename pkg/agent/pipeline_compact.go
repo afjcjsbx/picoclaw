@@ -134,6 +134,7 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 		// the next prompt, so it must be measured from scratch until the next
 		// call reports real usage.
 		p.invalidateUsageAnchor(ts)
+		forgetSeenReads(ts.agent, ts.sessionKey)
 
 		rebuilt := p.reassembleActiveTurn(ctx, ts, exec, skillContextTriggerThresholdRebuild)
 		if !rebuilt.assembled {
