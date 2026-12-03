@@ -10,60 +10,46 @@ func TestResultBudgetRunes(t *testing.T) {
 		name          string
 		contextWindow int
 		windowKnown   bool
-		configured    int
 		want          int
 	}{
-		{name: "disabled", contextWindow: 128_000, windowKnown: true, configured: 0, want: 0},
 		{
-			name:          "unknown window keeps legacy cap",
+			name:          "unknown window keeps legacy budget",
 			contextWindow: 32_000,
 			windowKnown:   false,
-			configured:    64 * 1024,
-			want:          16 * 1024,
-		},
-		{
-			name:          "explicit user cap wins",
-			contextWindow: 128_000,
-			windowKnown:   true,
-			configured:    16 * 1024,
 			want:          16 * 1024,
 		},
 		{
 			name:          "small window scales down",
 			contextWindow: 32_000,
 			windowKnown:   true,
-			configured:    64 * 1024,
 			want:          12_000,
 		},
 		{
 			name:          "tiny window hits floor",
 			contextWindow: 8_000,
 			windowKnown:   true,
-			configured:    64 * 1024,
 			want:          DefaultResultBudgetFloorRunes,
 		},
 		{
 			name:          "floor never exceeds half the window",
 			contextWindow: 2_000,
 			windowKnown:   true,
-			configured:    64 * 1024,
 			want:          2_500,
 		},
-		{name: "128k", contextWindow: 128_000, windowKnown: true, configured: 64 * 1024, want: 48_000},
+		{name: "128k", contextWindow: 128_000, windowKnown: true, want: 48_000},
 		{
 			name:          "200k hits ceiling",
 			contextWindow: 200_000,
 			windowKnown:   true,
-			configured:    64 * 1024,
 			want:          DefaultResultBudgetCeilingRunes,
 		},
-		{name: "missing window", contextWindow: 0, windowKnown: true, configured: 64 * 1024, want: 16 * 1024},
+		{name: "missing window", contextWindow: 0, windowKnown: true, want: 16 * 1024},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := ResultBudgetRunes(tt.contextWindow, tt.windowKnown, tt.configured); got != tt.want {
-				t.Fatalf("ResultBudgetRunes(%d, %v, %d) = %d, want %d",
-					tt.contextWindow, tt.windowKnown, tt.configured, got, tt.want)
+			if got := ResultBudgetRunes(tt.contextWindow, tt.windowKnown); got != tt.want {
+				t.Fatalf("ResultBudgetRunes(%d, %v) = %d, want %d",
+					tt.contextWindow, tt.windowKnown, got, tt.want)
 			}
 		})
 	}

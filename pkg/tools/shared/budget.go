@@ -73,40 +73,30 @@ func ReadPageBytes(budgetRunes int, maxBytes int64) int64 {
 }
 
 // ResultBudgetRunes returns the effective per-tool-result inline budget in
-// runes. configured is tools.max_inline_result_chars and acts as an absolute
-// cap; a non-positive value disables spilling. windowKnown reports whether
-// context_window was declared explicitly; an unknown window keeps the
-// conservative legacy budget.
-func ResultBudgetRunes(contextWindow int, windowKnown bool, configured int) int {
-	if configured <= 0 {
-		return configured
-	}
+// runes, derived from the model's declared context window. An undeclared window
+// keeps the conservative legacy budget instead of trusting the max_tokens * 4
+// fallback.
+func ResultBudgetRunes(contextWindow int, windowKnown bool) int {
 	if contextWindow <= 0 || !windowKnown {
-		return min(configured, unknownWindowResultBudgetRunes)
+		return unknownWindowResultBudgetRunes
 	}
 
-	budget := clampBudgetRunes(
+	return clampBudgetRunes(
 		contextWindow*3/8, DefaultResultBudgetFloorRunes, DefaultResultBudgetCeilingRunes, contextWindow,
 	)
-	return min(budget, configured)
 }
 
 // ResultBudgets returns the effective per-result and per-turn inline budgets
-// for a model window. A non-positive per-result cap disables spilling, so the
-// aggregate check is disabled with it.
-func ResultBudgets(contextWindow int, windowKnown bool, configured int) (inline, turn int) {
-	inline = ResultBudgetRunes(contextWindow, windowKnown, configured)
-	if inline <= 0 {
-		return inline, 0
-	}
-	return inline, TurnBudgetRunes(contextWindow, windowKnown)
+// for a model window.
+func ResultBudgets(contextWindow int, windowKnown bool) (inline, turn int) {
+	return ResultBudgetRunes(contextWindow, windowKnown), TurnBudgetRunes(contextWindow, windowKnown)
 }
 
 // TurnBudgetRunes returns the aggregate inline budget for all tool results in
 // one turn. Like ResultBudgetRunes it only trusts a declared window: with none
 // (or a non-positive one) the aggregate check is disabled, because a window
 // guessed from max_tokens must not start reducing results that the per-result
-// cap used to leave inline.
+// budget used to leave inline.
 func TurnBudgetRunes(contextWindow int, windowKnown bool) int {
 	if contextWindow <= 0 || !windowKnown {
 		return 0

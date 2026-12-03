@@ -50,7 +50,6 @@ func (exec *turnExecution) setActiveToolBudget(
 	inline, turn := toolshared.ResultBudgets(
 		contextWindow,
 		windowKnown,
-		cfg.Tools.GetMaxInlineResultChars(),
 	)
 	exec.contextWindow = contextWindow
 	exec.contextWindowKnown = windowKnown

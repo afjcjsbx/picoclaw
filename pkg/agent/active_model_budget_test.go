@@ -76,7 +76,6 @@ func TestCallLLM_BudgetsFollowTheModelThatAnswered(t *testing.T) {
 			},
 		},
 	}
-	cfg.Tools.MaxInlineResultChars = 64 * 1024
 	provider, _, err := providers.CreateProvider(cfg)
 	if err != nil {
 		t.Fatalf("CreateProvider() error = %v", err)
@@ -193,7 +192,6 @@ func TestWebFetchBudgetIsNotPinnedToThePrimaryModel(t *testing.T) {
 			ContextWindow: 8192, // 4 KiB per-result budget
 		}},
 	}
-	cfg.Tools.MaxInlineResultChars = 64 * 1024
 	cfg.Tools.WebFetch.Enabled = true
 	cfg.Tools.Web.PrivateHostWhitelist = config.FlexibleStringSlice{"127.0.0.0/8"}
 	provider, _, err := providers.CreateProvider(cfg)

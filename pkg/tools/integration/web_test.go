@@ -322,7 +322,7 @@ func TestWebTool_WebFetch_Truncation(t *testing.T) {
 		)
 	}
 	// ...and it forces persistence even when the full page would fit under
-	// max_inline_result_chars, because the preview was explicitly cut.
+	// the per-result budget, because the preview was explicitly cut.
 	if !result.ForceArtifact {
 		t.Fatal("expected ForceArtifact for a truncated preview")
 	}

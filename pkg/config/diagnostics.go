@@ -30,6 +30,14 @@ func decodeJSONWithDiagnostics(data []byte, target any, label string) error {
 	return nil
 }
 
+// removedJSONFields lists keys that older versions accepted and newer versions
+// deliberately dropped. Decoding tolerates them so an existing config keeps
+// loading after the upgrade; their values no longer have any effect. Keep the
+// list small and remove an entry once configs that used it are unsupported.
+var removedJSONFields = map[string]struct{}{
+	"tools.max_inline_result_chars": {},
+}
+
 func wrapJSONError(data []byte, err error, label string) error {
 	switch e := err.(type) {
 	case *json.SyntaxError:
@@ -92,7 +100,9 @@ func collectUnknownJSONFields(raw any, targetType reflect.Type, path string) []s
 			fieldType, exists := fieldMap[key]
 			fieldPath := appendJSONPath(path, key)
 			if !exists {
-				issues = append(issues, fieldPath)
+				if _, removed := removedJSONFields[fieldPath]; !removed {
+					issues = append(issues, fieldPath)
+				}
 				continue
 			}
 			issues = append(issues, collectUnknownJSONFields(value, fieldType, fieldPath)...)

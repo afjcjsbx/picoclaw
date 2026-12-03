@@ -1841,14 +1841,6 @@ type ToolsConfig struct {
 	// Content shorter than this will be returned unchanged for performance.
 	// Default: 8
 	FilterMinLength int `json:"filter_min_length" yaml:"-" env:"PICOCLAW_TOOLS_FILTER_MIN_LENGTH"`
-	// MaxInlineResultChars is the absolute ceiling on how much tool-result text
-	// stays inline in the model context. The effective budget is scaled to the
-	// model's context window (about 15%, clamped to 4-64 KiB) and capped by this
-	// value. Larger results are saved as workspace artifacts and kept inline as
-	// a bounded head+tail preview plus a pointer to the full artifact. The limit
-	// is counted in Unicode characters (Go runes), not bytes. Default: 65536. A
-	// non-positive value disables the protection.
-	MaxInlineResultChars int `json:"max_inline_result_chars" yaml:"-" env:"PICOCLAW_TOOLS_MAX_INLINE_RESULT_CHARS"`
 	// ArtifactMaxFiles caps how many files are kept in each artifact directory
 	// (for example <workspace>/.artifacts/tool and .artifacts/mcp) after
 	// age-based pruning. Default: 128. A non-positive value disables the count
@@ -1899,19 +1891,6 @@ func (c *ToolsConfig) GetFilterMinLength() int {
 		return 8
 	}
 	return c.FilterMinLength
-}
-
-// DefaultMaxInlineResultChars is the absolute default cap, in runes, on how
-// much tool-result text stays inline in model context. The effective budget is
-// derived from the model's context window (about 15% of it, clamped to
-// 4-64 KiB); this value is the ceiling that bounds the scaled budget. Larger
-// results are spilled to a workspace artifact.
-const DefaultMaxInlineResultChars = 64 * 1024
-
-// GetMaxInlineResultChars returns the configured inline tool-result ceiling in
-// runes. A non-positive value disables large-result artifact persistence.
-func (c *ToolsConfig) GetMaxInlineResultChars() int {
-	return c.MaxInlineResultChars
 }
 
 const (

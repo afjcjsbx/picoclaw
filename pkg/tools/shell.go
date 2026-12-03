@@ -86,10 +86,8 @@ func NewExecToolWithConfig(
 	// remote exec is off. Callers that need remote exec must opt in explicitly
 	// through cfg.Tools.Exec.AllowRemote.
 	execConfig := config.ExecConfig{EnableDenyPatterns: true}
-	maxInlineResultChars := 0
 	if cfg != nil {
 		execConfig = cfg.Tools.Exec
-		maxInlineResultChars = cfg.Tools.GetMaxInlineResultChars()
 	}
 	enableDefaultGuard := execConfig.IsDefaultDenyEnabled()
 
@@ -166,7 +164,6 @@ func NewExecToolWithConfig(
 		restrictToWorkspace:  restrict,
 		allowRemote:          execConfig.AllowRemote,
 		maxOutputChars:       execConfig.GetMaxOutputChars(),
-		maxInlineResultChars: maxInlineResultChars,
 		baseEnv:              baseEnv,
 		baseEnvList:          buildEnvList(baseEnv),
 		state:                newExecStateStore(),
@@ -278,8 +275,8 @@ func (t *ExecTool) SetTimeout(timeout time.Duration) {
 }
 
 // SetMaxInlineResultChars sets the model-aware inline cap used by foreground
-// output. It is applied after construction, once the agent has resolved the
-// context window and the configured ceiling.
+// output. The agent applies it after construction, once it has resolved the
+// context window of the model serving the turn.
 func (t *ExecTool) SetMaxInlineResultChars(limit int) {
 	t.maxInlineResultChars = limit
 }
