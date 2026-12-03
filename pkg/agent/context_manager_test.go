@@ -726,6 +726,52 @@ func TestPruneToolResultsArchivesBeforeEviction(t *testing.T) {
 	}
 }
 
+// read_file and search_files format their output with line numbers. Eviction
+// replaces them with a source pointer instead of archiving a numbered copy.
+func TestPruneToolResultsReplacesSourceBackedToolsWithStub(t *testing.T) {
+	workspace := t.TempDir()
+	readContent := "[file: page.md | read: lines 1-400 (1-indexed) | file_bytes: 8000]\n" +
+		"[END OF FILE - no further content.]\n\n" +
+		strings.Repeat("1|line one\n", 400)
+	searchContent := strings.Repeat("docs/page.md:12: matched line\n", 100)
+
+	history := []providers.Message{
+		{
+			Role: "assistant",
+			ToolCalls: []providers.ToolCall{{
+				ID:       "call_read_page",
+				Type:     "function",
+				Function: &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"page.md"}`},
+			}},
+		},
+		{Role: "tool", ToolCallID: "call_read_page", Content: readContent},
+		{
+			Role: "assistant",
+			ToolCalls: []providers.ToolCall{{
+				ID:       "call_search",
+				Type:     "function",
+				Function: &providers.FunctionCall{Name: "search_files", Arguments: `{"pattern":"matched"}`},
+			}},
+		},
+		{Role: "tool", ToolCallID: "call_search", Content: searchContent},
+	}
+	if !pruneToolResultsInRange(history, 0, len(history), workspace) {
+		t.Fatal("expected the bulky source-backed results to be evicted")
+	}
+	if got := history[1].Content; !strings.Contains(got, "read_file page.md") ||
+		!strings.Contains(got, "re-read the file if needed") {
+		t.Fatalf("read_file stub = %q", got)
+	}
+	if got := history[3].Content; !strings.Contains(got, `search_files "matched"`) ||
+		!strings.Contains(got, "re-run the search if needed") {
+		t.Fatalf("search_files stub = %q", got)
+	}
+	files, _ := os.ReadDir(filepath.Join(workspace, ".artifacts", "evicted"))
+	if len(files) != 0 {
+		t.Fatalf("source-backed tools must not create eviction artifacts, got %d", len(files))
+	}
+}
+
 // A stub longer than the output it replaces would grow the context, so a result
 // barely over the prune limit is cleared instead and leaves no file behind.
 func TestPruneToolResultsSkipsArchiveWhenStubIsLonger(t *testing.T) {
@@ -1027,7 +1073,7 @@ func TestPruneToolResultsDedupesIdenticalOutputs(t *testing.T) {
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{{
 				ID:       "old",
-				Function: &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"a.txt"}`},
+				Function: &providers.FunctionCall{Name: "exec", Arguments: `{"command":"cat a.txt"}`},
 			}},
 		},
 		{Role: "tool", ToolCallID: "old", Content: bulky},
@@ -1035,7 +1081,7 @@ func TestPruneToolResultsDedupesIdenticalOutputs(t *testing.T) {
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{{
 				ID:       "new",
-				Function: &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"a.txt"}`},
+				Function: &providers.FunctionCall{Name: "exec", Arguments: `{"command":"cat a.txt"}`},
 			}},
 		},
 		{Role: "tool", ToolCallID: "new", Content: bulky},

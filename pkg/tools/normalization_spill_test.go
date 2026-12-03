@@ -285,6 +285,8 @@ func TestSpillLargeResultReusesContentAddressedPath(t *testing.T) {
 	}
 }
 
+// The forced spill helper can bypass the self-paged pin when a caller asks for
+// it explicitly. The turn budget does not select self-paged results.
 func TestSpillLargeResultForcedBypassesReadFilePin(t *testing.T) {
 	workspace := t.TempDir()
 	reg := NewToolRegistry()
@@ -294,7 +296,7 @@ func TestSpillLargeResultForcedBypassesReadFilePin(t *testing.T) {
 	result := SilentResult(strings.Repeat("read_file aggregate spill\n", 600))
 	result.SelfPaged = true
 	if !reg.SpillLargeResultForcedWithLimit(result, "read_file", 64*1024) {
-		t.Fatal("the aggregate budget must be able to force a read_file result into a preview")
+		t.Fatal("the explicit forced spill must still work for callers that bypass the pin")
 	}
 	if !result.LargeResultSpilled || len(result.ArtifactTags) != 1 {
 		t.Fatalf("spilled=%v tags=%v, want one artifact", result.LargeResultSpilled, result.ArtifactTags)

@@ -160,10 +160,9 @@ func persistLargeResultArtifact(
 
 // persistLargeResultArtifactForced reduces a result to a bounded preview even
 // when it is below the per-result cap. The per-turn aggregate budget uses it to
-// spill the largest results first until the turn fits. It bypasses the
-// self-paged pin because the aggregate limit is the last-resort context guard.
-// The caller must not force a page of an artifact (PagesArtifact), which would
-// nest a copy of a copy; the agent's turn batch skips those.
+// spill the largest results first until the turn fits. It can bypass the
+// self-paged pin, but the agent's turn batch never selects a self-paged result:
+// those already page their source and must not become numbered artifact copies.
 func persistLargeResultArtifactForced(
 	result *ToolResult,
 	toolName, workspace string,

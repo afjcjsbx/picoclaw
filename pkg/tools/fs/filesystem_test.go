@@ -2405,8 +2405,8 @@ func TestReadFileToolsAdvertiseByteRangeSupport(t *testing.T) {
 	}
 }
 
-// The read tools mark their own pages: the generic spill pins on that mark, not
-// on the tool name, and the aggregate budget skips pages of spill artifacts.
+// The read tools mark their own pages: the generic spill and the aggregate
+// budget pin on that mark, not on the tool name.
 func TestReadFileTools_MarkSelfPagedPages(t *testing.T) {
 	workspace := t.TempDir()
 	artifact := filepath.Join(workspace, ".artifacts", "tool", "exec_1.txt")
@@ -2433,15 +2433,12 @@ func TestReadFileTools_MarkSelfPagedPages(t *testing.T) {
 	}
 	for name, tool := range tools {
 		t.Run(name, func(t *testing.T) {
-			page := tool.Execute(context.Background(), map[string]any{"path": notes})
-			if page.IsError || !page.SelfPaged || page.PagesArtifact {
-				t.Fatalf("regular page: error=%v selfPaged=%v pagesArtifact=%v, want a self-paged non-artifact page",
-					page.IsError, page.SelfPaged, page.PagesArtifact)
-			}
-			page = tool.Execute(context.Background(), map[string]any{"path": artifact})
-			if page.IsError || !page.SelfPaged || !page.PagesArtifact {
-				t.Fatalf("artifact page: error=%v selfPaged=%v pagesArtifact=%v, want a self-paged artifact page",
-					page.IsError, page.SelfPaged, page.PagesArtifact)
+			for _, path := range []string{notes, artifact} {
+				page := tool.Execute(context.Background(), map[string]any{"path": path})
+				if page.IsError || !page.SelfPaged {
+					t.Fatalf("page %s: error=%v selfPaged=%v, want a self-paged page",
+						path, page.IsError, page.SelfPaged)
+				}
 			}
 			missing := map[string]any{"path": filepath.Join(workspace, "missing.txt")}
 			failed := tool.Execute(context.Background(), missing)

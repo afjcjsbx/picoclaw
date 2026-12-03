@@ -56,7 +56,7 @@ func TestToolBatchEnforceTurnBudgetSpillsLargestFirst(t *testing.T) {
 	}
 }
 
-func TestToolBatchEnforceTurnBudgetKeepsArtifactReadInline(t *testing.T) {
+func TestToolBatchEnforceTurnBudgetKeepsSelfPagedResultsInline(t *testing.T) {
 	workspace := t.TempDir()
 	reg := tools.NewToolRegistry()
 	reg.SetWorkspace(workspace)
@@ -75,21 +75,23 @@ func TestToolBatchEnforceTurnBudgetKeepsArtifactReadInline(t *testing.T) {
 	}
 	page := strings.Repeat("a", 12*1024)
 	pcs := []*preparedCall{
-		// What the read tool reports for a page of a spill artifact...
-		{name: "read_file", kind: preparedRun, result: &tools.ToolResult{
-			ForLLM: page, SelfPaged: true, PagesArtifact: true,
-		}},
-		// ...and for a page of a regular file.
 		{name: "read_file", kind: preparedRun, result: &tools.ToolResult{ForLLM: page, SelfPaged: true}},
+		{name: "search_files", kind: preparedRun, result: &tools.ToolResult{ForLLM: page, SelfPaged: true}},
+		// A hook-built result under the same name is not self-paged and must
+		// still be bounded by the aggregate budget.
+		{name: "read_file", kind: preparedRun, result: &tools.ToolResult{ForLLM: page}},
 	}
 
 	b.enforceTurnBudget(pcs)
 
 	if pcs[0].result.LargeResultSpilled {
-		t.Fatal("a read_file page of an artifact must stay inline")
+		t.Fatal("a read_file page must stay inline")
 	}
-	if !pcs[1].result.LargeResultSpilled {
-		t.Fatal("a read_file page of a regular file should still be forced to a preview")
+	if pcs[1].result.LargeResultSpilled {
+		t.Fatal("a search_files page must stay inline")
+	}
+	if !pcs[2].result.LargeResultSpilled {
+		t.Fatal("an unmarked read_file result should still be forced to a preview")
 	}
 }
 
