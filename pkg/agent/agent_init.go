@@ -172,11 +172,11 @@ func registerSharedTools(
 		}
 		if cfg.Tools.IsToolEnabled("web_fetch") {
 			fetchTool, err := integrationtools.NewWebFetchToolWithProxy(
-				// Default maxChars to the generic inline budget; a per-call
-				// maxChars may lower it further. A non-positive value keeps
-				// the tool's flood-guard fallback (used when spilling is
+				// Default maxChars to the agent's model-aware inline budget; a
+				// per-call maxChars may lower it further. A non-positive value
+				// keeps the tool's flood-guard fallback (used when spilling is
 				// disabled).
-				cfg.Tools.GetMaxInlineResultChars(),
+				agent.MaxInlineResultRunes,
 				cfg.Tools.Web.Proxy,
 				cfg.Tools.Web.Format,
 				cfg.Tools.Web.FetchLimitBytes,

@@ -5,8 +5,10 @@ package agent
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/constants"
@@ -143,6 +145,9 @@ func (b *toolBatch) appendToolMessage(msg providers.Message, ingest bool) {
 	b.toolMessages++
 	if b.toolMessages == len(b.calls) {
 		msg.Content += b.budgetNotice() + b.runBudgetNotice()
+	}
+	if msg.Role == "tool" {
+		b.ts.toolResultRunes += utf8.RuneCountInString(msg.Content)
 	}
 	b.messages = append(b.messages, msg)
 	if b.ts.opts.NoHistory {
@@ -489,10 +494,75 @@ func (b *toolBatch) runParallel(indexes []int, maxParallel int) toolStep {
 	return b.conclude(pcs)
 }
 
+// turnBudgetSpillMinRunes is the smallest result worth forcing into a preview.
+// Below it the preview and its warning would save little or nothing.
+const turnBudgetSpillMinRunes = 6 * 1024
+
+// enforceTurnBudget spills the largest results of the batch first until the
+// turn's aggregate inline size fits the model-aware tool-output budget. It runs
+// before the messages are appended so the persisted rows and the prompt see the
+// same bounded content. Results already reduced by the per-result cap are left
+// alone; they are cheap and still count toward the total.
+func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
+	budget := b.ts.agent.ToolTurnBudgetRunes
+	if budget <= 0 {
+		return
+	}
+	total := b.ts.toolResultRunes
+	type candidate struct {
+		pc   *preparedCall
+		size int
+	}
+	candidates := make([]candidate, 0, len(pcs))
+	for _, pc := range pcs {
+		if pc.kind != preparedRun || pc.result == nil || pc.result.ResponseHandled {
+			continue
+		}
+		size := utf8.RuneCountInString(pc.result.ContentForLLM())
+		total += size
+		if size > turnBudgetSpillMinRunes && !pc.result.LargeResultSpilled {
+			candidates = append(candidates, candidate{pc: pc, size: size})
+		}
+	}
+	if total <= budget {
+		return
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].size > candidates[j].size
+	})
+	for _, c := range candidates {
+		if total <= budget {
+			return
+		}
+		if !b.ts.agent.Tools.SpillLargeResultForced(c.pc.result, c.pc.name) {
+			continue
+		}
+		newSize := utf8.RuneCountInString(c.pc.result.ContentForLLM())
+		if newSize < c.size {
+			total -= c.size - newSize
+		}
+	}
+}
+
+// spillForTurnBudgetIfNeeded covers a result that a hook replaced after the
+// batch check (or a sequential batch that just crossed the aggregate budget).
+func (b *toolBatch) spillForTurnBudgetIfNeeded(result *tools.ToolResult, toolName string) {
+	budget := b.ts.agent.ToolTurnBudgetRunes
+	if budget <= 0 || result == nil || result.ResponseHandled || result.LargeResultSpilled {
+		return
+	}
+	size := utf8.RuneCountInString(result.ContentForLLM())
+	if size <= turnBudgetSpillMinRunes || b.ts.toolResultRunes+size <= budget {
+		return
+	}
+	b.ts.agent.Tools.SpillLargeResultForced(result, toolName)
+}
+
 // conclude finishes already-run calls in order, then applies the checkpoint
 // once for the last of them: a parallel segment is atomic, its results exist
 // and every tool call needs its tool message.
 func (b *toolBatch) conclude(pcs []*preparedCall) toolStep {
+	b.enforceTurnBudget(pcs)
 	critical := false
 	checkpoint := false
 	for n, pc := range pcs {
@@ -696,6 +766,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 	// A hook-respond result bypasses tool execution, so apply the
 	// large-result spill here too (no-op for already-bounded results).
 	ts.agent.Tools.SpillLargeResult(hookResult, toolName)
+	b.spillForTurnBudgetIfNeeded(hookResult, toolName)
 
 	contentForLLM := hookResult.ContentForLLM()
 	if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
@@ -794,6 +865,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	// original result, but an AfterTool hook may have replaced it with a
 	// fresh oversized payload. Spilling here keeps every code path bounded.
 	ts.agent.Tools.SpillLargeResult(toolResult, toolName)
+	b.spillForTurnBudgetIfNeeded(toolResult, toolName)
 
 	if len(toolResult.Media) > 0 && toolResult.ResponseHandled {
 		outboundMedia := b.outboundMediaMessage(toolResult.Media)

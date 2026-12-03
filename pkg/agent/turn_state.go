@@ -280,6 +280,10 @@ type turnState struct {
 	closeOnce       sync.Once          // Ensures pendingResults channel is closed once
 	finishedChan    chan struct{}      // Closed when turn finishes
 
+	// toolResultRunes is the aggregate inline size of the tool results appended
+	// in this turn. The tool batch keeps it under AgentInstance.ToolTurnBudgetRunes.
+	toolResultRunes int
+
 	// Token budget tracking
 	tokenBudget      *atomic.Int64        // Shared token budget counter
 	lastFinishReason string               // Last LLM finish_reason

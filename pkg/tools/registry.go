@@ -195,6 +195,22 @@ func (r *ToolRegistry) SpillLargeResult(result *ToolResult, toolName string) {
 	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes)
 }
 
+// SpillLargeResultForced reduces a result that fits the per-result cap to a
+// bounded preview. The per-turn aggregate budget calls it on the largest
+// results first, so one tool-heavy turn cannot fill the context window. It
+// reports whether the result was changed.
+func (r *ToolRegistry) SpillLargeResultForced(result *ToolResult, toolName string) bool {
+	if result == nil {
+		return false
+	}
+	r.mu.RLock()
+	workspace := r.workspace
+	r.mu.RUnlock()
+	return persistLargeResultArtifactForced(
+		result, toolName, workspace, largeResultPreviewHeadRunes+largeResultPreviewTailRunes,
+	)
+}
+
 // PromoteTools atomically sets the TTL for multiple non-core tools.
 // This prevents a concurrent TickTTL from decrementing between promotions.
 func (r *ToolRegistry) PromoteTools(names []string, ttl int) {

@@ -81,7 +81,7 @@ Both modes scrub credential-looking values from the rendered content before it r
 
 `read_file` output is exempt from the generic large-base64 omission: a long base64-like run in a file stays visible instead of being replaced by an omission notice. Other tools keep the guard, and data URLs and invisible Unicode are still stripped.
 
-`read_file` is never spilled: it pages the original file itself, and its page budget is capped so one read result stays inline. Spilling it would create a formatted copy and send the model back to that copy, where each oversized page would spill again. Other tools keep the head+tail spill behavior described in [Large tool results](../reference/tools_configuration.md#large-tool-results).
+`read_file` is never spilled: it pages the original file itself, and its page budget is capped by the effective model-aware tool-result budget (minus a small header reserve) so one read result stays inline. Spilling it would create a formatted copy and send the model back to that copy, where each oversized page would spill again. Other tools keep the head+tail spill behavior described in [Large tool results](../reference/tools_configuration.md#large-tool-results).
 
 ## `write_file`
 

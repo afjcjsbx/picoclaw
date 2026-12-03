@@ -100,6 +100,54 @@ func TestExecuteWithContext_SpillKeepsHeadAndTailPreview(t *testing.T) {
 	}
 }
 
+func TestSpillLargeResultForcedReducesSubCapResult(t *testing.T) {
+	workspace := t.TempDir()
+	reg := NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(64 * 1024)
+
+	payload := strings.Repeat("forced spill line\n", 600)
+	result := SilentResult(payload)
+	if !reg.SpillLargeResultForced(result, "exec") {
+		t.Fatal("SpillLargeResultForced() = false, want true")
+	}
+	if !result.LargeResultSpilled {
+		t.Fatal("result was not marked as spilled")
+	}
+	if got := utf8.RuneCountInString(result.ForLLM); got >= utf8.RuneCountInString(payload) {
+		t.Fatalf("forced preview = %d runes, want fewer than the %d-rune payload", got, utf8.RuneCountInString(payload))
+	}
+	if !strings.Contains(result.ForLLM, largeResultSpillSentinel) {
+		t.Fatalf("forced preview missing sentinel: %q", result.ForLLM)
+	}
+	if len(result.ArtifactTags) != 1 {
+		t.Fatalf("artifact tags = %v, want one path", result.ArtifactTags)
+	}
+	path := strings.TrimSuffix(strings.TrimPrefix(result.ArtifactTags[0], "[file:"), "]")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read artifact: %v", err)
+	}
+	if string(data) != strings.TrimSpace(payload) {
+		t.Fatalf("artifact content differs: got %d bytes, want %d", len(data), len(strings.TrimSpace(payload)))
+	}
+}
+
+func TestSpillLargeResultForcedBypassesReadFilePin(t *testing.T) {
+	workspace := t.TempDir()
+	reg := NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(64 * 1024)
+
+	result := SilentResult(strings.Repeat("read_file aggregate spill\n", 600))
+	if !reg.SpillLargeResultForced(result, "read_file") {
+		t.Fatal("the aggregate budget must be able to force a read_file result into a preview")
+	}
+	if !result.LargeResultSpilled || len(result.ArtifactTags) != 1 {
+		t.Fatalf("spilled=%v tags=%v, want one artifact", result.LargeResultSpilled, result.ArtifactTags)
+	}
+}
+
 func TestExecuteWithContext_SpillIsIdempotent(t *testing.T) {
 	workspace := t.TempDir()
 	reg := NewToolRegistry()

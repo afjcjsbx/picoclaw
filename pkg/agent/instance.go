@@ -43,18 +43,23 @@ type AgentInstance struct {
 	ThinkingLevel           ThinkingLevel
 	ThinkingLevelConfigured bool
 	ContextWindow           int
-	SummarizeTokenPercent   int
-	LoopDetection           config.LoopDetectionConfig
-	Provider                providers.LLMProvider
-	Sessions                session.SessionStore
-	ContextBuilder          *ContextBuilder
-	Tools                   *tools.ToolRegistry
-	Definition              AgentContextDefinition
-	Subagents               *config.SubagentsConfig
-	SkillsFilter            []string
-	MCPServerAllowlist      map[string]struct{}
-	Candidates              []providers.FallbackCandidate
-	ImageCandidates         []providers.FallbackCandidate
+	// MaxInlineResultRunes is the effective per-tool-result inline budget for
+	// this agent's context window. ToolTurnBudgetRunes is the aggregate budget
+	// for all tool results in one turn.
+	MaxInlineResultRunes  int
+	ToolTurnBudgetRunes   int
+	SummarizeTokenPercent int
+	LoopDetection         config.LoopDetectionConfig
+	Provider              providers.LLMProvider
+	Sessions              session.SessionStore
+	ContextBuilder        *ContextBuilder
+	Tools                 *tools.ToolRegistry
+	Definition            AgentContextDefinition
+	Subagents             *config.SubagentsConfig
+	SkillsFilter          []string
+	MCPServerAllowlist    map[string]struct{}
+	Candidates            []providers.FallbackCandidate
+	ImageCandidates       []providers.FallbackCandidate
 	// CompactionCandidates is the resolved auxiliary.compaction model; empty
 	// means summarization runs on the agent's own model.
 	CompactionCandidates []providers.FallbackCandidate
@@ -124,6 +129,27 @@ func NewAgentInstance(
 	model := resolveAgentModel(agentCfg, defaults, definition)
 	fallbacks := resolveAgentFallbacks(agentCfg, defaults)
 
+	// The primary model's entry may override max_tokens, temperature and
+	// context_window; anything it leaves unset falls back to agents.defaults.
+	// Resolve it before the tools so read_file and exec can size their pages to
+	// the same model-aware tool-result budget.
+	var primaryCfg *config.ModelConfig
+	if mc, err := cfg.GetModelConfig(model); err == nil {
+		primaryCfg = mc
+	}
+	maxTokens := resolveMaxTokens(defaults, primaryCfg)
+	contextWindow := resolveContextWindow(defaults, primaryCfg, maxTokens)
+	temperature := resolveTemperature(defaults, primaryCfg)
+	contextWindowKnown := (primaryCfg != nil && primaryCfg.ContextWindow > 0) ||
+		(defaults != nil && defaults.ContextWindow > 0)
+	maxInlineResultRunes := toolshared.ResultBudgetRunes(
+		contextWindow, contextWindowKnown, cfg.Tools.GetMaxInlineResultChars(),
+	)
+	toolTurnBudgetRunes := toolshared.TurnBudgetRunes(contextWindow)
+	if maxInlineResultRunes <= 0 {
+		toolTurnBudgetRunes = 0
+	}
+
 	restrict := defaults.RestrictToWorkspace
 	readRestrict := restrict && !defaults.AllowReadOutsideWorkspace
 
@@ -133,7 +159,6 @@ func NewAgentInstance(
 	agentToolAllowlist := resolveAgentToolAllowlist(definition)
 	agentMCPServerAllowlist := resolveAgentMCPServerAllowlist(definition)
 
-	maxInlineResultRunes := cfg.Tools.GetMaxInlineResultChars()
 	toolsRegistry := tools.NewToolRegistry()
 	toolsRegistry.SetAllowlist(agentToolAllowlist)
 	toolsRegistry.SetWorkspace(workspace)
@@ -219,6 +244,7 @@ func NewAgentInstance(
 			logger.ErrorCF("agent", "Failed to initialize exec tool; continuing without exec",
 				map[string]any{"error": err.Error()})
 		} else {
+			execTool.SetMaxInlineResultChars(maxInlineResultRunes)
 			toolsRegistry.Register(execTool)
 		}
 	}
@@ -274,16 +300,6 @@ func NewAgentInstance(
 
 	budgetWarnAt := budgetWarnIteration(maxIter, defaults.MaxToolBudgetWarningRatio)
 	runBudget, runBudgetWarnAfter := runBudgetDurations(defaults.RunBudgetSeconds, defaults.RunBudgetWarningThreshold)
-
-	// The primary model's entry may override max_tokens, temperature and
-	// context_window; anything it leaves unset falls back to agents.defaults.
-	var primaryCfg *config.ModelConfig
-	if mc, err := cfg.GetModelConfig(model); err == nil {
-		primaryCfg = mc
-	}
-	maxTokens := resolveMaxTokens(defaults, primaryCfg)
-	contextWindow := resolveContextWindow(defaults, primaryCfg, maxTokens)
-	temperature := resolveTemperature(defaults, primaryCfg)
 
 	var thinkingLevelStr string
 	if primaryCfg != nil {
@@ -410,6 +426,8 @@ func NewAgentInstance(
 		ThinkingLevel:           thinkingLevel,
 		ThinkingLevelConfigured: thinkingLevelConfigured,
 		ContextWindow:           contextWindow,
+		MaxInlineResultRunes:    maxInlineResultRunes,
+		ToolTurnBudgetRunes:     toolTurnBudgetRunes,
 		SummarizeTokenPercent:   summarizeTokenPercent,
 		Protection:              protection,
 		LoopDetection:           defaults.LoopDetection.Normalized(),

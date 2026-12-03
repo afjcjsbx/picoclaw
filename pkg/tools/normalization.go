@@ -148,6 +148,24 @@ func normalizeToolResult(
 // the model context is filtered. Treat workspace artifacts as sensitive data.
 // See docs/security/sensitive_data_filtering.md.
 func persistLargeResultArtifact(result *ToolResult, toolName, workspace string, maxRunes int) {
+	persistLargeResultArtifactMode(result, toolName, workspace, maxRunes, false)
+}
+
+// persistLargeResultArtifactForced reduces a result to a bounded preview even
+// when it is below the per-result cap. The per-turn aggregate budget uses it to
+// spill the largest results first until the turn fits. It bypasses the read_file
+// pin because the aggregate limit is the last-resort context guard; the read
+// tool itself still never re-spills a page it reads back.
+func persistLargeResultArtifactForced(result *ToolResult, toolName, workspace string, previewRunes int) bool {
+	if result == nil {
+		return false
+	}
+	before := result.LargeResultSpilled
+	persistLargeResultArtifactMode(result, toolName, workspace, previewRunes, true)
+	return !before && result.LargeResultSpilled
+}
+
+func persistLargeResultArtifactMode(result *ToolResult, toolName, workspace string, maxRunes int, force bool) {
 	if result == nil {
 		return
 	}
@@ -168,7 +186,7 @@ func persistLargeResultArtifact(result *ToolResult, toolName, workspace string, 
 	// budget. Spilling it would write a formatted copy and send the model back
 	// to that copy, where every oversized page spills again: the loop Hermes
 	// avoids with a pinned threshold.
-	if toolName == "read_file" {
+	if !force && toolName == "read_file" {
 		return
 	}
 
@@ -193,15 +211,41 @@ func persistLargeResultArtifact(result *ToolResult, toolName, workspace string, 
 	if text == "" {
 		return
 	}
-	if maxRunes <= 0 || workspace == "" {
+	size := utf8.RuneCountInString(text)
+	if maxRunes <= 0 {
 		if forceArtifact && fullText != "" {
 			result.ForLLM = artifactSpillWarning(
-				toolName, utf8.RuneCountInString(text), artifactMaxRunes, false, true, false,
+				toolName, size, artifactMaxRunes, false, true, false,
 			) + "\n\n" + result.ForLLM
 		}
 		return
 	}
-	size := utf8.RuneCountInString(text)
+	if workspace == "" {
+		if force {
+			// The aggregate budget cannot be enforced through an artifact, so
+			// keep a bounded preview rather than letting the turn overflow.
+			if pageable := pageableToolResultText(text, toolName); pageable != text {
+				text = pageable
+				size = utf8.RuneCountInString(text)
+			}
+			if size > maxRunes {
+				preview, omitted, _, _ := buildLargeResultPreview(text, size, maxRunes)
+				result.ForLLM = fmt.Sprintf(
+					"%s [Tool result reduced to fit the turn budget (%d chars, %d omitted); "+
+						"artifact persistence is disabled.]\n\n%s",
+					largeResultSpillSentinel, size, omitted, preview,
+				)
+				result.LargeResultSpilled = true
+			}
+			return
+		}
+		if forceArtifact && fullText != "" {
+			result.ForLLM = artifactSpillWarning(
+				toolName, size, artifactMaxRunes, false, true, false,
+			) + "\n\n" + result.ForLLM
+		}
+		return
+	}
 	if size <= maxRunes && !forceArtifact {
 		return
 	}
