@@ -83,6 +83,8 @@ Both modes scrub credential-looking values from the rendered content before it r
 
 `read_file` is never spilled: it pages the original file itself, and its page budget is capped by the effective model-aware tool-result budget (minus a small header reserve) so one read result stays inline. Spilling it would create a formatted copy and send the model back to that copy, where each oversized page would spill again. Other tools keep the head+tail spill behavior described in [Large tool results](../reference/tools_configuration.md#large-tool-results).
 
+An identical read of the same session, path, range and file version (size and mtime) returns a short "unchanged" stub instead of the content. A second identical repeat is refused with an explicit `BLOCKED` message telling the model to stop re-reading that range. A different `offset`/`start_line`/`limit` or a modified file proceeds normally. The cache is bounded to 32 entries per tool and entries expire after two minutes; there is no background janitor.
+
 ## `write_file`
 
 Creates a file with the full content in one call. Writing a new path needs no flags. When the file already exists:

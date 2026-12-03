@@ -330,6 +330,7 @@ type ReadFileTool struct {
 	fs        fileSystem
 	workspace string
 	maxSize   int64
+	dedup     *readDedup
 }
 
 type ReadFileLinesTool struct {
@@ -338,6 +339,7 @@ type ReadFileLinesTool struct {
 	maxSize       int64
 	maxLines      int
 	maxLineLength int
+	dedup         *readDedup
 }
 
 // ReadFileAutoTool is the default read_file implementation: it returns
@@ -369,6 +371,7 @@ func NewReadFileTool(
 		fs:        buildFs(workspace, restrict, patterns),
 		workspace: workspace,
 		maxSize:   maxSize,
+		dedup:     newReadDedup(),
 	}
 }
 
@@ -402,6 +405,7 @@ func NewReadFileLinesTool(
 		maxSize:       maxSize,
 		maxLines:      maxLines,
 		maxLineLength: maxLineLength,
+		dedup:         newReadDedup(),
 	}
 }
 
@@ -593,8 +597,14 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 
 	// measure total size
 	totalSize := int64(-1) // -1 means unknown
+	var fileInfo fs.FileInfo
 	if info, statErr := file.Stat(); statErr == nil {
 		totalSize = info.Size()
+		fileInfo = info
+	}
+	dedupKey := readDedupKey(ctx, "bytes", filepath.Clean(path), offset, length, fileInfo)
+	if status, hits := t.dedup.lookup(dedupKey); status != readDedupNone {
+		return readDedupResult(status, hits, path)
 	}
 
 	// sniff the first 512 bytes to detect binary content before loading
@@ -655,6 +665,7 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	data := probe[:min(int64(n), length)]
 
 	if len(data) == 0 {
+		t.dedup.record(dedupKey)
 		if totalSize == 0 || (totalSize < 0 && offset == 0) {
 			return NewToolResult("[file is empty (0 bytes); do not retry]")
 		}
@@ -702,6 +713,7 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	// Scrub credential-looking values found in the file before the content
 	// reaches the model. The header above is built from the raw byte counts,
 	// so the reported range and the pagination offsets stay valid.
+	t.dedup.record(dedupKey)
 	return NewToolResult(header + "\n\n" + redactSecrets(string(data)))
 }
 
@@ -749,11 +761,17 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	defer file.Close()
 
 	totalSize := int64(-1)
+	var fileInfo fs.FileInfo
 	if info, statErr := file.Stat(); statErr == nil {
 		if info.IsDir() {
 			return ErrorResult(fmt.Sprintf("failed to open file: path is a directory: %s", path))
 		}
 		totalSize = info.Size()
+		fileInfo = info
+	}
+	dedupKey := readDedupKey(ctx, "lines", filepath.Clean(path), startLine, limit, fileInfo)
+	if status, hits := t.dedup.lookup(dedupKey); status != readDedupNone {
+		return readDedupResult(status, hits, path)
 	}
 
 	sample := make([]byte, 512)
@@ -894,6 +912,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	}
 
 	if linesRead == 0 && content.Len() == 0 && budgetCutLine == 0 {
+		t.dedup.record(dedupKey)
 		if totalSize == 0 || (totalSize < 0 && startLine == 1) {
 			return NewToolResult("[file is empty (0 bytes); do not retry]")
 		}
@@ -963,6 +982,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 			"tool":                   t.Name(),
 		})
 
+	t.dedup.record(dedupKey)
 	return NewToolResult(header + "\n\n" + content.String())
 }
 
