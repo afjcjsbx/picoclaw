@@ -149,7 +149,7 @@ func PersistTextArtifactWindow(dir, pattern, text string, maxRunes int, label st
 		return path, false, err
 	}
 
-	headBudget, tailBudget := headTailBudgets(maxRunes)
+	headBudget, tailBudget := HeadTailBudgets(maxRunes)
 	notice := fmt.Sprintf(
 		"\n\n... [%s TRUNCATED - %s chars omitted out of %s total] ...\n\n",
 		label, formatCount(total-headBudget-tailBudget), formatCount(total),

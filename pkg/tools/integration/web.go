@@ -2641,7 +2641,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	}
 
 	fullText := text
-	text, truncated := toolshared.TruncateHeadTail(text, maxChars, "CONTENT")
+	text, headEnd, tailStart, truncated := toolshared.TruncateHeadTailWithBounds(text, maxChars, "CONTENT")
 
 	truncatedStr := "false"
 	if truncated {
@@ -2673,7 +2673,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		// budget; ForceArtifact persists the full text even when it would
 		// otherwise fit under that budget.
 		toolResult.FullText = fullText
-		toolResult.FullTextHeadEnd, toolResult.FullTextTailStart, _ = toolshared.HeadTailBounds(fullText, maxChars)
+		toolResult.FullTextHeadEnd, toolResult.FullTextTailStart = headEnd, tailStart
 		toolResult.ForceArtifact = true
 	}
 	return toolResult

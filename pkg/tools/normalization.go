@@ -577,16 +577,7 @@ func buildLargeResultPreviewWindow(text string, total, maxRunes int) largeResult
 
 	// Walk only the head and tail windows instead of converting the whole text
 	// to []rune: tool output can be tens of MB while the preview is ~3KB.
-	window.headEnd = 0
-	for i := 0; i < headBudget; i++ {
-		_, w := utf8.DecodeRuneInString(text[window.headEnd:])
-		window.headEnd += w
-	}
-	window.tailStart = len(text)
-	for i := 0; i < tailBudget; i++ {
-		_, w := utf8.DecodeLastRuneInString(text[:window.tailStart])
-		window.tailStart -= w
-	}
+	window.headEnd, window.tailStart = toolshared.HeadTailOffsets(text, headBudget, tailBudget)
 
 	head, tail := text[:window.headEnd], text[window.tailStart:]
 	window.text = fmt.Sprintf("%s\n\n[... %d characters truncated ...]\n\n%s", head, window.omitted, tail)
