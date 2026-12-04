@@ -209,6 +209,15 @@ func TestSelfToolSessionModelAppliesToNextTurnAndResets(t *testing.T) {
 		t.Fatalf("session turn unexpectedly used the base provider (model %q)", fixture.base.lastModel)
 	}
 
+	if _, err := fixture.loop.runAgentLoop(context.Background(), fixture.agent, processOptions{
+		Dispatch: DispatchRequest{SessionKey: "session-b", UserMessage: "other session"},
+	}); err != nil {
+		t.Fatalf("runAgentLoop for another session error: %v", err)
+	}
+	if fixture.base.lastModel != "base-model" {
+		t.Fatalf("other session used model %q, want base-model", fixture.base.lastModel)
+	}
+
 	if result := tool.Execute(ctx, map[string]any{"action": "reset_model"}); result.IsError {
 		t.Fatalf("reset_model error: %s", result.ForLLM)
 	}
