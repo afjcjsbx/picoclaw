@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // planTool is a ParallelAware test tool. Its safety comes from the call:
@@ -23,15 +24,17 @@ func (p planTool) Parameters() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{}}
 }
 
-func (p planTool) Execute(context.Context, map[string]any) *ToolResult { return NewToolResult("ok") }
+func (p planTool) Execute(context.Context, map[string]any) *toolshared.ToolResult {
+	return toolshared.NewToolResult("ok")
+}
 
-func (p planTool) ParallelSafety(args map[string]any) ParallelSafety {
-	s := ParallelSafety{Safe: args["unsafe"] == nil}
+func (p planTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
+	s := toolshared.ParallelSafety{Safe: args["unsafe"] == nil}
 	if r, ok := args["r"].(string); ok {
-		s.Paths = append(s.Paths, PathAccess{Path: r})
+		s.Paths = append(s.Paths, toolshared.PathAccess{Path: r})
 	}
 	if w, ok := args["w"].(string); ok {
-		s.Paths = append(s.Paths, PathAccess{Path: w, Write: true})
+		s.Paths = append(s.Paths, toolshared.PathAccess{Path: w, Write: true})
 	}
 	return s
 }
@@ -45,7 +48,9 @@ func (p plainTool) Parameters() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{}}
 }
 
-func (p plainTool) Execute(context.Context, map[string]any) *ToolResult { return NewToolResult("ok") }
+func (p plainTool) Execute(context.Context, map[string]any) *toolshared.ToolResult {
+	return toolshared.NewToolResult("ok")
+}
 
 func formatSegments(segments []Segment) string {
 	parts := make([]string, 0, len(segments))
@@ -141,8 +146,8 @@ func TestPlanBatch_NilRegistryIsSequential(t *testing.T) {
 	}
 }
 
-// RunToolLoop runs sequential segments with limit 1 and relies on it keeping
-// the call order and surviving a panic in the middle.
+// Sequential segments run with limit 1; verify call order is kept and a panic
+// in the middle does not skip the remaining calls.
 func TestRunConcurrent_LimitOneRunsInOrderAndRecovers(t *testing.T) {
 	var order []int // no lock: limit 1 must never overlap calls
 	RunConcurrent(5, 1, func(i int) {

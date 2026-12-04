@@ -42,6 +42,8 @@ func (m *MockMCPManager) CallTool(
 	}, nil
 }
 
+var _ toolshared.ExactNameExecutor = (*MCPTool)(nil)
+
 // TestNewMCPTool verifies MCP tool creation
 func TestNewMCPTool(t *testing.T) {
 	manager := &MockMCPManager{}
@@ -67,6 +69,67 @@ func TestNewMCPTool(t *testing.T) {
 	// Verify tool properties we can access
 	if mcpTool.Name() != "mcp_test_server_test_tool" {
 		t.Errorf("Expected tool name with prefix, got '%s'", mcpTool.Name())
+	}
+}
+
+func TestMCPToolExactNameExecutionBeforeDiscovery(t *testing.T) {
+	calls := 0
+	var gotServer, gotTool, gotInput string
+	manager := &MockMCPManager{
+		callToolFunc: func(
+			_ context.Context,
+			serverName, toolName string,
+			arguments map[string]any,
+		) (*mcp.CallToolResult, error) {
+			calls++
+			gotServer = serverName
+			gotTool = toolName
+			gotInput, _ = arguments["input"].(string)
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: "TV input reached"}},
+			}, nil
+		},
+	}
+	mcpTool := NewMCPTool(manager, "sharp_tv", &mcp.Tool{
+		Name: "tv_wake",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"input": map[string]any{"type": "string"},
+			},
+			"required": []string{"input"},
+		},
+	})
+	registry := tools.NewToolRegistry()
+	registry.RegisterHidden(mcpTool)
+
+	if _, ok := registry.Get(mcpTool.Name()); ok {
+		t.Fatal("deferred MCP tool should not be gettable before discovery")
+	}
+	result := registry.ExecuteAuthorizedWithContext(
+		context.Background(),
+		mcpTool.Name(),
+		map[string]any{"input": "hdmi1"},
+		"",
+		"",
+		nil,
+	)
+	if result.IsError || result.ForLLM != "TV input reached" {
+		t.Fatalf("exact-name execution result = %+v, want MCP success", result)
+	}
+	if calls != 1 || gotServer != "sharp_tv" || gotTool != "tv_wake" || gotInput != "hdmi1" {
+		t.Fatalf(
+			"MCP call = (calls=%d, server=%q, tool=%q, input=%q), want one sharp_tv/tv_wake call",
+			calls, gotServer, gotTool, gotInput,
+		)
+	}
+	if _, ok := registry.Get(mcpTool.Name()); ok {
+		t.Fatal("exact-name execution must not promote the MCP tool")
+	}
+	for _, def := range registry.ToProviderDefs() {
+		if def.Function.Name == mcpTool.Name() {
+			t.Fatalf("provider definitions expose deferred MCP tool %q", mcpTool.Name())
+		}
 	}
 }
 
@@ -561,7 +624,7 @@ func TestMCPTool_InterfaceCompliance(t *testing.T) {
 	mcpTool := NewMCPTool(manager, "test_server", tool)
 
 	// Verify it implements Tool interface
-	var _ Tool = mcpTool
+	var _ toolshared.Tool = mcpTool
 }
 
 // TestMCPTool_Parameters_MapSchema tests schema that's already a map
@@ -624,7 +687,7 @@ func TestMCPTool_Execute_ImageContentStoredAsMedia(t *testing.T) {
 	mcpTool := NewMCPTool(manager, "screenshoto", &mcp.Tool{Name: "take_screenshot"})
 	mcpTool.SetMediaStore(store)
 
-	result := mcpTool.Execute(WithToolContext(context.Background(), "telegram", "chat-42"), nil)
+	result := mcpTool.Execute(toolshared.WithToolContext(context.Background(), "telegram", "chat-42"), nil)
 
 	if result.IsError {
 		t.Fatalf("expected success, got %q", result.ForLLM)
@@ -679,7 +742,7 @@ func TestMCPTool_Execute_EmbeddedResourceBlobStoredAsMedia(t *testing.T) {
 	mcpTool := NewMCPTool(manager, "grafana", &mcp.Tool{Name: "get_dashboard_image"})
 	mcpTool.SetMediaStore(store)
 
-	result := mcpTool.Execute(WithToolContext(context.Background(), "telegram", "chat-42"), nil)
+	result := mcpTool.Execute(toolshared.WithToolContext(context.Background(), "telegram", "chat-42"), nil)
 
 	if len(result.Media) != 1 {
 		t.Fatalf("expected embedded resource blob to be stored as media, got %d refs", len(result.Media))
@@ -716,7 +779,7 @@ func TestMCPTool_Execute_RespectsUserAudienceForBinaryContent(t *testing.T) {
 	mcpTool := NewMCPTool(manager, "screenshoto", &mcp.Tool{Name: "take_screenshot"})
 	mcpTool.SetMediaStore(store)
 
-	result := mcpTool.Execute(WithToolContext(context.Background(), "telegram", "chat-42"), nil)
+	result := mcpTool.Execute(toolshared.WithToolContext(context.Background(), "telegram", "chat-42"), nil)
 
 	if len(result.Media) != 0 {
 		t.Fatalf("expected no media ref for non-user audience, got %d", len(result.Media))

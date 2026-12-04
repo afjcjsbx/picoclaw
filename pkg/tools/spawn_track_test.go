@@ -5,18 +5,20 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
-type recTracker struct{ got chan *ToolResult }
+type recTracker struct{ got chan *toolshared.ToolResult }
 
-func (r *recTracker) Begin() func(*ToolResult) {
-	return func(res *ToolResult) { r.got <- res }
+func (r *recTracker) Begin() func(*toolshared.ToolResult) {
+	return func(res *toolshared.ToolResult) { r.got <- res }
 }
 
 func TestSpawnTool_TrackedAckAndAttribution(t *testing.T) {
-	tool := NewSpawnTool(NewSubagentManager(&MockLLMProvider{}, "m", "/tmp/test"))
+	tool := NewSpawnTool(NewSubagentManager("m", "/tmp/test"))
 	tool.SetSpawner(&mockSpawner{})
-	tr := &recTracker{got: make(chan *ToolResult, 1)}
+	tr := &recTracker{got: make(chan *toolshared.ToolResult, 1)}
 
 	res := tool.Execute(
 		WithChildTracker(context.Background(), tr),
@@ -36,22 +38,22 @@ func TestSpawnTool_TrackedAckAndAttribution(t *testing.T) {
 	}
 }
 
-type sharedResultSpawner struct{ res *ToolResult }
+type sharedResultSpawner struct{ res *toolshared.ToolResult }
 
-func (s *sharedResultSpawner) SpawnSubTurn(context.Context, SubTurnConfig) (*ToolResult, error) {
+func (s *sharedResultSpawner) SpawnSubTurn(context.Context, SubTurnConfig) (*toolshared.ToolResult, error) {
 	return s.res, nil
 }
 
 // With Async=true the real spawner has already handed the same *ToolResult to
 // the parent's pendingResults, so the attribution prefix must not mutate it.
 func TestSpawnTool_AttributionDoesNotMutateSharedResult(t *testing.T) {
-	shared := &ToolResult{ForLLM: "body"}
-	tool := NewSpawnTool(NewSubagentManager(&MockLLMProvider{}, "m", "/tmp/test"))
+	shared := &toolshared.ToolResult{ForLLM: "body"}
+	tool := NewSpawnTool(NewSubagentManager("m", "/tmp/test"))
 	tool.SetSpawner(&sharedResultSpawner{res: shared})
 
-	got := make(chan *ToolResult, 1)
+	got := make(chan *toolshared.ToolResult, 1)
 	tool.ExecuteAsync(context.Background(), map[string]any{"task": "t", "label": "x"},
-		func(_ context.Context, r *ToolResult) { got <- r })
+		func(_ context.Context, r *toolshared.ToolResult) { got <- r })
 
 	select {
 	case r := <-got:

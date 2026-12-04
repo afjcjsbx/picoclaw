@@ -52,6 +52,9 @@ type modelResponse struct {
 	MaxTokensField      string                      `json:"max_tokens_field,omitempty"`
 	RequestTimeout      int                         `json:"request_timeout,omitempty"`
 	ProviderSort        string                      `json:"provider_sort,omitempty"`
+	MaxTokens           int                         `json:"max_tokens,omitempty"`
+	Temperature         *float64                    `json:"temperature,omitempty"`
+	ContextWindow       int                         `json:"context_window,omitempty"`
 	ThinkingLevel       string                      `json:"thinking_level,omitempty"`
 	ToolSchemaTransform string                      `json:"tool_schema_transform,omitempty"`
 	Streaming           config.ModelStreamingConfig `json:"streaming,omitempty"`
@@ -640,6 +643,9 @@ func (h *Handler) handleListModels(w http.ResponseWriter, r *http.Request) {
 			MaxTokensField:      m.MaxTokensField,
 			RequestTimeout:      m.RequestTimeout,
 			ProviderSort:        m.ProviderSort,
+			MaxTokens:           m.MaxTokens,
+			Temperature:         m.Temperature,
+			ContextWindow:       m.ContextWindow,
 			ThinkingLevel:       m.ThinkingLevel,
 			ToolSchemaTransform: m.ToolSchemaTransform,
 			Streaming:           m.Streaming,
@@ -832,6 +838,16 @@ func (h *Handler) handleUpdateModel(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := rawFields["provider_sort"]; !ok {
 		mc.ProviderSort = cfg.ModelList[idx].ProviderSort
+	}
+	// Clients that predate the per-model sampling fields must not wipe them.
+	if _, ok := rawFields["max_tokens"]; !ok {
+		mc.MaxTokens = cfg.ModelList[idx].MaxTokens
+	}
+	if _, ok := rawFields["temperature"]; !ok {
+		mc.Temperature = cfg.ModelList[idx].Temperature
+	}
+	if _, ok := rawFields["context_window"]; !ok {
+		mc.ContextWindow = cfg.ModelList[idx].ContextWindow
 	}
 	if _, ok := rawFields["streaming"]; !ok {
 		mc.Streaming = cfg.ModelList[idx].Streaming
@@ -1345,68 +1361,21 @@ func fetchNearAIModels(ctx context.Context, fetchURL, apiKey string) ([]upstream
 }
 
 func fetchOpenAICompatibleModels(ctx context.Context, fetchURL, apiKey string) ([]upstreamModel, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
+	h := http.Header{}
+	if k := strings.TrimSpace(apiKey); k != "" {
+		h.Set("Authorization", "Bearer "+k)
+	}
+	raw, err := providers.ListUpstreamModels(ctx, fetchURL, nil, h)
 	if err != nil {
 		return nil, err
 	}
-	if apiKey = strings.TrimSpace(apiKey); apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("upstream returned status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-
-	type modelItem struct {
-		ID      string `json:"id"`
-		OwnedBy string `json:"owned_by"`
-	}
-
-	// {"data": [...]} envelope. Distinguish "envelope shape with empty list"
-	// from "object without a data key" via Data being non-nil after unmarshal:
-	// json.Unmarshal sets Data to []modelItem{} for `{"data":[]}` but leaves
-	// it as nil when "data" is absent or null.
-	var envelope struct {
-		Data []modelItem `json:"data"`
-	}
-	if err := json.Unmarshal(body, &envelope); err == nil && envelope.Data != nil {
-		models := make([]upstreamModel, 0, len(envelope.Data))
-		for _, m := range envelope.Data {
-			if m.ID != "" {
-				models = append(models, upstreamModel{ID: m.ID, OwnedBy: m.OwnedBy})
-			}
+	models := make([]upstreamModel, 0, len(raw))
+	for _, e := range raw {
+		if e.ID != "" {
+			models = append(models, upstreamModel{ID: e.ID, OwnedBy: e.OwnedBy})
 		}
-		return models, nil
 	}
-
-	// Bare-array shape, including `[]`.
-	var arr []modelItem
-	if err := json.Unmarshal(body, &arr); err == nil {
-		models := make([]upstreamModel, 0, len(arr))
-		for _, m := range arr {
-			if m.ID != "" {
-				models = append(models, upstreamModel{ID: m.ID, OwnedBy: m.OwnedBy})
-			}
-		}
-		return models, nil
-	}
-
-	preview := body
-	if len(preview) > 256 {
-		preview = preview[:256]
-	}
-	return nil, fmt.Errorf("decode response: unrecognized shape: %s", strings.TrimSpace(string(preview)))
+	return models, nil
 }
 
 func fetchOllamaModels(ctx context.Context, fetchURL string) ([]upstreamModel, error) {

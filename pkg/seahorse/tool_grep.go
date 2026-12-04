@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/textutil"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // GrepTool searches summaries and messages for matching content.
@@ -112,15 +112,15 @@ func (t *GrepTool) Parameters() map[string]any {
 	}
 }
 
-func (t *GrepTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *GrepTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	pattern, ok := args["pattern"].(string)
 	if !ok || pattern == "" {
-		return tools.ErrorResult(
+		return toolshared.ErrorResult(
 			"Missing required 'pattern' argument. Example: {\"pattern\": \"authentication\"}",
 		)
 	}
 	if len(pattern) > 4096 {
-		return tools.ErrorResult("'pattern' is too long (maximum 4096 bytes)")
+		return toolshared.ErrorResult("'pattern' is too long (maximum 4096 bytes)")
 	}
 
 	input := GrepInput{Pattern: pattern}
@@ -130,7 +130,7 @@ func (t *GrepTool) Execute(ctx context.Context, args map[string]any) *tools.Tool
 		case "both", "summary", "message":
 			input.Scope = scope
 		default:
-			return tools.ErrorResult("Invalid 'scope'. Use 'both', 'summary', or 'message'.")
+			return toolshared.ErrorResult("Invalid 'scope'. Use 'both', 'summary', or 'message'.")
 		}
 	}
 	if role, ok := args["role"].(string); ok && role != "" {
@@ -138,7 +138,7 @@ func (t *GrepTool) Execute(ctx context.Context, args map[string]any) *tools.Tool
 		case "user", "assistant", "tool", "system":
 			input.Role = role
 		default:
-			return tools.ErrorResult(
+			return toolshared.ErrorResult(
 				"Invalid 'role'. Use 'user', 'assistant', 'tool', or 'system'.",
 			)
 		}
@@ -149,9 +149,25 @@ func (t *GrepTool) Execute(ctx context.Context, args map[string]any) *tools.Tool
 	if allConv, ok := args["all_conversations"].(bool); ok {
 		input.AllConversations = allConv
 	}
+	if !input.AllConversations {
+		conversationID, found, err := t.engine.ConversationIDForSession(ctx, toolshared.ToolSessionKey(ctx))
+		if err != nil {
+			return toolshared.ErrorResult("Grep failed: resolve current conversation: " + err.Error())
+		}
+		if !found {
+			return grepJSONResult(&GrepResult{
+				Success:   true,
+				Summaries: make([]GrepSummaryResult, 0),
+				Messages:  make([]GrepMessageResult, 0),
+				Hint: "No current conversation found for this session. " +
+					"Use all_conversations: true to search across conversations.",
+			})
+		}
+		input.ConversationID = conversationID
+	}
 	if limit, ok := args["limit"].(float64); ok {
 		if limit < 0 {
-			return tools.ErrorResult("'limit' must be zero or positive")
+			return toolshared.ErrorResult("'limit' must be zero or positive")
 		}
 		if limit > 100 {
 			limit = 100
@@ -161,7 +177,7 @@ func (t *GrepTool) Execute(ctx context.Context, args map[string]any) *tools.Tool
 	if sinceStr, ok := args["since"].(string); ok && sinceStr != "" {
 		parsed, err := time.Parse(time.RFC3339, sinceStr)
 		if err != nil {
-			return tools.ErrorResult(fmt.Sprintf(
+			return toolshared.ErrorResult(fmt.Sprintf(
 				"Invalid 'since' timestamp. Use RFC3339 format like '2024-01-15T10:00:00Z'. Error: %v",
 				err,
 			))
@@ -171,17 +187,20 @@ func (t *GrepTool) Execute(ctx context.Context, args map[string]any) *tools.Tool
 	if beforeStr, ok := args["before"].(string); ok && beforeStr != "" {
 		parsed, err := time.Parse(time.RFC3339, beforeStr)
 		if err != nil {
-			return tools.ErrorResult(fmt.Sprintf("Invalid 'before' timestamp format: %v", err))
+			return toolshared.ErrorResult(fmt.Sprintf("Invalid 'before' timestamp format: %v", err))
 		}
 		input.Before = &parsed
 	}
 
 	result, err := t.engine.Grep(ctx, input)
 	if err != nil {
-		return tools.ErrorResult("Grep failed: " + err.Error())
+		return toolshared.ErrorResult("Grep failed: " + err.Error())
 	}
 
-	// Build response
+	return grepJSONResult(result)
+}
+
+func grepJSONResult(result *GrepResult) *toolshared.ToolResult {
 	for i := range result.Summaries {
 		result.Summaries[i].Content = textutil.TruncateRunes(result.Summaries[i].Content, 1024)
 	}
@@ -193,14 +212,13 @@ func (t *GrepTool) Execute(ctx context.Context, args map[string]any) *tools.Tool
 		"totalMessages":  result.TotalMessages,
 	}
 
-	// Add hint if provided
 	if result.Hint != "" {
 		output["hint"] = result.Hint
 	}
 
 	data, err := json.Marshal(output)
 	if err != nil {
-		return tools.ErrorResult(fmt.Sprintf("failed to marshal grep result: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to marshal grep result: %v", err))
 	}
-	return tools.NewToolResult(string(data))
+	return toolshared.NewToolResult(string(data))
 }

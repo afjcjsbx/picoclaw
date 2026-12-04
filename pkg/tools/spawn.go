@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // ChildTracker lets a turn count the async children it spawns so it can join
@@ -14,7 +15,7 @@ import (
 // goroutine starts; the returned func is called exactly once with the child's
 // final result (errors included) and takes over delivering it to the turn.
 type ChildTracker interface {
-	Begin() (done func(*ToolResult))
+	Begin() (done func(*toolshared.ToolResult))
 }
 
 type childTrackerKey struct{}
@@ -25,7 +26,7 @@ func WithChildTracker(ctx context.Context, t ChildTracker) context.Context {
 }
 
 // beginChild returns nil when ctx has no tracker (untracked, fire-and-forget).
-func beginChild(ctx context.Context) func(*ToolResult) {
+func beginChild(ctx context.Context) func(*toolshared.ToolResult) {
 	if t, ok := ctx.Value(childTrackerKey{}).(ChildTracker); ok {
 		return t.Begin()
 	}
@@ -41,7 +42,7 @@ type SpawnTool struct {
 }
 
 // Compile-time check: SpawnTool implements AsyncExecutor.
-var _ AsyncExecutor = (*SpawnTool)(nil)
+var _ toolshared.AsyncExecutor = (*SpawnTool)(nil)
 
 func NewSpawnTool(manager *SubagentManager) *SpawnTool {
 	if manager == nil {
@@ -94,7 +95,7 @@ func (t *SpawnTool) SetAllowlistChecker(check func(targetAgentID string) bool) {
 	t.allowlistCheck = check
 }
 
-func (t *SpawnTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *SpawnTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	return t.execute(ctx, args, nil)
 }
 
@@ -103,19 +104,19 @@ func (t *SpawnTool) Execute(ctx context.Context, args map[string]any) *ToolResul
 func (t *SpawnTool) ExecuteAsync(
 	ctx context.Context,
 	args map[string]any,
-	cb AsyncCallback,
-) *ToolResult {
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	return t.execute(ctx, args, cb)
 }
 
 func (t *SpawnTool) execute(
 	ctx context.Context,
 	args map[string]any,
-	cb AsyncCallback,
-) *ToolResult {
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	task, ok := args["task"].(string)
 	if !ok || strings.TrimSpace(task) == "" {
-		return ErrorResult("task is required and must be a non-empty string")
+		return toolshared.ErrorResult("task is required and must be a non-empty string")
 	}
 
 	label := stringArg(args, "label")
@@ -124,7 +125,7 @@ func (t *SpawnTool) execute(
 	// Check allowlist if targeting a specific agent
 	if targetAgentID != "" && t.allowlistCheck != nil {
 		if !t.allowlistCheck(targetAgentID) {
-			return ErrorResult(fmt.Sprintf("not allowed to spawn agent '%s'", targetAgentID))
+			return toolshared.ErrorResult(fmt.Sprintf("not allowed to spawn agent '%s'", targetAgentID))
 		}
 	}
 
@@ -141,15 +142,36 @@ func (t *SpawnTool) execute(
 
 	// Use spawner if available (direct SpawnSubTurn call)
 	if t.spawner != nil {
-		// Tracked children (sub-turn parents) are joined before the parent
-		// finishes and get their result through the tracker; untracked ones
-		// (root turns) deliver via the callback/bus as before.
+		// Reserve admission before acknowledging. If all slots are busy the
+		// tool call waits (bounded by concurrency_timeout_sec) instead of
+		// acknowledging a task that the parent turn would drop on exit.
+		slotHeld := false
+		var slotRelease func()
+		if waiter, ok := t.spawner.(SubTurnSlotWaiter); ok {
+			release, err := waiter.WaitForSubTurnSlot(ctx)
+			if err != nil {
+				return toolshared.ErrorResult(fmt.Sprintf("Spawn failed: %v", err)).WithError(err)
+			}
+			slotHeld = true
+			slotRelease = release
+		}
+
+		// Tracked children (sub-turn parents and CLI root turns) are joined
+		// before the parent finishes; untracked root turns deliver via the
+		// callback/bus.
 		track := beginChild(ctx)
+		deliverInternally := cb == nil && track == nil
+
 		go func() {
+			// Release the slot if this goroutine dies before spawnSubTurn takes
+			// ownership. The release function is idempotent.
+			if slotRelease != nil {
+				defer slotRelease()
+			}
 			// Recover panics in this goroutine: it outlives the registry's
 			// synchronous recover, so an unrecovered panic would crash the
 			// whole process instead of failing the spawned task.
-			result := func() (spawnResult *ToolResult) {
+			result := func() (spawnResult *toolshared.ToolResult) {
 				defer func() {
 					if r := recover(); r != nil {
 						logger.ErrorCF("spawn", "spawn goroutine panic recovered",
@@ -157,7 +179,7 @@ func (t *SpawnTool) execute(
 								"panic": fmt.Sprintf("%v", r),
 								"stack": string(debug.Stack()),
 							})
-						spawnResult = ErrorResult("spawn failed unexpectedly").
+						spawnResult = toolshared.ErrorResult("spawn failed unexpectedly").
 							WithError(fmt.Errorf("spawn panic: %v", r))
 					}
 				}()
@@ -168,23 +190,23 @@ func (t *SpawnTool) execute(
 					SystemPrompt:  systemPrompt,
 					MaxTokens:     t.maxTokens,
 					Temperature:   t.temperature,
-					Async:         track == nil, // tracker delivers the result itself
-					Critical:      true,         // Background spawn should survive parent turn completion
+					Async:         deliverInternally,
+					Critical:      true, // Background spawn should survive parent turn completion
 					TargetAgentID: targetAgentID,
+					SlotHeld:      slotHeld,
+					SlotRelease:   slotRelease,
 				})
 				if err != nil {
-					return ErrorResult(fmt.Sprintf("Spawn failed: %v", err)).WithError(err)
+					return toolshared.ErrorResult(fmt.Sprintf("Spawn failed: %v", err)).WithError(err)
 				}
 				if res == nil {
-					return ErrorResult("spawn returned no result")
+					return toolshared.ErrorResult("spawn returned no result")
 				}
 				return res
 			}()
 
 			if result != nil && result.ForLLM != "" {
 				// Several children report back to the same parent: say who this is.
-				// Copy: with Async=true the same pointer was already delivered to the
-				// parent's pendingResults, so mutating it would race with the parent.
 				tagged := *result
 				tagged.ForLLM = fmt.Sprintf(
 					"[Result from subagent %s]\n%s",
@@ -196,11 +218,7 @@ func (t *SpawnTool) execute(
 
 			if track != nil {
 				track(result)
-				return
-			}
-
-			// Call callback if provided
-			if cb != nil {
+			} else if cb != nil {
 				cb(ctx, result)
 			}
 		}()
@@ -213,13 +231,13 @@ func (t *SpawnTool) execute(
 				"do not poll, sleep or use exec to wait."
 		}
 		if label != "" {
-			return AsyncResult(fmt.Sprintf("Spawned subagent '%s' for task: %s\n%s", label, task, next))
+			return toolshared.AsyncResult(fmt.Sprintf("Spawned subagent '%s' for task: %s\n%s", label, task, next))
 		}
-		return AsyncResult(fmt.Sprintf("Spawned subagent for task: %s\n%s", task, next))
+		return toolshared.AsyncResult(fmt.Sprintf("Spawned subagent for task: %s\n%s", task, next))
 	}
 
 	// Fallback: spawner not configured
-	return ErrorResult("Subagent manager not configured")
+	return toolshared.ErrorResult("Subagent manager not configured")
 }
 
 // spawnSource names a spawned subagent for result attribution.

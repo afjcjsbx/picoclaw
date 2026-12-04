@@ -54,8 +54,8 @@ func TestExecuteWithContext_WebFetchTruncatedPreviewPersistsFullArtifact(t *test
 	if !strings.Contains(result.ForLLM, "was saved as a local artifact") {
 		t.Fatalf("expected the artifact guidance, got %q", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, `"truncated": true`) {
-		t.Fatalf("expected the tool envelope to keep truncated=true, got %q", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "Truncated: true") {
+		t.Fatalf("expected Truncated: true in the header, got %q", result.ForLLM)
 	}
 	if result.FullText != "" || result.ForceArtifact || result.ArtifactMaxRunes != 0 {
 		t.Fatalf("expected one-shot artifact fields consumed, got %+v", result)

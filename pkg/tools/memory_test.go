@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
-func runMemory(t *testing.T, tool *MemoryTool, args map[string]any) (map[string]any, *ToolResult) {
+func runMemory(t *testing.T, tool *MemoryTool, args map[string]any) (map[string]any, *toolshared.ToolResult) {
 	t.Helper()
 	res := tool.Execute(context.Background(), args)
 	var out map[string]any
@@ -23,7 +25,7 @@ func TestMemoryTool(t *testing.T) {
 	ws := t.TempDir()
 	tool := NewMemoryTool(ws, 60, 40)
 	file := filepath.Join(ws, "memory", "MEMORY.md")
-	add := func(c string) (map[string]any, *ToolResult) {
+	add := func(c string) (map[string]any, *toolshared.ToolResult) {
 		return runMemory(t, tool, map[string]any{"action": "add", "target": "memory", "content": c})
 	}
 

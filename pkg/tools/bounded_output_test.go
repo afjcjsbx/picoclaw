@@ -12,6 +12,23 @@ import (
 	"github.com/sipeed/picoclaw/pkg/redact"
 )
 
+func TestBoundedOutputLiveViewDoesNotFinalizeRuneCount(t *testing.T) {
+	out := newBoundedOutput(4, t.TempDir())
+	euro := []byte("€")
+
+	_, err := out.Write([]byte("abc" + string(euro[:1])))
+	require.NoError(t, err)
+	require.Equal(t, "abc", out.LiveView(), "a pending rune must not be exposed or counted")
+
+	_, err = out.Write(euro[1:])
+	require.NoError(t, err)
+	require.Equal(t, "abc€", out.LiveView())
+
+	view := out.Render()
+	require.False(t, view.Truncated, "polling the live view must not inflate the rune count")
+	require.Equal(t, "abc€", view.Text)
+}
+
 func TestBoundedOutputSpillsFullStream(t *testing.T) {
 	out := newBoundedOutput(20, t.TempDir())
 	data := strings.Repeat("a", 10) + strings.Repeat("b", 100) + strings.Repeat("c", 10)
@@ -20,11 +37,14 @@ func TestBoundedOutputSpillsFullStream(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, len(data), n)
 
-	text, truncated := out.Render()
+	view := out.Render()
+	text, truncated := view.Text, view.Truncated
 	require.True(t, truncated)
 	require.Contains(t, text, "[OUTPUT TRUNCATED")
 	require.True(t, strings.HasPrefix(text, strings.Repeat("a", 8)))
 	require.True(t, strings.HasSuffix(text, strings.Repeat("c", 10)))
+	require.Equal(t, int64(len(data)), view.TotalBytes)
+	require.Equal(t, int64(len(data)-20), view.OmittedBytes)
 
 	path := out.SpillPath()
 	require.NotEmpty(t, path)
@@ -48,7 +68,8 @@ func TestBoundedOutputSpillsAcrossWritesInOrder(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	_, truncated := out.Render()
+	view := out.Render()
+	truncated := view.Truncated
 	require.True(t, truncated)
 
 	path := out.SpillPath()
@@ -71,7 +92,8 @@ func TestBoundedOutputSpillReplaysOverlappingWindows(t *testing.T) {
 	_, err = out.Write([]byte("€"))
 	require.NoError(t, err)
 
-	_, truncated := out.Render()
+	view := out.Render()
+	truncated := view.Truncated
 	require.True(t, truncated)
 
 	path := out.SpillPath()
@@ -96,7 +118,8 @@ func TestBoundedOutputSpillPreservesTrailingPartialRune(t *testing.T) {
 	_, err = out.Write(emoji[3:])
 	require.NoError(t, err)
 
-	_, truncated := out.Render()
+	view := out.Render()
+	truncated := view.Truncated
 	require.True(t, truncated)
 
 	path := out.SpillPath()
@@ -115,9 +138,12 @@ func TestBoundedOutputDoesNotSpillWithinLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 5, n)
 
-	text, truncated := out.Render()
+	view := out.Render()
+	text, truncated := view.Text, view.Truncated
 	require.False(t, truncated)
 	require.Equal(t, "hello", text)
+	require.Equal(t, int64(5), view.TotalBytes)
+	require.Zero(t, view.OmittedBytes)
 	require.Empty(t, out.SpillPath())
 	require.NoError(t, out.Close())
 }
@@ -132,9 +158,12 @@ func TestBoundedOutputCountsRunesNotBytes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, len(data), n)
 
-	text, truncated := out.Render()
+	view := out.Render()
+	text, truncated := view.Text, view.Truncated
 	require.False(t, truncated)
 	require.Equal(t, data, text)
+	require.Equal(t, int64(len(data)), view.TotalBytes)
+	require.Zero(t, view.OmittedBytes)
 	require.Empty(t, out.SpillPath())
 	require.NoError(t, out.Close())
 }
@@ -148,7 +177,8 @@ func TestBoundedOutputKeepsFourByteRunesWithinCap(t *testing.T) {
 	_, err := out.Write([]byte(data))
 	require.NoError(t, err)
 
-	text, truncated := out.Render()
+	view := out.Render()
+	text, truncated := view.Text, view.Truncated
 	require.False(t, truncated)
 	require.Equal(t, data, text)
 	require.NoError(t, out.Close())
@@ -165,12 +195,17 @@ func TestBoundedOutputTruncatesOnRuneBoundary(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	text, truncated := out.Render()
+	view := out.Render()
+	text, truncated := view.Text, view.Truncated
 	require.True(t, truncated)
 	require.True(t, utf8.ValidString(text))
 	require.True(t, strings.HasPrefix(text, strings.Repeat("è", 4)))
 	require.True(t, strings.HasSuffix(text, strings.Repeat("è", 6)))
 	require.Contains(t, text, "chars omitted")
+	require.Equal(t, int64(len(data)), view.TotalBytes)
+	// The 4+6 kept runes are two-byte characters, so the header reports byte
+	// omission even though the inline notice counts characters.
+	require.Equal(t, int64(len(data)-20), view.OmittedBytes)
 	require.NoError(t, out.Close())
 }
 
@@ -202,7 +237,7 @@ func TestBoundedOutputSpillRedactsRegisteredSecrets(t *testing.T) {
 
 func TestBoundedOutputCapsSpillFile(t *testing.T) {
 	out := newBoundedOutput(20, t.TempDir())
-	out.spillCap = 50
+	out.spill.limit = 50
 
 	_, err := out.Write([]byte(strings.Repeat("x", 200)))
 	require.NoError(t, err)
@@ -214,7 +249,7 @@ func TestBoundedOutputCapsSpillFile(t *testing.T) {
 
 	info, err := os.Stat(path)
 	require.NoError(t, err)
-	require.LessOrEqual(t, info.Size(), out.spillCap+100)
+	require.LessOrEqual(t, info.Size(), out.spill.limit+100)
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)

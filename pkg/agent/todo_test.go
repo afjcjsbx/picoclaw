@@ -8,6 +8,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestTodoAgentRegistration(t *testing.T) {
@@ -34,7 +35,7 @@ func TestTodoAgentRegistration(t *testing.T) {
 		// Registry clones used by subagents share implementations but must not share plans.
 		clone := instance.Tools.Clone()
 		child, _ := clone.Get("todo")
-		ctx := tools.WithToolSessionContext(context.Background(), instance.ID, "parent", nil)
+		ctx := toolshared.WithToolSessionContext(context.Background(), instance.ID, "parent", nil)
 		r := tool.Execute(
 			ctx,
 			map[string]any{"action": "write", "todos": []any{map[string]any{"id": "1", "content": "parent plan"}}},
@@ -43,7 +44,7 @@ func TestTodoAgentRegistration(t *testing.T) {
 			t.Fatal(r.ForLLM)
 		}
 		r = child.Execute(
-			tools.WithToolSessionContext(context.Background(), instance.ID, "child", nil),
+			toolshared.WithToolSessionContext(context.Background(), instance.ID, "child", nil),
 			map[string]any{"action": "read"},
 		)
 		if r.IsError || !strings.Contains(r.ForLLM, `"total_count":0`) {
@@ -101,7 +102,7 @@ func TestTodoSubturnPlanCleanup(t *testing.T) {
 		ctx:            context.Background(),
 		turnID:         "parent",
 		agent:          agent,
-		pendingResults: make(chan *tools.ToolResult, 4),
+		pendingResults: make(chan *toolshared.ToolResult, 4),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
 	_, err := spawnSubTurn(context.Background(), al, parent, SubTurnConfig{Model: cfg.Agents.Defaults.ModelName})
@@ -118,7 +119,7 @@ func TestTodoSubturnPlanCleanup(t *testing.T) {
 		t.Fatal("missing child")
 	}
 	r := tool.Execute(
-		tools.WithToolSessionContext(context.Background(), agent.ID, parent.childTurnIDs[0], nil),
+		toolshared.WithToolSessionContext(context.Background(), agent.ID, parent.childTurnIDs[0], nil),
 		map[string]any{"action": "read"},
 	)
 	if r.IsError || !strings.Contains(r.ForLLM, `"total_count":0`) {

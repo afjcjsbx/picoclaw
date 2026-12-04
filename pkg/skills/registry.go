@@ -1,10 +1,12 @@
 package skills
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -277,15 +279,9 @@ func (rm *RegistryManager) SearchAll(ctx context.Context, query string, limit in
 	return merged, nil
 }
 
-// sortByScoreDesc sorts SearchResults by Score in descending order (insertion sort — small slices).
+// sortByScoreDesc sorts SearchResults by Score in descending order.
 func sortByScoreDesc(results []SearchResult) {
-	for i := 1; i < len(results); i++ {
-		key := results[i]
-		j := i - 1
-		for j >= 0 && results[j].Score < key.Score {
-			results[j+1] = results[j]
-			j--
-		}
-		results[j+1] = key
-	}
+	slices.SortStableFunc(results, func(a, b SearchResult) int {
+		return cmp.Compare(b.Score, a.Score)
+	})
 }

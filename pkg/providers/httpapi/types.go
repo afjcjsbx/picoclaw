@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"context"
-
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 )
 
@@ -20,36 +18,3 @@ type (
 	ContentBlock           = protocoltypes.ContentBlock
 	CacheControl           = protocoltypes.CacheControl
 )
-
-type LLMProvider interface {
-	Chat(
-		ctx context.Context,
-		messages []Message,
-		tools []ToolDefinition,
-		model string,
-		options map[string]any,
-	) (*LLMResponse, error)
-	GetDefaultModel() string
-}
-
-type StreamingProvider interface {
-	ChatStream(
-		ctx context.Context,
-		messages []Message,
-		tools []ToolDefinition,
-		model string,
-		options map[string]any,
-		onChunk func(accumulated string),
-	) (*LLMResponse, error)
-}
-
-type StreamingEventProvider interface {
-	ChatStreamEvents(
-		ctx context.Context,
-		messages []Message,
-		tools []ToolDefinition,
-		model string,
-		options map[string]any,
-		onChunk func(StreamChunk),
-	) (*LLMResponse, error)
-}

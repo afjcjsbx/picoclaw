@@ -52,7 +52,7 @@ func subscribeRuntimeEventsForTest(
 	if al == nil {
 		t.Fatal("agent loop is nil")
 	}
-	channel := al.RuntimeEvents()
+	channel := al.RuntimeEventBus().Channel()
 	if channel == nil {
 		t.Fatal("runtime event channel is nil")
 	}
@@ -90,7 +90,7 @@ func waitForRuntimeEvent(
 			if !ok {
 				t.Fatal("runtime event stream closed before expected event arrived")
 			}
-			if match(evt) {
+			if match == nil || match(evt) {
 				return evt
 			}
 		case <-timer.C:

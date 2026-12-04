@@ -510,3 +510,159 @@ func TestPipeline_CallLLM_KeepsPartialTextWhenEveryCandidateIsUnusable(t *testin
 		})
 	}
 }
+
+// transientFailProvider fails the first failures calls with reason, then
+// returns content. It counts calls so retry ordering can be asserted.
+type transientFailProvider struct {
+	mu       sync.Mutex
+	failures int
+	calls    int
+	content  string
+	reason   string
+}
+
+func (p *transientFailProvider) Chat(
+	context.Context,
+	[]providers.Message,
+	[]providers.ToolDefinition,
+	string,
+	map[string]any,
+) (*providers.LLMResponse, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.calls++
+	if p.calls <= p.failures {
+		reason := p.reason
+		if reason == "" {
+			reason = "status: 429 - rate limit exceeded"
+		}
+		return nil, errors.New(reason)
+	}
+	return &providers.LLMResponse{Content: p.content, FinishReason: "stop"}, nil
+}
+
+func (p *transientFailProvider) GetDefaultModel() string { return "transient-fail-model" }
+
+func (p *transientFailProvider) callCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
+}
+
+func newFallbackRetryPipeline(
+	t *testing.T,
+	primary, backup providers.LLMProvider,
+	retries int,
+) (*Pipeline, *turnState, *turnExecution, func()) {
+	t.Helper()
+
+	al, agent, ts, cleanup := newSemanticRetryLoop(t, primary, retries)
+	primaryCandidate := providers.FallbackCandidate{
+		Provider: "test", Model: "primary-model", DisplayName: "primary-model",
+	}
+	backupCandidate := providers.FallbackCandidate{
+		Provider: "test", Model: "backup-model", DisplayName: "backup-model",
+	}
+	agent.Model = "primary-model"
+	agent.Candidates = []providers.FallbackCandidate{primaryCandidate, backupCandidate}
+	agent.CandidateProviders = map[string]providers.LLMProvider{
+		candidateProviderKey(primaryCandidate): primary,
+		candidateProviderKey(backupCandidate):  backup,
+	}
+
+	pipeline := NewPipeline(al)
+	exec, err := pipeline.SetupTurn(context.Background(), ts)
+	if err != nil {
+		cleanup()
+		t.Fatalf("SetupTurn failed: %v", err)
+	}
+	return pipeline, ts, exec, cleanup
+}
+
+func TestPipeline_CallLLM_RetriesTransientPrimaryBeforeFallback(t *testing.T) {
+	primary := &transientFailProvider{failures: 1, content: "primary recovered"}
+	backup := &sequenceLLMProvider{responses: []providers.LLMResponse{
+		{Content: "backup answer", FinishReason: "stop"},
+	}}
+
+	pipeline, ts, exec, cleanup := newFallbackRetryPipeline(t, primary, backup, 1)
+	defer cleanup()
+
+	if _, err := pipeline.CallLLM(context.Background(), context.Background(), ts, exec, 1); err != nil {
+		t.Fatalf("CallLLM failed: %v", err)
+	}
+
+	if got := primary.callCount(); got != 2 {
+		t.Fatalf("primary calls = %d, want 2 (initial attempt + retry)", got)
+	}
+	if got := backup.callCount(); got != 0 {
+		t.Fatalf("backup calls = %d, want 0 (retry must recover before failover)", got)
+	}
+	if exec.finalContent != "primary recovered" {
+		t.Fatalf("finalContent = %q, want primary recovered", exec.finalContent)
+	}
+}
+
+func TestPipeline_CallLLM_FallsBackAfterPrimaryRetriesExhausted(t *testing.T) {
+	primary := &transientFailProvider{failures: 2, content: "should not be reached"}
+	backup := &sequenceLLMProvider{responses: []providers.LLMResponse{
+		{Content: "backup answer", FinishReason: "stop"},
+	}}
+
+	pipeline, ts, exec, cleanup := newFallbackRetryPipeline(t, primary, backup, 1)
+	defer cleanup()
+
+	if _, err := pipeline.CallLLM(context.Background(), context.Background(), ts, exec, 1); err != nil {
+		t.Fatalf("CallLLM failed: %v", err)
+	}
+
+	if got := primary.callCount(); got != 2 {
+		t.Fatalf("primary calls = %d, want 2 (initial attempt + retry)", got)
+	}
+	if got := backup.callCount(); got != 1 {
+		t.Fatalf("backup calls = %d, want 1 (chain must advance after retries)", got)
+	}
+	if exec.finalContent != "backup answer" {
+		t.Fatalf("finalContent = %q, want backup answer", exec.finalContent)
+	}
+
+	// The exhausted primary is in cooldown: the next call skips it and goes
+	// straight to the fallback.
+	if _, err := pipeline.CallLLM(context.Background(), context.Background(), ts, exec, 2); err != nil {
+		t.Fatalf("second CallLLM failed: %v", err)
+	}
+	if got := primary.callCount(); got != 2 {
+		t.Fatalf("primary calls after cooldown = %d, want 2 (skipped)", got)
+	}
+	if got := backup.callCount(); got != 2 {
+		t.Fatalf("backup calls after cooldown = %d, want 2", got)
+	}
+}
+
+func TestPipeline_CallLLM_DoesNotRetryNonTransientFailure(t *testing.T) {
+	primary := &transientFailProvider{
+		failures: 10,
+		reason:   "status: 401 - unauthorized",
+	}
+	backup := &sequenceLLMProvider{responses: []providers.LLMResponse{
+		{Content: "backup answer", FinishReason: "stop"},
+	}}
+
+	pipeline, ts, exec, cleanup := newFallbackRetryPipeline(t, primary, backup, 2)
+	defer cleanup()
+
+	if _, err := pipeline.CallLLM(context.Background(), context.Background(), ts, exec, 1); err != nil {
+		t.Fatalf("CallLLM failed: %v", err)
+	}
+
+	if got := primary.callCount(); got != 1 {
+		t.Fatalf("primary calls = %d, want 1 (auth failures must fail over immediately)", got)
+	}
+	if got := backup.callCount(); got != 1 {
+		t.Fatalf("backup calls = %d, want 1", got)
+	}
+	if exec.finalContent != "backup answer" {
+		t.Fatalf("finalContent = %q, want backup answer", exec.finalContent)
+	}
+}

@@ -404,22 +404,26 @@ func (s *secretSet) partialPrefixLen(p string) int {
 // including key=value assignments, credential headers and URL credentials.
 // Those looser rules also match ordinary prose and code, so use it only on
 // machine-written text such as logs, errors and event payloads; use Content
-// for text that must stay readable as written.
+// for text that must stay readable as written. High-entropy runs that contain a
+// path separator are left alone because logs and error bodies routinely carry
+// file paths, and masking one would hide the source of the problem.
 func Text(s string) string {
 	if s == "" {
 		return s
 	}
-	return maskLines(secrets(s), true)
+	return maskLines(secrets(s), true, true)
 }
 
 // Content masks registered credentials and well-known credential formats in
 // text the model wrote or a person reads, such as chat replies and streamed
 // updates. It skips the assignment, header and URL rules of Text, which would
 // turn `password = getPassword()` in a code block into `password = [FILTERED]`.
-// It allocates nothing when there is nothing to mask, so streaming paths can
-// call it on every update.
+// It also leaves high-entropy runs that contain a path separator alone: in chat
+// text those are overwhelmingly filesystem paths, and masking them would hide
+// the path a user needs. It allocates nothing when there is nothing to mask, so
+// streaming paths can call it on every update.
 func Content(s string) string {
-	return Formats(secrets(s))
+	return maskLines(secrets(s), false, true)
 }
 
 // Formats masks only well-known credential formats and high-entropy tokens.
@@ -427,13 +431,15 @@ func Content(s string) string {
 // which would turn `password = getPassword()` into `password = [FILTERED]`. It
 // suits content the model reads and may edit, such as file contents.
 func Formats(s string) string {
-	return maskLines(s, false)
+	return maskLines(s, false, false)
 }
 
 // maskLines masks s one line at a time, because the rules assume a single
-// line. It copies only when a line changes, so text with nothing to mask costs
-// no allocation.
-func maskLines(s string, loose bool) string {
+// line. keepPaths leaves high-entropy runs that contain a path separator alone,
+// for human-readable text such as chat where a path is more likely than a
+// credential. It copies only when a line changes, so text with nothing to mask
+// costs no allocation.
+func maskLines(s string, loose, keepPaths bool) string {
 	var out strings.Builder
 	copied := 0 // s[:copied] is already in out
 	for start := 0; start <= len(s); {
@@ -441,7 +447,7 @@ func maskLines(s string, loose bool) string {
 		if i := strings.IndexByte(s[start:], '\n'); i >= 0 {
 			end = start + i
 		}
-		if masked := line(s[start:end], loose); masked != s[start:end] {
+		if masked := line(s[start:end], loose, keepPaths); masked != s[start:end] {
 			out.WriteString(s[copied:start])
 			out.WriteString(masked)
 			copied = end
@@ -630,6 +636,12 @@ var sensitiveQueryParamPattern = regexp.MustCompile(
 // be masked, so the repetition count must not exceed that smallest length.
 var highEntropyRunPattern = regexp.MustCompile(`[A-Za-z0-9+/=_-]{32,}`)
 
+// highEntropyURLPattern is the same rule without "/". A URL path is full of
+// slashes, and letting the run span them joined a normal article URL into one
+// high-entropy token and replaced the path with [FILTERED]. Token-like values
+// outside URL-bearing lines keep the standard base64 alphabet.
+var highEntropyURLPattern = regexp.MustCompile(`[A-Za-z0-9+=_-]{32,}`)
+
 // secretHintPattern detects a secret-like identifier on the line
 // (api_key, token, password, ...), which lowers the entropy threshold: on a
 // line that talks about a key, a shorter or slightly less random token is
@@ -652,7 +664,7 @@ const (
 
 // line masks credential-looking values in a single line. The loose rules
 // (assignments, headers, URL credentials) only run when loose is set.
-func line(text string, loose bool) string {
+func line(text string, loose, keepPaths bool) string {
 	text = applyPatterns(text, secretPatterns)
 	if loose {
 		text = applyPatterns(text, loosePatterns)
@@ -665,7 +677,7 @@ func line(text string, loose bool) string {
 			text = basicAuthURLPattern.ReplaceAllString(text, "${1}"+Marker+"${3}")
 		}
 	}
-	return redactHighEntropyRuns(text)
+	return redactHighEntropyRuns(text, keepPaths)
 }
 
 func applyPatterns(text string, patterns []secretPattern) string {
@@ -708,13 +720,17 @@ func isSessionKey(s string) bool {
 
 // mayHaveOpaqueRun is a prefilter for highEntropyRunPattern. It reports
 // whether line holds a run of token characters that redactHighEntropyRuns could
-// still mask: long enough, mixing letters and digits, and without a slash.
-// Most log lines and chat text have none, and skipping the regexp for them
-// avoids both its scan and the copy ReplaceAllStringFunc makes of its input.
+// still mask: long enough and mixing letters and digits. URL lines exclude "/"
+// from the run so a path is not one candidate. Most log lines and chat text
+// have none, and skipping the regexp for them avoids both its scan and the copy
+// ReplaceAllStringFunc makes of its input.
 func mayHaveOpaqueRun(line string) bool {
 	const minRun = min(secretHintMinLength, opaqueMinLength)
+	// URL lines are scanned without "/" so a path is not one candidate run;
+	// elsewhere "/" is part of the base64 alphabet and can be a credential.
+	urlLine := strings.Contains(line, "://") || strings.Contains(line, "www.")
 	run := 0
-	var letter, digit, slash bool
+	var letter, digit bool
 	for i := 0; i <= len(line); i++ {
 		var c byte // 0 past the end: not a token character, closes the last run
 		if i < len(line) {
@@ -725,14 +741,12 @@ func mayHaveOpaqueRun(line string) bool {
 			digit = true
 		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'):
 			letter = true
-		case c == '/':
-			slash = true
-		case c == '+' || c == '=' || c == '_' || c == '-':
+		case c == '+' || c == '=' || c == '_' || c == '-' || (c == '/' && !urlLine):
 		default:
-			if run >= minRun && letter && digit && !slash {
+			if run >= minRun && letter && digit {
 				return true
 			}
-			run, letter, digit, slash = 0, false, false, false
+			run, letter, digit = 0, false, false
 			continue
 		}
 		run++
@@ -740,18 +754,22 @@ func mayHaveOpaqueRun(line string) bool {
 	return false
 }
 
-func redactHighEntropyRuns(line string) string {
+func redactHighEntropyRuns(line string, keepPaths bool) string {
 	if !mayHaveOpaqueRun(line) {
 		return line
 	}
-	return maskOpaqueRuns(line)
+	return maskOpaqueRuns(line, keepPaths)
 }
 
-func maskOpaqueRuns(line string) string {
+func maskOpaqueRuns(line string, keepPaths bool) string {
 	// The hint regexp is costly and most lines hold no candidate run, so it
 	// runs lazily, once, on the first candidate.
+	pattern := highEntropyRunPattern
+	if strings.Contains(line, "://") || strings.Contains(line, "www.") {
+		pattern = highEntropyURLPattern
+	}
 	var hinted, hintChecked bool
-	return highEntropyRunPattern.ReplaceAllStringFunc(line, func(token string) string {
+	return pattern.ReplaceAllStringFunc(line, func(token string) string {
 		minEntropy, minLength := opaqueMinEntropy, opaqueMinLength
 		if !hintChecked {
 			hinted, hintChecked = secretHintPattern.MatchString(line), true
@@ -769,16 +787,17 @@ func maskOpaqueRuns(line string) string {
 		if len(candidate) < minLength {
 			return token
 		}
+		if keepPaths && strings.ContainsAny(candidate, `/\`) {
+			// In chat text a long token with a path separator is a
+			// filesystem path, not a credential; masking it would hide the
+			// path the user needs. Exact registered values and known token
+			// formats above still apply.
+			return token
+		}
 		if isHexToken(candidate) || !hasLetterAndDigit(candidate) {
 			// Hex hashes and pure letter or digit runs are far more likely
 			// to be commit ids, checksums or identifiers than credentials,
 			// even on a line that mentions a secret-like word.
-			return token
-		}
-		if strings.ContainsAny(candidate, `/\`) {
-			// Slashes make the run a filesystem path or a URL far more often
-			// than a credential. Masking paths would corrupt ordinary log
-			// lines and chat messages without protecting a secret.
 			return token
 		}
 		if shannonEntropy(candidate) < minEntropy {

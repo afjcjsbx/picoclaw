@@ -13,8 +13,8 @@ import (
 
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/mcp"
-	"github.com/sipeed/picoclaw/pkg/tools"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // PluginTool preserves PicoClaw's MCP result/media conversion and adds stable
@@ -104,10 +104,10 @@ func (t *PluginTool) ForAgent(workspace string, maxInline int, events runtimeeve
 	return clone
 }
 
-func (t *PluginTool) Execute(ctx context.Context, args map[string]any) (result *tools.ToolResult) {
+func (t *PluginTool) Execute(ctx context.Context, args map[string]any) (result *toolshared.ToolResult) {
 	defer func() {
 		if p := recover(); p != nil {
-			result = tools.ErrorResult(fmt.Sprintf("plugin tool panic: %v", p))
+			result = toolshared.ErrorResult(fmt.Sprintf("plugin tool panic: %v", p))
 		}
 	}()
 	ctx, cancel := context.WithTimeout(ctx, t.timeout)
@@ -115,7 +115,7 @@ func (t *PluginTool) Execute(ctx context.Context, args map[string]any) (result *
 	stop := context.AfterFunc(t.lifetime, cancel)
 	defer stop()
 	if t.lifetime.Err() != nil {
-		return tools.ErrorResult("plugin is closed")
+		return toolshared.ErrorResult("plugin is closed")
 	}
 	return t.MCPTool.Execute(ctx, args)
 }
@@ -145,16 +145,16 @@ func (t *ResourceTool) Parameters() map[string]any {
 	}
 }
 
-func (t *ResourceTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *ResourceTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	if t.Lifetime != nil && t.Lifetime.Err() != nil {
-		return tools.ErrorResult("plugin is closed")
+		return toolshared.ErrorResult("plugin is closed")
 	}
 	if err := ctx.Err(); err != nil {
-		return tools.ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	path, ok := args["path"].(string)
 	if !ok || path == "" {
-		return tools.ErrorResult("path is required")
+		return toolshared.ErrorResult("path is required")
 	}
 	path = filepath.Clean(path)
 	var root, relative string
@@ -167,14 +167,14 @@ func (t *ResourceTool) Execute(ctx context.Context, args map[string]any) *tools.
 		}
 	}
 	if root == "" || relative == "" {
-		return tools.ErrorResult("resource path must be under skills/ or references/")
+		return toolshared.ErrorResult("resource path must be under skills/ or references/")
 	}
 	content, err := ReadPackageFile(root, relative)
 	if err != nil {
-		return tools.ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	if !utf8.Valid(content) {
-		return tools.ErrorResult("resource is not UTF-8 text")
+		return toolshared.ErrorResult("resource is not UTF-8 text")
 	}
-	return tools.NewToolResult(string(content))
+	return toolshared.NewToolResult(string(content))
 }

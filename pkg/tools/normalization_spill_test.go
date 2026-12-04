@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,10 +12,21 @@ import (
 	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
-func newSpillTool(name string, result *ToolResult) *mockRegistryTool {
+// byteRangeReadFile stands in for the bytes and auto read_file modes, which read
+// a byte range with offset and length.
+type byteRangeReadFile struct{ *mockRegistryTool }
+
+func (byteRangeReadFile) ReadsByteRange() {}
+
+func registerByteRangeReadFile(reg *ToolRegistry) {
+	reg.Register(byteRangeReadFile{newMockTool("read_file", "reads files")})
+}
+
+func newSpillTool(name string, result *toolshared.ToolResult) *mockRegistryTool {
 	tool := newMockTool(name, "spill test tool")
 	tool.result = result
 	return tool
@@ -27,7 +39,7 @@ func TestExecuteWithContext_SpillsLargeResultToArtifact(t *testing.T) {
 	reg.SetMaxInlineResultRunes(32)
 
 	large := strings.Repeat("tool output line\n", 50)
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 
@@ -85,7 +97,7 @@ func TestExecuteWithContext_SpillRedactsRegisteredSecrets(t *testing.T) {
 	reg.SetMaxInlineResultRunes(32)
 
 	large := "HEAD " + secret + "\n" + strings.Repeat("body line\n", 100) + "TAIL"
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 	if len(result.ArtifactTags) != 1 {
@@ -114,7 +126,7 @@ func TestExecuteWithContext_SpillKeepsHeadAndTailPreview(t *testing.T) {
 	large := "HEAD_MARKER_ALPHA " +
 		strings.Repeat("the quick brown fox jumps over the lazy dog\n", 500) +
 		"TAIL_MARKER_OMEGA"
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 
@@ -132,6 +144,198 @@ func TestExecuteWithContext_SpillKeepsHeadAndTailPreview(t *testing.T) {
 	}
 }
 
+func TestSpillLargeResultForcedReducesSubCapResult(t *testing.T) {
+	workspace := t.TempDir()
+	reg := NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(64 * 1024)
+
+	payload := strings.Repeat("forced spill line\n", 600)
+	result := toolshared.SilentResult(payload)
+	if !reg.SpillLargeResultForcedWithLimit(result, "exec", 64*1024) {
+		t.Fatal("SpillLargeResultForcedWithLimit() = false, want true")
+	}
+	if !result.LargeResultSpilled {
+		t.Fatal("result was not marked as spilled")
+	}
+	if got := utf8.RuneCountInString(result.ForLLM); got >= utf8.RuneCountInString(payload) {
+		t.Fatalf("forced preview = %d runes, want fewer than the %d-rune payload", got, utf8.RuneCountInString(payload))
+	}
+	if !strings.Contains(result.ForLLM, largeResultSpillSentinel) {
+		t.Fatalf("forced preview missing sentinel: %q", result.ForLLM)
+	}
+	if len(result.ArtifactTags) != 1 {
+		t.Fatalf("artifact tags = %v, want one path", result.ArtifactTags)
+	}
+	path := strings.TrimSuffix(strings.TrimPrefix(result.ArtifactTags[0], "[file:"), "]")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read artifact: %v", err)
+	}
+	if string(data) != strings.TrimSpace(payload) {
+		t.Fatalf("artifact content differs: got %d bytes, want %d", len(data), len(strings.TrimSpace(payload)))
+	}
+}
+
+func TestExecuteWithContext_UsesActiveModelBudget(t *testing.T) {
+	workspace := t.TempDir()
+	reg := NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(64 * 1024)
+
+	payload := strings.Repeat("tool output line\n", 1200)
+	reg.Register(newSpillTool("exec", toolshared.SilentResult(payload)))
+
+	ctx := toolshared.WithToolResultBudget(context.Background(), 8*1024)
+	result := reg.ExecuteWithContext(ctx, "exec", nil, "", "", nil)
+	if !result.LargeResultSpilled {
+		t.Fatal("the active-model budget must override the larger registry default")
+	}
+	if got := utf8.RuneCountInString(result.ForLLM); got >= utf8.RuneCountInString(payload) {
+		t.Fatalf("result = %d runes, want a bounded preview", got)
+	}
+
+	// Without a context budget the registry default applies and the result
+	// stays inline.
+	inline := reg.Execute(context.Background(), "exec", nil)
+	if inline.LargeResultSpilled {
+		t.Fatal("the registry default should keep this result inline")
+	}
+}
+
+func TestSpillGuidanceIncludesOffsetsAndSafePage(t *testing.T) {
+	workspace := t.TempDir()
+	reg := NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(4096)
+	registerByteRangeReadFile(reg)
+
+	payload := strings.Repeat("x", 300*1024)
+	result := toolshared.SilentResult(payload)
+	reg.SpillLargeResultWithLimit(result, "exec", 4096)
+
+	page := artifactSafePageBytes(4096)
+	tailStart := 300*1024 - largeResultPreviewTailRunes
+	for _, want := range []string{
+		"HOW TO READ THE ARTIFACT",
+		fmt.Sprintf("Use length=%d or less", page),
+		fmt.Sprintf("Next omitted bytes: read_file(offset=2048, length=%d)", page),
+		// The tail is already inline in the preview; the second range covers the
+		// last page of the omitted section, right before it.
+		fmt.Sprintf("End of the omitted section: read_file(offset=%d, length=%d)", tailStart-page, page),
+		"use search_files or exec (grep/sed)",
+		"do not read it end-to-end",
+	} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Fatalf("spill guidance missing %q:\n%.1500s", want, tail(result.ForLLM, 1500))
+		}
+	}
+	if strings.Contains(result.ForLLM, "Tail: read_file") {
+		t.Fatal("the tail is inline in the preview and must not be offered as a read")
+	}
+}
+
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[len(s)-n:]
+}
+
+// A small omitted section fits the first page: no second range is offered.
+func TestArtifactReadGuidanceOmitsEndRangeForSmallGap(t *testing.T) {
+	page := artifactSafePageBytes(4096)
+	got := artifactReadInstructions(4096, pagingBytes, false, 10_000, 2048, 8976) // gap 6928 > page
+	want := fmt.Sprintf("End of the omitted section: read_file(offset=%d, length=%d)", 8976-page, page)
+	if !strings.Contains(got, want) {
+		t.Fatalf("expected an end range for a gap larger than one page:\n%s", got)
+	}
+	got = artifactReadInstructions(4096, pagingBytes, false, 5_000, 2048, 3976) // gap 1928 <= page
+	if strings.Contains(got, "End of the omitted section") {
+		t.Fatalf("a gap that fits one page needs no end range:\n%s", got)
+	}
+}
+
+// read_file_mode "lines" rejects offset/length, and without read_file there is
+// nothing to call: the guidance must not name byte ranges in either case.
+func TestSpillGuidanceFollowsTheAvailableReadTool(t *testing.T) {
+	tests := []struct {
+		name     string
+		register func(*ToolRegistry)
+		want     string
+	}{
+		{
+			name:     "line mode",
+			register: func(reg *ToolRegistry) { reg.Register(newMockTool("read_file", "reads files")) },
+			want:     "start_line and max_lines",
+		},
+		{
+			name:     "no read_file",
+			register: func(*ToolRegistry) {},
+			want:     "read_file is not available",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := NewToolRegistry()
+			reg.SetWorkspace(t.TempDir())
+			reg.SetMaxInlineResultRunes(4096)
+			tt.register(reg)
+
+			result := toolshared.SilentResult(strings.Repeat("x", 300*1024))
+			reg.SpillLargeResultWithLimit(result, "exec", 4096)
+
+			if !strings.Contains(result.ForLLM, tt.want) {
+				t.Fatalf("guidance missing %q:\n%s", tt.want, tail(result.ForLLM, 1000))
+			}
+			for _, banned := range []string{"offset=", "length=", "Next omitted bytes"} {
+				if strings.Contains(tail(result.ForLLM, 1000), banned) {
+					t.Fatalf("guidance must not name %q for this read tool:\n%s", banned, tail(result.ForLLM, 1000))
+				}
+			}
+		})
+	}
+}
+
+func TestSpillLargeResultReusesContentAddressedPath(t *testing.T) {
+	workspace := t.TempDir()
+	reg := NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(4096)
+
+	payload := strings.Repeat("same spilled payload\n", 400)
+	first := toolshared.SilentResult(payload)
+	reg.SpillLargeResultWithLimit(first, "exec", 4096)
+	second := toolshared.SilentResult(payload)
+	reg.SpillLargeResultWithLimit(second, "exec", 4096)
+
+	if len(first.ArtifactTags) != 1 || len(second.ArtifactTags) != 1 {
+		t.Fatalf("artifact tags: first=%v second=%v", first.ArtifactTags, second.ArtifactTags)
+	}
+	if first.ArtifactTags[0] != second.ArtifactTags[0] {
+		t.Fatalf("same content reused different artifacts: %q and %q",
+			first.ArtifactTags[0], second.ArtifactTags[0])
+	}
+}
+
+// The forced spill helper can bypass the self-paged pin when a caller asks for
+// it explicitly. The turn budget does not select self-paged results.
+func TestSpillLargeResultForcedBypassesReadFilePin(t *testing.T) {
+	workspace := t.TempDir()
+	reg := NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(64 * 1024)
+
+	result := toolshared.SilentResult(strings.Repeat("read_file aggregate spill\n", 600))
+	result.SelfPaged = true
+	if !reg.SpillLargeResultForcedWithLimit(result, "read_file", 64*1024) {
+		t.Fatal("the explicit forced spill must still work for callers that bypass the pin")
+	}
+	if !result.LargeResultSpilled || len(result.ArtifactTags) != 1 {
+		t.Fatalf("spilled=%v tags=%v, want one artifact", result.LargeResultSpilled, result.ArtifactTags)
+	}
+}
+
 func TestExecuteWithContext_SpillIsIdempotent(t *testing.T) {
 	workspace := t.TempDir()
 	reg := NewToolRegistry()
@@ -139,14 +343,14 @@ func TestExecuteWithContext_SpillIsIdempotent(t *testing.T) {
 	reg.SetMaxInlineResultRunes(32)
 
 	large := strings.Repeat("tool output line\n", 50)
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 	first := result.ForLLM
 	firstTag := result.ArtifactTags[0]
 
 	// Simulate a second normalization pass (for example after an AfterTool hook).
-	reg.SpillLargeResult(result, "big_tool")
+	reg.SpillLargeResultWithLimit(result, "big_tool", 32)
 
 	if result.ForLLM != first {
 		t.Fatalf("expected idempotent spill, got %q", result.ForLLM)
@@ -156,26 +360,51 @@ func TestExecuteWithContext_SpillIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestExecuteWithContext_SpillKeepsReadFileTruncationGuidance(t *testing.T) {
+func TestExecuteWithContext_ReadFileIsPinnedFromSpill(t *testing.T) {
 	workspace := t.TempDir()
 	reg := NewToolRegistry()
 	reg.SetWorkspace(workspace)
 	reg.SetMaxInlineResultRunes(4096)
 
-	// Mimic read_file bytes-mode output: the native truncation/offset hint sits
-	// at the start, followed by a large body. The head preview must preserve it.
+	// read_file pages the original file itself. Spilling it would send the
+	// model to a formatted copy, where each oversized page spills again.
 	large := "[file: big.txt | total: 100000 bytes | read: bytes 0-65535]\n" +
 		"[TRUNCATED - file has more content. Call read_file again with offset=1234 to continue.]\n\n" +
 		strings.Repeat("body line\n", 5000)
 
-	reg.Register(newSpillTool("read_file", SilentResult(large)))
+	selfPaged := toolshared.SilentResult(large)
+	selfPaged.SelfPaged = true // what the read tools set on their own page
+	reg.Register(newSpillTool("read_file", selfPaged))
 	result := reg.Execute(context.Background(), "read_file", nil)
 
+	if result.LargeResultSpilled {
+		t.Fatal("read_file result must not be spilled")
+	}
+	if len(result.ArtifactTags) != 0 {
+		t.Fatalf("read_file result must not create an artifact, got %v", result.ArtifactTags)
+	}
+	if result.ForLLM != large {
+		t.Fatalf("read_file result was modified: got %d runes, want %d", len([]rune(result.ForLLM)), len([]rune(large)))
+	}
 	if !strings.Contains(result.ForLLM, "offset=1234") {
 		t.Fatalf("expected native read_file offset guidance preserved, got %q", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, largeResultSpillSentinel) {
-		t.Fatalf("expected spill sentinel, got %q", result.ForLLM)
+}
+
+// The pin is the tool's own claim about its output, not a property of the name:
+// a result under the read_file name that the tool did not mark (for example one
+// a hook built in its place) is bounded like any other.
+func TestExecuteWithContext_UnmarkedReadFileResultIsSpilled(t *testing.T) {
+	reg := NewToolRegistry()
+	reg.SetWorkspace(t.TempDir())
+	reg.SetMaxInlineResultRunes(4096)
+
+	reg.Register(newSpillTool("read_file", toolshared.SilentResult(strings.Repeat("hooked payload\n", 5000))))
+	result := reg.Execute(context.Background(), "read_file", nil)
+
+	if !result.LargeResultSpilled || len(result.ArtifactTags) != 1 {
+		t.Fatalf("spilled=%v tags=%v, want an unmarked read_file result spilled",
+			result.LargeResultSpilled, result.ArtifactTags)
 	}
 }
 
@@ -192,7 +421,7 @@ func TestExecuteWithContext_SpillsPreTruncationText(t *testing.T) {
 	full := "HEAD_MARKER_ALPHA\n" +
 		strings.Repeat("the omitted middle line\n", 1000) +
 		"TAIL_MARKER_OMEGA"
-	result := SilentResult(truncatedView)
+	result := toolshared.SilentResult(truncatedView)
 	result.FullText = full
 
 	reg.Register(newSpillTool("truncating_tool", result))
@@ -232,7 +461,7 @@ func TestExecuteWithContext_SmallPreTruncationTextIsNotSpilled(t *testing.T) {
 	// The tool cut its output, but the full text fits the inline budget: keep
 	// the tool's own (explicitly capped) view, and consume the side channel.
 	truncatedView := "short capped view ... [CONTENT TRUNCATED - 20 chars omitted out of 40 total]"
-	result := SilentResult(truncatedView)
+	result := toolshared.SilentResult(truncatedView)
 	result.FullText = strings.Repeat("y", 40)
 
 	reg.Register(newSpillTool("small_truncating_tool", result))
@@ -262,7 +491,7 @@ func TestExecuteWithContext_ForceArtifactPersistsFullTextBelowInlineBudget(t *te
 
 	full := "HEAD_MARKER_ALPHA " + strings.Repeat("m", 1000) + " TAIL_MARKER_OMEGA"
 	preview := "HEAD_MARKER_ALPHA ... [CONTENT TRUNCATED - 1,000 chars omitted out of 1,018 total] ... TAIL_MARKER_OMEGA"
-	result := SilentResult(preview)
+	result := toolshared.SilentResult(preview)
 	result.FullText = full
 	result.ForceArtifact = true
 	result.ArtifactMaxRunes = 2048
@@ -307,6 +536,87 @@ func TestExecuteWithContext_ForceArtifactPersistsFullTextBelowInlineBudget(t *te
 	}
 }
 
+// TestExecuteWithContext_ForceArtifactGuidanceUsesPreviewOffsets pins the exact
+// resume offset for a tool preview: the omitted middle starts where the head of
+// the preview ends in the artifact, not at the length of the formatted preview.
+func TestExecuteWithContext_ForceArtifactGuidanceUsesPreviewOffsets(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; sb.Len() < 130_000; i++ {
+		fmt.Fprintf(&sb, "%06d|", i)
+	}
+	full := sb.String()
+
+	for _, tt := range []struct {
+		name string
+		lead string
+	}{
+		{"plain", ""},
+		{"leading whitespace is not in the artifact", "\n\n  "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			reg := NewToolRegistry()
+			reg.SetWorkspace(workspace)
+			reg.SetMaxInlineResultRunes(8192)
+			registerByteRangeReadFile(reg)
+
+			text := tt.lead + full
+			const maxChars = 4000
+			preview, truncated := textutil.TruncateHeadTailLabel(text, maxChars, "CONTENT")
+			if !truncated {
+				t.Fatal("expected the page to be truncated")
+			}
+			result := toolshared.SilentResult("URL: x\nTruncated: true\n\n" + preview)
+			result.FullText = text
+			result.ForceArtifact = true
+			_, result.FullTextHeadEnd, result.FullTextTailStart, _ = textutil.TruncateHeadTailLabelWithBounds(
+				text,
+				maxChars,
+				"CONTENT",
+			)
+			reg.Register(newSpillTool("web_fetch", result))
+
+			got := reg.Execute(context.Background(), "web_fetch", nil)
+
+			// The artifact is the trimmed text, while the head the model saw also
+			// covers the leading whitespace: the omitted middle starts that much
+			// earlier in the artifact.
+			headBudget, _ := textutil.HeadTailBudgets(maxChars)
+			headEnd := len(textutil.RunePrefix(text, headBudget)) - len(tt.lead)
+			want := fmt.Sprintf("Next omitted bytes: read_file(offset=%d,", headEnd)
+			if !strings.Contains(got.ForLLM, want) {
+				t.Fatalf("guidance missing %q:\n%s", want, got.ForLLM)
+			}
+			if got.FullTextHeadEnd != 0 || got.FullTextTailStart != 0 {
+				t.Fatalf("one-shot offsets not cleared: %d, %d", got.FullTextHeadEnd, got.FullTextTailStart)
+			}
+		})
+	}
+}
+
+// TestExecuteWithContext_ForceArtifactWithoutPreviewOffsetsStaysOffsetless keeps
+// the honest fallback: no offsets from the tool, no invented read ranges.
+func TestExecuteWithContext_ForceArtifactWithoutPreviewOffsetsStaysOffsetless(t *testing.T) {
+	workspace := t.TempDir()
+	reg := NewToolRegistry()
+	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(4096)
+
+	result := toolshared.SilentResult("short preview")
+	result.FullText = strings.Repeat("m", 10_000)
+	result.ForceArtifact = true
+	reg.Register(newSpillTool("web_fetch", result))
+
+	got := reg.Execute(context.Background(), "web_fetch", nil)
+
+	if strings.Contains(got.ForLLM, "Next omitted bytes") {
+		t.Fatalf("no offsets were provided, guidance must not invent one:\n%s", got.ForLLM)
+	}
+	if !strings.Contains(got.ForLLM, "HOW TO READ THE ARTIFACT") {
+		t.Fatalf("expected the offset-less hint:\n%s", got.ForLLM)
+	}
+}
+
 // TestExecuteWithContext_ForceArtifactReportsArtifactCap verifies that when the
 // server-side cap cuts the artifact too, the model is told explicitly instead
 // of being sent to an artifact that also lacks the answer.
@@ -318,7 +628,7 @@ func TestExecuteWithContext_ForceArtifactReportsArtifactCap(t *testing.T) {
 
 	full := "HEAD " + strings.Repeat("abcdefghij", 100) + " TAIL"
 	preview := "HEAD ... [CONTENT TRUNCATED - 990 chars omitted out of 1,010 total] ... TAIL"
-	result := SilentResult(preview)
+	result := toolshared.SilentResult(preview)
 	result.FullText = full
 	result.ForceArtifact = true
 	result.ArtifactMaxRunes = 64
@@ -366,7 +676,7 @@ func TestExecuteWithContext_ForceArtifactLargeTextKeepsToolPreview(t *testing.T)
 
 	full := "HEAD_MARKER_ALPHA " + strings.Repeat("body line\n", 3000) + "TAIL_MARKER_OMEGA"
 	preview := "short cut view"
-	result := SilentResult(preview)
+	result := toolshared.SilentResult(preview)
 	result.FullText = full
 	result.ForceArtifact = true
 
@@ -408,7 +718,7 @@ func TestExecuteWithContext_ForceArtifactLargePreviewFallsBackToHeadTail(t *test
 	reg.SetMaxInlineResultRunes(4096)
 
 	full := "HEAD_MARKER_ALPHA " + strings.Repeat("body line\n", 3000) + "TAIL_MARKER_OMEGA"
-	result := SilentResult(strings.Repeat("preview line\n", 400))
+	result := toolshared.SilentResult(strings.Repeat("preview line\n", 400))
 	result.FullText = full
 	result.ForceArtifact = true
 
@@ -437,7 +747,7 @@ func TestExecuteWithContext_ForceArtifactWithoutWorkspaceIsHonest(t *testing.T) 
 	reg.SetMaxInlineResultRunes(4096)
 
 	preview := "cut view"
-	result := SilentResult(preview)
+	result := toolshared.SilentResult(preview)
 	result.FullText = strings.Repeat("z", 200)
 	result.ForceArtifact = true
 
@@ -470,8 +780,8 @@ func TestSpillLargeResult_AppliesToPostHookResult(t *testing.T) {
 	reg.SetMaxInlineResultRunes(64)
 
 	// A hook-provided result that never went through tool execution.
-	hookResult := SilentResult(strings.Repeat("hook payload line\n", 100))
-	reg.SpillLargeResult(hookResult, "hooked_tool")
+	hookResult := toolshared.SilentResult(strings.Repeat("hook payload line\n", 100))
+	reg.SpillLargeResultWithLimit(hookResult, "hooked_tool", 64)
 
 	if !strings.Contains(hookResult.ForLLM, largeResultSpillSentinel) {
 		t.Fatalf("expected post-hook result spilled, got %q", hookResult.ForLLM)
@@ -491,7 +801,7 @@ func TestExecuteWithContext_KeepsSmallResultInline(t *testing.T) {
 	reg.SetWorkspace(workspace)
 	reg.SetMaxInlineResultRunes(4096)
 
-	reg.Register(newSpillTool("small_tool", SilentResult("short output")))
+	reg.Register(newSpillTool("small_tool", toolshared.SilentResult("short output")))
 
 	result := reg.Execute(context.Background(), "small_tool", nil)
 
@@ -512,7 +822,7 @@ func TestExecuteWithContext_SpillDisabledWithoutWorkspace(t *testing.T) {
 			reg.SetMaxInlineResultRunes(8)
 
 			large := strings.Repeat("tool output line\n", 50)
-			reg.Register(newSpillTool("big_tool", SilentResult(large)))
+			reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 			result := reg.Execute(context.Background(), "big_tool", nil)
 
@@ -533,7 +843,7 @@ func TestExecuteWithContext_SpillDisabledByNonPositiveThreshold(t *testing.T) {
 	reg.SetMaxInlineResultRunes(0)
 
 	large := strings.Repeat("tool output line\n", 50)
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 
@@ -552,7 +862,7 @@ func TestExecuteWithContext_DoesNotSpillResponseHandledResults(t *testing.T) {
 	reg.SetMaxInlineResultRunes(8)
 
 	large := strings.Repeat("tool output line\n", 50)
-	reg.Register(newSpillTool("send_tool", SilentResult(large).WithResponseHandled()))
+	reg.Register(newSpillTool("send_tool", toolshared.SilentResult(large).WithResponseHandled()))
 
 	result := reg.Execute(context.Background(), "send_tool", nil)
 
@@ -571,7 +881,7 @@ func TestExecuteWithContext_SpillPreservesExistingArtifactTags(t *testing.T) {
 	reg.SetMaxInlineResultRunes(8)
 
 	large := strings.Repeat("tool output line\n", 50)
-	toolResult := SilentResult(large)
+	toolResult := toolshared.SilentResult(large)
 	toolResult.ArtifactTags = []string{"[file:/tmp/existing.png]"}
 	reg.Register(newSpillTool("big_tool", toolResult))
 
@@ -597,7 +907,7 @@ func TestExecuteWithContext_SpillFailureKeepsPreview(t *testing.T) {
 	reg.SetMaxInlineResultRunes(8)
 
 	large := strings.Repeat("tool output line\n", 50)
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 
@@ -639,7 +949,7 @@ func TestExecuteWithContext_SpillNotBypassedByForgedSentinel(t *testing.T) {
 	// Tool-controlled output that happens to contain the spill marker must not
 	// be mistaken for an already-spilled result.
 	large := largeResultSpillSentinel + "\n" + strings.Repeat("tool output line\n", 50)
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 
@@ -716,101 +1026,23 @@ func TestBuildLargeResultPreview_DoesNotCopyWholeText(t *testing.T) {
 	}
 }
 
-// buildWebFetchEnvelope mirrors the web_fetch result shape from
-// pkg/tools/integration/web.go.
-func buildWebFetchEnvelope(t *testing.T, text string) string {
-	t.Helper()
-	envelope, err := json.MarshalIndent(map[string]any{
-		"url":       "https://example.com/releases",
-		"status":    200,
-		"extractor": "markdown",
-		"truncated": false,
-		"length":    len(text),
-		"text":      text,
-	}, "", "  ")
-	if err != nil {
-		t.Fatalf("failed to marshal web_fetch envelope: %v", err)
-	}
-	return string(envelope)
-}
-
 func TestPageableToolResultText_TextOnlyPayloadIsVerbatim(t *testing.T) {
-	// Hooks, plugins, and other tools can legitimately return {"text": "..."}.
-	// Without the web_fetch discriminator fields it is not the envelope.
+	// Non-MCP tools return their content unchanged regardless of shape.
 	content := `{"text": "line one\nline two"}`
 	if got := pageableToolResultText(content, "exec"); got != content {
 		t.Fatalf("pageableToolResultText() = %q, want verbatim %q", got, content)
 	}
 }
 
-func TestPageableToolResultText_AllowsLeadingWhitespace(t *testing.T) {
-	// The fast path only skips parsing; it must not reject a valid envelope
-	// that happens to be indented.
-	body := "line one\nline two"
-	envelope := "\n\t  " + strings.TrimSpace(buildWebFetchEnvelope(t, body))
-	pageable := pageableToolResultText(envelope, "web_fetch")
-	if !strings.Contains(pageable, body) {
-		t.Fatalf("expected envelope with leading whitespace to unwrap, got %q", pageable)
-	}
-	if !strings.Contains(pageable, webFetchMetadataTag) {
-		t.Fatalf("expected metadata block, got %q", pageable)
-	}
-}
-
-func TestPageableToolResultText_KeepsMetadataAfterText(t *testing.T) {
-	body := "line one\nline two"
-	envelope, err := json.Marshal(map[string]any{
-		"url":    "https://example.com/releases",
-		"status": 200,
-		"text":   body,
-	})
-	if err != nil {
-		t.Fatalf("failed to marshal envelope: %v", err)
-	}
-
-	pageable := pageableToolResultText(string(envelope), "web_fetch")
-
-	text, rest, ok := strings.Cut(pageable, "\n\n"+webFetchMetadataTag+"\n")
-	if !ok {
-		t.Fatalf("expected metadata block, got %q", pageable)
-	}
-	if text != body {
-		t.Fatalf("expected payload text before metadata, got %q", text)
-	}
-	metadata, ok := strings.CutSuffix(rest, "\n"+webFetchMetadataClosingTag+"\n")
-	if !ok {
-		t.Fatalf("expected closing metadata tag, got %q", rest)
-	}
-	var extras map[string]any
-	if err := json.Unmarshal([]byte(metadata), &extras); err != nil {
-		t.Fatalf("metadata is not valid JSON: %v", err)
-	}
-	if len(extras) != 2 || extras["url"] != "https://example.com/releases" || extras["status"] != float64(200) {
-		t.Fatalf("unexpected metadata: %#v", extras)
-	}
-}
-
-func TestPageableToolResultText_UnrecognizedContentIsVerbatim(t *testing.T) {
+func TestPageableToolResultText_NonMCPContentIsAlwaysVerbatim(t *testing.T) {
+	// Non-MCP tools always get their content back unchanged, regardless of
+	// whether it looks like a JSON envelope or a recognizable shape.
 	cases := []struct {
 		name    string
 		content string
 	}{
 		{"ordinary tool JSON", `{"output": "line\n", "exit_code": 0}`},
-		{"unknown sibling key", `{"text": "line\n", "exit_code": 0}`},
-		{"text only", `{"text": "line\n"}`},
 		{"mcp shape from exec", `{"result": "line\n"}`},
-		{"missing url", `{"status": 200, "text": "line\n"}`},
-		{"missing status", `{"url": "https://example.com", "text": "line\n"}`},
-		{"empty url", `{"url": "", "status": 200, "text": "line\n"}`},
-		{"string status", `{"url": "https://example.com", "status": "200", "text": "line\n"}`},
-		{"bool status", `{"url": "https://example.com", "status": true, "text": "line\n"}`},
-		{"not an object", `[{"text": "line\n"}]`},
-		{"structured text", `{"text": {"blob": "line\n"}}`},
-		{"non-string text", `{"text": 42}`},
-		{"empty text", `{"text": ""}`},
-		{"missing text", `{"url": "https://example.com"}`},
-		{"empty object", `{}`},
-		{"unparseable JSON", `{"text": "line`},
 		{"plain text", "line one\nline two"},
 		{"array payload", `[1, 2, 3]`},
 	}
@@ -820,49 +1052,6 @@ func TestPageableToolResultText_UnrecognizedContentIsVerbatim(t *testing.T) {
 				t.Fatalf("pageableToolResultText() = %q, want verbatim %q", got, tc.content)
 			}
 		})
-	}
-}
-
-func TestExecuteWithContext_SpillUnwrapsWebFetchEnvelope(t *testing.T) {
-	workspace := t.TempDir()
-	reg := NewToolRegistry()
-	reg.SetWorkspace(workspace)
-	reg.SetMaxInlineResultRunes(512)
-
-	body := strings.Repeat("pageable content line\n", 200)
-	envelope := buildWebFetchEnvelope(t, body)
-	reg.Register(newSpillTool("web_fetch", SilentResult(envelope)))
-
-	result := reg.Execute(context.Background(), "web_fetch", nil)
-
-	// The inline preview must carry the payload with real newlines, not the
-	// JSON envelope with escaped ones.
-	if !strings.Contains(result.ForLLM, "pageable content line\n") {
-		t.Fatalf("expected real newlines in preview, got %q", result.ForLLM)
-	}
-	if strings.Contains(result.ForLLM, `\npageable`) {
-		t.Fatalf("expected no escaped newlines in preview, got %q", result.ForLLM)
-	}
-	if len(result.ArtifactTags) != 1 {
-		t.Fatalf("expected 1 artifact tag, got %+v", result.ArtifactTags)
-	}
-	path := strings.TrimSuffix(strings.TrimPrefix(result.ArtifactTags[0], "[file:"), "]")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("expected artifact file to be readable: %v", err)
-	}
-	artifact := string(data)
-	if !strings.Contains(artifact, "pageable content line\n") {
-		t.Fatalf("expected artifact to keep real newlines, got %q", artifact[:min(200, len(artifact))])
-	}
-	if strings.Contains(artifact, `\npageable`) {
-		t.Fatalf("expected no escaped newlines in artifact")
-	}
-	if !strings.Contains(artifact, webFetchMetadataTag) {
-		t.Fatalf("expected metadata block in artifact")
-	}
-	if !strings.Contains(artifact, `"extractor": "markdown"`) {
-		t.Fatalf("expected envelope fields preserved as metadata, got %q", artifact[max(0, len(artifact)-300):])
 	}
 }
 
@@ -880,7 +1069,7 @@ func TestExecuteWithContext_SpillUnwrapsMCPServerEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to build envelope: %v", err)
 	}
-	reg.Register(newSpillTool("mcp_github_get_file", SilentResult(string(envelope))))
+	reg.Register(newSpillTool("mcp_github_get_file", toolshared.SilentResult(string(envelope))))
 
 	result := reg.Execute(context.Background(), "mcp_github_get_file", nil)
 
@@ -910,34 +1099,36 @@ func TestExecuteWithContext_SpillUnwrapsMCPServerEnvelope(t *testing.T) {
 	}
 }
 
-func TestExecuteWithContext_UnwrappedEnvelopeThatFitsIsKeptInline(t *testing.T) {
+// TestExecuteWithContext_WebFetchPlainTextArtifactIsPageable verifies that a
+// large web_fetch result (new plain-text header + content format) spills an
+// artifact with real newlines, so read_file paging works. This covers the
+// non-truncated path where ForLLM itself exceeds the inline budget.
+func TestExecuteWithContext_WebFetchPlainTextArtifactIsPageable(t *testing.T) {
 	workspace := t.TempDir()
 	reg := NewToolRegistry()
 	reg.SetWorkspace(workspace)
+	reg.SetMaxInlineResultRunes(512)
 
-	// Newline-heavy payload: escaping roughly doubles the raw JSON size, so
-	// after unwrapping the result fits the inline budget and must not spill.
-	body := strings.Repeat("a\n", 40)
-	envelope := strings.TrimSpace(buildWebFetchEnvelope(t, body))
-	pageable := pageableToolResultText(envelope, "web_fetch")
-	rawSize := utf8.RuneCountInString(envelope)
-	pageableSize := utf8.RuneCountInString(pageable)
-	if pageableSize >= rawSize {
-		t.Fatalf("fixture must shrink when unwrapped: raw=%d pageable=%d", rawSize, pageableSize)
-	}
-	reg.SetMaxInlineResultRunes(pageableSize + (rawSize-pageableSize)/2)
-	reg.Register(newSpillTool("web_fetch", SilentResult(envelope)))
+	body := strings.Repeat("line of content\n", 200)
+	header := "URL: https://example.com/page\nStatus: 200\nExtractor: markdown\nTruncated: false\nLength: 3200\n\n"
+	reg.Register(newSpillTool("web_fetch", toolshared.SilentResult(header+body)))
 
 	result := reg.Execute(context.Background(), "web_fetch", nil)
 
-	if result.ForLLM != pageable {
-		t.Fatalf("expected the unwrapped result kept whole, got %q", result.ForLLM)
+	if len(result.ArtifactTags) != 1 {
+		t.Fatalf("expected 1 artifact tag, got %+v", result.ArtifactTags)
 	}
-	if result.LargeResultSpilled {
-		t.Fatalf("expected no spill flag on an unwrapped result that fits")
+	path := strings.TrimSuffix(strings.TrimPrefix(result.ArtifactTags[0], "[file:"), "]")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("expected artifact file to be readable: %v", err)
 	}
-	if len(result.ArtifactTags) != 0 {
-		t.Fatalf("expected no artifact tags, got %+v", result.ArtifactTags)
+	// Artifact must have real newlines so read_file paging works.
+	if !strings.Contains(string(data), "line of content\n") {
+		t.Fatalf("expected real newlines in artifact, got %q", string(data)[:min(200, len(string(data)))])
+	}
+	if strings.Contains(string(data), `\nline`) {
+		t.Fatalf("expected no escaped newlines in artifact")
 	}
 }
 
@@ -948,7 +1139,7 @@ func TestExecuteWithContext_SpillKeepsOpaqueJSONVerbatim(t *testing.T) {
 	reg.SetMaxInlineResultRunes(32)
 
 	opaque := "{\"output\": \"" + strings.Repeat(`x\n`, 100) + "\", \"exit_code\": 0}"
-	reg.Register(newSpillTool("exec", SilentResult(opaque)))
+	reg.Register(newSpillTool("exec", toolshared.SilentResult(opaque)))
 
 	result := reg.Execute(context.Background(), "exec", nil)
 
@@ -965,48 +1156,16 @@ func TestExecuteWithContext_SpillKeepsOpaqueJSONVerbatim(t *testing.T) {
 	}
 }
 
-func TestExecuteWithContext_SpillUnwrapsEnvelopeFromAnyTool(t *testing.T) {
-	// Recognition is by shape, not tool name: an exec result (or an AfterTool
-	// hook result) that is byte-for-byte the web_fetch envelope is unwrapped
-	// too, so the fix is not tied to a single producer.
-	workspace := t.TempDir()
-	reg := NewToolRegistry()
-	reg.SetWorkspace(workspace)
-	reg.SetMaxInlineResultRunes(512)
-
-	body := strings.Repeat("pageable content line\n", 200)
-	envelope := buildWebFetchEnvelope(t, body)
-	reg.Register(newSpillTool("exec", SilentResult(envelope)))
-
-	result := reg.Execute(context.Background(), "exec", nil)
-
-	if len(result.ArtifactTags) != 1 {
-		t.Fatalf("expected 1 artifact tag, got %+v", result.ArtifactTags)
-	}
-	path := strings.TrimSuffix(strings.TrimPrefix(result.ArtifactTags[0], "[file:"), "]")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("expected artifact file to be readable: %v", err)
-	}
-	if !strings.Contains(string(data), "pageable content line\n") {
-		t.Fatalf("expected the envelope shape to be unwrapped regardless of tool name")
-	}
-	if !strings.Contains(string(data), webFetchMetadataTag) {
-		t.Fatalf("expected metadata block in artifact")
-	}
-}
-
 func TestExecuteWithContext_SpillKeepsTextOnlyJSONVerbatim(t *testing.T) {
-	// Hooks, plugins, and other tools can return {"text": "..."} without the
-	// web_fetch discriminator fields. That is not the envelope and must stay
-	// byte-for-byte verbatim.
+	// Non-MCP tools return their JSON content verbatim; {"text": "..."} from
+	// exec is not an MCP envelope and must stay byte-for-byte unchanged.
 	workspace := t.TempDir()
 	reg := NewToolRegistry()
 	reg.SetWorkspace(workspace)
 	reg.SetMaxInlineResultRunes(32)
 
 	opaque := "{\"text\": \"" + strings.Repeat(`x\n`, 100) + "\"}"
-	reg.Register(newSpillTool("exec", SilentResult(opaque)))
+	reg.Register(newSpillTool("exec", toolshared.SilentResult(opaque)))
 
 	result := reg.Execute(context.Background(), "exec", nil)
 
@@ -1032,7 +1191,7 @@ func TestExecuteWithContext_SpillKeepsExecResultOnlyJSONVerbatim(t *testing.T) {
 	reg.SetMaxInlineResultRunes(32)
 
 	opaque := "{\"result\": \"" + strings.Repeat(`x\n`, 100) + "\"}"
-	reg.Register(newSpillTool("exec", SilentResult(opaque)))
+	reg.Register(newSpillTool("exec", toolshared.SilentResult(opaque)))
 
 	result := reg.Execute(context.Background(), "exec", nil)
 

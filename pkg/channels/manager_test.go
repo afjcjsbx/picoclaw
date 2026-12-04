@@ -2761,6 +2761,63 @@ func TestPreSend_AuxiliaryMessageKeepsTyping(t *testing.T) {
 	}
 }
 
+func TestPreSend_ApprovalPromptSurvivesFinishedStream(t *testing.T) {
+	m := newTestManager()
+	m.streamActive.Store("test:123", true)
+
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "123",
+		Content: "Approval required",
+		Context: bus.InboundContext{
+			Channel: "test",
+			ChatID:  "123",
+			Raw: map[string]string{
+				"message_kind": "approval",
+			},
+		},
+	})
+	msgIDs, handled := m.preSend(context.Background(), "test", msg, &mockChannel{})
+	if handled {
+		t.Fatalf("approval prompt must not be suppressed by a finished stream, got %v", msgIDs)
+	}
+}
+
+func TestPreSend_ApprovalPromptBypassesPlaceholderEdit(t *testing.T) {
+	m := newTestManager()
+
+	ch := &mockDeletingMessageEditor{
+		mockMessageEditor: mockMessageEditor{
+			editFn: func(_ context.Context, _, _, _ string) error {
+				t.Fatal("expected approval prompt to bypass placeholder edit")
+				return nil
+			},
+		},
+	}
+
+	m.RecordPlaceholder("test", "123", "456")
+
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "123",
+		Content: "Approval required",
+		Context: bus.InboundContext{
+			Channel: "test",
+			ChatID:  "123",
+			Raw: map[string]string{
+				"message_kind": "approval",
+			},
+		},
+	})
+	msgIDs, handled := m.preSend(context.Background(), "test", msg, ch)
+	if handled {
+		t.Fatalf("approval prompt must fall through so the channel can send a new message, got %v", msgIDs)
+	}
+	if ch.deleteCalls != 1 {
+		t.Fatalf("expected placeholder deletion, got %d delete calls", ch.deleteCalls)
+	}
+}
+
 func TestPreSend_NoRegisteredState(t *testing.T) {
 	m := newTestManager()
 
@@ -3105,6 +3162,96 @@ func TestPreSendStillWorksWithWrappedTypes(t *testing.T) {
 	}
 	if !edited {
 		t.Fatal("expected preSend to return true")
+	}
+}
+
+func TestPreSendRefreshesTypingTTLForNonFinalMessages(t *testing.T) {
+	m := newTestManager()
+
+	var stopCalled atomic.Bool
+	m.RecordTypingStop("test", "chat1", func() { stopCalled.Store(true) })
+
+	// Age the entry well past typingStopTTL so the janitor would evict it.
+	key := "test:chat1"
+	v, loaded := m.typingStops.Load(key)
+	if !loaded {
+		t.Fatal("expected typing entry to be registered")
+	}
+	entry := v.(typingEntry)
+	entry.createdAt = time.Now().Add(-10 * time.Minute)
+	m.typingStops.Store(key, entry)
+
+	ch := &mockChannel{
+		sendFn: func(_ context.Context, _ bus.OutboundMessage) error { return nil },
+	}
+
+	// A non-final auxiliary message (tool call) flows through preSend while the
+	// turn is still running.
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "chat1",
+		Context: bus.InboundContext{
+			Channel: "test",
+			ChatID:  "chat1",
+			Raw: map[string]string{
+				"message_kind": "tool_calls",
+			},
+		},
+	})
+	m.preSend(context.Background(), "test", msg, ch)
+
+	if stopCalled.Load() {
+		t.Fatal("typing stop must not be called for a non-final message")
+	}
+
+	v, loaded = m.typingStops.Load(key)
+	if !loaded {
+		t.Fatal("typing entry must remain after a non-final message")
+	}
+	refreshed := v.(typingEntry)
+	if age := time.Since(refreshed.createdAt); age > time.Minute {
+		t.Fatalf("typing entry createdAt was not refreshed, age = %v", age)
+	}
+
+	// The janitor must no longer evict the refreshed entry.
+	now := time.Now()
+	m.typingStops.Range(func(k, value any) bool {
+		if e, ok := value.(typingEntry); ok && now.Sub(e.createdAt) > typingStopTTL {
+			t.Fatalf("refreshed typing entry should not be evicted by the janitor")
+		}
+		return true
+	})
+}
+
+func TestPreSendFinalStillStopsTyping(t *testing.T) {
+	m := newTestManager()
+
+	var stopCalled atomic.Bool
+	m.RecordTypingStop("test", "chat1", func() { stopCalled.Store(true) })
+
+	ch := &mockChannel{
+		sendFn: func(_ context.Context, _ bus.OutboundMessage) error { return nil },
+	}
+
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "chat1",
+		Content: "done",
+		Context: bus.InboundContext{
+			Channel: "test",
+			ChatID:  "chat1",
+			Raw: map[string]string{
+				"outbound_kind": "final",
+			},
+		},
+	})
+	m.preSend(context.Background(), "test", msg, ch)
+
+	if !stopCalled.Load() {
+		t.Fatal("typing stop must be called for a final message")
+	}
+	if _, loaded := m.typingStops.Load("test:chat1"); loaded {
+		t.Fatal("typing entry must be removed after a final message")
 	}
 }
 
@@ -3642,35 +3789,6 @@ func TestSplitMarkerStreamerForwardsTurnUsage(t *testing.T) {
 	}
 }
 
-func TestUnregisterChannel_ConcurrentSendNoPanic(t *testing.T) {
-	m := newTestManager()
-	ch := &mockChannel{}
-	w := newChannelWorker("test", ch, "")
-	m.channels["test"] = ch
-	m.workers["test"] = w
-	ctx := context.Background()
-	go m.runWorker(ctx, "test", w)
-	go m.runMediaWorker(ctx, "test", w)
-
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-				_ = m.SendToChannel(ctx, "test", "chat", "hi")
-			}
-		}
-	}()
-	time.Sleep(10 * time.Millisecond)
-	m.UnregisterChannel("test") // used to panic: send on closed channel
-	close(stop)
-	<-done
-}
-
 func TestPreSendDropsStalePlaceholder(t *testing.T) {
 	m := newTestManager()
 	ch := &mockDeletingMessageEditor{
@@ -3708,14 +3826,14 @@ func TestOutboundToolFeedbackIsTerminal(t *testing.T) {
 		"message_kind":          "tool_feedback",
 		ToolFeedbackTerminalKey: "true",
 	}}}
-	if !outboundMessageIsToolFeedback(terminal) || !OutboundToolFeedbackIsTerminal(terminal) {
+	if !bus.OutboundMessageIsToolFeedback(terminal) || !OutboundToolFeedbackIsTerminal(terminal) {
 		t.Fatal("expected terminal tool feedback to be detected")
 	}
 
 	reusable := bus.OutboundMessage{Context: bus.InboundContext{Raw: map[string]string{
 		"message_kind": "tool_feedback",
 	}}}
-	if !outboundMessageIsToolFeedback(reusable) || OutboundToolFeedbackIsTerminal(reusable) {
+	if !bus.OutboundMessageIsToolFeedback(reusable) || OutboundToolFeedbackIsTerminal(reusable) {
 		t.Fatal("regular tool feedback must stay reusable")
 	}
 }

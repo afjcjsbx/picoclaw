@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openai/openai-go/v3/responses"
-
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 )
 
@@ -25,8 +23,8 @@ func TestTranslateMessages_SystemExtractedAsInstructions(t *testing.T) {
 	if len(input) != 1 {
 		t.Fatalf("len(input) = %d, want 1", len(input))
 	}
-	if input[0].OfMessage == nil {
-		t.Fatal("expected user message item")
+	if _, ok := input[0].(messageInput); !ok {
+		t.Fatalf("expected message input, got %T", input[0])
 	}
 }
 
@@ -57,11 +55,12 @@ func TestTranslateMessages_UserTextMessage(t *testing.T) {
 	if len(input) != 1 {
 		t.Fatalf("len(input) = %d, want 1", len(input))
 	}
-	if input[0].OfMessage == nil {
-		t.Fatal("expected EasyInputMessage")
+	msg, ok := input[0].(messageInput)
+	if !ok {
+		t.Fatalf("expected message input, got %T", input[0])
 	}
-	if string(input[0].OfMessage.Role) != "user" {
-		t.Errorf("role = %q, want %q", input[0].OfMessage.Role, "user")
+	if msg.Role != "user" {
+		t.Errorf("role = %q, want %q", msg.Role, "user")
 	}
 }
 
@@ -73,11 +72,12 @@ func TestTranslateMessages_UserWithToolCallID(t *testing.T) {
 	if len(input) != 1 {
 		t.Fatalf("len(input) = %d, want 1", len(input))
 	}
-	if input[0].OfFunctionCallOutput == nil {
-		t.Fatal("expected FunctionCallOutput for user with ToolCallID")
+	out, ok := input[0].(functionCallOutputInput)
+	if !ok {
+		t.Fatalf("expected function call output for user with ToolCallID, got %T", input[0])
 	}
-	if input[0].OfFunctionCallOutput.CallID.Value != "call_1" {
-		t.Errorf("CallID = %q, want %q", input[0].OfFunctionCallOutput.CallID.Value, "call_1")
+	if out.CallID != "call_1" {
+		t.Errorf("CallID = %q, want %q", out.CallID, "call_1")
 	}
 }
 
@@ -89,11 +89,12 @@ func TestTranslateMessages_UserWithMedia(t *testing.T) {
 	if len(input) != 1 {
 		t.Fatalf("len(input) = %d, want 1", len(input))
 	}
-	if input[0].OfInputMessage == nil {
-		t.Fatal("expected InputMessage for multipart content")
+	msg, ok := input[0].(contentMessageInput)
+	if !ok {
+		t.Fatalf("expected content message for multipart content, got %T", input[0])
 	}
-	if input[0].OfInputMessage.Role != "user" {
-		t.Errorf("role = %q, want %q", input[0].OfInputMessage.Role, "user")
+	if msg.Role != "user" {
+		t.Errorf("role = %q, want %q", msg.Role, "user")
 	}
 }
 
@@ -115,19 +116,20 @@ func TestTranslateMessages_AssistantWithToolCalls(t *testing.T) {
 		t.Fatalf("len(input) = %d, want 4", len(input))
 	}
 	// item[1] = assistant text
-	if input[1].OfMessage == nil {
-		t.Fatal("expected assistant text message")
+	if msg, ok := input[1].(messageInput); !ok || msg.Role != "assistant" {
+		t.Fatalf("item[1] = %T, want assistant text message", input[1])
 	}
 	// item[2] = function call
-	if input[2].OfFunctionCall == nil {
-		t.Fatal("expected function call")
+	fc, ok := input[2].(functionCallInput)
+	if !ok {
+		t.Fatalf("item[2] = %T, want function call", input[2])
 	}
-	if input[2].OfFunctionCall.Name != "get_weather" {
-		t.Errorf("function name = %q, want %q", input[2].OfFunctionCall.Name, "get_weather")
+	if fc.Name != "get_weather" {
+		t.Errorf("function name = %q, want %q", fc.Name, "get_weather")
 	}
 	// item[3] = tool output
-	if input[3].OfFunctionCallOutput == nil {
-		t.Fatal("expected function call output")
+	if _, ok := input[3].(functionCallOutputInput); !ok {
+		t.Fatalf("item[3] = %T, want function call output", input[3])
 	}
 }
 
@@ -139,8 +141,8 @@ func TestTranslateMessages_AssistantWithoutToolCalls(t *testing.T) {
 	if len(input) != 1 {
 		t.Fatalf("len(input) = %d, want 1", len(input))
 	}
-	if input[0].OfMessage == nil {
-		t.Fatal("expected EasyInputMessage for assistant without tool calls")
+	if msg, ok := input[0].(messageInput); !ok || msg.Role != "assistant" {
+		t.Fatalf("expected assistant message, got %T", input[0])
 	}
 }
 
@@ -164,11 +166,12 @@ func TestTranslateMessages_ToolMessage(t *testing.T) {
 	if len(input) != 1 {
 		t.Fatalf("len(input) = %d, want 1", len(input))
 	}
-	if input[0].OfFunctionCallOutput == nil {
-		t.Fatal("expected FunctionCallOutput")
+	out, ok := input[0].(functionCallOutputInput)
+	if !ok {
+		t.Fatalf("expected function call output, got %T", input[0])
 	}
-	if input[0].OfFunctionCallOutput.CallID.Value != "call_99" {
-		t.Errorf("CallID = %q, want %q", input[0].OfFunctionCallOutput.CallID.Value, "call_99")
+	if out.CallID != "call_99" {
+		t.Errorf("CallID = %q, want %q", out.CallID, "call_99")
 	}
 }
 
@@ -250,11 +253,12 @@ func TestTranslateTools_FunctionTools(t *testing.T) {
 	if len(result) != 1 {
 		t.Fatalf("len(result) = %d, want 1", len(result))
 	}
-	if result[0].OfFunction == nil {
-		t.Fatal("expected function tool")
+	ft, ok := result[0].(functionTool)
+	if !ok {
+		t.Fatalf("expected function tool, got %T", result[0])
 	}
-	if result[0].OfFunction.Name != "get_weather" {
-		t.Errorf("name = %q, want %q", result[0].OfFunction.Name, "get_weather")
+	if ft.Name != "get_weather" {
+		t.Errorf("name = %q, want %q", ft.Name, "get_weather")
 	}
 }
 
@@ -273,8 +277,8 @@ func TestTranslateTools_WebSearchAppended(t *testing.T) {
 	if len(result) != 1 {
 		t.Fatalf("len(result) = %d, want 1", len(result))
 	}
-	if result[0].OfWebSearch == nil {
-		t.Fatal("expected web_search tool")
+	if _, ok := result[0].(webSearchTool); !ok {
+		t.Fatalf("expected web_search tool, got %T", result[0])
 	}
 }
 
@@ -299,10 +303,10 @@ func TestTranslateTools_WebSearchReplacesUserDefined(t *testing.T) {
 	if len(result) != 2 {
 		t.Fatalf("len(result) = %d, want 2", len(result))
 	}
-	if result[0].OfFunction == nil || result[0].OfFunction.Name != "read_file" {
-		t.Errorf("first tool should be read_file, got %v", result[0])
+	if ft, ok := result[0].(functionTool); !ok || ft.Name != "read_file" {
+		t.Errorf("first tool should be read_file, got %T", result[0])
 	}
-	if result[1].OfWebSearch == nil {
+	if _, ok := result[1].(webSearchTool); !ok {
 		t.Error("second tool should be web_search")
 	}
 }
@@ -321,8 +325,12 @@ func TestTranslateTools_DescriptionOmittedWhenEmpty(t *testing.T) {
 	if len(result) != 1 {
 		t.Fatalf("len(result) = %d, want 1", len(result))
 	}
-	if result[0].OfFunction.Description.Valid() {
-		t.Error("Description should not be set when empty")
+	raw, err := json.Marshal(result[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "description") {
+		t.Errorf("description should not be set when empty: %s", raw)
 	}
 }
 
@@ -346,7 +354,7 @@ func TestParseResponseBody_TextOutput(t *testing.T) {
 			"input_tokens_details": {"cached_tokens": 0},
 			"output_tokens_details": {"reasoning_tokens": 0}
 		}
-	}`, string(responses.ResponseStatusCompleted)))
+	}`, ResponseStatusCompleted))
 
 	result, err := ParseResponseBody(body)
 	if err != nil {
@@ -383,7 +391,7 @@ func TestParseResponseBody_FunctionCall(t *testing.T) {
 			"input_tokens_details": {"cached_tokens": 0},
 			"output_tokens_details": {"reasoning_tokens": 0}
 		}
-	}`, string(responses.ResponseStatusCompleted)))
+	}`, ResponseStatusCompleted))
 
 	result, err := ParseResponseBody(body)
 	if err != nil {
@@ -447,8 +455,14 @@ func TestReasoningItemsRoundTripThroughToolCalls(t *testing.T) {
 		{Role: "assistant", ToolCalls: result.ToolCalls},
 		{Role: "tool", Content: "ok", ToolCallID: "call_1"},
 	})
-	if len(input) != 4 || input[1].OfReasoning == nil || input[2].OfFunctionCall == nil {
-		t.Fatalf("input = %+v, want user, reasoning, function_call, output", input)
+	if len(input) != 4 {
+		t.Fatalf("len(input) = %d, want 4", len(input))
+	}
+	if _, ok := input[1].(reasoningInput); !ok {
+		t.Fatalf("input[1] = %T, want reasoning", input[1])
+	}
+	if _, ok := input[2].(functionCallInput); !ok {
+		t.Fatalf("input[2] = %T, want function_call", input[2])
 	}
 	raw, err := json.Marshal(input[1])
 	if err != nil {
@@ -484,7 +498,7 @@ func TestParseResponseBody_Reasoning(t *testing.T) {
 			"input_tokens_details": {"cached_tokens": 0},
 			"output_tokens_details": {"reasoning_tokens": 10}
 		}
-	}`, string(responses.ResponseStatusCompleted)))
+	}`, ResponseStatusCompleted))
 
 	result, err := ParseResponseBody(body)
 	if err != nil {
@@ -535,7 +549,7 @@ func TestParseResponseBody_Refusal(t *testing.T) {
 			"input_tokens_details": {"cached_tokens": 0},
 			"output_tokens_details": {"reasoning_tokens": 0}
 		}
-	}`, string(responses.ResponseStatusCompleted)))
+	}`, ResponseStatusCompleted))
 
 	result, err := ParseResponseBody(body)
 	if err != nil {
@@ -560,7 +574,7 @@ func TestParseResponseBody_IncompleteStatus(t *testing.T) {
 		"usage": {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7,
 			"input_tokens_details": {"cached_tokens": 0},
 			"output_tokens_details": {"reasoning_tokens": 0}}
-	}`, string(responses.ResponseStatusIncomplete)))
+	}`, ResponseStatusIncomplete))
 
 	result, err := ParseResponseBody(body)
 	if err != nil {
@@ -580,7 +594,7 @@ func TestParseResponseBody_FailedStatus(t *testing.T) {
 		"usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
 			"input_tokens_details": {"cached_tokens": 0},
 			"output_tokens_details": {"reasoning_tokens": 0}}
-	}`, string(responses.ResponseStatusFailed)))
+	}`, ResponseStatusFailed))
 
 	result, err := ParseResponseBody(body)
 	if err != nil {
@@ -600,7 +614,7 @@ func TestParseResponseBody_CanceledStatus(t *testing.T) {
 		"usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
 			"input_tokens_details": {"cached_tokens": 0},
 			"output_tokens_details": {"reasoning_tokens": 0}}
-	}`, string(responses.ResponseStatusCancelled)))
+	}`, ResponseStatusCancelled))
 
 	result, err := ParseResponseBody(body)
 	if err != nil {
@@ -618,8 +632,8 @@ func TestBuildMultipartContent_TextOnly(t *testing.T) {
 	if len(parts) != 1 {
 		t.Fatalf("len(parts) = %d, want 1", len(parts))
 	}
-	if parts[0].OfInputText == nil {
-		t.Fatal("expected text part")
+	if _, ok := parts[0].(textContent); !ok {
+		t.Fatalf("expected text part, got %T", parts[0])
 	}
 }
 
@@ -628,10 +642,10 @@ func TestBuildMultipartContent_TextAndImage(t *testing.T) {
 	if len(parts) != 2 {
 		t.Fatalf("len(parts) = %d, want 2", len(parts))
 	}
-	if parts[0].OfInputText == nil {
+	if _, ok := parts[0].(textContent); !ok {
 		t.Error("first part should be text")
 	}
-	if parts[1].OfInputImage == nil {
+	if _, ok := parts[1].(imageContent); !ok {
 		t.Error("second part should be image")
 	}
 }
@@ -641,8 +655,8 @@ func TestBuildMultipartContent_AudioFile(t *testing.T) {
 	if len(parts) != 1 {
 		t.Fatalf("len(parts) = %d, want 1", len(parts))
 	}
-	if parts[0].OfInputFile == nil {
-		t.Fatal("expected file part for audio")
+	if _, ok := parts[0].(fileContent); !ok {
+		t.Fatalf("expected file part for audio, got %T", parts[0])
 	}
 }
 
@@ -651,7 +665,7 @@ func TestBuildMultipartContent_EmptyTextSkipped(t *testing.T) {
 	if len(parts) != 1 {
 		t.Fatalf("len(parts) = %d, want 1", len(parts))
 	}
-	if parts[0].OfInputImage == nil {
+	if _, ok := parts[0].(imageContent); !ok {
 		t.Error("should only have image part")
 	}
 }

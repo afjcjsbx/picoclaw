@@ -29,6 +29,28 @@ type testDiscordConfig struct {
 	ApiKeys     SecureStrings `json:"api_keys,omitzero" yaml:"api_keys,omitempty"`
 }
 
+func TestDiscordSettings_ChannelIDsRoundTrip(t *testing.T) {
+	jsonData := `{
+		"enabled": true,
+		"type": "discord",
+		"settings": {
+			"token": "[NOT_HERE]",
+			"channel_ids": ["123", 456]
+		}
+	}`
+
+	var ch Channel
+	require.NoError(t, json.Unmarshal([]byte(jsonData), &ch))
+
+	var settings DiscordSettings
+	require.NoError(t, ch.Decode(&settings))
+	assert.Equal(t, FlexibleStringSlice{"123", "456"}, settings.ChannelIDs)
+
+	out, err := json.Marshal(ch)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), `"channel_ids":["123","456"]`)
+}
+
 // ═══════════════════════════════════════════════════
 //  RawNode JSON/YAML round-trip
 // ═══════════════════════════════════════════════════
@@ -105,6 +127,7 @@ func TestChannel_JSON_Unmarshal(t *testing.T) {
 		"enabled": true,
 		"type": "telegram",
 		"allow_from": ["user1", "user2"],
+		"commands_enabled": false,
 		"reasoning_channel_id": "-100xxx",
 		"settings": {
 			"base_url": "https://custom-api.example.com",
@@ -120,6 +143,9 @@ func TestChannel_JSON_Unmarshal(t *testing.T) {
 	assert.True(t, ch.Enabled)
 	assert.Equal(t, "telegram", ch.Type)
 	assert.Equal(t, FlexibleStringSlice{"user1", "user2"}, ch.AllowFrom)
+	assert.False(t, ch.CommandsAreEnabled())
+	require.NotNil(t, ch.CommandsEnabled)
+	assert.False(t, *ch.CommandsEnabled)
 	assert.Equal(t, "-100xxx", ch.ReasoningChannelID)
 	assert.False(t, ch.SettingsIsEmpty())
 
@@ -132,6 +158,36 @@ func TestChannel_JSON_Unmarshal(t *testing.T) {
 	assert.Equal(t, 2, cfg.Streaming.ThrottleSeconds)
 	// SecureString.UnmarshalJSON("[NOT_HERE]") → no-op → empty
 	assert.Equal(t, "", cfg.Token.String())
+}
+
+func TestChannelsConfig_GetForInboundResolvesUniqueType(t *testing.T) {
+	channels := ChannelsConfig{
+		"work-telegram": {Enabled: true, Type: ChannelTelegram},
+		"work-discord":  {Enabled: true, Type: ChannelDiscord},
+		"other-discord": {Enabled: true, Type: ChannelDiscord},
+	}
+
+	if got := channels.GetForInbound("work-telegram"); got != channels["work-telegram"] {
+		t.Fatalf("GetForInbound(work-telegram) = %#v, want exact entry", got)
+	}
+	if got := channels.GetForInbound(ChannelTelegram); got != channels["work-telegram"] {
+		t.Fatalf("GetForInbound(telegram) = %#v, want unique type entry", got)
+	}
+	if got := channels.GetForInbound(ChannelDiscord); got != nil {
+		t.Fatalf("GetForInbound(discord) = %#v, want nil for ambiguous type", got)
+	}
+}
+
+func TestChannel_CommandsAreEnabledDefaultsTrue(t *testing.T) {
+	var ch Channel
+	assert.True(t, ch.CommandsAreEnabled())
+
+	enabled := true
+	ch.CommandsEnabled = &enabled
+	assert.True(t, ch.CommandsAreEnabled())
+
+	enabled = false
+	assert.False(t, ch.CommandsAreEnabled())
 }
 
 func TestStreamingConfig_IsChannelGeneric(t *testing.T) {
@@ -312,10 +368,12 @@ func TestInitChannelList_RejectsNegativeStreamingDeliveryValues(t *testing.T) {
 // ═══════════════════════════════════════════════════
 
 func TestChannel_JSON_Marshal_SecureMasked(t *testing.T) {
+	disabled := false
 	ch := Channel{
-		Enabled: true,
-		Type:    ChannelTelegram,
-		name:    "my_telegram",
+		Enabled:         true,
+		Type:            ChannelTelegram,
+		name:            "my_telegram",
+		CommandsEnabled: &disabled,
 		Settings: mustParseRawNode(
 			`{"base_url": "https://api.telegram.org", "proxy": "socks5://127.0.0.1:1080", "token": "123456:SECRET"}`,
 		),
@@ -333,6 +391,7 @@ func TestChannel_JSON_Marshal_SecureMasked(t *testing.T) {
 	assert.NotContains(t, string(data), "SECRET")
 	assert.Contains(t, string(data), "base_url")
 	assert.Contains(t, string(data), "proxy")
+	assert.Contains(t, string(data), `"commands_enabled": false`)
 }
 
 func TestChannel_JSON_Marshal_OmitsUnconfiguredStreaming(t *testing.T) {
@@ -771,6 +830,98 @@ channels:
 	var disc testDiscordConfig
 	require.NoError(t, wrapper.Channels["discord_bot"].Decode(&disc))
 	assert.Equal(t, "DISCORD_TOKEN_FROM_YAML", disc.Token.String())
+}
+
+func TestDiscordSettings_DMAllowed(t *testing.T) {
+	t.Run("unset preserves default", func(t *testing.T) {
+		settings := DiscordSettings{}
+		assert.True(t, settings.DMAllowed())
+	})
+
+	t.Run("explicit false blocks DMs", func(t *testing.T) {
+		allow := false
+		settings := DiscordSettings{AllowDM: &allow}
+		assert.False(t, settings.DMAllowed())
+	})
+
+	t.Run("explicit true allows DMs", func(t *testing.T) {
+		allow := true
+		settings := DiscordSettings{AllowDM: &allow}
+		assert.True(t, settings.DMAllowed())
+	})
+}
+
+func TestDiscordSettings_AttachmentsAllowed(t *testing.T) {
+	t.Run("unset preserves default", func(t *testing.T) {
+		settings := DiscordSettings{}
+		assert.True(t, settings.AttachmentsAllowed())
+	})
+
+	t.Run("explicit false blocks attachments", func(t *testing.T) {
+		allow := false
+		settings := DiscordSettings{AllowAttachments: &allow}
+		assert.False(t, settings.AttachmentsAllowed())
+	})
+
+	t.Run("explicit true allows attachments", func(t *testing.T) {
+		allow := true
+		settings := DiscordSettings{AllowAttachments: &allow}
+		assert.True(t, settings.AttachmentsAllowed())
+	})
+}
+
+func TestChannel_DiscordAllowAttachmentsDecode(t *testing.T) {
+	var channel Channel
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"enabled": true,
+		"type": "discord",
+		"settings": {"allow_attachments": false}
+	}`), &channel))
+
+	var settings DiscordSettings
+	require.NoError(t, channel.Decode(&settings))
+	require.NotNil(t, settings.AllowAttachments)
+	assert.False(t, *settings.AllowAttachments)
+	assert.False(t, settings.AttachmentsAllowed())
+
+	out, err := json.Marshal(channel)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), `"allow_attachments":false`)
+}
+
+func TestInitChannelList_DiscordAttachmentsEnvCompatibility(t *testing.T) {
+	t.Setenv("PICOCLAW_CHANNELS_DISCORD_ALLOW_ATTACHMENTS", "false")
+
+	channels := ChannelsConfig{
+		"discord": {
+			Type:     ChannelDiscord,
+			Enabled:  true,
+			Settings: RawNode(`{}`),
+		},
+	}
+	require.NoError(t, InitChannelList(channels))
+
+	decoded, err := channels["discord"].GetDecoded()
+	require.NoError(t, err)
+	discordCfg := decoded.(*DiscordSettings)
+	require.NotNil(t, discordCfg.AllowAttachments)
+	assert.False(t, *discordCfg.AllowAttachments)
+	assert.False(t, discordCfg.AttachmentsAllowed())
+}
+
+func TestChannel_DiscordAllowDMDecode(t *testing.T) {
+	var channel Channel
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"enabled": true,
+		"type": "discord",
+		"settings": {"allow_dm": false}
+	}`), &channel))
+
+	var settings DiscordSettings
+	require.NoError(t, channel.Decode(&settings))
+	require.NotNil(t, settings.AllowDM)
+	assert.False(t, *settings.AllowDM)
+	assert.False(t, settings.DMAllowed())
 }
 
 // ═══════════════════════════════════════════════════

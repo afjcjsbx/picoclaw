@@ -2,22 +2,12 @@ package tools
 
 import (
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-)
-
-const (
-	// maxOutputSpillBytes caps the artifact written for oversized foreground
-	// output. Memory stays bounded by max_output_chars runes; the artifact
-	// keeps the beginning of the stream up to this limit.
-	maxOutputSpillBytes = 5_000_000
 )
 
 // boundedOutput is an io.Writer that retains a head/tail window in memory and
@@ -43,30 +33,21 @@ type boundedOutput struct {
 	totalRunes     int64
 	runeCarry      []byte
 
-	spillDir  string
-	spill     *os.File
-	spillOut  io.WriteCloser
-	spillPath string
-	spillSize int64
-	spillCap  int64
-	capped    bool
-	failed    bool
+	spill spillFile
 }
 
 func newBoundedOutput(maxChars int, spillDir string) *boundedOutput {
 	if maxChars <= 0 {
 		maxChars = 1
 	}
-	headRunes := int(float64(maxChars) * toolshared.HeadTailHeadRatio)
-	tailRunes := maxChars - headRunes
+	headRunes, tailRunes := textutil.HeadTailBudgets(maxChars)
 	return &boundedOutput{
 		maxRunes:       maxChars,
 		headRunes:      headRunes,
 		tailRunes:      tailRunes,
 		headLimitBytes: headRunes * utf8.UTFMax,
 		tailLimitBytes: tailRunes*utf8.UTFMax + utf8.UTFMax,
-		spillDir:       spillDir,
-		spillCap:       maxOutputSpillBytes,
+		spill:          spillFile{dir: spillDir, pattern: "exec_*.log"},
 	}
 }
 
@@ -82,105 +63,16 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 
 	b.countRunesLocked(p)
-	if b.spill == nil && !b.failed && b.totalRunes > int64(b.maxRunes) {
-		b.openSpillLocked()
+	if !b.spill.active() && b.totalRunes > int64(b.maxRunes) {
+		// The first overflow happens while the stream was still within
+		// maxRunes, so the head and tail windows reconstruct every byte
+		// written so far.
+		b.spill.start(b.snapshotLocked())
 	}
 	b.totalBytes += int64(len(p))
-	if err := b.writeSpillLocked(p); err != nil {
-		b.abortSpillLocked()
-	}
+	b.spill.write(p)
 	b.appendLocked(p)
 	return len(p), nil
-}
-
-func (b *boundedOutput) openSpillLocked() {
-	if b.spill != nil || b.failed {
-		return
-	}
-
-	file, dir, err := b.createSpillFile()
-	if err != nil {
-		b.failed = true
-		return
-	}
-	b.spill = file
-	// Redact registered credentials as they are written. The streaming writer
-	// only holds back enough bytes to catch a secret split across Write calls,
-	// so the spill stays bounded by chunk size instead of the artifact size.
-	b.spillOut = redact.Writer(file)
-	b.spillDir = dir
-	b.spillPath = file.Name()
-	b.spillSize = 0
-
-	// The first overflow happens while the stream was still within maxRunes,
-	// so the head and tail windows reconstruct every byte written so far.
-	if err := b.writeSpillLocked(b.snapshotLocked()); err != nil {
-		b.abortSpillLocked()
-	}
-}
-
-func (b *boundedOutput) createSpillFile() (*os.File, string, error) {
-	if b.spillDir == "" {
-		return b.createTempSpillFile()
-	}
-	if err := os.MkdirAll(b.spillDir, 0o700); err != nil {
-		return b.createTempSpillFile()
-	}
-	file, err := os.CreateTemp(b.spillDir, "exec_*.log")
-	if err != nil {
-		return b.createTempSpillFile()
-	}
-	return file, b.spillDir, nil
-}
-
-func (b *boundedOutput) createTempSpillFile() (*os.File, string, error) {
-	dir := tempArtifactDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, "", err
-	}
-	file, err := os.CreateTemp(dir, "exec_*.log")
-	if err != nil {
-		return nil, "", err
-	}
-	return file, dir, nil
-}
-
-// tempArtifactDir is the fallback for workspaces that cannot receive artifacts.
-// Keeping spills in a dedicated directory lets Close prune them with the same
-// retention policy as workspace artifacts instead of leaking files in the
-// system temp directory.
-func tempArtifactDir() string {
-	return filepath.Join(os.TempDir(), "picoclaw-artifacts", "tool")
-}
-
-func (b *boundedOutput) writeSpillLocked(p []byte) error {
-	if b.spill == nil || b.capped || len(p) == 0 {
-		return nil
-	}
-
-	budget := b.spillCap - b.spillSize
-	if budget <= 0 {
-		b.capped = true
-		return nil
-	}
-	if int64(len(p)) >= budget {
-		if _, err := b.spillOut.Write(p[:budget]); err != nil {
-			return err
-		}
-		b.spillSize += budget
-		marker := fmt.Sprintf("\n... [spill capped at %s bytes] ...\n", formatCount64(b.spillCap))
-		if _, err := io.WriteString(b.spillOut, marker); err != nil {
-			return err
-		}
-		b.capped = true
-		return nil
-	}
-	n, err := b.spillOut.Write(p)
-	if err != nil {
-		return err
-	}
-	b.spillSize += int64(n)
-	return nil
 }
 
 // appendLocked keeps the first headLimitBytes bytes and, independently, the
@@ -231,31 +123,68 @@ func (b *boundedOutput) snapshotLocked() []byte {
 	return out
 }
 
-// Render returns the bounded view and whether the stream was truncated. The
-// view keeps the same 40/60 head-tail split as other tool truncation sites.
-func (b *boundedOutput) Render() (string, bool) {
+// boundedOutputView is the inline view of a stream plus the byte accounting
+// the model-facing exec header reports.
+type boundedOutputView struct {
+	Text         string
+	Truncated    bool
+	TotalBytes   int64
+	OmittedBytes int64
+}
+
+// Render returns the bounded view. The view keeps the same 40/60 head-tail
+// split as other tool truncation sites. TotalBytes counts every byte the child
+// wrote, while OmittedBytes counts the stream bytes outside the rendered
+// head/tail windows, so the caller can report both before the body without
+// re-reading the collector.
+func (b *boundedOutput) Render() boundedOutputView {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	if b.totalRunes <= int64(b.maxRunes) {
-		return string(b.snapshotLocked()), false
+		return boundedOutputView{
+			Text:       string(b.snapshotLocked()),
+			TotalBytes: b.totalBytes,
+		}
 	}
 
 	b.finishRuneCountLocked()
-	head := toolshared.RunePrefix(string(trimPartialRuneSuffix(b.head)), b.headRunes)
-	tail := toolshared.RuneSuffix(
-		string(trimPartialRuneSuffix(trimPartialRunePrefix(b.tail))),
+	head := textutil.RunePrefix(string(textutil.TrimPartialUTF8Suffix(b.head)), b.headRunes)
+	tail := textutil.RuneSuffix(
+		string(textutil.TrimPartialUTF8Suffix(textutil.TrimPartialUTF8Prefix(b.tail))),
 		b.tailRunes,
 	)
-	omitted := b.totalRunes - int64(utf8.RuneCountInString(head)) - int64(utf8.RuneCountInString(tail))
-	if omitted < 0 {
-		omitted = 0
+	omittedRunes := b.totalRunes - int64(utf8.RuneCountInString(head)) - int64(utf8.RuneCountInString(tail))
+	if omittedRunes < 0 {
+		omittedRunes = 0
+	}
+	omittedBytes := b.totalBytes - int64(len(head)) - int64(len(tail))
+	if omittedBytes < 0 {
+		omittedBytes = 0
 	}
 	notice := fmt.Sprintf(
 		"\n\n... [OUTPUT TRUNCATED - %s chars omitted out of %s total] ...\n\n",
-		formatCount64(omitted), formatCount64(b.totalRunes),
+		formatCount64(omittedRunes), formatCount64(b.totalRunes),
 	)
-	return head + notice + tail, true
+	return boundedOutputView{
+		Text:         head + notice + tail,
+		Truncated:    true,
+		TotalBytes:   b.totalBytes,
+		OmittedBytes: omittedBytes,
+	}
+}
+
+// LiveView returns the newest bytes retained in the tail window for a live UI
+// snapshot. Unlike Render it does not finalize the rune count, so it is safe to
+// call while the command is still writing and never interferes with the final
+// truncation accounting.
+func (b *boundedOutput) LiveView() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	tail := textutil.TrimPartialUTF8Prefix(b.tail)
+	tail = textutil.TrimPartialUTF8Suffix(tail)
+	return string(tail)
 }
 
 // SpillPath returns the artifact path when the full stream overflowed the
@@ -263,73 +192,29 @@ func (b *boundedOutput) Render() (string, bool) {
 func (b *boundedOutput) SpillPath() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.spillPath
+	return b.spill.path
 }
 
 // SpillCapped reports whether the artifact reached maxOutputSpillBytes.
 func (b *boundedOutput) SpillCapped() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.capped
+	return b.spill.capped
 }
 
 func (b *boundedOutput) Close() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.spill == nil {
+	if !b.spill.active() {
 		return nil
 	}
-	// Flush the redactor's tail before closing the file so a credential split
-	// across the final Write is still masked.
-	flushErr := b.spillOut.Close()
-	b.spillOut = nil
-	closeErr := b.spill.Close()
-	b.spill = nil
-	if b.spillDir != "" {
+	err := b.spill.close()
+	if b.spill.dir != "" {
 		maxAge, maxFiles := toolshared.ArtifactRetention()
-		toolshared.PruneArtifacts(b.spillDir, maxAge, maxFiles)
+		toolshared.PruneArtifacts(b.spill.dir, maxAge, maxFiles)
 	}
-	if flushErr != nil {
-		return flushErr
-	}
-	return closeErr
-}
-
-func (b *boundedOutput) abortSpillLocked() {
-	if b.spill != nil {
-		_ = b.spill.Close()
-		b.spill = nil
-	}
-	b.spillOut = nil
-	if b.spillPath != "" {
-		_ = os.Remove(b.spillPath)
-		b.spillPath = ""
-	}
-	b.spillSize = 0
-	b.failed = true
-}
-
-func trimPartialRuneSuffix(b []byte) []byte {
-	for len(b) > 0 {
-		r, size := utf8.DecodeLastRune(b)
-		if r != utf8.RuneError || size > 1 {
-			return b
-		}
-		b = b[:len(b)-1]
-	}
-	return b
-}
-
-func trimPartialRunePrefix(b []byte) []byte {
-	for len(b) > 0 {
-		r, size := utf8.DecodeRune(b)
-		if r != utf8.RuneError || size > 1 {
-			return b
-		}
-		b = b[1:]
-	}
-	return b
+	return err
 }
 
 func (b *boundedOutput) countRunesLocked(p []byte) {

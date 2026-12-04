@@ -279,8 +279,8 @@ func TestOpaqueRunPrefilterMatchesUnfilteredRule(t *testing.T) {
 			b.WriteByte(tokenChars[rng.Intn(len(tokenChars))])
 		}
 		in := b.String()
-		want := maskOpaqueRuns(in)
-		if got := redactHighEntropyRuns(in); got != want {
+		want := maskOpaqueRuns(in, false)
+		if got := redactHighEntropyRuns(in, false); got != want {
 			t.Fatalf("prefilter changed the result for %q:\n got: %q\nwant: %q", in, got, want)
 		}
 		if want != in {

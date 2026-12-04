@@ -7,27 +7,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
-// computeContextUsage estimates current context window consumption for the
-// given agent and session from the session store. Includes history, system
-// prompt (with dynamic context, summary, and skills — mirroring BuildMessages
-// composition), and tool definitions.
-// The output reserve (MaxTokens) is not counted as "used" but reduces the
-// effective budget, matching isOverContextBudget's compression trigger:
-//
-//	compress when: history + system + tools + maxTokens > contextWindow
-//	equivalent to: history + system + tools > contextWindow - maxTokens
-//
-// Callers that need the context actually sent to the model should use
-// AgentLoop.currentContextUsage, which reads through the active ContextManager.
-// Returns nil when the agent or session is unavailable.
-func computeContextUsage(agent *AgentInstance, sessionKey string) *bus.ContextUsage {
-	if agent == nil || agent.Sessions == nil {
-		return nil
-	}
-	history, summary := readSessionContext(agent, sessionKey)
-	return contextUsageFromMessages(agent, history, summary)
-}
-
 // currentContextUsage returns the usage of the prompt the active ContextManager
 // assembles for the session, plus the number of messages in that prompt. The
 // manager is the source of truth: seahorse compaction folds old messages into
@@ -117,8 +96,55 @@ func contextUsageFromMessages(
 	// Used = history + system (includes summary) + tools
 	usedTokens := historyTokens + systemTokens + toolTokens
 
+	return newContextUsage(
+		contextWindow,
+		agent.MaxTokens,
+		agent.SummarizeTokenPercent,
+		usedTokens,
+		historyTokens,
+	)
+}
+
+// contextUsageFromPrompt estimates usage for a prompt that is already built.
+// The system message is part of messages, so it is counted there instead of
+// being estimated again; toolDefs are the definitions sent with that prompt.
+func contextUsageFromPrompt(
+	agent *AgentInstance,
+	contextWindow, maxTokens int,
+	messages []providers.Message,
+	toolDefs []providers.ToolDefinition,
+) *bus.ContextUsage {
+	if agent == nil {
+		return nil
+	}
+	start := promptPrefixStart(messages)
+	usedTokens := EstimateToolDefsTokens(toolDefs)
+	historyTokens := 0
+	for i, msg := range messages {
+		tokens := estimateMessageTokensForProvider(agent.Provider, msg)
+		usedTokens += tokens
+		if i >= start {
+			historyTokens += tokens
+		}
+	}
+	return newContextUsage(
+		contextWindow,
+		maxTokens,
+		agent.SummarizeTokenPercent,
+		usedTokens,
+		historyTokens,
+	)
+}
+
+func newContextUsage(
+	contextWindow, maxTokens, summarizeTokenPercent, usedTokens, historyTokens int,
+) *bus.ContextUsage {
+	if contextWindow <= 0 {
+		return nil
+	}
+
 	// Effective budget = contextWindow minus output reserve (maxTokens)
-	effectiveWindow := usableContextTokens(agent)
+	effectiveWindow := usableContextTokensFor(contextWindow, maxTokens)
 
 	// compressAt = effectiveWindow: aligns with isOverContextBudget's
 	// proactive trigger (msgTokens + toolTokens + maxTokens > contextWindow).
@@ -126,7 +152,7 @@ func contextUsageFromMessages(
 
 	// summarizeAt = soft summarization trigger, compared against UsedTokens
 	// before every LLM call (see Pipeline.CompactBeforeLLM).
-	summarizeAt := summarizeThresholdTokens(agent)
+	summarizeAt := summarizeThresholdFor(contextWindow, maxTokens, summarizeTokenPercent)
 
 	usedPercent := 0
 	if compressAt > 0 {
@@ -149,18 +175,29 @@ func contextUsageFromMessages(
 // usableContextTokens is the prompt budget left once the output reserve
 // (MaxTokens) is taken out of the context window.
 func usableContextTokens(agent *AgentInstance) int {
-	if usable := agent.ContextWindow - agent.MaxTokens; usable >= 0 {
+	return usableContextTokensFor(agent.ContextWindow, agent.MaxTokens)
+}
+
+func usableContextTokensFor(contextWindow, maxTokens int) int {
+	if usable := contextWindow - maxTokens; usable >= 0 {
 		return usable
 	}
-	return agent.ContextWindow
+	return contextWindow
 }
 
 // summarizeThresholdTokens is the prompt size at which summarization starts:
 // SummarizeTokenPercent of the usable window, capped at the window itself so
 // summarization never fires later than emergency compression.
+// CompactBeforeLLM compares it against the real prompt size from the session's
+// usage anchor when the provider reported one, and against the heuristic
+// otherwise.
 func summarizeThresholdTokens(agent *AgentInstance) int {
-	usable := usableContextTokens(agent)
-	threshold := usable * agent.SummarizeTokenPercent / 100
+	return summarizeThresholdFor(agent.ContextWindow, agent.MaxTokens, agent.SummarizeTokenPercent)
+}
+
+func summarizeThresholdFor(contextWindow, maxTokens, percent int) int {
+	usable := usableContextTokensFor(contextWindow, maxTokens)
+	threshold := usable * percent / 100
 	if threshold <= 0 || threshold > usable {
 		return usable
 	}

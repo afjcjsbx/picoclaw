@@ -3,12 +3,24 @@ package fstools
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/h2non/filetype"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/sipeed/picoclaw/pkg/utils"
+)
+
+const (
+	imageFetchTimeout      = 30 * time.Second
+	imageFetchMaxRedirects = 3
 )
 
 // LoadImageTool loads a local image file into the MediaStore and returns a
@@ -29,6 +41,10 @@ type LoadImageTool struct {
 
 	defaultChannel string
 	defaultChatID  string
+
+	// allowPrivateHosts disables the SSRF guard for URL loads. Tests only;
+	// nil in production, so private/loopback targets are always refused.
+	allowPrivateHosts func() bool
 }
 
 func NewLoadImageTool(
@@ -57,7 +73,7 @@ func NewLoadImageTool(
 func (t *LoadImageTool) Name() string { return "load_image" }
 
 func (t *LoadImageTool) Description() string {
-	return "Load a local image file so you can analyze its contents with vision. " +
+	return "Load a local image file or an http(s) image URL so you can analyze its contents with vision. " +
 		"Supported formats: JPEG, PNG, GIF, WebP, BMP. " +
 		"After calling this tool, describe or analyze the image in your next response."
 }
@@ -99,26 +115,48 @@ func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		return ErrorResult("media store not configured")
 	}
 
-	resolved, errResult := resolveMediaFile(
-		path, t.workspace, t.restrict, t.allowPaths, t.maxFileSize, "an image file",
+	var (
+		resolved, filename, mediaType string
+		policy                        = media.CleanupPolicyForgetOnly
 	)
-	if errResult != nil {
-		return errResult
+	if isRemoteURL(path) {
+		var err error
+		if resolved, mediaType, err = t.fetchImage(ctx, strings.TrimSpace(path)); err != nil {
+			return ErrorResult(fmt.Sprintf("failed to load image from URL: %v", err))
+		}
+		// The file is ours (not the user's), so let the store delete it.
+		policy = media.CleanupPolicyDeleteOnCleanup
+		filename = "image" + filepath.Ext(resolved)
+	} else {
+		resolved, errResult = resolveMediaFile(
+			path, t.workspace, t.restrict, t.allowPaths, t.maxFileSize, "an image file",
+		)
+		if errResult != nil {
+			return errResult
+		}
+
+		// Detect MIME type — reuse the helper already in send_file.go
+		mediaType = detectMediaType(resolved)
+		if !strings.HasPrefix(mediaType, "image/") {
+			return ErrorResult(fmt.Sprintf(
+				"file does not appear to be an image (detected type: %s)", mediaType,
+			))
+		}
+		filename = filepath.Base(resolved)
 	}
 
-	// Detect MIME type — reuse the helper already in send_file.go
-	mediaType := detectMediaType(resolved)
-	if !strings.HasPrefix(mediaType, "image/") {
-		return ErrorResult(fmt.Sprintf(
-			"file does not appear to be an image (detected type: %s)", mediaType,
-		))
-	}
-
-	filename := filepath.Base(resolved)
 	scope := fmt.Sprintf("tool:load_image:%s:%s", channel, chatID)
 
-	ref, err := storeMediaRef(t.mediaStore, resolved, filename, mediaType, "tool:load_image", scope)
+	ref, err := t.mediaStore.Store(resolved, media.MediaMeta{
+		Filename:      filename,
+		ContentType:   mediaType,
+		Source:        "tool:load_image",
+		CleanupPolicy: policy,
+	}, scope)
 	if err != nil {
+		if policy == media.CleanupPolicyDeleteOnCleanup {
+			_ = os.Remove(resolved)
+		}
 		return ErrorResult(fmt.Sprintf("failed to register image in media store: %v", err))
 	}
 
@@ -135,4 +173,86 @@ func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		// that would send the file to the user channel instead.
 		Media: []string{ref},
 	}
+}
+
+func isRemoteURL(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+}
+
+// fetchImage streams rawURL straight into its final 0600 file in the media dir
+// (the media store and the vision pipeline are path-based) and returns the path
+// and MIME. Peak memory is one 512-byte sniff buffer, not the whole image.
+// SSRF: literal-IP/localhost pre-check, then every dial resolves and rejects
+// private/link-local/CGNAT targets (DNS-rebinding safe); redirects are capped
+// and each hop is re-checked. The file is created only after a 200 whose first
+// bytes sniff as an image, and is removed again if the size cap is exceeded.
+func (t *LoadImageTool) fetchImage(ctx context.Context, rawURL string) (path, mediaType string, err error) {
+	if err = utils.ValidateSafeHTTPURL(rawURL, nil, t.allowPrivateHosts); err != nil {
+		return "", "", err
+	}
+	client, err := utils.CreateSafeHTTPClient(utils.SafeHTTPClientOptions{
+		Timeout:           imageFetchTimeout, // bounds the body read too (slow-loris)
+		MaxRedirects:      imageFetchMaxRedirects,
+		AllowPrivateHosts: t.allowPrivateHosts,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	defer client.CloseIdleConnections() // per-call client: don't keep a pool on small devices
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", "", err
+	}
+	utils.AllowConfiguredProxyFirstHop(req, client.Transport)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	limit := int64(t.maxFileSize)
+	if resp.ContentLength > limit {
+		return "", "", fmt.Errorf("image too large: %d bytes (max %d bytes)", resp.ContentLength, limit)
+	}
+
+	// Sniff the bytes, never the server's Content-Type header.
+	body := io.LimitReader(resp.Body, limit+1)
+	head := make([]byte, 512)
+	n, err := io.ReadFull(body, head)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return "", "", err
+	}
+	head = head[:n]
+	kind, _ := filetype.Match(head)
+	if !strings.HasPrefix(kind.MIME.Value, "image/") {
+		return "", "", fmt.Errorf("response is not a supported image")
+	}
+
+	dir := media.TempDir()
+	if err = os.MkdirAll(dir, 0o700); err != nil {
+		return "", "", err
+	}
+	f, err := os.CreateTemp(dir, "load_image-*."+kind.Extension) // 0600
+	if err != nil {
+		return "", "", err
+	}
+	rest := int64(0)
+	if _, err = f.Write(head); err == nil {
+		rest, err = io.Copy(f, body)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && int64(len(head))+rest > limit {
+		err = fmt.Errorf("image too large (max %d bytes)", limit)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", "", err
+	}
+	return f.Name(), kind.MIME.Value, nil
 }
