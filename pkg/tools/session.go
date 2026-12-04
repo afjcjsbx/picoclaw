@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sipeed/picoclaw/pkg/constants"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // PtyKeyMode represents arrow key encoding mode for PTY sessions.
@@ -416,11 +417,11 @@ func (s *ProcessSession) DroppedBytes() int64 {
 	return s.outputBase
 }
 
-func (s *ProcessSession) ToSessionInfo() SessionInfo {
+func (s *ProcessSession) ToSessionInfo() toolshared.SessionInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return SessionInfo{
+	return toolshared.SessionInfo{
 		ID:           s.ID,
 		Command:      s.Command,
 		Status:       s.Status,
@@ -556,11 +557,11 @@ func (sm *SessionManager) Remove(sessionID string) {
 	delete(sm.sessions, sessionID)
 }
 
-func (sm *SessionManager) List() []SessionInfo {
+func (sm *SessionManager) List() []toolshared.SessionInfo {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 
-	result := make([]SessionInfo, 0, len(sm.sessions))
+	result := make([]toolshared.SessionInfo, 0, len(sm.sessions))
 	for _, session := range sm.sessions {
 		result = append(result, session.ToSessionInfo())
 	}
@@ -570,12 +571,12 @@ func (sm *SessionManager) List() []SessionInfo {
 
 // ListForCaller returns the sessions visible to the caller. Internal channels
 // see everything; remote callers only see sessions they own.
-func (sm *SessionManager) ListForCaller(agentID, channel, chatID string) []SessionInfo {
+func (sm *SessionManager) ListForCaller(agentID, channel, chatID string) []toolshared.SessionInfo {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 
 	showAll := constants.IsInternalChannel(strings.TrimSpace(channel))
-	result := make([]SessionInfo, 0, len(sm.sessions))
+	result := make([]toolshared.SessionInfo, 0, len(sm.sessions))
 	for _, session := range sm.sessions {
 		if !showAll && !session.isOwnedBy(agentID, channel, chatID) {
 			continue

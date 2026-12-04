@@ -32,6 +32,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/state"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -991,15 +992,15 @@ func setupCronTool(
 	return cronService, nil
 }
 
-func createHeartbeatHandler(agentLoop *agent.AgentLoop) func(prompt, channel, chatID string) *tools.ToolResult {
-	return func(prompt, channel, chatID string) *tools.ToolResult {
+func createHeartbeatHandler(agentLoop *agent.AgentLoop) func(prompt, channel, chatID string) *toolshared.ToolResult {
+	return func(prompt, channel, chatID string) *toolshared.ToolResult {
 		if channel == "" || chatID == "" {
 			channel, chatID = "cli", "direct"
 		}
 
 		response, err := agentLoop.ProcessHeartbeat(context.Background(), prompt, channel, chatID)
 		if err != nil {
-			return tools.ErrorResult(fmt.Sprintf("Heartbeat error: %v", err))
+			return toolshared.ErrorResult(fmt.Sprintf("Heartbeat error: %v", err))
 		}
 		result := heartbeatToolResult(response)
 		if result.ForUser != "" {
@@ -1014,10 +1015,10 @@ func createHeartbeatHandler(agentLoop *agent.AgentLoop) func(prompt, channel, ch
 // A non-empty response that is not the HEARTBEAT_OK sentinel is a quick task
 // answer and must reach the user, so it is returned as a user-facing result.
 // Everything else stays silent.
-func heartbeatToolResult(response string) *tools.ToolResult {
+func heartbeatToolResult(response string) *toolshared.ToolResult {
 	response = strings.TrimSpace(response)
 	if response == "" || response == "HEARTBEAT_OK" {
-		return tools.SilentResult("Heartbeat OK")
+		return toolshared.SilentResult("Heartbeat OK")
 	}
-	return tools.UserResult(response)
+	return toolshared.UserResult(response)
 }

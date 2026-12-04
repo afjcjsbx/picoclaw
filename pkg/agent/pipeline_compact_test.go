@@ -15,7 +15,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const midTurnSummary = "MID-TURN-SUMMARY"
@@ -33,9 +33,9 @@ func (t *bulkyTool) Parameters() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{}}
 }
 
-func (t *bulkyTool) Execute(context.Context, map[string]any) *tools.ToolResult {
+func (t *bulkyTool) Execute(context.Context, map[string]any) *toolshared.ToolResult {
 	// Plain words: a long run of one character is replaced by a base64 placeholder.
-	return tools.SilentResult(
+	return toolshared.SilentResult(
 		fmt.Sprintf("round-%d ", t.calls.Add(1)) + strings.Repeat("lorem ipsum dolor ", t.size/18),
 	)
 }

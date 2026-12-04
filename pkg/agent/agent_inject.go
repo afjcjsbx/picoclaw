@@ -7,11 +7,11 @@ import (
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/tools"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
-func (al *AgentLoop) RegisterTool(tool tools.Tool) {
+func (al *AgentLoop) RegisterTool(tool toolshared.Tool) {
 	registry := al.GetRegistry()
 	for _, agentID := range registry.ListAgentIDs() {
 		if agent, ok := registry.GetAgent(agentID); ok {
@@ -46,7 +46,7 @@ func (al *AgentLoop) SetMediaStore(s media.MediaStore) {
 			agent.Tools.SetMediaStore(s)
 		}
 	}
-	registry.ForEachTool("send_tts", func(t tools.Tool) {
+	registry.ForEachTool("send_tts", func(t toolshared.Tool) {
 		if st, ok := t.(*integrationtools.SendTTSTool); ok {
 			st.SetMediaStore(s)
 		}

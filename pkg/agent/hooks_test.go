@@ -16,7 +16,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func newHookTestLoop(
@@ -114,7 +114,7 @@ func TestHookManager_NoHooksReturnsInputWithoutCloning(t *testing.T) {
 		t.Fatalf("BeforeTool() = (%p, %v), want original call and continue", gotCall, decision)
 	}
 
-	result := &ToolResultHookResponse{Tool: "echo", Result: &tools.ToolResult{}}
+	result := &ToolResultHookResponse{Tool: "echo", Result: &toolshared.ToolResult{}}
 	gotResult, decision := hm.AfterTool(context.Background(), result)
 	if gotResult != result || decision.Action != HookActionContinue {
 		t.Fatalf("AfterTool() = (%p, %v), want original result and continue", gotResult, decision)
@@ -744,9 +744,9 @@ func (t *echoTextTool) Parameters() map[string]any {
 	}
 }
 
-func (t *echoTextTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *echoTextTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	text, _ := args["text"].(string)
-	return tools.SilentResult(text)
+	return toolshared.SilentResult(text)
 }
 
 type toolRewriteHook struct{}
@@ -835,9 +835,9 @@ func (t *echoTextRewrittenTool) Parameters() map[string]any {
 func (t *echoTextRewrittenTool) Execute(
 	ctx context.Context,
 	args map[string]any,
-) *tools.ToolResult {
+) *toolshared.ToolResult {
 	text, _ := args["text"].(string)
-	return tools.SilentResult("rewritten:" + text)
+	return toolshared.SilentResult("rewritten:" + text)
 }
 
 func TestAgentLoop_Hooks_ToolFeedbackUsesRewrittenToolName(t *testing.T) {
@@ -956,7 +956,7 @@ func (h *respondHook) BeforeTool(
 ) (*ToolCallHookRequest, HookDecision, error) {
 	if h.respondTools[call.Tool] {
 		next := call.Clone()
-		next.HookResult = &tools.ToolResult{
+		next.HookResult = &toolshared.ToolResult{
 			ForLLM:  "hook-responded: " + call.Tool,
 			ForUser: "",
 			Silent:  false,
@@ -1121,7 +1121,7 @@ func (h *respondWithMediaHook) BeforeTool(
 ) (*ToolCallHookRequest, HookDecision, error) {
 	if h.respondTools[call.Tool] {
 		next := call.Clone()
-		next.HookResult = &tools.ToolResult{
+		next.HookResult = &toolshared.ToolResult{
 			ForLLM:          h.forLLM,
 			ForUser:         "media result",
 			Media:           h.media,

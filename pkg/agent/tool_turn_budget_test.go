@@ -7,6 +7,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestToolBatchEnforceTurnBudgetSpillsLargestFirst(t *testing.T) {
@@ -29,12 +30,12 @@ func TestToolBatchEnforceTurnBudgetSpillsLargestFirst(t *testing.T) {
 		{
 			name:   "first",
 			kind:   preparedRun,
-			result: &tools.ToolResult{ForLLM: strings.Repeat("a", 10*1024)},
+			result: &toolshared.ToolResult{ForLLM: strings.Repeat("a", 10*1024)},
 		},
 		{
 			name:   "second",
 			kind:   preparedRun,
-			result: &tools.ToolResult{ForLLM: strings.Repeat("b", 10*1024)},
+			result: &toolshared.ToolResult{ForLLM: strings.Repeat("b", 10*1024)},
 		},
 	}
 
@@ -75,11 +76,11 @@ func TestToolBatchEnforceTurnBudgetKeepsSelfPagedResultsInline(t *testing.T) {
 	}
 	page := strings.Repeat("a", 12*1024)
 	pcs := []*preparedCall{
-		{name: "read_file", kind: preparedRun, result: &tools.ToolResult{ForLLM: page, SelfPaged: true}},
-		{name: "search_files", kind: preparedRun, result: &tools.ToolResult{ForLLM: page, SelfPaged: true}},
+		{name: "read_file", kind: preparedRun, result: &toolshared.ToolResult{ForLLM: page, SelfPaged: true}},
+		{name: "search_files", kind: preparedRun, result: &toolshared.ToolResult{ForLLM: page, SelfPaged: true}},
 		// A hook-built result under the same name is not self-paged and must
 		// still be bounded by the aggregate budget.
-		{name: "read_file", kind: preparedRun, result: &tools.ToolResult{ForLLM: page}},
+		{name: "read_file", kind: preparedRun, result: &toolshared.ToolResult{ForLLM: page}},
 	}
 
 	b.enforceTurnBudget(pcs)
@@ -142,7 +143,7 @@ func TestToolBatchTurnBudgetMeasuresLiveToolResults(t *testing.T) {
 					toolTurnBudgetRunes:   16 * 1024,
 				},
 			}
-			result := &tools.ToolResult{ForLLM: strings.Repeat("b", 8*1024)}
+			result := &toolshared.ToolResult{ForLLM: strings.Repeat("b", 8*1024)}
 
 			b.spillForTurnBudgetIfNeeded(result, "exec")
 
@@ -180,14 +181,14 @@ func TestToolBatchTurnBudgetCountsRunesNotBytes(t *testing.T) {
 			}
 		}
 		t.Run("sequential "+tt.name, func(t *testing.T) {
-			result := &tools.ToolResult{ForLLM: tt.content}
+			result := &toolshared.ToolResult{ForLLM: tt.content}
 			newBatch().spillForTurnBudgetIfNeeded(result, "exec")
 			if result.LargeResultSpilled != tt.wantSpill {
 				t.Fatalf("spilled = %v, want %v", result.LargeResultSpilled, tt.wantSpill)
 			}
 		})
 		t.Run("batch "+tt.name, func(t *testing.T) {
-			pc := &preparedCall{name: "exec", kind: preparedRun, result: &tools.ToolResult{ForLLM: tt.content}}
+			pc := &preparedCall{name: "exec", kind: preparedRun, result: &toolshared.ToolResult{ForLLM: tt.content}}
 			newBatch().enforceTurnBudget([]*preparedCall{pc})
 			if pc.result.LargeResultSpilled != tt.wantSpill {
 				t.Fatalf("spilled = %v, want %v", pc.result.LargeResultSpilled, tt.wantSpill)

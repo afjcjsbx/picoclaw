@@ -14,6 +14,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/textutil"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -39,7 +40,7 @@ type a2aHub struct {
 
 // NewA2ATools builds the a2a_* tools for the configured remote agents, or nil
 // when none are usable.
-func NewA2ATools(agents config.A2AAgents) []Tool {
+func NewA2ATools(agents config.A2AAgents) []toolshared.Tool {
 	h := &a2aHub{peers: map[string]*a2aPeer{}, watch: make(chan struct{}, a2aMaxWatch)}
 	hc := &http.Client{} // per-call deadlines come from contexts
 	for name, c := range agents {
@@ -66,7 +67,7 @@ func NewA2ATools(agents config.A2AAgents) []Tool {
 	if len(h.peers) == 0 {
 		return nil
 	}
-	return []Tool{
+	return []toolshared.Tool{
 		&a2aDiscoverTool{h}, &a2aCallTool{h}, &a2aPollTool{h}, &a2aCancelTool{h},
 	}
 }
@@ -80,24 +81,24 @@ func (h *a2aHub) names() string {
 	return strings.Join(names, ", ")
 }
 
-func (h *a2aHub) peer(args map[string]any) (*a2aPeer, *ToolResult) {
+func (h *a2aHub) peer(args map[string]any) (*a2aPeer, *toolshared.ToolResult) {
 	name, _ := args["agent"].(string)
 	p := h.peers[strings.TrimSpace(name)]
 	if p == nil {
-		return nil, ErrorResult(fmt.Sprintf("unknown agent %q; configured agents: %s", name, h.names()))
+		return nil, toolshared.ErrorResult(fmt.Sprintf("unknown agent %q; configured agents: %s", name, h.names()))
 	}
 	return p, nil
 }
 
 // target resolves the agent and task_id arguments shared by poll and cancel.
-func (h *a2aHub) target(args map[string]any) (*a2aPeer, string, *ToolResult) {
+func (h *a2aHub) target(args map[string]any) (*a2aPeer, string, *toolshared.ToolResult) {
 	p, errRes := h.peer(args)
 	if errRes != nil {
 		return nil, "", errRes
 	}
 	id, _ := args["task_id"].(string)
 	if id = strings.TrimSpace(id); id == "" {
-		return nil, "", ErrorResult("task_id is required")
+		return nil, "", toolshared.ErrorResult("task_id is required")
 	}
 	return p, id, nil
 }
@@ -112,11 +113,16 @@ func (h *a2aHub) ask(ctx context.Context, p *a2aPeer, contextID, msg string) (*a
 // startAsync submits a task and returns at once; a watcher reports the outcome
 // through cb. Cost per pending task: one goroutine and one idle SSE socket (or
 // a 1-5 s poll against peers that cannot stream), capped at a2aMaxWatch.
-func (h *a2aHub) startAsync(ctx context.Context, p *a2aPeer, cid, msg string, cb AsyncCallback) *ToolResult {
+func (h *a2aHub) startAsync(
+	ctx context.Context,
+	p *a2aPeer,
+	cid, msg string,
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	select {
 	case h.watch <- struct{}{}:
 	default:
-		return ErrorResult(
+		return toolshared.ErrorResult(
 			fmt.Sprintf("too many async a2a tasks pending (max %d): wait for one, or use a2a_call", a2aMaxWatch),
 		)
 	}
@@ -127,7 +133,7 @@ func (h *a2aHub) startAsync(ctx context.Context, p *a2aPeer, cid, msg string, cb
 	cancel()
 	if err != nil {
 		<-h.watch
-		return ErrorResult(fmt.Sprintf("a2a call to %s failed: %v", p.name, err))
+		return toolshared.ErrorResult(fmt.Sprintf("a2a call to %s failed: %v", p.name, err))
 	}
 	task := res.Task
 	if task == nil { // plain message reply: nothing to wait for
@@ -145,14 +151,18 @@ func (h *a2aHub) startAsync(ctx context.Context, p *a2aPeer, cid, msg string, cb
 		final, err := p.cl.Wait(wctx, task)
 		out := p.result(final)
 		if err != nil {
-			out = ErrorResult(fmt.Sprintf("[%s] async task_id=%s not finished (%v); it may still be running: "+
-				"check with a2a_poll, stop it with a2a_cancel", p.name, task.ID, err))
+			out = toolshared.ErrorResult(
+				fmt.Sprintf("[%s] async task_id=%s not finished (%v); it may still be running: "+
+					"check with a2a_poll, stop it with a2a_cancel", p.name, task.ID, err),
+			)
 		}
 		cb(wctx, out)
 	}()
-	return AsyncResult(fmt.Sprintf("[%s] task_id=%s started (state=%s). Its outcome will arrive as a new message; "+
-		"meanwhile use a2a_poll or a2a_cancel with this task_id.",
-		p.name, task.ID, strings.ToLower(strings.TrimPrefix(task.Status.State, "TASK_STATE_"))))
+	return toolshared.AsyncResult(
+		fmt.Sprintf("[%s] task_id=%s started (state=%s). Its outcome will arrive as a new message; "+
+			"meanwhile use a2a_poll or a2a_cancel with this task_id.",
+			p.name, task.ID, strings.ToLower(strings.TrimPrefix(task.Status.State, "TASK_STATE_"))),
+	)
 }
 
 // format renders a task for the model.
@@ -172,11 +182,11 @@ func (p *a2aPeer) format(t *a2a.Task) string {
 }
 
 // result renders a settled task: failures and rejections are errors for the model.
-func (p *a2aPeer) result(t *a2a.Task) *ToolResult {
+func (p *a2aPeer) result(t *a2a.Task) *toolshared.ToolResult {
 	if a2a.IsTerminal(t.Status.State) && t.Status.State != a2a.StateCompleted {
-		return ErrorResult(p.format(t))
+		return toolshared.ErrorResult(p.format(t))
 	}
-	return NewToolResult(p.format(t))
+	return toolshared.NewToolResult(p.format(t))
 }
 
 func a2aClipBytes(s string, n int) string {
@@ -230,7 +240,7 @@ func (t *a2aDiscoverTool) Parameters() map[string]any {
 	return a2aSchema(map[string]any{"agent": a2aAgentProp})
 }
 
-func (t *a2aDiscoverTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *a2aDiscoverTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	var peers []*a2aPeer
 	if name, _ := args["agent"].(string); strings.TrimSpace(name) != "" {
 		p, errRes := t.h.peer(args)
@@ -271,14 +281,14 @@ func (t *a2aDiscoverTool) Execute(ctx context.Context, args map[string]any) *Too
 		}
 		out[i] = strings.TrimRight(b.String(), "\n")
 	})
-	return NewToolResult(strings.Join(out, "\n"))
+	return toolshared.NewToolResult(strings.Join(out, "\n"))
 }
 
 // ---- a2a_call ----
 
 type a2aCallTool struct{ h *a2aHub }
 
-var _ AsyncExecutor = (*a2aCallTool)(nil)
+var _ toolshared.AsyncExecutor = (*a2aCallTool)(nil)
 
 func (t *a2aCallTool) Name() string { return "a2a_call" }
 func (t *a2aCallTool) Description() string {
@@ -299,18 +309,22 @@ func (t *a2aCallTool) Parameters() map[string]any {
 	}, "agent", "message")
 }
 
-func (t *a2aCallTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *a2aCallTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	return t.ExecuteAsync(ctx, args, nil)
 }
 
-func (t *a2aCallTool) ExecuteAsync(ctx context.Context, args map[string]any, cb AsyncCallback) *ToolResult {
+func (t *a2aCallTool) ExecuteAsync(
+	ctx context.Context,
+	args map[string]any,
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	p, errRes := t.h.peer(args)
 	if errRes != nil {
 		return errRes
 	}
 	msg, _ := args["message"].(string)
 	if strings.TrimSpace(msg) == "" {
-		return ErrorResult("message is required")
+		return toolshared.ErrorResult("message is required")
 	}
 	cid, _ := args["context_id"].(string)
 	cid = strings.TrimSpace(cid)
@@ -319,7 +333,7 @@ func (t *a2aCallTool) ExecuteAsync(ctx context.Context, args map[string]any, cb 
 	}
 	task, err := t.h.ask(ctx, p, cid, msg)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("a2a call to %s failed: %v", p.name, err))
+		return toolshared.ErrorResult(fmt.Sprintf("a2a call to %s failed: %v", p.name, err))
 	}
 	return p.result(task)
 }
@@ -338,7 +352,7 @@ func (t *a2aPollTool) Parameters() map[string]any {
 	return a2aSchema(map[string]any{"agent": a2aAgentProp, "task_id": a2aTaskProp}, "agent", "task_id")
 }
 
-func (t *a2aPollTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *a2aPollTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	p, id, errRes := t.h.target(args)
 	if errRes != nil {
 		return errRes
@@ -347,13 +361,13 @@ func (t *a2aPollTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 	defer cancel()
 	task, err := p.cl.GetTask(ctx, id, 0)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("a2a poll of %s failed: %v", p.name, err))
+		return toolshared.ErrorResult(fmt.Sprintf("a2a poll of %s failed: %v", p.name, err))
 	}
 	res := p.format(task)
 	if !a2a.IsSettled(task.Status.State) {
 		res += "\n(still running)"
 	}
-	return NewToolResult(res)
+	return toolshared.NewToolResult(res)
 }
 
 // ---- a2a_cancel ----
@@ -369,7 +383,7 @@ func (t *a2aCancelTool) Parameters() map[string]any {
 	return a2aSchema(map[string]any{"agent": a2aAgentProp, "task_id": a2aTaskProp}, "agent", "task_id")
 }
 
-func (t *a2aCancelTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *a2aCancelTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	p, id, errRes := t.h.target(args)
 	if errRes != nil {
 		return errRes
@@ -378,7 +392,7 @@ func (t *a2aCancelTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	defer cancel()
 	task, err := p.cl.CancelTask(ctx, id)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("a2a cancel on %s failed: %v", p.name, err))
+		return toolshared.ErrorResult(fmt.Sprintf("a2a cancel on %s failed: %v", p.name, err))
 	}
-	return NewToolResult(p.format(task))
+	return toolshared.NewToolResult(p.format(task))
 }

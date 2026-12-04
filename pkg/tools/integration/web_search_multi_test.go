@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type searchProviderFunc func(context.Context, string, int, string) (string, error)
@@ -113,7 +115,7 @@ func TestWebSearchMultiQueriesConcurrentlyAndReplacesFailedOrEmptyProviders(t *t
 	}
 
 	type executeResult struct {
-		result *ToolResult
+		result *toolshared.ToolResult
 	}
 	done := make(chan executeResult, 1)
 	go func() {
@@ -314,7 +316,7 @@ func TestWebSearchMultiStopsWhenContextIsCanceled(t *testing.T) {
 		shuffleProviders: keepProviderOrder,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan *ToolResult, 1)
+	done := make(chan *toolshared.ToolResult, 1)
 	go func() {
 		done <- tool.Execute(ctx, map[string]any{"query": "test"})
 	}()

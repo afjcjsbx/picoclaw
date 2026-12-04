@@ -9,6 +9,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // Segment is a run of calls of one LLM response that executes together
@@ -28,7 +29,7 @@ type Segment struct {
 func PlanBatch(reg *ToolRegistry, calls []providers.ToolCall) []Segment {
 	var segments []Segment
 	var group []int
-	var reserved []PathAccess
+	var reserved []toolshared.PathAccess
 
 	appendSequential := func(i int) {
 		if n := len(segments); n > 0 && !segments[n-1].Parallel {
@@ -65,22 +66,22 @@ func PlanBatch(reg *ToolRegistry, calls []providers.ToolCall) []Segment {
 	return segments
 }
 
-func callSafety(reg *ToolRegistry, call providers.ToolCall) ParallelSafety {
+func callSafety(reg *ToolRegistry, call providers.ToolCall) toolshared.ParallelSafety {
 	if reg == nil {
-		return ParallelSafety{}
+		return toolshared.ParallelSafety{}
 	}
 	tool, ok := reg.Get(call.Name)
 	if !ok {
-		return ParallelSafety{}
+		return toolshared.ParallelSafety{}
 	}
-	aware, ok := tool.(ParallelAware)
+	aware, ok := tool.(toolshared.ParallelAware)
 	if !ok {
-		return ParallelSafety{}
+		return toolshared.ParallelSafety{}
 	}
 	return aware.ParallelSafety(call.Arguments)
 }
 
-func pathsConflict(reserved, paths []PathAccess) bool {
+func pathsConflict(reserved, paths []toolshared.PathAccess) bool {
 	for _, a := range paths {
 		for _, b := range reserved {
 			if (a.Write || b.Write) && pathsOverlap(a.Path, b.Path) {

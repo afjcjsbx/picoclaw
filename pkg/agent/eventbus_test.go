@@ -14,7 +14,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestAgentLoop_PublishesRuntimeEvents(t *testing.T) {
@@ -821,25 +821,25 @@ func (t *asyncFollowUpTool) Parameters() map[string]any {
 	}
 }
 
-func (t *asyncFollowUpTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
-	return tools.AsyncResult("async follow-up scheduled")
+func (t *asyncFollowUpTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
+	return toolshared.AsyncResult("async follow-up scheduled")
 }
 
 func (t *asyncFollowUpTool) ExecuteAsync(
 	ctx context.Context,
 	args map[string]any,
-	cb tools.AsyncCallback,
-) *tools.ToolResult {
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	go func() {
-		cb(ctx, &tools.ToolResult{ForLLM: t.followUpText})
+		cb(ctx, &toolshared.ToolResult{ForLLM: t.followUpText})
 		if t.completionSig != nil {
 			close(t.completionSig)
 		}
 	}()
-	return tools.AsyncResult("async follow-up scheduled")
+	return toolshared.AsyncResult("async follow-up scheduled")
 }
 
 var (
-	_ tools.Tool          = (*mockCustomTool)(nil)
-	_ tools.AsyncExecutor = (*asyncFollowUpTool)(nil)
+	_ toolshared.Tool          = (*mockCustomTool)(nil)
+	_ toolshared.AsyncExecutor = (*asyncFollowUpTool)(nil)
 )

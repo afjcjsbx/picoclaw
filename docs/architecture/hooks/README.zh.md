@@ -67,7 +67,7 @@ func (h *MyHook) BeforeTool(
 ) (*agent.ToolCallHookRequest, agent.HookDecision, error) {
     if call.Tool == "my_plugin_tool" {
         next := call.Clone()
-        next.HookResult = &tools.ToolResult{
+        next.HookResult = &toolshared.ToolResult{
             ForLLM:  "Plugin tool executed successfully",
             Silent:  false,
             IsError: false,

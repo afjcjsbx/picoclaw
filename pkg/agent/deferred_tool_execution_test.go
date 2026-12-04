@@ -8,7 +8,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type deferredExactNameTool struct {
@@ -29,9 +29,9 @@ func (*deferredExactNameTool) Parameters() map[string]any {
 	}
 }
 
-func (t *deferredExactNameTool) Execute(_ context.Context, args map[string]any) *tools.ToolResult {
+func (t *deferredExactNameTool) Execute(_ context.Context, args map[string]any) *toolshared.ToolResult {
 	t.calls++
-	return tools.NewToolResult(args["text"].(string))
+	return toolshared.NewToolResult(args["text"].(string))
 }
 
 func (*deferredExactNameTool) AllowExactNameExecution() bool { return true }

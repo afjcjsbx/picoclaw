@@ -25,7 +25,7 @@ func registerByteRangeReadFile(reg *ToolRegistry) {
 	reg.Register(byteRangeReadFile{newMockTool("read_file", "reads files")})
 }
 
-func newSpillTool(name string, result *ToolResult) *mockRegistryTool {
+func newSpillTool(name string, result *toolshared.ToolResult) *mockRegistryTool {
 	tool := newMockTool(name, "spill test tool")
 	tool.result = result
 	return tool
@@ -38,7 +38,7 @@ func TestExecuteWithContext_SpillsLargeResultToArtifact(t *testing.T) {
 	reg.SetMaxInlineResultRunes(32)
 
 	large := strings.Repeat("tool output line\n", 50)
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 
@@ -94,7 +94,7 @@ func TestExecuteWithContext_SpillKeepsHeadAndTailPreview(t *testing.T) {
 	large := "HEAD_MARKER_ALPHA " +
 		strings.Repeat("the quick brown fox jumps over the lazy dog\n", 500) +
 		"TAIL_MARKER_OMEGA"
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 
@@ -119,7 +119,7 @@ func TestSpillLargeResultForcedReducesSubCapResult(t *testing.T) {
 	reg.SetMaxInlineResultRunes(64 * 1024)
 
 	payload := strings.Repeat("forced spill line\n", 600)
-	result := SilentResult(payload)
+	result := toolshared.SilentResult(payload)
 	if !reg.SpillLargeResultForcedWithLimit(result, "exec", 64*1024) {
 		t.Fatal("SpillLargeResultForcedWithLimit() = false, want true")
 	}
@@ -152,7 +152,7 @@ func TestExecuteWithContext_UsesActiveModelBudget(t *testing.T) {
 	reg.SetMaxInlineResultRunes(64 * 1024)
 
 	payload := strings.Repeat("tool output line\n", 1200)
-	reg.Register(newSpillTool("exec", SilentResult(payload)))
+	reg.Register(newSpillTool("exec", toolshared.SilentResult(payload)))
 
 	ctx := toolshared.WithToolResultBudget(context.Background(), 8*1024)
 	result := reg.ExecuteWithContext(ctx, "exec", nil, "", "", nil)
@@ -179,7 +179,7 @@ func TestSpillGuidanceIncludesOffsetsAndSafePage(t *testing.T) {
 	registerByteRangeReadFile(reg)
 
 	payload := strings.Repeat("x", 300*1024)
-	result := SilentResult(payload)
+	result := toolshared.SilentResult(payload)
 	reg.SpillLargeResultWithLimit(result, "exec", 4096)
 
 	page := artifactSafePageBytes(4096)
@@ -250,7 +250,7 @@ func TestSpillGuidanceFollowsTheAvailableReadTool(t *testing.T) {
 			reg.SetMaxInlineResultRunes(4096)
 			tt.register(reg)
 
-			result := SilentResult(strings.Repeat("x", 300*1024))
+			result := toolshared.SilentResult(strings.Repeat("x", 300*1024))
 			reg.SpillLargeResultWithLimit(result, "exec", 4096)
 
 			if !strings.Contains(result.ForLLM, tt.want) {
@@ -272,9 +272,9 @@ func TestSpillLargeResultReusesContentAddressedPath(t *testing.T) {
 	reg.SetMaxInlineResultRunes(4096)
 
 	payload := strings.Repeat("same spilled payload\n", 400)
-	first := SilentResult(payload)
+	first := toolshared.SilentResult(payload)
 	reg.SpillLargeResultWithLimit(first, "exec", 4096)
-	second := SilentResult(payload)
+	second := toolshared.SilentResult(payload)
 	reg.SpillLargeResultWithLimit(second, "exec", 4096)
 
 	if len(first.ArtifactTags) != 1 || len(second.ArtifactTags) != 1 {
@@ -294,7 +294,7 @@ func TestSpillLargeResultForcedBypassesReadFilePin(t *testing.T) {
 	reg.SetWorkspace(workspace)
 	reg.SetMaxInlineResultRunes(64 * 1024)
 
-	result := SilentResult(strings.Repeat("read_file aggregate spill\n", 600))
+	result := toolshared.SilentResult(strings.Repeat("read_file aggregate spill\n", 600))
 	result.SelfPaged = true
 	if !reg.SpillLargeResultForcedWithLimit(result, "read_file", 64*1024) {
 		t.Fatal("the explicit forced spill must still work for callers that bypass the pin")
@@ -311,7 +311,7 @@ func TestExecuteWithContext_SpillIsIdempotent(t *testing.T) {
 	reg.SetMaxInlineResultRunes(32)
 
 	large := strings.Repeat("tool output line\n", 50)
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 	first := result.ForLLM
@@ -340,7 +340,7 @@ func TestExecuteWithContext_ReadFileIsPinnedFromSpill(t *testing.T) {
 		"[TRUNCATED - file has more content. Call read_file again with offset=1234 to continue.]\n\n" +
 		strings.Repeat("body line\n", 5000)
 
-	selfPaged := SilentResult(large)
+	selfPaged := toolshared.SilentResult(large)
 	selfPaged.SelfPaged = true // what the read tools set on their own page
 	reg.Register(newSpillTool("read_file", selfPaged))
 	result := reg.Execute(context.Background(), "read_file", nil)
@@ -367,7 +367,7 @@ func TestExecuteWithContext_UnmarkedReadFileResultIsSpilled(t *testing.T) {
 	reg.SetWorkspace(t.TempDir())
 	reg.SetMaxInlineResultRunes(4096)
 
-	reg.Register(newSpillTool("read_file", SilentResult(strings.Repeat("hooked payload\n", 5000))))
+	reg.Register(newSpillTool("read_file", toolshared.SilentResult(strings.Repeat("hooked payload\n", 5000))))
 	result := reg.Execute(context.Background(), "read_file", nil)
 
 	if !result.LargeResultSpilled || len(result.ArtifactTags) != 1 {
@@ -389,7 +389,7 @@ func TestExecuteWithContext_SpillsPreTruncationText(t *testing.T) {
 	full := "HEAD_MARKER_ALPHA\n" +
 		strings.Repeat("the omitted middle line\n", 1000) +
 		"TAIL_MARKER_OMEGA"
-	result := SilentResult(truncatedView)
+	result := toolshared.SilentResult(truncatedView)
 	result.FullText = full
 
 	reg.Register(newSpillTool("truncating_tool", result))
@@ -429,7 +429,7 @@ func TestExecuteWithContext_SmallPreTruncationTextIsNotSpilled(t *testing.T) {
 	// The tool cut its output, but the full text fits the inline budget: keep
 	// the tool's own (explicitly capped) view, and consume the side channel.
 	truncatedView := "short capped view ... [CONTENT TRUNCATED - 20 chars omitted out of 40 total]"
-	result := SilentResult(truncatedView)
+	result := toolshared.SilentResult(truncatedView)
 	result.FullText = strings.Repeat("y", 40)
 
 	reg.Register(newSpillTool("small_truncating_tool", result))
@@ -459,7 +459,7 @@ func TestExecuteWithContext_ForceArtifactPersistsFullTextBelowInlineBudget(t *te
 
 	full := "HEAD_MARKER_ALPHA " + strings.Repeat("m", 1000) + " TAIL_MARKER_OMEGA"
 	preview := "HEAD_MARKER_ALPHA ... [CONTENT TRUNCATED - 1,000 chars omitted out of 1,018 total] ... TAIL_MARKER_OMEGA"
-	result := SilentResult(preview)
+	result := toolshared.SilentResult(preview)
 	result.FullText = full
 	result.ForceArtifact = true
 	result.ArtifactMaxRunes = 2048
@@ -534,7 +534,7 @@ func TestExecuteWithContext_ForceArtifactGuidanceUsesPreviewOffsets(t *testing.T
 			if !truncated {
 				t.Fatal("expected the page to be truncated")
 			}
-			result := SilentResult("URL: x\nTruncated: true\n\n" + preview)
+			result := toolshared.SilentResult("URL: x\nTruncated: true\n\n" + preview)
 			result.FullText = text
 			result.ForceArtifact = true
 			_, result.FullTextHeadEnd, result.FullTextTailStart, _ = textutil.TruncateHeadTailLabelWithBounds(
@@ -570,7 +570,7 @@ func TestExecuteWithContext_ForceArtifactWithoutPreviewOffsetsStaysOffsetless(t 
 	reg.SetWorkspace(workspace)
 	reg.SetMaxInlineResultRunes(4096)
 
-	result := SilentResult("short preview")
+	result := toolshared.SilentResult("short preview")
 	result.FullText = strings.Repeat("m", 10_000)
 	result.ForceArtifact = true
 	reg.Register(newSpillTool("web_fetch", result))
@@ -596,7 +596,7 @@ func TestExecuteWithContext_ForceArtifactReportsArtifactCap(t *testing.T) {
 
 	full := "HEAD " + strings.Repeat("abcdefghij", 100) + " TAIL"
 	preview := "HEAD ... [CONTENT TRUNCATED - 990 chars omitted out of 1,010 total] ... TAIL"
-	result := SilentResult(preview)
+	result := toolshared.SilentResult(preview)
 	result.FullText = full
 	result.ForceArtifact = true
 	result.ArtifactMaxRunes = 64
@@ -644,7 +644,7 @@ func TestExecuteWithContext_ForceArtifactLargeTextKeepsToolPreview(t *testing.T)
 
 	full := "HEAD_MARKER_ALPHA " + strings.Repeat("body line\n", 3000) + "TAIL_MARKER_OMEGA"
 	preview := "short cut view"
-	result := SilentResult(preview)
+	result := toolshared.SilentResult(preview)
 	result.FullText = full
 	result.ForceArtifact = true
 
@@ -686,7 +686,7 @@ func TestExecuteWithContext_ForceArtifactLargePreviewFallsBackToHeadTail(t *test
 	reg.SetMaxInlineResultRunes(4096)
 
 	full := "HEAD_MARKER_ALPHA " + strings.Repeat("body line\n", 3000) + "TAIL_MARKER_OMEGA"
-	result := SilentResult(strings.Repeat("preview line\n", 400))
+	result := toolshared.SilentResult(strings.Repeat("preview line\n", 400))
 	result.FullText = full
 	result.ForceArtifact = true
 
@@ -715,7 +715,7 @@ func TestExecuteWithContext_ForceArtifactWithoutWorkspaceIsHonest(t *testing.T) 
 	reg.SetMaxInlineResultRunes(4096)
 
 	preview := "cut view"
-	result := SilentResult(preview)
+	result := toolshared.SilentResult(preview)
 	result.FullText = strings.Repeat("z", 200)
 	result.ForceArtifact = true
 
@@ -748,7 +748,7 @@ func TestSpillLargeResult_AppliesToPostHookResult(t *testing.T) {
 	reg.SetMaxInlineResultRunes(64)
 
 	// A hook-provided result that never went through tool execution.
-	hookResult := SilentResult(strings.Repeat("hook payload line\n", 100))
+	hookResult := toolshared.SilentResult(strings.Repeat("hook payload line\n", 100))
 	reg.SpillLargeResultWithLimit(hookResult, "hooked_tool", 64)
 
 	if !strings.Contains(hookResult.ForLLM, largeResultSpillSentinel) {
@@ -769,7 +769,7 @@ func TestExecuteWithContext_KeepsSmallResultInline(t *testing.T) {
 	reg.SetWorkspace(workspace)
 	reg.SetMaxInlineResultRunes(4096)
 
-	reg.Register(newSpillTool("small_tool", SilentResult("short output")))
+	reg.Register(newSpillTool("small_tool", toolshared.SilentResult("short output")))
 
 	result := reg.Execute(context.Background(), "small_tool", nil)
 
@@ -790,7 +790,7 @@ func TestExecuteWithContext_SpillDisabledWithoutWorkspace(t *testing.T) {
 			reg.SetMaxInlineResultRunes(8)
 
 			large := strings.Repeat("tool output line\n", 50)
-			reg.Register(newSpillTool("big_tool", SilentResult(large)))
+			reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 			result := reg.Execute(context.Background(), "big_tool", nil)
 
@@ -811,7 +811,7 @@ func TestExecuteWithContext_SpillDisabledByNonPositiveThreshold(t *testing.T) {
 	reg.SetMaxInlineResultRunes(0)
 
 	large := strings.Repeat("tool output line\n", 50)
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 
@@ -830,7 +830,7 @@ func TestExecuteWithContext_DoesNotSpillResponseHandledResults(t *testing.T) {
 	reg.SetMaxInlineResultRunes(8)
 
 	large := strings.Repeat("tool output line\n", 50)
-	reg.Register(newSpillTool("send_tool", SilentResult(large).WithResponseHandled()))
+	reg.Register(newSpillTool("send_tool", toolshared.SilentResult(large).WithResponseHandled()))
 
 	result := reg.Execute(context.Background(), "send_tool", nil)
 
@@ -849,7 +849,7 @@ func TestExecuteWithContext_SpillPreservesExistingArtifactTags(t *testing.T) {
 	reg.SetMaxInlineResultRunes(8)
 
 	large := strings.Repeat("tool output line\n", 50)
-	toolResult := SilentResult(large)
+	toolResult := toolshared.SilentResult(large)
 	toolResult.ArtifactTags = []string{"[file:/tmp/existing.png]"}
 	reg.Register(newSpillTool("big_tool", toolResult))
 
@@ -875,7 +875,7 @@ func TestExecuteWithContext_SpillFailureKeepsPreview(t *testing.T) {
 	reg.SetMaxInlineResultRunes(8)
 
 	large := strings.Repeat("tool output line\n", 50)
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 
@@ -917,7 +917,7 @@ func TestExecuteWithContext_SpillNotBypassedByForgedSentinel(t *testing.T) {
 	// Tool-controlled output that happens to contain the spill marker must not
 	// be mistaken for an already-spilled result.
 	large := largeResultSpillSentinel + "\n" + strings.Repeat("tool output line\n", 50)
-	reg.Register(newSpillTool("big_tool", SilentResult(large)))
+	reg.Register(newSpillTool("big_tool", toolshared.SilentResult(large)))
 
 	result := reg.Execute(context.Background(), "big_tool", nil)
 
@@ -1037,7 +1037,7 @@ func TestExecuteWithContext_SpillUnwrapsMCPServerEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to build envelope: %v", err)
 	}
-	reg.Register(newSpillTool("mcp_github_get_file", SilentResult(string(envelope))))
+	reg.Register(newSpillTool("mcp_github_get_file", toolshared.SilentResult(string(envelope))))
 
 	result := reg.Execute(context.Background(), "mcp_github_get_file", nil)
 
@@ -1079,7 +1079,7 @@ func TestExecuteWithContext_WebFetchPlainTextArtifactIsPageable(t *testing.T) {
 
 	body := strings.Repeat("line of content\n", 200)
 	header := "URL: https://example.com/page\nStatus: 200\nExtractor: markdown\nTruncated: false\nLength: 3200\n\n"
-	reg.Register(newSpillTool("web_fetch", SilentResult(header+body)))
+	reg.Register(newSpillTool("web_fetch", toolshared.SilentResult(header+body)))
 
 	result := reg.Execute(context.Background(), "web_fetch", nil)
 
@@ -1107,7 +1107,7 @@ func TestExecuteWithContext_SpillKeepsOpaqueJSONVerbatim(t *testing.T) {
 	reg.SetMaxInlineResultRunes(32)
 
 	opaque := "{\"output\": \"" + strings.Repeat(`x\n`, 100) + "\", \"exit_code\": 0}"
-	reg.Register(newSpillTool("exec", SilentResult(opaque)))
+	reg.Register(newSpillTool("exec", toolshared.SilentResult(opaque)))
 
 	result := reg.Execute(context.Background(), "exec", nil)
 
@@ -1133,7 +1133,7 @@ func TestExecuteWithContext_SpillKeepsTextOnlyJSONVerbatim(t *testing.T) {
 	reg.SetMaxInlineResultRunes(32)
 
 	opaque := "{\"text\": \"" + strings.Repeat(`x\n`, 100) + "\"}"
-	reg.Register(newSpillTool("exec", SilentResult(opaque)))
+	reg.Register(newSpillTool("exec", toolshared.SilentResult(opaque)))
 
 	result := reg.Execute(context.Background(), "exec", nil)
 
@@ -1159,7 +1159,7 @@ func TestExecuteWithContext_SpillKeepsExecResultOnlyJSONVerbatim(t *testing.T) {
 	reg.SetMaxInlineResultRunes(32)
 
 	opaque := "{\"result\": \"" + strings.Repeat(`x\n`, 100) + "\"}"
-	reg.Register(newSpillTool("exec", SilentResult(opaque)))
+	reg.Register(newSpillTool("exec", toolshared.SilentResult(opaque)))
 
 	result := reg.Execute(context.Background(), "exec", nil)
 

@@ -166,27 +166,27 @@ func (*MCPTool) AllowExactNameExecution() bool {
 }
 
 // Execute executes the MCP tool
-func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	startedAt := time.Now()
 	t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallStart, startedAt, false, "")
 
 	result, err := t.manager.CallTool(ctx, t.serverName, t.tool.Name, args)
 	if err != nil {
 		t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, true, err.Error())
-		return ErrorResult(fmt.Sprintf("MCP tool execution failed: %v", err)).WithError(err)
+		return toolshared.ErrorResult(fmt.Sprintf("MCP tool execution failed: %v", err)).WithError(err)
 	}
 
 	if result == nil {
 		nilErr := fmt.Errorf("MCP tool returned nil result without error")
 		t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, true, nilErr.Error())
-		return ErrorResult("MCP tool execution failed: nil result").WithError(nilErr)
+		return toolshared.ErrorResult("MCP tool execution failed: nil result").WithError(nilErr)
 	}
 
 	// Handle error result from server
 	if result.IsError {
 		errMsg := extractContentText(result.Content)
 		t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, true, errMsg)
-		return ErrorResult(fmt.Sprintf("MCP tool returned error: %s", errMsg)).
+		return toolshared.ErrorResult(fmt.Sprintf("MCP tool returned error: %s", errMsg)).
 			WithError(fmt.Errorf("MCP tool error: %s", errMsg))
 	}
 
@@ -272,7 +272,7 @@ func extractContentText(content []mcp.Content) string {
 	return toolshared.SanitizeToolLLMContent(strings.Join(parts, "\n"))
 }
 
-func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Content) *ToolResult {
+func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Content) *toolshared.ToolResult {
 	llmParts := make([]string, 0, len(content))
 	rawTextParts := make([]string, 0, len(content))
 	mediaRefs := make([]string, 0, len(content))
@@ -341,7 +341,7 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 		return artifactResult
 	}
 
-	result := &ToolResult{
+	result := &toolshared.ToolResult{
 		ForLLM: forLLM,
 		Media:  mediaRefs,
 	}
@@ -398,7 +398,7 @@ func mcpSanitizedStandInMessage(text string) bool {
 // mcp.CallToolResult are separate from the text and are not included by this
 // rewrite. The size decision stays on the raw text, which is what would have
 // cost context.
-func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
+func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *toolshared.ToolResult {
 	text = strings.TrimSpace(text)
 	limit := t.maxInlineTextRunes
 	if limit <= 0 {
@@ -420,7 +420,7 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 		// Unwrapping, not truncation, brought the payload back under the MCP
 		// budget: keep it whole inline and skip the artifact. Sanitize the raw
 		// text view because llmText reflects the envelope, not this rewrite.
-		return &ToolResult{ForLLM: toolshared.SanitizeToolLLMContent(persistedText)}
+		return &toolshared.ToolResult{ForLLM: toolshared.SanitizeToolLLMContent(persistedText)}
 	}
 
 	dir := filepath.Join(t.workspace, ".artifacts", "mcp")
@@ -441,7 +441,7 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 		})
 	}
 
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:             mcpTextResultMessage(llmText, limit, mcpArtifactSavedNote),
 		ArtifactTags:       []string{"[file:" + path + "]"},
 		LargeResultSpilled: true,
@@ -465,7 +465,7 @@ type largeTextArtifactFallbackInput struct {
 // artifact directory, so an unwritable .artifacts/mcp does not lose the text.
 // For an unwrapped envelope, the pageable text is handed over rather than the
 // JSON envelope, so the fallback artifact stays pageable too.
-func (t *MCPTool) largeTextArtifactFallback(in largeTextArtifactFallbackInput) *ToolResult {
+func (t *MCPTool) largeTextArtifactFallback(in largeTextArtifactFallbackInput) *toolshared.ToolResult {
 	size := utf8.RuneCountInString(in.rawText)
 	logger.WarnCF("tool", "Failed to persist large MCP text artifact", map[string]any{
 		"server": t.serverName,
@@ -477,7 +477,7 @@ func (t *MCPTool) largeTextArtifactFallback(in largeTextArtifactFallbackInput) *
 	// generic large-result spill: it persists under a different artifact
 	// directory, so an unwritable .artifacts/mcp does not lose the text. If the
 	// spill cannot persist either, the bounded view above is what remains.
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:   mcpTextResultMessage(in.llmText, in.limit, mcpArtifactFailedNote),
 		FullText: in.persistedText,
 	}
@@ -533,8 +533,8 @@ func (t *MCPTool) storeBinaryContent(
 		)
 	}
 
-	channel := ToolChannel(ctx)
-	chatID := ToolChatID(ctx)
+	channel := toolshared.ToolChannel(ctx)
+	chatID := toolshared.ToolChatID(ctx)
 	if channel == "" || chatID == "" {
 		return "", fmt.Sprintf(
 			"[MCP returned %s content (%s); omitted from model context because no target chat was available.]",

@@ -484,7 +484,7 @@ func TestNewAgentInstance_ExecUsesWriteAllowPathsOnly(t *testing.T) {
 	}
 
 	readOnlyAgent := newAgent([]string{pattern}, nil)
-	ctx := tools.WithToolContext(context.Background(), "cli", "sec04")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "sec04")
 
 	execTool, ok := readOnlyAgent.Tools.Get("exec")
 	if !ok {

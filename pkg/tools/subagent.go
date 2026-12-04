@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/textutil"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // SubTurnSpawner is an interface for spawning sub-turns.
 // This avoids circular dependency between tools and agent packages.
 type SubTurnSpawner interface {
-	SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*ToolResult, error)
+	SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error)
 }
 
 // SubTurnSlotWaiter lets the spawn tool reserve a concurrency slot before it
@@ -25,7 +26,7 @@ type SubTurnSlotWaiter interface {
 // SubTurnConfig holds configuration for spawning a sub-turn.
 type SubTurnConfig struct {
 	Model              string
-	Tools              []Tool
+	Tools              []toolshared.Tool
 	SystemPrompt       string
 	MaxTokens          int
 	Temperature        float64
@@ -60,7 +61,7 @@ type SpawnSubTurnFunc func(
 	maxTokens int,
 	temperature float64,
 	hasMaxTokens, hasTemperature bool,
-) (*ToolResult, error)
+) (*toolshared.ToolResult, error)
 
 type SubagentManager struct {
 	tasks          map[string]*SubagentTask
@@ -111,7 +112,7 @@ func (sm *SubagentManager) SetTools(tools *ToolRegistry) {
 }
 
 // RegisterTool registers a tool for subagent execution.
-func (sm *SubagentManager) RegisterTool(tool Tool) {
+func (sm *SubagentManager) RegisterTool(tool toolshared.Tool) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	sm.tools.Register(tool)
@@ -120,7 +121,7 @@ func (sm *SubagentManager) RegisterTool(tool Tool) {
 func (sm *SubagentManager) Spawn(
 	ctx context.Context,
 	task, label, agentID, originChannel, originChatID string,
-	callback AsyncCallback,
+	callback toolshared.AsyncCallback,
 ) (string, error) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
@@ -152,7 +153,7 @@ func (sm *SubagentManager) Spawn(
 func (sm *SubagentManager) runTask(
 	ctx context.Context,
 	task *SubagentTask,
-	callback AsyncCallback,
+	callback toolshared.AsyncCallback,
 ) {
 	// Status/Created are initialized by the caller in Spawn before the task is
 	// published in sm.tasks; writing them here would race with readers that
@@ -181,7 +182,7 @@ func (sm *SubagentManager) runTask(
 	hasTemperature := sm.hasTemperature
 	sm.mu.RUnlock()
 
-	var result *ToolResult
+	var result *toolshared.ToolResult
 	var err error
 
 	if spawner != nil {
@@ -224,7 +225,7 @@ func (sm *SubagentManager) runTask(
 			task.Status = "canceled"
 			task.Result = "Task canceled during execution"
 		}
-		result = &ToolResult{
+		result = &toolshared.ToolResult{
 			ForLLM:  task.Result,
 			ForUser: "",
 			Silent:  false,
@@ -326,10 +327,10 @@ func (t *SubagentTool) Parameters() map[string]any {
 	}
 }
 
-func (t *SubagentTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *SubagentTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	task, ok := args["task"].(string)
 	if !ok {
-		return ErrorResult("task is required").WithError(fmt.Errorf("task parameter is required"))
+		return toolshared.ErrorResult("task is required").WithError(fmt.Errorf("task parameter is required"))
 	}
 
 	label := stringArg(args, "label")
@@ -356,7 +357,7 @@ func (t *SubagentTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 			Async:        false, // Synchronous execution
 		})
 		if err != nil {
-			return ErrorResult(fmt.Sprintf("Subagent execution failed: %v", err)).WithError(err)
+			return toolshared.ErrorResult(fmt.Sprintf("Subagent execution failed: %v", err)).WithError(err)
 		}
 
 		// Format result for display
@@ -376,7 +377,7 @@ func (t *SubagentTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		llmContent := fmt.Sprintf("Subagent task completed:\nLabel: %s\nResult: %s",
 			labelStr, result.ForLLM)
 
-		return &ToolResult{
+		return &toolshared.ToolResult{
 			ForLLM:  llmContent,
 			ForUser: userContent,
 			Silent:  false,
@@ -386,5 +387,5 @@ func (t *SubagentTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	}
 
 	// Fallback: spawner not configured
-	return ErrorResult("Subagent manager not configured").WithError(fmt.Errorf("spawner not set"))
+	return toolshared.ErrorResult("Subagent manager not configured").WithError(fmt.Errorf("spawner not set"))
 }

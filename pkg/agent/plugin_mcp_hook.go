@@ -21,7 +21,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/plugins"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/textutil"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -128,7 +128,7 @@ func (h *pluginMCPHook) call(
 	ctx context.Context,
 	variables map[string]any,
 	event *runtimeevents.Event,
-) (*tools.ToolResult, error) {
+) (*toolshared.ToolResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, pluginMCPHookTimeout)
 	defer cancel()
 	args := expandHookArguments(h.spec.MCP.Arguments, variables)

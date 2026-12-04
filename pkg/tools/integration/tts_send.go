@@ -6,6 +6,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/audio/tts"
 	"github.com/sipeed/picoclaw/pkg/media"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type SendTTSTool struct {
@@ -47,15 +48,15 @@ func (t *SendTTSTool) SetMediaStore(store media.MediaStore) {
 	t.mediaStore = store
 }
 
-func (t *SendTTSTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *SendTTSTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	text, _ := args["text"].(string)
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return ErrorResult("text is required")
+		return toolshared.ErrorResult("text is required")
 	}
 
-	channel := ToolChannel(ctx)
-	chatID := ToolChatID(ctx)
+	channel := toolshared.ToolChannel(ctx)
+	chatID := toolshared.ToolChatID(ctx)
 	filename, _ := args["filename"].(string)
 
 	ref, err := tts.SynthesizeAndStore(
@@ -68,12 +69,12 @@ func (t *SendTTSTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 		chatID,
 	)
 	if err != nil {
-		return ErrorResult(err.Error()).WithError(err)
+		return toolshared.ErrorResult(err.Error()).WithError(err)
 	}
 
 	// Return with ForUser set to original text, Media containing the audio ref,
 	// and mark as ResponseHandled so the audio is sent immediately without LLM intervention.
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:          "TTS audio sent",
 		ForUser:         text,
 		Media:           []string{ref},

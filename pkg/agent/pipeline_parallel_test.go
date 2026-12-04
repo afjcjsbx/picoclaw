@@ -15,8 +15,8 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
 	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // parRecorder tracks overlapping tool executions and their start/end order.
@@ -74,13 +74,13 @@ func parToolParams() map[string]any {
 	}
 }
 
-func execParTool(rec *parRecorder, name string, args map[string]any) *tools.ToolResult {
+func execParTool(rec *parRecorder, name string, args map[string]any) *toolshared.ToolResult {
 	rec.enter(name)
 	defer rec.leave(name)
 	ms, _ := args["ms"].(float64)
 	time.Sleep(time.Duration(ms) * time.Millisecond)
 	label, _ := args["label"].(string)
-	return tools.NewToolResult("done:" + label)
+	return toolshared.NewToolResult("done:" + label)
 }
 
 // parTool declares itself parallel-safe; seqTool does not, so it is a barrier.
@@ -92,12 +92,12 @@ type parTool struct {
 func (t *parTool) Name() string               { return t.name }
 func (t *parTool) Description() string        { return "parallel-safe test tool" }
 func (t *parTool) Parameters() map[string]any { return parToolParams() }
-func (t *parTool) Execute(_ context.Context, args map[string]any) *tools.ToolResult {
+func (t *parTool) Execute(_ context.Context, args map[string]any) *toolshared.ToolResult {
 	return execParTool(t.rec, t.name, args)
 }
 
-func (t *parTool) ParallelSafety(map[string]any) tools.ParallelSafety {
-	return tools.ParallelSafety{Safe: true}
+func (t *parTool) ParallelSafety(map[string]any) toolshared.ParallelSafety {
+	return toolshared.ParallelSafety{Safe: true}
 }
 
 type seqTool struct {
@@ -108,7 +108,7 @@ type seqTool struct {
 func (t *seqTool) Name() string               { return t.name }
 func (t *seqTool) Description() string        { return "barrier test tool" }
 func (t *seqTool) Parameters() map[string]any { return parToolParams() }
-func (t *seqTool) Execute(_ context.Context, args map[string]any) *tools.ToolResult {
+func (t *seqTool) Execute(_ context.Context, args map[string]any) *toolshared.ToolResult {
 	return execParTool(t.rec, t.name, args)
 }
 

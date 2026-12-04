@@ -26,8 +26,8 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	cliprovider "github.com/sipeed/picoclaw/pkg/providers/cli"
 	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -405,7 +405,7 @@ func TestPublishResponseIfNeeded_DismissesToolFeedbackWhenMessageToolAlreadySent
 	defaultAgent.Tools.Register(mt)
 
 	result := mt.Execute(
-		tools.WithToolSessionContext(context.Background(), "main", "session-1", nil),
+		toolshared.WithToolSessionContext(context.Background(), "main", "session-1", nil),
 		map[string]any{
 			"content": "ack",
 			"channel": "telegram",
@@ -447,7 +447,7 @@ func TestPublishResponseForInbound_AlwaysPublishesAfterMessageTool(t *testing.T)
 	defaultAgent.Tools.Register(mt)
 
 	result := mt.Execute(
-		tools.WithToolSessionContext(context.Background(), "main", "session-1", nil),
+		toolshared.WithToolSessionContext(context.Background(), "main", "session-1", nil),
 		map[string]any{
 			"content": "working on it",
 			"channel": "telegram",
@@ -506,7 +506,7 @@ func TestPublishResponseIfNeeded_StillSuppressesDuplicateFinal(t *testing.T) {
 	defaultAgent.Tools.Register(mt)
 
 	result := mt.Execute(
-		tools.WithToolSessionContext(context.Background(), "main", "session-1", nil),
+		toolshared.WithToolSessionContext(context.Background(), "main", "session-1", nil),
 		map[string]any{
 			"content": "already delivered",
 			"channel": "telegram",
@@ -1406,31 +1406,31 @@ func TestToolRegistry_ToolRegistration(t *testing.T) {
 
 // TestToolContext_Updates verifies tool context helpers work correctly
 func TestToolContext_Updates(t *testing.T) {
-	ctx := tools.WithToolContext(context.Background(), "telegram", "chat-42")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-42")
 
-	if got := tools.ToolChannel(ctx); got != "telegram" {
+	if got := toolshared.ToolChannel(ctx); got != "telegram" {
 		t.Errorf("expected channel 'telegram', got %q", got)
 	}
-	if got := tools.ToolChatID(ctx); got != "chat-42" {
+	if got := toolshared.ToolChatID(ctx); got != "chat-42" {
 		t.Errorf("expected chatID 'chat-42', got %q", got)
 	}
 
 	// Empty context returns empty strings
-	if got := tools.ToolChannel(context.Background()); got != "" {
+	if got := toolshared.ToolChannel(context.Background()); got != "" {
 		t.Errorf("expected empty channel from bare context, got %q", got)
 	}
 
-	inboundCtx := tools.WithToolInboundContext(
+	inboundCtx := toolshared.WithToolInboundContext(
 		context.Background(),
 		"telegram",
 		"chat-42",
 		"msg-123",
 		"msg-100",
 	)
-	if got := tools.ToolMessageID(inboundCtx); got != "msg-123" {
+	if got := toolshared.ToolMessageID(inboundCtx); got != "msg-123" {
 		t.Errorf("expected messageID 'msg-123', got %q", got)
 	}
-	if got := tools.ToolReplyToMessageID(inboundCtx); got != "msg-100" {
+	if got := toolshared.ToolReplyToMessageID(inboundCtx); got != "msg-100" {
 		t.Errorf("expected replyToMessageID 'msg-100', got %q", got)
 	}
 }
@@ -2564,8 +2564,8 @@ func (m *mockCustomTool) Parameters() map[string]any {
 	}
 }
 
-func (m *mockCustomTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
-	return tools.SilentResult("Custom tool executed")
+func (m *mockCustomTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
+	return toolshared.SilentResult("Custom tool executed")
 }
 
 type handledMediaTool struct {
@@ -2585,16 +2585,16 @@ func (m *handledMediaTool) Parameters() map[string]any {
 	}
 }
 
-func (m *handledMediaTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (m *handledMediaTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	ref, err := m.store.Store(m.path, media.MediaMeta{
 		Filename:    filepath.Base(m.path),
 		ContentType: "image/png",
 		Source:      "test:handled_media_tool",
 	}, "test:handled_media")
 	if err != nil {
-		return tools.ErrorResult(err.Error()).WithError(err)
+		return toolshared.ErrorResult(err.Error()).WithError(err)
 	}
-	return tools.MediaResult("Attachment delivered by tool.", []string{ref}).WithResponseHandled()
+	return toolshared.MediaResult("Attachment delivered by tool.", []string{ref}).WithResponseHandled()
 }
 
 type handledUserTool struct{}
@@ -2611,8 +2611,8 @@ func (m *handledUserTool) Parameters() map[string]any {
 	}
 }
 
-func (m *handledUserTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
-	return tools.UserResult("Handled user output from tool.").WithResponseHandled()
+func (m *handledUserTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
+	return toolshared.UserResult("Handled user output from tool.").WithResponseHandled()
 }
 
 type handledMediaWithSteeringProvider struct {
@@ -2670,9 +2670,9 @@ func (m *handledMediaWithSteeringTool) Parameters() map[string]any {
 	}
 }
 
-func (m *handledMediaWithSteeringTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (m *handledMediaWithSteeringTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	if err := steerForTest(m.loop, providers.Message{Role: "user", Content: "what about this instead?"}); err != nil {
-		return tools.ErrorResult(err.Error()).WithError(err)
+		return toolshared.ErrorResult(err.Error()).WithError(err)
 	}
 
 	ref, err := m.store.Store(m.path, media.MediaMeta{
@@ -2681,9 +2681,9 @@ func (m *handledMediaWithSteeringTool) Execute(ctx context.Context, args map[str
 		Source:      "test:handled_media_with_steering_tool",
 	}, "test:handled_media_with_steering")
 	if err != nil {
-		return tools.ErrorResult(err.Error()).WithError(err)
+		return toolshared.ErrorResult(err.Error()).WithError(err)
 	}
-	return tools.MediaResult("Attachment delivered by tool.", []string{ref}).WithResponseHandled()
+	return toolshared.MediaResult("Attachment delivered by tool.", []string{ref}).WithResponseHandled()
 }
 
 type mediaArtifactTool struct {
@@ -2703,16 +2703,16 @@ func (m *mediaArtifactTool) Parameters() map[string]any {
 	}
 }
 
-func (m *mediaArtifactTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (m *mediaArtifactTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	ref, err := m.store.Store(m.path, media.MediaMeta{
 		Filename:    filepath.Base(m.path),
 		ContentType: "image/png",
 		Source:      "test:media_artifact_tool",
 	}, "test:media_artifact")
 	if err != nil {
-		return tools.ErrorResult(err.Error()).WithError(err)
+		return toolshared.ErrorResult(err.Error()).WithError(err)
 	}
-	return tools.MediaResult("Artifact created.", []string{ref})
+	return toolshared.MediaResult("Artifact created.", []string{ref})
 }
 
 type toolLimitTestTool struct{}
@@ -2734,8 +2734,8 @@ func (m *toolLimitTestTool) Parameters() map[string]any {
 	}
 }
 
-func (m *toolLimitTestTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
-	return tools.SilentResult("tool limit test result")
+func (m *toolLimitTestTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
+	return toolshared.SilentResult("tool limit test result")
 }
 
 // testHelper executes a message and returns the response
@@ -3097,7 +3097,7 @@ func TestProcessMessage_ClearCommandClearsRoutedAgentSession(t *testing.T) {
 	for _, a := range []*AgentInstance{mainAgent, supportAgent} {
 		tool, _ := a.Tools.Get("todo")
 		r := tool.Execute(
-			tools.WithToolSessionContext(context.Background(), a.ID, sessionKey, nil),
+			toolshared.WithToolSessionContext(context.Background(), a.ID, sessionKey, nil),
 			map[string]any{
 				"action": "write",
 				"todos":  []any{map[string]any{"id": "1", "content": "keep working"}},
@@ -3119,7 +3119,7 @@ func TestProcessMessage_ClearCommandClearsRoutedAgentSession(t *testing.T) {
 	for _, a := range []*AgentInstance{mainAgent, supportAgent} {
 		tool, _ := a.Tools.Get("todo")
 		r := tool.Execute(
-			tools.WithToolSessionContext(context.Background(), a.ID, sessionKey, nil),
+			toolshared.WithToolSessionContext(context.Background(), a.ID, sessionKey, nil),
 			map[string]any{"action": "read"},
 		)
 		want := `"total_count":1`

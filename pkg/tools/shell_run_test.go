@@ -12,6 +12,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/isolation"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
 )
 
@@ -105,7 +106,7 @@ func TestExecToolAddsInformativeExitNote(t *testing.T) {
 
 	tool, err := newTestExecTool(dir, false)
 	require.NoError(t, err)
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	result := tool.Execute(ctx, map[string]any{
 		"action": "run", "command": "grep missing a.txt",

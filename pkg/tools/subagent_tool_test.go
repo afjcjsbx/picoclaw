@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestSubagentManager_SetLLMOptions(t *testing.T) {
@@ -104,7 +106,7 @@ func TestSubagentTool_Execute_Success(t *testing.T) {
 	tool := NewSubagentTool(manager)
 	tool.SetSpawner(&mockSpawner{})
 
-	ctx := WithToolContext(context.Background(), "telegram", "chat-123")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-123")
 	args := map[string]any{
 		"task":  "Write a haiku about coding",
 		"label": "haiku-task",
@@ -232,7 +234,7 @@ func TestSubagentTool_Execute_ContextPassing(t *testing.T) {
 
 	channel := "test-channel"
 	chatID := "test-chat"
-	ctx := WithToolContext(context.Background(), channel, chatID)
+	ctx := toolshared.WithToolContext(context.Background(), channel, chatID)
 	args := map[string]any{
 		"task": "Test context passing",
 	}

@@ -27,7 +27,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/state"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -702,7 +702,7 @@ func (al *AgentLoop) runAgentLoop(
 	// Without them, SubTurns spawned by root turns bypass the concurrency limit
 	// and async results can never be delivered back to the turn.
 	rtCfg := al.getSubTurnConfig()
-	ts.pendingResults = make(chan *tools.ToolResult, subTurnPendingResultsBuffer)
+	ts.pendingResults = make(chan *toolshared.ToolResult, subTurnPendingResultsBuffer)
 	ts.concurrencySem = make(chan struct{}, rtCfg.maxConcurrent)
 	// Needed by Finish(true) to cascade a hard abort to this turn's SubTurns.
 	ts.al = al

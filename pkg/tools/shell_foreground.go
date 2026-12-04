@@ -100,8 +100,8 @@ func newExecResult(
 	err error,
 	artifactPath string,
 	spillCapped bool,
-) *ToolResult {
-	result := &ToolResult{
+) *toolshared.ToolResult {
+	result := &toolshared.ToolResult{
 		ForLLM:  forLLM,
 		ForUser: forUser,
 		IsError: isError,
@@ -151,7 +151,7 @@ func (t *ExecTool) runSync(
 	command, cwd string,
 	timeout time.Duration,
 	analysis shellguard.Analysis,
-) *ToolResult {
+) *toolshared.ToolResult {
 	start := time.Now()
 	// timeout == 0 means no timeout
 	var cmdCtx context.Context
@@ -171,13 +171,13 @@ func (t *ExecTool) runSync(
 	shellCommandText, observeCwd := wrapCommandForCwd(command, probePath)
 	cmd, err := t.newShellCmd(shellCommandText, cwd, t.runEnv(timeout))
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 
 	collector := newBoundedOutput(t.foregroundOutputChars(ctx), t.outputSpillDir())
 	run, err := startForeground(cmd, collector)
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	interrupted, waitErr := run.wait(cmdCtx)
 	run.drain()

@@ -9,13 +9,14 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // sessionResponse fills the fields every action reports for a session. Callers
 // add the action-specific output, offsets and notes on top.
-func sessionResponse(sessionID string, session *ProcessSession) ExecResponse {
+func sessionResponse(sessionID string, session *ProcessSession) toolshared.ExecResponse {
 	artifactPath, artifactCapped := session.SpillInfo()
-	return ExecResponse{
+	return toolshared.ExecResponse{
 		SessionID:      sessionID,
 		Status:         session.GetStatus(),
 		ExitCode:       sessionExitCode(session),
@@ -28,31 +29,31 @@ func sessionResponse(sessionID string, session *ProcessSession) ExecResponse {
 
 // jsonResult serializes one tool response, keeping the error mapping in one
 // place. forUser is empty for model-only responses.
-func jsonResult(resp ExecResponse, forUser string) *ToolResult {
+func jsonResult(resp toolshared.ExecResponse, forUser string) *toolshared.ToolResult {
 	data, err := json.Marshal(resp)
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
-	return &ToolResult{ForLLM: string(data), ForUser: forUser, IsError: false}
+	return &toolshared.ToolResult{ForLLM: string(data), ForUser: forUser, IsError: false}
 }
 
-func (t *ExecTool) executeList(ctx context.Context) *ToolResult {
+func (t *ExecTool) executeList(ctx context.Context) *toolshared.ToolResult {
 	sessions := t.sessionManager.ListForCaller(
-		ToolAgentID(ctx),
-		ToolChannel(ctx),
-		ToolChatID(ctx),
+		toolshared.ToolAgentID(ctx),
+		toolshared.ToolChannel(ctx),
+		toolshared.ToolChatID(ctx),
 	)
 	return jsonResult(
-		ExecResponse{Sessions: sessions},
+		toolshared.ExecResponse{Sessions: sessions},
 		fmt.Sprintf("%d active sessions", len(sessions)),
 	)
 }
 
 // sessionIDArg extracts the required sessionId argument.
-func sessionIDArg(args map[string]any) (string, *ToolResult) {
+func sessionIDArg(args map[string]any) (string, *toolshared.ToolResult) {
 	sessionID, ok := args["sessionId"].(string)
 	if !ok {
-		return "", ErrorResult("sessionId is required")
+		return "", toolshared.ErrorResult("sessionId is required")
 	}
 	return sessionID, nil
 }
@@ -60,18 +61,18 @@ func sessionIDArg(args map[string]any) (string, *ToolResult) {
 // lookupSession resolves a session while enforcing the caller's ownership.
 // Internal channels can access every session; remote callers only sessions
 // created by the same agent/channel/chat.
-func (t *ExecTool) lookupSession(ctx context.Context, sessionID string) (*ProcessSession, *ToolResult) {
+func (t *ExecTool) lookupSession(ctx context.Context, sessionID string) (*ProcessSession, *toolshared.ToolResult) {
 	session, err := t.sessionManager.GetForCaller(
 		sessionID,
-		ToolAgentID(ctx),
-		ToolChannel(ctx),
-		ToolChatID(ctx),
+		toolshared.ToolAgentID(ctx),
+		toolshared.ToolChannel(ctx),
+		toolshared.ToolChatID(ctx),
 	)
 	if err != nil {
 		if errors.Is(err, ErrSessionNotFound) {
-			return nil, ErrorResult(fmt.Sprintf("session not found: %s", sessionID))
+			return nil, toolshared.ErrorResult(fmt.Sprintf("session not found: %s", sessionID))
 		}
-		return nil, ErrorResult(err.Error())
+		return nil, toolshared.ErrorResult(err.Error())
 	}
 	return session, nil
 }
@@ -82,7 +83,7 @@ func (t *ExecTool) lookupSession(ctx context.Context, sessionID string) (*Proces
 func (t *ExecTool) getSession(
 	ctx context.Context,
 	args map[string]any,
-) (string, *ProcessSession, *ToolResult) {
+) (string, *ProcessSession, *toolshared.ToolResult) {
 	sessionID, errResult := sessionIDArg(args)
 	if errResult != nil {
 		return "", nil, errResult
@@ -91,7 +92,7 @@ func (t *ExecTool) getSession(
 	return sessionID, session, errResult
 }
 
-func (t *ExecTool) executePoll(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executePoll(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	sessionID, session, errResult := t.getSession(ctx, args)
 	if errResult != nil {
 		return errResult
@@ -136,7 +137,7 @@ const (
 // executeWait blocks until the session exits, the timeout elapses, or ctx is
 // canceled. A wait that times out is not a failure: the response says so, since
 // models otherwise misread it and re-issue the same call.
-func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	sessionID, errResult := sessionIDArg(args)
 	if errResult != nil {
 		return errResult
@@ -149,7 +150,7 @@ func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *ToolRe
 	window, clampNote := maxWait, ""
 	if value, provided, valid := numberArg(args, "timeout", 1); provided {
 		if !valid {
-			return ErrorResult("timeout must be a positive integer number of seconds")
+			return toolshared.ErrorResult("timeout must be a positive integer number of seconds")
 		}
 		if requested := time.Duration(value) * time.Second; requested <= maxWait {
 			window = requested
@@ -173,7 +174,7 @@ func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *ToolRe
 	select {
 	case <-session.Done():
 	case <-ctx.Done():
-		return ErrorResult(fmt.Sprintf("wait interrupted: %v", ctx.Err()))
+		return toolshared.ErrorResult(fmt.Sprintf("wait interrupted: %v", ctx.Err()))
 	case <-deadline.C:
 	}
 
@@ -195,7 +196,7 @@ func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *ToolRe
 	return jsonResult(resp, "")
 }
 
-func (t *ExecTool) executeRead(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executeRead(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	sessionID, session, errResult := t.getSession(ctx, args)
 	if errResult != nil {
 		return errResult
@@ -205,7 +206,7 @@ func (t *ExecTool) executeRead(ctx context.Context, args map[string]any) *ToolRe
 	offsetProvided := false
 	if value, provided, valid := numberArg(args, "offset", 0); provided {
 		if !valid {
-			return ErrorResult("offset must be a non-negative integer number of bytes")
+			return toolshared.ErrorResult("offset must be a non-negative integer number of bytes")
 		}
 		offset = int64(value)
 		offsetProvided = true
@@ -217,7 +218,7 @@ func (t *ExecTool) executeRead(ctx context.Context, args map[string]any) *ToolRe
 	}
 	if value, provided, valid := numberArg(args, "limit", 1); provided {
 		if !valid {
-			return ErrorResult("limit must be a positive integer number of bytes")
+			return toolshared.ErrorResult("limit must be a positive integer number of bytes")
 		}
 		limit = int64(value)
 	}
@@ -248,7 +249,7 @@ func (t *ExecTool) executeRead(ctx context.Context, args map[string]any) *ToolRe
 	return jsonResult(resp, "")
 }
 
-func (t *ExecTool) executeWrite(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executeWrite(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	sessionID, errResult := sessionIDArg(args)
 	if errResult != nil {
 		return errResult
@@ -256,7 +257,7 @@ func (t *ExecTool) executeWrite(ctx context.Context, args map[string]any) *ToolR
 
 	data, ok := args["data"].(string)
 	if !ok {
-		return ErrorResult("data is required")
+		return toolshared.ErrorResult("data is required")
 	}
 
 	session, errResult := t.lookupSession(ctx, sessionID)
@@ -265,34 +266,34 @@ func (t *ExecTool) executeWrite(ctx context.Context, args map[string]any) *ToolR
 	}
 
 	if session.IsDone() {
-		return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+		return toolshared.ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
 	}
 
 	if err := session.Write(data); err != nil {
 		if errors.Is(err, ErrSessionDone) {
-			return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+			return toolshared.ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
 		}
-		return ErrorResult(fmt.Sprintf("failed to write to session: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to write to session: %v", err))
 	}
 
-	return jsonResult(ExecResponse{
+	return jsonResult(toolshared.ExecResponse{
 		SessionID: sessionID,
 		Status:    session.GetStatus(),
 	}, "")
 }
 
-func (t *ExecTool) executeKill(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executeKill(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	sessionID, session, errResult := t.getSession(ctx, args)
 	if errResult != nil {
 		return errResult
 	}
 
 	if session.IsDone() {
-		return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+		return toolshared.ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
 	}
 
 	if err := session.Kill(); err != nil {
-		return ErrorResult(fmt.Sprintf("failed to kill session: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to kill session: %v", err))
 	}
 
 	resp := sessionResponse(sessionID, session)
@@ -456,7 +457,7 @@ func encodeKeySequence(tokens []string, ptyKeyMode PtyKeyMode) (string, error) {
 	return result, nil
 }
 
-func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	sessionID, errResult := sessionIDArg(args)
 	if errResult != nil {
 		return errResult
@@ -464,11 +465,11 @@ func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *To
 
 	keysStr, ok := args["keys"].(string)
 	if !ok {
-		return ErrorResult("keys must be a string")
+		return toolshared.ErrorResult("keys must be a string")
 	}
 
 	if keysStr == "" {
-		return ErrorResult("keys cannot be empty")
+		return toolshared.ErrorResult("keys cannot be empty")
 	}
 
 	// Parse comma-separated key names
@@ -482,7 +483,7 @@ func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *To
 	}
 
 	if len(keys) == 0 {
-		return ErrorResult("keys cannot be empty")
+		return toolshared.ErrorResult("keys cannot be empty")
 	}
 
 	session, errResult := t.lookupSession(ctx, sessionID)
@@ -494,21 +495,21 @@ func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *To
 
 	data, err := encodeKeySequence(keys, ptyKeyMode)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("invalid key: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("invalid key: %v", err))
 	}
 
 	if session.IsDone() {
-		return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+		return toolshared.ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
 	}
 
 	if err = session.Write(data); err != nil {
 		if errors.Is(err, ErrSessionDone) {
-			return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+			return toolshared.ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
 		}
-		return ErrorResult(fmt.Sprintf("failed to send keys: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to send keys: %v", err))
 	}
 
-	resp := ExecResponse{
+	resp := toolshared.ExecResponse{
 		SessionID: sessionID,
 		Status:    "running",
 		Output:    fmt.Sprintf("Sent keys: %v", keys),

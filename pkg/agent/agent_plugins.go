@@ -13,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/plugins"
 	"github.com/sipeed/picoclaw/pkg/skills"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type pluginRuntime struct {
@@ -23,7 +24,7 @@ type pluginRuntime struct {
 
 type pluginRegistration struct {
 	registry *tools.ToolRegistry
-	tool     tools.Tool
+	tool     toolshared.Tool
 }
 type pluginSkillRegistration struct {
 	builder *ContextBuilder
@@ -134,7 +135,7 @@ func (al *AgentLoop) publishPlugin(
 		if !ok {
 			continue
 		}
-		register := func(tool tools.Tool, hidden bool) bool {
+		register := func(tool toolshared.Tool, hidden bool) bool {
 			added, err := agent.Tools.RegisterUnique(tool, hidden)
 			if err != nil {
 				report("tool:"+tool.Name(), err)

@@ -17,7 +17,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/usage"
 )
 
@@ -274,16 +274,16 @@ type turnState struct {
 	persistedMessages    []providers.Message
 
 	// SubTurn support (from HEAD)
-	depth                int                    // SubTurn depth (0 for root turn)
-	parentTurnID         string                 // Parent turn ID (empty for root turn)
-	childTurnIDs         []string               // Child turn IDs
-	pendingResults       chan *tools.ToolResult // Channel for SubTurn results
-	concurrencySem       chan struct{}          // Semaphore for limiting concurrent SubTurns
-	children             sync.WaitGroup         // Async children a SubTurn must join before finishing
-	joinSubTurns         bool                   // Root turns in CLI mode join spawned children
-	isFinished           atomic.Bool            // Whether this turn has finished
-	session              session.SessionStore   // Session store reference
-	initialHistoryLength int                    // Snapshot of history length at turn start
+	depth                int                         // SubTurn depth (0 for root turn)
+	parentTurnID         string                      // Parent turn ID (empty for root turn)
+	childTurnIDs         []string                    // Child turn IDs
+	pendingResults       chan *toolshared.ToolResult // Channel for SubTurn results
+	concurrencySem       chan struct{}               // Semaphore for limiting concurrent SubTurns
+	children             sync.WaitGroup              // Async children a SubTurn must join before finishing
+	joinSubTurns         bool                        // Root turns in CLI mode join spawned children
+	isFinished           atomic.Bool                 // Whether this turn has finished
+	session              session.SessionStore        // Session store reference
+	initialHistoryLength int                         // Snapshot of history length at turn start
 
 	// Additional SubTurn fields
 	ctx             context.Context    // Context for this turn

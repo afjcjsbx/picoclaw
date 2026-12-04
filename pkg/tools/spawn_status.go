@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/textutil"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // SpawnStatusTool reports the status of subagents that were spawned via the
@@ -50,22 +51,22 @@ func (t *SpawnStatusTool) Parameters() map[string]any {
 	}
 }
 
-func (t *SpawnStatusTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *SpawnStatusTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	if t.manager == nil {
-		return ErrorResult("Subagent manager not configured")
+		return toolshared.ErrorResult("Subagent manager not configured")
 	}
 
 	// Derive the calling conversation's identity so we can scope results to the
 	// current chat only — preventing cross-conversation task leakage in
 	// multi-user deployments.
-	callerChannel := ToolChannel(ctx)
-	callerChatID := ToolChatID(ctx)
+	callerChannel := toolshared.ToolChannel(ctx)
+	callerChatID := toolshared.ToolChatID(ctx)
 
 	var taskID string
 	if rawTaskID, ok := args["task_id"]; ok && rawTaskID != nil {
 		taskIDStr, ok := rawTaskID.(string)
 		if !ok {
-			return ErrorResult("task_id must be a string")
+			return toolshared.ErrorResult("task_id must be a string")
 		}
 		taskID = strings.TrimSpace(taskIDStr)
 	}
@@ -75,24 +76,24 @@ func (t *SpawnStatusTool) Execute(ctx context.Context, args map[string]any) *Too
 		// eliminating any data race with the concurrent subagent goroutine.
 		taskCopy, ok := t.manager.GetTaskCopy(taskID)
 		if !ok {
-			return ErrorResult(fmt.Sprintf("No subagent found with task ID: %s", taskID))
+			return toolshared.ErrorResult(fmt.Sprintf("No subagent found with task ID: %s", taskID))
 		}
 
 		// Restrict lookup to tasks that belong to this conversation.
 		if callerChannel != "" && taskCopy.OriginChannel != "" && taskCopy.OriginChannel != callerChannel {
-			return ErrorResult(fmt.Sprintf("No subagent found with task ID: %s", taskID))
+			return toolshared.ErrorResult(fmt.Sprintf("No subagent found with task ID: %s", taskID))
 		}
 		if callerChatID != "" && taskCopy.OriginChatID != "" && taskCopy.OriginChatID != callerChatID {
-			return ErrorResult(fmt.Sprintf("No subagent found with task ID: %s", taskID))
+			return toolshared.ErrorResult(fmt.Sprintf("No subagent found with task ID: %s", taskID))
 		}
 
-		return NewToolResult(spawnStatusFormatTask(&taskCopy))
+		return toolshared.NewToolResult(spawnStatusFormatTask(&taskCopy))
 	}
 
 	// ListTaskCopies returns consistent snapshots under the manager lock.
 	origTasks := t.manager.ListTaskCopies()
 	if len(origTasks) == 0 {
-		return NewToolResult("No subagents have been spawned yet.")
+		return toolshared.NewToolResult("No subagents have been spawned yet.")
 	}
 
 	tasks := make([]*SubagentTask, 0, len(origTasks))
@@ -111,7 +112,7 @@ func (t *SpawnStatusTool) Execute(ctx context.Context, args map[string]any) *Too
 	}
 
 	if len(tasks) == 0 {
-		return NewToolResult("No subagents found for this conversation.")
+		return toolshared.NewToolResult("No subagents found for this conversation.")
 	}
 
 	// Order by creation time (ascending) so spawning order is preserved.
@@ -143,7 +144,7 @@ func (t *SpawnStatusTool) Execute(ctx context.Context, args map[string]any) *Too
 		sb.WriteString("\n\n")
 	}
 
-	return NewToolResult(strings.TrimRight(sb.String(), "\n"))
+	return toolshared.NewToolResult(strings.TrimRight(sb.String(), "\n"))
 }
 
 // spawnStatusFormatTask renders a single SubagentTask as a human-readable block.

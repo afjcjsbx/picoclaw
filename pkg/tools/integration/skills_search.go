@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/skills"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // FindSkillsTool allows the LLM agent to search for installable skills from registries.
@@ -48,11 +49,11 @@ func (t *FindSkillsTool) Parameters() map[string]any {
 	}
 }
 
-func (t *FindSkillsTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *FindSkillsTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	query, ok := args["query"].(string)
 	query = strings.ToLower(strings.TrimSpace(query))
 	if !ok || query == "" {
-		return ErrorResult("query is required and must be a non-empty string")
+		return toolshared.ErrorResult("query is required and must be a non-empty string")
 	}
 
 	limit := 5
@@ -66,10 +67,10 @@ func (t *FindSkillsTool) Execute(ctx context.Context, args map[string]any) *Tool
 	// Search all registries.
 	results, err := t.registryMgr.SearchAll(ctx, query, limit)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("skill search failed: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("skill search failed: %v", err))
 	}
 
-	return SilentResult(formatSearchResults(query, results))
+	return toolshared.SilentResult(formatSearchResults(query, results))
 }
 
 func formatSearchResults(query string, results []skills.SearchResult) string {

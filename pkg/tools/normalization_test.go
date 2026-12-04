@@ -25,7 +25,7 @@ func TestToolRegistry_ExecuteWithContext_Base64GuardExemptsOnlySelfPagedReads(t 
 		t.Run(tt.name, func(t *testing.T) {
 			r := NewToolRegistry()
 			r.SetMaxInlineResultRunes(1 << 20)
-			result := SilentResult(payload)
+			result := toolshared.SilentResult(payload)
 			result.SelfPaged = tt.selfPaged
 			r.Register(&mockRegistryTool{
 				name:   tt.toolName,

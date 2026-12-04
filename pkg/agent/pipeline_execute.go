@@ -12,11 +12,11 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
-func toolErrorSummary(result *tools.ToolResult) string {
+func toolErrorSummary(result *toolshared.ToolResult) string {
 	if result == nil || !result.IsError {
 		return ""
 	}

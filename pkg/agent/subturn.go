@@ -13,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // ====================== Config & Constants ======================
@@ -133,7 +134,7 @@ type AgentLoopSpawner struct {
 func (s *AgentLoopSpawner) SpawnSubTurn(
 	ctx context.Context,
 	cfg tools.SubTurnConfig,
-) (*tools.ToolResult, error) {
+) (*toolshared.ToolResult, error) {
 	parentTS := turnStateFromContext(ctx)
 	if parentTS == nil {
 		return nil, errors.New(
@@ -188,7 +189,7 @@ func NewSubTurnSpawner(al *AgentLoop) *AgentLoopSpawner {
 
 // SpawnSubTurn is the exported entry point for tools to spawn sub-turns.
 // It retrieves AgentLoop and parent turnState from context and delegates to spawnSubTurn.
-func SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*tools.ToolResult, error) {
+func SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error) {
 	al := AgentLoopFromContext(ctx)
 	if al == nil {
 		return nil, errors.New(
@@ -211,7 +212,7 @@ func spawnSubTurn(
 	al *AgentLoop,
 	parentTS *turnState,
 	cfg SubTurnConfig,
-) (result *tools.ToolResult, err error) {
+) (result *toolshared.ToolResult, err error) {
 	// Get effective SubTurn configuration
 	rtCfg := al.getSubTurnConfig()
 
@@ -372,7 +373,7 @@ func spawnSubTurn(
 	childTS.depth = parentTS.depth + 1
 	childTS.parentTurnID = parentTS.turnID
 	childTS.parentTurnState = parentTS
-	childTS.pendingResults = make(chan *tools.ToolResult, subTurnPendingResultsBuffer)
+	childTS.pendingResults = make(chan *toolshared.ToolResult, subTurnPendingResultsBuffer)
 	childTS.concurrencySem = make(chan struct{}, rtCfg.maxConcurrent)
 	childTS.al = al                  // back-ref for hard abort cascade
 	childTS.session = ephemeralStore // same store as agent.Sessions
@@ -458,15 +459,15 @@ func spawnSubTurn(
 		semAcquired = false // prevent the defer from double-releasing
 	}
 
-	// Convert turnResult to tools.ToolResult
+	// Convert turnResult to a tool result.
 	if turnErr != nil {
 		err = turnErr
-		result = &tools.ToolResult{
+		result = &toolshared.ToolResult{
 			Err:    turnErr,
 			ForLLM: fmt.Sprintf("SubTurn failed: %v", turnErr),
 		}
 	} else {
-		result = &tools.ToolResult{
+		result = &toolshared.ToolResult{
 			ForLLM:  turnRes.finalContent,
 			ForUser: turnRes.finalContent,
 		}
@@ -494,9 +495,9 @@ func (ts *turnState) releaseSubTurnSlotOnce() func() {
 // Begin implements tools.ChildTracker. The returned func delivers the child's
 // result to this turn and releases the join, so a result is never lost between
 // "child done" and "parent finished".
-func (ts *turnState) Begin() func(*tools.ToolResult) {
+func (ts *turnState) Begin() func(*toolshared.ToolResult) {
 	ts.children.Add(1)
-	return func(result *tools.ToolResult) {
+	return func(result *toolshared.ToolResult) {
 		defer ts.children.Done()
 		deliverSubTurnResult(ts.al, ts, "", result)
 	}
@@ -514,7 +515,7 @@ func (ts *turnState) joinChildren(ctx context.Context, filter func(string) strin
 	}()
 
 	var msgs []providers.Message
-	collect := func(r *tools.ToolResult) {
+	collect := func(r *toolshared.ToolResult) {
 		if r != nil && r.ForLLM != "" {
 			msgs = append(msgs, subTurnResultPromptMessage(filter(r.ForLLM)))
 		}
@@ -560,7 +561,7 @@ func (ts *turnState) joinChildren(ctx context.Context, filter func(string) strin
 //   - agent.subturn.result_delivered: successful delivery to channel
 //   - agent.subturn.orphan: delivery failed (parent finished or delivery raced
 //     with the parent finishing)
-func deliverSubTurnResult(al *AgentLoop, parentTS *turnState, childID string, result *tools.ToolResult) {
+func deliverSubTurnResult(al *AgentLoop, parentTS *turnState, childID string, result *toolshared.ToolResult) {
 	// pendingResults is never closed (Finish only closes finishedChan), so
 	// send-on-closed-channel panics should not happen. The recover remains as
 	// a safety net for unexpected nil/closed channel states.

@@ -10,7 +10,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type systemMessageTestProvider struct {
@@ -64,7 +64,7 @@ func TestAsyncCallbackPublishesOriginSessionKey(t *testing.T) {
 			sessionKey: originKey,
 		},
 	}
-	batch.asyncCallback("exec", "call-1")(context.Background(), &tools.ToolResult{ForLLM: "background done"})
+	batch.asyncCallback("exec", "call-1")(context.Background(), &toolshared.ToolResult{ForLLM: "background done"})
 
 	select {
 	case got := <-msgBus.InboundChan():
