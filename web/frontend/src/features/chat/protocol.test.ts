@@ -261,6 +261,29 @@ describe("handlePicoMessage message.create", () => {
     expect(getChatState().isTyping).toBe(true)
   })
 
+  it("keeps typing active for approval outcome notices", () => {
+    updateChatStore({ isTyping: true })
+
+    handlePicoMessage(
+      {
+        type: "message.create",
+        session_id: SESSION,
+        payload: {
+          message_id: "notice-1",
+          content: "Approval response received.",
+          kind: "approval_notice",
+        },
+      },
+      SESSION,
+    )
+
+    expect(getChatState().messages[0]).toMatchObject({
+      id: "notice-1",
+      kind: "approval_notice",
+    })
+    expect(getChatState().isTyping).toBe(true)
+  })
+
   it("stops typing for media.create", () => {
     updateChatStore({ isTyping: true })
 
