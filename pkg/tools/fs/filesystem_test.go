@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -13,8 +14,11 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // TestFilesystemTool_ReadFile_Success verifies successful file reading
@@ -422,7 +426,6 @@ func TestFilesystemTool_WriteFile_IdenticalContentIsNoOp(t *testing.T) {
 		assert.Equal(t, 0, payload.BytesWritten)
 		assert.True(t, payload.Verified)
 		assert.Equal(t, testFile, payload.ResolvedPath)
-		assert.Equal(t, syntaxStatusOK, payload.Syntax)
 	}
 
 	data, err := os.ReadFile(testFile)
@@ -465,8 +468,7 @@ func TestFilesystemTool_WriteFile_AppendShapedContentAccepted(t *testing.T) {
 }
 
 // TestFilesystemTool_WriteFile_ResultReportsVerification verifies the success
-// payload carries the resolved path, byte count, read-back verdict, and the
-// quick syntax check for a known extension.
+// payload carries the resolved path, byte count, and read-back verdict.
 func TestFilesystemTool_WriteFile_ResultReportsVerification(t *testing.T) {
 	workspace := t.TempDir()
 	tool := NewWriteFileTool(workspace, true)
@@ -484,7 +486,6 @@ func TestFilesystemTool_WriteFile_ResultReportsVerification(t *testing.T) {
 	assert.Equal(t, filepath.Join(workspace, "nested", "main.go"), payload.ResolvedPath)
 	assert.Equal(t, len(content), payload.BytesWritten)
 	assert.True(t, payload.Verified)
-	assert.Equal(t, syntaxStatusOK, payload.Syntax)
 }
 
 // TestFilesystemTool_WriteFile_ResolvedPathIsReadable verifies the returned
@@ -564,49 +565,6 @@ func TestFilesystemTool_WriteFile_EmptyContent(t *testing.T) {
 	assert.True(t, payload.Verified)
 }
 
-// TestFilesystemTool_WriteFile_SyntaxErrorIsAdvisory verifies a syntax problem
-// is reported without failing a write that landed and verified correctly.
-func TestFilesystemTool_WriteFile_SyntaxErrorIsAdvisory(t *testing.T) {
-	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "broken.json")
-
-	tool := NewWriteFileTool("", false)
-	result := tool.Execute(context.Background(), map[string]any{
-		"path":    testFile,
-		"content": `{"a":}`,
-	})
-
-	assert.False(t, result.IsError, "syntax problems must not fail the write: %s", result.ForLLM)
-	payload := writeFileResultPayload(t, result.ForLLM)
-	assert.True(t, payload.Success)
-	assert.True(t, payload.Verified)
-	assert.Empty(t, payload.Syntax)
-	assert.Equal(t, "not strict JSON", payload.SyntaxError)
-
-	data, err := os.ReadFile(testFile)
-	assert.NoError(t, err)
-	assert.Equal(t, `{"a":}`, string(data))
-}
-
-// TestFilesystemTool_WriteFile_SkippedSyntaxCheckOmitsField verifies a check
-// that bails out at the nesting cap is not reported as a passing check.
-func TestFilesystemTool_WriteFile_SkippedSyntaxCheckOmitsField(t *testing.T) {
-	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "deep.go")
-
-	tool := NewWriteFileTool("", false)
-	result := tool.Execute(context.Background(), map[string]any{
-		"path":    testFile,
-		"content": strings.Repeat("(", maxSyntaxDepth+1),
-	})
-
-	assert.False(t, result.IsError, result.ForLLM)
-	payload := writeFileResultPayload(t, result.ForLLM)
-	assert.True(t, payload.Success)
-	assert.Empty(t, payload.Syntax)
-	assert.Empty(t, payload.SyntaxError)
-}
-
 // TestFilesystemTool_WriteFile_ReadBackMismatchIsError verifies that a write
 // whose read-back differs is reported as an error instead of a silent success.
 func TestFilesystemTool_WriteFile_ReadBackMismatchIsError(t *testing.T) {
@@ -660,8 +618,6 @@ func TestFilesystemTool_WriteFile_ReadBackFailureIsError(t *testing.T) {
 	assert.Equal(t, len("hello"), payload.BytesWritten)
 	assert.NotEmpty(t, payload.Message)
 	assert.Contains(t, payload.Detail, "open boom")
-	assert.Empty(t, payload.Syntax)
-	assert.Empty(t, payload.SyntaxError)
 }
 
 // TestVerifyWrittenFile verifies suffix comparison at an offset and the
@@ -1421,14 +1377,25 @@ func TestReadFileLinesTool_TruncationHintReportsRawOffset(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
+	// maxLineLength=20: line 2 is truncated by the per-line cap. Its raw bytes
+	// start at offset 6, so the 20 shown bytes end at offset 26.
 	tool := NewReadFileLinesTool(tmpDir, false, 4096, DefaultReadFileMaxLines, 20)
 	result := tool.Execute(context.Background(), map[string]any{"path": testFile})
 	if result.IsError {
 		t.Fatalf("Execute() error = %s", result.ForLLM)
 	}
-	want := "[LINE TRUNCATED - line 2 was cut after 20 characters; its raw bytes start at offset 6. Call read_file with offset=6 and length=4096 to page the full line; repeat with the offset from the next header until EOF.]"
-	if !strings.Contains(result.ForLLM, want) {
-		t.Fatalf("expected truncation hint %q, got: %s", want, result.ForLLM)
+	// Line 2 must carry the per-line truncation marker in the content.
+	if !strings.Contains(result.ForLLM, "2|"+strings.Repeat("x", 20)+lineTruncationMarker) {
+		t.Fatalf("expected line 2 truncated by maxLineLength, got: %s", result.ForLLM)
+	}
+	// The header must point at the first raw byte that was not shown, not at
+	// the start of the line.
+	wantHint := "line 2 was cut at max_line_length; call read_file with offset=26 and length=4096 to read the rest of it."
+	if !strings.Contains(result.ForLLM, wantHint) {
+		t.Fatalf("expected truncation hint %q, got: %s", wantHint, result.ForLLM)
+	}
+	if strings.Contains(result.ForLLM, "[END OF FILE") {
+		t.Fatalf("a truncated line must not be reported as clean EOF, got: %s", result.ForLLM)
 	}
 
 	fromSecond := tool.Execute(context.Background(), map[string]any{
@@ -1438,32 +1405,68 @@ func TestReadFileLinesTool_TruncationHintReportsRawOffset(t *testing.T) {
 	if fromSecond.IsError {
 		t.Fatalf("Execute(start_line=2) error = %s", fromSecond.ForLLM)
 	}
-	if !strings.Contains(fromSecond.ForLLM, "line 2 was cut after 20 characters; its raw bytes start at offset 6") {
-		t.Fatalf("expected truncation hint with the first line offset, got: %s", fromSecond.ForLLM)
+	if !strings.Contains(fromSecond.ForLLM, "2|"+strings.Repeat("x", 20)+lineTruncationMarker) {
+		t.Fatalf("expected line 2 truncated by maxLineLength for start_line=2, got: %s", fromSecond.ForLLM)
+	}
+	if !strings.Contains(fromSecond.ForLLM, "offset=26") {
+		t.Fatalf("expected the continuation offset to be stable, got: %s", fromSecond.ForLLM)
 	}
 }
 
-func TestReadFileLinesTool_TruncationHintUsesInlineBudget(t *testing.T) {
+func TestReadFileLinesTool_SetMaxInlineResultCharsCapsPage(t *testing.T) {
 	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "long_line.txt")
-	if err := os.WriteFile(testFile, []byte(strings.Repeat("z", 100)+"\n"), 0o644); err != nil {
+	testFile := filepath.Join(tmpDir, "many_lines.txt")
+	var content strings.Builder
+	for i := 0; i < 1000; i++ {
+		content.WriteString("line ")
+		content.WriteString(strconv.Itoa(i))
+		content.WriteString(" abcdefghijklmnopqrstuvwxyz\n")
+	}
+	if err := os.WriteFile(testFile, []byte(content.String()), 0o644); err != nil {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
 	tool := NewReadFileLinesTool(
 		tmpDir, false, MaxReadFileSize,
-		DefaultReadFileMaxLines, 20,
+		DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
 	)
-	tool.SetMaxInlineResultChars(16384)
+	tool.SetMaxInlineResultChars(4096)
+
 	result := tool.Execute(context.Background(), map[string]any{"path": testFile})
 	if result.IsError {
 		t.Fatalf("Execute() error = %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "offset=0 and length=15360") {
-		t.Fatalf(
-			"expected page size 15360 from the inline budget, got: %s",
-			result.ForLLM,
-		)
+	if got := utf8.RuneCountInString(result.ForLLM); got > 4096 {
+		t.Fatalf("read_file page = %d runes, want <= 4096", got)
+	}
+	if !strings.Contains(result.ForLLM, "continue with start_line=") &&
+		!strings.Contains(result.ForLLM, "call read_file with offset=") {
+		t.Fatalf("expected a continuation hint, got: %s", result.ForLLM)
+	}
+}
+
+func TestReadFileLinesTool_ContextBudgetCapsPage(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "context_budget.txt")
+	var content strings.Builder
+	for i := 0; i < 1000; i++ {
+		fmt.Fprintf(&content, "line %d abcdefghijklmnopqrstuvwxyz\n", i)
+	}
+	if err := os.WriteFile(testFile, []byte(content.String()), 0o644); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+
+	tool := NewReadFileLinesTool(
+		tmpDir, false, MaxReadFileSize,
+		DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+	)
+	ctx := toolshared.WithToolResultBudget(context.Background(), 4096)
+	result := tool.Execute(ctx, map[string]any{"path": testFile})
+	if result.IsError {
+		t.Fatalf("Execute() error = %s", result.ForLLM)
+	}
+	if got := utf8.RuneCountInString(result.ForLLM); got > 4096 {
+		t.Fatalf("context-budgeted read_file page = %d runes, want <= 4096", got)
 	}
 }
 
@@ -1474,14 +1477,118 @@ func TestReadFileLinesTool_ByteBudgetHintPointsAtContinuation(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, 50, DefaultReadFileMaxLines, 2000)
+	// maxSize=50: prefix "1|" (2 bytes) + 48 bytes of content = 50 bytes exactly.
+	// The line is cut mid-budget; the hint must point at raw byte 48, not back
+	// at start_line=1.
+	tool := NewReadFileAutoTool(tmpDir, false, 50, DefaultReadFileMaxLines, 2000)
 	result := tool.Execute(context.Background(), map[string]any{"path": testFile})
 	if result.IsError {
 		t.Fatalf("Execute() error = %s", result.ForLLM)
 	}
-	want := "[LINE TRUNCATED - line 1 was cut at the 50-byte budget; its raw bytes start at offset 0 and the returned prefix ends at offset 48. Call read_file with offset=48 and length=50 to continue; repeat with the next offset until EOF.]"
-	if !strings.Contains(result.ForLLM, want) {
-		t.Fatalf("expected continuation hint %q, got: %s", want, result.ForLLM)
+	wantHint := "line 1 was cut at the 50-byte budget; call read_file with offset=48 and length=50 to continue it."
+	if !strings.Contains(result.ForLLM, wantHint) {
+		t.Fatalf("expected continuation hint %q, got: %s", wantHint, result.ForLLM)
+	}
+	if strings.Contains(result.ForLLM, "start_line=") {
+		t.Fatalf("a mid-line cut must not send the model back to the same start_line, got: %s", result.ForLLM)
+	}
+
+	// Follow the hint: auto mode routes offset/length to byte mode and must
+	// make progress through the rest of the line.
+	next := tool.Execute(context.Background(), map[string]any{
+		"path":   testFile,
+		"offset": 48,
+		"length": 50,
+	})
+	if next.IsError {
+		t.Fatalf("Execute(offset=48) error = %s", next.ForLLM)
+	}
+	if !strings.Contains(next.ForLLM, "read: bytes 48-97") {
+		t.Fatalf("expected the follow-up read to advance to byte 48, got: %s", next.ForLLM)
+	}
+	if !strings.Contains(next.ForLLM, strings.Repeat("y", 50)) {
+		t.Fatalf("expected the follow-up read to return the next 50 bytes, got: %s", next.ForLLM)
+	}
+
+	last := tool.Execute(context.Background(), map[string]any{
+		"path":   testFile,
+		"offset": 198,
+		"length": 50,
+	})
+	if last.IsError {
+		t.Fatalf("Execute(offset=198) error = %s", last.ForLLM)
+	}
+	if !strings.Contains(last.ForLLM, "[END OF FILE - no further content.]") {
+		t.Fatalf("expected the final byte page to reach EOF, got: %s", last.ForLLM)
+	}
+}
+
+func TestReadFileLinesTool_ByteBudgetCutKeepsRuneBoundary(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "utf8.txt")
+	if err := os.WriteFile(testFile, []byte(strings.Repeat("é", 100)+"\n"), 0o644); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+
+	// maxSize=49: "1|" (2 bytes) leaves 47 content bytes. The 24th two-byte
+	// rune starts at byte 46, so the cut must back up from 47 to 46 instead of
+	// emitting a lone leading byte.
+	tool := NewReadFileLinesTool(tmpDir, false, 49, DefaultReadFileMaxLines, 2000)
+	result := tool.Execute(context.Background(), map[string]any{"path": testFile})
+	if result.IsError {
+		t.Fatalf("Execute() error = %s", result.ForLLM)
+	}
+
+	parts := strings.SplitN(result.ForLLM, "\n\n", 2)
+	if len(parts) != 2 {
+		t.Fatalf("expected a header and content, got: %s", result.ForLLM)
+	}
+	if body := parts[1]; !utf8.ValidString(body) {
+		t.Fatalf("expected valid UTF-8 content, got: %q", body)
+	} else if !strings.HasSuffix(body, strings.Repeat("é", 23)) {
+		t.Fatalf("expected the cut to land on a rune boundary, got: %q", body)
+	}
+
+	wantHint := "line 1 was cut at the 49-byte budget; call read_file with offset=46 and length=49 to continue it."
+	if !strings.Contains(result.ForLLM, wantHint) {
+		t.Fatalf("expected continuation hint %q, got: %s", wantHint, result.ForLLM)
+	}
+}
+
+func TestReadFileLinesTool_ZeroBudgetDoesNotEmitBareLine(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "budget.txt")
+	if err := os.WriteFile(testFile, []byte("abcd\nefgh\n"), 0o644); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+
+	// maxSize=9: line 1 plus its prefix consumes 7 bytes, and the next prefix
+	// would leave zero bytes for content. The read must stop before emitting a
+	// bare "2|" line and point at start_line=2 instead.
+	tool := NewReadFileLinesTool(tmpDir, false, 9, DefaultReadFileMaxLines, 2000)
+	result := tool.Execute(context.Background(), map[string]any{"path": testFile})
+	if result.IsError {
+		t.Fatalf("Execute() error = %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "1|abcd\n") {
+		t.Fatalf("expected line 1, got: %s", result.ForLLM)
+	}
+	if strings.Contains(result.ForLLM, "2|") {
+		t.Fatalf("expected no bare line prefix at zero budget, got: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "[... continue with start_line=2]") {
+		t.Fatalf("expected a start_line continuation, got: %s", result.ForLLM)
+	}
+
+	next := tool.Execute(context.Background(), map[string]any{
+		"path":       testFile,
+		"start_line": 2,
+	})
+	if next.IsError {
+		t.Fatalf("Execute(start_line=2) error = %s", next.ForLLM)
+	}
+	if !strings.Contains(next.ForLLM, "2|efgh\n") {
+		t.Fatalf("expected the follow-up read to make progress, got: %s", next.ForLLM)
 	}
 }
 
@@ -1541,9 +1648,6 @@ func TestReadFileLinesTool_ChunkedReading(t *testing.T) {
 	if !strings.Contains(result1.ForLLM, "start_line=3") {
 		t.Fatalf("expected continuation start_line=3, got: %s", result1.ForLLM)
 	}
-	if !strings.Contains(result1.ForLLM, "max_lines=2") {
-		t.Fatalf("expected continuation max_lines=2, got: %s", result1.ForLLM)
-	}
 
 	result2 := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
@@ -1558,9 +1662,6 @@ func TestReadFileLinesTool_ChunkedReading(t *testing.T) {
 	}
 	if !strings.Contains(result2.ForLLM, "start_line=5") {
 		t.Fatalf("expected continuation start_line=5, got: %s", result2.ForLLM)
-	}
-	if !strings.Contains(result2.ForLLM, "max_lines=2") {
-		t.Fatalf("expected continuation max_lines=2, got: %s", result2.ForLLM)
 	}
 
 	result3 := tool.Execute(context.Background(), map[string]any{
@@ -1760,7 +1861,7 @@ func TestReadFileLinesTool_TruncatesSingleLongLineAtByteBudget(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, 100, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength)
+	tool := NewReadFileAutoTool(tmpDir, false, 100, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
 		"start_line": 1,
@@ -1768,14 +1869,32 @@ func TestReadFileLinesTool_TruncatesSingleLongLineAtByteBudget(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("Execute() error = %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "was cut mid-line") {
-		t.Fatalf("expected explicit mid-line truncation warning, got: %s", result.ForLLM)
-	}
 	if !strings.Contains(result.ForLLM, "1|first line\n") {
 		t.Fatalf("expected the first line with line prefix, got: %s", result.ForLLM)
 	}
 	if !strings.Contains(result.ForLLM, "2|") {
 		t.Fatalf("expected line prefix for the truncated line, got: %s", result.ForLLM)
+	}
+	// Line 2 starts at byte 11 and 85 bytes were shown, so the hint must point
+	// at byte 96 and must not send the model back to start_line=2.
+	wantHint := "line 2 was cut at the 100-byte budget; call read_file with offset=96 and length=100 to continue it."
+	if !strings.Contains(result.ForLLM, wantHint) {
+		t.Fatalf("expected continuation hint %q, got: %s", wantHint, result.ForLLM)
+	}
+	if strings.Contains(result.ForLLM, "start_line=2") {
+		t.Fatalf("a mid-line cut must not loop on the same line, got: %s", result.ForLLM)
+	}
+
+	next := tool.Execute(context.Background(), map[string]any{
+		"path":   testFile,
+		"offset": 96,
+		"length": 100,
+	})
+	if next.IsError {
+		t.Fatalf("Execute(offset=96) error = %s", next.ForLLM)
+	}
+	if !strings.Contains(next.ForLLM, "read: bytes 96-195") {
+		t.Fatalf("expected the follow-up read to advance past the truncated prefix, got: %s", next.ForLLM)
 	}
 }
 
@@ -1788,7 +1907,7 @@ func TestReadFileLinesTool_MaxLineLengthTruncatesAndContinues(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, MaxReadFileSize, DefaultReadFileMaxLines, 20)
+	tool := NewReadFileAutoTool(tmpDir, false, MaxReadFileSize, DefaultReadFileMaxLines, 20)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
 		"start_line": 1,
@@ -1806,8 +1925,32 @@ func TestReadFileLinesTool_MaxLineLengthTruncatesAndContinues(t *testing.T) {
 	if !strings.Contains(result.ForLLM, "3|"+strings.Repeat("z", 20)+" ... [truncated]\n") {
 		t.Fatalf("expected oversized line 3 to be cut with a marker, got: %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "[END OF FILE - no further content.]") {
-		t.Fatalf("expected the read to reach EOF, got: %s", result.ForLLM)
+	// The file ends after line 3, but lines 1 and 3 were truncated, so the
+	// result must not claim clean EOF. It must point at the first unseen byte
+	// of the first truncated line instead.
+	wantHint := "line 1 was cut at max_line_length; call read_file with offset=20 and length=8192 to read the rest of it."
+	if !strings.Contains(result.ForLLM, wantHint) {
+		t.Fatalf("expected truncation hint %q, got: %s", wantHint, result.ForLLM)
+	}
+	if strings.Contains(result.ForLLM, "[END OF FILE") {
+		t.Fatalf("a truncated line must not be reported as clean EOF, got: %s", result.ForLLM)
+	}
+
+	// Following the hint must expose the rest of the truncated line and the
+	// following lines, proving the content is recoverable.
+	rest := tool.Execute(context.Background(), map[string]any{
+		"path":   testFile,
+		"offset": 20,
+		"length": 8192,
+	})
+	if rest.IsError {
+		t.Fatalf("Execute(offset=20) error = %s", rest.ForLLM)
+	}
+	if !strings.Contains(rest.ForLLM, strings.Repeat("y", 30)) {
+		t.Fatalf("expected the rest of line 1, got: %s", rest.ForLLM)
+	}
+	if !strings.Contains(rest.ForLLM, "short line") {
+		t.Fatalf("expected the next line to remain readable, got: %s", rest.ForLLM)
 	}
 }
 
@@ -1887,8 +2030,8 @@ func TestReadFileLinesTool_MaxLinesClamp(t *testing.T) {
 	if strings.Contains(result.ForLLM, "6|line 6") {
 		t.Fatalf("expected the clamped read to not include line 6, got: %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "[PARTIAL") {
-		t.Fatalf("expected a partial-read marker, got: %s", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "[... continue with start_line=") {
+		t.Fatalf("expected a continuation hint, got: %s", result.ForLLM)
 	}
 }
 
@@ -2175,5 +2318,134 @@ func TestReadFileAutoTool_RejectsMixedPaginationArgs(t *testing.T) {
 	}
 	if !strings.Contains(result.ForLLM, "not both") {
 		t.Fatalf("expected mixed-args guidance, got: %s", result.ForLLM)
+	}
+}
+
+func TestReadFileTools_PageFollowsTheActiveBudgetUpAndDown(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "big.txt")
+	var content strings.Builder
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&content, "line %d abcdefghijklmnopqrstuvwxyz\n", i)
+	}
+	if err := os.WriteFile(testFile, []byte(content.String()), 0o644); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+
+	tools := map[string]interface {
+		Execute(ctx context.Context, args map[string]any) *ToolResult
+		SetMaxInlineResultChars(limit int)
+	}{
+		"bytes": NewReadFileTool(tmpDir, false, MaxReadFileSize),
+		"lines": NewReadFileLinesTool(
+			tmpDir, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+		),
+	}
+	for name, tool := range tools {
+		t.Run(name, func(t *testing.T) {
+			// Built for a small primary model: 4 KiB pages without a turn budget.
+			tool.SetMaxInlineResultChars(4096)
+			args := map[string]any{"path": testFile}
+
+			static := utf8.RuneCountInString(tool.Execute(context.Background(), args).ForLLM)
+			if static > 4096 {
+				t.Fatalf("page without a turn budget = %d runes, want <= 4096", static)
+			}
+
+			// A turn served by a larger model must not stay on the primary's page.
+			larger := tool.Execute(
+				toolshared.WithToolResultBudget(context.Background(), 48*1024), args,
+			)
+			if got := utf8.RuneCountInString(larger.ForLLM); got <= 4096 || got > 48*1024 {
+				t.Fatalf("page under a 48 KiB turn budget = %d runes, want in (4096, 49152]", got)
+			}
+
+			smaller := tool.Execute(
+				toolshared.WithToolResultBudget(context.Background(), 2048), args,
+			)
+			if got := utf8.RuneCountInString(smaller.ForLLM); got > 2048 {
+				t.Fatalf("page under a 2 KiB turn budget = %d runes, want <= 2048", got)
+			}
+		})
+	}
+}
+
+func TestClampReadPageBudgetKeepsSmallBudgetsUsable(t *testing.T) {
+	tests := []struct {
+		inline  int
+		maxSize int64
+		want    int64
+	}{
+		{inline: 0, maxSize: 65536, want: 65536},   // no budget: the tool's own bound
+		{inline: 4096, maxSize: 65536, want: 3584}, // full 512-byte header reserve
+		{inline: 1000, maxSize: 65536, want: 750},  // reserve shrinks to a quarter
+		{inline: 400, maxSize: 65536, want: 300},
+		{inline: 3, maxSize: 65536, want: 3},
+		{inline: 1, maxSize: 65536, want: 1},
+		{inline: 100000, maxSize: 4096, want: 4096}, // never above max_read_file_size
+	}
+	for _, tt := range tests {
+		if got := clampReadPageBudget(tt.maxSize, tt.inline); got != tt.want {
+			t.Errorf("clampReadPageBudget(%d, %d) = %d, want %d", tt.maxSize, tt.inline, got, tt.want)
+		}
+	}
+}
+
+func TestReadFileToolsAdvertiseByteRangeSupport(t *testing.T) {
+	// The spill guidance names offset/length only for a read_file that takes
+	// them; the line-only mode rejects both.
+	if _, ok := any(&ReadFileTool{}).(toolshared.ByteRangeReader); !ok {
+		t.Error("the bytes tool reads byte ranges")
+	}
+	if _, ok := any(&ReadFileAutoTool{}).(toolshared.ByteRangeReader); !ok {
+		t.Error("the auto tool reads byte ranges")
+	}
+	if _, ok := any(&ReadFileLinesTool{}).(toolshared.ByteRangeReader); ok {
+		t.Error("the line tool rejects offset and length")
+	}
+}
+
+// The read tools mark their own pages: the generic spill and the aggregate
+// budget pin on that mark, not on the tool name.
+func TestReadFileTools_MarkSelfPagedPages(t *testing.T) {
+	workspace := t.TempDir()
+	artifact := filepath.Join(workspace, ".artifacts", "tool", "exec_1.txt")
+	if err := os.MkdirAll(filepath.Dir(artifact), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(workspace, "notes.txt")
+	for _, path := range []string{artifact, notes} {
+		if err := os.WriteFile(path, []byte("line one\nline two\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tools := map[string]interface {
+		Execute(ctx context.Context, args map[string]any) *ToolResult
+	}{
+		"bytes": NewReadFileTool(workspace, false, MaxReadFileSize),
+		"lines": NewReadFileLinesTool(
+			workspace, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+		),
+		"auto": NewReadFileAutoTool(
+			workspace, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+		),
+	}
+	for name, tool := range tools {
+		t.Run(name, func(t *testing.T) {
+			for _, path := range []string{notes, artifact} {
+				page := tool.Execute(context.Background(), map[string]any{"path": path})
+				if page.IsError || !page.SelfPaged {
+					t.Fatalf("page %s: error=%v selfPaged=%v, want a self-paged page",
+						path, page.IsError, page.SelfPaged)
+				}
+			}
+			missing := map[string]any{"path": filepath.Join(workspace, "missing.txt")}
+			failed := tool.Execute(context.Background(), missing)
+			if !failed.IsError || failed.SelfPaged {
+				t.Fatalf("error result: error=%v selfPaged=%v, want an unmarked error",
+					failed.IsError, failed.SelfPaged)
+			}
+		})
 	}
 }

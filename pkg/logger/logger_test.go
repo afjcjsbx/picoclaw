@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -102,28 +103,6 @@ func TestLoggerWithComponent(t *testing.T) {
 	}
 
 	SetLevel(INFO)
-}
-
-func TestLogLevels(t *testing.T) {
-	tests := []struct {
-		name  string
-		level LogLevel
-		want  string
-	}{
-		{"DEBUG level", DEBUG, "DEBUG"},
-		{"INFO level", INFO, "INFO"},
-		{"WARN level", WARN, "WARN"},
-		{"ERROR level", ERROR, "ERROR"},
-		{"FATAL level", FATAL, "FATAL"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if logLevelNames[tt.level] != tt.want {
-				t.Errorf("logLevelNames[%d] = %s, want %s", tt.level, logLevelNames[tt.level], tt.want)
-			}
-		})
-	}
 }
 
 func TestSetGetLevel(t *testing.T) {
@@ -277,14 +256,6 @@ func TestFormatFieldValue(t *testing.T) {
 	}
 }
 
-func TestDefaultLevelIsInfo(t *testing.T) {
-	// The package-level default (before any SetLevel call) should be INFO.
-	// Because earlier tests may have changed it, we just verify the constant is wired correctly.
-	if logLevelNames[INFO] != "INFO" {
-		t.Errorf("INFO constant mapped to %q, want \"INFO\"", logLevelNames[INFO])
-	}
-}
-
 func TestParseLevelValid(t *testing.T) {
 	tests := []struct {
 		input string
@@ -396,11 +367,17 @@ func TestRedirectConsoleWritesToGivenWriter(t *testing.T) {
 	SetLevel(INFO)
 
 	var buf bytes.Buffer
-	EnableConsole()
+	mu.Lock()
+	writers[0] = consoleWriter
+	logger = logger.Output(io.MultiWriter(writers...))
+	mu.Unlock()
 	RedirectConsole(&buf)
 	defer func() {
 		consoleWriter.Out = os.Stdout
-		EnableConsole()
+		mu.Lock()
+		writers[0] = consoleWriter
+		logger = logger.Output(io.MultiWriter(writers...))
+		mu.Unlock()
 	}()
 
 	Info("redirected line")

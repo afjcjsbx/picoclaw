@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -110,62 +112,62 @@ func (t *TodoTool) Parameters() map[string]any {
 	}
 }
 
-func (t *TodoTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *TodoTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	if err := ctx.Err(); err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
-	key := todoSession{ToolAgentID(ctx), ToolSessionKey(ctx)}
+	key := todoSession{toolshared.ToolAgentID(ctx), toolshared.ToolSessionKey(ctx)}
 	if key.agent == "" || key.session == "" {
-		return ErrorResult("todo requires an agent and session context")
+		return toolshared.ErrorResult("todo requires an agent and session context")
 	}
 	action, _ := args["action"].(string)
 	if action != "read" && action != "write" {
-		return ErrorResult("action must be read or write")
+		return toolshared.ErrorResult("action must be read or write")
 	}
 	for name := range args {
 		if name != "action" && name != "todos" {
-			return ErrorResult("unknown argument: " + name)
+			return toolshared.ErrorResult("unknown argument: " + name)
 		}
 	}
 	var todos []TodoItem
 	if action == "read" {
 		if _, exists := args["todos"]; exists {
-			return ErrorResult("todos is only accepted for write")
+			return toolshared.ErrorResult("todos is only accepted for write")
 		}
 	} else {
 		raw, err := json.Marshal(args["todos"])
 		if err != nil || len(raw) == 0 || raw[0] != '[' {
-			return ErrorResult("write requires a todos array; use [] to clear")
+			return toolshared.ErrorResult("write requires a todos array; use [] to clear")
 		}
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
 		// Decode each item with defaults, while rejecting explicit null fields.
 		var items []map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &items); err != nil {
-			return ErrorResult("todos must contain objects")
+			return toolshared.ErrorResult("todos must contain objects")
 		}
 		if len(items) > maxTodos {
-			return ErrorResult(fmt.Sprintf("cannot store more than %d todos", maxTodos))
+			return toolshared.ErrorResult(fmt.Sprintf("cannot store more than %d todos", maxTodos))
 		}
 		if err := decoder.Decode(&todos); err != nil {
-			return ErrorResult("invalid todos: " + err.Error())
+			return toolshared.ErrorResult("invalid todos: " + err.Error())
 		}
 		ids := make(map[string]bool, len(todos))
 		for i := range todos {
 			item := &todos[i]
 			for _, value := range items[i] {
 				if string(value) == "null" {
-					return ErrorResult("todo fields must not be null")
+					return toolshared.ErrorResult("todo fields must not be null")
 				}
 			}
 			if strings.TrimSpace(item.ID) == "" || len(item.ID) > 128 {
-				return ErrorResult("todo id must contain 1-128 bytes of nonblank text")
+				return toolshared.ErrorResult("todo id must contain 1-128 bytes of nonblank text")
 			}
 			if strings.TrimSpace(item.Content) == "" || len(item.Content) > 1024 {
-				return ErrorResult("todo content must contain 1-1024 bytes of nonblank text")
+				return toolshared.ErrorResult("todo content must contain 1-1024 bytes of nonblank text")
 			}
 			if ids[item.ID] {
-				return ErrorResult("todo IDs must be unique")
+				return toolshared.ErrorResult("todo IDs must be unique")
 			}
 			ids[item.ID] = true
 			if _, exists := items[i]["status"]; !exists {
@@ -177,12 +179,12 @@ func (t *TodoTool) Execute(ctx context.Context, args map[string]any) *ToolResult
 			switch item.Status {
 			case "pending", "in_progress", "completed", "canceled":
 			default:
-				return ErrorResult("invalid todo status")
+				return toolshared.ErrorResult("invalid todo status")
 			}
 			switch item.Priority {
 			case "low", "medium", "high":
 			default:
-				return ErrorResult("invalid todo priority")
+				return toolshared.ErrorResult("invalid todo priority")
 			}
 		}
 		inProgress := 0
@@ -192,13 +194,15 @@ func (t *TodoTool) Execute(ctx context.Context, args map[string]any) *ToolResult
 			}
 		}
 		if inProgress > 1 {
-			return ErrorResult("at most one todo may be in_progress; set the others to pending or completed and retry")
+			return toolshared.ErrorResult(
+				"at most one todo may be in_progress; set the others to pending or completed and retry",
+			)
 		}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	verb := "Retrieved"
 	if action == "write" {
@@ -206,7 +210,9 @@ func (t *TodoTool) Execute(ctx context.Context, args map[string]any) *ToolResult
 			delete(t.lists, key)
 		} else {
 			if _, exists := t.lists[key]; !exists && len(t.lists) >= maxTodoSessions {
-				return ErrorResult("todo session capacity reached; clear an obsolete plan before creating another")
+				return toolshared.ErrorResult(
+					"todo session capacity reached; clear an obsolete plan before creating another",
+				)
 			}
 			t.lists[key] = todos
 		}
@@ -221,5 +227,5 @@ func (t *TodoTool) Execute(ctx context.Context, args map[string]any) *ToolResult
 		TotalCount int        `json:"total_count"`
 		Message    string     `json:"message"`
 	}{todos, len(todos), fmt.Sprintf("%s %d todos", verb, len(todos))})
-	return SilentResult(string(data))
+	return toolshared.SilentResult(string(data))
 }

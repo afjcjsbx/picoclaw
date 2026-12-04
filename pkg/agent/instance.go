@@ -43,21 +43,31 @@ type AgentInstance struct {
 	ThinkingLevel           ThinkingLevel
 	ThinkingLevelConfigured bool
 	ContextWindow           int
-	SummarizeTokenPercent   int
-	LoopDetection           config.LoopDetectionConfig
-	Provider                providers.LLMProvider
-	Sessions                session.SessionStore
-	ContextBuilder          *ContextBuilder
-	Tools                   *tools.ToolRegistry
-	Definition              AgentContextDefinition
-	Subagents               *config.SubagentsConfig
-	SkillsFilter            []string
-	MCPServerAllowlist      map[string]struct{}
-	Candidates              []providers.FallbackCandidate
-	ImageCandidates         []providers.FallbackCandidate
+	ContextWindowKnown      bool
+	// MaxInlineResultRunes is the effective per-tool-result inline budget for
+	// this agent's context window. ToolTurnBudgetRunes is the aggregate budget
+	// for all tool results in one turn.
+	MaxInlineResultRunes  int
+	ToolTurnBudgetRunes   int
+	SummarizeTokenPercent int
+	LoopDetection         config.LoopDetectionConfig
+	Provider              providers.LLMProvider
+	Sessions              session.SessionStore
+	ContextBuilder        *ContextBuilder
+	Tools                 *tools.ToolRegistry
+	Definition            AgentContextDefinition
+	Subagents             *config.SubagentsConfig
+	SkillsFilter          []string
+	MCPServerAllowlist    map[string]struct{}
+	Candidates            []providers.FallbackCandidate
+	ImageCandidates       []providers.FallbackCandidate
 	// CompactionCandidates is the resolved auxiliary.compaction model; empty
 	// means summarization runs on the agent's own model.
 	CompactionCandidates []providers.FallbackCandidate
+
+	// Protection configures the legacy context manager's head/tail policy. It
+	// is resolved from agents.defaults at construction time.
+	Protection ContextProtection
 
 	// Router is non-nil when model routing is configured and the light model
 	// was successfully resolved. It scores each incoming message and decides
@@ -120,6 +130,22 @@ func NewAgentInstance(
 	model := resolveAgentModel(agentCfg, defaults, definition)
 	fallbacks := resolveAgentFallbacks(agentCfg, defaults)
 
+	// The primary model's entry may override max_tokens, temperature and
+	// context_window; anything it leaves unset falls back to agents.defaults.
+	// Resolve it before the tools so read_file and exec can size their pages to
+	// the same model-aware tool-result budget.
+	var primaryCfg *config.ModelConfig
+	if mc, err := cfg.GetModelConfig(model); err == nil {
+		primaryCfg = mc
+	}
+	maxTokens := resolveMaxTokens(defaults, primaryCfg)
+	contextWindow := resolveContextWindow(defaults, primaryCfg, maxTokens)
+	temperature := resolveTemperature(defaults, primaryCfg)
+	contextWindowKnown := resolveContextWindowKnown(defaults, primaryCfg)
+	maxInlineResultRunes, toolTurnBudgetRunes := toolshared.ResultBudgets(
+		contextWindow, contextWindowKnown,
+	)
+
 	restrict := defaults.RestrictToWorkspace
 	readRestrict := restrict && !defaults.AllowReadOutsideWorkspace
 
@@ -132,7 +158,7 @@ func NewAgentInstance(
 	toolsRegistry := tools.NewToolRegistry()
 	toolsRegistry.SetAllowlist(agentToolAllowlist)
 	toolsRegistry.SetWorkspace(workspace)
-	toolsRegistry.SetMaxInlineResultRunes(cfg.Tools.GetMaxInlineResultChars())
+	toolsRegistry.SetMaxInlineResultRunes(maxInlineResultRunes)
 
 	if cfg.Tools.IsToolEnabled("todo") {
 		toolsRegistry.Register(tools.NewTodoTool())
@@ -147,19 +173,21 @@ func NewAgentInstance(
 				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
 				allowReadPaths,
 			)
-			readTool.SetMaxInlineResultChars(cfg.Tools.GetMaxInlineResultChars())
+			readTool.SetMaxInlineResultChars(maxInlineResultRunes)
 			toolsRegistry.Register(readTool)
 		case config.ReadFileModeBytes:
-			toolsRegistry.Register(fstools.NewReadFileTool(
+			readTool := fstools.NewReadFileTool(
 				workspace, readRestrict, maxReadFileSize, allowReadPaths,
-			))
+			)
+			readTool.SetMaxInlineResultChars(maxInlineResultRunes)
+			toolsRegistry.Register(readTool)
 		default:
 			readTool := fstools.NewReadFileAutoTool(
 				workspace, readRestrict, maxReadFileSize,
 				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
 				allowReadPaths,
 			)
-			readTool.SetMaxInlineResultChars(cfg.Tools.GetMaxInlineResultChars())
+			readTool.SetMaxInlineResultChars(maxInlineResultRunes)
 			toolsRegistry.Register(readTool)
 		}
 	}
@@ -212,6 +240,7 @@ func NewAgentInstance(
 			logger.ErrorCF("agent", "Failed to initialize exec tool; continuing without exec",
 				map[string]any{"error": err.Error()})
 		} else {
+			execTool.SetMaxInlineResultChars(maxInlineResultRunes)
 			toolsRegistry.Register(execTool)
 		}
 	}
@@ -268,16 +297,6 @@ func NewAgentInstance(
 	budgetWarnAt := budgetWarnIteration(maxIter, defaults.MaxToolBudgetWarningRatio)
 	runBudget, runBudgetWarnAfter := runBudgetDurations(defaults.RunBudgetSeconds, defaults.RunBudgetWarningThreshold)
 
-	// The primary model's entry may override max_tokens, temperature and
-	// context_window; anything it leaves unset falls back to agents.defaults.
-	var primaryCfg *config.ModelConfig
-	if mc, err := cfg.GetModelConfig(model); err == nil {
-		primaryCfg = mc
-	}
-	maxTokens := resolveMaxTokens(defaults, primaryCfg)
-	contextWindow := resolveContextWindow(defaults, primaryCfg, maxTokens)
-	temperature := resolveTemperature(defaults, primaryCfg)
-
 	var thinkingLevelStr string
 	if primaryCfg != nil {
 		thinkingLevelStr = primaryCfg.ThinkingLevel
@@ -289,6 +308,8 @@ func NewAgentInstance(
 	if summarizeTokenPercent == 0 {
 		summarizeTokenPercent = 75
 	}
+
+	protection := resolveContextProtection(defaults, contextWindow, maxTokens)
 
 	// Resolve fallback candidates
 	candidates := resolveModelCandidates(cfg, defaults.Provider, model, fallbacks)
@@ -401,7 +422,11 @@ func NewAgentInstance(
 		ThinkingLevel:           thinkingLevel,
 		ThinkingLevelConfigured: thinkingLevelConfigured,
 		ContextWindow:           contextWindow,
+		ContextWindowKnown:      contextWindowKnown,
+		MaxInlineResultRunes:    maxInlineResultRunes,
+		ToolTurnBudgetRunes:     toolTurnBudgetRunes,
 		SummarizeTokenPercent:   summarizeTokenPercent,
+		Protection:              protection,
 		LoopDetection:           defaults.LoopDetection.Normalized(),
 		Provider:                provider,
 		Sessions:                sessions,
@@ -418,24 +443,6 @@ func NewAgentInstance(
 		LightCandidates:         lightCandidates,
 		LightProvider:           lightProvider,
 		CandidateProviders:      candidateProviders,
-	}
-}
-
-// populateCandidateProvidersFromNames resolves each model name (alias or
-// "provider/model") and creates a dedicated LLMProvider for it. Raw references
-// reuse endpoint and credential settings from another model of the same provider.
-func populateCandidateProvidersFromNames(
-	cfg *config.Config,
-	workspace string,
-	names []string,
-	out map[string]providers.LLMProvider,
-) {
-	if cfg == nil || len(names) == 0 {
-		return
-	}
-	for _, name := range names {
-		candidates := resolveModelCandidates(cfg, cfg.Agents.Defaults.Provider, name, nil)
-		populateCandidateProvidersFromCandidates(cfg, workspace, candidates, out)
 	}
 }
 

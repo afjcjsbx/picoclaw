@@ -32,13 +32,16 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 		provider = ts.agent.Provider
 	}
 	toolTokens := EstimateToolDefsTokens(toolDefs)
-	threshold := summarizeThresholdTokens(ts.agent)
-	promptTokensNow := func() int {
+	threshold := exec.activeSummarizeThreshold(ts.agent)
+	promptTokensNow := func() (int, bool) {
+		if promptTokens, anchored := p.anchoredPromptTokens(ts, exec, toolTokens); anchored {
+			return promptTokens, true
+		}
 		total := toolTokens
 		for _, m := range exec.messages {
 			total += estimateMessageTokensForProvider(provider, m)
 		}
-		return total
+		return total, false
 	}
 
 	var health CompactionHealthReporter
@@ -60,7 +63,7 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 
 	attempted := false
 	for pass := 0; pass < maxCompactionPasses; pass++ {
-		promptTokens := promptTokensNow()
+		promptTokens, anchored := promptTokensNow()
 		// Assembly may already have evicted old items from the prompt. In that
 		// case promptTokens can be below the threshold while the stored context
 		// is still huge; compacting based only on the prompt would let the
@@ -93,12 +96,14 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 				"session_key":   ts.sessionKey,
 				"prompt_tokens": promptTokens,
 				"threshold":     threshold,
+				"usage_anchor":  anchored,
 				"pass":          pass + 1,
 			})
 		if err := p.ContextManager.Compact(ctx, &CompactRequest{
 			SessionKey:         ts.sessionKey,
 			Reason:             ContextCompressReasonThreshold,
-			Budget:             usableContextTokens(ts.agent),
+			Budget:             exec.activePromptBudget(),
+			Protection:         exec.activeProtection(p.Cfg, ts.agent),
 			ActiveTurnMessages: activeTurnMessageCount(ts, exec),
 		}); err != nil {
 			switch {
@@ -125,6 +130,11 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 			return
 		}
 		attempted = true
+		// The stored history changed: the reported prompt no longer describes
+		// the next prompt, so it must be measured from scratch until the next
+		// call reports real usage.
+		p.invalidateUsageAnchor(ts)
+		forgetSeenReads(ts.agent, ts.sessionKey)
 
 		rebuilt := p.reassembleActiveTurn(ctx, ts, exec, skillContextTriggerThresholdRebuild)
 		if !rebuilt.assembled {
@@ -135,7 +145,7 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 		exec.currentTurnStart = len(exec.messages) - len(rebuilt.protected) - len(exec.loopWarnings)
 	}
 	if attempted {
-		finalTokens := promptTokensNow()
+		finalTokens, _ := promptTokensNow()
 		reportHealth(true, finalTokens < threshold, finalTokens)
 		if finalTokens >= threshold {
 			logger.WarnCF("agent", "Context still above summarize threshold after compaction", map[string]any{
@@ -187,8 +197,8 @@ func (p *Pipeline) reassembleActiveTurn(
 	assembled := true
 	if asmResp, asmErr := p.ContextManager.Assemble(ctx, &AssembleRequest{
 		SessionKey: ts.sessionKey,
-		Budget:     ts.agent.ContextWindow,
-		MaxTokens:  ts.agent.MaxTokens,
+		Budget:     exec.contextWindow,
+		MaxTokens:  exec.maxTokens,
 	}); asmErr == nil && asmResp != nil {
 		exec.history = asmResp.History
 		exec.summary = asmResp.Summary

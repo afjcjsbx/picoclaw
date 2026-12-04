@@ -19,7 +19,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/common"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -70,30 +70,30 @@ func (t *ImageGenerateTool) Parameters() map[string]any {
 
 func (t *ImageGenerateTool) SetMediaStore(store media.MediaStore) { t.mediaStore = store }
 
-func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	prompt, _ := args["prompt"].(string)
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
-		return tools.ErrorResult("prompt is required")
+		return toolshared.ErrorResult("prompt is required")
 	}
 	if t.config == nil || t.modelName == "" {
-		return tools.ErrorResult(
+		return toolshared.ErrorResult(
 			"configure tools.image_generate.model_name with an image generation model from model_list",
 		)
 	}
 	if t.mediaStore == nil {
-		return tools.ErrorResult("media store not configured")
+		return toolshared.ErrorResult("media store not configured")
 	}
-	channel, chatID := tools.ToolChannel(ctx), tools.ToolChatID(ctx)
+	channel, chatID := toolshared.ToolChannel(ctx), toolshared.ToolChatID(ctx)
 	if channel == "" || chatID == "" {
-		return tools.ErrorResult("no target channel/chat available")
+		return toolshared.ErrorResult("no target channel/chat available")
 	}
 	modelCfg, err := t.config.GetModelConfig(t.modelName)
 	if err != nil {
-		return tools.ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	if modelCfg.APIKey() == "" {
-		return tools.ErrorResult(fmt.Sprintf("model %q has no API key configured", t.modelName))
+		return toolshared.ErrorResult(fmt.Sprintf("model %q has no API key configured", t.modelName))
 	}
 	protocol, modelID := providers.ExtractProtocol(modelCfg)
 	if strings.HasPrefix(strings.ToLower(modelID), protocol+"/") {
@@ -111,7 +111,7 @@ func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *t
 		aspect = "square"
 	}
 	if aspect != "square" && aspect != "landscape" && aspect != "portrait" {
-		return tools.ErrorResult("aspect_ratio must be square, landscape, or portrait")
+		return toolshared.ErrorResult("aspect_ratio must be square, landscape, or portrait")
 	}
 
 	apiKey := modelCfg.APIKey()
@@ -130,7 +130,7 @@ func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *t
 			return t.generateOpenRouterImage(ctx, client, apiBase, apiKey, modelID, prompt, dst)
 		}
 	default:
-		return tools.ErrorResult(fmt.Sprintf(
+		return toolshared.ErrorResult(fmt.Sprintf(
 			"image generation is not implemented for provider %q; select an OpenAI, Gemini, or OpenRouter image model",
 			protocol,
 		))
@@ -140,7 +140,7 @@ func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *t
 	// the decoded bytes are never held in memory alongside the base64 payload.
 	file, err := os.CreateTemp("", "picoclaw-generated-*")
 	if err != nil {
-		return tools.ErrorResult(fmt.Sprintf("failed to create generated image file: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to create generated image file: %v", err))
 	}
 	path := file.Name()
 	removeFile := func() {
@@ -151,21 +151,21 @@ func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *t
 	sink := newImageSink(file, t.maxFileSize)
 	if err = generate(sink); err != nil {
 		removeFile()
-		return tools.ErrorResult(err.Error()).WithError(err)
+		return toolshared.ErrorResult(err.Error()).WithError(err)
 	}
 	contentType, ext, err := validateGeneratedImage(sink.header, sink.n)
 	if err != nil {
 		removeFile()
-		return tools.ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	if closeErr := file.Close(); closeErr != nil {
 		_ = os.Remove(path)
-		return tools.ErrorResult(fmt.Sprintf("failed to close generated image: %v", closeErr))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to close generated image: %v", closeErr))
 	}
 	finalPath := path + ext
 	if renameErr := os.Rename(path, finalPath); renameErr != nil {
 		_ = os.Remove(path)
-		return tools.ErrorResult(fmt.Sprintf("failed to finalize generated image: %v", renameErr))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to finalize generated image: %v", renameErr))
 	}
 	path = finalPath
 
@@ -178,9 +178,9 @@ func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *t
 	}, scope)
 	if err != nil {
 		_ = os.Remove(path)
-		return tools.ErrorResult(fmt.Sprintf("failed to register generated image: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to register generated image: %v", err))
 	}
-	return (&tools.ToolResult{
+	return (&toolshared.ToolResult{
 		ForLLM: "Generated and sent one image.",
 		Media:  []string{ref},
 	}).WithResponseHandled()

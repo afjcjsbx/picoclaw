@@ -164,12 +164,12 @@ func newTestChannelWithConstructor(
 	base.SetRunning(true)
 
 	return &TelegramChannel{
-		BaseChannel: base,
-		bot:         bot,
-		chatIDs:     make(map[string]int64),
-		bc:          &config.Channel{Type: config.ChannelTelegram, Enabled: true},
-		tgCfg:       &config.TelegramSettings{},
-		progress:    channels.NewToolFeedbackAnimator(nil),
+		BaseChannel:         base,
+		ToolFeedbackTracker: channels.NewToolFeedbackTracker(channels.NewToolFeedbackAnimator(nil), nil),
+		bot:                 bot,
+		chatIDs:             make(map[string]int64),
+		bc:                  &config.Channel{Type: config.ChannelTelegram, Enabled: true},
+		tgCfg:               &config.TelegramSettings{},
 	}
 }
 
@@ -664,7 +664,7 @@ func TestSend_NonToolFeedbackDeletesTrackedProgressMessage(t *testing.T) {
 	assert.Equal(t, []string{"1"}, ids)
 	require.Len(t, caller.calls, 1)
 	assert.Contains(t, caller.calls[0].URL, "editMessageText")
-	_, ok := ch.currentToolFeedbackMessage("12345")
+	_, ok := ch.CurrentToolFeedbackMessage("12345")
 	assert.False(t, ok, "tracked tool feedback should be cleared after final reply")
 }
 
@@ -692,10 +692,10 @@ func TestSend_ToolFeedbackTrackingIsTopicScoped(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, ok := ch.currentToolFeedbackMessage("-1001234567890")
+	_, ok := ch.CurrentToolFeedbackMessage("-1001234567890")
 	assert.False(t, ok, "base chat should not track topic-specific tool feedback")
 
-	msgID, ok := ch.currentToolFeedbackMessage("-1001234567890/42")
+	msgID, ok := ch.CurrentToolFeedbackMessage("-1001234567890/42")
 	require.True(t, ok, "topic chat should track tool feedback")
 	assert.Equal(t, "1", msgID)
 }
@@ -739,7 +739,7 @@ func TestSend_TopicReplyDoesNotFinalizeDifferentTopicToolFeedback(t *testing.T) 
 	assert.Contains(t, caller.calls[1].URL, "sendMessage")
 	assert.NotContains(t, caller.calls[1].URL, "editMessageText")
 
-	_, ok := ch.currentToolFeedbackMessage("-1001234567890/42")
+	_, ok := ch.CurrentToolFeedbackMessage("-1001234567890/42")
 	assert.True(t, ok, "tool feedback in the original topic should remain tracked")
 }
 
@@ -757,7 +757,7 @@ func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T
 		"12345",
 		"final reply",
 		func(_ context.Context, chatID, messageID, content string) error {
-			_, ok := ch.currentToolFeedbackMessage(chatID)
+			_, ok := ch.CurrentToolFeedbackMessage(chatID)
 			assert.False(t, ok, "tracked tool feedback should be stopped before edit")
 			assert.Equal(t, "12345", chatID)
 			assert.Equal(t, "1", messageID)

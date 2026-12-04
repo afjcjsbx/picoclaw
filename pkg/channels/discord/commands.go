@@ -11,6 +11,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/identity"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
@@ -23,12 +24,19 @@ const (
 )
 
 func (c *DiscordChannel) commandDefinitions() []commands.Definition {
+	if !c.commandsEnabled() {
+		return nil
+	}
 	if c.commandDefs != nil {
 		if defs := c.commandDefs(); len(defs) > 0 {
 			return defs
 		}
 	}
 	return commands.BuiltinDefinitions()
+}
+
+func (c *DiscordChannel) commandsEnabled() bool {
+	return c.bc == nil || c.bc.CommandsAreEnabled()
 }
 
 // RegisterCommands replaces Discord's global slash command menu with the
@@ -42,10 +50,10 @@ func (c *DiscordChannel) RegisterCommands(ctx context.Context, defs []commands.D
 		return fmt.Errorf("discord session is unavailable")
 	}
 
-	botCommands := discordBotCommands(defs)
-	if len(botCommands) == 0 {
-		return nil
+	if !c.commandsEnabled() {
+		defs = nil
 	}
+	botCommands := discordBotCommands(defs)
 	_, err := c.session.ApplicationCommandBulkOverwrite(
 		appID,
 		"",
@@ -102,7 +110,7 @@ func discordBotCommands(defs []commands.Definition) []*discordgo.ApplicationComm
 		}
 		botCommands = append(botCommands, &discordgo.ApplicationCommand{
 			Name:        name,
-			Description: truncateDiscordCommandDescription(description),
+			Description: textutil.TruncateRunesTotal(description, discordMaxCommandDescriptionRunes),
 			Options: []*discordgo.ApplicationCommandOption{{
 				Type:        discordgo.ApplicationCommandOptionString,
 				Name:        discordCommandArgumentsOption,
@@ -134,14 +142,6 @@ func discordCommandName(name string) (string, bool) {
 	return name, true
 }
 
-func truncateDiscordCommandDescription(description string) string {
-	runes := []rune(description)
-	if len(runes) <= discordMaxCommandDescriptionRunes {
-		return description
-	}
-	return string(runes[:discordMaxCommandDescriptionRunes-3]) + "..."
-}
-
 func discordInteractionContent(data discordgo.ApplicationCommandInteractionData) string {
 	content := "/" + data.Name
 	if option := data.GetOption(discordCommandArgumentsOption); option != nil &&
@@ -156,6 +156,9 @@ func discordInteractionContent(data discordgo.ApplicationCommandInteractionData)
 
 func (c *DiscordChannel) handleInteractionCreate(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	if i == nil || i.Type != discordgo.InteractionApplicationCommand {
+		return
+	}
+	if i.GuildID == "" && c.config != nil && !c.config.DMAllowed() {
 		return
 	}
 	data := i.ApplicationCommandData()

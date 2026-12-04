@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
 )
 
@@ -113,6 +114,39 @@ func TestExecParametersDeclareBooleanFlags(t *testing.T) {
 	}
 }
 
+// TestExecCommandOnlyDefaultsToRun pins the tolerance for models that emit the
+// single-argument shell shape: registry validation must accept command without
+// action, and the call must execute as run.
+func TestExecCommandOnlyDefaultsToRun(t *testing.T) {
+	tool, err := newTestExecTool(t.TempDir(), false)
+	require.NoError(t, err)
+	registry := NewToolRegistry()
+	registry.Register(tool)
+
+	result := registry.ExecuteWithContext(context.Background(), "exec", map[string]any{
+		"command": "echo action-defaulted",
+	}, "cli", "test", nil)
+
+	require.False(t, result.IsError, result.ForLLM)
+	require.Contains(t, result.ForLLM, "action-defaulted")
+}
+
+// TestExecMissingActionWithoutCommandIsRejected keeps session actions explicit:
+// only a call with a command gets the run default.
+func TestExecMissingActionWithoutCommandIsRejected(t *testing.T) {
+	tool, err := newTestExecTool(t.TempDir(), false)
+	require.NoError(t, err)
+	registry := NewToolRegistry()
+	registry.Register(tool)
+
+	result := registry.ExecuteWithContext(
+		context.Background(), "exec", map[string]any{}, "cli", "test", nil,
+	)
+
+	require.True(t, result.IsError)
+	require.Contains(t, result.ForLLM, "action is required when command is not set")
+}
+
 func TestBoolArgAcceptsLegacyStrings(t *testing.T) {
 	require.True(t, boolArg(map[string]any{"flag": true}, "flag"))
 	require.True(t, boolArg(map[string]any{"flag": "true"}, "flag"))
@@ -169,6 +203,63 @@ func TestShellTool_Success(t *testing.T) {
 	// ForLLM should contain full output
 	if !strings.Contains(result.ForLLM, "hello world") {
 		t.Errorf("Expected ForLLM to contain 'hello world', got: %s", result.ForLLM)
+	}
+}
+
+func TestShellTool_StreamsForegroundOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses the POSIX echo/sleep commands")
+	}
+
+	tool, err := newTestExecTool(t.TempDir(), false)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	streamed := make(chan string, 1)
+	ctx = toolshared.WithToolOutputStreamer(ctx, func(snapshot func() string) {
+		go func() {
+			ticker := time.NewTicker(10 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					view := snapshot()
+					if strings.Contains(view, "live-line") {
+						select {
+						case streamed <- view:
+						default:
+						}
+						return
+					}
+				}
+			}
+		}()
+	})
+
+	done := make(chan *toolshared.ToolResult, 1)
+	go func() {
+		done <- tool.Execute(ctx, map[string]any{
+			"action":  "run",
+			"command": "echo live-line && sleep 30",
+		})
+	}()
+
+	select {
+	case view := <-streamed:
+		require.Contains(t, view, "live-line")
+	case <-time.After(5 * time.Second):
+		t.Fatal("no live output snapshot while the command was running")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("exec did not stop after the context was canceled")
 	}
 }
 
@@ -423,7 +514,7 @@ func TestShellTool_TimeoutArg_OverridesConfigured(t *testing.T) {
 		})
 
 		require.False(t, result.IsError, result.ForLLM)
-		var resp ExecResponse
+		var resp toolshared.ExecResponse
 		require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &resp))
 		require.NotEmpty(t, resp.SessionID)
 		require.Contains(t, resp.Note, "foreground cap")
@@ -477,7 +568,7 @@ func TestShellTool_TimeoutAboveForegroundCapPromotes(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 	result := tool.Execute(ctx, map[string]any{
 		"action":  "run",
 		"command": "echo promoted",
@@ -485,7 +576,7 @@ func TestShellTool_TimeoutAboveForegroundCapPromotes(t *testing.T) {
 	})
 	require.False(t, result.IsError, result.ForLLM)
 
-	var started ExecResponse
+	var started toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &started))
 	require.NotEmpty(t, started.SessionID)
 	require.Contains(t, started.Note, "foreground cap")
@@ -545,14 +636,14 @@ func TestShellTool_ConfiguredTimeoutAboveCapPromotes(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 	result := tool.Execute(ctx, map[string]any{
 		"action":  "run",
 		"command": "echo promoted",
 	})
 	require.False(t, result.IsError, result.ForLLM)
 
-	var started ExecResponse
+	var started toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &started))
 	require.NotEmpty(t, started.SessionID)
 	require.Contains(t, started.Note, "foreground cap")
@@ -567,7 +658,7 @@ func TestShellTool_TimeoutArg_Background(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	t.Run("non-zero timeout is rejected", func(t *testing.T) {
 		result := tool.Execute(ctx, map[string]any{
@@ -604,7 +695,7 @@ func TestShellTool_TimeoutArg_Background(t *testing.T) {
 		require.False(t, result.IsError, result.ForLLM)
 		require.Contains(t, result.ForLLM, "sessionId")
 
-		var resp ExecResponse
+		var resp toolshared.ExecResponse
 		require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &resp))
 		tool.Execute(ctx, map[string]any{"action": "kill", "sessionId": resp.SessionID})
 	})
@@ -766,7 +857,7 @@ func TestShellTool_BackgroundMergesStderrWithoutBlocking(t *testing.T) {
 	})
 	require.False(t, runResult.IsError, runResult.ForLLM)
 
-	var started ExecResponse
+	var started toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(runResult.ForLLM), &started))
 	require.NotEmpty(t, started.SessionID)
 
@@ -778,7 +869,7 @@ func TestShellTool_BackgroundMergesStderrWithoutBlocking(t *testing.T) {
 		})
 		require.False(t, pollResult.IsError, pollResult.ForLLM)
 
-		var pollResp ExecResponse
+		var pollResp toolshared.ExecResponse
 		require.NoError(t, json.Unmarshal([]byte(pollResult.ForLLM), &pollResp))
 		if pollResp.Status == "done" {
 			require.NotNil(t, pollResp.ExitCode)
@@ -797,12 +888,23 @@ func TestShellTool_BackgroundMergesStderrWithoutBlocking(t *testing.T) {
 	})
 	require.False(t, readResult.IsError, readResult.ForLLM)
 
-	var readResp ExecResponse
+	var readResp toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(readResult.ForLLM), &readResp))
 	require.Contains(t, readResp.Output, "errline")
 	require.Contains(t, readResp.Output, "done")
 	require.NotNil(t, readResp.ExitCode)
 	require.Equal(t, 0, *readResp.ExitCode)
+}
+
+func TestExecForegroundOutputCharsUsesContextBudget(t *testing.T) {
+	tool := &ExecTool{maxOutputChars: 50_000, maxInlineResultChars: 48_000}
+	if got := tool.foregroundOutputChars(context.Background()); got != 48_000 {
+		t.Fatalf("static foreground cap = %d, want 48000", got)
+	}
+	ctx := toolshared.WithToolResultBudget(context.Background(), 12_000)
+	if got := tool.foregroundOutputChars(ctx); got != 12_000 {
+		t.Fatalf("context foreground cap = %d, want 12000", got)
+	}
 }
 
 // TestShellTool_OutputTruncation verifies foreground output is bounded by the
@@ -865,23 +967,25 @@ func TestShellTool_OutputTruncation(t *testing.T) {
 
 // TestShellTool_TruncatedOutputSpillsFullText verifies that foreground output
 // beyond the configured cap stays recoverable and that the inline view honors
-// the global max_inline_result_chars cap: the artifact keeps the full stream,
+// the model-aware tool-result budget: the artifact keeps the full stream,
 // so the omitted middle remains readable without expanding model context.
 func TestShellTool_TruncatedOutputSpillsFullText(t *testing.T) {
+	const inlineBudget = 512
+
 	cfg := &config.Config{}
 	cfg.Tools.Exec.AllowRemote = true
 	cfg.Tools.Exec.MaxOutputChars = 1000
-	cfg.Tools.MaxInlineResultChars = 512
 
 	tool, err := NewExecToolWithConfig("", false, cfg)
 	if err != nil {
 		t.Fatalf("unable to configure exec tool: %s", err)
 	}
+	tool.SetMaxInlineResultChars(inlineBudget)
 
 	workspace := t.TempDir()
 	reg := NewToolRegistry()
 	reg.SetWorkspace(workspace)
-	reg.SetMaxInlineResultRunes(512)
+	reg.SetMaxInlineResultRunes(inlineBudget)
 	reg.Register(tool)
 
 	full := strings.Repeat("A", 900) + strings.Repeat("M", 20000) + strings.Repeat("Z", 900)
@@ -905,9 +1009,9 @@ func TestShellTool_TruncatedOutputSpillsFullText(t *testing.T) {
 		t.Fatalf("expected the artifact to hold the full output, got %d chars (want %d)", len(got), len(full))
 	}
 	// Inline stays bounded and keeps the real head and tail of the full output.
-	if got := len([]rune(result.ForLLM)); got > cfg.Tools.MaxInlineResultChars+500 {
+	if got := len([]rune(result.ForLLM)); got > inlineBudget+500 {
 		t.Fatalf("inline output has %d runes, want at most %d plus the header and truncation notice",
-			got, cfg.Tools.MaxInlineResultChars)
+			got, inlineBudget)
 	}
 	if !strings.Contains(result.ForLLM, strings.Repeat("A", 100)) {
 		t.Fatal("expected the real output head in the preview")
@@ -926,10 +1030,10 @@ func TestShellTool_HeaderDoesNotTriggerGenericSpill(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Tools.Exec.AllowRemote = true
 	cfg.Tools.Exec.MaxOutputChars = 4096
-	cfg.Tools.MaxInlineResultChars = 1024
 
 	tool, err := NewExecToolWithConfig(workspace, false, cfg)
 	require.NoError(t, err)
+	tool.SetMaxInlineResultChars(1024)
 
 	reg := NewToolRegistry()
 	reg.SetWorkspace(workspace)
@@ -1083,7 +1187,7 @@ func TestShellTool_RemoteChannelBlockedByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewExecToolWithConfig() error: %v", err)
 	}
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{"action": "run", "command": "echo hi"})
 
 	if !result.IsError {
@@ -1104,7 +1208,7 @@ func TestShellTool_InternalChannelAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewExecToolWithConfig() error: %v", err)
 	}
-	ctx := WithToolContext(context.Background(), "cli", "direct")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 	result := tool.Execute(ctx, map[string]any{"action": "run", "command": "echo hi"})
 
 	if result.IsError {
@@ -1144,7 +1248,7 @@ func TestShellTool_AllowRemoteBypassesChannelCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewExecToolWithConfig() error: %v", err)
 	}
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{"action": "run", "command": "echo hi"})
 
 	if result.IsError {
@@ -1618,7 +1722,7 @@ func TestShellTool_CustomAllowPatterns(t *testing.T) {
 		t.Fatalf("unable to configure exec tool: %s", err)
 	}
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	// The custom allow pattern exempts the command substitution from the
 	// default deny set; risk keeps echo and date at low.
@@ -1675,7 +1779,6 @@ func TestShellTool_URLsNotBlocked(t *testing.T) {
 	// The URL path components (e.g., "//github.com") should be recognized as URLs,
 	// not as file system paths.
 	commands := []string{
-		"agent-browser open https://github.com",
 		"curl https://api.example.com/data",
 		"wget http://example.com/file",
 		"browser open https://github.com/user/repo",
@@ -2031,7 +2134,7 @@ func TestShellTool_BackgroundSessionReadableImmediately(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 	runResult := tool.Execute(ctx, map[string]any{
 		"action":     "run",
 		"command":    "sleep 10",
@@ -2063,7 +2166,7 @@ func TestShellTool_List_Empty(t *testing.T) {
 
 	result := tool.Execute(ctx, args)
 	require.False(t, result.IsError)
-	require.Contains(t, result.ForUser, "0 active sessions")
+	require.Contains(t, result.ForUser, "0 tracked sessions")
 }
 
 func TestShellTool_RunBackground_List(t *testing.T) {
@@ -2074,7 +2177,7 @@ func TestShellTool_RunBackground_List(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	runResult := tool.Execute(ctx, map[string]any{
 		"action":     "run",
@@ -2083,7 +2186,7 @@ func TestShellTool_RunBackground_List(t *testing.T) {
 	})
 	require.False(t, runResult.IsError, "run should succeed: %s", runResult.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(runResult.ForLLM), &resp)
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.SessionID)
@@ -2093,7 +2196,7 @@ func TestShellTool_RunBackground_List(t *testing.T) {
 	listResult := tool.Execute(ctx, map[string]any{"action": "list"})
 	require.False(t, listResult.IsError)
 
-	var listResp ExecResponse
+	var listResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(listResult.ForLLM), &listResp)
 	require.NoError(t, err)
 	require.Len(t, listResp.Sessions, 1)
@@ -2114,7 +2217,7 @@ func TestShellTool_Read_Output(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	runResult := tool.Execute(ctx, map[string]any{
 		"action":     "run",
@@ -2123,7 +2226,7 @@ func TestShellTool_Read_Output(t *testing.T) {
 	})
 	require.False(t, runResult.IsError)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(runResult.ForLLM), &resp)
 	require.NoError(t, err)
 
@@ -2135,7 +2238,7 @@ func TestShellTool_Read_Output(t *testing.T) {
 	})
 
 	if !readResult.IsError {
-		var readResp ExecResponse
+		var readResp toolshared.ExecResponse
 		err = json.Unmarshal([]byte(readResult.ForLLM), &readResp)
 		require.NoError(t, err)
 	}
@@ -2149,7 +2252,7 @@ func TestShellTool_Kill(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	runResult := tool.Execute(ctx, map[string]any{
 		"action":     "run",
@@ -2158,7 +2261,7 @@ func TestShellTool_Kill(t *testing.T) {
 	})
 	require.False(t, runResult.IsError)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(runResult.ForLLM), &resp)
 	require.NoError(t, err)
 
@@ -2171,7 +2274,7 @@ func TestShellTool_Kill(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	listResult := tool.Execute(ctx, map[string]any{"action": "list"})
-	var listResp ExecResponse
+	var listResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(listResult.ForLLM), &listResp)
 	require.NoError(t, err)
 	require.Len(t, listResp.Sessions, 1)
@@ -2190,7 +2293,7 @@ func TestShellTool_PTY_AllowedCommands(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	// Test that PTY is allowed for non-interpreter commands
 	result := tool.Execute(ctx, map[string]any{
@@ -2202,7 +2305,7 @@ func TestShellTool_PTY_AllowedCommands(t *testing.T) {
 	require.False(t, result.IsError, "PTY with cat should succeed: %s", result.ForLLM)
 	require.Contains(t, result.ForLLM, "sessionId")
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(result.ForLLM), &resp)
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.SessionID)
@@ -2226,7 +2329,7 @@ func TestShellTool_PTY_WriteRead(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	// Start a PTY session with a command that waits for input
 	// Using 'cat' which will wait for stdin
@@ -2238,7 +2341,7 @@ func TestShellTool_PTY_WriteRead(t *testing.T) {
 	})
 	require.False(t, result.IsError, "PTY run should succeed: %s", result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(result.ForLLM), &resp)
 	require.NoError(t, err)
 
@@ -2261,7 +2364,7 @@ func TestShellTool_PTY_WriteRead(t *testing.T) {
 
 	require.False(t, readResult.IsError, "read should succeed: %s", readResult.ForLLM)
 
-	var readResp ExecResponse
+	var readResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(readResult.ForLLM), &readResp)
 	require.NoError(t, err)
 	// PTY output should contain "hello"
@@ -2286,7 +2389,7 @@ func TestShellTool_PTY_Poll(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	// Start a PTY session with a long-running command
 	result := tool.Execute(ctx, map[string]any{
@@ -2297,7 +2400,7 @@ func TestShellTool_PTY_Poll(t *testing.T) {
 	})
 	require.False(t, result.IsError, "PTY run should succeed: %s", result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(result.ForLLM), &resp)
 	require.NoError(t, err)
 
@@ -2308,7 +2411,7 @@ func TestShellTool_PTY_Poll(t *testing.T) {
 	})
 	require.False(t, pollResult.IsError, "poll should succeed: %s", pollResult.ForLLM)
 
-	var pollResp ExecResponse
+	var pollResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(pollResult.ForLLM), &pollResp)
 	require.NoError(t, err)
 	require.Equal(t, "running", pollResp.Status)
@@ -2340,7 +2443,7 @@ func TestShellTool_PTY_Kill(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	// Start a PTY session with a long-running command
 	result := tool.Execute(ctx, map[string]any{
@@ -2351,7 +2454,7 @@ func TestShellTool_PTY_Kill(t *testing.T) {
 	})
 	require.False(t, result.IsError, "PTY run should succeed: %s", result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(result.ForLLM), &resp)
 	require.NoError(t, err)
 
@@ -2363,7 +2466,7 @@ func TestShellTool_PTY_Kill(t *testing.T) {
 	require.False(t, killResult.IsError, "kill should succeed: %s", killResult.ForLLM)
 
 	// Verify kill response shows done status
-	var killResp ExecResponse
+	var killResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(killResult.ForLLM), &killResp)
 	require.NoError(t, err)
 	require.Equal(t, "done", killResp.Status)
@@ -2374,7 +2477,7 @@ func TestShellTool_PTY_Kill(t *testing.T) {
 		"sessionId": resp.SessionID,
 	})
 	require.False(t, pollResult.IsError, "poll should still find the retained session: %s", pollResult.ForLLM)
-	var pollResp ExecResponse
+	var pollResp toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(pollResult.ForLLM), &pollResp))
 	require.Equal(t, "done", pollResp.Status)
 }
@@ -2387,7 +2490,7 @@ func TestShellTool_Write_Read_NonPTY(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	// Start a background process that reads from stdin and outputs it
 	// Using 'cat' which echoes stdin to stdout
@@ -2399,7 +2502,7 @@ func TestShellTool_Write_Read_NonPTY(t *testing.T) {
 	})
 	require.False(t, result.IsError, "run should succeed: %s", result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(result.ForLLM), &resp)
 	require.NoError(t, err)
 
@@ -2421,7 +2524,7 @@ func TestShellTool_Write_Read_NonPTY(t *testing.T) {
 	})
 	require.False(t, readResult.IsError, "read should succeed: %s", readResult.ForLLM)
 
-	var readResp ExecResponse
+	var readResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(readResult.ForLLM), &readResp)
 	require.NoError(t, err)
 	require.Contains(t, readResp.Output, "hello world")
@@ -2441,7 +2544,7 @@ func TestShellTool_Read_NonPTY_Running(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	// Start a long-running process that produces output over time
 	// Using sh -c with sleep at the end so process doesn't exit immediately
@@ -2453,7 +2556,7 @@ func TestShellTool_Read_NonPTY_Running(t *testing.T) {
 	})
 	require.False(t, result.IsError, "run should succeed: %s", result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(result.ForLLM), &resp)
 	require.NoError(t, err)
 
@@ -2467,7 +2570,7 @@ func TestShellTool_Read_NonPTY_Running(t *testing.T) {
 	})
 	require.False(t, readResult.IsError, "read should succeed: %s", readResult.ForLLM)
 
-	var readResp ExecResponse
+	var readResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(readResult.ForLLM), &readResp)
 	require.NoError(t, err)
 	// Should have at least line1
@@ -2510,7 +2613,7 @@ func TestShellTool_ProcessGroupKill(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	// Start a shell that spawns child processes (non-PTY mode)
 	// The sh -c command creates child sleep processes
@@ -2522,7 +2625,7 @@ func TestShellTool_ProcessGroupKill(t *testing.T) {
 	})
 	require.False(t, result.IsError, "run should succeed: %s", result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(result.ForLLM), &resp)
 	require.NoError(t, err)
 
@@ -2537,7 +2640,7 @@ func TestShellTool_ProcessGroupKill(t *testing.T) {
 	require.False(t, killResult.IsError, "kill should succeed: %s", killResult.ForLLM)
 
 	// Verify kill response shows done status
-	var killResp ExecResponse
+	var killResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(killResult.ForLLM), &killResp)
 	require.NoError(t, err)
 	require.Equal(t, "done", killResp.Status)
@@ -2548,7 +2651,7 @@ func TestShellTool_ProcessGroupKill(t *testing.T) {
 		"sessionId": resp.SessionID,
 	})
 	require.False(t, pollResult.IsError, "poll should still find the retained session: %s", pollResult.ForLLM)
-	var pollResp ExecResponse
+	var pollResp toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(pollResult.ForLLM), &pollResp))
 	require.Equal(t, "done", pollResp.Status)
 }
@@ -2573,7 +2676,7 @@ func TestShellTool_PTY_ProcessGroupKill(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	// Start the test binary with PTY mode
 	// It forks 4 child sleep processes and waits for signals
@@ -2585,7 +2688,7 @@ func TestShellTool_PTY_ProcessGroupKill(t *testing.T) {
 	})
 	require.False(t, result.IsError, "run should succeed: %s", result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(result.ForLLM), &resp)
 	require.NoError(t, err)
 
@@ -2600,7 +2703,7 @@ func TestShellTool_PTY_ProcessGroupKill(t *testing.T) {
 	require.False(t, killResult.IsError, "kill should succeed: %s", killResult.ForLLM)
 
 	// Verify kill response shows done status
-	var killResp ExecResponse
+	var killResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(killResult.ForLLM), &killResp)
 	require.NoError(t, err)
 	require.Equal(t, "done", killResp.Status)
@@ -2611,7 +2714,7 @@ func TestShellTool_PTY_ProcessGroupKill(t *testing.T) {
 		"sessionId": resp.SessionID,
 	})
 	require.False(t, pollResult.IsError, "poll should still find the retained session: %s", pollResult.ForLLM)
-	var pollResp ExecResponse
+	var pollResp toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(pollResult.ForLLM), &pollResp))
 	require.Equal(t, "done", pollResp.Status)
 }
@@ -2628,7 +2731,7 @@ func TestShellTool_PTY_Background_Read(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	// Start a fast command with PTY + background mode
 	runResult := tool.Execute(ctx, map[string]any{
@@ -2639,7 +2742,7 @@ func TestShellTool_PTY_Background_Read(t *testing.T) {
 	})
 	require.False(t, runResult.IsError, "run should succeed: %s", runResult.ForLLM)
 
-	var runResp ExecResponse
+	var runResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(runResult.ForLLM), &runResp)
 	require.NoError(t, err)
 	require.NotEmpty(t, runResp.SessionID)
@@ -2669,7 +2772,7 @@ func TestShellTool_PTY_Background_ReadNoBlock(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	// Start a long-running command with PTY + background mode
 	// This command produces no output, just sleeps
@@ -2681,7 +2784,7 @@ func TestShellTool_PTY_Background_ReadNoBlock(t *testing.T) {
 	})
 	require.False(t, runResult.IsError, "run should succeed: %s", runResult.ForLLM)
 
-	var runResp ExecResponse
+	var runResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(runResult.ForLLM), &runResp)
 	require.NoError(t, err)
 	require.NotEmpty(t, runResp.SessionID)
@@ -2714,7 +2817,7 @@ func TestShellTool_Poll_Status(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	runResult := tool.Execute(ctx, map[string]any{
 		"action":     "run",
@@ -2723,7 +2826,7 @@ func TestShellTool_Poll_Status(t *testing.T) {
 	})
 	require.False(t, runResult.IsError)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(runResult.ForLLM), &resp)
 	require.NoError(t, err)
 
@@ -2733,7 +2836,7 @@ func TestShellTool_Poll_Status(t *testing.T) {
 	})
 	require.False(t, pollResult.IsError)
 
-	var pollResp ExecResponse
+	var pollResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(pollResult.ForLLM), &pollResp)
 	require.NoError(t, err)
 	require.Equal(t, "running", pollResp.Status)
@@ -2783,7 +2886,7 @@ func TestShellTool_Background_ReadAfterExit(t *testing.T) {
 	require.False(t, runResult.IsError, "run should succeed: %s", runResult.ForUser)
 
 	// Parse session ID from response
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(runResult.ForLLM), &resp)
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.SessionID)
@@ -2798,7 +2901,7 @@ func TestShellTool_Background_ReadAfterExit(t *testing.T) {
 		"sessionId": sessionID,
 	})
 	require.False(t, pollResult.IsError, "poll should succeed: %s", pollResult.ForLLM)
-	var pollResp ExecResponse
+	var pollResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(pollResult.ForLLM), &pollResp)
 	require.NoError(t, err)
 	require.Equal(t, "done", pollResp.Status, "process should be done")
@@ -2810,7 +2913,7 @@ func TestShellTool_Background_ReadAfterExit(t *testing.T) {
 	})
 	require.False(t, readResult.IsError, "read should succeed after exit: %s", readResult.ForLLM)
 
-	var readResp ExecResponse
+	var readResp toolshared.ExecResponse
 	err = json.Unmarshal([]byte(readResult.ForLLM), &readResp)
 	require.NoError(t, err)
 
@@ -3073,7 +3176,7 @@ func TestShellTool_PTY_ReaderStopsAfterExit(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	runPTY := func() string {
 		result := tool.Execute(ctx, map[string]any{
@@ -3083,7 +3186,7 @@ func TestShellTool_PTY_ReaderStopsAfterExit(t *testing.T) {
 			"background": "true",
 		})
 		require.False(t, result.IsError, "PTY run should succeed: %s", result.ForLLM)
-		var resp ExecResponse
+		var resp toolshared.ExecResponse
 		require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &resp))
 		return resp.SessionID
 	}
@@ -3119,11 +3222,11 @@ func startBackgroundSession(t *testing.T, command string) (*ExecTool, context.Co
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 	result := tool.Execute(ctx, map[string]any{"action": "run", "command": command, "background": "true"})
 	require.False(t, result.IsError, result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &resp))
 	t.Cleanup(func() {
 		tool.Execute(ctx, map[string]any{"action": "kill", "sessionId": resp.SessionID})
@@ -3131,10 +3234,10 @@ func startBackgroundSession(t *testing.T, command string) (*ExecTool, context.Co
 	return tool, ctx, resp.SessionID
 }
 
-func execResp(t *testing.T, result *ToolResult) ExecResponse {
+func execResp(t *testing.T, result *toolshared.ToolResult) toolshared.ExecResponse {
 	t.Helper()
 	require.False(t, result.IsError, result.ForLLM)
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &resp))
 	return resp
 }
@@ -3200,7 +3303,7 @@ func TestShellTool_Wait_CanceledContext(t *testing.T) {
 
 func TestShellTool_Poll_IdleNoteAfterTwoSilentChecks(t *testing.T) {
 	tool, ctx, id := startBackgroundSession(t, "sleep 30")
-	poll := func() ExecResponse {
+	poll := func() toolshared.ExecResponse {
 		return execResp(t, tool.Execute(ctx, map[string]any{"action": "poll", "sessionId": id}))
 	}
 
@@ -3210,7 +3313,7 @@ func TestShellTool_Poll_IdleNoteAfterTwoSilentChecks(t *testing.T) {
 
 func TestShellTool_Poll_NewOutputResetsIdleCount(t *testing.T) {
 	tool, ctx, id := startBackgroundSession(t, "echo first; sleep 1; echo second; sleep 30")
-	poll := func() ExecResponse {
+	poll := func() toolshared.ExecResponse {
 		return execResp(t, tool.Execute(ctx, map[string]any{"action": "poll", "sessionId": id}))
 	}
 
@@ -3230,19 +3333,19 @@ func TestShellTool_ExecuteAsync_NotifiesOnCompletion(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
-	done := make(chan *ToolResult, 1)
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
+	done := make(chan *toolshared.ToolResult, 1)
 	runResult := tool.ExecuteAsync(ctx, map[string]any{
 		"action":     "run",
 		"command":    "sh -c 'sleep 0.1; echo background-done'",
 		"background": true,
 		"notify":     true,
-	}, func(_ context.Context, result *ToolResult) {
+	}, func(_ context.Context, result *toolshared.ToolResult) {
 		done <- result
 	})
 	require.False(t, runResult.IsError, runResult.ForLLM)
 
-	var started ExecResponse
+	var started toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(runResult.ForLLM), &started))
 	require.Equal(t, notifyEnabledNote, started.Note)
 
@@ -3263,19 +3366,19 @@ func TestShellTool_ExecuteAsync_PromotedRunNotifies(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
-	done := make(chan *ToolResult, 1)
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
+	done := make(chan *toolshared.ToolResult, 1)
 	runResult := tool.ExecuteAsync(ctx, map[string]any{
 		"action":  "run",
 		"command": "sh -c 'sleep 0.1; echo promoted-done'",
 		"timeout": float64(config.MaxExecForegroundTimeoutSeconds + 1),
 		"notify":  true,
-	}, func(_ context.Context, result *ToolResult) {
+	}, func(_ context.Context, result *toolshared.ToolResult) {
 		done <- result
 	})
 	require.False(t, runResult.IsError, runResult.ForLLM)
 
-	var started ExecResponse
+	var started toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(runResult.ForLLM), &started))
 	require.Contains(t, started.Note, "foreground cap")
 	require.Contains(t, started.Note, notifyEnabledNote)
@@ -3297,18 +3400,18 @@ func TestShellTool_AutoNotifyAfterSilentPolls(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
-	done := make(chan *ToolResult, 1)
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
+	done := make(chan *toolshared.ToolResult, 1)
 	runResult := tool.ExecuteAsync(ctx, map[string]any{
 		"action":     "run",
 		"command":    "sh -c 'sleep 1; echo auto-done'",
 		"background": true,
-	}, func(_ context.Context, result *ToolResult) {
+	}, func(_ context.Context, result *toolshared.ToolResult) {
 		done <- result
 	})
 	require.False(t, runResult.IsError, runResult.ForLLM)
 
-	var started ExecResponse
+	var started toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(runResult.ForLLM), &started))
 
 	first := execResp(t, tool.Execute(ctx, map[string]any{"action": "poll", "sessionId": started.SessionID}))
@@ -3347,7 +3450,7 @@ func TestShellTool_NotifyNoteRequiresAsyncCallback(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "run",
 		"command":    "sleep 5",
@@ -3356,7 +3459,7 @@ func TestShellTool_NotifyNoteRequiresAsyncCallback(t *testing.T) {
 	})
 	require.False(t, result.IsError, result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &resp))
 	t.Cleanup(func() {
 		tool.Execute(ctx, map[string]any{"action": "kill", "sessionId": resp.SessionID})
@@ -3473,7 +3576,7 @@ func TestShellTool_CustomDenyCannotBeOverriddenByCustomAllow(t *testing.T) {
 		t.Fatalf("unable to configure exec tool: %s", err)
 	}
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 	result := tool.Execute(ctx, map[string]any{
 		"action":  "run",
 		"command": "git push origin main",

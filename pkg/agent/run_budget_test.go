@@ -10,15 +10,15 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // sleepyBudgetTool outlasts the run-budget warning point of the test below.
 type sleepyBudgetTool struct{ toolLimitTestTool }
 
-func (sleepyBudgetTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (sleepyBudgetTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	time.Sleep(150 * time.Millisecond)
-	return tools.SilentResult("slow result")
+	return toolshared.SilentResult("slow result")
 }
 
 func runBudgetCfg(t *testing.T, seconds int) *config.Config {
@@ -82,7 +82,7 @@ func TestPruneIgnoresRunBudgetNoticeLength(t *testing.T) {
 		{Role: "tool", Content: both},
 		{Role: "tool", Content: rev},
 	}
-	if pruneToolResultsBefore(history, len(history), "") {
+	if pruneToolResultsInRange(history, 0, len(history), "") {
 		t.Fatalf("short results carrying notices were pruned: %+v", history)
 	}
 }

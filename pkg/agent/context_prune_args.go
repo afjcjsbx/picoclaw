@@ -5,12 +5,11 @@ package agent
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -26,25 +25,30 @@ const (
 	archivedArgsKey = "_picoclaw_archived"
 )
 
-// truncateToolCallArguments archives and compacts oversized historical tool-call
-// arguments outside the protected region. The replacement stays valid JSON and
-// points at the archive, so providers can still parse the call and the model can
+// truncateToolCallArgumentsInRange archives oversized arguments on assistant
+// messages in history[start:end]. The replacement stays valid JSON and points
+// at the archive, so providers can still parse the call and the model can
 // recover the exact arguments with read_file.
-func truncateToolCallArguments(history []providers.Message, end int, workspace string) bool {
-	if workspace == "" || end <= 0 {
+func truncateToolCallArgumentsInRange(
+	history []providers.Message,
+	start, end int,
+	workspace string,
+) bool {
+	if workspace == "" {
 		return false
 	}
-	if end > len(history) {
-		end = len(history)
+	start, end = clampHistoryRange(history, start, end)
+	if start >= end {
+		return false
 	}
 	// Never rewrite the assistant row that owns a tool round whose result sits
 	// at the prune boundary: the model may still need to read that round.
-	for end > 0 && end < len(history) && history[end].Role == "tool" {
+	for end > start && end < len(history) && history[end].Role == "tool" {
 		end--
 	}
 
 	changed := false
-	for i := 0; i < end; i++ {
+	for i := start; i < end; i++ {
 		msg := &history[i]
 		if msg.Role != "assistant" || len(msg.ToolCalls) == 0 {
 			continue
@@ -80,11 +84,11 @@ func archiveAndCompactToolArgs(workspace, args string) (string, bool) {
 	if err := json.Unmarshal([]byte(args), &parsed); err != nil || parsed == nil {
 		return "", false
 	}
-	archivePath, err := toolshared.PersistTextArtifact(
-		filepath.Join(workspace, ".artifacts", "evicted"), "tool_args_*.json", args)
-	if err != nil {
-		return "", false
-	}
+	// The archive name is content-addressed: size the pointer with the path
+	// before writing, so an arguments blob that does not shrink never creates (or
+	// deletes) a file that an earlier identical call already points at.
+	dir := filepath.Join(workspace, ".artifacts", "evicted")
+	archivePath, digest := toolshared.ArtifactPathFor(dir, "tool_args_*.json", args)
 
 	compact := compactJSONObject(parsed)
 	compact[archivedArgsKey] = archivePath
@@ -96,10 +100,12 @@ func archiveAndCompactToolArgs(workspace, args string) (string, bool) {
 			"_picoclaw_original_chars": len(args),
 		})
 		if minimalErr != nil || len(minimal) >= len(args) {
-			_ = os.Remove(archivePath)
 			return "", false
 		}
 		encoded = minimal
+	}
+	if _, err := toolshared.PersistTextArtifactDigest(dir, "tool_args_*.json", digest, args); err != nil {
+		return "", false
 	}
 	return string(encoded), true
 }
@@ -115,10 +121,7 @@ func compactJSONObject(value map[string]any) map[string]any {
 func compactJSONItem(value any) any {
 	switch typed := value.(type) {
 	case string:
-		if utf8.RuneCountInString(typed) > maxToolArgValueChars {
-			return toolshared.RunePrefix(typed, maxToolArgValueChars) + "..."
-		}
-		return typed
+		return textutil.TruncateRunes(typed, maxToolArgValueChars)
 	case map[string]any:
 		return compactJSONObject(typed)
 	case []any:

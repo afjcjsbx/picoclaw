@@ -405,20 +405,6 @@ func githubInstallDirNameWithBaseURL(repo, githubBaseURL string) (string, error)
 	return ref.RepoName, nil
 }
 
-func (si *SkillInstaller) InstallFromGitHub(ctx context.Context, repo string) error {
-	skillName, err := githubInstallDirNameWithBaseURL(repo, si.githubBaseURL)
-	if err != nil {
-		return err
-	}
-	skillDirectory := filepath.Join(si.workspace, "skills", skillName)
-
-	if _, statErr := os.Stat(skillDirectory); statErr == nil {
-		return fmt.Errorf("skill '%s' already exists", skillName)
-	}
-	_, err = si.InstallFromGitHubToDir(ctx, repo, "", skillDirectory)
-	return err
-}
-
 func (si *SkillInstaller) InstallFromGitHubToDir(
 	ctx context.Context,
 	repo, version, skillDirectory string,
@@ -591,30 +577,4 @@ func isSkillDirectory(name string) bool {
 		return true
 	}
 	return false
-}
-
-func (si *SkillInstaller) Uninstall(skillName string) error {
-	parts := strings.Split(skillName, "/")
-	var finalSkillName string
-	for i := len(parts) - 1; i >= 0; i-- {
-		if parts[i] != "" {
-			finalSkillName = parts[i]
-			break
-		}
-	}
-	if finalSkillName == "" {
-		finalSkillName = skillName
-	}
-
-	skillDir := filepath.Join(si.workspace, "skills", finalSkillName)
-
-	if _, err := os.Stat(skillDir); os.IsNotExist(err) {
-		return fmt.Errorf("skill '%s' not found (processed as '%s')", skillName, finalSkillName)
-	}
-
-	if err := os.RemoveAll(skillDir); err != nil {
-		return fmt.Errorf("failed to remove skill '%s': %w", finalSkillName, err)
-	}
-
-	return nil
 }

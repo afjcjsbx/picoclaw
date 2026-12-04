@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 func stopCommand() Definition {
@@ -46,7 +48,7 @@ func compactStopTaskName(taskName string) string {
 		return ""
 	}
 	if len(taskName) > 80 {
-		return taskName[:77] + "..."
+		return textutil.TruncateBytes(taskName, 77) + "..."
 	}
 	return taskName
 }

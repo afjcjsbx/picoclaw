@@ -10,6 +10,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestBoundedOutputLiveViewDoesNotFinalizeRuneCount(t *testing.T) {
+	out := newBoundedOutput(4, t.TempDir())
+	euro := []byte("€")
+
+	_, err := out.Write([]byte("abc" + string(euro[:1])))
+	require.NoError(t, err)
+	require.Equal(t, "abc", out.LiveView(), "a pending rune must not be exposed or counted")
+
+	_, err = out.Write(euro[1:])
+	require.NoError(t, err)
+	require.Equal(t, "abc€", out.LiveView())
+
+	view := out.Render()
+	require.False(t, view.Truncated, "polling the live view must not inflate the rune count")
+	require.Equal(t, "abc€", view.Text)
+}
+
 func TestBoundedOutputSpillsFullStream(t *testing.T) {
 	out := newBoundedOutput(20, t.TempDir())
 	data := strings.Repeat("a", 10) + strings.Repeat("b", 100) + strings.Repeat("c", 10)

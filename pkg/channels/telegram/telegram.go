@@ -78,6 +78,7 @@ const (
 
 type TelegramChannel struct {
 	*channels.BaseChannel
+	channels.ToolFeedbackTracker
 	bot       *telego.Bot
 	bh        *th.BotHandler
 	bc        *config.Channel
@@ -86,7 +87,6 @@ type TelegramChannel struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	tgCfg     *config.TelegramSettings
-	progress  *channels.ToolFeedbackAnimator
 
 	registerFunc      func(context.Context, []commands.Definition) error
 	commandDefs       func() []commands.Definition
@@ -206,7 +206,10 @@ func NewTelegramChannel(
 		mediaGroups:     make(map[string]*telegramMediaGroup),
 		mediaGroupDelay: telegramMediaGroupDelay(telegramCfg),
 	}
-	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
+	ch.ToolFeedbackTracker = channels.NewToolFeedbackTracker(
+		channels.NewToolFeedbackAnimator(ch.EditMessage),
+		ch.DeleteMessage,
+	)
 	for _, opt := range channelOpts {
 		if opt != nil {
 			opt(ch)
@@ -223,12 +226,19 @@ func telegramMediaGroupDelay(telegramCfg *config.TelegramSettings) time.Duration
 }
 
 func (c *TelegramChannel) commandDefinitions() []commands.Definition {
+	if !c.commandsEnabled() {
+		return nil
+	}
 	if c.commandDefs != nil {
 		if defs := c.commandDefs(); len(defs) > 0 {
 			return defs
 		}
 	}
 	return commands.BuiltinDefinitions()
+}
+
+func (c *TelegramChannel) commandsEnabled() bool {
+	return c.bc == nil || c.bc.CommandsAreEnabled()
 }
 
 func (c *TelegramChannel) Start(ctx context.Context) error {
@@ -290,8 +300,8 @@ func (c *TelegramChannel) Stop(ctx context.Context) error {
 	if c.cancel != nil {
 		c.cancel()
 	}
-	if c.progress != nil {
-		c.progress.StopAll()
+	if c.Progress != nil {
+		c.Progress.StopAll()
 	}
 	if c.commandRegCancel != nil {
 		c.commandRegCancel()
@@ -316,24 +326,28 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		return nil, nil
 	}
 
-	isToolFeedback := outboundMessageIsToolFeedback(msg)
+	isToolFeedback := bus.OutboundMessageIsToolFeedback(msg)
 	toolFeedbackContent := msg.Content
 	if isToolFeedback {
 		toolFeedbackContent = fitToolFeedbackForTelegram(msg.Content, useMarkdownV2, 4096)
 	}
 
 	// Command usage replies get an inline keyboard built from the command
-	// definitions. Tool feedback is excluded: it is an ephemeral progress
-	// update, not a command result.
-	var commandMarkup *telego.InlineKeyboardMarkup
+	// definitions. Exec approval prompts get Approve/Deny buttons so the user
+	// can answer without retyping the token. Tool feedback is excluded: it is an
+	// ephemeral progress update, not a command result.
+	var actionMarkup *telego.InlineKeyboardMarkup
 	if !isToolFeedback {
-		commandMarkup = telegramCommandMenuMarkup(msg.Content, c.commandDefinitions())
+		actionMarkup = telegramApprovalKeyboardMarkup(msg.Context.Raw)
+		if actionMarkup == nil {
+			actionMarkup = telegramCommandMenuMarkup(msg.Content, c.commandDefinitions())
+		}
 	}
 
 	trackedChatID := telegramToolFeedbackChatKey(msg.ChatID, &msg.Context)
 	terminalToolFeedback := isToolFeedback && channels.OutboundToolFeedbackIsTerminal(msg)
 	if isToolFeedback && !terminalToolFeedback {
-		if msgID, handled, err := c.progress.Update(ctx, trackedChatID, toolFeedbackContent); handled {
+		if msgID, handled, err := c.Progress.Update(ctx, trackedChatID, toolFeedbackContent); handled {
 			if err != nil {
 				return nil, err
 			}
@@ -341,7 +355,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		}
 	}
 	trackedMsgID, hasTrackedMsg := c.currentToolFeedbackMessage(trackedChatID)
-	if !isToolFeedback && commandMarkup == nil {
+	if !isToolFeedback && actionMarkup == nil {
 		if msgIDs, handled := c.finalizeToolFeedbackMessageForChat(ctx, trackedChatID, msg); handled {
 			return msgIDs, nil
 		}
@@ -360,13 +374,13 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		chunk := queue[0]
 		queue = queue[1:]
 
-		// Attach the command keyboard only to the last chunk. If this chunk
+		// Attach the inline keyboard only to the last chunk. If this chunk
 		// gets split further, it is not sent and the final sub-chunk receives
 		// the keyboard instead.
 		chunkIsFinal := len(queue) == 0
 		var chunkMarkup *telego.InlineKeyboardMarkup
 		if chunkIsFinal {
-			chunkMarkup = commandMarkup
+			chunkMarkup = actionMarkup
 		}
 
 		content := parseContent(chunk, useMarkdownV2)
@@ -450,7 +464,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 	if isToolFeedback && !terminalToolFeedback && len(messageIDs) > 0 {
 		c.RecordToolFeedbackMessage(trackedChatID, messageIDs[0], toolFeedbackContent)
 	} else if !isToolFeedback && hasTrackedMsg {
-		c.dismissTrackedToolFeedbackMessage(ctx, trackedChatID, trackedMsgID)
+		c.DismissTracked(ctx, trackedChatID, trackedMsgID)
 	}
 
 	return messageIDs, nil
@@ -539,49 +553,22 @@ func (c *TelegramChannel) sendChunk(
 	return strconv.Itoa(pMsg.MessageID), nil
 }
 
-// maxTypingDuration limits how long the typing indicator can run.
-// Prevents endless typing when the LLM fails/hangs and preSend never invokes cancel.
-// Matches channels.Manager's typingStopTTL (5 min) so behavior is consistent.
-const maxTypingDuration = 5 * time.Minute
-
 // StartTyping implements channels.TypingCapable.
 // It sends ChatAction(typing) immediately and then repeats every 4 seconds
-// (Telegram's typing indicator expires after ~5s) in a background goroutine.
-// The returned stop function is idempotent and cancels the goroutine.
-// The goroutine also exits automatically after maxTypingDuration if cancel is
-// never called (e.g. when the LLM fails or times out without publishing).
+// (Telegram's typing indicator expires after ~5s).
+// The returned stop function is idempotent.
+// The goroutine also exits automatically after 5 minutes if stop is never called.
 func (c *TelegramChannel) StartTyping(ctx context.Context, chatID string) (func(), error) {
 	cid, threadID, err := parseTelegramChatID(chatID)
 	if err != nil {
 		return func() {}, err
 	}
-
-	action := tu.ChatAction(tu.ID(cid), telego.ChatActionTyping)
-	action.MessageThreadID = threadID
-
-	// Send the first typing action immediately
-	_ = c.bot.SendChatAction(ctx, action)
-
-	typingCtx, cancel := context.WithCancel(ctx)
-	// Cap lifetime so the goroutine cannot run indefinitely if cancel is never called
-	maxCtx, maxCancel := context.WithTimeout(typingCtx, maxTypingDuration)
-	go func() {
-		defer maxCancel()
-		ticker := time.NewTicker(4 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-maxCtx.Done():
-				return
-			case <-ticker.C:
-				a := tu.ChatAction(tu.ID(cid), telego.ChatActionTyping)
-				a.MessageThreadID = threadID
-				_ = c.bot.SendChatAction(typingCtx, a)
-			}
-		}
-	}()
-
-	return cancel, nil
+	stop := channels.RunTyping(ctx, 4*time.Second, 5*time.Minute, func(sendCtx context.Context) {
+		a := tu.ChatAction(tu.ID(cid), telego.ChatActionTyping)
+		a.MessageThreadID = threadID
+		_ = c.bot.SendChatAction(sendCtx, a)
+	})
+	return stop, nil
 }
 
 // EditMessage implements channels.MessageEditor.
@@ -711,55 +698,8 @@ func (c *TelegramChannel) ReactToMessage(ctx context.Context, chatID, messageID 
 	return undo, nil
 }
 
-func outboundMessageIsToolFeedback(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_feedback")
-}
-
 func (c *TelegramChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
-	if c.progress == nil {
-		return "", false
-	}
-	return c.progress.Current(chatID)
-}
-
-func (c *TelegramChannel) takeToolFeedbackMessage(chatID string) (string, string, bool) {
-	if c.progress == nil {
-		return "", "", false
-	}
-	return c.progress.Take(chatID)
-}
-
-func (c *TelegramChannel) RecordToolFeedbackMessage(chatID, messageID, content string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Record(chatID, messageID, content)
-}
-
-func (c *TelegramChannel) ClearToolFeedbackMessage(chatID string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Clear(chatID)
-}
-
-func (c *TelegramChannel) DismissToolFeedbackMessage(ctx context.Context, chatID string) {
-	msgID, ok := c.currentToolFeedbackMessage(chatID)
-	if !ok {
-		return
-	}
-	c.dismissTrackedToolFeedbackMessage(ctx, chatID, msgID)
-}
-
-func (c *TelegramChannel) dismissTrackedToolFeedbackMessage(ctx context.Context, chatID, messageID string) {
-	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(messageID) == "" {
-		return
-	}
-	c.ClearToolFeedbackMessage(chatID)
-	_ = c.DeleteMessage(ctx, chatID, messageID)
+	return c.CurrentToolFeedbackMessage(chatID)
 }
 
 func (c *TelegramChannel) finalizeTrackedToolFeedbackMessage(
@@ -768,23 +708,18 @@ func (c *TelegramChannel) finalizeTrackedToolFeedbackMessage(
 	content string,
 	editFn func(context.Context, string, string, string) error,
 ) ([]string, bool) {
-	msgID, baseContent, ok := c.takeToolFeedbackMessage(chatID)
-	if !ok || editFn == nil {
-		return nil, false
+	ids, ok := c.FinalizeTracked(ctx, chatID, content, editFn)
+	if ok {
+		logger.InfoCF("telegram", "Finalized tracked tool feedback into reply", map[string]any{
+			"chat_id":    chatID,
+			"message_id": ids[0],
+		})
 	}
-	if err := editFn(ctx, chatID, msgID, content); err != nil {
-		c.RecordToolFeedbackMessage(chatID, msgID, baseContent)
-		return nil, false
-	}
-	logger.InfoCF("telegram", "Finalized tracked tool feedback into reply", map[string]any{
-		"chat_id":    chatID,
-		"message_id": msgID,
-	})
-	return []string{msgID}, true
+	return ids, ok
 }
 
 func (c *TelegramChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, bool) {
-	if outboundMessageIsToolFeedback(msg) {
+	if bus.OutboundMessageIsToolFeedback(msg) {
 		return nil, false
 	}
 	return c.finalizeToolFeedbackMessageForChat(ctx, telegramToolFeedbackChatKey(msg.ChatID, &msg.Context), msg)
@@ -865,7 +800,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 		if len(groupIDs) > 0 {
 			messageIDs = append(messageIDs, groupIDs...)
 			if hasTrackedMsg {
-				c.dismissTrackedToolFeedbackMessage(ctx, trackedChatID, trackedMsgID)
+				c.DismissTracked(ctx, trackedChatID, trackedMsgID)
 			}
 			return messageIDs, nil
 		}
@@ -972,7 +907,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 	}
 
 	if hasTrackedMsg {
-		c.dismissTrackedToolFeedbackMessage(ctx, trackedChatID, trackedMsgID)
+		c.DismissTracked(ctx, trackedChatID, trackedMsgID)
 	}
 
 	return messageIDs, nil
@@ -1127,10 +1062,21 @@ func telegramClearMediaCaptions(msg bus.OutboundMediaMessage) bus.OutboundMediaM
 }
 
 func (c *TelegramChannel) handleCallbackQuery(ctx context.Context, query telego.CallbackQuery) error {
+	if decision, token, ok := telegramApprovalCallback(query.Data); ok {
+		return c.handleApprovalCallback(ctx, query, decision, token)
+	}
 	if kind, value, ok := telegramSkillCallback(query.Data); ok {
+		if !c.commandAvailable("use") {
+			c.answerCallbackQuery(ctx, query.ID, "Command not available.", true)
+			return nil
+		}
 		return c.handleSkillCallback(ctx, query, kind, value)
 	}
 	if kind, value, ok := telegramModelCallback(query.Data); ok {
+		if !c.commandAvailable("switch") {
+			c.answerCallbackQuery(ctx, query.ID, "Command not available.", true)
+			return nil
+		}
 		return c.handleModelCallback(ctx, query, kind, value)
 	}
 
@@ -1184,6 +1130,64 @@ func (c *TelegramChannel) runCallbackCommand(
 		})
 	}
 	return nil
+}
+
+// handleApprovalCallback answers an inline Approve/Deny tap. The decision is
+// injected as the same "approve <token>"/"deny <token>" text a user would type,
+// so the agent's existing approval path stays the single authority. The agent
+// still checks that the tapping user owns the pending request, which means a
+// visible keyboard in a group cannot approve another user's command.
+func (c *TelegramChannel) handleApprovalCallback(
+	ctx context.Context,
+	query telego.CallbackQuery,
+	decision telegramApprovalDecision,
+	token string,
+) error {
+	if query.Message == nil {
+		c.answerCallbackQuery(ctx, query.ID, "", false)
+		return nil
+	}
+
+	sender := telegramCallbackSender(query.From)
+	if !c.IsAllowedSender(sender) {
+		c.answerCallbackQuery(ctx, query.ID, "You are not allowed to answer this approval.", true)
+		return nil
+	}
+
+	// Acknowledge the tap immediately: the agent's confirmation arrives as a
+	// separate message, and a late answer makes Telegram spin the button.
+	c.answerCallbackQuery(ctx, query.ID, "Approval sent.", false)
+	// Removing the keyboard prevents a second tap from sending a duplicate
+	// decision for the same token.
+	c.clearApprovalKeyboard(ctx, query)
+
+	chatID, inboundCtx := telegramCallbackInboundContext(c.Name(), query)
+	content := string(decision) + " " + token
+	if err := c.HandleInboundContext(ctx, chatID, content, nil, inboundCtx, sender); err != nil {
+		logger.WarnCF("telegram", "Failed to handle approval callback", map[string]any{
+			"decision": string(decision),
+			"error":    err.Error(),
+		})
+	}
+	return nil
+}
+
+// clearApprovalKeyboard removes the inline keyboard after a decision. Telegram
+// treats an empty inline keyboard as a request to remove the markup.
+func (c *TelegramChannel) clearApprovalKeyboard(ctx context.Context, query telego.CallbackQuery) {
+	chat := query.Message.GetChat()
+	_, err := c.bot.EditMessageReplyMarkup(ctx, &telego.EditMessageReplyMarkupParams{
+		ChatID:      tu.ID(chat.ID),
+		MessageID:   query.Message.GetMessageID(),
+		ReplyMarkup: &telego.InlineKeyboardMarkup{InlineKeyboard: [][]telego.InlineKeyboardButton{}},
+	})
+	if err != nil && !strings.Contains(err.Error(), "message is not modified") {
+		logger.DebugCF("telegram", "Failed to clear approval keyboard", map[string]any{
+			"chat_id":    chat.ID,
+			"message_id": query.Message.GetMessageID(),
+			"error":      err.Error(),
+		})
+	}
 }
 
 func (c *TelegramChannel) handleSkillCallback(
@@ -1689,7 +1693,7 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 		inboundCtx.ReplyToMessageID = fmt.Sprintf("%d", message.ReplyToMessage.MessageID)
 	}
 
-	c.HandleMessageWithContext(
+	c.HandleInboundContext(
 		c.ctx,
 		compositeChatID,
 		content,
@@ -2088,8 +2092,13 @@ func (c *TelegramChannel) downloadFileWithInfo(file *telego.File, ext string) st
 	// Use FilePath as filename for better identification. utils.DownloadFile
 	// applies the shared HTTP retry policy (utils.DoRequestWithRetry) internally.
 	filename := file.FilePath + ext
+	var proxyURL string
+	if c.tgCfg != nil {
+		proxyURL = c.tgCfg.Proxy
+	}
 	return utils.DownloadFile(url, filename, utils.DownloadOptions{
 		LoggerPrefix:        "telegram",
+		ProxyURL:            proxyURL,
 		BlockPrivateTargets: c.blockPrivateMediaDownloads(),
 	})
 }
@@ -2477,9 +2486,4 @@ func isPostConnectError(err error) bool {
 		strings.Contains(msg, "unexpected eof") ||
 		strings.Contains(msg, "connection closed by foreign host") ||
 		strings.Contains(msg, "broken pipe")
-}
-
-// VoiceCapabilities returns the voice capabilities of the channel.
-func (c *TelegramChannel) VoiceCapabilities() channels.VoiceCapabilities {
-	return channels.VoiceCapabilities{ASR: true, TTS: true}
 }

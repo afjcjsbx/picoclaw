@@ -5,11 +5,11 @@ import (
 	"errors"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	proto "github.com/sipeed/picoclaw/pkg/a2a"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
@@ -109,7 +109,7 @@ func (r *registry) submit(
 	}
 	t := &task{
 		id: proto.NewID(), contextID: contextID, principal: principal, chatID: chat, messageID: messageID,
-		userText: clip(text, maxUserText), state: proto.StateSubmitted, created: now, updated: now,
+		userText: textutil.TruncateBytes(text, maxUserText), state: proto.StateSubmitted, created: now, updated: now,
 		streaming: streaming, done: make(chan struct{}), subs: map[chan []byte]struct{}{},
 	}
 	r.tasks[t.id] = t
@@ -207,7 +207,7 @@ func (r *registry) appendText(t *task, delta string, newSegment bool) {
 // addText stores and emits a chunk. r.mu held.
 func (r *registry) addText(t *task, delta string, last bool) {
 	if room := maxAgentText - len(t.agentText); room > 0 {
-		t.agentText += clip(delta, room)
+		t.agentText += textutil.TruncateBytes(delta, room)
 	}
 	r.emit(t, proto.StreamResult{ArtifactUpdate: &proto.ArtifactUpdate{
 		TaskID: t.id, ContextID: t.contextID,
@@ -240,7 +240,7 @@ func (r *registry) progress(t *task, note string) {
 	if len(t.subs) == 0 || proto.IsTerminal(t.state) {
 		return
 	}
-	t.reason = clip(note, 200)
+	t.reason = textutil.TruncateBytes(note, 200)
 	r.emit(t, proto.StreamResult{StatusUpdate: &proto.StatusUpdate{
 		TaskID: t.id, ContextID: t.contextID, Status: t.status(),
 	}})
@@ -439,14 +439,6 @@ func (t *task) snap(hist *int, artifacts bool) proto.Task {
 		out.History = out.History[len(out.History)-*hist:]
 	}
 	return out
-}
-
-// clip cuts s to at most n bytes without splitting a rune.
-func clip(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return strings.ToValidUTF8(s[:n], "")
 }
 
 func pageToken(offset int) string { return strconv.Itoa(offset) }

@@ -105,7 +105,7 @@ python3 scripts/bench-agent-tui.py --cmd opencode --runs 3 --keys '\x03'
 
 </details>
 
-> **[Hardware Compatibility List](docs/guides/hardware-compatibility.md)** — Tested boards from $5 RISC-V devices to Raspberry Pi and Android phones. Your board is missing? Submit a PR!
+> **[Hardware Compatibility List](docs/guides/hardware-compatibility.md)** — Tested boards from $5 RISC-V devices to Raspberry Pi. Your board is missing? Submit a PR!
 
 ## Install
 
@@ -362,8 +362,11 @@ Talk to your PicoClaw through 19+ messaging platforms:
 | **OneBot** | Medium (WebSocket URL) | OneBot v11 | [Guide](docs/channels/onebot/README.md) |
 | **MQTT** | Easy (broker + agent_id) | MQTT pub/sub | [Guide](docs/channels/mqtt/README.md) |
 | **MaixCam** | Easy (enable) | TCP socket | [Guide](docs/channels/maixcam/README.md) |
-| **Pico** | Easy (enable) | Native protocol | Built-in |
-| **Pico Client** | Easy (WebSocket URL) | WebSocket | Built-in |
+| **Pico** | Easy (enable) | Native protocol | [Guide](docs/channels/pico/README.md) |
+| **Pico Client** | Easy (WebSocket URL) | WebSocket | [Guide](docs/channels/pico/README.md) |
+| **A2A** | Medium (port config) | A2A 1.0 JSON-RPC | [Guide](docs/channels/a2a/README.md) |
+| **Slack Webhook** | Easy (Incoming Webhook URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#slack_webhook) |
+| **Teams Webhook** | Easy (Power Automate URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#teams_webhook) |
 
 > All webhook-based channels share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Feishu uses WebSocket/SDK mode and does not use the shared HTTP server.
 
@@ -515,7 +518,6 @@ Connect PicoClaw to the Agent Social Network by sending a single message via the
 | `picoclaw cron remove`    | Remove a scheduled job               |
 | `picoclaw skills list`    | List installed skills                |
 | `picoclaw skills install` | Install a skill                      |
-| `picoclaw migrate`        | Migrate data from older versions     |
 | `picoclaw auth login`     | Authenticate with providers          |
 
 ### Chat commands
@@ -541,7 +543,7 @@ Slash commands work in interactive CLI mode and in connected chat channels:
 | `/reload` | Reload the configuration file. |
 | `/<name> [arguments]` | Run a [custom prompt command](docs/guides/custom-commands.md) from the workspace or global `commands/` directory. |
 
-Use `/help <command>` for usage details. Availability depends on the channel; unsupported commands return an explicit error.
+Use `/help <command>` for usage details. To disable all commands on one configured channel, set `channel_list.<name>.commands_enabled` to `false`; it defaults to `true`. Disabled commands are hidden from command menus and return an explicit notice when invoked.
 
 ### Custom prompt commands
 
@@ -568,7 +570,7 @@ Invoke it like any other command:
 | No placeholder | Appends non-empty arguments after a blank line. |
 | `description` frontmatter | Shown in `/help` and the Web UI command palette. |
 
-Workspace commands override global commands with the same name, while built-in commands always win. Custom commands appear in `/help` on every channel; the Web UI, Telegram, and Discord also list compatible names in their command menus. See [Custom Prompt Commands](docs/guides/custom-commands.md) for precedence, examples, and limitations.
+Workspace commands override global commands with the same name, while built-in commands always win. Custom commands appear in `/help` unless disabled on that channel; the Web UI, Telegram, and Discord also list compatible names in their command menus. See [Custom Prompt Commands](docs/guides/custom-commands.md) for precedence, examples, and limitations.
 
 ### Scheduled tasks and reminders
 
@@ -604,6 +606,7 @@ For detailed guides beyond this README:
 | [Tools Configuration](docs/reference/tools_configuration.md) | Tool switches, exec policies, path policies, MCP, skills |
 | [Hardware Compatibility](docs/guides/hardware-compatibility.md) | Tested boards, minimum requirements |
 | [Maintenance Status](docs/project/maintenance-status.md) | Upstream vs fork release dates and migration path |
+| [Migrating from OpenClaw, Hermes, or another agent](docs/migration/from-other-agents.md) | Run a reviewed, guided migration with a coding agent |
 | [Migrating from sipeed/picoclaw](docs/migration/from-sipeed-picoclaw.md) | Back up, install, and verify the fork |
 
 ## Contributing

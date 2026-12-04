@@ -17,6 +17,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/isolation"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // withNote appends one model-facing note to another without leaving a double
@@ -107,7 +108,7 @@ func processExitCode(state *os.ProcessState) int {
 // sessionExitCode returns the process exit status only once the session has
 // finished, so a running session is not reported as a successful exit.
 func sessionExitCode(session *ProcessSession) *int {
-	if session == nil || !session.IsDone() {
+	if session == nil || !session.IsDone() || session.IsInterrupted() {
 		return nil
 	}
 	code := session.GetExitCode()
@@ -143,24 +144,25 @@ func (t *ExecTool) runBackground(
 	ptyEnabled bool,
 	note string,
 	notify bool,
-	cb AsyncCallback,
-) *ToolResult {
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	session := t.newBackgroundSession(ctx, command, ptyEnabled)
+	t.sessionManager.AttachStore(session)
 
 	cmd, err := t.newShellCmd(command, cwd, t.runEnv(0))
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	stdio, err := attachSessionStdio(cmd, session)
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 
 	// Background sessions use the same startup path so isolation stays consistent
 	// with synchronous exec runs.
 	if startErr := isolation.Start(cmd); startErr != nil {
 		stdio.abort(session)
-		return ErrorResult(fmt.Sprintf("failed to start command: %v", startErr))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to start command: %v", startErr))
 	}
 	// The child inherited its own copies of the pipe/PTY write ends. The parent
 	// must release its copy now, otherwise the readers never observe EOF/EIO
@@ -173,34 +175,40 @@ func (t *ExecTool) runBackground(
 
 	note = t.installCompletion(session, note, notify, cb)
 
-	resp := ExecResponse{
-		SessionID: session.ID,
+	return backgroundStartedResult(session.ID, note, fmt.Sprintf("Session %s started", session.ID))
+}
+
+// backgroundStartedResult is the reply to a run that now lives in a session.
+func backgroundStartedResult(sessionID, note, forUser string) *toolshared.ToolResult {
+	resp := toolshared.ExecResponse{
+		SessionID: sessionID,
 		Status:    "running",
 		Note:      note,
 	}
 	data, err := json.Marshal(resp)
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:  string(data),
-		ForUser: fmt.Sprintf("Session %s started", session.ID),
+		ForUser: forUser,
 		IsError: false,
 	}
 }
 
 func (t *ExecTool) newBackgroundSession(ctx context.Context, command string, ptyEnabled bool) *ProcessSession {
 	return &ProcessSession{
-		ID:           generateSessionID(),
-		Command:      command,
-		PTY:          ptyEnabled,
-		Background:   true,
-		StartTime:    time.Now().Unix(),
-		Status:       "running",
-		ownerAgentID: ToolAgentID(ctx),
-		ownerChannel: strings.TrimSpace(ToolChannel(ctx)),
-		ownerChatID:  ToolChatID(ctx),
-		ptyKeyMode:   PtyKeyModeCSI,
+		ID:              generateSessionID(),
+		Command:         command,
+		PTY:             ptyEnabled,
+		Background:      true,
+		StartTime:       time.Now().Unix(),
+		Status:          "running",
+		ownerAgentID:    toolshared.ToolAgentID(ctx),
+		ownerChannel:    strings.TrimSpace(toolshared.ToolChannel(ctx)),
+		ownerChatID:     toolshared.ToolChatID(ctx),
+		ownerSessionKey: strings.TrimSpace(toolshared.ToolSessionKey(ctx)),
+		ptyKeyMode:      PtyKeyModeCSI,
 		// Initialize the output buffer before the session is published to the
 		// manager: readers (session_read/list_sessions) must never observe a
 		// session whose buffer is still nil.
@@ -327,7 +335,7 @@ func (t *ExecTool) installCompletion(
 	session *ProcessSession,
 	note string,
 	notify bool,
-	cb AsyncCallback,
+	cb toolshared.AsyncCallback,
 ) string {
 	const silentHint = "No completion notification is enabled for this background session; " +
 		"use action=wait, poll, read, or kill, or start bounded jobs with notify=true."

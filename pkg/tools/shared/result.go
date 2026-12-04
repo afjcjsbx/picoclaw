@@ -74,6 +74,22 @@ type ToolResult struct {
 	// result itself.
 	FullText string `json:"-"`
 
+	// SelfPaged marks a result the tool already bounded by paging its source
+	// itself (read_file, search_files). The per-result spill and the per-turn
+	// aggregate leave it alone: spilling would write a formatted copy and send
+	// the model to it, where every oversized page spills again. The tool sets it
+	// on its own output, so a result that a hook builds instead does not carry it
+	// and is bounded like any other.
+	SelfPaged bool `json:"-"`
+
+	// FullTextHeadEnd and FullTextTailStart are byte offsets into FullText: the
+	// tool's own preview shows FullText[:FullTextHeadEnd] and
+	// FullText[FullTextTailStart:], and the omitted middle lies between them.
+	// They let the spill tell the model exactly where to resume reading the
+	// artifact. Both zero means the preview does not map onto FullText.
+	FullTextHeadEnd   int `json:"-"`
+	FullTextTailStart int `json:"-"`
+
 	// ForceArtifact asks the large-result spill to persist FullText even when
 	// it fits under the inline budget, because the tool was explicitly asked
 	// for a smaller preview (web_fetch's maxChars). The tool's bounded preview

@@ -53,9 +53,9 @@ Every frame is a JSON envelope:
 | Direction | `type` values |
 | --- | --- |
 | Client → server | `message.send`, `media.send`, `ping` |
-| Server → client | `message.create`, `message.update`, `message.delete`, `media.create`, `typing.start`, `typing.stop`, `session.activity`, `error`, `pong` |
+| Server → client | `message.create`, `message.update`, `message.delete`, `media.create`, `typing.start`, `typing.stop`, `session.compaction`, `context.usage`, `session.activity`, `error`, `pong` |
 
-Payload keys of interest: `content`, `message_id`, `kind` (`thought`, `tool_calls`, `tool_feedback`), `tool_calls`, `model_name`, `usage`, `final`, and the legacy `thought` boolean. `session.activity` events carry the originating `session_id` and an `event` payload equal to the underlying event type (for example, `typing.start` or `message.create`). The activity payload includes `final: true` when the underlying message is the turn's final response; observers use that flag to set unread state only after a completed answer, while non-final message activity and `typing.start` indicate a running turn. Observers never receive message content.
+Payload keys of interest: `content`, `message_id`, `kind` (`thought`, `tool_calls`, `tool_result`, `tool_feedback`), `tool_calls`, `tool_call_id`, `model_name`, `usage`, `final`, and the legacy `thought` boolean. `typing.start` events carry `started_at` (epoch milliseconds) so clients can render an accurate elapsed time. When a client connects while a turn is already running, the server replays the active `typing.start` state with `started_at`; all-session observers receive the equivalent `session.activity` snapshot. `session.compaction` carries `phase: "running"` while the agent is summarizing older context, `phase: "completed"` when a compaction changed the stored context, and `phase: "idle"` when a compaction attempt produced no summary; clients use it to render an in-conversation compaction indicator. `context.usage` is an ephemeral per-session snapshot, sent before each LLM call during a turn, whose `context_usage` payload has the same shape as the one attached to final messages (`used_tokens`, `total_tokens`, `history_tokens`, `compress_at_tokens`, `summarize_at_tokens`, `used_percent`); clients use it to refresh the composer context ring while the turn grows. It is delivered only to the session connection and does not emit `session.activity`. `session.activity` events carry the originating `session_id` and an `event` payload equal to the underlying event type (for example, `typing.start` or `message.create`). The activity payload includes `final: true` when the underlying message is the turn's final response; observers use that flag to set unread state only after a completed answer, while non-final message activity and `typing.start` indicate a running turn. Tool call and tool result card updates are delivered only to their session connection and do not emit `session.activity` events. While a foreground `exec` command is running, the server pushes repeated `tool_result` messages for the same `tool_call_id` (throttled to four per second and deduplicated); clients replace the call's output each time, and the final `tool_result` replaces it with the complete bounded result. Observers never receive message content.
 
 ## Launcher API
 
@@ -69,10 +69,13 @@ The launcher serves the dashboard SPA and a REST API for everything the UI does.
 | Gateway lifecycle | `/api/gateway/status`, `/logs`, `/logs/clear`, `/start`, `/stop`, `/restart` | Manage the `picoclaw gateway` subprocess and its log buffer |
 | Models | `/api/models*` (CRUD, `/default-chain`, `/catalog`, `/{index}/test`, `/test-inline`) | Model list management |
 | Channels | `/api/channels/catalog`, `/api/channels/{name}/config` | Channel configuration catalog |
-| Sessions | `/api/sessions`, `/api/sessions/{id}`, `/api/sessions/{id}/fork` | Chat history |
+| Sessions | `/api/sessions`, `/api/sessions/{id}`, `/api/sessions/{id}/fork`, `GET /api/sessions/search` | Chat history; `/search` returns ranked message snippets matching a text query |
+| Files | `GET /api/files/preview` | Return a text preview of a workspace file; `?path=` required; truncated at 384 KB |
 | Skills | `/api/skills*` | Browse, import, and remove skills |
+| Commands | `GET /api/commands` | Slash command metadata (built-in and custom) for the chat composer slash palette |
 | Tools | `/api/tools`, `/api/tools/{name}/state`, `/api/tools/web-search-config` | Tool availability and settings |
 | Subagents | `/api/agents/subagents`, `/api/agents/subagents/active` | Agent roster, delegation permissions, sub-turn limits, and live subagent tasks |
+| MCP | `GET /api/agents/mcp` | MCP server connection status, tools, and config; reconciled against the live gateway snapshot |
 | OAuth | `/api/oauth/providers`, `/login`, `/flows/{id}`, `/flows/{id}/poll`, `/logout`, `/oauth/callback` | Provider OAuth flows |
 | QR flows | `/api/weixin/flows*`, `/api/wecom/flows*` | WeChat/WeCom QR binding |
 | System | `/api/system/launcher-config`, `/api/system/autostart`, `/api/system/version`, `POST /api/update` | Launcher settings and self-update |

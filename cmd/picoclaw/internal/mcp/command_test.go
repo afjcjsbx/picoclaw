@@ -671,7 +671,7 @@ func TestMCPEditReportsInvalidConfigAfterEditorExit(t *testing.T) {
 	originalEditor := editorCommand
 	defer func() { editorCommand = originalEditor }()
 
-	invalid := `{"tools":{"mcp":{"enabled":true,"servers":{"x":{"enabled":true,"command":"npx","bogus":1}}}}}`
+	invalid := `{"tools":{"mcp":{"enabled":true,"servers":{"x":{"enabled":true,"type":"websocket","command":"npx"}}}}}`
 	editorCommand = func(string, ...string) *exec.Cmd {
 		return exec.Command("sh", "-c", `printf '%s' "$1" > "$2"`, "sh", invalid, configPath)
 	}

@@ -33,9 +33,10 @@ type configuredStreamingCall struct {
 }
 
 type configuredStreamingEventCall struct {
-	chunks   []providers.StreamChunk
-	response *providers.LLMResponse
-	err      error
+	chunks      []providers.StreamChunk
+	chunkDelays []time.Duration
+	response    *providers.LLMResponse
+	err         error
 }
 
 func (p *configuredStreamingProvider) Chat(
@@ -101,7 +102,10 @@ func (p *configuredStreamingProvider) ChatStreamEvents(
 			plan.chunks = append(plan.chunks, providers.StreamChunk{Content: chunk})
 		}
 	}
-	for _, chunk := range plan.chunks {
+	for i, chunk := range plan.chunks {
+		if i < len(plan.chunkDelays) && plan.chunkDelays[i] > 0 {
+			time.Sleep(plan.chunkDelays[i])
+		}
 		onChunk(chunk)
 	}
 	if plan.err != nil {
@@ -357,10 +361,17 @@ func TestConfiguredStreamingEligibilityGates(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := newConfiguredStreamingTestConfig(t, tt.channelStreaming, tt.modelStreaming, tt.fallbacks)
+			cfg := newConfiguredStreamingTestConfig(
+				t,
+				tt.channelStreaming,
+				tt.modelStreaming,
+				tt.fallbacks,
+			)
 			msgBus := bus.NewMessageBus()
 			if tt.streamDelegate {
-				msgBus.SetStreamDelegate(configuredStreamingDelegate{streamer: &recordingStreamer{}})
+				msgBus.SetStreamDelegate(
+					configuredStreamingDelegate{streamer: &recordingStreamer{}},
+				)
 			}
 
 			if tt.streamingProvider {
@@ -368,7 +379,11 @@ func TestConfiguredStreamingEligibilityGates(t *testing.T) {
 				al := NewAgentLoop(cfg, msgBus, provider)
 				runConfiguredStreamingTurn(t, al, tt.channel)
 				if provider.streamCalls != tt.wantStreamCalls {
-					t.Fatalf("ChatStream calls = %d, want %d", provider.streamCalls, tt.wantStreamCalls)
+					t.Fatalf(
+						"ChatStream calls = %d, want %d",
+						provider.streamCalls,
+						tt.wantStreamCalls,
+					)
 				}
 				if provider.chatCalls != tt.wantChatCalls {
 					t.Fatalf("Chat calls = %d, want %d", provider.chatCalls, tt.wantChatCalls)
@@ -404,15 +419,84 @@ func TestConfiguredStreamingPreChunkFailureFallsBackToChat(t *testing.T) {
 		t.Fatalf("response = %q, want chat fallback response", got)
 	}
 	if provider.streamCalls != 1 || provider.chatCalls != 1 {
-		t.Fatalf("calls = stream:%d chat:%d, want stream:1 chat:1", provider.streamCalls, provider.chatCalls)
+		t.Fatalf(
+			"calls = stream:%d chat:%d, want stream:1 chat:1",
+			provider.streamCalls,
+			provider.chatCalls,
+		)
 	}
 	select {
 	case outbound := <-msgBus.OutboundChan():
 		if outbound.Content != "chat after stream failure" {
-			t.Fatalf("fallback outbound content = %q, want chat after stream failure", outbound.Content)
+			t.Fatalf(
+				"fallback outbound content = %q, want chat after stream failure",
+				outbound.Content,
+			)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected fallback outbound after pre-chunk stream failure")
+	}
+}
+
+func TestConfiguredStreamingRecordsTTFTFromFirstNonEmptyToken(t *testing.T) {
+	cfg := newConfiguredStreamingTestConfig(t, true, true, nil)
+	msgBus := bus.NewMessageBus()
+	msgBus.SetStreamDelegate(configuredStreamingDelegate{streamer: &recordingStreamer{}})
+	provider := &configuredStreamingProvider{
+		eventPlan: []configuredStreamingEventCall{{
+			chunks: []providers.StreamChunk{
+				{},
+				{ReasoningContent: "   "},
+				{ReasoningContent: "thinking"},
+				{Content: "answer"},
+			},
+			chunkDelays: []time.Duration{0, 0, 50 * time.Millisecond, 0},
+			response: &providers.LLMResponse{
+				Content:          "answer",
+				ReasoningContent: "thinking",
+				Usage: &providers.UsageInfo{
+					PromptTokens:     10,
+					CompletionTokens: 5,
+					TotalTokens:      15,
+				},
+			},
+		}},
+	}
+	al := NewAgentLoop(cfg, msgBus, provider)
+
+	got, usage := runConfiguredStreamingTurnWithHistory(t, al, "pico")
+	if got != "answer" {
+		t.Fatalf("response = %q, want answer", got)
+	}
+	if usage == nil || usage.AverageTTFTMS < 40 {
+		t.Fatalf("usage = %+v, want TTFT measured from the first non-empty token", usage)
+	}
+}
+
+func TestConfiguredStreamingOmitsTTFTWhenPublisherFailureFallsBackToChat(t *testing.T) {
+	cfg := newConfiguredStreamingTestConfig(t, true, true, nil)
+	msgBus := bus.NewMessageBus()
+	msgBus.SetStreamDelegate(configuredStreamingDelegate{
+		streamer: &failingUpdateStreamer{err: errors.New("publish failed")},
+	})
+	provider := &configuredStreamingProvider{
+		eventPlan: []configuredStreamingEventCall{{
+			chunks:   []providers.StreamChunk{{Content: "visible"}},
+			response: &providers.LLMResponse{Content: "visible"},
+		}},
+		chatResponse: &providers.LLMResponse{
+			Content: "chat fallback",
+			Usage:   &providers.UsageInfo{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+		},
+	}
+	al := NewAgentLoop(cfg, msgBus, provider)
+
+	got, usage := runConfiguredStreamingTurnWithHistory(t, al, "pico")
+	if got != "chat fallback" {
+		t.Fatalf("response = %q, want chat fallback", got)
+	}
+	if usage == nil || usage.AverageTTFTMS != 0 {
+		t.Fatalf("usage = %+v, want no TTFT sample from failed streaming", usage)
 	}
 }
 
@@ -441,10 +525,18 @@ func TestConfiguredStreamingDisabledForInternalTurnWithoutUserVisibleOutput(t *t
 		t.Fatalf("response = %q, want chat response", got)
 	}
 	if provider.streamCalls != 0 || provider.chatCalls != 1 {
-		t.Fatalf("calls = stream:%d chat:%d, want stream:0 chat:1", provider.streamCalls, provider.chatCalls)
+		t.Fatalf(
+			"calls = stream:%d chat:%d, want stream:0 chat:1",
+			provider.streamCalls,
+			provider.chatCalls,
+		)
 	}
 	if len(streamer.updates) != 0 || len(streamer.finalized) != 0 {
-		t.Fatalf("streamer updates=%v finalized=%v, want no streaming output", streamer.updates, streamer.finalized)
+		t.Fatalf(
+			"streamer updates=%v finalized=%v, want no streaming output",
+			streamer.updates,
+			streamer.finalized,
+		)
 	}
 }
 
@@ -542,10 +634,16 @@ func TestConfiguredStreamingSuppressesPicoReasoningWhenThinkingOff(t *testing.T)
 		t.Fatalf("response = %q, want answer", got)
 	}
 	if len(streamer.reasoningUpdates) != 0 {
-		t.Fatalf("reasoning updates = %v, want none when thinking is off", streamer.reasoningUpdates)
+		t.Fatalf(
+			"reasoning updates = %v, want none when thinking is off",
+			streamer.reasoningUpdates,
+		)
 	}
 	if len(streamer.reasoningFinalized) != 0 {
-		t.Fatalf("reasoning finalized = %v, want none when thinking is off", streamer.reasoningFinalized)
+		t.Fatalf(
+			"reasoning finalized = %v, want none when thinking is off",
+			streamer.reasoningFinalized,
+		)
 	}
 	if len(streamer.updates) != 1 || streamer.updates[0] != "answer" {
 		t.Fatalf("content updates = %v, want [answer]", streamer.updates)
@@ -557,7 +655,9 @@ func TestConfiguredStreamingSuppressesPicoReasoningWhenThinkingOff(t *testing.T)
 	}
 }
 
-func TestConfiguredStreamingFinalFlushFailureAfterVisibleOutputReturnsErrorWithoutFallbackOrCancel(t *testing.T) {
+func TestConfiguredStreamingFinalFlushFailureAfterVisibleOutputReturnsErrorWithoutFallbackOrCancel(
+	t *testing.T,
+) {
 	cfg := newConfiguredStreamingTestConfig(t, true, true, nil)
 	streamer := &failingFinalizeStreamer{err: errors.New("final failed")}
 	msgBus := bus.NewMessageBus()
@@ -584,7 +684,10 @@ func TestConfiguredStreamingFinalFlushFailureAfterVisibleOutputReturnsErrorWitho
 	default:
 	}
 	if streamer.canceled != 0 {
-		t.Fatalf("streamer canceled = %d, want 0 for already-visible final flush failure", streamer.canceled)
+		t.Fatalf(
+			"streamer canceled = %d, want 0 for already-visible final flush failure",
+			streamer.canceled,
+		)
 	}
 }
 
@@ -675,7 +778,11 @@ func TestConfiguredStreamingUpdateFailureThenStreamErrorFallsBackToChat(t *testi
 		t.Fatalf("response = %q, want chat fallback", got)
 	}
 	if provider.streamCalls != 1 || provider.chatCalls != 1 {
-		t.Fatalf("calls = stream:%d chat:%d, want stream:1 chat:1", provider.streamCalls, provider.chatCalls)
+		t.Fatalf(
+			"calls = stream:%d chat:%d, want stream:1 chat:1",
+			provider.streamCalls,
+			provider.chatCalls,
+		)
 	}
 	if streamer.canceled != 1 {
 		t.Fatalf("streamer canceled = %d, want 1", streamer.canceled)
@@ -683,7 +790,10 @@ func TestConfiguredStreamingUpdateFailureThenStreamErrorFallsBackToChat(t *testi
 	select {
 	case outbound := <-msgBus.OutboundChan():
 		if outbound.Content != "chat fallback after invisible update" {
-			t.Fatalf("fallback outbound content = %q, want chat fallback after invisible update", outbound.Content)
+			t.Fatalf(
+				"fallback outbound content = %q, want chat fallback after invisible update",
+				outbound.Content,
+			)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected fallback outbound after update failure and stream error")
@@ -710,7 +820,11 @@ func TestConfiguredStreamingUpdateFailureThenStreamSuccessFallsBackToChat(t *tes
 		t.Fatalf("response = %q, want chat fallback", got)
 	}
 	if provider.streamCalls != 1 || provider.chatCalls != 1 {
-		t.Fatalf("calls = stream:%d chat:%d, want stream:1 chat:1", provider.streamCalls, provider.chatCalls)
+		t.Fatalf(
+			"calls = stream:%d chat:%d, want stream:1 chat:1",
+			provider.streamCalls,
+			provider.chatCalls,
+		)
 	}
 	if len(streamer.finalized) != 0 {
 		t.Fatalf("stream finalized = %v, want none", streamer.finalized)
@@ -718,7 +832,10 @@ func TestConfiguredStreamingUpdateFailureThenStreamSuccessFallsBackToChat(t *tes
 	select {
 	case outbound := <-msgBus.OutboundChan():
 		if outbound.Content != "chat fallback after invisible update" {
-			t.Fatalf("fallback outbound content = %q, want chat fallback after invisible update", outbound.Content)
+			t.Fatalf(
+				"fallback outbound content = %q, want chat fallback after invisible update",
+				outbound.Content,
+			)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected fallback outbound after update failure and stream success")
@@ -748,7 +865,11 @@ func TestConfiguredStreamingLaterUpdateFailureThenStreamSuccessReturnsVisibleErr
 		t.Fatal("expected post-visible update failure to return an error")
 	}
 	if provider.streamCalls != 1 || provider.chatCalls != 0 {
-		t.Fatalf("calls = stream:%d chat:%d, want stream:1 chat:0", provider.streamCalls, provider.chatCalls)
+		t.Fatalf(
+			"calls = stream:%d chat:%d, want stream:1 chat:0",
+			provider.streamCalls,
+			provider.chatCalls,
+		)
 	}
 	if streamer.canceled != 0 {
 		t.Fatalf("streamer canceled = %d, want 0", streamer.canceled)
@@ -824,7 +945,11 @@ func TestConfiguredStreamingBeforeLLMModelRewriteReevaluatesModelStreaming(t *te
 				t.Fatalf("Chat calls = %d, want %d", provider.chatCalls, tt.wantChatCalls)
 			}
 			if len(streamer.finalized) != tt.wantFinalizedResponses {
-				t.Fatalf("stream finalized = %v, want %d responses", streamer.finalized, tt.wantFinalizedResponses)
+				t.Fatalf(
+					"stream finalized = %v, want %d responses",
+					streamer.finalized,
+					tt.wantFinalizedResponses,
+				)
 			}
 			if tt.wantChatCalls == 1 && got != "chat response" {
 				t.Fatalf("response = %q, want chat response", got)
@@ -837,7 +962,8 @@ func TestConfiguredStreamingBeforeLLMModelRewriteReevaluatesModelStreaming(t *te
 				(len(provider.streamModels) != 1 || provider.streamModels[0] != wantResolvedModel) {
 				t.Fatalf("stream models = %v, want [%s]", provider.streamModels, wantResolvedModel)
 			}
-			if tt.wantChatCalls == 1 && (len(provider.chatModels) != 1 || provider.chatModels[0] != wantResolvedModel) {
+			if tt.wantChatCalls == 1 &&
+				(len(provider.chatModels) != 1 || provider.chatModels[0] != wantResolvedModel) {
 				t.Fatalf("chat models = %v, want [%s]", provider.chatModels, wantResolvedModel)
 			}
 		})
@@ -866,13 +992,20 @@ func TestConfiguredStreamingPostChunkFailureDoesNotFallBackToChat(t *testing.T) 
 		t.Fatal("expected post-chunk stream failure to return an error")
 	}
 	if provider.streamCalls != 1 || provider.chatCalls != 0 {
-		t.Fatalf("calls = stream:%d chat:%d, want stream:1 chat:0", provider.streamCalls, provider.chatCalls)
+		t.Fatalf(
+			"calls = stream:%d chat:%d, want stream:1 chat:0",
+			provider.streamCalls,
+			provider.chatCalls,
+		)
 	}
 	if len(streamer.updates) != 1 || streamer.updates[0] != "partial" {
 		t.Fatalf("stream updates = %v, want [partial]", streamer.updates)
 	}
 	if streamer.canceled != 0 {
-		t.Fatalf("streamer canceled = %d, want 0 for already-visible stream failure", streamer.canceled)
+		t.Fatalf(
+			"streamer canceled = %d, want 0 for already-visible stream failure",
+			streamer.canceled,
+		)
 	}
 }
 
@@ -899,7 +1032,11 @@ func TestConfiguredStreamingPostChunkEOFDoesNotRetryOrCancelVisibleOutput(t *tes
 		t.Fatal("expected post-chunk EOF to return an error")
 	}
 	if provider.streamCalls != 1 || provider.chatCalls != 0 {
-		t.Fatalf("calls = stream:%d chat:%d, want stream:1 chat:0", provider.streamCalls, provider.chatCalls)
+		t.Fatalf(
+			"calls = stream:%d chat:%d, want stream:1 chat:0",
+			provider.streamCalls,
+			provider.chatCalls,
+		)
 	}
 	if len(streamer.updates) != 1 || streamer.updates[0] != "partial" {
 		t.Fatalf("stream updates = %v, want [partial]", streamer.updates)
@@ -1044,10 +1181,58 @@ func TestConfiguredStreamingToolCallsUseCompleteStreamResponse(t *testing.T) {
 		t.Fatalf("Chat calls = %d, want 0", provider.chatCalls)
 	}
 	if streamer.canceled != 1 {
-		t.Fatalf("streamer canceled = %d, want 1 for non-final tool-call response", streamer.canceled)
+		t.Fatalf(
+			"streamer canceled = %d, want 1 for non-final tool-call response",
+			streamer.canceled,
+		)
 	}
 	if len(streamer.finalized) != 1 || streamer.finalized[0] != "tool call handled" {
 		t.Fatalf("stream finalized = %v, want [tool call handled]", streamer.finalized)
+	}
+}
+
+func TestPicoToolResultsPublishCallIDAndOutput(t *testing.T) {
+	cfg := newConfiguredStreamingTestConfig(t, false, false, nil)
+	msgBus := bus.NewMessageBus()
+	scripted := &feedbackScriptProvider{responses: []*providers.LLMResponse{
+		{
+			ToolCalls: []providers.ToolCall{{
+				ID:        "call-1",
+				Type:      "function",
+				Name:      "tool_limit_test_tool",
+				Arguments: map[string]any{"value": "x"},
+			}},
+		},
+		{Content: "done"},
+	}}
+	al := NewAgentLoop(cfg, msgBus, scripted)
+	al.GetRegistry().GetDefaultAgent().Tools.Register(&toolLimitTestTool{})
+
+	got := runConfiguredStreamingTurn(t, al, "pico")
+	if got != "done" {
+		t.Fatalf("response = %q, want done", got)
+	}
+
+	var sawToolResult bool
+	for {
+		select {
+		case outbound := <-msgBus.OutboundChan():
+			if outbound.Context.Raw[metadataKeyMessageKind] != messageKindToolResult {
+				continue
+			}
+			sawToolResult = true
+			if got := outbound.Context.Raw[metadataKeyToolCallID]; got != "call-1" {
+				t.Fatalf("tool_call_id = %q, want call-1", got)
+			}
+			if outbound.Content != "tool limit test result" {
+				t.Fatalf("tool result content = %q, want tool limit test result", outbound.Content)
+			}
+		default:
+			if !sawToolResult {
+				t.Fatal("no pico tool result published")
+			}
+			return
+		}
 	}
 }
 
@@ -1143,10 +1328,14 @@ func newConfiguredStreamingPicoChannel(t *testing.T, enabled bool) *config.Chann
 
 func configuredStreamingProcessOptions(channel string) processOptions {
 	return processOptions{
-		SessionKey:              "agent:main:" + channel + ":session-1",
-		Channel:                 channel,
-		ChatID:                  "session-1",
-		UserMessage:             "hello",
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:main:" + channel + ":session-1",
+			UserMessage: "hello",
+			InboundContext: &bus.InboundContext{
+				Channel: channel,
+				ChatID:  "session-1",
+			},
+		},
 		DefaultResponse:         defaultResponse,
 		EnableSummary:           false,
 		SendResponse:            false,
@@ -1166,4 +1355,30 @@ func runConfiguredStreamingTurn(t *testing.T, al *AgentLoop, channel string) str
 		t.Fatalf("runAgentLoop() error = %v", err)
 	}
 	return got
+}
+
+func runConfiguredStreamingTurnWithHistory(
+	t *testing.T,
+	al *AgentLoop,
+	channel string,
+) (string, *providers.UsageInfo) {
+	t.Helper()
+	opts := configuredStreamingProcessOptions(channel)
+	opts.NoHistory = false
+	got, err := al.runAgentLoop(context.Background(), al.GetRegistry().GetDefaultAgent(), opts)
+	if err != nil {
+		t.Fatalf("runAgentLoop() error = %v", err)
+	}
+	history, err := al.GetRegistry().GetDefaultAgent().Sessions.GetHistory(
+		context.Background(), opts.Dispatch.SessionKey)
+	if err != nil {
+		t.Fatalf("GetHistory() error = %v", err)
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "assistant" {
+			return got, history[i].Usage
+		}
+	}
+	t.Fatal("persisted history has no assistant message")
+	return "", nil
 }

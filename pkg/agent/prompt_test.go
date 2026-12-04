@@ -7,43 +7,6 @@ import (
 	"testing"
 )
 
-func TestPromptRegistry_RejectsRegisteredSourceWrongPlacement(t *testing.T) {
-	registry := NewPromptRegistry()
-	if err := registry.RegisterSource(PromptSourceDescriptor{
-		ID:      "test:source",
-		Owner:   "test",
-		Allowed: []PromptPlacement{{Layer: PromptLayerCapability, Slot: PromptSlotTooling}},
-	}); err != nil {
-		t.Fatalf("RegisterSource() error = %v", err)
-	}
-
-	err := registry.ValidatePart(PromptPart{
-		ID:      "wrong.placement",
-		Layer:   PromptLayerContext,
-		Slot:    PromptSlotRuntime,
-		Source:  PromptSource{ID: "test:source"},
-		Content: "runtime text",
-	})
-	if err == nil {
-		t.Fatal("ValidatePart() error = nil, want placement error")
-	}
-}
-
-func TestPromptRegistry_AllowsUnregisteredSourceInCompatibilityMode(t *testing.T) {
-	registry := NewPromptRegistry()
-
-	err := registry.ValidatePart(PromptPart{
-		ID:      "unregistered.part",
-		Layer:   PromptLayerCapability,
-		Slot:    PromptSlotMCP,
-		Source:  PromptSource{ID: "mcp:dynamic-server"},
-		Content: "dynamic MCP prompt",
-	})
-	if err != nil {
-		t.Fatalf("ValidatePart() error = %v, want nil for unregistered source", err)
-	}
-}
-
 func TestRenderPromptPartsLegacy_UsesLayerAndSlotOrder(t *testing.T) {
 	parts := []PromptPart{
 		{
@@ -407,12 +370,7 @@ func TestContextBuilder_CustomToolAllowListSuppressesUnallowedToolContributors(t
 }
 
 type testPromptContributor struct {
-	desc PromptSourceDescriptor
 	part PromptPart
-}
-
-func (c testPromptContributor) PromptSource() PromptSourceDescriptor {
-	return c.desc
 }
 
 func (c testPromptContributor) ContributePrompt(_ context.Context, _ PromptBuildRequest) ([]PromptPart, error) {
@@ -425,16 +383,11 @@ func TestContextBuilder_CollectsRegisteredPromptContributors(t *testing.T) {
 
 	sourceID := PromptSourceID("test:contributor")
 	err := cb.RegisterPromptContributor(testPromptContributor{
-		desc: PromptSourceDescriptor{
-			ID:      sourceID,
-			Owner:   "test",
-			Allowed: []PromptPlacement{{Layer: PromptLayerCapability, Slot: PromptSlotMCP}},
-		},
 		part: PromptPart{
 			ID:      "capability.mcp.test",
 			Layer:   PromptLayerCapability,
 			Slot:    PromptSlotMCP,
-			Source:  PromptSource{ID: sourceID, Name: "test"},
+			Source:  PromptSource{ID: sourceID},
 			Content: "registered contributor prompt",
 		},
 	})

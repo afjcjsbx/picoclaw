@@ -11,7 +11,7 @@ import (
 
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
@@ -40,6 +40,7 @@ func (m *legacyContextManager) summarizeActiveTurn(
 	agent *AgentInstance,
 	sessionKey string,
 	ts *turnState,
+	protection *ContextProtection,
 ) bool {
 	ctx, cancel := context.WithTimeout(parent, 120*time.Second)
 	defer cancel()
@@ -67,12 +68,18 @@ func (m *legacyContextManager) summarizeActiveTurn(
 	cut := len(rounds) - keepActiveRounds
 	middle := flattenRounds(rounds[:cut])
 
-	// An LLM call is only worth paying for when it reclaims a real share of the threshold.
+	// An LLM call is only worth paying for when it reclaims a real share of the
+	// threshold of the model that is being relieved, which is not always the
+	// agent's primary one.
+	threshold := summarizeThresholdTokens(agent)
+	if protection != nil && protection.SummarizeThreshold > 0 {
+		threshold = protection.SummarizeThreshold
+	}
 	middleTokens := 0
 	for _, msg := range middle {
 		middleTokens += estimateMessageTokensForProvider(agent.Provider, msg)
 	}
-	if middleTokens < summarizeThresholdTokens(agent)/10 {
+	if middleTokens < threshold/10 {
 		return false
 	}
 
@@ -219,9 +226,6 @@ func (m *legacyContextManager) turnTranscript(msgs []providers.Message) []provid
 // marker. The marker stays terse on purpose: a verbose "TRUNCATED" notice ends up
 // quoted in the summary as if the source itself had been cut.
 func clipTranscript(s string) string {
-	if utf8.RuneCountInString(s) <= maxTranscriptRunes {
-		return s
-	}
-	head := maxTranscriptRunes * 2 / 5
-	return toolshared.RunePrefix(s, head) + " […] " + toolshared.RuneSuffix(s, maxTranscriptRunes-head)
+	clipped, _ := textutil.TruncateHeadTail(s, maxTranscriptRunes, " […] ")
+	return clipped
 }

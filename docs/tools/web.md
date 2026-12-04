@@ -14,10 +14,15 @@ Provider settings and fetch settings live under `tools.web.*`.
 
 | Config              | Type   | Default  | Description                                                                                   |
 |---------------------|--------|----------|-----------------------------------------------------------------------------------------------|
-| `provider`          | string | `auto`   | Search provider to use: `auto`, `brave`, `duckduckgo`, `gemini`, `glm_search`, `baidu_search`, `kagi`, `keenable`, `perplexity`, `searxng`, `sogou`, or `tavily`. Unknown values fall back to `auto` |
-| `prefer_native`     | bool   | `true`   | Prefer the active LLM's built-in web search (for example OpenAI's native search) over the configured search engines. The client-side `web_search` tool is hidden while native search is available, and PicoClaw falls back to it automatically |
+| `provider`          | string | `auto`   | Search provider to use: `auto`, `multi`, `brave`, `duckduckgo`, `gemini`, `glm_search`, `baidu_search`, `kagi`, `keenable`, `perplexity`, `searxng`, `sogou`, or `tavily`. Unknown values fall back to `auto` |
+| `multi_concurrency` | int    | 3       | Maximum number of ready providers queried concurrently when `provider` is `multi` |
+| `prefer_native`     | bool   | `true`  | Prefer the active LLM's built-in web search (for example OpenAI's native search) over the configured search engines. The client-side `web_search` tool is hidden while native search is available, and PicoClaw falls back to it automatically |
 
 With `auto`, PicoClaw picks the first *ready* provider (enabled and fully configured for its type). Order: `perplexity`, `brave`, `kagi`, `searxng`, `tavily`, `gemini`, `keenable`; then `sogou`/`duckduckgo` (choosing between the two based on the query when both are ready); finally `baidu_search` and `glm_search`. Sogou, DuckDuckGo, and Keenable work without a key; SearXNG needs a `base_url`; the other providers need an API key. A ready provider configured explicitly in `provider` wins over the order.
+
+With `provider: "multi"`, PicoClaw randomizes all ready providers and queries up to `multi_concurrency` of them in parallel. If a provider fails or returns no results, the next randomized provider is started. The first non-empty result is returned unchanged and the remaining requests are canceled; results are not aggregated or deduplicated.
+
+Sogou uses its public WAP search page and can occasionally return an anti-bot challenge instead of results. PicoClaw does not solve CAPTCHAs; use another configured provider when that happens.
 
 ## Web Fetcher
 General settings for fetching and processing webpage content.
@@ -28,6 +33,10 @@ General settings for fetching and processing webpage content.
 | `tools.web.fetch_limit_bytes` | int | 10485760 | Maximum size of the webpage payload to fetch, in bytes (default is 10MB).                  |
 | `tools.web.format`  | string | "plaintext"   | Output format of the fetched content. Options: `plaintext` or `markdown` (recommended).       |
 | `tools.web.proxy`   | string | ""            | Optional proxy URL for web tools (`http`, `https`, `socks5`, `socks5h`). For authenticated proxies, prefer the `HTTP_PROXY`/`HTTPS_PROXY` environment variables instead of embedding credentials in config |
+
+### Readable content extraction
+
+For HTML, XHTML, and XML pages, `web_fetch` uses its built-in lightweight parser. In Markdown mode it selects the main content root using semantic landmarks such as `<main>`, `<article>`, and `role="main"`, or a text/link-density score when no landmark exists. It then removes scripts, styles, semantic navigation/banner/footer roles, hidden nodes, accessibility-only skip links, UI buttons, heading permalinks, and link-heavy table-of-contents blocks before conversion. Server-rendered `<noscript>` fallbacks and useful `<aside>` content are preserved, and parsing runs with scripting disabled so those fallbacks remain readable. No external extraction library or subprocess is used. When the Markdown result is empty, `web_fetch` falls back to full-page plaintext extraction. If that also returns nothing, the call fails with an explicit message suggesting a configured browser, because the page is probably rendered by JavaScript or hidden behind a consent/challenge wall. The `extractor` field reports which path was used: `markdown` for the local Markdown parser, or `text` for the plaintext fallback.
 
 ### Pages that need a real browser
 
@@ -52,6 +61,8 @@ A real browser also helps with sites that treat non-browser clients differently,
 |---------------|------|---------|---------------------------|
 | `enabled`     | bool | false   | Enable DuckDuckGo search  |
 | `max_results` | int  | 5       | Maximum number of results |
+
+DuckDuckGo result links are unwrapped from the `uddg` redirect and the `rut` tracking parameter is removed, so the model receives the destination URL rather than a redirect URL with escaped separators.
 
 ## Sogou
 
@@ -259,9 +270,9 @@ Search results are normalized before they are returned: runs of blank lines in p
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `url` | string | yes | URL to fetch |
-| `maxChars` | integer | no | Maximum characters to extract (minimum `1500`). Defaults to `tools.max_inline_result_chars`; a smaller value returns a shorter inline preview while the full page is still saved as an artifact. |
+| `maxChars` | integer | no | Maximum characters to extract (minimum `1500`). Defaults to the effective model-aware tool-result budget; a smaller value returns a shorter inline preview while the full page is still saved as an artifact. |
 
-`maxChars` defaults to the same `tools.max_inline_result_chars` budget used by the spill layer, so pages that fit stay inline. A per-call value may only lower that budget, which is useful when the model needs less context; values below the `1500` minimum are raised to it, unless the configured budget is already lower. The tool's requested preview stays inline as long as it fits the inline budget, and the full pre-truncation page is still saved as an artifact, even when the page is smaller than `max_inline_result_chars`.
+`maxChars` defaults to the effective model-aware budget used by the spill layer, so pages that fit stay inline. A per-call value may only lower that budget, which is useful when the model needs less context; values below the `1500` minimum are raised to it, unless the effective budget is already lower. The tool's requested preview stays inline as long as it fits the inline budget, and the full pre-truncation page is still saved as an artifact, even when the page is smaller than the effective budget.
 
 A truncated preview is never the only copy. When `maxChars` cuts the page, the full pre-truncation text is saved as a workspace artifact and the result is front-loaded with a warning telling the model to read the artifact before answering. The artifact is capped server-side at `2,000,000` characters regardless of the requested preview size. If the page exceeds that cap, the artifact keeps a head+tail window with an `[ARTIFACT TRUNCATED - N chars omitted out of T total]` notice and the warning says the stored copy was truncated and points to a structured endpoint or a narrower source. This makes the benchmark failure mode — answering from a 1,500-character preview while the missing fact sat in the omitted page — explicit and recoverable.
 
@@ -280,11 +291,11 @@ For "latest version" questions, prefer a structured endpoint when the source off
 
 ### Payment-required resources (HTTP 402)
 
-`web_fetch` does not treat `402 Payment Required` as an opaque HTTP failure. When the server returns an [x402](https://x402.org) payment challenge, PicoClaw parses it and exposes the payment details to both the model and the user:
+`web_fetch` does not treat `402 Payment Required` as an opaque HTTP failure. When the server returns an [x402](https://x402.org) payment challenge, PicoClaw detects it and exposes the raw details to both the model and the user:
 
 - x402 v2: base64-encoded JSON in the `PAYMENT-REQUIRED` response header.
-- x402 v1: JSON in the 402 response body, used as a fallback when the header is absent or malformed.
+- x402 v1: JSON in the 402 response body, when the body starts with an `x402Version` field (a UTF-8 BOM and whitespace after the opening brace are tolerated).
 
-The result is a structured JSON object with `url`, `status` (`402`), an optional `payment_required` object, `payment_details_error` when a challenge was present but could not be decoded, a bounded `body` snippet, and a message telling the model not to retry automatically. `payment_required` normalizes v1 and v2 into `x402Version`, `error`, `resource`, and `accepts[]` entries with `scheme`, `network`, `amount`, `asset`, `payTo`, `maxTimeoutSeconds`, `resource`, and `extra`. The amount stays in atomic token units because the challenge does not always advertise the token decimals. The user-facing message lists the price, asset, network, recipient, and scheme for each accepted option.
+The result is a structured JSON object with `url`, `status` (`402`), an optional `payment_required` object holding the raw `header` and/or `body`, a bounded `body` snippet, and a message telling the model not to retry automatically. The detected body is truncated to 2048 bytes for display. PicoClaw does not decode or normalize the challenge: it only signals that payment is required and passes the server-provided text through for the user to act on.
 
 PicoClaw never creates, signs, or sends a payment: it does not add `X-PAYMENT` or `PAYMENT-SIGNATURE` headers. A protected resource remains inaccessible until the payment is handled outside PicoClaw. A malformed or missing challenge still produces a clear "payment required" result instead of a generic request failure.

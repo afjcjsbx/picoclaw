@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -9,12 +10,21 @@ import (
 	"github.com/mymmrac/telego"
 
 	"github.com/sipeed/picoclaw/pkg/commands"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
 	telegramCommandCallbackPrefix = "pc:"
 	telegramCommandButtonsPerRow  = 3
 	telegramMaxCallbackDataBytes  = 64
+
+	telegramApprovalCallbackPrefix = "pa:"
+	telegramApprovalApproveAction  = "a:"
+	telegramApprovalDenyAction     = "d:"
+	// telegramApprovalTokenRunes is the hex length of the agent's exec approval
+	// token. Keeping the token verbatim gives the agent an unambiguous target
+	// even when several approvals are pending.
+	telegramApprovalTokenRunes = 32
 
 	telegramSkillCallbackPrefix = "pu:"
 	telegramSkillPageAction     = "p:"
@@ -50,11 +60,16 @@ var (
 // executor. It returns nil when the text is not a command usage reply or when
 // no sub-command can be invoked without required arguments.
 func telegramCommandMenuMarkup(text string, defs []commands.Definition) *telego.InlineKeyboardMarkup {
-	if markup := telegramModelCommandMenuMarkup(text); markup != nil {
-		return markup
+	registry := commands.NewRegistry(defs)
+	if _, available := registry.Lookup("switch"); available {
+		if markup := telegramModelCommandMenuMarkup(text); markup != nil {
+			return markup
+		}
 	}
-	if markup := telegramUseCommandMenuMarkup(text); markup != nil {
-		return markup
+	if _, available := registry.Lookup("use"); available {
+		if markup := telegramUseCommandMenuMarkup(text); markup != nil {
+			return markup
+		}
 	}
 
 	name, ok := telegramUsageCommandName(text)
@@ -62,7 +77,7 @@ func telegramCommandMenuMarkup(text string, defs []commands.Definition) *telego.
 		return nil
 	}
 
-	def, found := commands.NewRegistry(defs).Lookup(name)
+	def, found := registry.Lookup(name)
 	if !found || len(def.SubCommands) == 0 {
 		return nil
 	}
@@ -91,6 +106,86 @@ func telegramCommandMenuMarkup(text string, defs []commands.Definition) *telego.
 	return &telego.InlineKeyboardMarkup{
 		InlineKeyboard: chunkInlineButtons(buttons, telegramCommandButtonsPerRow),
 	}
+}
+
+// telegramApprovalKeyboardMarkup builds the Approve/Deny inline keyboard for an
+// exec approval prompt. It returns nil unless the outbound message is an
+// approval that carries a well-formed token, so unrelated messages never get
+// buttons. Each button answers the exact pending request instead of asking the
+// user to retype the token on a phone.
+func telegramApprovalKeyboardMarkup(raw map[string]string) *telego.InlineKeyboardMarkup {
+	if len(raw) == 0 {
+		return nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(raw["message_kind"]), "approval") {
+		return nil
+	}
+	token := strings.TrimSpace(raw["approval_token"])
+	if !telegramValidApprovalToken(token) {
+		return nil
+	}
+
+	return &telego.InlineKeyboardMarkup{
+		InlineKeyboard: [][]telego.InlineKeyboardButton{{
+			{
+				Text:         "✅ Approve",
+				CallbackData: telegramApprovalCallbackPrefix + telegramApprovalApproveAction + token,
+			},
+			{
+				Text:         "❌ Deny",
+				CallbackData: telegramApprovalCallbackPrefix + telegramApprovalDenyAction + token,
+			},
+		}},
+	}
+}
+
+// telegramApprovalDecision is the agent-facing verb sent when a button is
+// tapped. The values match the approval replies the agent already accepts.
+type telegramApprovalDecision string
+
+const (
+	telegramApprovalApprove telegramApprovalDecision = "approve"
+	telegramApprovalDeny    telegramApprovalDecision = "deny"
+)
+
+// telegramApprovalCallback parses the data emitted by
+// telegramApprovalKeyboardMarkup. The token shape is validated here so forged
+// callback data cannot reach the agent as an approval reply.
+func telegramApprovalCallback(data string) (
+	telegramApprovalDecision,
+	string,
+	bool,
+) {
+	data = strings.TrimSpace(data)
+	if !strings.HasPrefix(data, telegramApprovalCallbackPrefix) {
+		return "", "", false
+	}
+
+	rest := strings.TrimPrefix(data, telegramApprovalCallbackPrefix)
+	var decision telegramApprovalDecision
+	switch {
+	case strings.HasPrefix(rest, telegramApprovalApproveAction):
+		decision = telegramApprovalApprove
+		rest = strings.TrimPrefix(rest, telegramApprovalApproveAction)
+	case strings.HasPrefix(rest, telegramApprovalDenyAction):
+		decision = telegramApprovalDeny
+		rest = strings.TrimPrefix(rest, telegramApprovalDenyAction)
+	default:
+		return "", "", false
+	}
+
+	if !telegramValidApprovalToken(rest) {
+		return "", "", false
+	}
+	return decision, rest, true
+}
+
+func telegramValidApprovalToken(token string) bool {
+	if len(token) != telegramApprovalTokenRunes {
+		return false
+	}
+	decoded, err := hex.DecodeString(token)
+	return err == nil && len(decoded) == telegramApprovalTokenRunes/2
 }
 
 // telegramUseCommandMenuMarkup builds the paginated skill picker for the /use
@@ -191,7 +286,7 @@ func telegramModelMenuMarkup(models []telegramModelOption, page int) *telego.Inl
 
 	labels := make([]string, len(models))
 	for i, model := range models {
-		labels[i] = fmt.Sprintf("%d. %s", model.Index, telegramTruncateButtonText(model.Name, 40))
+		labels[i] = fmt.Sprintf("%d. %s", model.Index, textutil.TruncateRunesTotal(model.Name, 40))
 	}
 	return telegramPaginatedMenu(
 		labels,
@@ -277,17 +372,6 @@ func telegramPaginatedMenu(
 	return &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
-func telegramTruncateButtonText(text string, maxRunes int) string {
-	runes := []rune(text)
-	if len(runes) <= maxRunes {
-		return text
-	}
-	if maxRunes <= 3 {
-		return string(runes[:maxRunes])
-	}
-	return string(runes[:maxRunes-3]) + "..."
-}
-
 func chunkInlineButtons(
 	buttons []telego.InlineKeyboardButton,
 	perRow int,
@@ -348,6 +432,11 @@ func telegramCallbackCommand(data string) (string, bool) {
 	return commandText, true
 }
 
+func (c *TelegramChannel) commandAvailable(name string) bool {
+	_, found := commands.NewRegistry(c.commandDefinitions()).Lookup(name)
+	return found
+}
+
 // telegramCallbackCommandAllowed validates callback data against the command
 // definitions. Only commands with sub-commands can be invoked from a command
 // menu button, so forged callback data cannot reach unrelated commands. The
@@ -359,13 +448,16 @@ func telegramCallbackCommandAllowed(commandText string, defs []commands.Definiti
 		return false
 	}
 
+	def, found := commands.NewRegistry(defs).Lookup(cmdName)
+	if !found {
+		return false
+	}
+
 	if cmdName == "use" {
 		parts := strings.Fields(strings.TrimSpace(commandText))
 		return len(parts) == 2 && !strings.EqualFold(parts[1], "clear")
 	}
-
-	def, found := commands.NewRegistry(defs).Lookup(cmdName)
-	if !found || len(def.SubCommands) == 0 {
+	if len(def.SubCommands) == 0 {
 		return false
 	}
 

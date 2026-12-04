@@ -4,9 +4,13 @@ package agent
 
 import (
 	"context"
+	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/constants"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/session"
 )
 
 func (al *AgentLoop) processMessageSync(ctx context.Context, msg bus.InboundMessage) {
@@ -19,6 +23,11 @@ func (al *AgentLoop) processMessageSync(ctx context.Context, msg bus.InboundMess
 }
 
 func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.InboundMessage) {
+	if initialMsg.Channel == "system" {
+		al.runSystemTurn(ctx, initialMsg)
+		return
+	}
+
 	// Process the initial message
 	response, err := al.processMessage(ctx, initialMsg)
 	if err != nil {
@@ -84,6 +93,39 @@ func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.Inb
 	}
 }
 
+// runSystemTurn runs the follow-up turn of a background completion. The turn
+// publishes its own reply, so only steering queued behind it is left to
+// answer; it would otherwise wait for the next inbound message.
+func (al *AgentLoop) runSystemTurn(ctx context.Context, msg bus.InboundMessage) {
+	al.processMessageSync(ctx, msg)
+
+	channel, chatID := systemOrigin(msg.ChatID)
+	if constants.IsInternalChannel(channel) {
+		return
+	}
+	target := &continuationTarget{
+		SessionKey: strings.TrimSpace(msg.SessionKey),
+		Channel:    channel,
+		ChatID:     chatID,
+	}
+	continued, err := al.drainQueuedSteeringContinuations(ctx, target)
+	if err != nil {
+		logger.WarnCF("agent", "Failed to continue queued steering",
+			map[string]any{"channel": channel, "chat_id": chatID, "error": err.Error()})
+		return
+	}
+	al.PublishResponseForInbound(ctx, nil, channel, chatID, target.SessionKey, continued)
+}
+
+// enqueueSystemSteering queues a system notice for the turn already running on
+// the session. Failures are logged by the queue.
+func (al *AgentLoop) enqueueSystemSteering(msg bus.InboundMessage, sessionKey, agentID string) {
+	_ = al.enqueueSteeringMessage(sessionKey, agentID, providers.Message{
+		Role:    "user",
+		Content: systemMessageText(msg),
+	})
+}
+
 func (al *AgentLoop) drainQueuedSteeringContinuations(
 	ctx context.Context,
 	target *continuationTarget,
@@ -121,6 +163,12 @@ func (al *AgentLoop) drainQueuedSteeringContinuations(
 
 func (al *AgentLoop) resolveSteeringTarget(msg bus.InboundMessage) (string, string, bool) {
 	if msg.Channel == "system" {
+		// A notice tied to a conversation (a finished background command)
+		// joins that session like a user message. Producers without one
+		// (heartbeat, cron) run inline.
+		if key := strings.TrimSpace(msg.SessionKey); session.IsExplicitSessionKey(key) {
+			return key, msg.AgentID, true
+		}
 		return "", "", false
 	}
 

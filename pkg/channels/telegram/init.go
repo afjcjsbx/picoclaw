@@ -8,29 +8,15 @@ import (
 )
 
 func init() {
-	channels.RegisterFactory(
+	channels.RegisterSafeFactoryFull(
 		config.ChannelTelegram,
-		func(channelName, channelType string, cfg *config.Config, b *bus.MessageBus) (channels.Channel, error) {
-			bc := cfg.Channels[channelName]
-			decoded, err := bc.GetDecoded()
-			if err != nil {
-				return nil, err
-			}
-			c, ok := decoded.(*config.TelegramSettings)
-			if !ok {
-				return nil, channels.ErrSendFailed
-			}
-			return NewTelegramChannel(
-				bc,
-				c,
-				b,
-				WithCommandDefinitionsProvider(func() []commands.Definition {
-					return commands.MergeCustomCommandDefinitions(
-						commands.BuiltinDefinitions(),
-						commands.LoadCustomCommands(cfg.WorkspacePath()),
-					)
-				}),
-			)
+		func(cfg *config.Config, bc *config.Channel, c *config.TelegramSettings, b *bus.MessageBus) (*TelegramChannel, error) {
+			return NewTelegramChannel(bc, c, b, WithCommandDefinitionsProvider(func() []commands.Definition {
+				return commands.MergeCustomCommandDefinitions(
+					commands.BuiltinDefinitions(),
+					commands.LoadCustomCommands(cfg.WorkspacePath()),
+				)
+			}))
 		},
 	)
 }

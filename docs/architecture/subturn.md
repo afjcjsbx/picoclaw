@@ -28,7 +28,7 @@ When spawning a SubTurn, you must provide a `SubTurnConfig`:
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `Model` | `string` | The LLM model to use for the sub-turn (e.g., `gpt-4o-mini`). **Required.** |
-| `Tools` | `[]tools.Tool` | Tools granted to the sub-turn. If empty, it inherits the parent's tools. |
+| `Tools` | `[]toolshared.Tool` | Tools granted to the sub-turn. If empty, it inherits the parent's tools. |
 | `SystemPrompt` | `string` | The task description for the sub-turn. Sent as the first user message to the LLM (not as a system prompt override). |
 | `ActualSystemPrompt` | `string` | Optional explicit system prompt to replace the agent's default. Leave empty to inherit the parent agent's system prompt. |
 | `MaxTokens` | `int` | Maximum tokens for the generated response. |
@@ -167,7 +167,7 @@ SubTurns emit runtime events through `pkg/events` for observability and debuggin
 ### SpawnSubTurn (Public Entry Point)
 
 ```go
-func SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*tools.ToolResult, error)
+func SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error)
 ```
 
 This is the exported package-level entry point for agent-internal code (e.g., tests, direct invocations). It retrieves `AgentLoop` and `turnState` from context and delegates to the internal `spawnSubTurn`.
@@ -177,7 +177,7 @@ This is the exported package-level entry point for agent-internal code (e.g., te
 - Parent `turnState` must exist in context (automatically set when called from tools)
 
 **Returns:**
-- `*tools.ToolResult`: Contains `ForLLM` field with the sub-turn's output
+- `*toolshared.ToolResult`: Contains `ForLLM` field with the sub-turn's output
 - `error`: One of the defined error types or context errors
 
 ### AgentLoopSpawner (Interface Implementation)
@@ -185,7 +185,7 @@ This is the exported package-level entry point for agent-internal code (e.g., te
 ```go
 type AgentLoopSpawner struct { al *AgentLoop }
 
-func (s *AgentLoopSpawner) SpawnSubTurn(ctx context.Context, cfg tools.SubTurnConfig) (*tools.ToolResult, error)
+func (s *AgentLoopSpawner) SpawnSubTurn(ctx context.Context, cfg tools.SubTurnConfig) (*toolshared.ToolResult, error)
 ```
 
 This implements the `tools.SubTurnSpawner` interface for use by tools that need to spawn sub-turns without a direct import of the `agent` package (avoiding circular dependencies). It converts `tools.SubTurnConfig` → `agent.SubTurnConfig` before delegating to the internal `spawnSubTurn`.
@@ -282,7 +282,7 @@ A full `pendingResults` channel (buffer size: 16) does **not** orphan a result b
 ```go
 cfg := agent.SubTurnConfig{
     Model: "gpt-4o-mini",
-    Tools: []tools.Tool{readOnlyTool}, // Only read-only access
+    Tools: []toolshared.Tool{readOnlyTool}, // Only read-only access
     SystemPrompt: "Analyze the file structure...",
 }
 ```

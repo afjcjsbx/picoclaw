@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 // escapeXML escapes special characters for safe inclusion in XML content.
@@ -478,7 +479,7 @@ func truncateTextToTokens(s string, maxTokens int) string {
 	if len(s) <= limit {
 		return s
 	}
-	return truncateUTF8Bytes(s, limit) + truncatedContentMarker
+	return textutil.TruncateBytes(s, limit) + truncatedContentMarker
 }
 
 // truncateResolvedItem enforces the per-item hard cap. It keeps the structure

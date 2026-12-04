@@ -8,15 +8,19 @@ The exec tool is used to execute shell commands.
 | Config | Type | Default | Description |
 |--------|------|---------|-------------|
 | `enabled` | bool | `true` | Enable the exec tool |
-| `enable_deny_patterns` | bool | `true` | Enable the built-in shell-construct deny set (command substitution, pipe-to-shell, shell heredocs) and the AST risk classifier |
-| `custom_deny_patterns` | string[] | `[]` | Additional deny patterns (regular expressions); always enforced and they take priority over allow rules |
-| `custom_allow_patterns` | string[] | `[]` | Full-command allow patterns (regular expressions, anchored automatically). They exempt only the built-in shell-construct deny set. They do not exempt the AST risk classifier; hardline and custom deny patterns still win |
-| `risk_threshold` | string | `"medium"` | Highest risk level the AST classifier allows: `low`, `medium`, `high` or `critical`. Part of the built-in guard set, so it is inactive when `enable_deny_patterns` is `false`. Empty means `medium` |
-| `unknown_command_policy` | string | `"ask"` | What to do with a command the AST classifier cannot resolve: `ask` (default) requests approval from the originating user, `allow` runs it without approval, `block` rejects it. With `ask`, a missing interactive user denies the command. Inactive when `enable_deny_patterns` is `false` or on Windows |
+| `enable_deny_patterns` | bool | `true` | **Deprecated.** Combined switch for the default deny set and the risk classifier. Still honored when the specific toggles below are unset |
+| `default_deny_enabled` | bool | `true` | Enable the built-in shell-construct deny set (command substitution, pipe-to-shell, shell heredocs). Overrides `enable_deny_patterns` when set |
+| `risk_classifier_enabled` | bool | `true` | Enable the AST risk classifier. Overrides `enable_deny_patterns` when set |
+| `custom_deny_patterns` | string[] | `[]` | **Deprecated.** Use `command_rules` with `action: "deny"`. Always enforced and takes priority over allow rules |
+| `custom_allow_patterns` | string[] | `[]` | **Deprecated.** Use `command_rules` with `action: "allow"`. Full-command patterns (anchored automatically). They exempt only the built-in shell-construct deny set; hardline and custom deny patterns still win |
+| `command_rules` | object[] | `[]` | Unified allow/deny list (JSON only). Each entry has `pattern` (regular expression, anchored automatically) and `action`: `allow` or `deny`. `deny` wins over `allow`. An `allow` rule exempts the default deny set, the risk classifier and the unknown-command approval gate; hardline rules, custom deny patterns and the workspace boundary still apply |
+| `risk_threshold` | string | `"medium"` | Highest risk level the AST classifier allows: `low`, `medium`, `high` or `critical`. Part of the built-in guard set, so it is inactive when `risk_classifier_enabled` is `false`. Empty means `medium` |
+| `risk_overrides` | object[] | `[]` | Operator-defined command overrides (JSON only). Each entry has `pattern` (regular expression, anchored automatically) and `level`: a risk level, or `allow` to always approve, or `block` to always reject. `block` wins over `allow`; otherwise the most severe match wins. Inactive when `risk_classifier_enabled` is `false` or on Windows |
+| `unknown_command_policy` | string | `"ask"` | What to do with a command the AST classifier cannot resolve: `ask` (default), `allow`, or `block`. A `command_rules` allow match bypasses this gate. Inactive when `risk_classifier_enabled` is `false` or on Windows |
 | `approval_timeout_seconds` | int | `300` | How long an unknown-command approval prompt waits for the user before the command is denied. `0` means the default (300s). It overrides `hooks.defaults.approval_timeout_ms` for this prompt |
 | `allow_remote` | bool | `false` | When `false`, exec only accepts commands that originate from internal channels (`cli`, `system`, `subagent`). Remote channels are then blocked (fail-closed): an empty channel is also rejected. Set it to `true` only when remote command execution is explicitly intended |
 | `timeout_seconds` | int | `180` | Command timeout in seconds. `0` means the default (180s). Foreground runs are capped at `600`s; a larger configured timeout promotes commands to a tracked background session |
-| `max_output_chars` | int | `50000` | Foreground output cap. Longer output keeps the first 40% and the last 60% around a `[OUTPUT TRUNCATED - N chars omitted out of T total]` notice, while the full stream is spilled to a workspace artifact (up to 5,000,000 bytes). The inline view is also bounded by `tools.max_inline_result_chars`; the artifact preserves the full stream. `0` means the default (50000) |
+| `max_output_chars` | int | `50000` | Foreground output cap. Longer output keeps the first 40% and the last 60% around a `[OUTPUT TRUNCATED - N chars omitted out of T total]` notice, while the full stream is spilled to a workspace artifact (normally `<exec working dir>/.artifacts/tool/exec_*.log`, or `<tmp>/picoclaw-artifacts/tool` when that directory is not writable; up to 5,000,000 bytes). The inline view is also bounded by the effective model-aware tool-result budget; the artifact preserves the full stream. `0` means the default (50000) |
 | `env_set` | object | `{}` | Variables always injected into every exec child process. Values are trusted configuration: they override inherited variables, including `PATH`. Every listed value reaches every command, so only add secrets here when the commands genuinely need them |
 | `env_allowlist` | string[] | `[]` | Additional parent variable names inherited on top of the built-in allowlist. Use explicit names, never wildcards: allowlisting a secret passes it to every command |
 
@@ -24,11 +28,11 @@ The exec tool is used to execute shell commands.
 authorized by `tools.cron.command_allowed_remotes` instead and are not blocked by
 `allow_remote`.
 
-Environment variables use the `PICOCLAW_TOOLS_EXEC_` prefix: `PICOCLAW_TOOLS_EXEC_ENABLED`, `PICOCLAW_TOOLS_EXEC_ENABLE_DENY_PATTERNS`, `PICOCLAW_TOOLS_EXEC_RISK_THRESHOLD`, `PICOCLAW_TOOLS_EXEC_UNKNOWN_COMMAND_POLICY`, `PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE`, `PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS`, `PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS`, `PICOCLAW_TOOLS_EXEC_TIMEOUT_SECONDS`, `PICOCLAW_TOOLS_EXEC_MAX_OUTPUT_CHARS`, `PICOCLAW_TOOLS_EXEC_ENV_ALLOWLIST` (comma-separated). `env_set` is JSON-only because its value is structured.
+Environment variables use the `PICOCLAW_TOOLS_EXEC_` prefix: `PICOCLAW_TOOLS_EXEC_ENABLED`, `PICOCLAW_TOOLS_EXEC_ENABLE_DENY_PATTERNS`, `PICOCLAW_TOOLS_EXEC_RISK_THRESHOLD`, `PICOCLAW_TOOLS_EXEC_UNKNOWN_COMMAND_POLICY`, `PICOCLAW_TOOLS_EXEC_APPROVAL_TIMEOUT_SECONDS`, `PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE`, `PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS`, `PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS`, `PICOCLAW_TOOLS_EXEC_TIMEOUT_SECONDS`, `PICOCLAW_TOOLS_EXEC_MAX_OUTPUT_CHARS`, `PICOCLAW_TOOLS_EXEC_ENV_ALLOWLIST` (comma-separated). `env_set` is JSON-only because its value is structured.
 
 ### Risk classification
 
-When the built-in guard is enabled (`enable_deny_patterns: true`, the default), PicoClaw parses every Unix command with `mvdan.cc/sh/v3/syntax` before execution and classifies each simple command in the AST. Pipelines, `&&`/`||`/`;` lists, loops, functions and command substitutions are all walked. This catches indirection that regex deny lists cannot resolve, for example `x=rm; $x -rf /` or `"r"'m' -rf /`.
+When the risk classifier is enabled (`risk_classifier_enabled: true`, the default), PicoClaw parses every Unix command with `mvdan.cc/sh/v3/syntax` before execution and classifies each simple command in the AST. Pipelines, `&&`/`||`/`;` lists, loops, functions and command substitutions are all walked. This catches indirection that regex deny lists cannot resolve, for example `x=rm; $x -rf /` or `"r"'m' -rf /`.
 
 On Unix the AST classifier is the **single source of truth for command danger**. The default deny set only covers shell constructs that hide a command from the AST: command substitution, pipe-to-shell and shell heredocs. Command names such as `sudo`, `chmod`, `git push` or `rm -rf` follow `risk_threshold`.
 
@@ -47,7 +51,7 @@ Commands above `risk_threshold` are rejected before any process starts, with a s
 Command blocked by risk classifier: command="chmod +x script.sh" risk_level=high threshold=medium reason=command risk exceeds configured threshold
 ```
 
-A command that is not in the table, a dynamic command name, a shell that reads commands from stdin or a script file, and an unparseable command are classified as unknown. `tools.exec.unknown_command_policy` decides what happens next: `ask` (default) requests approval from the user, `allow` runs the command, and `block` rejects it. Set `enable_deny_patterns: false` to disable the built-in guard set.
+A command that is not in the table, a dynamic command name, a shell that reads commands from stdin or a script file, and an unparseable command are classified as unknown. `tools.exec.unknown_command_policy` decides what happens next: `ask` (default) requests approval from the user, `allow` runs the command, and `block` rejects it. A `command_rules` allow match bypasses this gate. Set `risk_classifier_enabled: false` to disable the risk classifier, and `default_deny_enabled: false` to disable the default deny set.
 
 The classifier also:
 
@@ -88,6 +92,58 @@ Custom threshold:
 }
 ```
 
+### Command rules
+
+`tools.exec.command_rules` is the unified allow/deny list. It replaces `custom_allow_patterns` and `custom_deny_patterns`, which remain supported as deprecated aliases. Each entry has two fields:
+
+- `pattern`: a regular expression matched against the whole normalized command (`^(?:...)$`). A bare `gh` matches only `gh`, not `gh api ...`.
+- `action`: `allow` or `deny`.
+
+`deny` rejects the command in the custom-deny layer, so it wins over any allow rule and cannot be exempted. `allow` exempts the default deny set (layer 3), the risk classifier (layer 5) and the unknown-command approval gate. Hardline rules, the workspace boundary and dynamic destructive operands still apply.
+
+```json
+{
+  "tools": {
+    "exec": {
+      "command_rules": [
+        { "pattern": "^gh\\b.*", "action": "allow" },
+        { "pattern": "^gh\\s+repo\\s+delete\\b.*", "action": "deny" },
+        { "pattern": "^echo \\$\\(date\\)$", "action": "allow" }
+      ]
+    }
+  }
+}
+```
+
+`command_rules` is JSON-only: the list of objects has no environment representation.
+
+### Risk overrides
+
+`tools.exec.risk_overrides` extends the built-in table from `config.json`, so a command or command pattern can be pinned without a rebuild. Each entry has two fields:
+
+- `pattern`: a regular expression matched against the whole normalized command (`^(?:...)$`). A bare `gh` matches only `gh`, not `gh api ...`.
+- `level`: `low`, `medium`, `high`, `critical`, or the special actions `allow` and `block`.
+
+`allow` treats the command as known and low risk, so neither `risk_threshold` nor the unknown-command approval gate applies. `block` rejects the command regardless of the threshold. A level replaces the built-in rating, so it can raise or lower it.
+
+When several patterns match, `block` wins over `allow`, which wins over a level; between levels the higher risk wins. Hardline rules, `custom_deny_patterns` and the workspace boundary still apply, and a dynamic operand for a destructive command is still rejected.
+
+```json
+{
+  "tools": {
+    "exec": {
+      "risk_overrides": [
+        { "pattern": "^gh\\b.*", "level": "allow" },
+        { "pattern": "^gh\\s+repo\\s+delete\\b.*", "level": "block" },
+        { "pattern": "^git\\s+push\\b.*", "level": "critical" }
+      ]
+    }
+  }
+}
+```
+
+`risk_overrides` is JSON-only: the list of objects has no environment representation. It is inactive when `risk_classifier_enabled` is `false` or on Windows.
+
 ### Unknown-command approval
 
 When the classifier returns unknown and `unknown_command_policy` is `ask` (the default), PicoClaw sends a prompt to the conversation that requested the command:
@@ -108,7 +164,7 @@ Only unknown commands use this gate. Commands above `risk_threshold` stay blocke
 
 The CLI (`picoclaw agent`, both one-shot and interactive) does not run the gateway inbound loop, so it has no channel to answer the prompt and denies unknown commands. Use `allow` there, or run the gateway and approve from a chat channel.
 
-`custom_allow_patterns` is anchored to the whole command (`^(?:...)$`). A bare `git` pattern matches only the command `git`, not `git push --force`. It exempts the default regex deny set only and does not affect the AST risk classifier. To allow a high-risk or unclassifiable command, raise `risk_threshold` globally. Hardline and custom deny patterns always win.
+`custom_allow_patterns` is anchored to the whole command (`^(?:...)$`). A bare `git` pattern matches only the command `git`, not `git push --force`. It exempts the default regex deny set only and does not affect the AST risk classifier. Prefer `command_rules` with `action: "allow"`, which also exempts the risk classifier and the approval gate. To allow a high-risk or unclassifiable command, use `command_rules` or `risk_overrides` (or raise `risk_threshold` globally). Hardline and custom deny patterns always win.
 
 Limits worth knowing:
 
@@ -118,7 +174,7 @@ Limits worth knowing:
 
 ## Tool arguments
 
-The `exec` tool executes shell commands and manages **background sessions** (long-running commands) and **PTY sessions** (interactive programs). For a one-shot command only `command` is needed; the other arguments operate on sessions created with `background=true`.
+The `exec` tool executes shell commands and manages **background sessions** (long-running commands) and **PTY sessions** (interactive programs). For a one-shot command only `command` is needed: `action` defaults to `run`. The other arguments operate on sessions created with `background=true` and require an explicit action.
 
 ## Foreground result format
 
@@ -148,13 +204,15 @@ Non-zero exit codes are not automatically tool failures: `grep` returns `1` when
 
 Signal terminations are different from ordinary non-zero exits. `137` usually means SIGKILL, including the OOM killer, and an out-of-memory kill may leave no stderr of its own: check the system log (for example `dmesg -T | tail`) before retrying. `143` means SIGTERM. On Unix, when the direct child is killed by a signal the header reports `exitCode: null` and the human-readable suffix says `killed by signal`; the `kill` action reports `-1` for a session it terminated.
 
-When output is truncated, the header carries `totalBytes`, `omittedBytes` and `artifactPath`, and the same artifact path also appears after the body as a `[file:...]` local artifact path, with the full stream stored up to `5,000,000` bytes. The message as a whole is therefore not one JSON document: only the first line is JSON metadata.
+When output is truncated, the header carries `totalBytes`, `omittedBytes` and `artifactPath`, and the same artifact path also appears after the body as a `[file:...]` local artifact path, with the full stream stored up to `5,000,000` bytes. When the artifact file itself reaches that cap an inline text note `[Full output artifact capped at 5,000,000 bytes]` is appended after the body; this is a plain text note, not a JSON header field. The message as a whole is therefore not one JSON document: only the first line is JSON metadata. Exec spill files are named `exec_*.log` with a random temp suffix, not by content hash: they are not content-addressed, so identical output still gets a new path. The content-addressed artifacts described in [Large tool results](../reference/tools_configuration.md#large-tool-results) are written by the tool result layer (result normalization and MCP text artifacts), not by this streaming spill.
 
-Background session actions return a JSON `ExecResponse` instead. Once the session has finished, `exitCode` is present and includes `0`; while it is still running, the field is omitted.
+Background session actions (`poll`, `wait`, `read`, `kill`) return a JSON `ExecResponse` instead, which includes `artifactCapped: true` when the 5,000,000-byte artifact limit is reached; see below.
+
+Background session actions (`poll`, `wait`, `read`, `kill`) return a JSON `ExecResponse` instead. Once the session has finished, `exitCode` is present and includes `0`; while it is still running, the field is omitted.
 
 | Argument | Type | Required for | Description |
 |----------|------|--------------|-------------|
-| `action` | string | every call | `run` (execute a command), `list` (show sessions), `poll` (check a session's status; returns immediately), `wait` (block until a session exits or the timeout elapses), `read` (get a session's output), `write` (send input to a session's stdin), `kill` (terminate a session), `send-keys` (send keys to a PTY session) |
+| `action` | string | session actions | `run` (execute a command), `list` (show sessions), `poll` (check a session's status; returns immediately), `wait` (block until a session exits or the timeout elapses), `read` (get a session's output), `write` (send input to a session's stdin), `kill` (terminate a session), `send-keys` (send keys to a PTY session). Defaults to `run` when `command` is set |
 | `command` | string | `run` | Shell command to execute |
 | `sessionId` | string | `poll`, `wait`, `read`, `write`, `kill`, `send-keys` | Session ID returned by a background `run` |
 | `data` | string | `write` | Data to write to the session's stdin |
@@ -163,7 +221,7 @@ Background session actions return a JSON `ExecResponse` instead. Once the sessio
 | `pty` | bool | — | Allocate a pseudo-terminal for interactive programs; not supported on Windows |
 | `cwd` | string | — | Working directory for the command. The last cwd observed after a foreground command is remembered for later calls in the same conversation; omit `cwd` to reuse it. Defaults to the agent workspace when no value is remembered |
 | `timeout` | int | — | Timeout in seconds for foreground commands; overrides `tools.exec.timeout_seconds`. Foreground runs are capped at `600`s: `0` (no timeout) and values above the cap start a tracked background session instead of blocking the call. Cannot be combined with `background=true` (except `0`); ignored with a note when a trailing `&` normalizes the run to background. With `wait`: maximum seconds to block (a positive integer), defaulting to and capped by `tools.exec.timeout_seconds` |
-| `notify` | bool | — | With `background=true` or a run promoted to background, send a completion message when the process exits (default `false`). Manually killed sessions do not notify. Use it for jobs with a defined end; do not poll or wait in a loop |
+| `notify` | bool | — | With `background=true` or a run promoted to background, a completion message with the output resumes the agent when the process exits. On by default, except with `pty`; set `false` for a job that never ends, such as a server. Manually killed sessions do not notify, and neither does a session whose final output a `wait` already returned. Do not poll or wait for it |
 | `offset` | int | — | With `read`: absolute byte offset into the retained session log. By default the response starts at the most recent `limit` bytes; use `0` for the oldest retained byte |
 | `limit` | int | — | With `read`: maximum bytes to return. Defaults to `tools.exec.max_output_chars` |
 
@@ -171,16 +229,42 @@ Behavior notes:
 
 - Run one independent command per tool call and chain dependent commands with `&&` (`;` when later commands must run regardless of earlier failures). Do not separate commands with newlines.
 - A foreground run is capped at `600`s. If the effective timeout is larger (including `timeout: 0`, which disables the limit), the command is not rejected: it starts as a tracked background session, the result contains its `sessionId` and a `note` explaining the promotion, and `notify: true` is accepted. Use `wait`, `poll`, or `read` with that id.
+- A foreground run that is still running when a user message is queued for the turn is not killed and does not hold the message back: it moves to a tracked background session, and the call returns its `sessionId` with a `note`. Its output so far carries over (a truncated view, with the artifact path in the note), the exit arrives as a completion message, and the foreground timeout no longer applies. Callers that consume the output in the same call (background promotion disabled) are not moved. A command moved this way is still terminated by `/stop` for that conversation; explicit `background=true` sessions are not.
 - When a foreground run times out, the command is terminated and the model-facing result body ends with a hint to re-run it with `background=true` if it is a server, daemon, or watch process. This is the reliable way to keep a long-lived process: a timeout is evidence that the command outlived the call.
 - Unix only: a trailing `&` in `command` is normalized to a tracked background session. The operator is removed so the tracked process is the command itself instead of a shell that exits immediately; the result contains the `sessionId` and a `note`. A `timeout` supplied with that command is ignored with a note because background sessions are not time-limited. Only a standalone final operator is rewritten: `&&`, `|&`, `2>&1`, quoted or escaped `&`, comments, and heredoc bodies are left untouched.
 - A foreground command that starts untracked background work is rejected with guidance to use `background=true`: an inner `&` (`a & b`, `a & # comment`) and the detaching commands `nohup`, `setsid` and `disown`. The single trailing `&` form is converted, not rejected; `background=true` also accepts `nohup`/`setsid` because the tracked shell remains the session root.
 - The cwd where a foreground command ends is reported as `cwd` in the `[exec]` metadata header and remembered for the next call in the conversation. A `cd` inside the command is therefore visible, but `cwd` remains the clearest way to select the starting directory. Prefer the filesystem tools over shell file operations.
-- Foreground output is bounded while the command runs: the first 40% and the last 60% of `max_output_chars` (default 50,000, also capped by `tools.max_inline_result_chars`) stay in memory around a `[OUTPUT TRUNCATED - N chars omitted out of T total]` notice, and the full stream is spilled to a workspace artifact (up to 5,000,000 bytes) as soon as the cap is exceeded. The `[exec]` header reports `truncated: true` together with `totalBytes`, `omittedBytes` and `artifactPath`, so the model knows the real size of the full output and can read the omitted middle instead of re-running the command. Background sessions retain a rolling 100 KB window in memory; as soon as it overflows, the complete stream is written to an artifact (up to 5,000,000 bytes). `poll`, `wait`, `read` and `kill` responses include `artifactPath` (and `artifactCapped` when the 5,000,000-byte limit is reached), so earlier bytes stay readable without keeping them in RAM. `droppedBytes` still reports the bytes evicted from the in-memory window.
+- Foreground output is bounded while the command runs: the first 40% and the last 60% of `max_output_chars` (default 50,000, also capped by the effective model-aware tool-result budget) stay in memory around a `[OUTPUT TRUNCATED - N chars omitted out of T total]` notice, and the full stream is spilled to a workspace artifact (normally `<exec working dir>/.artifacts/tool/exec_*.log`, or `<tmp>/picoclaw-artifacts/tool` when that directory is not writable; up to 5,000,000 bytes) as soon as the cap is exceeded. The `[exec]` header reports `truncated: true` together with `totalBytes`, `omittedBytes` and `artifactPath`, so the model knows the real size of the full output and can read the omitted middle instead of re-running the command. Background sessions retain a rolling 100 KB window in memory and mirror the full stream to the durable session log, capped at 5,000,000 bytes; that log is returned as `artifactPath`. `poll`, `wait`, `read` and `kill` responses include `artifactPath` (and `artifactCapped` when the 5,000,000-byte limit is reached), so earlier bytes stay readable without keeping them in RAM. `droppedBytes` still reports the bytes evicted from the in-memory window.
+- With the Pico Web UI, a foreground command's output is also pushed to its open tool card while it runs: the client receives a `tool_result` update with the newest output at most every 250 ms (and only when it changed), so a long command shows progress before the final bounded result replaces it. The live view is trimmed to its newest 4,000 characters; the final result still carries the full bounded output. Other channels and background sessions receive only the final result.
 - ANSI escape sequences (colors, cursor movement, OSC/DCS/APC strings) are stripped from foreground and background output as it is read. Stripping happens before truncation and spilling, so escape bytes do not consume the output budget and do not reach the model or an artifact. A sequence split across read chunks is still removed.
 - `poll` never blocks and returns a short output preview. `read` is non-destructive and pageable with `offset`/`limit`; the response includes `totalBytes`, `offset`, `nextOffset`, `hasMore`, `droppedBytes` (bytes evicted from the rolling window since the session started) and `skippedBytes` (bytes skipped because the requested offset predates the retained window). `wait` returns the exit status and output when the process exits, and a partial output tail when its window expires. `kill` returns the final output tail and keeps the session readable for the retention window.
-- To wait for a background session, call `wait` once instead of polling in a loop. If the window elapses first, the result has status `running` and a note saying this is not an error; call `wait` again if the job is expected to take longer. After two consecutive `poll`/`wait` calls with no new output the tool enables a completion notification and tells the model to stop checking (use `wait`, read the output, or kill the session).
-- Starting a background session without `notify=true` returns a note that no completion message will be sent, so the model does not assume it will be woken when the job ends. Bounded jobs should normally use `notify=true`.
+- To wait for a background session, call `wait` once instead of polling in a loop. A user message that is queued while `wait` blocks (or already is when it starts) releases it early with the output tail and a note; the process keeps running and the message reaches the model on its next call. If the window elapses first, the result has status `running` and a note saying this is not an error; call `wait` again if the job is expected to take longer. After two consecutive `poll`/`wait` calls with no new output the tool enables a completion notification and tells the model to stop checking (use `wait`, read the output, or kill the session).
+- A background session with `notify` off (`notify=false`, `pty`, or no async callback) returns a note that no completion message will be sent, so the model does not assume it will be woken when the job ends. With it on, the note tells the model to keep working or end its turn instead of polling or waiting.
 - Sessions are cleaned up 30 minutes after the process exits. `write` sends stdin, `send-keys` sends keys to a PTY session; combine `background=true` with `pty=true` for interactive sessions such as a REPL.
+
+## Session persistence
+
+Background session metadata and their output log are persisted under
+`$PICOCLAW_HOME/state/exec-sessions/` (directory mode `0700`, files `0600`).
+The session log is also the session artifact: it holds the full stream from
+byte zero, capped at 5,000,000 bytes, and is returned as `artifactPath`. Records and logs are removed when the
+30-minute post-exit retention window expires.
+
+When PicoClaw starts, it restores the records from that directory:
+
+- A completed session keeps its status and exit code.
+- A session that was still running is restored as `interrupted`. Its process is
+  not attached to the new gateway, so its exit status is unknown. This is not
+  evidence that the command finished successfully. The output written before
+  the restart remains readable with `poll` and `read`.
+- `kill`, `write`, and `send-keys` refuse an interrupted session because the
+  new gateway has no process handle for it. The recorded `pid` is still
+  reported so the process can be checked outside PicoClaw.
+
+PTY sessions and their stdin cannot be reattached across a restart. True
+process continuity, including exact exit codes and interactive input, would
+require a long-lived supervisor process per session; the persisted journal
+deliberately reports an unknown outcome instead of guessing.
 
 ## Environment sanitization
 
@@ -250,8 +334,11 @@ PICOCLAW_TOOLS_EXEC_ENABLED=false
 
 ## Functionality
 
-- **`enable_deny_patterns`**: Set to `false` to disable the optional built-in guard set (the shell-construct deny patterns and the AST risk classifier). The hardline floor and `custom_deny_patterns` still apply.
-- **`custom_deny_patterns`**: Add custom deny regex patterns. These are always enforced, even when `enable_deny_patterns` is `false`, and custom allow patterns cannot exempt them.
+- **`default_deny_enabled`**: Set to `false` to disable the shell-construct deny patterns. The hardline floor and deny rules still apply.
+- **`risk_classifier_enabled`**: Set to `false` to disable the AST risk classifier. The default deny set and hardline floor still apply.
+- **`enable_deny_patterns`**: Deprecated combined switch, honored when the two toggles above are unset.
+- **`command_rules`**: Unified allow/deny list; `deny` always wins and `allow` exempts the default deny set, risk classifier and approval gate.
+- **`custom_deny_patterns`**: Deprecated alias for `command_rules` deny entries. Always enforced, even when the classifier is disabled, and allow rules cannot exempt them.
 
 ## Hardline Always-On Patterns
 
@@ -284,7 +371,7 @@ This is a static best-effort layer, not an OS sandbox: child processes, scripts 
 
 ## Default Blocked Shell Constructs
 
-On Unix the AST risk classifier is the source of truth for command danger. The default deny set only covers constructs it cannot inspect; it is enabled by default and can be disabled with `enable_deny_patterns: false`. The constructs are read from the parse of the command, including the scripts it runs through `sh -c`, `eval` and wrappers, so quoted text is not a hit:
+On Unix the AST risk classifier is the source of truth for command danger. The default deny set only covers constructs it cannot inspect; it is enabled by default and can be disabled with `risk_classifier_enabled: false`. The constructs are read from the parse of the command, including the scripts it runs through `sh -c`, `eval` and wrappers, so quoted text is not a hit:
 
 - Command substitution: `$()` and backticks. `echo '$(date)'` and arithmetic expansion `$((1+2))` are not substitutions.
 - Pipe to shell: a pipe into a shell that executes its stdin, such as `| sh`, `| bash -s`, `| /bin/sh` or `| env bash`. A shell with its own `-c` script is classified by that script instead.

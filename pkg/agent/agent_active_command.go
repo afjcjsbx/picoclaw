@@ -27,6 +27,10 @@ func (al *AgentLoop) tryHandleActiveTurnCommand(
 	if !ok || cmdName == "stop" {
 		return false
 	}
+	if !al.commandsEnabledForChannel(msg.Channel) {
+		al.publishActiveTurnCommandReply(ctx, msg, sessionKey, commandsDisabledReply)
+		return true
+	}
 	if al.cmdRegistry == nil {
 		return false
 	}
@@ -80,13 +84,11 @@ func (al *AgentLoop) runActiveTurnCommand(
 			UserMessage:    msg.Content,
 			Media:          append([]string(nil), msg.Media...),
 		},
-		SenderID:                msg.SenderID,
 		SenderDisplayName:       msg.Sender.DisplayName,
 		EnableSummary:           false,
 		SendResponse:            false,
 		AllowInterimPicoPublish: false,
 	}
-	normalizeProcessOptionsInPlace(&opts)
 
 	cmdCtx, cancel := context.WithTimeout(ctx, activeTurnCommandTimeout)
 	defer cancel()

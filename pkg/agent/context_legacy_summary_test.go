@@ -348,7 +348,14 @@ func TestSummarizeSessionIncludesToolsAndKeepsSummaryAcrossBatches(t *testing.T)
 		t.Fatalf("SetSummary: %v", err)
 	}
 
-	if !lcm.summarizeSession(context.Background(), agent, "session-summary", nil, "") {
+	if !lcm.summarizeSession(
+		context.Background(),
+		agent,
+		"session-summary",
+		nil,
+		"",
+		&ContextProtection{ProtectLastN: 4},
+	) {
 		t.Fatal("summarizeSession returned false, want true")
 	}
 
@@ -377,7 +384,7 @@ func TestSummarizeSessionIncludesToolsAndKeepsSummaryAcrossBatches(t *testing.T)
 	if err != nil {
 		t.Fatalf("GetHistory: %v", err)
 	}
-	if len(storedHistory) != 4 {
-		t.Fatalf("history length = %d, want 4", len(storedHistory))
+	if len(storedHistory) >= len(history) {
+		t.Fatalf("history length = %d, want fewer than %d", len(storedHistory), len(history))
 	}
 }

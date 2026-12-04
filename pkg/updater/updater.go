@@ -202,14 +202,6 @@ func (rel *releaseInfo) updateSelf(platform, arch, programName string) error {
 	return nil
 }
 
-// UpdateSelf updates the running executable by fetching the latest release
-// and applying the binary matching programName.
-func UpdateSelf(programName string) error {
-	// By default, select the latest stable release when no explicit
-	// release URL is provided. Use --nightly or a custom URL to override.
-	return UpdateSelfFromRelease("", runtime.GOOS, runtime.GOARCH, programName)
-}
-
 // GetReleaseAPIURL returns the GitHub Releases API URL for the given repo owner.
 // Example: owner="sky5454" -> https://api.github.com/repos/sky5454/picoclaw/releases/latest
 func GetReleaseAPIURL(owner string) string {
@@ -219,17 +211,6 @@ func GetReleaseAPIURL(owner string) string {
 // GetProdReleaseAPIURL returns the release API URL used for self-updates.
 func GetProdReleaseAPIURL() string {
 	return GetReleaseAPIURL("afjcjsbx")
-}
-
-// GetReleaseTagAPIURL returns the GitHub Releases API URL for a specific tag.
-// Example: owner="sipeed", tag="nightly" -> https://api.github.com/repos/sipeed/picoclaw/releases/tags/nightly
-func GetReleaseTagAPIURL(owner, tag string) string {
-	return fmt.Sprintf("https://api.github.com/repos/%s/picoclaw/releases/tags/%s", owner, tag)
-}
-
-// GetNightlyReleaseAPIURL returns the nightly release API URL for the production repo.
-func GetNightlyReleaseAPIURL() string {
-	return GetReleaseTagAPIURL("sipeed", "nightly")
 }
 
 // releaseAsset is the subset of GitHub release asset metadata needed to pick
@@ -275,17 +256,6 @@ func fetchReleaseInfo(releaseURL string) (*releaseInfo, error) {
 		return nil, err
 	}
 	return &rel, nil
-}
-
-// findAssetInfo resolves the appropriate asset URL and checksum for the given
-// release selector. It accepts direct archive URLs as well as GitHub release
-// URLs or empty (latest release for the project).
-func findAssetInfo(releaseURL, platform, arch string) (string, string, error) {
-	rel, err := fetchReleaseInfo(releaseURL)
-	if err != nil {
-		return "", "", err
-	}
-	return rel.findAsset(platform, arch)
 }
 
 // findAsset selects the asset matching platform and arch and returns its URL

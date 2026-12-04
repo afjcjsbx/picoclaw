@@ -2,11 +2,9 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"sync"
 
+	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
@@ -44,31 +42,6 @@ type AssembleResponse struct {
 	Summary string              // conversation summary embedded into system prompt by BuildMessages
 }
 
-// CompactReason explains the outcome of a manual compaction request.
-type CompactReason string
-
-const (
-	CompactReasonCompacted    CompactReason = "compacted"
-	CompactReasonBelowTarget  CompactReason = "below_target"
-	CompactReasonTooShort     CompactReason = "too_short"
-	CompactReasonNoCandidates CompactReason = "no_candidates"
-	CompactReasonInProgress   CompactReason = "in_progress"
-)
-
-// CompactOutcome reports what a manual compaction did, including why it did
-// nothing. TokensBefore and TokensAfter are the assembled history token counts,
-// so they use the same scale as /context. Target is the history-only compaction
-// budget; zero means the request forced compaction and ignored the target.
-type CompactOutcome struct {
-	Compacted          bool
-	Reason             CompactReason
-	TokensBefore       int
-	TokensAfter        int
-	Target             int
-	LeafSummaries      int
-	CondensedSummaries int
-}
-
 // CompactRequest is the input to Compact.
 type CompactRequest struct {
 	SessionKey string                // session identifier
@@ -79,6 +52,10 @@ type CompactRequest struct {
 	// summary; it is zero when no turn is active (for example post-turn
 	// compaction).
 	ActiveTurnMessages int
+	// Protection optionally overrides the agent's head/tail policy for this
+	// request. The pipeline fills it with the active model's window so a
+	// fallback or light model does not retain the primary model's tail budget.
+	Protection *ContextProtection
 	// Instructions optionally steers what the summary should focus on (manual only).
 	Instructions string
 	// Force makes a manual request ignore the budget target and compact until
@@ -87,12 +64,14 @@ type CompactRequest struct {
 	// Outcome is optionally filled by Compact for manual requests with the
 	// no-op reason, target, and created-summary counts. The command adapter
 	// fills TokensBefore and TokensAfter from the assembled context.
-	Outcome *CompactOutcome
+	Outcome *commands.CompactOutcome
 }
 
 // ContextTokenReporter is an optional extension implemented by context managers
 // that can report the token size of their stored context independently of the
-// currently assembled prompt.
+// currently assembled prompt. Implementations should calibrate the count to
+// real-token units when they can (seahorse does), so it is comparable with the
+// threshold and with the provider-reported prompt size.
 type ContextTokenReporter interface {
 	ContextTokens(ctx context.Context, sessionKey string) (int, error)
 }
@@ -132,41 +111,4 @@ type CompactionHealthReporter interface {
 type IngestRequest struct {
 	SessionKey string            // session identifier
 	Message    providers.Message // the message just persisted
-}
-
-// ContextManagerFactory constructs a ContextManager from config.
-// al provides access to the AgentLoop's runtime resources (provider, model, workspace, etc.)
-// cfg is the raw JSON configuration from config.json (may be nil).
-type ContextManagerFactory func(cfg json.RawMessage, al *AgentLoop) (ContextManager, error)
-
-var (
-	cmRegistryMu sync.RWMutex
-	cmRegistry   = map[string]ContextManagerFactory{}
-)
-
-// RegisterContextManager registers a named ContextManager factory.
-func RegisterContextManager(name string, factory ContextManagerFactory) error {
-	if name == "" {
-		return fmt.Errorf("context manager name is required")
-	}
-	if factory == nil {
-		return fmt.Errorf("context manager %q factory is nil", name)
-	}
-
-	cmRegistryMu.Lock()
-	defer cmRegistryMu.Unlock()
-
-	if _, exists := cmRegistry[name]; exists {
-		return fmt.Errorf("context manager %q is already registered", name)
-	}
-	cmRegistry[name] = factory
-	return nil
-}
-
-func lookupContextManager(name string) (ContextManagerFactory, bool) {
-	cmRegistryMu.RLock()
-	defer cmRegistryMu.RUnlock()
-
-	f, ok := cmRegistry[name]
-	return f, ok
 }

@@ -6,8 +6,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -99,13 +99,13 @@ func clipSummaryText(text string, maxRunes int) string {
 	const marker = "\n[… summary trimmed to fit the context budget …]\n"
 	markerRunes := utf8.RuneCountInString(marker)
 	if maxRunes <= markerRunes+2 {
-		return toolshared.RunePrefix(text, maxRunes)
+		return textutil.RunePrefix(text, maxRunes)
 	}
 
 	budget := maxRunes - markerRunes
 	head := budget * 3 / 4
 	tail := budget - head
-	return toolshared.RunePrefix(text, head) + marker + toolshared.RuneSuffix(text, tail)
+	return textutil.RunePrefix(text, head) + marker + textutil.RuneSuffix(text, tail)
 }
 
 // redactSummaryText masks credentials before text enters the summarizer, the

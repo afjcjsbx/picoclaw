@@ -9,6 +9,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 // maxBootstrapFileReadBytes bounds how much of a single workspace bootstrap
@@ -36,7 +37,7 @@ func readBootstrapFile(path string) (string, bool) {
 		return "", false
 	}
 	if len(data) > maxBootstrapFileReadBytes {
-		data = trimPartialUTF8Suffix(data[:maxBootstrapFileReadBytes])
+		data = textutil.TrimPartialUTF8Suffix(data[:maxBootstrapFileReadBytes])
 		logger.WarnCF("agent", "Bootstrap file exceeds read limit", map[string]any{
 			"path":        path,
 			"limit_bytes": maxBootstrapFileReadBytes,
@@ -70,47 +71,16 @@ func truncateBootstrapText(text string, maxChars int, label string) (string, boo
 	if keep < 0 {
 		keep = 0
 	}
-	prefix := bootstrapRunePrefix(text, keep)
+	prefix := textutil.RunePrefix(text, keep)
 	shown := utf8.RuneCountInString(prefix)
 	notice = fmt.Sprintf(bootstrapTruncationNotice, shown, total, label)
 
 	result := prefix + notice
 	if utf8.RuneCountInString(result) > maxChars {
 		// Only reachable when the per-file cap is smaller than the notice.
-		result = bootstrapRunePrefix(result, maxChars)
+		result = textutil.RunePrefix(result, maxChars)
 	}
 	return result, true
-}
-
-// bootstrapRunePrefix returns the first n runes of s, cut on a rune boundary.
-func bootstrapRunePrefix(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	if len(s) <= n {
-		return s
-	}
-	count := 0
-	for i := range s {
-		if count == n {
-			return s[:i]
-		}
-		count++
-	}
-	return s
-}
-
-// trimPartialUTF8Suffix removes trailing bytes that form an incomplete UTF-8
-// sequence. It leaves a deliberately encoded U+FFFD (three bytes) intact.
-func trimPartialUTF8Suffix(data []byte) []byte {
-	for len(data) > 0 {
-		r, size := utf8.DecodeLastRune(data)
-		if r != utf8.RuneError || size > 1 {
-			return data
-		}
-		data = data[:len(data)-1]
-	}
-	return data
 }
 
 // appendBootstrapSection renders one capped bootstrap section and returns the

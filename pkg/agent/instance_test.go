@@ -16,6 +16,23 @@ import (
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
+// populateCandidateProvidersFromNames is the local test-only copy of the
+// removed production wrapper.
+func populateCandidateProvidersFromNames(
+	cfg *config.Config,
+	workspace string,
+	names []string,
+	out map[string]providers.LLMProvider,
+) {
+	if cfg == nil {
+		return
+	}
+	for _, name := range names {
+		candidates := resolveModelCandidates(cfg, cfg.Agents.Defaults.Provider, name, nil)
+		populateCandidateProvidersFromCandidates(cfg, workspace, candidates, out)
+	}
+}
+
 type countingStatefulProvider struct {
 	closeCount int
 }
@@ -467,7 +484,7 @@ func TestNewAgentInstance_ExecUsesWriteAllowPathsOnly(t *testing.T) {
 	}
 
 	readOnlyAgent := newAgent([]string{pattern}, nil)
-	ctx := tools.WithToolContext(context.Background(), "cli", "sec04")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "sec04")
 
 	execTool, ok := readOnlyAgent.Tools.Get("exec")
 	if !ok {
@@ -1147,45 +1164,6 @@ func TestNewAgentInstance_ReadFileAutoModeIsDefault(t *testing.T) {
 		if _, ok := props[key]; !ok {
 			t.Fatalf("expected auto-mode schema to expose %s, got %#v", key, props)
 		}
-	}
-}
-
-func TestNewAgentInstance_PassesInlineBudgetToReadFileHint(t *testing.T) {
-	workspace := t.TempDir()
-	testFile := filepath.Join(workspace, "long.txt")
-	if err := os.WriteFile(testFile, []byte(strings.Repeat("x", 100)+"\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				Workspace: workspace,
-				ModelName: "test-model",
-			},
-		},
-		Tools: config.ToolsConfig{
-			MaxInlineResultChars: 4096,
-			ReadFile: config.ReadFileToolConfig{
-				Enabled:         true,
-				MaxReadFileSize: 4096,
-				MaxLineLength:   20,
-			},
-		},
-	}
-
-	agent := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
-	readTool, ok := agent.Tools.Get("read_file")
-	if !ok {
-		t.Fatal("read_file tool not registered")
-	}
-
-	result := readTool.Execute(context.Background(), map[string]any{"path": testFile})
-	if result.IsError {
-		t.Fatalf("read_file error = %s", result.ForLLM)
-	}
-	if !strings.Contains(result.ForLLM, "length=3072") {
-		t.Fatalf("expected hint page size 3072 from max_inline_result_chars, got: %s", result.ForLLM)
 	}
 }
 

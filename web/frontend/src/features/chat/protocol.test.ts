@@ -1,7 +1,13 @@
+import { getDefaultStore } from "jotai"
 import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-import { getChatState, updateChatStore } from "@/store/chat"
+import {
+  getChatState,
+  sessionRunningAtom,
+  sessionStartedAtAtom,
+  updateChatStore,
+} from "@/store/chat"
 
 import { handlePicoMessage } from "./protocol"
 
@@ -13,9 +19,13 @@ beforeEach(() => {
   updateChatStore({
     messages: [],
     isTyping: false,
+    isCompacting: false,
+    compactionMarkers: [],
     contextUsage: undefined,
     activeSessionId: SESSION,
   })
+  getDefaultStore().set(sessionRunningAtom, {})
+  getDefaultStore().set(sessionStartedAtAtom, {})
   vi.mocked(toast.error).mockClear()
 })
 
@@ -99,6 +109,39 @@ describe("handlePicoMessage message.create", () => {
     })
   })
 
+  it("keeps turn timing metrics from the live usage payload", () => {
+    handlePicoMessage(
+      {
+        type: "message.create",
+        session_id: SESSION,
+        payload: {
+          message_id: "m1",
+          content: "hello",
+          usage: {
+            input_tokens: 100,
+            output_tokens: 50,
+            total_tokens: 150,
+            duration_ms: 48_300,
+            elapsed_ms: 85_000,
+            tool_duration_ms: 36_000,
+            average_ttft_ms: 2000,
+          },
+        },
+      },
+      SESSION,
+    )
+
+    expect(getChatState().messages[0].usage).toEqual({
+      input_tokens: 100,
+      output_tokens: 50,
+      total_tokens: 150,
+      duration_ms: 48_300,
+      elapsed_ms: 85_000,
+      tool_duration_ms: 36_000,
+      average_ttft_ms: 2000,
+    })
+  })
+
   it("records tool calls from the payload", () => {
     handlePicoMessage(
       {
@@ -130,6 +173,76 @@ describe("handlePicoMessage message.create", () => {
         },
       ],
     })
+  })
+
+  it("merges live tool output into the matching call", () => {
+    handlePicoMessage(
+      {
+        type: "message.create",
+        session_id: SESSION,
+        payload: {
+          message_id: "tools-1",
+          tool_calls: [
+            { id: "call-1", function: { name: "exec", arguments: "{}" } },
+            { id: "call-2", function: { name: "read_file", arguments: "{}" } },
+          ],
+        },
+      },
+      SESSION,
+    )
+
+    handlePicoMessage(
+      {
+        type: "message.create",
+        session_id: SESSION,
+        payload: {
+          message_id: "result-1",
+          kind: "tool_result",
+          tool_call_id: "call-2",
+          content: "file result",
+        },
+      },
+      SESSION,
+    )
+
+    expect(getChatState().messages).toHaveLength(1)
+    expect(getChatState().messages[0].toolCalls?.[0].output).toBeUndefined()
+    expect(getChatState().messages[0].toolCalls?.[1].output).toBe("file result")
+  })
+
+  it("updates the same call for repeated live tool results", () => {
+    handlePicoMessage(
+      {
+        type: "message.create",
+        session_id: SESSION,
+        payload: {
+          message_id: "tools-live",
+          tool_calls: [
+            { id: "call-live", function: { name: "exec", arguments: "{}" } },
+          ],
+        },
+      },
+      SESSION,
+    )
+
+    for (const content of ["partial one", "partial two"]) {
+      handlePicoMessage(
+        {
+          type: "message.create",
+          session_id: SESSION,
+          payload: {
+            message_id: `result-live-${content}`,
+            kind: "tool_result",
+            tool_call_id: "call-live",
+            content,
+          },
+        },
+        SESSION,
+      )
+    }
+
+    expect(getChatState().messages).toHaveLength(1)
+    expect(getChatState().messages[0].toolCalls?.[0].output).toBe("partial two")
   })
 
   it("keeps typing active for placeholders", () => {
@@ -310,6 +423,158 @@ describe("handlePicoMessage message.delete", () => {
   })
 })
 
+describe("handlePicoMessage session.compaction", () => {
+  it("toggles the running state from the phase", () => {
+    handlePicoMessage(
+      {
+        type: "session.compaction",
+        session_id: SESSION,
+        payload: { phase: "running" },
+      },
+      SESSION,
+    )
+    expect(getChatState().isCompacting).toBe(true)
+
+    handlePicoMessage(
+      {
+        type: "session.compaction",
+        session_id: SESSION,
+        payload: { phase: "idle" },
+      },
+      SESSION,
+    )
+    expect(getChatState().isCompacting).toBe(false)
+    expect(getChatState().compactionMarkers).toEqual([])
+  })
+
+  it("adds a completed marker anchored to the last message", () => {
+    updateChatStore({
+      messages: [
+        { id: "m1", role: "user", content: "hi", timestamp: 1 },
+        { id: "m2", role: "assistant", content: "hello", timestamp: 2 },
+      ],
+    })
+
+    handlePicoMessage(
+      {
+        type: "session.compaction",
+        id: "compaction-1",
+        session_id: SESSION,
+        payload: { phase: "completed" },
+      },
+      SESSION,
+    )
+
+    expect(getChatState().isCompacting).toBe(false)
+    expect(getChatState().compactionMarkers).toEqual([
+      { id: "compaction-1", afterMessageId: "m2" },
+    ])
+  })
+
+  it("does not duplicate a completed marker with the same event id", () => {
+    const completed = {
+      type: "session.compaction",
+      id: "compaction-1",
+      session_id: SESSION,
+      payload: { phase: "completed" },
+    }
+    handlePicoMessage(completed, SESSION)
+    handlePicoMessage(completed, SESSION)
+
+    expect(getChatState().compactionMarkers).toHaveLength(1)
+  })
+
+  it("supports the legacy boolean active payload", () => {
+    handlePicoMessage(
+      {
+        type: "session.compaction",
+        session_id: SESSION,
+        payload: { active: true },
+      },
+      SESSION,
+    )
+    expect(getChatState().isCompacting).toBe(true)
+
+    handlePicoMessage(
+      {
+        type: "session.compaction",
+        session_id: SESSION,
+        payload: { active: "yes" },
+      },
+      SESSION,
+    )
+    expect(getChatState().isCompacting).toBe(false)
+  })
+
+  it("clears the running state when the turn ends", () => {
+    handlePicoMessage(
+      {
+        type: "session.compaction",
+        session_id: SESSION,
+        payload: { phase: "running" },
+      },
+      SESSION,
+    )
+    handlePicoMessage({ type: "typing.stop", session_id: SESSION }, SESSION)
+
+    expect(getChatState().isCompacting).toBe(false)
+  })
+})
+
+describe("handlePicoMessage context.usage", () => {
+  it("updates the context usage without adding a message", () => {
+    handlePicoMessage(
+      {
+        type: "context.usage",
+        session_id: SESSION,
+        payload: {
+          context_usage: {
+            used_tokens: 4000,
+            total_tokens: 16000,
+            history_tokens: 3000,
+            compress_at_tokens: 12000,
+            summarize_at_tokens: 9000,
+            used_percent: 33,
+          },
+        },
+      },
+      SESSION,
+    )
+
+    expect(getChatState().messages).toEqual([])
+    expect(getChatState().contextUsage).toEqual({
+      used_tokens: 4000,
+      total_tokens: 16000,
+      history_tokens: 3000,
+      compress_at_tokens: 12000,
+      summarize_at_tokens: 9000,
+      used_percent: 33,
+    })
+  })
+
+  it("keeps the previous usage when the payload is invalid", () => {
+    updateChatStore({
+      contextUsage: {
+        used_tokens: 10,
+        total_tokens: 100,
+        compress_at_tokens: 80,
+        used_percent: 10,
+      },
+    })
+
+    handlePicoMessage(
+      {
+        type: "context.usage",
+        session_id: SESSION,
+        payload: { context_usage: { used_tokens: 10, total_tokens: 0 } },
+      },
+      SESSION,
+    )
+
+    expect(getChatState().contextUsage?.total_tokens).toBe(100)
+  })
+})
+
 describe("handlePicoMessage typing and error events", () => {
   it("toggles the typing flag", () => {
     handlePicoMessage({ type: "typing.start", session_id: SESSION }, SESSION)
@@ -317,6 +582,28 @@ describe("handlePicoMessage typing and error events", () => {
 
     handlePicoMessage({ type: "typing.stop", session_id: SESSION }, SESSION)
     expect(getChatState().isTyping).toBe(false)
+  })
+
+  it("restores the server start time and clears it when typing stops", () => {
+    const startedAt = 1_700_000_000_000
+
+    handlePicoMessage(
+      {
+        type: "typing.start",
+        session_id: SESSION,
+        timestamp: startedAt,
+        payload: { started_at: startedAt },
+      },
+      SESSION,
+    )
+
+    expect(getDefaultStore().get(sessionStartedAtAtom)).toEqual({
+      [SESSION]: startedAt,
+    })
+
+    handlePicoMessage({ type: "typing.stop", session_id: SESSION }, SESSION)
+
+    expect(getDefaultStore().get(sessionStartedAtAtom)).toEqual({})
   })
 
   it("removes the failed request, stops typing and reports the error", () => {

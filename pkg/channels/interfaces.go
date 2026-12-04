@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/commands"
 )
 
 // TypingCapable — channels that can show a typing/thinking indicator.
@@ -12,6 +11,36 @@ import (
 // The stop function MUST be idempotent and safe to call multiple times.
 type TypingCapable interface {
 	StartTyping(ctx context.Context, chatID string) (stop func(), err error)
+}
+
+// CompactionState is the lifecycle state reported for an in-conversation
+// context-compaction indicator.
+type CompactionState string
+
+const (
+	// CompactionStateRunning means context summarization is in progress.
+	CompactionStateRunning CompactionState = "running"
+	// CompactionStateCompleted means a compaction finished and changed the
+	// stored context.
+	CompactionStateCompleted CompactionState = "completed"
+	// CompactionStateIdle means the compaction finished without producing a
+	// summary (nothing to compact, throttled, or failed).
+	CompactionStateIdle CompactionState = "idle"
+)
+
+// CompactionStateCapable — channels that can render an in-conversation
+// context-compaction indicator. The agent forwards compaction lifecycle
+// updates only to channels implementing this interface; other channels are
+// unaffected and never receive the state update as a chat message.
+type CompactionStateCapable interface {
+	SetCompactionState(ctx context.Context, chatID string, state CompactionState) error
+}
+
+// ContextUsageCapable — channels that can render live context-window usage.
+// The agent forwards these snapshots only to channels implementing this
+// interface; they are UI state updates and never become chat messages.
+type ContextUsageCapable interface {
+	SetContextUsage(ctx context.Context, chatID string, usage *bus.ContextUsage) error
 }
 
 // MessageEditor — channels that can edit an existing message.
@@ -71,11 +100,4 @@ type PlaceholderRecorder interface {
 	RecordPlaceholder(channel, chatID, placeholderID string)
 	RecordTypingStop(channel, chatID string, stop func())
 	RecordReactionUndo(channel, chatID string, undo func())
-}
-
-// CommandRegistrarCapable is implemented by channels that can register
-// command menus with their upstream platform (e.g. Telegram BotCommand).
-// Channels that do not support platform-level command menus can ignore it.
-type CommandRegistrarCapable interface {
-	RegisterCommands(ctx context.Context, defs []commands.Definition) error
 }

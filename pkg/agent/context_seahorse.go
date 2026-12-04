@@ -4,12 +4,13 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/channels"
+	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -36,7 +37,7 @@ type seahorseContextManager struct {
 }
 
 // newSeahorseContextManager creates a seahorse-backed ContextManager.
-func newSeahorseContextManager(_ json.RawMessage, al *AgentLoop) (ContextManager, error) {
+func newSeahorseContextManager(al *AgentLoop) (ContextManager, error) {
 	if al == nil {
 		return nil, fmt.Errorf("seahorse: AgentLoop is required")
 	}
@@ -214,13 +215,6 @@ func (m *seahorseContextManager) Close() error {
 	return m.closeErr
 }
 
-// providerToCompleteFn wraps providers.LLMProvider as a seahorse.CompleteFn. A
-// transient upstream failure is retried with backoff, since seahorse does not
-// retry a failed summarization itself.
-func providerToCompleteFn(provider providers.LLMProvider, model string, retry llmRetry) seahorse.CompleteFn {
-	return providerToCompleteFnWithOptions(provider, model, retry, nil)
-}
-
 // providerToCompleteFnWithOptions is providerToCompleteFn with extra request
 // options (for example thinking_level) merged into every call.
 func providerToCompleteFnWithOptions(
@@ -254,16 +248,12 @@ func providerToCompleteFnWithOptions(
 	}
 }
 
-// staticPromptReserve estimates the prompt envelope (system prompt and tool
+// staticPromptReserveFor estimates the prompt envelope (system prompt and tool
 // definitions) that is added around assembled history. Keeping this out of the
 // history budget prevents an assembly that is within budget only until the
 // system prompt is prepended.
-func (m *seahorseContextManager) staticPromptReserve(sessionKey string) int {
-	if m == nil || m.al == nil {
-		return 0
-	}
-	agent := m.al.agentForSession(sessionKey)
-	if agent == nil {
+func (m *seahorseContextManager) staticPromptReserveFor(agent *AgentInstance) int {
+	if m == nil || agent == nil {
 		return 0
 	}
 	reserve := 0
@@ -277,14 +267,46 @@ func (m *seahorseContextManager) staticPromptReserve(sessionKey string) int {
 	return reserve
 }
 
+// sessionAgent resolves the agent that owns a session once, so callers that
+// need both the prompt reserve and the token calibration pay for one lookup.
+func (m *seahorseContextManager) sessionAgent(sessionKey string) *AgentInstance {
+	if m == nil || m.al == nil {
+		return nil
+	}
+	return m.al.agentForSession(sessionKey)
+}
+
 // ContextTokens reports the token size of the stored context, if the manager
 // can expose it. It lets the agent decide to compact based on storage rather
-// than only on the prompt after assembly eviction.
+// than only on the prompt after assembly eviction. The count is calibrated with
+// the session's real/heuristic token ratio when a provider-reported prompt
+// size exists, so code, JSON and tool output are not systematically
+// undercounted.
 func (m *seahorseContextManager) ContextTokens(ctx context.Context, sessionKey string) (int, error) {
 	if m == nil || m.engine == nil {
 		return 0, nil
 	}
-	return m.engine.ContextTokens(ctx, sessionKey)
+	tokens, err := m.engine.ContextTokens(ctx, sessionKey)
+	if err != nil {
+		return 0, err
+	}
+	ratio := 1.0
+	if m.al != nil {
+		ratio = m.al.usageAnchorRatioForSession(sessionKey)
+	}
+	return calibrateHeuristicTokens(tokens, ratio), nil
+}
+
+// tokenCalibrationFor returns the real/heuristic token ratio observed for the
+// session's last LLM call, or 1 when no usable anchor exists.
+func (m *seahorseContextManager) tokenCalibrationFor(
+	agent *AgentInstance,
+	sessionKey string,
+) float64 {
+	if m == nil || m.al == nil || agent == nil {
+		return 1
+	}
+	return m.al.usageAnchorRatio(agent.ID, sessionKey)
 }
 
 // Assemble builds budget-aware context from seahorse SQLite.
@@ -299,19 +321,28 @@ func (m *seahorseContextManager) Assemble(ctx context.Context, req *AssembleRequ
 	}
 
 	// Reserve space for model response (spec lines 1400-1410)
-	effectiveBudget := budget - req.MaxTokens
-	if effectiveBudget <= 0 {
+	historyBudget := budget - req.MaxTokens
+	if historyBudget <= 0 {
 		// MaxTokens >= budget is a configuration problem
 		// Use 50% as minimum to avoid guaranteed overflow
 		logger.WarnCF("agent", "MaxTokens >= budget, using 50% fallback",
 			map[string]any{"budget": budget, "max_tokens": req.MaxTokens})
-		effectiveBudget = budget / 2
+		historyBudget = budget / 2
 	}
+
+	// Seahorse budgets are in heuristic token units, while the window and the
+	// output reserve are real tokens. Convert first, then subtract the static
+	// prompt envelope (itself a heuristic estimate).
+	agent := m.sessionAgent(req.SessionKey)
+	effectiveBudget := scaleHeuristicBudget(
+		historyBudget,
+		m.tokenCalibrationFor(agent, req.SessionKey),
+	)
 
 	// The assembly budget is for history only. Subtract the static system
 	// prompt and tool definitions here so the assembler does not fill the
 	// entire window with history and leave no room for the prompt envelope.
-	if reserve := m.staticPromptReserve(req.SessionKey); reserve > 0 {
+	if reserve := m.staticPromptReserveFor(agent); reserve > 0 {
 		effectiveBudget -= reserve
 		if effectiveBudget < 1 {
 			effectiveBudget = 1
@@ -341,12 +372,15 @@ func (m *seahorseContextManager) Assemble(ctx context.Context, req *AssembleRequ
 // compactBudget returns the target available to compaction. Assembly reserves
 // the static system/tool prompt on top of the output reserve, so compaction
 // must use the same history-only budget or it will settle above what assembly
-// can actually keep.
+// can actually keep. Real-token budgets are converted to seahorse's heuristic
+// units with the session's observed calibration.
 func (m *seahorseContextManager) compactBudget(sessionKey string, budget int) int {
 	if budget <= 0 {
 		return budget
 	}
-	if reserve := m.staticPromptReserve(sessionKey); reserve > 0 && reserve < budget {
+	agent := m.sessionAgent(sessionKey)
+	budget = scaleHeuristicBudget(budget, m.tokenCalibrationFor(agent, sessionKey))
+	if reserve := m.staticPromptReserveFor(agent); reserve > 0 && reserve < budget {
 		budget -= reserve
 		if budget < 1 {
 			budget = 1
@@ -363,27 +397,38 @@ func (m *seahorseContextManager) manualCompactNoopReason(
 	req *CompactRequest,
 	result *seahorse.CompactResult,
 	budget int,
-) CompactReason {
+) commands.CompactReason {
 	if result != nil && result.CondensedInProgress {
-		return CompactReasonInProgress
+		return commands.CompactReasonInProgress
 	}
 	tokens, err := m.engine.ContextTokens(ctx, req.SessionKey)
 	if err != nil {
-		return CompactReasonNoCandidates
+		return commands.CompactReasonNoCandidates
 	}
 	if tokens == 0 {
-		return CompactReasonTooShort
+		return commands.CompactReasonTooShort
 	}
 	if budget > 0 && tokens <= budget {
-		return CompactReasonBelowTarget
+		return commands.CompactReasonBelowTarget
 	}
-	return CompactReasonNoCandidates
+	return commands.CompactReasonNoCandidates
 }
 
 // Compact compresses conversation history via seahorse summarization.
 func (m *seahorseContextManager) Compact(ctx context.Context, req *CompactRequest) error {
 	if req == nil {
 		return nil
+	}
+	completed := false
+	if m != nil && m.al != nil && req.Reason != ContextCompressReasonManual {
+		m.al.notifyCompactionStateFromCtx(ctx, req.SessionKey, channels.CompactionStateRunning)
+		defer func() {
+			state := channels.CompactionStateIdle
+			if completed {
+				state = channels.CompactionStateCompleted
+			}
+			m.al.notifyCompactionStateFromCtx(ctx, req.SessionKey, state)
+		}()
 	}
 	budget := m.compactBudget(req.SessionKey, req.Budget)
 	if req.Outcome != nil {
@@ -415,12 +460,13 @@ func (m *seahorseContextManager) Compact(ctx context.Context, req *CompactReques
 			return err
 		}
 		created := result.LeafSummaries + result.CondensedSummaries
+		completed = created > 0
 		if req.Outcome != nil {
 			req.Outcome.LeafSummaries = result.LeafSummaries
 			req.Outcome.CondensedSummaries = result.CondensedSummaries
 			if created > 0 {
 				req.Outcome.Compacted = true
-				req.Outcome.Reason = CompactReasonCompacted
+				req.Outcome.Reason = commands.CompactReasonCompacted
 			} else {
 				req.Outcome.Reason = m.manualCompactNoopReason(ctx, req, result, budget)
 			}
@@ -450,6 +496,7 @@ func (m *seahorseContextManager) Compact(ctx context.Context, req *CompactReques
 	if err != nil {
 		return err
 	}
+	completed = result != nil && result.LeafSummaries+result.CondensedSummaries > 0
 	m.notifyCompaction(ctx, req, result)
 	if req.Reason == ContextCompressReasonThreshold &&
 		(result == nil || result.LeafSummaries+result.CondensedSummaries == 0) {
@@ -562,11 +609,6 @@ func (m *seahorseContextManager) bootstrapSession(ctx context.Context, sessionKe
 	}
 }
 
-// providerToSeahorseMessage converts a providers.Message to a seahorse.Message.
-func providerToSeahorseMessage(msg protocoltypes.Message) seahorse.Message {
-	return providerToSeahorseMessageWithProvider(nil, msg)
-}
-
 // providerToSeahorseMessageWithProvider counts only what the provider will
 // send, so reasoning that is stripped on replay does not inflate seahorse's
 // budgets or make compaction run earlier than necessary. ReasoningContent is
@@ -665,10 +707,4 @@ func seahorseToProviderMessages(result *seahorse.AssembleResult) []protocoltypes
 	}
 
 	return messages
-}
-
-func init() {
-	if err := RegisterContextManager("seahorse", newSeahorseContextManager); err != nil {
-		panic(fmt.Sprintf("register seahorse context manager: %v", err))
-	}
 }

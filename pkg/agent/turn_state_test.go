@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/usage"
@@ -120,6 +121,67 @@ func TestTurnStateAddUsageAggregatesCalls(t *testing.T) {
 	}
 }
 
+func TestTurnStateTimingAggregatesToolsAndTTFT(t *testing.T) {
+	ts := &turnState{}
+	ts.AddUsage("model", &providers.UsageInfo{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15})
+	ts.recordToolDuration(150 * time.Millisecond)
+	ts.recordToolDuration(50 * time.Millisecond)
+	ts.recordToolDuration(0)
+	ts.recordToolCalls(2)
+	ts.recordToolCalls(1)
+	ts.recordToolCalls(0)
+	ts.recordTTFT(2 * time.Second)
+	ts.recordTTFT(4 * time.Second)
+	ts.recordTTFT(0)
+
+	got := ts.GetTurnUsage()
+	if got == nil {
+		t.Fatal("GetTurnUsage() = nil, want aggregate")
+	}
+	if got.ToolDurationMS != 200 {
+		t.Fatalf("ToolDurationMS = %d, want 200", got.ToolDurationMS)
+	}
+	if got.ToolCalls != 3 {
+		t.Fatalf("ToolCalls = %d, want 3", got.ToolCalls)
+	}
+	if got.AverageTTFTMS != 3000 {
+		t.Fatalf("AverageTTFTMS = %d, want 3000", got.AverageTTFTMS)
+	}
+	if got.ElapsedMS != 0 {
+		t.Fatalf("ElapsedMS = %d, want 0 before the turn is sealed", got.ElapsedMS)
+	}
+}
+
+func TestTurnStateSealTurnUsageFreezesElapsed(t *testing.T) {
+	ts := &turnState{startedAt: time.Now().Add(-2 * time.Second)}
+	ts.AddUsage("model", &providers.UsageInfo{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15})
+
+	ts.sealTurnUsage()
+	first := ts.GetTurnUsage()
+	if first == nil || first.ElapsedMS < 1900 {
+		t.Fatalf("sealed usage = %+v, want elapsed turn duration", first)
+	}
+
+	ts.mu.Lock()
+	ts.startedAt = time.Now().Add(-time.Hour)
+	ts.mu.Unlock()
+	ts.sealTurnUsage()
+	if second := ts.GetTurnUsage(); second == nil || second.ElapsedMS != first.ElapsedMS {
+		t.Fatalf("second sealed usage = %+v, want unchanged elapsed %d", second, first.ElapsedMS)
+	}
+}
+
+func TestTurnStateTimingDoesNotCreateUsageWithoutTokensOrCost(t *testing.T) {
+	ts := &turnState{startedAt: time.Now()}
+	ts.recordToolDuration(time.Second)
+	ts.recordTTFT(time.Second)
+	ts.sealTurnUsage()
+
+	if got := ts.GetTurnUsage(); got != nil {
+		t.Fatalf("GetTurnUsage() = %+v, want nil for timing-only turn", got)
+	}
+}
+
 func TestTurnStateAddUsageSplitsMultiModelTurns(t *testing.T) {
 	ts := &turnState{}
 	ts.AddUsage("light", &providers.UsageInfo{PromptTokens: 100, CompletionTokens: 10, TotalTokens: 110})
@@ -197,7 +259,7 @@ func TestTrimHistoryToFitContextWindow_WithProtectedTurnTailKeepsActiveTurn(t *t
 	stable, protected := splitHistoryForActiveTurn(history, []providers.Message{
 		userPromptMessage(current, nil),
 	})
-	trimmedStable, messages, fit := trimHistoryToFitContextWindow(
+	trimmedStable, messages, fit := trimHistoryToFitContextWindowForProvider(nil,
 		stable,
 		func(trimmedHistory []providers.Message) []providers.Message {
 			return append(append([]providers.Message(nil), trimmedHistory...), protected...)

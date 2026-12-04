@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Web UI activity panel now shows a model failover card when a candidate fails: which provider/model failed, why (auth, rate limit, timeout, context overflow, …) and the HTTP status, whether it was skipped because of a cooldown, and which fallback model answered instead. The agent sends the structured `model_failover` card only to the Pico channel and deduplicates identical failures per turn, so a broken primary is reported once per turn instead of once per LLM call.
+- The Web UI Tools page now lists the `self` tool, with the main switch for `tools.self.enabled` and an **Allow model changes** switch for `tools.self.write`.
+- The Web UI context popover now updates while a turn runs. Before each LLM call the agent pushes the prompt's context-window usage to the Pico channel as an ephemeral `context.usage` event, so the composer ring and its token breakdown grow with tool calls and reflect a mid-turn compaction without waiting for the turn to finish.
+- The Web UI tool card now updates while a foreground `exec` command runs. The exec tool exposes its live bounded output and the agent pushes a throttled, deduplicated `tool_result` snapshot to the Pico channel (newest 4,000 characters, at most every 250 ms), then replaces it with the final result; other channels receive only the final result.
+- The opt-in `self` tool returns a credential-redacted snapshot of the effective configuration and, when `tools.self.write` is enabled, lets the model switch the current session's model starting next turn. Overrides are in memory only and are reset by `/clear`, `/model`, a config reload or a restart.
 - Telegram command usage replies (for example `/list`) now get inline-keyboard buttons for sub-commands that can run without arguments. Pressing a button executes the equivalent slash command through the normal pipeline, with callback-data validation and the existing allowlist.
 - Telegram `/use` now shows a paginated inline keyboard with the installed skill names. Selecting a skill runs `/use <skill>` through the normal command pipeline and arms it for the next message.
 - Telegram `/switch model` and `/list models` now show a paginated inline keyboard with the configured models. Selecting a model runs `/switch model <index>` through the normal command pipeline.
@@ -18,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Tool results now use a model-aware inline budget: about 15% of the declared context window per result (4–64 KiB) and, when the window is declared, a 30% per-turn target (16–128 KiB, with the floor capped at half of a very small window), spilling the largest results first. The per-turn target is soft: results below 6 KiB, already-spilled previews and artifact pages are not reduced, so a turn can stay above it. The budgets follow the model serving each turn, including a routing light model or a fallback candidate, and the same window drives mid-turn context compaction and trimming. The pre-turn proactive check still uses the agent's window before routing, and the post-turn compaction keeps the agent's own window because the session outlives the turn. The per-turn budget counts only the tool results the turn still carries, so compaction or eviction frees it. `read_file` is not spilled by the per-result budget, pages the original file within the budget, and deduplicates identical unchanged reads; the per-turn aggregate can still force a regular-file page into an artifact. Tool-result spill artifacts are content-addressed (streaming exec `exec_*.log` spills are not), and their notices include exact byte offsets and a safe page size.
 - Exec now asks the originating user to approve commands the AST risk classifier cannot resolve. The new `tools.exec.unknown_command_policy` accepts `ask` (default), `allow` and `block`; `ask` sends a token-bound prompt to the requester and denies on timeout (`tools.exec.approval_timeout_seconds`, default 300), a missing channel or an automated sender. A bare `approve` or `deny` answers the single pending request, so the token is only needed when several are pending. Known commands above `risk_threshold` stay blocked and approval does not raise the threshold.
 - Exec on Unix now treats the AST risk classifier as the single source of truth for command danger. The default deny set only covers shell constructs the AST cannot inspect (command substitution, pipe-to-shell, shell heredocs) and reads them from the parse, so quoted text such as `echo '$(date)'` and arithmetic `$((1+2))` no longer match; text patterns remain the fallback for commands that do not parse. Command patterns such as `sudo`, `chmod`, `git push` and `rm -rf` now follow `risk_threshold`. Windows keeps the equivalent generic command patterns in its Windows-only regex floor because the classifier is POSIX-only.
 - The exec tool description is about 40% shorter and renders the OS and shell in its first line. Windows gets PowerShell-specific chaining guidance and omits the Unix-only trailing-`&`, `nohup`, `setsid` and `disown` notes, so the model is not taught commands the platform rejects.
@@ -26,6 +32,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A background run without `notify=true` now says that no completion message will be sent and points at `wait`/`poll`/`read`/`kill`, so the model no longer assumes it will be woken when a bounded job ends.
 - Foreground results now include an `exitNote` for well-known non-error statuses: `grep`/`rg` exit 1 (no matches), `diff` exit 1 (files differ), `test`/`[` exit 1 (false) and `git` exit 1 (often normal). This avoids turns spent investigating expected results.
 - The exec guard now parses a command once and shares the AST for quoted-heredoc stripping, canonical deny forms, workspace validation and risk classification. Fixed rewrites such as `$IFS` use a normalized risk parse, so an obfuscated command name cannot fall back to an allowed unknown.
+
+### Removed
+
+- `tools.max_inline_result_chars` and `PICOCLAW_TOOLS_MAX_INLINE_RESULT_CHARS` are gone. The per-result budget now always follows the model's declared context window (4–64 KiB, with the historical 16 KiB fallback when it is undeclared), so a result no longer spills early because of a lower configured ceiling. Existing config keys are ignored, and artifact persistence can no longer be disabled from the config.
+
+### Fixed
+
+- `pico_client` no longer forwards the remote agent's tool cards (`tool_calls`, `tool_result`, `tool_feedback`) into the local agent loop as if they were user messages. This also prevents the live exec output updates from being replayed as inbound turns.
 
 ### Security
 
@@ -47,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The exec tool accepts a call that supplies only `command`: `action` defaults to `run`, so models that omit the action no longer fail argument validation. Session actions still require an explicit `action`.
 - The exec tool schema now declares `background` and `pty` as booleans, matching their documentation and the values the tool already accepted; string `"true"`/`"false"` arguments are still tolerated for models that emit the previous form.
 - Background `spawn` no longer drops requests above `agents.defaults.subturn.max_concurrent`: the tool reserves a concurrency slot before acknowledging, and CLI one-shot turns join their spawned children before answering.
 
