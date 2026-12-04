@@ -185,6 +185,12 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 	} else {
 		logger.SetLevelFromString(config.ResolveGatewayLogLevel(configPath))
 	}
+	if storeErr := tools.ConfigureExecSessionStore(tools.ExecSessionStorePath(homePath)); storeErr != nil {
+		logger.WarnCF("tools", "Exec session persistence is disabled", map[string]any{
+			"error": storeErr.Error(),
+			"store": tools.ExecSessionStorePath(homePath),
+		})
+	}
 	defer func() {
 		if runErr != nil {
 			logger.ErrorCF("gateway", "Gateway startup failed", map[string]any{

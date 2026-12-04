@@ -16,7 +16,7 @@ import (
 // add the action-specific output, offsets and notes on top.
 func sessionResponse(sessionID string, session *ProcessSession) toolshared.ExecResponse {
 	artifactPath, artifactCapped := session.SpillInfo()
-	return toolshared.ExecResponse{
+	resp := toolshared.ExecResponse{
 		SessionID:      sessionID,
 		Status:         session.GetStatus(),
 		ExitCode:       sessionExitCode(session),
@@ -25,6 +25,34 @@ func sessionResponse(sessionID string, session *ProcessSession) toolshared.ExecR
 		ArtifactPath:   artifactPath,
 		ArtifactCapped: artifactCapped,
 	}
+	if resp.Status == "interrupted" {
+		resp.Note = interruptedSessionNote
+	}
+	return resp
+}
+
+// interruptedSessionNote explains a session restored after a PicoClaw
+// restart. The process is not attached to the new gateway, so its exit status
+// is unknown even though the session is terminal.
+const interruptedSessionNote = "PicoClaw restarted while this session was running. " +
+	"Its exit status is unknown and the process is not attached to this gateway; " +
+	"the session output up to the restart is still available."
+
+// interruptedSessionError is returned by actions that need a live process.
+func interruptedSessionError(session *ProcessSession) string {
+	return fmt.Sprintf(
+		"session %s was interrupted by a PicoClaw restart; the process is not attached to this gateway "+
+			"and cannot be controlled through this session. The recorded PID is %d.",
+		session.ID, session.PID,
+	)
+}
+
+// sessionEndedMessage explains why an action cannot run on a terminal session.
+func sessionEndedMessage(session *ProcessSession) string {
+	if session.IsInterrupted() {
+		return interruptedSessionError(session)
+	}
+	return fmt.Sprintf("process already exited with code %d", session.GetExitCode())
 }
 
 // jsonResult serializes one tool response, keeping the error mapping in one
@@ -45,7 +73,7 @@ func (t *ExecTool) executeList(ctx context.Context) *toolshared.ToolResult {
 	)
 	return jsonResult(
 		toolshared.ExecResponse{Sessions: sessions},
-		fmt.Sprintf("%d active sessions", len(sessions)),
+		fmt.Sprintf("%d tracked sessions", len(sessions)),
 	)
 }
 
@@ -267,13 +295,14 @@ func (t *ExecTool) executeRead(ctx context.Context, args map[string]any) *toolsh
 	resp.DroppedBytes = page.DroppedBytes
 	resp.SkippedBytes = page.SkippedBytes
 	if page.SkippedBytes > 0 {
-		resp.Note = fmt.Sprintf(
+		note := fmt.Sprintf(
 			"Requested offset %d predates the retained output window; skipped %d bytes, starting at byte %d.",
 			offset, page.SkippedBytes, page.Offset,
 		)
 		if resp.ArtifactPath != "" {
-			resp.Note += " The full output is saved at " + resp.ArtifactPath + "."
+			note += " The full output is saved at " + resp.ArtifactPath + "."
 		}
+		resp.Note = withNote(resp.Note, note)
 	}
 	return jsonResult(resp, "")
 }
@@ -295,7 +324,7 @@ func (t *ExecTool) executeWrite(ctx context.Context, args map[string]any) *tools
 	}
 
 	if session.IsDone() {
-		return toolshared.ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+		return toolshared.ErrorResult(sessionEndedMessage(session))
 	}
 
 	if err := session.Write(data); err != nil {
@@ -318,7 +347,7 @@ func (t *ExecTool) executeKill(ctx context.Context, args map[string]any) *toolsh
 	}
 
 	if session.IsDone() {
-		return toolshared.ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+		return toolshared.ErrorResult(sessionEndedMessage(session))
 	}
 
 	if err := session.Kill(); err != nil {
@@ -528,7 +557,7 @@ func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *to
 	}
 
 	if session.IsDone() {
-		return toolshared.ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+		return toolshared.ErrorResult(sessionEndedMessage(session))
 	}
 
 	if err = session.Write(data); err != nil {
