@@ -184,8 +184,9 @@ const (
 	steeredWaitNote = "Wait released early: a new user message is queued. " +
 		"The process is still running; this is not an error."
 
-	notifyEnabledNote = "You will be notified when this session exits; do not poll or wait in a loop."
-	autoNotifyNote    = "A completion notification is enabled; the result will arrive as a follow-up message."
+	notifyEnabledNote = "You will be notified with the output when this session exits, and resumed then. " +
+		"Do not poll or wait: keep working on something else, or end your turn if nothing else is pending."
+	autoNotifyNote = "A completion notification is enabled; the result will arrive as a follow-up message."
 
 	// timeoutBackgroundGuidance is appended to a timed-out foreground result.
 	// A server, daemon, or watch process should be a tracked background session
@@ -225,6 +226,10 @@ func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *toolsh
 		return errResult
 	}
 
+	session.beginWait()
+	delivered := false
+	defer func() { session.endWait(delivered) }()
+
 	// Block on the session's done channel instead of polling IsDone: a wait
 	// must not wake up every 100ms on a low-power host. Ctx cancellation, the
 	// wait window or a queued user message releases a running command; the
@@ -245,6 +250,7 @@ func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *toolsh
 	switch {
 	case session.IsDone():
 		resp.Output = session.Read()
+		delivered = true
 	case steered:
 		resp.Output = session.Tail(sessionOutputChars)
 		resp.Note = steeredWaitNote

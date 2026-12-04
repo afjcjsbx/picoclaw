@@ -78,6 +78,12 @@ type ProcessSession struct {
 	onComplete    func()
 	notifyStarted bool
 
+	// waiting counts callers blocked on the exit; resultSeen is set once one
+	// returned the final output. The model already has the result then, so the
+	// completion notice would only repeat it and cost another turn.
+	waiting    int
+	resultSeen bool
+
 	// idleChecks counts consecutive poll/wait calls that saw no new output;
 	// lastCheckLen is the total output length they compared against.
 	idleChecks   int
@@ -250,8 +256,8 @@ func (s *ProcessSession) SetCompletion(fn func()) {
 }
 
 // StartNotify arms the completion watcher. It returns false when no callback
-// was installed or the watcher was already armed. A killed session does not
-// emit a completion notification.
+// was installed or the watcher was already armed. A killed session, or one
+// whose final output a wait already returned, does not emit a notification.
 func (s *ProcessSession) StartNotify() bool {
 	s.mu.Lock()
 	if s.notifyStarted || s.onComplete == nil {
@@ -265,13 +271,28 @@ func (s *ProcessSession) StartNotify() bool {
 	go func() {
 		<-s.Done()
 		s.mu.Lock()
-		killed := s.killed
+		skip := s.killed || s.waiting > 0 || s.resultSeen
 		s.mu.Unlock()
-		if !killed {
+		if !skip {
 			fn()
 		}
 	}()
 	return true
+}
+
+// beginWait registers a caller blocked on the session's exit.
+func (s *ProcessSession) beginWait() {
+	s.mu.Lock()
+	s.waiting++
+	s.mu.Unlock()
+}
+
+// endWait unregisters it. delivered is true when it returned the final output.
+func (s *ProcessSession) endWait(delivered bool) {
+	s.mu.Lock()
+	s.waiting--
+	s.resultSeen = s.resultSeen || delivered
+	s.mu.Unlock()
 }
 
 // NotifyEnabled reports whether the completion watcher was armed.

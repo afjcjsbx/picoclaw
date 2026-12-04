@@ -18,6 +18,9 @@ type runRequest struct {
 	pty        bool
 	background bool
 	notify     bool
+	// notifyGiven is set when the caller passed notify, so only an explicit
+	// notify=true is rejected on a foreground run.
+	notifyGiven bool
 	// cwd is the explicit working directory; empty means reuse the remembered
 	// one.
 	cwd string
@@ -91,7 +94,10 @@ func (t *ExecTool) executeRun(
 	}
 
 	if plan.background {
-		return t.runBackground(ctx, plan.command, cwd, req.pty, plan.note, req.notify, cb)
+		// The default notice needs a callback to deliver it; without one the
+		// model is told to poll instead.
+		notify := req.notify && (req.notifyGiven || cb != nil)
+		return t.runBackground(ctx, plan.command, cwd, req.pty, plan.note, notify, cb)
 	}
 	return t.runSync(ctx, plan.command, cwd, plan.timeout, analysis)
 }
@@ -101,12 +107,16 @@ func parseRunRequest(args map[string]any) (runRequest, *toolshared.ToolResult) {
 	if !ok {
 		return runRequest{}, toolshared.ErrorResult("command is required")
 	}
+	_, notifyGiven := args["notify"]
 	req := runRequest{
-		command:    command,
-		pty:        boolArg(args, "pty"),
-		background: boolArg(args, "background"),
-		notify:     boolArg(args, "notify"),
+		command:     command,
+		pty:         boolArg(args, "pty"),
+		background:  boolArg(args, "background"),
+		notifyGiven: notifyGiven,
 	}
+	// A background run reports its own exit unless the caller opts out. A PTY
+	// session is interactive and may never exit on its own, so it stays silent.
+	req.notify = boolArg(args, "notify") || (!notifyGiven && !req.pty)
 	req.cwd, _ = args["cwd"].(string)
 
 	if value, provided, valid := numberArg(args, "timeout", 0); provided {
@@ -179,7 +189,7 @@ func (t *ExecTool) planRun(req runRequest, analysis shellguard.Analysis) (runPla
 		return runPlan{}, toolshared.ErrorResult("PTY is not supported on Windows. Use background=true without pty.")
 	}
 
-	if req.notify && !plan.background && !promoted {
+	if req.notifyGiven && req.notify && !plan.background && !promoted {
 		return runPlan{}, toolshared.ErrorResult(
 			"notify is only supported with background=true or when the run is promoted to background",
 		)
