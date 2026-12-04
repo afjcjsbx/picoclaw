@@ -47,18 +47,35 @@ func looksLikeX402(body []byte) bool {
 	if len(body) == 0 {
 		return false
 	}
-	// Quick check for x402 version field
+	// Quick check for x402 version field - handle whitespace after {
 	const prefix = `{"x402Version":`
 	if len(body) < len(prefix) {
 		return false
 	}
-	// Check without BOM
-	if body[0] == '{' && string(body[:len(prefix)]) == prefix {
-		return true
+	// Check without BOM - skip whitespace after {
+	if body[0] == '{' {
+		idx := 1
+		// Skip whitespace
+		for idx < len(body) && (body[idx] == ' ' || body[idx] == '\t' || body[idx] == '\n' || body[idx] == '\r') {
+			idx++
+		}
+		// Check if the rest matches the prefix (without the leading {)
+		if idx+len(prefix)-1 <= len(body) && string(body[idx:idx+len(prefix)-1]) == prefix[1:] {
+			return true
+		}
 	}
 	// Check with UTF-8 BOM
 	if len(body) > len(prefix)+3 && body[0] == 0xef && body[1] == 0xbb && body[2] == 0xbf {
-		return string(body[3:3+len(prefix)]) == prefix
+		idx := 3
+		if body[idx] == '{' {
+			idx++
+			for idx < len(body) && (body[idx] == ' ' || body[idx] == '\t' || body[idx] == '\n' || body[idx] == '\r') {
+				idx++
+			}
+			if idx+len(prefix)-1 <= len(body) && string(body[idx:idx+len(prefix)-1]) == prefix[1:] {
+				return true
+			}
+		}
 	}
 	return false
 }
