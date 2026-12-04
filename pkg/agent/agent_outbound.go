@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/constants"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -476,6 +477,26 @@ func (al *AgentLoop) publishPicoToolResult(
 	ts *turnState,
 	toolCallID, output string,
 ) {
+	al.publishPicoToolResultWithOptions(ctx, ts, toolCallID, output, false)
+}
+
+// publishPicoLiveToolResult publishes a partial output snapshot. Unlike the
+// final result, a missing UI connection is expected (the user may have closed
+// the tab) and must not log a warning for every snapshot.
+func (al *AgentLoop) publishPicoLiveToolResult(
+	ctx context.Context,
+	ts *turnState,
+	toolCallID, output string,
+) {
+	al.publishPicoToolResultWithOptions(ctx, ts, toolCallID, output, true)
+}
+
+func (al *AgentLoop) publishPicoToolResultWithOptions(
+	ctx context.Context,
+	ts *turnState,
+	toolCallID, output string,
+	live bool,
+) {
 	if al == nil || al.bus == nil || ts == nil || ts.channel != "pico" ||
 		!ts.opts.AllowInterimPicoPublish || strings.TrimSpace(toolCallID) == "" {
 		return
@@ -489,7 +510,8 @@ func (al *AgentLoop) publishPicoToolResult(
 	if err := publishOutboundToolActivity(ctx, al, msg); err != nil &&
 		!errors.Is(err, context.DeadlineExceeded) &&
 		!errors.Is(err, context.Canceled) &&
-		!errors.Is(err, bus.ErrBusClosed) {
+		!errors.Is(err, bus.ErrBusClosed) &&
+		!(live && errors.Is(err, channels.ErrSendFailed)) {
 		logger.WarnCF("agent", "Failed to publish pico tool result", map[string]any{
 			"channel":      ts.channel,
 			"chat_id":      ts.chatID,

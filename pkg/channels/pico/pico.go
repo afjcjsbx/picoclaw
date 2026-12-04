@@ -439,7 +439,7 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		}
 
 	case isToolFeedback:
-		payload[PayloadKeyKind] = "tool_feedback"
+		payload[PayloadKeyKind] = MessageKindToolFeedback
 
 	case isThought:
 		payload[PayloadKeyKind] = MessageKindThought

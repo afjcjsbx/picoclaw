@@ -59,6 +59,7 @@ type preparedCall struct {
 	denyContent   string                 // preparedDenied
 	hookResult    *toolshared.ToolResult // preparedRespond
 	execCtx       context.Context        // preparedRun
+	outputRelay   *toolOutputStreamRelay // preparedRun, pico only
 	asyncCallback toolshared.AsyncCallback
 
 	result   *toolshared.ToolResult // set by run
@@ -316,6 +317,16 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		ts.opts.Dispatch.SessionScope,
 	)
 	pc.execCtx = toolshared.WithToolResultBudget(pc.execCtx, b.exec.toolResultBudgetRunes)
+	if ts.channel == "pico" && ts.opts.AllowInterimPicoPublish && strings.TrimSpace(pc.tc.ID) != "" {
+		toolCallID := pc.tc.ID
+		pc.outputRelay = newToolOutputStreamRelay(func(text string) {
+			if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
+				text = al.cfg.FilterSensitiveData(text)
+			}
+			al.publishPicoLiveToolResult(context.Background(), ts, toolCallID, text)
+		}, toolOutputStreamInterval)
+		pc.execCtx = toolshared.WithToolOutputStreamer(pc.execCtx, pc.outputRelay.attach)
+	}
 	if b.al.steering != nil {
 		pc.execCtx = toolshared.WithSteerSignal(pc.execCtx, func() <-chan struct{} {
 			return b.al.steering.readyScope(ts.sessionKey)
@@ -419,6 +430,11 @@ func (b *toolBatch) asyncCallback(toolName, toolCallID string) toolshared.AsyncC
 // calls, so it touches nothing but pc and the (thread-safe) tool registry.
 func (b *toolBatch) run(pc *preparedCall) {
 	start := time.Now()
+	if pc.outputRelay != nil {
+		// Stop live updates before finishRun publishes the final result, so a
+		// late snapshot can never overwrite it.
+		defer pc.outputRelay.close()
+	}
 	pc.result = b.ts.agent.Tools.ExecuteAuthorizedWithContext(
 		pc.execCtx,
 		pc.name,

@@ -206,6 +206,63 @@ func TestShellTool_Success(t *testing.T) {
 	}
 }
 
+func TestShellTool_StreamsForegroundOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses the POSIX echo/sleep commands")
+	}
+
+	tool, err := newTestExecTool(t.TempDir(), false)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	streamed := make(chan string, 1)
+	ctx = toolshared.WithToolOutputStreamer(ctx, func(snapshot func() string) {
+		go func() {
+			ticker := time.NewTicker(10 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					view := snapshot()
+					if strings.Contains(view, "live-line") {
+						select {
+						case streamed <- view:
+						default:
+						}
+						return
+					}
+				}
+			}
+		}()
+	})
+
+	done := make(chan *toolshared.ToolResult, 1)
+	go func() {
+		done <- tool.Execute(ctx, map[string]any{
+			"action":  "run",
+			"command": "echo live-line && sleep 30",
+		})
+	}()
+
+	select {
+	case view := <-streamed:
+		require.Contains(t, view, "live-line")
+	case <-time.After(5 * time.Second):
+		t.Fatal("no live output snapshot while the command was running")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("exec did not stop after the context was canceled")
+	}
+}
+
 func TestShellTool_ForegroundResultHeader(t *testing.T) {
 	tool, err := newTestExecTool("", false)
 	require.NoError(t, err)
