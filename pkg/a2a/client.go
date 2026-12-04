@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 // maxResponseBytes bounds every remote response held in RAM.
@@ -153,7 +155,11 @@ func httpError(status int, data []byte) error {
 	if json.Unmarshal(data, &env) == nil && env.Error != nil {
 		return env.Error
 	}
-	return fmt.Errorf("http %d: %s", status, truncate(string(data), 200))
+	body := string(data)
+	if len(body) > 200 {
+		body = textutil.TruncateBytes(body, 200) + "…"
+	}
+	return fmt.Errorf("http %d: %s", status, body)
 }
 
 // Stream calls a streaming method (SendStreamingMessage, SubscribeToTask) and
@@ -312,11 +318,4 @@ func (c *Client) Ask(ctx context.Context, contextID, text string) (*Task, error)
 		c.CancelDetached(ctx, t.ID)
 	}
 	return t, err
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

@@ -20,6 +20,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -893,7 +894,7 @@ func (t *ReadFileLinesTool) readPage(ctx context.Context, args map[string]any) *
 		rawShown := len(line)
 		lineCutByLimit := false
 		if len(displayLine) > t.maxLineLength {
-			if cut := toolshared.RunePrefix(displayLine, t.maxLineLength); len(cut) < len(displayLine) {
+			if cut := textutil.RunePrefix(displayLine, t.maxLineLength); len(cut) < len(displayLine) {
 				rawShown = len(cut)
 				lineCutByLimit = true
 				hasNewline := complete && len(line) > 0 && line[len(line)-1] == '\n'
@@ -907,7 +908,7 @@ func (t *ReadFileLinesTool) readPage(ctx context.Context, args map[string]any) *
 		// Fit the display line inside the remaining byte budget. Cut on a rune
 		// boundary so the model never receives invalid UTF-8.
 		if int64(len(displayLine)) > remaining {
-			displayLine = truncateToByteBudget(displayLine, remaining)
+			displayLine = textutil.TruncateBytes(displayLine, int(remaining))
 			if int64(rawShown) > remaining {
 				rawShown = len(displayLine)
 			}
@@ -1126,23 +1127,6 @@ func isBinaryReadFileData(data []byte) bool {
 	}
 
 	return float64(controlChars)/float64(len(sample)) > 0.1
-}
-
-// truncateToByteBudget returns the longest prefix of s that fits in maxBytes
-// without splitting a UTF-8 rune.
-func truncateToByteBudget(s string, maxBytes int64) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if int64(len(s)) <= maxBytes {
-		return s
-	}
-
-	end := int(maxBytes)
-	for end > 0 && !utf8.RuneStart(s[end]) {
-		end--
-	}
-	return s[:end]
 }
 
 // readLinePrefix reads at most maxBytes from the start of the next line and

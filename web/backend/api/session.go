@@ -19,6 +19,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
 	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	"github.com/sipeed/picoclaw/pkg/usage"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
@@ -677,14 +678,11 @@ func isEmptySession(sess sessionFile) bool {
 }
 
 func truncateRunes(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
 	if maxLen <= 0 {
 		return ""
 	}
-	runes := []rune(strings.TrimSpace(s))
-	if len(runes) <= maxLen {
-		return string(runes)
-	}
-	return string(runes[:maxLen]) + "..."
+	return textutil.TruncateRunes(s, maxLen)
 }
 
 func sessionChatMessageVisible(msg sessionChatMessage) bool {

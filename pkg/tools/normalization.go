@@ -12,6 +12,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -576,7 +577,7 @@ func buildLargeResultPreviewWindow(text string, total, maxRunes int) largeResult
 
 	// Walk only the head and tail windows instead of converting the whole text
 	// to []rune: tool output can be tens of MB while the preview is ~3KB.
-	window.headEnd, window.tailStart = toolshared.HeadTailOffsets(text, headBudget, tailBudget)
+	window.headEnd, window.tailStart = textutil.HeadTailOffsets(text, headBudget, tailBudget)
 
 	head, tail := text[:window.headEnd], text[window.tailStart:]
 	window.text = fmt.Sprintf("%s\n\n[... %d characters truncated ...]\n\n%s", head, window.omitted, tail)

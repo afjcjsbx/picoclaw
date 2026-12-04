@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -121,10 +121,7 @@ func compactJSONObject(value map[string]any) map[string]any {
 func compactJSONItem(value any) any {
 	switch typed := value.(type) {
 	case string:
-		if utf8.RuneCountInString(typed) > maxToolArgValueChars {
-			return toolshared.RunePrefix(typed, maxToolArgValueChars) + "..."
-		}
-		return typed
+		return textutil.TruncateRunes(typed, maxToolArgValueChars)
 	case map[string]any:
 		return compactJSONObject(typed)
 	case []any:

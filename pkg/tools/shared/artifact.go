@@ -3,7 +3,6 @@ package toolshared
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +11,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 // Artifact retention bounds. Artifact directories (for example
@@ -159,19 +160,17 @@ func PersistTextArtifactWindow(dir, pattern, text string, maxRunes int, label st
 		return path, false, err
 	}
 
-	headBudget, tailBudget := HeadTailBudgets(maxRunes)
-	notice := fmt.Sprintf(
-		"\n\n... [%s TRUNCATED - %s chars omitted out of %s total] ...\n\n",
-		label, formatCount(total-headBudget-tailBudget), formatCount(total),
-	)
+	headBudget, tailBudget := textutil.HeadTailBudgets(maxRunes)
+	notice := textutil.HeadTailNotice(label, total-headBudget-tailBudget, total)
+	headEnd, tailStart := textutil.HeadTailOffsets(text, headBudget, tailBudget)
 
 	path, err := persistTextArtifact(
 		dir,
 		pattern,
 		nil,
-		text[:runePrefixBytes(text, headBudget)],
+		text[:headEnd],
 		notice,
-		text[runeSuffixStart(text, tailBudget):],
+		text[tailStart:],
 	)
 	return path, true, err
 }

@@ -7,11 +7,10 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
@@ -213,9 +212,6 @@ func turnTranscript(msgs []providers.Message) []providers.Message {
 // marker. The marker stays terse on purpose: a verbose "TRUNCATED" notice ends up
 // quoted in the summary as if the source itself had been cut.
 func clipTranscript(s string) string {
-	if utf8.RuneCountInString(s) <= maxTranscriptRunes {
-		return s
-	}
-	head := maxTranscriptRunes * 2 / 5
-	return toolshared.RunePrefix(s, head) + " […] " + toolshared.RuneSuffix(s, maxTranscriptRunes-head)
+	clipped, _ := textutil.TruncateHeadTail(s, maxTranscriptRunes, " […] ")
+	return clipped
 }

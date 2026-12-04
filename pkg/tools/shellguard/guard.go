@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 // maxShellNesting bounds recursive analysis of sh -c scripts and wrapper
@@ -362,5 +364,5 @@ func summarize(s string) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return textutil.TruncateBytes(s, maxLen) + "..."
 }

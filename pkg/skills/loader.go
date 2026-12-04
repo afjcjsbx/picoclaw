@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$`)
@@ -89,7 +90,7 @@ func (s SkillInfo) CatalogLines() []string {
 		fmt.Sprintf("    <name>%s</name>", escapeXML(s.Name)),
 		fmt.Sprintf(
 			"    <description>%s</description>",
-			escapeXML(truncateRunes(s.Description, MaxCatalogDescription)),
+			escapeXML(textutil.TruncateRunesTotal(s.Description, MaxCatalogDescription)),
 		),
 	}
 	if s.IsPluginSkill() {
@@ -298,22 +299,6 @@ func BuildCatalog(skills []SkillInfo) string {
 	lines = append(lines, "</skills>")
 
 	return strings.Join(lines, "\n")
-}
-
-// truncateRunes cuts s to at most limit characters, ending in "..." when cut.
-// It scans in place (no []rune copy) and never splits a UTF-8 sequence.
-func truncateRunes(s string, limit int) string {
-	n, cut := 0, 0
-	for i := range s {
-		if n == limit-3 {
-			cut = i
-		}
-		if n == limit {
-			return s[:cut] + "..."
-		}
-		n++
-	}
-	return s
 }
 
 func (sl *SkillsLoader) getSkillMetadata(skillPath string) *SkillMetadata {

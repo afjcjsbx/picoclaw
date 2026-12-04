@@ -11,6 +11,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/identity"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
@@ -109,7 +110,7 @@ func discordBotCommands(defs []commands.Definition) []*discordgo.ApplicationComm
 		}
 		botCommands = append(botCommands, &discordgo.ApplicationCommand{
 			Name:        name,
-			Description: truncateDiscordCommandDescription(description),
+			Description: textutil.TruncateRunesTotal(description, discordMaxCommandDescriptionRunes),
 			Options: []*discordgo.ApplicationCommandOption{{
 				Type:        discordgo.ApplicationCommandOptionString,
 				Name:        discordCommandArgumentsOption,
@@ -139,14 +140,6 @@ func discordCommandName(name string) (string, bool) {
 		return "", false
 	}
 	return name, true
-}
-
-func truncateDiscordCommandDescription(description string) string {
-	runes := []rune(description)
-	if len(runes) <= discordMaxCommandDescriptionRunes {
-		return description
-	}
-	return string(runes[:discordMaxCommandDescriptionRunes-3]) + "..."
 }
 
 func discordInteractionContent(data discordgo.ApplicationCommandInteractionData) string {

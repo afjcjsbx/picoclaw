@@ -8,6 +8,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/pmezard/go-difflib/difflib"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
@@ -106,7 +108,11 @@ func DiffResultWithBudget(
 
 	modelSource := redactDiffContextLines(diff, redactContextLine)
 	userDiff, userTruncated := truncateDiffPreview(diff, maxUserDiffPreviewBytes)
-	modelDiff, modelTruncated := TruncateHeadTail(modelSource, modelDiffCap(summary, inlineBudgetRunes), "DIFF")
+	modelDiff, modelTruncated := textutil.TruncateHeadTailLabel(
+		modelSource,
+		modelDiffCap(summary, inlineBudgetRunes),
+		"DIFF",
+	)
 
 	// A diff that fits both budgets and needs no redaction is rendered once
 	// and shared by the model and the UI: one allocation instead of two

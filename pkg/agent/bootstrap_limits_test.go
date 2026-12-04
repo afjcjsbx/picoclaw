@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 func TestLoadBootstrapFilesCapsPerFile(t *testing.T) {
@@ -95,10 +97,10 @@ func TestTruncateBootstrapTextNeverSplitsUTF8(t *testing.T) {
 		}
 	}
 
-	if got := bootstrapRunePrefix("a😀b", 1); got != "a" {
+	if got := textutil.RunePrefix("a😀b", 1); got != "a" {
 		t.Fatalf("prefix before emoji = %q", got)
 	}
-	if got := bootstrapRunePrefix("a😀b", 2); got != "a😀" {
+	if got := textutil.RunePrefix("a😀b", 2); got != "a😀" {
 		t.Fatalf("prefix including emoji = %q", got)
 	}
 }
