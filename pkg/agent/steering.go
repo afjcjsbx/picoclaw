@@ -44,14 +44,43 @@ func parseSteeringMode(s string) SteeringMode {
 type steeringQueue struct {
 	mu     sync.Mutex
 	queues map[string][]providers.Message
-	mode   SteeringMode
+	// waiters holds one channel per scope that a blocking tool is watching. A
+	// push closes and drops it, so an idle queue costs nothing.
+	waiters map[string]chan struct{}
+	mode    SteeringMode
 }
 
 func newSteeringQueue(mode SteeringMode) *steeringQueue {
 	return &steeringQueue{
-		queues: make(map[string][]providers.Message),
-		mode:   mode,
+		queues:  make(map[string][]providers.Message),
+		waiters: make(map[string]chan struct{}),
+		mode:    mode,
 	}
+}
+
+// closedSignal is the shared channel handed out when a message is already queued.
+var closedSignal = func() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
+
+// readyScope returns a channel closed once the scope holds a queued message:
+// closed already if it holds one now.
+func (sq *steeringQueue) readyScope(scope string) <-chan struct{} {
+	sq.mu.Lock()
+	defer sq.mu.Unlock()
+
+	scope = normalizeSteeringScope(scope)
+	if len(sq.queues[scope]) > 0 {
+		return closedSignal
+	}
+	ch := sq.waiters[scope]
+	if ch == nil {
+		ch = make(chan struct{})
+		sq.waiters[scope] = ch
+	}
+	return ch
 }
 
 func normalizeSteeringScope(scope string) string {
@@ -73,6 +102,10 @@ func (sq *steeringQueue) pushScope(scope string, msg providers.Message) error {
 		return fmt.Errorf("steering queue is full")
 	}
 	sq.queues[scope] = append(queue, msg)
+	if ch, ok := sq.waiters[scope]; ok {
+		close(ch)
+		delete(sq.waiters, scope)
+	}
 	return nil
 }
 

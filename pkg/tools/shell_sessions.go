@@ -181,6 +181,9 @@ const (
 	// poll, wait and kill responses.
 	sessionOutputChars = 1000
 
+	steeredWaitNote = "Wait released early: a new user message is queued. " +
+		"The process is still running; this is not an error."
+
 	notifyEnabledNote = "You will be notified when this session exits; do not poll or wait in a loop."
 	autoNotifyNote    = "A completion notification is enabled; the result will arrive as a follow-up message."
 
@@ -223,22 +226,29 @@ func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *toolsh
 	}
 
 	// Block on the session's done channel instead of polling IsDone: a wait
-	// must not wake up every 100ms on a low-power host. Only ctx cancellation
-	// or the wait window releases a running command; a queued steering message
-	// does not.
+	// must not wake up every 100ms on a low-power host. Ctx cancellation, the
+	// wait window or a queued user message releases a running command; the
+	// command itself keeps running.
 	deadline := time.NewTimer(window)
 	defer deadline.Stop()
+	steered := false
 	select {
 	case <-session.Done():
 	case <-ctx.Done():
 		return toolshared.ErrorResult(fmt.Sprintf("wait interrupted: %v", ctx.Err()))
+	case <-toolshared.SteerSignal(ctx):
+		steered = true
 	case <-deadline.C:
 	}
 
 	resp := sessionResponse(sessionID, session)
-	if session.IsDone() {
+	switch {
+	case session.IsDone():
 		resp.Output = session.Read()
-	} else {
+	case steered:
+		resp.Output = session.Tail(sessionOutputChars)
+		resp.Note = steeredWaitNote
+	default:
 		resp.Output = session.Tail(sessionOutputChars)
 		resp.Note = clampNote + fmt.Sprintf(
 			"Wait window of %ds elapsed. The process is still running; this is not an error.",

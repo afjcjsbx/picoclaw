@@ -316,6 +316,11 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		ts.opts.Dispatch.SessionScope,
 	)
 	pc.execCtx = toolshared.WithToolResultBudget(pc.execCtx, b.exec.toolResultBudgetRunes)
+	if b.al.steering != nil {
+		pc.execCtx = toolshared.WithSteerSignal(pc.execCtx, func() <-chan struct{} {
+			return b.al.steering.readyScope(ts.sessionKey)
+		})
+	}
 	if ts.parentTurnState != nil || ts.joinSubTurns {
 		// SubTurns and CLI root turns join their async children before
 		// finishing; other root turns keep the fire-and-forget follow-up.
