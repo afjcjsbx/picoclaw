@@ -185,6 +185,13 @@ func (t *ExecTool) runSync(
 	}
 
 	collector := newBoundedOutput(t.foregroundOutputChars(ctx), t.outputSpillDir())
+	if streamer := toolshared.ToolOutputStreamerFromContext(ctx); streamer != nil {
+		// The streamer polls the same bounded window the final result uses, so
+		// a UI can follow a long command without a second output buffer.
+		// LiveView does not finalize rune accounting, so polling it while the
+		// command runs cannot change the final truncation counts.
+		streamer(collector.LiveView)
+	}
 	sink := &foregroundSink{collector: collector}
 	run, err := startForeground(cmd, sink)
 	if err != nil {

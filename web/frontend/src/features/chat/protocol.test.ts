@@ -210,6 +210,41 @@ describe("handlePicoMessage message.create", () => {
     expect(getChatState().messages[0].toolCalls?.[1].output).toBe("file result")
   })
 
+  it("updates the same call for repeated live tool results", () => {
+    handlePicoMessage(
+      {
+        type: "message.create",
+        session_id: SESSION,
+        payload: {
+          message_id: "tools-live",
+          tool_calls: [
+            { id: "call-live", function: { name: "exec", arguments: "{}" } },
+          ],
+        },
+      },
+      SESSION,
+    )
+
+    for (const content of ["partial one", "partial two"]) {
+      handlePicoMessage(
+        {
+          type: "message.create",
+          session_id: SESSION,
+          payload: {
+            message_id: `result-live-${content}`,
+            kind: "tool_result",
+            tool_call_id: "call-live",
+            content,
+          },
+        },
+        SESSION,
+      )
+    }
+
+    expect(getChatState().messages).toHaveLength(1)
+    expect(getChatState().messages[0].toolCalls?.[0].output).toBe("partial two")
+  })
+
   it("keeps typing active for placeholders", () => {
     updateChatStore({ isTyping: true })
 
@@ -483,6 +518,60 @@ describe("handlePicoMessage session.compaction", () => {
     handlePicoMessage({ type: "typing.stop", session_id: SESSION }, SESSION)
 
     expect(getChatState().isCompacting).toBe(false)
+  })
+})
+
+describe("handlePicoMessage context.usage", () => {
+  it("updates the context usage without adding a message", () => {
+    handlePicoMessage(
+      {
+        type: "context.usage",
+        session_id: SESSION,
+        payload: {
+          context_usage: {
+            used_tokens: 4000,
+            total_tokens: 16000,
+            history_tokens: 3000,
+            compress_at_tokens: 12000,
+            summarize_at_tokens: 9000,
+            used_percent: 33,
+          },
+        },
+      },
+      SESSION,
+    )
+
+    expect(getChatState().messages).toEqual([])
+    expect(getChatState().contextUsage).toEqual({
+      used_tokens: 4000,
+      total_tokens: 16000,
+      history_tokens: 3000,
+      compress_at_tokens: 12000,
+      summarize_at_tokens: 9000,
+      used_percent: 33,
+    })
+  })
+
+  it("keeps the previous usage when the payload is invalid", () => {
+    updateChatStore({
+      contextUsage: {
+        used_tokens: 10,
+        total_tokens: 100,
+        compress_at_tokens: 80,
+        used_percent: 10,
+      },
+    })
+
+    handlePicoMessage(
+      {
+        type: "context.usage",
+        session_id: SESSION,
+        payload: { context_usage: { used_tokens: 10, total_tokens: 0 } },
+      },
+      SESSION,
+    )
+
+    expect(getChatState().contextUsage?.total_tokens).toBe(100)
   })
 })
 

@@ -423,6 +423,10 @@ func (p *Pipeline) CallLLM(
 	for {
 		skipPrimaryFallback := false
 		for retry := 0; retry <= maxRetries; retry++ {
+			// Push the live prompt size before the request so capable channels
+			// (the Web UI context ring) update as the turn grows, including
+			// after a mid-turn compaction or a model switch.
+			al.notifyContextUsage(ts, exec)
 			exec.response, err = callLLM(exec.callMessages, exec.providerToolDefs)
 			if err == nil {
 				// A provider can answer successfully with nothing usable:

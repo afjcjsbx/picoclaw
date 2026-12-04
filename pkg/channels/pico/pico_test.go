@@ -1145,6 +1145,67 @@ func TestSetCompactionState_BroadcastsSessionCompaction(t *testing.T) {
 	}
 }
 
+func TestSetContextUsage_BroadcastsContextUsage(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	var (
+		gotChatID string
+		gotMsg    PicoMessage
+	)
+	ch.broadcastFn = func(chatID string, msg PicoMessage) error {
+		gotChatID = chatID
+		gotMsg = msg
+		return nil
+	}
+
+	usage := &bus.ContextUsage{
+		UsedTokens:        1200,
+		TotalTokens:       8000,
+		HistoryTokens:     900,
+		CompressAtTokens:  6000,
+		SummarizeAtTokens: 4500,
+		UsedPercent:       20,
+	}
+	if err := ch.SetContextUsage(context.Background(), "pico:sess-usage", usage); err != nil {
+		t.Fatalf("SetContextUsage() error = %v", err)
+	}
+
+	if gotChatID != "pico:sess-usage" {
+		t.Fatalf("chatID = %q, want pico:sess-usage", gotChatID)
+	}
+	if gotMsg.Type != TypeContextUsage {
+		t.Fatalf("type = %q, want %q", gotMsg.Type, TypeContextUsage)
+	}
+	rawUsage, ok := gotMsg.Payload["context_usage"].(map[string]any)
+	if !ok {
+		t.Fatalf("context_usage = %#v, want map payload", gotMsg.Payload["context_usage"])
+	}
+	if rawUsage["used_tokens"] != 1200 || rawUsage["total_tokens"] != 8000 {
+		t.Fatalf("context_usage = %#v, want 1200/8000 tokens", rawUsage)
+	}
+}
+
+func TestSetContextUsage_DoesNotEmitSessionActivity(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	observerConn, observerMessages, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{
+		id:        "observer",
+		conn:      observerConn,
+		sessionID: allSessionsSessionID,
+	})
+
+	_ = ch.broadcastToSession("pico:s-target", newMessage(TypeContextUsage, map[string]any{
+		"context_usage": map[string]any{"used_tokens": 1, "total_tokens": 2},
+	}))
+
+	select {
+	case activity := <-observerMessages:
+		t.Fatalf("context usage emitted session activity: %+v", activity)
+	default:
+	}
+}
+
 func TestStartTyping_EmitsActivityWithoutSessionClient(t *testing.T) {
 	ch := newTestPicoChannel(t)
 	observerConn, observerMessages, cleanup := newTestPicoWebSocket(t)

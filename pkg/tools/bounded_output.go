@@ -174,6 +174,19 @@ func (b *boundedOutput) Render() boundedOutputView {
 	}
 }
 
+// LiveView returns the newest bytes retained in the tail window for a live UI
+// snapshot. Unlike Render it does not finalize the rune count, so it is safe to
+// call while the command is still writing and never interferes with the final
+// truncation accounting.
+func (b *boundedOutput) LiveView() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	tail := textutil.TrimPartialUTF8Prefix(b.tail)
+	tail = textutil.TrimPartialUTF8Suffix(tail)
+	return string(tail)
+}
+
 // SpillPath returns the artifact path when the full stream overflowed the
 // memory window and spilling succeeded.
 func (b *boundedOutput) SpillPath() string {

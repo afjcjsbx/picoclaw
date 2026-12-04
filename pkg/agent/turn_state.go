@@ -171,6 +171,9 @@ type turnExecution struct {
 	gracefulTerminal    bool
 	useNativeSearch     bool
 	ownedProviders      []providers.LLMProvider
+	// lastContextUsageNotified deduplicates live context-window updates so a
+	// retried request with an unchanged prompt does not resend the event.
+	lastContextUsageNotified *bus.ContextUsage
 
 	// Phase tracking
 	phase LLMPhase
