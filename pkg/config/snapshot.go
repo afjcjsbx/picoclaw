@@ -160,7 +160,7 @@ func looksLikeCredentialAssignment(value string) bool {
 	lower := strings.ToLower(value)
 	for _, marker := range []string{
 		"api_key=", "api-key=", "apikey=", "access_token=", "auth_token=",
-		"token=", "secret=", "password=", "passphrase=",
+		"token=", "secret=", "password=", "passphrase=", "key=", "signature=",
 	} {
 		if strings.Contains(lower, marker) {
 			return true
