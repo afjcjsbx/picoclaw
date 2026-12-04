@@ -1017,7 +1017,8 @@
           "hardware": "Hardware",
           "discovery": "Discovery",
           "media": "Media",
-          "memory": "Memory"
+          "memory": "Memory",
+          "introspection": "Introspection"
         },
         "reasons": {
           "requires_linux": "This tool only works on Linux hosts with the required device files exposed.",
@@ -1028,7 +1029,14 @@
           "requires_web_search_provider": "Configure at least one ready external web-search provider.",
           "requires_spawn": "Enable `tools.spawn` or `tools.spawn_status` before the subagent tool can run."
         },
-        "automatic": "Automatic"
+        "automatic": "Automatic",
+        "self_write": {
+          "label": "Allow model changes",
+          "hint": "Let the model switch this session to another configured model.",
+          "enabled_success": "Self write mode enabled.",
+          "disabled_success": "Self write mode disabled.",
+          "error": "Failed to update self write mode."
+        }
       },
       "subagents": {
         "title": "Subagents",
