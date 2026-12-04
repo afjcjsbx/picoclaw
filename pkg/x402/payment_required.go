@@ -103,3 +103,4 @@ func (c *Challenge) Describe() string {
 	}
 	return "Payment required (HTTP 402)"
 }
+
