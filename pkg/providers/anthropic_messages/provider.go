@@ -800,25 +800,12 @@ func buildLLMResponse(
 		finishReason = "length"
 	}
 
-	// Anthropic's input_tokens excludes cache-read and cache-creation tokens;
-	// fold them into the headline counters to match the OpenAI semantics used
-	// elsewhere and keep cached requests visible to provider-agnostic callers.
-	cacheRead := usage.CacheReadInputTokens
-	cacheCreation := usage.CacheCreationInputTokens
-	promptTokens := usage.InputTokens + cacheRead + cacheCreation
-
 	return &LLMResponse{
 		Content:      content,
 		Reasoning:    reasoning,
 		ToolCalls:    toolCalls,
 		FinishReason: finishReason,
-		Usage: &UsageInfo{
-			PromptTokens:        int(promptTokens),
-			CompletionTokens:    int(usage.OutputTokens),
-			TotalTokens:         int(promptTokens + usage.OutputTokens),
-			CacheReadTokens:     int(cacheRead),
-			CacheCreationTokens: int(cacheCreation),
-		},
+		Usage:        usage.Info(),
 	}
 }
 
@@ -848,6 +835,22 @@ type usageInfo struct {
 	OutputTokens             int64 `json:"output_tokens"`
 	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+}
+
+// Info converts the Anthropic wire counters to the canonical shape. Anthropic
+// excludes cache reads and writes from input_tokens; fold them into the prompt
+// count to match the OpenAI semantics used elsewhere, while keeping the split.
+func (u usageInfo) Info() *UsageInfo {
+	cacheRead := int(u.CacheReadInputTokens)
+	cacheCreation := int(u.CacheCreationInputTokens)
+	promptTokens := int(u.InputTokens) + cacheRead + cacheCreation
+	return &UsageInfo{
+		PromptTokens:        promptTokens,
+		CompletionTokens:    int(u.OutputTokens),
+		TotalTokens:         promptTokens + int(u.OutputTokens),
+		CacheReadTokens:     cacheRead,
+		CacheCreationTokens: cacheCreation,
+	}
 }
 
 // anthropicStreamEvent is the subset of a Messages SSE event used by the

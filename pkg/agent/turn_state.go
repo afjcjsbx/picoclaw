@@ -1102,7 +1102,7 @@ func (ts *turnState) AddUsage(model string, call *providers.UsageInfo) {
 	if ts.turnUsage == nil {
 		ts.turnUsage = &providers.UsageInfo{}
 	}
-	addCallUsage(ts.turnUsage, call)
+	ts.turnUsage.AddCall(call)
 	// ContextTokens describes the turn rather than a single provider response:
 	// keep the last prompt size so callers can distinguish billed input from
 	// the live context window.
@@ -1155,19 +1155,6 @@ func (ts *turnState) sealTurnUsage() {
 	ts.timing.sealed = true
 }
 
-// addCallUsage sums one provider call into an aggregate. Requests counts LLM
-// calls, so every call adds one.
-func addCallUsage(dst, call *providers.UsageInfo) {
-	dst.PromptTokens += call.PromptTokens
-	dst.CompletionTokens += call.CompletionTokens
-	dst.TotalTokens += call.TotalTokens
-	dst.CacheReadTokens += call.CacheReadTokens
-	dst.CacheCreationTokens += call.CacheCreationTokens
-	dst.CostUSD += call.CostUSD
-	dst.DurationMS += call.DurationMS
-	dst.Requests++
-}
-
 // addModelCall adds one call to the per-model split of a turn, creating the
 // model's entry on first use. A call without a model name is recorded under
 // usage.UnknownModel, as the usage reports label it.
@@ -1178,12 +1165,12 @@ func addModelCall(split []providers.ModelUsage, model string, call *providers.Us
 	}
 	for i := range split {
 		if split[i].Model == model {
-			addCallUsage(&split[i].Usage, call)
+			split[i].Usage.AddCall(call)
 			return split
 		}
 	}
 	entry := providers.ModelUsage{Model: model}
-	addCallUsage(&entry.Usage, call)
+	entry.Usage.AddCall(call)
 	return append(split, entry)
 }
 

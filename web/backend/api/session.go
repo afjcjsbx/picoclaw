@@ -78,59 +78,28 @@ type sessionChatMessage struct {
 	Usage       *sessionUsage           `json:"usage,omitempty"`
 }
 
+// sessionUsage is the usage block exposed by the session API. The counters
+// come from the shared transport shape; the session API adds the cumulative
+// number of turns on top.
 type sessionUsage struct {
-	InputTokens         int     `json:"input_tokens"`
-	OutputTokens        int     `json:"output_tokens"`
-	TotalTokens         int     `json:"total_tokens"`
-	CacheReadTokens     int     `json:"cache_read_tokens,omitempty"`
-	CacheCreationTokens int     `json:"cache_creation_tokens,omitempty"`
-	CostUSD             float64 `json:"cost_usd,omitempty"`
-	Requests            int     `json:"requests,omitempty"`
-	Turns               int     `json:"turns,omitempty"`
-	ContextTokens       int     `json:"context_tokens,omitempty"`
-	DurationMS          int64   `json:"duration_ms,omitempty"`
-	ElapsedMS           int64   `json:"elapsed_ms,omitempty"`
-	ToolDurationMS      int64   `json:"tool_duration_ms,omitempty"`
-	ToolCalls           int     `json:"tool_calls,omitempty"`
-	AverageTTFTMS       int64   `json:"average_ttft_ms,omitempty"`
+	providers.TokenUsage
+	Turns int `json:"turns,omitempty"`
 }
 
 func sessionMessageUsage(usage *providers.UsageInfo) *sessionUsage {
-	if usage == nil {
+	tokens := usage.TokenUsage()
+	if tokens == nil {
 		return nil
 	}
-	if usage.PromptTokens <= 0 && usage.CompletionTokens <= 0 && usage.TotalTokens <= 0 && usage.CostUSD <= 0 {
-		return nil
-	}
-	return &sessionUsage{
-		InputTokens:         usage.PromptTokens,
-		OutputTokens:        usage.CompletionTokens,
-		TotalTokens:         usage.TotalTokens,
-		CacheReadTokens:     usage.CacheReadTokens,
-		CacheCreationTokens: usage.CacheCreationTokens,
-		CostUSD:             usage.CostUSD,
-		Requests:            usage.Requests,
-		ContextTokens:       usage.ContextTokens,
-		DurationMS:          usage.DurationMS,
-		ElapsedMS:           usage.ElapsedMS,
-		ToolDurationMS:      usage.ToolDurationMS,
-		ToolCalls:           usage.ToolCalls,
-		AverageTTFTMS:       usage.AverageTTFTMS,
-	}
+	return &sessionUsage{TokenUsage: *tokens}
 }
 
 // sessionUsageTotals converts a cumulative usage summary into the shape the
 // session API exposes. Cache counters are a subset of the input tokens.
 func sessionUsageTotals(summary usage.Summary) sessionUsage {
 	return sessionUsage{
-		InputTokens:         summary.InputTokens,
-		OutputTokens:        summary.OutputTokens,
-		TotalTokens:         summary.TotalTokens,
-		CacheReadTokens:     summary.CacheReadTokens,
-		CacheCreationTokens: summary.CacheCreationTokens,
-		CostUSD:             summary.CostUSD,
-		Requests:            summary.Requests,
-		Turns:               summary.Turns,
+		TokenUsage: summary.Totals.TokenUsage(),
+		Turns:      summary.Turns,
 	}
 }
 

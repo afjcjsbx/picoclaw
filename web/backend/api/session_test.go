@@ -136,18 +136,20 @@ func TestSessionTranscriptMessagesPreservesUsage(t *testing.T) {
 		t.Fatal("Usage = nil, want session usage")
 	}
 	want := sessionUsage{
-		InputTokens:         1234,
-		OutputTokens:        567,
-		TotalTokens:         1801,
-		CacheReadTokens:     120,
-		CacheCreationTokens: 80,
-		CostUSD:             0.0123,
-		Requests:            3,
-		ContextTokens:       900,
-		DurationMS:          4200,
-		ElapsedMS:           8500,
-		ToolDurationMS:      3600,
-		AverageTTFTMS:       700,
+		TokenUsage: providers.TokenUsage{
+			InputTokens:         1234,
+			OutputTokens:        567,
+			TotalTokens:         1801,
+			CacheReadTokens:     120,
+			CacheCreationTokens: 80,
+			CostUSD:             0.0123,
+			Requests:            3,
+			ContextTokens:       900,
+			DurationMS:          4200,
+			ElapsedMS:           8500,
+			ToolDurationMS:      3600,
+			AverageTTFTMS:       700,
+		},
 	}
 	if *usage != want {
 		t.Fatalf("Usage = %+v, want %+v", *usage, want)

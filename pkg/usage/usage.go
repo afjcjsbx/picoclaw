@@ -98,10 +98,6 @@ func (t *Totals) Merge(other Totals) {
 // addCall adds the counters of one provider call. Turns is left alone because
 // a turn can span several calls.
 func (t *Totals) addCall(u providers.UsageInfo) {
-	total := u.TotalTokens
-	if total <= 0 {
-		total = u.PromptTokens + u.CompletionTokens
-	}
 	requests := u.Requests
 	if requests <= 0 {
 		requests = 1
@@ -110,11 +106,25 @@ func (t *Totals) addCall(u providers.UsageInfo) {
 		Requests:            requests,
 		InputTokens:         u.PromptTokens,
 		OutputTokens:        u.CompletionTokens,
-		TotalTokens:         total,
+		TotalTokens:         u.TotalOrSum(),
 		CacheReadTokens:     u.CacheReadTokens,
 		CacheCreationTokens: u.CacheCreationTokens,
 		CostUSD:             u.CostUSD,
 	})
+}
+
+// TokenUsage converts the aggregate to the transport shape shared with
+// outbound messages and the session API.
+func (t *Totals) TokenUsage() providers.TokenUsage {
+	return providers.TokenUsage{
+		InputTokens:         t.InputTokens,
+		OutputTokens:        t.OutputTokens,
+		TotalTokens:         t.TotalTokens,
+		CacheReadTokens:     t.CacheReadTokens,
+		CacheCreationTokens: t.CacheCreationTokens,
+		CostUSD:             t.CostUSD,
+		Requests:            t.Requests,
+	}
 }
 
 // ModelTotals breaks usage down by model.

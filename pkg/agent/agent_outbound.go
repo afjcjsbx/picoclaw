@@ -313,7 +313,7 @@ func (al *AgentLoop) latestAssistantUsage(
 		if strings.TrimSpace(msg.Content) != strings.TrimSpace(response) {
 			return nil
 		}
-		return tokenUsageFromProviders(msg.Usage)
+		return msg.Usage.TokenUsage()
 	}
 	return nil
 }
