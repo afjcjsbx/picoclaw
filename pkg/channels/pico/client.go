@@ -248,6 +248,12 @@ func (c *PicoClientChannel) handleServerMessage(pc *picoConn, msg PicoMessage) {
 	if isThoughtPayload(msg.Payload) {
 		return
 	}
+	if isToolCardPayload(msg.Payload) {
+		// Tool cards describe the remote agent's activity, not a message from
+		// the remote user. Relaying them would make the local agent answer its
+		// peer's tool output.
+		return
+	}
 
 	content, _ := msg.Payload[PayloadKeyContent].(string)
 	media, err := parseInlineImageMedia(msg.Payload)

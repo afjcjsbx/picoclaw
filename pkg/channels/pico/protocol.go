@@ -49,10 +49,14 @@ const (
 	// TypeSessionCompaction.
 	PayloadKeyCompactionPhase = "phase"
 
-	MessageKindThought    = "thought"
-	MessageKindToolCalls  = "tool_calls"
-	MessageKindToolResult = "tool_result"
-	MessageKindApproval   = "approval"
+	MessageKindThought   = "thought"
+	MessageKindToolCalls = "tool_calls"
+	// MessageKindToolResult is the final result of a tool call. A running
+	// foreground exec may also send throttled snapshots with the same
+	// tool_call_id; clients replace the call output in place.
+	MessageKindToolResult   = "tool_result"
+	MessageKindToolFeedback = "tool_feedback"
+	MessageKindApproval     = "approval"
 
 	ApprovalKeyToken     = "token"
 	ApprovalKeyCommand   = "command"
@@ -88,6 +92,20 @@ func isThoughtPayload(payload map[string]any) bool {
 	// the pre-kind boolean thought marker.
 	thought, _ := payload[PayloadKeyThought].(bool)
 	return thought
+}
+
+// isToolCardPayload reports whether payload is a UI-only tool activity card
+// rather than a message from the remote user.
+func isToolCardPayload(payload map[string]any) bool {
+	kind, _ := payload[PayloadKeyKind].(string)
+	switch {
+	case strings.EqualFold(strings.TrimSpace(kind), MessageKindToolCalls),
+		strings.EqualFold(strings.TrimSpace(kind), MessageKindToolResult),
+		strings.EqualFold(strings.TrimSpace(kind), MessageKindToolFeedback):
+		return true
+	default:
+		return false
+	}
 }
 
 func newErrorWithPayload(code, message string, extra map[string]any) PicoMessage {

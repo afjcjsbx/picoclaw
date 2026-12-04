@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The Web UI Tools page now lists the `self` tool, with the main switch for `tools.self.enabled` and an **Allow model changes** switch for `tools.self.write`.
 - The Web UI context popover now updates while a turn runs. Before each LLM call the agent pushes the prompt's context-window usage to the Pico channel as an ephemeral `context.usage` event, so the composer ring and its token breakdown grow with tool calls and reflect a mid-turn compaction without waiting for the turn to finish.
+- The Web UI tool card now updates while a foreground `exec` command runs. The exec tool exposes its live bounded output and the agent pushes a throttled, deduplicated `tool_result` snapshot to the Pico channel (newest 4,000 characters, at most every 250 ms), then replaces it with the final result; other channels receive only the final result.
 - The opt-in `self` tool returns a credential-redacted snapshot of the effective configuration and, when `tools.self.write` is enabled, lets the model switch the current session's model starting next turn. Overrides are in memory only and are reset by `/clear`, `/model`, a config reload or a restart.
 - Telegram command usage replies (for example `/list`) now get inline-keyboard buttons for sub-commands that can run without arguments. Pressing a button executes the equivalent slash command through the normal pipeline, with callback-data validation and the existing allowlist.
 - Telegram `/use` now shows a paginated inline keyboard with the installed skill names. Selecting a skill runs `/use <skill>` through the normal command pipeline and arms it for the next message.
@@ -34,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - `tools.max_inline_result_chars` and `PICOCLAW_TOOLS_MAX_INLINE_RESULT_CHARS` are gone. The per-result budget now always follows the model's declared context window (4–64 KiB, with the historical 16 KiB fallback when it is undeclared), so a result no longer spills early because of a lower configured ceiling. Existing config keys are ignored, and artifact persistence can no longer be disabled from the config.
+
+### Fixed
+
+- `pico_client` no longer forwards the remote agent's tool cards (`tool_calls`, `tool_result`, `tool_feedback`) into the local agent loop as if they were user messages. This also prevents the live exec output updates from being replayed as inbound turns.
 
 ### Security
 

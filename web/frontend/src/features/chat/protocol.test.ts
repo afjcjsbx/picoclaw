@@ -210,6 +210,41 @@ describe("handlePicoMessage message.create", () => {
     expect(getChatState().messages[0].toolCalls?.[1].output).toBe("file result")
   })
 
+  it("updates the same call for repeated live tool results", () => {
+    handlePicoMessage(
+      {
+        type: "message.create",
+        session_id: SESSION,
+        payload: {
+          message_id: "tools-live",
+          tool_calls: [
+            { id: "call-live", function: { name: "exec", arguments: "{}" } },
+          ],
+        },
+      },
+      SESSION,
+    )
+
+    for (const content of ["partial one", "partial two"]) {
+      handlePicoMessage(
+        {
+          type: "message.create",
+          session_id: SESSION,
+          payload: {
+            message_id: `result-live-${content}`,
+            kind: "tool_result",
+            tool_call_id: "call-live",
+            content,
+          },
+        },
+        SESSION,
+      )
+    }
+
+    expect(getChatState().messages).toHaveLength(1)
+    expect(getChatState().messages[0].toolCalls?.[0].output).toBe("partial two")
+  })
+
   it("keeps typing active for placeholders", () => {
     updateChatStore({ isTyping: true })
 
