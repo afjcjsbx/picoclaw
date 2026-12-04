@@ -145,19 +145,6 @@ describe("parseAssistantMessageCreateState", () => {
       },
     })
   })
-
-  it("parses an approval outcome notice", () => {
-    expect(
-      parseAssistantMessageCreateState({
-        content: "Approval response received.",
-        kind: "approval_notice",
-      }),
-    ).toEqual({
-      content: "Approval response received.",
-      kind: "approval_notice",
-      toolCalls: undefined,
-    })
-  })
 })
 
 describe("parseAssistantMessageUpdateState", () => {

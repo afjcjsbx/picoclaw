@@ -1194,9 +1194,7 @@ export function ChatPage() {
     const visibleMessages = messagesToRender
     const lastUserIndex = visibleMessages.reduce(
       (lastIndex, { message }, index) =>
-        message.role === "user" && message.control !== "approval_reply"
-          ? index
-          : lastIndex,
+        message.role === "user" ? index : lastIndex,
       -1,
     )
     const turnKey =

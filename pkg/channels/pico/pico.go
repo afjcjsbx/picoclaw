@@ -114,16 +114,6 @@ func outboundMessageIsApproval(msg bus.OutboundMessage) bool {
 	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindApproval)
 }
 
-func outboundMessageIsApprovalNotice(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	return strings.EqualFold(
-		strings.TrimSpace(msg.Context.Raw["message_kind"]),
-		MessageKindApprovalNotice,
-	)
-}
-
 func outboundMessageIsModelFailover(msg bus.OutboundMessage) bool {
 	if len(msg.Context.Raw) == 0 {
 		return false
@@ -181,7 +171,6 @@ func outboundMessageFinalizesTrackedToolFeedback(msg bus.OutboundMessage) bool {
 		!outboundMessageIsThought(msg) &&
 		!outboundMessageIsToolCalls(msg) &&
 		!outboundMessageIsApproval(msg) &&
-		!outboundMessageIsApprovalNotice(msg) &&
 		!outboundMessageIsModelFailover(msg)
 }
 
@@ -440,7 +429,6 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 	isToolCalls := outboundMessageIsToolCalls(msg)
 	isToolResult := outboundMessageIsToolResult(msg)
 	isApproval := outboundMessageIsApproval(msg)
-	isApprovalNotice := outboundMessageIsApprovalNotice(msg)
 	isModelFailover := outboundMessageIsModelFailover(msg)
 	if isToolFeedback {
 		if msgID, handled, err := c.Progress.Update(ctx, msg.ChatID, msg.Content); handled {
@@ -476,9 +464,6 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		if approval := picoApprovalPayload(msg); approval != nil {
 			payload[PayloadKeyApproval] = approval
 		}
-
-	case isApprovalNotice:
-		payload[PayloadKeyKind] = MessageKindApprovalNotice
 
 	case isToolFeedback:
 		payload[PayloadKeyKind] = MessageKindToolFeedback

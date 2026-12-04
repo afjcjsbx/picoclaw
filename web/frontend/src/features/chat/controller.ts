@@ -1,7 +1,6 @@
 import { getDefaultStore } from "jotai"
 import { toast } from "sonner"
 
-import { isExecApprovalReply } from "@/features/chat/approval"
 import {
   type SessionHistoryPage,
   loadSessionMessages,
@@ -974,7 +973,6 @@ export function sendChatMessage({
   const id = `msg-${++msgIdCounter}-${Date.now()}`
   const sessionId = getChatState().activeSessionId
   const clearsHistory = clearsConversationHistory(normalizedContent)
-  const approvalReply = isExecApprovalReply(normalizedContent)
 
   updateChatStore((prev) => ({
     messages: [
@@ -983,7 +981,6 @@ export function sendChatMessage({
         id,
         role: "user",
         content: normalizedContent,
-        ...(approvalReply ? { control: "approval_reply" } : {}),
         attachments:
           normalizedAttachments.length > 0 ? normalizedAttachments : undefined,
         timestamp: Date.now(),

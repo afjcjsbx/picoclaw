@@ -396,17 +396,5 @@ describe("conversation usage helpers", () => {
         { id: "user-2", role: "user", content: "next", timestamp: 3 },
       ]),
     ).toBeUndefined()
-    expect(
-      lastTurnWorkedMs([
-        {
-          id: "user-1",
-          role: "user",
-          content: "run it",
-          timestamp: 1,
-          control: "approval_reply",
-        },
-        ...withElapsed,
-      ]),
-    ).toBe(12_300)
   })
 })
