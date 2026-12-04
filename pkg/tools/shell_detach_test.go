@@ -134,6 +134,34 @@ func TestShellTool_MovedForegroundCanBeKilled(t *testing.T) {
 	require.Equal(t, "done", killed.Status)
 }
 
+func TestShellTool_StopKillsOnlyMovedForeground(t *testing.T) {
+	tool, ctx := newDetachTool(t)
+	ctx = toolshared.WithToolSessionContext(ctx, "main", "session-stop", nil)
+
+	movedResult := tool.ExecuteAsync(steerAfter(ctx, 100*time.Millisecond), map[string]any{
+		"action": "run", "command": "sleep 30",
+	}, func(_ context.Context, _ *toolshared.ToolResult) {})
+	require.False(t, movedResult.IsError, movedResult.ForLLM)
+	var moved toolshared.ExecResponse
+	require.NoError(t, json.Unmarshal([]byte(movedResult.ForLLM), &moved))
+	require.NotEmpty(t, moved.SessionID)
+
+	background := execResp(t, tool.Execute(ctx, map[string]any{
+		"action": "run", "command": "sleep 30", "background": true,
+	}))
+	require.NotEmpty(t, background.SessionID)
+
+	require.Equal(t, 1, tool.KillMovedSessionsForSession("session-stop"))
+	require.Equal(t, "done", execResp(t, tool.Execute(ctx, map[string]any{
+		"action": "poll", "sessionId": moved.SessionID,
+	})).Status)
+	require.Equal(t, "running", execResp(t, tool.Execute(ctx, map[string]any{
+		"action": "poll", "sessionId": background.SessionID,
+	})).Status)
+
+	_ = tool.Execute(ctx, map[string]any{"action": "kill", "sessionId": background.SessionID})
+}
+
 func TestShellTool_ForegroundStaysPutWithoutPromotion(t *testing.T) {
 	tool, ctx := newDetachTool(t)
 	tool.DisableBackgroundPromotion()

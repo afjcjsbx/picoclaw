@@ -516,6 +516,16 @@ func (s *ProcessSession) isOwnedBy(agentID, channel, chatID string) bool {
 		s.ownerChatID == chatID
 }
 
+// isMovedForSession reports whether a still-running session was created by
+// promoting a foreground command from the given conversation.
+func (s *ProcessSession) isMovedForSession(sessionKey string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.movedFromForeground &&
+		s.ownerSessionKey == strings.TrimSpace(sessionKey) &&
+		s.Status == "running"
+}
+
 // retentionTime returns the session's terminal state and the timestamp the
 // retention window should start from: exit time for completed sessions,
 // start time as a fallback for manually constructed or legacy records.
@@ -568,6 +578,41 @@ func (sm *SessionManager) Stop() {
 	sm.stopOnce.Do(func() {
 		close(sm.stopCh)
 	})
+}
+
+// KillMovedForSession terminates running sessions that were created by
+// promoting a foreground command from sessionKey. Explicit background runs are
+// not touched. It returns the number of sessions killed.
+func (sm *SessionManager) KillMovedForSession(sessionKey string) int {
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey == "" {
+		return 0
+	}
+
+	// Copy the session list before taking any per-session lock: a session
+	// finishing under its own lock may call back into the manager to persist.
+	sm.mu.RLock()
+	sessions := make([]*ProcessSession, 0, len(sm.sessions))
+	for _, session := range sm.sessions {
+		sessions = append(sessions, session)
+	}
+	sm.mu.RUnlock()
+
+	killed := 0
+	for _, session := range sessions {
+		if !session.isMovedForSession(sessionKey) {
+			continue
+		}
+		if err := session.Kill(); err != nil {
+			if !errors.Is(err, ErrSessionDone) && !errors.Is(err, ErrSessionNotFound) {
+				logger.WarnCF("shell", "Failed to stop moved foreground session",
+					map[string]any{"session_id": session.ID, "error": err.Error()})
+			}
+			continue
+		}
+		killed++
+	}
+	return killed
 }
 
 // cleanupOldSessions removes sessions whose retention window has elapsed.

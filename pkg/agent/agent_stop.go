@@ -61,11 +61,12 @@ func (al *AgentLoop) stopActiveTurnForSession(sessionKey string) (commands.StopR
 
 	result := commands.StopResult{}
 	cleared := al.clearSteeringMessagesForScope(sessionKey)
+	killedMoved := al.killMovedExecSessions(sessionKey)
 	al.clearPendingSkills(sessionKey)
 
 	ts := al.getActiveTurnState(sessionKey)
 	if ts == nil {
-		result.Stopped = cleared > 0
+		result.Stopped = cleared > 0 || killedMoved > 0
 		return result, nil
 	}
 
@@ -91,6 +92,34 @@ func (al *AgentLoop) stopActiveTurnForSession(sessionKey string) (commands.StopR
 
 	result.Stopped = true
 	return result, nil
+}
+
+// killMovedExecSessions stops foreground exec commands that were moved to a
+// background session by steering. They are not tied to the turn context, so
+// /stop must terminate them explicitly. Explicit background jobs are untouched.
+func (al *AgentLoop) killMovedExecSessions(sessionKey string) int {
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey == "" {
+		return 0
+	}
+	agent := al.agentForSession(sessionKey)
+	if ts := al.getActiveTurnState(sessionKey); ts != nil && ts.agent != nil {
+		agent = ts.agent
+	}
+	if agent == nil {
+		return 0
+	}
+	tool, ok := agent.Tools.Get("exec")
+	if !ok {
+		return 0
+	}
+	killer, ok := tool.(interface {
+		KillMovedSessionsForSession(sessionKey string) int
+	})
+	if !ok {
+		return 0
+	}
+	return killer.KillMovedSessionsForSession(sessionKey)
 }
 
 func (al *AgentLoop) markPendingStop(sessionKey string) {

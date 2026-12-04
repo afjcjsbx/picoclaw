@@ -71,7 +71,7 @@ The chat composer has a microphone button to the left of the send button. Press 
 
 ### Stopping a reply
 
-While the agent is generating a response, the send button becomes a stop button. Clicking it sends the existing `/stop` command to cancel the active turn; the composer text and pending attachments are kept.
+While the agent is generating a response, the send button becomes a stop button. Clicking it sends the existing `/stop` command to cancel the active turn; the composer text and pending attachments are kept. Foreground commands that steering moved to a background session for this conversation are stopped too; explicit background jobs keep running.
 
 ### Token usage
 

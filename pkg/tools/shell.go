@@ -293,3 +293,13 @@ func (t *ExecTool) SetMaxInlineResultChars(limit int) {
 func (t *ExecTool) DisableBackgroundPromotion() {
 	t.foregroundCap = 0
 }
+
+// KillMovedSessionsForSession stops foreground commands that were moved to a
+// background session for the conversation. /stop uses it so a moved command
+// still obeys the user's stop request.
+func (t *ExecTool) KillMovedSessionsForSession(sessionKey string) int {
+	if t == nil || t.sessionManager == nil {
+		return 0
+	}
+	return t.sessionManager.KillMovedForSession(sessionKey)
+}

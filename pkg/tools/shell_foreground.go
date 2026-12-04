@@ -397,6 +397,11 @@ func (t *ExecTool) detachForeground(
 	t.sessionManager.AttachStore(session)
 	artifact := sink.adopt(session)
 	t.sessionManager.Add(session)
+	if ctx.Err() != nil {
+		// /stop can pass the session scan before the session is registered.
+		// The turn context is already canceled then, so stop it here.
+		_ = session.Kill()
+	}
 
 	go func() {
 		defer recoverGoroutine("detached cmd.Wait", func(any) { session.finish(-1) })
