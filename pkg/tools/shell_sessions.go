@@ -70,11 +70,40 @@ func (t *ExecTool) lookupSession(ctx context.Context, sessionID string) (*Proces
 	)
 	if err != nil {
 		if errors.Is(err, ErrSessionNotFound) {
-			return nil, toolshared.ErrorResult(fmt.Sprintf("session not found: %s", sessionID))
+			return nil, sessionLostResult(sessionID)
 		}
 		return nil, toolshared.ErrorResult(err.Error())
 	}
 	return session, nil
+}
+
+// sessionLostResult reports a session ID that the current process cannot
+// resolve. The state is explicitly unknown: a missing session is not proof
+// that the process exited successfully, so the result tells the model not to
+// infer completion or start a replacement command on its own. ForUser carries
+// the same warning to the conversation even when the model ignores the tool
+// error.
+func sessionLostResult(sessionID string) *toolshared.ToolResult {
+	resp := toolshared.ExecResponse{
+		SessionID: sessionID,
+		Status:    "unknown",
+		Reason:    "session_lost",
+		Note: "The session is no longer tracked in this PicoClaw process. " +
+			"This is not evidence that the process finished successfully: its exit status is unknown. " +
+			"Do not start a replacement command automatically. " +
+			"Check whether the process is still running, inspect its output or artifacts, and report the uncertainty to the user.",
+	}
+	data, err := json.Marshal(resp)
+	if err != nil {
+		return toolshared.ErrorResult(fmt.Sprintf("session not found: %s", sessionID))
+	}
+	result := toolshared.ErrorResult(fmt.Sprintf("session not found: %s\n%s", sessionID, data))
+	result.ForUser = fmt.Sprintf(
+		"Background exec session %s is no longer tracked after a PicoClaw restart or retention expiry. "+
+			"Its outcome is unknown, so the command was not restarted automatically.",
+		sessionID,
+	)
+	return result
 }
 
 // getSession resolves the sessionId argument to a live session. Actions that
