@@ -13,12 +13,12 @@ import (
 )
 
 type paymentTestEnvelope struct {
-	URL             string          `json:"url"`
-	Status          int             `json:"status"`
-	PaymentRequired *x402Challenge  `json:"payment_required,omitempty"`
-	Message         string          `json:"message"`
-	Retryable       bool            `json:"retryable"`
-	Body            string          `json:"body,omitempty"`
+	URL             string         `json:"url"`
+	Status          int            `json:"status"`
+	PaymentRequired *x402Challenge `json:"payment_required,omitempty"`
+	Message         string         `json:"message"`
+	Retryable       bool           `json:"retryable"`
+	Body            string         `json:"body,omitempty"`
 }
 
 type x402Challenge struct {
