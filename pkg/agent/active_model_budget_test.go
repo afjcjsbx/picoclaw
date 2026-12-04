@@ -25,7 +25,7 @@ func TestCallLLM_BudgetsFollowTheModelThatAnswered(t *testing.T) {
 	var primaryCalls atomic.Int32
 	primaryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if primaryCalls.Add(1) == 1 {
+		if primaryCalls.Add(1) <= 2 {
 			w.WriteHeader(http.StatusTooManyRequests)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"error": map[string]any{"message": "rate limit exceeded", "type": "rate_limit_error"},
@@ -50,11 +50,13 @@ func TestCallLLM_BudgetsFollowTheModelThatAnswered(t *testing.T) {
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{
-				Workspace:         workspace,
-				ModelName:         "mistral-primary",
-				ModelFallbacks:    []string{"gemma-fallback"},
-				MaxTokens:         4096,
-				MaxToolIterations: 3,
+				Workspace:           workspace,
+				ModelName:           "mistral-primary",
+				ModelFallbacks:      []string{"gemma-fallback"},
+				MaxTokens:           4096,
+				MaxToolIterations:   3,
+				MaxLLMRetries:       1,
+				LLMRetryBackoffSecs: 1,
 			},
 		},
 		ModelList: []*config.ModelConfig{

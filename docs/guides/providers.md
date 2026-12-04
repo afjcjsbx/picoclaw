@@ -649,8 +649,8 @@ process-wide, so selection is shared across all agents:
 #### Automatic Model Failover (Cascade)
 
 PicoClaw already supports automatic failover when you configure `primary` + `fallbacks` in the agent model settings.
-The runtime fallback chain retries the next candidate for retriable failures such as HTTP `429`, quota/rate-limit errors, and timeout errors.
-It also applies cooldown tracking per candidate to avoid immediately retrying a recently failed target.
+For each candidate, transient failures such as HTTP `429`, 5xx, network, and timeout errors are retried with increasing backoff (`max_llm_retries`, default `2`, plus `llm_retry_backoff_secs`, default `2` seconds).
+Only after those retries are exhausted does the runtime move to the next candidate and put the failed candidate in cooldown. Authentication, billing, and other non-transient failures skip the retries and fail over immediately.
 
 ```json
 {
