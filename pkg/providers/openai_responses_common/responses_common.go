@@ -156,6 +156,20 @@ type Usage struct {
 	} `json:"input_tokens_details"`
 }
 
+// Info converts the wire usage to the canonical shape. It returns nil when the
+// response carried no total, matching the previous inline conversion.
+func (u *Usage) Info() *protocoltypes.UsageInfo {
+	if u == nil || u.TotalTokens <= 0 {
+		return nil
+	}
+	return &protocoltypes.UsageInfo{
+		PromptTokens:     int(u.InputTokens),
+		CompletionTokens: int(u.OutputTokens),
+		TotalTokens:      int(u.TotalTokens),
+		CacheReadTokens:  int(u.InputTokensDetails.CachedTokens),
+	}
+}
+
 // ResponseError is the error object of a failed response.
 type ResponseError struct {
 	Message string `json:"message"`
@@ -417,15 +431,7 @@ func parseResponse(apiResp *Response) *protocoltypes.LLMResponse {
 		finishReason = "canceled"
 	}
 
-	var usage *protocoltypes.UsageInfo
-	if apiResp.Usage != nil && apiResp.Usage.TotalTokens > 0 {
-		usage = &protocoltypes.UsageInfo{
-			PromptTokens:     int(apiResp.Usage.InputTokens),
-			CompletionTokens: int(apiResp.Usage.OutputTokens),
-			TotalTokens:      int(apiResp.Usage.TotalTokens),
-			CacheReadTokens:  int(apiResp.Usage.InputTokensDetails.CachedTokens),
-		}
-	}
+	usage := apiResp.Usage.Info()
 
 	return &protocoltypes.LLMResponse{
 		Content:          content.String(),

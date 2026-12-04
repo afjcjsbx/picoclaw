@@ -96,7 +96,7 @@ func (p *Pipeline) Finalize(
 			modelName: exec.llmModelName,
 		})
 		msg.ContextUsage = contextUsage
-		msg.Usage = tokenUsageFromProviders(ts.GetTurnUsage())
+		msg.Usage = ts.GetTurnUsage().TokenUsage()
 		markFinalOutbound(&msg)
 		_ = al.bus.PublishOutbound(turnCtx, msg)
 	}

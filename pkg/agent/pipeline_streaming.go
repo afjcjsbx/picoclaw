@@ -464,7 +464,7 @@ func (p *streamingChunkPublisher) Finalize(ctx context.Context, content string, 
 		setter.SetModelName(p.modelName)
 	}
 	if usage := p.ts.GetTurnUsage(); usage != nil {
-		if tokenUsage := tokenUsageFromProviders(usage); tokenUsage != nil {
+		if tokenUsage := usage.TokenUsage(); tokenUsage != nil {
 			if setter, ok := p.streamer.(interface{ SetTurnUsage(usage bus.TokenUsage) }); ok {
 				setter.SetTurnUsage(*tokenUsage)
 			}

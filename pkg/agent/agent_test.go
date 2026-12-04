@@ -619,8 +619,8 @@ func TestPublishResponseIfNeeded_IncludesMatchingAssistantUsage(t *testing.T) {
 	}
 }
 
-func TestTokenUsageFromProvidersPreservesTurnTiming(t *testing.T) {
-	got := tokenUsageFromProviders(&providers.UsageInfo{
+func TestUsageInfoTokenUsagePreservesTurnTiming(t *testing.T) {
+	got := (&providers.UsageInfo{
 		PromptTokens:     100,
 		CompletionTokens: 50,
 		TotalTokens:      150,
@@ -628,7 +628,7 @@ func TestTokenUsageFromProvidersPreservesTurnTiming(t *testing.T) {
 		ElapsedMS:        85_000,
 		ToolDurationMS:   36_000,
 		AverageTTFTMS:    2000,
-	})
+	}).TokenUsage()
 	want := bus.TokenUsage{
 		InputTokens:    100,
 		OutputTokens:   50,
@@ -639,7 +639,7 @@ func TestTokenUsageFromProvidersPreservesTurnTiming(t *testing.T) {
 		AverageTTFTMS:  2000,
 	}
 	if got == nil || *got != want {
-		t.Fatalf("tokenUsageFromProviders() = %+v, want %+v", got, want)
+		t.Fatalf("UsageInfo.TokenUsage() = %+v, want %+v", got, want)
 	}
 }
 
