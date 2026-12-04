@@ -636,6 +636,17 @@ Use `mode = lines` when:
 }
 ```
 
+### Self Tool
+
+The `self` tool lets the model read PicoClaw's effective configuration with credentials redacted. With `write` enabled it can also switch the current session to a configured model for subsequent turns.
+
+| Config Key | Type | Default | Description |
+|------------|------|---------|-------------|
+| `tools.self.enabled` | bool | `false` | Registers the `self` tool |
+| `tools.self.write` | bool | `false` | Allows `set_model` and `reset_model`; the default is read-only |
+
+Session model changes are in memory only. `/clear`, `/model`, a config reload or a restart restore the configured model. See the [Self tool](../tools/self.md) reference for actions, redaction rules and examples.
+
 ### Exec Security
 
 | Config Key | Type | Default | Description |
