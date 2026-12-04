@@ -99,7 +99,7 @@ func (t *ExecTool) executeRun(
 		notify := req.notify && (req.notifyGiven || cb != nil)
 		return t.runBackground(ctx, plan.command, cwd, req.pty, plan.note, notify, cb)
 	}
-	return t.runSync(ctx, plan.command, cwd, plan.timeout, analysis)
+	return t.runSync(ctx, plan.command, cwd, plan.timeout, analysis, cb)
 }
 
 func parseRunRequest(args map[string]any) (runRequest, *toolshared.ToolResult) {

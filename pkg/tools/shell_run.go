@@ -175,8 +175,13 @@ func (t *ExecTool) runBackground(
 
 	note = t.installCompletion(session, note, notify, cb)
 
+	return backgroundStartedResult(session.ID, note, fmt.Sprintf("Session %s started", session.ID))
+}
+
+// backgroundStartedResult is the reply to a run that now lives in a session.
+func backgroundStartedResult(sessionID, note, forUser string) *toolshared.ToolResult {
 	resp := toolshared.ExecResponse{
-		SessionID: session.ID,
+		SessionID: sessionID,
 		Status:    "running",
 		Note:      note,
 	}
@@ -186,7 +191,7 @@ func (t *ExecTool) runBackground(
 	}
 	return &toolshared.ToolResult{
 		ForLLM:  string(data),
-		ForUser: fmt.Sprintf("Session %s started", session.ID),
+		ForUser: forUser,
 		IsError: false,
 	}
 }
