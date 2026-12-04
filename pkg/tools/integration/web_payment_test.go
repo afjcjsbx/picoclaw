@@ -8,18 +8,20 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/sipeed/picoclaw/pkg/x402"
 )
 
 type paymentTestEnvelope struct {
 	URL             string          `json:"url"`
 	Status          int             `json:"status"`
-	PaymentRequired *x402.Challenge `json:"payment_required"`
-	PaymentError    string          `json:"payment_details_error"`
+	PaymentRequired *x402Challenge  `json:"payment_required,omitempty"`
 	Message         string          `json:"message"`
 	Retryable       bool            `json:"retryable"`
-	Body            string          `json:"body"`
+	Body            string          `json:"body,omitempty"`
+}
+
+type x402Challenge struct {
+	Header string `json:"header,omitempty"`
+	Body   string `json:"body,omitempty"`
 }
 
 const paymentTestV2Challenge = `{
@@ -59,6 +61,8 @@ const paymentTestV1Challenge = `{
     }
   ]
 }`
+
+const maxChallengeBytes = 64 << 10
 
 func newPaymentTestTool(t *testing.T) *WebFetchTool {
 	t.Helper()
@@ -108,24 +112,10 @@ func TestWebFetchPaymentRequiredV2Header(t *testing.T) {
 		t.Errorf("Status = %d, want 402", envelope.Status)
 	}
 	if envelope.PaymentRequired == nil {
-		t.Fatalf("PaymentRequired = nil, want parsed challenge (error: %q)", envelope.PaymentError)
+		t.Fatalf("PaymentRequired = nil, want header challenge")
 	}
-	if envelope.PaymentRequired.Version != 2 {
-		t.Errorf("Version = %d, want 2", envelope.PaymentRequired.Version)
-	}
-	if len(envelope.PaymentRequired.Accepts) != 1 {
-		t.Fatalf("Accepts = %d, want 1", len(envelope.PaymentRequired.Accepts))
-	}
-	option := envelope.PaymentRequired.Accepts[0]
-	if option.Amount != "10000" || option.Network != "eip155:84532" ||
-		option.PayTo != "0x209693Bc6afc0C5328bA36FaF03C514EF312287C" {
-		t.Errorf("unexpected payment option: %+v", option)
-	}
-	if option.AssetLabel() != "USDC" {
-		t.Errorf("AssetLabel() = %q, want USDC", option.AssetLabel())
-	}
-	if envelope.PaymentError != "" {
-		t.Errorf("PaymentError = %q, want empty", envelope.PaymentError)
+	if envelope.PaymentRequired.Header == "" {
+		t.Errorf("PaymentRequired.Header = empty, want base64 challenge")
 	}
 	if envelope.Retryable {
 		t.Error("Retryable = true, want false")
@@ -138,10 +128,7 @@ func TestWebFetchPaymentRequiredV2Header(t *testing.T) {
 	}
 
 	if !strings.Contains(result.ForUser, "Payment required (HTTP 402)") ||
-		!strings.Contains(result.ForUser, "10000 atomic units of USDC") ||
-		!strings.Contains(result.ForUser, "eip155:84532") ||
-		!strings.Contains(result.ForUser, option.Asset) ||
-		!strings.Contains(result.ForUser, option.PayTo) ||
+		!strings.Contains(result.ForUser, "Payment-Required header present") ||
 		!strings.Contains(result.ForUser, "did not send a payment") {
 		t.Errorf("ForUser is missing payment details: %q", result.ForUser)
 	}
@@ -166,16 +153,16 @@ func TestWebFetchPaymentRequiredV1Body(t *testing.T) {
 	result := newPaymentTestTool(t).Execute(context.Background(), map[string]any{"url": server.URL})
 	envelope := decodePaymentTestEnvelope(t, result)
 	if envelope.PaymentRequired == nil {
-		t.Fatalf("PaymentRequired = nil, want body challenge (error: %q)", envelope.PaymentError)
+		t.Fatalf("PaymentRequired = nil, want body challenge")
 	}
-	if envelope.PaymentRequired.Version != 1 {
-		t.Errorf("Version = %d, want 1", envelope.PaymentRequired.Version)
+	if envelope.PaymentRequired.Body == "" {
+		t.Errorf("PaymentRequired.Body = empty, want x402 body")
 	}
-	if envelope.PaymentRequired.Accepts[0].Amount != "2500" {
-		t.Errorf("Amount = %q, want 2500", envelope.PaymentRequired.Accepts[0].Amount)
+	if !strings.Contains(envelope.PaymentRequired.Body, "x402Version") {
+		t.Errorf("Body missing x402Version: %q", envelope.PaymentRequired.Body)
 	}
-	if !strings.Contains(result.ForUser, "2500 atomic units") {
-		t.Errorf("ForUser = %q, want the v1 amount", result.ForUser)
+	if !strings.Contains(result.ForUser, "Payment details in response body") {
+		t.Errorf("ForUser = %q, want body notice", result.ForUser)
 	}
 }
 
@@ -192,14 +179,14 @@ func TestWebFetchPaymentRequiredMalformedHeader(t *testing.T) {
 
 	result := newPaymentTestTool(t).Execute(context.Background(), map[string]any{"url": server.URL})
 	envelope := decodePaymentTestEnvelope(t, result)
-	if envelope.PaymentRequired != nil {
-		t.Fatalf("PaymentRequired = %+v, want nil", envelope.PaymentRequired)
+	if envelope.PaymentRequired == nil {
+		t.Fatalf("PaymentRequired = nil, want header challenge")
 	}
-	if envelope.PaymentError == "" {
-		t.Fatal("PaymentError is empty, want the parse failure")
+	if envelope.PaymentRequired.Header == "" {
+		t.Errorf("PaymentRequired.Header = empty, want raw header")
 	}
-	if !strings.Contains(result.ForUser, "could not be parsed") {
-		t.Errorf("ForUser = %q, want a parse failure explanation", result.ForUser)
+	if !strings.Contains(result.ForUser, "Payment-Required header present") {
+		t.Errorf("ForUser = %q, want header notice", result.ForUser)
 	}
 }
 
@@ -210,7 +197,7 @@ func TestWebFetchPaymentRequiredLargeBodyKeepsHeaderDetails(t *testing.T) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.Header().Set("Payment-Required", base64.StdEncoding.EncodeToString([]byte(paymentTestV2Challenge)))
 		w.WriteHeader(http.StatusPaymentRequired)
-		w.Write([]byte(strings.Repeat("x", x402.MaxChallengeBytes+1)))
+		w.Write([]byte(strings.Repeat("x", maxChallengeBytes+1)))
 	}))
 	defer server.Close()
 
@@ -221,10 +208,10 @@ func TestWebFetchPaymentRequiredLargeBodyKeepsHeaderDetails(t *testing.T) {
 
 	envelope := decodePaymentTestEnvelope(t, result)
 	if envelope.PaymentRequired == nil {
-		t.Fatalf("PaymentRequired = nil, want header challenge (error: %q)", envelope.PaymentError)
+		t.Fatalf("PaymentRequired = nil, want header challenge (error: %q)", envelope.Message)
 	}
-	if envelope.PaymentRequired.Accepts[0].Amount != "10000" {
-		t.Errorf("Amount = %q, want header details despite oversized body", envelope.PaymentRequired.Accepts[0].Amount)
+	if envelope.PaymentRequired.Header == "" {
+		t.Errorf("PaymentRequired.Header = empty, want header details despite oversized body")
 	}
 }
 
@@ -245,7 +232,7 @@ func TestWebFetchPaymentRequiredAfterCloudflareRetry(t *testing.T) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.Header().Set("Payment-Required", base64.StdEncoding.EncodeToString([]byte(paymentTestV2Challenge)))
 		w.WriteHeader(http.StatusPaymentRequired)
-		w.Write([]byte(strings.Repeat("x", x402.MaxChallengeBytes+1)))
+		w.Write([]byte(strings.Repeat("x", maxChallengeBytes+1)))
 	}))
 	defer server.Close()
 
@@ -256,10 +243,10 @@ func TestWebFetchPaymentRequiredAfterCloudflareRetry(t *testing.T) {
 
 	envelope := decodePaymentTestEnvelope(t, result)
 	if envelope.PaymentRequired == nil {
-		t.Fatalf("PaymentRequired = nil, want the retry challenge (error: %q)", envelope.PaymentError)
+		t.Fatalf("PaymentRequired = nil, want the retry challenge")
 	}
-	if envelope.PaymentRequired.Accepts[0].Amount != "10000" {
-		t.Errorf("Amount = %q, want 10000", envelope.PaymentRequired.Accepts[0].Amount)
+	if envelope.PaymentRequired.Header == "" {
+		t.Errorf("PaymentRequired.Header = empty, want header details")
 	}
 }
 
@@ -276,10 +263,7 @@ func TestWebFetchPaymentRequiredWithoutDetails(t *testing.T) {
 	result := newPaymentTestTool(t).Execute(context.Background(), map[string]any{"url": server.URL})
 	envelope := decodePaymentTestEnvelope(t, result)
 	if envelope.PaymentRequired != nil {
-		t.Fatalf("PaymentRequired = %+v, want nil", envelope.PaymentRequired)
-	}
-	if envelope.PaymentError != "" {
-		t.Errorf("PaymentError = %q, want empty", envelope.PaymentError)
+		t.Fatalf("PaymentRequired = %+v, want nil for non-x402 body", envelope.PaymentRequired)
 	}
 	if !strings.Contains(result.ForUser, "did not provide x402 payment details") {
 		t.Errorf("ForUser = %q, want the missing-details notice", result.ForUser)

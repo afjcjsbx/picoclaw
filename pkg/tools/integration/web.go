@@ -23,7 +23,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
-	"github.com/sipeed/picoclaw/pkg/x402"
 )
 
 const (
@@ -2499,7 +2498,9 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		if resp.StatusCode == http.StatusPaymentRequired {
 			// Payment details live in headers, so a huge 402 body must not
 			// prevent parsing them or force buffering the whole error page.
-			readLimit = int64(x402.MaxChallengeBytes)
+			// Use the same limit the old x402 package used for challenge parsing.
+			const maxChallengeBytes = 64 << 10
+			readLimit = int64(maxChallengeBytes)
 		}
 		resp.Body = http.MaxBytesReader(nil, resp.Body, readLimit)
 
@@ -2514,9 +2515,8 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 
 	if resp != nil && resp.StatusCode == http.StatusPaymentRequired {
 		// A 402 is not a generic fetch failure: the server has told us the
-		// resource is paid. Parse the challenge even when the bounded body read
-		// was truncated, because the canonical details are in the headers.
-		return paymentRequiredResult(urlStr, resp, body)
+		// resource is paid. Signal payment required without parsing x402 details.
+		return paymentRequiredResultSimple(urlStr, resp, body)
 	}
 
 	if err != nil {
@@ -2564,9 +2564,8 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 
 	if resp.StatusCode == http.StatusPaymentRequired {
 		// A 402 is not a generic fetch failure: the server has told us the
-		// resource is paid. Parse the challenge so the agent can explain the
-		// terms instead of reporting an opaque "request failed".
-		return paymentRequiredResult(urlStr, resp, body)
+		// resource is paid. Signal payment required without parsing x402 details.
+		return paymentRequiredResultSimple(urlStr, resp, body)
 	}
 
 	bodyStr := string(body)
