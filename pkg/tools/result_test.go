@@ -44,7 +44,13 @@ func TestSilentResult(t *testing.T) {
 }
 
 func TestDiffResult(t *testing.T) {
-	result := toolshared.DiffResult("pkg/tools/fs/edit.go", []byte("hello world\n"), []byte("hello universe\n"))
+	result := toolshared.DiffResultWithBudget(
+		"pkg/tools/fs/edit.go",
+		[]byte("hello world\n"),
+		[]byte("hello universe\n"),
+		nil,
+		0,
+	)
 
 	if result.Silent {
 		t.Error("Expected Silent to be false")
@@ -78,7 +84,13 @@ func TestDiffResult(t *testing.T) {
 }
 
 func TestDiffResult_NormalizesAbsolutePathsAndHandlesNoOpChanges(t *testing.T) {
-	result := toolshared.DiffResult("/tmp/test.txt", []byte("same\n"), []byte("same\n"))
+	result := toolshared.DiffResultWithBudget(
+		"/tmp/test.txt",
+		[]byte("same\n"),
+		[]byte("same\n"),
+		nil,
+		0,
+	)
 
 	if !strings.Contains(result.ForUser, "File edited: /tmp/test.txt") {
 		t.Fatalf("Expected original path in output, got %q", result.ForUser)

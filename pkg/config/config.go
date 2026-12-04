@@ -179,10 +179,6 @@ func (c EvolutionConfig) EffectiveColdPathTimes() []string {
 	return out
 }
 
-func (c EvolutionConfig) AutoAppliesDrafts() bool {
-	return c.EffectiveMode() == "apply"
-}
-
 // IsolationConfig controls subprocess isolation for commands started by PicoClaw.
 // It is applied by the isolation package rather than by sandboxing the main process.
 type IsolationConfig struct {

@@ -1133,7 +1133,7 @@ func seedReadyRule(t *testing.T, workspace string) {
 		Status:        evolution.RecordStatus("ready"),
 		TaskRecordIDs: []string{"task-1", "task-2"},
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
+	if err := appendEvolutionLearningRecords(store, []evolution.LearningRecord{rule}); err != nil {
 		t.Fatalf("AppendLearningRecords: %v", err)
 	}
 }
@@ -1250,13 +1250,48 @@ func waitForSkillBody(t *testing.T, path string) string {
 	return ""
 }
 
+func appendEvolutionLearningRecords(
+	store *evolution.Store,
+	records []evolution.LearningRecord,
+) error {
+	var taskRecords, patternRecords []evolution.LearningRecord
+	for _, record := range records {
+		switch record.Kind {
+		case evolution.RecordKindPattern:
+			patternRecords = append(patternRecords, record)
+		default:
+			taskRecords = append(taskRecords, record)
+		}
+	}
+	if err := store.AppendTaskRecords(context.Background(), taskRecords); err != nil {
+		return err
+	}
+	return store.MergePatternRecords(patternRecords)
+}
+
+func loadEvolutionProfile(
+	store *evolution.Store,
+	workspace, skillName string,
+) (evolution.SkillProfile, error) {
+	profiles, err := store.LoadProfiles()
+	if err != nil {
+		return evolution.SkillProfile{}, err
+	}
+	for i := range profiles {
+		if profiles[i].SkillName == skillName && profiles[i].WorkspaceID == workspace {
+			return profiles[i], nil
+		}
+	}
+	return evolution.SkillProfile{}, os.ErrNotExist
+}
+
 func waitForProfile(t *testing.T, workspace, skillName string) evolution.SkillProfile {
 	t.Helper()
 
 	store := evolution.NewStore(evolution.NewPaths(workspace, ""))
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		profile, err := store.LoadProfile(skillName)
+		profile, err := loadEvolutionProfile(store, workspace, skillName)
 		if err == nil {
 			return profile
 		}
@@ -1271,7 +1306,7 @@ func assertProfileNotExists(t *testing.T, workspace, skillName string) {
 	t.Helper()
 
 	store := evolution.NewStore(evolution.NewPaths(workspace, ""))
-	if _, loadErr := store.LoadProfile(skillName); !os.IsNotExist(loadErr) {
+	if _, loadErr := loadEvolutionProfile(store, workspace, skillName); !os.IsNotExist(loadErr) {
 		t.Fatalf("profile %q should not exist, got err = %v", skillName, loadErr)
 	}
 }

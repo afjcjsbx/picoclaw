@@ -349,26 +349,3 @@ func TestArtifactPathFor_MatchesPersistedPathWithoutWriting(t *testing.T) {
 		t.Fatal("different content must map to a different path")
 	}
 }
-
-func TestIsArtifactPath(t *testing.T) {
-	tests := []struct {
-		path string
-		want bool
-	}{
-		{".artifacts/tool/a.txt", true},
-		{"/ws/.artifacts/mcp/a.txt", true},
-		{"/srv/project/.artifacts/tool/exec_1.txt", true},
-		{"/ws/.artifacts", true},
-		{"notes.txt", false},
-		{"/ws/notes.txt", false},
-		{".artifacts/../notes.txt", false},
-		{".artifacts-old/a.txt", false},
-		{"my.artifacts/a.txt", false},
-		{"", false},
-	}
-	for _, tt := range tests {
-		if got := IsArtifactPath(tt.path); got != tt.want {
-			t.Errorf("IsArtifactPath(%q) = %v, want %v", tt.path, got, tt.want)
-		}
-	}
-}

@@ -8,6 +8,18 @@ import (
 	"unicode/utf8"
 )
 
+func DiffResult(path string, before, after []byte) *ToolResult {
+	return DiffResultWithBudget(path, before, after, nil, 0)
+}
+
+func DiffResultWithContextRedactor(
+	path string,
+	before, after []byte,
+	redactContextLine func(string) string,
+) *ToolResult {
+	return DiffResultWithBudget(path, before, after, redactContextLine, 0)
+}
+
 func TestDiffResult_UnifiedDiffForModelAndUser(t *testing.T) {
 	result := DiffResult("/tmp/example.txt", []byte("alpha\nbeta\ngamma\n"), []byte("alpha\nbeta 2\ngamma\n"))
 

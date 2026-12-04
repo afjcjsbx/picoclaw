@@ -49,37 +49,7 @@ func modelDiffCap(summary string, inlineBudgetRunes int) int {
 	return min(maxModelDiffRunes, max(room, minModelDiffRunes))
 }
 
-// DiffResult creates a tool result containing a unified diff for a successful
-// file edit. Unlike a plain "File edited: <path>" summary, the model-facing
-// result carries the diff too, so the assistant can reason about the resulting
-// change set — including EOF newline transitions and the exact context lines
-// the patch matched — without re-reading the file. Both views are bounded so a
-// single edit cannot flood the model context or the chat UI.
-//
-// Callers that render file content should use DiffResultWithContextRedactor to
-// scrub credentials from the model-facing context lines.
-func DiffResult(path string, before, after []byte) *ToolResult {
-	return DiffResultWithContextRedactor(path, before, after, nil)
-}
-
-// DiffResultWithContextRedactor is DiffResult with a scrubber for the
-// file-derived context lines of the diff. redactContextLine receives the text
-// after the leading space marker and must not add newlines or remove them. It
-// runs before the diff is bounded, so a credential that would straddle the
-// head+tail cut is masked in full instead of leaving a fragment behind.
-//
-// Only the model-facing context lines are redacted. Added and removed lines are
-// left verbatim because the model supplied them, and the user preview keeps the
-// raw diff. A nil redactContextLine behaves exactly like DiffResult.
-func DiffResultWithContextRedactor(
-	path string,
-	before, after []byte,
-	redactContextLine func(string) string,
-) *ToolResult {
-	return DiffResultWithBudget(path, before, after, redactContextLine, 0)
-}
-
-// DiffResultWithBudget is DiffResultWithContextRedactor for a model whose
+// DiffResultWithBudget renders a bounded diff for a model whose
 // per-result inline budget is inlineBudgetRunes: the model-facing diff is cut
 // to fit it, so the result is not later replaced by a generic head+tail
 // preview. Zero or less keeps the default cap.

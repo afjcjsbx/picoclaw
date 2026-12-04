@@ -304,7 +304,7 @@ func TestRuntime_FinalizeTurnSharedStateKeepsSkillProfilesScoped(t *testing.T) {
 		t.Fatalf("FinalizeTurn(workspaceB): %v", finalizeErr)
 	}
 
-	loadedA, err := storeA.LoadProfile("weather")
+	loadedA, err := loadProfile(t, storeA, workspaceA, "weather")
 	if err != nil {
 		t.Fatalf("storeA.LoadProfile: %v", err)
 	}
@@ -316,7 +316,7 @@ func TestRuntime_FinalizeTurnSharedStateKeepsSkillProfilesScoped(t *testing.T) {
 	}
 
 	storeB := evolution.NewStore(evolution.NewPaths(workspaceB, sharedState))
-	loadedB, err := storeB.LoadProfile("weather")
+	loadedB, err := loadProfile(t, storeB, workspaceB, "weather")
 	if err != nil {
 		t.Fatalf("storeB.LoadProfile: %v", err)
 	}
@@ -591,7 +591,7 @@ func TestRuntime_FinalizeTurnUpdatesSkillProfileUsage(t *testing.T) {
 	}
 
 	store := evolution.NewStore(evolution.NewPaths(workspace, ""))
-	profile, err := store.LoadProfile("skill-a")
+	profile, err := loadProfile(t, store, workspace, "skill-a")
 	if err != nil {
 		t.Fatalf("LoadProfile: %v", err)
 	}
@@ -661,7 +661,7 @@ func assertFinalizeTurnReactivatesSkill(
 		t.Fatalf("FinalizeTurn: %v", finalizeErr)
 	}
 
-	profile, err := store.LoadProfile(skillName)
+	profile, err := loadProfile(t, store, workspace, skillName)
 	if err != nil {
 		t.Fatalf("LoadProfile: %v", err)
 	}
