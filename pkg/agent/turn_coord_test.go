@@ -374,15 +374,19 @@ func TestPipeline_CallLLM_UsesSuccessfulFallbackIdentityAlias(t *testing.T) {
 	provider := &sequenceProvider{
 		errors: []error{
 			errors.New("status: 429 - rate limit exceeded"),
+			errors.New("status: 429 - rate limit exceeded"),
 			nil,
 		},
 		responses: []*providers.LLMResponse{
+			nil,
 			nil,
 			{Content: "fallback answer", FinishReason: "stop"},
 		},
 	}
 	al, agent, cleanup := newTurnCoordTestLoop(t, provider)
 	defer cleanup()
+	al.GetConfig().Agents.Defaults.MaxLLMRetries = 1
+	al.GetConfig().Agents.Defaults.LLMRetryBackoffSecs = 1
 
 	agent.Model = "primary-model"
 	agent.Candidates = []providers.FallbackCandidate{
@@ -498,15 +502,19 @@ func TestPipeline_CallLLM_UsesSuccessfulFallbackDisplayNameWithoutAlias(t *testi
 	provider := &sequenceProvider{
 		errors: []error{
 			errors.New("status: 429 - rate limit exceeded"),
+			errors.New("status: 429 - rate limit exceeded"),
 			nil,
 		},
 		responses: []*providers.LLMResponse{
+			nil,
 			nil,
 			{Content: "fallback answer", FinishReason: "stop"},
 		},
 	}
 	al, agent, cleanup := newTurnCoordTestLoop(t, provider)
 	defer cleanup()
+	al.GetConfig().Agents.Defaults.MaxLLMRetries = 1
+	al.GetConfig().Agents.Defaults.LLMRetryBackoffSecs = 1
 
 	agent.Model = "primary-model"
 	agent.Candidates = []providers.FallbackCandidate{

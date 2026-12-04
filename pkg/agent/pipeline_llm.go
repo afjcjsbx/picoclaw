@@ -189,11 +189,17 @@ func (p *Pipeline) CallLLM(
 			})
 	}
 
+	// Transport retries are handled per candidate by callCandidateWithRetry.
+	// The outer loop still uses this budget for semantic and context retries.
+	llmRetrySettings := llmRetryFromConfig(p.Cfg)
+	usedFallbackChain := false
+
 	// LLM call closure with fallback support
 	callLLM := func(
 		messagesForCall []providers.Message,
 		toolDefsForCall []providers.ToolDefinition,
 	) (*providers.LLMResponse, error) {
+		usedFallbackChain = false
 		providerCtx, providerCancel := context.WithCancel(turnCtx)
 		ts.setProviderCancel(providerCancel)
 		defer func() {
@@ -289,13 +295,18 @@ func (p *Pipeline) CallLLM(
 			applyThinkingOption(callOpts, candidateProvider, candidateThinking, true, ts.agent.ID)
 			exec.suppressReasoning = shouldSuppressReasoningFor(candidateThinking)
 
-			if d := ts.implicitCallTimeout(candidateCfg); d > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, d)
-				defer cancel()
-			}
-			resp, err := chatWithDuration(
-				ctx, candidateProvider, messagesForCall, candidateTools, candidate.Model, callOpts,
+			resp, err := p.callCandidateWithRetry(
+				ctx,
+				ts,
+				iteration,
+				candidateProvider,
+				messagesForCall,
+				candidateTools,
+				candidate.Model,
+				callOpts,
+				ts.implicitCallTimeout(candidateCfg),
+				candidate.StableKey(),
+				llmRetrySettings,
 			)
 			if err != nil {
 				return nil, err
@@ -332,6 +343,7 @@ func (p *Pipeline) CallLLM(
 		}
 
 		if len(exec.activeCandidates) > 1 && p.Fallback != nil {
+			usedFallbackChain = true
 			var (
 				fbResult *providers.FallbackResult
 				fbErr    error
@@ -387,7 +399,6 @@ func (p *Pipeline) CallLLM(
 
 	// Retry loop
 	var err error
-	llmRetrySettings := llmRetryFromConfig(p.Cfg)
 	maxRetries := llmRetrySettings.max
 	for {
 		skipPrimaryFallback := false
@@ -451,7 +462,12 @@ func (p *Pipeline) CallLLM(
 				strings.Contains(errMsg, "prompt is too long") ||
 				strings.Contains(errMsg, "request too large"))
 
-			if isTransientError && retry < maxRetries {
+			// Transport errors inside a fallback chain were already retried per
+			// candidate before the chain moved on. The outer loop only retries
+			// semantic failures (every candidate returned an unusable response)
+			// and single-candidate calls, which do not use the chain.
+			if isTransientError && retry < maxRetries &&
+				(!usedFallbackChain || retryReason == "semantic") {
 				backoff := llmRetrySettings.wait(retry)
 				al.emitEvent(
 					runtimeevents.KindAgentLLMRetry,
@@ -1096,6 +1112,92 @@ func chatWithDuration(
 	resp, err := llm.Chat(ctx, messages, tools, model, options)
 	recordProviderDuration(resp, time.Since(start))
 	return resp, err
+}
+
+// callCandidateWithRetry performs one fallback candidate call and retries
+// transient failures with the same exponential backoff used by the
+// single-model path. When the budget is exhausted it returns the last error to
+// the chain, which then applies cooldown and advances to the next candidate.
+// Retrying here, before failover, keeps a healthy primary from being skipped
+// after a single transient error.
+func (p *Pipeline) callCandidateWithRetry(
+	ctx context.Context,
+	ts *turnState,
+	iteration int,
+	provider providers.LLMProvider,
+	messages []providers.Message,
+	tools []providers.ToolDefinition,
+	model string,
+	opts map[string]any,
+	timeout time.Duration,
+	rateLimitKey string,
+	retry llmRetry,
+) (*providers.LLMResponse, error) {
+	for attempt := 0; ; attempt++ {
+		callCtx := ctx
+		cancel := func() {}
+		if timeout > 0 {
+			callCtx, cancel = context.WithTimeout(ctx, timeout)
+		}
+		resp, err := chatWithDuration(callCtx, provider, messages, tools, model, opts)
+		cancel()
+		if err == nil {
+			return resp, nil
+		}
+		if attempt >= retry.max || ctx.Err() != nil {
+			return nil, err
+		}
+		reason, transient := transientLLMRetryReason(err)
+		if !transient {
+			return nil, err
+		}
+		backoff := retry.wait(attempt)
+		p.emitCandidateRetry(ts, iteration, attempt+1, retry.max, reason, backoff, model, err)
+		if sleepErr := sleepWithContext(ctx, backoff); sleepErr != nil {
+			return nil, sleepErr
+		}
+		// The chain consumed one rate-limit token before the first attempt;
+		// each retry is another provider request and needs its own token.
+		if p.Fallback != nil && rateLimitKey != "" {
+			if acquireErr := p.Fallback.Acquire(ctx, rateLimitKey); acquireErr != nil {
+				return nil, acquireErr
+			}
+		}
+	}
+}
+
+func (p *Pipeline) emitCandidateRetry(
+	ts *turnState,
+	iteration, attempt, maxRetries int,
+	reason string,
+	backoff time.Duration,
+	model string,
+	err error,
+) {
+	if p == nil || p.al == nil || ts == nil {
+		return
+	}
+	p.al.emitEvent(
+		runtimeevents.KindAgentLLMRetry,
+		ts.eventMeta("runTurn", "turn.llm.retry"),
+		LLMRetryPayload{
+			Attempt:    attempt,
+			MaxRetries: maxRetries,
+			Reason:     reason,
+			Error:      err.Error(),
+			Backoff:    backoff,
+		},
+	)
+	logger.WarnCF("agent", "Transient LLM error, retrying candidate after backoff", map[string]any{
+		"agent_id":    ts.agent.ID,
+		"iteration":   iteration,
+		"model":       model,
+		"attempt":     attempt,
+		"max_retries": maxRetries,
+		"reason":      reason,
+		"backoff":     backoff.String(),
+		"error":       err.Error(),
+	})
 }
 
 // recordProviderDuration stamps the duration of one provider call so the turn

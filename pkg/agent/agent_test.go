@@ -3826,11 +3826,13 @@ func TestProcessMessage_FallbackUsesPerCandidateProvider(t *testing.T) {
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{
-				Workspace:         workspace,
-				ModelName:         "mistral-primary",
-				ModelFallbacks:    []string{"gemma-fallback"},
-				MaxTokens:         4096,
-				MaxToolIterations: 3,
+				Workspace:           workspace,
+				ModelName:           "mistral-primary",
+				ModelFallbacks:      []string{"gemma-fallback"},
+				MaxTokens:           4096,
+				MaxToolIterations:   3,
+				MaxLLMRetries:       1,
+				LLMRetryBackoffSecs: 1,
 			},
 		},
 		ModelList: []*config.ModelConfig{
@@ -3936,11 +3938,13 @@ func TestProcessMessage_FallbackReceivesExplicitThinkingOff(t *testing.T) {
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{
-				Workspace:         workspace,
-				ModelName:         "primary-model",
-				ModelFallbacks:    []string{"doubao-fallback"},
-				MaxTokens:         4096,
-				MaxToolIterations: 3,
+				Workspace:           workspace,
+				ModelName:           "primary-model",
+				ModelFallbacks:      []string{"doubao-fallback"},
+				MaxTokens:           4096,
+				MaxToolIterations:   3,
+				MaxLLMRetries:       1,
+				LLMRetryBackoffSecs: 1,
 			},
 		},
 		ModelList: []*config.ModelConfig{
@@ -4037,11 +4041,13 @@ func TestProcessMessage_PrimaryThinkingOffDoesNotLeakToFallback(t *testing.T) {
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{
-				Workspace:         workspace,
-				ModelName:         "primary-model",
-				ModelFallbacks:    []string{"doubao-fallback"},
-				MaxTokens:         4096,
-				MaxToolIterations: 3,
+				Workspace:           workspace,
+				ModelName:           "primary-model",
+				ModelFallbacks:      []string{"doubao-fallback"},
+				MaxTokens:           4096,
+				MaxToolIterations:   3,
+				MaxLLMRetries:       1,
+				LLMRetryBackoffSecs: 1,
 			},
 		},
 		ModelList: []*config.ModelConfig{
@@ -4135,11 +4141,13 @@ func TestProcessMessage_FallbackThinkingOffUsesCandidateIdentity(t *testing.T) {
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{
-				Workspace:         workspace,
-				ModelName:         "primary-model",
-				ModelFallbacks:    []string{"doubao-off"},
-				MaxTokens:         4096,
-				MaxToolIterations: 3,
+				Workspace:           workspace,
+				ModelName:           "primary-model",
+				ModelFallbacks:      []string{"doubao-off"},
+				MaxTokens:           4096,
+				MaxToolIterations:   3,
+				MaxLLMRetries:       1,
+				LLMRetryBackoffSecs: 1,
 			},
 		},
 		ModelList: []*config.ModelConfig{
@@ -4192,7 +4200,8 @@ func TestProcessMessage_FallbackThinkingOffUsesCandidateIdentity(t *testing.T) {
 func TestProcessMessage_FallbackUsesActiveProviderWhenCandidateNotRegistered(t *testing.T) {
 	workspace := t.TempDir()
 
-	// Primary server: returns 429 on first call, succeeds on second.
+	// Primary server: returns 429 on the initial call and its retry, then
+	// succeeds on the fallback call.
 	// Both the primary and the unregistered fallback share this server
 	// (same api_base) so activeProvider routes both calls here.
 	callCount := 0
@@ -4200,7 +4209,7 @@ func TestProcessMessage_FallbackUsesActiveProviderWhenCandidateNotRegistered(t *
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			callCount++
 			w.Header().Set("Content-Type", "application/json")
-			if callCount == 1 {
+			if callCount <= 2 {
 				w.WriteHeader(http.StatusTooManyRequests)
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"error": map[string]any{"message": "rate limit", "type": "rate_limit_error"},
@@ -4223,10 +4232,12 @@ func TestProcessMessage_FallbackUsesActiveProviderWhenCandidateNotRegistered(t *
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{
-				Workspace:         workspace,
-				ModelName:         "primary-model",
-				MaxTokens:         4096,
-				MaxToolIterations: 3,
+				Workspace:           workspace,
+				ModelName:           "primary-model",
+				MaxTokens:           4096,
+				MaxToolIterations:   3,
+				MaxLLMRetries:       1,
+				LLMRetryBackoffSecs: 1,
 				// No model_list entry for this alias — absent from CandidateProviders.
 				ModelFallbacks: []string{"openrouter/fallback-model"},
 			},
