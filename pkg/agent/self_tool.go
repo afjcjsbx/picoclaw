@@ -26,12 +26,10 @@ func newSelfTool(loop *AgentLoop, write bool) *selfTool {
 func (t *selfTool) Name() string { return "self" }
 
 func (t *selfTool) Description() string {
-	description := "Read PicoClaw's effective configuration as JSON (credentials and secret values are redacted) " +
-		"with action=config. The response includes the session's current model and whether session writes are enabled. " +
-		"Use set_model with a model name from config.model_list to switch this session to that model starting next turn; " +
-		"use reset_model to return to the configured model. Session model changes are in-memory and per-session."
+	description := "Read the redacted runtime config (action=config). " +
+		"set_model switches this session's model next turn; reset_model restores it."
 	if !t.write {
-		description += " READ-ONLY MODE: set_model and reset_model are disabled."
+		description += " Read-only."
 	}
 	return description
 }

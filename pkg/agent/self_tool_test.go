@@ -75,6 +75,23 @@ func selfTestContext(agentID, sessionKey string) context.Context {
 	return toolshared.WithToolSessionContext(context.Background(), agentID, sessionKey, nil)
 }
 
+func TestSelfToolDescriptionStaysCompact(t *testing.T) {
+	writeDescription := newSelfTool(nil, true).Description()
+	readOnlyDescription := newSelfTool(nil, false).Description()
+
+	if len(writeDescription) > 150 {
+		t.Fatalf("self tool description is %d chars, want <= 150: %q",
+			len(writeDescription), writeDescription)
+	}
+	if len(readOnlyDescription) > 160 {
+		t.Fatalf("read-only self tool description is %d chars, want <= 160: %q",
+			len(readOnlyDescription), readOnlyDescription)
+	}
+	if !strings.Contains(readOnlyDescription, "Read-only") {
+		t.Fatalf("read-only description is missing its mode: %q", readOnlyDescription)
+	}
+}
+
 func TestSelfToolRegistrationHonorsConfig(t *testing.T) {
 	fixture := newSelfToolTestLoop(t, true, false)
 	if _, ok := fixture.agent.Tools.Get("self"); !ok {
