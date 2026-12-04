@@ -330,38 +330,30 @@ func appendFields(event *zerolog.Event, fields map[string]any) {
 // composite values are marshaled first so secrets nested in structs and maps
 // are masked too. Logging must never be a credential leak path.
 func appendRedactedField(event *zerolog.Event, key string, value any) {
-	// Type switch to avoid double JSON serialization of strings
 	switch val := value.(type) {
 	case error:
-		event.Str(key, redact.Text(val.Error()))
-	case string:
-		event.Str(key, redact.Text(val))
+		value = val.Error()
 	case []byte:
-		event.Str(key, redact.Text(string(val)))
-	case int:
-		event.Int(key, val)
-	case int64:
-		event.Int64(key, val)
-	case float64:
-		event.Float64(key, val)
-	case bool:
-		event.Bool(key, val)
-	default:
-		data, err := json.Marshal(val)
-		if err != nil {
-			event.Str(key, redact.Text(fmt.Sprintf("%v", val)))
-			return
-		}
-		// The heuristic rules work on text, not on JSON: one can swallow a
-		// closing brace or replace a number with a bare marker. Never write
-		// invalid JSON into the log line; keep the redacted text as a string.
-		raw := []byte(redact.Text(string(data)))
-		if !json.Valid(raw) {
-			event.Str(key, string(raw))
-			return
-		}
-		event.RawJSON(key, raw)
+		value = string(val)
 	}
+	if text, ok := value.(string); ok {
+		event.Str(key, redact.Text(text))
+		return
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		event.Str(key, redact.Text(fmt.Sprintf("%v", value)))
+		return
+	}
+	// The heuristic rules work on text, not on JSON: one can swallow a closing
+	// brace or replace a number with a bare marker. Never write invalid JSON
+	// into the log line; keep the redacted text as a string.
+	raw := []byte(redact.Text(string(data)))
+	if json.Valid(raw) {
+		event.RawJSON(key, raw)
+		return
+	}
+	event.Str(key, string(raw))
 }
 
 func Debug(message string) {

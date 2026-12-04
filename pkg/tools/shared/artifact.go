@@ -145,16 +145,21 @@ func PersistTextArtifactWindow(dir, pattern, text string, maxRunes int, label st
 	}
 
 	headBudget, tailBudget := textutil.HeadTailBudgets(maxRunes)
-	notice := textutil.HeadTailNotice(label, total-headBudget-tailBudget, total)
 	headEnd, tailStart := textutil.HeadTailOffsets(text, headBudget, tailBudget)
 	// Never leave an unmatchable fragment of a registered credential at a
-	// truncation boundary: pull the head cut back to the start of a crossing
-	// secret and push the tail cut past its end.
-	headEnd = redact.SafeCut(text, headEnd)
-	tailStart = redact.SafeStart(text, tailStart)
+	// truncation boundary: widen each kept window by the longest credential so
+	// a crossing secret stays whole in the head or in the tail.
+	padding := redact.MaxSecretLen()
+	headEnd = min(headEnd+padding, len(text))
+	tailStart = max(tailStart-padding, 0)
 	if tailStart < headEnd {
 		tailStart = headEnd
 	}
+	omitted := total - utf8.RuneCountInString(text[:headEnd]) - utf8.RuneCountInString(text[tailStart:])
+	if omitted < 0 {
+		omitted = 0
+	}
+	notice := textutil.HeadTailNotice(label, omitted, total)
 
 	path, err := persistTextArtifact(
 		dir,

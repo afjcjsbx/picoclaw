@@ -258,9 +258,9 @@ func TestTextPrefiltersStillReachTheirRules(t *testing.T) {
 	}
 }
 
-// TestOpaqueRunPrefilterMatchesUnfilteredRule checks the prefilter against the
-// rule it guards on random lines: skipping the regexp must never change the
-// result. Lines mix every token character with occasional separators and an
+// TestOpaqueRunPrefilterMatchesUnfilteredRule checks the MatchString gate
+// against the rule it guards on random lines: skipping the regexp must never
+// change the result. Lines mix every token character with occasional separators and an
 // optional secret-like word, so a good share of them really get masked.
 func TestOpaqueRunPrefilterMatchesUnfilteredRule(t *testing.T) {
 	const tokenChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+=_-/"
@@ -279,7 +279,11 @@ func TestOpaqueRunPrefilterMatchesUnfilteredRule(t *testing.T) {
 			b.WriteByte(tokenChars[rng.Intn(len(tokenChars))])
 		}
 		in := b.String()
-		want := maskOpaqueRuns(in, false)
+		pattern := highEntropyRunPattern
+		if strings.Contains(in, "://") || strings.Contains(in, "www.") {
+			pattern = highEntropyURLPattern
+		}
+		want := maskOpaqueRuns(in, pattern, false)
 		if got := redactHighEntropyRuns(in, false); got != want {
 			t.Fatalf("prefilter changed the result for %q:\n got: %q\nwant: %q", in, got, want)
 		}
@@ -410,9 +414,9 @@ func TestTextMasksOpaqueTokenInFrontOfSessionKey(t *testing.T) {
 	}
 }
 
-// TestPrefilterNeverSkipsAMatch checks that the cheap prefilter is a superset
-// of the regexp: whenever a loose rule would match, mayMatch must say so.
-func TestPrefilterNeverSkipsAMatch(t *testing.T) {
+// TestTextMasksEveryLoosePatternMatch checks the public path for the cases the
+// loose rules accept, including case variants and assignment separators.
+func TestTextMasksEveryLoosePatternMatch(t *testing.T) {
 	keys := []string{
 		"token", "Token", "access_token", "ACCESS-TOKEN", "auth_token", "api_key", "API-KEY", "apikey",
 		"client_secret", "secret", "password", "passwd", "x-api-key", "Basic",
@@ -421,10 +425,12 @@ func TestPrefilterNeverSkipsAMatch(t *testing.T) {
 	for _, key := range keys {
 		for _, sep := range seps {
 			line := "prefix " + key + sep + "abcdefgh12345678 suffix"
+			matches := false
 			for _, p := range loosePatterns {
-				if p.re.MatchString(line) && !p.mayMatch(line) {
-					t.Errorf("prefilter skipped %q for %v", line, p.re)
-				}
+				matches = matches || p.re.MatchString(line)
+			}
+			if matches && !strings.Contains(Text(line), Marker) {
+				t.Errorf("Text(%q) did not mask a matching loose rule", line)
 			}
 		}
 	}
@@ -434,11 +440,6 @@ func TestTextSkipsTokenCountsAndMaxTokens(t *testing.T) {
 	const line = "usage prompt_tokens=123456789 max_tokens: 4096 tokens usage stays low"
 	if got := Text(line); got != line {
 		t.Fatalf("Text(%q) = %q", line, got)
-	}
-	for _, p := range loosePatterns {
-		if p.mayMatch(line) {
-			t.Errorf("prefilter should skip %q for %v", line, p.re)
-		}
 	}
 }
 
@@ -523,17 +524,17 @@ func TestWriterPassesThroughWithoutSecrets(t *testing.T) {
 	}
 }
 
-func TestSafeCutAndStartKeepSecretsWhole(t *testing.T) {
+func TestMaxSecretLenAndSafeCutKeepSecretsWhole(t *testing.T) {
 	const key = "sk-live-0123456789abcdef"
 	SetSecrets([]string{key})
 	t.Cleanup(func() { SetSecrets(nil) })
 
+	if got := MaxSecretLen(); got < len(key) {
+		t.Fatalf("MaxSecretLen() = %d, want >= %d", got, len(key))
+	}
 	text := "head " + key + " tail"
 	cut := strings.Index(text, key) + 5
-	if got := SafeCut(text, cut); got > strings.Index(text, key) {
-		t.Fatalf("SafeCut(%d) = %d, want <= %d", cut, got, strings.Index(text, key))
-	}
-	if got := SafeStart(text, cut); got < strings.Index(text, key)+len(key) {
-		t.Fatalf("SafeStart(%d) = %d, want >= %d", cut, got, strings.Index(text, key)+len(key))
+	if got := registered.Load().safeCutString(text, cut); got > strings.Index(text, key) {
+		t.Fatalf("safeCutString(%d) = %d, want <= %d", cut, got, strings.Index(text, key))
 	}
 }

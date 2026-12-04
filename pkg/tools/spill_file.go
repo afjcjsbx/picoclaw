@@ -135,9 +135,11 @@ func (f *spillFile) write(p []byte) {
 	}
 	// Flush the redactor's carry before the marker: the marker is not
 	// contiguous with the output, so a trailing fragment must not join it.
-	if err := f.flush(); err != nil {
-		f.abort()
-		return
+	if flusher, ok := f.out.(interface{ Flush() error }); ok {
+		if err := flusher.Flush(); err != nil {
+			f.abort()
+			return
+		}
 	}
 	marker := fmt.Sprintf("\n... [spill capped at %s bytes] ...\n", formatCount64(limit))
 	if _, err := io.WriteString(f.out, marker); err != nil {
@@ -154,14 +156,6 @@ func (f *spillFile) append(p []byte) bool {
 	}
 	f.size += int64(len(p))
 	return true
-}
-
-// flush writes the redactor's held-back tail without closing the artifact.
-func (f *spillFile) flush() error {
-	if flusher, ok := f.out.(interface{ Flush() error }); ok {
-		return flusher.Flush()
-	}
-	return nil
 }
 
 // abort closes and removes the artifact and turns spilling off.
