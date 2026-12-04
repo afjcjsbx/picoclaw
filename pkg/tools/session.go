@@ -35,25 +35,30 @@ var (
 )
 
 type ProcessSession struct {
-	mu           sync.Mutex
-	ID           string
-	PID          int
-	Command      string
-	PTY          bool
-	Background   bool
-	StartTime    int64
-	ExitTime     int64
-	ExitCode     int
-	Status       string
-	ownerAgentID string
-	ownerChannel string
-	ownerChatID  string
-	stdinWriter  io.Writer
-	stdoutPipe   io.Reader
-	outputBuffer *bytes.Buffer
-	outputBase   int64
-	totalOutput  int64
-	ptyMaster    *os.File
+	mu              sync.Mutex
+	ID              string
+	PID             int
+	Command         string
+	PTY             bool
+	Background      bool
+	StartTime       int64
+	ExitTime        int64
+	ExitCode        int
+	Status          string
+	ownerAgentID    string
+	ownerChannel    string
+	ownerChatID     string
+	ownerSessionKey string
+	// movedFromForeground marks a session created by promoting a running
+	// foreground command. /stop kills these sessions for the conversation;
+	// explicit background runs are left alone.
+	movedFromForeground bool
+	stdinWriter         io.Writer
+	stdoutPipe          io.Reader
+	outputBuffer        *bytes.Buffer
+	outputBase          int64
+	totalOutput         int64
+	ptyMaster           *os.File
 
 	// spill receives the full session stream once the in-memory window
 	// overflows. For a persisted background session it is opened from the
@@ -77,6 +82,12 @@ type ProcessSession struct {
 	// the agent when it exits. notifyStarted guards the one-shot watcher.
 	onComplete    func()
 	notifyStarted bool
+
+	// waiting counts callers blocked on the exit; resultSeen is set once one
+	// returned the final output. The model already has the result then, so the
+	// completion notice would only repeat it and cost another turn.
+	waiting    int
+	resultSeen bool
 
 	// idleChecks counts consecutive poll/wait calls that saw no new output;
 	// lastCheckLen is the total output length they compared against.
@@ -250,8 +261,8 @@ func (s *ProcessSession) SetCompletion(fn func()) {
 }
 
 // StartNotify arms the completion watcher. It returns false when no callback
-// was installed or the watcher was already armed. A killed session does not
-// emit a completion notification.
+// was installed or the watcher was already armed. A killed session, or one
+// whose final output a wait already returned, does not emit a notification.
 func (s *ProcessSession) StartNotify() bool {
 	s.mu.Lock()
 	if s.notifyStarted || s.onComplete == nil {
@@ -265,13 +276,28 @@ func (s *ProcessSession) StartNotify() bool {
 	go func() {
 		<-s.Done()
 		s.mu.Lock()
-		killed := s.killed
+		skip := s.killed || s.waiting > 0 || s.resultSeen
 		s.mu.Unlock()
-		if !killed {
+		if !skip {
 			fn()
 		}
 	}()
 	return true
+}
+
+// beginWait registers a caller blocked on the session's exit.
+func (s *ProcessSession) beginWait() {
+	s.mu.Lock()
+	s.waiting++
+	s.mu.Unlock()
+}
+
+// endWait unregisters it. delivered is true when it returned the final output.
+func (s *ProcessSession) endWait(delivered bool) {
+	s.mu.Lock()
+	s.waiting--
+	s.resultSeen = s.resultSeen || delivered
+	s.mu.Unlock()
 }
 
 // NotifyEnabled reports whether the completion watcher was armed.
@@ -490,6 +516,16 @@ func (s *ProcessSession) isOwnedBy(agentID, channel, chatID string) bool {
 		s.ownerChatID == chatID
 }
 
+// isMovedForSession reports whether a still-running session was created by
+// promoting a foreground command from the given conversation.
+func (s *ProcessSession) isMovedForSession(sessionKey string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.movedFromForeground &&
+		s.ownerSessionKey == strings.TrimSpace(sessionKey) &&
+		s.Status == "running"
+}
+
 // retentionTime returns the session's terminal state and the timestamp the
 // retention window should start from: exit time for completed sessions,
 // start time as a fallback for manually constructed or legacy records.
@@ -542,6 +578,41 @@ func (sm *SessionManager) Stop() {
 	sm.stopOnce.Do(func() {
 		close(sm.stopCh)
 	})
+}
+
+// KillMovedForSession terminates running sessions that were created by
+// promoting a foreground command from sessionKey. Explicit background runs are
+// not touched. It returns the number of sessions killed.
+func (sm *SessionManager) KillMovedForSession(sessionKey string) int {
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey == "" {
+		return 0
+	}
+
+	// Copy the session list before taking any per-session lock: a session
+	// finishing under its own lock may call back into the manager to persist.
+	sm.mu.RLock()
+	sessions := make([]*ProcessSession, 0, len(sm.sessions))
+	for _, session := range sm.sessions {
+		sessions = append(sessions, session)
+	}
+	sm.mu.RUnlock()
+
+	killed := 0
+	for _, session := range sessions {
+		if !session.isMovedForSession(sessionKey) {
+			continue
+		}
+		if err := session.Kill(); err != nil {
+			if !errors.Is(err, ErrSessionDone) && !errors.Is(err, ErrSessionNotFound) {
+				logger.WarnCF("shell", "Failed to stop moved foreground session",
+					map[string]any{"session_id": session.ID, "error": err.Error()})
+			}
+			continue
+		}
+		killed++
+	}
+	return killed
 }
 
 // cleanupOldSessions removes sessions whose retention window has elapsed.

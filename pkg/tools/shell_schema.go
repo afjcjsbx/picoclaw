@@ -60,8 +60,9 @@ func execDescriptionFor(goos string) string {
 		),
 		"",
 		fmt.Sprintf(
-			"Use background only when needed; it returns `sessionId`. "+
-				"Use `list`, `poll`, `wait` (preferred; `notify=true` alerts on completion), "+
+			"Use background only when needed; it returns `sessionId` and notifies you with the output when the process exits "+
+				"(`notify=false` opts out), so keep working or end your turn instead of polling. "+
+				"Use `list`, `poll`, `wait` (blocks until exit; only when you need the result now), "+
 				"`read` (byte offset/limit), `write` (stdin), `send-keys` or `kill`. %s",
 			sessionGuidance,
 		),
@@ -118,7 +119,7 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"notify": map[string]any{
 				"type":        "boolean",
-				"description": "With background=true or a run promoted to background, send a completion message when the process exits. Use it for jobs with a defined end; do not poll or wait in a loop.",
+				"description": "With background=true or a run promoted to background, a completion message with the output resumes you when the process exits. On by default except with pty; set false for a job that never ends, such as a server. Do not poll or wait for it.",
 			},
 			"offset": map[string]any{
 				"type":        "integer",

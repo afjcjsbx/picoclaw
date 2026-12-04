@@ -175,8 +175,13 @@ func (t *ExecTool) runBackground(
 
 	note = t.installCompletion(session, note, notify, cb)
 
+	return backgroundStartedResult(session.ID, note, fmt.Sprintf("Session %s started", session.ID))
+}
+
+// backgroundStartedResult is the reply to a run that now lives in a session.
+func backgroundStartedResult(sessionID, note, forUser string) *toolshared.ToolResult {
 	resp := toolshared.ExecResponse{
-		SessionID: session.ID,
+		SessionID: sessionID,
 		Status:    "running",
 		Note:      note,
 	}
@@ -186,23 +191,24 @@ func (t *ExecTool) runBackground(
 	}
 	return &toolshared.ToolResult{
 		ForLLM:  string(data),
-		ForUser: fmt.Sprintf("Session %s started", session.ID),
+		ForUser: forUser,
 		IsError: false,
 	}
 }
 
 func (t *ExecTool) newBackgroundSession(ctx context.Context, command string, ptyEnabled bool) *ProcessSession {
 	return &ProcessSession{
-		ID:           generateSessionID(),
-		Command:      command,
-		PTY:          ptyEnabled,
-		Background:   true,
-		StartTime:    time.Now().Unix(),
-		Status:       "running",
-		ownerAgentID: toolshared.ToolAgentID(ctx),
-		ownerChannel: strings.TrimSpace(toolshared.ToolChannel(ctx)),
-		ownerChatID:  toolshared.ToolChatID(ctx),
-		ptyKeyMode:   PtyKeyModeCSI,
+		ID:              generateSessionID(),
+		Command:         command,
+		PTY:             ptyEnabled,
+		Background:      true,
+		StartTime:       time.Now().Unix(),
+		Status:          "running",
+		ownerAgentID:    toolshared.ToolAgentID(ctx),
+		ownerChannel:    strings.TrimSpace(toolshared.ToolChannel(ctx)),
+		ownerChatID:     toolshared.ToolChatID(ctx),
+		ownerSessionKey: strings.TrimSpace(toolshared.ToolSessionKey(ctx)),
+		ptyKeyMode:      PtyKeyModeCSI,
 		// Initialize the output buffer before the session is published to the
 		// manager: readers (session_read/list_sessions) must never observe a
 		// session whose buffer is still nil.
