@@ -486,6 +486,60 @@ describe("handlePicoMessage session.compaction", () => {
   })
 })
 
+describe("handlePicoMessage context.usage", () => {
+  it("updates the context usage without adding a message", () => {
+    handlePicoMessage(
+      {
+        type: "context.usage",
+        session_id: SESSION,
+        payload: {
+          context_usage: {
+            used_tokens: 4000,
+            total_tokens: 16000,
+            history_tokens: 3000,
+            compress_at_tokens: 12000,
+            summarize_at_tokens: 9000,
+            used_percent: 33,
+          },
+        },
+      },
+      SESSION,
+    )
+
+    expect(getChatState().messages).toEqual([])
+    expect(getChatState().contextUsage).toEqual({
+      used_tokens: 4000,
+      total_tokens: 16000,
+      history_tokens: 3000,
+      compress_at_tokens: 12000,
+      summarize_at_tokens: 9000,
+      used_percent: 33,
+    })
+  })
+
+  it("keeps the previous usage when the payload is invalid", () => {
+    updateChatStore({
+      contextUsage: {
+        used_tokens: 10,
+        total_tokens: 100,
+        compress_at_tokens: 80,
+        used_percent: 10,
+      },
+    })
+
+    handlePicoMessage(
+      {
+        type: "context.usage",
+        session_id: SESSION,
+        payload: { context_usage: { used_tokens: 10, total_tokens: 0 } },
+      },
+      SESSION,
+    )
+
+    expect(getChatState().contextUsage?.total_tokens).toBe(100)
+  })
+})
+
 describe("handlePicoMessage typing and error events", () => {
   it("toggles the typing flag", () => {
     handlePicoMessage({ type: "typing.start", session_id: SESSION }, SESSION)

@@ -336,6 +336,14 @@ export function handlePicoMessage(
       break
     }
 
+    case "context.usage": {
+      const contextUsage = parseContextUsage(payload.context_usage)
+      if (contextUsage) {
+        updateSession({ contextUsage })
+      }
+      break
+    }
+
     case "typing.start":
       setSessionRunning(
         expectedSessionId,

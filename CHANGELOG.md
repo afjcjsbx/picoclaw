@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The Web UI Tools page now lists the `self` tool, with the main switch for `tools.self.enabled` and an **Allow model changes** switch for `tools.self.write`.
+- The Web UI context popover now updates while a turn runs. Before each LLM call the agent pushes the prompt's context-window usage to the Pico channel as an ephemeral `context.usage` event, so the composer ring and its token breakdown grow with tool calls and reflect a mid-turn compaction without waiting for the turn to finish.
 - The opt-in `self` tool returns a credential-redacted snapshot of the effective configuration and, when `tools.self.write` is enabled, lets the model switch the current session's model starting next turn. Overrides are in memory only and are reset by `/clear`, `/model`, a config reload or a restart.
 - Telegram command usage replies (for example `/list`) now get inline-keyboard buttons for sub-commands that can run without arguments. Pressing a button executes the equivalent slash command through the normal pipeline, with callback-data validation and the existing allowlist.
 - Telegram `/use` now shows a paginated inline keyboard with the installed skill names. Selecting a skill runs `/use <skill>` through the normal command pipeline and arms it for the next message.
