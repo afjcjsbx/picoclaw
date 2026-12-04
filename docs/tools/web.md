@@ -291,11 +291,11 @@ For "latest version" questions, prefer a structured endpoint when the source off
 
 ### Payment-required resources (HTTP 402)
 
-`web_fetch` does not treat `402 Payment Required` as an opaque HTTP failure. When the server returns an [x402](https://x402.org) payment challenge, PicoClaw parses it and exposes the payment details to both the model and the user:
+`web_fetch` does not treat `402 Payment Required` as an opaque HTTP failure. When the server returns an [x402](https://x402.org) payment challenge, PicoClaw detects it and exposes the raw details to both the model and the user:
 
 - x402 v2: base64-encoded JSON in the `PAYMENT-REQUIRED` response header.
-- x402 v1: JSON in the 402 response body, used as a fallback when the header is absent or malformed.
+- x402 v1: JSON in the 402 response body, when the body starts with an `x402Version` field (a UTF-8 BOM and whitespace after the opening brace are tolerated).
 
-The result is a structured JSON object with `url`, `status` (`402`), an optional `payment_required` object, `payment_details_error` when a challenge was present but could not be decoded, a bounded `body` snippet, and a message telling the model not to retry automatically. `payment_required` normalizes v1 and v2 into `x402Version`, `error`, `resource`, and `accepts[]` entries with `scheme`, `network`, `amount`, `asset`, `payTo`, `maxTimeoutSeconds`, `resource`, and `extra`. The amount stays in atomic token units because the challenge does not always advertise the token decimals. The user-facing message lists the price, asset, network, recipient, and scheme for each accepted option.
+The result is a structured JSON object with `url`, `status` (`402`), an optional `payment_required` object holding the raw `header` and/or `body`, a bounded `body` snippet, and a message telling the model not to retry automatically. The detected body is truncated to 2048 bytes for display. PicoClaw does not decode or normalize the challenge: it only signals that payment is required and passes the server-provided text through for the user to act on.
 
 PicoClaw never creates, signs, or sends a payment: it does not add `X-PAYMENT` or `PAYMENT-SIGNATURE` headers. A protected resource remains inaccessible until the payment is handled outside PicoClaw. A malformed or missing challenge still produces a clear "payment required" result instead of a generic request failure.
