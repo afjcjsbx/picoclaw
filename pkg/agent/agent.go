@@ -68,6 +68,10 @@ type AgentLoop struct {
 	pendingSkills  sync.Map
 	voiceModes     sync.Map
 	pendingStops   sync.Map
+
+	sessionModelsMu sync.Mutex
+	sessionModels   map[sessionModelKey]*sessionModelOverride
+
 	// pendingExecApprovals maps approval tokens to the user waiting for an
 	// answer when exec cannot classify a command.
 	pendingExecApprovals sync.Map
@@ -418,6 +422,7 @@ func (al *AgentLoop) Stop() {
 
 // Close releases resources held by agent session stores. Call after Stop.
 func (al *AgentLoop) Close() {
+	al.clearSessionModelOverrides()
 	al.closePlugins(true)
 	mcpManager := al.mcp.takeManager()
 
@@ -566,6 +571,10 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.fallback = providers.NewFallbackChain(providers.NewCooldownTracker(), newRateLimiterRegistry(registry))
 
 	al.mu.Unlock()
+	if dropped := al.clearSessionModelOverrides(); dropped > 0 {
+		logger.WarnCF("agent", "Reload reset session model overrides to the configured model",
+			map[string]any{"sessions": dropped})
+	}
 	al.refreshRuntimeEventLogger(cfg)
 
 	// An interrupted reload must release the old MCP processes instead of
@@ -675,6 +684,14 @@ func (al *AgentLoop) runAgentLoop(
 	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)
 	if err != nil {
 		return "", err
+	}
+	if agent != nil && opts.Dispatch.SessionKey != "" {
+		if override := al.acquireSessionModelOverride(sessionModelKey{
+			agentID: agent.ID, sessionKey: opts.Dispatch.SessionKey,
+		}); override != nil {
+			defer al.releaseSessionModelOverride(override)
+			agent = override.apply(agent)
+		}
 	}
 
 	// Record last channel for heartbeat notifications (skip internal channels and cli)

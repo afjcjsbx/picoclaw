@@ -474,7 +474,16 @@ func (al *AgentLoop) buildCommandsRuntime(
 		if agent.ContextBuilder != nil {
 			rt.ListSkillNames = agent.ContextBuilder.ListSkillNames
 		}
+		sessionKey := ""
+		if opts != nil {
+			sessionKey = opts.Dispatch.SessionKey
+		}
+		sessionModelID := sessionModelKey{agentID: agent.ID, sessionKey: sessionKey}
 		rt.GetModelInfo = func() (string, string) {
+			if override := al.sessionModel(sessionModelID); override != nil {
+				return override.modelName,
+					resolvedCandidateProvider(override.candidates, cfg.Agents.Defaults.Provider)
+			}
 			modelMu := agent.modelStateMutex()
 			modelMu.RLock()
 			defer modelMu.RUnlock()
@@ -504,7 +513,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 			if err != nil {
 				return "", err
 			}
-			nextProvider, _, err := providers.CreateProviderFromConfig(modelCfg)
+			nextProvider, err := al.createProvider(modelCfg)
 			if err != nil {
 				return "", fmt.Errorf("failed to initialize model %q: %w", value, err)
 			}
@@ -555,6 +564,9 @@ func (al *AgentLoop) buildCommandsRuntime(
 				nextProvider,
 				agent.LightProvider,
 			)
+			// An explicit /model wins over a model the session selected through
+			// the self tool.
+			al.clearSessionModelOverride(sessionModelID)
 			return oldModel, nil
 		}
 
@@ -574,6 +586,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 			if err := al.contextManager.Clear(ctx, opts.Dispatch.SessionKey); err != nil {
 				return err
 			}
+			al.clearSessionModelOverride(sessionModelID)
 			al.clearUsageAnchor(agent.ID, opts.Dispatch.SessionKey)
 			forgetSeenReads(agent, opts.Dispatch.SessionKey)
 			if tool, ok := agent.Tools.Get("todo"); ok {

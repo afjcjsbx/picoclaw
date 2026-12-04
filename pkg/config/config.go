@@ -1874,6 +1874,8 @@ type ToolsConfig struct {
 	Todo                ToolConfig              `json:"todo"                   yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_TODO_"`
 	WebFetch            ToolConfig              `json:"web_fetch"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_WEB_FETCH_"`
 	WriteFile           ToolConfig              `json:"write_file"             yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_WRITE_FILE_"`
+
+	Self SelfToolConfig `json:"self" yaml:"-"`
 }
 
 // IsFilterSensitiveDataEnabled returns true if sensitive data filtering is enabled
@@ -2565,6 +2567,8 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 		return t.ReadFile.Enabled
 	case "search_files":
 		return t.SearchFiles.Enabled
+	case "self":
+		return t.Self.Enabled
 	case "serial":
 		return t.Serial.Enabled
 	case "spawn":
