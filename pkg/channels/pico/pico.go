@@ -683,6 +683,18 @@ func (c *PicoChannel) SetCompactionState(ctx context.Context, chatID string, sta
 	return c.broadcast(chatID, msg)
 }
 
+// SetContextUsage implements channels.ContextUsageCapable. It broadcasts an
+// ephemeral session-scoped snapshot so the Web UI context ring can grow with
+// the turn instead of waiting for the final message.
+func (c *PicoChannel) SetContextUsage(_ context.Context, chatID string, usage *bus.ContextUsage) error {
+	if usage == nil {
+		return nil
+	}
+	payload := make(map[string]any, 1)
+	setContextUsagePayload(payload, usage)
+	return c.broadcast(chatID, newMessage(TypeContextUsage, payload))
+}
+
 // SendPlaceholder implements channels.PlaceholderCapable.
 // It sends a placeholder message via the Pico Protocol that will later be
 // edited to the actual response via EditMessage (channels.MessageEditor).
@@ -1168,6 +1180,11 @@ func (c *PicoChannel) broadcast(chatID string, msg PicoMessage) error {
 // clients connected to that session.
 func (c *PicoChannel) broadcastSessionActivity(sessionID string, msg PicoMessage) {
 	if sessionID == "" || sessionID == allSessionsSessionID {
+		return
+	}
+
+	// Context-window snapshots are UI state, not turn lifecycle signals.
+	if msg.Type == TypeContextUsage {
 		return
 	}
 

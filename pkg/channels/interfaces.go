@@ -36,6 +36,13 @@ type CompactionStateCapable interface {
 	SetCompactionState(ctx context.Context, chatID string, state CompactionState) error
 }
 
+// ContextUsageCapable — channels that can render live context-window usage.
+// The agent forwards these snapshots only to channels implementing this
+// interface; they are UI state updates and never become chat messages.
+type ContextUsageCapable interface {
+	SetContextUsage(ctx context.Context, chatID string, usage *bus.ContextUsage) error
+}
+
 // MessageEditor — channels that can edit an existing message.
 // messageID is always string; channels convert platform-specific types internally.
 type MessageEditor interface {

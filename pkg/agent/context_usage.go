@@ -96,8 +96,55 @@ func contextUsageFromMessages(
 	// Used = history + system (includes summary) + tools
 	usedTokens := historyTokens + systemTokens + toolTokens
 
+	return newContextUsage(
+		contextWindow,
+		agent.MaxTokens,
+		agent.SummarizeTokenPercent,
+		usedTokens,
+		historyTokens,
+	)
+}
+
+// contextUsageFromPrompt estimates usage for a prompt that is already built.
+// The system message is part of messages, so it is counted there instead of
+// being estimated again; toolDefs are the definitions sent with that prompt.
+func contextUsageFromPrompt(
+	agent *AgentInstance,
+	contextWindow, maxTokens int,
+	messages []providers.Message,
+	toolDefs []providers.ToolDefinition,
+) *bus.ContextUsage {
+	if agent == nil {
+		return nil
+	}
+	start := promptPrefixStart(messages)
+	usedTokens := EstimateToolDefsTokens(toolDefs)
+	historyTokens := 0
+	for i, msg := range messages {
+		tokens := estimateMessageTokensForProvider(agent.Provider, msg)
+		usedTokens += tokens
+		if i >= start {
+			historyTokens += tokens
+		}
+	}
+	return newContextUsage(
+		contextWindow,
+		maxTokens,
+		agent.SummarizeTokenPercent,
+		usedTokens,
+		historyTokens,
+	)
+}
+
+func newContextUsage(
+	contextWindow, maxTokens, summarizeTokenPercent, usedTokens, historyTokens int,
+) *bus.ContextUsage {
+	if contextWindow <= 0 {
+		return nil
+	}
+
 	// Effective budget = contextWindow minus output reserve (maxTokens)
-	effectiveWindow := usableContextTokens(agent)
+	effectiveWindow := usableContextTokensFor(contextWindow, maxTokens)
 
 	// compressAt = effectiveWindow: aligns with isOverContextBudget's
 	// proactive trigger (msgTokens + toolTokens + maxTokens > contextWindow).
@@ -105,7 +152,7 @@ func contextUsageFromMessages(
 
 	// summarizeAt = soft summarization trigger, compared against UsedTokens
 	// before every LLM call (see Pipeline.CompactBeforeLLM).
-	summarizeAt := summarizeThresholdTokens(agent)
+	summarizeAt := summarizeThresholdFor(contextWindow, maxTokens, summarizeTokenPercent)
 
 	usedPercent := 0
 	if compressAt > 0 {

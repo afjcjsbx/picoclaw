@@ -24,8 +24,12 @@ const (
 	// payload carries PayloadKeyCompactionPhase as a channels.CompactionState
 	// value ("running", "completed", or "idle").
 	TypeSessionCompaction = "session.compaction"
-	TypeError             = "error"
-	TypePong              = "pong"
+	// TypeContextUsage is an ephemeral per-session UI state update carrying a
+	// "context_usage" snapshot so clients can refresh the context ring while a
+	// turn is still running.
+	TypeContextUsage = "context.usage"
+	TypeError        = "error"
+	TypePong         = "pong"
 
 	PayloadKeyContent     = "content"
 	PayloadKeyThought     = "thought"
