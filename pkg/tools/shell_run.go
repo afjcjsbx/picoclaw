@@ -108,7 +108,7 @@ func processExitCode(state *os.ProcessState) int {
 // sessionExitCode returns the process exit status only once the session has
 // finished, so a running session is not reported as a successful exit.
 func sessionExitCode(session *ProcessSession) *int {
-	if session == nil || !session.IsDone() {
+	if session == nil || !session.IsDone() || session.IsInterrupted() {
 		return nil
 	}
 	code := session.GetExitCode()
@@ -147,6 +147,7 @@ func (t *ExecTool) runBackground(
 	cb toolshared.AsyncCallback,
 ) *toolshared.ToolResult {
 	session := t.newBackgroundSession(ctx, command, ptyEnabled)
+	t.sessionManager.AttachStore(session)
 
 	cmd, err := t.newShellCmd(command, cwd, t.runEnv(0))
 	if err != nil {

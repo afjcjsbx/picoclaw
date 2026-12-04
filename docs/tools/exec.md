@@ -233,12 +233,36 @@ Behavior notes:
 - Unix only: a trailing `&` in `command` is normalized to a tracked background session. The operator is removed so the tracked process is the command itself instead of a shell that exits immediately; the result contains the `sessionId` and a `note`. A `timeout` supplied with that command is ignored with a note because background sessions are not time-limited. Only a standalone final operator is rewritten: `&&`, `|&`, `2>&1`, quoted or escaped `&`, comments, and heredoc bodies are left untouched.
 - A foreground command that starts untracked background work is rejected with guidance to use `background=true`: an inner `&` (`a & b`, `a & # comment`) and the detaching commands `nohup`, `setsid` and `disown`. The single trailing `&` form is converted, not rejected; `background=true` also accepts `nohup`/`setsid` because the tracked shell remains the session root.
 - The cwd where a foreground command ends is reported as `cwd` in the `[exec]` metadata header and remembered for the next call in the conversation. A `cd` inside the command is therefore visible, but `cwd` remains the clearest way to select the starting directory. Prefer the filesystem tools over shell file operations.
-- Foreground output is bounded while the command runs: the first 40% and the last 60% of `max_output_chars` (default 50,000, also capped by the effective model-aware tool-result budget) stay in memory around a `[OUTPUT TRUNCATED - N chars omitted out of T total]` notice, and the full stream is spilled to a workspace artifact (normally `<exec working dir>/.artifacts/tool/exec_*.log`, or `<tmp>/picoclaw-artifacts/tool` when that directory is not writable; up to 5,000,000 bytes) as soon as the cap is exceeded. The `[exec]` header reports `truncated: true` together with `totalBytes`, `omittedBytes` and `artifactPath`, so the model knows the real size of the full output and can read the omitted middle instead of re-running the command. Background sessions retain a rolling 100 KB window in memory; as soon as it overflows, the complete stream is written to an artifact (up to 5,000,000 bytes). `poll`, `wait`, `read` and `kill` responses include `artifactPath` (and `artifactCapped` when the 5,000,000-byte limit is reached), so earlier bytes stay readable without keeping them in RAM. `droppedBytes` still reports the bytes evicted from the in-memory window.
+- Foreground output is bounded while the command runs: the first 40% and the last 60% of `max_output_chars` (default 50,000, also capped by the effective model-aware tool-result budget) stay in memory around a `[OUTPUT TRUNCATED - N chars omitted out of T total]` notice, and the full stream is spilled to a workspace artifact (normally `<exec working dir>/.artifacts/tool/exec_*.log`, or `<tmp>/picoclaw-artifacts/tool` when that directory is not writable; up to 5,000,000 bytes) as soon as the cap is exceeded. The `[exec]` header reports `truncated: true` together with `totalBytes`, `omittedBytes` and `artifactPath`, so the model knows the real size of the full output and can read the omitted middle instead of re-running the command. Background sessions retain a rolling 100 KB window in memory and mirror the full stream to the durable session log, capped at 5,000,000 bytes; that log is returned as `artifactPath`. `poll`, `wait`, `read` and `kill` responses include `artifactPath` (and `artifactCapped` when the 5,000,000-byte limit is reached), so earlier bytes stay readable without keeping them in RAM. `droppedBytes` still reports the bytes evicted from the in-memory window.
 - ANSI escape sequences (colors, cursor movement, OSC/DCS/APC strings) are stripped from foreground and background output as it is read. Stripping happens before truncation and spilling, so escape bytes do not consume the output budget and do not reach the model or an artifact. A sequence split across read chunks is still removed.
 - `poll` never blocks and returns a short output preview. `read` is non-destructive and pageable with `offset`/`limit`; the response includes `totalBytes`, `offset`, `nextOffset`, `hasMore`, `droppedBytes` (bytes evicted from the rolling window since the session started) and `skippedBytes` (bytes skipped because the requested offset predates the retained window). `wait` returns the exit status and output when the process exits, and a partial output tail when its window expires. `kill` returns the final output tail and keeps the session readable for the retention window.
 - To wait for a background session, call `wait` once instead of polling in a loop. If the window elapses first, the result has status `running` and a note saying this is not an error; call `wait` again if the job is expected to take longer. After two consecutive `poll`/`wait` calls with no new output the tool enables a completion notification and tells the model to stop checking (use `wait`, read the output, or kill the session).
 - Starting a background session without `notify=true` returns a note that no completion message will be sent, so the model does not assume it will be woken when the job ends. Bounded jobs should normally use `notify=true`.
 - Sessions are cleaned up 30 minutes after the process exits. `write` sends stdin, `send-keys` sends keys to a PTY session; combine `background=true` with `pty=true` for interactive sessions such as a REPL.
+
+## Session persistence
+
+Background session metadata and their output log are persisted under
+`$PICOCLAW_HOME/state/exec-sessions/` (directory mode `0700`, files `0600`).
+The session log is also the session artifact: it holds the full stream from
+byte zero, capped at 5,000,000 bytes, and is returned as `artifactPath`. Records and logs are removed when the
+30-minute post-exit retention window expires.
+
+When PicoClaw starts, it restores the records from that directory:
+
+- A completed session keeps its status and exit code.
+- A session that was still running is restored as `interrupted`. Its process is
+  not attached to the new gateway, so its exit status is unknown. This is not
+  evidence that the command finished successfully. The output written before
+  the restart remains readable with `poll` and `read`.
+- `kill`, `write`, and `send-keys` refuse an interrupted session because the
+  new gateway has no process handle for it. The recorded `pid` is still
+  reported so the process can be checked outside PicoClaw.
+
+PTY sessions and their stdin cannot be reattached across a restart. True
+process continuity, including exact exit codes and interactive input, would
+require a long-lived supervisor process per session; the persisted journal
+deliberately reports an unknown outcome instead of guessing.
 
 ## Environment sanitization
 

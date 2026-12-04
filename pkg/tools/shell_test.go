@@ -2109,7 +2109,7 @@ func TestShellTool_List_Empty(t *testing.T) {
 
 	result := tool.Execute(ctx, args)
 	require.False(t, result.IsError)
-	require.Contains(t, result.ForUser, "0 active sessions")
+	require.Contains(t, result.ForUser, "0 tracked sessions")
 }
 
 func TestShellTool_RunBackground_List(t *testing.T) {
