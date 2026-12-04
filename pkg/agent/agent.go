@@ -246,6 +246,13 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				phase:  TurnPhaseSetup,
 			}
 			if _, loaded := al.activeTurnStates.LoadOrStore(sessionKey, placeholder); loaded {
+				if msg.Channel == "system" {
+					// Producer text is not a command or a media upload: it
+					// joins the running turn as-is.
+					al.enqueueSystemSteering(msg, sessionKey, agentID)
+					continue
+				}
+
 				if al.tryHandleStopCommand(ctx, msg, sessionKey) {
 					continue
 				}
