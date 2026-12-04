@@ -107,24 +107,6 @@ func PersistTextArtifactDigest(dir, pattern string, digest []byte, text string) 
 	return persistTextArtifact(dir, pattern, digest, text)
 }
 
-// artifactDirName is the directory spills and archives live in, under the
-// workspace or under an exec working directory.
-const artifactDirName = ".artifacts"
-
-// IsArtifactPath reports whether path points into a spill artifact directory.
-// It is a property of the path, not of one root: exec writes its spills under
-// its own working directory and the workspace holds the rest, so a check against
-// a single <workspace>/.artifacts would miss the first kind. The path is cleaned
-// first, so ".artifacts/../notes.txt" is not an artifact.
-func IsArtifactPath(path string) bool {
-	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(path)), "/") {
-		if part == artifactDirName {
-			return true
-		}
-	}
-	return false
-}
-
 // ArtifactPathFor returns the path PersistTextArtifact would use for text in
 // dir with pattern, and the SHA-256 digest that names it, without writing
 // anything. Names are content-addressed, so the path is a pure function of dir,

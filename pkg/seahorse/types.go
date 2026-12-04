@@ -105,12 +105,6 @@ type ContextItem struct {
 	CreatedAt      time.Time `json:"createdAt"`
 }
 
-// SummarySubtreeNode is a node in a summary DAG subtree.
-type SummarySubtreeNode struct {
-	SummaryID     string `json:"summaryId"`
-	DepthFromRoot int    `json:"depthFromRoot"`
-}
-
 // SearchInput controls summary search.
 type SearchInput struct {
 	Pattern          string     `json:"pattern"`

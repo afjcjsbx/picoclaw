@@ -1430,9 +1430,6 @@ func TestToolContext_Updates(t *testing.T) {
 	if got := toolshared.ToolMessageID(inboundCtx); got != "msg-123" {
 		t.Errorf("expected messageID 'msg-123', got %q", got)
 	}
-	if got := toolshared.ToolReplyToMessageID(inboundCtx); got != "msg-100" {
-		t.Errorf("expected replyToMessageID 'msg-100', got %q", got)
-	}
 }
 
 // TestToolRegistry_GetDefinitions verifies tool definitions can be retrieved

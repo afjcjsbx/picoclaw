@@ -410,7 +410,7 @@ func TestDefaultConfig_EvolutionDefaults(t *testing.T) {
 	assert.Equal(t, 2, cfg.Evolution.EffectiveMinTaskCount())
 	assert.Equal(t, 0.7, cfg.Evolution.EffectiveMinSuccessRatio())
 	assert.False(t, cfg.Evolution.RunsColdPathAutomatically())
-	assert.False(t, cfg.Evolution.AutoAppliesDrafts())
+	assert.False(t, cfg.Evolution.EffectiveMode() == "apply")
 }
 
 func TestEvolutionConfig_EffectiveMode(t *testing.T) {
@@ -550,7 +550,7 @@ func TestEvolutionConfig_ModeSemantics(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.wantRunsCold, tt.cfg.RunsColdPathAutomatically())
-			assert.Equal(t, tt.wantAutoApply, tt.cfg.AutoAppliesDrafts())
+			assert.Equal(t, tt.wantAutoApply, tt.cfg.EffectiveMode() == "apply")
 		})
 	}
 }
@@ -668,7 +668,7 @@ func TestLoadConfig_EvolutionEnabledWithoutModeUsesObserveSemantics(t *testing.T
 	assert.Equal(t, "", cfg.Evolution.Mode)
 	assert.Equal(t, "observe", cfg.Evolution.EffectiveMode())
 	assert.False(t, cfg.Evolution.RunsColdPathAutomatically())
-	assert.False(t, cfg.Evolution.AutoAppliesDrafts())
+	assert.False(t, cfg.Evolution.EffectiveMode() == "apply")
 }
 
 func TestLoadConfig_EvolutionExplicitApplyModeAutoApplies(t *testing.T) {
@@ -694,7 +694,7 @@ func TestLoadConfig_EvolutionExplicitApplyModeAutoApplies(t *testing.T) {
 	assert.Equal(t, "apply", cfg.Evolution.Mode)
 	assert.Equal(t, "apply", cfg.Evolution.EffectiveMode())
 	assert.True(t, cfg.Evolution.RunsColdPathAutomatically())
-	assert.True(t, cfg.Evolution.AutoAppliesDrafts())
+	assert.True(t, cfg.Evolution.EffectiveMode() == "apply")
 }
 
 func TestSaveConfig_DisabledEvolutionOmitsApplyMode(t *testing.T) {
@@ -738,7 +738,7 @@ func TestSaveConfig_DisabledEvolutionOmitsApplyMode(t *testing.T) {
 	}
 	assert.True(t, loaded.Evolution.Enabled)
 	assert.Equal(t, "observe", loaded.Evolution.EffectiveMode())
-	assert.False(t, loaded.Evolution.AutoAppliesDrafts())
+	assert.False(t, loaded.Evolution.EffectiveMode() == "apply")
 }
 
 func TestLoadConfig_MCPMaxInlineTextChars(t *testing.T) {
