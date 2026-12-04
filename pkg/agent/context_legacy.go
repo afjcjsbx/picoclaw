@@ -1000,6 +1000,8 @@ func (m *legacyContextManager) summarizeSession(
 	return false
 }
 
+// findNearestUserMessage finds the nearest user message to the given index.
+// It searches backward first, then forward if no user message is found.
 func (m *legacyContextManager) findNearestUserMessage(messages []providers.Message, mid int) int {
 	originalMid := mid
 
@@ -1023,6 +1025,7 @@ func (m *legacyContextManager) findNearestUserMessage(messages []providers.Messa
 	return originalMid
 }
 
+// retryLLMCall calls the LLM with retry logic.
 func (m *legacyContextManager) retryLLMCall(
 	ctx context.Context,
 	agent *AgentInstance,
@@ -1076,6 +1079,7 @@ func (m *legacyContextManager) retryLLMCall(
 	return resp, err
 }
 
+// summarizeBatch summarizes a batch of messages.
 func (m *legacyContextManager) summarizeBatch(
 	ctx context.Context,
 	agent *AgentInstance,
