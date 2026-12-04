@@ -26,8 +26,7 @@ func newSelfTool(loop *AgentLoop, write bool) *selfTool {
 func (t *selfTool) Name() string { return "self" }
 
 func (t *selfTool) Description() string {
-	description := "Read the redacted runtime config (action=config). " +
-		"set_model switches this session's model next turn; reset_model restores it."
+	description := "Read PicoClaw's current configuration and switch this session's model."
 	if !t.write {
 		description += " Read-only."
 	}
@@ -41,8 +40,8 @@ func (t *selfTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type":        "string",
-				"enum":        []string{"config", "set_model", "reset_model"},
-				"description": "config returns the redacted configuration; set_model switches this session's model; reset_model restores it.",
+				"enum":        []string{"get_config", "set_model", "reset_model"},
+				"description": "get_config returns the current configuration; set_model switches this session's model; reset_model restores it.",
 			},
 			"model": map[string]any{
 				"type":        "string",
@@ -56,18 +55,18 @@ func (t *selfTool) Parameters() map[string]any {
 func (t *selfTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	action, _ := args["action"].(string)
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "config":
-		return t.executeConfig(ctx, args)
+	case "get_config":
+		return t.executeGetConfig(ctx, args)
 	case "set_model":
 		return t.executeSetModel(ctx, args)
 	case "reset_model":
 		return t.executeResetModel(ctx, args)
 	default:
-		return toolshared.ErrorResult("action must be config, set_model or reset_model")
+		return toolshared.ErrorResult("action must be get_config, set_model or reset_model")
 	}
 }
 
-func (t *selfTool) executeConfig(ctx context.Context, args map[string]any) *toolshared.ToolResult {
+func (t *selfTool) executeGetConfig(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	if result := rejectSelfArgs(args, "action"); result != nil {
 		return result
 	}

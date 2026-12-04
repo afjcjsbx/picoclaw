@@ -29,7 +29,7 @@ Environment overrides: `PICOCLAW_TOOLS_SELF_ENABLED` and `PICOCLAW_TOOLS_SELF_WR
 
 ## Actions
 
-### `config`
+### `get_config`
 
 Returns the effective configuration as JSON. The response has this shape:
 
@@ -86,14 +86,14 @@ Drops the session override so the configured agent model applies again. It is id
 
 ## Read-only mode
 
-With `tools.self.write: false` (the default when the tool is enabled), `config` works but `set_model` and `reset_model` return an error. The tool description tells the model that it is in read-only mode.
+With `tools.self.write: false` (the default when the tool is enabled), `get_config` works but `set_model` and `reset_model` return an error. The tool description tells the model that it is in read-only mode.
 
 ## Examples
 
 Inspect the configuration:
 
 ```json
-{"action": "config"}
+{"action": "get_config"}
 ```
 
 Switch the current conversation to a cheaper model:

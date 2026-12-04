@@ -90,6 +90,9 @@ func TestSelfToolDescriptionStaysCompact(t *testing.T) {
 	if !strings.Contains(readOnlyDescription, "Read-only") {
 		t.Fatalf("read-only description is missing its mode: %q", readOnlyDescription)
 	}
+	if strings.Contains(strings.ToLower(writeDescription), "redacted") {
+		t.Fatalf("description should not mention redaction: %q", writeDescription)
+	}
 }
 
 func TestSelfToolRegistrationHonorsConfig(t *testing.T) {
@@ -120,7 +123,7 @@ func TestSelfToolConfigRedactsSecretsAndReportsSession(t *testing.T) {
 
 	tool := newSelfTool(fixture.loop, true)
 	ctx := selfTestContext(fixture.agent.ID, "session-a")
-	result := tool.Execute(ctx, map[string]any{"action": "config"})
+	result := tool.Execute(ctx, map[string]any{"action": "get_config"})
 	if result.IsError {
 		t.Fatalf("self config error: %s", result.ForLLM)
 	}
@@ -195,7 +198,7 @@ func TestSelfToolRejectsUnknownModelAndArguments(t *testing.T) {
 		t.Fatalf("unknown model result = %+v, want model_list error", result)
 	}
 
-	result = tool.Execute(ctx, map[string]any{"action": "config", "model": "alt-model"})
+	result = tool.Execute(ctx, map[string]any{"action": "get_config", "model": "alt-model"})
 	if !result.IsError || !strings.Contains(result.ForLLM, "unknown argument") {
 		t.Fatalf("unknown argument result = %+v, want unknown argument error", result)
 	}
@@ -256,7 +259,7 @@ func TestSelfToolSessionModelConfigReportsOverride(t *testing.T) {
 	if result := tool.Execute(ctx, map[string]any{"action": "set_model", "model": "alt-model"}); result.IsError {
 		t.Fatalf("set_model error: %s", result.ForLLM)
 	}
-	result := tool.Execute(ctx, map[string]any{"action": "config"})
+	result := tool.Execute(ctx, map[string]any{"action": "get_config"})
 	if result.IsError {
 		t.Fatalf("config error: %s", result.ForLLM)
 	}
