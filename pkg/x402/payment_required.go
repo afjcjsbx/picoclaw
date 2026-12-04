@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
@@ -576,9 +578,5 @@ func CleanText(value string, limit int, preserveNewlines bool) string {
 		lines[index] = strings.Join(strings.Fields(line), " ")
 	}
 	value = strings.TrimSpace(strings.Join(lines, "\n"))
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
-	}
-	return string(runes[:limit]) + "..."
+	return textutil.TruncateRunes(value, limit)
 }

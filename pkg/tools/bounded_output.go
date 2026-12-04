@@ -6,6 +6,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -39,7 +40,7 @@ func newBoundedOutput(maxChars int, spillDir string) *boundedOutput {
 	if maxChars <= 0 {
 		maxChars = 1
 	}
-	headRunes, tailRunes := toolshared.HeadTailBudgets(maxChars)
+	headRunes, tailRunes := textutil.HeadTailBudgets(maxChars)
 	return &boundedOutput{
 		maxRunes:       maxChars,
 		headRunes:      headRunes,
@@ -148,9 +149,9 @@ func (b *boundedOutput) Render() boundedOutputView {
 	}
 
 	b.finishRuneCountLocked()
-	head := toolshared.RunePrefix(string(trimPartialRuneSuffix(b.head)), b.headRunes)
-	tail := toolshared.RuneSuffix(
-		string(trimPartialRuneSuffix(trimPartialRunePrefix(b.tail))),
+	head := textutil.RunePrefix(string(textutil.TrimPartialUTF8Suffix(b.head)), b.headRunes)
+	tail := textutil.RuneSuffix(
+		string(textutil.TrimPartialUTF8Suffix(textutil.TrimPartialUTF8Prefix(b.tail))),
 		b.tailRunes,
 	)
 	omittedRunes := b.totalRunes - int64(utf8.RuneCountInString(head)) - int64(utf8.RuneCountInString(tail))
@@ -201,28 +202,6 @@ func (b *boundedOutput) Close() error {
 		toolshared.PruneArtifacts(b.spill.dir, maxAge, maxFiles)
 	}
 	return err
-}
-
-func trimPartialRuneSuffix(b []byte) []byte {
-	for len(b) > 0 {
-		r, size := utf8.DecodeLastRune(b)
-		if r != utf8.RuneError || size > 1 {
-			return b
-		}
-		b = b[:len(b)-1]
-	}
-	return b
-}
-
-func trimPartialRunePrefix(b []byte) []byte {
-	for len(b) > 0 {
-		r, size := utf8.DecodeRune(b)
-		if r != utf8.RuneError || size > 1 {
-			return b
-		}
-		b = b[1:]
-	}
-	return b
 }
 
 func (b *boundedOutput) countRunesLocked(p []byte) {

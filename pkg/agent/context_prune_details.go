@@ -7,9 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 // toolResultDetails renders the per-tool part of an archive stub: the command,
@@ -119,10 +118,10 @@ func toolArgPreview(raw string) string {
 
 func compactPreview(text string, maxRunes int) string {
 	text = strings.Join(strings.Fields(text), " ")
-	if maxRunes <= 0 || utf8.RuneCountInString(text) <= maxRunes {
+	if maxRunes <= 0 {
 		return text
 	}
-	return toolshared.RunePrefix(text, maxRunes) + "..."
+	return textutil.TruncateRunes(text, maxRunes)
 }
 
 func formatByteSize(n int) string {

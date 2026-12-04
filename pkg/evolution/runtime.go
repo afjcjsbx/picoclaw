@@ -12,11 +12,11 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/skills"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 var ErrApplyDraftFailed = errors.New("apply draft failed")
@@ -174,15 +174,7 @@ func summarizeText(text string, maxLen int) string {
 	if text == "" || maxLen <= 0 {
 		return text
 	}
-	if utf8.RuneCountInString(text) <= maxLen {
-		return text
-	}
-	if maxLen <= 3 {
-		runes := []rune(text)
-		return string(runes[:maxLen])
-	}
-	runes := []rune(text)
-	return string(runes[:maxLen-3]) + "..."
+	return textutil.TruncateRunesTotal(text, maxLen)
 }
 
 func buildUsedSkillNames(input TurnCaseInput) []string {

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 // SubTurnSpawner is an interface for spawning sub-turns.
@@ -362,9 +364,9 @@ func (t *SubagentTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		if result.ForUser != "" {
 			userContent = result.ForUser
 		}
-		maxUserLen := 500
+		const maxUserLen = 500
 		if len(userContent) > maxUserLen {
-			userContent = userContent[:maxUserLen] + "..."
+			userContent = textutil.TruncateBytes(userContent, maxUserLen) + "..."
 		}
 
 		labelStr := label

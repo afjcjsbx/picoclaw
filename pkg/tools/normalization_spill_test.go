@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -529,14 +530,18 @@ func TestExecuteWithContext_ForceArtifactGuidanceUsesPreviewOffsets(t *testing.T
 
 			text := tt.lead + full
 			const maxChars = 4000
-			preview, truncated := toolshared.TruncateHeadTail(text, maxChars, "CONTENT")
+			preview, truncated := textutil.TruncateHeadTailLabel(text, maxChars, "CONTENT")
 			if !truncated {
 				t.Fatal("expected the page to be truncated")
 			}
 			result := SilentResult("URL: x\nTruncated: true\n\n" + preview)
 			result.FullText = text
 			result.ForceArtifact = true
-			result.FullTextHeadEnd, result.FullTextTailStart, _ = toolshared.HeadTailBounds(text, maxChars)
+			_, result.FullTextHeadEnd, result.FullTextTailStart, _ = textutil.TruncateHeadTailLabelWithBounds(
+				text,
+				maxChars,
+				"CONTENT",
+			)
 			reg.Register(newSpillTool("web_fetch", result))
 
 			got := reg.Execute(context.Background(), "web_fetch", nil)
@@ -544,7 +549,8 @@ func TestExecuteWithContext_ForceArtifactGuidanceUsesPreviewOffsets(t *testing.T
 			// The artifact is the trimmed text, while the head the model saw also
 			// covers the leading whitespace: the omitted middle starts that much
 			// earlier in the artifact.
-			headEnd := len(toolshared.RunePrefix(text, int(maxChars*toolshared.HeadTailHeadRatio))) - len(tt.lead)
+			headBudget, _ := textutil.HeadTailBudgets(maxChars)
+			headEnd := len(textutil.RunePrefix(text, headBudget)) - len(tt.lead)
 			want := fmt.Sprintf("Next omitted bytes: read_file(offset=%d,", headEnd)
 			if !strings.Contains(got.ForLLM, want) {
 				t.Fatalf("guidance missing %q:\n%s", want, got.ForLLM)

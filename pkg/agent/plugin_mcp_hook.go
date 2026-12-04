@@ -20,6 +20,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/plugins"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	"github.com/sipeed/picoclaw/pkg/tools"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
@@ -639,7 +640,7 @@ func (h *pluginMCPHook) clean(content string) string {
 func boundedHookText(content string, limit int) string {
 	content = strings.TrimSpace(content)
 	if len(content) > limit {
-		content = strings.ToValidUTF8(content[:limit], "")
+		content = textutil.TruncateBytes(content, limit)
 	}
 	return content
 }

@@ -15,6 +15,7 @@ import (
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -363,7 +364,7 @@ const (
 func mcpTextResultMessage(llmText string, limit int, note string) string {
 	body := strings.TrimSpace(llmText)
 	if body != "" {
-		body, _ = toolshared.TruncateHeadTail(body, limit, "MCP RESULT")
+		body, _ = textutil.TruncateHeadTailLabel(body, limit, "MCP RESULT")
 	}
 	if body == "" {
 		return note
@@ -600,7 +601,7 @@ func summarizeResourceLink(content *mcp.ResourceLink) string {
 	if content.Description != "" {
 		desc := strings.TrimSpace(content.Description)
 		if len(desc) > 200 {
-			desc = desc[:200] + "..."
+			desc = textutil.TruncateBytes(desc, 200) + "..."
 		}
 		parts = append(parts, fmt.Sprintf("description=%q", desc))
 	}

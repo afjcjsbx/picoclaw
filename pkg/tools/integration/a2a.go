@@ -13,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/a2a"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
@@ -182,14 +183,7 @@ func a2aClipBytes(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return strings.ToValidUTF8(s[:n], "") + "\n[truncated]"
-}
-
-func a2aClipRunes(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return string(r[:n]) + "…"
-	}
-	return s
+	return textutil.TruncateBytes(s, n) + "\n[truncated]"
 }
 
 // a2aFanOut runs f(0..n-1) with at most a2aMaxParallel in flight.
@@ -261,11 +255,16 @@ func (t *a2aDiscoverTool) Execute(ctx context.Context, args map[string]any) *Too
 			return
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "[%s] %s v%s — %s\n", p.name, card.Name, card.Version, a2aClipRunes(card.Description, 300))
+		fmt.Fprintf(
+			&b,
+			"[%s] %s v%s — %s\n",
+			p.name, card.Name, card.Version,
+			textutil.TruncateRunes(card.Description, 300),
+		)
 		fmt.Fprintf(&b, "  streaming=%v input=%s output=%s\n", card.Capabilities.Streaming,
 			strings.Join(card.DefaultInputModes, ","), strings.Join(card.DefaultOutputModes, ","))
 		for _, s := range card.Skills {
-			fmt.Fprintf(&b, "  skill %s: %s — %s\n", s.ID, s.Name, a2aClipRunes(s.Description, 200))
+			fmt.Fprintf(&b, "  skill %s: %s — %s\n", s.ID, s.Name, textutil.TruncateRunes(s.Description, 200))
 		}
 		if len(p.cfg.Capabilities) > 0 {
 			fmt.Fprintf(&b, "  configured capabilities: %s\n", strings.Join(p.cfg.Capabilities, ", "))

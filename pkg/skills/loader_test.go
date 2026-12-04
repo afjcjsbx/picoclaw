@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 func TestSkillsInfoValidate(t *testing.T) {
@@ -422,11 +424,11 @@ func TestGetSkillMetadata_IgnoresHTMLCommentBlocks(t *testing.T) {
 
 func TestTruncateRunes(t *testing.T) {
 	long := strings.Repeat("è", 61) // multi-byte: byte slicing would split a rune
-	if got := truncateRunes(long, 60); got != strings.Repeat("è", 57)+"..." {
+	if got := textutil.TruncateRunesTotal(long, 60); got != strings.Repeat("è", 57)+"..." {
 		t.Fatalf("long: got %q", got)
 	}
 	exact := strings.Repeat("a", 60)
-	if got := truncateRunes(exact, 60); got != exact {
+	if got := textutil.TruncateRunesTotal(exact, 60); got != exact {
 		t.Fatalf("exact: got %q", got)
 	}
 }

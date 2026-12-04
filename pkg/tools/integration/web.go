@@ -21,6 +21,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 	"github.com/sipeed/picoclaw/pkg/x402"
@@ -2659,7 +2660,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	}
 
 	fullText := text
-	text, headEnd, tailStart, truncated := toolshared.TruncateHeadTailWithBounds(text, maxChars, "CONTENT")
+	text, headEnd, tailStart, truncated := textutil.TruncateHeadTailLabelWithBounds(text, maxChars, "CONTENT")
 
 	truncatedStr := "false"
 	if truncated {

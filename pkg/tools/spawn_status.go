@@ -6,9 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 // SpawnStatusTool reports the status of subagents that were spawned via the
@@ -168,11 +167,8 @@ func spawnStatusFormatTask(task *SubagentTask) string {
 		sb.WriteString(fmt.Sprintf("\n  task:   %s", task.Task))
 	}
 	if task.Result != "" {
-		result := task.Result
 		const maxResultLen = 300
-		if utf8.RuneCountInString(result) > maxResultLen {
-			result = toolshared.RunePrefix(result, maxResultLen) + "…"
-		}
+		result := textutil.TruncateRunesWithSuffix(task.Result, maxResultLen, "…")
 		sb.WriteString(fmt.Sprintf("\n  result: %s", result))
 	}
 
