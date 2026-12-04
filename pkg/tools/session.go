@@ -35,25 +35,30 @@ var (
 )
 
 type ProcessSession struct {
-	mu           sync.Mutex
-	ID           string
-	PID          int
-	Command      string
-	PTY          bool
-	Background   bool
-	StartTime    int64
-	ExitTime     int64
-	ExitCode     int
-	Status       string
-	ownerAgentID string
-	ownerChannel string
-	ownerChatID  string
-	stdinWriter  io.Writer
-	stdoutPipe   io.Reader
-	outputBuffer *bytes.Buffer
-	outputBase   int64
-	totalOutput  int64
-	ptyMaster    *os.File
+	mu              sync.Mutex
+	ID              string
+	PID             int
+	Command         string
+	PTY             bool
+	Background      bool
+	StartTime       int64
+	ExitTime        int64
+	ExitCode        int
+	Status          string
+	ownerAgentID    string
+	ownerChannel    string
+	ownerChatID     string
+	ownerSessionKey string
+	// movedFromForeground marks a session created by promoting a running
+	// foreground command. /stop kills these sessions for the conversation;
+	// explicit background runs are left alone.
+	movedFromForeground bool
+	stdinWriter         io.Writer
+	stdoutPipe          io.Reader
+	outputBuffer        *bytes.Buffer
+	outputBase          int64
+	totalOutput         int64
+	ptyMaster           *os.File
 
 	// spill receives the full session stream once the in-memory window
 	// overflows. For a persisted background session it is opened from the

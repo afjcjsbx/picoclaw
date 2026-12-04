@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -90,6 +91,34 @@ func TestShellTool_MovedForegroundNotifyFalseStaysSilent(t *testing.T) {
 		t.Fatalf("notify=false still produced a completion notice: %s", notice.ForLLM)
 	case <-time.After(2 * time.Second):
 	}
+}
+
+func TestShellTool_MovedForegroundPersistsOutput(t *testing.T) {
+	tool, ctx := newDetachTool(t)
+	storeDir := t.TempDir()
+	tool.sessionManager = newStoreManager(t, storeDir)
+	ctx = toolshared.WithToolSessionContext(ctx, "main", "session-persist", nil)
+
+	done := make(chan *toolshared.ToolResult, 1)
+	result := tool.ExecuteAsync(steerAfter(ctx, 100*time.Millisecond), map[string]any{
+		"action": "run", "command": "sh -c 'echo before; sleep 0.3; echo after'",
+	}, func(_ context.Context, r *toolshared.ToolResult) { done <- r })
+	require.False(t, result.IsError, result.ForLLM)
+
+	var moved toolshared.ExecResponse
+	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &moved))
+	require.NotEmpty(t, moved.SessionID)
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("completion notification did not arrive")
+	}
+
+	data, err := os.ReadFile(filepath.Join(storeDir, moved.SessionID+".log"))
+	require.NoError(t, err, "the moved session must have a durable log")
+	require.Contains(t, string(data), "before")
+	require.Contains(t, string(data), "after")
 }
 
 func TestShellTool_MovedForegroundCanBeKilled(t *testing.T) {

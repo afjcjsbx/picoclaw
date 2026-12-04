@@ -393,6 +393,8 @@ func (t *ExecTool) detachForeground(
 ) *toolshared.ToolResult {
 	session := t.newBackgroundSession(ctx, command, false)
 	session.PID = run.cmd.Process.Pid
+	session.movedFromForeground = true
+	t.sessionManager.AttachStore(session)
 	artifact := sink.adopt(session)
 	t.sessionManager.Add(session)
 
