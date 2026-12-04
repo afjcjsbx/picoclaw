@@ -392,6 +392,14 @@ func (al *AgentLoop) abortTurn(ts *turnState) (turnResult, error) {
 	return turnResult{status: TurnEndStatusAborted}, nil
 }
 
+// selectCandidates returns the model candidates and resolved model name to use
+// for a conversation turn. When model routing is configured and the incoming
+// message scores below the complexity threshold, it returns the light model
+// candidates instead of the primary ones.
+//
+// The returned (candidates, model) pair is used for all LLM calls within one
+// turn — tool follow-up iterations use the same tier as the initial call so
+// that a multi-step tool chain doesn't switch models mid-way.
 func (al *AgentLoop) selectCandidates(
 	agent *AgentInstance,
 	userMsg string,
@@ -423,6 +431,7 @@ func (al *AgentLoop) selectCandidates(
 	return agent.LightCandidates, resolvedCandidateModel(agent.LightCandidates, agent.Router.LightModel()), true
 }
 
+// resolveContextManager selects the ContextManager implementation based on config.
 func (al *AgentLoop) resolveContextManager() ContextManager {
 	name := al.cfg.Agents.Defaults.ContextManager
 	switch name {

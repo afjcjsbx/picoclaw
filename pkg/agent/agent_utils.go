@@ -350,6 +350,7 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// formatMessagesForLog formats messages for logging
 func formatMessagesForLog(messages []providers.Message) string {
 	if len(messages) == 0 {
 		return "[]"
@@ -385,6 +386,7 @@ func formatMessagesForLog(messages []providers.Message) string {
 	return sb.String()
 }
 
+// formatToolsForLog formats tool definitions for logging
 func formatToolsForLog(toolDefs []providers.ToolDefinition) string {
 	if len(toolDefs) == 0 {
 		return "[]"
@@ -485,6 +487,8 @@ func tokenUsageFromProviders(usage *providers.UsageInfo) *bus.TokenUsage {
 	}
 }
 
+// shallowCloneLLMOptions creates a shallow copy of LLM options map.
+// Note: This is a shallow copy - nested maps/slices are shared.
 func shallowCloneLLMOptions(opts map[string]any) map[string]any {
 	if opts == nil {
 		return map[string]any{}
@@ -492,6 +496,7 @@ func shallowCloneLLMOptions(opts map[string]any) map[string]any {
 	return maps.Clone(opts)
 }
 
+// hasMediaRefs checks if any message has media references.
 func hasMediaRefs(messages []providers.Message) bool {
 	for _, msg := range messages {
 		if len(msg.Media) > 0 {
@@ -589,6 +594,8 @@ func (al *AgentLoop) closeReloadedProvider(ctx context.Context, provider provide
 	provider.Close()
 }
 
+// makePendingTurnID generates a unique turn ID for placeholder turns.
+// Format: "pending-{sessionKey}-{sequence}"
 func makePendingTurnID(sessionKey string, seq uint64) string {
 	return pendingTurnPrefix + sessionKey + "-" + fmt.Sprintf("%d", seq)
 }
@@ -620,6 +627,8 @@ func mapCommandError(result commands.ExecuteResult) string {
 	return fmt.Sprintf("Failed to execute /%s: %v", result.Command, result.Err)
 }
 
+// filterClientWebSearch returns a copy of tools with the client-side
+// web_search tool removed. Used when native provider search is preferred.
 func filterClientWebSearch(tools []providers.ToolDefinition) []providers.ToolDefinition {
 	result := make([]providers.ToolDefinition, 0, len(tools))
 	for _, t := range tools {
