@@ -7,6 +7,8 @@ The `self` tool lets the model inspect PicoClaw's effective configuration and, w
 
 ## Configuration
 
+> The snapshot removes credentials, but it still reveals non-secret operational configuration such as workspace paths, model names, MCP commands and channel settings. Enable the tool only for users and channels you trust with that information.
+
 ```json
 {
   "tools": {
