@@ -71,6 +71,27 @@ func TestShellTool_ForegroundMovesToSessionOnSteering(t *testing.T) {
 	require.Empty(t, leftovers, "the cwd probe of a moved command must be removed when it exits")
 }
 
+func TestShellTool_MovedForegroundNotifyFalseStaysSilent(t *testing.T) {
+	tool, ctx := newDetachTool(t)
+
+	done := make(chan *toolshared.ToolResult, 1)
+	result := tool.ExecuteAsync(steerAfter(ctx, 100*time.Millisecond), map[string]any{
+		"action": "run", "command": "sh -c 'sleep 0.4; echo quiet'", "notify": false,
+	}, func(_ context.Context, r *toolshared.ToolResult) { done <- r })
+	require.False(t, result.IsError, result.ForLLM)
+
+	var moved toolshared.ExecResponse
+	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &moved))
+	require.NotEmpty(t, moved.SessionID)
+	require.Contains(t, moved.Note, "No completion notification")
+
+	select {
+	case notice := <-done:
+		t.Fatalf("notify=false still produced a completion notice: %s", notice.ForLLM)
+	case <-time.After(2 * time.Second):
+	}
+}
+
 func TestShellTool_MovedForegroundCanBeKilled(t *testing.T) {
 	tool, ctx := newDetachTool(t)
 

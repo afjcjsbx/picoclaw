@@ -153,6 +153,7 @@ func (t *ExecTool) runSync(
 	timeout time.Duration,
 	analysis shellguard.Analysis,
 	cb toolshared.AsyncCallback,
+	notify bool,
 ) *toolshared.ToolResult {
 	start := time.Now()
 	// timeout == 0 means no timeout
@@ -199,7 +200,7 @@ func (t *ExecTool) runSync(
 	interrupted, moved, waitErr := run.wait(cmdCtx, steer)
 	if moved {
 		detached = true
-		return t.detachForeground(ctx, run, sink, command, probePath, cb)
+		return t.detachForeground(ctx, run, sink, command, probePath, cb, notify)
 	}
 	run.drain()
 
@@ -388,6 +389,7 @@ func (t *ExecTool) detachForeground(
 	sink *foregroundSink,
 	command, probePath string,
 	cb toolshared.AsyncCallback,
+	notify bool,
 ) *toolshared.ToolResult {
 	session := t.newBackgroundSession(ctx, command, false)
 	session.PID = run.cmd.Process.Pid
@@ -409,7 +411,7 @@ func (t *ExecTool) detachForeground(
 	if artifact != "" {
 		note += " The part before the move was truncated; the full text is at " + artifact + "."
 	}
-	note = t.installCompletion(session, note, cb != nil, cb)
+	note = t.installCompletion(session, note, notify, cb)
 	return backgroundStartedResult(session.ID, note, fmt.Sprintf("Session %s moved to background", session.ID))
 }
 
