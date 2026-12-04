@@ -2523,7 +2523,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 	if resp != nil && resp.StatusCode == http.StatusPaymentRequired {
 		// A 402 is not a generic fetch failure: the server has told us the
 		// resource is paid. Signal payment required without parsing x402 details.
-		return paymentRequiredResultSimple(urlStr, resp, body)
+		return paymentRequiredResult(urlStr, resp, body)
 	}
 
 	if err != nil {
@@ -2572,7 +2572,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 	if resp.StatusCode == http.StatusPaymentRequired {
 		// A 402 is not a generic fetch failure: the server has told us the
 		// resource is paid. Signal payment required without parsing x402 details.
-		return paymentRequiredResultSimple(urlStr, resp, body)
+		return paymentRequiredResult(urlStr, resp, body)
 	}
 
 	bodyStr := string(body)
