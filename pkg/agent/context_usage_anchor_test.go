@@ -517,7 +517,8 @@ func (p *usageReportingProvider) Chat(
 	_ string,
 	_ map[string]any,
 ) (*providers.LLMResponse, error) {
-	if len(messages) == 1 && strings.HasPrefix(messages[0].Content, "Provide a concise summary") {
+	if len(messages) == 1 && (strings.HasPrefix(messages[0].Content, "You are a context-compaction summarizer") ||
+		strings.HasPrefix(messages[0].Content, "Provide a concise summary")) {
 		p.summaryCalls++
 		return &providers.LLMResponse{Content: "ANCHOR-SUMMARY"}, nil
 	}

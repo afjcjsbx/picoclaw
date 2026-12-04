@@ -301,9 +301,10 @@ func TestLegacySummarize_PreservesMessagesAppendedDuringSummary(t *testing.T) {
 
 func TestLegacyForceCompression_DoesNotCutActiveTurn(t *testing.T) {
 	al, agent, ts, turn := activeTurnFixture(t, 2)
-	// Oversized prior messages cannot be summarized, and a two-round active
-	// turn has no middle of its own to summarize. This forces the destructive
-	// fallback while still exercising the active-turn cut boundary.
+	// Keep every earlier message verbatim, so there is no middle for
+	// summarizeSession to compact and the active turn has no middle of its own.
+	// This forces the destructive fallback while still exercising the
+	// active-turn cut boundary.
 	agent.ContextWindow = 8
 	prior := []providers.Message{
 		{Role: "user", Content: "old question"},
@@ -312,13 +313,17 @@ func TestLegacyForceCompression_DoesNotCutActiveTurn(t *testing.T) {
 		{Role: "assistant", Content: "older answer"},
 	}
 	history := append(append([]providers.Message(nil), prior...), turn...)
-	const sessionKey = "active-turn-force"
+	const sessionKey = "active-turn"
 	if err := agent.Sessions.SetHistory(context.Background(), sessionKey, history); err != nil {
 		t.Fatalf("SetHistory: %v", err)
 	}
 
 	lcm := al.contextManager.(*legacyContextManager)
-	result, ok := lcm.forceCompression(withTurnState(context.Background(), ts), sessionKey, nil)
+	result, ok := lcm.forceCompression(
+		withTurnState(context.Background(), ts),
+		sessionKey,
+		&ContextProtection{ProtectFirstN: len(prior)},
+	)
 	if !ok {
 		t.Fatal("expected compression")
 	}
@@ -346,12 +351,12 @@ func TestLegacyForceCompression_PreservesHeadAndTail(t *testing.T) {
 	first, last := 2, 4
 	cfg.Agents.Defaults.ProtectFirstN = &first
 	cfg.Agents.Defaults.ProtectLastN = &last
-	// Make every conversational message too large for the summarizer's
-	// per-message limit, so this test exercises the destructive fallback rather
-	// than the lossless summarization path that emergency compression tries first.
+	// Make the tail token budget large enough to protect every message, so no
+	// compressible middle remains and this test exercises the destructive
+	// fallback rather than the lossless summarization path.
 	cfg.Agents.Defaults.ContextWindow = 8
-	budget := 0
-	cfg.Agents.Defaults.TailTokenBudget = &budget
+	tailBudget := 1_000_000
+	cfg.Agents.Defaults.TailTokenBudget = &tailBudget
 	al := newCMTestAgentLoop(cfg)
 	agent := al.registry.GetDefaultAgent()
 	if agent == nil {
