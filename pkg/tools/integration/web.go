@@ -422,6 +422,202 @@ func errorBodySnippet(body []byte, limit int) string {
 	return snippet
 }
 
+// searchAPIResult is the common shape of the JSON rows returned by the search
+// providers. The upstream field names differ (url vs link, snippet vs
+// description vs content), so decoding into one shape avoids a private struct
+// and conversion loop per provider.
+type searchAPIResult struct {
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Link        string `json:"link"`
+	Snippet     string `json:"snippet"`
+	Description string `json:"description"`
+	Content     string `json:"content"`
+}
+
+func (r searchAPIResult) resultItem() SearchResultItem {
+	item := SearchResultItem{
+		Title:   strings.TrimSpace(r.Title),
+		URL:     strings.TrimSpace(r.URL),
+		Snippet: strings.TrimSpace(r.Snippet),
+	}
+	if item.URL == "" {
+		item.URL = strings.TrimSpace(r.Link)
+	}
+	if item.Snippet == "" {
+		item.Snippet = strings.TrimSpace(r.Description)
+	}
+	if item.Snippet == "" {
+		item.Snippet = strings.TrimSpace(r.Content)
+	}
+	return item
+}
+
+// decodeSearchRows extracts a provider's result array from a JSON envelope.
+// resultField is the envelope key that holds the rows (for example "results"
+// or "references"); a missing or null field means no results.
+func decodeSearchRows(body []byte, resultField string) ([]searchAPIResult, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+	raw, ok := envelope[resultField]
+	if !ok || len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil, nil
+	}
+	var rows []searchAPIResult
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+	return rows, nil
+}
+
+// bearerJSONRequest builds the authenticated JSON POST shared by providers
+// that take a single bearer token and a pre-marshaled payload.
+func bearerJSONRequest(
+	ctx context.Context,
+	searchURL string,
+	apiKey string,
+	payload []byte,
+) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	return req, nil
+}
+
+// apiSearchResults converts provider rows into the shared result shape,
+// honoring count and dropping rows without a usable URL.
+func apiSearchResults(rows []searchAPIResult, count int) []SearchResultItem {
+	if count <= 0 {
+		count = 10
+	}
+	items := make([]SearchResultItem, 0, min(count, len(rows)))
+	for _, row := range rows {
+		if len(items) >= count {
+			break
+		}
+		item := row.resultItem()
+		if item.URL == "" {
+			continue
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+// formatSearchItems renders the shared numbered result layout. via is empty for
+// providers whose historical header did not name them (Brave).
+func formatSearchItems(query, via string, items []SearchResultItem) string {
+	if len(items) == 0 {
+		return fmt.Sprintf("No results for: %s", query)
+	}
+	header := fmt.Sprintf("Results for: %s", query)
+	if via != "" {
+		header += " (via " + via + ")"
+	}
+	lines := make([]string, 0, len(items)+1)
+	lines = append(lines, header)
+	for i, item := range items {
+		lines = appendSearchResult(lines, i+1, item.Title, item.URL, item.Snippet)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// keyedSearch describes a provider request that is attempted once per API key
+// until one attempt succeeds. request receives the current key ("" on a keyless
+// endpoint), decode turns a successful body into T, and format renders T for
+// the model. statusError customizes the non-200 message when a provider has a
+// dedicated error format.
+type keyedSearch[T any] struct {
+	provider     string
+	client       *http.Client
+	keyPool      *APIKeyPool
+	allowKeyless bool
+	request      func(ctx context.Context, apiKey string) (*http.Request, error)
+	decode       func(body []byte) (T, error)
+	format       func(value T) string
+	statusError  func(status int, body []byte, apiKey string) error
+}
+
+// searchWithKeyPool runs a search against every configured API key. Failures
+// that another key can fix (rate limits, rejected keys, upstream errors)
+// rotate to the next key; any other API error is final. A provider that works
+// without a key gets one attempt with an empty credential, so keyless public
+// endpoints keep working.
+func searchWithKeyPool[T any](ctx context.Context, search keyedSearch[T]) (string, error) {
+	var keys []string
+	if search.keyPool != nil {
+		// Preserve the pool's round-robin start so concurrent searches spread
+		// across configured keys instead of always trying the first one.
+		iter := search.keyPool.NewIterator()
+		for {
+			apiKey, ok := iter.Next()
+			if !ok {
+				break
+			}
+			keys = append(keys, apiKey)
+		}
+	}
+	keyless := len(keys) == 0
+	if keyless {
+		if !search.allowKeyless {
+			return "", errors.New("no API key provided")
+		}
+		keys = []string{""}
+	}
+
+	client := search.client
+	if client == nil {
+		client = &http.Client{Timeout: searchTimeout}
+	}
+
+	var lastErr error
+	for _, apiKey := range keys {
+		req, err := search.request(ctx, apiKey)
+		if err != nil {
+			return "", err
+		}
+
+		body, status, err := sendSearchRequest(client, req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+
+		if status != http.StatusOK {
+			if search.statusError != nil {
+				lastErr = search.statusError(status, body, apiKey)
+			} else {
+				lastErr = fmt.Errorf(
+					"%s api error (status %d): %s",
+					search.provider,
+					status,
+					errorBodySnippet(body, maxErrorBodyBytes),
+				)
+			}
+			if retryableSearchStatus(status) {
+				continue
+			}
+			return "", lastErr
+		}
+
+		value, err := search.decode(body)
+		if err != nil {
+			return "", err
+		}
+		return search.format(value), nil
+	}
+
+	if keyless {
+		return "", lastErr
+	}
+	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
+}
+
 type BraveSearchProvider struct {
 	keyPool *APIKeyPool
 	proxy   string
@@ -434,97 +630,58 @@ func (p *BraveSearchProvider) Search(
 	count int,
 	rangeCode string,
 ) (string, error) {
-	if p.keyPool == nil || len(p.keyPool.keys) == 0 {
-		return "", errors.New("no API key provided")
-	}
-
-	searchURL := fmt.Sprintf("https://api.search.brave.com/res/v1/web/search?q=%s&count=%d",
-		url.QueryEscape(query), count)
+	searchURL := fmt.Sprintf(
+		"https://api.search.brave.com/res/v1/web/search?q=%s&count=%d",
+		url.QueryEscape(query),
+		count,
+	)
 	if freshness := mapBraveFreshness(rangeCode); freshness != "" {
 		searchURL += "&freshness=" + url.QueryEscape(freshness)
 	}
 
-	var lastErr error
-	iter := p.keyPool.NewIterator()
-
-	for {
-		apiKey, ok := iter.Next()
-		if !ok {
-			break
-		}
-
-		req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
-		if err != nil {
-			return "", fmt.Errorf("failed to create request: %w", err)
-		}
-
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("X-Subscription-Token", apiKey)
-
-		body, status, err := sendSearchRequest(p.client, req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-
-		if status != http.StatusOK {
-			lastErr = fmt.Errorf(
-				"API error (status %d): %s",
-				status,
-				errorBodySnippet(body, maxErrorBodyBytes),
-			)
-			if retryableSearchStatus(status) {
-				continue
+	return searchWithKeyPool(ctx, keyedSearch[[]SearchResultItem]{
+		provider: "brave",
+		client:   p.client,
+		keyPool:  p.keyPool,
+		request: func(ctx context.Context, apiKey string) (*http.Request, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, searchURL, nil)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create request: %w", err)
 			}
-			return "", lastErr
-		}
-
-		var searchResp struct {
-			Web struct {
-				Results []struct {
-					Title       string `json:"title"`
-					URL         string `json:"url"`
-					Description string `json:"description"`
-				} `json:"results"`
-			} `json:"web"`
-		}
-
-		if err := json.Unmarshal(body, &searchResp); err != nil {
-			// Log error body for debugging
-			return "", fmt.Errorf("failed to parse response: %w", err)
-		}
-
-		results := searchResp.Web.Results
-		if len(results) == 0 {
-			// Log a warning when the API returned 200 but no results.
-			// This helps diagnose API format changes or silent errors
-			// where the response body does not match the expected structure.
-			bodyPreview := string(body)
-			if len(bodyPreview) > 300 {
-				bodyPreview = bodyPreview[:300]
+			req.Header.Set("Accept", "application/json")
+			req.Header.Set("X-Subscription-Token", apiKey)
+			return req, nil
+		},
+		decode: func(body []byte) ([]SearchResultItem, error) {
+			var searchResp struct {
+				Web struct {
+					Results []searchAPIResult `json:"results"`
+				} `json:"web"`
 			}
-			logger.WarnCF("web_search", "Brave API returned empty results",
-				map[string]any{
-					"query":        query,
-					"status":       status,
-					"body_preview": bodyPreview,
-				})
-			return fmt.Sprintf("No results for: %s", query), nil
-		}
-
-		var lines []string
-		lines = append(lines, fmt.Sprintf("Results for: %s", query))
-		for i, item := range results {
-			if i >= count {
-				break
+			if err := json.Unmarshal(body, &searchResp); err != nil {
+				return nil, fmt.Errorf("failed to parse response: %w", err)
 			}
-			lines = appendSearchResult(lines, i+1, item.Title, item.URL, item.Description)
-		}
-
-		return strings.Join(lines, "\n"), nil
-	}
-
-	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
+			items := apiSearchResults(searchResp.Web.Results, count)
+			if len(items) == 0 {
+				// A 200 with no results usually means the payload shape changed
+				// or the API reported a silent error; keep a preview for logs.
+				bodyPreview := string(body)
+				if len(bodyPreview) > 300 {
+					bodyPreview = bodyPreview[:300]
+				}
+				logger.WarnCF("web_search", "Brave API returned empty results",
+					map[string]any{
+						"query":        query,
+						"status":       http.StatusOK,
+						"body_preview": bodyPreview,
+					})
+			}
+			return items, nil
+		},
+		format: func(items []SearchResultItem) string {
+			return formatSearchItems(query, "", items)
+		},
+	})
 }
 
 type TavilySearchProvider struct {
@@ -540,98 +697,58 @@ func (p *TavilySearchProvider) Search(
 	count int,
 	rangeCode string,
 ) (string, error) {
-	if p.keyPool == nil || len(p.keyPool.keys) == 0 {
-		return "", errors.New("no API key provided")
-	}
-
 	searchURL := p.baseURL
 	if searchURL == "" {
 		searchURL = "https://api.tavily.com/search"
 	}
 
-	var lastErr error
-	iter := p.keyPool.NewIterator()
+	return searchWithKeyPool(ctx, keyedSearch[[]SearchResultItem]{
+		provider: "tavily",
+		client:   p.client,
+		keyPool:  p.keyPool,
+		request: func(ctx context.Context, apiKey string) (*http.Request, error) {
+			payload := map[string]any{
+				"api_key":             apiKey,
+				"query":               query,
+				"search_depth":        "advanced",
+				"include_answer":      false,
+				"include_images":      false,
+				"include_raw_content": false,
+				"max_results":         count,
+			}
+			if timeRange := mapTavilyTimeRange(rangeCode); timeRange != "" {
+				payload["time_range"] = timeRange
+			}
 
-	for {
-		apiKey, ok := iter.Next()
-		if !ok {
-			break
-		}
+			bodyBytes, err := json.Marshal(payload)
+			if err != nil {
+				return nil, fmt.Errorf("failed to marshal payload: %w", err)
+			}
 
-		payload := map[string]any{
-			"api_key":             apiKey,
-			"query":               query,
-			"search_depth":        "advanced",
-			"include_answer":      false,
-			"include_images":      false,
-			"include_raw_content": false,
-			"max_results":         count,
-		}
-		if timeRange := mapTavilyTimeRange(rangeCode); timeRange != "" {
-			payload["time_range"] = timeRange
-		}
-
-		bodyBytes, err := json.Marshal(payload)
-		if err != nil {
-			return "", fmt.Errorf("failed to marshal payload: %w", err)
-		}
-
-		req, err := http.NewRequestWithContext(ctx, "POST", searchURL, bytes.NewBuffer(bodyBytes))
-		if err != nil {
-			return "", fmt.Errorf("failed to create request: %w", err)
-		}
-
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("User-Agent", userAgent)
-
-		body, status, err := sendSearchRequest(p.client, req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-
-		if status != http.StatusOK {
-			lastErr = fmt.Errorf(
-				"tavily api error (status %d): %s",
-				status,
-				errorBodySnippet(body, maxErrorBodyBytes),
+			req, err := http.NewRequestWithContext(
+				ctx,
+				http.MethodPost,
+				searchURL,
+				bytes.NewReader(bodyBytes),
 			)
-			if retryableSearchStatus(status) {
-				continue
+			if err != nil {
+				return nil, fmt.Errorf("failed to create request: %w", err)
 			}
-			return "", lastErr
-		}
-
-		var searchResp struct {
-			Results []struct {
-				Title   string `json:"title"`
-				URL     string `json:"url"`
-				Content string `json:"content"`
-			} `json:"results"`
-		}
-
-		if err := json.Unmarshal(body, &searchResp); err != nil {
-			return "", fmt.Errorf("failed to parse response: %w", err)
-		}
-
-		results := searchResp.Results
-		if len(results) == 0 {
-			return fmt.Sprintf("No results for: %s", query), nil
-		}
-
-		var lines []string
-		lines = append(lines, fmt.Sprintf("Results for: %s (via Tavily)", query))
-		for i, item := range results {
-			if i >= count {
-				break
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("User-Agent", userAgent)
+			return req, nil
+		},
+		decode: func(body []byte) ([]SearchResultItem, error) {
+			rows, err := decodeSearchRows(body, "results")
+			if err != nil {
+				return nil, err
 			}
-			lines = appendSearchResult(lines, i+1, item.Title, item.URL, item.Content)
-		}
-
-		return strings.Join(lines, "\n"), nil
-	}
-
-	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
+			return apiSearchResults(rows, count), nil
+		},
+		format: func(items []SearchResultItem) string {
+			return formatSearchItems(query, "Tavily", items)
+		},
+	})
 }
 
 type KagiSearchProvider struct {
@@ -740,108 +857,61 @@ func (p *KeenableSearchProvider) Search(
 	if publishedAfter := mapKeenablePublishedAfter(rangeCode, time.Now()); publishedAfter != "" {
 		payload["published_after"] = publishedAfter
 	}
-
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal payload: %w", err)
 	}
 
-	// Collect the attempts up front: every configured key, or a single
-	// keyless request when none is configured.
-	var apiKeys []string
-	if p.keyPool != nil {
-		iter := p.keyPool.NewIterator()
-		for {
-			apiKey, ok := iter.Next()
-			if !ok {
-				break
+	return searchWithKeyPool(ctx, keyedSearch[[]SearchResultItem]{
+		provider:     "keenable",
+		client:       p.client,
+		keyPool:      p.keyPool,
+		allowKeyless: true,
+		request: func(ctx context.Context, apiKey string) (*http.Request, error) {
+			searchURL := baseURL + "/v1/search"
+			if apiKey == "" {
+				searchURL = baseURL + "/v1/search/public"
 			}
-			apiKeys = append(apiKeys, apiKey)
-		}
-	}
-	keyless := len(apiKeys) == 0
-	if keyless {
-		apiKeys = []string{""}
-	}
-
-	var lastErr error
-	for _, apiKey := range apiKeys {
-		searchURL := baseURL + "/v1/search"
-		if apiKey == "" {
-			searchURL = baseURL + "/v1/search/public"
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, bytes.NewReader(bodyBytes))
-		if err != nil {
-			return "", fmt.Errorf("failed to create request: %w", err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Keenable-Title", keenableAppTitle)
-		if apiKey != "" {
-			req.Header.Set("X-Api-Key", apiKey)
-		}
-
-		body, status, err := sendSearchRequest(p.client, req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-
-		if status != http.StatusOK {
-			lastErr = fmt.Errorf(
-				"keenable api error (status %d): %s",
-				status,
-				errorBodySnippet(body, maxErrorBodyBytes),
+			req, err := http.NewRequestWithContext(
+				ctx,
+				http.MethodPost,
+				searchURL,
+				bytes.NewReader(bodyBytes),
 			)
-			if status == http.StatusTooManyRequests && keyless {
-				lastErr = fmt.Errorf(
+			if err != nil {
+				return nil, fmt.Errorf("failed to create request: %w", err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Keenable-Title", keenableAppTitle)
+			if apiKey != "" {
+				req.Header.Set("X-Api-Key", apiKey)
+			}
+			return req, nil
+		},
+		statusError: func(status int, body []byte, apiKey string) error {
+			if status == http.StatusTooManyRequests && apiKey == "" {
+				return fmt.Errorf(
 					"keenable api error (status %d): public rate limit reached, retry later or configure an API key",
 					status,
 				)
 			}
-			if retryableSearchStatus(status) {
-				continue
+			return fmt.Errorf(
+				"keenable api error (status %d): %s",
+				status,
+				errorBodySnippet(body, maxErrorBodyBytes),
+			)
+		},
+		decode: func(body []byte) ([]SearchResultItem, error) {
+			rows, err := decodeSearchRows(body, "results")
+			if err != nil {
+				return nil, err
 			}
-			return "", lastErr
-		}
-
-		var searchResp struct {
-			Results []struct {
-				Title       string `json:"title"`
-				URL         string `json:"url"`
-				Snippet     string `json:"snippet"`
-				Description string `json:"description"`
-			} `json:"results"`
-		}
-		if err := json.Unmarshal(body, &searchResp); err != nil {
-			return "", fmt.Errorf("failed to parse response: %w", err)
-		}
-
-		results := searchResp.Results
-		if len(results) == 0 {
-			return fmt.Sprintf("No results for: %s", query), nil
-		}
-
-		var lines []string
-		lines = append(lines, fmt.Sprintf("Results for: %s (via Keenable)", query))
-		for i, item := range results {
-			if i >= count {
-				break
-			}
-			content := item.Snippet
-			if content == "" {
-				content = item.Description
-			}
-			lines = appendSearchResult(lines, i+1, item.Title, item.URL, content)
-		}
-
-		return strings.Join(lines, "\n"), nil
-	}
-
-	if keyless {
-		return "", lastErr
-	}
-	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
+			return apiSearchResults(rows, count), nil
+		},
+		format: func(items []SearchResultItem) string {
+			return formatSearchItems(query, "Keenable", items)
+		},
+	})
 }
 
 func newKagiAPIClient(client *http.Client, baseURL string) *kagiopenapi.APIClient {
@@ -1358,100 +1428,85 @@ func (p *PerplexitySearchProvider) Search(
 	count int,
 	rangeCode string,
 ) (string, error) {
-	if p.keyPool == nil || len(p.keyPool.keys) == 0 {
-		return "", errors.New("no API key provided")
-	}
-
-	searchURL := "https://api.perplexity.ai/chat/completions"
-
-	var lastErr error
-	iter := p.keyPool.NewIterator()
-
-	for {
-		apiKey, ok := iter.Next()
-		if !ok {
-			break
-		}
-
-		payload := map[string]any{
-			"model": "sonar",
-			"messages": []map[string]string{
-				{
-					"role":    "system",
-					"content": "You are a search assistant. Provide concise search results with titles, URLs, and brief descriptions in the following format:\n1. Title\n   URL\n   Description\n\nDo not add extra commentary.",
+	return searchWithKeyPool(ctx, keyedSearch[[]string]{
+		provider: "perplexity",
+		client:   p.client,
+		keyPool:  p.keyPool,
+		request: func(ctx context.Context, apiKey string) (*http.Request, error) {
+			payload := map[string]any{
+				"model": "sonar",
+				"messages": []map[string]string{
+					{
+						"role":    "system",
+						"content": "You are a search assistant. Provide concise search results with titles, URLs, and brief descriptions in the following format:\n1. Title\n   URL\n   Description\n\nDo not add extra commentary.",
+					},
+					{
+						"role": "user",
+						"content": fmt.Sprintf(
+							"Search for: %s. Provide up to %d relevant results.",
+							query,
+							count,
+						),
+					},
 				},
-				{
-					"role": "user",
-					"content": fmt.Sprintf(
-						"Search for: %s. Provide up to %d relevant results.",
-						query,
-						count,
-					),
-				},
-			},
-			"max_tokens": 1000,
-		}
-		if recencyFilter := mapPerplexityRecencyFilter(rangeCode); recencyFilter != "" {
-			payload["search_recency_filter"] = recencyFilter
-		}
-
-		payloadBytes, err := json.Marshal(payload)
-		if err != nil {
-			return "", fmt.Errorf("failed to marshal request: %w", err)
-		}
-
-		req, err := http.NewRequestWithContext(
-			ctx,
-			"POST",
-			searchURL,
-			strings.NewReader(string(payloadBytes)),
-		)
-		if err != nil {
-			return "", fmt.Errorf("failed to create request: %w", err)
-		}
-
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-		req.Header.Set("User-Agent", userAgent)
-
-		body, status, err := sendSearchRequest(p.client, req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-
-		if status != http.StatusOK {
-			lastErr = fmt.Errorf("Perplexity API error: %s", errorBodySnippet(body, maxErrorBodyBytes))
-			if retryableSearchStatus(status) {
-				continue
+				"max_tokens": 1000,
 			}
-			return "", lastErr
-		}
+			if recencyFilter := mapPerplexityRecencyFilter(rangeCode); recencyFilter != "" {
+				payload["search_recency_filter"] = recencyFilter
+			}
 
-		var searchResp struct {
-			Choices []struct {
-				Message struct {
-					Content string `json:"content"`
-				} `json:"message"`
-			} `json:"choices"`
-		}
+			payloadBytes, err := json.Marshal(payload)
+			if err != nil {
+				return nil, fmt.Errorf("failed to marshal request: %w", err)
+			}
 
-		if err := json.Unmarshal(body, &searchResp); err != nil {
-			return "", fmt.Errorf("failed to parse response: %w", err)
-		}
-
-		if len(searchResp.Choices) == 0 {
-			return fmt.Sprintf("No results for: %s", query), nil
-		}
-
-		return fmt.Sprintf(
-			"Results for: %s (via Perplexity)\n%s",
-			query,
-			searchResp.Choices[0].Message.Content,
-		), nil
-	}
-
-	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
+			req, err := http.NewRequestWithContext(
+				ctx,
+				http.MethodPost,
+				"https://api.perplexity.ai/chat/completions",
+				bytes.NewReader(payloadBytes),
+			)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create request: %w", err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+			req.Header.Set("User-Agent", userAgent)
+			return req, nil
+		},
+		decode: func(body []byte) ([]string, error) {
+			var searchResp struct {
+				Choices []struct {
+					Message struct {
+						Content string `json:"content"`
+					} `json:"message"`
+				} `json:"choices"`
+			}
+			if err := json.Unmarshal(body, &searchResp); err != nil {
+				return nil, fmt.Errorf("failed to parse response: %w", err)
+			}
+			if len(searchResp.Choices) == 0 {
+				return nil, nil
+			}
+			return []string{searchResp.Choices[0].Message.Content}, nil
+		},
+		format: func(choices []string) string {
+			if len(choices) == 0 {
+				return fmt.Sprintf("No results for: %s", query)
+			}
+			return fmt.Sprintf(
+				"Results for: %s (via Perplexity)\n%s",
+				query,
+				choices[0],
+			)
+		},
+		statusError: func(_ int, body []byte, _ string) error {
+			return fmt.Errorf(
+				"Perplexity API error: %s",
+				errorBodySnippet(body, maxErrorBodyBytes),
+			)
+		},
+	})
 }
 
 type SearXNGSearchProvider struct {
@@ -1477,59 +1532,36 @@ func (p *SearXNGSearchProvider) Search(
 		searchURL += "&time_range=" + url.QueryEscape(timeRange)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
-	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
-	}
-
 	client := p.client
 	if client == nil {
 		client = &http.Client{Timeout: searchTimeout}
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("request failed: %w", err)
-	}
-	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("SearXNG returned status %d", resp.StatusCode)
-	}
-
-	var result struct {
-		Results []struct {
-			Title   string  `json:"title"`
-			URL     string  `json:"url"`
-			Content string  `json:"content"`
-			Engine  string  `json:"engine"`
-			Score   float64 `json:"score"`
-		} `json:"results"`
-	}
-
-	body, err := readSearchBody(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("failed to read response: %w", err)
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	if len(result.Results) == 0 {
-		return fmt.Sprintf("No results for: %s", query), nil
-	}
-
-	// Limit results to requested count
-	if len(result.Results) > count {
-		result.Results = result.Results[:count]
-	}
-
-	// Format results in standard PicoClaw format
-	lines := []string{fmt.Sprintf("Results for: %s (via SearXNG)", query)}
-	for i, r := range result.Results {
-		lines = appendSearchResult(lines, i+1, r.Title, r.URL, r.Content)
-	}
-
-	return strings.Join(lines, "\n"), nil
+	return searchWithKeyPool(ctx, keyedSearch[[]SearchResultItem]{
+		provider:     "searxng",
+		client:       client,
+		allowKeyless: true,
+		request: func(ctx context.Context, _ string) (*http.Request, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, searchURL, nil)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create request: %w", err)
+			}
+			return req, nil
+		},
+		statusError: func(status int, _ []byte, _ string) error {
+			return fmt.Errorf("SearXNG returned status %d", status)
+		},
+		decode: func(body []byte) ([]SearchResultItem, error) {
+			rows, err := decodeSearchRows(body, "results")
+			if err != nil {
+				return nil, err
+			}
+			return apiSearchResults(rows, count), nil
+		},
+		format: func(items []SearchResultItem) string {
+			return formatSearchItems(query, "SearXNG", items)
+		},
+	})
 }
 
 type GLMSearchProvider struct {
@@ -1565,60 +1597,36 @@ func (p *GLMSearchProvider) Search(
 	if recencyFilter := mapGLMRecencyFilter(rangeCode); recencyFilter != "" {
 		payload["search_recency_filter"] = recencyFilter
 	}
-
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal payload: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", searchURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+p.apiKey)
-
-	body, status, err := sendSearchRequest(p.client, req)
-	if err != nil {
-		return "", err
-	}
-
-	if status != http.StatusOK {
-		return "", fmt.Errorf(
-			"GLM Search API error (status %d): %s",
-			status,
-			errorBodySnippet(body, maxErrorBodyBytes),
-		)
-	}
-
-	var searchResp struct {
-		SearchResult []struct {
-			Title   string `json:"title"`
-			Content string `json:"content"`
-			Link    string `json:"link"`
-		} `json:"search_result"`
-	}
-
-	if err := json.Unmarshal(body, &searchResp); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	results := searchResp.SearchResult
-	if len(results) == 0 {
-		return fmt.Sprintf("No results for: %s", query), nil
-	}
-
-	var lines []string
-	lines = append(lines, fmt.Sprintf("Results for: %s (via GLM Search)", query))
-	for i, item := range results {
-		if i >= count {
-			break
-		}
-		lines = appendSearchResult(lines, i+1, item.Title, item.Link, item.Content)
-	}
-
-	return strings.Join(lines, "\n"), nil
+	return searchWithKeyPool(ctx, keyedSearch[[]SearchResultItem]{
+		provider: "glm_search",
+		client:   p.client,
+		keyPool:  NewAPIKeyPool([]string{p.apiKey}),
+		request: func(ctx context.Context, apiKey string) (*http.Request, error) {
+			return bearerJSONRequest(ctx, searchURL, apiKey, bodyBytes)
+		},
+		statusError: func(status int, body []byte, _ string) error {
+			return fmt.Errorf(
+				"GLM Search API error (status %d): %s",
+				status,
+				errorBodySnippet(body, maxErrorBodyBytes),
+			)
+		},
+		decode: func(body []byte) ([]SearchResultItem, error) {
+			rows, err := decodeSearchRows(body, "search_result")
+			if err != nil {
+				return nil, err
+			}
+			return apiSearchResults(rows, count), nil
+		},
+		format: func(items []SearchResultItem) string {
+			return formatSearchItems(query, "GLM Search", items)
+		},
+	})
 }
 
 type BaiduSearchProvider struct {
@@ -1656,63 +1664,36 @@ func (p *BaiduSearchProvider) Search(
 	if recencyFilter := mapBaiduRecencyFilter(rangeCode); recencyFilter != "" {
 		payload["search_recency_filter"] = recencyFilter
 	}
-
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal payload: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", searchURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+p.apiKey)
-
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("baidu search request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := readSearchBody(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf(
-			"baidu search API error %d: %s",
-			resp.StatusCode,
-			errorBodySnippet(body, maxErrorBodyBytes),
-		)
-	}
-
-	var result struct {
-		References []struct {
-			Title   string `json:"title"`
-			URL     string `json:"url"`
-			Content string `json:"content"`
-		} `json:"references"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	if len(result.References) == 0 {
-		return fmt.Sprintf("No results for: %s", query), nil
-	}
-
-	lines := []string{fmt.Sprintf("Results for: %s (via Baidu Search)", query)}
-	for i, item := range result.References {
-		if i >= count {
-			break
-		}
-		lines = appendSearchResult(lines, i+1, item.Title, item.URL, item.Content)
-	}
-
-	return strings.Join(lines, "\n"), nil
+	return searchWithKeyPool(ctx, keyedSearch[[]SearchResultItem]{
+		provider: "baidu_search",
+		client:   p.client,
+		keyPool:  NewAPIKeyPool([]string{p.apiKey}),
+		request: func(ctx context.Context, apiKey string) (*http.Request, error) {
+			return bearerJSONRequest(ctx, searchURL, apiKey, bodyBytes)
+		},
+		statusError: func(status int, body []byte, _ string) error {
+			return fmt.Errorf(
+				"baidu search API error %d: %s",
+				status,
+				errorBodySnippet(body, maxErrorBodyBytes),
+			)
+		},
+		decode: func(body []byte) ([]SearchResultItem, error) {
+			rows, err := decodeSearchRows(body, "references")
+			if err != nil {
+				return nil, err
+			}
+			return apiSearchResults(rows, count), nil
+		},
+		format: func(items []SearchResultItem) string {
+			return formatSearchItems(query, "Baidu Search", items)
+		},
+	})
 }
 
 type WebSearchTool struct {
@@ -1823,68 +1804,225 @@ func ResolveWebSearchProviderName(opts WebSearchToolOptions, query string) (stri
 }
 
 var (
-	knownWebSearchProviders = []string{
-		"sogou",
-		"duckduckgo",
-		"gemini",
-		"brave",
-		"tavily",
-		"kagi",
-		"keenable",
-		"perplexity",
-		"searxng",
-		"glm_search",
-		"baidu_search",
-	}
 	autoPrimaryWebSearchProviders  = []string{"perplexity", "brave", "kagi", "searxng", "tavily", "gemini", "keenable"}
 	autoFallbackWebSearchProviders = []string{"baidu_search", "glm_search"}
 )
 
-func isKnownWebSearchProvider(name string) bool {
-	name = strings.ToLower(strings.TrimSpace(name))
-	for _, known := range knownWebSearchProviders {
-		if name == known {
-			return true
-		}
+// webSearchProviderSpec is the single definition of a search provider: when it
+// is ready, how many results it accepts, how its HTTP client is built, and how
+// the provider is constructed. Adding a provider is one entry here instead of
+// another branch in providerByName.
+type webSearchProviderSpec struct {
+	name        string
+	label       string
+	timeout     time.Duration
+	ready       func(WebSearchToolOptions) bool
+	maxResults  func(WebSearchToolOptions) int
+	newProvider func(WebSearchToolOptions, *http.Client) SearchProvider
+}
+
+var webSearchProviderSpecs = []webSearchProviderSpec{
+	{
+		name:       "sogou",
+		label:      "Sogou",
+		timeout:    searchTimeout,
+		ready:      func(opts WebSearchToolOptions) bool { return opts.SogouEnabled },
+		maxResults: func(opts WebSearchToolOptions) int { return opts.SogouMaxResults },
+		newProvider: func(opts WebSearchToolOptions, client *http.Client) SearchProvider {
+			return &SogouSearchProvider{proxy: opts.Proxy, client: client}
+		},
+	},
+	{
+		name:       "duckduckgo",
+		label:      "DuckDuckGo",
+		timeout:    searchTimeout,
+		ready:      func(opts WebSearchToolOptions) bool { return opts.DuckDuckGoEnabled },
+		maxResults: func(opts WebSearchToolOptions) int { return opts.DuckDuckGoMaxResults },
+		newProvider: func(opts WebSearchToolOptions, client *http.Client) SearchProvider {
+			return &DuckDuckGoSearchProvider{proxy: opts.Proxy, client: client}
+		},
+	},
+	{
+		name:    "gemini",
+		label:   "Gemini",
+		timeout: searchTimeout,
+		ready: func(opts WebSearchToolOptions) bool {
+			return opts.GeminiEnabled && strings.TrimSpace(opts.GeminiAPIKey) != ""
+		},
+		maxResults: func(opts WebSearchToolOptions) int { return opts.GeminiMaxResults },
+		newProvider: func(opts WebSearchToolOptions, client *http.Client) SearchProvider {
+			return &GeminiSearchProvider{
+				apiKey: opts.GeminiAPIKey,
+				model:  opts.GeminiModel,
+				proxy:  opts.Proxy,
+				client: client,
+			}
+		},
+	},
+	{
+		name:    "brave",
+		label:   "Brave",
+		timeout: searchTimeout,
+		ready: func(opts WebSearchToolOptions) bool {
+			return opts.BraveEnabled && len(opts.BraveAPIKeys) > 0
+		},
+		maxResults: func(opts WebSearchToolOptions) int { return opts.BraveMaxResults },
+		newProvider: func(opts WebSearchToolOptions, client *http.Client) SearchProvider {
+			return &BraveSearchProvider{
+				keyPool: NewAPIKeyPool(opts.BraveAPIKeys),
+				proxy:   opts.Proxy,
+				client:  client,
+			}
+		},
+	},
+	{
+		name:    "tavily",
+		label:   "Tavily",
+		timeout: searchTimeout,
+		ready: func(opts WebSearchToolOptions) bool {
+			return opts.TavilyEnabled && len(opts.TavilyAPIKeys) > 0
+		},
+		maxResults: func(opts WebSearchToolOptions) int { return opts.TavilyMaxResults },
+		newProvider: func(opts WebSearchToolOptions, client *http.Client) SearchProvider {
+			return &TavilySearchProvider{
+				keyPool: NewAPIKeyPool(opts.TavilyAPIKeys),
+				baseURL: opts.TavilyBaseURL,
+				proxy:   opts.Proxy,
+				client:  client,
+			}
+		},
+	},
+	{
+		name:    "kagi",
+		label:   "Kagi",
+		timeout: searchTimeout,
+		ready: func(opts WebSearchToolOptions) bool {
+			return opts.KagiEnabled && len(opts.KagiAPIKeys) > 0
+		},
+		maxResults: func(opts WebSearchToolOptions) int { return opts.KagiMaxResults },
+		newProvider: func(opts WebSearchToolOptions, client *http.Client) SearchProvider {
+			return &KagiSearchProvider{
+				keyPool: NewAPIKeyPool(opts.KagiAPIKeys),
+				baseURL: opts.KagiBaseURL,
+				proxy:   opts.Proxy,
+				client:  client,
+			}
+		},
+	},
+	{
+		name:    "keenable",
+		label:   "Keenable",
+		timeout: searchTimeout,
+		// No key needed: the public endpoint is used when none is configured.
+		ready:      func(opts WebSearchToolOptions) bool { return opts.KeenableEnabled },
+		maxResults: func(opts WebSearchToolOptions) int { return opts.KeenableMaxResults },
+		newProvider: func(opts WebSearchToolOptions, client *http.Client) SearchProvider {
+			return &KeenableSearchProvider{
+				keyPool: NewAPIKeyPool(opts.KeenableAPIKeys),
+				baseURL: opts.KeenableBaseURL,
+				proxy:   opts.Proxy,
+				client:  client,
+			}
+		},
+	},
+	{
+		name:    "perplexity",
+		label:   "Perplexity",
+		timeout: perplexityTimeout,
+		ready: func(opts WebSearchToolOptions) bool {
+			return opts.PerplexityEnabled && len(opts.PerplexityAPIKeys) > 0
+		},
+		maxResults: func(opts WebSearchToolOptions) int { return opts.PerplexityMaxResults },
+		newProvider: func(opts WebSearchToolOptions, client *http.Client) SearchProvider {
+			return &PerplexitySearchProvider{
+				keyPool: NewAPIKeyPool(opts.PerplexityAPIKeys),
+				proxy:   opts.Proxy,
+				client:  client,
+			}
+		},
+	},
+	{
+		name:    "searxng",
+		label:   "SearXNG",
+		timeout: searchTimeout,
+		ready: func(opts WebSearchToolOptions) bool {
+			return opts.SearXNGEnabled && strings.TrimSpace(opts.SearXNGBaseURL) != ""
+		},
+		maxResults: func(opts WebSearchToolOptions) int { return opts.SearXNGMaxResults },
+		newProvider: func(opts WebSearchToolOptions, client *http.Client) SearchProvider {
+			return &SearXNGSearchProvider{
+				baseURL: opts.SearXNGBaseURL,
+				proxy:   opts.Proxy,
+				client:  client,
+			}
+		},
+	},
+	{
+		name:    "glm_search",
+		label:   "GLM Search",
+		timeout: searchTimeout,
+		ready: func(opts WebSearchToolOptions) bool {
+			return opts.GLMSearchEnabled && strings.TrimSpace(opts.GLMSearchAPIKey) != ""
+		},
+		maxResults: func(opts WebSearchToolOptions) int { return opts.GLMSearchMaxResults },
+		newProvider: func(opts WebSearchToolOptions, client *http.Client) SearchProvider {
+			searchEngine := opts.GLMSearchEngine
+			if searchEngine == "" {
+				searchEngine = "search_std"
+			}
+			return &GLMSearchProvider{
+				apiKey:       opts.GLMSearchAPIKey,
+				baseURL:      opts.GLMSearchBaseURL,
+				searchEngine: searchEngine,
+				proxy:        opts.Proxy,
+				client:       client,
+			}
+		},
+	},
+	{
+		name:    "baidu_search",
+		label:   "Baidu Search",
+		timeout: perplexityTimeout,
+		ready: func(opts WebSearchToolOptions) bool {
+			return opts.BaiduSearchEnabled && strings.TrimSpace(opts.BaiduSearchAPIKey) != ""
+		},
+		maxResults: func(opts WebSearchToolOptions) int { return opts.BaiduSearchMaxResults },
+		newProvider: func(opts WebSearchToolOptions, client *http.Client) SearchProvider {
+			return &BaiduSearchProvider{
+				apiKey:  opts.BaiduSearchAPIKey,
+				baseURL: opts.BaiduSearchBaseURL,
+				proxy:   opts.Proxy,
+				client:  client,
+			}
+		},
+	},
+}
+
+var webSearchProviderSpecsByName = func() map[string]webSearchProviderSpec {
+	specs := make(map[string]webSearchProviderSpec, len(webSearchProviderSpecs))
+	for _, spec := range webSearchProviderSpecs {
+		specs[spec.name] = spec
 	}
-	return false
+	return specs
+}()
+
+func isKnownWebSearchProvider(name string) bool {
+	_, ok := webSearchProviderSpecsByName[strings.ToLower(strings.TrimSpace(name))]
+	return ok
 }
 
 func (opts WebSearchToolOptions) providerReady(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "multi":
-		for _, provider := range knownWebSearchProviders {
-			if opts.providerReady(provider) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "multi" {
+		for _, spec := range webSearchProviderSpecs {
+			if spec.ready(opts) {
 				return true
 			}
 		}
 		return false
-	case "sogou":
-		return opts.SogouEnabled
-	case "duckduckgo":
-		return opts.DuckDuckGoEnabled
-	case "gemini":
-		return opts.GeminiEnabled && strings.TrimSpace(opts.GeminiAPIKey) != ""
-	case "brave":
-		return opts.BraveEnabled && len(opts.BraveAPIKeys) > 0
-	case "tavily":
-		return opts.TavilyEnabled && len(opts.TavilyAPIKeys) > 0
-	case "kagi":
-		return opts.KagiEnabled && len(opts.KagiAPIKeys) > 0
-	case "keenable":
-		// No key needed: the public endpoint is used when none is configured.
-		return opts.KeenableEnabled
-	case "perplexity":
-		return opts.PerplexityEnabled && len(opts.PerplexityAPIKeys) > 0
-	case "searxng":
-		return opts.SearXNGEnabled && strings.TrimSpace(opts.SearXNGBaseURL) != ""
-	case "glm_search":
-		return opts.GLMSearchEnabled && strings.TrimSpace(opts.GLMSearchAPIKey) != ""
-	case "baidu_search":
-		return opts.BaiduSearchEnabled && strings.TrimSpace(opts.BaiduSearchAPIKey) != ""
-	default:
-		return false
 	}
+	spec, ok := webSearchProviderSpecsByName[name]
+	return ok && spec.ready(opts)
 }
 
 func (opts WebSearchToolOptions) normalizedProviderName() string {
@@ -1944,208 +2082,30 @@ func (opts WebSearchToolOptions) resolveProviderName(query string) (string, erro
 }
 
 func (opts WebSearchToolOptions) providerByName(name string) (SearchProvider, int, error) {
-	switch strings.ToLower(strings.TrimSpace(name)) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	switch name {
 	case "", "auto", "multi":
 		return nil, 0, nil
-	case "sogou":
-		if !opts.providerReady("sogou") {
-			return nil, 0, nil
-		}
-		client, err := utils.CreateHTTPClient(opts.Proxy, searchTimeout)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for Sogou: %w", err)
-		}
-		maxResults := 10
-		if opts.SogouMaxResults > 0 {
-			maxResults = min(opts.SogouMaxResults, 10)
-		}
-		return &SogouSearchProvider{
-			proxy:  opts.Proxy,
-			client: client,
-		}, maxResults, nil
-	case "perplexity":
-		if !opts.providerReady("perplexity") {
-			return nil, 0, nil
-		}
-		client, err := utils.CreateHTTPClient(opts.Proxy, perplexityTimeout)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for Perplexity: %w", err)
-		}
-		maxResults := 10
-		if opts.PerplexityMaxResults > 0 {
-			maxResults = min(opts.PerplexityMaxResults, 10)
-		}
-		return &PerplexitySearchProvider{
-			keyPool: NewAPIKeyPool(opts.PerplexityAPIKeys),
-			proxy:   opts.Proxy,
-			client:  client,
-		}, maxResults, nil
-	case "brave":
-		if !opts.providerReady("brave") {
-			return nil, 0, nil
-		}
-		client, err := utils.CreateHTTPClient(opts.Proxy, searchTimeout)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for Brave: %w", err)
-		}
-		maxResults := 10
-		if opts.BraveMaxResults > 0 {
-			maxResults = min(opts.BraveMaxResults, 10)
-		}
-		return &BraveSearchProvider{
-			keyPool: NewAPIKeyPool(opts.BraveAPIKeys),
-			proxy:   opts.Proxy,
-			client:  client,
-		}, maxResults, nil
-	case "gemini":
-		if !opts.providerReady("gemini") {
-			return nil, 0, nil
-		}
-		client, err := utils.CreateHTTPClient(opts.Proxy, searchTimeout)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for Gemini: %w", err)
-		}
-		maxResults := 10
-		if opts.GeminiMaxResults > 0 {
-			maxResults = min(opts.GeminiMaxResults, 10)
-		}
-		return &GeminiSearchProvider{
-			apiKey: opts.GeminiAPIKey,
-			model:  opts.GeminiModel,
-			proxy:  opts.Proxy,
-			client: client,
-		}, maxResults, nil
-	case "searxng":
-		if !opts.providerReady("searxng") {
-			return nil, 0, nil
-		}
-		client, err := utils.CreateHTTPClient(opts.Proxy, searchTimeout)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for SearXNG: %w", err)
-		}
-		maxResults := 10
-		if opts.SearXNGMaxResults > 0 {
-			maxResults = min(opts.SearXNGMaxResults, 10)
-		}
-		return &SearXNGSearchProvider{
-			baseURL: opts.SearXNGBaseURL,
-			proxy:   opts.Proxy,
-			client:  client,
-		}, maxResults, nil
-	case "tavily":
-		if !opts.providerReady("tavily") {
-			return nil, 0, nil
-		}
-		client, err := utils.CreateHTTPClient(opts.Proxy, searchTimeout)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for Tavily: %w", err)
-		}
-		maxResults := 10
-		if opts.TavilyMaxResults > 0 {
-			maxResults = min(opts.TavilyMaxResults, 10)
-		}
-		return &TavilySearchProvider{
-			keyPool: NewAPIKeyPool(opts.TavilyAPIKeys),
-			baseURL: opts.TavilyBaseURL,
-			proxy:   opts.Proxy,
-			client:  client,
-		}, maxResults, nil
-	case "kagi":
-		if !opts.providerReady("kagi") {
-			return nil, 0, nil
-		}
-		client, err := utils.CreateHTTPClient(opts.Proxy, searchTimeout)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for Kagi: %w", err)
-		}
-		maxResults := 10
-		if opts.KagiMaxResults > 0 {
-			maxResults = min(opts.KagiMaxResults, 10)
-		}
-		return &KagiSearchProvider{
-			keyPool: NewAPIKeyPool(opts.KagiAPIKeys),
-			baseURL: opts.KagiBaseURL,
-			proxy:   opts.Proxy,
-			client:  client,
-		}, maxResults, nil
-	case "keenable":
-		if !opts.providerReady("keenable") {
-			return nil, 0, nil
-		}
-		client, err := utils.CreateHTTPClient(opts.Proxy, searchTimeout)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for Keenable: %w", err)
-		}
-		maxResults := 10
-		if opts.KeenableMaxResults > 0 {
-			maxResults = min(opts.KeenableMaxResults, 10)
-		}
-		return &KeenableSearchProvider{
-			keyPool: NewAPIKeyPool(opts.KeenableAPIKeys),
-			baseURL: opts.KeenableBaseURL,
-			proxy:   opts.Proxy,
-			client:  client,
-		}, maxResults, nil
-	case "duckduckgo":
-		if !opts.providerReady("duckduckgo") {
-			return nil, 0, nil
-		}
-		client, err := utils.CreateHTTPClient(opts.Proxy, searchTimeout)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for DuckDuckGo: %w", err)
-		}
-		maxResults := 10
-		if opts.DuckDuckGoMaxResults > 0 {
-			maxResults = min(opts.DuckDuckGoMaxResults, 10)
-		}
-		return &DuckDuckGoSearchProvider{
-			proxy:  opts.Proxy,
-			client: client,
-		}, maxResults, nil
-	case "baidu_search":
-		if !opts.providerReady("baidu_search") {
-			return nil, 0, nil
-		}
-		client, err := utils.CreateHTTPClient(opts.Proxy, perplexityTimeout)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for Baidu Search: %w", err)
-		}
-		maxResults := 10
-		if opts.BaiduSearchMaxResults > 0 {
-			maxResults = min(opts.BaiduSearchMaxResults, 10)
-		}
-		return &BaiduSearchProvider{
-			apiKey:  opts.BaiduSearchAPIKey,
-			baseURL: opts.BaiduSearchBaseURL,
-			proxy:   opts.Proxy,
-			client:  client,
-		}, maxResults, nil
-	case "glm_search":
-		if !opts.providerReady("glm_search") {
-			return nil, 0, nil
-		}
-		client, err := utils.CreateHTTPClient(opts.Proxy, searchTimeout)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for GLM Search: %w", err)
-		}
-		searchEngine := opts.GLMSearchEngine
-		if searchEngine == "" {
-			searchEngine = "search_std"
-		}
-		maxResults := 10
-		if opts.GLMSearchMaxResults > 0 {
-			maxResults = min(opts.GLMSearchMaxResults, 10)
-		}
-		return &GLMSearchProvider{
-			apiKey:       opts.GLMSearchAPIKey,
-			baseURL:      opts.GLMSearchBaseURL,
-			searchEngine: searchEngine,
-			proxy:        opts.Proxy,
-			client:       client,
-		}, maxResults, nil
-	default:
+	}
+
+	spec, ok := webSearchProviderSpecsByName[name]
+	if !ok {
 		return nil, 0, fmt.Errorf("unknown web search provider %q", name)
 	}
+	if !spec.ready(opts) {
+		return nil, 0, nil
+	}
+
+	client, err := utils.CreateHTTPClient(opts.Proxy, spec.timeout)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to create HTTP client for %s: %w", spec.label, err)
+	}
+
+	maxResults := 10
+	if configured := spec.maxResults(opts); configured > 0 {
+		maxResults = min(configured, 10)
+	}
+	return spec.newProvider(opts, client), maxResults, nil
 }
 
 func containsHan(text string) bool {
@@ -2185,14 +2145,14 @@ func (opts WebSearchToolOptions) buildProviderRegistry() (
 	[]webSearchProvider,
 	error,
 ) {
-	providersByName := make(map[string]webSearchProvider, len(knownWebSearchProviders))
-	providers := make([]webSearchProvider, 0, len(knownWebSearchProviders))
+	providersByName := make(map[string]webSearchProvider, len(webSearchProviderSpecs))
+	providers := make([]webSearchProvider, 0, len(webSearchProviderSpecs))
 
-	for _, name := range knownWebSearchProviders {
-		if !opts.providerReady(name) {
+	for _, spec := range webSearchProviderSpecs {
+		if !spec.ready(opts) {
 			continue
 		}
-		provider, maxResults, err := opts.providerByName(name)
+		provider, maxResults, err := opts.providerByName(spec.name)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -2200,11 +2160,11 @@ func (opts WebSearchToolOptions) buildProviderRegistry() (
 			continue
 		}
 		candidate := webSearchProvider{
-			name:       name,
+			name:       spec.name,
 			provider:   provider,
 			maxResults: maxResults,
 		}
-		providersByName[name] = candidate
+		providersByName[spec.name] = candidate
 		providers = append(providers, candidate)
 	}
 
