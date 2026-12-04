@@ -65,6 +65,28 @@
     "contextCompacted": "上下文已压缩",
     "reasoningLabel": "思考",
     "toolCallsLabel": "工具调用",
+    "modelFailoverLabel": "模型回退",
+    "modelFailover": {
+      "title": "模型回退",
+      "skipped": "已跳过：{{detail}}",
+      "cooldown": "处于冷却期",
+      "fallbackTo": "已切换到 {{model}}",
+      "exhausted": "所有回退模型均失败",
+      "unknownModel": "未知模型",
+      "unknownReason": "未知原因",
+      "reasons": {
+        "auth": "认证",
+        "rate_limit": "速率限制",
+        "billing": "计费",
+        "network": "网络",
+        "timeout": "超时",
+        "format": "请求格式无效",
+        "context_overflow": "上下文超限",
+        "overloaded": "服务过载",
+        "unusable": "响应不可用",
+        "unknown": "未知错误"
+      }
+    },
     "toolInputLabel": "输入",
     "toolOutputLabel": "输出",
     "toolOutputEmpty": "无输出",

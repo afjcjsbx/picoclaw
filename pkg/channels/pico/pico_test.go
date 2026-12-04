@@ -454,6 +454,59 @@ func TestSend_ToolCallsMessageIncludesModelName(t *testing.T) {
 	}
 }
 
+func TestSend_ModelFailoverCarriesStructuredDetails(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: "Model fallback: deepseek failed",
+		Context: bus.InboundContext{
+			Channel: "pico",
+			ChatID:  "pico:sess-1",
+			Raw: map[string]string{
+				"message_kind": MessageKindModelFailover,
+				PayloadKeyModelFailover: `{"failures":[{"provider":"opencode-go",` +
+					`"model":"deepseek-v4.1-flash","reason":"auth","status":401,` +
+					`"message":"Invalid credential"}],` +
+					`"fallback_provider":"openrouter",` +
+					`"fallback_model":"nvidia/nemotron-3-ultra-550b-a55b:free"}`,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send(model_failover) error = %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		payload := msg.Payload
+		if got := payload[PayloadKeyKind]; got != MessageKindModelFailover {
+			t.Fatalf("model_failover kind = %#v, want %q", got, MessageKindModelFailover)
+		}
+		failover, ok := payload[PayloadKeyModelFailover].(map[string]any)
+		if !ok {
+			t.Fatalf("model_failover payload = %#v, want parsed object", payload[PayloadKeyModelFailover])
+		}
+		failures, ok := failover["failures"].([]any)
+		if !ok || len(failures) != 1 {
+			t.Fatalf("failures = %#v, want one", failover["failures"])
+		}
+		if _, ok := payload[PayloadKeyFinal]; ok {
+			t.Fatal("model_failover message must not be marked final")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected model_failover message to be delivered")
+	}
+}
+
 func TestSend_ToolResultMessageIncludesCallIDAndOutput(t *testing.T) {
 	ch := newTestPicoChannel(t)
 

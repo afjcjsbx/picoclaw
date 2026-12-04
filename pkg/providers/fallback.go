@@ -122,15 +122,20 @@ func (fc *FallbackChain) ExecuteCandidate(
 		cooldownKey := candidate.StableKey()
 		if !fc.cooldown.IsAvailable(cooldownKey) {
 			remaining := fc.cooldown.CooldownRemaining(cooldownKey)
+			skipReason := fc.cooldown.CooldownReason(cooldownKey)
+			if skipReason == "" {
+				skipReason = FailoverRateLimit
+			}
 			result.Attempts = append(result.Attempts, FallbackAttempt{
 				Provider: candidate.Provider,
 				Model:    candidate.Model,
 				Skipped:  true,
-				Reason:   FailoverRateLimit,
+				Reason:   skipReason,
 				Error: fmt.Errorf(
-					"%s in cooldown (%s remaining)",
+					"%s in cooldown (%s remaining): %s",
 					cooldownKey,
 					remaining.Round(time.Second),
+					skipReason,
 				),
 			})
 			continue

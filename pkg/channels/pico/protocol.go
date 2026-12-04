@@ -38,6 +38,9 @@ const (
 	PayloadKeyEvent       = "event"
 	PayloadKeyFinal       = "final"
 	PayloadKeyApproval    = "approval"
+	// PayloadKeyModelFailover carries the structured model failover details
+	// (failed candidates, reasons, and the fallback that answered).
+	PayloadKeyModelFailover = "model_failover"
 	// PayloadKeyStartedAt is the epoch-millisecond start time of an active
 	// typing/turn, replayed to clients that connect mid-turn.
 	PayloadKeyStartedAt = "started_at"
@@ -49,6 +52,9 @@ const (
 	MessageKindToolCalls  = "tool_calls"
 	MessageKindToolResult = "tool_result"
 	MessageKindApproval   = "approval"
+	// MessageKindModelFailover reports a model candidate that failed and the
+	// fallback that answered instead. It is a UI-only activity card.
+	MessageKindModelFailover = "model_failover"
 
 	ApprovalKeyToken     = "token"
 	ApprovalKeyCommand   = "command"

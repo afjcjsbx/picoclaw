@@ -86,6 +86,28 @@
     "contextCompacted": "Context compacted",
     "reasoningLabel": "Reasoning",
     "toolCallsLabel": "Tool calls",
+    "modelFailoverLabel": "Model fallback",
+    "modelFailover": {
+      "title": "Model fallback",
+      "skipped": "skipped: {{detail}}",
+      "cooldown": "in cooldown",
+      "fallbackTo": "Switched to {{model}}",
+      "exhausted": "All fallback models failed",
+      "unknownModel": "unknown model",
+      "unknownReason": "unknown reason",
+      "reasons": {
+        "auth": "Authentication",
+        "rate_limit": "Rate limit",
+        "billing": "Billing",
+        "network": "Network",
+        "timeout": "Timeout",
+        "format": "Invalid request",
+        "context_overflow": "Context overflow",
+        "overloaded": "Provider overloaded",
+        "unusable": "Unusable response",
+        "unknown": "Unknown error"
+      }
+    },
     "toolInputLabel": "Input",
     "toolOutputLabel": "Output",
     "toolOutputEmpty": "No output",

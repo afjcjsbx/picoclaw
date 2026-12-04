@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Web UI activity panel now shows a model failover card when a candidate fails: which provider/model failed, why (auth, rate limit, timeout, context overflow, …) and the HTTP status, whether it was skipped because of a cooldown, and which fallback model answered instead. The agent sends the structured `model_failover` card only to the Pico channel and deduplicates identical failures per turn, so a broken primary is reported once per turn instead of once per LLM call.
 - The Web UI Tools page now lists the `self` tool, with the main switch for `tools.self.enabled` and an **Allow model changes** switch for `tools.self.write`.
 - The opt-in `self` tool returns a credential-redacted snapshot of the effective configuration and, when `tools.self.write` is enabled, lets the model switch the current session's model starting next turn. Overrides are in memory only and are reset by `/clear`, `/model`, a config reload or a restart.
 - Telegram command usage replies (for example `/list`) now get inline-keyboard buttons for sub-commands that can run without arguments. Pressing a button executes the equivalent slash command through the normal pipeline, with callback-data validation and the existing allowlist.

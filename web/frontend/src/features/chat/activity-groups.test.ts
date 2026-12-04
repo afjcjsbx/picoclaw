@@ -42,6 +42,18 @@ describe("buildChatRenderItems", () => {
     ])
   })
 
+  it("groups model failover notices with the turn activity", () => {
+    const items = buildChatRenderItems([
+      message("thought-1", "thought"),
+      message("failover-1", "model_failover"),
+      message("tool-1", "tool_calls"),
+    ])
+
+    expect(items).toHaveLength(1)
+    expect(items[0].type).toBe("activity")
+    expect(ids(items[0])).toEqual(["thought-1", "failover-1", "tool-1"])
+  })
+
   it("does not start an activity card from an approval alone", () => {
     const items = buildChatRenderItems([message("approval-1", "approval")])
 

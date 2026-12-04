@@ -86,6 +86,28 @@
     "contextCompacted": "Kontext zkomprimován",
     "reasoningLabel": "Uvažování",
     "toolCallsLabel": "Volání nástrojů",
+    "modelFailoverLabel": "Přepnutí modelu",
+    "modelFailover": {
+      "title": "Přepnutí modelu",
+      "skipped": "přeskočeno: {{detail}}",
+      "cooldown": "v ochlazovací době",
+      "fallbackTo": "Přepnuto na {{model}}",
+      "exhausted": "Všechny náhradní modely selhaly",
+      "unknownModel": "neznámý model",
+      "unknownReason": "neznámý důvod",
+      "reasons": {
+        "auth": "Ověření",
+        "rate_limit": "Limit požadavků",
+        "billing": "Fakturace",
+        "network": "Síť",
+        "timeout": "Časový limit",
+        "format": "Neplatný požadavek",
+        "context_overflow": "Přetečení kontextu",
+        "overloaded": "Poskytovatel přetížen",
+        "unusable": "Nepoužitelná odpověď",
+        "unknown": "Neznámá chyba"
+      }
+    },
     "toolInputLabel": "Vstup",
     "toolOutputLabel": "Výstup",
     "toolOutputEmpty": "Žádný výstup",

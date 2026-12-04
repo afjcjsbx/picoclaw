@@ -364,6 +364,15 @@ func (p *Pipeline) CallLLM(
 				)
 			}
 			if fbErr != nil {
+				al.publishPicoModelFailover(
+					turnCtx,
+					ts,
+					exec.activeCandidates,
+					fallbackAttemptsFromError(fbErr),
+					"",
+					"",
+					true,
+				)
 				// Every candidate was reachable but none returned anything
 				// usable: hand the last such response back so the retry loop
 				// keeps its usual budget and fallback messages.
@@ -371,6 +380,17 @@ func (p *Pipeline) CallLLM(
 					return resp, nil
 				}
 				return nil, fbErr
+			}
+			if len(fbResult.Attempts) > 0 {
+				al.publishPicoModelFailover(
+					turnCtx,
+					ts,
+					exec.activeCandidates,
+					fbResult.Attempts,
+					fbResult.Provider,
+					fbResult.Model,
+					false,
+				)
 			}
 			if fbResult.Provider != "" && len(fbResult.Attempts) > 0 {
 				logger.InfoCF(
