@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The opt-in `self` tool returns a credential-redacted snapshot of the effective configuration and, when `tools.self.write` is enabled, lets the model switch the current session's model starting next turn. Overrides are in memory only and are reset by `/clear`, `/model`, a config reload or a restart.
 - Telegram command usage replies (for example `/list`) now get inline-keyboard buttons for sub-commands that can run without arguments. Pressing a button executes the equivalent slash command through the normal pipeline, with callback-data validation and the existing allowlist.
 - Telegram `/use` now shows a paginated inline keyboard with the installed skill names. Selecting a skill runs `/use <skill>` through the normal command pipeline and arms it for the next message.
 - Telegram `/switch model` and `/list models` now show a paginated inline keyboard with the configured models. Selecting a model runs `/switch model <index>` through the normal command pipeline.

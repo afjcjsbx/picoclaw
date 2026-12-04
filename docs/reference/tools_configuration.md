@@ -27,6 +27,7 @@ Every built-in tool is enabled or disabled individually through `tools.<key>.ena
 | `exec` | `tools.exec.enabled` | `true` | See [Exec tool](../tools/exec.md); `env_set` (object, JSON-only) and `env_allowlist` (string[], env `PICOCLAW_TOOLS_EXEC_ENV_ALLOWLIST`) extend the child-process environment, `command_rules` (object[], JSON-only) is the unified allow/deny list, and `risk_overrides` (object[], JSON-only) extends the command risk table — see [Environment sanitization](../tools/exec.md#environment-sanitization), [Command rules](../tools/exec.md#command-rules) and [Risk overrides](../tools/exec.md#risk-overrides) |
 | `cron` | `tools.cron.enabled` | `true` | See [Cron tool](../tools/cron.md) |
 | `todo` | `tools.todo.enabled` | `false` | See [Todo planning tool](../tools/todo.md) |
+| `self` | `tools.self.enabled` | `false` | Read-only configuration snapshot; `tools.self.write` additionally allows per-session model switching. See [Self tool](../tools/self.md) |
 | `message` | `tools.message.enabled` | `true` | Media attachments gated by `tools.message.media_enabled` (`false`); see [Messaging tools](../tools/messaging.md) |
 | `reaction` | `tools.reaction.enabled` | `false` | Fails gracefully on channels without reaction support; see [Messaging tools](../tools/messaging.md) |
 | `spawn` | `tools.spawn.enabled` | `true` | Requires `tools.subagent.enabled`; see [Subagent tools](../tools/subagents.md) |

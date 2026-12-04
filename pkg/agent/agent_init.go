@@ -163,6 +163,9 @@ func registerSharedTools(
 			continue
 		}
 
+		if cfg.Tools.IsToolEnabled("self") {
+			agent.Tools.Register(newSelfTool(al, cfg.Tools.Self.Write))
+		}
 		if cfg.Tools.IsToolEnabled("web") {
 			searchTool, err := integrationtools.NewWebSearchTool(integrationtools.WebSearchToolOptionsFromConfig(cfg))
 			if err != nil {

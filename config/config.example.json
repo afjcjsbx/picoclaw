@@ -548,6 +548,10 @@
       "custom_deny_patterns": null,
       "custom_allow_patterns": null
     },
+    "self": {
+      "enabled": false,
+      "write": false
+    },
     "skills": {
       "enabled": true,
       "registries": {
