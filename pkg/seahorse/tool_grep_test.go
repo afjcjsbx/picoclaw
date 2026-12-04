@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestGrepSearchSummaries(t *testing.T) {
@@ -83,7 +83,7 @@ func TestGrepToolScopesToCurrentSessionByDefault(t *testing.T) {
 	s.AddMessage(ctx, other.ConversationID, "user", "shared needle from other topic", 5)
 
 	tool := NewGrepTool(&RetrievalEngine{store: s})
-	toolCtx := tools.WithToolSessionContext(ctx, "agent", "session:current", nil)
+	toolCtx := toolshared.WithToolSessionContext(ctx, "agent", "session:current", nil)
 	result := tool.Execute(toolCtx, map[string]any{"pattern": "needle"})
 	if result.IsError {
 		t.Fatalf("Execute returned error: %s", result.ForLLM)
@@ -114,7 +114,7 @@ func TestGrepToolCanSearchAllConversations(t *testing.T) {
 	s.AddMessage(ctx, other.ConversationID, "user", "shared needle from other topic", 5)
 
 	tool := NewGrepTool(&RetrievalEngine{store: s})
-	toolCtx := tools.WithToolSessionContext(ctx, "agent", "session:current", nil)
+	toolCtx := toolshared.WithToolSessionContext(ctx, "agent", "session:current", nil)
 	result := tool.Execute(toolCtx, map[string]any{
 		"pattern":           "needle",
 		"all_conversations": true,
@@ -141,7 +141,7 @@ func TestGrepToolUnknownSessionReturnsEmptyHint(t *testing.T) {
 	s.AddMessage(ctx, conv.ConversationID, "user", "shared needle", 5)
 
 	tool := NewGrepTool(&RetrievalEngine{store: s})
-	toolCtx := tools.WithToolSessionContext(ctx, "agent", "session:missing", nil)
+	toolCtx := toolshared.WithToolSessionContext(ctx, "agent", "session:missing", nil)
 	result := tool.Execute(toolCtx, map[string]any{"pattern": "needle"})
 	if result.IsError {
 		t.Fatalf("Execute returned error: %s", result.ForLLM)

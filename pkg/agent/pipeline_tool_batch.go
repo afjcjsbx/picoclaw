@@ -56,12 +56,12 @@ type preparedCall struct {
 	args     map[string]any
 	loopArgs map[string]any
 
-	denyContent   string            // preparedDenied
-	hookResult    *tools.ToolResult // preparedRespond
-	execCtx       context.Context   // preparedRun
-	asyncCallback tools.AsyncCallback
+	denyContent   string                 // preparedDenied
+	hookResult    *toolshared.ToolResult // preparedRespond
+	execCtx       context.Context        // preparedRun
+	asyncCallback toolshared.AsyncCallback
 
-	result   *tools.ToolResult // set by run
+	result   *toolshared.ToolResult // set by run
 	duration time.Duration
 }
 
@@ -302,14 +302,14 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 
 	pc.asyncCallback = b.asyncCallback(pc.name, pc.tc.ID)
 	pc.loopArgs = cloneStringAnyMap(pc.args)
-	pc.execCtx = tools.WithToolInboundContext(
+	pc.execCtx = toolshared.WithToolInboundContext(
 		b.turnCtx,
 		ts.channel,
 		ts.chatID,
 		ts.opts.Dispatch.MessageID(),
 		ts.opts.Dispatch.ReplyToMessageID(),
 	)
-	pc.execCtx = tools.WithToolSessionContext(
+	pc.execCtx = toolshared.WithToolSessionContext(
 		pc.execCtx,
 		ts.agent.ID,
 		ts.sessionKey,
@@ -362,10 +362,10 @@ func (b *toolBatch) announceHookRespond(pc *preparedCall) {
 	b.feedback.publish(b.turnCtx, pc.index, pc.tc, pc.name, pc.args, b.messages)
 }
 
-func (b *toolBatch) asyncCallback(toolName, toolCallID string) tools.AsyncCallback {
+func (b *toolBatch) asyncCallback(toolName, toolCallID string) toolshared.AsyncCallback {
 	al, ts := b.al, b.ts
 	iteration := b.iteration
-	return func(_ context.Context, result *tools.ToolResult) {
+	return func(_ context.Context, result *toolshared.ToolResult) {
 		if !result.Silent && result.ForUser != "" {
 			outCtx, outCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer outCancel()
@@ -579,7 +579,7 @@ func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
 
 // spillForTurnBudgetIfNeeded covers a result that a hook replaced after the
 // batch check (or a sequential batch that just crossed the aggregate budget).
-func (b *toolBatch) spillForTurnBudgetIfNeeded(result *tools.ToolResult, toolName string) {
+func (b *toolBatch) spillForTurnBudgetIfNeeded(result *toolshared.ToolResult, toolName string) {
 	budget := b.exec.toolTurnBudgetRunes
 	if budget <= 0 || result == nil || result.ResponseHandled || result.LargeResultSpilled ||
 		result.SelfPaged {
@@ -867,7 +867,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 
 	if toolResult == nil {
 		// RunConcurrent recovered a panic before the tool produced a result.
-		toolResult = tools.ErrorResult(fmt.Sprintf("tool %q did not return a result", toolName))
+		toolResult = toolshared.ErrorResult(fmt.Sprintf("tool %q did not return a result", toolName))
 	}
 
 	if al.hooks != nil {
@@ -900,7 +900,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	}
 
 	if toolResult == nil {
-		toolResult = tools.ErrorResult("hook returned nil tool result")
+		toolResult = toolshared.ErrorResult("hook returned nil tool result")
 	}
 
 	// Re-apply the large-result spill: the registry already spilled the
@@ -921,7 +921,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 						"chat_id":  ts.chatID,
 						"error":    err.Error(),
 					})
-				toolResult = tools.ErrorResult(fmt.Sprintf("failed to deliver attachment: %v", err)).WithError(err)
+				toolResult = toolshared.ErrorResult(fmt.Sprintf("failed to deliver attachment: %v", err)).WithError(err)
 			} else {
 				b.handledAttachments = append(
 					b.handledAttachments,

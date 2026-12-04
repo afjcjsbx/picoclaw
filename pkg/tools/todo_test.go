@@ -7,10 +7,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func todoContext(agent, session string) context.Context {
-	return WithToolSessionContext(context.Background(), agent, session, nil)
+	return toolshared.WithToolSessionContext(context.Background(), agent, session, nil)
 }
 
 func todoArgs(content string) map[string]any {

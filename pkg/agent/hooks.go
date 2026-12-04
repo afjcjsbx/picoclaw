@@ -13,7 +13,7 @@ import (
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -134,13 +134,13 @@ func (r *LLMHookResponse) Clone() *LLMHookResponse {
 }
 
 type ToolCallHookRequest struct {
-	Meta       HookMeta          `json:"meta"`
-	Context    *TurnContext      `json:"context,omitempty"`
-	Tool       string            `json:"tool"`
-	Arguments  map[string]any    `json:"arguments,omitempty"`
-	Channel    string            `json:"channel,omitempty"`
-	ChatID     string            `json:"chat_id,omitempty"`
-	HookResult *tools.ToolResult `json:"hook_result,omitempty"` // Result returned directly by hook (for respond action). Media is supported - see Media handling section in docs.
+	Meta       HookMeta               `json:"meta"`
+	Context    *TurnContext           `json:"context,omitempty"`
+	Tool       string                 `json:"tool"`
+	Arguments  map[string]any         `json:"arguments,omitempty"`
+	Channel    string                 `json:"channel,omitempty"`
+	ChatID     string                 `json:"chat_id,omitempty"`
+	HookResult *toolshared.ToolResult `json:"hook_result,omitempty"` // Result returned directly by hook (for respond action). Media is supported - see Media handling section in docs.
 }
 
 func (r *ToolCallHookRequest) Clone() *ToolCallHookRequest {
@@ -174,12 +174,12 @@ func (r *ToolApprovalRequest) Clone() *ToolApprovalRequest {
 }
 
 type ToolResultHookResponse struct {
-	Meta      HookMeta          `json:"meta"`
-	Context   *TurnContext      `json:"context,omitempty"`
-	Tool      string            `json:"tool"`
-	Arguments map[string]any    `json:"arguments,omitempty"`
-	Result    *tools.ToolResult `json:"result,omitempty"`
-	Duration  time.Duration     `json:"duration"`
+	Meta      HookMeta               `json:"meta"`
+	Context   *TurnContext           `json:"context,omitempty"`
+	Tool      string                 `json:"tool"`
+	Arguments map[string]any         `json:"arguments,omitempty"`
+	Result    *toolshared.ToolResult `json:"result,omitempty"`
+	Duration  time.Duration          `json:"duration"`
 }
 
 func (r *ToolResultHookResponse) Clone() *ToolResultHookResponse {
@@ -1014,7 +1014,7 @@ func cloneStringAnyMap(src map[string]any) map[string]any {
 	return maps.Clone(src)
 }
 
-func cloneToolResult(result *tools.ToolResult) *tools.ToolResult {
+func cloneToolResult(result *toolshared.ToolResult) *toolshared.ToolResult {
 	if result == nil {
 		return nil
 	}

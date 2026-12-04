@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
 )
 
@@ -187,7 +188,7 @@ func newTrailingAmpersandTool(t *testing.T) (*ExecTool, context.Context) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	return tool, WithToolContext(context.Background(), "cli", "test")
+	return tool, toolshared.WithToolContext(context.Background(), "cli", "test")
 }
 
 func TestShellTool_TrailingAmpersandStartsTrackedSession(t *testing.T) {
@@ -203,7 +204,7 @@ func TestShellTool_TrailingAmpersandStartsTrackedSession(t *testing.T) {
 	})
 	require.False(t, result.IsError, result.ForLLM)
 
-	var started ExecResponse
+	var started toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &started))
 	require.NotEmpty(t, started.SessionID)
 	require.Contains(t, started.Note, "Trailing '&' was converted to background=true")
@@ -238,7 +239,7 @@ func TestShellTool_TrailingAmpersandCapturesOutputPastDrainWindow(t *testing.T) 
 	})
 	require.False(t, result.IsError, result.ForLLM)
 
-	var started ExecResponse
+	var started toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &started))
 	require.NotEmpty(t, started.SessionID)
 
@@ -266,7 +267,7 @@ func TestShellTool_TrailingAmpersandStillPassesGuards(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 	result := tool.Execute(ctx, map[string]any{
 		"action":  "run",
 		"command": "echo guarded &",
@@ -292,7 +293,7 @@ func TestShellTool_TrailingAmpersandIgnoresForegroundTimeout(t *testing.T) {
 	})
 	require.False(t, result.IsError, result.ForLLM)
 
-	var started ExecResponse
+	var started toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &started))
 	require.NotEmpty(t, started.SessionID)
 	require.Contains(t, started.Note, "timeout was ignored")
@@ -385,7 +386,7 @@ func TestUntrackedDetachReason(t *testing.T) {
 func TestExecToolRejectsUntrackedDetach(t *testing.T) {
 	tool, err := newTestExecTool(t.TempDir(), false)
 	require.NoError(t, err)
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	blocked := tool.Execute(ctx, map[string]any{
 		"action": "run", "command": "echo a & echo b",
@@ -407,13 +408,13 @@ func TestBackgroundWithoutNotifyGetsSilentHint(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 	result := tool.Execute(ctx, map[string]any{
 		"action": "run", "command": "sleep 1", "background": "true",
 	})
 	require.False(t, result.IsError, result.ForLLM)
 
-	var started ExecResponse
+	var started toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &started))
 	require.Contains(t, started.Note, "notify=true")
 

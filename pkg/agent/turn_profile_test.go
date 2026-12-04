@@ -12,7 +12,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type turnProfileCaptureProvider struct {
@@ -518,7 +518,7 @@ func (h turnProfileRespondToolHook) BeforeTool(
 	req *ToolCallHookRequest,
 ) (*ToolCallHookRequest, HookDecision, error) {
 	next := req.Clone()
-	next.HookResult = &tools.ToolResult{ForLLM: "hook bypassed profile"}
+	next.HookResult = &toolshared.ToolResult{ForLLM: "hook bypassed profile"}
 	return next, HookDecision{Action: HookActionRespond}, nil
 }
 

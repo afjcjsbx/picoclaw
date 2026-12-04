@@ -5,16 +5,18 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // delegateMockSpawner records the config and returns a canned result.
 type delegateMockSpawner struct {
 	lastCfg SubTurnConfig
-	result  *ToolResult
+	result  *toolshared.ToolResult
 	err     error
 }
 
-func (m *delegateMockSpawner) SpawnSubTurn(_ context.Context, cfg SubTurnConfig) (*ToolResult, error) {
+func (m *delegateMockSpawner) SpawnSubTurn(_ context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error) {
 	m.lastCfg = cfg
 	if m.err != nil {
 		return nil, m.err
@@ -22,7 +24,7 @@ func (m *delegateMockSpawner) SpawnSubTurn(_ context.Context, cfg SubTurnConfig)
 	if m.result != nil {
 		return m.result, nil
 	}
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:  "completed: " + cfg.SystemPrompt,
 		ForUser: "completed",
 	}, nil
@@ -295,6 +297,6 @@ func TestDelegateTool_Execute_SelfDelegation_Normalized(t *testing.T) {
 // nilResultSpawner always returns (nil, nil).
 type nilResultSpawner struct{}
 
-func (m *nilResultSpawner) SpawnSubTurn(_ context.Context, _ SubTurnConfig) (*ToolResult, error) {
+func (m *nilResultSpawner) SpawnSubTurn(_ context.Context, _ SubTurnConfig) (*toolshared.ToolResult, error) {
 	return nil, nil
 }

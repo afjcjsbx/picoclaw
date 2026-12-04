@@ -21,7 +21,7 @@ const (
 
 	// largeResultSpillSentinel prefixes a ForLLM value that has been reduced to a
 	// bounded artifact preview, so the model and logs can recognize it. It is
-	// informational only: idempotency is tracked by ToolResult.LargeResultSpilled,
+	// informational only: idempotency is tracked by toolshared.ToolResult.LargeResultSpilled,
 	// because tool output could contain this text.
 	largeResultSpillSentinel = "[picoclaw-large-tool-result]"
 
@@ -35,7 +35,7 @@ const (
 )
 
 func normalizeToolResult(
-	result *ToolResult,
+	result *toolshared.ToolResult,
 	toolName string,
 	store media.MediaStore,
 	channel string,
@@ -43,13 +43,13 @@ func normalizeToolResult(
 	workspace string,
 	maxInlineResultRunes int,
 	paging artifactPaging,
-) *ToolResult {
+) *toolshared.ToolResult {
 	if result == nil {
 		return nil
 	}
 
 	// Work on a shallow copy so the tool-owned result is never mutated in
-	// place. A tool that returns a cached/shared *ToolResult would otherwise
+	// place. A tool that returns a cached/shared *toolshared.ToolResult would otherwise
 	// accumulate media refs and re-emit them on subsequent calls.
 	normalized := *result
 	if len(result.Media) > 0 {
@@ -151,7 +151,7 @@ func normalizeToolResult(
 // the model context is filtered. Treat workspace artifacts as sensitive data.
 // See docs/security/sensitive_data_filtering.md.
 func persistLargeResultArtifact(
-	result *ToolResult,
+	result *toolshared.ToolResult,
 	toolName, workspace string,
 	maxRunes int,
 	paging artifactPaging,
@@ -165,7 +165,7 @@ func persistLargeResultArtifact(
 // self-paged pin, but the agent's turn batch never selects a self-paged result:
 // those already page their source and must not become numbered artifact copies.
 func persistLargeResultArtifactForced(
-	result *ToolResult,
+	result *toolshared.ToolResult,
 	toolName, workspace string,
 	previewRunes, readBudgetRunes int,
 	paging artifactPaging,
@@ -179,7 +179,7 @@ func persistLargeResultArtifactForced(
 }
 
 func persistLargeResultArtifactMode(
-	result *ToolResult,
+	result *toolshared.ToolResult,
 	toolName, workspace string,
 	maxRunes int,
 	force bool,

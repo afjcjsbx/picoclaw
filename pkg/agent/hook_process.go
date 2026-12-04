@@ -15,7 +15,7 @@ import (
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/isolation"
 	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -99,8 +99,8 @@ type processHookAfterLLMResponse struct {
 
 type processHookBeforeToolResponse struct {
 	processHookDecisionResponse
-	Call   *ToolCallHookRequest `json:"call,omitempty"`
-	Result *tools.ToolResult    `json:"result,omitempty"` // Result returned directly by hook (for respond action)
+	Call   *ToolCallHookRequest   `json:"call,omitempty"`
+	Result *toolshared.ToolResult `json:"result,omitempty"` // Result returned directly by hook (for respond action)
 }
 
 type processHookAfterToolResponse struct {

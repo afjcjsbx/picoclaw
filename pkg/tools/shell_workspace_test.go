@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func newWorkspaceGuardTestTool(t *testing.T, workspace string) *ExecTool {
@@ -32,7 +33,7 @@ func newWorkspaceGuardTestTool(t *testing.T, workspace string) *ExecTool {
 	return tool
 }
 
-func runWorkspaceGuardCommand(t *testing.T, tool *ExecTool, command string) *ToolResult {
+func runWorkspaceGuardCommand(t *testing.T, tool *ExecTool, command string) *toolshared.ToolResult {
 	t.Helper()
 	return tool.Execute(context.Background(), map[string]any{
 		"action":  "run",

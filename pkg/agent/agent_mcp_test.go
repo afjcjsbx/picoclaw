@@ -21,6 +21,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/mcp"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	agenttools "github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestMCPRuntimeResetClearsState(t *testing.T) {
@@ -361,9 +362,9 @@ func (t *discoveryProbeTool) Parameters() map[string]any {
 func (t *discoveryProbeTool) Execute(
 	_ context.Context,
 	_ map[string]any,
-) *agenttools.ToolResult {
+) *toolshared.ToolResult {
 	atomic.AddInt32(&t.calls, 1)
-	return agenttools.NewToolResult("probe executed")
+	return toolshared.NewToolResult("probe executed")
 }
 
 // discoveryScriptProvider scripts one turn: search for a hidden tool, call it,

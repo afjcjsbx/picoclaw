@@ -46,8 +46,8 @@ func archiveToolResult(workspace, toolName, toolArgs, content string) (string, s
 	return archivedToolResultStub(path, toolName, toolArgs, content), path
 }
 
-// artifactNoteMarker starts the note ToolResult.ContentForLLM appends to a
-// result with spilled artifacts.
+// artifactNoteMarker starts the note toolshared.ToolResult.ContentForLLM
+// appends to a result with spilled artifacts.
 const artifactNoteMarker = "Local artifact paths: "
 
 // existingArtifactPath returns a readable file the tool already spilled. The

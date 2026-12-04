@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/x402"
 )
 
@@ -69,7 +70,7 @@ func newPaymentTestTool(t *testing.T) *WebFetchTool {
 	return tool
 }
 
-func decodePaymentTestEnvelope(t *testing.T, result *ToolResult) paymentTestEnvelope {
+func decodePaymentTestEnvelope(t *testing.T, result *toolshared.ToolResult) paymentTestEnvelope {
 	t.Helper()
 	var envelope paymentTestEnvelope
 	if err := json.Unmarshal([]byte(result.ForLLM), &envelope); err != nil {

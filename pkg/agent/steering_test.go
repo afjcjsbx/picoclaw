@@ -20,7 +20,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // steerForTest replicates the removed Steer method: routes to the active
@@ -441,12 +441,12 @@ func (t *slowTool) Parameters() map[string]any {
 	}
 }
 
-func (t *slowTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *slowTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	if t.execCh != nil {
 		close(t.execCh)
 	}
 	time.Sleep(t.duration)
-	return tools.SilentResult(fmt.Sprintf("executed %s", t.name))
+	return toolshared.SilentResult(fmt.Sprintf("executed %s", t.name))
 }
 
 // toolCallProvider returns an LLM response with tool calls on the first call,
@@ -646,12 +646,12 @@ func (t *interruptibleTool) Parameters() map[string]any {
 	}
 }
 
-func (t *interruptibleTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *interruptibleTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	if t.started != nil {
 		t.once.Do(func() { close(t.started) })
 	}
 	<-ctx.Done()
-	return tools.ErrorResult(ctx.Err().Error()).WithError(ctx.Err())
+	return toolshared.ErrorResult(ctx.Err().Error()).WithError(ctx.Err())
 }
 
 func TestAgentLoop_Steering_SkipsRemainingTools(t *testing.T) {
@@ -2279,14 +2279,14 @@ func (t *gatedTool) Parameters() map[string]any {
 	}
 }
 
-func (t *gatedTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *gatedTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	t.mu.Lock()
 	t.execs++
 	n := t.execs
 	t.mu.Unlock()
 	t.execCh <- n
 	<-t.release
-	return tools.SilentResult(fmt.Sprintf("executed %s", t.name))
+	return toolshared.SilentResult(fmt.Sprintf("executed %s", t.name))
 }
 
 // loopRepeatingProvider always requests the same tool call until a steering

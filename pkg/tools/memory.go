@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/fileutil"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // Memory targets accepted by MemoryTool.
@@ -93,9 +94,9 @@ func (t *MemoryTool) Parameters() map[string]any {
 	}
 }
 
-func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	if err := ctx.Err(); err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	action, _ := args["action"].(string)
 	target, _ := args["target"].(string)
@@ -105,17 +106,17 @@ func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *ToolResu
 
 	file, ok := t.files[target]
 	if !ok {
-		return ErrorResult("target must be memory or user")
+		return toolshared.ErrorResult("target must be memory or user")
 	}
 	needContent := action == "add" || action == "replace"
 	needOld := action == "replace" || action == "remove"
 	switch {
 	case action != "add" && action != "replace" && action != "remove":
-		return ErrorResult("action must be add, replace or remove")
+		return toolshared.ErrorResult("action must be add, replace or remove")
 	case needContent && content == "":
-		return ErrorResult(action + " requires non-empty content")
+		return toolshared.ErrorResult(action + " requires non-empty content")
 	case needOld && oldText == "":
-		return ErrorResult(action + " requires old_text")
+		return toolshared.ErrorResult(action + " requires old_text")
 	}
 
 	t.mu.Lock()
@@ -123,7 +124,7 @@ func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *ToolResu
 
 	data, err := os.ReadFile(file.path)
 	if err != nil && !os.IsNotExist(err) {
-		return ErrorResult("read " + target + ": " + err.Error())
+		return toolshared.ErrorResult("read " + target + ": " + err.Error())
 	}
 	cur := strings.TrimRight(string(data), " \t\r\n")
 	next := cur
@@ -139,9 +140,11 @@ func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *ToolResu
 	case "replace", "remove":
 		switch n := strings.Count(cur, oldText); {
 		case n == 0:
-			return ErrorResult("old_text not found in " + target)
+			return toolshared.ErrorResult("old_text not found in " + target)
 		case n > 1:
-			return ErrorResult(fmt.Sprintf("old_text matches %d places in %s; use a longer, unique snippet", n, target))
+			return toolshared.ErrorResult(
+				fmt.Sprintf("old_text matches %d places in %s; use a longer, unique snippet", n, target),
+			)
 		}
 		i := strings.Index(cur, oldText)
 		if action == "replace" {
@@ -166,7 +169,7 @@ func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *ToolResu
 		next += "\n"
 	}
 	if err := fileutil.WriteFileAtomic(file.path, []byte(next), 0o600); err != nil {
-		return ErrorResult("write " + target + ": " + err.Error())
+		return toolshared.ErrorResult("write " + target + ": " + err.Error())
 	}
 	return memorySuccess(target, "Saved. It appears in your system prompt from the next session.", next, file.limit)
 }
@@ -185,14 +188,14 @@ func memoryEntries(text string) []string {
 	return entries
 }
 
-func memorySuccess(target, msg, text string, limit int) *ToolResult {
+func memorySuccess(target, msg, text string, limit int) *toolshared.ToolResult {
 	out, _ := json.Marshal(map[string]any{
 		"success": true, "target": target, "message": msg, "usage": memoryUsage(text, limit),
 	})
-	return SilentResult(string(out))
+	return toolshared.SilentResult(string(out))
 }
 
-func memoryOverLimit(target, cur string, used, limit int) *ToolResult {
+func memoryOverLimit(target, cur string, used, limit int) *toolshared.ToolResult {
 	free := used - limit
 	out, _ := json.Marshal(map[string]any{
 		"success": false,
@@ -205,5 +208,5 @@ func memoryOverLimit(target, cur string, used, limit int) *ToolResult {
 		"chars_to_free":   free,
 		"current_entries": memoryEntries(cur),
 	})
-	return ErrorResult(string(out))
+	return toolshared.ErrorResult(string(out))
 }

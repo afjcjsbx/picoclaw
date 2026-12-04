@@ -24,6 +24,7 @@ import (
 	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
 	hardwaretools "github.com/sipeed/picoclaw/pkg/tools/hardware"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // newRateLimiterRegistry registers rate limiters for every candidate set an
@@ -223,14 +224,14 @@ func registerSharedTools(
 						if n := len(mediaParts); n > 0 {
 							note = strings.TrimSpace(fmt.Sprintf("%s [%d attachment(s)]", content, n))
 						}
-						al.RecordDelivered(ctx, tools.ToolSessionKey(ctx), channel, chatID, note)
+						al.RecordDelivered(ctx, toolshared.ToolSessionKey(ctx), channel, chatID, note)
 					}
 				}()
 				outboundCtx := bus.NewOutboundContext(channel, chatID, replyToMessageID)
 				outboundAgentID, outboundSessionKey, outboundScope := outboundTurnMetadata(
-					tools.ToolAgentID(ctx),
-					tools.ToolSessionKey(ctx),
-					tools.ToolSessionScope(ctx),
+					toolshared.ToolAgentID(ctx),
+					toolshared.ToolSessionKey(ctx),
+					toolshared.ToolSessionScope(ctx),
 				)
 				if len(mediaParts) > 0 {
 					outboundMedia := bus.OutboundMediaMessage{
@@ -365,7 +366,7 @@ func registerSharedTools(
 				maxTokens int,
 				temperature float64,
 				hasMaxTokens, hasTemperature bool,
-			) (*tools.ToolResult, error) {
+			) (*toolshared.ToolResult, error) {
 				// 1. Recover parent Turn State from Context
 				parentTS := turnStateFromContext(ctx)
 				if parentTS == nil {
@@ -376,13 +377,13 @@ func registerSharedTools(
 						turnID:         "adhoc-root",
 						depth:          0,
 						session:        nil, // Ephemeral session not needed for adhoc spawn
-						pendingResults: make(chan *tools.ToolResult, subTurnPendingResultsBuffer),
+						pendingResults: make(chan *toolshared.ToolResult, subTurnPendingResultsBuffer),
 						concurrencySem: make(chan struct{}, al.getSubTurnConfig().maxConcurrent),
 					}
 				}
 
 				// 2. Build Tools slice from registry
-				var tlSlice []tools.Tool
+				var tlSlice []toolshared.Tool
 				for _, name := range tls.List() {
 					if t, ok := tls.Get(name); ok {
 						tlSlice = append(tlSlice, t)

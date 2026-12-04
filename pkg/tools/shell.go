@@ -11,6 +11,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/constants"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
 )
 
@@ -71,7 +72,7 @@ type ExecTool struct {
 	riskGuard      *shellguard.Guard
 }
 
-var _ AsyncExecutor = (*ExecTool)(nil)
+var _ toolshared.AsyncExecutor = (*ExecTool)(nil)
 
 // NewExecToolWithConfig builds an exec tool. allowPaths optionally grants
 // access to paths outside the workspace; exec can mutate those paths, so
@@ -172,7 +173,7 @@ func NewExecToolWithConfig(
 	}, nil
 }
 
-func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	return t.execute(ctx, args, false, nil)
 }
 
@@ -181,7 +182,7 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *ToolResult
 // the interactive remote-channel gate for a run action. Every command guard
 // (deny patterns, hardline rules, risk checks, and allow patterns) still
 // applies.
-func (t *ExecTool) executeScheduled(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executeScheduled(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	return t.execute(ctx, args, true, nil)
 }
 
@@ -201,10 +202,15 @@ func execAction(args map[string]any) string {
 	return ""
 }
 
-func (t *ExecTool) execute(ctx context.Context, args map[string]any, scheduled bool, cb AsyncCallback) *ToolResult {
+func (t *ExecTool) execute(
+	ctx context.Context,
+	args map[string]any,
+	scheduled bool,
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	action := execAction(args)
 	if action == "" {
-		return ErrorResult(
+		return toolshared.ErrorResult(
 			"action is required when command is not set (one of: run, list, poll, wait, read, write, kill, send-keys)",
 		)
 	}
@@ -218,8 +224,8 @@ func (t *ExecTool) execute(ctx context.Context, args map[string]any, scheduled b
 	// cron command jobs are authorized by their own allowlist and reach this
 	// tool through executeScheduled; only their run action skips this gate.
 	scheduledRun := scheduled && action == "run"
-	if !t.allowRemote && !scheduledRun && !constants.IsInternalChannel(strings.TrimSpace(ToolChannel(ctx))) {
-		return ErrorResult("exec is restricted to internal channels")
+	if !t.allowRemote && !scheduledRun && !constants.IsInternalChannel(strings.TrimSpace(toolshared.ToolChannel(ctx))) {
+		return toolshared.ErrorResult("exec is restricted to internal channels")
 	}
 
 	switch action {
@@ -240,7 +246,7 @@ func (t *ExecTool) execute(ctx context.Context, args map[string]any, scheduled b
 	case "send-keys":
 		return t.executeSendKeys(ctx, args)
 	default:
-		return ErrorResult(fmt.Sprintf("unknown action: %s", action))
+		return toolshared.ErrorResult(fmt.Sprintf("unknown action: %s", action))
 	}
 }
 
@@ -252,12 +258,12 @@ func (t *ExecTool) execute(ctx context.Context, args map[string]any, scheduled b
 func (t *ExecTool) ExecuteAsync(
 	ctx context.Context,
 	args map[string]any,
-	cb AsyncCallback,
-) *ToolResult {
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	return t.execute(ctx, args, false, cb)
 }
 
-func (t *ExecTool) completionResult(session *ProcessSession) *ToolResult {
+func (t *ExecTool) completionResult(session *ProcessSession) *toolshared.ToolResult {
 	status := session.GetStatus()
 	output := session.Tail(sessionOutputChars)
 	msg := fmt.Sprintf(
@@ -267,7 +273,7 @@ func (t *ExecTool) completionResult(session *ProcessSession) *ToolResult {
 	if output != "" {
 		msg += "\n\nOutput tail:\n" + output
 	}
-	return NewToolResult(msg)
+	return toolshared.NewToolResult(msg)
 }
 
 func (t *ExecTool) SetTimeout(timeout time.Duration) {

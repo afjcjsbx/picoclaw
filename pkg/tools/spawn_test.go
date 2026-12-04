@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // mockSpawner implements SubTurnSpawner for testing.
@@ -13,7 +15,7 @@ type mockSpawner struct {
 	done       chan struct{}
 }
 
-func (m *mockSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*ToolResult, error) {
+func (m *mockSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error) {
 	m.lastConfig = cfg
 	if m.done != nil {
 		close(m.done)
@@ -27,7 +29,7 @@ func (m *mockSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*Too
 			task = parts[1]
 		}
 	}
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:  "Task completed: " + task,
 		ForUser: "Task completed",
 	}, nil
@@ -201,7 +203,7 @@ func TestSubagentPromptText(t *testing.T) {
 // panickingSpawner panics inside SpawnSubTurn to exercise goroutine recovery.
 type panickingSpawner struct{}
 
-func (m *panickingSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*ToolResult, error) {
+func (m *panickingSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error) {
 	panic("spawner exploded")
 }
 
@@ -209,11 +211,11 @@ func TestSpawnTool_ExecuteAsync_PanicRecovered(t *testing.T) {
 	tool := NewSpawnTool(nil)
 	tool.SetSpawner(&panickingSpawner{})
 
-	results := make(chan *ToolResult, 1)
+	results := make(chan *toolshared.ToolResult, 1)
 	ack := tool.ExecuteAsync(
 		context.Background(),
 		map[string]any{"task": "do work"},
-		func(_ context.Context, result *ToolResult) { results <- result },
+		func(_ context.Context, result *toolshared.ToolResult) { results <- result },
 	)
 
 	if ack == nil || ack.IsError {
@@ -239,11 +241,11 @@ func TestSpawnTool_ExecuteAsync_PanicRecovered(t *testing.T) {
 func TestSpawnTool_ExecuteAsync_NilSpawnerResult(t *testing.T) {
 	tool := NewSpawnTool(nil)
 	tool.SetSpawner(&nilResultSpawner{})
-	results := make(chan *ToolResult, 1)
+	results := make(chan *toolshared.ToolResult, 1)
 	tool.ExecuteAsync(
 		context.Background(),
 		map[string]any{"task": "do work"},
-		func(_ context.Context, result *ToolResult) { results <- result },
+		func(_ context.Context, result *toolshared.ToolResult) { results <- result },
 	)
 
 	select {

@@ -16,6 +16,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
 	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type SendCallbackWithContext func(
@@ -177,21 +178,21 @@ func (t *MessageTool) SetSendCallback(callback SendCallbackWithContext) {
 	t.sendCallback = callback
 }
 
-func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	content, _ := args["content"].(string)
 	content = strings.TrimSpace(content)
 	mediaArgs, err := parseMessageMediaArgs(args["media"])
 	if err != nil {
-		return &ToolResult{ForLLM: err.Error(), IsError: true}
+		return &toolshared.ToolResult{ForLLM: err.Error(), IsError: true}
 	}
 	if len(mediaArgs) > 0 && !t.localMediaEnabled {
-		return &ToolResult{
+		return &toolshared.ToolResult{
 			ForLLM:  "message media attachments are disabled; enable tools.message.media_enabled to send local media through message",
 			IsError: true,
 		}
 	}
 	if content == "" && len(mediaArgs) == 0 {
-		return &ToolResult{ForLLM: "content or media is required", IsError: true}
+		return &toolshared.ToolResult{ForLLM: "content or media is required", IsError: true}
 	}
 
 	channel, _ := args["channel"].(string)
@@ -199,34 +200,34 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 	replyToMessageID, _ := args["reply_to_message_id"].(string)
 
 	if channel == "" {
-		channel = ToolChannel(ctx)
+		channel = toolshared.ToolChannel(ctx)
 	}
 	if chatID == "" {
-		chatID = ToolChatID(ctx)
+		chatID = toolshared.ToolChatID(ctx)
 	}
 
 	if channel == "" || chatID == "" {
-		return &ToolResult{ForLLM: "No target channel/chat specified", IsError: true}
+		return &toolshared.ToolResult{ForLLM: "No target channel/chat specified", IsError: true}
 	}
 
 	if t.sendCallback == nil {
-		return &ToolResult{ForLLM: "Message sending not configured", IsError: true}
+		return &toolshared.ToolResult{ForLLM: "Message sending not configured", IsError: true}
 	}
 
 	parts, err := t.buildMediaParts(channel, chatID, content, mediaArgs)
 	if err != nil {
-		return &ToolResult{ForLLM: err.Error(), IsError: true, Err: err}
+		return &toolshared.ToolResult{ForLLM: err.Error(), IsError: true, Err: err}
 	}
 
 	if err := t.sendCallback(ctx, channel, chatID, content, replyToMessageID, parts); err != nil {
-		return &ToolResult{
+		return &toolshared.ToolResult{
 			ForLLM:  fmt.Sprintf("sending message: %v", err),
 			IsError: true,
 			Err:     err,
 		}
 	}
 
-	sessionKey := ToolSessionKey(ctx)
+	sessionKey := toolshared.ToolSessionKey(ctx)
 	t.mu.Lock()
 	t.sentTargets[sessionKey] = append(t.sentTargets[sessionKey], sentTarget{Channel: channel, ChatID: chatID})
 	t.mu.Unlock()
@@ -236,7 +237,7 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 		status = fmt.Sprintf("Message with %d media attachment(s) sent to %s:%s", len(parts), channel, chatID)
 	}
 
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM: status,
 		Silent: true,
 	}

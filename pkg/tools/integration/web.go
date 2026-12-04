@@ -2282,32 +2282,32 @@ func (t *WebSearchTool) Parameters() map[string]any {
 	}
 }
 
-func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	query, ok := args["query"].(string)
 	if !ok || strings.TrimSpace(query) == "" {
-		return ErrorResult("query is required")
+		return toolshared.ErrorResult("query is required")
 	}
 	query = strings.TrimSpace(query)
 
 	rangeCode, err := normalizeSearchRange("")
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	if rawRange, exists := args["range"]; exists {
 		rangeStr, ok := rawRange.(string)
 		if !ok {
-			return ErrorResult("range must be a string")
+			return toolshared.ErrorResult("range must be a string")
 		}
 		rangeCode, err = normalizeSearchRange(rangeStr)
 		if err != nil {
-			return ErrorResult(err.Error())
+			return toolshared.ErrorResult(err.Error())
 		}
 	}
 
 	if len(t.multiProviders) > 0 {
 		count64, countErr := toolshared.Int64Arg(args, "count", 10)
 		if countErr != nil {
-			return ErrorResult(countErr.Error())
+			return toolshared.ErrorResult(countErr.Error())
 		}
 		count := 10
 		if count64 > 0 && count64 <= 10 {
@@ -2315,9 +2315,9 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		}
 		result, searchErr := t.searchMulti(ctx, query, count, rangeCode)
 		if searchErr != nil {
-			return ErrorResult(fmt.Sprintf("search failed: %v", searchErr))
+			return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", searchErr))
 		}
-		return &ToolResult{
+		return &toolshared.ToolResult{
 			ForLLM:  result,
 			ForUser: result,
 		}
@@ -2329,12 +2329,12 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		provider, maxResults = t.providerResolver(query)
 	}
 	if provider == nil {
-		return ErrorResult("search provider is not configured")
+		return toolshared.ErrorResult("search provider is not configured")
 	}
 
 	count64, err := toolshared.Int64Arg(args, "count", int64(maxResults))
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	count := maxResults
 	if count64 > 0 && count64 <= 10 {
@@ -2343,10 +2343,10 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *ToolR
 
 	result, err := provider.Search(ctx, query, count, rangeCode)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("search failed: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", err))
 	}
 
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:  result,
 		ForUser: result,
 	}
@@ -2445,23 +2445,23 @@ func (t *WebFetchTool) Parameters() map[string]any {
 	}
 }
 
-func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	urlStr, ok := args["url"].(string)
 	if !ok {
-		return ErrorResult("url is required")
+		return toolshared.ErrorResult("url is required")
 	}
 
 	parsedURL, err := url.Parse(urlStr)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("invalid URL: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("invalid URL: %v", err))
 	}
 
 	if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
-		return ErrorResult("only http/https URLs are allowed")
+		return toolshared.ErrorResult("only http/https URLs are allowed")
 	}
 
 	if parsedURL.Host == "" {
-		return ErrorResult("missing domain in URL")
+		return toolshared.ErrorResult("missing domain in URL")
 	}
 
 	// Lightweight pre-flight: block obvious localhost/literal-IP without DNS resolution.
@@ -2470,7 +2470,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	if utils.IsObviousPrivateHost(hostname, t.whitelist, func() bool {
 		return allowPrivateWebFetchHosts.Load()
 	}) {
-		return ErrorResult("fetching private or local network hosts is not allowed")
+		return toolshared.ErrorResult("fetching private or local network hosts is not allowed")
 	}
 
 	// A per-call maxChars may only lower the configured flood guard: the value
@@ -2529,14 +2529,14 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			return ErrorResult(
+			return toolshared.ErrorResult(
 				fmt.Sprintf(
 					"failed to read response: size exceeded %d bytes limit",
 					t.fetchLimitBytes,
 				),
 			)
 		}
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 
 	// Cloudflare (and similar WAFs) signal bot challenges with 403 + cf-mitigated: challenge.
@@ -2561,11 +2561,11 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		default:
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(err2, &maxBytesErr) {
-				return ErrorResult(
+				return toolshared.ErrorResult(
 					fmt.Sprintf("failed to read response: size exceeded %d bytes limit", t.fetchLimitBytes),
 				)
 			}
-			return ErrorResult(err2.Error())
+			return toolshared.ErrorResult(err2.Error())
 		}
 	}
 
@@ -2651,7 +2651,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		}
 
 		if strings.TrimSpace(text) == "" {
-			return ErrorResult(noReadableContentMessage)
+			return toolshared.ErrorResult(noReadableContentMessage)
 		}
 
 	default:
@@ -2671,7 +2671,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		urlStr, resp.StatusCode, extractor, truncatedStr, len(text),
 	)
 
-	toolResult := &ToolResult{
+	toolResult := &toolshared.ToolResult{
 		ForLLM: header + text,
 		ForUser: fmt.Sprintf(
 			"Fetched %d bytes from %s (extractor: %s, truncated: %v)",

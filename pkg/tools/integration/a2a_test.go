@@ -14,6 +14,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	a2achannel "github.com/sipeed/picoclaw/pkg/channels/a2a"
 	"github.com/sipeed/picoclaw/pkg/config"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // startRemote runs a real inbound A2A channel whose "agent" echoes the request.
@@ -55,9 +56,9 @@ func startGated(t *testing.T, token string, gate <-chan struct{}) (url string) {
 	return fmt.Sprintf("http://127.0.0.1:%d", port)
 }
 
-func a2aTools(t *testing.T, agents config.A2AAgents) map[string]Tool {
+func a2aTools(t *testing.T, agents config.A2AAgents) map[string]toolshared.Tool {
 	t.Helper()
-	out := map[string]Tool{}
+	out := map[string]toolshared.Tool{}
 	for _, tool := range NewA2ATools(agents) {
 		out[tool.Name()] = tool
 	}
@@ -114,12 +115,16 @@ func fieldAfter(s, key string) string {
 	return strings.Fields(rest)[0]
 }
 
-func startAsync(t *testing.T, tools map[string]Tool, msg string) (*ToolResult, <-chan *ToolResult) {
+func startAsync(
+	t *testing.T,
+	tools map[string]toolshared.Tool,
+	msg string,
+) (*toolshared.ToolResult, <-chan *toolshared.ToolResult) {
 	t.Helper()
-	done := make(chan *ToolResult, 1)
-	res := tools["a2a_call"].(AsyncExecutor).ExecuteAsync(context.Background(),
+	done := make(chan *toolshared.ToolResult, 1)
+	res := tools["a2a_call"].(toolshared.AsyncExecutor).ExecuteAsync(context.Background(),
 		map[string]any{"agent": "r", "message": msg, "async": true},
-		func(_ context.Context, r *ToolResult) { done <- r })
+		func(_ context.Context, r *toolshared.ToolResult) { done <- r })
 	require.False(t, res.IsError, res.ForLLM)
 	require.True(t, res.Async, "async call must return an AsyncResult")
 	return res, done
@@ -191,8 +196,15 @@ func TestA2AAsyncSlotsAreBounded(t *testing.T) {
 	for range a2aMaxWatch { // every watcher slot busy
 		h.watch <- struct{}{}
 	}
-	res := tools["a2a_call"].(AsyncExecutor).ExecuteAsync(context.Background(),
-		map[string]any{"agent": "r", "message": "one too many", "async": true}, func(context.Context, *ToolResult) {})
+	res := tools["a2a_call"].(toolshared.AsyncExecutor).ExecuteAsync(
+		context.Background(),
+		map[string]any{
+			"agent":   "r",
+			"message": "one too many",
+			"async":   true,
+		},
+		func(context.Context, *toolshared.ToolResult) {},
+	)
 	assert.True(t, res.IsError)
 	assert.Contains(t, res.ForLLM, "too many async")
 	<-h.watch // a freed slot is usable again

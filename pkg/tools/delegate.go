@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/routing"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // DelegateTool delegates a task to a specific named agent and waits for
@@ -62,28 +63,28 @@ func (t *DelegateTool) Parameters() map[string]any {
 	}
 }
 
-func (t *DelegateTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *DelegateTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	rawAgentID, _ := args["agent_id"].(string)
 	if strings.TrimSpace(rawAgentID) == "" {
-		return ErrorResult("agent_id is required and must be a non-empty string")
+		return toolshared.ErrorResult("agent_id is required and must be a non-empty string")
 	}
 	agentID := routing.NormalizeAgentID(rawAgentID)
 
 	task, _ := args["task"].(string)
 	if strings.TrimSpace(task) == "" {
-		return ErrorResult("task is required and must be a non-empty string")
+		return toolshared.ErrorResult("task is required and must be a non-empty string")
 	}
 
 	if t.selfAgentID != "" && agentID == t.selfAgentID {
-		return ErrorResult("cannot delegate to self")
+		return toolshared.ErrorResult("cannot delegate to self")
 	}
 
 	if t.allowlistCheck != nil && !t.allowlistCheck(agentID) {
-		return ErrorResult(fmt.Sprintf("not allowed to delegate to agent %q", agentID))
+		return toolshared.ErrorResult(fmt.Sprintf("not allowed to delegate to agent %q", agentID))
 	}
 
 	if t.spawner == nil {
-		return ErrorResult("delegate tool not configured")
+		return toolshared.ErrorResult("delegate tool not configured")
 	}
 
 	result, err := t.spawner.SpawnSubTurn(ctx, SubTurnConfig{
@@ -92,10 +93,10 @@ func (t *DelegateTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		Async:         false,
 	})
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("delegation to agent %q failed: %v", agentID, err)).WithError(err)
+		return toolshared.ErrorResult(fmt.Sprintf("delegation to agent %q failed: %v", agentID, err)).WithError(err)
 	}
 	if result == nil {
-		return ErrorResult(fmt.Sprintf("delegation to agent %q returned no result", agentID))
+		return toolshared.ErrorResult(fmt.Sprintf("delegation to agent %q returned no result", agentID))
 	}
 
 	result.ForLLM = fmt.Sprintf("[Response from agent %q]\n%s", agentID, result.ForLLM)

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/x402"
 )
 
@@ -33,7 +34,7 @@ type webFetchPaymentResult struct {
 // paymentRequiredResult turns an HTTP 402 response into a structured tool
 // result. The payment challenge is reported to both the LLM and the user, but
 // PicoClaw never attempts a payment.
-func paymentRequiredResult(urlStr string, resp *http.Response, body []byte) *ToolResult {
+func paymentRequiredResult(urlStr string, resp *http.Response, body []byte) *toolshared.ToolResult {
 	challenge, parseErr := x402.Parse(resp.Header, body)
 
 	paymentError := ""
@@ -55,7 +56,7 @@ func paymentRequiredResult(urlStr string, resp *http.Response, body []byte) *Too
 	if err != nil {
 		// The result only contains strings and a bounded challenge, so this is
 		// unreachable; still fail safely instead of dropping the payment signal.
-		return ErrorResult(fmt.Sprintf("payment required (status %d): failed to marshal result: %v",
+		return toolshared.ErrorResult(fmt.Sprintf("payment required (status %d): failed to marshal result: %v",
 			resp.StatusCode, err))
 	}
 
@@ -70,7 +71,7 @@ func paymentRequiredResult(urlStr string, resp *http.Response, body []byte) *Too
 		"payment_error_len": len(paymentError),
 	})
 
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:  string(resultJSON),
 		ForUser: paymentRequiredUserMessage(urlStr, challenge, parseErr),
 	}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/isolation"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // withNote appends one model-facing note to another without leaving a double
@@ -143,24 +144,24 @@ func (t *ExecTool) runBackground(
 	ptyEnabled bool,
 	note string,
 	notify bool,
-	cb AsyncCallback,
-) *ToolResult {
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	session := t.newBackgroundSession(ctx, command, ptyEnabled)
 
 	cmd, err := t.newShellCmd(command, cwd, t.runEnv(0))
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	stdio, err := attachSessionStdio(cmd, session)
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 
 	// Background sessions use the same startup path so isolation stays consistent
 	// with synchronous exec runs.
 	if startErr := isolation.Start(cmd); startErr != nil {
 		stdio.abort(session)
-		return ErrorResult(fmt.Sprintf("failed to start command: %v", startErr))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to start command: %v", startErr))
 	}
 	// The child inherited its own copies of the pipe/PTY write ends. The parent
 	// must release its copy now, otherwise the readers never observe EOF/EIO
@@ -173,16 +174,16 @@ func (t *ExecTool) runBackground(
 
 	note = t.installCompletion(session, note, notify, cb)
 
-	resp := ExecResponse{
+	resp := toolshared.ExecResponse{
 		SessionID: session.ID,
 		Status:    "running",
 		Note:      note,
 	}
 	data, err := json.Marshal(resp)
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:  string(data),
 		ForUser: fmt.Sprintf("Session %s started", session.ID),
 		IsError: false,
@@ -197,9 +198,9 @@ func (t *ExecTool) newBackgroundSession(ctx context.Context, command string, pty
 		Background:   true,
 		StartTime:    time.Now().Unix(),
 		Status:       "running",
-		ownerAgentID: ToolAgentID(ctx),
-		ownerChannel: strings.TrimSpace(ToolChannel(ctx)),
-		ownerChatID:  ToolChatID(ctx),
+		ownerAgentID: toolshared.ToolAgentID(ctx),
+		ownerChannel: strings.TrimSpace(toolshared.ToolChannel(ctx)),
+		ownerChatID:  toolshared.ToolChatID(ctx),
 		ptyKeyMode:   PtyKeyModeCSI,
 		// Initialize the output buffer before the session is published to the
 		// manager: readers (session_read/list_sessions) must never observe a
@@ -327,7 +328,7 @@ func (t *ExecTool) installCompletion(
 	session *ProcessSession,
 	note string,
 	notify bool,
-	cb AsyncCallback,
+	cb toolshared.AsyncCallback,
 ) string {
 	const silentHint = "No completion notification is enabled for this background session; " +
 		"use action=wait, poll, read, or kill, or start bounded jobs with notify=true."

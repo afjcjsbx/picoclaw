@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type exactNameRegistryTool struct {
@@ -16,7 +18,7 @@ func (t *exactNameRegistryTool) AllowExactNameExecution() bool {
 	return t.allowExactName
 }
 
-func (t *exactNameRegistryTool) Execute(context.Context, map[string]any) *ToolResult {
+func (t *exactNameRegistryTool) Execute(context.Context, map[string]any) *toolshared.ToolResult {
 	t.calls++
 	return t.result
 }
@@ -149,7 +151,7 @@ func TestToolRegistryExecuteAuthorizedWithContextAfterTTLExpiry(t *testing.T) {
 func TestToolRegistryExecuteAuthorizedWithContextRequiresOptIn(t *testing.T) {
 	tests := []struct {
 		name string
-		tool Tool
+		tool toolshared.Tool
 	}{
 		{name: "unmarked hidden tool", tool: newMockTool("hidden_plugin", "hidden plugin tool")},
 		{name: "explicit opt-out", tool: newExactNameRegistryTool("hidden_opt_out", false)},
