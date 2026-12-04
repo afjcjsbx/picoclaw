@@ -54,7 +54,7 @@ The snapshot covers the same configuration PicoClaw is running with, including `
 Credentials are never included:
 
 - `SecureString` and `SecureStrings` fields (model API keys, channel tokens, web search keys, MCP OAuth tokens, and so on) are omitted by their JSON marshaling.
-- Plaintext credential fields are replaced with `[REDACTED]`, including names containing `api_key`, `token`, `secret`, `password`, `passphrase`, `credential` or `authorization`.
+- Plaintext credential fields are replaced with `[REDACTED]`, including names like `api_key`, `token`, `secret`, `password`, `passphrase`, `credential` or `authorization`.
 - Values inside `env`, `env_set`, `environment`, `headers` and `custom_headers` maps are replaced with `[REDACTED]` while their names remain visible.
 - Strings that embed a credential assignment such as `token=...`, `api_key=...` or `password=...` are replaced with `[REDACTED]`.
 - Credentials embedded in a URL (`scheme://user:password@host`) are removed while the endpoint stays visible.
