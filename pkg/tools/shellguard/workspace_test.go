@@ -533,3 +533,44 @@ func TestCheckWorkspaceFollowsCommandStrings(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckWorkspaceScriptOperands covers sed and awk programs: the program is
+// not a path even when it starts with '/', while the script file of -f and the
+// edited files stay subject to the workspace boundary.
+func TestCheckWorkspaceScriptOperands(t *testing.T) {
+	t.Parallel()
+
+	policy, _, _ := testWorkspacePolicy(t)
+	allowed := []string{
+		`sed -i -e '/^\n*$/{$d;N;ba' -e '}' file.go`,
+		`sed -i -e '/^x$/d' file.go`,
+		`sed -e 's/x/y/' file.go`,
+		`sed --expression='/^x$/d' file.go`,
+		`awk '/^x$/{print}' file.go`,
+		`awk 'NF{last=NR} {a[NR]=$0} END{for(i=1;i<=last;i++) print a[i]}' file.go`,
+		`gawk --source='/^x$/{print}' file.go`,
+	}
+	for _, command := range allowed {
+		t.Run("allowed "+command, func(t *testing.T) {
+			t.Parallel()
+			if err := checkWorkspaceTest(command, policy); err != nil {
+				t.Fatalf("checkWorkspaceTest(%q) = %v, want nil", command, err)
+			}
+		})
+	}
+
+	blocked := []string{
+		`sed -i -e 's/x/y/' /etc/passwd`,
+		`sed -i -f /tmp/script.sed file.go`,
+		`awk -f /tmp/prog.awk file.go`,
+		`awk '{print}' /etc/passwd`,
+	}
+	for _, command := range blocked {
+		t.Run("blocked "+command, func(t *testing.T) {
+			t.Parallel()
+			if err := checkWorkspaceTest(command, policy); err == nil {
+				t.Fatalf("checkWorkspaceTest(%q) = nil, want a workspace violation", command)
+			}
+		})
+	}
+}
