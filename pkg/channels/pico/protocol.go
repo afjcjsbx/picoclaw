@@ -60,6 +60,10 @@ const (
 	MessageKindToolResult   = "tool_result"
 	MessageKindToolFeedback = "tool_feedback"
 	MessageKindApproval     = "approval"
+	// MessageKindApprovalNotice reports the outcome of an approval reply. It is
+	// UI-only: the notice belongs to the interrupted turn's activity and must
+	// not be treated as a final assistant reply.
+	MessageKindApprovalNotice = "approval_notice"
 	// MessageKindModelFailover reports a model candidate that failed and the
 	// fallback that answered instead. It is a UI-only activity card.
 	MessageKindModelFailover = "model_failover"

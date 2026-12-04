@@ -143,6 +143,7 @@ const (
 	messageKindToolCalls       = "tool_calls"
 	messageKindToolResult      = "tool_result"
 	messageKindApproval        = "approval"
+	messageKindApprovalNotice  = "approval_notice"
 	messageKindModelFailover   = "model_failover"
 	outboundKindFinal          = "final"
 	metadataKeyApprovalToken   = "approval_token"

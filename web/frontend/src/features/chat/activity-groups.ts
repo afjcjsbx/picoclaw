@@ -26,14 +26,16 @@ function isActivityMessage(message: ChatMessage): boolean {
   return message.role === "assistant" && ACTIVITY_KINDS.has(message.kind ?? "")
 }
 
-// Approval prompts are control messages that interrupt the model stream while
-// the user decides. They belong to the same turn activity as the surrounding
-// reasoning and tool calls, so they must not split it into separate cards.
+// Approval prompts and their replies are control messages that interrupt the
+// model stream while the user decides. They belong to the same turn activity as
+// the surrounding reasoning and tool calls, so they must not split it into
+// separate cards.
 function continuesActivity(message: ChatMessage): boolean {
-  return (
-    isActivityMessage(message) ||
-    (message.role === "assistant" && message.kind === "approval")
-  )
+  if (isActivityMessage(message)) return true
+  if (message.role === "assistant") {
+    return message.kind === "approval" || message.kind === "approval_notice"
+  }
+  return message.control === "approval_reply"
 }
 
 export function buildChatRenderItems(
