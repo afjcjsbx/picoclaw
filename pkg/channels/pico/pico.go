@@ -114,6 +114,31 @@ func outboundMessageIsApproval(msg bus.OutboundMessage) bool {
 	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindApproval)
 }
 
+func outboundMessageIsModelFailover(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(
+		strings.TrimSpace(msg.Context.Raw["message_kind"]),
+		MessageKindModelFailover,
+	)
+}
+
+func picoModelFailoverPayload(msg bus.OutboundMessage) (map[string]any, bool) {
+	raw := ""
+	if len(msg.Context.Raw) > 0 {
+		raw = strings.TrimSpace(msg.Context.Raw[PayloadKeyModelFailover])
+	}
+	if raw == "" {
+		return nil, false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return nil, false
+	}
+	return payload, true
+}
+
 func picoApprovalPayload(msg bus.OutboundMessage) map[string]any {
 	raw := msg.Context.Raw
 	if len(raw) == 0 {
@@ -145,7 +170,8 @@ func outboundMessageFinalizesTrackedToolFeedback(msg bus.OutboundMessage) bool {
 	return !bus.OutboundMessageIsToolFeedback(msg) &&
 		!outboundMessageIsThought(msg) &&
 		!outboundMessageIsToolCalls(msg) &&
-		!outboundMessageIsApproval(msg)
+		!outboundMessageIsApproval(msg) &&
+		!outboundMessageIsModelFailover(msg)
 }
 
 // outboundMessageIsFinal reports whether the agent marked this message as the
@@ -403,6 +429,7 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 	isToolCalls := outboundMessageIsToolCalls(msg)
 	isToolResult := outboundMessageIsToolResult(msg)
 	isApproval := outboundMessageIsApproval(msg)
+	isModelFailover := outboundMessageIsModelFailover(msg)
 	if isToolFeedback {
 		if msgID, handled, err := c.Progress.Update(ctx, msg.ChatID, msg.Content); handled {
 			if err != nil {
@@ -459,6 +486,12 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		payload[PayloadKeyKind] = MessageKindToolResult
 		if toolCallID := strings.TrimSpace(msg.Context.Raw[PayloadKeyToolCallID]); toolCallID != "" {
 			payload[PayloadKeyToolCallID] = toolCallID
+		}
+
+	case isModelFailover:
+		payload[PayloadKeyKind] = MessageKindModelFailover
+		if failover, ok := picoModelFailoverPayload(msg); ok {
+			payload[PayloadKeyModelFailover] = failover
 		}
 	}
 	if outboundMessageIsFinal(msg) {

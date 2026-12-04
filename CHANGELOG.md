@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Web UI activity panel now shows a model failover card when a candidate fails: which provider/model failed, why (auth, rate limit, timeout, context overflow, …) and the HTTP status, whether it was skipped because of a cooldown, and which fallback model answered instead. The agent sends the structured `model_failover` card only to the Pico channel and deduplicates identical failures per turn, so a broken primary is reported once per turn instead of once per LLM call.
 - The Web UI Tools page now lists the `self` tool, with the main switch for `tools.self.enabled` and an **Allow model changes** switch for `tools.self.write`.
 - The Web UI context popover now updates while a turn runs. Before each LLM call the agent pushes the prompt's context-window usage to the Pico channel as an ephemeral `context.usage` event, so the composer ring and its token breakdown grow with tool calls and reflect a mid-turn compaction without waiting for the turn to finish.
 - The Web UI tool card now updates while a foreground `exec` command runs. The exec tool exposes its live bounded output and the agent pushes a throttled, deduplicated `tool_result` snapshot to the Pico channel (newest 4,000 characters, at most every 250 ms), then replaces it with the final result; other channels receive only the final result.

@@ -15,7 +15,12 @@ export type ChatRenderItem =
       startIndex: number
     }
 
-const ACTIVITY_KINDS = new Set(["thought", "tool_calls", "tool_feedback"])
+const ACTIVITY_KINDS = new Set([
+  "thought",
+  "tool_calls",
+  "tool_feedback",
+  "model_failover",
+])
 
 function isActivityMessage(message: ChatMessage): boolean {
   return message.role === "assistant" && ACTIVITY_KINDS.has(message.kind ?? "")

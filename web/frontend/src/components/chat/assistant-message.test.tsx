@@ -82,6 +82,43 @@ describe("AssistantMessage activity", () => {
     expect(screen.getByText(/"text": "saved"/)).toBeInTheDocument()
     expect(screen.getByText('{"event_id":"saved"}')).toBeInTheDocument()
   })
+
+  it("shows why a model call failed and which fallback answered", () => {
+    render(
+      <AssistantMessage
+        content=""
+        kind="model_failover"
+        failover={{
+          failures: [
+            {
+              provider: "opencode-go",
+              model: "deepseek-v4.1-flash",
+              display_name: "deepseek-v4-1-flash-opencode-go",
+              reason: "auth",
+              status: 401,
+              message: "Invalid credential",
+            },
+          ],
+          fallback_provider: "openrouter",
+          fallback_model: "nvidia/nemotron-3-ultra-550b-a55b:free",
+          fallback_display_name: "nvidia-nemotron-3-ultra-550b-free",
+        }}
+      />,
+    )
+
+    expect(screen.getByText("chat.modelFailover.title")).toBeInTheDocument()
+    expect(
+      screen.getByText("deepseek-v4-1-flash-opencode-go"),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("chat.modelFailover.reasons.auth"),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Invalid credential/)).toBeInTheDocument()
+    expect(screen.getByText(/\(401\)/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/chat.modelFailover.fallbackTo/),
+    ).toBeInTheDocument()
+  })
 })
 
 describe("AssistantMessage actions", () => {

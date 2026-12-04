@@ -23,6 +23,21 @@ func TestCooldown_InitiallyAvailable(t *testing.T) {
 	}
 }
 
+func TestCooldown_Reason(t *testing.T) {
+	ct := NewCooldownTracker()
+	ct.MarkFailure("openai", FailoverAuth)
+	if got := ct.CooldownReason("openai"); got != FailoverAuth {
+		t.Fatalf("CooldownReason(openai) = %q, want auth", got)
+	}
+	ct.MarkFailure("anthropic", FailoverBilling)
+	if got := ct.CooldownReason("anthropic"); got != FailoverBilling {
+		t.Fatalf("CooldownReason(anthropic) = %q, want billing", got)
+	}
+	if got := ct.CooldownReason("missing"); got != "" {
+		t.Fatalf("CooldownReason(missing) = %q, want empty", got)
+	}
+}
+
 func TestCooldown_StandardEscalation(t *testing.T) {
 	now := time.Now()
 	ct, current := newTestTracker(now)

@@ -32,13 +32,37 @@ export interface ChatToolCall {
 }
 
 export type AssistantMessageKind =
-  "normal" | "thought" | "tool_calls" | "tool_feedback" | "approval"
+  | "normal"
+  | "thought"
+  | "tool_calls"
+  | "tool_feedback"
+  | "approval"
+  | "model_failover"
 
 export interface ChatApproval {
   token: string
   command?: string
   reason?: string
   expiresAt?: number
+}
+
+export interface ChatModelFailoverFailure {
+  provider?: string
+  model?: string
+  display_name?: string
+  reason?: string
+  status?: number
+  message?: string
+  skipped?: boolean
+  duration_ms?: number
+}
+
+export interface ChatModelFailover {
+  failures: ChatModelFailoverFailure[]
+  fallback_provider?: string
+  fallback_model?: string
+  fallback_display_name?: string
+  exhausted?: boolean
 }
 
 export interface ChatMessage {
@@ -52,6 +76,7 @@ export interface ChatMessage {
   toolCalls?: ChatToolCall[]
   usage?: TokenUsage
   approval?: ChatApproval
+  failover?: ChatModelFailover
 }
 
 export interface TokenUsage {

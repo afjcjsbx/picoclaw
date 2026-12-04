@@ -318,6 +318,11 @@ type turnState struct {
 	// Latest explanation shown in compact tool feedback (channels that cannot
 	// edit messages), used to avoid repeating it on every tool call.
 	lastToolFeedbackExplanation string
+
+	// modelFailoverNotified deduplicates per-turn model failure notices shown
+	// in the Web UI activity panel. The key ignores volatile fields such as the
+	// remaining cooldown or duration so one broken candidate is reported once.
+	modelFailoverNotified map[string]struct{}
 }
 
 // =============================================================================
@@ -1234,6 +1239,25 @@ func (ts *turnState) repeatsToolFeedbackExplanation(explanation string) bool {
 	repeated := explanation == ts.lastToolFeedbackExplanation
 	ts.lastToolFeedbackExplanation = explanation
 	return repeated
+}
+
+// markModelFailoverNotified records signature as a model failure already shown
+// to the user in this turn and reports whether it is the first occurrence.
+func (ts *turnState) markModelFailoverNotified(signature string) bool {
+	signature = strings.TrimSpace(signature)
+	if signature == "" {
+		return false
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.modelFailoverNotified == nil {
+		ts.modelFailoverNotified = make(map[string]struct{})
+	}
+	if _, ok := ts.modelFailoverNotified[signature]; ok {
+		return false
+	}
+	ts.modelFailoverNotified[signature] = struct{}{}
+	return true
 }
 
 // runBudgetMinCall is the shortest implicit model-call timeout under a run

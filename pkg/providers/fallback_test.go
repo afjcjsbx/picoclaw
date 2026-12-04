@@ -296,6 +296,33 @@ func TestFallback_CooldownSkip(t *testing.T) {
 	if skipped != 1 {
 		t.Errorf("skipped = %d, want 1", skipped)
 	}
+	for _, attempt := range result.Attempts {
+		if attempt.Skipped && attempt.Reason != FailoverRateLimit {
+			t.Errorf("skipped reason = %q, want rate_limit", attempt.Reason)
+		}
+	}
+}
+
+func TestFallback_CooldownSkipPreservesAuthReason(t *testing.T) {
+	ct := NewCooldownTracker()
+	fc := NewFallbackChain(ct, nil)
+
+	ct.MarkFailure(ModelKey("openai", "gpt-4"), FailoverAuth)
+	candidates := []FallbackCandidate{
+		makeCandidate("openai", "gpt-4"),
+		makeCandidate("anthropic", "claude"),
+	}
+
+	result, err := fc.ExecuteCandidate(context.Background(), candidates, successRun("ok"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result.Attempts) != 1 || !result.Attempts[0].Skipped {
+		t.Fatalf("attempts = %#v, want one skipped", result.Attempts)
+	}
+	if result.Attempts[0].Reason != FailoverAuth {
+		t.Fatalf("skipped reason = %q, want auth", result.Attempts[0].Reason)
+	}
 }
 
 func TestFallback_AllInCooldown(t *testing.T) {
