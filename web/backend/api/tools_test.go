@@ -30,6 +30,8 @@ func TestHandleListTools(t *testing.T) {
 	cfg.Tools.MCP.Discovery.Enabled = true
 	cfg.Tools.MCP.Discovery.UseRegex = true
 	cfg.Tools.MCP.Discovery.UseBM25 = false
+	cfg.Tools.Self.Enabled = true
+	cfg.Tools.Self.Write = true
 	err = config.SaveConfig(configPath, cfg)
 	if err != nil {
 		t.Fatalf("SaveConfig() error = %v", err)
@@ -87,6 +89,12 @@ func TestHandleListTools(t *testing.T) {
 			"tool_search_tool_bm25 config_key = %q, want mcp.discovery.use_bm25",
 			gotTools["tool_search_tool_bm25"].ConfigKey,
 		)
+	}
+	if gotTools["self"].Status != "enabled" {
+		t.Fatalf("self status = %q, want enabled", gotTools["self"].Status)
+	}
+	if gotTools["self"].WriteEnabled == nil || !*gotTools["self"].WriteEnabled {
+		t.Fatalf("self write_enabled = %#v, want true", gotTools["self"].WriteEnabled)
 	}
 	if runtime.GOOS == "linux" {
 		if gotTools["i2c"].Status != "disabled" {
@@ -251,6 +259,72 @@ func TestHandleUpdateToolState(t *testing.T) {
 	}
 	if !updated.Tools.Serial.Enabled {
 		t.Fatalf("serial should be enabled: %#v", updated.Tools.Serial)
+	}
+
+	recSelf := httptest.NewRecorder()
+	reqSelf := httptest.NewRequest(
+		http.MethodPut,
+		"/api/tools/self/state",
+		bytes.NewBufferString(`{"enabled":true,"write":true}`),
+	)
+	reqSelf.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(recSelf, reqSelf)
+	if recSelf.Code != http.StatusOK {
+		t.Fatalf("self status = %d, want %d, body=%s", recSelf.Code, http.StatusOK, recSelf.Body.String())
+	}
+
+	updated, err = config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig(updated self) error = %v", err)
+	}
+	if !updated.Tools.Self.Enabled || !updated.Tools.Self.Write {
+		t.Fatalf("self should be enabled with write mode: %#v", updated.Tools.Self)
+	}
+
+	recSelfWriteOff := httptest.NewRecorder()
+	reqSelfWriteOff := httptest.NewRequest(
+		http.MethodPut,
+		"/api/tools/self/state",
+		bytes.NewBufferString(`{"enabled":true,"write":false}`),
+	)
+	reqSelfWriteOff.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(recSelfWriteOff, reqSelfWriteOff)
+	if recSelfWriteOff.Code != http.StatusOK {
+		t.Fatalf(
+			"self write-off status = %d, want %d, body=%s",
+			recSelfWriteOff.Code,
+			http.StatusOK,
+			recSelfWriteOff.Body.String(),
+		)
+	}
+
+	updated, err = config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig(updated self write-off) error = %v", err)
+	}
+	if !updated.Tools.Self.Enabled || updated.Tools.Self.Write {
+		t.Fatalf("self should stay enabled with write mode off: %#v", updated.Tools.Self)
+	}
+}
+
+func TestHandleUpdateToolState_RejectsWriteForNonSelfTool(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		http.MethodPut,
+		"/api/tools/exec/state",
+		bytes.NewBufferString(`{"enabled":true,"write":true}`),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}
 }
 
@@ -683,7 +757,7 @@ func TestToolCatalogIncludesRuntimeTools(t *testing.T) {
 		"read_file", "write_file", "edit_file", "append_file", "list_dir", "search_files", "exec",
 		"cron", "web_search", "web_fetch", "message", "reaction", "send_file", "load_image",
 		"send_tts", "image_generate", "find_skills", "install_skill", "spawn", "subagent",
-		"spawn_status", "delegate", "todo", "memory", "short_grep", "short_expand",
+		"spawn_status", "delegate", "self", "todo", "memory", "short_grep", "short_expand",
 		"i2c", "spi", "serial", "tool_search_tool_regex", "tool_search_tool_bm25",
 	} {
 		if _, ok := items[name]; !ok {

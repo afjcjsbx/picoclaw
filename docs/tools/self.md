@@ -27,6 +27,8 @@ The `self` tool lets the model inspect PicoClaw's effective configuration and, w
 
 Environment overrides: `PICOCLAW_TOOLS_SELF_ENABLED` and `PICOCLAW_TOOLS_SELF_WRITE`.
 
+In the Web UI, open **Tools**, find `self`, and use the main switch to enable it. The **Allow model changes** switch controls `tools.self.write`.
+
 ## Actions
 
 ### `get_config`

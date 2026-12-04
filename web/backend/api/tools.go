@@ -22,13 +22,14 @@ type toolCatalogEntry struct {
 }
 
 type toolSupportItem struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Category    string `json:"category"`
-	ConfigKey   string `json:"config_key"`
-	Status      string `json:"status"`
-	ReasonCode  string `json:"reason_code,omitempty"`
-	ReadOnly    bool   `json:"read_only,omitempty"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Category     string `json:"category"`
+	ConfigKey    string `json:"config_key"`
+	Status       string `json:"status"`
+	ReasonCode   string `json:"reason_code,omitempty"`
+	ReadOnly     bool   `json:"read_only,omitempty"`
+	WriteEnabled *bool  `json:"write_enabled,omitempty"`
 }
 
 type toolSupportResponse struct {
@@ -36,7 +37,8 @@ type toolSupportResponse struct {
 }
 
 type toolStateRequest struct {
-	Enabled bool `json:"enabled"`
+	Enabled bool  `json:"enabled"`
+	Write   *bool `json:"write,omitempty"`
 }
 
 type webSearchProviderOption struct {
@@ -219,6 +221,12 @@ var toolCatalog = []toolCatalogEntry{
 		ConfigKey:   "spawn_status",
 	},
 	{
+		Name:        "self",
+		Description: "Read the effective configuration and let the model switch this session's model.",
+		Category:    "introspection",
+		ConfigKey:   "self",
+	},
+	{
 		Name:        "delegate",
 		Description: "Hand a task to another configured agent and wait for its result. Registered automatically when more than one agent exists.",
 		Category:    "agents",
@@ -310,9 +318,17 @@ func (h *Handler) handleUpdateToolState(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := applyToolState(cfg, r.PathValue("name"), req.Enabled); err != nil {
+	toolName := r.PathValue("name")
+	if req.Write != nil && toolName != "self" {
+		http.Error(w, "write is only supported for the self tool", http.StatusBadRequest)
+		return
+	}
+	if err := applyToolState(cfg, toolName, req.Enabled); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if toolName == "self" && req.Write != nil {
+		cfg.Tools.Self.Write = *req.Write
 	}
 
 	if err := config.SaveConfig(h.configPath, cfg); err != nil {
@@ -379,7 +395,7 @@ func buildToolSupport(cfg *config.Config) []toolSupportItem {
 			}
 		}
 
-		items = append(items, toolSupportItem{
+		item := toolSupportItem{
 			Name:        entry.Name,
 			Description: entry.Description,
 			Category:    entry.Category,
@@ -387,7 +403,12 @@ func buildToolSupport(cfg *config.Config) []toolSupportItem {
 			Status:      status,
 			ReasonCode:  reasonCode,
 			ReadOnly:    entry.ReadOnly,
-		})
+		}
+		if entry.Name == "self" {
+			writeEnabled := cfg.Tools.Self.Write
+			item.WriteEnabled = &writeEnabled
+		}
+		items = append(items, item)
 	}
 	return items
 }
@@ -514,6 +535,8 @@ func applyToolState(cfg *config.Config, toolName string, enabled bool) error {
 			cfg.Tools.Spawn.Enabled = true
 			cfg.Tools.Subagent.Enabled = true
 		}
+	case "self":
+		cfg.Tools.Self.Enabled = enabled
 	case "i2c":
 		cfg.Tools.I2C.Enabled = enabled
 	case "spi":

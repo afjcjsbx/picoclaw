@@ -1017,7 +1017,8 @@
           "hardware": "Hardware",
           "discovery": "Vyhledávání nástrojů",
           "media": "Média",
-          "memory": "Paměť"
+          "memory": "Paměť",
+          "introspection": "Introspekce"
         },
         "reasons": {
           "requires_linux": "Tento nástroj funguje pouze na Linux hostech s potřebnými soubory zařízení.",
@@ -1028,7 +1029,14 @@
           "requires_web_search_provider": "Nakonfigurujte alespoň jednoho připraveného externího providera webového vyhledávání.",
           "requires_spawn": "Před spuštěním nástroje subagent povolte `tools.spawn` nebo `tools.spawn_status`."
         },
-        "automatic": "Automatické"
+        "automatic": "Automatické",
+        "self_write": {
+          "label": "Povolit změny modelu",
+          "hint": "Umožní modelu přepnout tuto relaci na jiný nakonfigurovaný model.",
+          "enabled_success": "Zapisovací režim Self povolen.",
+          "disabled_success": "Zapisovací režim Self zakázán.",
+          "error": "Aktualizace zapisovacího režimu Self selhala."
+        }
       },
       "subagents": {
         "title": "Subagenti",

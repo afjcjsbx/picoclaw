@@ -983,7 +983,8 @@
           "hardware": "硬件",
           "discovery": "发现",
           "media": "媒体",
-          "memory": "记忆"
+          "memory": "记忆",
+          "introspection": "自省"
         },
         "reasons": {
           "requires_linux": "该工具仅在 Linux 主机上可用，并且需要暴露对应的设备文件。",
@@ -994,7 +995,14 @@
           "requires_web_search_provider": "请至少配置一个可用的外部网络搜索 provider。",
           "requires_spawn": "需要先启用 `tools.spawn` 或 `tools.spawn_status`，`subagent` 工具才能运行。"
         },
-        "automatic": "自动"
+        "automatic": "自动",
+        "self_write": {
+          "label": "允许更改模型",
+          "hint": "允许模型将当前会话切换到其他已配置的模型。",
+          "enabled_success": "Self 写入模式已启用。",
+          "disabled_success": "Self 写入模式已禁用。",
+          "error": "更新 Self 写入模式失败。"
+        }
       },
       "mcp": {
         "title": "MCP 服务器",

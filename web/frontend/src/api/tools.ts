@@ -8,6 +8,7 @@ export interface ToolSupportItem {
   status: "enabled" | "disabled" | "blocked"
   reason_code?: string
   read_only?: boolean
+  write_enabled?: boolean
 }
 
 interface ToolsResponse {
@@ -72,16 +73,21 @@ export async function getTools(): Promise<ToolsResponse> {
   return request<ToolsResponse>("/api/tools")
 }
 
-export async function setToolEnabled(
+export async function setToolState(
   name: string,
   enabled: boolean,
+  write?: boolean,
 ): Promise<ToolActionResponse> {
+  const body: { enabled: boolean; write?: boolean } = { enabled }
+  if (write !== undefined) {
+    body.write = write
+  }
   return request<ToolActionResponse>(
     `/api/tools/${encodeURIComponent(name)}/state`,
     {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled }),
+      body: JSON.stringify(body),
     },
   )
 }
