@@ -481,7 +481,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 		sessionModelID := sessionModelKey{agentID: agent.ID, sessionKey: sessionKey}
 		rt.GetModelInfo = func() (string, string) {
 			if override := al.sessionModel(sessionModelID); override != nil {
-				return override.modelName,
+				return override.model,
 					resolvedCandidateProvider(override.candidates, cfg.Agents.Defaults.Provider)
 			}
 			modelMu := agent.modelStateMutex()
@@ -494,74 +494,33 @@ func (al *AgentLoop) buildCommandsRuntime(
 			modelMu := agent.modelStateMutex()
 			modelMu.Lock()
 			defer modelMu.Unlock()
-			modelFound := false
-			for _, modelCfg := range cfg.ModelList {
-				if modelCfg != nil && modelCfg.ModelName == value {
-					modelFound = true
-					break
-				}
-			}
-			if !modelFound {
+			if !modelListContains(cfg, value) {
 				return "", fmt.Errorf("model %q not found in model_list or providers", value)
 			}
 
-			nextCandidates := resolveModelCandidates(cfg, cfg.Agents.Defaults.Provider, value, agent.Fallbacks)
-			if len(nextCandidates) == 0 {
-				return "", fmt.Errorf("model %q did not resolve to any provider candidates", value)
-			}
-			modelCfg, err := resolvedCandidateModelConfig(cfg, nextCandidates[0], agent.Workspace)
+			next, err := newModelRuntimeBuilder(
+				cfg,
+				&cfg.Agents.Defaults,
+				agent.Workspace,
+				al.providerFactory,
+			).build(value, agent.Fallbacks)
 			if err != nil {
 				return "", err
 			}
-			nextProvider, err := al.createProvider(modelCfg)
-			if err != nil {
-				return "", fmt.Errorf("failed to initialize model %q: %w", value, err)
-			}
-			nextCandidateProviders := make(map[string]providers.LLMProvider)
-			copyInitializedCandidateProviders(
-				agent.CandidateProviders,
-				nextCandidateProviders,
-				agent.ImageCandidates,
-			)
-			copyInitializedCandidateProviders(
-				agent.CandidateProviders,
-				nextCandidateProviders,
-				agent.LightCandidates,
-			)
-			inheritPrimaryProviderForCandidates(
-				cfg,
-				agent.Workspace,
-				nextCandidates[0],
-				nextCandidates[1:],
-				nextProvider,
-				nextCandidateProviders,
-			)
-			populateCandidateProvidersFromCandidates(
-				cfg,
-				agent.Workspace,
-				nextCandidates[1:],
-				nextCandidateProviders,
-			)
+			preserveExtraCandidateProviders(agent, next)
 
 			oldModel := agent.Model
-			oldProvider := agent.Provider
-			oldCandidateProviders := agent.CandidateProviders
-			previousProviders := make(map[string]providers.LLMProvider, len(oldCandidateProviders)+1)
-			for key, provider := range oldCandidateProviders {
+			previousProviders := make(map[string]providers.LLMProvider, len(agent.CandidateProviders)+1)
+			for key, provider := range agent.CandidateProviders {
 				previousProviders[key] = provider
 			}
-			previousProviders["previous-primary"] = oldProvider
-			agent.Model = value
-			agent.Provider = nextProvider
-			agent.Candidates = nextCandidates
-			agent.CandidateProviders = nextCandidateProviders
-			agent.ThinkingLevel = parseThinkingLevel(modelCfg.ThinkingLevel)
-			agent.ThinkingLevelConfigured = isConfiguredThinkingLevel(modelCfg.ThinkingLevel)
+			previousProviders["previous-primary"] = agent.Provider
+			next.setOn(agent)
 
 			closeUnreferencedStatefulProviders(
 				previousProviders,
-				nextCandidateProviders,
-				nextProvider,
+				next.candidateProviders,
+				next.provider,
 				agent.LightProvider,
 			)
 			// An explicit /model wins over a model the session selected through
