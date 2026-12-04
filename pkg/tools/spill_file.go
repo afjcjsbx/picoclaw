@@ -2,11 +2,8 @@ package tools
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-
-	"github.com/sipeed/picoclaw/pkg/redact"
 )
 
 // maxOutputSpillBytes caps the artifact written for oversized command output.
@@ -34,7 +31,6 @@ type spillFile struct {
 	limit int64
 
 	file   *os.File
-	out    io.WriteCloser
 	path   string
 	size   int64
 	capped bool
@@ -59,10 +55,6 @@ func (f *spillFile) start(seen []byte) {
 		return
 	}
 	f.file, f.dir, f.path, f.size = file, dir, file.Name(), 0
-	// Redact registered credentials as they are written. The writer only holds
-	// back enough bytes to catch a secret split across Write calls, so the
-	// artifact never stores a configured credential.
-	f.out = redact.Writer(file)
 	f.write(seen)
 }
 
@@ -133,16 +125,8 @@ func (f *spillFile) write(p []byte) {
 	if !f.append(p[:budget]) {
 		return
 	}
-	// Flush the redactor's carry before the marker: the marker is not
-	// contiguous with the output, so a trailing fragment must not join it.
-	if flusher, ok := f.out.(interface{ Flush() error }); ok {
-		if err := flusher.Flush(); err != nil {
-			f.abort()
-			return
-		}
-	}
 	marker := fmt.Sprintf("\n... [spill capped at %s bytes] ...\n", formatCount64(limit))
-	if _, err := io.WriteString(f.out, marker); err != nil {
+	if _, err := f.file.WriteString(marker); err != nil {
 		f.abort()
 		return
 	}
@@ -150,7 +134,7 @@ func (f *spillFile) write(p []byte) {
 }
 
 func (f *spillFile) append(p []byte) bool {
-	if _, err := f.out.Write(p); err != nil {
+	if _, err := f.file.Write(p); err != nil {
 		f.abort()
 		return false
 	}
@@ -160,10 +144,6 @@ func (f *spillFile) append(p []byte) bool {
 
 // abort closes and removes the artifact and turns spilling off.
 func (f *spillFile) abort() {
-	if f.out != nil {
-		_ = f.out.Close()
-		f.out = nil
-	}
 	if f.file != nil {
 		_ = f.file.Close()
 		f.file = nil
@@ -183,17 +163,7 @@ func (f *spillFile) close() error {
 	if f.file == nil {
 		return nil
 	}
-	// Flush the redactor's tail before closing the file so a credential split
-	// across the final Write is still masked.
-	var flushErr error
-	if f.out != nil {
-		flushErr = f.out.Close()
-		f.out = nil
-	}
 	err := f.file.Close()
 	f.file = nil
-	if flushErr != nil {
-		return flushErr
-	}
 	return err
 }

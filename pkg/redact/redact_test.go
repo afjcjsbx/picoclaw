@@ -6,7 +6,6 @@
 package redact
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -166,44 +165,6 @@ func TestTextKeepsOrdinaryText(t *testing.T) {
 	}
 }
 
-func TestFormatsSkipsLooseRulesAndRegisteredValues(t *testing.T) {
-	const key = "oc_sk_test_key_1234567890"
-	SetSecrets([]string{"registered-value-1234"})
-	t.Cleanup(func() { SetSecrets(nil) })
-
-	unchanged := []string{
-		`password = getPassword()`,
-		`token = os.Getenv("TOKEN")`,
-		`secret: db-credentials`,
-		`the basic responsibilities of the module`,
-		`https://example.test/cb?code=abc&key=main`,
-		`proxy https://user:super-secret@example.test/path`,
-		`X-Api-Key: shortkey123`,
-		`registered-value-1234`,
-	}
-	for _, in := range unchanged {
-		if got := Formats(in); got != in {
-			t.Errorf("Formats must leave %q unchanged, got %q", in, got)
-		}
-	}
-
-	masked := []string{
-		"Authorization: Bearer 8fJd92kLmQ73xPqR5tNvBw6YcAeZ1sUo",
-		"github ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789",
-		"opencode " + key,
-		"value 8fJd92kLmQ73xPqR5tNvBw6YcAeZ1sUo2dF5gH7jK9lM",
-	}
-	for _, in := range masked {
-		if got := Formats(in); !strings.Contains(got, Marker) {
-			t.Errorf("Formats must mask %q, got %q", in, got)
-		}
-	}
-	got := Formats("first\nOPENAI_API_KEY=sk-proj-4eC39HqLyjWDarjtT1zdp7dc\nlast")
-	if !strings.Contains(got, Marker) || !strings.HasPrefix(got, "first\n") || !strings.HasSuffix(got, "\nlast") {
-		t.Errorf("Formats must mask per line and keep the others: %q", got)
-	}
-}
-
 func TestTextMasksMultilineSecrets(t *testing.T) {
 	const key = "oc_sk_test_key_1234567890"
 	SetSecrets([]string{key})
@@ -240,59 +201,18 @@ func TestTextCleanLinesDoNotAllocate(t *testing.T) {
 }
 
 // TestTextPrefiltersStillReachTheirRules makes sure the guards in front of the
-// URL and entropy rules never skip a line those rules should mask.
+// URL rules never skip a line those rules should mask.
 func TestTextPrefiltersStillReachTheirRules(t *testing.T) {
 	SetSecrets(nil)
-	longRun := "kZ8x3PqR7tYv2wBc5nMf9jLh4gD1sA6eUoQpXmWz"
 	cases := map[string]string{
 		"query after question mark": "GET /v1/models?key=short",
 		"query after ampersand":     "GET /v1/models?page=2&token=abcd",
 		"basic auth url":            "proxy https://user:super-secret@example.test/path failed",
-		"entropy run at end":        "value " + longRun,
-		"entropy run at start":      longRun + " trailing",
 	}
 	for name, in := range cases {
 		if got := Text(in); !strings.Contains(got, Marker) {
 			t.Errorf("%s: %q was not masked: %q", name, in, got)
 		}
-	}
-}
-
-// TestOpaqueRunPrefilterMatchesUnfilteredRule checks the MatchString gate
-// against the rule it guards on random lines: skipping the regexp must never
-// change the result. Lines mix every token character with occasional separators and an
-// optional secret-like word, so a good share of them really get masked.
-func TestOpaqueRunPrefilterMatchesUnfilteredRule(t *testing.T) {
-	const tokenChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+=_-/"
-	rng := rand.New(rand.NewSource(1))
-	masked := 0
-	for n := 0; n < 20000; n++ {
-		var b strings.Builder
-		if rng.Intn(2) == 0 {
-			b.WriteString("token ")
-		}
-		for i, size := 0, rng.Intn(120); i < size; i++ {
-			if rng.Intn(40) == 0 {
-				b.WriteByte(" .:"[rng.Intn(3)])
-				continue
-			}
-			b.WriteByte(tokenChars[rng.Intn(len(tokenChars))])
-		}
-		in := b.String()
-		pattern := highEntropyRunPattern
-		if strings.Contains(in, "://") || strings.Contains(in, "www.") {
-			pattern = highEntropyURLPattern
-		}
-		want := maskOpaqueRuns(in, pattern, false)
-		if got := redactHighEntropyRuns(in, false); got != want {
-			t.Fatalf("prefilter changed the result for %q:\n got: %q\nwant: %q", in, got, want)
-		}
-		if want != in {
-			masked++
-		}
-	}
-	if masked < 500 {
-		t.Fatalf("only %d of 20000 random lines were masked; the test no longer exercises the rule", masked)
 	}
 }
 
@@ -369,9 +289,6 @@ func TestTextKeepsSessionKeys(t *testing.T) {
 			if got := Text(in); got != in {
 				t.Fatalf("Text masked a session key:\n in: %q\nout: %q", in, got)
 			}
-			if got := Formats(in); got != in {
-				t.Fatalf("Formats masked a session key:\n in: %q\nout: %q", in, got)
-			}
 		}
 	}
 }
@@ -393,24 +310,6 @@ func TestTextStillMasksKeysThatOnlyLookLikeSessionKeys(t *testing.T) {
 		if got := Text(in); !strings.Contains(got, Marker) {
 			t.Errorf("%s: %q was not masked: %q", name, in, got)
 		}
-	}
-}
-
-// TestTextMasksOpaqueTokenInFrontOfSessionKey makes sure the session-key
-// exemption only covers the key itself: a credential glued to it in the same
-// run is still masked and the key is kept.
-func TestTextMasksOpaqueTokenInFrontOfSessionKey(t *testing.T) {
-	SetSecrets(nil)
-	hash := sha256.Sum256([]byte("agent:main:main"))
-	sessionKey := "sk_v1_" + hex.EncodeToString(hash[:])
-	secret := "kZ8x3PqR7tYv2wBc5nMf9jLh4gD1sA6eUoQpXmWz"
-
-	got := Text("value " + secret + "=" + sessionKey)
-	if strings.Contains(got, secret) {
-		t.Fatalf("credential in front of a session key leaked: %q", got)
-	}
-	if !strings.HasSuffix(got, sessionKey) {
-		t.Fatalf("session key must be kept: %q", got)
 	}
 }
 
@@ -459,82 +358,5 @@ func TestContentKeepsCodeAndMasksSecretsAndFormats(t *testing.T) {
 	}
 	if got := Text(code); got == code {
 		t.Fatalf("Text is expected to apply the assignment rules to %q", code)
-	}
-}
-
-func TestWriterRedactsSecretSplitAcrossWrites(t *testing.T) {
-	const key = "sk-live-0123456789abcdef"
-	SetSecrets([]string{key})
-	t.Cleanup(func() { SetSecrets(nil) })
-
-	var buf bytes.Buffer
-	w := Writer(&buf)
-	for _, chunk := range []string{"before ", key[:7], key[7:15], key[15:], " after"} {
-		if _, err := w.Write([]byte(chunk)); err != nil {
-			t.Fatalf("Write: %v", err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	got := buf.String()
-	if strings.Contains(got, key) {
-		t.Fatalf("credential leaked: %q", got)
-	}
-	if want := "before " + Marker + " after"; got != want {
-		t.Fatalf("redacted stream = %q, want %q", got, want)
-	}
-}
-
-func TestWriterMasksTrailingPartialSecret(t *testing.T) {
-	const key = "ghp_0123456789abcdefghij"
-	SetSecrets([]string{key})
-	t.Cleanup(func() { SetSecrets(nil) })
-
-	var buf bytes.Buffer
-	w := Writer(&buf)
-	if _, err := w.Write([]byte("token=" + key[:8])); err != nil {
-		t.Fatalf("Write: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	got := buf.String()
-	if strings.Contains(got, key[:8]) || !strings.Contains(got, Marker) {
-		t.Fatalf("partial credential not masked: %q", got)
-	}
-}
-
-func TestWriterPassesThroughWithoutSecrets(t *testing.T) {
-	SetSecrets(nil)
-	var buf bytes.Buffer
-	w := Writer(&buf)
-	for _, chunk := range []string{"plain ", "text"} {
-		if _, err := w.Write([]byte(chunk)); err != nil {
-			t.Fatalf("Write: %v", err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if got, want := buf.String(), "plain text"; got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-}
-
-func TestMaxSecretLenAndSafeCutKeepSecretsWhole(t *testing.T) {
-	const key = "sk-live-0123456789abcdef"
-	SetSecrets([]string{key})
-	t.Cleanup(func() { SetSecrets(nil) })
-
-	if got := MaxSecretLen(); got < len(key) {
-		t.Fatalf("MaxSecretLen() = %d, want >= %d", got, len(key))
-	}
-	text := "head " + key + " tail"
-	cut := strings.Index(text, key) + 5
-	if got := registered.Load().safeCutString(text, cut); got > strings.Index(text, key) {
-		t.Fatalf("safeCutString(%d) = %d, want <= %d", cut, got, strings.Index(text, key))
 	}
 }

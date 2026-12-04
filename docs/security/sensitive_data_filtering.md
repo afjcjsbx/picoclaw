@@ -5,13 +5,13 @@ description: "PicoClaw can redact exact configured secret values from tool resul
 
 PicoClaw can redact exact sensitive values (API keys, tokens, secrets, passwords) from tool-result text before it is sent to the LLM. This reduces the chance that the model sees its own credentials, but it is a defense-in-depth control, not a data-loss-prevention (DLP) boundary.
 
-> **Defense in depth, not DLP.** The filter replaces only exact values loaded from `.security.yml` when they appear verbatim in tool-result text. It does not decode or normalize transformations. Base64, hex, character-spaced, reversed, compressed, chunked, or model-reconstructed forms bypass it. The filter itself does not cover the final model response or content the model has already seen; a separate redaction layer masks configured values in logs, runtime events, channel messages and artifacts, but it is not a DLP boundary either. Do not rely on either layer to prevent credential exfiltration; use filesystem restrictions, process isolation, and credential minimization.
+> **Defense in depth, not DLP.** The filter replaces only exact values loaded from `.security.yml` when they appear verbatim in tool-result text. It does not decode or normalize transformations. Base64, hex, character-spaced, reversed, compressed, chunked, or model-reconstructed forms bypass it. A separate redaction layer masks configured values and well-known token formats in log messages, runtime events, outbound chat messages and provider errors; it does not cover artifacts on disk, the final model response, or content the model has already seen. Do not rely on either layer to prevent credential exfiltration; use filesystem restrictions, process isolation, and credential minimization.
 
 ---
 
 ## Overview
 
-When the LLM uses a tool that returns its own credentials (e.g., a tool that echoes the API key being used), those values are automatically replaced with `[FILTERED]` in the message sent to the LLM and in large tool-result artifacts written to disk. The same redaction layer masks credentials in log messages and structured fields, runtime event payloads, outbound chat messages and media captions, streaming updates, provider error bodies, and filesystem tool output.
+When the LLM uses a tool that returns its own credentials (e.g., a tool that echoes the API key being used), those values are automatically replaced with `[FILTERED]` in the message sent to the LLM. Independently of that filter, the same redaction layer masks configured values and well-known token formats in log messages and structured fields, runtime event payloads, outbound chat messages and media captions, streaming updates, and provider error bodies.
 
 Sensitive values are collected from [`.security.yml`](./credential_encryption.md) — the centralized storage for all sensitive configuration (API keys, tokens, secrets stored alongside `config.json`). This includes:
 
@@ -50,7 +50,7 @@ Sensitive data filtering is configured in the `tools` section of `config.json`:
 
 ## How It Works
 
-1. **On startup**: All sensitive values are collected from `.security.yml` using reflection and registered with the shared redactor, which compiles them into a `strings.Replacer` (O(n+m) performance, computed once). The set is replaced atomically when a config reload makes new values live.
+1. **On startup**: All sensitive values are collected from `.security.yml` using reflection, registered with the shared redactor, and compiled into a `strings.Replacer` (O(n+m) performance, computed once). The registered set is replaced atomically when a config reload makes new values live.
 
 2. **Per tool result**: Before sending any tool result content to the LLM:
    - If `filter_sensitive_data` is `false`, content is passed through unchanged
@@ -77,22 +77,23 @@ This layer does not depend on `filter_sensitive_data` or `.security.yml`: secret
 
 ## Logging
 
-Tool call logs (registry, tool loop and agent execution pipeline) record only the argument names and their count, never the argument values. Secrets passed to a tool are therefore not written to log files. Independently of `filter_sensitive_data`, log messages and every structured field also pass through the shared redaction layer: registered values are replaced and well-known token formats, credential assignments, auth headers and URL credentials are masked. This protects against provider responses or transport errors that echo the credentials used for a request.
+Tool call logs (registry, tool loop and agent execution pipeline) record only the argument names and their count, never the argument values. Secrets passed to a tool are therefore not written to log files. Independently of `filter_sensitive_data`, log messages and every structured field also pass through the shared redaction layer: registered values are replaced and well-known token formats, credential assignments, auth headers and URL credentials are masked. This protects against provider responses or transport errors that echo the credentials used for a request. The same layer runs on runtime event payloads, outbound chat messages and media captions, streaming updates, and provider error bodies.
 
 ---
 
 ## Large tool-result artifacts
 
-Large tool results (over the effective tool-result budget, derived from the model's context window) are saved to the agent workspace under `<workspace>/.artifacts/tool/`, while a bounded head+tail preview and a pointer stay inline in the model context. `web_fetch` defaults `maxChars` to that same effective budget and may only lower it per call; a smaller preview still writes an artifact even when the page is under the threshold (capped at `2,000,000` characters), so the full page remains recoverable. Exec streaming spills live under the exec tool's working directory `.artifacts/tool/` and fall back to `<tmp>/picoclaw-artifacts/tool`. See [Large tool results](../reference/tools_configuration.md#large-tool-results) for the full behavior.
+Large tool results (over the effective tool-result budget, derived from the model's context window) are saved to the agent workspace under `<workspace>/.artifacts/tool/`, while a bounded head+tail preview and a pointer stay inline in the model context. `web_fetch` defaults `maxChars` to that same effective budget and may only lower it per call; a smaller preview still writes an artifact even when the page is under the threshold (capped at `2,000,000` characters), so the full page remains recoverable. Exec streaming spills live under the exec tool's working directory `.artifacts/tool/` and fall back to `<tmp>/picoclaw-artifacts/tool`, and are also unfiltered. See [Large tool results](../reference/tools_configuration.md#large-tool-results) for the full behavior.
 
-Artifacts are redacted **while they are written**. Every artifact path — the generic tool-result spill, exec's streamed `exec_*.log`, and MCP's `.artifacts/mcp` files — goes through the same exact-value redaction layer used for logs and outbound messages. Configured credentials from `.security.yml` are replaced with `[FILTERED]` as bytes are streamed to the file, before they reach disk. A credential split across write chunks or across a head+tail truncation boundary is detected too: the stream writer holds back at most one byte less than the longest configured value, and truncation cuts are moved so a secret is never split into two fragments.
+The spill happens inside tool-result normalization, **before** `filter_sensitive_data` is applied. The filter runs later and only on the content that is injected into the model context, so the two surfaces diverge:
 
 - **Model context**: still filtered — the preview embedded in the result passes through `filter_sensitive_data` like any other tool content.
-- **Artifact on disk**: configured credentials are already masked with `[FILTERED]`, both in the full-payload artifact and in the exec stream. Redaction is independent of `filter_sensitive_data`: disabling the model-facing filter does not cause credentials to be written in clear.
-- **Memory**: the artifact is never materialized as a redacted copy. Redaction streams through a small carry buffer (one byte less than the longest registered credential, typically a few dozen bytes), so peak memory stays bounded by the I/O chunk and the existing head/tail window.
-- **Residual risk**: values that are **not** registered in `.security.yml` are not detectable by exact-value redaction. Treat `<workspace>/.artifacts/` as sensitive data when commands can emit credentials that PicoClaw does not know about, and do not forward artifacts with `send_file` to untrusted destinations.
+- **Artifact on disk**: **not filtered** — it contains the full tool output (verbatim, or the normalized pageable text for a recognized JSON envelope), including any secret that the filter would otherwise have replaced with `[FILTERED]`.
+- **Model access**: the artifact path is exposed to the model (a structured `[file:...]` tag plus an inline pointer). The model can read it with `read_file` or forward it with `send_file`; `send_file` delivers the raw file without filtering.
 
-The artifact directory is created with `0700` and files with `0600`. Permissions still complement, but do not replace, content redaction.
+This applies to every tool. It was already true for MCP large-text artifacts, but the behavior is now generalized to all tools (for example, a large `exec` result can persist raw credentials to the workspace or the temp fallback directory even when filtering is enabled). The artifact directory is created with `0700` and files with `0600`, but permissions do not redact content.
+
+If your threat model requires that secrets never reach disk unfiltered, avoid running commands that echo credentials and treat `<workspace>/.artifacts/` (and any exec spill directory) as sensitive data. Artifact persistence is not configurable off; keep the workspace on encrypted storage or restrict access when raw output must not persist. A future improvement would be to apply the filter (or an equivalent redaction) to the artifact text before it is written.
 
 ---
 
@@ -130,7 +131,6 @@ The model is using API key [FILTERED] and Telegram bot [FILTERED]
 - **Fast path**: Content shorter than `filter_min_length` (default 8) is returned unchanged without any string scanning
 - **Efficient replacement**: Uses `strings.Replacer` with O(n+m) complexity instead of regex
 - **Lazy initialization**: The replacement map is built once on first access via `sync.Once`
-- **Streaming artifacts**: Artifact redaction is O(n) and holds back only a carry buffer no larger than the longest registered credential, so persisting a multi-megabyte spill does not create a second in-memory copy
 
 ---
 
@@ -138,10 +138,10 @@ The model is using API key [FILTERED] and Telegram bot [FILTERED]
 
 - **Not a DLP boundary**: Filtering complements (but does not replace) credential encryption, workspace restrictions, process isolation, and credential minimization. Do not treat it as a guarantee that secrets cannot leave the model context.
 - **Encoding and transformation bypass**: The filter matches exact configured values. Encodings such as base64, hex, character spacing, reversal, compression, or chunking are not decoded and therefore bypass redaction. A model can also reconstruct a value from multiple outputs.
-- **Coverage limits**: Filtering applies to tool-result content before it is injected into the model context. The redaction layer described above also masks configured values in logs, runtime events, channel messages and artifacts, but it is still exact-value matching plus heuristics, not a DLP boundary; the final model response and content the model has already seen are not covered.
+- **Coverage limits**: Filtering applies to tool-result content before it is injected into the model context. The separate redaction layer also masks configured values in logs, runtime events and channel messages, but it is not a DLP boundary. Neither layer covers artifacts on disk, the final model response, or content the model has already seen.
 - **Credential exposure reduction**: Without filtering, tools that echo credentials could more easily cause the LLM to see its own API keys, leading to confusion or credential leakage in logs.
 - **No false positives**: Only values explicitly stored in `.security.yml` are filtered; the LLM's general knowledge is unaffected.
-- **Artifacts are redacted on disk**: large tool-result artifacts and exec spill files stream through the same exact-value redaction, independent of `filter_sensitive_data` (see [Large tool-result artifacts](#large-tool-result-artifacts)). Credentials not present in `.security.yml` still require treating `<workspace>/.artifacts/` as sensitive.
+- **Artifacts bypass filtering on disk**: large tool-result artifacts are written before filtering and are not redacted — treat `<workspace>/.artifacts/` as sensitive (see [Large tool-result artifacts](#large-tool-result-artifacts)).
 
 ---
 

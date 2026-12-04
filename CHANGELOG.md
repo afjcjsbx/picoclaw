@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Provider responses and transport errors can echo the credentials used for a request. Log messages and every structured field, runtime event payloads, outbound chat messages and media captions, streaming updates, and provider error bodies now pass through a shared redaction layer: configured `.security.yml` values plus well-known token formats, credential assignments, auth headers and URL credentials are replaced with `[FILTERED]`.
 - Exec hardline now also blocks recursive deletion of `/etc`, `/usr`, `/home`, `/root` and the other top-level system directories, plus `kill -1` and `kill -9 1`; these commands are always rejected.
 - `tools.exec.custom_allow_patterns` is now anchored to the full command and exempts only the default regex deny set. Commands the AST risk classifier rejects must be allowed by raising `risk_threshold`; `custom_allow_patterns` no longer bypasses the risk layer.
 - Exec hardline and custom deny matching now normalizes `$IFS`/`${IFS}`, ANSI-C `$'...'` quoting, backslash-newline continuations and AST-resolved quote splicing, so obfuscated critical commands such as `r''m -rf /` or `rm${IFS}-rf${IFS}/` cannot bypass the floor when the risk classifier is disabled.
@@ -68,10 +69,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The opt-in gateway config watcher now polls every 60 seconds instead of every 2 seconds (still scaled by `power.poll_interval_multiplier`), reducing its idle wake-ups from 43,200 to 1,440 per day when hot reload is enabled.
-
-### Fixed
-
-- Large tool-result artifacts and exec spill files are redacted while they are written: credentials registered from `.security.yml` are replaced with `[FILTERED]` before reaching disk, including values split across write chunks or head+tail truncation boundaries. Redaction streams through a small carry buffer, so it adds no full-payload copy.
 
 ## [0.5.1] - 2026-10-18
 

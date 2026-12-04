@@ -12,7 +12,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/redact"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
@@ -110,13 +109,12 @@ func PersistTextArtifactDigest(dir, pattern string, digest []byte, text string) 
 
 // ArtifactPathFor returns the path PersistTextArtifact would use for text in
 // dir with pattern, and the SHA-256 digest that names it, without writing
-// anything. The digest covers the source text, before redaction, so the path is
-// a pure function of dir, pattern and text and does not move when the registered
-// secrets change. A caller can size a pointer to the artifact before deciding to
-// create it, instead of writing the file and deleting it again: another result
-// with the same content may already point at that path, and removing it would
-// leave that pointer dangling. The digest lets PersistTextArtifactDigest write
-// the same content without hashing it a second time.
+// anything. Names are content-addressed, so the path is a pure function of dir,
+// pattern and text. A caller can size a pointer to the artifact before deciding
+// to create it, instead of writing the file and deleting it again: another
+// result with the same content may already point at that path, and removing it
+// would leave that pointer dangling. The digest lets PersistTextArtifactDigest
+// write the same content without hashing it a second time.
 func ArtifactPathFor(dir, pattern, text string) (path string, digest []byte) {
 	hasher := sha256.New()
 	_, _ = io.WriteString(hasher, text)
@@ -145,21 +143,8 @@ func PersistTextArtifactWindow(dir, pattern, text string, maxRunes int, label st
 	}
 
 	headBudget, tailBudget := textutil.HeadTailBudgets(maxRunes)
+	notice := textutil.HeadTailNotice(label, total-headBudget-tailBudget, total)
 	headEnd, tailStart := textutil.HeadTailOffsets(text, headBudget, tailBudget)
-	// Never leave an unmatchable fragment of a registered credential at a
-	// truncation boundary: widen each kept window by the longest credential so
-	// a crossing secret stays whole in the head or in the tail.
-	padding := redact.MaxSecretLen()
-	headEnd = min(headEnd+padding, len(text))
-	tailStart = max(tailStart-padding, 0)
-	if tailStart < headEnd {
-		tailStart = headEnd
-	}
-	omitted := total - utf8.RuneCountInString(text[:headEnd]) - utf8.RuneCountInString(text[tailStart:])
-	if omitted < 0 {
-		omitted = 0
-	}
-	notice := textutil.HeadTailNotice(label, omitted, total)
 
 	path, err := persistTextArtifact(
 		dir,
@@ -175,13 +160,13 @@ func PersistTextArtifactWindow(dir, pattern, text string, maxRunes int, label st
 // persistTextArtifact creates one artifact file and writes the parts in order.
 // Writing a bounded window as separate parts keeps the kept content as views
 // into the original string instead of a concatenated copy. A nil digest is
-// computed from the source parts while the content is written; otherwise the
-// caller's digest names the file and the bytes are not hashed again.
+// computed while the content is written; otherwise the caller's digest names
+// the file and the bytes are not hashed again.
 //
-// The final name is content-addressed over the source text. Persisting the same
-// source again reuses the same path instead of minting a new file, so the loop
-// detector can see a repeated result and artifact-heavy turns do not fill the
-// directory with duplicates.
+// The final name is content-addressed. Persisting the same bytes again reuses
+// the same path instead of minting a new file, so the loop detector can see a
+// repeated result and artifact-heavy turns do not fill the directory with
+// duplicates.
 func persistTextArtifact(dir, pattern string, digest []byte, parts ...string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -193,36 +178,16 @@ func persistTextArtifact(dir, pattern string, digest []byte, parts ...string) (s
 	}
 	tmpPath := tmpFile.Name()
 	hasher := sha256.New()
-	// Stream through the redaction writer so configured credentials never reach
-	// disk. Only the longest-registered-secret tail is buffered, never the
-	// payload; SafeCut/SafeStart keep truncation cuts from splitting a secret.
-	// The digest is taken from the source parts, matching ArtifactPathFor, so
-	// the path does not change when redaction changes the stored bytes.
-	out := redact.Writer(tmpFile)
+	writer := io.Writer(tmpFile)
+	if digest == nil {
+		writer = io.MultiWriter(tmpFile, hasher)
+	}
 	for _, part := range parts {
-		if digest == nil {
-			_, _ = io.WriteString(hasher, part)
-		}
-		if _, err = io.WriteString(out, part); err != nil {
+		if _, err = io.WriteString(writer, part); err != nil {
 			_ = tmpFile.Close()
 			_ = os.Remove(tmpPath)
 			return "", err
 		}
-		// Parts are not contiguous source text (the notice separates head and
-		// tail), so flush the carry buffer between them instead of letting a
-		// partial credential from one part join the next.
-		if flusher, ok := out.(interface{ Flush() error }); ok {
-			if err = flusher.Flush(); err != nil {
-				_ = tmpFile.Close()
-				_ = os.Remove(tmpPath)
-				return "", err
-			}
-		}
-	}
-	if err = out.Close(); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return "", err
 	}
 	if err = tmpFile.Close(); err != nil {
 		_ = os.Remove(tmpPath)
