@@ -558,7 +558,12 @@ func parseLLMClusterResponse(content string) (llmClusterResponse, bool) {
 	})
 }
 
-func buildPatternClusterPrompt(ctx context.Context, workspace string, tasks []LearningRecord, existing []LearningRecord) string {
+func buildPatternClusterPrompt(
+	ctx context.Context,
+	workspace string,
+	tasks []LearningRecord,
+	existing []LearningRecord,
+) string {
 	type taskPayload struct {
 		ID                 string `json:"id"`
 		Summary            string `json:"summary"`
