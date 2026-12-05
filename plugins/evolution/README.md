@@ -84,6 +84,10 @@ booleans in `config.json`. Unknown keys are ignored.
 | `min_success_ratio` | `0.7` | Minimum cluster success ratio, between 0 and 1. |
 | `cold_path_trigger` | `after_turn` | `after_turn`, `scheduled`, or `manual`. |
 | `cold_path_times` | empty | Comma-separated `HH:MM` times for `scheduled`. |
+| `review_every_turns` | `10` | After-turn cadence: completed turns required before a cold path. `0` disables the turn threshold. |
+| `review_every_tool_calls` | `10` | After-turn cadence: tool executions required before a cold path. `0` disables the tool threshold. |
+| `min_idle_minutes` | `15` | After-turn cadence: minutes the workspace must stay idle before the cold path starts. |
+| `interval_hours` | `24` | Minimum hours between two after-turn cold paths. `0` disables the interval. |
 | `llm_base_url` | empty | OpenAI-compatible base URL, for example `https://api.openai.com/v1`. |
 | `llm_api_key` | empty | Bearer token. Prefer `llm_api_key_file` so the secret stays out of `config.json`. |
 | `llm_api_key_file` | empty | File inside `PLUGIN_DATA` containing the bearer token. Must be `0600`; relative paths are resolved from `PLUGIN_DATA`. |

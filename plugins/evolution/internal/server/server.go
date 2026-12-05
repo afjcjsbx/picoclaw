@@ -52,12 +52,22 @@ type Options struct {
 	Now     func() time.Time
 }
 
+type coldPathRunner interface {
+	Trigger(workspace string) bool
+	Close() error
+}
+
 type Server struct {
 	mu      sync.Mutex
 	opts    Options
 	cfg     evolution.Config
 	runtime *evolution.Runtime
-	runner  *evolution.ColdPathRunner
+	runner  coldPathRunner
+
+	cadenceOpMu   sync.Mutex
+	cadenceMu     sync.Mutex
+	cadenceStates map[string]*cadenceState
+	cadenceTimers map[string]*time.Timer
 
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -78,12 +88,14 @@ type Server struct {
 func New(opts Options) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Server{
-		opts:       opts,
-		cfg:        opts.Config,
-		ctx:        ctx,
-		cancel:     cancel,
-		events:     make(chan evolution.TurnCaseInput, eventQueueSize),
-		workspaces: make(map[string]struct{}),
+		opts:          opts,
+		cfg:           opts.Config,
+		ctx:           ctx,
+		cancel:        cancel,
+		events:        make(chan evolution.TurnCaseInput, eventQueueSize),
+		workspaces:    make(map[string]struct{}),
+		cadenceStates: make(map[string]*cadenceState),
+		cadenceTimers: make(map[string]*time.Timer),
 	}
 }
 
@@ -175,6 +187,7 @@ func (s *Server) Configure(values map[string]string) error {
 	}
 	s.mu.Unlock()
 
+	s.stopCadenceTimers()
 	if oldRunner != nil {
 		_ = oldRunner.Close()
 	}
@@ -379,8 +392,6 @@ func (s *Server) startWorker() {
 func (s *Server) process(input evolution.TurnCaseInput) {
 	s.mu.Lock()
 	runtime := s.runtime
-	runner := s.runner
-	cfg := s.cfg
 	s.mu.Unlock()
 	if runtime == nil {
 		return
@@ -394,9 +405,7 @@ func (s *Server) process(input evolution.TurnCaseInput) {
 		})
 		return
 	}
-	if runner != nil && cfg.RunsColdPathAfterTurn() {
-		runner.Trigger(input.Workspace)
-	}
+	s.recordCadenceTurn(input.Workspace, len(input.ToolExecutions))
 }
 
 // Close stops the worker and any background cold-path work.
@@ -412,6 +421,7 @@ func (s *Server) Close() {
 		s.runner = nil
 		s.mu.Unlock()
 		s.cancel()
+		s.stopCadenceTimers()
 		if runner != nil {
 			_ = runner.Close()
 		}

@@ -20,6 +20,14 @@ type Config struct {
 	ColdPathTrigger string
 	ColdPathTimes   []string
 
+	// Review cadence for the after_turn trigger. The cold path no longer runs
+	// after every turn: it waits for enough turns or tool calls, then for the
+	// workspace to stay idle, and never more often than IntervalHours.
+	ReviewEveryTurns     int
+	ReviewEveryToolCalls int
+	MinIdleMinutes       int
+	IntervalHours        int
+
 	parseErr error
 }
 
@@ -27,11 +35,15 @@ type Config struct {
 // plugin itself is explicitly enabled, observe-only, and no automatic cold path.
 func DefaultConfig() Config {
 	return Config{
-		Enabled:         true,
-		Mode:            "observe",
-		MinTaskCount:    2,
-		MinSuccessRatio: 0.7,
-		ColdPathTrigger: "after_turn",
+		Enabled:              true,
+		Mode:                 "observe",
+		MinTaskCount:         2,
+		MinSuccessRatio:      0.7,
+		ColdPathTrigger:      "after_turn",
+		ReviewEveryTurns:     10,
+		ReviewEveryToolCalls: 10,
+		MinIdleMinutes:       15,
+		IntervalHours:        24,
 	}
 }
 
@@ -107,6 +119,26 @@ func ParseConfig(values map[string]string) Config {
 	if raw, ok := values["cold_path_times"]; ok {
 		cfg.ColdPathTimes = parseCSV(raw)
 	}
+	parseNonNegativeInt := func(key string, target *int) {
+		raw, ok := values[key]
+		if !ok {
+			return
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			setErr("%s must be a non-negative integer: %q", key, raw)
+			return
+		}
+		*target = parsed
+	}
+	parseNonNegativeInt("review_every_turns", &cfg.ReviewEveryTurns)
+	parseNonNegativeInt("review_every_tool_calls", &cfg.ReviewEveryToolCalls)
+	parseNonNegativeInt("min_idle_minutes", &cfg.MinIdleMinutes)
+	parseNonNegativeInt("interval_hours", &cfg.IntervalHours)
 	return cfg
 }
 
@@ -130,6 +162,16 @@ func (c Config) Validate() error {
 	}
 	if c.MinTaskCount < 0 {
 		return fmt.Errorf("min_task_count must not be negative")
+	}
+	for key, value := range map[string]int{
+		"review_every_turns":      c.ReviewEveryTurns,
+		"review_every_tool_calls": c.ReviewEveryToolCalls,
+		"min_idle_minutes":        c.MinIdleMinutes,
+		"interval_hours":          c.IntervalHours,
+	} {
+		if value < 0 {
+			return fmt.Errorf("%s must not be negative", key)
+		}
 	}
 	if math.IsNaN(c.MinSuccessRatio) || math.IsInf(c.MinSuccessRatio, 0) ||
 		c.MinSuccessRatio < 0 || c.MinSuccessRatio > 1 {

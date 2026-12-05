@@ -172,3 +172,57 @@ func TestConfigValidateRejectsInvalidSchedule(t *testing.T) {
 		t.Fatal("Validate accepted an invalid cold_path_times entry")
 	}
 }
+
+func TestParseConfig_ReviewCadence(t *testing.T) {
+	cfg := evolution.ParseConfig(map[string]string{
+		"review_every_turns":      "12",
+		"review_every_tool_calls": "24",
+		"min_idle_minutes":        "7",
+		"interval_hours":          "48",
+	})
+	if cfg.ReviewEveryTurns != 12 || cfg.ReviewEveryToolCalls != 24 ||
+		cfg.MinIdleMinutes != 7 || cfg.IntervalHours != 48 {
+		t.Fatalf("cadence = %+v", cfg)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestParseConfig_ReviewCadenceDefaults(t *testing.T) {
+	cfg := evolution.ParseConfig(nil)
+	if cfg.ReviewEveryTurns != 10 || cfg.ReviewEveryToolCalls != 10 ||
+		cfg.MinIdleMinutes != 15 || cfg.IntervalHours != 24 {
+		t.Fatalf("cadence defaults = %+v", cfg)
+	}
+}
+
+func TestParseConfig_ReviewCadenceAllowsZero(t *testing.T) {
+	cfg := evolution.ParseConfig(map[string]string{
+		"review_every_turns":      "0",
+		"review_every_tool_calls": "0",
+		"min_idle_minutes":        "0",
+		"interval_hours":          "0",
+	})
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if cfg.ReviewEveryTurns != 0 || cfg.ReviewEveryToolCalls != 0 ||
+		cfg.MinIdleMinutes != 0 || cfg.IntervalHours != 0 {
+		t.Fatalf("cadence = %+v", cfg)
+	}
+}
+
+func TestParseConfig_RejectsNegativeCadence(t *testing.T) {
+	for name, values := range map[string]map[string]string{
+		"turns":    {"review_every_turns": "-1"},
+		"tools":    {"review_every_tool_calls": "-1"},
+		"idle":     {"min_idle_minutes": "-1"},
+		"interval": {"interval_hours": "-1"},
+	} {
+		cfg := evolution.ParseConfig(values)
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("%s: Validate accepted negative cadence %v", name, values)
+		}
+	}
+}
