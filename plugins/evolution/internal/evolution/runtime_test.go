@@ -86,11 +86,11 @@ func TestRuntime_FinalizeTurnWritesRecordWithOverride(t *testing.T) {
 
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: evolution.Config{
-			Enabled:  true,
-			Mode:     "observe",
-			StateDir: override,
+			Enabled: true,
+			Mode:    "observe",
 		},
-		Now: func() time.Time { return now },
+		Now:                  func() time.Time { return now },
+		StateDirForWorkspace: func(string) string { return override },
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -273,11 +273,11 @@ func TestRuntime_FinalizeTurnSharedStateKeepsSkillProfilesScoped(t *testing.T) {
 
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: evolution.Config{
-			Enabled:  true,
-			Mode:     "observe",
-			StateDir: sharedState,
+			Enabled: true,
+			Mode:    "observe",
 		},
-		Now: func() time.Time { return now.Add(time.Minute) },
+		Now:                  func() time.Time { return now.Add(time.Minute) },
+		StateDirForWorkspace: func(string) string { return sharedState },
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)

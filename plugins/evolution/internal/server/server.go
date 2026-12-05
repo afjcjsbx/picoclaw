@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -109,7 +108,6 @@ func (s *Server) Configure(values map[string]string) error {
 		s.mu.Unlock()
 		return err
 	}
-	s.resolveLLMAPIKey(&llmCfg)
 
 	llm := evolution.LLM(nil)
 	if cfg.Enabled && llmCfg.Enabled() {
@@ -122,13 +120,6 @@ func (s *Server) Configure(values map[string]string) error {
 	}
 
 	stateDir := s.stateDirForWorkspace
-	if cfg.StateDir != "" {
-		override := cfg.StateDir
-		if !filepath.IsAbs(override) {
-			override = filepath.Join(s.opts.DataDir, override)
-		}
-		stateDir = func(string) string { return override }
-	}
 	var patternClusterer evolution.PatternClusterer = evolution.NewHeuristicPatternClusterer(
 		cfg.EffectiveMinTaskCount(),
 		s.opts.Now,
@@ -186,28 +177,6 @@ func (s *Server) Configure(values map[string]string) error {
 func (s *Server) stateDirForWorkspace(workspace string) string {
 	sum := sha1.Sum([]byte(workspace))
 	return filepath.Join(s.opts.DataDir, "state", hex.EncodeToString(sum[:8]))
-}
-
-func (s *Server) resolveLLMAPIKey(cfg *evolution.LLMConfig) {
-	if cfg == nil || cfg.APIKey != "" || cfg.APIKeyFile == "" {
-		return
-	}
-	path := cfg.APIKeyFile
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(s.opts.DataDir, path)
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		logger.WarnCF("evolution", "LLM API key file could not be read", map[string]any{"error": err.Error()})
-		return
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, 8<<10))
-	if err != nil {
-		logger.WarnCF("evolution", "LLM API key file could not be read", map[string]any{"error": err.Error()})
-		return
-	}
-	cfg.APIKey = strings.TrimSpace(string(data))
 }
 
 // Run reads JSON-RPC lines until the input closes.

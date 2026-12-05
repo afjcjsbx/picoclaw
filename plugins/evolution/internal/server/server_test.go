@@ -144,58 +144,6 @@ func TestServer_IgnoresHeartbeatAndNonTurnEnd(t *testing.T) {
 	<-done
 }
 
-func TestServer_StateDirOverride(t *testing.T) {
-	dataDir := t.TempDir()
-	srv := New(Options{DataDir: dataDir, Config: evolution.DefaultConfig()})
-	inR, inW := io.Pipe()
-	done := make(chan error, 1)
-	go func() { done <- srv.Run(inR, io.Discard) }()
-
-	writeLine(
-		t,
-		inW,
-		`{"jsonrpc":"2.0","id":1,"method":"hook.hello","params":{"config":{"enabled":"true","mode":"observe","state_dir":"custom-state"}}}`,
-	)
-	writeLine(
-		t,
-		inW,
-		`{"jsonrpc":"2.0","method":"hook.runtime_event","params":`+completedTurnEvent(
-			"turn-1",
-			"/tmp/workspace-a",
-			"hello",
-			"world",
-		)+`}`,
-	)
-
-	recordPath := filepath.Join(dataDir, "custom-state", "task-records.jsonl")
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(recordPath); err == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if _, err := os.Stat(recordPath); err != nil {
-		t.Fatalf("expected state at %s: %v", recordPath, err)
-	}
-
-	_ = inW.Close()
-	<-done
-}
-
-func TestServer_ResolveLLMAPIKeyFile(t *testing.T) {
-	dataDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dataDir, "key.txt"), []byte("  secret-key\n"), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	srv := New(Options{DataDir: dataDir, Config: evolution.DefaultConfig()})
-	cfg := evolution.LLMConfig{APIKeyFile: "key.txt"}
-	srv.resolveLLMAPIKey(&cfg)
-	if cfg.APIKey != "secret-key" {
-		t.Fatalf("APIKey = %q, want secret-key", cfg.APIKey)
-	}
-}
-
 func TestParseColdPathTimes(t *testing.T) {
 	schedule := parseColdPathTimes([]string{"09:30", "bad", "25:00", "09:30", "07:05"})
 	if len(schedule) != 2 {

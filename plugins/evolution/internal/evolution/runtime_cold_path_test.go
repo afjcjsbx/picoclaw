@@ -593,10 +593,11 @@ func TestRuntime_RunColdPathOnce_DraftEvidenceDoesNotCrossWorkspaceWithDuplicate
 
 	generator := &evidenceCaptureDraftGenerator{}
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
-		Config:         evolution.Config{Enabled: true, Mode: "draft", StateDir: sharedState},
-		Store:          store,
-		SkillsRecaller: evolution.NewSkillsRecaller(workspaceA),
-		DraftGenerator: generator,
+		Config:               evolution.Config{Enabled: true, Mode: "draft"},
+		Store:                store,
+		SkillsRecaller:       evolution.NewSkillsRecaller(workspaceA),
+		DraftGenerator:       generator,
+		StateDirForWorkspace: func(string) string { return sharedState },
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)

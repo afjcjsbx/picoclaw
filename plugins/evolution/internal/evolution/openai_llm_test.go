@@ -80,6 +80,13 @@ func TestNewOpenAICompatibleLLM_Validation(t *testing.T) {
 	if _, err := evolution.NewOpenAICompatibleLLM(evolution.LLMConfig{BaseURL: "https://example.com"}); err == nil {
 		t.Fatal("expected missing model error")
 	}
+	if _, err := evolution.NewOpenAICompatibleLLM(evolution.LLMConfig{
+		BaseURL: "https://example.com",
+		Model:   "model-x",
+		APIKey:  "bad\r\nheader",
+	}); err == nil || !strings.Contains(err.Error(), "invalid header characters") {
+		t.Fatalf("invalid API key error = %v", err)
+	}
 }
 
 type openAIChatRequestForTest struct {

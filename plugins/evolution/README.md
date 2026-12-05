@@ -76,10 +76,8 @@ booleans in `config.json`. Unknown keys are ignored.
 | `min_success_ratio` | `0.7` | Minimum cluster success ratio, between 0 and 1. |
 | `cold_path_trigger` | `after_turn` | `after_turn`, `scheduled`, or `manual`. |
 | `cold_path_times` | empty | Comma-separated `HH:MM` times for `scheduled`. |
-| `state_dir` | plugin data | Optional state directory override. Relative paths resolve under `PLUGIN_DATA`. When set, all workspaces share it; leave empty for per-workspace state. |
 | `llm_base_url` | empty | OpenAI-compatible base URL, for example `https://api.openai.com/v1`. |
 | `llm_api_key` | empty | Bearer token. Leave empty for local servers that do not check it. |
-| `llm_api_key_file` | empty | Read the bearer token from a file instead of config. Relative paths resolve under `PLUGIN_DATA`. |
 | `llm_model` | empty | Model used for clustering and drafts. |
 | `llm_timeout_seconds` | `45` | HTTP timeout for cold-path LLM requests. |
 

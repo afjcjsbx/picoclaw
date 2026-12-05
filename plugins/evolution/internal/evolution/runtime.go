@@ -664,7 +664,7 @@ func coldPathEvidenceRejectReason(record LearningRecord) string {
 }
 
 func (rt *Runtime) pathsForWorkspace(workspace string) Paths {
-	override := rt.cfg.StateDir
+	override := ""
 	if rt.stateDirForWorkspace != nil {
 		override = rt.stateDirForWorkspace(workspace)
 	}

@@ -12,7 +12,6 @@ import (
 type Config struct {
 	Enabled         bool
 	Mode            string
-	StateDir        string
 	MinTaskCount    int
 	MinSuccessRatio float64
 	ColdPathTrigger string
@@ -46,9 +45,6 @@ func ParseConfig(values map[string]string) Config {
 	}
 	if raw, ok := values["mode"]; ok {
 		cfg.Mode = strings.TrimSpace(raw)
-	}
-	if raw, ok := values["state_dir"]; ok {
-		cfg.StateDir = strings.TrimSpace(raw)
 	}
 	if raw, ok := values["min_task_count"]; ok {
 		if parsed, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && parsed > 0 {
@@ -173,11 +169,10 @@ func (c Config) AutoAppliesDrafts() bool {
 // clustering, success judging, and draft generation. When it is incomplete the
 // runtime falls back to the heuristic implementations.
 type LLMConfig struct {
-	BaseURL    string
-	APIKey     string
-	APIKeyFile string
-	Model      string
-	Timeout    int // seconds; zero uses the client default
+	BaseURL string
+	APIKey  string
+	Model   string
+	Timeout int // seconds; zero uses the client default
 }
 
 func ParseLLMConfig(values map[string]string) LLMConfig {
@@ -187,7 +182,6 @@ func ParseLLMConfig(values map[string]string) LLMConfig {
 	}
 	cfg.BaseURL = strings.TrimSpace(values["llm_base_url"])
 	cfg.APIKey = strings.TrimSpace(values["llm_api_key"])
-	cfg.APIKeyFile = strings.TrimSpace(values["llm_api_key_file"])
 	cfg.Model = strings.TrimSpace(values["llm_model"])
 	if raw, ok := values["llm_timeout_seconds"]; ok {
 		if parsed, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && parsed > 0 {

@@ -50,7 +50,7 @@ When `enabled` is false inside the plugin, `mode` is treated as disabled.
 State is stored under the plugin data directory (`PLUGIN_DATA/state/<workspace
 hash>`), not inside the agent workspace. This keeps learning records, patterns,
 drafts, and skill profiles out of the writable prompt-injection surface. The
-plugin accepts `state_dir` as an explicit override.
+location is not configurable.
 
 ## Resource Profile
 

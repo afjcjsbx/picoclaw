@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 const (
@@ -39,13 +41,17 @@ func NewOpenAICompatibleLLM(cfg LLMConfig) (*OpenAICompatibleLLM, error) {
 	if model == "" {
 		return nil, fmt.Errorf("llm_model is required")
 	}
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if len(apiKey) > 8<<10 || (apiKey != "" && !httpguts.ValidHeaderFieldValue("Bearer "+apiKey)) {
+		return nil, fmt.Errorf("llm_api_key contains invalid header characters")
+	}
 	timeout := defaultLLMTimeout
 	if cfg.Timeout > 0 {
 		timeout = time.Duration(cfg.Timeout) * time.Second
 	}
 	return &OpenAICompatibleLLM{
 		baseURL: baseURL,
-		apiKey:  strings.TrimSpace(cfg.APIKey),
+		apiKey:  apiKey,
 		model:   model,
 		client: &http.Client{
 			Timeout: timeout,
