@@ -2,17 +2,30 @@ package oauthprovider
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
-
-	"github.com/openai/openai-go/v3"
-	openaiopt "github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/responses"
 
 	orc "github.com/sipeed/picoclaw/pkg/providers/openai_responses_common"
 )
+
+// decodeCodexParams serializes params and decodes them into a generic map so
+// tests can assert the wire format without depending on internal item types.
+func decodeCodexParams(t *testing.T, params orc.Request) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(params)
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal params: %v", err)
+	}
+	return out
+}
 
 func TestBuildCodexParams_BasicMessage(t *testing.T) {
 	messages := []Message{
@@ -25,13 +38,10 @@ func TestBuildCodexParams_BasicMessage(t *testing.T) {
 	if params.Model != "gpt-4o" {
 		t.Errorf("Model = %q, want %q", params.Model, "gpt-4o")
 	}
-	if !params.Instructions.Valid() {
-		t.Fatal("Instructions should be set")
+	if params.Instructions != defaultCodexInstructions {
+		t.Errorf("Instructions = %q, want %q", params.Instructions, defaultCodexInstructions)
 	}
-	if params.Instructions.Or("") != defaultCodexInstructions {
-		t.Errorf("Instructions = %q, want %q", params.Instructions.Or(""), defaultCodexInstructions)
-	}
-	if params.MaxOutputTokens.Valid() {
+	if params.MaxOutputTokens != nil {
 		t.Fatalf("MaxOutputTokens should not be set for Codex backend")
 	}
 }
@@ -42,11 +52,8 @@ func TestBuildCodexParams_SystemAsInstructions(t *testing.T) {
 		{Role: "user", Content: "Hi"},
 	}
 	params := buildCodexParams(messages, nil, "gpt-4o", map[string]any{}, true)
-	if !params.Instructions.Valid() {
-		t.Fatal("Instructions should be set")
-	}
-	if params.Instructions.Or("") != "You are helpful" {
-		t.Errorf("Instructions = %q, want %q", params.Instructions.Or(""), "You are helpful")
+	if params.Instructions != "You are helpful" {
+		t.Errorf("Instructions = %q, want %q", params.Instructions, "You are helpful")
 	}
 }
 
@@ -62,11 +69,8 @@ func TestBuildCodexParams_ToolCallConversation(t *testing.T) {
 		{Role: "tool", Content: `{"temp": 72}`, ToolCallID: "call_1"},
 	}
 	params := buildCodexParams(messages, nil, "gpt-4o", map[string]any{}, false)
-	if params.Input.OfInputItemList == nil {
-		t.Fatal("Input.OfInputItemList should not be nil")
-	}
-	if len(params.Input.OfInputItemList) != 3 {
-		t.Errorf("len(Input items) = %d, want 3", len(params.Input.OfInputItemList))
+	if len(params.Input) != 3 {
+		t.Errorf("len(Input items) = %d, want 3", len(params.Input))
 	}
 }
 
@@ -90,22 +94,21 @@ func TestBuildCodexParams_ToolCallFunctionFallback(t *testing.T) {
 	}
 
 	params := buildCodexParams(messages, nil, "gpt-4o", map[string]any{}, false)
-	if params.Input.OfInputItemList == nil {
-		t.Fatal("Input.OfInputItemList should not be nil")
-	}
-	if len(params.Input.OfInputItemList) != 3 {
-		t.Fatalf("len(Input items) = %d, want 3", len(params.Input.OfInputItemList))
+	if len(params.Input) != 3 {
+		t.Fatalf("len(Input items) = %d, want 3", len(params.Input))
 	}
 
-	fc := params.Input.OfInputItemList[1].OfFunctionCall
-	if fc == nil {
-		t.Fatal("assistant tool call should be converted to function_call input item")
+	decoded := decodeCodexParams(t, params)
+	items := decoded["input"].([]any)
+	fc := items[1].(map[string]any)
+	if fc["type"] != "function_call" {
+		t.Fatalf("assistant tool call should be converted to function_call input item, got %v", fc["type"])
 	}
-	if fc.Name != "read_file" {
-		t.Errorf("Function call name = %q, want %q", fc.Name, "read_file")
+	if fc["name"] != "read_file" {
+		t.Errorf("Function call name = %v, want %q", fc["name"], "read_file")
 	}
-	if fc.Arguments != `{"path":"README.md"}` {
-		t.Errorf("Function call arguments = %q, want %q", fc.Arguments, `{"path":"README.md"}`)
+	if fc["arguments"] != `{"path":"README.md"}` {
+		t.Errorf("Function call arguments = %v, want %q", fc["arguments"], `{"path":"README.md"}`)
 	}
 }
 
@@ -129,17 +132,20 @@ func TestBuildCodexParams_WithTools(t *testing.T) {
 	if len(params.Tools) != 1 {
 		t.Fatalf("len(Tools) = %d, want 1", len(params.Tools))
 	}
-	if params.Tools[0].OfFunction == nil {
+	decoded := decodeCodexParams(t, params)
+	tool := decoded["tools"].([]any)[0].(map[string]any)
+	if tool["type"] != "function" {
 		t.Fatal("Tool should be a function tool")
 	}
-	if params.Tools[0].OfFunction.Name != "get_weather" {
-		t.Errorf("Tool name = %q, want %q", params.Tools[0].OfFunction.Name, "get_weather")
+	if tool["name"] != "get_weather" {
+		t.Errorf("Tool name = %v, want %q", tool["name"], "get_weather")
 	}
 }
 
 func TestBuildCodexParams_StoreIsFalse(t *testing.T) {
 	params := buildCodexParams([]Message{{Role: "user", Content: "Hi"}}, nil, "gpt-4o", map[string]any{}, false)
-	if !params.Store.Valid() || params.Store.Or(true) != false {
+	decoded := decodeCodexParams(t, params)
+	if store, ok := decoded["store"]; !ok || store != false {
 		t.Error("Store should be explicitly set to false")
 	}
 }
@@ -176,8 +182,12 @@ func TestBuildCodexParams_ThinkingLevel(t *testing.T) {
 				map[string]any{"thinking_level": tt.level},
 				false,
 			)
-			if got := string(params.Reasoning.Effort); got != tt.wantEffort {
-				t.Fatalf("reasoning effort = %q, want %q", got, tt.wantEffort)
+			gotEffort := ""
+			if params.Reasoning != nil {
+				gotEffort = params.Reasoning.Effort
+			}
+			if gotEffort != tt.wantEffort {
+				t.Fatalf("reasoning effort = %q, want %q", gotEffort, tt.wantEffort)
 			}
 		})
 	}
@@ -188,15 +198,10 @@ func TestBuildCodexParams_DefaultWebSearchEnabled(t *testing.T) {
 	if len(params.Tools) != 1 {
 		t.Fatalf("len(Tools) = %d, want 1", len(params.Tools))
 	}
-	if params.Tools[0].OfWebSearch == nil {
-		t.Fatal("Tool should include built-in web_search")
-	}
-	if params.Tools[0].OfWebSearch.Type != responses.WebSearchToolTypeWebSearch {
-		t.Errorf(
-			"Web search tool type = %q, want %q",
-			params.Tools[0].OfWebSearch.Type,
-			responses.WebSearchToolTypeWebSearch,
-		)
+	decoded := decodeCodexParams(t, params)
+	tool := decoded["tools"].([]any)[0].(map[string]any)
+	if tool["type"] != "web_search" {
+		t.Errorf("Web search tool type = %v, want %q", tool["type"], "web_search")
 	}
 }
 
@@ -228,11 +233,15 @@ func TestBuildCodexParams_WebSearchFunctionReplacedWithBuiltin(t *testing.T) {
 	if len(params.Tools) != 2 {
 		t.Fatalf("len(Tools) = %d, want 2", len(params.Tools))
 	}
-	if params.Tools[0].OfFunction == nil || params.Tools[0].OfFunction.Name != "read_file" {
-		t.Fatalf("first tool should be function read_file, got %#v", params.Tools[0])
+	decoded := decodeCodexParams(t, params)
+	decodedTools := decoded["tools"].([]any)
+	first := decodedTools[0].(map[string]any)
+	if first["type"] != "function" || first["name"] != "read_file" {
+		t.Fatalf("first tool should be function read_file, got %#v", first)
 	}
-	if params.Tools[1].OfWebSearch == nil {
-		t.Fatalf("second tool should be built-in web_search, got %#v", params.Tools[1])
+	second := decodedTools[1].(map[string]any)
+	if second["type"] != "web_search" {
+		t.Fatalf("second tool should be built-in web_search, got %#v", second)
 	}
 }
 
@@ -261,7 +270,7 @@ func TestParseCodexResponse_TextOutput(t *testing.T) {
 		}
 	}`
 
-	var resp responses.Response
+	var resp orc.Response
 	if err := json.Unmarshal([]byte(respJSON), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
@@ -302,7 +311,7 @@ func TestParseCodexResponse_FunctionCall(t *testing.T) {
 		}
 	}`
 
-	var resp responses.Response
+	var resp orc.Response
 	if err := json.Unmarshal([]byte(respJSON), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
@@ -338,6 +347,14 @@ func TestCodexProvider_ChatRoundTrip(t *testing.T) {
 		}
 		if r.Header.Get("Chatgpt-Account-Id") != "acc-123" {
 			http.Error(w, "missing account id", http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get("Originator") != "codex_cli_rs" {
+			http.Error(w, "missing originator", http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get("Openai-Beta") != "responses=experimental" {
+			http.Error(w, "missing OpenAI-Beta", http.StatusBadRequest)
 			return
 		}
 
@@ -393,7 +410,7 @@ func TestCodexProvider_ChatRoundTrip(t *testing.T) {
 	defer server.Close()
 
 	provider := NewCodexProvider("test-token", "acc-123")
-	provider.client = createOpenAITestClient(server.URL, "test-token", "acc-123")
+	provider.baseURL = server.URL
 
 	messages := []Message{{Role: "user", Content: "Hello"}}
 	// Pass native_search so Codex injects built-in web search (mirrors agent loop when prefer_native is true).
@@ -462,7 +479,7 @@ func TestCodexProvider_ChatRoundTrip_ThinkingLevel(t *testing.T) {
 	defer server.Close()
 
 	provider := NewCodexProvider("test-token", "acc-123")
-	provider.client = createOpenAITestClient(server.URL, "test-token", "acc-123")
+	provider.baseURL = server.URL
 
 	_, err := provider.Chat(
 		t.Context(),
@@ -507,7 +524,7 @@ func TestCodexProvider_ChatRoundTrip_OutputTextDeltaFallback(t *testing.T) {
 	defer server.Close()
 
 	provider := NewCodexProvider("test-token", "acc-123")
-	provider.client = createOpenAITestClient(server.URL, "test-token", "acc-123")
+	provider.baseURL = server.URL
 
 	resp, err := provider.Chat(
 		t.Context(),
@@ -560,7 +577,7 @@ func TestCodexProvider_ChatRoundTrip_OutputItemDoneFallback(t *testing.T) {
 	defer server.Close()
 
 	provider := NewCodexProvider("test-token", "acc-123")
-	provider.client = createOpenAITestClient(server.URL, "test-token", "acc-123")
+	provider.baseURL = server.URL
 
 	resp, err := provider.Chat(
 		t.Context(),
@@ -648,7 +665,7 @@ func TestCodexProvider_ChatRoundTrip_WebSearchDisabled(t *testing.T) {
 
 	provider := NewCodexProvider("test-token", "acc-123")
 	provider.enableWebSearch = false
-	provider.client = createOpenAITestClient(server.URL, "test-token", "acc-123")
+	provider.baseURL = server.URL
 
 	messages := []Message{{Role: "user", Content: "Hello"}}
 	resp, err := provider.Chat(t.Context(), messages, nil, "gpt-4o", map[string]any{})
@@ -729,7 +746,7 @@ func TestCodexProvider_ChatRoundTrip_TokenSourceFallbackAccountID(t *testing.T) 
 	defer server.Close()
 
 	provider := NewCodexProvider("stale-token", "acc-123")
-	provider.client = createOpenAITestClient(server.URL, "stale-token", "")
+	provider.baseURL = server.URL
 	provider.tokenSource = func() (string, string, error) {
 		return "refreshed-token", "", nil
 	}
@@ -764,7 +781,7 @@ func TestCodexProvider_ChatRoundTrip_ModelFallbackFromUnsupported(t *testing.T) 
 			http.Error(w, "stream must be true", http.StatusBadRequest)
 			return
 		}
-		if reqBody["instructions"] != codexDefaultInstructions {
+		if reqBody["instructions"] != defaultCodexInstructions {
 			http.Error(w, "missing default instructions", http.StatusBadRequest)
 			return
 		}
@@ -797,7 +814,7 @@ func TestCodexProvider_ChatRoundTrip_ModelFallbackFromUnsupported(t *testing.T) 
 	defer server.Close()
 
 	provider := NewCodexProvider("test-token", "acc-123")
-	provider.client = createOpenAITestClient(server.URL, "test-token", "acc-123")
+	provider.baseURL = server.URL
 
 	messages := []Message{{Role: "user", Content: "Hello"}}
 	resp, err := provider.Chat(t.Context(), messages, nil, "gpt-5.3-codex", nil)
@@ -851,17 +868,48 @@ func TestResolveCodexModel(t *testing.T) {
 	}
 }
 
-func createOpenAITestClient(baseURL, token, accountID string) *openai.Client {
-	opts := []openaiopt.RequestOption{
-		openaiopt.WithBaseURL(baseURL),
-		openaiopt.WithAPIKey(token),
-		openaiopt.WithUnsafeAllowHTTP(),
+func TestCodexProvider_ChatHTTPErrorCarriesAPIFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Request-ID", "req_123")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprint(w, `{"error":{"message":"bad input","type":"invalid_request_error",`+
+			`"code":"bad_code","param":"model"}}`)
+	}))
+	defer server.Close()
+
+	provider := NewCodexProvider("test-token", "acc-123")
+	provider.baseURL = server.URL
+
+	_, err := provider.Chat(t.Context(), []Message{{Role: "user", Content: "Hello"}}, nil, "gpt-4o", nil)
+	if err == nil {
+		t.Fatal("Chat() error = nil, want API error")
 	}
-	if accountID != "" {
-		opts = append(opts, openaiopt.WithHeader("Chatgpt-Account-Id", accountID))
+	var apiErr *CodexAPIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error = %T, want *CodexAPIError", err)
 	}
-	c := openai.NewClient(opts...)
-	return &c
+	if apiErr.StatusCode != http.StatusBadRequest || apiErr.Message != "bad input" ||
+		apiErr.Type != "invalid_request_error" || apiErr.Code != "bad_code" ||
+		apiErr.Param != "model" || apiErr.RequestID != "req_123" {
+		t.Fatalf("api error = %#v", apiErr)
+	}
+}
+
+func TestCodexProvider_ChatStreamErrorEvent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"error\",\"message\":\"stream boom\"}\n\n")
+	}))
+	defer server.Close()
+
+	provider := NewCodexProvider("test-token", "acc-123")
+	provider.baseURL = server.URL
+
+	_, err := provider.Chat(t.Context(), []Message{{Role: "user", Content: "Hello"}}, nil, "gpt-4o", nil)
+	if err == nil || !strings.Contains(err.Error(), "stream boom") {
+		t.Fatalf("err = %v, want it to contain the stream error message", err)
+	}
 }
 
 func writeCompletedSSE(w http.ResponseWriter, response map[string]any) {

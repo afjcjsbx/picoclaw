@@ -20,16 +20,12 @@ func DefaultConfig() *Config {
 		Version: CurrentVersion,
 		// Isolation is opt-in so existing installations keep their current behavior
 		// until the user explicitly enables subprocess sandboxing.
-		Isolation: IsolationConfig{
-			Enabled: false,
-		},
+		Isolation: IsolationConfig{},
 		Agents: AgentsConfig{
 			Defaults: AgentDefaults{
 				Workspace:                 workspacePath,
 				RestrictToWorkspace:       true,
-				Provider:                  "",
 				MaxTokens:                 32768,
-				Temperature:               nil, // nil means use provider default
 				MaxToolIterations:         50,
 				MaxToolBudgetWarningRatio: DefaultMaxToolBudgetWarningRatio,
 				RunBudgetWarningThreshold: DefaultRunBudgetWarningThreshold,
@@ -38,16 +34,20 @@ func DefaultConfig() *Config {
 				SteeringMode:              "one-at-a-time",
 				MaxParallelTurns:          5,
 				MaxParallelToolCalls:      4,
+				MaxBootstrapChars:         DefaultMaxBootstrapChars,
+				MaxBootstrapTotalChars:    DefaultMaxBootstrapTotalChars,
 				ToolFeedback: ToolFeedbackConfig{
-					Enabled:          false,
-					MaxArgsLength:    300,
-					SeparateMessages: false,
+					MaxArgsLength: 300,
 				},
 				LoopDetection: LoopDetectionConfig{
-					Enabled:           false,
-					RepeatThreshold:   DefaultLoopDetectionRepeatThreshold,
-					CriticalThreshold: DefaultLoopDetectionCriticalThreshold,
-					WindowSize:        DefaultLoopDetectionWindowSize,
+					Enabled:                  true,
+					RepeatThreshold:          DefaultLoopDetectionRepeatThreshold,
+					CriticalThreshold:        DefaultLoopDetectionCriticalThreshold,
+					WindowSize:               DefaultLoopDetectionWindowSize,
+					FailureRepeatThreshold:   DefaultLoopDetectionFailureRepeatThreshold,
+					FailureCriticalThreshold: DefaultLoopDetectionFailureCriticalThreshold,
+					MaxWebSearches:           DefaultLoopDetectionMaxWebSearches,
+					MaxSubagents:             DefaultLoopDetectionMaxSubagents,
 				},
 				Memory: MemoryConfig{
 					Enabled:               true,
@@ -57,7 +57,6 @@ func DefaultConfig() *Config {
 					RecentDailyNotesCount: DefaultRecentDailyNotesCount,
 					DailyNotesCharLimit:   DefaultDailyNotesCharLimit,
 				},
-				SplitOnMarker:           false,
 				MaxLLMRetries:           2,
 				LLMRetryBackoffSecs:     2,
 				LLMRetryOnEmptyContent:  true,
@@ -336,11 +335,10 @@ func DefaultConfig() *Config {
 			Logging: defaultEventLoggingConfig(),
 		},
 		Tools: ToolsConfig{
-			FilterSensitiveData:  true,
-			FilterMinLength:      8,
-			MaxInlineResultChars: DefaultMaxInlineResultChars,
-			ArtifactMaxFiles:     DefaultArtifactMaxFiles,
-			ArtifactMaxAgeHours:  DefaultArtifactMaxAgeHours,
+			FilterSensitiveData: true,
+			FilterMinLength:     8,
+			ArtifactMaxFiles:    DefaultArtifactMaxFiles,
+			ArtifactMaxAgeHours: DefaultArtifactMaxAgeHours,
 			MediaCleanup: MediaCleanupConfig{
 				ToolConfig: ToolConfig{
 					Enabled: true,
@@ -352,26 +350,22 @@ func DefaultConfig() *Config {
 				ToolConfig: ToolConfig{
 					Enabled: true,
 				},
-				Provider:        "auto",
-				PreferNative:    true,
-				Proxy:           "",
-				FetchLimitBytes: 10 * 1024 * 1024, // 10MB by default
-				Format:          "plaintext",
+				Provider:         "auto",
+				MultiConcurrency: 3,
+				PreferNative:     true,
+				FetchLimitBytes:  10 * 1024 * 1024, // 10MB by default
+				Format:           "plaintext",
 				Brave: BraveConfig{
-					Enabled:    false,
 					MaxResults: 5,
 				},
 				Tavily: TavilyConfig{
-					Enabled:    false,
 					MaxResults: 5,
 				},
 				Kagi: KagiConfig{
-					Enabled:    false,
 					BaseURL:    "https://kagi.com/api/v1/search",
 					MaxResults: 5,
 				},
 				Keenable: KeenableConfig{
-					Enabled:    false,
 					BaseURL:    "https://api.keenable.ai",
 					MaxResults: 5,
 				},
@@ -380,31 +374,24 @@ func DefaultConfig() *Config {
 					MaxResults: 5,
 				},
 				DuckDuckGo: DuckDuckGoConfig{
-					Enabled:    false,
 					MaxResults: 5,
 				},
 				Gemini: GeminiSearchConfig{
-					Enabled:    false,
 					Model:      "gemini-2.5-flash",
 					MaxResults: 5,
 				},
 				Perplexity: PerplexityConfig{
-					Enabled:    false,
 					MaxResults: 5,
 				},
 				SearXNG: SearXNGConfig{
-					Enabled:    false,
-					BaseURL:    "",
 					MaxResults: 5,
 				},
 				GLMSearch: GLMSearchConfig{
-					Enabled:      false,
 					BaseURL:      "https://open.bigmodel.cn/api/paas/v4/web_search",
 					SearchEngine: "search_std",
 					MaxResults:   5,
 				},
 				BaiduSearch: BaiduSearchConfig{
-					Enabled:    false,
 					BaseURL:    "https://qianfan.baidubce.com/v2/ai_search/web_search",
 					MaxResults: 10,
 				},
@@ -420,10 +407,12 @@ func DefaultConfig() *Config {
 				ToolConfig: ToolConfig{
 					Enabled: true,
 				},
-				EnableDenyPatterns: true,
-				AllowRemote:        false,
-				TimeoutSeconds:     60,
-				MaxOutputChars:     DefaultExecMaxOutputChars,
+				EnableDenyPatterns:     true,
+				RiskThreshold:          "medium",
+				UnknownCommandPolicy:   ExecUnknownCommandAsk,
+				TimeoutSeconds:         DefaultExecTimeoutSeconds,
+				MaxOutputChars:         DefaultExecMaxOutputChars,
+				ApprovalTimeoutSeconds: DefaultExecApprovalTimeoutSeconds,
 			},
 			Skills: SkillsToolsConfig{
 				ToolConfig: ToolConfig{
@@ -444,27 +433,17 @@ func DefaultConfig() *Config {
 					},
 				},
 				MaxConcurrentSearches: 2,
-				SearchCache: SearchCacheConfig{
-					MaxSize:    50,
-					TTLSeconds: 300,
-				},
 			},
 			SendFile: ToolConfig{
 				Enabled: true,
 			},
-			SendTTS: ToolConfig{
-				Enabled: false,
-			},
+			SendTTS: ToolConfig{},
 			MCP: MCPConfig{
-				ToolConfig: ToolConfig{
-					Enabled: false,
-				},
+				ToolConfig: ToolConfig{},
 				Discovery: ToolDiscoveryConfig{
-					Enabled:          false,
 					TTL:              5,
 					MaxSearchResults: 5,
 					UseBM25:          true,
-					UseRegex:         false,
 				},
 				MaxInlineTextChars: DefaultMCPMaxInlineTextChars,
 				Servers:            map[string]MCPServerConfig{},
@@ -478,9 +457,7 @@ func DefaultConfig() *Config {
 			FindSkills: ToolConfig{
 				Enabled: true,
 			},
-			I2C: ToolConfig{
-				Enabled: false, // Hardware tool - Linux only
-			},
+			I2C: ToolConfig{},
 			InstallSkill: ToolConfig{
 				Enabled: true,
 			},
@@ -490,36 +467,35 @@ func DefaultConfig() *Config {
 			LoadImage: ToolConfig{
 				Enabled: true,
 			},
+			LoadVideo: LoadVideoToolConfig{
+				ToolConfig:     ToolConfig{}, // needs a video-capable model
+				TimeoutSeconds: DefaultLoadVideoTimeoutSeconds,
+				Temperature: func() *float64 {
+					v := DefaultLoadVideoTemperature
+					return &v
+				}(),
+			},
 			Message: MessageToolsConfig{
 				ToolConfig: ToolConfig{
 					Enabled: true,
 				},
-				MediaEnabled: false,
 			},
-			Reaction: ToolConfig{
-				Enabled: false,
-			},
+			Reaction: ToolConfig{},
 			ReadFile: ReadFileToolConfig{
 				Enabled:         true,
-				Mode:            ReadFileModeBytes,
+				Mode:            ReadFileModeAuto,
 				MaxReadFileSize: 64 * 1024, // 64KB
 				MaxLines:        DefaultReadFileMaxLines,
 				MaxLineLength:   DefaultReadFileMaxLineLength,
 			},
-			Serial: ToolConfig{
-				Enabled: false, // Hardware tool - requires host serial ports
-			},
+			Serial:      ToolConfig{},
 			SearchFiles: ToolConfig{Enabled: true},
 			Spawn: ToolConfig{
 				Enabled: true,
 			},
-			Todo: ToolConfig{Enabled: false},
-			SpawnStatus: ToolConfig{
-				Enabled: false,
-			},
-			SPI: ToolConfig{
-				Enabled: false, // Hardware tool - Linux only
-			},
+			Todo:        ToolConfig{},
+			SpawnStatus: ToolConfig{},
+			SPI:         ToolConfig{},
 			Subagent: ToolConfig{
 				Enabled: true,
 			},
@@ -535,15 +511,9 @@ func DefaultConfig() *Config {
 			Interval: 30,
 		},
 		Devices: DevicesConfig{
-			Enabled:    false,
 			MonitorUSB: true,
 		},
-		Voice: VoiceConfig{
-			ModelName:         "",
-			TTSModelName:      "",
-			EchoTranscription: false,
-			ElevenLabsAPIKey:  "",
-		},
+		Voice: VoiceConfig{},
 		BuildInfo: BuildInfo{
 			Version:   Version,
 			GitCommit: GitCommit,
@@ -631,6 +601,21 @@ func defaultChannels() ChannelsConfig {
 				"read_timeout":    60,
 				"max_connections": 100,
 				"streaming":       map[string]any{"enabled": true},
+			},
+		},
+		"a2a": map[string]any{
+			"settings": map[string]any{
+				"host":                  "127.0.0.1",
+				"port":                  9900,
+				"name":                  "PicoClaw",
+				"description":           "",
+				"max_body_bytes":        1 << 20,
+				"rate_limit_per_minute": 60,
+				"max_tasks":             256,
+				"max_concurrent":        4,
+				"task_timeout_seconds":  300,
+				"push_allow_private":    false,
+				"streaming":             map[string]any{"enabled": false},
 			},
 		},
 		"irc": map[string]any{

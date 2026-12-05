@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -976,6 +979,130 @@ func TestClose_IdempotentOnEmptyManager(t *testing.T) {
 	if err := mgr.Close(); err != nil {
 		t.Fatalf("second close should be idempotent, got: %v", err)
 	}
+}
+
+func TestManagerCloseClosesSessionsInParallelAndHonorsDeadline(t *testing.T) {
+	started := make(chan string, 2)
+	release := make(chan struct{})
+
+	mgr := NewManager()
+	for _, name := range []string{"alpha", "beta"} {
+		conn, transport, err := newScriptedServerConnection(name, &sdkmcp.CallToolResult{}, nil)
+		if err != nil {
+			t.Fatalf("newScriptedServerConnection(%q) error = %v", name, err)
+		}
+		transport.onClose = func() {
+			started <- name
+			<-release
+		}
+		mgr.mu.Lock()
+		mgr.servers[name] = conn
+		mgr.mu.Unlock()
+	}
+
+	start := time.Now()
+	err := mgr.CloseWithTimeout(100 * time.Millisecond)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("CloseWithTimeout() = nil, want deadline error")
+	}
+	if elapsed < 50*time.Millisecond {
+		t.Fatalf("CloseWithTimeout() returned after %v, want it to wait for the deadline", elapsed)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("CloseWithTimeout() took %v, want a bounded wait", elapsed)
+	}
+
+	// Both sessions must have entered Close before the deadline: proves the
+	// close calls are not serialized.
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("expected both sessions to start closing in parallel")
+		}
+	}
+	close(release)
+}
+
+func TestManagerCloseWithTimeoutDoesNotWaitForeverForInFlightCall(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "srv", Version: "1"}, nil)
+	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "block"},
+		func(_ context.Context, _ *sdkmcp.CallToolRequest, _ map[string]any) (*sdkmcp.CallToolResult, any, error) {
+			close(started)
+			<-release
+			return &sdkmcp.CallToolResult{
+				Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "done"}},
+			}, nil, nil
+		})
+
+	serverTransport, clientTransport := sdkmcp.NewInMemoryTransports()
+	ctx := t.Context()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	defer serverSession.Close()
+
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "picoclaw", Version: "1"}, nil)
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+
+	mgr := NewManager()
+	mgr.mu.Lock()
+	mgr.servers["srv"] = &ServerConnection{Session: clientSession}
+	mgr.mu.Unlock()
+
+	callDone := make(chan error, 1)
+	go func() {
+		_, callErr := mgr.CallTool(ctx, "srv", "block", nil)
+		callDone <- callErr
+	}()
+	<-started
+
+	start := time.Now()
+	closeErr := mgr.CloseWithTimeout(100 * time.Millisecond)
+	elapsed := time.Since(start)
+	if closeErr == nil {
+		t.Fatal("CloseWithTimeout() = nil, want deadline error")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("CloseWithTimeout() took %v, want a bounded wait", elapsed)
+	}
+
+	close(release)
+	<-callDone
+}
+
+func TestIsolatedCommandTransportSurvivesContextCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh and POSIX signals are unavailable on Windows")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	transport := &isolatedCommandTransport{
+		Command: exec.Command("sh", "-c", "sleep 30"),
+	}
+	if _, err := transport.Connect(ctx); err != nil {
+		cancel()
+		t.Fatalf("Connect() error = %v", err)
+	}
+
+	cancel()
+	time.Sleep(100 * time.Millisecond)
+
+	if err := transport.Command.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("MCP stdio child died when the connect context was canceled: %v", err)
+	}
+	if err := transport.ForceClose(); err != nil {
+		t.Fatalf("ForceClose() error = %v", err)
+	}
+	_ = transport.Command.Wait()
 }
 
 func newScriptedServerConnection(

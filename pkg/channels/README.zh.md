@@ -43,7 +43,7 @@ pkg/channels/
 ```
 pkg/channels/
 ├── base.go              # BaseChannel 共享抽象层
-├── interfaces.go        # 可选能力接口（TypingCapable, MessageEditor, ReactionCapable, PlaceholderCapable, PlaceholderRecorder）
+├── interfaces.go        # 可选能力接口（TypingCapable, CompactionStateCapable, ContextUsageCapable, MessageEditor, ReactionCapable, PlaceholderCapable, PlaceholderRecorder）
 ├── README.md            # 英文文档
 ├── README.zh.md         # 中文文档
 ├── media.go             # MediaSender 可选接口
@@ -111,7 +111,7 @@ pkg/identity/
 |------|------|
 | **子包隔离** | 每个 channel 一个独立 Go 子包，依赖 `channels` 父包提供的 `BaseChannel` 和接口 |
 | **工厂注册** | 各子包通过 `init()` 自注册，Manager 通过名字查找工厂，消除 import 耦合 |
-| **能力发现** | 可选能力通过接口（`MediaSender`, `TypingCapable`, `ReactionCapable`, `PlaceholderCapable`, `MessageEditor`, `WebhookHandler`, `HealthChecker`）声明，Manager 运行时类型断言发现 |
+| **能力发现** | 可选能力通过接口（`MediaSender`, `TypingCapable`, `CompactionStateCapable`, `ContextUsageCapable`, `ReactionCapable`, `PlaceholderCapable`, `MessageEditor`, `WebhookHandler`, `HealthChecker`）声明，Manager 运行时类型断言发现 |
 | **结构化消息** | Peer、MessageID、SenderInfo 从 Metadata 提升为 InboundMessage 的一等字段 |
 | **错误分类** | Channel 返回哨兵错误（`ErrRateLimit`, `ErrTemporary` 等），Manager 据此决定重试策略 |
 | **集中编排** | 速率限制、消息分割、重试、Typing/Reaction/Placeholder 全部由 Manager 和 BaseChannel 统一处理，Channel 只负责 Send |
@@ -652,6 +652,32 @@ func (c *MatrixChannel) StartTyping(ctx context.Context, chatID string) (stop fu
             // 调用 Matrix API 停止 typing
         }
     }, nil
+}
+```
+
+#### CompactionStateCapable — 对话内压缩指示器
+
+```go
+// 如果平台有实时对话视图，可以在智能体压缩旧上下文时显示
+// “正在压缩…”分隔提示，并在完成后显示“上下文已压缩”标记。
+// 智能体直接向支持该能力的 channel 发送这些临时状态更新，
+// 其他 channel 不会收到聊天消息。
+func (c *PicoChannel) SetCompactionState(ctx context.Context, chatID string, state channels.CompactionState) error {
+    // 将状态广播给正在查看此对话的客户端。
+    return nil
+}
+```
+
+#### ContextUsageCapable — 实时上下文窗口用量
+
+```go
+// 如果平台有带上下文窗口指示器的实时对话视图，智能体会在每次
+// LLM 调用前发送提示词大小，使指示器随工具调用增长，并在对话
+// 中途压缩上下文后回落。这些快照属于 UI 状态而非聊天消息，只会
+// 发送给实现该接口的 channel。
+func (c *PicoChannel) SetContextUsage(ctx context.Context, chatID string, usage *bus.ContextUsage) error {
+    // 将快照广播给正在查看此对话的客户端。
+    return nil
 }
 ```
 
@@ -1279,7 +1305,7 @@ make test                                       # 全量测试
 | 文件 | 职责 |
 |------|------|
 | `pkg/channels/base.go` | BaseChannel 结构体、Channel 接口、MessageLengthProvider、BaseChannelOption、HandleMessage |
-| `pkg/channels/interfaces.go` | TypingCapable、MessageEditor、ReactionCapable、PlaceholderCapable、PlaceholderRecorder 接口 |
+| `pkg/channels/interfaces.go` | TypingCapable、CompactionStateCapable、ContextUsageCapable、MessageEditor、ReactionCapable、PlaceholderCapable、PlaceholderRecorder 接口 |
 | `pkg/channels/media.go` | MediaSender 接口 |
 | `pkg/channels/webhook.go` | WebhookHandler、HealthChecker 接口 |
 | `pkg/channels/errors.go` | ErrNotRunning、ErrRateLimit、ErrTemporary、ErrSendFailed 哨兵 |
@@ -1309,7 +1335,7 @@ make test                                       # 全量测试
 | `pkg/channels/whatsapp_native/` | `"whatsapp_native"` | — (原生 whatsmeow 模式) |
 | `pkg/channels/maixcam/` | `"maixcam"` | — |
 | `pkg/channels/mqtt/` | `"mqtt"` | — |
-| `pkg/channels/pico/` | `"pico"` | TypingCapable, PlaceholderCapable, MessageEditor, WebhookHandler |
+| `pkg/channels/pico/` | `"pico"` | TypingCapable, CompactionStateCapable, ContextUsageCapable, PlaceholderCapable, MessageEditor, WebhookHandler |
 
 ### A.3 接口速查表
 
@@ -1423,7 +1449,7 @@ agentLoop.Stop()               // 停止 Agent
 
 4. **Pico Protocol**：`pkg/channels/pico/` 实现了一个自定义的 PicoClaw 原生协议 channel，通过 WebSocket webhook (`/pico/ws`) 接收消息。
 
-5. **WhatsApp 有两种模式**：`"whatsapp"`（Bridge 模式，通过外部 bridge URL 通信）和 `"whatsapp_native"`（原生 whatsmeow 模式，直接连接 WhatsApp）。Manager 根据 `WhatsAppConfig.UseNative` 决定初始化哪个。
+5. **WhatsApp 有两种模式**：`"whatsapp"`（Bridge 模式，通过外部 bridge URL 通信）和 `"whatsapp_native"`（原生 whatsmeow 模式，直接连接 WhatsApp）。channel 的 `type` 决定使用哪个工厂。原生模式还需要 `settings.use_native: true`；仅设置 `use_native` 不会覆盖 `type: "whatsapp"`。
 
 6. **DingTalk 使用 Stream 模式**：DingTalk 使用 SDK 的 Stream/WebSocket 模式（非 HTTP webhook），因此不实现 `WebhookHandler`。
 

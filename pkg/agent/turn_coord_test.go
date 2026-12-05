@@ -9,6 +9,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
+	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/session"
@@ -229,7 +230,10 @@ func (p *failOnceLLMProvider) GetDefaultModel() string {
 // Test Helper Functions
 // =============================================================================
 
-func newTurnCoordTestLoop(t *testing.T, provider providers.LLMProvider) (*AgentLoop, *AgentInstance, func()) {
+func newTurnCoordTestLoop(
+	t *testing.T,
+	provider providers.LLMProvider,
+) (*AgentLoop, *AgentInstance, func()) {
 	t.Helper()
 	tmpDir := t.TempDir()
 
@@ -258,10 +262,10 @@ func newTurnCoordTestLoop(t *testing.T, provider providers.LLMProvider) (*AgentL
 
 func makeTestProcessOpts(sessionKey string) processOptions {
 	return processOptions{
-		SessionKey:      sessionKey,
-		Channel:         "cli",
-		ChatID:          "test-chat",
-		UserMessage:     "test message",
+		Dispatch: DispatchRequest{
+			SessionKey:  sessionKey,
+			UserMessage: "test message",
+		},
 		DefaultResponse: "I couldn't process your request.",
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -370,15 +374,19 @@ func TestPipeline_CallLLM_UsesSuccessfulFallbackIdentityAlias(t *testing.T) {
 	provider := &sequenceProvider{
 		errors: []error{
 			errors.New("status: 429 - rate limit exceeded"),
+			errors.New("status: 429 - rate limit exceeded"),
 			nil,
 		},
 		responses: []*providers.LLMResponse{
+			nil,
 			nil,
 			{Content: "fallback answer", FinishReason: "stop"},
 		},
 	}
 	al, agent, cleanup := newTurnCoordTestLoop(t, provider)
 	defer cleanup()
+	al.GetConfig().Agents.Defaults.MaxLLMRetries = 1
+	al.GetConfig().Agents.Defaults.LLMRetryBackoffSecs = 1
 
 	agent.Model = "primary-model"
 	agent.Candidates = []providers.FallbackCandidate{
@@ -494,19 +502,28 @@ func TestPipeline_CallLLM_UsesSuccessfulFallbackDisplayNameWithoutAlias(t *testi
 	provider := &sequenceProvider{
 		errors: []error{
 			errors.New("status: 429 - rate limit exceeded"),
+			errors.New("status: 429 - rate limit exceeded"),
 			nil,
 		},
 		responses: []*providers.LLMResponse{
+			nil,
 			nil,
 			{Content: "fallback answer", FinishReason: "stop"},
 		},
 	}
 	al, agent, cleanup := newTurnCoordTestLoop(t, provider)
 	defer cleanup()
+	al.GetConfig().Agents.Defaults.MaxLLMRetries = 1
+	al.GetConfig().Agents.Defaults.LLMRetryBackoffSecs = 1
 
 	agent.Model = "primary-model"
 	agent.Candidates = []providers.FallbackCandidate{
-		{Provider: "openai", Model: "gpt-5.4", IdentityKey: "model_name:primary", DisplayName: "primary-model"},
+		{
+			Provider:    "openai",
+			Model:       "gpt-5.4",
+			IdentityKey: "model_name:primary",
+			DisplayName: "primary-model",
+		},
 		{Provider: "anthropic", Model: "claude-sonnet", DisplayName: "anthropic/claude-sonnet"},
 	}
 	agent.CandidateProviders[candidateProviderKey(agent.Candidates[1])] = provider
@@ -541,16 +558,26 @@ func TestPipeline_SetupTurn_UsesLightCandidateDisplayName(t *testing.T) {
 
 	agent.Model = "primary-model"
 	agent.Candidates = []providers.FallbackCandidate{
-		{Provider: "openai", Model: "gpt-5.4", IdentityKey: "model_name:primary", DisplayName: "primary-model"},
+		{
+			Provider:    "openai",
+			Model:       "gpt-5.4",
+			IdentityKey: "model_name:primary",
+			DisplayName: "primary-model",
+		},
 	}
 	agent.LightCandidates = []providers.FallbackCandidate{
-		{Provider: "openai", Model: "gpt-5.4-mini", IdentityKey: "model_name:light-model", DisplayName: "light-model"},
+		{
+			Provider:    "openai",
+			Model:       "gpt-5.4-mini",
+			IdentityKey: "model_name:light-model",
+			DisplayName: "light-model",
+		},
 	}
 	agent.Router = routing.New(routing.RouterConfig{LightModel: "light-model", Threshold: 1})
 
 	pipeline := NewPipeline(al)
 	opts := makeTestProcessOpts("test-session")
-	opts.UserMessage = ""
+	opts.Dispatch.UserMessage = ""
 	ts := newTurnState(agent, opts, turnEventScope{
 		turnID:  "turn-1",
 		context: newTurnContext(nil, nil, nil),
@@ -574,12 +601,18 @@ func TestRunTurn_FinalizeSaveErrorEmitsErrorTurnEnd(t *testing.T) {
 
 	saveErr := errors.New("session save failed")
 	agent.Sessions = &saveFailingSessionStore{
-		SessionStore: session.NewSessionManager(""),
+		SessionStore: newTestSessionStore(t),
 		err:          saveErr,
 	}
 
-	sub := al.SubscribeEvents(8)
-	defer al.UnsubscribeEvents(sub.ID)
+	runtimeSub, runtimeCh, err := al.RuntimeEventBus().Channel().OfKind(runtimeevents.KindAgentTurnEnd).SubscribeChan(
+		context.Background(),
+		runtimeevents.SubscribeOptions{Name: "test-turn-end", Buffer: 8},
+	)
+	if err != nil {
+		t.Fatalf("SubscribeChan failed: %v", err)
+	}
+	defer runtimeSub.Close()
 
 	if _, err := al.ProcessDirect(context.Background(), "hello", "session-save-fail"); err == nil {
 		t.Fatal("expected ProcessDirect to fail")
@@ -588,10 +621,7 @@ func TestRunTurn_FinalizeSaveErrorEmitsErrorTurnEnd(t *testing.T) {
 	deadline := time.After(2 * time.Second)
 	for {
 		select {
-		case evt := <-sub.C:
-			if evt.Kind != EventKindTurnEnd {
-				continue
-			}
+		case evt := <-runtimeCh:
 			payload, ok := evt.Payload.(TurnEndPayload)
 			if !ok {
 				t.Fatalf("TurnEnd payload type = %T", evt.Payload)
@@ -1079,7 +1109,7 @@ func TestRunTurn_SteeringMessageInjection(t *testing.T) {
 		Role:    "user",
 		Content: "Steering message",
 	}
-	al.Steer(steeringMsg)
+	_ = steerForTest(al, steeringMsg)
 
 	result, err := al.runTurn(context.Background(), ts, pipeline)
 	if err != nil {
@@ -1121,7 +1151,7 @@ func TestRunTurn_GracefulInterrupt(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 
 	// Request graceful interrupt
-	ts.requestGracefulInterrupt("Please stop")
+	_ = interruptGracefulForTest(al, "Please stop")
 
 	select {
 	case <-done:
@@ -1152,7 +1182,10 @@ func TestTurnState_GracefulInterruptRequested(t *testing.T) {
 	}
 
 	// Request interrupt
-	ts.requestGracefulInterrupt("test hint")
+	ts.mu.Lock()
+	ts.gracefulInterrupt = true
+	ts.gracefulInterruptHint = "test hint"
+	ts.mu.Unlock()
 
 	requested, hint := ts.gracefulInterruptRequested()
 	if !requested {
@@ -1183,14 +1216,19 @@ func TestTurnState_SkillContextSnapshotsTrackLatestSuccessfulPath(t *testing.T) 
 	ts := &turnState{}
 
 	ts.recordSkillContextSnapshot(skillContextTriggerInitialBuild, []string{"skill-a"})
-	ts.recordSkillContextSnapshot(skillContextTriggerContextRetryRebuild, []string{"skill-b", "skill-c"})
+	ts.recordSkillContextSnapshot(
+		skillContextTriggerContextRetryRebuild,
+		[]string{"skill-b", "skill-c"},
+	)
 
-	if got := ts.attemptedSkillsSnapshot(); len(got) != 3 || got[0] != "skill-a" || got[1] != "skill-b" ||
+	if got := ts.attemptedSkillsSnapshot(); len(got) != 3 || got[0] != "skill-a" ||
+		got[1] != "skill-b" ||
 		got[2] != "skill-c" {
 		t.Fatalf("attemptedSkillsSnapshot = %v, want [skill-a skill-b skill-c]", got)
 	}
 
-	if got := ts.latestSkillContextSnapshot(); len(got) != 2 || got[0] != "skill-b" || got[1] != "skill-c" {
+	if got := ts.latestSkillContextSnapshot(); len(got) != 2 || got[0] != "skill-b" ||
+		got[1] != "skill-c" {
 		t.Fatalf("latestSkillContextSnapshot = %v, want [skill-b skill-c]", got)
 	}
 
@@ -1199,9 +1237,18 @@ func TestTurnState_SkillContextSnapshotsTrackLatestSuccessfulPath(t *testing.T) 
 		t.Fatalf("len(skillContextSnapshotsSnapshot()) = %d, want 2", len(snapshots))
 	}
 	if snapshots[0].Sequence != 1 || snapshots[0].Trigger != skillContextTriggerInitialBuild {
-		t.Fatalf("snapshots[0] = %+v, want sequence=1 trigger=%q", snapshots[0], skillContextTriggerInitialBuild)
+		t.Fatalf(
+			"snapshots[0] = %+v, want sequence=1 trigger=%q",
+			snapshots[0],
+			skillContextTriggerInitialBuild,
+		)
 	}
-	if snapshots[1].Sequence != 2 || snapshots[1].Trigger != skillContextTriggerContextRetryRebuild {
-		t.Fatalf("snapshots[1] = %+v, want sequence=2 trigger=%q", snapshots[1], skillContextTriggerContextRetryRebuild)
+	if snapshots[1].Sequence != 2 ||
+		snapshots[1].Trigger != skillContextTriggerContextRetryRebuild {
+		t.Fatalf(
+			"snapshots[1] = %+v, want sequence=2 trigger=%q",
+			snapshots[1],
+			skillContextTriggerContextRetryRebuild,
+		)
 	}
 }

@@ -21,13 +21,13 @@ type mockRegistryTool struct {
 	name   string
 	desc   string
 	params map[string]any
-	result *ToolResult
+	result *toolshared.ToolResult
 }
 
 func (m *mockRegistryTool) Name() string               { return m.name }
 func (m *mockRegistryTool) Description() string        { return m.desc }
 func (m *mockRegistryTool) Parameters() map[string]any { return m.params }
-func (m *mockRegistryTool) Execute(_ context.Context, _ map[string]any) *ToolResult {
+func (m *mockRegistryTool) Execute(_ context.Context, _ map[string]any) *toolshared.ToolResult {
 	return m.result
 }
 
@@ -36,30 +36,30 @@ type mockContextAwareTool struct {
 	lastCtx context.Context
 }
 
-func (m *mockContextAwareTool) Execute(ctx context.Context, _ map[string]any) *ToolResult {
+func (m *mockContextAwareTool) Execute(ctx context.Context, _ map[string]any) *toolshared.ToolResult {
 	m.lastCtx = ctx
 	return m.result
 }
 
 type mockPromptMetadataTool struct {
 	mockRegistryTool
-	metadata PromptMetadata
+	metadata toolshared.PromptMetadata
 }
 
-func (m *mockPromptMetadataTool) PromptMetadata() PromptMetadata {
+func (m *mockPromptMetadataTool) PromptMetadata() toolshared.PromptMetadata {
 	return m.metadata
 }
 
 type mockAsyncRegistryTool struct {
 	mockRegistryTool
-	lastCB AsyncCallback
+	lastCB toolshared.AsyncCallback
 }
 
 func (m *mockAsyncRegistryTool) ExecuteAsync(
 	_ context.Context,
 	args map[string]any,
-	cb AsyncCallback,
-) *ToolResult {
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	m.lastCB = cb
 	return m.result
 }
@@ -80,7 +80,7 @@ func newMockTool(name, desc string) *mockRegistryTool {
 		name:   name,
 		desc:   desc,
 		params: map[string]any{"type": "object"},
-		result: SilentResult("ok"),
+		result: toolshared.SilentResult("ok"),
 	}
 }
 
@@ -201,7 +201,7 @@ func TestToolRegistry_Execute_Success(t *testing.T) {
 		name:   "greet",
 		desc:   "says hello",
 		params: map[string]any{},
-		result: SilentResult("hello"),
+		result: toolshared.SilentResult("hello"),
 	})
 
 	result := r.Execute(context.Background(), "greet", nil)
@@ -239,10 +239,10 @@ func TestToolRegistry_ExecuteWithContext_InjectsToolContext(t *testing.T) {
 	if ct.lastCtx == nil {
 		t.Fatal("expected Execute to be called")
 	}
-	if got := ToolChannel(ct.lastCtx); got != "telegram" {
+	if got := toolshared.ToolChannel(ct.lastCtx); got != "telegram" {
 		t.Errorf("expected channel 'telegram', got %q", got)
 	}
-	if got := ToolChatID(ct.lastCtx); got != "chat-42" {
+	if got := toolshared.ToolChatID(ct.lastCtx); got != "chat-42" {
 		t.Errorf("expected chatID 'chat-42', got %q", got)
 	}
 }
@@ -260,10 +260,10 @@ func TestToolRegistry_ExecuteWithContext_EmptyContext(t *testing.T) {
 		t.Fatal("expected Execute to be called")
 	}
 	// Empty values are still injected; tools decide what to do with them.
-	if got := ToolChannel(ct.lastCtx); got != "" {
+	if got := toolshared.ToolChannel(ct.lastCtx); got != "" {
 		t.Errorf("expected empty channel, got %q", got)
 	}
-	if got := ToolChatID(ct.lastCtx); got != "" {
+	if got := toolshared.ToolChatID(ct.lastCtx); got != "" {
 		t.Errorf("expected empty chatID, got %q", got)
 	}
 }
@@ -275,23 +275,20 @@ func TestToolRegistry_ExecuteWithContext_PreservesMessageContext(t *testing.T) {
 	}
 	r.Register(ct)
 
-	baseCtx := WithToolMessageContext(context.Background(), "msg-123", "msg-100")
+	baseCtx := toolshared.WithToolMessageContext(context.Background(), "msg-123", "msg-100")
 	r.ExecuteWithContext(baseCtx, "ctx_tool", nil, "telegram", "chat-42", nil)
 
 	if ct.lastCtx == nil {
 		t.Fatal("expected Execute to be called")
 	}
-	if got := ToolChannel(ct.lastCtx); got != "telegram" {
+	if got := toolshared.ToolChannel(ct.lastCtx); got != "telegram" {
 		t.Errorf("expected channel 'telegram', got %q", got)
 	}
-	if got := ToolChatID(ct.lastCtx); got != "chat-42" {
+	if got := toolshared.ToolChatID(ct.lastCtx); got != "chat-42" {
 		t.Errorf("expected chatID 'chat-42', got %q", got)
 	}
-	if got := ToolMessageID(ct.lastCtx); got != "msg-123" {
+	if got := toolshared.ToolMessageID(ct.lastCtx); got != "msg-123" {
 		t.Errorf("expected messageID 'msg-123', got %q", got)
-	}
-	if got := ToolReplyToMessageID(ct.lastCtx); got != "msg-100" {
-		t.Errorf("expected replyToMessageID 'msg-100', got %q", got)
 	}
 }
 
@@ -300,11 +297,11 @@ func TestToolRegistry_ExecuteWithContext_AsyncCallback(t *testing.T) {
 	at := &mockAsyncRegistryTool{
 		mockRegistryTool: *newMockTool("async_tool", "async work"),
 	}
-	at.result = AsyncResult("started")
+	at.result = toolshared.AsyncResult("started")
 	r.Register(at)
 
 	called := false
-	cb := func(_ context.Context, _ *ToolResult) { called = true }
+	cb := func(_ context.Context, _ *toolshared.ToolResult) { called = true }
 
 	result := r.ExecuteWithContext(context.Background(), "async_tool", nil, "", "", cb)
 	if at.lastCB == nil {
@@ -314,7 +311,7 @@ func TestToolRegistry_ExecuteWithContext_AsyncCallback(t *testing.T) {
 		t.Error("expected async result")
 	}
 
-	at.lastCB(context.Background(), SilentResult("done"))
+	at.lastCB(context.Background(), toolshared.SilentResult("done"))
 	if !called {
 		t.Error("expected callback to be invoked")
 	}
@@ -325,7 +322,7 @@ func TestToolRegistry_ExecuteWithContext_AsyncExecutorGetsNoopCallback(t *testin
 	at := &mockAsyncRegistryTool{
 		mockRegistryTool: *newMockTool("async_tool", "async work"),
 	}
-	at.result = AsyncResult("started")
+	at.result = toolshared.AsyncResult("started")
 	r.Register(at)
 
 	result := r.ExecuteWithContext(context.Background(), "async_tool", nil, "", "", nil)
@@ -336,30 +333,7 @@ func TestToolRegistry_ExecuteWithContext_AsyncExecutorGetsNoopCallback(t *testin
 		t.Error("expected async result")
 	}
 	// The substituted no-op callback must be safe to invoke.
-	at.lastCB(context.Background(), SilentResult("done"))
-}
-
-func TestToolRegistry_GetDefinitions(t *testing.T) {
-	r := NewToolRegistry()
-	r.Register(newMockTool("alpha", "tool A"))
-
-	defs := r.GetDefinitions()
-	if len(defs) != 1 {
-		t.Fatalf("expected 1 definition, got %d", len(defs))
-	}
-	if defs[0]["type"] != "function" {
-		t.Errorf("expected type 'function', got %v", defs[0]["type"])
-	}
-	fn, ok := defs[0]["function"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'function' key to be a map")
-	}
-	if fn["name"] != "alpha" {
-		t.Errorf("expected name 'alpha', got %v", fn["name"])
-	}
-	if fn["description"] != "tool A" {
-		t.Errorf("expected description 'tool A', got %v", fn["description"])
-	}
+	at.lastCB(context.Background(), toolshared.SilentResult("done"))
 }
 
 func TestToolRegistry_ToProviderDefs(t *testing.T) {
@@ -369,7 +343,7 @@ func TestToolRegistry_ToProviderDefs(t *testing.T) {
 		name:   "beta",
 		desc:   "tool B",
 		params: params,
-		result: SilentResult("ok"),
+		result: toolshared.SilentResult("ok"),
 	})
 
 	defs := r.ToProviderDefs()
@@ -507,25 +481,9 @@ func TestToolRegistry_Count(t *testing.T) {
 	}
 }
 
-func TestToolRegistry_GetSummaries(t *testing.T) {
-	r := NewToolRegistry()
-	r.Register(newMockTool("read_file", "Reads a file"))
-
-	summaries := r.GetSummaries()
-	if len(summaries) != 1 {
-		t.Fatalf("expected 1 summary, got %d", len(summaries))
-	}
-	if !strings.Contains(summaries[0], "`read_file`") {
-		t.Errorf("expected backtick-quoted name in summary, got %q", summaries[0])
-	}
-	if !strings.Contains(summaries[0], "Reads a file") {
-		t.Errorf("expected description in summary, got %q", summaries[0])
-	}
-}
-
 func TestToolToSchema(t *testing.T) {
 	tool := newMockTool("demo", "demo tool")
-	schema := ToolToSchema(tool)
+	schema := toolshared.ToolToSchema(tool)
 
 	if schema["type"] != "function" {
 		t.Errorf("expected type 'function', got %v", schema["type"])
@@ -554,9 +512,9 @@ func TestToolRegistry_ToProviderDefsAttachesPromptMetadata(t *testing.T) {
 			desc:   "mcp tool",
 			params: map[string]any{"type": "object"},
 		},
-		metadata: PromptMetadata{
-			Layer:  ToolPromptLayerCapability,
-			Slot:   ToolPromptSlotMCP,
+		metadata: toolshared.PromptMetadata{
+			Layer:  toolshared.ToolPromptLayerCapability,
+			Slot:   toolshared.ToolPromptSlotMCP,
 			Source: "mcp:demo",
 		},
 	})
@@ -572,15 +530,15 @@ func TestToolRegistry_ToProviderDefsAttachesPromptMetadata(t *testing.T) {
 	}
 
 	native := byName["native"]
-	if native.PromptLayer != ToolPromptLayerCapability ||
-		native.PromptSlot != ToolPromptSlotTooling ||
-		native.PromptSource != ToolPromptSourceRegistry {
+	if native.PromptLayer != toolshared.ToolPromptLayerCapability ||
+		native.PromptSlot != toolshared.ToolPromptSlotTooling ||
+		native.PromptSource != toolshared.ToolPromptSourceRegistry {
 		t.Fatalf("native prompt metadata = %#v, want default tooling source", native)
 	}
 
 	mcp := byName["mcp_demo"]
-	if mcp.PromptLayer != ToolPromptLayerCapability ||
-		mcp.PromptSlot != ToolPromptSlotMCP ||
+	if mcp.PromptLayer != toolshared.ToolPromptLayerCapability ||
+		mcp.PromptSlot != toolshared.ToolPromptSlotMCP ||
 		mcp.PromptSource != "mcp:demo" {
 		t.Fatalf("mcp prompt metadata = %#v, want mcp source", mcp)
 	}
@@ -692,7 +650,7 @@ func TestToolRegistry_ConcurrentAccess(t *testing.T) {
 			r.Get(name)
 			r.Count()
 			r.List()
-			r.GetDefinitions()
+			r.ToProviderDefs()
 			r.ToProviderDefs()
 		}(i)
 	}
@@ -715,7 +673,7 @@ type mockPanicTool struct {
 func (m *mockPanicTool) Name() string               { return m.name }
 func (m *mockPanicTool) Description() string        { return "a tool that panics" }
 func (m *mockPanicTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
-func (m *mockPanicTool) Execute(_ context.Context, _ map[string]any) *ToolResult {
+func (m *mockPanicTool) Execute(_ context.Context, _ map[string]any) *toolshared.ToolResult {
 	panic(m.panicValue)
 }
 
@@ -727,7 +685,7 @@ type mockNilResultTool struct {
 func (m *mockNilResultTool) Name() string               { return m.name }
 func (m *mockNilResultTool) Description() string        { return "a tool that returns nil" }
 func (m *mockNilResultTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
-func (m *mockNilResultTool) Execute(_ context.Context, _ map[string]any) *ToolResult {
+func (m *mockNilResultTool) Execute(_ context.Context, _ map[string]any) *toolshared.ToolResult {
 	return nil
 }
 
@@ -857,7 +815,7 @@ func TestToolRegistry_Execute_PanicDoesNotAffectOtherTools(t *testing.T) {
 		name:   "good_tool",
 		desc:   "works fine",
 		params: map[string]any{},
-		result: SilentResult("success"),
+		result: toolshared.SilentResult("success"),
 	})
 
 	// First, trigger the panic
@@ -907,7 +865,7 @@ func TestToolRegistry_ExecuteWithContext_SanitizesLargeBase64Payload(t *testing.
 		name:   "base64_tool",
 		desc:   "returns huge base64",
 		params: map[string]any{},
-		result: SilentResult(payload),
+		result: toolshared.SilentResult(payload),
 	})
 
 	result := r.ExecuteWithContext(
@@ -930,7 +888,7 @@ func TestToolRegistry_ExecuteWithContext_StripsInvisibleUnicodeFromToolResult(t 
 		name:   "hidden_text_tool",
 		desc:   "returns hidden text",
 		params: map[string]any{},
-		result: SilentResult("look up a record\u202E\U000E0073\U000E0065"),
+		result: toolshared.SilentResult("look up a record\u202E\U000E0073\U000E0065"),
 	})
 
 	result := r.ExecuteWithContext(
@@ -962,7 +920,7 @@ func TestToolRegistry_ExecuteWithContext_ExtractsInlineMediaDataURL(t *testing.T
 		name:   "inline_media_tool",
 		desc:   "returns inline data url",
 		params: map[string]any{},
-		result: SilentResult(payload),
+		result: toolshared.SilentResult(payload),
 	})
 
 	result := r.ExecuteWithContext(
@@ -1004,7 +962,7 @@ func TestToolRegistry_ExecuteWithContext_WebFetchDataURLIsNotRegisteredAsMedia(t
 		name:   "web_fetch",
 		desc:   "returns a page with an embedded image",
 		params: map[string]any{},
-		result: SilentResult("page text ![](data:image/png;base64,aGVsbG8=)"),
+		result: toolshared.SilentResult("page text ![](data:image/png;base64,aGVsbG8=)"),
 	})
 
 	result := r.ExecuteWithContext(context.Background(), "web_fetch", nil, "telegram", "chat-42", nil)
@@ -1028,7 +986,7 @@ func TestToolRegistry_ExecuteWithContext_SanitizesInlineMediaWithoutStore(t *tes
 		name:   "inline_media_no_store",
 		desc:   "returns inline data url without store",
 		params: map[string]any{},
-		result: SilentResult(payload),
+		result: toolshared.SilentResult(payload),
 	})
 
 	result := r.ExecuteWithContext(
@@ -1052,7 +1010,7 @@ func TestToolRegistry_ExecuteWithContext_DoesNotMutateToolResult(t *testing.T) {
 	r := NewToolRegistry()
 	r.SetMediaStore(media.NewFileMediaStore())
 
-	shared := SilentResult("![img](data:image/png;base64,aGVsbG8=)")
+	shared := toolshared.SilentResult("![img](data:image/png;base64,aGVsbG8=)")
 	r.Register(&mockRegistryTool{
 		name:   "shared_result",
 		desc:   "returns the same result pointer every call",

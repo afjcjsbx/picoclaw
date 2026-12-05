@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type issue3445FailingLightProvider struct {
@@ -79,8 +79,8 @@ func (issue3445WebSearchTool) Parameters() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{}}
 }
 
-func (issue3445WebSearchTool) Execute(context.Context, map[string]any) *tools.ToolResult {
-	return tools.SilentResult("ok")
+func (issue3445WebSearchTool) Execute(context.Context, map[string]any) *toolshared.ToolResult {
+	return toolshared.SilentResult("ok")
 }
 
 type issue3445CapturePrimaryProvider struct {

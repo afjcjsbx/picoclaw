@@ -7,7 +7,8 @@ Media tools move images, files, and generated audio between the workspace and th
 
 | Tool | What it does | Switch (default) |
 |------|--------------|------------------|
-| `load_image` | Load a local image into the model context (vision) | `tools.load_image.enabled` (`true`) |
+| `load_image` | Load a local image file or http(s) image URL into the model context (vision) | `tools.load_image.enabled` (`true`) |
+| `load_video` | Ask a video-capable model a question about a local or http(s) video | `tools.load_video.enabled` (`false`) |
 | `send_file` | Send a local file to the current chat | `tools.send_file.enabled` (`true`) |
 | `send_tts` | Synthesize speech and send it as an audio file | `tools.send_tts.enabled` (`false`) |
 | `image_generate` | Generate an image and send it to the chat | `tools.image_generate.enabled` (`false`) |
@@ -16,13 +17,39 @@ Media tools move images, files, and generated audio between the workspace and th
 
 ## `load_image`
 
-Adds a local image to the conversation so vision-capable models can see it. Supported formats: JPEG, PNG, GIF, WebP, and BMP; the agent is expected to analyze the image in its next response.
+Adds a local image (or an image fetched from an http(s) URL) to the conversation so vision-capable models can see it. Supported formats: JPEG, PNG, GIF, WebP, and BMP; the agent is expected to analyze the image in its next response.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
-| `path` | string | yes | Path to the local image file. Relative paths resolve from the workspace |
+| `path` | string | yes | Path to the local image file (relative paths resolve from the workspace) or an `http(s)` URL |
+
+URL loads stream straight into a `0600` file in the media dir (capped at `max_media_size`, 30 s timeout; only a 512-byte sniff buffer is held in memory) and the file is removed with the session's media scope. A response that is not an image, exceeds the cap, or returns a non-200 status leaves nothing on disk. Loopback, private, link-local, and CGNAT targets are refused (checked at dial time on every resolved address), at most 3 redirects are followed with each hop re-checked, and the type is sniffed from the bytes, not the `Content-Type` header.
 
 Oversized images are downscaled before they reach the model: `agents.defaults.vision_max_image_dimension` (default `1568` px longest edge) and `agents.defaults.vision_jpeg_quality` (default `85`) control the resize.
+
+## `load_video`
+
+Answers a question about a video. Unlike `load_image`, the clip is not added to the conversation: the tool sends it, with a fixed "describe everything, then answer" prompt, to a separate video-capable model and returns only that model's text, as JSON (`{"success": true, "analysis": "..."}`; on failure `{"success": false, "error": "...", "analysis": "<advice>"}`).
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `video_url` | string | yes | `http(s)` URL of a directly downloadable video, a local path, or a `file://` URL |
+| `question` | string | yes | What to find out about the video |
+
+| Config | Type | Default | Description |
+|--------|------|---------|-------------|
+| `tools.load_video.enabled` | bool | `false` | Register the tool |
+| `tools.load_video.model_name` | string | agent's model | `model_list` entry that receives the video (`PICOCLAW_TOOLS_LOAD_VIDEO_MODEL_NAME`) |
+| `tools.load_video.timeout_seconds` | int | `180` | Timeout of one model request (`PICOCLAW_TOOLS_LOAD_VIDEO_TIMEOUT_SECONDS`) |
+| `tools.load_video.temperature` | float | `0.1` | Sampling temperature |
+
+Limits and behavior:
+
+- **Formats:** `.mp4`, `.webm`, `.mov`, `.avi`, `.mkv`, `.mpeg`, `.mpg`, checked against the file's content, not its name (a renamed text file is refused). MIME sent: `video/mp4` for mp4/avi/mkv, `video/webm`, `video/mov`, `video/mpeg`.
+- **Size:** the base64 payload may not exceed 20 MiB, i.e. a clip of at most 15 MiB; there is no resizing or re-encoding. Above 8 MiB a warning is logged. Oversized files are refused before being read.
+- **URLs:** no page extraction (a YouTube watch page is not a video). The download is streamed to a private temp file (60 s per attempt, 3 attempts with 2 s/4 s backoff on network errors, 408, 429 and 5xx; at most 5 redirects), and deleted afterwards. Loopback, private, link-local and metadata targets are refused at dial time and on every redirect hop. A user-supplied local file is never modified or deleted. Local paths follow the same read policy as `load_image` (workspace restriction, protected files).
+- **Memory:** the upload is streamed file → base64 → socket with an exact `Content-Length`, so memory stays at a few KiB whatever the clip size. One analysis runs at a time and the whole call is capped at 10 minutes.
+- **Model:** the entry must speak OpenAI-style chat completions and accept `video_url` content parts (for example `google/gemini-2.5-pro` through OpenRouter). Anthropic, Gemini-native, Bedrock, Azure, OAuth and CLI providers are not supported by this tool, and there is no provider fallback. An empty answer is retried once, then reported as an error.
 
 ## `send_file`
 

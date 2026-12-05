@@ -1,7 +1,9 @@
 import { getDefaultStore } from "jotai"
 import { toast } from "sonner"
 
+import { isExecApprovalReply } from "@/features/chat/approval"
 import {
+  type SessionHistoryPage,
   loadSessionMessages,
   mergeHistoryMessages,
 } from "@/features/chat/history"
@@ -316,7 +318,7 @@ function isManagedSplitSession(sessionId: string): boolean {
 }
 
 function mergeHistoryPage(
-  page: { messages: ChatMessage[]; start: number; hasMore: boolean },
+  page: SessionHistoryPage,
   previous: { messages: ChatMessage[]; historyStart: number },
 ) {
   const historyStart =
@@ -328,6 +330,7 @@ function mergeHistoryPage(
     messages: mergeHistoryMessages(page.messages, previous.messages),
     historyStart,
     hasMoreHistory: historyStart > 0,
+    ...(page.contextUsage ? { contextUsage: page.contextUsage } : {}),
   }
 }
 
@@ -472,7 +475,11 @@ function attachSplitSocket(
     if (sessionId === activeSessionIdRef) {
       wsRef = null
       isConnecting = false
-      updateChatStore({ connectionState: "disconnected", isTyping: false })
+      updateChatStore({
+        connectionState: "disconnected",
+        isTyping: false,
+        isCompacting: false,
+      })
     }
     clearRunningForClosedSocket(sessionId)
     scheduleSplitReconnect(sessionId, connection)
@@ -614,6 +621,7 @@ function disconnectChatInternal({
   updateChatStore({
     connectionState: "disconnected",
     isTyping: false,
+    isCompacting: false,
   })
 }
 
@@ -774,6 +782,7 @@ export async function connectChat() {
       updateChatStore({
         connectionState: "disconnected",
         isTyping: false,
+        isCompacting: false,
       })
       clearRunningForClosedSocket(sessionId)
       scheduleReconnect(generation, sessionId)
@@ -850,6 +859,9 @@ export async function hydrateActiveSession() {
           hasHydratedActiveSession: true,
           historyStart: historyPage.start,
           hasMoreHistory: historyPage.hasMore,
+          ...(currentState.contextUsage || !historyPage.contextUsage
+            ? {}
+            : { contextUsage: historyPage.contextUsage }),
         })
         return
       }
@@ -857,9 +869,14 @@ export async function hydrateActiveSession() {
       updateChatStore({
         messages: historyPage.messages,
         isTyping: false,
+        isCompacting: false,
+        compactionMarkers: [],
         hasHydratedActiveSession: true,
         historyStart: historyPage.start,
         hasMoreHistory: historyPage.hasMore,
+        ...(historyPage.contextUsage
+          ? { contextUsage: historyPage.contextUsage }
+          : {}),
       })
     })
     .catch((error) => {
@@ -879,6 +896,8 @@ export async function hydrateActiveSession() {
       updateChatStore({
         messages: [],
         isTyping: false,
+        isCompacting: false,
+        compactionMarkers: [],
         hasHydratedActiveSession: true,
         historyStart: 0,
         hasMoreHistory: false,
@@ -955,6 +974,7 @@ export function sendChatMessage({
   const id = `msg-${++msgIdCounter}-${Date.now()}`
   const sessionId = getChatState().activeSessionId
   const clearsHistory = clearsConversationHistory(normalizedContent)
+  const approvalReply = isExecApprovalReply(normalizedContent)
 
   updateChatStore((prev) => ({
     messages: [
@@ -963,20 +983,24 @@ export function sendChatMessage({
         id,
         role: "user",
         content: normalizedContent,
+        ...(approvalReply ? { control: "approval_reply" } : {}),
         attachments:
           normalizedAttachments.length > 0 ? normalizedAttachments : undefined,
         timestamp: Date.now(),
       },
     ],
     isTyping: true,
+    isCompacting: false,
     ...(clearsHistory
       ? {
+          compactionMarkers: [],
           contextUsage: undefined,
           historyStart: 0,
           hasMoreHistory: false,
         }
       : {}),
   }))
+  setSessionRunning(sessionId, true, Date.now())
 
   if (clearsHistory) {
     // Keep the cached split-pane snapshot in sync with the transcript that
@@ -985,6 +1009,8 @@ export function sendChatMessage({
     updateSplitSessionState(sessionId, {
       messages: [],
       isTyping: true,
+      isCompacting: false,
+      compactionMarkers: [],
       contextUsage: undefined,
       historyStart: 0,
       hasMoreHistory: false,
@@ -1012,9 +1038,11 @@ export function sendChatMessage({
     return true
   } catch (error) {
     console.error("Failed to send pico message:", error)
+    setSessionRunning(sessionId, false)
     updateChatStore((prev) => ({
       messages: prev.messages.filter((message) => message.id !== id),
       isTyping: false,
+      isCompacting: false,
     }))
     return false
   }
@@ -1035,6 +1063,7 @@ export async function switchChatSession(sessionId: string) {
           messages: cachedSplitState.messages,
           start: cachedSplitState.historyStart,
           hasMore: cachedSplitState.hasMoreHistory,
+          contextUsage: cachedSplitState.contextUsage,
         }
       : await loadSessionMessages(sessionId)
     const currentState = getChatState()
@@ -1049,6 +1078,8 @@ export async function switchChatSession(sessionId: string) {
       updateSplitSessionState(currentState.activeSessionId, {
         messages: currentState.messages,
         isTyping: currentState.isTyping,
+        isCompacting: currentState.isCompacting,
+        compactionMarkers: currentState.compactionMarkers,
         contextUsage: currentState.contextUsage,
         historyStart: currentState.historyStart,
         hasMoreHistory: currentState.hasMoreHistory,
@@ -1064,10 +1095,12 @@ export async function switchChatSession(sessionId: string) {
     setActiveSessionId(sessionId, {
       messages: historyPage.messages,
       isTyping: cachedSplitState?.isTyping ?? false,
+      isCompacting: cachedSplitState?.isCompacting ?? false,
+      compactionMarkers: cachedSplitState?.compactionMarkers ?? [],
       hasHydratedActiveSession: true,
       historyStart: historyPage.start,
       hasMoreHistory: historyPage.hasMore,
-      contextUsage: cachedSplitState?.contextUsage,
+      contextUsage: cachedSplitState?.contextUsage ?? historyPage.contextUsage,
     })
 
     if (store.get(gatewayAtom).status === "running") {
@@ -1115,6 +1148,8 @@ export async function newChatSession(force = false) {
   setActiveSessionId(sessionId, {
     messages: [],
     isTyping: false,
+    isCompacting: false,
+    compactionMarkers: [],
     hasHydratedActiveSession: true,
     historyStart: 0,
     hasMoreHistory: false,

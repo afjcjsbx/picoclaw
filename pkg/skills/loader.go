@@ -17,13 +17,18 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$`)
 
 const (
-	MaxNameLength        = 64
-	MaxDescriptionLength = 1024
+	MaxNameLength = 64
+
+	// MaxCatalogDescription is the max characters of a skill description in the prompt catalog.
+	MaxCatalogDescription = 60
+	// MaxCatalogSkills is the max number of skills listed in the prompt catalog.
+	MaxCatalogSkills = 100
 )
 
 type SkillMetadata struct {
@@ -83,7 +88,10 @@ func (s SkillInfo) CatalogLines() []string {
 	lines := []string{
 		"  <skill>",
 		fmt.Sprintf("    <name>%s</name>", escapeXML(s.Name)),
-		fmt.Sprintf("    <description>%s</description>", escapeXML(s.Description)),
+		fmt.Sprintf(
+			"    <description>%s</description>",
+			escapeXML(textutil.TruncateRunesTotal(s.Description, MaxCatalogDescription)),
+		),
 	}
 	if s.IsPluginSkill() {
 		if location := s.pluginLocation(); location != "" {
@@ -116,8 +124,6 @@ func (info SkillInfo) validate() error {
 
 	if info.Description == "" {
 		errs = errors.Join(errs, errors.New("description is required"))
-	} else if len(info.Description) > MaxDescriptionLength {
-		errs = errors.Join(errs, fmt.Errorf("description exceeds %d character", MaxDescriptionLength))
 	}
 	return errs
 }
@@ -270,14 +276,24 @@ func (sl *SkillsLoader) LoadSkillsForContext(skillNames []string) string {
 }
 
 func (sl *SkillsLoader) BuildSkillsSummary() string {
-	allSkills := sl.ListSkills()
-	if len(allSkills) == 0 {
+	return BuildCatalog(sl.ListSkills())
+}
+
+// BuildCatalog renders skills as the <skills> prompt block. Only the first
+// MaxCatalogSkills (priority order: workspace > global > builtin > plugin) are
+// listed; the rest are dropped with a warning.
+func BuildCatalog(skills []SkillInfo) string {
+	if len(skills) == 0 {
 		return ""
 	}
+	if len(skills) > MaxCatalogSkills {
+		logger.WarnCF("skills", "Too many skills, extra skills are not listed in the prompt",
+			map[string]any{"total": len(skills), "limit": MaxCatalogSkills})
+		skills = skills[:MaxCatalogSkills]
+	}
 
-	var lines []string
-	lines = append(lines, "<skills>")
-	for _, s := range allSkills {
+	lines := []string{"<skills>"}
+	for _, s := range skills {
 		lines = append(lines, s.CatalogLines()...)
 	}
 	lines = append(lines, "</skills>")

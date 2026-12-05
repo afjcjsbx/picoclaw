@@ -27,12 +27,17 @@ type ContextBuilder struct {
 	skillsLoader   *skills.SkillsLoader
 	memory         *MemoryStore
 	splitOnMarker  bool
-	agentDiscovery func(agentID string) []AgentDescriptor
 	promptRegistry *PromptRegistry
 
 	isolationBoundary         *isolation.Boundary
 	restrictToWorkspace       bool
 	allowReadOutsideWorkspace bool
+
+	// Bootstrap prompt caps. Zero means use the config defaults. They apply to
+	// AGENT.md/AGENTS.md, SOUL.md and IDENTITY.md; USER.md is injected through
+	// the memory block and is bounded by MemoryConfig.UserCharLimit.
+	bootstrapMaxChars      int
+	bootstrapMaxTotalChars int
 
 	// Cache for system prompt to avoid rebuilding on every call.
 	// This fixes issue #607: repeated reprocessing of the entire context.
@@ -84,6 +89,16 @@ func (cb *ContextBuilder) WithMemoryConfig(cfg config.MemoryConfig) *ContextBuil
 	return cb
 }
 
+// WithBootstrapLimits overrides the per-file and total character caps applied
+// to the workspace bootstrap files in the system prompt. Non-positive values
+// fall back to the config defaults.
+func (cb *ContextBuilder) WithBootstrapLimits(maxChars, maxTotalChars int) *ContextBuilder {
+	cb.bootstrapMaxChars = maxChars
+	cb.bootstrapMaxTotalChars = maxTotalChars
+	cb.InvalidateCache()
+	return cb
+}
+
 // WithIsolation snapshots the active subprocess isolation boundary and the
 // workspace file-tool policy used by the system prompt. The prompt is static, so
 // a later isolation configuration change requires rebuilding the ContextBuilder
@@ -111,7 +126,6 @@ func (cb *ContextBuilder) WithAgentDiscovery(
 	agentID string,
 	discover func(agentID string) []AgentDescriptor,
 ) *ContextBuilder {
-	cb.agentDiscovery = discover
 	if discover != nil {
 		if err := cb.RegisterPromptContributor(agentDiscoveryPromptContributor{
 			agentID:  agentID,
@@ -155,14 +169,6 @@ func NewContextBuilder(workspace string) *ContextBuilder {
 		memory:         NewMemoryStore(workspace),
 		promptRegistry: NewPromptRegistry(),
 	}
-}
-
-func (cb *ContextBuilder) RegisterPromptSource(desc PromptSourceDescriptor) error {
-	err := cb.promptRegistryOrDefault().RegisterSource(desc)
-	if err == nil {
-		cb.InvalidateCache()
-	}
-	return err
 }
 
 func (cb *ContextBuilder) RegisterPromptContributor(contributor PromptContributor) error {
@@ -284,7 +290,7 @@ func (cb *ContextBuilder) buildIsolationPrompt() string {
 	if boundary.Workspace != "" {
 		fmt.Fprintf(&sb, "- Workspace: `%s` (working directory; create task files here)\n", boundary.Workspace)
 	}
-	if boundary.Root != "" {
+	if boundary.Root != "" && boundary.RootVisible {
 		rootMode := "read-only"
 		if boundary.RootWritable {
 			rootMode = "writable"
@@ -402,10 +408,8 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 		ID:      "kernel.identity",
 		Layer:   PromptLayerKernel,
 		Slot:    PromptSlotIdentity,
-		Source:  PromptSource{ID: PromptSourceKernel, Name: "identity"},
-		Title:   "picoclaw identity",
+		Source:  PromptSource{ID: PromptSourceKernel},
 		Content: cb.getIdentity(opts.IncludeToolUseRule),
-		Stable:  true,
 		Cache:   PromptCacheEphemeral,
 	})
 
@@ -414,11 +418,9 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 			ID:      "kernel.isolation",
 			Layer:   PromptLayerKernel,
 			Slot:    PromptSlotIdentity,
-			Source:  PromptSource{ID: PromptSourceIsolation, Name: "isolation"},
+			Source:  PromptSource{ID: PromptSourceIsolation},
 			Order:   isolationPromptOrder,
-			Title:   "sandbox boundaries",
 			Content: isolationPrompt,
-			Stable:  true,
 			Cache:   PromptCacheEphemeral,
 		})
 	}
@@ -430,10 +432,8 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 			ID:      "instruction.workspace",
 			Layer:   PromptLayerInstruction,
 			Slot:    PromptSlotWorkspace,
-			Source:  PromptSource{ID: PromptSourceWorkspace, Name: "workspace"},
-			Title:   "workspace instructions",
+			Source:  PromptSource{ID: PromptSourceWorkspace},
 			Content: bootstrapContent,
-			Stable:  true,
 			Cache:   PromptCacheEphemeral,
 		})
 	}
@@ -456,15 +456,13 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 			ID:     "capability.skill_catalog",
 			Layer:  PromptLayerCapability,
 			Slot:   PromptSlotSkillCatalog,
-			Source: PromptSource{ID: PromptSourceSkillCatalog, Name: "skill:index"},
-			Title:  "skill catalog",
+			Source: PromptSource{ID: PromptSourceSkillCatalog},
 			Content: fmt.Sprintf(`# Skills
 
 %s
 
 %s`, skillIntro, skillsSummary),
-			Stable: true,
-			Cache:  PromptCacheEphemeral,
+			Cache: PromptCacheEphemeral,
 		})
 	}
 
@@ -474,14 +472,12 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 			ID:     "context.output_policy.split_on_marker",
 			Layer:  PromptLayerContext,
 			Slot:   PromptSlotOutput,
-			Source: PromptSource{ID: PromptSourceOutputPolicy, Name: "split_on_marker"},
-			Title:  "multi-message output policy",
+			Source: PromptSource{ID: PromptSourceOutputPolicy},
 			Content: `# MULTI-MESSAGE OUTPUT
 You MUST frequently use <|[SPLIT]|> to break your responses into multiple short messages. NEVER output a single long wall of text. Actively split distinct concepts or parts. Example: Message part 1<|[SPLIT]|>Message part 2<|[SPLIT]|>Message part 3
 
 Each part separated by the marker will be sent as an independent message.`,
-			Stable: true,
-			Cache:  PromptCacheEphemeral,
+			Cache: PromptCacheEphemeral,
 		})
 	}
 
@@ -528,10 +524,8 @@ func (cb *ContextBuilder) memoryPromptPart(sessionKey string) (PromptPart, bool)
 		ID:      "context.memory",
 		Layer:   PromptLayerContext,
 		Slot:    PromptSlotMemory,
-		Source:  PromptSource{ID: PromptSourceMemory, Name: "memory:workspace"},
-		Title:   "memory",
+		Source:  PromptSource{ID: PromptSourceMemory},
 		Content: "# Memory\n\n" + snapshot,
-		Stable:  true,
 		Cache:   PromptCacheEphemeral,
 	}, true
 }
@@ -605,7 +599,7 @@ func (cb *ContextBuilder) buildSystemPromptForRequest(
 				ID:      "kernel.static",
 				Layer:   PromptLayerKernel,
 				Slot:    PromptSlotIdentity,
-				Source:  PromptSource{ID: PromptSourceKernel, Name: "static"},
+				Source:  PromptSource{ID: PromptSourceKernel},
 				Content: staticPrompt,
 			}, &providers.CacheControl{Type: "ephemeral"}),
 		}
@@ -640,19 +634,13 @@ func (cb *ContextBuilder) buildSkillsSummary(allowed []string) string {
 		return ""
 	}
 
-	var lines []string
-	lines = append(lines, "<skills>")
+	var infos []skills.SkillInfo
 	for _, s := range cb.skillsLoader.ListSkills() {
-		if _, ok := allowedSet[strings.ToLower(strings.TrimSpace(s.Name))]; !ok {
-			continue
+		if _, ok := allowedSet[strings.ToLower(strings.TrimSpace(s.Name))]; ok {
+			infos = append(infos, s)
 		}
-		lines = append(lines, s.CatalogLines()...)
 	}
-	if len(lines) == 1 {
-		return ""
-	}
-	lines = append(lines, "</skills>")
-	return strings.Join(lines, "\n")
+	return skills.BuildCatalog(infos)
 }
 
 // EstimateSystemTokens estimates the token count of the full system message
@@ -720,7 +708,7 @@ func (cb *ContextBuilder) InvalidateCache() {
 // rebuild the shared prompt. Skill roots are handled separately because they
 // require both directory-level and recursive file-level checks.
 func (cb *ContextBuilder) sourcePaths() []string {
-	return uniquePaths(cb.LoadAgentDefinition().trackedPaths(cb.workspace))
+	return bootstrapSourcePaths(cb.workspace)
 }
 
 // skillRoots returns all skill root directories that can affect
@@ -924,28 +912,34 @@ func skillFilesChangedSince(skillRoots []string, filesAtCache map[string]time.Ti
 }
 
 func (cb *ContextBuilder) LoadBootstrapFiles() string {
+	maxChars, maxTotal := cb.bootstrapLimits()
+	budget := maxTotal
 	var sb strings.Builder
 
 	agentDefinition := cb.LoadAgentDefinition()
 	if agentDefinition.Agent != nil {
 		label := string(agentDefinition.Source)
+		path := relativeWorkspacePath(cb.workspace, agentDefinition.Agent.Path)
 		if label == "" {
-			label = relativeWorkspacePath(cb.workspace, agentDefinition.Agent.Path)
+			label = path
 		}
-		fmt.Fprintf(&sb, "## %s\n\n%s\n\n", label, agentDefinition.Agent.Body)
-	}
-	if agentDefinition.Soul != nil {
-		fmt.Fprintf(
-			&sb,
-			"## %s\n\n%s\n\n",
-			relativeWorkspacePath(cb.workspace, agentDefinition.Soul.Path),
-			agentDefinition.Soul.Content,
+		budget = appendBootstrapSection(
+			&sb, budget, maxChars,
+			label, agentDefinition.Agent.Body, path,
 		)
 	}
-	if agentDefinition.Source != AgentDefinitionSourceAgent {
-		filePath := filepath.Join(cb.workspace, "IDENTITY.md")
-		if data, err := os.ReadFile(filePath); err == nil {
-			fmt.Fprintf(&sb, "## %s\n\n%s\n\n", "IDENTITY.md", data)
+	if agentDefinition.Soul != nil && budget > 0 {
+		path := relativeWorkspacePath(cb.workspace, agentDefinition.Soul.Path)
+		budget = appendBootstrapSection(
+			&sb, budget, maxChars,
+			path, agentDefinition.Soul.Content, path,
+		)
+	}
+	if agentDefinition.Source != AgentDefinitionSourceAgent && budget > 0 {
+		const identity = "IDENTITY.md"
+		filePath := filepath.Join(cb.workspace, identity)
+		if data, ok := readBootstrapFile(filePath); ok {
+			appendBootstrapSection(&sb, budget, maxChars, identity, data, identity)
 		}
 	}
 
@@ -1032,27 +1026,6 @@ func (cb *ContextBuilder) buildDynamicContext(
 	return sb.String()
 }
 
-func (cb *ContextBuilder) BuildMessages(
-	history []providers.Message,
-	summary string,
-	currentMessage string,
-	media []string,
-	channel, chatID, senderID, senderDisplayName string,
-	activeSkills ...string,
-) []providers.Message {
-	return cb.BuildMessagesFromPrompt(PromptBuildRequest{
-		History:           history,
-		Summary:           summary,
-		CurrentMessage:    currentMessage,
-		Media:             media,
-		Channel:           channel,
-		ChatID:            chatID,
-		SenderID:          senderID,
-		SenderDisplayName: senderDisplayName,
-		ActiveSkills:      append([]string(nil), activeSkills...),
-	})
-}
-
 func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []providers.Message {
 	messages := []providers.Message{}
 
@@ -1115,16 +1088,6 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			if strings.TrimSpace(overlay.Content) == "" {
 				continue
 			}
-			if err := cb.promptRegistryOrDefault().ValidatePart(overlay); err != nil {
-				logger.WarnCF("agent", "Skipping invalid prompt overlay", map[string]any{
-					"id":     overlay.ID,
-					"layer":  overlay.Layer,
-					"slot":   overlay.Slot,
-					"source": overlay.Source.ID,
-					"error":  err.Error(),
-				})
-				continue
-			}
 			stringParts = append(stringParts, overlay.Content)
 			contentBlocks = append(contentBlocks, promptContentBlock(overlay, nil))
 		}
@@ -1144,10 +1107,8 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			ID:      "context.runtime",
 			Layer:   PromptLayerContext,
 			Slot:    PromptSlotRuntime,
-			Source:  PromptSource{ID: PromptSourceRuntime, Name: "runtime"},
-			Title:   "runtime context",
+			Source:  PromptSource{ID: PromptSourceRuntime},
 			Content: dynamicCtx,
-			Stable:  false,
 			Cache:   PromptCacheNone,
 		}
 		stringParts = append(stringParts, dynamicCtx)
@@ -1158,15 +1119,13 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 				ID:     "context.summary",
 				Layer:  PromptLayerContext,
 				Slot:   PromptSlotSummary,
-				Source: PromptSource{ID: PromptSourceSummary, Name: "context.summary"},
-				Title:  "context summary",
+				Source: PromptSource{ID: PromptSourceSummary},
 				Content: fmt.Sprintf(
 					"CONTEXT_SUMMARY: The following is an approximate summary of prior conversation "+
 						"for reference only. It may be incomplete or outdated — always defer to explicit instructions.\n\n%s",
 					req.Summary,
 				),
-				Stable: false,
-				Cache:  PromptCacheNone,
+				Cache: PromptCacheNone,
 			}
 			stringParts = append(stringParts, summaryPart.Content)
 			contentBlocks = append(contentBlocks, promptContentBlock(summaryPart, nil))
@@ -1178,10 +1137,8 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			ID:      "kernel.tool_use_fallback",
 			Layer:   PromptLayerKernel,
 			Slot:    PromptSlotIdentity,
-			Source:  PromptSource{ID: PromptSourceKernel, Name: "tool_use_fallback"},
-			Title:   "tool use fallback",
+			Source:  PromptSource{ID: PromptSourceKernel},
 			Content: toolUseSystemPromptRule(),
-			Stable:  true,
 			Cache:   PromptCacheEphemeral,
 		}
 		stringParts = append(stringParts, fallbackPart.Content)
@@ -1423,32 +1380,6 @@ func sanitizeHistoryForProvider(history []providers.Message) []providers.Message
 	return final
 }
 
-func (cb *ContextBuilder) AddToolResult(
-	messages []providers.Message,
-	toolCallID, toolName, result string,
-) []providers.Message {
-	messages = append(messages, providers.Message{
-		Role:       "tool",
-		Content:    result,
-		ToolCallID: toolCallID,
-	})
-	return messages
-}
-
-func (cb *ContextBuilder) AddAssistantMessage(
-	messages []providers.Message,
-	content string,
-	toolCalls []map[string]any,
-) []providers.Message {
-	msg := providers.Message{
-		Role:    "assistant",
-		Content: content,
-	}
-	// Always add assistant message, whether or not it has tool calls
-	messages = append(messages, msg)
-	return messages
-}
-
 func (cb *ContextBuilder) buildActiveSkillsContext(skillNames []string) string {
 	ordered := cb.ResolveActiveSkillsForContext(skillNames)
 	if len(ordered) == 0 {
@@ -1502,10 +1433,8 @@ func (cb *ContextBuilder) buildActiveSkillsPromptParts(skillNames []string) []Pr
 			ID:      "capability.active_skills",
 			Layer:   PromptLayerCapability,
 			Slot:    PromptSlotActiveSkill,
-			Source:  PromptSource{ID: PromptSourceActiveSkills, Name: "skill:active"},
-			Title:   "active skills",
+			Source:  PromptSource{ID: PromptSourceActiveSkills},
 			Content: skillsText,
-			Stable:  false,
 			Cache:   PromptCacheNone,
 		},
 	}

@@ -154,6 +154,7 @@ func TestLegacySummarizer_RetriesOverloadedUpstream(t *testing.T) {
 			},
 		},
 	}
+	legacyProtectionOff(&cfg.Agents.Defaults)
 	provider := &overloadProvider{errs: []error{httpStatusError(502)}}
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
 	agent := al.registry.GetDefaultAgent()
@@ -178,7 +179,16 @@ func TestLegacySummarizer_RetriesOverloadedUpstream(t *testing.T) {
 
 func TestSeahorseCompleteFn_RetriesOverloadedUpstream(t *testing.T) {
 	complete := func(p providers.LLMProvider, retry llmRetry) (string, error) {
-		return providerToCompleteFn(p, "m", retry)(context.Background(), "summarize", seahorse.CompleteOptions{})
+		return providerToCompleteFnWithOptions(
+			p,
+			"m",
+			retry,
+			nil,
+		)(
+			context.Background(),
+			"summarize",
+			seahorse.CompleteOptions{},
+		)
 	}
 
 	p := &overloadProvider{errs: []error{httpStatusError(503)}}

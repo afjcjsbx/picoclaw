@@ -38,7 +38,7 @@ func TestStore_SaveAndLoadProfile(t *testing.T) {
 		t.Fatalf("SaveProfile: %v", err)
 	}
 
-	loaded, err := store.LoadProfile("weather")
+	loaded, err := loadProfile(t, store, root, "weather")
 	if err != nil {
 		t.Fatalf("LoadProfile: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestStore_SaveProfileRejectsInvalidSkillName(t *testing.T) {
 func TestStore_LoadProfileRejectsInvalidSkillName(t *testing.T) {
 	store := evolution.NewStore(evolution.NewPaths(t.TempDir(), ""))
 
-	_, err := store.LoadProfile("/tmp/escape")
+	_, err := loadProfile(t, store, "", "/tmp/escape")
 	if err == nil {
 		t.Fatal("expected LoadProfile to reject invalid skill name")
 	}
@@ -141,7 +141,7 @@ func TestStore_SharedStateProfilesRemainIsolatedPerWorkspace(t *testing.T) {
 		t.Fatalf("storeB.SaveProfile: %v", err)
 	}
 
-	loadedA, err := storeA.LoadProfile("weather")
+	loadedA, err := loadProfile(t, storeA, workspaceA, "weather")
 	if err != nil {
 		t.Fatalf("storeA.LoadProfile: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestStore_SharedStateProfilesRemainIsolatedPerWorkspace(t *testing.T) {
 		t.Fatalf("storeA CurrentVersion = %q, want v-a", loadedA.CurrentVersion)
 	}
 
-	loadedB, err := storeB.LoadProfile("weather")
+	loadedB, err := loadProfile(t, storeB, workspaceB, "weather")
 	if err != nil {
 		t.Fatalf("storeB.LoadProfile: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestStore_LoadProfileDoesNotBorrowAnotherWorkspaceProfile(t *testing.T) {
 		t.Fatalf("storeA.SaveProfile: %v", err)
 	}
 
-	_, err := storeB.LoadProfile("weather")
+	_, err := loadProfile(t, storeB, workspaceB, "weather")
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("storeB.LoadProfile should not borrow workspace A profile, got err=%v", err)
 	}
@@ -237,7 +237,7 @@ func TestStore_UpdateProfileIsAtomicPerWorkspaceSkill(t *testing.T) {
 		}
 	}
 
-	profile, err := store.LoadProfile("weather")
+	profile, err := loadProfile(t, store, root, "weather")
 	if err != nil {
 		t.Fatalf("LoadProfile: %v", err)
 	}

@@ -101,42 +101,11 @@ func (sm *Manager) SetLastChannel(channel string) error {
 	return nil
 }
 
-// SetLastChatID atomically updates the last chat ID and saves the state.
-func (sm *Manager) SetLastChatID(chatID string) error {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-
-	// Update state
-	sm.state.LastChatID = chatID
-	sm.state.Timestamp = time.Now()
-
-	// Atomic save using temp file + rename
-	if err := sm.saveAtomic(); err != nil {
-		return fmt.Errorf("failed to save state atomically: %w", err)
-	}
-
-	return nil
-}
-
 // GetLastChannel returns the last channel from the state.
 func (sm *Manager) GetLastChannel() string {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return sm.state.LastChannel
-}
-
-// GetLastChatID returns the last chat ID from the state.
-func (sm *Manager) GetLastChatID() string {
-	sm.mu.RLock()
-	defer sm.mu.RUnlock()
-	return sm.state.LastChatID
-}
-
-// GetTimestamp returns the timestamp of the last state update.
-func (sm *Manager) GetTimestamp() time.Time {
-	sm.mu.RLock()
-	defer sm.mu.RUnlock()
-	return sm.state.Timestamp
 }
 
 // Reload refreshes the in-memory state from disk.

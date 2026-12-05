@@ -4,7 +4,16 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"hash/maphash"
+	"slices"
+	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/config"
 )
+
+// resultSeed keys the cheap hash of tool results; the history never outlives the process.
+var resultSeed = maphash.MakeSeed()
 
 type loopStatus uint8
 
@@ -31,13 +40,88 @@ func hashToolCall(toolName string, args map[string]any) uint64 {
 	return binary.BigEndian.Uint64(sum[:8])
 }
 
-// recordToolCall adds a call to the bounded history and reports a transition.
-// Warning is emitted once, when the repeat threshold is first reached.
-func (ts *turnState) recordToolCall(toolName string, args map[string]any) (loopStatus, int) {
+// loopCapRefusal counts a call that is about to run against its per-turn cap
+// and returns the refusal to hand the model once the cap is reached, "" while
+// the call may run. Refused calls do not count.
+func (ts *turnState) loopCapRefusal(toolName string) string {
+	if ts == nil || !ts.loopDetectionConfig.Enabled {
+		return ""
+	}
+	cfg := ts.loopDetectionConfig
+	var used *int
+	var limit int
+	var what string
+	switch toolName {
+	case "web_search":
+		used, limit, what = &ts.loopWebSearches, cfg.MaxWebSearches, "web searches"
+	case "spawn", "subagent", "delegate":
+		used, limit, what = &ts.loopSubagents, cfg.MaxSubagents, "subagents"
+	default:
+		return ""
+	}
+	if limit <= 0 {
+		return ""
+	}
+	if *used >= limit {
+		return fmt.Sprintf(
+			"Blocked %s: this turn already ran %d %s, the per-turn limit. "+
+				"This looks like a runaway loop. Work with the results you already have and answer the user.",
+			toolName, *used, what,
+		)
+	}
+	*used++
+	return ""
+}
+
+// recordToolFailure counts consecutive failed calls of one tool whatever their
+// arguments: retrying with tweaked arguments never repeats a call exactly, so
+// recordToolCall cannot see it. A success or a failure of another tool restarts
+// the run. Warning is emitted once, when the repeat threshold is first reached.
+// ponytail: only the latest run is tracked, so two tools failing in turn go
+// unnoticed; keep a per-tool counter if that pattern shows up.
+func (ts *turnState) recordToolFailure(toolName string, failed bool) (loopStatus, int) {
 	if ts == nil || !ts.loopDetectionConfig.Enabled {
 		return loopStatusNone, 0
 	}
-	if toolName == "spawn_status" {
+	if !failed {
+		ts.loopFailureTool, ts.loopFailureCount = "", 0
+		return loopStatusNone, 0
+	}
+	if toolName != ts.loopFailureTool {
+		ts.loopFailureTool, ts.loopFailureCount = toolName, 0
+	}
+	ts.loopFailureCount++
+
+	cfg := ts.loopDetectionConfig.Normalized()
+	switch count := ts.loopFailureCount; {
+	case count >= cfg.FailureCriticalThreshold:
+		return loopStatusCritical, count
+	case count == cfg.FailureRepeatThreshold:
+		return loopStatusWarning, count
+	default:
+		return loopStatusNone, count
+	}
+}
+
+// loopExempt reports whether a tool may repeat an identical call: pollers
+// (spawn_status, anything ending in _poll, plus exempt_tools) wait on a state
+// that has not changed yet, which is not a loop.
+func loopExempt(cfg config.LoopDetectionConfig, toolName string) bool {
+	return toolName == "spawn_status" || strings.HasSuffix(toolName, "_poll") ||
+		slices.Contains(cfg.ExemptTools, toolName)
+}
+
+// recordToolCall adds a call to the bounded history and reports a transition.
+// A call is the tool, its arguments and its result: repeating it for a new
+// result (re-reading a file after an edit) is progress, not a loop.
+// Warning is emitted once, when the repeat threshold is first reached.
+// ponytail: output that embeds a timestamp or duration never repeats, so such a
+// call is only caught by recordToolFailure; normalize the result if that bites.
+func (ts *turnState) recordToolCall(toolName string, args map[string]any, result string) (loopStatus, int) {
+	if ts == nil || !ts.loopDetectionConfig.Enabled {
+		return loopStatusNone, 0
+	}
+	if loopExempt(ts.loopDetectionConfig, toolName) {
 		// Polling the same task can return a new status without changing arguments.
 		ts.loopDetectionHistory = ts.loopDetectionHistory[:0]
 		ts.loopDetectionNext = 0
@@ -45,7 +129,7 @@ func (ts *turnState) recordToolCall(toolName string, args map[string]any) (loopS
 	}
 
 	cfg := ts.loopDetectionConfig.Normalized()
-	h := hashToolCall(toolName, args)
+	h := hashToolCall(toolName, args) ^ maphash.String(resultSeed, result)
 	if len(ts.loopDetectionHistory) < cfg.WindowSize {
 		ts.loopDetectionHistory = append(ts.loopDetectionHistory, h)
 		if len(ts.loopDetectionHistory) == cfg.WindowSize {

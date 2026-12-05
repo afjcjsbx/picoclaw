@@ -5,9 +5,9 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/auth"
 	"github.com/sipeed/picoclaw/pkg/config"
+	anthropicmessages "github.com/sipeed/picoclaw/pkg/providers/anthropic_messages"
 	cliprovider "github.com/sipeed/picoclaw/pkg/providers/cli"
-	"github.com/sipeed/picoclaw/pkg/providers/httpapi"
-	oauthprovider "github.com/sipeed/picoclaw/pkg/providers/oauth"
+	"github.com/sipeed/picoclaw/pkg/providers/openai_compat"
 )
 
 func TestCreateProviderReturnsHTTPProviderForOpenRouter(t *testing.T) {
@@ -26,8 +26,8 @@ func TestCreateProviderReturnsHTTPProviderForOpenRouter(t *testing.T) {
 		t.Fatalf("CreateProvider() error = %v", err)
 	}
 
-	if _, ok := provider.(*httpapi.HTTPProvider); !ok {
-		t.Fatalf("provider type = %T, want *httpapi.HTTPProvider", provider)
+	if _, ok := provider.(*openai_compat.Provider); !ok {
+		t.Fatalf("provider type = %T, want *openai_compat.Provider", provider)
 	}
 }
 
@@ -47,8 +47,8 @@ func TestCreateProviderResolvesRawDefaultFromProviderTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateProvider() error = %v", err)
 	}
-	if _, ok := provider.(*httpapi.HTTPProvider); !ok {
-		t.Fatalf("provider type = %T, want *httpapi.HTTPProvider", provider)
+	if _, ok := provider.(*openai_compat.Provider); !ok {
+		t.Fatalf("provider type = %T, want *openai_compat.Provider", provider)
 	}
 	if modelID != "deepseek/deepseek-v3.2" {
 		t.Fatalf("model ID = %q, want %q", modelID, "deepseek/deepseek-v3.2")
@@ -258,8 +258,8 @@ func TestCreateProviderReturnsClaudeProviderForAnthropicOAuth(t *testing.T) {
 		t.Fatalf("CreateProvider() error = %v", err)
 	}
 
-	if _, ok := provider.(*oauthprovider.ClaudeProvider); !ok {
-		t.Fatalf("provider type = %T, want *oauthprovider.ClaudeProvider", provider)
+	if _, ok := provider.(*anthropicmessages.Provider); !ok {
+		t.Fatalf("provider type = %T, want *anthropicmessages.Provider", provider)
 	}
 	// TODO: Test custom APIBase when createClaudeAuthProvider supports it
 }
@@ -268,4 +268,27 @@ func TestCreateProviderReturnsCodexProviderForOpenAIOAuth(t *testing.T) {
 	// TODO: This test requires openai protocol to support auth_method: "oauth"
 	// which is not yet implemented in the new factory_provider.go
 	t.Skip("OpenAI OAuth via model_list not yet implemented")
+}
+
+func TestDefaultModelRef(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ModelList = []*config.ModelConfig{{ModelName: "glm", Provider: "opencode-go", Model: "glm-5.3-flash"}, nil}
+
+	for _, tc := range []struct{ name, current, modelID, want string }{
+		{"alias is kept", "glm", "glm-5.3-flash", "glm"},
+		{"alias with surrounding whitespace is kept trimmed", "  glm\t", "glm-5.3-flash", "glm"},
+		{"raw reference is replaced by the model ID", "openrouter/deepseek/deepseek-v3.2", "deepseek/deepseek-v3.2", "deepseek/deepseek-v3.2"},
+		{"empty model ID leaves the name alone", "glm", "", "glm"},
+		{"empty model ID trims the name", "  glm  ", "", "glm"},
+		{"empty model ID and name stay empty", "", "", ""},
+		{"whitespace-only name becomes empty", "  \t ", "", ""},
+		{"empty name takes the model ID", "", "glm-5.3-flash", "glm-5.3-flash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg.Agents.Defaults.ModelName = tc.current
+			if got := DefaultModelRef(cfg, tc.modelID); got != tc.want {
+				t.Fatalf("DefaultModelRef() = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

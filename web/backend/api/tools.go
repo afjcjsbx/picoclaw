@@ -22,13 +22,14 @@ type toolCatalogEntry struct {
 }
 
 type toolSupportItem struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Category    string `json:"category"`
-	ConfigKey   string `json:"config_key"`
-	Status      string `json:"status"`
-	ReasonCode  string `json:"reason_code,omitempty"`
-	ReadOnly    bool   `json:"read_only,omitempty"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Category     string `json:"category"`
+	ConfigKey    string `json:"config_key"`
+	Status       string `json:"status"`
+	ReasonCode   string `json:"reason_code,omitempty"`
+	ReadOnly     bool   `json:"read_only,omitempty"`
+	WriteEnabled *bool  `json:"write_enabled,omitempty"`
 }
 
 type toolSupportResponse struct {
@@ -36,7 +37,8 @@ type toolSupportResponse struct {
 }
 
 type toolStateRequest struct {
-	Enabled bool `json:"enabled"`
+	Enabled bool  `json:"enabled"`
+	Write   *bool `json:"write,omitempty"`
 }
 
 type webSearchProviderOption struct {
@@ -58,19 +60,21 @@ type webSearchProviderConfig struct {
 }
 
 type webSearchConfigResponse struct {
-	Provider       string                             `json:"provider"`
-	CurrentService string                             `json:"current_service"`
-	PreferNative   bool                               `json:"prefer_native"`
-	Proxy          string                             `json:"proxy,omitempty"`
-	Providers      []webSearchProviderOption          `json:"providers"`
-	Settings       map[string]webSearchProviderConfig `json:"settings"`
+	Provider         string                             `json:"provider"`
+	CurrentService   string                             `json:"current_service"`
+	MultiConcurrency int                                `json:"multi_concurrency"`
+	PreferNative     bool                               `json:"prefer_native"`
+	Proxy            string                             `json:"proxy,omitempty"`
+	Providers        []webSearchProviderOption          `json:"providers"`
+	Settings         map[string]webSearchProviderConfig `json:"settings"`
 }
 
 type webSearchConfigRequest struct {
-	Provider     string                             `json:"provider"`
-	PreferNative bool                               `json:"prefer_native"`
-	Proxy        string                             `json:"proxy"`
-	Settings     map[string]webSearchProviderConfig `json:"settings"`
+	Provider         string                             `json:"provider"`
+	MultiConcurrency int                                `json:"multi_concurrency"`
+	PreferNative     bool                               `json:"prefer_native"`
+	Proxy            string                             `json:"proxy"`
+	Settings         map[string]webSearchProviderConfig `json:"settings"`
 }
 
 // toolCatalog mirrors the built-in tool families documented in
@@ -163,6 +167,12 @@ var toolCatalog = []toolCatalogEntry{
 		ConfigKey:   "load_image",
 	},
 	{
+		Name:        "load_video",
+		Description: "Analyze a video from a URL or local file with a video-capable model.",
+		Category:    "media",
+		ConfigKey:   "load_video",
+	},
+	{
 		Name:        "send_tts",
 		Description: "Synthesize a spoken audio reply and send it to the active chat.",
 		Category:    "media",
@@ -209,6 +219,12 @@ var toolCatalog = []toolCatalogEntry{
 		Description: "Query the status of spawned subagents.",
 		Category:    "agents",
 		ConfigKey:   "spawn_status",
+	},
+	{
+		Name:        "self",
+		Description: "Read the effective configuration and let the model switch this session's model.",
+		Category:    "introspection",
+		ConfigKey:   "self",
 	},
 	{
 		Name:        "delegate",
@@ -302,9 +318,17 @@ func (h *Handler) handleUpdateToolState(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := applyToolState(cfg, r.PathValue("name"), req.Enabled); err != nil {
+	toolName := r.PathValue("name")
+	if req.Write != nil && toolName != "self" {
+		http.Error(w, "write is only supported for the self tool", http.StatusBadRequest)
+		return
+	}
+	if err := applyToolState(cfg, toolName, req.Enabled); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if toolName == "self" && req.Write != nil {
+		cfg.Tools.Self.Write = *req.Write
 	}
 
 	if err := config.SaveConfig(h.configPath, cfg); err != nil {
@@ -371,7 +395,7 @@ func buildToolSupport(cfg *config.Config) []toolSupportItem {
 			}
 		}
 
-		items = append(items, toolSupportItem{
+		item := toolSupportItem{
 			Name:        entry.Name,
 			Description: entry.Description,
 			Category:    entry.Category,
@@ -379,7 +403,12 @@ func buildToolSupport(cfg *config.Config) []toolSupportItem {
 			Status:      status,
 			ReasonCode:  reasonCode,
 			ReadOnly:    entry.ReadOnly,
-		})
+		}
+		if entry.Name == "self" {
+			writeEnabled := cfg.Tools.Self.Write
+			item.WriteEnabled = &writeEnabled
+		}
+		items = append(items, item)
 	}
 	return items
 }
@@ -470,6 +499,8 @@ func applyToolState(cfg *config.Config, toolName string, enabled bool) error {
 		cfg.Tools.SendFile.Enabled = enabled
 	case "load_image":
 		cfg.Tools.LoadImage.Enabled = enabled
+	case "load_video":
+		cfg.Tools.LoadVideo.Enabled = enabled
 	case "send_tts":
 		cfg.Tools.SendTTS.Enabled = enabled
 	case "image_generate":
@@ -504,6 +535,8 @@ func applyToolState(cfg *config.Config, toolName string, enabled bool) error {
 			cfg.Tools.Spawn.Enabled = true
 			cfg.Tools.Subagent.Enabled = true
 		}
+	case "self":
+		cfg.Tools.Self.Enabled = enabled
 	case "i2c":
 		cfg.Tools.I2C.Enabled = enabled
 	case "spi":
@@ -561,6 +594,9 @@ func (h *Handler) handleUpdateWebSearchConfig(w http.ResponseWriter, r *http.Req
 	}
 
 	cfg.Tools.Web.Provider = provider
+	if req.MultiConcurrency > 0 {
+		cfg.Tools.Web.MultiConcurrency = req.MultiConcurrency
+	}
 	cfg.Tools.Web.PreferNative = req.PreferNative
 	cfg.Tools.Web.Proxy = strings.TrimSpace(req.Proxy)
 
@@ -655,6 +691,8 @@ func normalizeWebSearchProvider(provider string) string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "", "auto":
 		return "auto"
+	case "multi":
+		return "multi"
 	case "sogou",
 		"brave",
 		"tavily",
@@ -771,6 +809,12 @@ func buildWebSearchConfigResponse(cfg *config.Config) webSearchConfigResponse {
 				cfg.Tools.Web.Provider == "auto",
 		},
 		{
+			ID:         "multi",
+			Label:      "Multi (random parallel)",
+			Configured: integrationtools.WebSearchProviderReady(opts, "multi"),
+			Current:    cfg.Tools.Web.Provider == "multi",
+		},
+		{
 			ID:         "sogou",
 			Label:      "Sogou",
 			Configured: integrationtools.WebSearchProviderReady(opts, "sogou"),
@@ -851,12 +895,13 @@ func buildWebSearchConfigResponse(cfg *config.Config) webSearchConfigResponse {
 	}
 
 	return webSearchConfigResponse{
-		Provider:       provider,
-		CurrentService: current,
-		PreferNative:   cfg.Tools.Web.PreferNative,
-		Proxy:          cfg.Tools.Web.Proxy,
-		Providers:      providers,
-		Settings:       settings,
+		Provider:         provider,
+		CurrentService:   current,
+		MultiConcurrency: cfg.Tools.Web.MultiConcurrency,
+		PreferNative:     cfg.Tools.Web.PreferNative,
+		Proxy:            cfg.Tools.Web.Proxy,
+		Providers:        providers,
+		Settings:         settings,
 	}
 }
 

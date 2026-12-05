@@ -66,7 +66,13 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 
 	chunkCount := 0
 	firstChunkAt := time.Time{}
+	firstTokenAt := time.Time{}
 	lastChunkAt := time.Time{}
+	recordFirstToken := func(content string) {
+		if firstTokenAt.IsZero() && strings.TrimSpace(content) != "" {
+			firstTokenAt = time.Now()
+		}
+	}
 	recordChunk := func() {
 		now := time.Now()
 		chunkCount++
@@ -77,6 +83,7 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 	}
 	var response *providers.LLMResponse
 	var streamErr error
+	streamStart := time.Now()
 	if eventProvider, ok := exec.activeProvider.(providers.StreamingEventProvider); ok {
 		response, streamErr = eventProvider.ChatStreamEvents(
 			ctx,
@@ -86,6 +93,8 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 			exec.llmOpts,
 			func(chunk providers.StreamChunk) {
 				recordChunk()
+				recordFirstToken(chunk.ReasoningContent)
+				recordFirstToken(chunk.Content)
 				if !exec.suppressReasoning && strings.TrimSpace(chunk.ReasoningContent) != "" {
 					publisher.UpdateReasoning(ctx, chunk.ReasoningContent)
 				}
@@ -103,10 +112,12 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 			exec.llmOpts,
 			func(accumulated string) {
 				recordChunk()
+				recordFirstToken(accumulated)
 				publisher.Update(ctx, accumulated)
 			},
 		)
 	}
+	recordProviderDuration(response, time.Since(streamStart))
 	logConfiguredStreamingSummary(ts, exec, chunkCount, firstChunkAt, lastChunkAt, streamErr)
 	if streamErr == nil {
 		if updateErr := publisher.Err(); updateErr != nil {
@@ -122,8 +133,9 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 			}
 			logger.WarnCF("agent", "ChatStream update failed before visible output; retrying with Chat", logFields)
 			publisher.Cancel(ctx)
-			fallbackResponse, err := exec.activeProvider.Chat(
+			fallbackResponse, err := chatWithDuration(
 				ctx,
+				exec.activeProvider,
 				messagesForCall,
 				toolDefsForCall,
 				exec.llmModel,
@@ -144,8 +156,9 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 				"error":    streamErr.Error(),
 			})
 			publisher.Cancel(ctx)
-			fallbackResponse, err := exec.activeProvider.Chat(
+			fallbackResponse, err := chatWithDuration(
 				ctx,
+				exec.activeProvider,
 				messagesForCall,
 				toolDefsForCall,
 				exec.llmModel,
@@ -160,6 +173,9 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 	}
 
 	if response != nil {
+		if !firstTokenAt.IsZero() {
+			ts.recordTTFT(firstTokenAt.Sub(streamStart))
+		}
 		exec.streamingPublisher = publisher
 	}
 
@@ -448,7 +464,7 @@ func (p *streamingChunkPublisher) Finalize(ctx context.Context, content string, 
 		setter.SetModelName(p.modelName)
 	}
 	if usage := p.ts.GetTurnUsage(); usage != nil {
-		if tokenUsage := tokenUsageFromProviders(usage); tokenUsage != nil {
+		if tokenUsage := usage.TokenUsage(); tokenUsage != nil {
 			if setter, ok := p.streamer.(interface{ SetTurnUsage(usage bus.TokenUsage) }); ok {
 				setter.SetTurnUsage(*tokenUsage)
 			}

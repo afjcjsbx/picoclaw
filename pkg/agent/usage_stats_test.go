@@ -27,7 +27,7 @@ func usageAssistantMessage(model string, prompt, completion int) providers.Messa
 }
 
 func TestSessionUsageSummaryFallsBackToHistory(t *testing.T) {
-	agent := &AgentInstance{Sessions: session.NewSessionManager("")}
+	agent := &AgentInstance{Sessions: newTestSessionStore(t)}
 	ctx := context.Background()
 	const sessionKey = "agent:main:test"
 	if err := agent.Sessions.AddFullMessage(ctx, sessionKey, usageAssistantMessage("model-a", 100, 20)); err != nil {
@@ -38,7 +38,8 @@ func TestSessionUsageSummaryFallsBackToHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sessionUsageSummary: %v", err)
 	}
-	if summary == nil || summary.Turns != 1 || summary.InputTokens != 100 || summary.OutputTokens != 20 {
+	if summary == nil || summary.Turns != 1 || summary.InputTokens != 100 ||
+		summary.OutputTokens != 20 {
 		t.Fatalf("summary = %+v", summary)
 	}
 }
@@ -117,13 +118,14 @@ func TestHandleCommandUsageReportsSessionUsage(t *testing.T) {
 	}
 
 	opts := processOptions{
-		SessionKey: sessionKey,
-		Channel:    "cli",
-		ChatID:     "direct",
-		SenderID:   "tester",
 		Dispatch: DispatchRequest{
 			SessionKey:  sessionKey,
 			UserMessage: "/usage",
+			InboundContext: &bus.InboundContext{
+				Channel:  "cli",
+				ChatID:   "direct",
+				SenderID: "tester",
+			},
 		},
 	}
 	reply, handled := al.handleCommand(context.Background(), bus.InboundMessage{
@@ -139,7 +141,7 @@ func TestHandleCommandUsageReportsSessionUsage(t *testing.T) {
 	for _, want := range []string{
 		"Usage for this session",
 		"LLM calls: 2 · turns: 1",
-		"Input: 250 tokens (fresh 150 · cache read 100)",
+		"Input: 250 tokens — fresh 150 (60.0%) · cache read 100 (40.0%)",
 		"Cost: $0.0010",
 		"Model: `test-model`",
 	} {

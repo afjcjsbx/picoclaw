@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestReadSearchLineCapsLineLength(t *testing.T) {
@@ -356,6 +358,30 @@ type searchStatCounterFile struct {
 func (f *searchStatCounterFile) Stat() (fs.FileInfo, error) {
 	f.counter.stats[f.path]++
 	return f.File.Stat()
+}
+
+func TestSearchFilesContentIsSelfPagedAndBudgetCapped(t *testing.T) {
+	root := t.TempDir()
+	content := strings.Repeat("needle line with some padding to grow the result\n", 500)
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewSearchFilesTool(root, true)
+	budget := 4 * 1024
+	result := tool.Execute(
+		toolshared.WithToolResultBudget(context.Background(), budget),
+		map[string]any{"pattern": "needle", "limit": 200},
+	)
+	if result.IsError {
+		t.Fatalf("search failed: %s", result.ForLLM)
+	}
+	if !result.SelfPaged {
+		t.Fatal("search content results must be self-paged so they are never spilled to an artifact")
+	}
+	maxBytes := int(toolshared.ReadPageBytes(budget, maxSearchOutputBytes))
+	if len(result.ForLLM) > maxBytes+256 {
+		t.Fatalf("output has %d bytes, want at most %d for budget %d", len(result.ForLLM), maxBytes+256, budget)
+	}
 }
 
 func TestSearchFilesStatsEachFileOnceForContent(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,10 +27,20 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	basechannels "github.com/sipeed/picoclaw/pkg/channels"
+	mediashared "github.com/sipeed/picoclaw/pkg/channels/mediashared"
 	"github.com/sipeed/picoclaw/pkg/isolation"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/sipeed/picoclaw/pkg/utils"
 )
+
+func (c *WeixinChannel) mediaHTTP() *http.Client {
+	if c.mediaClient != nil {
+		return c.mediaClient
+	}
+	// Tests construct channels with a stub api.HttpClient only.
+	return c.api.HttpClient
+}
 
 const (
 	weixinMediaMaxBytes         = 100 << 20
@@ -195,11 +206,14 @@ func uniqCDNURLs(urls []string) []string {
 }
 
 func (c *WeixinChannel) downloadCDNBufferOnce(ctx context.Context, downloadURL string) ([]byte, int, error) {
+	if err := utils.ValidateSafeHTTPURL(downloadURL, nil, nil); err != nil {
+		return nil, 0, fmt.Errorf("cdn download: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
 		return nil, 0, err
 	}
-	resp, err := c.api.HttpClient.Do(req)
+	resp, err := c.mediaHTTP().Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -325,7 +339,7 @@ func detectMediaMetadata(data []byte, fallbackName, fallbackContentType string) 
 		}
 	}
 
-	filename := sanitizeFilename(fallbackName)
+	filename := mediashared.SanitizeFilename(fallbackName)
 	if filename == "" {
 		filename = "media"
 	}
@@ -333,34 +347,6 @@ func detectMediaMetadata(data []byte, fallbackName, fallbackContentType string) 
 		filename += ext
 	}
 	return filename, contentType
-}
-
-func sanitizeFilename(name string) string {
-	name = filepath.Base(strings.TrimSpace(name))
-	if name == "." || name == "/" || name == "" {
-		return ""
-	}
-	return name
-}
-
-func writeManagedTempFile(prefix, filename string, data []byte) (string, error) {
-	if err := os.MkdirAll(media.TempDir(), 0o700); err != nil {
-		return "", err
-	}
-	pattern := prefix + "-*"
-	if ext := filepath.Ext(filename); ext != "" {
-		pattern += ext
-	}
-	f, err := os.CreateTemp(media.TempDir(), pattern)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	if _, err := f.Write(data); err != nil {
-		os.Remove(f.Name())
-		return "", err
-	}
-	return f.Name(), nil
 }
 
 func (c *WeixinChannel) storeInboundBytes(
@@ -375,7 +361,7 @@ func (c *WeixinChannel) storeInboundBytes(
 		return "", fmt.Errorf("no media store available")
 	}
 	filename, contentType = detectMediaMetadata(data, filename, contentType)
-	tmpPath, err := writeManagedTempFile("weixin-inbound", filename, data)
+	tmpPath, err := mediashared.WriteTempFile("weixin-inbound", filename, data)
 	if err != nil {
 		return "", err
 	}
@@ -474,7 +460,7 @@ func tryTranscodeSilkToWAV(ctx context.Context, silk []byte) ([]byte, error) {
 			continue
 		}
 
-		tmpIn, err := writeManagedTempFile("weixin-voice", "voice.silk", silk)
+		tmpIn, err := mediashared.WriteTempFile("weixin-voice", "voice.silk", silk)
 		if err != nil {
 			return nil, err
 		}
@@ -488,6 +474,8 @@ func tryTranscodeSilkToWAV(ctx context.Context, silk []byte) ([]byte, error) {
 			var combined bytes.Buffer
 			cmd.Stdout = &combined
 			cmd.Stderr = &combined
+			// Media decoders need only the base runtime variables.
+			cmd.Env = isolation.InheritedEnv()
 			runErr := isolation.Run(cmd)
 			cancel()
 			out := combined.Bytes()
@@ -628,28 +616,13 @@ func outboundMediaKind(partType, filename, contentType string) int {
 	}
 }
 
-func detectLocalContentType(localPath, hintContentType string) string {
-	if strings.TrimSpace(hintContentType) != "" {
-		return hintContentType
-	}
-	if kind, err := filetype.MatchFile(localPath); err == nil && kind != filetype.Unknown {
-		return kind.MIME.Value
-	}
-	if ext := filepath.Ext(localPath); ext != "" {
-		if ct := mime.TypeByExtension(strings.ToLower(ext)); ct != "" {
-			return ct
-		}
-	}
-	return "application/octet-stream"
-}
-
 func downloadFilenameFromURL(rawURL, fallback string) string {
-	if fallback = sanitizeFilename(fallback); fallback != "" {
+	if fallback = mediashared.SanitizeFilename(fallback); fallback != "" {
 		return fallback
 	}
 	parsed, err := url.Parse(rawURL)
 	if err == nil {
-		if base := sanitizeFilename(path.Base(parsed.Path)); base != "" {
+		if base := mediashared.SanitizeFilename(path.Base(parsed.Path)); base != "" {
 			return base
 		}
 	}
@@ -661,111 +634,24 @@ func (c *WeixinChannel) downloadRemoteMediaToTemp(
 	rawURL,
 	fallbackName string,
 ) (string, string, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return "", "", "", err
-	}
-	resp, err := c.api.HttpClient.Do(req)
-	if err != nil {
-		return "", "", "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return "", "", "", fmt.Errorf("remote media HTTP %d: %s", resp.StatusCode, string(body))
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, weixinMediaMaxBytes+1))
-	if err != nil {
-		return "", "", "", err
-	}
-	if len(data) > weixinMediaMaxBytes {
-		return "", "", "", fmt.Errorf("remote media too large: %d bytes", len(data))
-	}
-
-	filename, contentType := detectMediaMetadata(
-		data,
-		downloadFilenameFromURL(rawURL, fallbackName),
-		resp.Header.Get("Content-Type"),
+	return mediashared.DownloadToTemp(
+		ctx, c.mediaHTTP(), weixinMediaMaxBytes, "weixin-remote", rawURL, fallbackName,
+		func(data []byte, name, ct, resURL, _ string) (string, string) {
+			return detectMediaMetadata(data, downloadFilenameFromURL(resURL, name), ct)
+		},
 	)
-	tmpPath, err := writeManagedTempFile("weixin-remote", filename, data)
-	if err != nil {
-		return "", "", "", err
-	}
-	return tmpPath, filename, contentType, nil
 }
 
 func (c *WeixinChannel) resolveOutboundPart(
 	ctx context.Context,
 	part bus.MediaPart,
 ) (string, string, string, func(), error) {
-	cleanup := func() {}
-	filename := sanitizeFilename(part.Filename)
-	contentType := strings.TrimSpace(part.ContentType)
-
-	switch {
-	case strings.HasPrefix(part.Ref, "http://") || strings.HasPrefix(part.Ref, "https://"):
-		localPath, name, ct, err := c.downloadRemoteMediaToTemp(ctx, part.Ref, filename)
-		if err != nil {
-			return "", "", "", cleanup, err
-		}
-		return localPath, name, ct, func() { os.Remove(localPath) }, nil
-
-	case strings.HasPrefix(part.Ref, "media://"):
-		store := c.GetMediaStore()
-		if store == nil {
-			return "", "", "", cleanup, fmt.Errorf("no media store available")
-		}
-		localPath, meta, err := store.ResolveWithMeta(part.Ref)
-		if err != nil {
-			return "", "", "", cleanup, err
-		}
-		if filename == "" {
-			filename = sanitizeFilename(meta.Filename)
-		}
-		if contentType == "" {
-			contentType = meta.ContentType
-		}
-		if strings.HasPrefix(localPath, "http://") || strings.HasPrefix(localPath, "https://") {
-			tmpPath, name, ct, err := c.downloadRemoteMediaToTemp(ctx, localPath, filename)
-			if err != nil {
-				return "", "", "", cleanup, err
-			}
-			return tmpPath, name, ct, func() { os.Remove(tmpPath) }, nil
-		}
-		if filename == "" {
-			filename = sanitizeFilename(filepath.Base(localPath))
-		}
-		if contentType == "" {
-			contentType = detectLocalContentType(localPath, "")
-		}
-		return localPath, filename, contentType, cleanup, nil
-
-	case strings.HasPrefix(part.Ref, "file://"):
-		u, err := url.Parse(part.Ref)
-		if err != nil {
-			return "", "", "", cleanup, err
-		}
-		localPath := u.Path
-		if filename == "" {
-			filename = sanitizeFilename(filepath.Base(localPath))
-		}
-		if contentType == "" {
-			contentType = detectLocalContentType(localPath, "")
-		}
-		return localPath, filename, contentType, cleanup, nil
-
-	default:
-		localPath := part.Ref
-		if filename == "" {
-			filename = sanitizeFilename(filepath.Base(localPath))
-		}
-		if contentType == "" {
-			contentType = detectLocalContentType(localPath, "")
-		}
-		return localPath, filename, contentType, cleanup, nil
-	}
+	return mediashared.ResolveOutboundPart(
+		ctx, part, c.GetMediaStore(),
+		mediashared.SanitizeFilename,
+		c.downloadRemoteMediaToTemp,
+		mediashared.DetectLocalContentType,
+	)
 }
 
 func (c *WeixinChannel) uploadLocalFile(
@@ -856,6 +742,9 @@ func (c *WeixinChannel) uploadBufferToCDN(
 		}
 		uploadURL = buildCDNUploadURL(c.cdnBaseURL(), uploadParam, filekey)
 	}
+	if err := utils.ValidateSafeHTTPURL(uploadURL, nil, nil); err != nil {
+		return "", fmt.Errorf("cdn upload: %w", err)
+	}
 	var lastErr error
 
 	for attempt := 1; attempt <= weixinUploadRetryMax; attempt++ {
@@ -865,7 +754,7 @@ func (c *WeixinChannel) uploadBufferToCDN(
 		}
 		req.Header.Set("Content-Type", "application/octet-stream")
 
-		resp, doErr := c.api.HttpClient.Do(req)
+		resp, doErr := c.mediaHTTP().Do(req)
 		if doErr != nil {
 			lastErr = doErr
 		} else {
@@ -1060,11 +949,30 @@ func (c *WeixinChannel) StartTyping(ctx context.Context, chatID string) (func(),
 		return func() {}, nil
 	}
 
-	typingCtx, cancel := context.WithCancel(ctx)
+	// Verify the initial send succeeds before starting the loop.
+	if err := c.sendTypingStatus(ctx, chatID, ticket, TypingStatusTyping); err != nil {
+		return func() {}, err
+	}
+
+	// RunTyping calls send immediately; skip that first call since we already sent above.
+	var skipFirst atomic.Bool
+	skipFirst.Store(true)
+	rawStop := basechannels.RunTyping(ctx, weixinTypingKeepAlive, 0, func(sendCtx context.Context) {
+		if skipFirst.Swap(false) {
+			return
+		}
+		if err := c.sendTypingStatus(sendCtx, chatID, ticket, TypingStatusTyping); err != nil {
+			logger.DebugCF("weixin", "Failed to refresh typing indicator", map[string]any{
+				"chat_id": chatID,
+				"error":   err.Error(),
+			})
+		}
+	})
+
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			cancel()
+			rawStop()
 			stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer stopCancel()
 			if err := c.sendTypingStatus(stopCtx, chatID, ticket, TypingStatusCancel); err != nil {
@@ -1075,29 +983,6 @@ func (c *WeixinChannel) StartTyping(ctx context.Context, chatID string) (func(),
 			}
 		})
 	}
-
-	if err := c.sendTypingStatus(typingCtx, chatID, ticket, TypingStatusTyping); err != nil {
-		stop()
-		return func() {}, err
-	}
-
-	ticker := time.NewTicker(weixinTypingKeepAlive)
-	go func() {
-		defer ticker.Stop()
-		for {
-			select {
-			case <-typingCtx.Done():
-				return
-			case <-ticker.C:
-				if err := c.sendTypingStatus(typingCtx, chatID, ticket, TypingStatusTyping); err != nil {
-					logger.DebugCF("weixin", "Failed to refresh typing indicator", map[string]any{
-						"chat_id": chatID,
-						"error":   err.Error(),
-					})
-				}
-			}
-		}
-	}()
 
 	return stop, nil
 }

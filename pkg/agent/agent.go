@@ -26,10 +26,9 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/routing"
-	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/redact"
 	"github.com/sipeed/picoclaw/pkg/state"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -53,6 +52,9 @@ type AgentLoop struct {
 	stopCh         chan struct{}
 	stopOnce       sync.Once
 	contextManager ContextManager
+	// usageAnchors keeps the last provider-reported prompt size per session so
+	// compaction can use real usage instead of re-estimating history.
+	usageAnchors   *usageAnchorStore
 	fallback       *providers.FallbackChain
 	channelManager interfaces.ChannelManager
 	mediaStore     media.MediaStore
@@ -66,7 +68,14 @@ type AgentLoop struct {
 	pendingSkills  sync.Map
 	voiceModes     sync.Map
 	pendingStops   sync.Map
-	mu             sync.RWMutex
+
+	sessionModelsMu sync.Mutex
+	sessionModels   map[sessionModelKey]*sessionModelOverride
+
+	// pendingExecApprovals maps approval tokens to the user waiting for an
+	// answer when exec cannot classify a command.
+	pendingExecApprovals sync.Map
+	mu                   sync.RWMutex
 
 	// workerSem limits concurrent turn processing workers.
 	workerSem chan struct{}
@@ -92,30 +101,19 @@ type AgentLoop struct {
 // processOptions configures how a message is processed
 type processOptions struct {
 	Dispatch                DispatchRequest // Normalized routed request boundary for this turn
-	SessionKey              string          // Session identifier for history/context
-	SessionAliases          []string        // Compatibility aliases for the session key
-	Channel                 string          // Target channel for tool execution
-	ChatID                  string          // Target chat ID for tool execution
-	MessageID               string          // Current inbound platform message ID
-	ReplyToMessageID        string          // Current inbound reply target message ID
-	SenderID                string          // Current sender ID for dynamic context
 	SenderDisplayName       string          // Current sender display name for dynamic context
-	UserMessage             string          // User message content (may include prefix)
 	ForcedSkills            []string        // Skills explicitly requested for this message
 	TurnProfile             config.EffectiveTurnProfile
-	SystemPromptOverride    string                 // Override the default system prompt (Used by SubTurns)
-	Media                   []string               // media:// refs from inbound message
-	InitialSteeringMessages []providers.Message    // Steering messages from refactor/agent
-	DefaultResponse         string                 // Response when LLM returns empty
-	EnableSummary           bool                   // Whether to trigger summarization
-	SendResponse            bool                   // Whether to send response via bus
-	AllowInterimPicoPublish bool                   // Whether pico tool-call interim text can be published when SendResponse is false
-	SuppressToolFeedback    bool                   // Whether to suppress inline tool feedback messages
-	NoHistory               bool                   // If true, don't load session history (for heartbeat)
-	SkipInitialSteeringPoll bool                   // If true, skip the steering poll at loop start (used by Continue)
-	InboundContext          *bus.InboundContext    // Normalized inbound facts for events/hooks
-	RouteResult             *routing.ResolvedRoute // Route decision snapshot for events/hooks
-	SessionScope            *session.SessionScope  // Session scope snapshot for events/hooks
+	SystemPromptOverride    string              // Override the default system prompt (Used by SubTurns)
+	InitialSteeringMessages []providers.Message // Steering messages from refactor/agent
+	DefaultResponse         string              // Response when LLM returns empty
+	EnableSummary           bool                // Whether to trigger summarization
+	SendResponse            bool                // Whether to send response via bus
+	AllowInterimPicoPublish bool                // Whether pico tool-call interim text can be published when SendResponse is false
+	SuppressToolFeedback    bool                // Whether to suppress inline tool feedback messages
+	NoHistory               bool                // If true, don't load session history (for heartbeat)
+	SkipInitialSteeringPoll bool                // If true, skip the steering poll at loop start (used by Continue)
+	JoinSubTurns            bool                // Root turn waits for spawned children before answering (CLI)
 }
 
 type continuationTarget struct {
@@ -130,17 +128,28 @@ const (
 	truncatedResponse          = "The model hit the token limit (`max_tokens`) and the response was truncated before any final text. Increase `max_tokens` in config.json or shorten the request, then try again."
 	toolLimitResponse          = "I've reached `max_tool_iterations` without a final response. Increase `max_tool_iterations` in config.json if this task needs more tool steps."
 	loopDetectionResponse      = "I stopped because the same tool call was repeated too many times without making progress. Try refining the request or adjusting `loop_detection` in config.json."
+	loopFailureResponse        = "I stopped because the same tool kept failing without progress. Try refining the request or adjusting `loop_detection` in config.json."
 	handledToolResponseSummary = "Requested output delivered via tool attachment."
 	sessionKeyAgentPrefix      = "agent:"
 	pendingTurnPrefix          = "pending-"
 	providerReloadGracePeriod  = 30 * time.Second
 	metadataKeyMessageKind     = "message_kind"
 	metadataKeyToolCalls       = "tool_calls"
+	metadataKeyToolCallID      = "tool_call_id"
+	metadataKeyModelFailover   = "model_failover"
 	metadataKeyOutboundKind    = "outbound_kind"
 	messageKindThought         = "thought"
 	messageKindToolFeedback    = "tool_feedback"
 	messageKindToolCalls       = "tool_calls"
+	messageKindToolResult      = "tool_result"
+	messageKindApproval        = "approval"
+	messageKindApprovalNotice  = "approval_notice"
+	messageKindModelFailover   = "model_failover"
 	outboundKindFinal          = "final"
+	metadataKeyApprovalToken   = "approval_token"
+	metadataKeyApprovalCommand = "approval_command"
+	metadataKeyApprovalReason  = "approval_reason"
+	metadataKeyApprovalExpires = "approval_expires_at"
 	metadataKeyAccountID       = "account_id"
 	metadataKeyGuildID         = "guild_id"
 	metadataKeyTeamID          = "team_id"
@@ -217,6 +226,12 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				return nil
 			}
 
+			// Approval replies must be consumed before steering and routing:
+			// the turn that asked is still blocked inside the approval hook.
+			if al.tryHandleExecApproval(ctx, msg) {
+				continue
+			}
+
 			// Resolve the session key for this message
 			sessionKey, agentID, ok := al.resolveSteeringTarget(msg)
 			if !ok {
@@ -238,6 +253,13 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				phase:  TurnPhaseSetup,
 			}
 			if _, loaded := al.activeTurnStates.LoadOrStore(sessionKey, placeholder); loaded {
+				if msg.Channel == "system" {
+					// Producer text is not a command or a media upload: it
+					// joins the running turn as-is.
+					al.enqueueSystemSteering(msg, sessionKey, agentID)
+					continue
+				}
+
 				if al.tryHandleStopCommand(ctx, msg, sessionKey) {
 					continue
 				}
@@ -350,7 +372,14 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 						return
 					}
 					if continued != "" {
-						al.PublishResponseIfNeeded(ctx, target.Channel, target.ChatID, target.SessionKey, continued)
+						al.PublishResponseForInbound(
+							ctx,
+							&m.Context,
+							target.Channel,
+							target.ChatID,
+							target.SessionKey,
+							continued,
+						)
 					}
 					return
 				}
@@ -396,6 +425,7 @@ func (al *AgentLoop) Stop() {
 
 // Close releases resources held by agent session stores. Call after Stop.
 func (al *AgentLoop) Close() {
+	al.clearSessionModelOverrides()
 	al.closePlugins(true)
 	mcpManager := al.mcp.takeManager()
 
@@ -513,19 +543,55 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.fallback = providers.NewFallbackChain(providers.NewCooldownTracker(), newRateLimiterRegistry(registry))
 
 	al.mu.Unlock()
+	// The reloaded config is live: swap the exact-masking set with it, so a
+	// rotated key is masked and a retired one is dropped.
+	redact.SetSecrets(cfg.SensitiveValues())
+	if dropped := al.clearSessionModelOverrides(); dropped > 0 {
+		logger.WarnCF("agent", "Reload reset session model overrides to the configured model",
+			map[string]any{"sessions": dropped})
+	}
 	al.refreshRuntimeEventLogger(cfg)
 
-	oldMCPManager := al.mcp.reset()
+	// An interrupted reload must release the old MCP processes instead of
+	// leaving them attached to a runtime that is being torn down.
+	oldMCPManager := al.mcp.getManager()
 	al.closePlugins(false)
-	if oldMCPManager != nil {
-		if err := oldMCPManager.Close(); err != nil {
-			logger.WarnCF("agent", "Failed to close previous MCP manager during reload",
+	if err := ctx.Err(); err != nil {
+		al.mcp.reset()
+		if oldMCPManager != nil {
+			_ = oldMCPManager.CloseWithContext(ctx)
+		}
+		return err
+	}
+
+	// Reuse live MCP connections when the connection-relevant configuration did
+	// not change. Rebuilding tool registries is cheap; reconnecting ten servers
+	// on a small board is not.
+	mcpCfg, workspacePath, mcpReady := al.mcpInitializationConfig()
+	reuseMCP := false
+	if mcpReady {
+		signature := mcpConnectionSignature(cfg, mcpCfg, workspacePath)
+		reuseMCP = al.mcp.matchesSignature(signature)
+	}
+	if reuseMCP {
+		logger.InfoCF("agent", "Reusing existing MCP server connections after reload",
+			map[string]any{"servers": len(mcpCfg.Servers)})
+		if err := al.registerMCPTools(oldMCPManager, mcpCfg); err != nil {
+			logger.WarnCF("agent", "Failed to re-register MCP tools after reload",
 				map[string]any{"error": err.Error()})
 		}
-	}
-	if err := al.ensureMCPInitialized(ctx); err != nil {
-		logger.WarnCF("agent", "MCP failed to reinitialize after reload",
-			map[string]any{"error": err.Error()})
+	} else {
+		al.mcp.reset()
+		if oldMCPManager != nil {
+			if err := oldMCPManager.CloseWithContext(ctx); err != nil {
+				logger.WarnCF("agent", "Failed to close previous MCP manager during reload",
+					map[string]any{"error": err.Error()})
+			}
+		}
+		if err := al.ensureMCPInitialized(ctx); err != nil {
+			logger.WarnCF("agent", "MCP failed to reinitialize after reload",
+				map[string]any{"error": err.Error()})
+		}
 	}
 	al.startPlugins()
 
@@ -572,9 +638,6 @@ var audioAnnotationRe = regexp.MustCompile(`\[(voice|audio)(?::[^\]]*)?\]`)
 // RecordLastChannel records the last active channel for this workspace.
 // This uses the atomic state save mechanism to prevent data loss on crash.
 
-// RecordLastChatID records the last active chat ID for this workspace.
-// This uses the atomic state save mechanism to prevent data loss on crash.
-
 // ProcessHeartbeat processes a heartbeat request without session history.
 // Each heartbeat is independent and doesn't accumulate context.
 
@@ -585,11 +648,18 @@ func (al *AgentLoop) runAgentLoop(
 	agent *AgentInstance,
 	opts processOptions,
 ) (string, error) {
-	opts = normalizeProcessOptions(opts)
 	var err error
 	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)
 	if err != nil {
 		return "", err
+	}
+	if agent != nil && opts.Dispatch.SessionKey != "" {
+		if override := al.acquireSessionModelOverride(sessionModelKey{
+			agentID: agent.ID, sessionKey: opts.Dispatch.SessionKey,
+		}); override != nil {
+			defer al.releaseSessionModelOverride(override)
+			agent = override.apply(agent)
+		}
 	}
 
 	// Record last channel for heartbeat notifications (skip internal channels and cli)
@@ -624,10 +694,11 @@ func (al *AgentLoop) runAgentLoop(
 	// Without them, SubTurns spawned by root turns bypass the concurrency limit
 	// and async results can never be delivered back to the turn.
 	rtCfg := al.getSubTurnConfig()
-	ts.pendingResults = make(chan *tools.ToolResult, subTurnPendingResultsBuffer)
+	ts.pendingResults = make(chan *toolshared.ToolResult, subTurnPendingResultsBuffer)
 	ts.concurrencySem = make(chan struct{}, rtCfg.maxConcurrent)
 	// Needed by Finish(true) to cascade a hard abort to this turn's SubTurns.
 	ts.al = al
+	ts.joinSubTurns = opts.JoinSubTurns
 
 	pipeline := NewPipeline(al)
 	result, err := al.runTurn(ctx, ts, pipeline)
@@ -695,47 +766,3 @@ func (al *AgentLoop) runAgentLoop(
 
 	return result.finalContent, nil
 }
-
-// selectCandidates returns the model candidates and resolved model name to use
-// for a conversation turn. When model routing is configured and the incoming
-// message scores below the complexity threshold, it returns the light model
-// candidates instead of the primary ones.
-//
-// The returned (candidates, model) pair is used for all LLM calls within one
-// turn — tool follow-up iterations use the same tier as the initial call so
-// that a multi-step tool chain doesn't switch models mid-way.
-
-// resolveContextManager selects the ContextManager implementation based on config.
-
-// GetStartupInfo returns information about loaded tools and skills for logging.
-
-// formatMessagesForLog formats messages for logging
-
-// formatToolsForLog formats tool definitions for logging
-
-// summarizeSession summarizes the conversation history for a session.
-// findNearestUserMessage finds the nearest user message to the given index.
-// It searches backward first, then forward if no user message is found.
-// retryLLMCall calls the LLM with retry logic.
-// summarizeBatch summarizes a batch of messages.
-// estimateTokens estimates the number of tokens in a message list.
-// Counts Content, ToolCalls arguments, and ToolCallID metadata so that
-// tool-heavy conversations are not systematically undercounted.
-
-// shallowCloneLLMOptions creates a shallow copy of LLM options map.
-// Note: This is a shallow copy - nested maps/slices are shared.
-
-// hasMediaRefs checks if any message has media references.
-
-// modelNameFromIdentityKey extracts the model name from an identity key.
-
-// makePendingTurnID generates a unique turn ID for placeholder turns.
-// Format: "pending-{sessionKey}-{sequence}"
-
-// isNativeSearchProvider reports whether the given LLM provider implements
-// NativeSearchCapable and returns true for SupportsNativeSearch.
-
-// filterClientWebSearch returns a copy of tools with the client-side
-// web_search tool removed. Used when native provider search is preferred.
-
-// Helper to extract provider from registry for cleanup

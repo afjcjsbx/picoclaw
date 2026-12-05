@@ -8,10 +8,12 @@ package providers
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	anthropicmessages "github.com/sipeed/picoclaw/pkg/providers/anthropic_messages"
 	"github.com/sipeed/picoclaw/pkg/providers/httpapi"
+	"github.com/sipeed/picoclaw/pkg/providers/openai_compat"
 	openairesponses "github.com/sipeed/picoclaw/pkg/providers/openai_responses"
 )
 
@@ -109,9 +111,13 @@ func newOpenCodeGoProvider(cfg *config.ModelConfig, modelID, userAgent string) (
 		p.SetSessionHeader(opencodeGoSessionHeader, fallbackSession)
 		return p, nil
 	default:
-		p := httpapi.NewHTTPProviderWithMaxTokensFieldAndRequestTimeout(
-			cfg.APIKey(), apiBase, cfg.Proxy, cfg.MaxTokensField, userAgent, cfg.RequestTimeout,
-			cfg.ExtraBody, cfg.CustomHeaders,
+		p := openai_compat.NewProvider(
+			cfg.APIKey(), apiBase, cfg.Proxy,
+			openai_compat.WithMaxTokensField(cfg.MaxTokensField),
+			openai_compat.WithUserAgent(userAgent),
+			openai_compat.WithRequestTimeout(time.Duration(cfg.RequestTimeout)*time.Second),
+			openai_compat.WithExtraBody(cfg.ExtraBody),
+			openai_compat.WithCustomHeaders(cfg.CustomHeaders),
 		)
 		p.SetProviderName("opencode-go")
 		p.SetSessionHeader(opencodeGoSessionHeader, fallbackSession)

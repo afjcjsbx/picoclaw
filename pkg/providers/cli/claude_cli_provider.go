@@ -51,6 +51,16 @@ func (p *ClaudeCliProvider) Chat(
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
+	// Pass only the variables the claude CLI needs: auth, proxy, and TLS certs.
+	// Unrelated credentials (e.g. OPENAI_API_KEY) are excluded when isolation
+	// is enabled; when disabled, full parent environment is preserved as today.
+	cmd.Env = isolation.InheritedEnv(
+		"ANTHROPIC_*", "CLAUDE_*",
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+		"http_proxy", "https_proxy", "no_proxy",
+		"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
+	)
+
 	// Execute the CLI through the shared isolation wrapper so external provider
 	// processes honor the configured isolation policy.
 	if err := isolation.Run(cmd); err != nil {
@@ -138,15 +148,7 @@ func (p *ClaudeCliProvider) parseClaudeCliResponse(output string) (*LLMResponse,
 		content = p.stripToolCallsJSON(resp.Result)
 	}
 
-	var usage *UsageInfo
-	if resp.Usage.InputTokens > 0 || resp.Usage.OutputTokens > 0 || resp.TotalCostUSD > 0 {
-		usage = &UsageInfo{
-			PromptTokens:     resp.Usage.InputTokens + resp.Usage.CacheCreationInputTokens + resp.Usage.CacheReadInputTokens,
-			CompletionTokens: resp.Usage.OutputTokens,
-			TotalTokens:      resp.Usage.InputTokens + resp.Usage.CacheCreationInputTokens + resp.Usage.CacheReadInputTokens + resp.Usage.OutputTokens,
-			CostUSD:          resp.TotalCostUSD,
-		}
-	}
+	usage := resp.Usage.Info(resp.TotalCostUSD)
 
 	return &LLMResponse{
 		Content:      strings.TrimSpace(content),
@@ -203,4 +205,22 @@ type claudeCliUsageInfo struct {
 	OutputTokens             int `json:"output_tokens"`
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+}
+
+// Info converts the CLI report to the canonical shape. The Claude CLI follows
+// Anthropic semantics: input_tokens excludes cache reads and writes, so both
+// are folded into the prompt count and kept as a breakdown.
+func (u claudeCliUsageInfo) Info(costUSD float64) *UsageInfo {
+	promptTokens := u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens
+	if promptTokens <= 0 && u.OutputTokens <= 0 && costUSD <= 0 {
+		return nil
+	}
+	return &UsageInfo{
+		PromptTokens:        promptTokens,
+		CompletionTokens:    u.OutputTokens,
+		TotalTokens:         promptTokens + u.OutputTokens,
+		CacheReadTokens:     u.CacheReadInputTokens,
+		CacheCreationTokens: u.CacheCreationInputTokens,
+		CostUSD:             costUSD,
+	}
 }

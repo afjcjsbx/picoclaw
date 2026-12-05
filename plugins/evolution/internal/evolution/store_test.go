@@ -35,11 +35,9 @@ func TestStore_AppendLearningRecordsPersistsCaseAndRule(t *testing.T) {
 		},
 	}
 
-	if err := store.AppendLearningRecords(records); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, records)
 
-	loaded, err := store.LoadLearningRecords()
+	loaded, err := loadLearningRecords(store)
 	if err != nil {
 		t.Fatalf("LoadLearningRecords: %v", err)
 	}
@@ -141,8 +139,8 @@ func TestStore_LoadPatternRecordsMergesLegacyWhenSplitFileExists(t *testing.T) {
 		Summary:     "current pattern",
 		Status:      evolution.RecordStatus("ready"),
 	}
-	if appendErr := store.AppendPatternRecords([]evolution.LearningRecord{current}); appendErr != nil {
-		t.Fatalf("AppendPatternRecords: %v", appendErr)
+	if appendErr := store.MergePatternRecords([]evolution.LearningRecord{current}); appendErr != nil {
+		t.Fatalf("MergePatternRecords: %v", appendErr)
 	}
 
 	records, err := store.LoadPatternRecords()
@@ -267,7 +265,8 @@ func TestStore_MergeKeepsSameRecordIDAcrossWorkspaces(t *testing.T) {
 
 func TestStore_MergePatternRecordsPreservesNewerWorkspaceRecords(t *testing.T) {
 	root := t.TempDir()
-	store := evolution.NewStore(evolution.NewPaths(root, ""))
+	paths := evolution.NewPaths(root, "")
+	store := evolution.NewStore(paths)
 
 	first := evolution.LearningRecord{
 		ID:          "pattern-a",
@@ -277,9 +276,7 @@ func TestStore_MergePatternRecordsPreservesNewerWorkspaceRecords(t *testing.T) {
 		Summary:     "workspace a pattern",
 		Status:      evolution.RecordStatus("ready"),
 	}
-	if err := store.SavePatternRecords([]evolution.LearningRecord{first}); err != nil {
-		t.Fatalf("SavePatternRecords(first): %v", err)
-	}
+	savePatternRecords(t, paths, []evolution.LearningRecord{first})
 	if _, err := store.LoadPatternRecords(); err != nil {
 		t.Fatalf("LoadPatternRecords snapshot: %v", err)
 	}
@@ -401,9 +398,7 @@ func TestStore_LoadLearningRecordsIgnoresTruncatedTrailingLine(t *testing.T) {
 		Summary:     "weather task completed",
 		Status:      evolution.RecordStatus("new"),
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{record}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{record})
 
 	f, err := os.OpenFile(paths.TaskRecords, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -417,7 +412,7 @@ func TestStore_LoadLearningRecordsIgnoresTruncatedTrailingLine(t *testing.T) {
 		t.Fatalf("Close: %v", closeErr)
 	}
 
-	loaded, err := store.LoadLearningRecords()
+	loaded, err := loadLearningRecords(store)
 	if err != nil {
 		t.Fatalf("LoadLearningRecords: %v", err)
 	}

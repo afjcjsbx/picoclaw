@@ -3,8 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,7 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/cron"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type stubJobExecutor struct {
@@ -28,6 +28,10 @@ type stubJobExecutor struct {
 	publishedChan   string
 	publishedChatID string
 	publishedKey    string
+	deliverErr      error
+	deliveredChan   string
+	deliveredChatID string
+	deliveredText   string
 }
 
 func (s *stubJobExecutor) ProcessDirectWithChannel(
@@ -41,17 +45,28 @@ func (s *stubJobExecutor) ProcessDirectWithChannel(
 	return s.response, s.err
 }
 
-func (s *stubJobExecutor) PublishResponseIfNeeded(
+func (s *stubJobExecutor) DeliverResponse(
 	_ context.Context,
 	channel, chatID, sessionKey, response string,
-) {
-	if s.alreadySent {
-		return
+) error {
+	if s.alreadySent || response == "" {
+		return nil
 	}
 	s.publishedResp = response
 	s.publishedChan = channel
 	s.publishedChatID = chatID
 	s.publishedKey = sessionKey
+	return s.deliverErr
+}
+
+func (s *stubJobExecutor) DeliverMessage(
+	_ context.Context,
+	channel, chatID, content string,
+) error {
+	s.deliveredChan = channel
+	s.deliveredChatID = chatID
+	s.deliveredText = content
+	return s.deliverErr
 }
 
 func newTestCronToolWithExecutorAndConfig(t *testing.T, executor JobExecutor, cfg *config.Config) *CronTool {
@@ -89,7 +104,7 @@ func mustExecuteJobOK(t *testing.T, tool *CronTool, job *cron.CronJob) string {
 	return got
 }
 
-func parseCronJobResult(t *testing.T, result *ToolResult) cron.CronJob {
+func parseCronJobResult(t *testing.T, result *toolshared.ToolResult) cron.CronJob {
 	t.Helper()
 	text := result.ForLLM
 	if idx := strings.Index(text, "{"); idx >= 0 {
@@ -124,10 +139,24 @@ func addTestCronJob(t *testing.T, tool *CronTool, name, channel, chatID, command
 	return job
 }
 
+func waitCronOutboundMessage(t *testing.T, tool *CronTool) bus.OutboundMessage {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	select {
+	case msg := <-tool.msgBus.OutboundChan():
+		return msg
+	case <-ctx.Done():
+		t.Fatal("timeout waiting for outbound message")
+		return bus.OutboundMessage{}
+	}
+}
+
 // TestCronTool_CommandBlockedFromRemoteChannel verifies command scheduling is restricted by default.
 func TestCronTool_CommandBlockedFromRemoteChannel(t *testing.T) {
 	tool := newTestCronTool(t)
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":          "add",
 		"message":         "check disk",
@@ -149,7 +178,7 @@ func TestCronTool_CommandAllowedFromRemoteChannelAllowlist(t *testing.T) {
 	cfg.Tools.Cron.CommandAllowedRemotes = []string{"telegram"}
 
 	tool := newTestCronToolWithConfig(t, cfg)
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
 		"message":    "check disk",
@@ -167,7 +196,7 @@ func TestCronTool_CommandAllowedFromRemoteChatIDAllowlist(t *testing.T) {
 	cfg.Tools.Cron.CommandAllowedRemotes = []string{" telegram:1234567890 "}
 
 	tool := newTestCronToolWithConfig(t, cfg)
-	ctx := WithToolContext(context.Background(), "telegram", "1234567890")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "1234567890")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
 		"message":    "check disk",
@@ -185,7 +214,7 @@ func TestCronTool_CommandAllowedFromRemoteWildcardAllowlist(t *testing.T) {
 	cfg.Tools.Cron.CommandAllowedRemotes = []string{"*"}
 
 	tool := newTestCronToolWithConfig(t, cfg)
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
 		"message":    "check disk",
@@ -203,7 +232,7 @@ func TestCronTool_CommandAllowedRemoteWildcardRequiresNonEmptyChannel(t *testing
 	cfg.Tools.Cron.CommandAllowedRemotes = []string{"*"}
 
 	tool := newTestCronToolWithConfig(t, cfg)
-	ctx := WithToolContext(context.Background(), "", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
 		"message":    "check disk",
@@ -224,7 +253,7 @@ func TestCronTool_CommandBlockedFromDifferentRemoteChatID(t *testing.T) {
 	cfg.Tools.Cron.CommandAllowedRemotes = []string{"telegram:1234567890"}
 
 	tool := newTestCronToolWithConfig(t, cfg)
-	ctx := WithToolContext(context.Background(), "telegram", "other-chat")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "other-chat")
 	result := tool.Execute(ctx, map[string]any{
 		"action":          "add",
 		"message":         "check disk",
@@ -247,7 +276,7 @@ func TestCronTool_CommandAllowedRemoteRequiresConfirmWhenAllowCommandDisabled(t 
 	cfg.Tools.Cron.CommandAllowedRemotes = []string{"telegram"}
 
 	tool := newTestCronToolWithConfig(t, cfg)
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
 		"message":    "check disk",
@@ -268,7 +297,7 @@ func TestCronTool_AllowCommandDoesNotBypassRemoteAllowlist(t *testing.T) {
 	cfg.Tools.Cron.AllowCommand = true
 
 	tool := newTestCronToolWithConfig(t, cfg)
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
 		"message":    "check disk",
@@ -286,7 +315,7 @@ func TestCronTool_AllowCommandDoesNotBypassRemoteAllowlist(t *testing.T) {
 
 func TestCronTool_CommandDoesNotRequireConfirmByDefault(t *testing.T) {
 	tool := newTestCronTool(t)
-	ctx := WithToolContext(context.Background(), "cli", "direct")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
 		"message":    "check disk",
@@ -307,7 +336,7 @@ func TestCronTool_CommandRequiresConfirmWhenAllowCommandDisabled(t *testing.T) {
 	cfg.Tools.Cron.AllowCommand = false
 
 	tool := newTestCronToolWithConfig(t, cfg)
-	ctx := WithToolContext(context.Background(), "cli", "direct")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
 		"message":    "check disk",
@@ -328,7 +357,7 @@ func TestCronTool_CommandAllowedWithConfirmWhenAllowCommandDisabled(t *testing.T
 	cfg.Tools.Cron.AllowCommand = false
 
 	tool := newTestCronToolWithConfig(t, cfg)
-	ctx := WithToolContext(context.Background(), "cli", "direct")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 	result := tool.Execute(ctx, map[string]any{
 		"action":          "add",
 		"message":         "check disk",
@@ -353,7 +382,7 @@ func TestCronTool_CommandBlockedWhenExecDisabled(t *testing.T) {
 	cfg.Tools.Exec.Enabled = false
 
 	tool := newTestCronToolWithConfig(t, cfg)
-	ctx := WithToolContext(context.Background(), "cli", "direct")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 	result := tool.Execute(ctx, map[string]any{
 		"action":          "add",
 		"message":         "check disk",
@@ -373,7 +402,7 @@ func TestCronTool_CommandBlockedWhenExecDisabled(t *testing.T) {
 // TestCronTool_CommandAllowedFromInternalChannel verifies command scheduling works from internal channels
 func TestCronTool_CommandAllowedFromInternalChannel(t *testing.T) {
 	tool := newTestCronTool(t)
-	ctx := WithToolContext(context.Background(), "cli", "direct")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 	result := tool.Execute(ctx, map[string]any{
 		"action":          "add",
 		"message":         "check disk",
@@ -410,7 +439,7 @@ func TestCronTool_AddJobRequiresSessionContext(t *testing.T) {
 // TestCronTool_NonCommandJobAllowedFromRemoteChannel verifies regular reminders work from any channel
 func TestCronTool_NonCommandJobAllowedFromRemoteChannel(t *testing.T) {
 	tool := newTestCronTool(t)
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
 		"message":    "time to stretch",
@@ -424,7 +453,7 @@ func TestCronTool_NonCommandJobAllowedFromRemoteChannel(t *testing.T) {
 
 func TestCronTool_GetReturnsFullJobPayload(t *testing.T) {
 	tool := newTestCronTool(t)
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 	everyMS := int64(60_000)
 	message := strings.Repeat("daily briefing details ", 8)
 	job, err := tool.cronService.AddJob(
@@ -461,7 +490,7 @@ func TestCronTool_GetReturnsFullJobPayload(t *testing.T) {
 
 func TestCronTool_UpdateSchedulePreservesPayload(t *testing.T) {
 	tool := newTestCronTool(t)
-	ctx := WithToolContext(context.Background(), "cli", "direct")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 	original, err := tool.cronService.AddJob(
 		"AI daily",
 		cron.CronSchedule{Kind: "cron", Expr: "0 8 * * *"},
@@ -503,7 +532,7 @@ func TestCronTool_UpdateSchedulePreservesPayload(t *testing.T) {
 
 func TestCronTool_UpdateMessagePreservesScheduleAndNextRun(t *testing.T) {
 	tool := newTestCronTool(t)
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 	everyMS := int64(120_000)
 	original, err := tool.cronService.AddJob(
 		"reminder",
@@ -546,7 +575,7 @@ func TestCronTool_UpdateMessagePreservesScheduleAndNextRun(t *testing.T) {
 
 func TestCronTool_UpdateValidationErrors(t *testing.T) {
 	tool := newTestCronTool(t)
-	ctx := WithToolContext(context.Background(), "cli", "direct")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 	job, err := tool.cronService.AddJob(
 		"job",
 		cron.CronSchedule{Kind: "cron", Expr: "0 8 * * *"},
@@ -600,7 +629,7 @@ func TestCronTool_UpdateValidationErrors(t *testing.T) {
 
 func TestCronTool_ListFiltersJobsForRemoteChannel(t *testing.T) {
 	tool := newTestCronTool(t)
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 	everyMS := int64(60_000)
 
 	ownJob, err := tool.cronService.AddJob(
@@ -675,7 +704,7 @@ func TestCronTool_RemoteCannotAccessOtherChatJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddJob() error: %v", err)
 	}
-	ctx := WithToolContext(context.Background(), "telegram", "chat-2")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-2")
 
 	getResult := tool.Execute(ctx, map[string]any{"action": "get", "job_id": job.ID})
 	if !getResult.IsError || !strings.Contains(getResult.ForLLM, "not accessible") {
@@ -711,7 +740,7 @@ func TestCronTool_RemoteCannotAccessCommandJob(t *testing.T) {
 	if err := tool.cronService.UpdateJob(job); err != nil {
 		t.Fatalf("UpdateJob() error: %v", err)
 	}
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 
 	getResult := tool.Execute(ctx, map[string]any{"action": "get", "job_id": job.ID})
 	if !getResult.IsError || !strings.Contains(getResult.ForLLM, "not accessible") {
@@ -736,7 +765,7 @@ func TestCronTool_AllowlistedRemoteCanAccessOwnCommandJob(t *testing.T) {
 	cfg.Tools.Cron.CommandAllowedRemotes = []string{"telegram:chat-1"}
 	tool := newTestCronToolWithConfig(t, cfg)
 	job := addTestCronJob(t, tool, "command", "telegram", "chat-1", "df -h")
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 
 	listResult := tool.Execute(ctx, map[string]any{"action": "list"})
 	if listResult.IsError || !strings.Contains(listResult.ForLLM, job.ID) {
@@ -771,7 +800,7 @@ func TestCronTool_AllowlistedRemoteCannotAccessOtherChatCommandJob(t *testing.T)
 	cfg.Tools.Cron.CommandAllowedRemotes = []string{"telegram"}
 	tool := newTestCronToolWithConfig(t, cfg)
 	job := addTestCronJob(t, tool, "command", "telegram", "chat-2", "df -h")
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 
 	listResult := tool.Execute(ctx, map[string]any{"action": "list"})
 	if listResult.IsError || strings.Contains(listResult.ForLLM, job.ID) {
@@ -798,7 +827,7 @@ func TestCronTool_PicoJobsAreVisibleAcrossChats(t *testing.T) {
 	tool := newTestCronTool(t)
 	picoJob := addTestCronJob(t, tool, "daily", "pico", "pico:chat-a", "")
 	telegramJob := addTestCronJob(t, tool, "other", "telegram", "chat-1", "")
-	ctx := WithToolContext(context.Background(), "pico", "pico:chat-b")
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:chat-b")
 
 	listResult := tool.Execute(ctx, map[string]any{"action": "list"})
 	if listResult.IsError {
@@ -843,7 +872,7 @@ func TestCronTool_PicoJobsAreVisibleAcrossChats(t *testing.T) {
 func TestCronTool_PicoCommandJobsStillRequireAllowlist(t *testing.T) {
 	tool := newTestCronTool(t)
 	job := addTestCronJob(t, tool, "command", "pico", "pico:chat-a", "df -h")
-	ctx := WithToolContext(context.Background(), "pico", "pico:chat-b")
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:chat-b")
 
 	for _, action := range []string{"get", "update", "run", "remove"} {
 		args := map[string]any{"action": action, "job_id": job.ID}
@@ -879,7 +908,7 @@ func TestCronTool_PicoCommandJobsStillRequireAllowlist(t *testing.T) {
 func TestCronTool_RunPicoJobFromAnotherChat(t *testing.T) {
 	tool, ran := startRunnableCronTool(t, config.DefaultConfig())
 	job := addTestCronJob(t, tool, "hourly", "pico", "pico:chat-a", "")
-	ctx := WithToolContext(context.Background(), "pico", "pico:chat-b")
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:chat-b")
 
 	result := tool.Execute(ctx, map[string]any{"action": "run", "job_id": job.ID})
 	if result.IsError {
@@ -899,7 +928,7 @@ func TestCronTool_RunPicoJobFromAnotherChat(t *testing.T) {
 func TestCronTool_NonAllowlistedRemoteCannotAccessOwnCommandJob(t *testing.T) {
 	tool := newTestCronTool(t)
 	job := addTestCronJob(t, tool, "command", "telegram", "chat-1", "df -h")
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 
 	listResult := tool.Execute(ctx, map[string]any{"action": "list"})
 	if listResult.IsError || strings.Contains(listResult.ForLLM, job.ID) {
@@ -924,7 +953,7 @@ func TestCronTool_WildcardRemoteCanAccessOwnCommandJob(t *testing.T) {
 	tool := newTestCronToolWithConfig(t, cfg)
 	job := addTestCronJob(t, tool, "command", "telegram", "chat-1", "df -h")
 	other := addTestCronJob(t, tool, "other", "telegram", "chat-2", "uptime")
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 
 	listResult := tool.Execute(ctx, map[string]any{"action": "list"})
 	if listResult.IsError || !strings.Contains(listResult.ForLLM, job.ID) {
@@ -943,7 +972,7 @@ func TestCronTool_WildcardRemoteCanAccessOwnCommandJob(t *testing.T) {
 func TestCronTool_InternalChannelCanAccessAllCommandJobs(t *testing.T) {
 	tool := newTestCronTool(t)
 	job := addTestCronJob(t, tool, "command", "telegram", "chat-1", "df -h")
-	ctx := WithToolContext(context.Background(), "cli", "direct")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 
 	listResult := tool.Execute(ctx, map[string]any{"action": "list"})
 	if listResult.IsError || !strings.Contains(listResult.ForLLM, job.ID) {
@@ -975,7 +1004,7 @@ func TestCronTool_AllowlistedRemoteCanManageOwnCommandJob(t *testing.T) {
 			if action == "enable" {
 				tool.cronService.EnableJob(job.ID, false)
 			}
-			ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+			ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 
 			result := tool.Execute(ctx, map[string]any{"action": action, "job_id": job.ID})
 			if result.IsError {
@@ -1008,7 +1037,7 @@ func TestCronTool_RemoteCannotManageOtherChatJob(t *testing.T) {
 			cfg.Tools.Cron.CommandAllowedRemotes = []string{"telegram"}
 			tool := newTestCronToolWithConfig(t, cfg)
 			job := addTestCronJob(t, tool, "command", "telegram", "chat-2", "df -h")
-			ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+			ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 
 			result := tool.Execute(ctx, map[string]any{"action": action, "job_id": job.ID})
 			if !result.IsError || !strings.Contains(result.ForLLM, "not accessible") {
@@ -1031,7 +1060,7 @@ func TestCronTool_RemoteCannotManageCommandJobUnlessAllowlisted(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			tool := newTestCronTool(t)
 			job := addTestCronJob(t, tool, "command", "telegram", "chat-1", "df -h")
-			ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+			ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 
 			result := tool.Execute(ctx, map[string]any{"action": action, "job_id": job.ID})
 			if !result.IsError || !strings.Contains(result.ForLLM, "not accessible") {
@@ -1057,7 +1086,7 @@ func TestCronTool_InternalChannelCanManageAllJobs(t *testing.T) {
 			if action == "enable" {
 				tool.cronService.EnableJob(job.ID, false)
 			}
-			ctx := WithToolContext(context.Background(), "cli", "direct")
+			ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 
 			result := tool.Execute(ctx, map[string]any{"action": action, "job_id": job.ID})
 			if result.IsError {
@@ -1091,7 +1120,7 @@ func TestCronTool_RemoteCanManageOwnNonCommandJob(t *testing.T) {
 			if action == "enable" {
 				tool.cronService.EnableJob(job.ID, false)
 			}
-			ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+			ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 
 			result := tool.Execute(ctx, map[string]any{"action": action, "job_id": job.ID})
 			if result.IsError {
@@ -1112,7 +1141,7 @@ func TestCronTool_WildcardRemoteCanManageOwnCommandJob(t *testing.T) {
 				tool.cronService.EnableJob(job.ID, false)
 			}
 			other := addTestCronJob(t, tool, "other", "telegram", "chat-2", "uptime")
-			ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+			ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 
 			result := tool.Execute(ctx, map[string]any{"action": action, "job_id": job.ID})
 			if result.IsError {
@@ -1132,7 +1161,7 @@ func TestCronTool_CommandUpdateSafetyGates(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.Tools.Exec.Enabled = false
 		tool := newTestCronToolWithConfig(t, cfg)
-		ctx := WithToolContext(context.Background(), "cli", "direct")
+		ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 		job, err := tool.cronService.AddJob(
 			"job",
 			cron.CronSchedule{Kind: "cron", Expr: "0 8 * * *"},
@@ -1160,7 +1189,7 @@ func TestCronTool_CommandUpdateSafetyGates(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.Tools.Cron.AllowCommand = false
 		tool := newTestCronToolWithConfig(t, cfg)
-		ctx := WithToolContext(context.Background(), "cli", "direct")
+		ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 		job, err := tool.cronService.AddJob(
 			"job",
 			cron.CronSchedule{Kind: "cron", Expr: "0 8 * * *"},
@@ -1216,7 +1245,7 @@ func TestCronTool_CommandUpdateSafetyGates(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.Tools.Cron.AllowCommand = false
 		tool := newTestCronToolWithConfig(t, cfg)
-		ctx := WithToolContext(context.Background(), "cli", "direct")
+		ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 		job, err := tool.cronService.AddJob(
 			"job",
 			cron.CronSchedule{Kind: "cron", Expr: "0 8 * * *"},
@@ -1249,7 +1278,7 @@ func TestCronTool_CommandUpdateSafetyGates(t *testing.T) {
 
 func TestCronTool_InternalCanAccessCommandJobFromAnyChannel(t *testing.T) {
 	tool := newTestCronTool(t)
-	ctx := WithToolContext(context.Background(), "cli", "direct")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 	job, err := tool.cronService.AddJob(
 		"command",
 		cron.CronSchedule{Kind: "cron", Expr: "0 8 * * *"},
@@ -1413,16 +1442,101 @@ func TestCronTool_ExecuteJobRunsCommand(t *testing.T) {
 	}
 }
 
-// TestCronTool_ExecuteJobLogsDroppedOutput pins that a job whose outcome cannot
-// be published still completes, and that the dropped publish is reported
-// instead of vanishing.
-func TestCronTool_ExecuteJobLogsDroppedOutput(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "cron.log")
-	if err := logger.EnableFileLogging(logPath); err != nil {
-		t.Fatalf("EnableFileLogging() error: %v", err)
-	}
-	t.Cleanup(logger.DisableFileLogging)
+// TestCronTool_ExecuteJobRunsAllowlistedRemoteCommandWithoutAllowRemote pins
+// that the cron allowlist, not tools.exec.allow_remote, authorizes scheduled
+// command jobs.
+func TestCronTool_ExecuteJobRunsAllowlistedRemoteCommandWithoutAllowRemote(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Tools.Cron.CommandAllowedRemotes = []string{"telegram"}
+	cfg.Tools.Exec.AllowRemote = false
 
+	tool := newTestCronToolWithConfig(t, cfg)
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
+	addResult := tool.Execute(ctx, map[string]any{
+		"action":     "add",
+		"message":    "remote command",
+		"command":    "echo remote-cron-ok",
+		"at_seconds": float64(60),
+	})
+	if addResult.IsError {
+		t.Fatalf("scheduling allowlisted remote command failed: %s", addResult.ForLLM)
+	}
+
+	jobs := tool.cronService.ListJobs(false)
+	if len(jobs) != 1 {
+		t.Fatalf("expected 1 scheduled job, got %d", len(jobs))
+	}
+	job := jobs[0]
+
+	mustExecuteJobOK(t, tool, &job)
+
+	msg := waitCronOutboundMessage(t, tool)
+	if !strings.Contains(msg.Content, "remote-cron-ok") {
+		t.Fatalf("expected command output in job message, got: %s", msg.Content)
+	}
+}
+
+func TestCronTool_ExecuteJobRechecksRemoteCommandAllowlist(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Tools.Cron.CommandAllowedRemotes = []string{"telegram"}
+	cfg.Tools.Exec.AllowRemote = false
+
+	tool := newTestCronToolWithConfig(t, cfg)
+	job := addTestCronJob(t, tool, "remote", "telegram", "chat-1", "echo must-not-run")
+
+	// Simulate revoking the channel after the job was scheduled.
+	tool.commandAllowedRemotes = nil
+
+	got, err := tool.ExecuteJob(context.Background(), job)
+	if err == nil {
+		t.Fatalf("ExecuteJob() = %q, want error after allowlist revocation", got)
+	}
+	if !strings.Contains(err.Error(), "not allowed to run scheduled commands") {
+		t.Fatalf("ExecuteJob() error = %v, want allowlist rejection", err)
+	}
+
+	msg := waitCronOutboundMessage(t, tool)
+	if strings.Contains(msg.Content, "must-not-run") {
+		t.Fatalf("revoked command ran and produced output: %s", msg.Content)
+	}
+	if !strings.Contains(msg.Content, "not allowed to run scheduled commands") {
+		t.Fatalf("expected published revocation detail, got: %s", msg.Content)
+	}
+}
+
+func TestCronTool_ExecuteJobReportsExecGuardDetail(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Tools.Cron.CommandAllowedRemotes = []string{"telegram"}
+	cfg.Tools.Exec.AllowRemote = false
+	cfg.Tools.Exec.CustomDenyPatterns = []string{`^echo scheduled-blocked$`}
+
+	tool := newTestCronToolWithConfig(t, cfg)
+	job := addTestCronJob(t, tool, "remote", "telegram", "chat-1", "echo scheduled-blocked")
+
+	got, err := tool.ExecuteJob(context.Background(), job)
+	if err == nil {
+		t.Fatalf("ExecuteJob() = %q, want guard rejection", got)
+	}
+	if !strings.Contains(err.Error(), "scheduled command failed:") {
+		t.Fatalf("ExecuteJob() error = %v, want scheduled command failure", err)
+	}
+	detail := strings.TrimSpace(strings.TrimPrefix(err.Error(), "scheduled command failed:"))
+	if detail == "" {
+		t.Fatalf("ExecuteJob() error has empty detail: %v", err)
+	}
+	if !strings.Contains(detail, "safety guard") {
+		t.Fatalf("ExecuteJob() detail = %q, want guard message", detail)
+	}
+
+	msg := waitCronOutboundMessage(t, tool)
+	if !strings.Contains(msg.Content, detail) {
+		t.Fatalf("published message %q does not contain detail %q", msg.Content, detail)
+	}
+}
+
+// TestCronTool_ExecuteJobReportsDroppedOutput pins that a command job whose
+// result cannot be published fails with the bus error instead of "ok".
+func TestCronTool_ExecuteJobReportsDroppedOutput(t *testing.T) {
 	tool := newTestCronToolWithConfig(t, config.DefaultConfig())
 	job := &cron.CronJob{}
 	job.Payload.Channel = "cli"
@@ -1432,14 +1546,44 @@ func TestCronTool_ExecuteJobLogsDroppedOutput(t *testing.T) {
 	// A closed bus rejects the publish; the command itself already ran.
 	tool.msgBus.Close()
 
-	mustExecuteJobOK(t, tool, job)
-
-	data, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("read log file: %v", err)
+	got, err := tool.ExecuteJob(context.Background(), job)
+	if err == nil || !strings.Contains(err.Error(), "deliver job output to cli:direct") {
+		t.Fatalf("ExecuteJob() = %q, %v; want delivery error", got, err)
 	}
-	if !strings.Contains(string(data), "Failed to publish job output") {
-		t.Fatalf("log does not mention the dropped publish: %s", data)
+}
+
+// TestCronTool_ExecuteJobReportsCommandDeliveryFailure pins that the channel
+// manager's send error, not just a bus hand-off error, reaches the run state.
+func TestCronTool_ExecuteJobReportsCommandDeliveryFailure(t *testing.T) {
+	cause := errors.New("channel send failed")
+	executor := &stubJobExecutor{deliverErr: cause}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+	job := &cron.CronJob{ID: "j-command"}
+	job.Payload.Channel = "telegram"
+	job.Payload.To = "chat-1"
+	job.Payload.Command = "echo hello"
+
+	got, err := tool.ExecuteJob(context.Background(), job)
+	if !errors.Is(err, cause) {
+		t.Fatalf("ExecuteJob() = %q, %v; want wrapped %v", got, err, cause)
+	}
+	if executor.deliveredText == "" {
+		t.Fatal("command output was not handed to the synchronous deliverer")
+	}
+}
+
+// TestCronTool_ExecuteJobReportsAgentDeliveryFailure pins the same for agent
+// jobs: the real delivery error reaches the run state, not "ok".
+func TestCronTool_ExecuteJobReportsAgentDeliveryFailure(t *testing.T) {
+	cause := errors.New("message bus backpressure")
+	executor := &stubJobExecutor{response: "hello", deliverErr: cause}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+	job := &cron.CronJob{ID: "j1"}
+	job.Payload.Message = "say hello"
+
+	got, err := tool.ExecuteJob(context.Background(), job)
+	if !errors.Is(err, cause) {
+		t.Fatalf("ExecuteJob() = %q, %v; want wrapped %v", got, err, cause)
 	}
 }
 
@@ -1506,6 +1650,37 @@ func TestCronTool_ExecuteJobFailureRecordedInJobState(t *testing.T) {
 	}
 }
 
+func TestCronTool_ExecuteJobDeliveryFailureRecordedInJobState(t *testing.T) {
+	cause := errors.New("channel send failed")
+	executor := &stubJobExecutor{deliverErr: cause}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+
+	tool.cronService.SetOnJob(func(job *cron.CronJob) (string, error) {
+		return tool.ExecuteJob(context.Background(), job)
+	})
+	if err := tool.cronService.Start(); err != nil {
+		t.Fatalf("Start() error: %v", err)
+	}
+	t.Cleanup(tool.cronService.Stop)
+
+	job := addTestCronJob(t, tool, "delivery-failure", "telegram", "chat-1", "echo hello")
+	if err := tool.cronService.RunJob(job.ID); err != nil {
+		t.Fatalf("RunJob() error: %v", err)
+	}
+	waitCronJobDone(t, tool, job.ID)
+
+	current, ok := tool.cronService.GetJob(job.ID)
+	if !ok {
+		t.Fatal("job disappeared")
+	}
+	if current.State.LastStatus != "error" {
+		t.Fatalf("lastStatus = %q, want error", current.State.LastStatus)
+	}
+	if !strings.Contains(current.State.LastError, cause.Error()) {
+		t.Fatalf("lastError = %q, want mention of %q", current.State.LastError, cause)
+	}
+}
+
 func TestCronTool_ExecuteJobReportsCommandFailure(t *testing.T) {
 	tool := newTestCronToolWithConfig(t, config.DefaultConfig())
 	job := &cron.CronJob{}
@@ -1569,7 +1744,7 @@ func waitCronJobDone(t *testing.T, tool *CronTool, jobID string) {
 func TestCronTool_RunTriggersJobNow(t *testing.T) {
 	tool, ran := startRunnableCronTool(t, config.DefaultConfig())
 	job := addTestCronJob(t, tool, "hourly", "cli", "direct", "")
-	ctx := WithToolContext(context.Background(), "cli", "direct")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 
 	result := tool.Execute(ctx, map[string]any{"action": "run", "job_id": job.ID})
 	if result.IsError {
@@ -1591,7 +1766,7 @@ func TestCronTool_RunValidationAndAccess(t *testing.T) {
 	own := addTestCronJob(t, tool, "own", "telegram", "chat-1", "")
 	other := addTestCronJob(t, tool, "other", "telegram", "chat-2", "")
 	command := addTestCronJob(t, tool, "cmd", "telegram", "chat-1", "df -h")
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 
 	tests := []struct {
 		name string
@@ -1648,7 +1823,7 @@ func TestCronTool_RunReportsAlreadyRunning(t *testing.T) {
 		close(gate)
 		waitCronJobDone(t, tool, job.ID)
 	})
-	ctx := WithToolContext(context.Background(), "cli", "direct")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
 	args := map[string]any{"action": "run", "job_id": job.ID}
 
 	if result := tool.Execute(ctx, args); result.IsError {
@@ -1687,7 +1862,7 @@ func TestCronTool_ListShowsLocalRunTimes(t *testing.T) {
 	}
 
 	result := tool.Execute(
-		WithToolContext(context.Background(), "cli", "direct"),
+		toolshared.WithToolContext(context.Background(), "cli", "direct"),
 		map[string]any{"action": "list"},
 	)
 	if result.IsError {
@@ -1720,7 +1895,7 @@ func TestCronTool_ListShowsOneTimeScheduleInLocalTime(t *testing.T) {
 	}
 
 	result := tool.Execute(
-		WithToolContext(context.Background(), "cli", "direct"),
+		toolshared.WithToolContext(context.Background(), "cli", "direct"),
 		map[string]any{"action": "list"},
 	)
 	if result.IsError {
@@ -1776,7 +1951,7 @@ func TestCronTool_GetIncludesLocalTimesJSON(t *testing.T) {
 	}
 
 	result := tool.Execute(
-		WithToolContext(context.Background(), "pico", "pico:chat-b"),
+		toolshared.WithToolContext(context.Background(), "pico", "pico:chat-b"),
 		map[string]any{"action": "get", "job_id": job.ID},
 	)
 	if result.IsError {
@@ -1830,7 +2005,7 @@ func TestCronTool_UpdateIncludesLocalTimesJSON(t *testing.T) {
 	}
 
 	result := tool.Execute(
-		WithToolContext(context.Background(), "cli", "direct"),
+		toolshared.WithToolContext(context.Background(), "cli", "direct"),
 		map[string]any{"action": "update", "job_id": job.ID, "message": "updated message"},
 	)
 	if result.IsError {

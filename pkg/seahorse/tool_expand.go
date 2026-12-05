@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // ExpandTool recovers full message content by ID.
@@ -28,6 +28,7 @@ Use when short_grep returns messages and you need complete content (not just sni
 
 Parameters:
 - message_ids (required): Array of message ID strings (from short_grep results)
+- all_conversations: Expand IDs from any conversation (default: current conversation only)
 
 Returns message with:
 - content: Full text content
@@ -40,9 +41,12 @@ Returns message with:
 Notes:
 - tool_result content is not returned (can be large). Re-run the tool if you need the result.
 - Media files are stored on disk at mediaUri path, use bash to access.
+- By default, IDs outside the current conversation are rejected and reported in rejectedMessageIds.
+- If short_grep used all_conversations: true, pass all_conversations: true to expand those IDs.
 
 Example:
-  {"message_ids": ["10", "25"]}`
+  {"message_ids": ["10", "25"]}
+  {"message_ids": ["10", "25"], "all_conversations": true}`
 }
 
 func (t *ExpandTool) Parameters() map[string]any {
@@ -54,15 +58,19 @@ func (t *ExpandTool) Parameters() map[string]any {
 				"items":       map[string]any{"type": "string"},
 				"description": "Message IDs to expand (from short_grep results, e.g., [\"10\", \"25\"])",
 			},
+			"all_conversations": map[string]any{
+				"type":        "boolean",
+				"description": "Expand IDs across all conversations (default: current conversation only)",
+			},
 		},
 		"required": []string{"message_ids"},
 	}
 }
 
-func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	idsRaw, ok := args["message_ids"].([]any)
 	if !ok || len(idsRaw) == 0 {
-		return tools.ErrorResult(
+		return toolshared.ErrorResult(
 			"Missing required 'message_ids' argument. " +
 				"Example: {\"message_ids\": [\"10\", \"25\"]}")
 	}
@@ -74,7 +82,7 @@ func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *tools.To
 		case string:
 			var n int64
 			if _, err := fmt.Sscanf(v, "%d", &n); err != nil {
-				return tools.ErrorResult(fmt.Sprintf("Invalid message_id %q: %v", v, err))
+				return toolshared.ErrorResult(fmt.Sprintf("Invalid message_id %q: %v", v, err))
 			}
 			messageIDs = append(messageIDs, n)
 		case float64:
@@ -82,9 +90,26 @@ func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *tools.To
 		}
 	}
 
-	result, err := t.engine.ExpandMessages(ctx, messageIDs)
+	allConversations, _ := args["all_conversations"].(bool)
+	var conversationID int64
+	if !allConversations {
+		var found bool
+		var err error
+		conversationID, found, err = t.engine.ConversationIDForSession(ctx, toolshared.ToolSessionKey(ctx))
+		if err != nil {
+			return toolshared.ErrorResult("Expand failed: resolve current conversation: " + err.Error())
+		}
+		if !found {
+			return toolshared.ErrorResult(
+				"Expand failed: no current conversation found for this session. " +
+					"Use all_conversations: true to expand across conversations.",
+			)
+		}
+	}
+
+	result, err := t.engine.ExpandMessagesScoped(ctx, messageIDs, conversationID, allConversations)
 	if err != nil {
-		return tools.ErrorResult("Expand failed: " + err.Error())
+		return toolshared.ErrorResult("Expand failed: " + err.Error())
 	}
 
 	// Build response with filtered parts
@@ -120,13 +145,14 @@ func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *tools.To
 	}
 
 	output := map[string]any{
-		"success":    true,
-		"tokenCount": result.TokenCount,
-		"messages":   messages,
+		"success":            true,
+		"tokenCount":         result.TokenCount,
+		"messages":           messages,
+		"rejectedMessageIds": result.RejectedMessageIDs,
 	}
 	data, err := json.Marshal(output)
 	if err != nil {
-		return tools.ErrorResult(fmt.Sprintf("failed to marshal expand result: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to marshal expand result: %v", err))
 	}
-	return tools.NewToolResult(string(data))
+	return toolshared.NewToolResult(string(data))
 }

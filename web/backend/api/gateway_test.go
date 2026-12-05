@@ -98,6 +98,7 @@ func resetGatewayTestState(t *testing.T) {
 	originalHealthGet := gatewayHealthGet
 	originalProcessMatcher := gatewayProcessMatcher
 	originalExecCommand := gatewayExecCommand
+	originalKillProcessGroup := gatewayKillProcessGroup
 	originalRestartGracePeriod := gatewayRestartGracePeriod
 	originalRestartForceKillWindow := gatewayRestartForceKillWindow
 	originalRestartPollInterval := gatewayRestartPollInterval
@@ -106,6 +107,7 @@ func resetGatewayTestState(t *testing.T) {
 		gatewayHealthGet = originalHealthGet
 		gatewayProcessMatcher = originalProcessMatcher
 		gatewayExecCommand = originalExecCommand
+		gatewayKillProcessGroup = originalKillProcessGroup
 		gatewayRestartGracePeriod = originalRestartGracePeriod
 		gatewayRestartForceKillWindow = originalRestartForceKillWindow
 		gatewayRestartPollInterval = originalRestartPollInterval
@@ -2052,6 +2054,18 @@ func TestConfigSignatureChangesWithDefaultProvider(t *testing.T) {
 	}
 }
 
+func TestChannelSignaturesIncludeCommandsEnabled(t *testing.T) {
+	cfg := config.DefaultConfig()
+	before := strings.Join(computeChannelSignatures(cfg.Channels), "\n")
+
+	cfg.Channels.Get(config.ChannelTelegram).CommandsEnabled = boolPointer(false)
+	after := strings.Join(computeChannelSignatures(cfg.Channels), "\n")
+
+	if before == after {
+		t.Fatal("channel signatures should change when commands_enabled changes")
+	}
+}
+
 func TestGatewayStatusRequiresRestartAfterWebSearchConfigChange(t *testing.T) {
 	resetGatewayTestState(t)
 
@@ -2399,6 +2413,9 @@ func TestGatewayRestartKeepsOldProcessWhenItDoesNotExitInTime(t *testing.T) {
 	gatewayRestartGracePeriod = 150 * time.Millisecond
 	gatewayRestartForceKillWindow = 150 * time.Millisecond
 	gatewayRestartPollInterval = 10 * time.Millisecond
+	// Pretend the force-kill succeeded while leaving the process alive, so the
+	// test exercises the "old gateway did not exit" error path.
+	gatewayKillProcessGroup = func(*exec.Cmd) error { return nil }
 
 	gateway.mu.Lock()
 	gateway.cmd = cmd
@@ -2424,6 +2441,43 @@ func TestGatewayRestartKeepsOldProcessWhenItDoesNotExitInTime(t *testing.T) {
 	}
 	if status != "running" {
 		t.Fatalf("runtimeStatus = %q, want %q", status, "running")
+	}
+}
+
+func TestGatewayRestartForceKillsWithProcessGroupHelper(t *testing.T) {
+	resetGatewayTestState(t)
+
+	if runtime.GOOS == "windows" {
+		t.Skip("TERM handling differs on Windows")
+	}
+
+	cmd := startIgnoringTermProcess(t)
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	})
+
+	gatewayRestartGracePeriod = 100 * time.Millisecond
+	gatewayRestartForceKillWindow = time.Second
+	gatewayRestartPollInterval = 10 * time.Millisecond
+
+	called := false
+	gatewayKillProcessGroup = func(c *exec.Cmd) error {
+		called = true
+		killErr := c.Process.Kill()
+		// Model the launcher's wait goroutine so the process is reaped and the
+		// restart path can observe the exit.
+		_ = c.Wait()
+		return killErr
+	}
+
+	if err := stopGatewayProcessForRestart(cmd); err != nil {
+		t.Fatalf("stopGatewayProcessForRestart() error = %v", err)
+	}
+	if !called {
+		t.Fatal("expected restart timeout to force-kill through gatewayKillProcessGroup")
 	}
 }
 

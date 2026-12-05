@@ -58,6 +58,15 @@ func (p *CodexCliProvider) Chat(
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
+	// Pass only the variables the codex CLI needs: auth, proxy, and TLS certs.
+	// Unrelated credentials are excluded when isolation is enabled.
+	cmd.Env = isolation.InheritedEnv(
+		"OPENAI_*", "CODEX_*",
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+		"http_proxy", "https_proxy", "no_proxy",
+		"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
+	)
+
 	// Execute the CLI through the shared isolation wrapper so external provider
 	// processes honor the configured isolation policy.
 	err := isolation.Run(cmd)
@@ -158,6 +167,25 @@ type codexUsage struct {
 	OutputTokens      int `json:"output_tokens"`
 }
 
+// Info converts the CLI report to the canonical shape. Codex reports cached
+// input separately from the fresh input count; both are prompt tokens, and the
+// cached part is preserved as a cache read so usage reports can break it down.
+func (u *codexUsage) Info() *UsageInfo {
+	if u == nil {
+		return nil
+	}
+	promptTokens := u.InputTokens + u.CachedInputTokens
+	if promptTokens <= 0 && u.OutputTokens <= 0 {
+		return nil
+	}
+	return &UsageInfo{
+		PromptTokens:     promptTokens,
+		CompletionTokens: u.OutputTokens,
+		TotalTokens:      promptTokens + u.OutputTokens,
+		CacheReadTokens:  u.CachedInputTokens,
+	}
+}
+
 type codexEventErr struct {
 	Message string `json:"message"`
 }
@@ -187,12 +215,7 @@ func (p *CodexCliProvider) parseJSONLEvents(output string) (*LLMResponse, error)
 			}
 		case "turn.completed":
 			if event.Usage != nil {
-				promptTokens := event.Usage.InputTokens + event.Usage.CachedInputTokens
-				usage = &UsageInfo{
-					PromptTokens:     promptTokens,
-					CompletionTokens: event.Usage.OutputTokens,
-					TotalTokens:      promptTokens + event.Usage.OutputTokens,
-				}
+				usage = event.Usage.Info()
 			}
 		case "error":
 			lastError = event.Message

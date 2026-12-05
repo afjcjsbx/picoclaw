@@ -108,9 +108,7 @@ func TestRuntime_RunColdPathOnce_GeneratesCandidateDraft(t *testing.T) {
 		Status:      evolution.RecordStatus("ready"),
 		EventCount:  4,
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: evolution.Config{Enabled: true, Mode: "draft"},
@@ -210,9 +208,7 @@ func TestRuntime_RunColdPathOnce_AdmitsOnlyRecordsApprovedBySuccessJudge(t *test
 			},
 		},
 	}
-	if err := store.AppendLearningRecords(records); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, records)
 
 	judge := &stubSuccessJudge{
 		decisions: map[string]evolution.TaskSuccessDecision{
@@ -249,7 +245,7 @@ func TestRuntime_RunColdPathOnce_AdmitsOnlyRecordsApprovedBySuccessJudge(t *test
 		t.Fatalf("judge calls = %v, want [task-rejected task-admitted]", judge.calls)
 	}
 
-	allRecords, err := store.LoadLearningRecords()
+	allRecords, err := loadLearningRecords(store)
 	if err != nil {
 		t.Fatalf("LoadLearningRecords: %v", err)
 	}
@@ -327,9 +323,7 @@ func TestRuntime_RunColdPathOnce_RejectsClusterBelowMinSuccessRatio(t *testing.T
 			UsedSkillNames: []string{"weather"},
 		},
 	}
-	if err := store.AppendLearningRecords(records); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, records)
 
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config:         evolution.Config{Enabled: true, Mode: "draft", MinTaskCount: 1, MinSuccessRatio: 0.8},
@@ -400,9 +394,7 @@ func TestRuntime_RunColdPathOnce_FallbackUsesJudgeAdjustedSuccessRatio(t *testin
 			UsedSkillNames: []string{"weather"},
 		},
 	}
-	if err := store.AppendLearningRecords(records); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, records)
 
 	judge := &stubSuccessJudge{
 		decisions: map[string]evolution.TaskSuccessDecision{
@@ -488,9 +480,7 @@ func TestRuntime_RunColdPathOnce_FallbackMarksAcceptedFailureEvidenceClustered(t
 			UsedSkillNames: []string{"weather"},
 		},
 	}
-	if err := store.AppendLearningRecords(records); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, records)
 
 	judge := &stubSuccessJudge{
 		decisions: map[string]evolution.TaskSuccessDecision{
@@ -589,7 +579,7 @@ func TestRuntime_RunColdPathOnce_DraftEvidenceDoesNotCrossWorkspaceWithDuplicate
 	}); err != nil {
 		t.Fatalf("AppendTaskRecords: %v", err)
 	}
-	if err := store.AppendPatternRecords([]evolution.LearningRecord{{
+	if err := store.MergePatternRecords([]evolution.LearningRecord{{
 		ID:            "pattern-workspace-a",
 		Kind:          evolution.RecordKindPattern,
 		WorkspaceID:   workspaceA,
@@ -598,7 +588,7 @@ func TestRuntime_RunColdPathOnce_DraftEvidenceDoesNotCrossWorkspaceWithDuplicate
 		Status:        evolution.RecordStatus("ready"),
 		TaskRecordIDs: []string{"main-turn-1"},
 	}}); err != nil {
-		t.Fatalf("AppendPatternRecords: %v", err)
+		t.Fatalf("MergePatternRecords: %v", err)
 	}
 
 	generator := &evidenceCaptureDraftGenerator{}
@@ -660,9 +650,7 @@ func TestRuntime_RunColdPathOnce_AdmitsSingleSkillTaskButWaitsForMinTaskCount(t 
 			FinalSuccessfulPath: []string{"weather"},
 		},
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{record}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{record})
 
 	judge := &stubSuccessJudge{}
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
@@ -728,9 +716,7 @@ func TestRuntime_RunColdPathOnce_RejectsTaskWhenSuccessJudgeRejects(t *testing.T
 			FinalSuccessfulPath: []string{"three-one-theorem", "four-two-theorem", "five-three-theorem"},
 		},
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{record}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{record})
 
 	judge := &stubSuccessJudge{
 		decisions: map[string]evolution.TaskSuccessDecision{
@@ -762,7 +748,7 @@ func TestRuntime_RunColdPathOnce_RejectsTaskWhenSuccessJudgeRejects(t *testing.T
 		t.Fatalf("RunColdPathOnce: %v", runErr)
 	}
 
-	allRecords, err := store.LoadLearningRecords()
+	allRecords, err := loadLearningRecords(store)
 	if err != nil {
 		t.Fatalf("LoadLearningRecords: %v", err)
 	}
@@ -793,9 +779,7 @@ func TestRuntime_RunColdPathOnce_QuarantinesInvalidDraft(t *testing.T) {
 		Status:      evolution.RecordStatus("ready"),
 		EventCount:  4,
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: evolution.Config{Enabled: true, Mode: "draft"},
@@ -861,9 +845,7 @@ func TestRuntime_RunColdPathOnce_DoesNotWriteSkillFile(t *testing.T) {
 		Status:      evolution.RecordStatus("ready"),
 		EventCount:  4,
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	original, err := os.ReadFile(skillPath)
 	if err != nil {
@@ -919,9 +901,7 @@ func TestRuntime_RunColdPathOnce_UsesDefaultDraftGenerator(t *testing.T) {
 		SuccessRate: 1,
 		WinningPath: []string{"weather"},
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: evolution.Config{Enabled: true, Mode: "draft"},
@@ -968,9 +948,7 @@ func TestRuntime_RunColdPathOnce_UsesLLMDraftGeneratorWhenProviderAvailable(t *t
 		SuccessRate: 1,
 		WinningPath: []string{"weather"},
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	provider := &llmDraftRuntimeProvider{
 		content: `{"target_skill_name":"weather","draft_type":"shortcut","change_kind":"append","human_summary":"Prefer native-name path first","body_or_patch":"## Start Here\nUse native-name query first."}`,
@@ -1018,9 +996,7 @@ func TestRuntime_RunColdPathOnce_UsesDefaultDraftGeneratorWhenFactoryHasNoProvid
 		SuccessRate: 1,
 		WinningPath: []string{"weather"},
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config:         evolution.Config{Enabled: true, Mode: "draft"},
@@ -1073,9 +1049,7 @@ func TestRuntime_RunColdPathOnce_UsesGeneratorFactoryWorkspaceForFallback(t *tes
 		SuccessRate: 1,
 		WinningPath: []string{"weather"},
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	provider := &llmDraftRuntimeProvider{
 		content:      `not-json`,
@@ -1136,9 +1110,7 @@ func TestRuntime_RunColdPathOnce_PersistsEarlierDraftWhenLaterRuleFails(t *testi
 			EventCount:  4,
 		},
 	}
-	if err := store.AppendLearningRecords(rules); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, rules)
 
 	generator := &sequenceDraftGenerator{
 		results: []draftGenerationResult{
@@ -1198,9 +1170,7 @@ func TestRuntime_RunColdPathOnce_RegeneratesAfterQuarantinedDraft(t *testing.T) 
 		Status:      evolution.RecordStatus("ready"),
 		EventCount:  4,
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 	if err := store.SaveDrafts([]evolution.SkillDraft{{
 		ID:              "draft-old",
 		WorkspaceID:     root,
