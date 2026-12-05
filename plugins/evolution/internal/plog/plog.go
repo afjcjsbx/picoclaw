@@ -4,7 +4,6 @@ package plog
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"sort"
 	"strings"
@@ -14,7 +13,6 @@ import (
 
 var (
 	debugEnabled atomic.Bool
-	out          io.Writer = os.Stderr
 	mu           sync.Mutex
 )
 
@@ -23,20 +21,10 @@ func SetDebug(enabled bool) {
 	debugEnabled.Store(enabled)
 }
 
-// SetOutput redirects log output, primarily for tests.
-func SetOutput(w io.Writer) {
-	mu.Lock()
-	defer mu.Unlock()
-	if w == nil {
-		w = io.Discard
-	}
-	out = w
-}
-
 func logLine(level, component, message string) {
 	mu.Lock()
 	defer mu.Unlock()
-	fmt.Fprintf(out, "level=%s component=%s msg=%q\n", level, component, message)
+	fmt.Fprintf(os.Stderr, "level=%s component=%s msg=%q\n", level, component, message)
 }
 
 func logFields(level, component, message string, fields map[string]any) {
