@@ -194,9 +194,9 @@ func (c *evolutionCadence) statePath(workspace string) string {
 func (c *evolutionCadence) loadState(workspace string) *evolutionCadenceState {
 	c.mu.Lock()
 	if cached, ok := c.states[workspace]; ok {
-		copy := *cached
+		snapshot := *cached
 		c.mu.Unlock()
-		return &copy
+		return &snapshot
 	}
 	c.mu.Unlock()
 
@@ -213,9 +213,9 @@ func (c *evolutionCadence) loadState(workspace string) *evolutionCadenceState {
 
 	c.mu.Lock()
 	c.states[workspace] = state
-	copy := *state
+	snapshot := *state
 	c.mu.Unlock()
-	return &copy
+	return &snapshot
 }
 
 func (c *evolutionCadence) saveState(workspace string, state *evolutionCadenceState) {
@@ -223,8 +223,8 @@ func (c *evolutionCadence) saveState(workspace string, state *evolutionCadenceSt
 		return
 	}
 	c.mu.Lock()
-	copy := *state
-	c.states[workspace] = &copy
+	snapshot := *state
+	c.states[workspace] = &snapshot
 	c.mu.Unlock()
 
 	data, err := json.Marshal(state)
