@@ -13,6 +13,8 @@ The cold path groups related task records, checks the configured success thresho
 
 The apply path validates generated `SKILL.md` content before writing. Invalid drafts are rejected before a skill directory or file is created.
 
+The draft review also applies a deterministic capture policy. A draft is quarantined when it asserts that a tool or feature is broken, records an environment failure without its fix, promotes a transient failure without the retry pattern, narrates a one-off incident, or presents an unresolved failure as guidance. The policy runs on prose only; fenced code blocks are ignored so an error string in an example does not quarantine a valid skill.
+
 ## Safety Considerations
 
 Evolution creates a persistent feedback loop: user input can become a task record, task records can be clustered into an LLM-generated draft, and an accepted draft can become `SKILL.md` content that is loaded into future agent prompts. Treat generated skill content as prompt-sensitive material, especially in `apply` mode.
