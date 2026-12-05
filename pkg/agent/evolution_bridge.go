@@ -46,6 +46,7 @@ func newEvolutionBridge(
 	}
 
 	modelID := resolvedEvolutionModelID(cfg, provider)
+	provider = evolution.NewBoundedProvider(provider, cfg.Evolution)
 	runtime, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: cfg.Evolution,
 		PatternClusterer: evolution.NewLLMPatternClusterer(
@@ -64,6 +65,7 @@ func newEvolutionBridge(
 		ApplierFactory: func(workspace string) *evolution.Applier {
 			return evolution.NewApplier(evolution.NewPaths(workspace, cfg.Evolution.StateDir), nil)
 		},
+		MaxLLMCallsPerRun: cfg.Evolution.EffectiveMaxCallsPerRun(),
 	})
 	if err != nil {
 		return nil, err
@@ -94,6 +96,9 @@ func newEvolutionBridge(
 
 func resolvedEvolutionModelID(cfg *config.Config, provider providers.LLMProvider) string {
 	if cfg != nil {
+		if modelID := strings.TrimSpace(cfg.Evolution.Model); modelID != "" {
+			return modelID
+		}
 		if modelID := cfg.Agents.Defaults.GetModelName(); modelID != "" {
 			return modelID
 		}

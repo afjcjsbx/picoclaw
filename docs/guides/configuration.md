@@ -117,7 +117,11 @@ The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, 
     "min_task_count": 2,
     "min_success_ratio": 0.7,
     "cold_path_trigger": "after_turn",
-    "cold_path_times": []
+    "cold_path_times": [],
+    "model": "",
+    "max_input_chars": 64000,
+    "max_calls_per_run": 64,
+    "skip_when_busy": true
   }
 }
 ```
@@ -131,6 +135,10 @@ The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, 
 | `min_success_ratio` | `0.7` | Minimum success ratio for a task cluster. Use a value greater than `0` and up to `1`. |
 | `cold_path_trigger` | `after_turn` | Runs draft generation `after_turn`, on a `scheduled` cadence, or disables automatic cold-path runs when set to `manual`. There is no user-facing manual trigger yet. Applies only in `draft` and `apply` modes. |
 | `cold_path_times` | `[]` | Scheduled run times used when `cold_path_trigger` is `scheduled`, written as `HH:MM` strings. |
+| `model` | `""` | Optional auxiliary model for evolution clustering, judging, and drafting. Empty uses the agent's default model. |
+| `max_input_chars` | `64000` | Maximum characters sent to the provider per evolution request. `0` disables the bound. |
+| `max_calls_per_run` | `64` | Maximum LLM calls in one cold path. `0` disables the cap. |
+| `skip_when_busy` | `true` | When another cold path is already waiting on the provider, fall back to the heuristic clusterer/judge/draft generator instead of queueing. |
 
 > **Deprecated aliases**: `min_case_count` (replaced by `min_task_count`) and `min_success_rate` (replaced by `min_success_ratio`) are still accepted in `config.json` for backward compatibility but are deprecated. If both the new and the old name are set, the new name takes precedence. Use the new names for all new configuration.
 

@@ -77,6 +77,9 @@ func DefaultConfig() *Config {
 			MinTaskCount:    2,
 			MinSuccessRatio: 0.7,
 			ColdPathTrigger: "after_turn",
+			MaxInputChars:   64_000,
+			MaxCallsPerRun:  64,
+			SkipWhenBusy:    true,
 		},
 		Channels: defaultChannels(),
 		Hooks: HooksConfig{

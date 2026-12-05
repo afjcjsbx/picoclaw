@@ -68,6 +68,19 @@ type EvolutionConfig struct {
 	MinSuccessRatio float64  `json:"min_success_ratio,omitempty"`
 	ColdPathTrigger string   `json:"cold_path_trigger,omitempty"`
 	ColdPathTimes   []string `json:"cold_path_times,omitempty"`
+
+	// Model optionally routes evolution clustering, judging, and drafting to a
+	// cheaper auxiliary model. Empty uses the agent's default model.
+	Model string `json:"model,omitempty"`
+	// MaxInputChars bounds the characters sent to the provider per evolution
+	// request. Zero disables the bound.
+	MaxInputChars int `json:"max_input_chars"`
+	// MaxCallsPerRun bounds LLM calls in one cold path. Zero disables the cap.
+	MaxCallsPerRun int `json:"max_calls_per_run"`
+	// SkipWhenBusy makes a cold path fall back to heuristics while another
+	// cold path is already waiting on the provider.
+	SkipWhenBusy bool `json:"skip_when_busy"`
+
 	// Deprecated: use MinTaskCount.
 	MinCaseCount int `json:"min_case_count,omitempty"`
 	// Deprecated: use MinSuccessRatio.
@@ -83,6 +96,11 @@ func (c EvolutionConfig) MarshalJSON() ([]byte, error) {
 		MinSuccessRatio float64  `json:"min_success_ratio,omitempty"`
 		ColdPathTrigger string   `json:"cold_path_trigger,omitempty"`
 		ColdPathTimes   []string `json:"cold_path_times,omitempty"`
+
+		Model          string `json:"model,omitempty"`
+		MaxInputChars  int    `json:"max_input_chars"`
+		MaxCallsPerRun int    `json:"max_calls_per_run"`
+		SkipWhenBusy   bool   `json:"skip_when_busy"`
 	}{
 		Enabled:         c.Enabled,
 		Mode:            c.Mode,
@@ -91,6 +109,11 @@ func (c EvolutionConfig) MarshalJSON() ([]byte, error) {
 		MinSuccessRatio: c.EffectiveMinSuccessRatio(),
 		ColdPathTrigger: strings.TrimSpace(c.ColdPathTrigger),
 		ColdPathTimes:   c.EffectiveColdPathTimes(),
+
+		Model:          strings.TrimSpace(c.Model),
+		MaxInputChars:  c.EffectiveMaxInputChars(),
+		MaxCallsPerRun: c.EffectiveMaxCallsPerRun(),
+		SkipWhenBusy:   c.SkipWhenBusy,
 	}
 	if !out.Enabled {
 		out.Mode = ""
@@ -165,6 +188,14 @@ func (c EvolutionConfig) EffectiveMinSuccessRatio() float64 {
 		return ratio
 	}
 	return 0.7
+}
+
+func (c EvolutionConfig) EffectiveMaxInputChars() int {
+	return max(0, c.MaxInputChars)
+}
+
+func (c EvolutionConfig) EffectiveMaxCallsPerRun() int {
+	return max(0, c.MaxCallsPerRun)
 }
 
 func (c EvolutionConfig) EffectiveColdPathTimes() []string {

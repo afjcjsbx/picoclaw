@@ -13,6 +13,8 @@ The cold path groups related task records, checks the configured success thresho
 
 The apply path validates generated `SKILL.md` content before writing. Invalid drafts are rejected before a skill directory or file is created.
 
+LLM use is bounded. `model` routes evolution work to an optional auxiliary model, `max_input_chars` truncates oversized prompts while preserving their head and tail, and `max_calls_per_run` stops a cold path after a fixed number of provider calls. When another cold path is already using the provider, `skip_when_busy` makes the new run fall back to the heuristic clusterer, judge, and draft generator instead of queueing.
+
 ## Safety Considerations
 
 Evolution creates a persistent feedback loop: user input can become a task record, task records can be clustered into an LLM-generated draft, and an accepted draft can become `SKILL.md` content that is loaded into future agent prompts. Treat generated skill content as prompt-sensitive material, especially in `apply` mode.

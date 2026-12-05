@@ -1390,3 +1390,47 @@ func (p *capturingEvolutionDraftProvider) Chat(
 func (p *capturingEvolutionDraftProvider) GetDefaultModel() string {
 	return p.defaultModel
 }
+
+func TestEvolutionBridge_UsesEvolutionModelOverride(t *testing.T) {
+	tmpDir := t.TempDir()
+	seedReadyRule(t, tmpDir)
+
+	provider := &capturingEvolutionDraftProvider{
+		defaultModel: "provider-default-model",
+		response:     `{"target_skill_name":"weather","draft_type":"shortcut","change_kind":"append","human_summary":"Prefer native-name path first","body_or_patch":"## Start Here\nUse native-name query first."}`,
+	}
+
+	cfg := &config.Config{
+		Agents: config.AgentsConfig{
+			Defaults: config.AgentDefaults{
+				Workspace:         tmpDir,
+				MaxTokens:         4096,
+				MaxToolIterations: 3,
+			},
+		},
+		Evolution: config.EvolutionConfig{
+			Enabled: true,
+			Mode:    "draft",
+			Model:   "evolution-aux-model",
+		},
+	}
+
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	defer al.Close()
+
+	if _, err := al.ProcessDirectWithChannel(
+		context.Background(),
+		"hello",
+		"session-evolution-model-override",
+		"cli",
+		"direct",
+	); err != nil {
+		t.Fatalf("ProcessDirectWithChannel failed: %v", err)
+	}
+
+	waitForEvolutionRecord(t, filepath.Join(tmpDir, "state", "evolution", "task-records.jsonl"))
+	waitForDrafts(t, filepath.Join(tmpDir, "state", "evolution", "skill-drafts.json"), 1)
+	if provider.lastModel != "evolution-aux-model" {
+		t.Fatalf("lastModel = %q, want evolution-aux-model", provider.lastModel)
+	}
+}
