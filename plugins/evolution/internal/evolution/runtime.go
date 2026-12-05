@@ -20,6 +20,11 @@ import (
 
 var ErrApplyDraftFailed = errors.New("apply draft failed")
 
+// maxColdPathTaskRecords bounds how many pending task records one cold path
+// evaluates. Without it a long-lived installation can feed an unbounded prompt
+// and an unbounded number of success-judge calls.
+const maxColdPathTaskRecords = 200
+
 type RuntimeOptions struct {
 	Config              Config
 	Now                 func() time.Time
@@ -262,10 +267,19 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 	admittedCount := 0
 	newRuleCount := 0
 	if rt.patternClusterer != nil {
+		coldPathTasks := limitTaskRecordsForColdPath(taskRecords, workspace, maxColdPathTaskRecords)
+		if len(coldPathTasks) < len(taskRecords) {
+			logger.DebugCF("evolution", "Limited cold path task input", map[string]any{
+				"workspace": workspace,
+				"selected":  len(coldPathTasks),
+				"total":     len(taskRecords),
+				"run_id":    runID,
+			})
+		}
 		recordsForOrganizer, evidenceRecordsForOrganizer, inputErr := rt.recordsForColdPathInputs(
 			ctx,
 			workspace,
-			taskRecords,
+			coldPathTasks,
 		)
 		if inputErr != nil {
 			return inputErr
@@ -1134,6 +1148,45 @@ func collectSkillRefs(matches []skills.SkillInfo) []string {
 		refs = append(refs, match.Source+":"+match.Name)
 	}
 	return refs
+}
+
+func limitTaskRecordsForColdPath(records []LearningRecord, workspace string, limit int) []LearningRecord {
+	if limit <= 0 {
+		return nil
+	}
+	actionable := make([]LearningRecord, 0, len(records))
+	rejected := make([]LearningRecord, 0, len(records))
+	for _, record := range records {
+		if !isTaskRecordKind(record.Kind) || record.WorkspaceID != workspace {
+			continue
+		}
+		if record.Status != "" && record.Status != RecordStatus("new") {
+			continue
+		}
+		if record.JudgeStatus == JudgeStatusRejected {
+			rejected = append(rejected, record)
+			continue
+		}
+		actionable = append(actionable, record)
+	}
+	sortRecordsOldestFirst := func(items []LearningRecord) {
+		sort.SliceStable(items, func(i, j int) bool {
+			if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
+				return items[i].CreatedAt.Before(items[j].CreatedAt)
+			}
+			return items[i].ID < items[j].ID
+		})
+	}
+	sortRecordsOldestFirst(actionable)
+	sortRecordsOldestFirst(rejected)
+	if len(actionable) >= limit {
+		return actionable[:limit]
+	}
+	remaining := limit - len(actionable)
+	if len(rejected) > remaining {
+		rejected = rejected[:remaining]
+	}
+	return append(actionable, rejected...)
 }
 
 func countTaskLearningRecords(records []LearningRecord) int {

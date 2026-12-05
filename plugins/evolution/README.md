@@ -128,7 +128,8 @@ PLUGIN_DATA=~/.picoclaw/plugin-data/evolution \
   The queue is bounded at 32 turns, event text is capped at 4 KiB, tool
   executions at 128, and skill snapshots at 32, so a slow disk or LLM cannot
   grow memory without bound. Cold-path runs are one goroutine per workspace and
-  use a timer, not a poll loop.
+  use a timer, not a poll loop. Each cold path evaluates at most 200 pending
+  task records, oldest first, to bound judge calls and prompt size.
 - **LLM calls:** only cold-path work uses the LLM, and only when explicitly
   configured. Observe mode makes no LLM calls at all.
 
