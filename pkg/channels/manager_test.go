@@ -3491,6 +3491,82 @@ func TestSendMessage_WithRetry(t *testing.T) {
 	}
 }
 
+func TestSendMessage_ReturnsChannelError(t *testing.T) {
+	m := newTestManager()
+
+	wantErr := fmt.Errorf("platform rejected: %w", ErrSendFailed)
+	var callCount int
+	ch := &mockChannel{
+		sendFn: func(_ context.Context, _ bus.OutboundMessage) error {
+			callCount++
+			return wantErr
+		},
+	}
+
+	w := &channelWorker{
+		ch:      ch,
+		limiter: rate.NewLimiter(rate.Inf, 1),
+	}
+	m.channels["test"] = ch
+	m.workers["test"] = w
+
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "123",
+		Content: "will fail",
+	})
+
+	err := m.SendMessage(context.Background(), msg)
+	if !errors.Is(err, ErrSendFailed) {
+		t.Fatalf("SendMessage() error = %v, want wrapped ErrSendFailed", err)
+	}
+	if !strings.Contains(err.Error(), "test:123") {
+		t.Fatalf("SendMessage() error = %q, want destination in message", err)
+	}
+	if callCount != 1 {
+		t.Fatalf("Send calls = %d, want 1 (permanent failure must not retry)", callCount)
+	}
+}
+
+func TestSendMessage_ReturnsChunkError(t *testing.T) {
+	m := newTestManager()
+
+	var calls int
+	ch := &mockChannelWithLength{
+		mockChannel: mockChannel{
+			sendFn: func(_ context.Context, _ bus.OutboundMessage) error {
+				calls++
+				if calls == 2 {
+					return fmt.Errorf("second chunk rejected: %w", ErrSendFailed)
+				}
+				return nil
+			},
+		},
+		maxLen: 5,
+	}
+
+	w := &channelWorker{
+		ch:      ch,
+		limiter: rate.NewLimiter(rate.Inf, 1),
+	}
+	m.channels["test"] = ch
+	m.workers["test"] = w
+
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "123",
+		Content: "hello world",
+	})
+
+	err := m.SendMessage(context.Background(), msg)
+	if !errors.Is(err, ErrSendFailed) {
+		t.Fatalf("SendMessage() error = %v, want wrapped ErrSendFailed", err)
+	}
+	if !strings.Contains(err.Error(), "chunk 2/") {
+		t.Fatalf("SendMessage() error = %q, want failing chunk number", err)
+	}
+}
+
 func TestSendMessage_ContextOnlyUsesContextAddressing(t *testing.T) {
 	m := newTestManager()
 
