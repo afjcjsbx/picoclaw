@@ -26,6 +26,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/redact"
 	"github.com/sipeed/picoclaw/pkg/state"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
@@ -143,6 +144,7 @@ const (
 	messageKindToolCalls       = "tool_calls"
 	messageKindToolResult      = "tool_result"
 	messageKindApproval        = "approval"
+	messageKindApprovalNotice  = "approval_notice"
 	messageKindModelFailover   = "model_failover"
 	outboundKindFinal          = "final"
 	metadataKeyApprovalToken   = "approval_token"
@@ -573,6 +575,9 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.fallback = providers.NewFallbackChain(providers.NewCooldownTracker(), newRateLimiterRegistry(registry))
 
 	al.mu.Unlock()
+	// The reloaded config is live: swap the exact-masking set with it, so a
+	// rotated key is masked and a retired one is dropped.
+	redact.SetSecrets(cfg.SensitiveValues())
 	if dropped := al.clearSessionModelOverrides(); dropped > 0 {
 		logger.WarnCF("agent", "Reload reset session model overrides to the configured model",
 			map[string]any{"sessions": dropped})

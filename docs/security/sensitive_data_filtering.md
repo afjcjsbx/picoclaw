@@ -5,13 +5,13 @@ description: "PicoClaw can redact exact configured secret values from tool resul
 
 PicoClaw can redact exact sensitive values (API keys, tokens, secrets, passwords) from tool-result text before it is sent to the LLM. This reduces the chance that the model sees its own credentials, but it is a defense-in-depth control, not a data-loss-prevention (DLP) boundary.
 
-> **Defense in depth, not DLP.** The filter replaces only exact values loaded from `.security.yml` when they appear verbatim in tool-result text. It does not decode or normalize transformations. Base64, hex, character-spaced, reversed, compressed, chunked, or model-reconstructed forms bypass it. It also does not cover artifacts on disk, logs, channel messages, the final model response, or content the model has already seen. Do not rely on it to prevent credential exfiltration; use filesystem restrictions, process isolation, and credential minimization.
+> **Defense in depth, not DLP.** The filter replaces only exact values loaded from `.security.yml` when they appear verbatim in tool-result text. It does not decode or normalize transformations. Base64, hex, character-spaced, reversed, compressed, chunked, or model-reconstructed forms bypass it. A separate redaction layer masks configured values and well-known token formats in log messages, runtime events, outbound chat messages and provider errors; it does not cover artifacts on disk, the final model response, or content the model has already seen. Do not rely on either layer to prevent credential exfiltration; use filesystem restrictions, process isolation, and credential minimization.
 
 ---
 
 ## Overview
 
-When the LLM uses a tool that returns its own credentials (e.g., a tool that echoes the API key being used), those values are automatically replaced with `[FILTERED]` in the message sent to the LLM.
+When the LLM uses a tool that returns its own credentials (e.g., a tool that echoes the API key being used), those values are automatically replaced with `[FILTERED]` in the message sent to the LLM. Independently of that filter, the same redaction layer masks configured values and well-known token formats in log messages and structured fields, runtime event payloads, outbound chat messages and media captions, streaming updates, and provider error bodies.
 
 Sensitive values are collected from [`.security.yml`](./credential_encryption.md) — the centralized storage for all sensitive configuration (API keys, tokens, secrets stored alongside `config.json`). This includes:
 
@@ -50,7 +50,7 @@ Sensitive data filtering is configured in the `tools` section of `config.json`:
 
 ## How It Works
 
-1. **On startup**: All sensitive values are collected from `.security.yml` using reflection and compiled into a `strings.Replacer` (O(n+m) performance, computed once).
+1. **On startup**: All sensitive values are collected from `.security.yml` using reflection, registered with the shared redactor, and compiled into a `strings.Replacer` (O(n+m) performance, computed once). The registered set is replaced atomically when a config reload makes new values live.
 
 2. **Per tool result**: Before sending any tool result content to the LLM:
    - If `filter_sensitive_data` is `false`, content is passed through unchanged
@@ -77,7 +77,7 @@ This layer does not depend on `filter_sensitive_data` or `.security.yml`: secret
 
 ## Logging
 
-Tool call logs (registry, tool loop and agent execution pipeline) record only the argument names and their count, never the argument values. Secrets passed to a tool are therefore not written to log files. This is independent of `filter_sensitive_data`, which only applies to the content sent to the LLM.
+Tool call logs (registry, tool loop and agent execution pipeline) record only the argument names and their count, never the argument values. Secrets passed to a tool are therefore not written to log files. Independently of `filter_sensitive_data`, log messages and every structured field also pass through the shared redaction layer: registered values are replaced and well-known token formats, credential assignments, auth headers and URL credentials are masked. This protects against provider responses or transport errors that echo the credentials used for a request. The same layer runs on runtime event payloads, outbound chat messages and media captions, streaming updates, and provider error bodies.
 
 ---
 
@@ -138,7 +138,7 @@ The model is using API key [FILTERED] and Telegram bot [FILTERED]
 
 - **Not a DLP boundary**: Filtering complements (but does not replace) credential encryption, workspace restrictions, process isolation, and credential minimization. Do not treat it as a guarantee that secrets cannot leave the model context.
 - **Encoding and transformation bypass**: The filter matches exact configured values. Encodings such as base64, hex, character spacing, reversal, compression, or chunking are not decoded and therefore bypass redaction. A model can also reconstruct a value from multiple outputs.
-- **Coverage limits**: Filtering applies to tool-result content before it is injected into the model context. It does not cover artifacts on disk, logs, channel messages, the final model response, or content the model has already seen.
+- **Coverage limits**: Filtering applies to tool-result content before it is injected into the model context. The separate redaction layer also masks configured values in logs, runtime events and channel messages, but it is not a DLP boundary. Neither layer covers artifacts on disk, the final model response, or content the model has already seen.
 - **Credential exposure reduction**: Without filtering, tools that echo credentials could more easily cause the LLM to see its own API keys, leading to confusion or credential leakage in logs.
 - **No false positives**: Only values explicitly stored in `.security.yml` are filtered; the LLM's general knowledge is unaffected.
 - **Artifacts bypass filtering on disk**: large tool-result artifacts are written before filtering and are not redacted — treat `<workspace>/.artifacts/` as sensitive (see [Large tool-result artifacts](#large-tool-result-artifacts)).

@@ -10,6 +10,7 @@ import (
 
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/redact"
 )
 
 // ErrBusClosed is returned when publishing to a closed MessageBus.
@@ -215,6 +216,10 @@ func (mb *MessageBus) InboundChan() <-chan InboundMessage {
 }
 
 func (mb *MessageBus) PublishOutbound(ctx context.Context, msg OutboundMessage) error {
+	// Every outbound chat message passes through here (agent replies, failure
+	// notices, and message-tool sends). Mask credentials so no log redaction
+	// gap can turn into a chat leak.
+	msg.Content = redact.Content(msg.Content)
 	msg = NormalizeOutboundMessage(msg)
 	if msg.Context.isZero() {
 		mb.publishFailure(StreamOutbound, runtimeScopeFromInboundContext(msg.Context), ErrMissingOutboundContext)
@@ -237,6 +242,14 @@ func (mb *MessageBus) OutboundChan() <-chan OutboundMessage {
 }
 
 func (mb *MessageBus) PublishOutboundMedia(ctx context.Context, msg OutboundMediaMessage) error {
+	// msg.Parts shares its backing array with the caller: redact captions in a
+	// private copy so the caller's message is never mutated.
+	parts := make([]MediaPart, len(msg.Parts))
+	copy(parts, msg.Parts)
+	for i := range parts {
+		parts[i].Caption = redact.Content(parts[i].Caption)
+	}
+	msg.Parts = parts
 	msg = NormalizeOutboundMediaMessage(msg)
 	if msg.Context.isZero() {
 		mb.publishFailure(

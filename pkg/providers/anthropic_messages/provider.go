@@ -19,6 +19,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/providers/common"
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+	"github.com/sipeed/picoclaw/pkg/redact"
 )
 
 type (
@@ -229,22 +230,25 @@ func (p *Provider) Chat(
 	return parseResponseBody(body)
 }
 
+// httpStatusError formats a provider HTTP failure. Gateway bodies sometimes
+// echo request credentials, so they are redacted before being embedded.
 func httpStatusError(statusCode int, body []byte) error {
+	bodyText := redact.Text(string(body))
 	switch statusCode {
 	case http.StatusUnauthorized:
 		return fmt.Errorf("authentication failed (401): check your API key or OAuth token")
 	case http.StatusTooManyRequests:
-		return fmt.Errorf("rate limited (429): %s", string(body))
+		return fmt.Errorf("rate limited (429): %s", bodyText)
 	case http.StatusBadRequest:
-		return fmt.Errorf("bad request (400): %s", string(body))
+		return fmt.Errorf("bad request (400): %s", bodyText)
 	case http.StatusNotFound:
-		return fmt.Errorf("endpoint not found (404): %s", string(body))
+		return fmt.Errorf("endpoint not found (404): %s", bodyText)
 	case http.StatusInternalServerError:
-		return fmt.Errorf("internal server error (500): %s", string(body))
+		return fmt.Errorf("internal server error (500): %s", bodyText)
 	case http.StatusServiceUnavailable:
-		return fmt.Errorf("service unavailable (503): %s", string(body))
+		return fmt.Errorf("service unavailable (503): %s", bodyText)
 	default:
-		return fmt.Errorf("API request failed with status %d: %s", statusCode, string(body))
+		return fmt.Errorf("API request failed with status %d: %s", statusCode, bodyText)
 	}
 }
 

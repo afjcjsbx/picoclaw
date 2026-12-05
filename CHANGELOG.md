@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Provider responses and transport errors can echo the credentials used for a request. Log messages and every structured field, runtime event payloads, outbound chat messages and media captions, streaming updates, and provider error bodies now pass through a shared redaction layer: configured `.security.yml` values plus well-known token formats, credential assignments, auth headers and URL credentials are replaced with `[FILTERED]`.
 - Exec hardline now also blocks recursive deletion of `/etc`, `/usr`, `/home`, `/root` and the other top-level system directories, plus `kill -1` and `kill -9 1`; these commands are always rejected.
 - `tools.exec.custom_allow_patterns` is now anchored to the full command and exempts only the default regex deny set. Commands the AST risk classifier rejects must be allowed by raising `risk_threshold`; `custom_allow_patterns` no longer bypasses the risk layer.
 - Exec hardline and custom deny matching now normalizes `$IFS`/`${IFS}`, ANSI-C `$'...'` quoting, backslash-newline continuations and AST-resolved quote splicing, so obfuscated critical commands such as `r''m -rf /` or `rm${IFS}-rf${IFS}/` cannot bypass the floor when the risk classifier is disabled.
