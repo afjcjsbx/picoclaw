@@ -394,14 +394,14 @@ func TestRuntime_RunColdPathOnce_PersistsJudgeDecision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
 	}
-	if err := rt.RunColdPathOnce(context.Background(), root); err != nil {
-		t.Fatalf("first RunColdPathOnce: %v", err)
+	if runErr := rt.RunColdPathOnce(context.Background(), root); runErr != nil {
+		t.Fatalf("first RunColdPathOnce: %v", runErr)
 	}
 	if len(judge.calls) != 1 {
 		t.Fatalf("judge calls after first run = %v, want one", judge.calls)
 	}
-	if err := rt.RunColdPathOnce(context.Background(), root); err != nil {
-		t.Fatalf("second RunColdPathOnce: %v", err)
+	if runErr := rt.RunColdPathOnce(context.Background(), root); runErr != nil {
+		t.Fatalf("second RunColdPathOnce: %v", runErr)
 	}
 	if len(judge.calls) != 1 {
 		t.Fatalf("judge calls after second run = %v, want one", judge.calls)

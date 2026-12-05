@@ -260,13 +260,13 @@ func (s *Server) Run(in io.Reader, out io.Writer) error {
 // readBoundedLine reads one newline-delimited message without ever growing the
 // buffer past max. Oversized messages are discarded and reported to the caller
 // instead of terminating the hook process.
-func readBoundedLine(reader *bufio.Reader, max int) ([]byte, bool, error) {
+func readBoundedLine(reader *bufio.Reader, limit int) ([]byte, bool, error) {
 	var buf []byte
 	tooLarge := false
 	for {
 		fragment, err := reader.ReadSlice('\n')
 		if !tooLarge {
-			if len(buf)+len(fragment) > max {
+			if len(buf)+len(fragment) > limit {
 				tooLarge = true
 				buf = nil
 			} else {

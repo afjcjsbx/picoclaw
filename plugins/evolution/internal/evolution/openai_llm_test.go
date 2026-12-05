@@ -22,7 +22,7 @@ func TestOpenAICompatibleLLM_Chat(t *testing.T) {
 		if got := r.Header.Get("Authorization"); got != "Bearer secret" {
 			t.Errorf("authorization = %q", got)
 		}
-		if got := r.Header.Get("x-opencode-session"); got != "custom-session" {
+		if got := r.Header.Get("X-Opencode-Session"); got != "custom-session" {
 			t.Errorf("x-opencode-session = %q, want custom-session", got)
 		}
 		if got := r.Header.Get("User-Agent"); got != "picoclaw-evolution/0.1" {
@@ -44,14 +44,20 @@ func TestOpenAICompatibleLLM_Chat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOpenAICompatibleLLM: %v", err)
 	}
-	got, err := client.Chat(context.Background(), []evolution.Message{{Role: "user", Content: "hi"}}, "", 0)
+	got, err := client.Chat(
+		context.Background(),
+		[]evolution.Message{{Role: "user", Content: "hi"}},
+		"",
+		0,
+	)
 	if err != nil {
 		t.Fatalf("Chat: %v", err)
 	}
 	if got != "hello" {
 		t.Fatalf("content = %q, want hello", got)
 	}
-	if received.Model != "model-x" || len(received.Messages) != 1 || received.Messages[0].Content != "hi" {
+	if received.Model != "model-x" || len(received.Messages) != 1 ||
+		received.Messages[0].Content != "hi" {
 		t.Fatalf("request = %+v", received)
 	}
 	if received.Temperature != 0 {
@@ -98,7 +104,12 @@ func TestOpenAICompatibleLLM_ReadsAPIKeyFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOpenAICompatibleLLM: %v", err)
 	}
-	if _, err := client.Chat(context.Background(), []evolution.Message{{Role: "user", Content: "hi"}}, "", 0); err != nil {
+	if _, err := client.Chat(
+		context.Background(),
+		[]evolution.Message{{Role: "user", Content: "hi"}},
+		"",
+		0,
+	); err != nil {
 		t.Fatalf("Chat: %v", err)
 	}
 	if authorization != "Bearer file-secret" {
@@ -146,7 +157,12 @@ func TestOpenAICompatibleLLM_ErrorStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOpenAICompatibleLLM: %v", err)
 	}
-	_, err = client.Chat(context.Background(), []evolution.Message{{Role: "user", Content: "hi"}}, "", 0)
+	_, err = client.Chat(
+		context.Background(),
+		[]evolution.Message{{Role: "user", Content: "hi"}},
+		"",
+		0,
+	)
 	if err == nil || !strings.Contains(err.Error(), "bad key") {
 		t.Fatalf("error = %v, want bad key", err)
 	}

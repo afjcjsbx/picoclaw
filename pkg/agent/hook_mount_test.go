@@ -35,7 +35,11 @@ func newReloadableHookLoop(
 	return NewAgentLoop(cfg, bus.NewMessageBus(), provider), cfg
 }
 
-func newConfiguredHookLoop(t *testing.T, provider *llmHookTestProvider, hooks config.HooksConfig) *AgentLoop {
+func newConfiguredHookLoop(
+	t *testing.T,
+	provider *llmHookTestProvider,
+	hooks config.HooksConfig,
+) *AgentLoop {
 	t.Helper()
 
 	al, _ := newReloadableHookLoop(t, provider, hooks)
@@ -64,7 +68,13 @@ func TestAgentLoop_ProcessDirectWithChannel_AutoMountsProcessHook(t *testing.T) 
 	})
 	defer al.Close()
 
-	resp, err := al.ProcessDirectWithChannel(context.Background(), "hello", "session-1", "cli", "direct")
+	resp, err := al.ProcessDirectWithChannel(
+		context.Background(),
+		"hello",
+		"session-1",
+		"cli",
+		"direct",
+	)
 	if err != nil {
 		t.Fatalf("ProcessDirectWithChannel failed: %v", err)
 	}
@@ -103,7 +113,13 @@ func TestAgentLoop_CloseFlushesPendingTurnEndObserver(t *testing.T) {
 		},
 	})
 
-	if _, err := al.ProcessDirectWithChannel(context.Background(), "hello", "session-close", "cli", "direct"); err != nil {
+	if _, err := al.ProcessDirectWithChannel(
+		context.Background(),
+		"hello",
+		"session-close",
+		"cli",
+		"direct",
+	); err != nil {
 		t.Fatalf("ProcessDirectWithChannel failed: %v", err)
 	}
 	// Close immediately: the turn-end event is published asynchronously and
@@ -184,7 +200,13 @@ func TestAgentLoop_ProcessDirectWithChannel_InvalidConfiguredHookFails(t *testin
 	})
 	defer al.Close()
 
-	_, err := al.ProcessDirectWithChannel(context.Background(), "hello", "session-1", "cli", "direct")
+	_, err := al.ProcessDirectWithChannel(
+		context.Background(),
+		"hello",
+		"session-1",
+		"cli",
+		"direct",
+	)
 	if err == nil {
 		t.Fatal("expected invalid configured hook error")
 	}

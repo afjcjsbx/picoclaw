@@ -44,7 +44,8 @@ func TestServer_RecordsCompletedTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	if !strings.Contains(string(body), `"ID":"turn-1`) && !strings.Contains(string(body), `"id":"turn-1`) {
+	if !strings.Contains(string(body), `"ID":"turn-1`) &&
+		!strings.Contains(string(body), `"id":"turn-1`) {
 		t.Fatalf("record does not contain turn id: %s", body)
 	}
 	if !strings.Contains(string(body), "hello") {
@@ -69,7 +70,11 @@ func TestServer_DisabledWritesNothing(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- srv.Run(inR, io.Discard) }()
 
-	writeLine(t, inW, `{"jsonrpc":"2.0","id":1,"method":"hook.hello","params":{"config":{"enabled":"false"}}}`)
+	writeLine(
+		t,
+		inW,
+		`{"jsonrpc":"2.0","id":1,"method":"hook.hello","params":{"config":{"enabled":"false"}}}`,
+	)
 	writeLine(
 		t,
 		inW,
@@ -82,7 +87,9 @@ func TestServer_DisabledWritesNothing(t *testing.T) {
 	)
 	time.Sleep(200 * time.Millisecond)
 
-	if matches, _ := filepath.Glob(filepath.Join(dataDir, "state", "*", "task-records.jsonl")); len(matches) > 0 {
+	if matches, _ := filepath.Glob(filepath.Join(dataDir, "state", "*", "task-records.jsonl")); len(
+		matches,
+	) > 0 {
 		t.Fatalf("disabled evolution wrote state: %v", matches)
 	}
 
@@ -97,7 +104,11 @@ func TestServer_DrainsQueuedEventsBeforeClose(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- srv.Run(inR, io.Discard) }()
 
-	writeLine(t, inW, `{"jsonrpc":"2.0","id":1,"method":"hook.hello","params":{"config":{"enabled":"true","mode":"observe"}}}`)
+	writeLine(
+		t,
+		inW,
+		`{"jsonrpc":"2.0","id":1,"method":"hook.hello","params":{"config":{"enabled":"true","mode":"observe"}}}`,
+	)
 	for i := 0; i < 20; i++ {
 		writeLine(
 			t,
@@ -197,7 +208,11 @@ func TestServer_IgnoresHeartbeatAndNonTurnEnd(t *testing.T) {
 			"world",
 		)+`}`,
 	)
-	writeLine(t, inW, `{"kind":"agent.turn.start","scope":{"session_key":"heartbeat"},"payload":{}}`)
+	writeLine(
+		t,
+		inW,
+		`{"kind":"agent.turn.start","scope":{"session_key":"heartbeat"},"payload":{}}`,
+	)
 	writeLine(
 		t,
 		inW,
@@ -279,7 +294,11 @@ func TestServer_ContinuesAfterOversizedMessage(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- srv.Run(inR, io.Discard) }()
 
-	writeLine(t, inW, `{"jsonrpc":"2.0","id":1,"method":"hook.hello","params":{"config":{"enabled":"true","mode":"observe"}}}`)
+	writeLine(
+		t,
+		inW,
+		`{"jsonrpc":"2.0","id":1,"method":"hook.hello","params":{"config":{"enabled":"true","mode":"observe"}}}`,
+	)
 	writeLine(t, inW, strings.Repeat("x", maxMessageBytes+1))
 	writeLine(
 		t,
