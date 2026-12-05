@@ -48,10 +48,36 @@ func TestParseConfig_DraftModeAndSchedule(t *testing.T) {
 	}
 }
 
-func TestParseConfig_InvalidRatioFallsBack(t *testing.T) {
+func TestParseConfig_InvalidRatioIsRejected(t *testing.T) {
 	cfg := evolution.ParseConfig(map[string]string{"min_success_ratio": "not-a-number"})
-	if cfg.EffectiveMinSuccessRatio() != 0.7 {
-		t.Fatalf("ratio = %.2f, want 0.7", cfg.EffectiveMinSuccessRatio())
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Validate accepted a non-numeric min_success_ratio")
+	}
+}
+
+func TestParseConfig_RejectsInvalidValues(t *testing.T) {
+	for name, values := range map[string]map[string]string{
+		"enabled":         {"enabled": "maybe"},
+		"mode":            {"mode": "sometimes"},
+		"trigger":         {"cold_path_trigger": "whenever"},
+		"min_task_count":  {"min_task_count": "-5"},
+		"min_success_nan": {"min_success_ratio": "NaN"},
+		"min_success_inf": {"min_success_ratio": "+Inf"},
+	} {
+		cfg := evolution.ParseConfig(values)
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("%s: Validate accepted invalid config %v", name, values)
+		}
+	}
+}
+
+func TestParseConfig_AllowsZeroSuccessRatio(t *testing.T) {
+	cfg := evolution.ParseConfig(map[string]string{"min_success_ratio": "0"})
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if cfg.EffectiveMinSuccessRatio() != 0 {
+		t.Fatalf("ratio = %.2f, want 0", cfg.EffectiveMinSuccessRatio())
 	}
 }
 

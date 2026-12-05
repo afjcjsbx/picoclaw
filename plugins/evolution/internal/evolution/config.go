@@ -3,6 +3,7 @@ package evolution
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +19,8 @@ type Config struct {
 	MinSuccessRatio float64
 	ColdPathTrigger string
 	ColdPathTimes   []string
+
+	parseErr error
 }
 
 // DefaultConfig returns the plugin defaults: enabled for recording once the
@@ -34,33 +37,72 @@ func DefaultConfig() Config {
 
 // ParseConfig decodes the string map supplied by the host in hook.hello.
 // Unknown keys are ignored so the plugin stays forward-compatible. Values that
-// cannot be parsed fall back to the defaults; parsed values outside the
-// documented range are rejected by Validate instead of being silently clamped.
+// are present but invalid are reported by Validate instead of being silently
+// replaced with defaults.
 func ParseConfig(values map[string]string) Config {
 	cfg := DefaultConfig()
 	if values == nil {
 		return cfg
 	}
+	setErr := func(format string, args ...any) {
+		if cfg.parseErr == nil {
+			cfg.parseErr = fmt.Errorf(format, args...)
+		}
+	}
 	if raw, ok := values["enabled"]; ok {
-		if parsed, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
-			cfg.Enabled = parsed
+		raw = strings.TrimSpace(raw)
+		if raw != "" {
+			parsed, err := strconv.ParseBool(raw)
+			if err != nil {
+				setErr("enabled must be a boolean: %q", raw)
+			} else {
+				cfg.Enabled = parsed
+			}
 		}
 	}
 	if raw, ok := values["mode"]; ok {
-		cfg.Mode = strings.TrimSpace(raw)
+		raw = strings.ToLower(strings.TrimSpace(raw))
+		if raw != "" {
+			switch raw {
+			case "observe", "draft", "apply":
+				cfg.Mode = raw
+			default:
+				setErr("mode must be observe, draft, or apply: %q", raw)
+			}
+		}
 	}
 	if raw, ok := values["min_task_count"]; ok {
-		if parsed, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && parsed > 0 {
-			cfg.MinTaskCount = parsed
+		raw = strings.TrimSpace(raw)
+		if raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed <= 0 {
+				setErr("min_task_count must be a positive integer: %q", raw)
+			} else {
+				cfg.MinTaskCount = parsed
+			}
 		}
 	}
 	if raw, ok := values["min_success_ratio"]; ok {
-		if parsed, err := strconv.ParseFloat(strings.TrimSpace(raw), 64); err == nil {
-			cfg.MinSuccessRatio = parsed
+		raw = strings.TrimSpace(raw)
+		if raw != "" {
+			parsed, err := strconv.ParseFloat(raw, 64)
+			if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+				setErr("min_success_ratio must be a number between 0 and 1: %q", raw)
+			} else {
+				cfg.MinSuccessRatio = parsed
+			}
 		}
 	}
 	if raw, ok := values["cold_path_trigger"]; ok {
-		cfg.ColdPathTrigger = strings.TrimSpace(raw)
+		raw = strings.ToLower(strings.TrimSpace(raw))
+		if raw != "" {
+			switch raw {
+			case "after_turn", "scheduled", "manual", "none", "off":
+				cfg.ColdPathTrigger = raw
+			default:
+				setErr("cold_path_trigger must be after_turn, scheduled, or manual: %q", raw)
+			}
+		}
 	}
 	if raw, ok := values["cold_path_times"]; ok {
 		cfg.ColdPathTimes = parseCSV(raw)
@@ -83,10 +125,14 @@ func parseCSV(value string) []string {
 // Validate reports whether the configuration can run. It is intentionally
 // permissive: evolution is best-effort and must never break the agent turn.
 func (c Config) Validate() error {
+	if c.parseErr != nil {
+		return c.parseErr
+	}
 	if c.MinTaskCount < 0 {
 		return fmt.Errorf("min_task_count must not be negative")
 	}
-	if c.MinSuccessRatio < 0 || c.MinSuccessRatio > 1 {
+	if math.IsNaN(c.MinSuccessRatio) || math.IsInf(c.MinSuccessRatio, 0) ||
+		c.MinSuccessRatio < 0 || c.MinSuccessRatio > 1 {
 		return fmt.Errorf("min_success_ratio must be between 0 and 1")
 	}
 	if c.ColdPathTriggerMode() == "scheduled" {
@@ -153,7 +199,8 @@ func (c Config) EffectiveMinTaskCount() int {
 }
 
 func (c Config) EffectiveMinSuccessRatio() float64 {
-	if c.MinSuccessRatio > 0 && c.MinSuccessRatio <= 1 {
+	if c.MinSuccessRatio >= 0 && c.MinSuccessRatio <= 1 &&
+		!math.IsNaN(c.MinSuccessRatio) && !math.IsInf(c.MinSuccessRatio, 0) {
 		return c.MinSuccessRatio
 	}
 	return 0.7

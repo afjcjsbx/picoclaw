@@ -102,6 +102,11 @@ func printProbe(w io.Writer, r probeResult, timeout time.Duration) {
 	printList(w, "Skills", r.Skills)
 	printList(w, "Tools", r.Tools)
 	printList(w, "Hooks", r.Hooks)
+	if r.HookErr != nil {
+		fmt.Fprintf(w, "Hook handshake: failed (%v)\n", r.HookErr)
+	} else if len(r.HookSpecs) > 0 {
+		fmt.Fprintln(w, "Hook handshake: ok")
+	}
 	printDiagnosticSection(w, r.Status.Diagnostics)
 }
 
