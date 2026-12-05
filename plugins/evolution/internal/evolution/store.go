@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/sipeed/picoclaw/pkg/fileutil"
+	logger "github.com/sipeed/picoclaw/plugins/evolution/internal/plog"
 	"github.com/sipeed/picoclaw/plugins/evolution/internal/skills"
 )
 
@@ -544,10 +545,11 @@ func isInvalidJSON(err error) bool {
 }
 
 func lockStoreFile(path string) func() {
+	var mu *sync.Mutex
 	for {
 		actual, _ := storeFileLocks.LoadOrStore(path, &sync.Mutex{})
-		mu, ok := actual.(*sync.Mutex)
-		if !ok || mu == nil {
+		candidate, ok := actual.(*sync.Mutex)
+		if !ok || candidate == nil {
 			// Corrupted entry (wrong type or nil *sync.Mutex).
 			// Atomically swap in a fresh mutex via CompareAndSwap.
 			// If CAS fails, another goroutine already replaced it —
@@ -555,8 +557,22 @@ func lockStoreFile(path string) func() {
 			storeFileLocks.CompareAndSwap(path, actual, &sync.Mutex{})
 			continue
 		}
-		mu.Lock()
-		return mu.Unlock
+		mu = candidate
+		break
+	}
+	mu.Lock()
+	unlockProcess, err := acquireProcessFileLock(path)
+	if err != nil {
+		logger.WarnCF("evolution", "Failed to acquire cross-process state lock", map[string]any{
+			"path":  path,
+			"error": err.Error(),
+		})
+	}
+	return func() {
+		if unlockProcess != nil {
+			unlockProcess()
+		}
+		mu.Unlock()
 	}
 }
 
