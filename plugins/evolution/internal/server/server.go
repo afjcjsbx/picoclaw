@@ -12,11 +12,8 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"sort"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/plugins/evolution/internal/evolution"
 	logger "github.com/sipeed/picoclaw/plugins/evolution/internal/plog"
@@ -280,69 +277,6 @@ func (s *Server) writeMessage(msg any) {
 	}
 }
 
-func (s *Server) handleRuntimeEvent(params json.RawMessage) {
-	if len(params) == 0 {
-		return
-	}
-	var evt runtimeEvent
-	if err := json.Unmarshal(params, &evt); err != nil {
-		logger.WarnCF("evolution", "Invalid runtime event", map[string]any{"error": err.Error()})
-		return
-	}
-	if evt.Kind != "agent.turn.end" {
-		return
-	}
-	if strings.EqualFold(strings.TrimSpace(evt.Scope.SessionKey), "heartbeat") {
-		return
-	}
-	workspace := strings.TrimSpace(evt.Payload.Workspace)
-	if workspace == "" {
-		return
-	}
-	s.rememberWorkspace(workspace)
-	input := evolution.TurnCaseInput{
-		Workspace:           workspace,
-		TurnID:              evt.Scope.TurnID,
-		SessionKey:          evt.Scope.SessionKey,
-		AgentID:             evt.Scope.AgentID,
-		Status:              string(evt.Payload.Status),
-		UserMessage:         boundedText(evt.Payload.UserMessage),
-		FinalContent:        boundedText(evt.Payload.FinalContent),
-		ActiveSkillNames:    boundedNames(evt.Payload.ActiveSkills),
-		AttemptedSkillNames: boundedNames(evt.Payload.AttemptedSkills),
-		FinalSuccessfulPath: boundedNames(evt.Payload.FinalSuccessfulPath),
-	}
-	snapshots := evt.Payload.SkillContextSnapshots
-	if len(snapshots) > maxSkillSnapshots {
-		snapshots = snapshots[:maxSkillSnapshots]
-	}
-	for _, snapshot := range snapshots {
-		input.SkillContextSnapshots = append(input.SkillContextSnapshots, evolution.SkillContextSnapshot{
-			Sequence:   snapshot.Sequence,
-			Trigger:    boundedText(snapshot.Trigger),
-			SkillNames: boundedNames(snapshot.SkillNames),
-		})
-	}
-	executions := evt.Payload.ToolExecutions
-	if len(executions) > maxToolExecutions {
-		executions = executions[:maxToolExecutions]
-	}
-	for _, exec := range executions {
-		input.ToolExecutions = append(input.ToolExecutions, evolution.ToolExecutionRecord{
-			Name:         boundedText(exec.Name),
-			Success:      exec.Success,
-			ErrorSummary: boundedText(exec.ErrorSummary),
-			SkillNames:   boundedNames(exec.SkillNames),
-		})
-	}
-
-	select {
-	case s.events <- input:
-	default:
-		logger.WarnCF("evolution", "Event queue full, dropping turn", map[string]any{"turn_id": input.TurnID})
-	}
-}
-
 func (s *Server) startWorker() {
 	s.startOnce.Do(func() {
 		s.workers.Add(1)
@@ -383,81 +317,6 @@ func (s *Server) process(input evolution.TurnCaseInput) {
 	}
 }
 
-func (s *Server) rememberWorkspace(workspace string) {
-	s.workspacesMu.Lock()
-	defer s.workspacesMu.Unlock()
-	s.workspaces[workspace] = struct{}{}
-}
-
-func (s *Server) snapshotWorkspaces() []string {
-	s.workspacesMu.Lock()
-	defer s.workspacesMu.Unlock()
-	out := make([]string, 0, len(s.workspaces))
-	for workspace := range s.workspaces {
-		out = append(out, workspace)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func nextColdPathTime(now time.Time, schedule []evolution.ColdPathTime) time.Time {
-	for _, item := range schedule {
-		candidate := time.Date(now.Year(), now.Month(), now.Day(), item.Hour, item.Minute, 0, 0, now.Location())
-		if candidate.After(now) {
-			return candidate
-		}
-	}
-	first := schedule[0]
-	tomorrow := now.AddDate(0, 0, 1)
-	return time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), first.Hour, first.Minute, 0, 0, now.Location())
-}
-
-func (s *Server) stopSchedulerLocked() {
-	if s.schedulerCancel != nil {
-		s.schedulerCancel()
-		s.schedulerCancel = nil
-	}
-}
-
-func (s *Server) startSchedulerLocked(schedule []evolution.ColdPathTime) {
-	if len(schedule) == 0 {
-		return
-	}
-	s.stopSchedulerLocked()
-	ctx, cancel := context.WithCancel(s.ctx)
-	s.schedulerCancel = cancel
-	s.workers.Add(1)
-	go func() {
-		defer s.workers.Done()
-		now := time.Now()
-		if s.opts.Now != nil {
-			now = s.opts.Now()
-		}
-		timer := time.NewTimer(time.Until(nextColdPathTime(now, schedule)))
-		defer timer.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-timer.C:
-				s.mu.Lock()
-				runner := s.runner
-				s.mu.Unlock()
-				if runner != nil {
-					for _, workspace := range s.snapshotWorkspaces() {
-						runner.Trigger(workspace)
-					}
-				}
-				now = time.Now()
-				if s.opts.Now != nil {
-					now = s.opts.Now()
-				}
-				timer.Reset(time.Until(nextColdPathTime(now, schedule)))
-			}
-		}
-	}()
-}
-
 // Close stops the worker and any background cold-path work.
 func (s *Server) Close() {
 	if s == nil {
@@ -475,32 +334,4 @@ func (s *Server) Close() {
 		}
 		s.workers.Wait()
 	})
-}
-
-func boundedText(value string) string {
-	if len(value) <= maxEventText {
-		return value
-	}
-	cut := maxEventText
-	for cut > 0 && !utf8.RuneStart(value[cut]) {
-		cut--
-	}
-	return value[:cut]
-}
-
-func boundedNames(values []string) []string {
-	if len(values) == 0 {
-		return nil
-	}
-	if len(values) > maxSkillNames {
-		values = values[:maxSkillNames]
-	}
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		value = boundedText(strings.TrimSpace(value))
-		if value != "" {
-			out = append(out, value)
-		}
-	}
-	return out
 }
