@@ -29,6 +29,9 @@ type stubJobExecutor struct {
 	publishedChatID string
 	publishedKey    string
 	deliverErr      error
+	deliveredChan   string
+	deliveredChatID string
+	deliveredText   string
 }
 
 func (s *stubJobExecutor) ProcessDirectWithChannel(
@@ -53,6 +56,16 @@ func (s *stubJobExecutor) DeliverResponse(
 	s.publishedChan = channel
 	s.publishedChatID = chatID
 	s.publishedKey = sessionKey
+	return s.deliverErr
+}
+
+func (s *stubJobExecutor) DeliverMessage(
+	_ context.Context,
+	channel, chatID, content string,
+) error {
+	s.deliveredChan = channel
+	s.deliveredChatID = chatID
+	s.deliveredText = content
 	return s.deliverErr
 }
 
@@ -1539,6 +1552,26 @@ func TestCronTool_ExecuteJobReportsDroppedOutput(t *testing.T) {
 	}
 }
 
+// TestCronTool_ExecuteJobReportsCommandDeliveryFailure pins that the channel
+// manager's send error, not just a bus hand-off error, reaches the run state.
+func TestCronTool_ExecuteJobReportsCommandDeliveryFailure(t *testing.T) {
+	cause := errors.New("channel send failed")
+	executor := &stubJobExecutor{deliverErr: cause}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+	job := &cron.CronJob{ID: "j-command"}
+	job.Payload.Channel = "telegram"
+	job.Payload.To = "chat-1"
+	job.Payload.Command = "echo hello"
+
+	got, err := tool.ExecuteJob(context.Background(), job)
+	if !errors.Is(err, cause) {
+		t.Fatalf("ExecuteJob() = %q, %v; want wrapped %v", got, err, cause)
+	}
+	if executor.deliveredText == "" {
+		t.Fatal("command output was not handed to the synchronous deliverer")
+	}
+}
+
 // TestCronTool_ExecuteJobReportsAgentDeliveryFailure pins the same for agent
 // jobs: the real delivery error reaches the run state, not "ok".
 func TestCronTool_ExecuteJobReportsAgentDeliveryFailure(t *testing.T) {
@@ -1614,6 +1647,37 @@ func TestCronTool_ExecuteJobFailureRecordedInJobState(t *testing.T) {
 	}
 	if !strings.Contains(current.State.LastError, "agent failure") {
 		t.Fatalf("lastError = %q, want mention of agent failure", current.State.LastError)
+	}
+}
+
+func TestCronTool_ExecuteJobDeliveryFailureRecordedInJobState(t *testing.T) {
+	cause := errors.New("channel send failed")
+	executor := &stubJobExecutor{deliverErr: cause}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+
+	tool.cronService.SetOnJob(func(job *cron.CronJob) (string, error) {
+		return tool.ExecuteJob(context.Background(), job)
+	})
+	if err := tool.cronService.Start(); err != nil {
+		t.Fatalf("Start() error: %v", err)
+	}
+	t.Cleanup(tool.cronService.Stop)
+
+	job := addTestCronJob(t, tool, "delivery-failure", "telegram", "chat-1", "echo hello")
+	if err := tool.cronService.RunJob(job.ID); err != nil {
+		t.Fatalf("RunJob() error: %v", err)
+	}
+	waitCronJobDone(t, tool, job.ID)
+
+	current, ok := tool.cronService.GetJob(job.ID)
+	if !ok {
+		t.Fatal("job disappeared")
+	}
+	if current.State.LastStatus != "error" {
+		t.Fatalf("lastStatus = %q, want error", current.State.LastStatus)
+	}
+	if !strings.Contains(current.State.LastError, cause.Error()) {
+		t.Fatalf("lastError = %q, want mention of %q", current.State.LastError, cause)
 	}
 }
 

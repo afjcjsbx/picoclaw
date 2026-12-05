@@ -23,8 +23,11 @@ type JobExecutor interface {
 	ProcessDirectWithChannel(ctx context.Context, content, sessionKey, channel, chatID string) (string, error)
 	// DeliverResponse sends response to the outbound bus only when the agent
 	// did not already deliver content through the message tool in this round.
-	// It returns the bus error when the reply could not be handed off.
+	// It reports the channel delivery error when the reply could not be sent.
 	DeliverResponse(ctx context.Context, channel, chatID, sessionKey, response string) error
+	// DeliverMessage sends a command job's output to the job's channel and
+	// reports the channel delivery error when it could not be sent.
+	DeliverMessage(ctx context.Context, channel, chatID, content string) error
 }
 
 // CronTool provides scheduling capabilities for the agent
@@ -824,22 +827,41 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 		return "", fmt.Errorf("cron job %s: %w", job.ID, err)
 	}
 
-	if err := t.executor.DeliverResponse(ctx, channel, chatID, sessionKey, response); err != nil {
+	deliverCtx, deliverCancel := context.WithTimeout(ctx, cronDeliveryTimeout)
+	defer deliverCancel()
+	if err := t.executor.DeliverResponse(deliverCtx, channel, chatID, sessionKey, response); err != nil {
 		return "", fmt.Errorf("cron job %s: deliver response to %s:%s: %w", job.ID, channel, chatID, err)
 	}
 	return "ok", nil
 }
 
-// cronOutputPublishTimeout bounds a single job-output publish.
-const cronOutputPublishTimeout = 5 * time.Second
+const (
+	// cronOutputPublishTimeout bounds the fallback bus hand-off for a command
+	// job result when no executor is available for a synchronous send.
+	cronOutputPublishTimeout = 5 * time.Second
+	// cronDeliveryTimeout bounds a synchronous channel send, including rate
+	// limiting and retries. It is not a retry budget: the channel manager owns
+	// its own bounded retry policy.
+	cronDeliveryTimeout = 2 * time.Minute
+)
 
 // publishJobOutput reports a command job result to the job's channel and
-// returns the bus error, so a result nobody received is not recorded as "ok".
+// returns the delivery error, so a result nobody received is not recorded as
+// "ok".
 //
 // The publish deliberately does not inherit the run's context: a job that
 // failed or was canceled still has to report its outcome, so it gets its own
 // budget instead of a context that may already be done.
 func (t *CronTool) publishJobOutput(channel, chatID, content string) error {
+	if t.executor != nil {
+		deliverCtx, deliverCancel := context.WithTimeout(context.Background(), cronDeliveryTimeout)
+		defer deliverCancel()
+		if err := t.executor.DeliverMessage(deliverCtx, channel, chatID, content); err != nil {
+			return fmt.Errorf("deliver job output to %s:%s: %w", channel, chatID, err)
+		}
+		return nil
+	}
+
 	pubCtx, pubCancel := context.WithTimeout(context.Background(), cronOutputPublishTimeout)
 	defer pubCancel()
 	if err := t.msgBus.PublishOutbound(pubCtx, bus.OutboundMessage{

@@ -65,6 +65,8 @@ func (f *fakeMediaChannel) SendMedia(
 
 type recordingChannelManager struct {
 	dismissed []string
+	sent      []bus.OutboundMessage
+	sendErr   error
 }
 
 func (m *recordingChannelManager) GetChannel(name string) (channels.Channel, bool) {
@@ -78,7 +80,8 @@ func (m *recordingChannelManager) GetEnabledChannels() []string {
 func (m *recordingChannelManager) InvokeTypingStop(channel, chatID string) {}
 
 func (m *recordingChannelManager) SendMessage(ctx context.Context, msg bus.OutboundMessage) error {
-	return nil
+	m.sent = append(m.sent, msg)
+	return m.sendErr
 }
 
 func (m *recordingChannelManager) SendMedia(
@@ -8271,5 +8274,63 @@ func TestDeliverResponse_ReportsClosedBus(t *testing.T) {
 	}
 	if err := al.DeliverResponse(ctx, "pico", "pico:session-1", "session-1", ""); err != nil {
 		t.Fatalf("DeliverResponse(empty) error = %v, want nil", err)
+	}
+}
+
+func TestDeliverResponse_UsesChannelManager(t *testing.T) {
+	al, _, msgBus, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+
+	cm := &recordingChannelManager{}
+	al.channelManager = cm
+
+	if err := al.DeliverResponse(context.Background(), "telegram", "chat-1", "session-1", "final reply"); err != nil {
+		t.Fatalf("DeliverResponse() error = %v", err)
+	}
+	if len(cm.sent) != 1 {
+		t.Fatalf("channel manager sends = %d, want 1", len(cm.sent))
+	}
+	if cm.sent[0].Content != "final reply" {
+		t.Fatalf("sent content = %q, want final reply", cm.sent[0].Content)
+	}
+	select {
+	case msg := <-msgBus.OutboundChan():
+		t.Fatalf("expected synchronous channel delivery, got bus message %+v", msg)
+	default:
+	}
+}
+
+func TestDeliverResponse_ReportsChannelError(t *testing.T) {
+	al, _, _, _, cleanup := newTestAgentLoop(t) //nolint:dogsled // only the agent loop and cleanup matter here
+	defer cleanup()
+
+	cause := errors.New("channel send failed")
+	al.channelManager = &recordingChannelManager{sendErr: cause}
+
+	err := al.DeliverResponse(context.Background(), "telegram", "chat-1", "session-1", "final reply")
+	if !errors.Is(err, cause) {
+		t.Fatalf("DeliverResponse() error = %v, want wrapped %v", err, cause)
+	}
+}
+
+func TestDeliverMessage_UsesChannelManager(t *testing.T) {
+	al, _, _, _, cleanup := newTestAgentLoop(t) //nolint:dogsled // only the agent loop and cleanup matter here
+	defer cleanup()
+
+	cm := &recordingChannelManager{}
+	al.channelManager = cm
+
+	const secret = "sk-or-v1-FAKEFAKEFAKEFAKEFAKE"
+	if err := al.DeliverMessage(context.Background(), "telegram", "chat-1", "command output "+secret); err != nil {
+		t.Fatalf("DeliverMessage() error = %v", err)
+	}
+	if len(cm.sent) != 1 {
+		t.Fatalf("channel manager sends = %d, want 1", len(cm.sent))
+	}
+	if strings.Contains(cm.sent[0].Content, secret) {
+		t.Fatalf("sent content leaked a credential: %q", cm.sent[0].Content)
+	}
+	if !strings.Contains(cm.sent[0].Content, "command output") {
+		t.Fatalf("sent content = %q, want command output", cm.sent[0].Content)
 	}
 }
