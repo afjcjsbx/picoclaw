@@ -13,7 +13,6 @@ import (
 	"io"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,16 +61,16 @@ type Server struct {
 	runtime *evolution.Runtime
 	runner  *evolution.ColdPathRunner
 
-	ctx       context.Context
-	cancel    context.CancelFunc
-	out       io.Writer
-	writeMu   sync.Mutex
-	events    chan evolution.TurnCaseInput
-	workers   sync.WaitGroup
-	startOnce sync.Once
-	closed    bool
-	closeOnce sync.Once
-	scheduled bool
+	ctx             context.Context
+	cancel          context.CancelFunc
+	out             io.Writer
+	writeMu         sync.Mutex
+	events          chan evolution.TurnCaseInput
+	workers         sync.WaitGroup
+	startOnce       sync.Once
+	closed          bool
+	closeOnce       sync.Once
+	schedulerCancel context.CancelFunc
 
 	workspacesMu sync.Mutex
 	workspaces   map[string]struct{}
@@ -106,6 +105,15 @@ func (s *Server) Configure(values map[string]string) error {
 	if err := cfg.Validate(); err != nil {
 		s.mu.Unlock()
 		return err
+	}
+	var schedule []evolution.ColdPathTime
+	if cfg.RunsColdPathScheduled() {
+		parsed, err := evolution.ParseColdPathTimes(cfg.EffectiveColdPathTimes())
+		if err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		schedule = parsed
 	}
 
 	llm := evolution.LLM(nil)
@@ -161,9 +169,9 @@ func (s *Server) Configure(values map[string]string) error {
 			logger.WarnCF("evolution", "Cold path run failed", map[string]any{"error": err.Error()})
 		})
 	}
-	if cfg.RunsColdPathScheduled() && !s.scheduled {
-		s.scheduled = true
-		s.startSchedulerLocked(cfg.EffectiveColdPathTimes())
+	s.stopSchedulerLocked()
+	if len(schedule) > 0 {
+		s.startSchedulerLocked(schedule)
 	}
 	s.mu.Unlock()
 
@@ -392,61 +400,32 @@ func (s *Server) snapshotWorkspaces() []string {
 	return out
 }
 
-type coldPathTime struct {
-	hour   int
-	minute int
-}
-
-func parseColdPathTimes(values []string) []coldPathTime {
-	out := make([]coldPathTime, 0, len(values))
-	seen := make(map[coldPathTime]struct{}, len(values))
-	for _, value := range values {
-		parts := strings.Split(strings.TrimSpace(value), ":")
-		if len(parts) != 2 {
-			continue
-		}
-		hour, err := strconv.Atoi(parts[0])
-		if err != nil || hour < 0 || hour > 23 {
-			continue
-		}
-		minute, err := strconv.Atoi(parts[1])
-		if err != nil || minute < 0 || minute > 59 {
-			continue
-		}
-		item := coldPathTime{hour: hour, minute: minute}
-		if _, ok := seen[item]; ok {
-			continue
-		}
-		seen[item] = struct{}{}
-		out = append(out, item)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].hour != out[j].hour {
-			return out[i].hour < out[j].hour
-		}
-		return out[i].minute < out[j].minute
-	})
-	return out
-}
-
-func nextColdPathTime(now time.Time, schedule []coldPathTime) time.Time {
+func nextColdPathTime(now time.Time, schedule []evolution.ColdPathTime) time.Time {
 	for _, item := range schedule {
-		candidate := time.Date(now.Year(), now.Month(), now.Day(), item.hour, item.minute, 0, 0, now.Location())
+		candidate := time.Date(now.Year(), now.Month(), now.Day(), item.Hour, item.Minute, 0, 0, now.Location())
 		if candidate.After(now) {
 			return candidate
 		}
 	}
 	first := schedule[0]
 	tomorrow := now.AddDate(0, 0, 1)
-	return time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), first.hour, first.minute, 0, 0, now.Location())
+	return time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), first.Hour, first.Minute, 0, 0, now.Location())
 }
 
-func (s *Server) startSchedulerLocked(times []string) {
-	schedule := parseColdPathTimes(times)
+func (s *Server) stopSchedulerLocked() {
+	if s.schedulerCancel != nil {
+		s.schedulerCancel()
+		s.schedulerCancel = nil
+	}
+}
+
+func (s *Server) startSchedulerLocked(schedule []evolution.ColdPathTime) {
 	if len(schedule) == 0 {
-		logger.WarnCF("evolution", "No valid cold path schedule times configured", map[string]any{"times": times})
 		return
 	}
+	s.stopSchedulerLocked()
+	ctx, cancel := context.WithCancel(s.ctx)
+	s.schedulerCancel = cancel
 	s.workers.Add(1)
 	go func() {
 		defer s.workers.Done()
@@ -458,7 +437,7 @@ func (s *Server) startSchedulerLocked(times []string) {
 		defer timer.Stop()
 		for {
 			select {
-			case <-s.ctx.Done():
+			case <-ctx.Done():
 				return
 			case <-timer.C:
 				s.mu.Lock()

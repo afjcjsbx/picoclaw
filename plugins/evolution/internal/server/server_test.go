@@ -162,16 +162,43 @@ func TestServer_DoesNotApproveTools(t *testing.T) {
 	}
 }
 
-func TestParseColdPathTimes(t *testing.T) {
-	schedule := parseColdPathTimes([]string{"09:30", "bad", "25:00", "09:30", "07:05"})
-	if len(schedule) != 2 {
-		t.Fatalf("schedule = %+v, want two entries", schedule)
+func TestServer_ReconfigureReschedulesColdPath(t *testing.T) {
+	srv := New(Options{DataDir: t.TempDir(), Config: evolution.DefaultConfig()})
+	defer srv.Close()
+
+	if err := srv.Configure(map[string]string{
+		"mode":              "draft",
+		"cold_path_trigger": "scheduled",
+		"cold_path_times":   "09:00",
+	}); err != nil {
+		t.Fatalf("Configure(scheduled): %v", err)
 	}
-	if schedule[0].hour != 7 || schedule[0].minute != 5 {
-		t.Fatalf("first = %+v, want 07:05", schedule[0])
+	srv.mu.Lock()
+	scheduled := srv.schedulerCancel != nil
+	srv.mu.Unlock()
+	if !scheduled {
+		t.Fatal("scheduled cold path did not start a scheduler")
 	}
-	if schedule[1].hour != 9 || schedule[1].minute != 30 {
-		t.Fatalf("second = %+v, want 09:30", schedule[1])
+
+	if err := srv.Configure(map[string]string{
+		"mode":              "draft",
+		"cold_path_trigger": "manual",
+	}); err != nil {
+		t.Fatalf("Configure(manual): %v", err)
+	}
+	srv.mu.Lock()
+	scheduled = srv.schedulerCancel != nil
+	srv.mu.Unlock()
+	if scheduled {
+		t.Fatal("switching to manual did not stop the scheduler")
+	}
+
+	if err := srv.Configure(map[string]string{
+		"mode":              "draft",
+		"cold_path_trigger": "scheduled",
+		"cold_path_times":   "25:00",
+	}); err == nil {
+		t.Fatal("Configure accepted an invalid cold_path_times entry")
 	}
 }
 

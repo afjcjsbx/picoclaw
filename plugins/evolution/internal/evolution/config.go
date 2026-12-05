@@ -2,6 +2,7 @@ package evolution
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -86,8 +87,14 @@ func (c Config) Validate() error {
 	if c.MinSuccessRatio < 0 || c.MinSuccessRatio > 1 {
 		return fmt.Errorf("min_success_ratio must be between 0 and 1")
 	}
-	if c.ColdPathTriggerMode() == "scheduled" && len(c.EffectiveColdPathTimes()) == 0 {
-		return fmt.Errorf("scheduled cold path requires at least one cold_path_times entry")
+	if c.ColdPathTriggerMode() == "scheduled" {
+		times := c.EffectiveColdPathTimes()
+		if len(times) == 0 {
+			return fmt.Errorf("scheduled cold path requires at least one cold_path_times entry")
+		}
+		if _, err := ParseColdPathTimes(times); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -163,6 +170,51 @@ func (c Config) EffectiveColdPathTimes() []string {
 
 func (c Config) AutoAppliesDrafts() bool {
 	return c.EffectiveMode() == "apply"
+}
+
+// ColdPathTime is one local-time HH:MM slot for the scheduled cold path.
+type ColdPathTime struct {
+	Hour   int
+	Minute int
+}
+
+// ParseColdPathTimes parses and validates HH:MM cold_path_times entries. It
+// rejects invalid values instead of silently dropping them, so a misconfigured
+// schedule fails the hook handshake rather than running at unexpected times.
+func ParseColdPathTimes(values []string) ([]ColdPathTime, error) {
+	out := make([]ColdPathTime, 0, len(values))
+	seen := make(map[ColdPathTime]struct{}, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		parts := strings.Split(trimmed, ":")
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("invalid cold_path_times entry %q: want HH:MM", trimmed)
+		}
+		hour, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err != nil || hour < 0 || hour > 23 {
+			return nil, fmt.Errorf("invalid cold_path_times entry %q: hour must be 00-23", trimmed)
+		}
+		minute, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err != nil || minute < 0 || minute > 59 {
+			return nil, fmt.Errorf("invalid cold_path_times entry %q: minute must be 00-59", trimmed)
+		}
+		item := ColdPathTime{Hour: hour, Minute: minute}
+		if _, ok := seen[item]; ok {
+			continue
+		}
+		seen[item] = struct{}{}
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Hour != out[j].Hour {
+			return out[i].Hour < out[j].Hour
+		}
+		return out[i].Minute < out[j].Minute
+	})
+	return out, nil
 }
 
 // LLMConfig describes the optional OpenAI-compatible endpoint used for better

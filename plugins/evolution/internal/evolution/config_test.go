@@ -86,3 +86,35 @@ func TestParseLLMConfig_Incomplete(t *testing.T) {
 		t.Fatal("missing model must disable the LLM")
 	}
 }
+
+func TestParseColdPathTimes(t *testing.T) {
+	schedule, err := evolution.ParseColdPathTimes([]string{"09:30", "09:30", "07:05"})
+	if err != nil {
+		t.Fatalf("ParseColdPathTimes: %v", err)
+	}
+	if len(schedule) != 2 {
+		t.Fatalf("schedule = %+v, want two entries", schedule)
+	}
+	if schedule[0].Hour != 7 || schedule[0].Minute != 5 {
+		t.Fatalf("first = %+v, want 07:05", schedule[0])
+	}
+	if schedule[1].Hour != 9 || schedule[1].Minute != 30 {
+		t.Fatalf("second = %+v, want 09:30", schedule[1])
+	}
+	for _, value := range []string{"bad", "25:00", "12:60", "12"} {
+		if _, err := evolution.ParseColdPathTimes([]string{value}); err == nil {
+			t.Fatalf("ParseColdPathTimes(%q) accepted an invalid time", value)
+		}
+	}
+}
+
+func TestConfigValidateRejectsInvalidSchedule(t *testing.T) {
+	cfg := evolution.ParseConfig(map[string]string{
+		"mode":              "draft",
+		"cold_path_trigger": "scheduled",
+		"cold_path_times":   "25:00",
+	})
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Validate accepted an invalid cold_path_times entry")
+	}
+}
