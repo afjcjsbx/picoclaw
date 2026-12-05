@@ -108,10 +108,11 @@ Use this when:
 | `space` | Workspace, guild, or similar top-level container | One shared assistant across many rooms |
 | `chat` | Direct chat, group, or channel | Default per-room isolation |
 | `topic` | Thread, topic, or forum sub-channel | Keep threaded discussions separate |
+| `conversation` | Channel-specific conversation root, such as a Discord reply chain | One context per independent conversation |
 | `sender` | The message sender after normalization | Per-user context inside shared rooms |
 
 Not every channel provides every field.
-If a channel does not supply `space` or `topic`, those dimensions simply have no effect for that message.
+If a channel does not supply `space`, `topic`, or `conversation`, those dimensions simply have no effect for that message.
 
 ## Important Behavior
 
@@ -191,6 +192,18 @@ With Seahorse, a running background condensed loop is reported as `A compaction 
   }
 }
 ```
+
+### One Discord context per tag, continued by replies
+
+```json
+{
+  "session": {
+    "dimensions": ["chat", "sender", "conversation"]
+  }
+}
+```
+
+Discord sets `conversation` to the root message of the reply chain. Each new top-level tag starts a separate session, while replies to that tag or to later messages in the same chain continue the same session. Keeping `sender` in the dimensions prevents different users from sharing that context.
 
 ### One context per sender across one workspace or guild
 
