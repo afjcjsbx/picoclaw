@@ -22,6 +22,12 @@ append/replace/merge existing workspace skills. The apply path validates
 generated `SKILL.md` content before writing; invalid drafts are rejected before
 a skill directory or file is created.
 
+Drafts are shaped as reusable procedural memory, not as session logs: they
+prefer class-level umbrella skills, put the procedure first, state each pitfall
+as a generalizable rule plus its mechanism, omit PR/issue numbers and dates,
+merge repeated lessons into one rule, and fix existing guidance in place instead
+of appending corrections.
+
 ## Modes
 
 | Mode | Behavior |
