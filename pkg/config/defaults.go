@@ -73,10 +73,14 @@ func DefaultConfig() *Config {
 			// defaults through VacuumEnabled and EffectiveCheckIntervalMinutes.
 		},
 		Evolution: EvolutionConfig{
-			Mode:            "observe",
-			MinTaskCount:    2,
-			MinSuccessRatio: 0.7,
-			ColdPathTrigger: "after_turn",
+			Mode:                 "observe",
+			MinTaskCount:         2,
+			MinSuccessRatio:      0.7,
+			ColdPathTrigger:      "after_turn",
+			ReviewEveryTurns:     10,
+			ReviewEveryToolCalls: 10,
+			MinIdleMinutes:       15,
+			IntervalHours:        24,
 		},
 		Channels: defaultChannels(),
 		Hooks: HooksConfig{
