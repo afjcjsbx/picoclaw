@@ -463,10 +463,41 @@ func (ph *ProcessHook) readStderr(stderr io.Reader) {
 	scanner := bufio.NewScanner(stderr)
 	scanner.Buffer(make([]byte, 0, 16*1024), processHookReadBufferSize)
 	for scanner.Scan() {
-		logger.WarnCF("hooks", "Process hook stderr", map[string]any{
-			"hook":   ph.name,
-			"stderr": scanner.Text(),
-		})
+		logProcessHookStderr(ph.name, scanner.Text())
+	}
+}
+
+func logProcessHookStderr(hook, line string) {
+	fields := map[string]any{"hook": hook, "stderr": line}
+	switch processHookStderrLevel(line) {
+	case "DEBUG":
+		logger.DebugCF("hooks", "Process hook stderr", fields)
+	case "INFO":
+		logger.InfoCF("hooks", "Process hook stderr", fields)
+	case "ERROR":
+		logger.ErrorCF("hooks", "Process hook stderr", fields)
+	default:
+		logger.WarnCF("hooks", "Process hook stderr", fields)
+	}
+}
+
+// processHookStderrLevel reads the conventional level=<LEVEL> prefix used by
+// out-of-process plugins. Unstructured stderr keeps the historical warning
+// level.
+func processHookStderrLevel(line string) string {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "level=") {
+		return "WARN"
+	}
+	level := strings.TrimPrefix(trimmed, "level=")
+	if end := strings.IndexAny(level, " \t"); end >= 0 {
+		level = level[:end]
+	}
+	switch strings.ToUpper(strings.TrimSpace(level)) {
+	case "DEBUG", "INFO", "WARN", "WARNING", "ERROR":
+		return strings.ToUpper(strings.TrimSpace(level))
+	default:
+		return "WARN"
 	}
 }
 
