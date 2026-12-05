@@ -49,9 +49,16 @@ func TestParseConfig_DraftModeAndSchedule(t *testing.T) {
 }
 
 func TestParseConfig_InvalidRatioFallsBack(t *testing.T) {
-	cfg := evolution.ParseConfig(map[string]string{"min_success_ratio": "1.5"})
+	cfg := evolution.ParseConfig(map[string]string{"min_success_ratio": "not-a-number"})
 	if cfg.EffectiveMinSuccessRatio() != 0.7 {
 		t.Fatalf("ratio = %.2f, want 0.7", cfg.EffectiveMinSuccessRatio())
+	}
+}
+
+func TestConfigValidateRejectsOutOfRangeRatio(t *testing.T) {
+	cfg := evolution.ParseConfig(map[string]string{"min_success_ratio": "1.5"})
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Validate accepted min_success_ratio above 1")
 	}
 }
 

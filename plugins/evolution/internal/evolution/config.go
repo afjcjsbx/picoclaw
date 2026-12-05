@@ -32,8 +32,9 @@ func DefaultConfig() Config {
 }
 
 // ParseConfig decodes the string map supplied by the host in hook.hello.
-// Unknown keys are ignored so the plugin stays forward-compatible. Invalid
-// values fall back to the defaults instead of failing the hook handshake.
+// Unknown keys are ignored so the plugin stays forward-compatible. Values that
+// cannot be parsed fall back to the defaults; parsed values outside the
+// documented range are rejected by Validate instead of being silently clamped.
 func ParseConfig(values map[string]string) Config {
 	cfg := DefaultConfig()
 	if values == nil {
