@@ -130,6 +130,38 @@ func TestServer_DrainsQueuedEventsBeforeClose(t *testing.T) {
 	}
 }
 
+func TestServer_MigratesLegacyWorkspaceState(t *testing.T) {
+	dataDir := t.TempDir()
+	workspace := t.TempDir()
+	legacyDir := filepath.Join(workspace, "state", "evolution")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	legacyRecord := filepath.Join(legacyDir, "task-records.jsonl")
+	if err := os.WriteFile(legacyRecord, []byte(`{"id":"legacy-task"}`+"\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	srv := New(Options{DataDir: dataDir, Config: evolution.DefaultConfig()})
+	stateDir := srv.stateDirForWorkspace(workspace)
+	migrated, err := os.ReadFile(filepath.Join(stateDir, "task-records.jsonl"))
+	if err != nil {
+		t.Fatalf("ReadFile(migrated): %v", err)
+	}
+	if string(migrated) != string(mustReadFile(t, legacyRecord)) {
+		t.Fatalf("migrated state = %q", migrated)
+	}
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", path, err)
+	}
+	return data
+}
+
 func TestServer_HelloRequiresDataDir(t *testing.T) {
 	srv := New(Options{Config: evolution.DefaultConfig()})
 	inR, inW := io.Pipe()

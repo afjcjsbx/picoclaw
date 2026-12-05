@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -71,6 +72,7 @@ type Server struct {
 
 	workspacesMu sync.Mutex
 	workspaces   map[string]struct{}
+	migrated     sync.Map
 }
 
 func New(opts Options) *Server {
@@ -180,7 +182,49 @@ func (s *Server) Configure(values map[string]string) error {
 
 func (s *Server) stateDirForWorkspace(workspace string) string {
 	sum := sha1.Sum([]byte(workspace))
-	return filepath.Join(s.opts.DataDir, "state", hex.EncodeToString(sum[:8]))
+	stateDir := filepath.Join(s.opts.DataDir, "state", hex.EncodeToString(sum[:8]))
+	onceAny, _ := s.migrated.LoadOrStore(workspace, &sync.Once{})
+	onceAny.(*sync.Once).Do(func() {
+		s.migrateLegacyWorkspaceState(workspace, stateDir)
+	})
+	return stateDir
+}
+
+// migrateLegacyWorkspaceState copies the old in-workspace evolution state into
+// PLUGIN_DATA once. It is best-effort: a failed copy must never break a turn.
+func (s *Server) migrateLegacyWorkspaceState(workspace, stateDir string) {
+	legacyDir := filepath.Join(workspace, "state", "evolution")
+	if filepath.Clean(legacyDir) == filepath.Clean(stateDir) {
+		return
+	}
+	info, err := os.Stat(legacyDir)
+	if err != nil || !info.IsDir() {
+		return
+	}
+	if entries, err := os.ReadDir(stateDir); err == nil && len(entries) > 0 {
+		return
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		logger.WarnCF("evolution", "Failed to prepare legacy state migration", map[string]any{
+			"workspace": workspace,
+			"error":     err.Error(),
+		})
+		return
+	}
+	if err := os.CopyFS(stateDir, os.DirFS(legacyDir)); err != nil {
+		logger.WarnCF("evolution", "Failed to migrate legacy evolution state", map[string]any{
+			"workspace": workspace,
+			"from":      legacyDir,
+			"to":        stateDir,
+			"error":     err.Error(),
+		})
+		return
+	}
+	logger.InfoCF("evolution", "Migrated legacy evolution state", map[string]any{
+		"workspace": workspace,
+		"from":      legacyDir,
+		"to":        stateDir,
+	})
 }
 
 // Run reads JSON-RPC lines until the input closes.

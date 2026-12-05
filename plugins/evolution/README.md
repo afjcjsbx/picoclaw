@@ -94,6 +94,16 @@ heuristic clusterer, heuristic success judge, and template draft generator. With
 an OpenAI-compatible endpoint it can produce better drafts. The plugin never
 reads the main agent's provider credentials; configuration is explicit.
 
+## Upgrading from the in-core runtime
+
+On first use for a workspace, the plugin copies the old
+`<workspace>/state/evolution` directory into
+`PLUGIN_DATA/state/<workspace hash>` if the new location is still empty. This
+preserves task records, patterns, drafts, profiles, and backups from the
+previous in-core implementation. A custom `evolution.state_dir` from the old
+config is not known to the plugin; copy that directory manually into the new
+location if you used one.
+
 ## Manual cold path
 
 For `cold_path_trigger: manual` (or for testing), run one pass:

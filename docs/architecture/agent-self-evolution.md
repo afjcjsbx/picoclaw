@@ -67,6 +67,9 @@ Moving evolution out of the binary is a breaking change for embedders:
 - `state_dir` and `llm_api_key_file` are not supported. State always lives under
   `PLUGIN_DATA`, and the optional LLM key is supplied inline through
   `llm_api_key`.
+- On first use for a workspace, the plugin copies the default
+  `<workspace>/state/evolution` directory into `PLUGIN_DATA/state/<hash>` when
+  the new location is empty. A custom old `state_dir` must be copied manually.
 
 ## Resource Profile
 
