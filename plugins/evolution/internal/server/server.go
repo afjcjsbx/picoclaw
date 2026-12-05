@@ -305,7 +305,7 @@ func (s *Server) handleRuntimeEvent(params json.RawMessage) {
 		TurnID:              evt.Scope.TurnID,
 		SessionKey:          evt.Scope.SessionKey,
 		AgentID:             evt.Scope.AgentID,
-		Status:              evt.Payload.Status,
+		Status:              string(evt.Payload.Status),
 		UserMessage:         boundedText(evt.Payload.UserMessage),
 		FinalContent:        boundedText(evt.Payload.FinalContent),
 		ActiveSkillNames:    boundedNames(evt.Payload.ActiveSkills),
