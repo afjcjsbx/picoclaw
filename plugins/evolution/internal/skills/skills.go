@@ -1,6 +1,7 @@
 // Package skills is the small skill-file reader used by the evolution plugin.
 // It intentionally avoids the core skills package (and its registry, installer,
-// and provider dependencies) so the opt-in plugin binary stays small.
+// and provider dependencies) so the opt-in plugin binary stays small, while
+// still using the same YAML frontmatter semantics.
 package skills
 
 import (
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 const MaxNameLength = 64
@@ -128,20 +131,14 @@ func readMetadata(path string) (name, description string) {
 		return "", ""
 	}
 	frontmatter, _ := splitFrontmatter(string(data))
-	for _, line := range strings.Split(frontmatter, "\n") {
-		key, value, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		value = strings.Trim(strings.TrimSpace(value), `"'`)
-		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "name":
-			name = value
-		case "description":
-			description = value
-		}
+	var meta struct {
+		Name        string `yaml:"name"`
+		Description string `yaml:"description"`
 	}
-	return name, description
+	if err := yaml.Unmarshal([]byte(frontmatter), &meta); err != nil {
+		return "", ""
+	}
+	return strings.TrimSpace(meta.Name), strings.TrimSpace(meta.Description)
 }
 
 func splitFrontmatter(content string) (frontmatter, body string) {
