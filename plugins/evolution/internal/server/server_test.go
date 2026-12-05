@@ -89,6 +89,47 @@ func TestServer_DisabledWritesNothing(t *testing.T) {
 	<-done
 }
 
+func TestServer_DrainsQueuedEventsBeforeClose(t *testing.T) {
+	dataDir := t.TempDir()
+	srv := New(Options{DataDir: dataDir, Config: evolution.DefaultConfig()})
+	inR, inW := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(inR, io.Discard) }()
+
+	writeLine(t, inW, `{"jsonrpc":"2.0","id":1,"method":"hook.hello","params":{"config":{"enabled":"true","mode":"observe"}}}`)
+	for i := 0; i < 20; i++ {
+		writeLine(
+			t,
+			inW,
+			`{"jsonrpc":"2.0","method":"hook.runtime_event","params":`+completedTurnEvent(
+				fmt.Sprintf("turn-%d", i),
+				"/tmp/workspace-a",
+				"hello",
+				"world",
+			)+`}`,
+		)
+	}
+	_ = inW.Close()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not stop")
+	}
+
+	recordPath := waitForFile(t, dataDir, "task-records.jsonl")
+	body, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if got := strings.Count(string(body), "\n"); got != 20 {
+		t.Fatalf("recorded %d turns, want 20", got)
+	}
+}
+
 func TestServer_HelloRequiresDataDir(t *testing.T) {
 	srv := New(Options{Config: evolution.DefaultConfig()})
 	inR, inW := io.Pipe()

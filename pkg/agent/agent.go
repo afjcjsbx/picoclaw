@@ -426,6 +426,13 @@ func (al *AgentLoop) Stop() {
 // Close releases resources held by agent session stores. Call after Stop.
 func (al *AgentLoop) Close() {
 	al.clearSessionModelOverrides()
+	// Drain runtime-event observers before unmounting plugin hooks. Turn-end
+	// events are published asynchronously, so closing the plugins first can
+	// discard the final event (notably in `picoclaw agent -m`, where Close
+	// follows ProcessDirect immediately).
+	if al.hooks != nil {
+		al.hooks.Close()
+	}
 	al.closePlugins(true)
 	mcpManager := al.mcp.takeManager()
 
@@ -438,9 +445,6 @@ func (al *AgentLoop) Close() {
 		}
 	}
 	al.GetRegistry().Close()
-	if al.hooks != nil {
-		al.hooks.Close()
-	}
 	al.closeRuntimeEventLogger()
 	if al.runtimeEvents != nil && al.ownsRuntimeEvents {
 		if err := al.runtimeEvents.Close(); err != nil {

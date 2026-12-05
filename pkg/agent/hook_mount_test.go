@@ -82,6 +82,37 @@ func TestAgentLoop_ProcessDirectWithChannel_AutoMountsProcessHook(t *testing.T) 
 	waitForFileContains(t, eventLog, "agent.turn.end")
 }
 
+func TestAgentLoop_CloseFlushesPendingTurnEndObserver(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	eventLog := filepath.Join(t.TempDir(), "events.log")
+
+	al := newConfiguredHookLoop(t, provider, config.HooksConfig{
+		Enabled: true,
+		Processes: map[string]config.ProcessHookConfig{
+			"ipc-close-flush": {
+				Enabled: true,
+				Command: processHookHelperCommand(),
+				Env: map[string]string{
+					"PICOCLAW_HOOK_HELPER":    "1",
+					"PICOCLAW_HOOK_MODE":      "observe",
+					"PICOCLAW_HOOK_EVENT_LOG": eventLog,
+				},
+				Observe:   []string{"turn_end"},
+				Intercept: []string{"before_llm"},
+			},
+		},
+	})
+
+	if _, err := al.ProcessDirectWithChannel(context.Background(), "hello", "session-close", "cli", "direct"); err != nil {
+		t.Fatalf("ProcessDirectWithChannel failed: %v", err)
+	}
+	// Close immediately: the turn-end event is published asynchronously and
+	// must still reach the hook before Close unmounts it.
+	al.Close()
+
+	waitForFileContains(t, eventLog, "agent.turn.end")
+}
+
 func TestProcessHookObserveKindsFromConfigAcceptsRuntimeNames(t *testing.T) {
 	kinds, enabled, err := processHookObserveKindsFromConfig([]string{
 		"tool_exec_start",

@@ -282,13 +282,11 @@ func (s *Server) startWorker() {
 		s.workers.Add(1)
 		go func() {
 			defer s.workers.Done()
-			for {
-				select {
-				case <-s.ctx.Done():
-					return
-				case input := <-s.events:
-					s.process(input)
-				}
+			// Close closes events after the input loop stops, so ranging
+			// drains every queued turn instead of dropping the last batch on
+			// shutdown. A canceled context alone must not abandon the queue.
+			for input := range s.events {
+				s.process(input)
 			}
 		}()
 	})
@@ -325,6 +323,7 @@ func (s *Server) Close() {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.closed = true
+		close(s.events)
 		runner := s.runner
 		s.runner = nil
 		s.mu.Unlock()

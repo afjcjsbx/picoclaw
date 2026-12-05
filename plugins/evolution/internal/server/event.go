@@ -79,6 +79,11 @@ func (s *Server) handleRuntimeEvent(params json.RawMessage) {
 		})
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
 	select {
 	case s.events <- input:
 	default:
