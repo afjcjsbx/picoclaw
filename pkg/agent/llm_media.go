@@ -109,7 +109,7 @@ func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
 	switch {
 	case len(ts.agent.ImageCandidates) > 0:
 		targetCandidates = append([]providers.FallbackCandidate(nil), ts.agent.ImageCandidates...)
-		targetModelName = strings.TrimSpace(p.Cfg.Agents.Defaults.ImageModel)
+		targetModelName = strings.TrimSpace(p.Cfg.Agents.Defaults.GetImageModel())
 		routeReason = "configured_image_model"
 	case exec.usedLight && len(ts.agent.Candidates) > 0:
 		targetCandidates = append([]providers.FallbackCandidate(nil), ts.agent.Candidates...)
@@ -147,13 +147,14 @@ func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
 	exec.activeCandidates = targetCandidates
 	exec.activeModel = targetModel
 	exec.activeProvider = targetProvider
-	exec.activeModelConfig = resolveActiveModelConfig(
+	modelCfg := resolveActiveModelConfig(
 		p.Cfg,
 		ts.agent.Workspace,
 		targetCandidates,
 		targetModel,
 		p.Cfg.Agents.Defaults.Provider,
 	)
+	exec.setActiveModelConfig(modelCfg, p.Cfg, ts.agent)
 	exec.llmModelName = resolvedModelName
 	exec.usedLight = false
 

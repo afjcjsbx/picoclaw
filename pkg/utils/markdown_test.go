@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -194,16 +195,57 @@ func TestHtmlToMarkdown(t *testing.T) {
 			expected: "**Important:** read the ***critical instructions*** *carefully*.",
 		},
 		{
-			name: "Article with nav and aside sections (noise to filter)",
+			name: "Article with nav and complementary sections (noise to filter)",
 			input: `
         <nav><a href="/home">Home</a><a href="/about-us">About us</a></nav>
         <article>
             <h2>Article title</h2>
             <p>This is the body of the article.</p>
         </article>
-        <aside><p>Advertisement</p></aside>
+        <aside role="complementary"><p>Advertisement</p></aside>
        `,
 			expected: "## Article title\n\nThis is the body of the article.",
+		},
+		{
+			name:     "Preserves content in sidebar layout containers",
+			input:    `<div class="sidebar__container"><div class="sidebar__page"><h2>Coupons</h2><p>10% off</p></div></div>`,
+			expected: "## Coupons\n\n10% off",
+		},
+		{
+			name:     "Preserves content in negated popup classes",
+			input:    `<main class="pageHolder skip_popup"><h2>Recovered title</h2><p>Recovered body</p></main>`,
+			expected: "## Recovered title\n\nRecovered body",
+		},
+		{
+			name: "Filters exact sidebar and popup class or id tokens",
+			input: `<div class="sidebar"><p>Sidebar noise</p></div>` +
+				`<div id="popup"><p>Popup noise</p></div>` +
+				`<main><h2>Offers</h2></main>`,
+			expected: "## Offers",
+		},
+		{
+			name: "Filters semantic noise roles and hidden content",
+			input: `<div role="navigation"><p>Navigation noise</p></div>` +
+				`<div role="banner"><p>Banner noise</p></div>` +
+				`<div aria-hidden="true"><p>Aria-hidden noise</p></div>` +
+				`<div hidden><p>Hidden noise</p></div>` +
+				`<main><h2>Kept</h2><p>Useful content</p></main>`,
+			expected: "## Kept\n\nUseful content",
+		},
+		{
+			name:     "Semantic main overrides layout class tokens",
+			input:    `<main class="sidebar"><p>Still kept</p></main>`,
+			expected: "Still kept",
+		},
+		{
+			name:     "Preserves useful aside content",
+			input:    `<aside><h2>Details</h2><p>Useful sidebar information</p></aside>`,
+			expected: "## Details\n\nUseful sidebar information",
+		},
+		{
+			name:     "Preserves server-rendered noscript content",
+			input:    `<noscript><h2>Fallback title</h2><p>Fallback body</p></noscript>`,
+			expected: "## Fallback title\n\nFallback body",
 		},
 		{
 			name:     "Text with mixed special HTML entities",
@@ -220,6 +262,149 @@ func TestHtmlToMarkdown(t *testing.T) {
 			input: `<a href="https://example.com"><img src="photo.jpg" alt="Photo"></a>`,
 			// The image-link without text must not generate broken markup
 			expected: "[![Photo](photo.jpg)](https://example.com)",
+		},
+		{
+			name: "Skips visually hidden skip links",
+			input: `<a class="visually-hidden skip-button" href="#main-content">Skip to main content</a>` +
+				`<main><h1>Title</h1></main>`,
+			expected: "# Title",
+		},
+		{
+			name:     "Skips buttons",
+			input:    `<p>Before</p><button>Copy markdown</button><p>After</p>`,
+			expected: "Before\n\nAfter",
+		},
+		{
+			name:     "Preserves content inside role button containers",
+			input:    `<div role="button"><span>Open</span><p>Panel content</p></div>`,
+			expected: "Open\n\nPanel content",
+		},
+		{
+			name: "Drops heading that labels an adjacent nav",
+			input: `<div><h2 id="toc">In this article</h2><nav aria-labelledby="toc">` +
+				`<a href="#section">Section</a></nav></div>` +
+				`<main><h2>Content</h2><p>Body</p></main>`,
+			expected: "## Content\n\nBody",
+		},
+		{
+			name:     "Unwraps heading self-links",
+			input:    `<h3 id="require-lockfile"><a class="heading-link" href="#require-lockfile">Require lockfile<span></span></a></h3>`,
+			expected: "### Require lockfile",
+		},
+		{
+			name:     "Drops Sphinx heading permalinks",
+			input:    `<h2 id="intro">Intro <a class="headerlink" href="#intro" title="Link to this heading">¶</a></h2>`,
+			expected: "## Intro",
+		},
+		{
+			name:     "Drops MkDocs heading permalinks",
+			input:    `<h2 id="intro">Intro<a class="headerlink" href="#intro">&para;</a></h2>`,
+			expected: "## Intro",
+		},
+		{
+			name:     "Drops empty heading permalinks",
+			input:    `<h2 id="intro">Intro<a href="#intro"></a></h2>`,
+			expected: "## Intro",
+		},
+		{
+			name:     "Keeps fragment symbols outside headings",
+			input:    `<p>See <a href="#notes">¶</a></p>`,
+			expected: "See [¶](#notes)",
+		},
+		{
+			name:     "Drops Sphinx signature permalinks",
+			input:    `<dl><dt id="foo"><code>foo()</code><a class="headerlink" href="#foo" title="Link to this heading">¶</a></dt></dl>`,
+			expected: "`foo()`",
+		},
+		{
+			name:     "Drops empty fragment links outside headings",
+			input:    `<p>Before<a href="#unused"></a> after.</p>`,
+			expected: "Before after.",
+		},
+		{
+			name: "Drops TOC heading and fragment list",
+			input: `<div><h2>Contents</h2><ul>` +
+				`<li><a href="#alpha">Alpha</a></li>` +
+				`<li><a href="#beta">Beta</a></li>` +
+				`<li><a href="#gamma">Gamma</a></li>` +
+				`</ul></div><main><h2>Alpha</h2><p>Body</p></main>`,
+			expected: "## Alpha\n\nBody",
+		},
+		{
+			name: "Drops a TOC list without a heading",
+			input: `<main><ul>` +
+				`<li><a href="#alpha">Alpha</a></li>` +
+				`<li><a href="#beta">Beta</a></li>` +
+				`<li><a href="#gamma">Gamma</a></li>` +
+				`</ul><h2>Content</h2></main>`,
+			expected: "## Content",
+		},
+		{
+			name: "Keeps prose lists with same-page links",
+			input: `<ul>` +
+				`<li><a href="#alpha">Alpha</a> is described below with enough ordinary prose to keep this item.</li>` +
+				`<li><a href="#beta">Beta</a> is described below with enough ordinary prose to keep this item.</li>` +
+				`<li><a href="#gamma">Gamma</a> is described below with enough ordinary prose to keep this item.</li>` +
+				`</ul>`,
+			expected: "- [Alpha](#alpha) is described below with enough ordinary prose to keep this item.\n" +
+				"- [Beta](#beta) is described below with enough ordinary prose to keep this item.\n" +
+				"- [Gamma](#gamma) is described below with enough ordinary prose to keep this item.",
+		},
+		{
+			name: "Keeps external link lists",
+			input: `<ul>` +
+				`<li><a href="https://example.com/a">A</a></li>` +
+				`<li><a href="https://example.com/b">B</a></li>` +
+				`<li><a href="https://example.com/c">C</a></li>` +
+				`</ul>`,
+			expected: "- [A](https://example.com/a)\n- [B](https://example.com/b)\n- [C](https://example.com/c)",
+		},
+		{
+			name: "Prefers semantic main over surrounding chrome",
+			input: `<body><nav><a href="/a">A</a><a href="/b">B</a></nav>` +
+				`<main><h1>Title</h1><p>Article body.</p></main>` +
+				`<aside><p>Related links</p></aside></body>`,
+			expected: "# Title\n\nArticle body.",
+		},
+		{
+			name: "Selects generic content container without semantic landmarks",
+			input: `<body><div class="links"><a href="/a">A</a><a href="/b">B</a><a href="/c">C</a></div>` +
+				`<div class="post"><h1>Title</h1><p>` +
+				strings.Repeat("This is the article body. ", 10) +
+				`</p></div><div class="more"><a href="/d">D</a><a href="/e">E</a><a href="/f">F</a></div></body>`,
+			expected: "# Title\n\n" + strings.TrimSpace(strings.Repeat("This is the article body. ", 10)),
+		},
+		{
+			name: "Keeps title outside a generic content container",
+			input: `<body><h1>Title</h1><div class="post"><p>` +
+				strings.Repeat("This is the article body. ", 10) +
+				`</p></div><nav><a href="/a">A</a><a href="/b">B</a></nav></body>`,
+			expected: "# Title\n\n" + strings.TrimSpace(strings.Repeat("This is the article body. ", 10)),
+		},
+		{
+			name: "Keeps sibling content sections",
+			input: `<body>` +
+				`<div class="part"><h2>First</h2><p>` + strings.Repeat("First section prose. ", 8) + `</p></div>` +
+				`<div class="part"><h2>Second</h2><p>` + strings.Repeat("Second section prose. ", 8) + `</p></div>` +
+				`</body>`,
+			expected: "## First\n\n" + strings.TrimSpace(strings.Repeat("First section prose. ", 8)) +
+				"\n\n## Second\n\n" + strings.TrimSpace(strings.Repeat("Second section prose. ", 8)),
+		},
+		{
+			name: "Treats role main as a semantic content root",
+			input: `<div role="main"><h1>Title</h1><p>Body</p></div>` +
+				`<nav><a href="/a">A</a><a href="/b">B</a></nav>`,
+			expected: "# Title\n\nBody",
+		},
+		{
+			name:     "Keeps external links in headings",
+			input:    `<h3><a href="https://example.com">External</a></h3>`,
+			expected: "### [External](https://example.com)",
+		},
+		{
+			name:     "Keeps fragment links outside headings",
+			input:    `<p><a href="#section">Jump</a></p>`,
+			expected: "[Jump](#section)",
 		},
 		{
 			name:     "Empty content or only whitespace",

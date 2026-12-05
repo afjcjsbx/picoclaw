@@ -69,12 +69,14 @@ interface AgentDefaultsSectionProps {
     key: K,
     value: TurnProfileForm[K],
   ) => void
+  children?: ReactNode
 }
 
 export function AgentDefaultsSection({
   form,
   onFieldChange,
   onTurnProfileFieldChange,
+  children,
 }: AgentDefaultsSectionProps) {
   const { t } = useTranslation()
   const renderModeSelect = ({
@@ -345,7 +347,134 @@ export function AgentDefaultsSection({
           </div>
         </div>
       </Field>
+
+      {children}
     </ConfigSectionCard>
+  )
+}
+
+const AUXILIARY_INHERIT_VALUE = "__inherit__"
+
+interface AuxiliaryModelFieldsProps {
+  form: CoreConfigForm
+  onFieldChange: UpdateCoreField
+  modelNames: string[]
+  primaryModelName: string
+  modelsLoading: boolean
+  modelsError: boolean
+}
+
+export function AuxiliaryModelFields({
+  form,
+  onFieldChange,
+  modelNames,
+  primaryModelName,
+  modelsLoading,
+  modelsError,
+}: AuxiliaryModelFieldsProps) {
+  const { t } = useTranslation()
+  const disabled = modelsLoading
+
+  const slotOptions = (value: string) =>
+    value && !modelNames.includes(value) ? [value, ...modelNames] : modelNames
+
+  const slotError = (value: string) => {
+    if (!value.trim() || modelsLoading || modelsError) return undefined
+    if (primaryModelName && value === primaryModelName) {
+      return t("pages.config.auxiliary_primary_warning")
+    }
+    if (!modelNames.includes(value)) {
+      return t("pages.config.auxiliary_missing_warning")
+    }
+    return undefined
+  }
+
+  const hintFor = (key: string) => {
+    if (modelsError) return t("pages.config.auxiliary_models_load_error")
+    if (modelsLoading) return t("pages.config.auxiliary_models_loading")
+    return t(key)
+  }
+
+  return (
+    <>
+      <div className="space-y-1 py-4">
+        <div className="text-sm font-medium">
+          {t("pages.config.sections.auxiliary")}
+        </div>
+        <p className="text-muted-foreground text-xs leading-relaxed">
+          {t("pages.config.auxiliary_description")}
+        </p>
+      </div>
+      <Field
+        label={t("pages.config.auxiliary_compaction")}
+        hint={hintFor("pages.config.auxiliary_compaction_hint")}
+        error={slotError(form.auxiliaryCompaction)}
+        layout="setting-row"
+      >
+        <Select
+          value={form.auxiliaryCompaction || AUXILIARY_INHERIT_VALUE}
+          onValueChange={(next) =>
+            onFieldChange(
+              "auxiliaryCompaction",
+              next === AUXILIARY_INHERIT_VALUE ? "" : next,
+            )
+          }
+          disabled={disabled}
+        >
+          <SelectTrigger
+            className="h-9"
+            aria-label={t("pages.config.auxiliary_compaction")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={AUXILIARY_INHERIT_VALUE}>
+              {t("pages.config.auxiliary_inherit")}
+            </SelectItem>
+            {slotOptions(form.auxiliaryCompaction).map((name) => (
+              <SelectItem key={name} value={name}>
+                {name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Field>
+
+      <Field
+        label={t("pages.config.auxiliary_vision")}
+        hint={hintFor("pages.config.auxiliary_vision_hint")}
+        error={slotError(form.auxiliaryVision)}
+        layout="setting-row"
+      >
+        <Select
+          value={form.auxiliaryVision || AUXILIARY_INHERIT_VALUE}
+          onValueChange={(next) =>
+            onFieldChange(
+              "auxiliaryVision",
+              next === AUXILIARY_INHERIT_VALUE ? "" : next,
+            )
+          }
+          disabled={disabled}
+        >
+          <SelectTrigger
+            className="h-9"
+            aria-label={t("pages.config.auxiliary_vision")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={AUXILIARY_INHERIT_VALUE}>
+              {t("pages.config.auxiliary_inherit")}
+            </SelectItem>
+            {slotOptions(form.auxiliaryVision).map((name) => (
+              <SelectItem key={name} value={name}>
+                {name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Field>
+    </>
   )
 }
 
@@ -521,12 +650,10 @@ export function ExecSection({ form, onFieldChange }: ExecSectionProps) {
       .split("\n")
       .map((p) => p.trim())
       .filter((p) => p.length > 0)
-    const denyPatterns = form.enableDenyPatterns
-      ? form.customDenyPatternsText
-          .split("\n")
-          .map((p) => p.trim())
-          .filter((p) => p.length > 0)
-      : []
+    const denyPatterns = form.customDenyPatternsText
+      .split("\n")
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0)
 
     setIsLoading(true)
     try {
@@ -586,23 +713,21 @@ export function ExecSection({ form, onFieldChange }: ExecSectionProps) {
             }
           />
 
-          {form.enableDenyPatterns && (
-            <Field
-              label={t("pages.config.custom_deny_patterns")}
-              hint={t("pages.config.custom_deny_patterns_hint")}
-              layout="setting-row"
-              controlClassName="md:max-w-md"
-            >
-              <Textarea
-                value={form.customDenyPatternsText}
-                placeholder={t("pages.config.custom_patterns_placeholder")}
-                className="min-h-[88px]"
-                onChange={(e) =>
-                  onFieldChange("customDenyPatternsText", e.target.value)
-                }
-              />
-            </Field>
-          )}
+          <Field
+            label={t("pages.config.custom_deny_patterns")}
+            hint={t("pages.config.custom_deny_patterns_hint")}
+            layout="setting-row"
+            controlClassName="md:max-w-md"
+          >
+            <Textarea
+              value={form.customDenyPatternsText}
+              placeholder={t("pages.config.custom_patterns_placeholder")}
+              className="min-h-[88px]"
+              onChange={(e) =>
+                onFieldChange("customDenyPatternsText", e.target.value)
+              }
+            />
+          </Field>
 
           <Field
             label={t("pages.config.custom_allow_patterns")}

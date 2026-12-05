@@ -1,49 +1,67 @@
 package oauthprovider
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
-
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/responses"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/auth"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/providers/common"
 	orc "github.com/sipeed/picoclaw/pkg/providers/openai_responses_common"
 )
 
 const (
-	codexDefaultModel        = "gpt-5.3-codex"
-	codexDefaultInstructions = "You are Codex, a coding assistant."
+	codexDefaultModel      = "gpt-5.3-codex"
+	codexDefaultBaseURL    = "https://chatgpt.com/backend-api/codex"
+	codexStreamIdleTimeout = 5 * time.Minute
 )
 
 type CodexProvider struct {
-	client          *openai.Client
+	apiKey          string
+	baseURL         string
 	accountID       string
 	tokenSource     func() (string, string, error)
 	enableWebSearch bool
+	httpClient      *http.Client
 }
 
 const defaultCodexInstructions = "You are Codex, a coding assistant."
 
+// CodexAPIError captures the error payload returned by the Codex backend.
+type CodexAPIError struct {
+	StatusCode int
+	Type       string
+	Code       string
+	Param      string
+	Message    string
+	RequestID  string
+}
+
+func (e *CodexAPIError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("codex API returned status %d", e.StatusCode)
+	}
+	return e.Message
+}
+
 func NewCodexProvider(token, accountID string) *CodexProvider {
-	opts := []option.RequestOption{
-		option.WithBaseURL("https://chatgpt.com/backend-api/codex"),
-		option.WithAPIKey(token),
-		option.WithHeader("originator", "codex_cli_rs"),
-		option.WithHeader("OpenAI-Beta", "responses=experimental"),
-	}
-	if accountID != "" {
-		opts = append(opts, option.WithHeader("Chatgpt-Account-Id", accountID))
-	}
-	client := openai.NewClient(opts...)
+	client := common.NewHTTPClient("")
+	// Streaming responses can outlive the default non-streaming timeout.
+	client.Timeout = 0
 	return &CodexProvider{
-		client:          &client,
+		apiKey:          token,
+		baseURL:         codexDefaultBaseURL,
 		accountID:       accountID,
 		enableWebSearch: true,
+		httpClient:      client,
 	}
 }
 
@@ -58,7 +76,6 @@ func NewCodexProviderWithTokenSource(
 func (p *CodexProvider) Chat(
 	ctx context.Context, messages []Message, tools []ToolDefinition, model string, options map[string]any,
 ) (*LLMResponse, error) {
-	var opts []option.RequestOption
 	accountID := p.accountID
 	resolvedModel, fallbackReason := resolveCodexModel(model)
 	if fallbackReason != "" {
@@ -72,19 +89,19 @@ func (p *CodexProvider) Chat(
 			},
 		)
 	}
+
+	token := p.apiKey
 	if p.tokenSource != nil {
 		tok, accID, err := p.tokenSource()
 		if err != nil {
 			return nil, fmt.Errorf("refreshing token: %w", err)
 		}
-		opts = append(opts, option.WithAPIKey(tok))
+		token = tok
 		if accID != "" {
 			accountID = accID
 		}
 	}
-	if accountID != "" {
-		opts = append(opts, option.WithHeader("Chatgpt-Account-Id", accountID))
-	} else {
+	if accountID == "" {
 		logger.WarnCF(
 			"provider.codex",
 			"No account id found for Codex request; backend may reject with 400",
@@ -99,60 +116,46 @@ func (p *CodexProvider) Chat(
 	// loop passes options["native_search"]=true, so prefer_native=false means no injection.
 	useNativeSearch := p.enableWebSearch && (options["native_search"] == true)
 	params := buildCodexParams(messages, tools, resolvedModel, options, useNativeSearch)
+	params.Stream = true
 
-	stream := p.client.Responses.NewStreaming(ctx, params, opts...)
-	defer stream.Close()
-
-	var resp *responses.Response
-	var streamedText strings.Builder
-	streamedOutputItems := make([]responses.ResponseOutputItemUnion, 0)
-	for stream.Next() {
-		evt := stream.Current()
-		if evt.Type == "response.output_text.delta" {
-			streamedText.WriteString(evt.Delta)
-		}
-		if evt.Type == "response.output_item.done" {
-			itemEvt := evt.AsResponseOutputItemDone()
-			if itemEvt.Item.Type != "" {
-				streamedOutputItems = append(streamedOutputItems, itemEvt.Item)
-			}
-		}
-		if evt.Type == "response.completed" || evt.Type == "response.failed" || evt.Type == "response.incomplete" {
-			evtResp := evt.Response
-			if evtResp.ID != "" {
-				evtRespCopy := evtResp
-				resp = &evtRespCopy
-			}
-		}
-	}
-	err := stream.Err()
+	body, err := json.Marshal(params)
 	if err != nil {
-		fields := map[string]any{
-			"requested_model":    model,
-			"resolved_model":     resolvedModel,
-			"messages_count":     len(messages),
-			"tools_count":        len(tools),
-			"account_id_present": accountID != "",
-			"error":              err.Error(),
-		}
-		var apiErr *openai.Error
-		if errors.As(err, &apiErr) {
-			fields["status_code"] = apiErr.StatusCode
-			fields["api_type"] = apiErr.Type
-			fields["api_code"] = apiErr.Code
-			fields["api_param"] = apiErr.Param
-			fields["api_message"] = apiErr.Message
-			if apiErr.StatusCode == 400 {
-				fields["hint"] = "verify account id header and model compatibility for codex backend"
-			}
-			if apiErr.Response != nil {
-				fields["request_id"] = apiErr.Response.Header.Get("X-Request-ID")
-			}
-		}
-		logger.ErrorCF("provider.codex", "Codex API call failed", fields)
+		return nil, fmt.Errorf("failed to marshal Codex request: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/responses", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create Codex request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Originator", "codex_cli_rs")
+	req.Header.Set("Openai-Beta", "responses=experimental")
+	if accountID != "" {
+		req.Header.Set("Chatgpt-Account-Id", accountID)
+	}
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		logCodexFailure(err, model, resolvedModel, len(messages), len(tools), accountID)
 		return nil, fmt.Errorf("codex API call: %w", err)
 	}
-	if resp == nil {
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		apiErr := codexErrorFromResponse(resp)
+		logCodexFailure(apiErr, model, resolvedModel, len(messages), len(tools), accountID)
+		return nil, fmt.Errorf("codex API call: %w", apiErr)
+	}
+
+	stream := common.WithStreamingReadIdleTimeout(resp.Body, codexStreamIdleTimeout)
+	result, streamedText, err := parseCodexStream(stream)
+	if err != nil {
+		logCodexFailure(err, model, resolvedModel, len(messages), len(tools), accountID)
+		return nil, fmt.Errorf("codex API call: %w", err)
+	}
+	if result == nil {
 		fields := map[string]any{
 			"requested_model":    model,
 			"resolved_model":     resolvedModel,
@@ -163,13 +166,10 @@ func (p *CodexProvider) Chat(
 		logger.ErrorCF("provider.codex", "Codex stream ended without completed response event", fields)
 		return nil, fmt.Errorf("codex API call: stream ended without completed response")
 	}
-	if len(resp.Output) == 0 && len(streamedOutputItems) > 0 {
-		resp.Output = streamedOutputItems
-	}
 
-	parsed := orc.ParseResponseFromStruct(resp)
-	if parsed.Content == "" && streamedText.Len() > 0 {
-		parsed.Content = streamedText.String()
+	parsed := orc.ParseResponseFromStruct(result)
+	if parsed.Content == "" && streamedText != "" {
+		parsed.Content = streamedText
 	}
 	return parsed, nil
 }
@@ -233,29 +233,27 @@ func resolveCodexModel(model string) (string, string) {
 
 func buildCodexParams(
 	messages []Message, tools []ToolDefinition, model string, options map[string]any, enableWebSearch bool,
-) responses.ResponseNewParams {
+) orc.Request {
 	inputItems, instructions := orc.TranslateMessages(messages)
 
-	params := responses.ResponseNewParams{
+	params := orc.Request{
 		Model: model,
-		Input: responses.ResponseNewParamsInputUnion{
-			OfInputItemList: inputItems,
-		},
-		Store: openai.Opt(false),
+		Input: inputItems,
+		Store: false,
 	}
 
 	if instructions != "" {
-		params.Instructions = openai.Opt(instructions)
+		params.Instructions = instructions
 	} else {
 		// ChatGPT Codex backend requires instructions to be present.
-		params.Instructions = openai.Opt(defaultCodexInstructions)
+		params.Instructions = defaultCodexInstructions
 	}
 
 	// Prompt caching: pass a stable cache key so OpenAI can bucket requests
 	// and reuse prefix KV cache across calls with the same key.
 	// See: https://platform.openai.com/docs/guides/prompt-caching
 	if cacheKey, ok := options["prompt_cache_key"].(string); ok && cacheKey != "" {
-		params.PromptCacheKey = openai.Opt(cacheKey)
+		params.PromptCacheKey = cacheKey
 	}
 
 	if len(tools) > 0 || enableWebSearch {
@@ -271,7 +269,7 @@ func buildCodexParams(
 // reasoning effort understood by the Codex backend. "off" and "adaptive" are
 // omitted, matching the OpenAI Responses mapping used elsewhere: effort "none"
 // is rejected by some reasoning models, and "adaptive" has no OpenAI equivalent.
-func applyCodexThinkingControl(params *responses.ResponseNewParams, model string, options map[string]any) {
+func applyCodexThinkingControl(params *orc.Request, model string, options map[string]any) {
 	raw, ok := options["thinking_level"].(string)
 	if !ok {
 		return
@@ -279,7 +277,7 @@ func applyCodexThinkingControl(params *responses.ResponseNewParams, model string
 
 	switch level := strings.ToLower(strings.TrimSpace(raw)); level {
 	case "low", "medium", "high", "xhigh":
-		params.Reasoning.Effort = responses.ReasoningEffort(level)
+		params.Reasoning = &orc.Reasoning{Effort: level}
 	case "adaptive":
 		logger.WarnCF(
 			"provider.codex",
@@ -290,6 +288,153 @@ func applyCodexThinkingControl(params *responses.ResponseNewParams, model string
 			},
 		)
 	}
+}
+
+// parseCodexStream consumes the Responses API SSE stream and returns the
+// completed response plus the text accumulated from output_text deltas.
+func parseCodexStream(reader io.Reader) (*orc.Response, string, error) {
+	var result *orc.Response
+	var streamedText strings.Builder
+	streamedOutputItems := make([]orc.OutputItem, 0)
+
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 4096), 10*1024*1024)
+	var event, data string
+
+	process := func() error {
+		if data == "" {
+			return nil
+		}
+		var payload struct {
+			Type     string          `json:"type"`
+			Delta    string          `json:"delta"`
+			Message  string          `json:"message"`
+			Item     *orc.OutputItem `json:"item"`
+			Response *orc.Response   `json:"response"`
+		}
+		if err := json.Unmarshal([]byte(data), &payload); err != nil {
+			return fmt.Errorf("failed to decode Codex stream event: %w", err)
+		}
+		typ := payload.Type
+		if typ == "" {
+			typ = event
+		}
+		switch typ {
+		case "response.output_text.delta":
+			streamedText.WriteString(payload.Delta)
+		case "response.output_item.done":
+			if payload.Item != nil && payload.Item.Type != "" {
+				streamedOutputItems = append(streamedOutputItems, *payload.Item)
+			}
+		case "response.completed", "response.failed", "response.incomplete":
+			if payload.Response != nil && payload.Response.ID != "" {
+				result = payload.Response
+			}
+		case "error":
+			return &CodexAPIError{
+				StatusCode: http.StatusOK,
+				Type:       "stream_error",
+				Message:    payload.Message,
+			}
+		}
+		return nil
+	}
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		switch {
+		case strings.HasPrefix(line, "event:"):
+			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			item := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if item == "[DONE]" {
+				return finishCodexStream(result, streamedOutputItems, streamedText.String())
+			}
+			if data != "" {
+				data += "\n"
+			}
+			data += item
+		case line == "":
+			if err := process(); err != nil {
+				return nil, "", err
+			}
+			event, data = "", ""
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, "", fmt.Errorf("reading Codex stream: %w", err)
+	}
+	if err := process(); err != nil {
+		return nil, "", err
+	}
+	return finishCodexStream(result, streamedOutputItems, streamedText.String())
+}
+
+func finishCodexStream(
+	result *orc.Response, streamedOutputItems []orc.OutputItem, streamedText string,
+) (*orc.Response, string, error) {
+	if result != nil && len(result.Output) == 0 && len(streamedOutputItems) > 0 {
+		result.Output = streamedOutputItems
+	}
+	return result, streamedText, nil
+}
+
+// codexErrorFromResponse decodes the backend error body into a CodexAPIError.
+func codexErrorFromResponse(resp *http.Response) *CodexAPIError {
+	apiErr := &CodexAPIError{
+		StatusCode: resp.StatusCode,
+		RequestID:  resp.Header.Get("X-Request-ID"),
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return apiErr
+	}
+	var payload struct {
+		Error struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+			Code    string `json:"code"`
+			Param   string `json:"param"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &payload); err == nil {
+		apiErr.Message = payload.Error.Message
+		apiErr.Type = payload.Error.Type
+		apiErr.Code = payload.Error.Code
+		apiErr.Param = payload.Error.Param
+	}
+	if apiErr.Message == "" {
+		apiErr.Message = common.ResponsePreview(body, 512)
+	}
+	return apiErr
+}
+
+func logCodexFailure(
+	err error, model, resolvedModel string, messagesCount, toolsCount int, accountID string,
+) {
+	fields := map[string]any{
+		"requested_model":    model,
+		"resolved_model":     resolvedModel,
+		"messages_count":     messagesCount,
+		"tools_count":        toolsCount,
+		"account_id_present": accountID != "",
+		"error":              err.Error(),
+	}
+	var apiErr *CodexAPIError
+	if errors.As(err, &apiErr) {
+		fields["status_code"] = apiErr.StatusCode
+		fields["api_type"] = apiErr.Type
+		fields["api_code"] = apiErr.Code
+		fields["api_param"] = apiErr.Param
+		fields["api_message"] = apiErr.Message
+		if apiErr.StatusCode == 400 {
+			fields["hint"] = "verify account id header and model compatibility for codex backend"
+		}
+		if apiErr.RequestID != "" {
+			fields["request_id"] = apiErr.RequestID
+		}
+	}
+	logger.ErrorCF("provider.codex", "Codex API call failed", fields)
 }
 
 func CreateCodexTokenSource() func() (string, string, error) {

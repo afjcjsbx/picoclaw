@@ -11,6 +11,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
@@ -38,6 +39,9 @@ func commandRegistrationDelay(attempt int) time.Duration {
 
 // RegisterCommands registers bot commands on Telegram platform.
 func (c *TelegramChannel) RegisterCommands(ctx context.Context, defs []commands.Definition) error {
+	if !c.commandsEnabled() {
+		defs = nil
+	}
 	botCommands := telegramBotCommands(defs)
 
 	current, err := c.bot.GetMyCommands(ctx, &telego.GetMyCommandsParams{})
@@ -80,7 +84,7 @@ func telegramBotCommands(defs []commands.Definition) []telego.BotCommand {
 		}
 		botCommands = append(botCommands, telego.BotCommand{
 			Command:     name,
-			Description: truncateTelegramCommandDescription(description),
+			Description: textutil.TruncateRunesTotal(description, telegramMaxCommandDescriptionRunes),
 		})
 		if len(botCommands) == telegramMaxBotCommands {
 			logger.WarnCF("telegram", "Telegram command menu reached its limit", map[string]any{
@@ -106,19 +110,7 @@ func telegramCommandName(name string) (string, bool) {
 	return name, true
 }
 
-func truncateTelegramCommandDescription(description string) string {
-	runes := []rune(description)
-	if len(runes) <= telegramMaxCommandDescriptionRunes {
-		return description
-	}
-	return string(runes[:telegramMaxCommandDescriptionRunes-3]) + "..."
-}
-
 func (c *TelegramChannel) startCommandRegistration(ctx context.Context, defs []commands.Definition) {
-	if len(defs) == 0 {
-		return
-	}
-
 	register := c.registerFunc
 	if register == nil {
 		register = c.RegisterCommands

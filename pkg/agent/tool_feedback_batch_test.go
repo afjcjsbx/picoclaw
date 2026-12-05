@@ -46,7 +46,10 @@ func echoCall(id, text string) providers.ToolCall {
 
 type fakeEditableChannel struct{ fakeChannel }
 
-func (f *fakeEditableChannel) EditMessage(ctx context.Context, chatID, messageID, content string) error {
+func (f *fakeEditableChannel) EditMessage(
+	ctx context.Context,
+	chatID, messageID, content string,
+) error {
 	return nil
 }
 
@@ -86,10 +89,14 @@ func runToolFeedbackTurn(
 	}
 
 	if _, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         channelName,
-		ChatID:          "user-1",
-		UserMessage:     "run tool",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-1",
+			UserMessage: "run tool",
+			InboundContext: &bus.InboundContext{
+				Channel: channelName,
+				ChatID:  "user-1",
+			},
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -112,8 +119,12 @@ func runToolFeedbackTurn(
 
 func threeEchoCalls() []*providers.LLMResponse {
 	return []*providers.LLMResponse{{
-		Content:   "Echo three things.",
-		ToolCalls: []providers.ToolCall{echoCall("c1", "a"), echoCall("c2", "b"), echoCall("c3", "c")},
+		Content: "Echo three things.",
+		ToolCalls: []providers.ToolCall{
+			echoCall("c1", "a"),
+			echoCall("c2", "b"),
+			echoCall("c3", "c"),
+		},
 	}}
 }
 
@@ -124,7 +135,10 @@ func TestToolFeedback_MergesCallsOnChannelWithoutEditing(t *testing.T) {
 	if len(feedback) != 1 {
 		t.Fatalf("published %d tool feedback messages, want 1: %q", len(feedback), feedback)
 	}
-	if want := "\U0001f527 `echo_text` ×3\nEcho three things.\n"; !strings.HasPrefix(feedback[0], want) {
+	if want := "\U0001f527 `echo_text` ×3\nEcho three things.\n"; !strings.HasPrefix(
+		feedback[0],
+		want,
+	) {
 		t.Fatalf("tool feedback = %q, want prefix %q", feedback[0], want)
 	}
 	if got := strings.Count(feedback[0], "```json"); got != 3 {
@@ -188,7 +202,8 @@ func TestToolFeedback_KeepsChangedExplanationOnChannelWithoutEditing(t *testing.
 	if len(feedback) != 2 {
 		t.Fatalf("published %d tool feedback messages, want 2: %q", len(feedback), feedback)
 	}
-	if !strings.Contains(feedback[0], "First step.") || !strings.Contains(feedback[1], "Second step.") {
+	if !strings.Contains(feedback[0], "First step.") ||
+		!strings.Contains(feedback[1], "Second step.") {
 		t.Fatalf("tool feedback = %q, want both explanations", feedback)
 	}
 }
@@ -215,7 +230,10 @@ func TestToolFeedback_RespondHookCallIsMergedWithFollowingCalls(t *testing.T) {
 	if len(feedback) != 1 {
 		t.Fatalf("published %d tool feedback messages, want 1: %q", len(feedback), feedback)
 	}
-	if want := "\U0001f527 `echo_text` · `echo_text_rewritten`\nTwo steps.\n"; !strings.HasPrefix(feedback[0], want) {
+	if want := "\U0001f527 `echo_text` · `echo_text_rewritten`\nTwo steps.\n"; !strings.HasPrefix(
+		feedback[0],
+		want,
+	) {
 		t.Fatalf("tool feedback = %q, want prefix %q", feedback[0], want)
 	}
 }

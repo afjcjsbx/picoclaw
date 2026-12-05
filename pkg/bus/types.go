@@ -1,5 +1,7 @@
 package bus
 
+import "github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+
 // SenderInfo provides structured sender identity information.
 type SenderInfo struct {
 	Platform    string `json:"platform,omitempty"`     // "telegram", "discord", "slack", ...
@@ -76,20 +78,10 @@ type ContextUsage struct {
 // TokenUsage describes provider-reported token counts for an assistant reply.
 // It is carried on outbound messages so non-streaming channels can display the
 // same usage metadata that streaming channels receive from their streamer.
-type TokenUsage struct {
-	InputTokens         int     `json:"input_tokens"`
-	OutputTokens        int     `json:"output_tokens"`
-	TotalTokens         int     `json:"total_tokens"`
-	CacheReadTokens     int     `json:"cache_read_tokens,omitempty"`
-	CacheCreationTokens int     `json:"cache_creation_tokens,omitempty"`
-	CostUSD             float64 `json:"cost_usd,omitempty"`
-
-	// Requests is the number of LLM calls aggregated into InputTokens (a turn
-	// can issue several calls when it uses tools). ContextTokens is the prompt
-	// size of the last call, which is the context currently in the window.
-	Requests      int `json:"requests,omitempty"`
-	ContextTokens int `json:"context_tokens,omitempty"`
-}
+//
+// The type lives in protocoltypes next to UsageInfo so the conversion between
+// the canonical accounting shape and this transport shape has a single owner.
+type TokenUsage = protocoltypes.TokenUsage
 
 type OutboundMessage struct {
 	Channel          string         `json:"channel"`

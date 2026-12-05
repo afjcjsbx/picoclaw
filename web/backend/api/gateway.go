@@ -101,10 +101,11 @@ func picoGatewayProtocol() string {
 
 var (
 	gatewayStartupWindow          = 15 * time.Second
-	gatewayRestartGracePeriod     = 5 * time.Second
+	gatewayRestartGracePeriod     = 15 * time.Second
 	gatewayRestartForceKillWindow = 3 * time.Second
 	gatewayRestartPollInterval    = 100 * time.Millisecond
 	gatewayExecCommand            = exec.Command
+	gatewayKillProcessGroup       = utils.KillLauncherProcessGroup
 )
 
 var gatewayHealthGet = func(url string, timeout time.Duration) (*http.Response, error) {
@@ -472,76 +473,46 @@ func computeConfigSignature(cfg *config.Config) string {
 	if len(modelStreamingSignatures) > 0 {
 		parts = append(parts, "model_streaming:"+strings.Join(modelStreamingSignatures, ","))
 	}
-	toolSignatures := []string{}
-	if cfg.Tools.ReadFile.Enabled {
-		toolSignatures = append(toolSignatures, "read_file")
+	toolFlags := []struct {
+		enabled bool
+		key     string
+	}{
+		{cfg.Tools.ReadFile.Enabled, "read_file"},
+		{cfg.Tools.WriteFile.Enabled, "write_file"},
+		{cfg.Tools.ListDir.Enabled, "list_dir"},
+		{cfg.Tools.EditFile.Enabled, "edit_file"},
+		{cfg.Tools.AppendFile.Enabled, "append_file"},
+		{cfg.Tools.Exec.Enabled, "exec"},
+		{cfg.Tools.Cron.Enabled, "cron"},
+		{cfg.Tools.Web.Enabled, "web"},
+		{cfg.Tools.WebFetch.Enabled, "web_fetch"},
+		{cfg.Tools.Message.Enabled, "message"},
+		{cfg.Tools.SendFile.Enabled, "send_file"},
+		{cfg.Tools.FindSkills.Enabled, "find_skills"},
+		{cfg.Tools.InstallSkill.Enabled, "install_skill"},
+		{cfg.Tools.Spawn.Enabled, "spawn"},
+		{cfg.Tools.SpawnStatus.Enabled, "spawn_status"},
+		{cfg.Tools.I2C.Enabled, "i2c"},
+		{cfg.Tools.SPI.Enabled, "spi"},
+		{cfg.Tools.MCP.Enabled, "mcp"},
+		{cfg.Tools.MCP.Discovery.Enabled, "mcp_discovery"},
+		{cfg.Tools.MCP.Discovery.UseRegex, "mcp_discovery_regex"},
+		{cfg.Tools.MCP.Discovery.UseBM25, "mcp_discovery_bm25"},
 	}
-	if cfg.Tools.WriteFile.Enabled {
-		toolSignatures = append(toolSignatures, "write_file")
+	toolSignatures := make([]string, 0, len(toolFlags))
+	for _, tf := range toolFlags {
+		if tf.enabled {
+			toolSignatures = append(toolSignatures, tf.key)
+		}
 	}
-	if cfg.Tools.ListDir.Enabled {
-		toolSignatures = append(toolSignatures, "list_dir")
-	}
-	if cfg.Tools.EditFile.Enabled {
-		toolSignatures = append(toolSignatures, "edit_file")
-	}
-	if cfg.Tools.AppendFile.Enabled {
-		toolSignatures = append(toolSignatures, "append_file")
-	}
-	if cfg.Tools.Exec.Enabled {
-		toolSignatures = append(toolSignatures, "exec")
-	}
-	if cfg.Tools.Cron.Enabled {
-		toolSignatures = append(toolSignatures, "cron")
+	if len(toolSignatures) > 0 {
+		parts = append(parts, "tools:"+strings.Join(toolSignatures, ","))
 	}
 	if cfg.Tools.Web.Enabled {
-		toolSignatures = append(toolSignatures, "web")
 		webConfig, err := json.Marshal(canonicalizeSignatureValue(reflect.ValueOf(cfg.Tools.Web)))
 		if err == nil {
 			parts = append(parts, "webcfg:"+string(webConfig))
 		}
-	}
-	if cfg.Tools.WebFetch.Enabled {
-		toolSignatures = append(toolSignatures, "web_fetch")
-	}
-	if cfg.Tools.Message.Enabled {
-		toolSignatures = append(toolSignatures, "message")
-	}
-	if cfg.Tools.SendFile.Enabled {
-		toolSignatures = append(toolSignatures, "send_file")
-	}
-	if cfg.Tools.FindSkills.Enabled {
-		toolSignatures = append(toolSignatures, "find_skills")
-	}
-	if cfg.Tools.InstallSkill.Enabled {
-		toolSignatures = append(toolSignatures, "install_skill")
-	}
-	if cfg.Tools.Spawn.Enabled {
-		toolSignatures = append(toolSignatures, "spawn")
-	}
-	if cfg.Tools.SpawnStatus.Enabled {
-		toolSignatures = append(toolSignatures, "spawn_status")
-	}
-	if cfg.Tools.I2C.Enabled {
-		toolSignatures = append(toolSignatures, "i2c")
-	}
-	if cfg.Tools.SPI.Enabled {
-		toolSignatures = append(toolSignatures, "spi")
-	}
-	if cfg.Tools.MCP.Enabled {
-		toolSignatures = append(toolSignatures, "mcp")
-	}
-	if cfg.Tools.MCP.Discovery.Enabled {
-		toolSignatures = append(toolSignatures, "mcp_discovery")
-	}
-	if cfg.Tools.MCP.Discovery.UseRegex {
-		toolSignatures = append(toolSignatures, "mcp_discovery_regex")
-	}
-	if cfg.Tools.MCP.Discovery.UseBM25 {
-		toolSignatures = append(toolSignatures, "mcp_discovery_bm25")
-	}
-	if len(toolSignatures) > 0 {
-		parts = append(parts, "tools:"+strings.Join(toolSignatures, ","))
 	}
 	channelSignatures := computeChannelSignatures(cfg.Channels)
 	if len(channelSignatures) > 0 {
@@ -722,6 +693,7 @@ func computeChannelSignatures(channels config.ChannelsConfig) []string {
 			Enabled            bool                       `json:"enabled"`
 			Type               string                     `json:"type"`
 			AllowFrom          config.FlexibleStringSlice `json:"allow_from,omitempty"`
+			CommandsEnabled    bool                       `json:"commands_enabled"`
 			ReasoningChannelID string                     `json:"reasoning_channel_id,omitempty"`
 			GroupTrigger       config.GroupTriggerConfig  `json:"group_trigger,omitempty"`
 			Typing             config.TypingConfig        `json:"typing,omitempty"`
@@ -731,6 +703,7 @@ func computeChannelSignatures(channels config.ChannelsConfig) []string {
 			Enabled:            channel.Enabled,
 			Type:               channel.Type,
 			AllowFrom:          channel.AllowFrom,
+			CommandsEnabled:    channel.CommandsAreEnabled(),
 			ReasoningChannelID: channel.ReasoningChannelID,
 			GroupTrigger:       channel.GroupTrigger,
 			Typing:             channel.Typing,
@@ -1049,14 +1022,12 @@ func stopGatewayProcessForRestart(cmd *exec.Cmd) error {
 		return nil
 	}
 
-	if runtime.GOOS != "windows" {
-		killErr := cmd.Process.Signal(syscall.SIGKILL)
-		if killErr != nil && isCmdProcessAliveLocked(cmd) {
-			return fmt.Errorf("failed to force-stop existing gateway: %w", killErr)
-		}
-		if waitForGatewayProcessExit(cmd, gatewayRestartForceKillWindow) {
-			return nil
-		}
+	killErr := gatewayKillProcessGroup(cmd)
+	if killErr != nil && isCmdProcessAliveLocked(cmd) {
+		return fmt.Errorf("failed to force-stop existing gateway: %w", killErr)
+	}
+	if waitForGatewayProcessExit(cmd, gatewayRestartForceKillWindow) {
+		return nil
 	}
 
 	return fmt.Errorf("existing gateway did not exit before restart")

@@ -9,16 +9,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
+	"github.com/sipeed/picoclaw/pkg/isolation"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
@@ -28,6 +29,12 @@ import (
 // spike memory and CPU on constrained devices. All enabled servers are still
 // connected; only the startup burst is bounded.
 const mcpMaxConcurrentConnect = 4
+
+// defaultMCPCloseTimeout bounds the whole manager shutdown (waiting for
+// in-flight calls, closing sessions, and joining observers). Without it a
+// single unresponsive MCP server could block gateway shutdown or config reload
+// indefinitely.
+const defaultMCPCloseTimeout = 10 * time.Second
 
 // loadEnvFile loads environment variables from a file in .env format
 // Each line should be in the format: KEY=value
@@ -85,23 +92,7 @@ func loadEnvFile(path string) (map[string]string, error) {
 }
 
 func allowedMCPParentEnv(key string) bool {
-	// Keep the process usable without passing PicoClaw's unrelated credentials.
-	switch key {
-	case "PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM", "SHELL", "TMPDIR":
-		return true
-	}
-	if strings.HasPrefix(key, "XDG_") {
-		return true
-	}
-	if runtime.GOOS == "windows" {
-		switch strings.ToUpper(key) {
-		case "PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM", "SHELL", "TMPDIR",
-			"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
-			"USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "HOMEDRIVE", "HOMEPATH":
-			return true
-		}
-	}
-	return false
+	return isolation.IsParentEnvAllowed(key)
 }
 
 func inheritedMCPEnv(environ []string, inheritAll bool) map[string]string {
@@ -121,6 +112,7 @@ func inheritedMCPEnv(environ []string, inheritAll bool) map[string]string {
 type ServerConnection struct {
 	plugin      bool // Plugin calls are never automatically replayed after disconnect.
 	cancel      context.CancelFunc
+	forceClose  func() error // kills a stdio child when a graceful close exceeds the deadline
 	Config      config.MCPServerConfig
 	Session     *mcp.ClientSession
 	Tools       []*mcp.Tool
@@ -223,8 +215,15 @@ func (m *Manager) LoadFromMCPConfig(
 			defer wg.Done()
 
 			// Bound the number of servers starting concurrently so a large
-			// configuration does not spawn all child processes at once.
-			sem <- struct{}{}
+			// configuration does not spawn all child processes at once. Honor
+			// cancellation while waiting for a slot: an interrupted reload must
+			// not keep starting new servers after SIGTERM.
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				errs <- ctx.Err()
+				return
+			}
 			defer func() { <-sem }()
 
 			// Resolve relative envFile paths relative to workspace
@@ -434,6 +433,7 @@ func connectServerWithOAuth(
 	}
 
 	var transport mcp.Transport
+	var forceClose func() error
 	switch transportType {
 	case "sse", "http":
 		var err error
@@ -454,8 +454,17 @@ func connectServerWithOAuth(
 		)
 	}
 
+	if fc, ok := transport.(interface{ ForceClose() error }); ok {
+		forceClose = fc.ForceClose
+	}
+
 	dialed, err := dialServer(ctx, "picoclaw", transport, name)
 	if err != nil {
+		// A canceled or failed handshake can leave a stdio child behind; kill
+		// it before returning so failed reloads do not leak MCP processes.
+		if forceClose != nil {
+			_ = forceClose()
+		}
 		return nil, fmt.Errorf("failed to connect: %w", err)
 	}
 
@@ -470,9 +479,10 @@ func connectServerWithOAuth(
 		})
 
 	return &ServerConnection{
-		Config:  cfg,
-		Session: dialed.Session,
-		Tools:   dialed.Tools,
+		Config:     cfg,
+		Session:    dialed.Session,
+		Tools:      dialed.Tools,
+		forceClose: forceClose,
 	}, nil
 }
 
@@ -710,59 +720,47 @@ func (m *Manager) reconnectServer(
 	return currentConn, nil
 }
 
-// Close closes all server connections
+// IsClosed reports whether Close has started. It is safe to call on nil.
+func (m *Manager) IsClosed() bool {
+	return m != nil && m.closed.Load()
+}
+
+// Close closes all server connections. The whole shutdown is bounded by
+// defaultMCPCloseTimeout so one unresponsive server cannot block the caller.
 func (m *Manager) Close() error {
+	return m.CloseWithTimeout(defaultMCPCloseTimeout)
+}
+
+// CloseWithContext closes all server connections, aborting the wait as soon as
+// ctx is canceled (for example when SIGTERM interrupts a config reload).
+func (m *Manager) CloseWithContext(ctx context.Context) error {
+	return m.close(ctx, defaultMCPCloseTimeout)
+}
+
+// CloseWithTimeout closes all server connections within timeout.
+func (m *Manager) CloseWithTimeout(timeout time.Duration) error {
+	return m.close(context.Background(), timeout)
+}
+
+func (m *Manager) close(parent context.Context, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = defaultMCPCloseTimeout
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+
 	// Set closed=true while holding the same lock CallTool holds across its
-	// closed check and wg.Add. This guarantees that once Swap returns, no
-	// CallTool can still be between the check and the Add, so wg.Wait below
-	// actually waits for every in-flight call. Setting closed without the lock
-	// would leave a TOCTOU window where a call passes the check and Adds after
-	// Wait already observed a zero counter.
+	// closed check and wg.Add. This guarantees that once the swap returns, no
+	// CallTool can still be between the check and the Add, so waiting for the
+	// group actually covers every in-flight call. Clearing the registry and
+	// marking statuses here also makes diagnostics reflect the shutdown
+	// immediately, even if a session close hangs.
 	m.mu.Lock()
 	if m.closed.Swap(true) {
 		m.mu.Unlock()
 		return nil // already closed
 	}
-	m.mu.Unlock()
-
-	// Wait for all in-flight CallTool calls to finish before closing sessions.
-	m.wg.Wait()
-
-	m.mu.Lock()
-
-	logger.InfoCF("mcp", "Closing all MCP server connections",
-		map[string]any{
-			"count": len(m.servers),
-		})
-
-	var errs []error
-	for name, conn := range m.servers {
-		if conn == nil {
-			continue
-		}
-		if conn.cancel != nil {
-			conn.cancel()
-		}
-		if conn.Session == nil {
-			continue
-		}
-		if err := conn.Session.Close(); err != nil {
-			// Plugin shutdown cancels process lifetime before joining sessions.
-			// A terminated child is expected here, not a new component failure.
-			var exitErr *exec.ExitError
-			if conn.plugin &&
-				(errors.As(err, &exitErr) || errors.Is(err, os.ErrClosed) || errors.Is(err, context.Canceled)) {
-				continue
-			}
-			logger.ErrorCF("mcp", "Failed to close server connection",
-				map[string]any{
-					"server": name,
-					"error":  err.Error(),
-				})
-			errs = append(errs, fmt.Errorf("server %s: %w", name, err))
-		}
-	}
-
+	servers := m.servers
 	m.servers = make(map[string]*ServerConnection)
 	for name, status := range m.statuses {
 		if status.State != ConnectionDisabled {
@@ -772,11 +770,112 @@ func (m *Manager) Close() error {
 		}
 	}
 	m.mu.Unlock()
-	m.watchWG.Wait()
+
+	logger.InfoCF("mcp", "Closing all MCP server connections",
+		map[string]any{
+			"count": len(servers),
+		})
+
+	// In-flight tool calls must finish before their sessions are closed, but a
+	// stuck call must not pin the shutdown forever.
+	if !waitGroupWithin(ctx, &m.wg) {
+		logger.WarnCF("mcp", "Timed out waiting for in-flight MCP calls; closing sessions anyway",
+			map[string]any{"timeout": timeout.String()})
+	}
+
+	type closeResult struct {
+		name string
+		conn *ServerConnection
+		err  error
+	}
+
+	results := make(chan closeResult, len(servers))
+	closing := 0
+	for name, conn := range servers {
+		if conn == nil {
+			continue
+		}
+		if conn.cancel != nil {
+			conn.cancel()
+		}
+		if conn.Session == nil {
+			continue
+		}
+		closing++
+		go func(name string, conn *ServerConnection) {
+			results <- closeResult{name: name, conn: conn, err: conn.Session.Close()}
+		}(name, conn)
+	}
+
+	var errs []error
+	remaining := closing
+	for remaining > 0 {
+		select {
+		case res := <-results:
+			remaining--
+			if res.err == nil {
+				continue
+			}
+			// Plugin shutdown cancels process lifetime before joining sessions.
+			// A terminated child is expected here, not a new component failure.
+			var exitErr *exec.ExitError
+			if res.conn != nil && res.conn.plugin &&
+				(errors.As(res.err, &exitErr) || errors.Is(res.err, os.ErrClosed) || errors.Is(res.err, context.Canceled)) {
+				continue
+			}
+			logger.ErrorCF("mcp", "Failed to close server connection",
+				map[string]any{
+					"server": res.name,
+					"error":  res.err.Error(),
+				})
+			errs = append(errs, fmt.Errorf("server %s: %w", res.name, res.err))
+		case <-ctx.Done():
+			logger.WarnCF("mcp", "Timed out closing MCP server connections",
+				map[string]any{
+					"remaining": remaining,
+					"timeout":   timeout.String(),
+					"cause":     ctx.Err().Error(),
+				})
+			// Graceful close did not finish for every server: kill the stdio
+			// children that are still around so they do not outlive the
+			// gateway or accumulate across reloads.
+			for _, conn := range servers {
+				if conn != nil && conn.forceClose != nil {
+					if err := conn.forceClose(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+						logger.WarnCF("mcp", "Failed to force-close MCP server process",
+							map[string]any{"error": err.Error()})
+					}
+				}
+			}
+			errs = append(errs, fmt.Errorf("closing %d server(s): %w", remaining, ctx.Err()))
+			remaining = 0
+		}
+	}
+
+	if !waitGroupWithin(ctx, &m.watchWG) {
+		logger.WarnCF("mcp", "Timed out waiting for MCP session observers to stop",
+			map[string]any{"timeout": timeout.String()})
+	}
 
 	if len(errs) > 0 {
 		return fmt.Errorf("failed to close %d server(s): %w", len(errs), errors.Join(errs...))
 	}
 
 	return nil
+}
+
+// waitGroupWithin waits for wg but gives up when ctx is done. The goroutine
+// waiting on wg is harmless: wg is never reused after Close.
+func waitGroupWithin(ctx context.Context, wg *sync.WaitGroup) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }

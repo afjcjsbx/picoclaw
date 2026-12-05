@@ -94,14 +94,6 @@ func closeRuntimeEventLoggerSubscription(sub runtimeevents.Subscription) {
 	}
 }
 
-func newRuntimeEventLogger(cfg *config.Config) *runtimeEventLogger {
-	logCfg := config.EffectiveEventLoggingConfig(cfg)
-	if !logCfg.Enabled {
-		return nil
-	}
-	return newRuntimeEventLoggerFromConfig(logCfg)
-}
-
 func newRuntimeEventLoggerFromConfig(logCfg config.EventLoggingConfig) *runtimeEventLogger {
 	return &runtimeEventLogger{cfg: logCfg}
 }
@@ -283,7 +275,13 @@ func appendRuntimeEventPayloadSummary(fields map[string]any, payload any) {
 	case ContextCompressPayload:
 		fields["reason"] = payload.Reason
 		fields["dropped_messages"] = payload.DroppedMessages
+		fields["summarized_messages"] = payload.SummarizedMessages
 		fields["remaining_messages"] = payload.RemainingMessages
+		fields["attempts"] = payload.Attempts
+		fields["fallback"] = payload.Fallback
+		if payload.ArchivedPath != "" {
+			fields["archived_path"] = payload.ArchivedPath
+		}
 	case SessionSummarizePayload:
 		fields["summarized_messages"] = payload.SummarizedMessages
 		fields["kept_messages"] = payload.KeptMessages

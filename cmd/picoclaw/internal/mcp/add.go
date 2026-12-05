@@ -13,13 +13,15 @@ import (
 )
 
 type addOptions struct {
-	Env        []string
-	EnvFile    string
-	InheritEnv bool
-	Headers    []string
-	Transport  string
-	Force      bool
-	Deferred   *bool // nil = not set, true = deferred, false = not deferred
+	Env          []string
+	EnvFile      string
+	InheritEnv   bool
+	Headers      []string
+	Transport    string
+	Force        bool
+	Deferred     *bool // nil = not set, true = deferred, false = not deferred
+	AllowTools   []string
+	ExcludeTools []string
 }
 
 // addTarget is the positional part of "mcp add": the server name plus the
@@ -93,6 +95,8 @@ func newAddCommand() *cobra.Command {
 	flags.BoolP("force", "f", false, "Overwrite an existing server without prompting")
 	flags.Bool("deferred", false, "Mark server as deferred (tools hidden until explicitly activated)")
 	flags.Bool("no-deferred", false, "Mark server as non-deferred (tools always active)")
+	flags.StringArray("allow-tools", nil, "Only register these raw MCP tool names for this server (repeatable)")
+	flags.StringArray("exclude-tools", nil, "Do not register these raw MCP tool names for this server (repeatable)")
 
 	return cmd
 }
@@ -189,6 +193,22 @@ func parseAddArgs(args []string) (addOptions, addTarget, bool, error) {
 			opts.Env = append(opts.Env, strings.TrimPrefix(arg, "--env="))
 		case strings.HasPrefix(arg, "--env-file="):
 			opts.EnvFile = strings.TrimPrefix(arg, "--env-file=")
+		case arg == "--allow-tools":
+			if i+1 >= len(args) {
+				return addOptions{}, addTarget{}, false, fmt.Errorf("missing value for %s", arg)
+			}
+			i++
+			opts.AllowTools = append(opts.AllowTools, args[i])
+		case strings.HasPrefix(arg, "--allow-tools="):
+			opts.AllowTools = append(opts.AllowTools, strings.TrimPrefix(arg, "--allow-tools="))
+		case arg == "--exclude-tools":
+			if i+1 >= len(args) {
+				return addOptions{}, addTarget{}, false, fmt.Errorf("missing value for %s", arg)
+			}
+			i++
+			opts.ExcludeTools = append(opts.ExcludeTools, args[i])
+		case strings.HasPrefix(arg, "--exclude-tools="):
+			opts.ExcludeTools = append(opts.ExcludeTools, strings.TrimPrefix(arg, "--exclude-tools="))
 		case arg == "--header" || arg == "-H":
 			if i+1 >= len(args) {
 				return addOptions{}, addTarget{}, false, fmt.Errorf("missing value for %s", arg)
@@ -231,6 +251,33 @@ func parseAddArgs(args []string) (addOptions, addTarget, bool, error) {
 	}, false, nil
 }
 
+// cleanToolNameList trims whitespace, drops empty entries, and de-duplicates a
+// tool-name list while preserving first-seen order. A nil/empty result leaves
+// the corresponding allow/exclude filter unset.
+func cleanToolNameList(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(names))
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func buildServerConfig(target string, args []string, opts addOptions) (config.MCPServerConfig, error) {
 	transport := config.NormalizeMCPTransportType(opts.Transport)
 	if transport == "" {
@@ -252,9 +299,11 @@ func buildServerConfig(target string, args []string, opts addOptions) (config.MC
 	}
 
 	server := config.MCPServerConfig{
-		Enabled:  true,
-		Type:     transport,
-		Deferred: opts.Deferred,
+		Enabled:      true,
+		Type:         transport,
+		Deferred:     opts.Deferred,
+		AllowTools:   cleanToolNameList(opts.AllowTools),
+		ExcludeTools: cleanToolNameList(opts.ExcludeTools),
 	}
 
 	switch transport {

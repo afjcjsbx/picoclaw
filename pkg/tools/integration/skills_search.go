@@ -6,21 +6,19 @@ import (
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/skills"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // FindSkillsTool allows the LLM agent to search for installable skills from registries.
 type FindSkillsTool struct {
 	registryMgr *skills.RegistryManager
-	cache       *skills.SearchCache
 }
 
 // NewFindSkillsTool creates a new FindSkillsTool.
 // registryMgr is the shared registry manager (built from config in createToolRegistry).
-// cache is the search cache for deduplicating similar queries.
-func NewFindSkillsTool(registryMgr *skills.RegistryManager, cache *skills.SearchCache) *FindSkillsTool {
+func NewFindSkillsTool(registryMgr *skills.RegistryManager) *FindSkillsTool {
 	return &FindSkillsTool{
 		registryMgr: registryMgr,
-		cache:       cache,
 	}
 }
 
@@ -51,11 +49,11 @@ func (t *FindSkillsTool) Parameters() map[string]any {
 	}
 }
 
-func (t *FindSkillsTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *FindSkillsTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	query, ok := args["query"].(string)
 	query = strings.ToLower(strings.TrimSpace(query))
 	if !ok || query == "" {
-		return ErrorResult("query is required and must be a non-empty string")
+		return toolshared.ErrorResult("query is required and must be a non-empty string")
 	}
 
 	limit := 5
@@ -66,38 +64,22 @@ func (t *FindSkillsTool) Execute(ctx context.Context, args map[string]any) *Tool
 		}
 	}
 
-	// Check cache first.
-	if t.cache != nil {
-		if cached, hit := t.cache.Get(query); hit {
-			return SilentResult(formatSearchResults(query, cached, true))
-		}
-	}
-
 	// Search all registries.
 	results, err := t.registryMgr.SearchAll(ctx, query, limit)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("skill search failed: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("skill search failed: %v", err))
 	}
 
-	// Cache the results.
-	if t.cache != nil && len(results) > 0 {
-		t.cache.Put(query, results)
-	}
-
-	return SilentResult(formatSearchResults(query, results, false))
+	return toolshared.SilentResult(formatSearchResults(query, results))
 }
 
-func formatSearchResults(query string, results []skills.SearchResult, cached bool) string {
+func formatSearchResults(query string, results []skills.SearchResult) string {
 	if len(results) == 0 {
 		return fmt.Sprintf("No skills found for query: %q", query)
 	}
 
 	var sb strings.Builder
-	source := ""
-	if cached {
-		source = " (cached)"
-	}
-	sb.WriteString(fmt.Sprintf("Found %d skills for %q%s:\n\n", len(results), query, source))
+	sb.WriteString(fmt.Sprintf("Found %d skills for %q:\n\n", len(results), query))
 
 	for i, r := range results {
 		sb.WriteString(fmt.Sprintf("%d. **%s**", i+1, r.Slug))

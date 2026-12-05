@@ -9,7 +9,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/state"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestExecuteHeartbeat_Async(t *testing.T) {
@@ -23,7 +23,7 @@ func TestExecuteHeartbeat_Async(t *testing.T) {
 	hs.stopChan = make(chan struct{}) // Enable for testing
 
 	asyncCalled := false
-	asyncResult := &tools.ToolResult{
+	asyncResult := &toolshared.ToolResult{
 		ForLLM:  "Background task started",
 		ForUser: "Task started in background",
 		Silent:  false,
@@ -31,7 +31,7 @@ func TestExecuteHeartbeat_Async(t *testing.T) {
 		Async:   true,
 	}
 
-	hs.SetHandler(func(prompt, channel, chatID string) *tools.ToolResult {
+	hs.SetHandler(func(prompt, channel, chatID string) *toolshared.ToolResult {
 		asyncCalled = true
 		if prompt == "" {
 			t.Error("Expected non-empty prompt")
@@ -53,12 +53,12 @@ func TestExecuteHeartbeat_Async(t *testing.T) {
 func TestExecuteHeartbeat_ResultLogging(t *testing.T) {
 	tests := []struct {
 		name    string
-		result  *tools.ToolResult
+		result  *toolshared.ToolResult
 		wantLog string
 	}{
 		{
 			name: "error result",
-			result: &tools.ToolResult{
+			result: &toolshared.ToolResult{
 				ForLLM:  "Heartbeat failed: connection error",
 				ForUser: "",
 				Silent:  false,
@@ -69,7 +69,7 @@ func TestExecuteHeartbeat_ResultLogging(t *testing.T) {
 		},
 		{
 			name: "silent result",
-			result: &tools.ToolResult{
+			result: &toolshared.ToolResult{
 				ForLLM:  "Heartbeat completed successfully",
 				ForUser: "",
 				Silent:  true,
@@ -91,7 +91,7 @@ func TestExecuteHeartbeat_ResultLogging(t *testing.T) {
 			hs := NewHeartbeatService(tmpDir, 30, true)
 			hs.stopChan = make(chan struct{}) // Enable for testing
 
-			hs.SetHandler(func(prompt, channel, chatID string) *tools.ToolResult {
+			hs.SetHandler(func(prompt, channel, chatID string) *toolshared.ToolResult {
 				return tt.result
 			})
 
@@ -156,7 +156,7 @@ func TestExecuteHeartbeat_NilResult(t *testing.T) {
 	hs := NewHeartbeatService(tmpDir, 30, true)
 	hs.stopChan = make(chan struct{}) // Enable for testing
 
-	hs.SetHandler(func(prompt, channel, chatID string) *tools.ToolResult {
+	hs.SetHandler(func(prompt, channel, chatID string) *toolshared.ToolResult {
 		return nil
 	})
 
@@ -227,8 +227,8 @@ func TestExecuteHeartbeat_SendsUserResultToLastChannel(t *testing.T) {
 		t.Fatalf("SetLastChannel failed: %v", err)
 	}
 
-	hs.SetHandler(func(prompt, channel, chatID string) *tools.ToolResult {
-		return tools.UserResult("Report: all clear")
+	hs.SetHandler(func(prompt, channel, chatID string) *toolshared.ToolResult {
+		return toolshared.UserResult("Report: all clear")
 	})
 
 	if err := os.WriteFile(filepath.Join(tmpDir, "HEARTBEAT.md"), []byte("Report status"), 0o644); err != nil {
@@ -268,9 +268,9 @@ func TestExecuteHeartbeat_ResolvesChannelWrittenByAnotherManager(t *testing.T) {
 	}
 
 	var gotChannel, gotChatID string
-	hs.SetHandler(func(prompt, channel, chatID string) *tools.ToolResult {
+	hs.SetHandler(func(prompt, channel, chatID string) *toolshared.ToolResult {
 		gotChannel, gotChatID = channel, chatID
-		return tools.SilentResult("ok")
+		return toolshared.SilentResult("ok")
 	})
 
 	if err := os.WriteFile(filepath.Join(tmpDir, "HEARTBEAT.md"), []byte("Test task"), 0o644); err != nil {

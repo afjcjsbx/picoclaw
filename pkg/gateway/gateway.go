@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/agent"
 	"github.com/sipeed/picoclaw/pkg/audio/asr"
-	"github.com/sipeed/picoclaw/pkg/audio/tts"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	_ "github.com/sipeed/picoclaw/pkg/channels/builtin"
@@ -34,12 +32,18 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/state"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const (
 	serviceShutdownTimeout  = 30 * time.Second
 	providerReloadTimeout   = 30 * time.Second
 	gracefulShutdownTimeout = 15 * time.Second
+
+	// configWatcherPollInterval is deliberately coarse: hot reload is opt-in
+	// and a one-minute check keeps an idle low-power gateway from waking every
+	// two seconds just to stat the config file.
+	configWatcherPollInterval = time.Minute
 
 	logPath   = "logs"
 	panicFile = "gateway_panic.log"
@@ -79,27 +83,6 @@ type startupBlockedProvider struct {
 	reason string
 }
 
-func logChannelVoiceCapabilities(cm *channels.Manager, asrAvailable bool, ttsAvailable bool) {
-	if cm == nil {
-		return
-	}
-
-	names := cm.GetEnabledChannels()
-	sort.Strings(names)
-	for _, name := range names {
-		ch, ok := cm.GetChannel(name)
-		if !ok {
-			continue
-		}
-		caps := channels.DetectVoiceCapabilities(name, ch, asrAvailable, ttsAvailable)
-		logger.InfoCF("voice", "Channel voice capabilities", map[string]any{
-			"channel": name,
-			"asr":     caps.ASR,
-			"tts":     caps.TTS,
-		})
-	}
-}
-
 func (p *startupBlockedProvider) Chat(
 	_ context.Context,
 	_ []providers.Message,
@@ -112,6 +95,70 @@ func (p *startupBlockedProvider) Chat(
 
 func (p *startupBlockedProvider) GetDefaultModel() string {
 	return ""
+}
+
+// gatewayReloadJob tracks a configuration reload running in the background.
+// The signal path cancels it and waits for it to unwind before shutting down,
+// so shutdown never races with a reload mutating the same services.
+type gatewayReloadJob struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (j *gatewayReloadJob) cancelAndWait() {
+	if j == nil {
+		return
+	}
+	if j.cancel != nil {
+		j.cancel()
+	}
+	<-j.done
+}
+
+// gatewayReloadLoop owns the main select loop. A reload runs in a goroutine so
+// SIGTERM is still processed immediately: the job is canceled and the loop
+// returns only once the reload has unwound.
+type gatewayReloadLoop struct {
+	signals       <-chan os.Signal
+	configChanges <-chan *config.Config
+	manualReloads <-chan struct{}
+	reloading     *atomic.Bool
+	// reload runs one reload. A nil cfg means "manual reload": the callback
+	// loads and validates the file itself.
+	reload func(context.Context, *config.Config) error
+}
+
+func (l *gatewayReloadLoop) run(ctx context.Context) {
+	var current *gatewayReloadJob
+	for {
+		select {
+		case <-l.signals:
+			current.cancelAndWait()
+			return
+		case newCfg := <-l.configChanges:
+			if !l.reloading.CompareAndSwap(false, true) {
+				logger.Warn("Config reload skipped: another reload is in progress")
+				continue
+			}
+			current = l.start(ctx, newCfg)
+		case <-l.manualReloads:
+			// reloadTrigger already set the reloading flag for manual reloads.
+			current = l.start(ctx, nil)
+		}
+	}
+}
+
+func (l *gatewayReloadLoop) start(ctx context.Context, cfg *config.Config) *gatewayReloadJob {
+	reloadCtx, cancel := context.WithCancel(ctx)
+	job := &gatewayReloadJob{cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(job.done)
+		defer l.reloading.Store(false)
+		if err := l.reload(reloadCtx, cfg); err != nil {
+			logger.Errorf("Config reload failed: %v", err)
+		}
+	}()
+	return job
 }
 
 // Run starts the gateway runtime using the configuration loaded from configPath.
@@ -137,6 +184,12 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 		logger.SetLevel(logger.DEBUG)
 	} else {
 		logger.SetLevelFromString(config.ResolveGatewayLogLevel(configPath))
+	}
+	if storeErr := tools.ConfigureExecSessionStore(tools.ExecSessionStorePath(homePath)); storeErr != nil {
+		logger.WarnCF("tools", "Exec session persistence is disabled", map[string]any{
+			"error": storeErr.Error(),
+			"store": tools.ExecSessionStorePath(homePath),
+		})
 	}
 	defer func() {
 		if runErr != nil {
@@ -204,9 +257,7 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 		return fmt.Errorf("error creating provider: %w", err)
 	}
 
-	if modelID != "" {
-		cfg.Agents.Defaults.ModelName = modelID
-	}
+	cfg.Agents.Defaults.ModelName = providers.DefaultModelRef(cfg, modelID)
 
 	msgBus := bus.NewMessageBus()
 	agentLoop := agent.NewAgentLoop(cfg, msgBus, provider)
@@ -265,7 +316,7 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 	stopWatch := func() {}
 	if cfg.Gateway.HotReload {
 		configReloadChan, stopWatch = setupConfigWatcherPolling(
-			configPath, debug, cfg.Power.ScalePollInterval(2*time.Second),
+			configPath, debug, cfg.Power.ScalePollInterval(configWatcherPollInterval),
 		)
 		logger.Info("Config hot reload enabled")
 	}
@@ -274,42 +325,48 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 
-	for {
-		select {
-		case <-sigChan:
-			logger.Info("Shutting down...")
-			shutdownGateway(runningServices, agentLoop, provider, msgBus, true)
-			return nil
-		case newCfg := <-configReloadChan:
-			if !runningServices.reloading.CompareAndSwap(false, true) {
-				logger.Warn("Config reload skipped: another reload is in progress")
-				continue
-			}
-			err := executeReload(ctx, agentLoop, newCfg, &provider, runningServices, msgBus, allowEmptyStartup, debug)
-			if err != nil {
-				logger.Errorf("Config reload failed: %v", err)
-			}
-		case <-manualReloadChan:
+	reload := func(reloadCtx context.Context, newCfg *config.Config) error {
+		manual := newCfg == nil
+		if manual {
 			logger.Info("Manual reload triggered via /reload endpoint")
-			newCfg, err := config.LoadConfig(configPath)
+			loaded, err := config.LoadConfig(configPath)
 			if err != nil {
-				logger.Errorf("Error loading config for manual reload: %v", err)
-				runningServices.reloading.Store(false)
-				continue
+				return fmt.Errorf("error loading config for manual reload: %w", err)
 			}
-			if err = newCfg.ValidateModelList(); err != nil {
-				logger.Errorf("Config validation failed: %v", err)
-				runningServices.reloading.Store(false)
-				continue
+			if err = loaded.ValidateModelList(); err != nil {
+				return fmt.Errorf("config validation failed: %w", err)
 			}
-			err = executeReload(ctx, agentLoop, newCfg, &provider, runningServices, msgBus, allowEmptyStartup, debug)
-			if err != nil {
-				logger.Errorf("Manual reload failed: %v", err)
-			} else {
-				logger.Info("Manual reload completed successfully")
-			}
+			newCfg = loaded
 		}
+
+		err := executeReload(
+			reloadCtx,
+			agentLoop,
+			newCfg,
+			&provider,
+			runningServices,
+			msgBus,
+			allowEmptyStartup,
+			debug,
+		)
+		if err == nil && manual {
+			logger.Info("Manual reload completed successfully")
+		}
+		return err
 	}
+
+	loop := &gatewayReloadLoop{
+		signals:       sigChan,
+		configChanges: configReloadChan,
+		manualReloads: manualReloadChan,
+		reloading:     &runningServices.reloading,
+		reload:        reload,
+	}
+	loop.run(ctx)
+
+	logger.Info("Shutting down...")
+	shutdownGateway(runningServices, agentLoop, provider, msgBus, true)
+	return nil
 }
 
 func preCheckConfig(cfg *config.Config) error {
@@ -498,8 +555,6 @@ func setupAndStartServices(
 		logger.InfoCF("voice", "Transcription enabled (agent-level)", map[string]any{"provider": transcriber.Name()})
 	}
 
-	ttsAvailable := tts.DetectTTS(cfg) != nil
-
 	enabledChannels := runningServices.ChannelManager.GetEnabledChannels()
 	if len(enabledChannels) > 0 {
 		fmt.Printf("✓ Channels enabled: %s\n", enabledChannels)
@@ -528,8 +583,6 @@ func setupAndStartServices(
 	if err = runningServices.ChannelManager.StartAll(context.Background()); err != nil {
 		return nil, fmt.Errorf("error starting channels: %w", err)
 	}
-
-	logChannelVoiceCapabilities(runningServices.ChannelManager, transcriber != nil, ttsAvailable)
 
 	if transcriber != nil {
 		// Start Voice Agent Orchestrator after channels are ready.
@@ -622,6 +675,10 @@ func handleConfigReload(
 	allowEmptyStartup bool,
 	debug bool,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	logger.Info("🔄 Config file changed, reloading...")
 
 	newModel := newCfg.Agents.Defaults.ModelName
@@ -631,21 +688,26 @@ func handleConfigReload(
 	logger.Info("  Stopping all services...")
 	stopAndCleanupServices(runningServices, serviceShutdownTimeout, true)
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	newProvider, newModelID, err := createStartupProvider(newCfg, allowEmptyStartup)
 	if err != nil {
 		logger.Errorf("  ⚠ Error creating new provider: %v", err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		logger.Warn("  Attempting to restart services with old provider and config...")
-		if restartErr := restartServices(al, runningServices, msgBus); restartErr != nil {
+		if restartErr := restartServices(ctx, al, runningServices, msgBus); restartErr != nil {
 			logger.Errorf("  ⚠ Failed to restart services: %v", restartErr)
 		}
 		return fmt.Errorf("error creating new provider: %w", err)
 	}
 
-	if newModelID != "" {
-		newCfg.Agents.Defaults.ModelName = newModelID
-	}
+	newCfg.Agents.Defaults.ModelName = providers.DefaultModelRef(newCfg, newModelID)
 
-	reloadCtx, reloadCancel := context.WithTimeout(context.Background(), providerReloadTimeout)
+	reloadCtx, reloadCancel := context.WithTimeout(ctx, providerReloadTimeout)
 	defer reloadCancel()
 
 	if err := al.ReloadProviderAndConfig(reloadCtx, newProvider, newCfg); err != nil {
@@ -653,8 +715,11 @@ func handleConfigReload(
 		if cp, ok := newProvider.(providers.StatefulProvider); ok {
 			cp.Close()
 		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		logger.Warn("  Attempting to restart services with old provider and config...")
-		if restartErr := restartServices(al, runningServices, msgBus); restartErr != nil {
+		if restartErr := restartServices(ctx, al, runningServices, msgBus); restartErr != nil {
 			logger.Errorf("  ⚠ Failed to restart services: %v", restartErr)
 		}
 		return fmt.Errorf("error reloading agent loop: %w", err)
@@ -662,8 +727,12 @@ func handleConfigReload(
 
 	*providerRef = newProvider
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	logger.Info("  Restarting all services with new configuration...")
-	if err := restartServices(al, runningServices, msgBus); err != nil {
+	if err := restartServices(ctx, al, runningServices, msgBus); err != nil {
 		logger.Errorf("  ⚠ Error restarting services: %v", err)
 		return fmt.Errorf("error restarting services: %w", err)
 	}
@@ -682,10 +751,14 @@ func handleConfigReload(
 }
 
 func restartServices(
+	ctx context.Context,
 	al *agent.AgentLoop,
 	runningServices *services,
 	msgBus *bus.MessageBus,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cfg := al.GetConfig()
 
 	execTimeout := time.Duration(cfg.Tools.Cron.ExecTimeoutMinutes) * time.Minute
@@ -735,7 +808,10 @@ func restartServices(
 
 	al.SetChannelManager(runningServices.ChannelManager)
 
-	if err = runningServices.ChannelManager.Reload(context.Background(), cfg); err != nil {
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if err = runningServices.ChannelManager.Reload(ctx, cfg); err != nil {
 		return fmt.Errorf("error reload channels: %w", err)
 	}
 	fmt.Println("  ✓ Channels restarted.")
@@ -773,8 +849,6 @@ func restartServices(
 		logger.InfoCF("voice", "Transcription disabled", nil)
 	}
 
-	ttsAvailable := tts.DetectTTS(cfg) != nil
-	logChannelVoiceCapabilities(runningServices.ChannelManager, transcriber != nil, ttsAvailable)
 	// NOTE: PID file is written once at startup and not updated on reload.
 	// Changing the gateway listen address requires a full restart.
 
@@ -808,7 +882,7 @@ func setupConfigWatcherPolling(configPath string, debug bool, interval time.Dura
 		}
 
 		if interval <= 0 {
-			interval = 2 * time.Second
+			interval = configWatcherPollInterval
 		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -924,17 +998,22 @@ func setupCronTool(
 	return cronService, nil
 }
 
-func createHeartbeatHandler(agentLoop *agent.AgentLoop) func(prompt, channel, chatID string) *tools.ToolResult {
-	return func(prompt, channel, chatID string) *tools.ToolResult {
+func createHeartbeatHandler(agentLoop *agent.AgentLoop) func(prompt, channel, chatID string) *toolshared.ToolResult {
+	return func(prompt, channel, chatID string) *toolshared.ToolResult {
 		if channel == "" || chatID == "" {
 			channel, chatID = "cli", "direct"
 		}
 
 		response, err := agentLoop.ProcessHeartbeat(context.Background(), prompt, channel, chatID)
 		if err != nil {
-			return tools.ErrorResult(fmt.Sprintf("Heartbeat error: %v", err))
+			return toolshared.ErrorResult(fmt.Sprintf("Heartbeat error: %v", err))
 		}
-		return heartbeatToolResult(response)
+		result := heartbeatToolResult(response)
+		if result.ForUser != "" {
+			// The heartbeat service delivers this reply; its own turn keeps no history.
+			agentLoop.RecordDelivered(context.Background(), "heartbeat", channel, chatID, result.ForUser)
+		}
+		return result
 	}
 }
 
@@ -942,10 +1021,10 @@ func createHeartbeatHandler(agentLoop *agent.AgentLoop) func(prompt, channel, ch
 // A non-empty response that is not the HEARTBEAT_OK sentinel is a quick task
 // answer and must reach the user, so it is returned as a user-facing result.
 // Everything else stays silent.
-func heartbeatToolResult(response string) *tools.ToolResult {
+func heartbeatToolResult(response string) *toolshared.ToolResult {
 	response = strings.TrimSpace(response)
 	if response == "" || response == "HEARTBEAT_OK" {
-		return tools.SilentResult("Heartbeat OK")
+		return toolshared.SilentResult("Heartbeat OK")
 	}
-	return tools.UserResult(response)
+	return toolshared.UserResult(response)
 }

@@ -7,13 +7,15 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // TestSubagentManager_RunTaskNilSpawnerResult verifies that a spawner
 // returning (nil, nil) becomes an explicit failed task instead of a nil
 // dereference on the success path.
 func TestSubagentManager_RunTaskNilSpawnerResult(t *testing.T) {
-	manager := NewSubagentManager(&MockLLMProvider{}, "test-model", t.TempDir())
+	manager := NewSubagentManager("test-model", t.TempDir())
 	manager.SetSpawner(func(
 		ctx context.Context,
 		task, label, agentID string,
@@ -21,7 +23,7 @@ func TestSubagentManager_RunTaskNilSpawnerResult(t *testing.T) {
 		maxTokens int,
 		temperature float64,
 		hasMaxTokens, hasTemperature bool,
-	) (*ToolResult, error) {
+	) (*toolshared.ToolResult, error) {
 		return nil, nil
 	})
 
@@ -35,9 +37,9 @@ func TestSubagentManager_RunTaskNilSpawnerResult(t *testing.T) {
 	manager.tasks[task.ID] = task
 	manager.mu.Unlock()
 
-	var callbackResult *ToolResult
+	var callbackResult *toolshared.ToolResult
 	require.NotPanics(t, func() {
-		manager.runTask(context.Background(), task, func(_ context.Context, result *ToolResult) {
+		manager.runTask(context.Background(), task, func(_ context.Context, result *toolshared.ToolResult) {
 			callbackResult = result
 		})
 	})
@@ -53,7 +55,7 @@ func TestSubagentManager_RunTaskNilSpawnerResult(t *testing.T) {
 // in runTask must be synchronized with those readers.
 func TestSubagentManager_RunTaskStatusRace(t *testing.T) {
 	release := make(chan struct{})
-	manager := NewSubagentManager(&MockLLMProvider{}, "test-model", t.TempDir())
+	manager := NewSubagentManager("test-model", t.TempDir())
 	manager.SetSpawner(func(
 		ctx context.Context,
 		task, label, agentID string,
@@ -61,9 +63,9 @@ func TestSubagentManager_RunTaskStatusRace(t *testing.T) {
 		maxTokens int,
 		temperature float64,
 		hasMaxTokens, hasTemperature bool,
-	) (*ToolResult, error) {
+	) (*toolshared.ToolResult, error) {
 		<-release
-		return NewToolResult("done"), nil
+		return toolshared.NewToolResult("done"), nil
 	})
 
 	task := &SubagentTask{

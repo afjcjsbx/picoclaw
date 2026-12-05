@@ -38,6 +38,7 @@ const errCodeTenantTokenInvalid = 99991663
 
 type FeishuChannel struct {
 	*channels.BaseChannel
+	channels.ToolFeedbackTracker
 	bc         *config.Channel
 	config     *config.FeishuSettings
 	client     *lark.Client
@@ -50,7 +51,6 @@ type FeishuChannel struct {
 	mu     sync.Mutex
 	cancel context.CancelFunc
 
-	progress        *channels.ToolFeedbackAnimator
 	deleteMessageFn func(context.Context, string, string) error
 	sendMediaPartFn func(context.Context, string, bus.MediaPart, media.MediaStore) error
 	sendTextFn      func(context.Context, string, string) (string, error)
@@ -82,7 +82,10 @@ func NewFeishuChannel(bc *config.Channel, cfg *config.FeishuSettings, bus *bus.M
 	ch.deleteMessageFn = ch.deleteMessageAPI
 	ch.sendMediaPartFn = ch.sendMediaPart
 	ch.sendTextFn = ch.sendText
-	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
+	ch.ToolFeedbackTracker = channels.NewToolFeedbackTracker(
+		channels.NewToolFeedbackAnimator(ch.EditMessage),
+		nil, // dismiss path is handled by the per-channel DismissToolFeedbackMessage override
+	)
 	ch.SetOwner(ch)
 	return ch, nil
 }
@@ -141,8 +144,8 @@ func (c *FeishuChannel) Stop(ctx context.Context) error {
 	}
 	c.wsClient = nil
 	c.mu.Unlock()
-	if c.progress != nil {
-		c.progress.StopAll()
+	if c.Progress != nil {
+		c.Progress.StopAll()
 	}
 
 	c.SetRunning(false)
@@ -161,10 +164,10 @@ func (c *FeishuChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]st
 		return nil, fmt.Errorf("chat ID is empty: %w", channels.ErrSendFailed)
 	}
 
-	isToolFeedback := outboundMessageIsToolFeedback(msg)
+	isToolFeedback := bus.OutboundMessageIsToolFeedback(msg)
 	terminalToolFeedback := isToolFeedback && channels.OutboundToolFeedbackIsTerminal(msg)
 	if isToolFeedback && !terminalToolFeedback {
-		if msgID, handled, err := c.progress.Update(ctx, msg.ChatID, msg.Content); handled {
+		if msgID, handled, err := c.Progress.Update(ctx, msg.ChatID, msg.Content); handled {
 			if err != nil {
 				// Feishu can fall back to plain text for a previous progress
 				// message, and those messages cannot be patched through the card
@@ -332,43 +335,14 @@ func (c *FeishuChannel) SendPlaceholder(ctx context.Context, chatID string) (str
 	return "", nil
 }
 
-func outboundMessageIsToolFeedback(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_feedback")
-}
-
 func (c *FeishuChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
-	if c.progress == nil {
-		return "", false
-	}
-	return c.progress.Current(chatID)
+	return c.CurrentToolFeedbackMessage(chatID)
 }
 
-func (c *FeishuChannel) takeToolFeedbackMessage(chatID string) (string, string, bool) {
-	if c.progress == nil {
-		return "", "", false
-	}
-	return c.progress.Take(chatID)
-}
-
-func (c *FeishuChannel) RecordToolFeedbackMessage(chatID, messageID, content string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Record(chatID, messageID, content)
-}
-
-func (c *FeishuChannel) ClearToolFeedbackMessage(chatID string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Clear(chatID)
-}
-
+// DismissToolFeedbackMessage overrides the promoted ToolFeedbackTracker method
+// to use the feishu-specific deleteMessageFn which supports test injection.
 func (c *FeishuChannel) DismissToolFeedbackMessage(ctx context.Context, chatID string) {
-	msgID, ok := c.currentToolFeedbackMessage(chatID)
+	msgID, ok := c.CurrentToolFeedbackMessage(chatID)
 	if !ok {
 		return
 	}
@@ -376,7 +350,7 @@ func (c *FeishuChannel) DismissToolFeedbackMessage(ctx context.Context, chatID s
 }
 
 func (c *FeishuChannel) resetTrackedToolFeedbackAfterEditFailure(ctx context.Context, chatID string) {
-	msgID, ok := c.currentToolFeedbackMessage(chatID)
+	msgID, ok := c.CurrentToolFeedbackMessage(chatID)
 	if !ok {
 		return
 	}
@@ -401,23 +375,18 @@ func (c *FeishuChannel) finalizeTrackedToolFeedbackMessage(
 	content string,
 	editFn func(context.Context, string, string, string) error,
 ) ([]string, bool) {
-	msgID, baseContent, ok := c.takeToolFeedbackMessage(chatID)
-	if !ok || editFn == nil {
-		return nil, false
+	ids, ok := c.FinalizeTracked(ctx, chatID, content, editFn)
+	if ok {
+		logger.InfoCF("feishu", "Finalized tracked tool feedback into reply", map[string]any{
+			"chat_id":    chatID,
+			"message_id": ids[0],
+		})
 	}
-	if err := editFn(ctx, chatID, msgID, content); err != nil {
-		c.RecordToolFeedbackMessage(chatID, msgID, baseContent)
-		return nil, false
-	}
-	logger.InfoCF("feishu", "Finalized tracked tool feedback into reply", map[string]any{
-		"chat_id":    chatID,
-		"message_id": msgID,
-	})
-	return []string{msgID}, true
+	return ids, ok
 }
 
 func (c *FeishuChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, bool) {
-	if outboundMessageIsToolFeedback(msg) {
+	if bus.OutboundMessageIsToolFeedback(msg) {
 		return nil, false
 	}
 	return c.finalizeTrackedToolFeedbackMessage(ctx, msg.ChatID, msg.Content, c.EditMessage)

@@ -7,6 +7,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	agenttools "github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type allowlistTestTool struct {
@@ -24,8 +25,8 @@ func (t *allowlistTestTool) Parameters() map[string]any {
 func (t *allowlistTestTool) Execute(
 	_ context.Context,
 	_ map[string]any,
-) *agenttools.ToolResult {
-	return agenttools.NewToolResult("ok")
+) *toolshared.ToolResult {
+	return toolshared.NewToolResult("ok")
 }
 
 func TestCronTurnExcludesCronTool(t *testing.T) {

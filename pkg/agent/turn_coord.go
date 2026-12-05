@@ -41,11 +41,9 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 
 	turnStatus := TurnEndStatusCompleted
 	defer func() {
-		// A SubTurn never ends before its async children, whatever the exit path
-		// (iteration cap, loop guard, hook abort, ...). The direct-answer path has
-		// already fed their results to the model; here nobody can read them any
-		// more, so they are dropped.
-		if ts.parentTurnState != nil {
+		// A SubTurn (and a CLI root turn) never ends before its async children,
+		// whatever the exit path (iteration cap, loop guard, hook abort, ...).
+		if ts.parentTurnState != nil || ts.joinSubTurns {
 			if dropped := ts.joinChildren(turnCtx, func(s string) string { return s }); len(dropped) > 0 {
 				logger.WarnCF("agent", "SubTurn ended with unread child results", map[string]any{
 					"agent_id": ts.agentID,
@@ -394,6 +392,14 @@ func (al *AgentLoop) abortTurn(ts *turnState) (turnResult, error) {
 	return turnResult{status: TurnEndStatusAborted}, nil
 }
 
+// selectCandidates returns the model candidates and resolved model name to use
+// for a conversation turn. When model routing is configured and the incoming
+// message scores below the complexity threshold, it returns the light model
+// candidates instead of the primary ones.
+//
+// The returned (candidates, model) pair is used for all LLM calls within one
+// turn — tool follow-up iterations use the same tier as the initial call so
+// that a multi-step tool chain doesn't switch models mid-way.
 func (al *AgentLoop) selectCandidates(
 	agent *AgentInstance,
 	userMsg string,
@@ -425,27 +431,28 @@ func (al *AgentLoop) selectCandidates(
 	return agent.LightCandidates, resolvedCandidateModel(agent.LightCandidates, agent.Router.LightModel()), true
 }
 
+// resolveContextManager selects the ContextManager implementation based on config.
 func (al *AgentLoop) resolveContextManager() ContextManager {
 	name := al.cfg.Agents.Defaults.ContextManager
-	if name == "" || name == "legacy" {
+	switch name {
+	case "seahorse":
+		cm, err := newSeahorseContextManager(al)
+		if err != nil {
+			logger.WarnCF("agent", "Failed to create context manager, falling back to legacy", map[string]any{
+				"name":  name,
+				"error": err.Error(),
+			})
+			return &legacyContextManager{al: al}
+		}
+		return cm
+	default:
+		if name != "" && name != "legacy" {
+			logger.WarnCF("agent", "Unknown context manager, falling back to legacy", map[string]any{
+				"name": name,
+			})
+		}
 		return &legacyContextManager{al: al}
 	}
-	factory, ok := lookupContextManager(name)
-	if !ok {
-		logger.WarnCF("agent", "Unknown context manager, falling back to legacy", map[string]any{
-			"name": name,
-		})
-		return &legacyContextManager{al: al}
-	}
-	cm, err := factory(al.cfg.Agents.Defaults.ContextManagerConfig, al)
-	if err != nil {
-		logger.WarnCF("agent", "Failed to create context manager, falling back to legacy", map[string]any{
-			"name":  name,
-			"error": err.Error(),
-		})
-		return &legacyContextManager{al: al}
-	}
-	return cm
 }
 
 // steeringIterationHardCap bounds how far steering/graceful interrupts can

@@ -16,12 +16,11 @@ type busClosePayload struct {
 }
 
 type busMessageDroppedPayload struct {
-	Stream       string `json:"stream"`
-	Reason       string `json:"reason"`
-	WaitMS       int64  `json:"wait_ms"`
-	QueueDepth   int    `json:"queue_depth"`
-	QueueCap     int    `json:"queue_capacity"`
-	DroppedTotal uint64 `json:"dropped_total"`
+	Stream     string `json:"stream"`
+	Reason     string `json:"reason"`
+	WaitMS     int64  `json:"wait_ms"`
+	QueueDepth int    `json:"queue_depth"`
+	QueueCap   int    `json:"queue_capacity"`
 }
 
 func (mb *MessageBus) publishFailure(stream string, scope runtimeevents.Scope, err error) {
@@ -55,7 +54,6 @@ func (mb *MessageBus) publishDrop(
 	reason string,
 	wait time.Duration,
 	queueDepth, queueCap int,
-	droppedTotal uint64,
 ) {
 	if mb == nil {
 		return
@@ -71,12 +69,11 @@ func (mb *MessageBus) publishDrop(
 		Scope:    scope,
 		Severity: runtimeevents.SeverityWarn,
 		Payload: busMessageDroppedPayload{
-			Stream:       stream,
-			Reason:       reason,
-			WaitMS:       wait.Milliseconds(),
-			QueueDepth:   queueDepth,
-			QueueCap:     queueCap,
-			DroppedTotal: droppedTotal,
+			Stream:     stream,
+			Reason:     reason,
+			WaitMS:     wait.Milliseconds(),
+			QueueDepth: queueDepth,
+			QueueCap:   queueCap,
 		},
 		Attrs: map[string]any{
 			"stream":         stream,
@@ -84,7 +81,6 @@ func (mb *MessageBus) publishDrop(
 			"wait_ms":        wait.Milliseconds(),
 			"queue_depth":    queueDepth,
 			"queue_capacity": queueCap,
-			"dropped_total":  droppedTotal,
 		},
 	})
 }

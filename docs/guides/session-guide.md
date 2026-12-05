@@ -136,8 +136,17 @@ You usually do not need a special workaround for Telegram forums.
 
 ### Summaries happen per session
 
-`summarize_token_percent` applies inside each session independently: summarization starts once the prompt (system prompt, summary, history and tool definitions) reaches that percentage of the usable context window (`context_window - max_tokens`). The number of messages does not matter. The check runs right before every LLM call, including in the middle of a long tool loop, and the turn waits for the summary before continuing from the compacted context.
+`summarize_token_percent` applies inside each session independently: summarization starts once the prompt (system prompt, summary, history and tool definitions) reaches that percentage of the serving model's usable context window (`exec.contextWindow - exec.maxTokens`). The number of messages does not matter. The check runs right before every LLM call, including in the middle of a long tool loop, and the turn waits for the summary before continuing from the compacted context. The separate pre-turn proactive budget check still uses the agent's configured window because it runs before routing selects the model.
 If you create smaller sessions, each one stays further from the threshold. `summarize_message_threshold` is deprecated and ignored.
+
+The legacy context manager also protects a head and a tail instead of keeping only the last four messages:
+
+- `protect_first_n` (default `1`) keeps the first conversation messages verbatim; the opening user instruction is never summarized. `0` disables head protection.
+- `protect_last_n` (default `4`) is the minimum number of trailing messages kept verbatim. The token budget can keep more. `0` disables the count floor.
+- `min_tail_user_messages` (default `1`) guarantees at least that many real `user` messages in the tail. `0` disables the guarantee.
+- `tail_token_budget` (default auto) walks the tail backwards by estimated tokens. Auto is 10% of the serving model's usable window (`exec.contextWindow - exec.maxTokens`), clamped to 2,000-32,000 and to half the window; the post-turn compaction resolves it against the agent's window. Set an explicit token count to override it, or `0` to disable the token budget and keep only the message/user-message floors.
+
+These values live under `agents.defaults` and can also be set with the matching `PICOCLAW_AGENTS_DEFAULTS_*` environment variables. A larger head/tail keeps more context verbatim and leaves less to summarize; a too-large tail can prevent compaction on short sessions. The cut is always aligned to a Turn boundary, so when the only safe boundary is later than the target the kept tail can be shorter than `protect_last_n`. If the protected tail itself is over budget, old tool outputs inside it are archived under `<workspace>/.artifacts/evicted/` and replaced by a stub pointing at the file, so a single huge tool result does not force the whole conversation to be dropped. `read_file` and `search_files` are the exception: they are replaced by a stub that names the file or search to re-run, because archiving their line-numbered view would persist a numbered copy. This is best effort: only tool results large enough to prune are candidates, and a tail made of user/assistant messages can stay above the budget.
 
 ### Compact a session on demand
 

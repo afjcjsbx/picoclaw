@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -92,13 +93,6 @@ func outboundMessageIsThought(msg bus.OutboundMessage) bool {
 	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindThought)
 }
 
-func outboundMessageIsToolFeedback(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_feedback")
-}
-
 func outboundMessageIsToolCalls(msg bus.OutboundMessage) bool {
 	if len(msg.Context.Raw) == 0 {
 		return false
@@ -106,10 +100,78 @@ func outboundMessageIsToolCalls(msg bus.OutboundMessage) bool {
 	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindToolCalls)
 }
 
+func outboundMessageIsToolResult(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindToolResult)
+}
+
+func outboundMessageIsApproval(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindApproval)
+}
+
+func outboundMessageIsModelFailover(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(
+		strings.TrimSpace(msg.Context.Raw["message_kind"]),
+		MessageKindModelFailover,
+	)
+}
+
+func picoModelFailoverPayload(msg bus.OutboundMessage) (map[string]any, bool) {
+	raw := ""
+	if len(msg.Context.Raw) > 0 {
+		raw = strings.TrimSpace(msg.Context.Raw[PayloadKeyModelFailover])
+	}
+	if raw == "" {
+		return nil, false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return nil, false
+	}
+	return payload, true
+}
+
+func picoApprovalPayload(msg bus.OutboundMessage) map[string]any {
+	raw := msg.Context.Raw
+	if len(raw) == 0 {
+		return nil
+	}
+
+	approval := make(map[string]any, 4)
+	if token := strings.TrimSpace(raw["approval_token"]); token != "" {
+		approval[ApprovalKeyToken] = token
+	}
+	if command := raw["approval_command"]; command != "" {
+		approval[ApprovalKeyCommand] = command
+	}
+	if reason := raw["approval_reason"]; reason != "" {
+		approval[ApprovalKeyReason] = reason
+	}
+	if expires := strings.TrimSpace(raw["approval_expires_at"]); expires != "" {
+		if expiresAt, err := strconv.ParseInt(expires, 10, 64); err == nil {
+			approval[ApprovalKeyExpiresAt] = expiresAt
+		}
+	}
+	if len(approval) == 0 {
+		return nil
+	}
+	return approval
+}
+
 func outboundMessageFinalizesTrackedToolFeedback(msg bus.OutboundMessage) bool {
-	return !outboundMessageIsToolFeedback(msg) &&
+	return !bus.OutboundMessageIsToolFeedback(msg) &&
 		!outboundMessageIsThought(msg) &&
-		!outboundMessageIsToolCalls(msg)
+		!outboundMessageIsToolCalls(msg) &&
+		!outboundMessageIsApproval(msg) &&
+		!outboundMessageIsModelFailover(msg)
 }
 
 // outboundMessageIsFinal reports whether the agent marked this message as the
@@ -145,6 +207,7 @@ func (pc *picoConn) close() {
 // It serves as the reference implementation for all optional capability interfaces.
 type PicoChannel struct {
 	*channels.BaseChannel
+	channels.ToolFeedbackTracker
 	bc                 *config.Channel
 	config             *config.PicoSettings
 	workspace          string
@@ -154,8 +217,11 @@ type PicoChannel struct {
 	connsMu            sync.RWMutex
 	ctx                context.Context
 	cancel             context.CancelFunc
-	progress           *channels.ToolFeedbackAnimator
 	deleteMessageFn    func(context.Context, string, string) error
+	// typingStartedAt tracks active turns per session so a refreshed Web UI can
+	// restore the "Working for…" indicator instead of losing it.
+	typingMu        sync.Mutex
+	typingStartedAt map[string]int64
 	// broadcastFn lets tests intercept outbound broadcasts. nil → broadcastToSession.
 	broadcastFn func(chatID string, msg PicoMessage) error
 }
@@ -197,9 +263,13 @@ func NewPicoChannel(
 		},
 		connections:        make(map[string]*picoConn),
 		sessionConnections: make(map[string]map[string]*picoConn),
+		typingStartedAt:    make(map[string]int64),
 	}
-	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
 	ch.deleteMessageFn = ch.DeleteMessage
+	ch.ToolFeedbackTracker = channels.NewToolFeedbackTracker(
+		channels.NewToolFeedbackAnimator(ch.EditMessage),
+		nil, // dismiss path is handled by the per-channel DismissToolFeedbackMessage override
+	)
 	return ch, nil
 }
 
@@ -315,11 +385,15 @@ func (c *PicoChannel) Stop(ctx context.Context) error {
 		pc.close()
 	}
 
+	c.typingMu.Lock()
+	clear(c.typingStartedAt)
+	c.typingMu.Unlock()
+
 	if c.cancel != nil {
 		c.cancel()
 	}
-	if c.progress != nil {
-		c.progress.StopAll()
+	if c.Progress != nil {
+		c.Progress.StopAll()
 	}
 
 	logger.InfoC("pico", "Pico Protocol channel stopped")
@@ -351,10 +425,13 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		return nil, channels.ErrNotRunning
 	}
 	isThought := outboundMessageIsThought(msg)
-	isToolFeedback := outboundMessageIsToolFeedback(msg)
+	isToolFeedback := bus.OutboundMessageIsToolFeedback(msg)
 	isToolCalls := outboundMessageIsToolCalls(msg)
+	isToolResult := outboundMessageIsToolResult(msg)
+	isApproval := outboundMessageIsApproval(msg)
+	isModelFailover := outboundMessageIsModelFailover(msg)
 	if isToolFeedback {
-		if msgID, handled, err := c.progress.Update(ctx, msg.ChatID, msg.Content); handled {
+		if msgID, handled, err := c.Progress.Update(ctx, msg.ChatID, msg.Content); handled {
 			if err != nil {
 				return nil, err
 			}
@@ -382,8 +459,14 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		payload[PayloadKeyModelName] = modelName
 	}
 	switch {
+	case isApproval:
+		payload[PayloadKeyKind] = MessageKindApproval
+		if approval := picoApprovalPayload(msg); approval != nil {
+			payload[PayloadKeyApproval] = approval
+		}
+
 	case isToolFeedback:
-		payload[PayloadKeyKind] = "tool_feedback"
+		payload[PayloadKeyKind] = MessageKindToolFeedback
 
 	case isThought:
 		payload[PayloadKeyKind] = MessageKindThought
@@ -397,6 +480,18 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		payload[PayloadKeyKind] = MessageKindToolCalls
 		if toolCalls, ok := picoToolCallsPayload(msg); ok {
 			payload[PayloadKeyToolCalls] = toolCalls
+		}
+
+	case isToolResult:
+		payload[PayloadKeyKind] = MessageKindToolResult
+		if toolCallID := strings.TrimSpace(msg.Context.Raw[PayloadKeyToolCallID]); toolCallID != "" {
+			payload[PayloadKeyToolCallID] = toolCallID
+		}
+
+	case isModelFailover:
+		payload[PayloadKeyKind] = MessageKindModelFailover
+		if failover, ok := picoModelFailoverPayload(msg); ok {
+			payload[PayloadKeyModelFailover] = failover
 		}
 	}
 	if outboundMessageIsFinal(msg) {
@@ -440,35 +535,13 @@ func (c *PicoChannel) DeleteMessage(ctx context.Context, chatID string, messageI
 }
 
 func (c *PicoChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
-	if c.progress == nil {
-		return "", false
-	}
-	return c.progress.Current(chatID)
+	return c.CurrentToolFeedbackMessage(chatID)
 }
 
-func (c *PicoChannel) takeToolFeedbackMessage(chatID string) (string, string, bool) {
-	if c.progress == nil {
-		return "", "", false
-	}
-	return c.progress.Take(chatID)
-}
-
-func (c *PicoChannel) RecordToolFeedbackMessage(chatID, messageID, content string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Record(chatID, messageID, content)
-}
-
-func (c *PicoChannel) ClearToolFeedbackMessage(chatID string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Clear(chatID)
-}
-
+// DismissToolFeedbackMessage overrides the promoted ToolFeedbackTracker method
+// to use the pico-specific deleteMessageFn which supports test injection.
 func (c *PicoChannel) DismissToolFeedbackMessage(ctx context.Context, chatID string) {
-	msgID, ok := c.currentToolFeedbackMessage(chatID)
+	msgID, ok := c.CurrentToolFeedbackMessage(chatID)
 	if !ok {
 		return
 	}
@@ -495,7 +568,7 @@ func (c *PicoChannel) finalizeTrackedToolFeedbackMessage(
 	payload map[string]any,
 	contextUsage *bus.ContextUsage,
 ) ([]string, bool) {
-	msgID, baseContent, ok := c.takeToolFeedbackMessage(chatID)
+	msgID, baseContent, ok := c.TakeToolFeedbackMessage(chatID)
 	if !ok || editFn == nil {
 		return nil, false
 	}
@@ -544,14 +617,115 @@ func (c *PicoChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.O
 // The returned stop function is always registered and emits the matching
 // activity event when the turn ends.
 func (c *PicoChannel) StartTyping(ctx context.Context, chatID string) (func(), error) {
-	startMsg := newMessage(TypeTypingStart, nil)
+	sessionID := picoSessionID(chatID)
+	startedAt := time.Now().UnixMilli()
+	c.recordTypingStart(sessionID, startedAt)
+
+	startMsg := newMessage(TypeTypingStart, map[string]any{
+		PayloadKeyStartedAt: startedAt,
+	})
 	// No session client is not an error: the all-sessions observer still needs
 	// the start event.
 	_ = c.broadcastToSession(chatID, startMsg)
 	return func() {
+		c.clearTypingStart(sessionID, startedAt)
 		stopMsg := newMessage(TypeTypingStop, nil)
 		c.broadcastToSession(chatID, stopMsg)
 	}, nil
+}
+
+// picoSessionID extracts the Pico session ID from a channel chat ID.
+func picoSessionID(chatID string) string {
+	return strings.TrimPrefix(chatID, "pico:")
+}
+
+func (c *PicoChannel) recordTypingStart(sessionID string, startedAt int64) {
+	if sessionID == "" || sessionID == allSessionsSessionID {
+		return
+	}
+	c.typingMu.Lock()
+	if c.typingStartedAt == nil {
+		c.typingStartedAt = make(map[string]int64)
+	}
+	c.typingStartedAt[sessionID] = startedAt
+	c.typingMu.Unlock()
+}
+
+func (c *PicoChannel) clearTypingStart(sessionID string, startedAt int64) {
+	if sessionID == "" || sessionID == allSessionsSessionID {
+		return
+	}
+	c.typingMu.Lock()
+	if c.typingStartedAt[sessionID] == startedAt {
+		delete(c.typingStartedAt, sessionID)
+	}
+	c.typingMu.Unlock()
+}
+
+func (c *PicoChannel) typingSnapshot() map[string]int64 {
+	c.typingMu.Lock()
+	defer c.typingMu.Unlock()
+	if len(c.typingStartedAt) == 0 {
+		return nil
+	}
+	snapshot := make(map[string]int64, len(c.typingStartedAt))
+	for sessionID, startedAt := range c.typingStartedAt {
+		snapshot[sessionID] = startedAt
+	}
+	return snapshot
+}
+
+// sendTypingSnapshot replays active turn state to a newly connected client so
+// the Web UI keeps showing "Working for…" after a page refresh.
+func (c *PicoChannel) sendTypingSnapshot(pc *picoConn) {
+	if pc == nil {
+		return
+	}
+	if pc.sessionID == allSessionsSessionID {
+		for sessionID, startedAt := range c.typingSnapshot() {
+			activity := newMessage(TypeSessionActivity, map[string]any{
+				PayloadKeyEvent:     TypeTypingStart,
+				PayloadKeyStartedAt: startedAt,
+			})
+			activity.SessionID = sessionID
+			_ = pc.writeJSON(activity)
+		}
+		return
+	}
+	if pc.sessionID == "" {
+		return
+	}
+	if startedAt, ok := c.typingSnapshot()[pc.sessionID]; ok {
+		snapshot := newMessage(TypeTypingStart, map[string]any{
+			PayloadKeyStartedAt: startedAt,
+		})
+		snapshot.SessionID = pc.sessionID
+		_ = pc.writeJSON(snapshot)
+	}
+}
+
+// SetCompactionState implements channels.CompactionStateCapable. It broadcasts
+// an ephemeral session-scoped state update so the Web UI can render a
+// "Compacting..." divider while context summarization is running and a
+// "Context compacted" marker once it finishes.
+func (c *PicoChannel) SetCompactionState(ctx context.Context, chatID string, state channels.CompactionState) error {
+	msg := newMessage(TypeSessionCompaction, map[string]any{
+		PayloadKeyCompactionPhase: string(state),
+	})
+	msg.ID = uuid.New().String()
+	return c.broadcast(chatID, msg)
+}
+
+// SetContextUsage implements channels.ContextUsageCapable. It broadcasts an
+// ephemeral session-scoped snapshot so the Web UI context ring can grow with
+// the turn instead of waiting for the final message.
+func (c *PicoChannel) SetContextUsage(_ context.Context, chatID string, usage *bus.ContextUsage) error {
+	if usage == nil {
+		return nil
+	}
+	payload := make(map[string]any, 1)
+	setContextUsagePayload(payload, usage)
+	return c.broadcast(chatID, newMessage(TypeContextUsage, payload))
 }
 
 // SendPlaceholder implements channels.PlaceholderCapable.
@@ -1042,11 +1216,28 @@ func (c *PicoChannel) broadcastSessionActivity(sessionID string, msg PicoMessage
 		return
 	}
 
+	// Context-window snapshots are UI state, not turn lifecycle signals.
+	if msg.Type == TypeContextUsage {
+		return
+	}
+
+	// Tool cards are content updates, not turn lifecycle signals. Plugin hooks
+	// can publish them after the final response, so forwarding them as generic
+	// message activity would incorrectly mark a completed session as running.
+	kind, _ := msg.Payload[PayloadKeyKind].(string)
+	if strings.EqualFold(strings.TrimSpace(kind), MessageKindToolCalls) ||
+		strings.EqualFold(strings.TrimSpace(kind), MessageKindToolResult) {
+		return
+	}
+
 	payload := map[string]any{
 		PayloadKeyEvent: msg.Type,
 	}
 	if final, _ := msg.Payload[PayloadKeyFinal].(bool); final {
 		payload[PayloadKeyFinal] = true
+	}
+	if startedAt, ok := msg.Payload[PayloadKeyStartedAt]; ok {
+		payload[PayloadKeyStartedAt] = startedAt
 	}
 	activity := newMessage(TypeSessionActivity, payload)
 	activity.SessionID = sessionID
@@ -1155,6 +1346,8 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		"conn_id":    pc.id,
 		"session_id": sessionID,
 	})
+
+	c.sendTypingSnapshot(pc)
 
 	go c.readLoop(pc)
 }
@@ -1940,6 +2133,21 @@ func setTokenUsagePayload(payload map[string]any, usage *bus.TokenUsage) {
 	}
 	if usage.ContextTokens > 0 {
 		block["context_tokens"] = usage.ContextTokens
+	}
+	if usage.DurationMS > 0 {
+		block["duration_ms"] = usage.DurationMS
+	}
+	if usage.ElapsedMS > 0 {
+		block["elapsed_ms"] = usage.ElapsedMS
+	}
+	if usage.ToolDurationMS > 0 {
+		block["tool_duration_ms"] = usage.ToolDurationMS
+	}
+	if usage.ToolCalls > 0 {
+		block["tool_calls"] = usage.ToolCalls
+	}
+	if usage.AverageTTFTMS > 0 {
+		block["average_ttft_ms"] = usage.AverageTTFTMS
 	}
 	payload[PayloadKeyUsage] = block
 }
