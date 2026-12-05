@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -71,6 +73,62 @@ func TestNewOpenAICompatibleLLM_RejectsInvalidHeaders(t *testing.T) {
 		HeaderErr: "bad headers",
 	}); err == nil {
 		t.Fatal("expected header parse error")
+	}
+}
+
+func TestOpenAICompatibleLLM_ReadsAPIKeyFile(t *testing.T) {
+	pluginData := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pluginData, "llm.key"), []byte("file-secret\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	t.Setenv("PLUGIN_DATA", pluginData)
+
+	var authorization string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer server.Close()
+
+	client, err := evolution.NewOpenAICompatibleLLM(evolution.LLMConfig{
+		BaseURL:    server.URL,
+		Model:      "model-x",
+		APIKeyFile: "llm.key",
+	})
+	if err != nil {
+		t.Fatalf("NewOpenAICompatibleLLM: %v", err)
+	}
+	if _, err := client.Chat(context.Background(), []evolution.Message{{Role: "user", Content: "hi"}}, "", 0); err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if authorization != "Bearer file-secret" {
+		t.Fatalf("authorization = %q", authorization)
+	}
+}
+
+func TestOpenAICompatibleLLM_RejectsUnsafeAPIKeyFile(t *testing.T) {
+	pluginData := t.TempDir()
+	t.Setenv("PLUGIN_DATA", pluginData)
+	outside := filepath.Join(t.TempDir(), "outside.key")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	for _, config := range []evolution.LLMConfig{
+		{BaseURL: "https://example.com", Model: "x", APIKeyFile: outside},
+		{BaseURL: "https://example.com", Model: "x", APIKeyFile: "missing.key"},
+	} {
+		if _, err := evolution.NewOpenAICompatibleLLM(config); err == nil {
+			t.Fatalf("expected API key file error for %+v", config)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(pluginData, "world.key"), []byte("secret"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := evolution.NewOpenAICompatibleLLM(evolution.LLMConfig{
+		BaseURL: "https://example.com", Model: "x", APIKeyFile: "world.key",
+	}); err == nil {
+		t.Fatal("expected group/world-readable API key file to be rejected")
 	}
 }
 

@@ -85,7 +85,9 @@ booleans in `config.json`. Unknown keys are ignored.
 | `cold_path_trigger` | `after_turn` | `after_turn`, `scheduled`, or `manual`. |
 | `cold_path_times` | empty | Comma-separated `HH:MM` times for `scheduled`. |
 | `llm_base_url` | empty | OpenAI-compatible base URL, for example `https://api.openai.com/v1`. |
-| `llm_api_key` | empty | Bearer token. Leave empty for local servers that do not check it. |
+| `llm_api_key` | empty | Bearer token. Prefer `llm_api_key_file` so the secret stays out of `config.json`. |
+| `llm_api_key_file` | empty | File inside `PLUGIN_DATA` containing the bearer token. Must be `0600`; relative paths are resolved from `PLUGIN_DATA`. |
+| `llm_headers` | empty | Extra headers as a JSON object or `key:value,key2=value2`. Useful for providers such as OpenCode Go. |
 | `llm_model` | empty | Model used for clustering and drafts. |
 | `llm_timeout_seconds` | `45` | HTTP timeout for cold-path LLM requests. |
 
@@ -134,6 +136,9 @@ PLUGIN_DATA=~/.picoclaw/plugin-data/evolution \
 
 - The plugin runs out of process and receives only hook events, not the agent's
   provider credentials.
+- Put the optional LLM bearer token in `llm_api_key_file` under `PLUGIN_DATA`
+  (for example `${PLUGIN_DATA}/llm.key`, mode `0600`) instead of inline
+  `llm_api_key`; inline values remain supported for compatibility.
 - State is outside the workspace, which removes it from the agent's writable
   prompt-injection surface.
 - Drafts are still untrusted text. Keep `apply` off unless you review the

@@ -64,9 +64,9 @@ Moving evolution out of the binary is a breaking change for embedders:
   `plugins.entries.evolution.enabled` and `allow_hooks: true` to opt in.
 - The old runtime's `cold_path_trigger`, `cold_path_times`, and manual
   `--cold-path` workflow are preserved inside the plugin configuration and CLI.
-- `state_dir` and `llm_api_key_file` are not supported. State always lives under
-  `PLUGIN_DATA`, and the optional LLM key is supplied inline through
-  `llm_api_key`.
+- `state_dir` is not supported. State always lives under `PLUGIN_DATA`. The
+  optional LLM key can be supplied inline through `llm_api_key`, or preferably
+  through `llm_api_key_file` inside `PLUGIN_DATA` with mode `0600`.
 - On first use for a workspace, the plugin copies the default
   `<workspace>/state/evolution` directory into `PLUGIN_DATA/state/<hash>` when
   the new location is empty. A custom old `state_dir` must be copied manually.

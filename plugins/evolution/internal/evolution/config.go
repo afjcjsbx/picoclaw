@@ -270,12 +270,13 @@ func ParseColdPathTimes(values []string) ([]ColdPathTime, error) {
 // clustering, success judging, and draft generation. When it is incomplete the
 // runtime falls back to the heuristic implementations.
 type LLMConfig struct {
-	BaseURL   string
-	APIKey    string
-	Model     string
-	Timeout   int // seconds; zero uses the client default
-	Headers   map[string]string
-	HeaderErr string
+	BaseURL    string
+	APIKey     string
+	APIKeyFile string
+	Model      string
+	Timeout    int // seconds; zero uses the client default
+	Headers    map[string]string
+	HeaderErr  string
 }
 
 func ParseLLMConfig(values map[string]string) LLMConfig {
@@ -285,6 +286,7 @@ func ParseLLMConfig(values map[string]string) LLMConfig {
 	}
 	cfg.BaseURL = strings.TrimSpace(values["llm_base_url"])
 	cfg.APIKey = strings.TrimSpace(values["llm_api_key"])
+	cfg.APIKeyFile = strings.TrimSpace(values["llm_api_key_file"])
 	cfg.Model = strings.TrimSpace(values["llm_model"])
 	if raw, ok := values["llm_timeout_seconds"]; ok {
 		if parsed, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && parsed > 0 {

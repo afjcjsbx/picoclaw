@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -44,7 +47,10 @@ func NewOpenAICompatibleLLM(cfg LLMConfig) (*OpenAICompatibleLLM, error) {
 	if model == "" {
 		return nil, fmt.Errorf("llm_model is required")
 	}
-	apiKey := strings.TrimSpace(cfg.APIKey)
+	apiKey, err := resolveLLMAPIKey(cfg)
+	if err != nil {
+		return nil, err
+	}
 	if len(apiKey) > 8<<10 || (apiKey != "" && !httpguts.ValidHeaderFieldValue("Bearer "+apiKey)) {
 		return nil, fmt.Errorf("llm_api_key contains invalid header characters")
 	}
@@ -91,6 +97,62 @@ func NewOpenAICompatibleLLM(cfg LLMConfig) (*OpenAICompatibleLLM, error) {
 			},
 		},
 	}, nil
+}
+
+func resolveLLMAPIKey(cfg LLMConfig) (string, error) {
+	if key := strings.TrimSpace(cfg.APIKey); key != "" {
+		return key, nil
+	}
+	if strings.TrimSpace(cfg.APIKeyFile) == "" {
+		return "", nil
+	}
+	data, err := readPluginDataSecret(cfg.APIKeyFile)
+	if err != nil {
+		return "", err
+	}
+	key := strings.TrimSpace(string(data))
+	if key == "" {
+		return "", fmt.Errorf("llm_api_key_file is empty")
+	}
+	return key, nil
+}
+
+func readPluginDataSecret(name string) ([]byte, error) {
+	base := strings.TrimSpace(os.Getenv("PLUGIN_DATA"))
+	if base == "" {
+		return nil, fmt.Errorf("llm_api_key_file requires PLUGIN_DATA")
+	}
+	base, err := filepath.Abs(base)
+	if err != nil {
+		return nil, err
+	}
+	base, err = filepath.EvalSymlinks(base)
+	if err != nil {
+		return nil, fmt.Errorf("resolve PLUGIN_DATA: %w", err)
+	}
+	path := strings.ReplaceAll(strings.TrimSpace(name), "${PLUGIN_DATA}", base)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(base, path)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve llm_api_key_file: %w", err)
+	}
+	rel, err := filepath.Rel(base, resolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("llm_api_key_file must stay inside PLUGIN_DATA")
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("llm_api_key_file must not be group/world readable")
+	}
+	if info.Size() > 64<<10 {
+		return nil, fmt.Errorf("llm_api_key_file is too large")
+	}
+	return os.ReadFile(resolved)
 }
 
 func hasHeader(headers map[string]string, name string) bool {
