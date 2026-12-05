@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -250,6 +251,59 @@ func TestBoundedEventFields(t *testing.T) {
 	}
 	if got := boundedNames(many); len(got) != maxSkillNames {
 		t.Fatalf("boundedNames kept %d entries, want %d", len(got), maxSkillNames)
+	}
+}
+
+func TestReadBoundedLineDiscardsOversizedMessage(t *testing.T) {
+	reader := bufio.NewReaderSize(strings.NewReader("123456789\nshort\n"), 4)
+	line, tooLarge, err := readBoundedLine(reader, 7)
+	if err != nil {
+		t.Fatalf("first read: %v", err)
+	}
+	if !tooLarge || len(line) != 0 {
+		t.Fatalf("first line = %q, tooLarge = %v", line, tooLarge)
+	}
+	line, tooLarge, err = readBoundedLine(reader, 7)
+	if err != nil {
+		t.Fatalf("second read: %v", err)
+	}
+	if tooLarge || string(line) != "short\n" {
+		t.Fatalf("second line = %q, tooLarge = %v", line, tooLarge)
+	}
+}
+
+func TestServer_ContinuesAfterOversizedMessage(t *testing.T) {
+	dataDir := t.TempDir()
+	srv := New(Options{DataDir: dataDir, Config: evolution.DefaultConfig()})
+	inR, inW := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(inR, io.Discard) }()
+
+	writeLine(t, inW, `{"jsonrpc":"2.0","id":1,"method":"hook.hello","params":{"config":{"enabled":"true","mode":"observe"}}}`)
+	writeLine(t, inW, strings.Repeat("x", maxMessageBytes+1))
+	writeLine(
+		t,
+		inW,
+		`{"jsonrpc":"2.0","method":"hook.runtime_event","params":`+completedTurnEvent(
+			"after-oversize",
+			"/tmp/workspace-a",
+			"hello",
+			"world",
+		)+`}`,
+	)
+	_ = inW.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("server did not stop")
+	}
+
+	recordPath := waitForFile(t, dataDir, "task-records.jsonl")
+	if body := string(mustReadFile(t, recordPath)); !strings.Contains(body, "after-oversize") {
+		t.Fatalf("valid event after oversized line was not recorded: %s", body)
 	}
 }
 

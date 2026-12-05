@@ -234,14 +234,53 @@ func (s *Server) Run(in io.Reader, out io.Writer) error {
 	s.writeMu.Unlock()
 	s.startWorker()
 
-	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 64*1024), maxMessageBytes)
-	for scanner.Scan() {
-		s.handleLine(scanner.Bytes())
+	reader := bufio.NewReaderSize(in, 64*1024)
+	for {
+		line, tooLarge, err := readBoundedLine(reader, maxMessageBytes)
+		if tooLarge {
+			logger.WarnCF("evolution", "Dropped oversized hook message", map[string]any{
+				"max_bytes": maxMessageBytes,
+			})
+		} else if len(line) > 0 {
+			s.handleLine(line)
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			s.Close()
+			return err
+		}
 	}
-	err := scanner.Err()
 	s.Close()
-	return err
+	return nil
+}
+
+// readBoundedLine reads one newline-delimited message without ever growing the
+// buffer past max. Oversized messages are discarded and reported to the caller
+// instead of terminating the hook process.
+func readBoundedLine(reader *bufio.Reader, max int) ([]byte, bool, error) {
+	var buf []byte
+	tooLarge := false
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		if !tooLarge {
+			if len(buf)+len(fragment) > max {
+				tooLarge = true
+				buf = nil
+			} else {
+				buf = append(buf, fragment...)
+			}
+		}
+		switch err {
+		case nil:
+			return buf, tooLarge, nil
+		case bufio.ErrBufferFull:
+			continue
+		default:
+			return buf, tooLarge, err
+		}
+	}
 }
 
 // RunColdPathOnce performs a single cold-path pass. It is used by the
