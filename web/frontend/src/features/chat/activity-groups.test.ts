@@ -67,6 +67,66 @@ describe("buildChatRenderItems", () => {
     ])
   })
 
+  it("keeps an approval reply and its notice inside the running turn activity", () => {
+    const items = buildChatRenderItems([
+      message("thought-1", "thought"),
+      message("tool-1", "tool_calls"),
+      message("approval-1", "approval"),
+      {
+        message: {
+          id: "reply-1",
+          role: "user",
+          content: "approve 0123456789abcdef0123456789abcdef",
+          timestamp: 0,
+          control: "approval_reply",
+        },
+        offset: 0,
+      },
+      message("notice-1", "approval_notice"),
+      message("tool-2", "tool_calls"),
+      message("thought-2", "thought"),
+    ])
+
+    expect(items).toHaveLength(1)
+    expect(items[0].type).toBe("activity")
+    expect(ids(items[0])).toEqual([
+      "thought-1",
+      "tool-1",
+      "approval-1",
+      "reply-1",
+      "notice-1",
+      "tool-2",
+      "thought-2",
+    ])
+  })
+
+  it("does not start an activity card from an approval notice alone", () => {
+    const items = buildChatRenderItems([message("notice-1", "approval_notice")])
+
+    expect(items).toEqual([
+      {
+        type: "message",
+        item: expect.objectContaining({
+          message: expect.objectContaining({ id: "notice-1" }),
+        }),
+      },
+    ])
+  })
+
+  it("still splits activity across a regular user message", () => {
+    const items = buildChatRenderItems([
+      message("thought-1", "thought"),
+      message("user-1", undefined, "user"),
+      message("thought-2", "thought"),
+    ])
+
+    expect(items.map((item) => item.type)).toEqual([
+      "activity",
+      "message",
+      "activity",
+    ])
+  })
+
   it("still splits activity across a regular assistant reply", () => {
     const items = buildChatRenderItems([
       message("thought-1", "thought"),

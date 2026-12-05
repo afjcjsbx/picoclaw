@@ -37,6 +37,7 @@ export type AssistantMessageKind =
   | "tool_calls"
   | "tool_feedback"
   | "approval"
+  | "approval_notice"
   | "model_failover"
 
 export interface ChatApproval {
@@ -71,6 +72,11 @@ export interface ChatMessage {
   content: string
   timestamp: number | string
   kind?: AssistantMessageKind
+  /**
+   * Marks a control reply emitted by the UI (currently an exec approval
+   * answer). It belongs to the interrupted turn instead of starting a new one.
+   */
+  control?: "approval_reply"
   modelName?: string
   attachments?: ChatAttachment[]
   toolCalls?: ChatToolCall[]

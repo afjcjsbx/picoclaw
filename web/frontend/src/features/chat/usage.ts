@@ -270,7 +270,9 @@ export function lastReplyCacheHitRate(
 export function lastTurnWorkedMs(messages: ChatMessage[]): number | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
-    if (message.role === "user") return undefined
+    if (message.role === "user" && message.control !== "approval_reply") {
+      return undefined
+    }
     const elapsed = message.usage?.elapsed_ms
     if (elapsed !== undefined && elapsed > 0) return elapsed
   }

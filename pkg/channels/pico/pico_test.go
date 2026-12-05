@@ -406,6 +406,53 @@ func TestSend_ApprovalMessageCarriesInteractivePrompt(t *testing.T) {
 	}
 }
 
+func TestSend_ApprovalNoticeKeepsTrackedToolFeedback(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+	ch.RecordToolFeedbackMessage("pico:sess-1", "msg-progress", "🔧 `exec`\nRunning")
+
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: "Approval response received.",
+		Context: bus.InboundContext{
+			Channel: "pico",
+			ChatID:  "pico:sess-1",
+			Raw: map[string]string{
+				"message_kind": MessageKindApprovalNotice,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send(approval notice) error = %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		if msg.Type != TypeMessageCreate {
+			t.Fatalf("approval notice type = %q, want %q", msg.Type, TypeMessageCreate)
+		}
+		if got := msg.Payload[PayloadKeyKind]; got != MessageKindApprovalNotice {
+			t.Fatalf("approval notice kind = %#v, want %q", got, MessageKindApprovalNotice)
+		}
+		if _, ok := msg.Payload[PayloadKeyFinal]; ok {
+			t.Fatal("approval notice must not be marked final")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected approval notice to be delivered")
+	}
+
+	if msgID, ok := ch.CurrentToolFeedbackMessage("pico:sess-1"); !ok || msgID != "msg-progress" {
+		t.Fatalf("tracked tool feedback = (%q, %v), want (msg-progress, true)", msgID, ok)
+	}
+}
+
 func TestSend_ToolCallsMessageIncludesModelName(t *testing.T) {
 	ch := newTestPicoChannel(t)
 

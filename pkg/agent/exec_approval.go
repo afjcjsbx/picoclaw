@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -394,7 +395,14 @@ func (al *AgentLoop) sendExecApprovalReply(ctx context.Context, origin bus.Inbou
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 
-	msg := bus.OutboundMessage{Context: origin, Content: content}
+	outboundCtx := origin
+	outboundCtx.Raw = maps.Clone(origin.Raw)
+	if outboundCtx.Raw == nil {
+		outboundCtx.Raw = make(map[string]string, 1)
+	}
+	outboundCtx.Raw[metadataKeyMessageKind] = messageKindApprovalNotice
+
+	msg := bus.OutboundMessage{Context: outboundCtx, Content: content}
 	if al.channelManager != nil {
 		if err := al.channelManager.SendMessage(sendCtx, msg); err == nil {
 			return

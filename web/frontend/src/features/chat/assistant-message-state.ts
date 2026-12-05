@@ -45,6 +45,9 @@ function parseAssistantMessageKind(
   if (kind === "approval") {
     return "approval"
   }
+  if (kind === "approval_notice") {
+    return "approval_notice"
+  }
   if (kind === "thought") {
     return "thought"
   }
