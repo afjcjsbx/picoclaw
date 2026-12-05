@@ -138,13 +138,7 @@ func NewAgentInstance(
 	if mc, err := cfg.GetModelConfig(model); err == nil {
 		primaryCfg = mc
 	}
-	maxTokens := resolveMaxTokens(defaults, primaryCfg)
-	contextWindow := resolveContextWindow(defaults, primaryCfg, maxTokens)
-	temperature := resolveTemperature(defaults, primaryCfg)
-	contextWindowKnown := resolveContextWindowKnown(defaults, primaryCfg)
-	maxInlineResultRunes, toolTurnBudgetRunes := toolshared.ResultBudgets(
-		contextWindow, contextWindowKnown,
-	)
+	limits := resolveModelLimits(defaults, primaryCfg)
 
 	restrict := defaults.RestrictToWorkspace
 	readRestrict := restrict && !defaults.AllowReadOutsideWorkspace
@@ -158,7 +152,7 @@ func NewAgentInstance(
 	toolsRegistry := tools.NewToolRegistry()
 	toolsRegistry.SetAllowlist(agentToolAllowlist)
 	toolsRegistry.SetWorkspace(workspace)
-	toolsRegistry.SetMaxInlineResultRunes(maxInlineResultRunes)
+	toolsRegistry.SetMaxInlineResultRunes(limits.inlineBudget)
 
 	if cfg.Tools.IsToolEnabled("todo") {
 		toolsRegistry.Register(tools.NewTodoTool())
@@ -173,13 +167,13 @@ func NewAgentInstance(
 				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
 				allowReadPaths,
 			)
-			readTool.SetMaxInlineResultChars(maxInlineResultRunes)
+			readTool.SetMaxInlineResultChars(limits.inlineBudget)
 			toolsRegistry.Register(readTool)
 		case config.ReadFileModeBytes:
 			readTool := fstools.NewReadFileTool(
 				workspace, readRestrict, maxReadFileSize, allowReadPaths,
 			)
-			readTool.SetMaxInlineResultChars(maxInlineResultRunes)
+			readTool.SetMaxInlineResultChars(limits.inlineBudget)
 			toolsRegistry.Register(readTool)
 		default:
 			readTool := fstools.NewReadFileAutoTool(
@@ -187,7 +181,7 @@ func NewAgentInstance(
 				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
 				allowReadPaths,
 			)
-			readTool.SetMaxInlineResultChars(maxInlineResultRunes)
+			readTool.SetMaxInlineResultChars(limits.inlineBudget)
 			toolsRegistry.Register(readTool)
 		}
 	}
@@ -240,7 +234,7 @@ func NewAgentInstance(
 			logger.ErrorCF("agent", "Failed to initialize exec tool; continuing without exec",
 				map[string]any{"error": err.Error()})
 		} else {
-			execTool.SetMaxInlineResultChars(maxInlineResultRunes)
+			execTool.SetMaxInlineResultChars(limits.inlineBudget)
 			toolsRegistry.Register(execTool)
 		}
 	}
@@ -297,19 +291,12 @@ func NewAgentInstance(
 	budgetWarnAt := budgetWarnIteration(maxIter, defaults.MaxToolBudgetWarningRatio)
 	runBudget, runBudgetWarnAfter := runBudgetDurations(defaults.RunBudgetSeconds, defaults.RunBudgetWarningThreshold)
 
-	var thinkingLevelStr string
-	if primaryCfg != nil {
-		thinkingLevelStr = primaryCfg.ThinkingLevel
-	}
-	thinkingLevel := parseThinkingLevel(thinkingLevelStr)
-	thinkingLevelConfigured := isConfiguredThinkingLevel(thinkingLevelStr)
-
 	summarizeTokenPercent := defaults.SummarizeTokenPercent
 	if summarizeTokenPercent == 0 {
 		summarizeTokenPercent = 75
 	}
 
-	protection := resolveContextProtection(defaults, contextWindow, maxTokens)
+	protection := resolveContextProtection(defaults, limits.contextWindow, limits.maxTokens)
 
 	// Resolve fallback candidates
 	candidates := resolveModelCandidates(cfg, defaults.Provider, model, fallbacks)
@@ -333,31 +320,12 @@ func NewAgentInstance(
 		defaults.ImageModelFallbacks,
 	)
 
-	candidateProviders := make(map[string]providers.LLMProvider)
-	if len(candidates) > 1 {
-		inheritPrimaryProviderForCandidates(
-			cfg,
-			workspace,
-			candidates[0],
-			candidates[1:],
-			provider,
-			candidateProviders,
-		)
-		populateCandidateProvidersFromCandidates(cfg, workspace, candidates[1:], candidateProviders)
-	}
+	runtimeBuilder := newModelRuntimeBuilder(cfg, defaults, workspace, nil)
+	runtime := runtimeBuilder.runtime(model, primaryCfg, provider, candidates)
 	if strings.TrimSpace(defaults.GetImageModel()) != "" {
-		if len(candidates) > 0 {
-			inheritPrimaryProviderForCandidates(
-				cfg,
-				workspace,
-				candidates[0],
-				imageCandidates,
-				provider,
-				candidateProviders,
-			)
-		}
-		populateCandidateProvidersFromCandidates(cfg, workspace, imageCandidates, candidateProviders)
+		runtimeBuilder.addCandidateProviders(runtime, imageCandidates)
 	}
+	candidateProviders := runtime.candidateProviders
 
 	compactionCandidates := resolveAuxiliaryCandidates(
 		cfg, defaults, "compaction", defaults.Auxiliary.Compaction, workspace,
@@ -406,44 +374,34 @@ func NewAgentInstance(
 		}
 	}
 
-	return &AgentInstance{
-		modelMu:                 &sync.RWMutex{},
-		ID:                      agentID,
-		Name:                    agentName,
-		Model:                   model,
-		Fallbacks:               fallbacks,
-		Workspace:               workspace,
-		MaxIterations:           maxIter,
-		BudgetWarnAt:            budgetWarnAt,
-		RunBudget:               runBudget,
-		RunBudgetWarnAfter:      runBudgetWarnAfter,
-		MaxTokens:               maxTokens,
-		Temperature:             temperature,
-		ThinkingLevel:           thinkingLevel,
-		ThinkingLevelConfigured: thinkingLevelConfigured,
-		ContextWindow:           contextWindow,
-		ContextWindowKnown:      contextWindowKnown,
-		MaxInlineResultRunes:    maxInlineResultRunes,
-		ToolTurnBudgetRunes:     toolTurnBudgetRunes,
-		SummarizeTokenPercent:   summarizeTokenPercent,
-		Protection:              protection,
-		LoopDetection:           defaults.LoopDetection.Normalized(),
-		Provider:                provider,
-		Sessions:                sessions,
-		ContextBuilder:          contextBuilder,
-		Tools:                   toolsRegistry,
-		Definition:              definition,
-		Subagents:               subagents,
-		SkillsFilter:            skillsFilter,
-		MCPServerAllowlist:      agentMCPServerAllowlist,
-		Candidates:              candidates,
-		ImageCandidates:         imageCandidates,
-		CompactionCandidates:    compactionCandidates,
-		Router:                  router,
-		LightCandidates:         lightCandidates,
-		LightProvider:           lightProvider,
-		CandidateProviders:      candidateProviders,
+	agent := &AgentInstance{
+		modelMu:               &sync.RWMutex{},
+		ID:                    agentID,
+		Name:                  agentName,
+		Fallbacks:             fallbacks,
+		Workspace:             workspace,
+		MaxIterations:         maxIter,
+		BudgetWarnAt:          budgetWarnAt,
+		RunBudget:             runBudget,
+		RunBudgetWarnAfter:    runBudgetWarnAfter,
+		SummarizeTokenPercent: summarizeTokenPercent,
+		Protection:            protection,
+		LoopDetection:         defaults.LoopDetection.Normalized(),
+		Sessions:              sessions,
+		ContextBuilder:        contextBuilder,
+		Tools:                 toolsRegistry,
+		Definition:            definition,
+		Subagents:             subagents,
+		SkillsFilter:          skillsFilter,
+		MCPServerAllowlist:    agentMCPServerAllowlist,
+		ImageCandidates:       imageCandidates,
+		CompactionCandidates:  compactionCandidates,
+		Router:                router,
+		LightCandidates:       lightCandidates,
+		LightProvider:         lightProvider,
 	}
+	runtime.setOn(agent)
+	return agent
 }
 
 func populateCandidateProvidersFromCandidates(
@@ -451,6 +409,16 @@ func populateCandidateProvidersFromCandidates(
 	workspace string,
 	candidates []providers.FallbackCandidate,
 	out map[string]providers.LLMProvider,
+) {
+	populateCandidateProviders(cfg, workspace, candidates, out, nil)
+}
+
+func populateCandidateProviders(
+	cfg *config.Config,
+	workspace string,
+	candidates []providers.FallbackCandidate,
+	out map[string]providers.LLMProvider,
+	factory providerFactory,
 ) {
 	if cfg == nil {
 		return
@@ -467,7 +435,7 @@ func populateCandidateProvidersFromCandidates(
 		if _, exists := out[key]; exists {
 			continue
 		}
-		p, _, err := providers.CreateProviderFromConfig(mc)
+		p, err := createProviderWithFactory(factory, mc)
 		if err != nil {
 			logger.WarnCF("agent", "fallback provider: failed to create provider",
 				map[string]any{"model": mc.Model, "error": err.Error()})
@@ -795,19 +763,34 @@ func closeUniqueStatefulProviders(providerList ...providers.LLMProvider) {
 	}
 }
 
+// copyInitializedCandidateProviders fills destination with the provider
+// instances already created for candidates, without replacing providers the
+// new runtime has built for the same candidate.
 func copyInitializedCandidateProviders(
 	source map[string]providers.LLMProvider,
 	destination map[string]providers.LLMProvider,
 	candidates []providers.FallbackCandidate,
 ) {
 	for _, candidate := range candidates {
-		for _, key := range []string{
+		keys := []string{
 			candidateProviderKey(candidate),
 			providers.ModelKey(candidate.Provider, candidate.Model),
-		} {
+		}
+		if destination[keys[0]] != nil || destination[keys[1]] != nil {
+			continue
+		}
+		var initialized providers.LLMProvider
+		for _, key := range keys {
 			if provider := source[key]; provider != nil {
-				destination[key] = provider
+				initialized = provider
+				break
 			}
+		}
+		if initialized == nil {
+			continue
+		}
+		for _, key := range keys {
+			destination[key] = initialized
 		}
 	}
 }

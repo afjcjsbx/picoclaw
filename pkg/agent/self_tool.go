@@ -89,7 +89,7 @@ func (t *selfTool) executeGetConfig(ctx context.Context, args map[string]any) *t
 		if override := t.loop.sessionModel(sessionModelKey{
 			agentID: agentID, sessionKey: sessionKey,
 		}); override != nil {
-			session["model"] = override.modelName
+			session["model"] = override.model
 			session["model_overridden"] = true
 		} else {
 			session["model_overridden"] = false

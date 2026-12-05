@@ -6,8 +6,6 @@ import (
 	"sync"
 
 	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // sessionModelKey identifies the session that owns a runtime model override.
@@ -22,18 +20,7 @@ type sessionModelKey struct {
 // Providers are reference-counted: a turn keeps the override alive until it
 // finishes, so replacing or clearing it never closes a provider mid-request.
 type sessionModelOverride struct {
-	modelName          string
-	provider           providers.LLMProvider
-	candidates         []providers.FallbackCandidate
-	candidateProviders map[string]providers.LLMProvider
-	thinkingLevel      ThinkingLevel
-	thinkingConfigured bool
-	maxTokens          int
-	temperature        float64
-	contextWindow      int
-	contextWindowKnown bool
-	inlineBudget       int
-	turnBudget         int
+	modelRuntime
 
 	refs    int
 	retired bool
@@ -54,115 +41,26 @@ func (al *AgentLoop) newSessionModelOverride(
 	if value == "" {
 		return nil, fmt.Errorf("model name is required")
 	}
-
-	configured := false
-	for _, modelCfg := range cfg.ModelList {
-		if modelCfg != nil && modelCfg.ModelName == value {
-			configured = true
-			break
-		}
-	}
-	if !configured {
+	if !modelListContains(cfg, value) {
 		return nil, fmt.Errorf("model %q is not in model_list", value)
 	}
 
-	candidates := resolveModelCandidates(
+	runtime, err := newModelRuntimeBuilder(
 		cfg,
-		cfg.Agents.Defaults.Provider,
+		&cfg.Agents.Defaults,
+		agent.Workspace,
+		al.providerFactory,
+	).build(
 		value,
 		agent.Fallbacks,
-	)
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("model %q did not resolve to any provider candidates", value)
-	}
-	primaryCfg, err := resolvedCandidateModelConfig(cfg, candidates[0], agent.Workspace)
-	if err != nil {
-		return nil, err
-	}
-	provider, err := al.createProvider(primaryCfg)
-	if err != nil {
-		return nil, fmt.Errorf("failed to initialize model %q: %w", value, err)
-	}
-
-	defaults := &cfg.Agents.Defaults
-	maxTokens := resolveMaxTokens(defaults, primaryCfg)
-	contextWindow := resolveContextWindow(defaults, primaryCfg, maxTokens)
-	contextWindowKnown := resolveContextWindowKnown(defaults, primaryCfg)
-	inlineBudget, turnBudget := toolshared.ResultBudgets(contextWindow, contextWindowKnown)
-	override := &sessionModelOverride{
-		modelName:          value,
-		provider:           provider,
-		candidates:         candidates,
-		candidateProviders: make(map[string]providers.LLMProvider),
-		thinkingLevel:      parseThinkingLevel(primaryCfg.ThinkingLevel),
-		thinkingConfigured: isConfiguredThinkingLevel(primaryCfg.ThinkingLevel),
-		maxTokens:          maxTokens,
-		temperature:        resolveTemperature(defaults, primaryCfg),
-		contextWindow:      contextWindow,
-		contextWindowKnown: contextWindowKnown,
-		inlineBudget:       inlineBudget,
-		turnBudget:         turnBudget,
-	}
-	if len(candidates) > 1 {
-		inheritPrimaryProviderForCandidates(
-			cfg,
-			agent.Workspace,
-			candidates[0],
-			candidates[1:],
-			provider,
-			override.candidateProviders,
-		)
-		populateCandidateProvidersFromCandidates(
-			cfg,
-			agent.Workspace,
-			candidates[1:],
-			override.candidateProviders,
-		)
-	}
-
-	// Image and light candidates keep using their configured models, but their
-	// providers must be available from the cloned agent as well.
-	for _, extraCandidates := range [][]providers.FallbackCandidate{
 		agent.ImageCandidates,
 		agent.LightCandidates,
-	} {
-		inheritPrimaryProviderForCandidates(
-			cfg,
-			agent.Workspace,
-			candidates[0],
-			extraCandidates,
-			provider,
-			override.candidateProviders,
-		)
-		populateCandidateProvidersFromCandidates(
-			cfg,
-			agent.Workspace,
-			extraCandidates,
-			override.candidateProviders,
-		)
-	}
-	return override, nil
-}
-
-// createProvider uses the AgentLoop factory so tests and hosted runtimes can
-// substitute provider construction without changing the session model path.
-func (al *AgentLoop) createProvider(modelCfg *config.ModelConfig) (providers.LLMProvider, error) {
-	var (
-		provider providers.LLMProvider
-		err      error
+		agent.CompactionCandidates,
 	)
-	if al != nil && al.providerFactory != nil {
-		provider, _, err = al.providerFactory(modelCfg)
-	} else {
-		provider, _, err = providers.CreateProviderFromConfig(modelCfg)
-	}
 	if err != nil {
 		return nil, err
 	}
-	if provider == nil {
-		return nil, fmt.Errorf("provider is unavailable")
-	}
-	return provider, nil
+	return &sessionModelOverride{modelRuntime: *runtime}, nil
 }
 
 // apply returns a shallow copy of agent with the session model and its
@@ -178,18 +76,7 @@ func (o *sessionModelOverride) apply(agent *AgentInstance) *AgentInstance {
 	modelMu.RUnlock()
 
 	clone.modelMu = &sync.RWMutex{}
-	clone.Model = o.modelName
-	clone.Provider = o.provider
-	clone.Candidates = append([]providers.FallbackCandidate(nil), o.candidates...)
-	clone.CandidateProviders = o.candidateProviders
-	clone.ThinkingLevel = o.thinkingLevel
-	clone.ThinkingLevelConfigured = o.thinkingConfigured
-	clone.MaxTokens = o.maxTokens
-	clone.Temperature = o.temperature
-	clone.ContextWindow = o.contextWindow
-	clone.ContextWindowKnown = o.contextWindowKnown
-	clone.MaxInlineResultRunes = o.inlineBudget
-	clone.ToolTurnBudgetRunes = o.turnBudget
+	o.modelRuntime.setOn(&clone)
 	// An explicit session model must not be replaced by light-model routing.
 	clone.Router = nil
 	return &clone
@@ -199,12 +86,7 @@ func (o *sessionModelOverride) close() {
 	if o == nil {
 		return
 	}
-	providersToClose := make([]providers.LLMProvider, 0, 1+len(o.candidateProviders))
-	providersToClose = append(providersToClose, o.provider)
-	for _, provider := range o.candidateProviders {
-		providersToClose = append(providersToClose, provider)
-	}
-	closeUniqueStatefulProviders(providersToClose...)
+	o.modelRuntime.closeProviders()
 }
 
 func (al *AgentLoop) setSessionModel(agentID, sessionKey, model string, agent *AgentInstance) error {
