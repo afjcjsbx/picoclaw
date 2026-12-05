@@ -307,6 +307,32 @@ func TestServer_ContinuesAfterOversizedMessage(t *testing.T) {
 	}
 }
 
+func TestServer_LoadsScheduledWorkspacesFromMarkers(t *testing.T) {
+	dataDir := t.TempDir()
+	stateDir := filepath.Join(dataDir, "state", "deadbeefdeadbeef")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	workspace := "/tmp/persisted-workspace"
+	if err := os.WriteFile(filepath.Join(stateDir, workspaceMarkerName), []byte(workspace+"\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile marker: %v", err)
+	}
+
+	srv := New(Options{DataDir: dataDir, Config: evolution.DefaultConfig()})
+	defer srv.Close()
+	if err := srv.Configure(map[string]string{
+		"mode":              "draft",
+		"cold_path_trigger": "scheduled",
+		"cold_path_times":   "23:59",
+	}); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	workspaces := srv.snapshotWorkspaces()
+	if len(workspaces) != 1 || workspaces[0] != workspace {
+		t.Fatalf("workspaces = %v, want [%s]", workspaces, workspace)
+	}
+}
+
 func TestServer_ReconfigureReschedulesColdPath(t *testing.T) {
 	srv := New(Options{DataDir: t.TempDir(), Config: evolution.DefaultConfig()})
 	defer srv.Close()

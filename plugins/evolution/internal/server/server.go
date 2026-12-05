@@ -169,6 +169,7 @@ func (s *Server) Configure(values map[string]string) error {
 		})
 	}
 	s.stopSchedulerLocked()
+	s.loadKnownWorkspaces()
 	if len(schedule) > 0 {
 		s.startSchedulerLocked(schedule)
 	}
