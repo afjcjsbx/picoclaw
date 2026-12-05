@@ -47,6 +47,9 @@ func (s *Server) startSchedulerLocked(schedule []evolution.ColdPathTime) {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
+				if ctx.Err() != nil {
+					return
+				}
 				s.mu.Lock()
 				runner := s.runner
 				s.mu.Unlock()
