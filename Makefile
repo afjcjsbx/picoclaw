@@ -238,6 +238,10 @@ else
 	@echo "Build complete: plugins/evolution/bin/evolution-hook"
 endif
 
+## validate-evolution-plugin: Build and validate the optional evolution hook plugin
+validate-evolution-plugin: build-evolution-plugin
+	@$(GO) run $(GOFLAGS) ./cmd/picoclaw plugin validate plugins/evolution --strict
+
 ## build-launcher: Build the picoclaw-launcher (web console) binary
 build-launcher:
 	@echo "Building picoclaw-launcher for $(PLATFORM)/$(ARCH)..."

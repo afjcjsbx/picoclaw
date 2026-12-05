@@ -26,7 +26,15 @@ make build-evolution-plugin
 ```
 
 The build is separate from the default PicoClaw build. `go build ./cmd/picoclaw`
-never compiles this package.
+never compiles this package. Validate the package together with its built hook:
+
+```bash
+make validate-evolution-plugin
+```
+
+Running `picoclaw plugin validate plugins/evolution --strict` is only
+meaningful after the hook binary exists; on a clean checkout the build target is
+required first.
 
 ## Enable
 
