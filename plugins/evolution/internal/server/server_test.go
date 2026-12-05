@@ -144,6 +144,24 @@ func TestServer_IgnoresHeartbeatAndNonTurnEnd(t *testing.T) {
 	<-done
 }
 
+func TestServer_DoesNotApproveTools(t *testing.T) {
+	srv := New(Options{DataDir: t.TempDir(), Config: evolution.DefaultConfig()})
+	out := &safeBuffer{}
+	srv.out = out
+
+	srv.handleLine([]byte(
+		`{"jsonrpc":"2.0","id":7,"method":"hook.approve_tool","params":{"tool":"exec","arguments":{}}}`,
+	))
+
+	got := out.String()
+	if strings.Contains(got, `"approved":true`) {
+		t.Fatalf("approve_tool was approved: %s", got)
+	}
+	if !strings.Contains(got, `"error"`) || !strings.Contains(got, "does not approve tools") {
+		t.Fatalf("approve_tool response = %s, want an error", got)
+	}
+}
+
 func TestParseColdPathTimes(t *testing.T) {
 	schedule := parseColdPathTimes([]string{"09:30", "bad", "25:00", "09:30", "07:05"})
 	if len(schedule) != 2 {

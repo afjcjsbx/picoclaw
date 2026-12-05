@@ -232,7 +232,9 @@ func (s *Server) handleLine(line []byte) {
 	case "hook.before_llm", "hook.after_llm", "hook.before_tool", "hook.after_tool":
 		s.respond(msg.ID, map[string]any{"action": "continue"})
 	case "hook.approve_tool":
-		s.respond(msg.ID, map[string]any{"approved": true})
+		// The evolution hook is observe-only. Never approve tool calls on its
+		// behalf if a host or a modified hooks.json invokes this stage.
+		s.respondError(msg.ID, -32601, "evolution plugin does not approve tools")
 	default:
 		if msg.ID != 0 {
 			s.respond(msg.ID, map[string]any{"ok": true})
