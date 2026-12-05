@@ -22,6 +22,13 @@ append/replace/merge existing workspace skills. The apply path validates
 generated `SKILL.md` content before writing; invalid drafts are rejected before
 a skill directory or file is created.
 
+The draft review applies a deterministic capture policy before a draft can be
+applied. A draft is quarantined when it asserts that a tool or feature is
+broken, records an environment failure without its fix, promotes a transient
+failure without the retry pattern, narrates a one-off incident, or presents an
+unresolved failure as guidance. The policy runs on prose only; fenced code
+blocks are ignored so an error string in an example does not quarantine a
+valid skill.
 ## Modes
 
 | Mode | Behavior |
