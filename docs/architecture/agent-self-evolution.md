@@ -39,9 +39,11 @@ When `evolution.enabled` is false, `mode` is treated as disabled at runtime.
 |---------|----------|
 | `after_turn` | Run the cold path after eligible turns. |
 | `scheduled` | Run the cold path at configured `cold_path_times`. |
-| `manual` | Do not run automatically. There is no user-facing Web/API/CLI trigger yet; code can still invoke `Runtime.RunColdPathOnce`. |
+| `manual` | Do not run automatically. Use `/learn [focus]` for an explicit review, or call `Runtime.RunColdPathOnce` from code. |
 
 `cold_path_times` uses `HH:MM` strings and is ignored unless the trigger is `scheduled`.
+
+An explicit review can be requested at any time with `/learn [focus]` in chat (for a one-shot CLI invocation, `picoclaw agent -m "/learn <focus>"`). The focus prioritizes task records that mention it and is included in the clustering and draft prompts; it does not change which records are eligible. Explicit reviews require `draft` or `apply` mode and bypass the after-turn cadence.
 
 ## State
 
