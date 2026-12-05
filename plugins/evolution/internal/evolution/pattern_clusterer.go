@@ -237,6 +237,9 @@ func (c *LLMPatternClusterer) BuildPatternsWithEvidence(
 	if len(evidenceTasks) == 0 {
 		evidenceTasks = successfulTasks
 	}
+	if len(evidenceTasks) == 0 {
+		return nil, nil, nil
+	}
 
 	callCtx, cancel := withLLMCallTimeout(ctx, llmPatternClusterTimeout)
 	defer cancel()

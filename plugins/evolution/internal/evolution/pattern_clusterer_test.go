@@ -13,6 +13,7 @@ type llmClusterTestProvider struct {
 	content      string
 	defaultModel string
 	messages     []evolution.Message
+	calls        int
 }
 
 func (p *llmClusterTestProvider) Chat(
@@ -21,6 +22,7 @@ func (p *llmClusterTestProvider) Chat(
 	_ string,
 	_ float64,
 ) (string, error) {
+	p.calls++
 	p.messages = append([]evolution.Message(nil), messages...)
 	return p.content, nil
 }
@@ -83,6 +85,21 @@ func TestHeuristicPatternClusterer_GroupsChineseSummariesWithoutLLM(t *testing.T
 	}
 	if len(clusteredIDs) != 3 {
 		t.Fatalf("clusteredIDs = %v, want 3 ids", clusteredIDs)
+	}
+}
+
+func TestLLMPatternClusterer_SkipsEmptyEvidence(t *testing.T) {
+	provider := &llmClusterTestProvider{content: `{"clusters":[]}`, defaultModel: "model"}
+	clusterer := evolution.NewLLMPatternClusterer(provider, "model", nil, 2, nil)
+	patterns, ids, err := clusterer.BuildPatternsWithEvidence(context.Background(), "workspace", nil, nil, nil, 0.7)
+	if err != nil {
+		t.Fatalf("BuildPatternsWithEvidence: %v", err)
+	}
+	if len(patterns) != 0 || len(ids) != 0 {
+		t.Fatalf("patterns = %v, ids = %v", patterns, ids)
+	}
+	if provider.calls != 0 {
+		t.Fatalf("LLM calls = %d, want 0", provider.calls)
 	}
 }
 

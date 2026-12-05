@@ -283,47 +283,54 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 			"task_ids":        joinRecordIDs(recordsForOrganizer),
 			"run_id":          runID,
 		})
-		var rules []LearningRecord
-		var clusteredTaskIDs []string
-		if clusterer, ok := rt.patternClusterer.(evidencePatternClusterer); ok {
-			rules, clusteredTaskIDs, err = clusterer.BuildPatternsWithEvidence(
-				ctx,
-				workspace,
-				recordsForOrganizer,
-				evidenceRecordsForOrganizer,
-				patternRecords,
-				rt.cfg.EffectiveMinSuccessRatio(),
-			)
+		if admittedCount == 0 {
+			logger.DebugCF("evolution", "Skipped pattern clustering because no task was admitted", map[string]any{
+				"workspace": workspace,
+				"run_id":    runID,
+			})
 		} else {
-			rules, clusteredTaskIDs, err = rt.patternClusterer.BuildPatterns(
-				ctx,
-				workspace,
-				recordsForOrganizer,
-				patternRecords,
-			)
-		}
-		if err != nil {
-			return err
-		}
-		newRuleCount = countNewPatterns(patternRecords, rules, workspace)
-		logger.DebugCF("evolution", "Built learning patterns", map[string]any{
-			"workspace":      workspace,
-			"pattern_count":  len(rules),
-			"new_patterns":   newRuleCount,
-			"admitted_tasks": admittedCount,
-			"patterns":       summarizePatternRecords(rules),
-			"run_id":         runID,
-		})
-		if len(rules) > 0 {
-			merged := mergePatternRecords(patternRecords, rules, workspace)
-			if mergeErr := store.MergePatternRecords(rules); mergeErr != nil {
-				return mergeErr
+			var rules []LearningRecord
+			var clusteredTaskIDs []string
+			if clusterer, ok := rt.patternClusterer.(evidencePatternClusterer); ok {
+				rules, clusteredTaskIDs, err = clusterer.BuildPatternsWithEvidence(
+					ctx,
+					workspace,
+					recordsForOrganizer,
+					evidenceRecordsForOrganizer,
+					patternRecords,
+					rt.cfg.EffectiveMinSuccessRatio(),
+				)
+			} else {
+				rules, clusteredTaskIDs, err = rt.patternClusterer.BuildPatterns(
+					ctx,
+					workspace,
+					recordsForOrganizer,
+					patternRecords,
+				)
 			}
-			patternRecords = merged
-		}
-		if len(clusteredTaskIDs) > 0 {
-			if markErr := markTaskRecordsClustered(store, clusteredTaskIDs); markErr != nil {
-				return markErr
+			if err != nil {
+				return err
+			}
+			newRuleCount = countNewPatterns(patternRecords, rules, workspace)
+			logger.DebugCF("evolution", "Built learning patterns", map[string]any{
+				"workspace":      workspace,
+				"pattern_count":  len(rules),
+				"new_patterns":   newRuleCount,
+				"admitted_tasks": admittedCount,
+				"patterns":       summarizePatternRecords(rules),
+				"run_id":         runID,
+			})
+			if len(rules) > 0 {
+				merged := mergePatternRecords(patternRecords, rules, workspace)
+				if mergeErr := store.MergePatternRecords(rules); mergeErr != nil {
+					return mergeErr
+				}
+				patternRecords = merged
+			}
+			if len(clusteredTaskIDs) > 0 {
+				if markErr := markTaskRecordsClustered(store, clusteredTaskIDs); markErr != nil {
+					return markErr
+				}
 			}
 		}
 	}
