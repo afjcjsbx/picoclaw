@@ -520,6 +520,7 @@ func (rt *Runtime) recordsForColdPathInputs(
 	admitted := make([]LearningRecord, 0, len(records))
 	evidence := make([]LearningRecord, 0, len(records))
 	judge := rt.successJudgeForWorkspace(workspace)
+	updates := make([]LearningRecord, 0)
 
 	for _, record := range records {
 		if !isTaskRecordKind(record.Kind) || record.WorkspaceID != workspace {
@@ -535,18 +536,38 @@ func (rt *Runtime) recordsForColdPathInputs(
 		}
 
 		evidenceRecord := record
-		if record.Success != nil && *record.Success && judge != nil {
+		judged := false
+		switch record.JudgeStatus {
+		case JudgeStatusAccepted:
+			judgedSuccess := true
+			evidenceRecord.Success = &judgedSuccess
+			judged = true
+		case JudgeStatusRejected:
+			judgedSuccess := false
+			evidenceRecord.Success = &judgedSuccess
+			judged = true
+		}
+		if !judged && record.Success != nil && *record.Success && judge != nil {
 			decision, err := judge.JudgeTaskRecord(ctx, record)
 			if err != nil {
 				return nil, nil, err
 			}
 			judgedSuccess := decision.Success
 			evidenceRecord.Success = &judgedSuccess
+			if decision.Success {
+				record.JudgeStatus = JudgeStatusAccepted
+			} else {
+				record.JudgeStatus = JudgeStatusRejected
+			}
+			record.JudgeReason = strings.TrimSpace(decision.Reason)
+			judgedAt := rt.now()
+			record.JudgedAt = &judgedAt
+			updates = append(updates, record)
 			if !decision.Success {
 				logger.DebugCF("evolution", "Rejected task record by success judge", map[string]any{
 					"workspace": workspace,
 					"record_id": record.ID,
-					"reason":    strings.TrimSpace(decision.Reason),
+					"reason":    decision.Reason,
 				})
 			}
 		}
@@ -555,6 +576,11 @@ func (rt *Runtime) recordsForColdPathInputs(
 			continue
 		}
 		admitted = append(admitted, evidenceRecord)
+	}
+	if len(updates) > 0 {
+		if err := rt.storeForWorkspace(workspace).UpsertTaskRecords(updates); err != nil {
+			return nil, nil, err
+		}
 	}
 	return admitted, evidence, nil
 }

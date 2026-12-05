@@ -365,6 +365,64 @@ func TestRuntime_RunColdPathOnce_RejectsClusterBelowMinSuccessRatio(t *testing.T
 	}
 }
 
+func TestRuntime_RunColdPathOnce_PersistsJudgeDecision(t *testing.T) {
+	root := t.TempDir()
+	store := evolution.NewStore(evolution.NewPaths(root, ""))
+	ok := true
+	appendLearningRecords(t, store, []evolution.LearningRecord{{
+		ID:          "task-judged",
+		Kind:        evolution.RecordKindTask,
+		WorkspaceID: root,
+		CreatedAt:   time.Unix(1700000000, 0).UTC(),
+		Summary:     "write a report",
+		FinalOutput: "done",
+		Status:      evolution.RecordStatus("new"),
+		Success:     &ok,
+	}})
+
+	judge := &stubSuccessJudge{
+		decisions: map[string]evolution.TaskSuccessDecision{
+			"task-judged": {Success: true, Reason: "completed"},
+		},
+	}
+	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
+		Config:         evolution.Config{Enabled: true, Mode: "draft", MinTaskCount: 1},
+		Store:          store,
+		SuccessJudge:   judge,
+		SkillsRecaller: evolution.NewSkillsRecaller(root),
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	if err := rt.RunColdPathOnce(context.Background(), root); err != nil {
+		t.Fatalf("first RunColdPathOnce: %v", err)
+	}
+	if len(judge.calls) != 1 {
+		t.Fatalf("judge calls after first run = %v, want one", judge.calls)
+	}
+	if err := rt.RunColdPathOnce(context.Background(), root); err != nil {
+		t.Fatalf("second RunColdPathOnce: %v", err)
+	}
+	if len(judge.calls) != 1 {
+		t.Fatalf("judge calls after second run = %v, want one", judge.calls)
+	}
+
+	records, err := store.LoadTaskRecords()
+	if err != nil {
+		t.Fatalf("LoadTaskRecords: %v", err)
+	}
+	var judged evolution.LearningRecord
+	for _, record := range records {
+		if record.ID == "task-judged" {
+			judged = record
+			break
+		}
+	}
+	if judged.JudgeStatus != evolution.JudgeStatusAccepted || judged.JudgedAt == nil {
+		t.Fatalf("judge fields = status %q, at %v", judged.JudgeStatus, judged.JudgedAt)
+	}
+}
+
 func TestRuntime_RunColdPathOnce_FallbackUsesJudgeAdjustedSuccessRatio(t *testing.T) {
 	root := t.TempDir()
 	store := evolution.NewStore(evolution.NewPaths(root, ""))

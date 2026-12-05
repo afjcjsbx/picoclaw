@@ -17,6 +17,15 @@ const (
 
 type RecordStatus string
 
+// JudgeStatus records the outcome of the optional LLM/heuristic success judge
+// so the same task is not re-evaluated on every cold path.
+type JudgeStatus string
+
+const (
+	JudgeStatusAccepted JudgeStatus = "accepted"
+	JudgeStatusRejected JudgeStatus = "rejected"
+)
+
 type DraftType string
 
 const (
@@ -83,6 +92,9 @@ type LearningRecord struct {
 	Source               map[string]any        `json:"source,omitempty"`
 	Status               RecordStatus          `json:"status"`
 	Success              *bool                 `json:"success,omitempty"`
+	JudgeStatus          JudgeStatus           `json:"judge_status,omitempty"`
+	JudgeReason          string                `json:"judge_reason,omitempty"`
+	JudgedAt             *time.Time            `json:"judged_at,omitempty"`
 	ToolKinds            []string              `json:"tool_kinds,omitempty"`
 	ToolExecutions       []ToolExecutionRecord `json:"tool_executions,omitempty"`
 	InitialSkillNames    []string              `json:"initial_skill_names,omitempty"`

@@ -145,6 +145,53 @@ func (s *Store) loadLegacyPatternRecords() ([]LearningRecord, error) {
 	return out, nil
 }
 
+// UpsertTaskRecords updates existing task records by workspace and ID while
+// preserving the append-only legacy view. It is used to persist success-judge
+// decisions so cold paths do not repeatedly call the judge.
+func (s *Store) UpsertTaskRecords(records []LearningRecord) error {
+	if len(records) == 0 {
+		return nil
+	}
+
+	unlock := lockStoreFile(s.paths.TaskRecords)
+	defer unlock()
+
+	current, err := s.loadRecordsFromPath(s.paths.TaskRecords)
+	if err != nil {
+		return err
+	}
+	legacy, err := s.loadLegacyTaskRecords()
+	if err != nil {
+		return err
+	}
+	merged := mergeLearningRecordsByID(legacy, current)
+	indexByKey := make(map[string]int, len(merged))
+	for i, record := range merged {
+		if key := learningRecordMergeKey(record); key != "" {
+			indexByKey[key] = i
+		}
+	}
+
+	changed := false
+	for _, update := range records {
+		key := learningRecordMergeKey(update)
+		if key == "" {
+			continue
+		}
+		if idx, ok := indexByKey[key]; ok {
+			merged[idx] = update
+		} else {
+			indexByKey[key] = len(merged)
+			merged = append(merged, update)
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveJSONLRecordsLocked(s.paths.TaskRecords, merged)
+}
+
 func (s *Store) MarkTaskRecordsClustered(ids []string) error {
 	if len(ids) == 0 {
 		return nil
