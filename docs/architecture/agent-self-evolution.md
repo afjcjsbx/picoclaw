@@ -52,6 +52,22 @@ hash>`), not inside the agent workspace. This keeps learning records, patterns,
 drafts, and skill profiles out of the writable prompt-injection surface. The
 location is not configurable.
 
+## Migrating from the core runtime
+
+Moving evolution out of the binary is a breaking change for embedders:
+
+- `pkg/evolution` and the agent evolution bridge no longer exist.
+- `config.EvolutionConfig` is removed. `Config.Evolution` is now a
+  `json.RawMessage` tombstone: the old top-level `evolution` block still loads
+  but its values are ignored.
+- Runtime behavior moved to `plugins.entries.evolution`; set
+  `plugins.entries.evolution.enabled` and `allow_hooks: true` to opt in.
+- The old runtime's `cold_path_trigger`, `cold_path_times`, and manual
+  `--cold-path` workflow are preserved inside the plugin configuration and CLI.
+- `state_dir` and `llm_api_key_file` are not supported. State always lives under
+  `PLUGIN_DATA`, and the optional LLM key is supplied inline through
+  `llm_api_key`.
+
 ## Resource Profile
 
 - **Disabled (default):** the core binary contains no evolution code, config
