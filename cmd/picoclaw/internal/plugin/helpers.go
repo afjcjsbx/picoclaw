@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
+	"github.com/sipeed/picoclaw/pkg/agent"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/plugins"
@@ -72,10 +73,12 @@ func runManager(
 
 // probeResult is what one plugin published during a dry-run load.
 type probeResult struct {
-	Status plugins.Status
-	Skills []string
-	Tools  []string
-	Hooks  []string
+	Status    plugins.Status
+	Skills    []string
+	Tools     []string
+	Hooks     []string
+	HookSpecs []plugins.Hook
+	HookErr   error
 }
 
 // probe loads a single plugin, enabled or not, exactly as the gateway would.
@@ -100,6 +103,7 @@ func probe(ctx context.Context, cfg *config.Config, id string, entry config.Plug
 			}
 			for _, hook := range c.Hooks {
 				result.Hooks = append(result.Hooks, hook.Name)
+				result.HookSpecs = append(result.HookSpecs, hook)
 			}
 			return nil
 		},
@@ -113,7 +117,32 @@ func probe(ctx context.Context, cfg *config.Config, id string, entry config.Plug
 			result.Status = status
 		}
 	}
+	result.HookErr = probeProcessHooks(ctx, result.HookSpecs)
 	return result
+}
+
+// probeProcessHooks performs the same hello handshake the gateway uses before
+// mounting a process hook. MCP hooks need an agent tool call, so they are
+// skipped here.
+func probeProcessHooks(ctx context.Context, hooks []plugins.Hook) error {
+	for _, hook := range hooks {
+		if hook.MCP != nil || len(hook.Command) == 0 {
+			continue
+		}
+		process, err := agent.NewProcessHook(ctx, "probe:"+hook.Name, agent.ProcessHookOptions{
+			Command:  hook.Command,
+			Dir:      hook.Dir,
+			Env:      hook.Env,
+			ExactEnv: true,
+			Config:   hook.Config,
+			Observe:  true,
+		})
+		if err != nil {
+			return fmt.Errorf("hook %q: %w", hook.Name, err)
+		}
+		_ = process.Close()
+	}
+	return nil
 }
 
 func printDiagnostics(w io.Writer, diagnostics []plugins.Diagnostic) {

@@ -53,6 +53,8 @@ Exit status is 1 when the plugin fails or does not finish loading within
 				return fmt.Errorf("plugin %q failed to load", id)
 			case strict && result.Status.State == plugins.Degraded:
 				return fmt.Errorf("plugin %q is degraded (--strict)", id)
+			case result.HookErr != nil:
+				return fmt.Errorf("plugin %q hook handshake failed: %w", id, result.HookErr)
 			}
 			return nil
 		},

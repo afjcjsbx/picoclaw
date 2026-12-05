@@ -3,8 +3,26 @@ package onboard
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	picoclaw "github.com/sipeed/picoclaw"
 )
+
+func TestEmbeddedAgentSkillUsesEvolutionPlugin(t *testing.T) {
+	data, err := picoclaw.OnboardWorkspace.ReadFile("workspace/skills/picoclaw-agent/SKILL.md")
+	if err != nil {
+		t.Fatalf("read embedded agent skill: %v", err)
+	}
+	skill := string(data)
+	if strings.Contains(skill, "The `evolution` block controls self-evolution") ||
+		strings.Contains(skill, "state_dir") {
+		t.Fatal("embedded agent skill still documents the removed core evolution config")
+	}
+	if !strings.Contains(skill, "plugins/evolution") {
+		t.Fatal("embedded agent skill does not point at the evolution plugin")
+	}
+}
 
 func TestCopyEmbeddedToTargetUsesStructuredAgentFiles(t *testing.T) {
 	targetDir := t.TempDir()

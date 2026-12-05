@@ -1,25 +1,26 @@
 ---
-description: "Agent self-evolution lets PicoClaw learn from completed turns and turn repeated successful behavior into skill improvements."
+description: "The optional evolution plugin lets PicoClaw learn from completed turns without adding cost to the core binary."
 ---
-# Agent Self-Evolution
+# Evolution Plugin
 
-Agent self-evolution lets PicoClaw learn from completed turns and turn repeated successful behavior into skill improvements. The runtime is controlled by the top-level `evolution` config block.
+Self-evolution is an optional, out-of-process PicoClaw plugin. It is **not**
+compiled into the default `picoclaw` binary and is disabled until the plugin is
+installed, enabled, and granted `allow_hooks: true`.
+
+The plugin lives in [`plugins/evolution`](../../plugins/evolution/README.md).
 
 ## Flow
 
-The hot path runs at the end of an agent turn. When `evolution.enabled` is true, it records a slim learning record with the turn summary, success state, the used skill names (the final successful path when available, otherwise the skills pulled from successful tool executions), and session/workspace metadata. Raw tool executions, attempt-trail snapshots, and tool kinds are not persisted in the record; they are read only during the turn to derive the used skill names. Separately, every skill the turn touched (active, attempted, final path, snapshot, and tool-execution skills) has its skill profile updated with a new use count, last-used time, and retention score. Heartbeat turns are skipped.
+PicoClaw emits `agent.turn.end` runtime events. The plugin's process hook reads
+those events, records a slim learning case, and updates skill profiles. Raw tool
+executions, attempt-trail snapshots, and tool kinds are used only to derive the
+used skill names and are not persisted.
 
-The cold path groups related task records, checks the configured success threshold, and prepares skill drafts for patterns that have enough evidence. Drafts can target new skills or append/replace/merge existing workspace skills.
-
-The apply path validates generated `SKILL.md` content before writing. Invalid drafts are rejected before a skill directory or file is created.
-
-## Safety Considerations
-
-Evolution creates a persistent feedback loop: user input can become a task record, task records can be clustered into an LLM-generated draft, and an accepted draft can become `SKILL.md` content that is loaded into future agent prompts. Treat generated skill content as prompt-sensitive material, especially in `apply` mode.
-
-The current local scanner is a narrow guardrail, not a complete safety boundary. It rejects structurally invalid drafts and a small set of obvious secret-like substrings, but it does not reliably detect prompt injection, unsafe instructions, or every form of sensitive data. Use `observe` or `draft` when human review is required before skill changes reach disk.
-
-In `apply` mode, accepted drafts can update workspace skills automatically. Existing skills are backed up before replacement, but recovery is manual: an operator must restore the desired backup if an applied skill should be rolled back.
+The cold path groups related task records, checks the configured success
+threshold, and prepares skill drafts. Drafts can target new skills or
+append/replace/merge existing workspace skills. The apply path validates
+generated `SKILL.md` content before writing; invalid drafts are rejected before
+a skill directory or file is created.
 
 ## Modes
 
@@ -29,7 +30,7 @@ In `apply` mode, accepted drafts can update workspace skills automatically. Exis
 | `draft` | Record learning data and generate candidate skill drafts when the cold path runs. |
 | `apply` | Generate drafts and allow accepted drafts to update workspace skills. |
 
-When `evolution.enabled` is false, `mode` is treated as disabled at runtime.
+When `enabled` is false inside the plugin, `mode` is treated as disabled.
 
 ## Cold Path Trigger
 
@@ -38,13 +39,67 @@ When `evolution.enabled` is false, `mode` is treated as disabled at runtime.
 | Trigger | Behavior |
 |---------|----------|
 | `after_turn` | Run the cold path after eligible turns. |
-| `scheduled` | Run the cold path at configured `cold_path_times`. |
-| `manual` | Do not run automatically. There is no user-facing Web/API/CLI trigger yet; code can still invoke `Runtime.RunColdPathOnce`. |
+| `scheduled` | Run the cold path at configured `cold_path_times` using one timer, not a poll loop. |
+| `manual` | Do not run automatically. Use `evolution-hook --cold-path <workspace>` for a one-shot run. |
 
-`cold_path_times` uses `HH:MM` strings and is ignored unless the trigger is `scheduled`.
+`cold_path_times` uses `HH:MM` strings and is ignored unless the trigger is
+`scheduled`.
 
 ## State
 
-By default, evolution state is stored under the workspace. `state_dir` can redirect that state to another directory. The state includes learning records, clustered pattern records, drafts, and skill profiles.
+State is stored under the plugin data directory (`PLUGIN_DATA/state/<workspace
+hash>`), not inside the agent workspace. This keeps learning records, patterns,
+drafts, and skill profiles out of the writable prompt-injection surface. The
+location is not configurable.
 
-For user-facing configuration fields, see the [Configuration Guide](../guides/configuration.md#agent-self-evolution).
+## Migrating from the core runtime
+
+Moving evolution out of the binary is a breaking change for embedders:
+
+- `pkg/evolution` and the agent evolution bridge no longer exist.
+- `config.EvolutionConfig` is removed. `Config.Evolution` is now a
+  `json.RawMessage` tombstone: the old top-level `evolution` block still loads
+  but its values are ignored.
+- Runtime behavior moved to `plugins.entries.evolution`; set
+  `plugins.entries.evolution.enabled` and `allow_hooks: true` to opt in.
+- The old runtime's `cold_path_trigger`, `cold_path_times`, and manual
+  `--cold-path` workflow are preserved inside the plugin configuration and CLI.
+- `state_dir` is not supported. State always lives under `PLUGIN_DATA`. The
+  optional LLM key can be supplied inline through `llm_api_key`, or preferably
+  through `llm_api_key_file` inside `PLUGIN_DATA` with mode `0600`.
+- On first use for a workspace, the plugin copies the default
+  `<workspace>/state/evolution` directory into `PLUGIN_DATA/state/<hash>` when
+  the new location is empty. A custom old `state_dir` must be copied manually.
+
+## Resource Profile
+
+- **Disabled (default):** the core binary contains no evolution code, config
+  block, goroutine, or timer.
+- **Enabled:** one child process with a single worker goroutine and a bounded
+  32-turn queue. Event handling is a JSON decode plus an enqueue. Cold-path runs
+  are one goroutine per workspace.
+- **LLM calls:** only the cold path calls the optional OpenAI-compatible
+  endpoint. `observe` mode makes no LLM calls.
+
+## Safety Considerations
+
+Evolution creates a persistent feedback loop: user input can become a task
+record, task records can be clustered into an LLM-generated draft, and an
+accepted draft can become `SKILL.md` content that is loaded into future agent
+prompts. Treat generated skill content as prompt-sensitive material, especially
+in `apply` mode.
+
+The local scanner is a narrow guardrail, not a complete safety boundary. It
+rejects structurally invalid drafts and a small set of obvious secret-like
+substrings, but it does not reliably detect prompt injection, unsafe
+instructions, or every form of sensitive data. Use `observe` or `draft` when
+human review is required before skill changes reach disk.
+
+In `apply` mode, accepted drafts can update workspace skills automatically.
+Existing skills are backed up before replacement, but recovery is manual: an
+operator must restore the desired backup if an applied skill should be rolled
+back.
+
+For user-facing configuration fields, see the
+[Configuration Guide](../guides/configuration.md#agent-self-evolution-plugin)
+and the [plugin README](../../plugins/evolution/README.md).

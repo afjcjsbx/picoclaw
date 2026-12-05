@@ -1,18 +1,30 @@
 package agent
 
-import "time"
+import (
+	"time"
 
-// TurnEndStatus describes the terminal state of a turn.
-type TurnEndStatus string
+	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
+)
+
+// TurnEndStatus describes the terminal state of a turn. The wire types live in
+// pkg/events so out-of-process plugins share the same contract as the in-process
+// runtime.
+type TurnEndStatus = runtimeevents.TurnEndStatus
 
 const (
 	// TurnEndStatusCompleted indicates the turn finished normally.
-	TurnEndStatusCompleted TurnEndStatus = "completed"
+	TurnEndStatusCompleted = runtimeevents.TurnEndStatusCompleted
 	// TurnEndStatusError indicates the turn ended because of an error.
-	TurnEndStatusError TurnEndStatus = "error"
+	TurnEndStatusError = runtimeevents.TurnEndStatusError
 	// TurnEndStatusAborted indicates the turn was hard-aborted and rolled back.
-	TurnEndStatusAborted TurnEndStatus = "aborted"
+	TurnEndStatusAborted = runtimeevents.TurnEndStatusAborted
 )
+
+type SkillContextSnapshot = runtimeevents.SkillContextSnapshot
+
+type ToolExecutionRecord = runtimeevents.ToolExecutionRecord
+
+type TurnEndPayload = runtimeevents.TurnEndPayload
 
 // TurnStartPayload describes the start of a turn.
 type TurnStartPayload struct {
@@ -25,36 +37,6 @@ const (
 	skillContextTriggerContextRetryRebuild = "context_retry_rebuild"
 	skillContextTriggerThresholdRebuild    = "threshold_rebuild"
 )
-
-type SkillContextSnapshot struct {
-	Sequence   int      `json:"sequence"`
-	Trigger    string   `json:"trigger"`
-	SkillNames []string `json:"skill_names,omitempty"`
-}
-
-type ToolExecutionRecord struct {
-	Name         string   `json:"name"`
-	Success      bool     `json:"success"`
-	ErrorSummary string   `json:"error_summary,omitempty"`
-	SkillNames   []string `json:"skill_names,omitempty"`
-}
-
-// TurnEndPayload describes the completion of a turn.
-type TurnEndPayload struct {
-	Status                TurnEndStatus
-	Workspace             string
-	Iterations            int
-	Duration              time.Duration
-	FinalContentLen       int
-	UserMessage           string
-	FinalContent          string
-	ActiveSkills          []string
-	AttemptedSkills       []string
-	FinalSuccessfulPath   []string
-	SkillContextSnapshots []SkillContextSnapshot
-	ToolKinds             []string
-	ToolExecutions        []ToolExecutionRecord
-}
 
 // LLMRequestPayload describes an outbound LLM request.
 type LLMRequestPayload struct {

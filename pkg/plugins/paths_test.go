@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sipeed/picoclaw/pkg/config"
 )
 
 func TestPackageContainment(t *testing.T) {
@@ -42,6 +44,8 @@ func TestEnvironmentAndCWD(t *testing.T) {
 	root, _ := canonicalRoot(t.TempDir())
 	data, _ := canonicalRoot(t.TempDir())
 	t.Setenv("PICOCLAW_PRIVATE_TEST_TOKEN", "secret")
+	t.Setenv(config.EnvHome, "/custom/picoclaw")
+	t.Setenv(config.EnvBuiltinSkills, "/custom/builtin-skills")
 	value := Expand("${PLUGIN_ROOT}/${PLUGIN_DATA}/${HOME}", "/root/${PLUGIN_DATA}", "/data")
 	if value != "/root/${PLUGIN_DATA}//data/${HOME}" {
 		t.Fatal(value)
@@ -53,6 +57,10 @@ func TestEnvironmentAndCWD(t *testing.T) {
 	if strings.Contains(env, "PRIVATE_TEST_TOKEN") || !strings.Contains(env, "PLUGIN_ROOT="+root) ||
 		!strings.Contains(env, "VALUE="+root) {
 		t.Fatal(env)
+	}
+	if !strings.Contains(env, config.EnvHome+"=/custom/picoclaw") ||
+		!strings.Contains(env, config.EnvBuiltinSkills+"=/custom/builtin-skills") {
+		t.Fatalf("skill roots missing from environment: %s", env)
 	}
 	for _, value := range []string{"./", "${PLUGIN_ROOT}", "${PLUGIN_DATA}"} {
 		if _, err := workingDirectory(root, data, value); err != nil {

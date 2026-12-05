@@ -70,6 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The opt-in gateway config watcher now polls every 60 seconds instead of every 2 seconds (still scaled by `power.poll_interval_multiplier`), reducing its idle wake-ups from 43,200 to 1,440 per day when hot reload is enabled.
 
+### Changed
+
+- Self-evolution is now an optional out-of-process plugin under `plugins/evolution`. The core binary no longer includes the evolution runtime, its background bridge, or the top-level `evolution` config block; existing blocks are accepted but ignored. Enable the plugin explicitly with `plugins.entries.evolution` and `allow_hooks: true`. This is a breaking Go API change: `config.EvolutionConfig` is removed and `Config.Evolution` is now an ignored `json.RawMessage` tombstone.
+
 ## [0.5.1] - 2026-10-18
 
 ### Added

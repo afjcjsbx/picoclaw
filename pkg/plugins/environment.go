@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/config"
 )
 
 func Expand(value, root, data string) string {
@@ -32,6 +34,18 @@ func Environment(root, data string, configured map[string]string) []string {
 		if value, ok := os.LookupEnv(key); ok {
 			values[envKey(key)] = value
 		}
+	}
+	// Skill discovery needs the same roots as the agent. Resolve them in the
+	// host because plugin processes do not inherit HOME or the host cwd.
+	values[envKey(config.EnvHome)] = config.GetHome()
+	builtinSkills := strings.TrimSpace(os.Getenv(config.EnvBuiltinSkills))
+	if builtinSkills == "" {
+		if wd, err := os.Getwd(); err == nil {
+			builtinSkills = filepath.Join(wd, "skills")
+		}
+	}
+	if builtinSkills != "" {
+		values[envKey(config.EnvBuiltinSkills)] = builtinSkills
 	}
 	for _, key := range sortedKeys(configured) {
 		values[envKey(key)] = Expand(configured[key], root, data)
