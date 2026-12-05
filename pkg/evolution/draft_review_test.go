@@ -67,6 +67,7 @@ func TestReviewDraft_QuarantinesInvalidTargetSkillName(t *testing.T) {
 }
 
 func TestReviewDraft_QuarantinesCapturePolicyViolations(t *testing.T) {
+	failed := false
 	cases := []struct {
 		name    string
 		draft   evolution.SkillDraft
@@ -134,9 +135,11 @@ func TestReviewDraft_QuarantinesCapturePolicyViolations(t *testing.T) {
 				ChangeKind: evolution.ChangeKindCreate, HumanSummary: "workflow notes",
 				BodyOrPatch: "# Workflow\nFollow the steps.\n",
 			},
-			ctx: evolution.DraftReviewContext{Evidence: evolution.DraftEvidence{TaskRecords: []evolution.LearningRecord{{
-				Success: boolPtr(false),
-			}}}},
+			ctx: evolution.DraftReviewContext{
+				Evidence: evolution.DraftEvidence{
+					TaskRecords: []evolution.LearningRecord{{Success: &failed}},
+				},
+			},
 			finding: "no successful evidence",
 		},
 	}
@@ -178,15 +181,13 @@ func TestReviewDraft_AllowsTransientFailureWithRetryPattern(t *testing.T) {
 
 func TestReviewDraft_IgnoresNegativeClaimsInsideCodeBlocks(t *testing.T) {
 	result := evolution.ReviewDraft(evolution.SkillDraft{
-		TargetSkillName: "browser-tools", DraftType: evolution.DraftTypeShortcut,
-		ChangeKind: evolution.ChangeKindCreate, HumanSummary: "browser notes",
-		BodyOrPatch: "# Browser\n```text\nBrowser tools do not work in this environment.\n```\nUse the browser tool directly.\n",
+		TargetSkillName: "browser-tools",
+		DraftType:       evolution.DraftTypeShortcut,
+		ChangeKind:      evolution.ChangeKindCreate,
+		HumanSummary:    "browser notes",
+		BodyOrPatch:     "# Browser\n```text\nBrowser tools do not work in this environment.\n```\nUse the browser tool directly.\n",
 	})
 	if result.Status != evolution.DraftStatusCandidate {
 		t.Fatalf("status = %q, findings = %v", result.Status, result.Findings)
 	}
-}
-
-func boolPtr(value bool) *bool {
-	return &value
 }
