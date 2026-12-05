@@ -319,7 +319,7 @@ func (s *Server) handleRuntimeEvent(params json.RawMessage) {
 	for _, snapshot := range snapshots {
 		input.SkillContextSnapshots = append(input.SkillContextSnapshots, evolution.SkillContextSnapshot{
 			Sequence:   snapshot.Sequence,
-			Trigger:    snapshot.Trigger,
+			Trigger:    boundedText(snapshot.Trigger),
 			SkillNames: boundedNames(snapshot.SkillNames),
 		})
 	}
@@ -329,7 +329,7 @@ func (s *Server) handleRuntimeEvent(params json.RawMessage) {
 	}
 	for _, exec := range executions {
 		input.ToolExecutions = append(input.ToolExecutions, evolution.ToolExecutionRecord{
-			Name:         exec.Name,
+			Name:         boundedText(exec.Name),
 			Success:      exec.Success,
 			ErrorSummary: boundedText(exec.ErrorSummary),
 			SkillNames:   boundedNames(exec.SkillNames),
@@ -497,7 +497,7 @@ func boundedNames(values []string) []string {
 	}
 	out := make([]string, 0, len(values))
 	for _, value := range values {
-		value = strings.TrimSpace(value)
+		value = boundedText(strings.TrimSpace(value))
 		if value != "" {
 			out = append(out, value)
 		}

@@ -162,6 +162,24 @@ func TestServer_DoesNotApproveTools(t *testing.T) {
 	}
 }
 
+func TestBoundedEventFields(t *testing.T) {
+	long := strings.Repeat("x", maxEventText+100)
+	if got := boundedText(long); len(got) != maxEventText {
+		t.Fatalf("boundedText length = %d, want %d", len(got), maxEventText)
+	}
+	names := boundedNames([]string{long, "ok"})
+	if len(names) != 2 || len(names[0]) != maxEventText || names[1] != "ok" {
+		t.Fatalf("boundedNames = %d entries, first length %d", len(names), len(names[0]))
+	}
+	many := make([]string, maxSkillNames+5)
+	for i := range many {
+		many[i] = "skill"
+	}
+	if got := boundedNames(many); len(got) != maxSkillNames {
+		t.Fatalf("boundedNames kept %d entries, want %d", len(got), maxSkillNames)
+	}
+}
+
 func TestServer_ReconfigureReschedulesColdPath(t *testing.T) {
 	srv := New(Options{DataDir: t.TempDir(), Config: evolution.DefaultConfig()})
 	defer srv.Close()
