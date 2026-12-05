@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/net/http/httpguts"
+
+	logger "github.com/sipeed/picoclaw/plugins/evolution/internal/plog"
 )
 
 const (
@@ -26,6 +28,7 @@ type OpenAICompatibleLLM struct {
 	baseURL string
 	apiKey  string
 	model   string
+	headers map[string]string
 	client  *http.Client
 }
 
@@ -45,6 +48,30 @@ func NewOpenAICompatibleLLM(cfg LLMConfig) (*OpenAICompatibleLLM, error) {
 	if len(apiKey) > 8<<10 || (apiKey != "" && !httpguts.ValidHeaderFieldValue("Bearer "+apiKey)) {
 		return nil, fmt.Errorf("llm_api_key contains invalid header characters")
 	}
+	if cfg.HeaderErr != "" {
+		return nil, fmt.Errorf("%s", cfg.HeaderErr)
+	}
+	headers := make(map[string]string, len(cfg.Headers)+2)
+	for key, value := range cfg.Headers {
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if !httpguts.ValidHeaderFieldName(key) {
+			return nil, fmt.Errorf("llm_headers contains an invalid header name %q", key)
+		}
+		if !httpguts.ValidHeaderFieldValue(value) {
+			return nil, fmt.Errorf("llm_headers contains an invalid value for %q", key)
+		}
+		headers[key] = value
+	}
+	if !hasHeader(headers, "User-Agent") {
+		headers["User-Agent"] = "picoclaw-evolution/0.1"
+	}
+	// OpenCode Go routes requests by conversation and rejects requests without
+	// this header. Set a stable fallback so an explicitly configured OpenCode
+	// Go endpoint works without extra configuration.
+	if isOpenCodeGoBaseURL(baseURL) && !hasHeader(headers, "x-opencode-session") {
+		headers["x-opencode-session"] = "picoclaw-evolution"
+	}
 	timeout := defaultLLMTimeout
 	if cfg.Timeout > 0 {
 		timeout = time.Duration(cfg.Timeout) * time.Second
@@ -53,15 +80,32 @@ func NewOpenAICompatibleLLM(cfg LLMConfig) (*OpenAICompatibleLLM, error) {
 		baseURL: baseURL,
 		apiKey:  apiKey,
 		model:   model,
+		headers: headers,
 		client: &http.Client{
 			Timeout: timeout,
 			Transport: &http.Transport{
+				Proxy:               http.ProxyFromEnvironment,
 				MaxIdleConns:        1,
 				MaxIdleConnsPerHost: 1,
 				IdleConnTimeout:     90 * time.Second,
 			},
 		},
 	}, nil
+}
+
+func hasHeader(headers map[string]string, name string) bool {
+	for key := range headers {
+		if strings.EqualFold(key, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func isOpenCodeGoBaseURL(baseURL string) bool {
+	lower := strings.ToLower(baseURL)
+	return strings.Contains(lower, "opencode.ai/inference/go") ||
+		strings.Contains(lower, "opencode.ai/inference/go/")
 }
 
 func (c *OpenAICompatibleLLM) GetDefaultModel() string {
@@ -95,6 +139,24 @@ func (c *OpenAICompatibleLLM) Chat(
 	model string,
 	temperature float64,
 ) (string, error) {
+	content, err := c.chat(ctx, messages, model, temperature)
+	if err != nil {
+		// The runtime falls back to heuristics on every error. Keep the reason
+		// visible instead of silently producing lower-quality drafts.
+		logger.WarnCF("evolution", "LLM request failed; using heuristic fallback", map[string]any{
+			"model": strings.TrimSpace(model),
+			"error": err.Error(),
+		})
+	}
+	return content, err
+}
+
+func (c *OpenAICompatibleLLM) chat(
+	ctx context.Context,
+	messages []Message,
+	model string,
+	temperature float64,
+) (string, error) {
 	if c == nil {
 		return "", fmt.Errorf("llm is not configured")
 	}
@@ -122,6 +184,9 @@ func (c *OpenAICompatibleLLM) Chat(
 	req.Header.Set("Content-Type", "application/json")
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	for key, value := range c.headers {
+		req.Header.Set(key, value)
 	}
 
 	resp, err := c.client.Do(req)

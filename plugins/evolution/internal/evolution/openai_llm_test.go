@@ -20,6 +20,12 @@ func TestOpenAICompatibleLLM_Chat(t *testing.T) {
 		if got := r.Header.Get("Authorization"); got != "Bearer secret" {
 			t.Errorf("authorization = %q", got)
 		}
+		if got := r.Header.Get("x-opencode-session"); got != "custom-session" {
+			t.Errorf("x-opencode-session = %q, want custom-session", got)
+		}
+		if got := r.Header.Get("User-Agent"); got != "picoclaw-evolution/0.1" {
+			t.Errorf("user-agent = %q", got)
+		}
 		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
@@ -31,6 +37,7 @@ func TestOpenAICompatibleLLM_Chat(t *testing.T) {
 		BaseURL: server.URL + "/v1",
 		APIKey:  "secret",
 		Model:   "model-x",
+		Headers: map[string]string{"x-opencode-session": "custom-session"},
 	})
 	if err != nil {
 		t.Fatalf("NewOpenAICompatibleLLM: %v", err)
@@ -47,6 +54,23 @@ func TestOpenAICompatibleLLM_Chat(t *testing.T) {
 	}
 	if received.Temperature != 0 {
 		t.Fatalf("temperature = %v, want 0", received.Temperature)
+	}
+}
+
+func TestNewOpenAICompatibleLLM_RejectsInvalidHeaders(t *testing.T) {
+	if _, err := evolution.NewOpenAICompatibleLLM(evolution.LLMConfig{
+		BaseURL: "https://example.com/v1",
+		Model:   "model-x",
+		Headers: map[string]string{"bad header": "value"},
+	}); err == nil {
+		t.Fatal("expected invalid header name error")
+	}
+	if _, err := evolution.NewOpenAICompatibleLLM(evolution.LLMConfig{
+		BaseURL:   "https://example.com/v1",
+		Model:     "model-x",
+		HeaderErr: "bad headers",
+	}); err == nil {
+		t.Fatal("expected header parse error")
 	}
 }
 

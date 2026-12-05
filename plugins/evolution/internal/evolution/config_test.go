@@ -87,6 +87,27 @@ func TestParseLLMConfig(t *testing.T) {
 	}
 }
 
+func TestParseLLMConfig_Headers(t *testing.T) {
+	cfg := evolution.ParseLLMConfig(map[string]string{
+		"llm_headers": `{"x-opencode-session":"evolution","X-Custom":"value"}`,
+	})
+	if cfg.HeaderErr != "" || cfg.Headers["x-opencode-session"] != "evolution" || cfg.Headers["X-Custom"] != "value" {
+		t.Fatalf("headers = %#v, err = %q", cfg.Headers, cfg.HeaderErr)
+	}
+
+	cfg = evolution.ParseLLMConfig(map[string]string{
+		"llm_headers": "x-api-key=secret, X-Other: value",
+	})
+	if cfg.HeaderErr != "" || cfg.Headers["x-api-key"] != "secret" || cfg.Headers["X-Other"] != "value" {
+		t.Fatalf("headers = %#v, err = %q", cfg.Headers, cfg.HeaderErr)
+	}
+
+	cfg = evolution.ParseLLMConfig(map[string]string{"llm_headers": "missing-separator"})
+	if cfg.HeaderErr == "" {
+		t.Fatal("expected invalid llm_headers error")
+	}
+}
+
 func TestParseLLMConfig_Incomplete(t *testing.T) {
 	cfg := evolution.ParseLLMConfig(map[string]string{"llm_base_url": "https://api.example.com/v1"})
 	if cfg.Enabled() {

@@ -1,6 +1,7 @@
 package evolution
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -222,10 +223,12 @@ func ParseColdPathTimes(values []string) ([]ColdPathTime, error) {
 // clustering, success judging, and draft generation. When it is incomplete the
 // runtime falls back to the heuristic implementations.
 type LLMConfig struct {
-	BaseURL string
-	APIKey  string
-	Model   string
-	Timeout int // seconds; zero uses the client default
+	BaseURL   string
+	APIKey    string
+	Model     string
+	Timeout   int // seconds; zero uses the client default
+	Headers   map[string]string
+	HeaderErr string
 }
 
 func ParseLLMConfig(values map[string]string) LLMConfig {
@@ -241,7 +244,54 @@ func ParseLLMConfig(values map[string]string) LLMConfig {
 			cfg.Timeout = parsed
 		}
 	}
+	if raw, ok := values["llm_headers"]; ok {
+		headers, err := parseLLMHeaders(raw)
+		if err != nil {
+			cfg.HeaderErr = err.Error()
+		} else {
+			cfg.Headers = headers
+		}
+	}
 	return cfg
+}
+
+func parseLLMHeaders(raw string) (map[string]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	headers := map[string]string{}
+	if strings.HasPrefix(raw, "{") {
+		if err := json.Unmarshal([]byte(raw), &headers); err != nil {
+			return nil, fmt.Errorf("llm_headers must be a JSON object of string values: %w", err)
+		}
+		return headers, nil
+	}
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '\n'
+	}) {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(part, ":")
+		if !ok {
+			key, value, ok = strings.Cut(part, "=")
+		}
+		if !ok {
+			return nil, fmt.Errorf("llm_headers entry %q must be key:value or key=value", part)
+		}
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "" || value == "" {
+			return nil, fmt.Errorf("llm_headers entry %q has an empty key or value", part)
+		}
+		headers[key] = value
+	}
+	if len(headers) == 0 {
+		return nil, nil
+	}
+	return headers, nil
 }
 
 func (c LLMConfig) Enabled() bool {
