@@ -6,8 +6,9 @@ import (
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 )
 
-// Turn-end wire types live in pkg/events so out-of-process plugins can share
-// the exact same contract as the in-process runtime.
+// TurnEndStatus describes the terminal state of a turn. The wire types live in
+// pkg/events so out-of-process plugins share the same contract as the in-process
+// runtime.
 type TurnEndStatus = runtimeevents.TurnEndStatus
 
 const (
