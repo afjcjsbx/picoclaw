@@ -2449,3 +2449,43 @@ func TestReadFileTools_MarkSelfPagedPages(t *testing.T) {
 		})
 	}
 }
+
+// countingOpenFS counts Open calls so a test can pin the number of passes a
+// read_file mode makes over the file.
+type countingOpenFS struct {
+	fileSystem
+	opens int
+}
+
+func (c *countingOpenFS) Open(path string) (fs.File, error) {
+	c.opens++
+	return c.fileSystem.Open(path)
+}
+
+func TestReadFileAutoTool_TextReadOpensFileOnce(t *testing.T) {
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "notes.txt")
+	if err := os.WriteFile(path, []byte("alpha\nbeta\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	counter := &countingOpenFS{fileSystem: buildFs(workspace, true, nil)}
+	tool := newReadFileAutoTool(
+		workspace, counter, MaxReadFileSize,
+		DefaultReadFileMaxLines, DefaultReadFileMaxLineLength, newReadDedup(),
+	)
+
+	result := tool.Execute(context.Background(), map[string]any{"path": path})
+	if result.IsError {
+		t.Fatalf("Execute() error = %s", result.ForLLM)
+	}
+	if counter.opens != 1 {
+		t.Fatalf("auto text read opened the file %d times, want 1", counter.opens)
+	}
+	if tool.bytes.dedup != tool.lines.dedup {
+		t.Fatal("auto mode must share one dedup map between the byte and line engines")
+	}
+	if tool.bytes.fs != tool.lines.fs {
+		t.Fatal("auto mode must share one filesystem between the byte and line engines")
+	}
+}

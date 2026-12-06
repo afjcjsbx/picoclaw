@@ -221,33 +221,27 @@ func parseSearchFilesOptions(args map[string]any) (searchFilesOptions, error) {
 		}
 		opts.namePattern = matcher
 	}
-	if opts.limit, ok = intArg(args, "limit", opts.limit); !ok || opts.limit < 1 || opts.limit > maxSearchResults {
+	if opts.limit, ok = intArgInRange(args, "limit", opts.limit, 1, maxSearchResults); !ok {
 		return searchFilesOptions{}, fmt.Errorf("limit must be between 1 and %d", maxSearchResults)
 	}
-	if opts.offset, ok = intArg(args, "offset", 0); !ok || opts.offset < 0 || opts.offset > maxSearchOffset {
+	if opts.offset, ok = intArgInRange(args, "offset", 0, 0, maxSearchOffset); !ok {
 		return searchFilesOptions{}, fmt.Errorf("offset must be between 0 and %d", maxSearchOffset)
 	}
-	if opts.context, ok = intArg(args, "context", 0); !ok || opts.context < 0 || opts.context > maxSearchContext {
+	if opts.context, ok = intArgInRange(args, "context", 0, 0, maxSearchContext); !ok {
 		return searchFilesOptions{}, fmt.Errorf("context must be between 0 and %d", maxSearchContext)
 	}
 	return opts, nil
 }
 
-func intArg(args map[string]any, key string, fallback int) (int, bool) {
-	value, exists := args[key]
-	if !exists {
-		return fallback, true
-	}
-	switch n := value.(type) {
-	case int:
-		return n, true
-	case int64:
-		return int(n), int64(int(n)) == n
-	case float64:
-		return int(n), n == float64(int(n))
-	default:
+// intArgInRange parses one bounded integer argument. The bounds are checked in
+// int64 before the conversion to int, so a value that does not fit a 32-bit int
+// on ARM cannot wrap into the accepted range.
+func intArgInRange(args map[string]any, key string, fallback, minValue, maxValue int) (int, bool) {
+	value, err := toolshared.Int64Arg(args, key, int64(fallback))
+	if err != nil || value < int64(minValue) || value > int64(maxValue) {
 		return 0, false
 	}
+	return int(value), true
 }
 
 func (t *SearchFilesTool) searchNames(ctx context.Context, opts searchFilesOptions) *ToolResult {
