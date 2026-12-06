@@ -81,6 +81,9 @@ func DefaultConfig() *Config {
 			ReviewEveryToolCalls: 10,
 			MinIdleMinutes:       15,
 			IntervalHours:        24,
+			MaxInputChars:        64_000,
+			MaxCallsPerRun:       64,
+			SkipWhenBusy:         true,
 		},
 		Channels: defaultChannels(),
 		Hooks: HooksConfig{

@@ -86,7 +86,11 @@
     "review_every_turns": 10,
     "review_every_tool_calls": 10,
     "min_idle_minutes": 15,
-    "interval_hours": 24
+    "interval_hours": 24,
+    "model": "",
+    "max_input_chars": 64000,
+    "max_calls_per_run": 64,
+    "skip_when_busy": true
   },
   "model_list": [
     {

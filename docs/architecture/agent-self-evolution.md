@@ -15,6 +15,8 @@ Drafts are shaped as reusable procedural memory, not as session logs: they prefe
 
 The apply path validates generated `SKILL.md` content before writing. Invalid drafts are rejected before a skill directory or file is created.
 
+LLM use is bounded. `model` routes evolution work to an optional auxiliary model, `max_input_chars` truncates oversized prompts while preserving their head and tail, and `max_calls_per_run` stops a cold path after a fixed number of provider calls. When another cold path is already using the provider, `skip_when_busy` makes the new run fall back to the heuristic clusterer, judge, and draft generator instead of queueing.
+
 The draft review also applies a deterministic capture policy. A draft is quarantined when it asserts that a tool or feature is broken, records an environment failure without its fix, promotes a transient failure without the retry pattern, narrates a one-off incident, or presents an unresolved failure as guidance. The policy runs on prose only; fenced code blocks are ignored so an error string in an example does not quarantine a valid skill.
 
 ## Safety Considerations

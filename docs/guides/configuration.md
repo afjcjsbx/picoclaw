@@ -121,7 +121,11 @@ The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, 
     "review_every_turns": 10,
     "review_every_tool_calls": 10,
     "min_idle_minutes": 15,
-    "interval_hours": 24
+    "interval_hours": 24,
+    "model": "",
+    "max_input_chars": 64000,
+    "max_calls_per_run": 64,
+    "skip_when_busy": true
   }
 }
 ```
@@ -139,6 +143,10 @@ The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, 
 | `review_every_tool_calls` | `10` | After-turn cadence: tool executions required before a cold path. `0` disables the tool threshold. |
 | `min_idle_minutes` | `15` | After-turn cadence: minutes the workspace must stay idle before the cold path starts. |
 | `interval_hours` | `24` | Minimum hours between two after-turn cold paths. `0` disables the interval. |
+| `model` | `""` | Optional auxiliary model for evolution clustering, judging, and drafting. Empty uses the agent's default model. |
+| `max_input_chars` | `64000` | Maximum characters sent to the provider per evolution request. `0` disables the bound. |
+| `max_calls_per_run` | `64` | Maximum LLM calls in one cold path. `0` disables the cap. |
+| `skip_when_busy` | `true` | When another cold path is already waiting on the provider, fall back to the heuristic clusterer/judge/draft generator instead of queueing. |
 
 > **Deprecated aliases**: `min_case_count` (replaced by `min_task_count`) and `min_success_rate` (replaced by `min_success_ratio`) are still accepted in `config.json` for backward compatibility but are deprecated. If both the new and the old name are set, the new name takes precedence. Use the new names for all new configuration.
 
