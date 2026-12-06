@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"sort"
@@ -228,6 +229,51 @@ func (b *evolutionBridge) handleTurnEndAsync(meta HookMeta, payload TurnEndPaylo
 		}
 	}()
 	return true
+}
+
+// TriggerLearn starts an explicit evolution review for one workspace. It is
+// user-initiated, so it bypasses the after-turn cadence and runs immediately;
+// it still respects evolution.enabled and the configured mode.
+func (b *evolutionBridge) TriggerLearn(workspace, focus string) error {
+	if b == nil || b.runtime == nil {
+		return fmt.Errorf("evolution is not initialized")
+	}
+	if !b.cfg.Enabled {
+		return fmt.Errorf("evolution is disabled")
+	}
+	mode := b.cfg.EffectiveMode()
+	if mode != "draft" && mode != "apply" {
+		return fmt.Errorf("evolution is in %s mode; set evolution.mode to draft or apply", mode)
+	}
+	workspace = strings.TrimSpace(workspace)
+	if workspace == "" {
+		return fmt.Errorf("workspace is required")
+	}
+	focus = strings.TrimSpace(focus)
+	if runes := []rune(focus); len(runes) > 2000 {
+		focus = string(runes[:2000])
+	}
+
+	b.closeMu.Lock()
+	if b.closed {
+		b.closeMu.Unlock()
+		return fmt.Errorf("evolution bridge is closed")
+	}
+	b.wg.Add(1)
+	b.closeMu.Unlock()
+
+	go func() {
+		defer b.wg.Done()
+		runCtx, cancel := context.WithTimeout(b.bgCtx, 3*time.Minute)
+		defer cancel()
+		if err := b.runtime.RunColdPathOnceWithFocus(runCtx, workspace, focus); err != nil {
+			logger.WarnCF("agent", "Evolution learn run failed", map[string]any{
+				"error":     err.Error(),
+				"workspace": workspace,
+			})
+		}
+	}()
+	return nil
 }
 
 func isEvolutionHeartbeatInput(input evolution.TurnCaseInput) bool {

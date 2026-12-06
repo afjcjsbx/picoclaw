@@ -221,6 +221,13 @@ func uniqueTrimmedNames(values []string) []string {
 	return out
 }
 
+// RunColdPathOnceWithFocus runs one cold path with an explicit user focus. The
+// focus prioritizes related task records and is included in the LLM prompts; it
+// does not change which records are eligible.
+func (rt *Runtime) RunColdPathOnceWithFocus(ctx context.Context, workspace, focus string) error {
+	return rt.RunColdPathOnce(WithFocus(ctx, focus), workspace)
+}
+
 func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error {
 	if rt == nil || !rt.cfg.Enabled || workspace == "" {
 		return nil
@@ -248,6 +255,9 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 	taskRecords, err := store.LoadTaskRecords()
 	if err != nil {
 		return err
+	}
+	if focus := FocusFromContext(ctx); focus != "" {
+		taskRecords = prioritizeTaskRecordsByFocus(taskRecords, focus)
 	}
 	patternRecords, err := store.LoadPatternRecords()
 	if err != nil {

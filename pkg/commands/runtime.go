@@ -99,6 +99,7 @@ type Runtime struct {
 	SwitchChannel      func(value string) error
 	ClearHistory       func() error
 	CompactContext     func(focus string, force bool) (CompactOutcome, error)
+	TriggerEvolution   func(focus string) error
 	ReloadConfig       func() error
 	StopActiveTurn     func() (StopResult, error)
 }

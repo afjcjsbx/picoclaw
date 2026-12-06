@@ -461,6 +461,17 @@ func (al *AgentLoop) buildCommandsRuntime(
 		}
 		return al.stopActiveTurnForSession(opts.Dispatch.SessionKey)
 	}
+	rt.TriggerEvolution = func(focus string) error {
+		bridge := al.currentEvolutionBridge()
+		if bridge == nil {
+			return fmt.Errorf("evolution is not initialized")
+		}
+		workspace := ""
+		if agent != nil {
+			workspace = agent.Workspace
+		}
+		return bridge.TriggerLearn(workspace, focus)
+	}
 	if agent != nil && agent.ContextBuilder != nil {
 		rt.ListSkillNames = agent.ContextBuilder.ListSkillNames
 	}

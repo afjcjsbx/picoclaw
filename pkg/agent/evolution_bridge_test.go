@@ -829,7 +829,6 @@ func TestEvolutionBridge_TurnEndUsesPayloadWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newEvolutionBridge: %v", err)
 	}
-	defer bridge.Close()
 
 	err = bridge.OnRuntimeEvent(context.Background(), runtimeevents.Event{
 		Kind: runtimeevents.KindAgentTurnEnd,
@@ -868,7 +867,6 @@ func TestEvolutionBridge_TurnEndUsesExplicitAttemptTrail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newEvolutionBridge: %v", err)
 	}
-	defer bridge.Close()
 
 	err = bridge.OnRuntimeEvent(context.Background(), runtimeevents.Event{
 		Kind: runtimeevents.KindAgentTurnEnd,
@@ -1391,6 +1389,48 @@ func (p *capturingEvolutionDraftProvider) Chat(
 
 func (p *capturingEvolutionDraftProvider) GetDefaultModel() string {
 	return p.defaultModel
+}
+
+func TestEvolutionBridge_TriggerLearnRequiresDraftOrApplyMode(t *testing.T) {
+	cfg := &config.Config{
+		Evolution: config.EvolutionConfig{
+			Enabled: true,
+			Mode:    "observe",
+		},
+	}
+	bridge, err := newEvolutionBridge(nil, cfg, nil)
+	if err != nil {
+		t.Fatalf("newEvolutionBridge: %v", err)
+	}
+	defer bridge.Close()
+
+	if err := bridge.TriggerLearn(t.TempDir(), "focus"); err == nil {
+		t.Fatal("TriggerLearn accepted observe mode")
+	}
+}
+
+func TestEvolutionBridge_TriggerLearnRunsColdPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	seedReadyRule(t, tmpDir)
+
+	provider := &capturingEvolutionDraftProvider{
+		defaultModel: "test-model",
+		response:     `{"target_skill_name":"weather","draft_type":"shortcut","change_kind":"append","human_summary":"Prefer native-name path first","body_or_patch":"## Start Here\nUse native-name query first."}`,
+	}
+	al := newEvolutionTestLoop(t, tmpDir, config.EvolutionConfig{
+		Enabled: true,
+		Mode:    "draft",
+	}, provider)
+	defer al.Close()
+
+	bridge := al.currentEvolutionBridge()
+	if bridge == nil {
+		t.Fatal("evolution bridge is nil")
+	}
+	if err := bridge.TriggerLearn(tmpDir, "release tag missing"); err != nil {
+		t.Fatalf("TriggerLearn: %v", err)
+	}
+	waitForDrafts(t, filepath.Join(tmpDir, "state", "evolution", "skill-drafts.json"), 1)
 }
 
 func TestEvolutionBridge_UsesEvolutionModelOverride(t *testing.T) {
