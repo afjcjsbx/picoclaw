@@ -60,7 +60,7 @@ func TestWeixinQRReportsOnlyConfiguredDriver(t *testing.T) {
 	server.RegisterOnMux(mux)
 	req := httptest.NewRequest(http.MethodPost, weixin.QRProtocolPath, strings.NewReader(`{"action":"info"}`))
 	req.Header.Set("Authorization", "Bearer fixture-bearer")
-	req.Header.Set("X-PicoClaw-Config-Path", configPath)
+	req.Header.Set("X-Picoclaw-Config-Path", configPath)
 	result := httptest.NewRecorder()
 	mux.ServeHTTP(result, req)
 	if result.Code != http.StatusOK || result.Header().Get("Cache-Control") != "no-store" {
