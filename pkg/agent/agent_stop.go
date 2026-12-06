@@ -121,7 +121,9 @@ func (al *AgentLoop) killMovedExecSessions(sessionKey string, origin *bus.Inboun
 		return 0
 	}
 	if origin != nil && origin.Channel == "pico" {
-		if killer, canKill := tool.(interface{ KillMovedPicoSessions(string, bool) int }); canKill {
+		if killer, canKill := tool.(interface {
+			KillMovedPicoSessions(sessionKey string, localWorkbench bool) int
+		}); canKill {
 			return killer.KillMovedPicoSessions(sessionKey, origin.IsLocalWorkbench())
 		}
 		return 0
