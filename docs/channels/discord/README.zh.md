@@ -50,6 +50,20 @@ Discord 是一个专为社区设计的免费语音、视频和文本聊天应用
 
 将 `commands_enabled` 设置为 `false` 后，启动时会清空 Discord 斜杠命令菜单，并由 Agent 拒绝所有斜杠命令。此设置作用于整个 Discord 集成，而不是单个服务器或文本频道。
 
+## 按 tag 隔离会话，并通过 reply 继续
+
+如果希望每个顶层 tag 使用独立上下文，同时让同一 reply chain 中的回复继续该会话，可以配置：
+
+```json
+{
+  "session": {
+    "dimensions": ["chat", "sender", "conversation"]
+  }
+}
+```
+
+Discord 会把 reply chain 的根消息 ID 作为 `conversation`。新的顶层 tag 会创建新 session；回复该 tag、PicoClaw 的回复或同一 reply chain 中的后续消息时，会继续使用该 session。`sender` 维度用于隔离不同用户的上下文。
+
 ## 限制可回复的频道
 
 将 `settings.channel_ids` 用作允许 PicoClaw 回复的 Discord 服务器频道白名单。`group_trigger` 仍然决定消息如何触发回复：

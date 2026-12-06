@@ -286,7 +286,7 @@ This setting applies to the whole `channel_list.<name>` integration, not to an i
 
 ### Session Isolation
 
-Session scope controls how much memory is shared between chats, users, threads, and spaces.
+Session scope controls how much memory is shared between chats, users, threads, conversations, and spaces.
 
 - Use `session.dimensions` for the global default.
 - Use `session_dimensions` on a dispatch rule for one routed exception.

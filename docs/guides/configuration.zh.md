@@ -234,7 +234,7 @@ dammi le ultime news
 
 ### Session 隔离
 
-Session scope 决定了聊天、用户、线程和 space 之间共享多少上下文。
+Session scope 决定了聊天、用户、线程、会话和 space 之间共享多少上下文。
 
 - 全局默认值使用 `session.dimensions`
 - 如果只想让某条路由例外，使用 dispatch rule 上的 `session_dimensions`

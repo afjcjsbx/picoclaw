@@ -66,6 +66,20 @@ Set `allow_attachments` to `false` to ignore files sent to the bot. Attachments 
 
 Set `commands_enabled` to `false` to clear the Discord slash command menu at startup and make the agent reject all slash commands. The setting applies to the whole Discord integration, not to an individual guild or text channel.
 
+## Separate sessions per tag and continue them with replies
+
+To give each top-level tag its own context while keeping replies in that context, configure:
+
+```json
+{
+  "session": {
+    "dimensions": ["chat", "sender", "conversation"]
+  }
+}
+```
+
+Discord uses the root message of a reply chain as the `conversation` value. A new top-level tag starts a new session. Replying to that tag, to a PicoClaw response, or to a later message in the same reply chain continues the same session. The `sender` dimension keeps different users' contexts separate.
+
 ## Restrict responses to selected channels
 
 Use `settings.channel_ids` as an allowlist of Discord server channels where PicoClaw may respond. `group_trigger` still controls how a message triggers a response:
