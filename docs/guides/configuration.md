@@ -118,6 +118,10 @@ The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, 
     "min_success_ratio": 0.7,
     "cold_path_trigger": "after_turn",
     "cold_path_times": [],
+    "review_every_turns": 10,
+    "review_every_tool_calls": 10,
+    "min_idle_minutes": 15,
+    "interval_hours": 24,
     "model": "",
     "max_input_chars": 64000,
     "max_calls_per_run": 64,
@@ -135,6 +139,10 @@ The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, 
 | `min_success_ratio` | `0.7` | Minimum success ratio for a task cluster. Use a value greater than `0` and up to `1`. |
 | `cold_path_trigger` | `after_turn` | Runs draft generation `after_turn`, on a `scheduled` cadence, or disables automatic cold-path runs when set to `manual`. There is no user-facing manual trigger yet. Applies only in `draft` and `apply` modes. |
 | `cold_path_times` | `[]` | Scheduled run times used when `cold_path_trigger` is `scheduled`, written as `HH:MM` strings. |
+| `review_every_turns` | `10` | After-turn cadence: completed turns required before a cold path. `0` disables the turn threshold. |
+| `review_every_tool_calls` | `10` | After-turn cadence: tool executions required before a cold path. `0` disables the tool threshold. |
+| `min_idle_minutes` | `15` | After-turn cadence: minutes the workspace must stay idle before the cold path starts. |
+| `interval_hours` | `24` | Minimum hours between two after-turn cold paths. `0` disables the interval. |
 | `model` | `""` | Optional auxiliary model for evolution clustering, judging, and drafting. Empty uses the agent's default model. |
 | `max_input_chars` | `64000` | Maximum characters sent to the provider per evolution request. `0` disables the bound. |
 | `max_calls_per_run` | `64` | Maximum LLM calls in one cold path. `0` disables the cap. |
