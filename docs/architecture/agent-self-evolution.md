@@ -11,6 +11,8 @@ The hot path runs at the end of an agent turn. When `evolution.enabled` is true,
 
 The cold path groups related task records, checks the configured success threshold, and prepares skill drafts for patterns that have enough evidence. Drafts can target new skills or append/replace/merge existing workspace skills.
 
+Drafts are shaped as reusable procedural memory, not as session logs: they prefer class-level umbrella skills, put the procedure first, state each pitfall as a generalizable rule plus its mechanism, omit PR/issue numbers and dates, merge repeated lessons into one rule, and fix existing guidance in place instead of appending corrections.
+
 The apply path validates generated `SKILL.md` content before writing. Invalid drafts are rejected before a skill directory or file is created.
 
 The draft review also applies a deterministic capture policy. A draft is quarantined when it asserts that a tool or feature is broken, records an environment failure without its fix, promotes a transient failure without the retry pattern, narrates a one-off incident, or presents an unresolved failure as guidance. The policy runs on prose only; fenced code blocks are ignored so an error string in an example does not quarantine a valid skill.
