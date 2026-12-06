@@ -82,7 +82,11 @@
     "min_task_count": 2,
     "min_success_ratio": 0.7,
     "cold_path_trigger": "after_turn",
-    "cold_path_times": []
+    "cold_path_times": [],
+    "review_every_turns": 10,
+    "review_every_tool_calls": 10,
+    "min_idle_minutes": 15,
+    "interval_hours": 24
   },
   "model_list": [
     {

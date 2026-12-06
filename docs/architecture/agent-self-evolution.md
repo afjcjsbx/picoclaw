@@ -41,11 +41,13 @@ When `evolution.enabled` is false, `mode` is treated as disabled at runtime.
 
 | Trigger | Behavior |
 |---------|----------|
-| `after_turn` | Run the cold path after eligible turns. |
+| `after_turn` | Run the cold path after the cadence thresholds are met and the workspace has been idle for `min_idle_minutes`. |
 | `scheduled` | Run the cold path at configured `cold_path_times`. |
 | `manual` | Do not run automatically. There is no user-facing Web/API/CLI trigger yet; code can still invoke `Runtime.RunColdPathOnce`. |
 
 `cold_path_times` uses `HH:MM` strings and is ignored unless the trigger is `scheduled`.
+
+In `after_turn` mode the cold path no longer runs after every turn. It waits until `review_every_turns` completed turns or `review_every_tool_calls` tool executions have accumulated, then until the workspace has been idle for `min_idle_minutes`, and never more often than `interval_hours`. Setting a threshold to `0` disables that threshold; setting both to `0` restores a run on every eligible turn, still subject to the idle window and interval. Cadence state is stored with the evolution state as `cadence.json`, so a restart does not trigger an immediate review.
 
 ## State
 
