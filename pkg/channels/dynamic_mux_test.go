@@ -66,7 +66,8 @@ func TestIPCChannelRoutesSelectNamedInstances(t *testing.T) {
 		mux.ServeHTTP(res, req)
 		return res.Code
 	}
-	if call(http.MethodPost, "first") != http.StatusNoContent || call(http.MethodPost, "second") != http.StatusAccepted ||
+	if call(http.MethodPost, "first") != http.StatusNoContent ||
+		call(http.MethodPost, "second") != http.StatusAccepted ||
 		call(http.MethodPost, "") != http.StatusNotFound ||
 		call(http.MethodGet, "first") != http.StatusNotFound {
 		t.Fatal("shared IPC route did not require the intended channel and method")

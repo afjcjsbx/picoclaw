@@ -2,8 +2,11 @@ package integrationtools
 
 import (
 	"context"
-	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -11,33 +14,65 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sipeed/picoclaw/pkg/a2a"
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	a2achannel "github.com/sipeed/picoclaw/pkg/channels/a2a"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/gatewayipc"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // startRemote runs a real inbound A2A channel whose "agent" echoes the request.
-func startRemote(t *testing.T, token string) (url string) { return startGated(t, token, nil) }
+func startRemote(t *testing.T, token string) string { return startGated(t, token, nil) }
 
 // startGated is startRemote whose agent holds every answer until gate is closed.
-func startGated(t *testing.T, token string, gate <-chan struct{}) (url string) {
+func startGated(t *testing.T, token string, gate <-chan struct{}) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	home := t.TempDir()
+	listener, err := gatewayipc.Listen(home)
 	require.NoError(t, err)
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
+	t.Cleanup(func() { _ = listener.Close() })
 
 	b := bus.NewMessageBus()
 	t.Cleanup(b.Close)
-	cfg := &config.A2ASettings{Port: port}
+	cfg := &config.A2ASettings{}
 	if token != "" {
 		cfg.Tokens = config.SimpleSecureStrings(token)
 	}
 	ch, err := a2achannel.New(&config.Channel{}, cfg, b)
 	require.NoError(t, err)
-	require.NoError(t, ch.Start(context.Background()))
-	t.Cleanup(func() { _ = ch.Stop(context.Background()) })
+	manager, err := channels.NewManager(&config.Config{}, b, nil)
+	require.NoError(t, err)
+	const channelName = config.ChannelA2A
+	manager.RegisterChannel(channelName, ch)
+	manager.SetupIPCServer(listener, nil)
+	ctx := t.Context()
+	require.NoError(t, manager.StartAll(ctx))
+	t.Cleanup(func() { _ = manager.StopAll(context.Background()) })
+
+	// The tool connects to an ordinary HTTP ingress, which forwards the A2A
+	// protocol and the client identity to the real channel over private IPC.
+	ipcOrigin, err := url.Parse(gatewayipc.BaseURL)
+	require.NoError(t, err)
+	transport := gatewayipc.Transport(home)
+	t.Cleanup(transport.CloseIdleConnections)
+	proxy := &httputil.ReverseProxy{
+		Transport: transport,
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(ipcOrigin)
+			r.Out.Host = r.In.Host
+			peer, _, _ := net.SplitHostPort(r.In.RemoteAddr)
+			r.Out.Header.Set(channels.SharedRemoteIPHeader, peer)
+			r.Out.Header.Set(channels.SharedChannelHeader, channelName)
+			r.Out.Header.Del(gatewayipc.LocalWorkbenchHeader)
+		},
+	}
+	ingress := http.NewServeMux()
+	ingress.Handle(http.MethodGet+" "+a2a.WellKnownPath, proxy)
+	ingress.Handle(http.MethodPost+" "+a2a.RPCPath, proxy)
+	public := httptest.NewServer(ingress)
+	t.Cleanup(public.Close)
 
 	go func() {
 		for m := range b.InboundChan() {
@@ -45,15 +80,19 @@ func startGated(t *testing.T, token string, gate <-chan struct{}) (url string) {
 				continue
 			}
 			if gate != nil {
-				<-gate
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return
+				}
 			}
-			_, _ = ch.Send(context.Background(), bus.OutboundMessage{
+			_, _ = ch.Send(ctx, bus.OutboundMessage{
 				ChatID: m.ChatID, Content: "echo: " + m.Content,
 				Context: bus.InboundContext{Raw: map[string]string{"outbound_kind": "final"}},
 			})
 		}
 	}()
-	return fmt.Sprintf("http://127.0.0.1:%d", port)
+	return public.URL
 }
 
 func a2aTools(t *testing.T, agents config.A2AAgents) map[string]toolshared.Tool {

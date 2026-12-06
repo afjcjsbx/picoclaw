@@ -104,10 +104,10 @@ func TestWriteIPCPidFileKeepsLiveRecordsAndRequiresMatchingToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(pidFilePath(dir), raw, 0o600); err != nil {
-		t.Fatal(err)
+	if writeErr := os.WriteFile(pidFilePath(dir), raw, 0o600); writeErr != nil {
+		t.Fatal(writeErr)
 	}
-	if _, err := WriteIPCPidFile(dir); err == nil {
+	if _, createErr := WriteIPCPidFile(dir); createErr == nil {
 		t.Fatal("IPC startup overwrote the live legacy record")
 	}
 	if !RemovePidFileIfMatch(dir, legacy.PID, legacy.Token) {
@@ -117,7 +117,7 @@ func TestWriteIPCPidFileKeepsLiveRecordsAndRequiresMatchingToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WriteIPCPidFile(dir); err == nil {
+	if _, createErr := WriteIPCPidFile(dir); createErr == nil {
 		t.Fatal("second startup overwrote the live IPC record")
 	}
 	if RemovePidFileIfMatch(dir, active.PID, legacy.Token) {
