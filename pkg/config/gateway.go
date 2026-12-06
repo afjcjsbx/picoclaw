@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"strconv"
-	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/netbind"
 )
 
 const DefaultGatewayLogLevel = "warn"
@@ -18,8 +16,9 @@ const (
 )
 
 type GatewayConfig struct {
-	Host          string `json:"host"                      env:"PICOCLAW_GATEWAY_HOST"`
-	Port          int    `json:"port"                      env:"PICOCLAW_GATEWAY_PORT"`
+	// Host and Port preserve existing configuration files. The gateway uses local IPC.
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
 	HotReload     bool   `json:"hot_reload"                env:"PICOCLAW_GATEWAY_HOT_RELOAD"`
 	LogLevel      string `json:"log_level,omitempty"       env:"PICOCLAW_LOG_LEVEL"`
 	LogMaxSizeMB  int    `json:"log_max_size_mb,omitempty" env:"PICOCLAW_GATEWAY_LOG_MAX_SIZE_MB"`
@@ -57,31 +56,6 @@ func EffectiveGatewayLogLevel(cfg *Config) string {
 		return DefaultGatewayLogLevel
 	}
 	return normalizeGatewayLogLevel(cfg.Gateway.LogLevel)
-}
-
-func resolveGatewayHostFromEnv(baseHost string) (string, error) {
-	envHost, ok := os.LookupEnv(EnvGatewayHost)
-	if !ok {
-		return normalizeGatewayHostInput(baseHost)
-	}
-
-	envHost = strings.TrimSpace(envHost)
-	if envHost == "" {
-		return normalizeGatewayHostInput(baseHost)
-	}
-
-	return normalizeGatewayHostInput(envHost)
-}
-
-func normalizeGatewayHostInput(host string) (string, error) {
-	host = strings.TrimSpace(host)
-	if host == "" {
-		host = strings.TrimSpace(DefaultConfig().Gateway.Host)
-	}
-	if host == "" {
-		host = "localhost"
-	}
-	return netbind.NormalizeHostInput(host)
 }
 
 // ResolveGatewayLogLevel reads the configured gateway log level without triggering

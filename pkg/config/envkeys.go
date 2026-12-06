@@ -38,8 +38,8 @@ const (
 	// Default: resolved from the same directory as the current executable.
 	EnvBinary = "PICOCLAW_BINARY"
 
-	// EnvGatewayHost overrides the host address for the gateway server.
-	// Default: "localhost"
+	// EnvGatewayHost is the legacy TCP gateway host environment key.
+	// The IPC gateway ignores it.
 	EnvGatewayHost = "PICOCLAW_GATEWAY_HOST"
 
 	// EnvServiceName identifies this PicoClaw instance to commands run by the

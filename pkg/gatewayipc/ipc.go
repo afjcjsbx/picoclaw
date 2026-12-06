@@ -41,10 +41,16 @@ func Listen(home string) (net.Listener, error) {
 	return &ipcListener{listener}, nil
 }
 
+// IsListener reports whether the listener was opened by the private IPC transport.
+func IsListener(listener net.Listener) bool {
+	_, ok := listener.(*ipcListener)
+	return ok
+}
+
 // HTTPBaseContext marks requests served by a private listener opened by Listen.
 func HTTPBaseContext(listener net.Listener) context.Context {
 	ctx := context.Background()
-	if _, ok := listener.(*ipcListener); ok {
+	if IsListener(listener) {
 		return context.WithValue(ctx, listenerContextKey{}, true)
 	}
 	return ctx

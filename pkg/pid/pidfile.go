@@ -50,19 +50,8 @@ func generateToken() string {
 	return hex.EncodeToString(b)
 }
 
-// WritePidFile creates (or overwrites) the PID file atomically.
-// It returns an error if another gateway instance appears to be running
-// (a valid PID file exists with a live process).
-func WritePidFile(homePath, host string, port int) (*PidFileData, error) {
-	return writePidFile(homePath, PidFileData{Host: host, Port: port})
-}
-
 // WriteIPCPidFile publishes the PID and bearer token after claiming the IPC endpoint.
 func WriteIPCPidFile(homePath string) (*PidFileData, error) {
-	return writePidFile(homePath, PidFileData{Transport: TransportIPC})
-}
-
-func writePidFile(homePath string, next PidFileData) (*PidFileData, error) {
 	pidMu.Lock()
 	defer pidMu.Unlock()
 
@@ -79,40 +68,19 @@ func writePidFile(homePath string, next PidFileData) (*PidFileData, error) {
 
 	// Check for existing PID file → singleton enforcement.
 	if data, readErr := readPidFileUnlocked(pidPath); readErr == nil {
-		if (data.Transport == TransportIPC || next.Transport == TransportIPC) && isProcessRunning(data.PID) &&
-			(data.PID != 1 || isPicoclawProcess(data.PID)) {
+		if isProcessRunning(data.PID) && (data.PID != 1 || isPicoclawProcess(data.PID)) {
 			return nil, fmt.Errorf(
 				"gateway PID file belongs to a live process (PID: %d, version: %s)",
 				data.PID,
 				data.Version,
 			)
 		}
-		if os.Getpid() != data.PID {
-			logger.Infof("found pid file (PID: %d, version: %s)", data.PID, data.Version)
-			// PID 1 is typically init/systemd on the host or the entrypoint
-			// inside a container. When a container stops and leaves behind a
-			// PID file on a shared volume, the host's PID 1 (init) would
-			// pass the isProcessRunning check, blocking new gateway starts.
-			// Treat recorded PID 1 as always stale.
-			if data.PID != 1 && isProcessRunning(data.PID) {
-				// Verify the process is actually a picoclaw instance.
-				// If the PID was reused by an unrelated process
-				// (e.g. systemd-resolved after a kill -9), treat
-				// the PID file as stale and proceed with startup.
-				if isPicoclawProcess(data.PID) {
-					return nil, fmt.Errorf("gateway is already running (PID: %d, version: %s)", data.PID, data.Version)
-				}
-				logger.Warnf("found pid file (PID: %d) but process is not picoclaw", data.PID)
-			}
-			logger.Warnf("not running (PID: %d) so will remove the pid file: %s", data.PID, pidPath)
-		}
+		logger.Warnf("replacing stale gateway PID record for PID %d", data.PID)
 	} else if !errors.Is(readErr, os.ErrNotExist) && !errors.Is(readErr, errInvalidPidFile) {
 		return nil, fmt.Errorf("failed to read current gateway PID file: %w", readErr)
 	}
 
-	next.PID = os.Getpid()
-	next.Version = config.GetVersion()
-	next.Token = generateToken()
+	next := PidFileData{PID: os.Getpid(), Version: config.GetVersion(), Token: generateToken(), Transport: TransportIPC}
 	raw, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal pid file: %w", err)

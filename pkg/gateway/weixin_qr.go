@@ -12,10 +12,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/health"
 )
 
-func registerWeixinQR(server *health.Server, configPath string, ipc bool) {
-	if !ipc {
-		return
-	}
+func registerWeixinQR(server *health.Server, configPath string) {
 	server.RegisterProtectedHandler(
 		weixin.QRProtocolPath,
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

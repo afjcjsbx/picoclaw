@@ -2269,8 +2269,6 @@ func LoadConfig(path string) (*Config, error) {
 
 	applyLegacyBindingsMigration(data, cfg)
 
-	gatewayHostBeforeEnv := cfg.Gateway.Host
-
 	if err = env.Parse(cfg); err != nil {
 		return nil, err
 	}
@@ -2285,11 +2283,6 @@ func LoadConfig(path string) (*Config, error) {
 	if err = cfg.ValidateBudgetWarningRatio(); err != nil {
 		return nil, err
 	}
-	cfg.Gateway.Host, err = resolveGatewayHostFromEnv(gatewayHostBeforeEnv)
-	if err != nil {
-		return nil, fmt.Errorf("invalid gateway host: %w", err)
-	}
-
 	// Reject null entries before expansion: expandMultiKeyModels dereferences
 	// every entry, and a hand-edited or generated config can contain null.
 	for i, model := range cfg.ModelList {

@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,7 +27,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/heartbeat"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/netbind"
 	"github.com/sipeed/picoclaw/pkg/pid"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/state"
@@ -62,8 +60,6 @@ type services struct {
 	VoiceAgentCancel context.CancelFunc
 	manualReloadChan chan struct{}
 	reloading        atomic.Bool
-	authToken        string
-	ipc              bool
 }
 
 // setCronService swaps the running cron service. The health HTTP server keeps
@@ -162,27 +158,16 @@ func (l *gatewayReloadLoop) start(ctx context.Context, cfg *config.Config) *gate
 	return job
 }
 
-// RunOptions selects the listener for one gateway process.
-type RunOptions struct {
-	IPC bool
-}
-
-// Run starts the gateway runtime with its default TCP listener.
+// Run starts the gateway on its private local IPC listener.
 func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) error {
-	return RunWithOptions(context.Background(), debug, homePath, configPath, allowEmptyStartup, RunOptions{})
+	return RunContext(context.Background(), debug, homePath, configPath, allowEmptyStartup)
 }
 
-// RunWithOptions starts the gateway until its context or a shutdown signal is canceled.
-func RunWithOptions(
-	ctx context.Context,
-	debug bool,
-	homePath, configPath string,
-	allowEmptyStartup bool,
-	opts RunOptions,
-) error {
+// RunContext starts the gateway until its context or a shutdown signal is canceled.
+func RunContext(ctx context.Context, debug bool, homePath, configPath string, allowEmptyStartup bool) error {
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	return run(ctx, debug, homePath, configPath, allowEmptyStartup, opts)
+	return run(ctx, debug, homePath, configPath, allowEmptyStartup)
 }
 
 func run(
@@ -190,7 +175,6 @@ func run(
 	debug bool,
 	homePath, configPath string,
 	allowEmptyStartup bool,
-	opts RunOptions,
 ) (runErr error) {
 	startedAt := time.Now()
 	logSizeMB, logBackups := config.ResolveGatewayLogRotation(configPath)
@@ -231,12 +215,6 @@ func run(
 		return fmt.Errorf("error loading config: %w", err)
 	}
 
-	if !opts.IPC {
-		if err = preCheckConfig(cfg); err != nil {
-			return fmt.Errorf("config pre-check failed: %w", err)
-		}
-	}
-
 	// Debug mode permanently overrides the config log level to DEBUG.
 	if debug {
 		fmt.Println("🔍 Debug mode enabled")
@@ -246,42 +224,13 @@ func run(
 		logger.Infof("Log level set to %q", effectiveLogLevel)
 	}
 
-	var listenResult netbind.OpenResult
-	var pidData *pid.PidFileData
-	if opts.IPC {
-		listener, listenErr := gatewayipc.Listen(homePath)
-		if listenErr != nil {
-			return fmt.Errorf("error opening gateway IPC listener: %w", listenErr)
-		}
-		listenResult.Listeners = []net.Listener{listener}
-	} else {
-		_, result, listenErr := openGatewayListeners(cfg.Gateway.Host, cfg.Gateway.Port)
-		if listenErr != nil {
-			return fmt.Errorf("error opening gateway listeners: %w", listenErr)
-		}
-		listenResult = result
-		for _, degraded := range listenResult.Degraded {
-			logger.Warnf(
-				"Gateway is listening on fewer interfaces than requested; some clients may be unable to connect: %s",
-				degraded,
-			)
-		}
+	listener, err := gatewayipc.Listen(homePath)
+	if err != nil {
+		return fmt.Errorf("error opening gateway IPC listener: %w", err)
 	}
-	closeListeners := true
-	defer func() {
-		if !closeListeners {
-			return
-		}
-		for _, ln := range listenResult.Listeners {
-			_ = ln.Close()
-		}
-	}()
+	defer listener.Close()
 
-	if opts.IPC {
-		pidData, err = pid.WriteIPCPidFile(homePath)
-	} else {
-		pidData, err = pid.WritePidFile(homePath, listenResult.ProbeHost, cfg.Gateway.Port)
-	}
+	pidData, err := pid.WriteIPCPidFile(homePath)
 	if err != nil {
 		return fmt.Errorf("singleton check failed: %w", err)
 	}
@@ -319,18 +268,13 @@ func run(
 		msgBus,
 		pidData.Token,
 		configPath,
-		listenResult,
-		opts.IPC,
+		listener,
 	)
 	if err != nil {
 		shutdownGateway(&services{}, agentLoop, provider, msgBus, true)
 		return err
 	}
-	// All services (channels + shared HTTP server) are up; mark the health
-	// server ready so GET /ready reports "ready". The health endpoints are
-	// mounted on the shared gateway mux, so Health.Server.Start() (which would
-	// otherwise set this) is never called — we flip the flag explicitly here.
-	closeListeners = false
+	// Health readiness is set after the shared listener and channels start.
 
 	// Setup manual reload channel for /reload endpoint
 	manualReloadChan := make(chan struct{}, 1)
@@ -353,13 +297,7 @@ func run(
 	runningServices.HealthServer.SetReady(true)
 	publishGatewayEvent(agentLoop, runtimeevents.KindGatewayReady, startedAt, nil)
 
-	if opts.IPC {
-		fmt.Println("✓ Gateway started on local IPC")
-	} else {
-		for _, bindHost := range listenResult.BindHosts {
-			fmt.Printf("✓ Gateway started on %s\n", net.JoinHostPort(bindHost, strconv.Itoa(cfg.Gateway.Port)))
-		}
-	}
+	fmt.Println("✓ Gateway started on local IPC")
 	fmt.Println("Press Ctrl+C to stop")
 
 	go agentLoop.Run(ctx)
@@ -407,13 +345,6 @@ func run(
 
 	logger.Info("Shutting down...")
 	shutdownGateway(runningServices, agentLoop, provider, msgBus, true)
-	return nil
-}
-
-func preCheckConfig(cfg *config.Config) error {
-	if cfg.Gateway.Port <= 0 || cfg.Gateway.Port > 65535 {
-		return fmt.Errorf("invalid gateway port: %d, port must be between 1 and 65535", cfg.Gateway.Port)
-	}
 	return nil
 }
 
@@ -504,14 +435,6 @@ func executeReload(
 		}
 	}
 
-	// Apply the same sanity checks as startup so a reload cannot install a
-	// config that startup would have rejected.
-	if !runningServices.ipc {
-		if err = preCheckConfig(newCfg); err != nil {
-			return fmt.Errorf("config pre-check failed: %w", err)
-		}
-	}
-
 	err = handleConfigReload(ctx, agentLoop, newCfg, provider, runningServices, msgBus, allowEmptyStartup, debug)
 	return err
 }
@@ -544,10 +467,9 @@ func setupAndStartServices(
 	msgBus *bus.MessageBus,
 	authToken string,
 	configPath string,
-	listenResult netbind.OpenResult,
-	ipc bool,
+	listener net.Listener,
 ) (_ *services, startErr error) {
-	runningServices := &services{ipc: ipc}
+	runningServices := &services{}
 	defer func() {
 		if startErr != nil {
 			stopAndCleanupServices(runningServices, serviceShutdownTimeout, false)
@@ -624,37 +546,15 @@ func setupAndStartServices(
 		fmt.Println("⚠ Warning: No channels enabled")
 	}
 
-	runningServices.authToken = authToken
-	if ipc {
-		runningServices.HealthServer = health.NewHandler(authToken)
-	} else {
-		runningServices.HealthServer = health.NewServer(listenResult.ProbeHost, cfg.Gateway.Port, authToken)
-	}
+	runningServices.HealthServer = health.NewHandler(authToken)
 	if authToken != "" {
-		registerWeixinQR(runningServices.HealthServer, configPath, ipc)
+		registerWeixinQR(runningServices.HealthServer, configPath)
 	}
 	runningServices.HealthServer.RegisterProtectedHandler(mcpStatusPath, mcpStatusHandler(agentLoop))
 	runningServices.HealthServer.RegisterProtectedHandler(subagentsStatusPath, subagentsStatusHandler(agentLoop))
 	registerCronHandlers(runningServices.HealthServer, runningServices.getCronService)
 
-	var listenAddr string
-	if len(listenResult.Listeners) > 0 {
-		listenAddr = listenResult.Listeners[0].Addr().String()
-	} else {
-		listenAddr = net.JoinHostPort(listenResult.ProbeHost, strconv.Itoa(cfg.Gateway.Port))
-	}
-	if ipc {
-		if len(listenResult.Listeners) != 1 {
-			return nil, fmt.Errorf("IPC gateway requires exactly one pre-opened listener")
-		}
-		runningServices.ChannelManager.SetupIPCServer(listenResult.Listeners[0], runningServices.HealthServer)
-	} else {
-		runningServices.ChannelManager.SetupHTTPServerListeners(
-			listenResult.Listeners,
-			listenAddr,
-			runningServices.HealthServer,
-		)
-	}
+	runningServices.ChannelManager.SetupIPCServer(listener, runningServices.HealthServer)
 
 	if err = runningServices.ChannelManager.StartAll(ctx); err != nil {
 		return nil, fmt.Errorf("error starting channels: %w", err)
@@ -668,12 +568,7 @@ func setupAndStartServices(
 		voiceAgent.Start(vaCtx)
 	}
 
-	if ipc {
-		fmt.Println("✓ Health endpoints available over local IPC at /health, /ready and /reload (POST)")
-	} else {
-		healthAddr := net.JoinHostPort(listenResult.ProbeHost, strconv.Itoa(cfg.Gateway.Port))
-		fmt.Printf("✓ Health endpoints available at http://%s/health, /ready and /reload (POST)\n", healthAddr)
-	}
+	fmt.Println("✓ Health endpoints available over local IPC at /health, /ready and /reload (POST)")
 
 	stateManager := state.NewManager(cfg.WorkspacePath())
 	runningServices.DeviceService = devices.NewService(devices.Config{

@@ -32,6 +32,9 @@ func TestIPCChannelRoutesPreserveManagementAndOtherChannels(t *testing.T) {
 	if mux.handleChannel("/reload", "webhook", channel) {
 		t.Fatal("a channel replaced a management endpoint")
 	}
+	if mux.handleChannel("POST /reload", "webhook", channel) {
+		t.Fatal("a method-specific channel route replaced a management endpoint")
+	}
 	mux.unhandleChannel("/reload", "webhook")
 	if !mux.handleChannel("/callback", "first", channel) || mux.handleChannel("/callback", "second", channel) {
 		t.Fatal("channel route ownership was not enforced")
@@ -43,6 +46,34 @@ func TestIPCChannelRoutesPreserveManagementAndOtherChannels(t *testing.T) {
 		if rec.Code != want {
 			t.Fatalf("%s status %d, want %d", path, rec.Code, want)
 		}
+	}
+}
+
+func TestIPCChannelRoutesSelectNamedInstances(t *testing.T) {
+	mux := newDynamicServeMux()
+	pattern := http.MethodPost + " " + LINEWebhookIPCPath
+	for name, status := range map[string]int{"first": http.StatusNoContent, "second": http.StatusAccepted} {
+		if !mux.handleChannel(pattern, name, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+		})) {
+			t.Fatalf("could not register %s", name)
+		}
+	}
+	call := func(method, channel string) int {
+		req := httptest.NewRequest(method, LINEWebhookIPCPath, nil)
+		req.Header.Set(SharedChannelHeader, channel)
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		return res.Code
+	}
+	if call(http.MethodPost, "first") != http.StatusNoContent || call(http.MethodPost, "second") != http.StatusAccepted ||
+		call(http.MethodPost, "") != http.StatusNotFound ||
+		call(http.MethodGet, "first") != http.StatusNotFound {
+		t.Fatal("shared IPC route did not require the intended channel and method")
+	}
+	mux.unhandleChannel(pattern, "first")
+	if call(http.MethodPost, "first") != http.StatusNotFound || call(http.MethodPost, "second") != http.StatusAccepted {
+		t.Fatal("removing one named IPC route affected the other channel")
 	}
 }
 

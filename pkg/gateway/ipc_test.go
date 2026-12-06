@@ -1,4 +1,4 @@
-//go:build unix || windows
+//go:build windows || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
 
 package gateway
 
@@ -48,7 +48,7 @@ func TestGatewayIPCStartsAndReloadsWithoutTCP(t *testing.T) {
 		},
 	}
 	require.NoError(t, config.SaveConfig(path, cfg))
-	stop := startGatewayTransportTest(t, home, true)
+	stop := startGatewayTransportTest(t, home)
 
 	transport := gatewayipc.Transport(home)
 	t.Cleanup(transport.CloseIdleConnections)
@@ -107,7 +107,7 @@ func TestGatewayIPCStartsAndReloadsWithoutTCP(t *testing.T) {
 		gatewayStatus(t, client, base, http.MethodGet, "/.well-known/agent-card.json", ""),
 	)
 
-	cameraPath := "/_ipc/maixcam/side-camera"
+	cameraPath := "/_ipc/maixcam?channel=side-camera"
 	require.Equal(t, http.StatusUpgradeRequired, gatewayStatus(t, client, base, http.MethodGet, cameraPath, ""))
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+cameraPath, nil)
 	require.NoError(t, err)
@@ -145,31 +145,6 @@ func TestGatewayIPCStartsAndReloadsWithoutTCP(t *testing.T) {
 		_ = resp.Body.Close()
 	}
 	require.Error(t, err)
-}
-
-func TestGatewayDefaultStartsTCP(t *testing.T) {
-	home := t.TempDir()
-	cfg := gatewayTransportTestConfig(home)
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	require.NoError(t, err)
-	cfg.Gateway.Port = listener.Addr().(*net.TCPAddr).Port
-	require.NoError(t, listener.Close())
-	require.NoError(t, config.SaveConfig(filepath.Join(home, "config.json"), cfg))
-	stop := startGatewayTransportTest(t, home, false)
-	base := fmt.Sprintf("http://127.0.0.1:%d", cfg.Gateway.Port)
-	waitForGatewayReady(t, &http.Client{Timeout: 500 * time.Millisecond}, base)
-	record := pid.ReadPidFileWithCheck(home)
-	require.NotNil(t, record)
-	require.Empty(t, record.Transport)
-	require.Equal(t, cfg.Gateway.Port, record.Port)
-	require.Equal(t, "127.0.0.1", record.Host)
-	pipeClient := &http.Client{Transport: gatewayipc.Transport(home), Timeout: 150 * time.Millisecond}
-	resp, err := pipeClient.Get(gatewayipc.BaseURL + "/health")
-	if resp != nil {
-		_ = resp.Body.Close()
-	}
-	require.Error(t, err)
-	stop()
 }
 
 func gatewayTransportTestConfig(home string) *config.Config {
@@ -242,11 +217,10 @@ func reloadGatewayTransportTest(
 	return status
 }
 
-func startGatewayTransportTest(t *testing.T, home string, ipc bool) func() {
+func startGatewayTransportTest(t *testing.T, home string) func() {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestGatewayTransportHelper$")
-	cmd.Env = append(os.Environ(), "PICOCLAW_HOME="+home, "PICO_TEST_TRANSPORT_HOME="+home,
-		fmt.Sprintf("PICO_TEST_TRANSPORT_IPC=%t", ipc))
+	cmd.Env = append(os.Environ(), "PICOCLAW_HOME="+home, "PICO_TEST_TRANSPORT_HOME="+home)
 	stdin, err := cmd.StdinPipe()
 	require.NoError(t, err)
 	var logs bytes.Buffer
@@ -289,6 +263,5 @@ func TestGatewayTransportHelper(t *testing.T) {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		cancel()
 	}()
-	opts := RunOptions{IPC: os.Getenv("PICO_TEST_TRANSPORT_IPC") == "true"}
-	require.NoError(t, run(ctx, false, home, filepath.Join(home, "config.json"), true, opts))
+	require.NoError(t, run(ctx, false, home, filepath.Join(home, "config.json"), true))
 }

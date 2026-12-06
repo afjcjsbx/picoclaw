@@ -1,22 +1,16 @@
 package health
 
 import (
-	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
 	"maps"
-	"net"
 	"net/http"
 	"os"
-	"strconv"
 	"sync"
 	"time"
 )
 
 type Server struct {
-	server       *http.Server
-	mux          *http.ServeMux
 	mu           sync.RWMutex
 	ready        bool
 	startTime    time.Time
@@ -43,35 +37,13 @@ type StatusResponse struct {
 	PID    int    `json:"pid,omitempty"`
 }
 
-func NewServer(host string, port int, token string) *Server {
-	mux := http.NewServeMux()
-	s := NewHandler(token)
-	s.mux = mux
-
-	mux.HandleFunc("/health", s.healthHandler)
-	mux.HandleFunc("/ready", s.readyHandler)
-	mux.HandleFunc("/reload", s.reloadHandler)
-	mux.HandleFunc("/reload/status", s.reloadStatusHandler)
-
-	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	s.server = &http.Server{
-		Addr:         addr,
-		Handler:      mux,
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 5 * time.Second,
-	}
-
-	return s
-}
-
 // NewHandler constructs health endpoints for an existing HTTP server.
 func NewHandler(token string) *Server {
 	return &Server{startTime: time.Now(), authToken: token, protected: make(map[string]http.Handler)}
 }
 
 // RegisterProtectedHandler registers an internal endpoint protected by the
-// gateway bearer token. It is mounted both on the standalone health mux and on
-// any shared mux later passed to RegisterOnMux.
+// gateway bearer token. Register it before mounting the shared IPC mux.
 func (s *Server) RegisterProtectedHandler(pattern string, handler http.Handler) {
 	if s == nil || handler == nil {
 		return
@@ -82,11 +54,7 @@ func (s *Server) RegisterProtectedHandler(pattern string, handler http.Handler) 
 		s.protected = make(map[string]http.Handler)
 	}
 	s.protected[pattern] = wrapped
-	mux := s.mux
 	s.mu.Unlock()
-	if mux != nil {
-		mux.Handle(pattern, wrapped)
-	}
 }
 
 func (s *Server) protectedHandler(next http.Handler) http.Handler {
@@ -105,26 +73,6 @@ func (s *Server) protectedHandler(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func (s *Server) Start() error {
-	if s.server == nil {
-		return errors.New("health handlers require an existing server")
-	}
-	s.mu.Lock()
-	s.ready = true
-	s.mu.Unlock()
-	return s.server.ListenAndServe()
-}
-
-func (s *Server) Stop(ctx context.Context) error {
-	s.mu.Lock()
-	s.ready = false
-	s.mu.Unlock()
-	if s.server == nil {
-		return nil
-	}
-	return s.server.Shutdown(ctx)
 }
 
 func (s *Server) SetReady(ready bool) {

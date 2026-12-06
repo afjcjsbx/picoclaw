@@ -237,13 +237,15 @@ func TestSetReady_Toggle(t *testing.T) {
 }
 
 func TestRegisterProtectedHandlerRequiresBearerToken(t *testing.T) {
-	s := NewServer("127.0.0.1", 0, "gateway-secret")
+	s := NewHandler("gateway-secret")
 	s.RegisterProtectedHandler("/internal/test", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
+	mux := http.NewServeMux()
+	s.RegisterOnMux(mux)
 	unauthorized := httptest.NewRecorder()
-	s.mux.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, "/internal/test", nil))
+	mux.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, "/internal/test", nil))
 	if unauthorized.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthorized status = %d, want %d", unauthorized.Code, http.StatusUnauthorized)
 	}
@@ -251,7 +253,7 @@ func TestRegisterProtectedHandlerRequiresBearerToken(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/internal/test", nil)
 	req.Header.Set("Authorization", "Bearer gateway-secret")
 	authorized := httptest.NewRecorder()
-	s.mux.ServeHTTP(authorized, req)
+	mux.ServeHTTP(authorized, req)
 	if authorized.Code != http.StatusNoContent {
 		t.Fatalf("authorized status = %d, want %d", authorized.Code, http.StatusNoContent)
 	}
@@ -283,22 +285,12 @@ func TestRegisterOnMux(t *testing.T) {
 	}
 }
 
-func TestNewServer(t *testing.T) {
-	s := NewServer("127.0.0.1", 0, "")
+func TestNewHandler(t *testing.T) {
+	s := NewHandler("")
 	if s == nil {
-		t.Fatal("NewServer returned nil")
+		t.Fatal("NewHandler returned nil")
 	}
 	if s.ready {
 		t.Error("new server should not be ready by default")
-	}
-}
-
-func TestNewServer_IPv6ListenAddrFormatting(t *testing.T) {
-	s := NewServer("::", 18790, "")
-	if s.server == nil {
-		t.Fatal("server should be initialized")
-	}
-	if s.server.Addr != "[::]:18790" {
-		t.Fatalf("server.Addr = %q, want %q", s.server.Addr, "[::]:18790")
 	}
 }

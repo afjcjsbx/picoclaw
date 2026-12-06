@@ -24,8 +24,6 @@ import (
 
 type MaixCamChannel struct {
 	*channels.BaseChannel
-	config     *config.MaixCamSettings
-	listener   net.Listener
 	ctx        context.Context
 	cancel     context.CancelFunc
 	clients    map[net.Conn]bool
@@ -54,49 +52,24 @@ func NewMaixCamChannel(
 
 	return &MaixCamChannel{
 		BaseChannel: base,
-		config:      cfg,
 		clients:     make(map[net.Conn]bool),
 	}, nil
 }
 
 func (c *MaixCamChannel) Start(ctx context.Context) error {
-	logger.InfoC("maixcam", "Starting MaixCam channel server")
-
-	addr := fmt.Sprintf("%s:%d", c.config.Host, c.config.Port)
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("failed to listen on %s: %w", addr, err)
-	}
-
-	c.listener = listener
-	c.start(ctx)
-
-	logger.InfoCF("maixcam", "MaixCam server listening", map[string]any{
-		"host": c.config.Host,
-		"port": c.config.Port,
-	})
-
-	go c.acceptConnections()
-
-	return nil
-}
-
-func (c *MaixCamChannel) start(ctx context.Context) {
 	c.ctx, c.cancel = context.WithCancel(ctx)
 	c.SetRunning(true)
-}
-
-func (c *MaixCamChannel) StartOnGatewayIPC(ctx context.Context) error {
-	c.start(ctx)
 	return nil
 }
 
-func (c *MaixCamChannel) GatewayIPCRoutes() map[string]http.Handler {
-	path := "/_ipc/maixcam"
-	if c.Name() != "maixcam" {
-		path += "/" + c.Name()
+func (c *MaixCamChannel) SharedHTTPRoutes() map[string]http.Handler {
+	pattern := http.MethodGet + " " + channels.MaixCamIPCPath
+	handler := http.HandlerFunc(c.upgrade)
+	routes := map[string]http.Handler{pattern: handler}
+	if c.Name() != config.ChannelMaixCam {
+		routes[pattern+"/"+c.Name()] = handler
 	}
-	return map[string]http.Handler{path: http.HandlerFunc(c.upgrade)}
+	return routes
 }
 
 type bufferedConn struct {
@@ -143,30 +116,6 @@ func (c *MaixCamChannel) upgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = conn.SetDeadline(time.Time{})
 	c.acceptConnection(bufferedConn{Conn: conn, reader: rw.Reader})
-}
-
-func (c *MaixCamChannel) acceptConnections() {
-	logger.DebugC("maixcam", "Starting connection acceptor")
-
-	for {
-		select {
-		case <-c.ctx.Done():
-			logger.InfoC("maixcam", "Stopping connection acceptor")
-			return
-		default:
-			conn, err := c.listener.Accept()
-			if err != nil {
-				if c.IsRunning() {
-					logger.ErrorCF("maixcam", "Failed to accept connection", map[string]any{
-						"error": err.Error(),
-					})
-				}
-				return
-			}
-
-			c.acceptConnection(conn)
-		}
-	}
 }
 
 func (c *MaixCamChannel) acceptConnection(conn net.Conn) {
@@ -299,10 +248,6 @@ func (c *MaixCamChannel) Stop(ctx context.Context) error {
 	// Cancel context first to signal goroutines to exit
 	if c.cancel != nil {
 		c.cancel()
-	}
-
-	if c.listener != nil {
-		c.listener.Close()
 	}
 
 	c.clientsMux.Lock()
