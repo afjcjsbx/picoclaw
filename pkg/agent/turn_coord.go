@@ -35,7 +35,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 	al.registerActiveTurn(ts)
 	defer al.clearActiveTurn(ts)
 
-	if al.takePendingStop(ts.sessionKey) {
+	if al.takePendingStop(ts.steeringScope()) {
 		_ = ts.requestHardAbort()
 	}
 
@@ -159,7 +159,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 				exec.pendingMessages = nil
 			}
 		} else if !ts.opts.SkipInitialSteeringPoll {
-			if steerMsgs := al.dequeueSteeringMessagesForScopeWithFallback(ts.sessionKey); len(steerMsgs) > 0 {
+			if steerMsgs := al.dequeueInitialSteering(ts.sessionKey, ts.opts.Dispatch.InboundContext); len(steerMsgs) > 0 {
 				pendingMessages = append(pendingMessages, steerMsgs...)
 			}
 		}
@@ -344,7 +344,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 	// The hard cap can end the turn with steering already pulled off the
 	// queue. Hand it back so the post-turn continuation still delivers it.
 	if ts.parentTurnState == nil {
-		al.requeueSteeringMessagesForScope(ts.sessionKey, exec.pendingMessages)
+		al.requeueSteeringMessagesForScope(ts.steeringScope(), exec.pendingMessages)
 		exec.pendingMessages = nil
 	}
 

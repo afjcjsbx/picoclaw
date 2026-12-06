@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/gatewayipc"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	ppid "github.com/sipeed/picoclaw/pkg/pid"
+	"github.com/sipeed/picoclaw/web/backend/middleware"
 )
 
 // registerPicoRoutes binds Pico Channel management endpoints to the ServeMux.
@@ -35,6 +37,10 @@ func (h *Handler) createWsProxy(endpoint gatewayEndpoint, origProtocol string, u
 		Transport: endpoint.transport,
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(endpoint.url)
+			middleware.StripLocalWorkbenchHeader(r.Out)
+			if endpoint.ipc && middleware.IsLocalWorkbench(r.In) {
+				r.Out.Header.Set(gatewayipc.LocalWorkbenchHeader, "1")
+			}
 			r.Out.Header.Del(protocolKey)
 			if upstreamProtocol != "" {
 				r.Out.Header.Set(protocolKey, upstreamProtocol)
@@ -62,6 +68,7 @@ func (h *Handler) createPicoHTTPProxy(endpoint gatewayEndpoint, token string) *h
 		Transport: endpoint.transport,
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(endpoint.url)
+			middleware.StripLocalWorkbenchHeader(r.Out)
 			r.Out.Header.Set("Authorization", "Bearer "+token)
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

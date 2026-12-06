@@ -16,10 +16,17 @@ import (
 // BaseURL is the HTTP origin to use with Transport.
 const BaseURL = "http://gateway.local"
 
+// LocalWorkbenchHeader is set by the authenticated local workbench proxy.
+const LocalWorkbenchHeader = "X-PicoClaw-Local-Workbench"
+
 const gatewayAddress = "gateway.local:80"
 
 // ErrInUse reports that the IPC endpoint is already occupied.
 var ErrInUse = errors.New("gateway IPC endpoint is already in use")
+
+type ipcListener struct{ net.Listener }
+
+type listenerContextKey struct{}
 
 // Listen opens the private IPC endpoint for an existing PicoClaw home directory.
 func Listen(home string) (net.Listener, error) {
@@ -27,7 +34,28 @@ func Listen(home string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	return listen(path)
+	listener, err := listen(path)
+	if err != nil {
+		return nil, err
+	}
+	return &ipcListener{listener}, nil
+}
+
+// HTTPBaseContext marks requests served by a private listener opened by Listen.
+func HTTPBaseContext(listener net.Listener) context.Context {
+	ctx := context.Background()
+	if _, ok := listener.(*ipcListener); ok {
+		return context.WithValue(ctx, listenerContextKey{}, true)
+	}
+	return ctx
+}
+
+// IsLocalWorkbenchRequest checks transport provenance and the proxy marker.
+// The channel handler must authenticate the request before granting trust.
+func IsLocalWorkbenchRequest(r *http.Request) bool {
+	ipc, _ := r.Context().Value(listenerContextKey{}).(bool)
+	values := r.Header.Values(LocalWorkbenchHeader)
+	return ipc && len(values) == 1 && values[0] == "1"
 }
 
 // Transport returns an HTTP/1 transport for BaseURL over the local IPC endpoint.

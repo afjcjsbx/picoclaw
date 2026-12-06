@@ -139,7 +139,8 @@ func (h *execUnknownCommandApprovalHook) ask(
 	}
 
 	cfg := al.GetConfig()
-	if cfg != nil && !cfg.Tools.Exec.AllowRemote && !constants.IsInternalChannel(origin.Channel) {
+	if cfg != nil && !cfg.Tools.Exec.AllowRemote && !constants.IsInternalChannel(origin.Channel) &&
+		!(cfg.Tools.Exec.AllowLocalWorkbench && origin.IsLocalWorkbench()) {
 		// The exec tool rejects remote runs before executing them, so there is
 		// nothing for the user to approve.
 		return ApprovalDecision{Approved: true}, nil
@@ -362,7 +363,8 @@ func sameExecRequester(a, b bus.InboundContext) bool {
 		a.ChatID == b.ChatID &&
 		a.TopicID == b.TopicID &&
 		a.SpaceID == b.SpaceID &&
-		a.SenderID == b.SenderID
+		a.SenderID == b.SenderID &&
+		a.IsLocalWorkbench() == b.IsLocalWorkbench()
 }
 
 // soleExecApprovalToken returns the token of a live request addressed to

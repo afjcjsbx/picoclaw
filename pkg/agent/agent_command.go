@@ -459,7 +459,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 		if opts == nil {
 			return commands.StopResult{}, fmt.Errorf("process options not available")
 		}
-		return al.stopActiveTurnForSession(opts.Dispatch.SessionKey)
+		return al.stopActiveTurnForOrigin(opts.Dispatch.SessionKey, opts.Dispatch.InboundContext)
 	}
 	rt.TriggerEvolution = func(focus string) error {
 		bridge := al.currentEvolutionBridge()
