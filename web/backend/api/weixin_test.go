@@ -1,62 +1,169 @@
+//go:build !custom_channels || channel_weixin
+
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"strconv"
+	"os/exec"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/sipeed/picoclaw/pkg/channels/weixin"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
-func TestSaveWeixinBindingReturnsSuccessWhenRestartFails(t *testing.T) {
-	resetGatewayTestState(t)
+const (
+	weixinTestBase  = "PICOCLAW_WEIXIN_TEST_BASE_URL"
+	weixinTestCode  = "synthetic-private-qr-continuation"
+	weixinTestToken = "synthetic-weixin-secret"
+)
 
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
-	if err := config.SaveConfig(configPath, cfg); err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
+func syntheticWeixin(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ilink/bot/get_bot_qrcode":
+			_ = json.NewEncoder(w).Encode(weixin.QRCodeResponse{
+				Qrcode: weixinTestCode, QrcodeImgContent: "synthetic-display-content",
+			})
+		case "/ilink/bot/get_qrcode_status":
+			if r.URL.Query().Get("qrcode") != weixinTestCode {
+				t.Error("iLink fixture received a different continuation")
+			}
+			_ = json.NewEncoder(w).Encode(weixin.StatusResponse{Status: "confirmed", BotToken: weixinTestToken})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func verifyWeixinBrowserFlow(t *testing.T, h *Handler, terminalStatus string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	request := func(method, path string) (string, weixinFlowResponse) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest(method, path, nil))
+		if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s %s returned %d, headers %v", method, path, response.Code, response.Header())
+		}
+		body := response.Body.String()
+		for _, forbidden := range []string{weixinTestCode, weixinTestToken, `"state"`, `"qr_content"`, `"poll_host"`, `"token"`} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("%s returned private QR data", path)
+			}
+		}
+		var reply weixinFlowResponse
+		if err := json.Unmarshal([]byte(body), &reply); err != nil {
+			t.Fatal(err)
+		}
+		return body, reply
 	}
-
-	originalHealthGet := gatewayHealthGet
-	gatewayHealthGet = func(url string, timeout time.Duration) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body: io.NopCloser(strings.NewReader(
-				`{"status":"ok","uptime":"1s","pid":` + strconv.Itoa(os.Getpid()) + `}`,
-			)),
-		}, nil
+	_, start := request(http.MethodPost, "/api/weixin/flows")
+	if start.FlowID == "" || start.Status != weixinStatusWait || !strings.HasPrefix(start.QRDataURI, "data:image/png;base64,") {
+		t.Fatal("browser did not receive the existing QR display contract")
 	}
-	t.Cleanup(func() {
-		gatewayHealthGet = originalHealthGet
-	})
-
-	h := NewHandler(configPath)
-	if err := h.saveWeixinBinding("bot-token", "bot-account"); err != nil {
-		t.Fatalf("saveWeixinBinding() error = %v, want nil after config save succeeds", err)
+	flowPath := "/api/weixin/flows/" + start.FlowID
+	_, end := request(http.MethodGet, flowPath)
+	if end.Status != terminalStatus || end.QRDataURI != "" {
+		t.Fatalf("browser terminal response = %q, want %q", end.Status, terminalStatus)
 	}
-
-	savedCfg, err := config.LoadConfig(configPath)
+	if cached, found := h.getWeixinFlow(start.FlowID); !found || len(cached.CoreState) != 0 {
+		t.Fatal("private continuation retained after terminal response")
+	}
+	_, repeat := request(http.MethodGet, flowPath)
+	if repeat.Status != terminalStatus {
+		t.Fatalf("repeat poll status = %q", repeat.Status)
+	}
+	saved, err := config.LoadConfig(h.configPath)
 	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
+		t.Fatal(err)
 	}
-	bc := savedCfg.Channels["weixin"]
-	decoded, err := bc.GetDecoded()
-	if err != nil {
-		t.Fatalf("GetDecoded() error = %v", err)
+	var settings config.WeixinSettings
+	channel := saved.Channels.Get(config.ChannelWeixin)
+	if err := channel.Decode(&settings); err != nil {
+		t.Fatal(err)
 	}
-	wxCfg := decoded.(*config.WeixinSettings)
-	if got := wxCfg.Token.String(); got != "bot-token" {
-		t.Fatalf("Weixin.Token() = %q, want %q", got, "bot-token")
+	if settings.Token.String() != weixinTestToken || settings.AccountID != "previous-test-binding" || !channel.Enabled {
+		t.Fatal("existing binding metadata or new token was not persisted by Core")
 	}
-	if got := wxCfg.AccountID; got != "bot-account" {
-		t.Fatalf("Weixin.AccountID = %q, want %q", got, "bot-account")
+	for _, path := range []string{"/api/config", "/api/channels/weixin/config"} {
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), weixinTestToken) {
+			t.Errorf("%s did not safely serialize stored config", path)
+		}
 	}
-	if !bc.Enabled {
-		t.Fatalf("Weixin.Enabled = false, want true")
+}
+
+func newWeixinTestHandler(t *testing.T) *Handler {
+	t.Helper()
+	h := newGatewayStartTestHandler(t)
+	if err := weixin.SaveQRBinding(h.configPath, weixin.StatusResponse{
+		BotToken: "previous-test-token", IlinkBotID: "previous-test-binding",
+	}, "", ""); err != nil {
+		t.Fatal(err)
 	}
+	return h
+}
+
+func TestWeixinWebViaCoreStdioAndLegacy(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		name := "stdio"
+		if legacy {
+			name = "legacy"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newWeixinTestHandler(t)
+			upstream := syntheticWeixin(t)
+			t.Setenv(weixinTestBase, upstream)
+			if legacy {
+				t.Setenv("PICOCLAW_WEIXIN_TEST_LEGACY", "1")
+			}
+			originalCommand, originalLegacy := weixinCoreCommand, weixinLegacyRequest
+			t.Cleanup(func() { weixinCoreCommand, weixinLegacyRequest = originalCommand, originalLegacy })
+			weixinCoreCommand = func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+				if !slices.Equal(args, []string{"auth", "weixin", "--json"}) {
+					t.Fatalf("unexpected stdio command args: %v", args)
+				}
+				return exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWeixinStdioChild$")
+			}
+			legacyCalls := 0
+			weixinLegacyRequest = func(ctx context.Context, configPath string, input io.Reader, output io.Writer, _ weixin.AuthFlowOpts) error {
+				legacyCalls++
+				return weixin.ServeQRRequest(ctx, configPath, input, output, weixin.AuthFlowOpts{BaseURL: upstream})
+			}
+			verifyWeixinBrowserFlow(t, h, weixinStatusConfirmed)
+			if legacy && legacyCalls != 2 || !legacy && legacyCalls != 0 {
+				t.Fatalf("legacy QR calls = %d", legacyCalls)
+			}
+		})
+	}
+}
+
+func TestWeixinStdioChild(t *testing.T) {
+	base := os.Getenv(weixinTestBase)
+	if base == "" {
+		return
+	}
+	if os.Getenv("PICOCLAW_WEIXIN_TEST_LEGACY") == "1" {
+		_, _ = io.WriteString(os.Stderr, "unknown flag: --json\n")
+		os.Exit(1)
+	}
+	logger.RedirectConsole(io.Discard)
+	if err := weixin.ServeQRRequest(t.Context(), os.Getenv(config.EnvConfig), os.Stdin, os.Stdout,
+		weixin.AuthFlowOpts{BaseURL: base}); err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
 }

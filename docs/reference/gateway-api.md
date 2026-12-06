@@ -39,6 +39,14 @@ Notes:
 - **Channel handlers**: HTTP-based channels register their own routes on the same server (for example the LINE webhook above). A channel that is not enabled does not expose its routes.
 - **Docker**: the `gateway` compose profile exposes only webhooks and health endpoints; use the `launcher` profile (or `PICOCLAW_GATEWAY_HOST=0.0.0.0`) for host access. See the [Docker & Quick Start Guide](../guides/docker.md).
 
+### Private Weixin QR control
+
+The launcher uses `POST /internal/weixin/qr` only over the private
+`gateway --ipc` connection, with the PID-file bearer token. TCP does not
+register this endpoint. The browser calls the launcher's authenticated QR flow
+routes and receives display data and status. Core keeps the polling continuation
+on the trusted local side and writes the bot token to the private security store.
+
 ## Pico WebSocket Protocol
 
 `/pico/ws` is the JSON protocol used by the Web UI chat, the `pico` channel clients, and channel proxies. When the `pico` channel is enabled:

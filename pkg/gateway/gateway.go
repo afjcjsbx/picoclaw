@@ -300,7 +300,7 @@ func run(ctx context.Context, debug bool, homePath, configPath string, allowEmpt
 
 	logger.InfoCF("agent", "Agent initialized", startupStatus.logFields)
 
-	runningServices, err := setupAndStartServices(ctx, cfg, agentLoop, msgBus, pidData.Token, listenResult, opts.IPC)
+	runningServices, err := setupAndStartServices(ctx, cfg, agentLoop, msgBus, pidData.Token, configPath, listenResult, opts.IPC)
 	if err != nil {
 		shutdownGateway(&services{}, agentLoop, provider, msgBus, true)
 		return err
@@ -522,6 +522,7 @@ func setupAndStartServices(
 	agentLoop *agent.AgentLoop,
 	msgBus *bus.MessageBus,
 	authToken string,
+	configPath string,
 	listenResult netbind.OpenResult,
 	ipc bool,
 ) (_ *services, startErr error) {
@@ -607,6 +608,9 @@ func setupAndStartServices(
 		runningServices.HealthServer = health.NewHandler(authToken)
 	} else {
 		runningServices.HealthServer = health.NewServer(listenResult.ProbeHost, cfg.Gateway.Port, authToken)
+	}
+	if authToken != "" {
+		registerWeixinQR(runningServices.HealthServer, configPath, ipc)
 	}
 	runningServices.HealthServer.RegisterProtectedHandler(mcpStatusPath, mcpStatusHandler(agentLoop))
 	runningServices.HealthServer.RegisterProtectedHandler(subagentsStatusPath, subagentsStatusHandler(agentLoop))
