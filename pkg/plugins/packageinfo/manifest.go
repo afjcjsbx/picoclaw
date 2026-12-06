@@ -1,32 +1,12 @@
-package plugins
+package packageinfo
 
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/plugins/internal/pluginjson"
 )
-
-// object rejects JSON null as well as arrays/scalars. Go's ordinary Unmarshal
-// accepts null for many fields, which is not sufficient for this specification.
-func object(data []byte) (map[string]json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return nil, err
-	}
-	if fields == nil {
-		return nil, fmt.Errorf("expected JSON object")
-	}
-	return fields, nil
-}
-
-func decodeField(data json.RawMessage, dest any) error {
-	if string(data) == "null" {
-		return fmt.Errorf("null is not allowed")
-	}
-	return json.Unmarshal(data, dest)
-}
 
 func ValidName(name string) bool {
 	if len(name) < 1 || len(name) > 64 || strings.Contains(name, "--") || strings.Contains(name, "..") {
@@ -44,15 +24,11 @@ func ValidName(name string) bool {
 	return true
 }
 
-func sortedKeys[T any](m map[string]T) []string {
-	return slices.Sorted(maps.Keys(m))
-}
-
 // ParseManifest implements the official schema plus the normative non-fatal
 // exceptions in sections 5.2 and 8.1. It never fetches a schema over the network.
 func ParseManifest(data []byte) (PluginManifest, []Diagnostic, error) {
 	var manifest PluginManifest
-	fields, err := object(data)
+	fields, err := pluginjson.Object(data)
 	if err != nil {
 		return manifest, nil, err
 	}
@@ -62,17 +38,17 @@ func ParseManifest(data []byte) (PluginManifest, []Diagnostic, error) {
 		"description": &manifest.Description, "homepage": &manifest.Homepage,
 		"repository": &manifest.Repository, "license": &manifest.License,
 	}
-	for _, key := range sortedKeys(fields) {
+	for _, key := range pluginjson.SortedKeys(fields) {
 		raw := fields[key]
 		if target, ok := stringsByName[key]; ok {
-			if err := decodeField(raw, target); err != nil {
+			if err := pluginjson.DecodeField(raw, target); err != nil {
 				return manifest, diagnostics, fmt.Errorf("%s: %w", key, err)
 			}
 			continue
 		}
 		switch key {
 		case "author":
-			author, err := object(raw)
+			author, err := pluginjson.Object(raw)
 			if err != nil {
 				return manifest, diagnostics, fmt.Errorf("author: %w", err)
 			}
@@ -87,24 +63,24 @@ func ParseManifest(data []byte) (PluginManifest, []Diagnostic, error) {
 				if !ok {
 					return manifest, diagnostics, fmt.Errorf("unknown author field %q", name)
 				}
-				if err := decodeField(value, target); err != nil {
+				if err := pluginjson.DecodeField(value, target); err != nil {
 					return manifest, diagnostics, fmt.Errorf("author.%s: %w", name, err)
 				}
 			}
 		case "keywords":
 			var values []json.RawMessage
-			if err := decodeField(raw, &values); err != nil {
+			if err := pluginjson.DecodeField(raw, &values); err != nil {
 				return manifest, diagnostics, fmt.Errorf("keywords: %w", err)
 			}
 			for _, value := range values {
 				var keyword string
-				if err := decodeField(value, &keyword); err != nil {
+				if err := pluginjson.DecodeField(value, &keyword); err != nil {
 					return manifest, diagnostics, fmt.Errorf("keyword: %w", err)
 				}
 				manifest.Keywords = append(manifest.Keywords, keyword)
 			}
 		case "extensions":
-			extensions, err := object(raw)
+			extensions, err := pluginjson.Object(raw)
 			if err != nil {
 				diagnostics = append(
 					diagnostics,

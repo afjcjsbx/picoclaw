@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +41,7 @@ var gateway = struct {
 	startupDeadline     time.Time
 	logs                *LogBuffer
 	pidData             *ppid.PidFileData // pid file data read from picoclaw.pid.json
+	ipc                 bool              // transport of the most recently attached or launched gateway
 	picoToken           string            // cached raw pico token for upstream gateway proxy injection
 }{
 	runtimeStatus: "stopped",
@@ -83,6 +85,12 @@ func (h *Handler) gatewayCommandArgs() []string {
 	return args
 }
 
+// rememberGatewayPidLocked also retains transport choice across stops and restarts.
+func rememberGatewayPidLocked(pidData *ppid.PidFileData) {
+	gateway.pidData = pidData
+	gateway.ipc = gatewayUsesIPC(pidData)
+}
+
 const (
 	protocolKey = "Sec-WebSocket-Protocol"
 	tokenPrefix = "token."
@@ -122,11 +130,18 @@ func (h *Handler) getGatewayHealth(cfg *config.Config, timeout time.Duration) (*
 	var port int
 	var host string
 	gateway.mu.Lock()
-	if d := gateway.pidData; d != nil && d.Port > 0 {
-		port = d.Port
-		host = gatewayProbeHost(d.Host)
+	useIPC := gateway.ipc
+	if d := gateway.pidData; d != nil {
+		useIPC = gatewayUsesIPC(d)
+		if d.Port > 0 {
+			port = d.Port
+			host = gatewayProbeHost(d.Host)
+		}
 	}
 	gateway.mu.Unlock()
+	if useIPC {
+		return h.getGatewayIPCHealth(timeout)
+	}
 	if port == 0 {
 		port = 18790
 		if cfg != nil && cfg.Gateway.Port != 0 {
@@ -144,6 +159,17 @@ func (h *Handler) getGatewayHealth(cfg *config.Config, timeout time.Duration) (*
 
 func getGatewayHealthByURL(url string, timeout time.Duration) (*health.StatusResponse, int, error) {
 	resp, err := gatewayHealthGet(url, timeout)
+	return decodeGatewayHealth(resp, err)
+}
+
+func (h *Handler) getGatewayIPCHealth(timeout time.Duration) (*health.StatusResponse, int, error) {
+	endpoint := h.gatewayIPCEndpoint()
+	endpoint.url.Path = "/health"
+	resp, err := endpoint.client(timeout).Get(endpoint.url.String())
+	return decodeGatewayHealth(resp, err)
+}
+
+func decodeGatewayHealth(resp *http.Response, err error) (*health.StatusResponse, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
@@ -234,6 +260,9 @@ func (h *Handler) getGatewayHealthForPidData(
 ) (*health.StatusResponse, int, error) {
 	if pidData == nil {
 		return nil, 0, errors.New("nil pid data")
+	}
+	if gatewayUsesIPC(pidData) {
+		return h.getGatewayIPCHealth(timeout)
 	}
 
 	port := pidData.Port
@@ -335,7 +364,7 @@ func (h *Handler) TryAutoStartGateway() {
 		if err != nil {
 			logger.ErrorC("gateway", fmt.Sprintf("Failed to attach to running gateway (PID: %d): %v", pid, err))
 		} else {
-			gateway.pidData = pidData
+			rememberGatewayPidLocked(pidData)
 			refreshPicoTokensLocked(h.configPath)
 			logger.InfoC("gateway", fmt.Sprintf("Attached to running gateway via PID file (PID: %d)", pid))
 		}
@@ -1060,9 +1089,19 @@ func (h *Handler) startGatewayLocked(initialStatus string, existingPid int) (int
 	execPath := utils.FindPicoclawBinary()
 	logger.InfoC("gateway", fmt.Sprintf("Starting gateway process (%s)", execPath))
 
-	cmd = gatewayExecCommand(execPath, h.gatewayCommandArgs()...)
+	args := h.gatewayCommandArgs()
+	if gateway.ipc {
+		args = append(args, "--ipc")
+	}
+	cmd = gatewayExecCommand(execPath, args...)
 	applyLauncherProcAttrs(cmd)
 	cmd.Env = os.Environ()
+	if gateway.ipc {
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return strings.EqualFold(name, config.EnvGatewayHost)
+		})
+	}
 	// Forward the launcher's config path via the environment variable that
 	// GetConfigPath() already reads, so the gateway sub-process uses the same
 	// config file without requiring a --config flag on the gateway subcommand.
@@ -1070,7 +1109,7 @@ func (h *Handler) startGatewayLocked(initialStatus string, existingPid int) (int
 		cmd.Env = append(cmd.Env, config.EnvConfig+"="+h.configPath)
 	}
 	gatewayHostOverride := h.gatewayHostOverride()
-	if gatewayHostOverride != "" {
+	if !gateway.ipc && gatewayHostOverride != "" {
 		cmd.Env = append(cmd.Env, config.EnvGatewayHost+"="+gatewayHostOverride)
 	}
 
@@ -1156,7 +1195,7 @@ func (h *Handler) startGatewayLocked(initialStatus string, existingPid int) (int
 			if pd := ppid.ReadPidFileWithCheck(globalConfigDir()); pd != nil && pd.PID == pid {
 				gateway.mu.Lock()
 				if gateway.cmd == cmd {
-					gateway.pidData = pd
+					rememberGatewayPidLocked(pd)
 					var picoCfg config.PicoSettings
 					if bc := cfg.Channels.GetByType(config.ChannelPico); bc != nil {
 						decoded, err := bc.GetDecoded()
@@ -1234,7 +1273,7 @@ func (h *Handler) handleGatewayStart(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, fmt.Sprintf("Failed to attach to gateway: %v", err), http.StatusInternalServerError)
 			return
 		}
-		gateway.pidData = pidData
+		rememberGatewayPidLocked(pidData)
 		gateway.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -1459,7 +1498,7 @@ func (h *Handler) gatewayStatusData() map[string]any {
 	pidData := h.sanitizeGatewayPidData(ppid.ReadPidFileWithCheck(globalConfigDir()), cfg)
 	if pidData != nil {
 		gateway.mu.Lock()
-		gateway.pidData = pidData
+		rememberGatewayPidLocked(pidData)
 		if pidData.Version != "" {
 			data["gateway_version"] = pidData.Version
 		}

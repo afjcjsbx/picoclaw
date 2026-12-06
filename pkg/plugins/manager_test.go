@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 func TestDiscoveryRequiresActivationAndRejectsAmbiguity(t *testing.T) {
@@ -22,28 +23,28 @@ func TestDiscoveryRequiresActivationAndRejectsAmbiguity(t *testing.T) {
 		)
 	}
 	cfg := config.PluginsConfig{Enabled: true, Directories: []string{"plugins"}, DataDir: t.TempDir()}
-	if items, _ := discover(cfg, workspace); len(items) != 0 {
+	if items, _ := packageinfo.Discover(cfg, workspace); len(items) != 0 {
 		t.Fatal("discovery activated an unconfigured plugin")
 	}
 	cfg.Entries = map[string]config.PluginEntryConfig{"demo": {Enabled: true}}
-	items, _ := discover(cfg, workspace)
-	if len(items) != 1 || items[0].err == nil {
+	items, _ := packageinfo.Discover(cfg, workspace)
+	if len(items) != 1 || items[0].Err == nil {
 		t.Fatalf("ambiguous name accepted: %+v", items)
 	}
 	cfg.Entries["demo"] = config.PluginEntryConfig{Enabled: true, Path: "plugins/one"}
-	items, _ = discover(cfg, workspace)
-	if len(items) != 1 || items[0].err != nil {
+	items, _ = packageinfo.Discover(cfg, workspace)
+	if len(items) != 1 || items[0].Err != nil {
 		t.Fatalf("explicit path failed: %+v", items)
 	}
 	cfg.Entries["other"] = config.PluginEntryConfig{Enabled: true, Path: "plugins/one"}
-	items, _ = discover(cfg, workspace)
-	if len(items) != 2 || items[1].err == nil {
+	items, _ = packageinfo.Discover(cfg, workspace)
+	if len(items) != 2 || items[1].Err == nil {
 		t.Fatalf("duplicate root accepted: %+v", items)
 	}
 }
 
 func TestComponentPathFailuresPreserveOtherCapabilities(t *testing.T) {
-	root, _ := canonicalRoot(t.TempDir())
+	root, _ := packageinfo.CanonicalRoot(t.TempDir())
 	writeTestFile(t, root, "plugin.json", manifestJSON(nil))
 	writeTestFile(t, root, "skills/good/SKILL.md", []byte("---\nname: good\ndescription: Good skill\n---\nGood."))
 	writeTestFile(t, root, "skills/bad/SKILL.md", []byte("---\nname: other\ndescription: Invalid\n---\nBad."))

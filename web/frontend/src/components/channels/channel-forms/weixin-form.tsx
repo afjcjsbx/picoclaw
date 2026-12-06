@@ -5,11 +5,16 @@ import {
   IconRefresh,
   IconX,
 } from "@tabler/icons-react"
+import { useQuery } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import type { ChannelConfig } from "@/api/channels"
-import { pollWeixinFlow, startWeixinFlow } from "@/api/channels"
+import {
+  getWeixinAdapter,
+  pollWeixinFlow,
+  startWeixinFlow,
+} from "@/api/channels"
 import {
   type ArrayFieldFlusher,
   ChannelArrayListField,
@@ -30,13 +35,7 @@ import {
 import { Input } from "@/components/ui/input"
 
 type BindingState =
-  | "idle"
-  | "loading"
-  | "waiting"
-  | "scaned"
-  | "confirmed"
-  | "expired"
-  | "error"
+  "idle" | "loading" | "waiting" | "scaned" | "confirmed" | "expired" | "error"
 
 interface WeixinFormProps {
   config: ChannelConfig
@@ -63,6 +62,11 @@ export function WeixinForm({
   arrayFieldResetVersion,
 }: WeixinFormProps) {
   const { t } = useTranslation()
+  const { data: adapter, isError: adapterUnavailable } = useQuery({
+    queryKey: ["weixin", "configured-adapter"],
+    queryFn: ({ signal }) => getWeixinAdapter(signal),
+    retry: false,
+  })
 
   const [bindState, setBindState] = useState<BindingState>("idle")
   const [qrDataURI, setQrDataURI] = useState<string | null>(null)
@@ -325,6 +329,25 @@ export function WeixinForm({
             {t("channels.weixin.bindTitle")}
           </CardTitle>
           <CardDescription>{t("channels.weixin.bindDesc")}</CardDescription>
+          <div role="status">
+            {(adapter || adapterUnavailable) && (
+              <dl className="text-muted-foreground flex flex-wrap gap-x-2 text-xs">
+                <dt>{t("channels.weixin.adapterLabel")}</dt>
+                <dd className="min-w-0 wrap-anywhere">
+                  {adapter?.abi ? (
+                    <>
+                      <span translate="no">{adapter.id}</span>{" "}
+                      {t("channels.weixin.adapterABI", { abi: adapter.abi })}
+                    </>
+                  ) : adapter ? (
+                    t("channels.weixin.adapterNative")
+                  ) : (
+                    t("channels.weixin.adapterUnavailable")
+                  )}
+                </dd>
+              </dl>
+            )}
+          </div>
         </CardHeader>
         <CardContent className="p-0">{renderBindSection()}</CardContent>
       </Card>

@@ -10,6 +10,16 @@ PicoClaw exposes two HTTP servers:
 
 There are no generic REST chat endpoints — chat traffic uses the Pico protocol described below.
 
+## Private local transport / 本机私有传输
+
+Run `picoclaw gateway --ipc` to serve the gateway over a local socket or pipe. Start the bundled launcher with the same OS account and PicoClaw home. It reads the PID record to discover the transport and keeps its normal browser URL. Keep the usual TCP mode for deployments that need inbound requests from other machines.
+
+On Linux the socket is placed in a per-user directory with mode 0700 and the socket has mode 0600. On Windows the endpoint is a local named pipe restricted to the current user. Clients check the owner of the connected pipe. Protected routes still require the gateway bearer token.
+
+启动 `picoclaw gateway --ipc` 后，网关使用本机套接字或命名管道。同一系统用户下的启动器根据同一数据目录内的 PID 记录发现网关，浏览器继续使用原来的面板地址。需要接收其他机器入站请求的部署可沿用默认 TCP 模式。
+
+Linux 使用权限为 0700 的用户目录，套接字权限为 0600。Windows 只向当前用户开放本机命名管道，客户端在已连接的句柄上核对所有者。管理接口继续校验网关令牌。
+
 ## Gateway Endpoints
 
 | Method | Path | Purpose | Auth |
@@ -28,6 +38,14 @@ Notes:
 - **Reload status**: `generation` increases when a reload starts. Callers that triggered a reload can poll `/reload/status` until `generation` advances and `in_progress` is `false`; a non-empty `last_error` means the reload failed and the previous configuration is still active.
 - **Channel handlers**: HTTP-based channels register their own routes on the same server (for example the LINE webhook above). A channel that is not enabled does not expose its routes.
 - **Docker**: the `gateway` compose profile exposes only webhooks and health endpoints; use the `launcher` profile (or `PICOCLAW_GATEWAY_HOST=0.0.0.0`) for host access. See the [Docker & Quick Start Guide](../guides/docker.md).
+
+### Private Weixin QR control
+
+The launcher uses `POST /internal/weixin/qr` only over the private
+`gateway --ipc` connection, with the PID-file bearer token. TCP does not
+register this endpoint. The browser calls the launcher's authenticated QR flow
+routes and receives display data and status. Core keeps the polling continuation
+on the trusted local side and writes the bot token to the private security store.
 
 ## Pico WebSocket Protocol
 

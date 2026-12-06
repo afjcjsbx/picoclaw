@@ -1,4 +1,4 @@
-package plugins
+package packageinfo
 
 import (
 	"fmt"
@@ -10,7 +10,7 @@ import (
 
 const maxPackageFile = 2 << 20
 
-func canonicalRoot(path string) (string, error) {
+func CanonicalRoot(path string) (string, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
@@ -48,6 +48,14 @@ func ResolvePath(root, path string) (string, error) {
 // ReadPackageFile uses a traversal-resistant root handle for the actual open,
 // so swapping a symlink after validation cannot redirect the read outside root.
 func ReadPackageFile(root, path string) ([]byte, error) {
+	return ReadPackageFileLimit(root, path, maxPackageFile)
+}
+
+// ReadPackageFileLimit reads a package-owned component with a caller-defined size limit.
+func ReadPackageFileLimit(root, path string, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("package file size limit must be positive")
+	}
 	resolved, err := ResolvePath(root, path)
 	if err != nil {
 		return nil, err
@@ -80,17 +88,17 @@ func ReadPackageFile(root, path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("not a regular file: %s", path)
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxPackageFile+1))
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxPackageFile {
-		return nil, fmt.Errorf("package file exceeds %d bytes", maxPackageFile)
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("package file exceeds %d bytes", limit)
 	}
 	return data, nil
 }
 
-func componentExists(root, name string) bool {
+func ComponentExists(root, name string) bool {
 	_, err := os.Lstat(filepath.Join(root, name))
 	return !os.IsNotExist(err)
 }

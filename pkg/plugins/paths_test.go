@@ -5,10 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 func TestPackageContainment(t *testing.T) {
-	root, err := canonicalRoot(t.TempDir())
+	root, err := packageinfo.CanonicalRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +41,8 @@ func TestPackageContainment(t *testing.T) {
 }
 
 func TestEnvironmentAndCWD(t *testing.T) {
-	root, _ := canonicalRoot(t.TempDir())
-	data, _ := canonicalRoot(t.TempDir())
+	root, _ := packageinfo.CanonicalRoot(t.TempDir())
+	data, _ := packageinfo.CanonicalRoot(t.TempDir())
 	t.Setenv("PICOCLAW_PRIVATE_TEST_TOKEN", "secret")
 	value := Expand("${PLUGIN_ROOT}/${PLUGIN_DATA}/${HOME}", "/root/${PLUGIN_DATA}", "/data")
 	if value != "/root/${PLUGIN_DATA}//data/${HOME}" {
