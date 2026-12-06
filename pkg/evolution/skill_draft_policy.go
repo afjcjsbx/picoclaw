@@ -19,6 +19,20 @@ func skillDraftPromptInstructions() []string {
 	}
 }
 
+// skillDoNotCaptureInstructions lists the lessons that must not become
+// persistent skill content. Capturing them creates self-imposed constraints
+// that outlive the environment problem that produced them.
+func skillDoNotCaptureInstructions() []string {
+	return []string{
+		"Do NOT capture as a skill:",
+		"- Environment-dependent failures: missing binaries, fresh-install errors, post-migration path mismatches, 'command not found', unconfigured credentials, and uninstalled packages. Capture the FIX (install command, config step, environment variable) under an existing setup or troubleshooting skill, never as a standalone 'tool is broken' constraint.",
+		"- Negative claims about tools or features ('browser tools do not work', 'X is broken', 'cannot use Y from execute_code'). These harden into refusals that are still repeated long after the actual problem is fixed.",
+		"- Session-specific transient errors that resolved before the conversation ended. If retrying worked, capture the retry pattern, not the original failure.",
+		"- One-off task narratives: 'summarize today's market', 'analyze this PR', or 'fix issue #123' is not a class of work that warrants a skill.",
+		"- Unresolved failures: if the session ended without a working method, do not present the attempts as a reliable workflow or recommended approach. Say nothing, or capture only an independently verified alternative.",
+	}
+}
+
 // skillLessonLayerInstructions shapes the draft as reusable procedural memory,
 // not as a transcript of the session that produced it. The failure modes this
 // prevents are incident narration, PR/date references, duplicate rules, and
@@ -39,6 +53,7 @@ func skillLessonLayerInstructions() []string {
 
 func skillDraftPromptText() string {
 	instructions := append(skillDraftPromptInstructions(), skillLessonLayerInstructions()...)
+	instructions = append(instructions, skillDoNotCaptureInstructions()...)
 	return strings.Join(instructions, "\n")
 }
 
