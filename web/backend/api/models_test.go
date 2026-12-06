@@ -2778,7 +2778,7 @@ func TestHandleSetDefaultModel_RejectsUnknownModelName(t *testing.T) {
 
 func TestNormalizeIncomingModelConfigUsesConfiguredDefaultProvider(t *testing.T) {
 	modelCfg := &config.ModelConfig{ModelName: "legacy", Model: "gpt-4o"}
-	normalizeIncomingModelConfig(modelCfg, "openrouter")
+	providers.NormalizeIncomingModelConfig(modelCfg, "openrouter")
 	if modelCfg.Provider != "openrouter" || modelCfg.Model != "gpt-4o" {
 		t.Fatalf("normalized model = %#v, want openrouter/gpt-4o", modelCfg)
 	}
