@@ -41,6 +41,7 @@ const CHANNEL_IMPORTANCE_TAIL = [
   "maixcam",
   "irc",
   "whatsapp",
+  "whatsapp_cloud",
   "whatsapp_native",
   "a2a",
 ]
@@ -79,6 +80,7 @@ const CHANNEL_ICON_MAP: Record<
   weixin: IconBrandWechat,
   wecom: IconBrandWechat,
   whatsapp: IconBrandWhatsapp,
+  whatsapp_cloud: IconBrandWhatsapp,
   whatsapp_native: IconBrandWhatsapp,
   matrix: IconBrandMatrix,
   maixcam: IconCamera,

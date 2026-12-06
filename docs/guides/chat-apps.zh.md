@@ -19,7 +19,7 @@ PicoClaw 支持多种聊天平台，使您的 Agent 能够连接到任何地方�
 | -------------------- | ----------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | **Telegram**         | ⭐ 简单     | 推荐，支持语音转文字，长轮询无需公网      | [查看文档](../channels/telegram/README.zh.md)                                                                 |
 | **Discord**          | ⭐ 简单     | Socket Mode，支持群组/私信，Bot 生态成熟  | [查看文档](../channels/discord/README.zh.md)                                                                  |
-| **WhatsApp**         | ⭐ 简单     | 原生 (QR 扫码) 或 Bridge URL              | [查看文档](#whatsapp)                                                                 |
+| **WhatsApp**         | ⭐⭐⭐ 高级 | 官方 Business Cloud API（Webhook）；旧版扫码/Bridge 已弃用 | [查看文档](#whatsapp)                                                   |
 | **微信 (Weixin)**    | ⭐ 简单     | 原生扫码（腾讯 iLink API）                | [查看文档](#weixin)                                                                   |
 | **Slack**            | ⭐ 简单     | **Socket Mode** (无需公网 IP)，企业级支持 | [查看文档](../channels/slack/README.zh.md)                                                                    |
 | **Matrix**           | ⭐⭐ 中等   | 联邦协议，支持自建 homeserver 与公开服务器 | [查看文档](../channels/matrix/README.zh.md)                                                                  |
@@ -233,34 +233,78 @@ picoclaw gateway
 
 <a id="whatsapp"></a>
 <details>
-<summary><b>WhatsApp</b>（原生 whatsmeow）</summary>
+<summary><b>WhatsApp</b>（官方 Business Cloud API）</summary>
 
-PicoClaw 支持两种 WhatsApp 连接方式：
+PicoClaw 通过 Meta 官方 **WhatsApp Business Cloud API** 接入 WhatsApp。需要 Meta Business 账号、专用的企业电话号码，以及公网 HTTPS 地址供 Meta 投递 Webhook。无需扫码、Node.js Bridge 或第三方 WhatsApp 库。
 
-- **原生（推荐）：** 进程内使用 [whatsmeow](https://github.com/tulir/whatsmeow)，无需独立 Bridge。设置 `"type": "whatsapp_native"` 和 `"settings": {"use_native": true}`，并留空 `bridge_url`。首次运行时用 WhatsApp 扫描 QR 码（关联设备）。会话存储在工作区下（如 `workspace/whatsapp/`）。原生渠道为**可选**构建，使用 `-tags whatsapp_native` 编译（如 `make build-whatsapp-native` 或 `go build -tags whatsapp_native ./cmd/...`）。
-- **Bridge：** 连接外部 WebSocket Bridge。保持 `"type": "whatsapp"`，设置 `settings.bridge_url`（如 `ws://localhost:3001`），并保持 `settings.use_native` 为 false。
+> **已弃用：** whatsmeow 客户端（`type: "whatsapp_native"`）和 WebSocket Bridge（`type: "whatsapp"`）仍可用于现有部署，但均为非官方方式，可能导致号码被封禁。新部署请使用 `type: "whatsapp_cloud"`。
 
-两种模式都使用 `whatsapp` 作为 `channel_list` 的键。`type` 字段决定实现；对于已有的 `type: "whatsapp"` 配置，仅设置 `use_native` 不会切换到原生模式。
+**1. 创建 Meta 应用**
 
-**配置（原生）**
+1. 在 [developers.facebook.com/apps](https://developers.facebook.com/apps) 创建应用，选择 "Connect with customers through WhatsApp"。
+2. 关联 WhatsApp Business Account（WABA）和企业电话号码。
+3. 获取 **Phone Number ID**（数字 ID，不是电话号码）、**永久 System User access token**、**App Secret**，并自行生成随机 **Verify Token**。
+
+**2. 配置 PicoClaw**
 
 ```json
 {
   "channel_list": {
-    "whatsapp": {
+    "whatsapp_cloud": {
       "enabled": true,
-      "type": "whatsapp_native",
-      "allow_from": [],
+      "type": "whatsapp_cloud",
+      "allow_from": ["15551234567"],
       "settings": {
-        "use_native": true,
-        "session_store_path": ""
+        "phone_number_id": "123456789012345",
+        "access_token": "EAA...",
+        "app_secret": "0123456789abcdef0123456789abcdef",
+        "verify_token": "a-long-random-string",
+        "webhook_path": "/webhook/whatsapp_cloud",
+        "api_version": "v20.0"
       }
     }
   }
 }
 ```
 
-如果 `session_store_path` 为空，会话存储在 `<workspace>/whatsapp/`。运行 `picoclaw gateway`；首次运行时在终端扫描 QR 码（WhatsApp → 关联设备）。
+`allow_from` 填写 `wa_id`（国家代码 + 号码，仅数字）。留空表示接受所有发送者；`["*"]` 显式表示同样含义。凭据也可通过环境变量提供：`PICOCLAW_CHANNELS_WHATSAPP_CLOUD_PHONE_NUMBER_ID`、`..._ACCESS_TOKEN`、`..._APP_SECRET`、`..._VERIFY_TOKEN`。
+
+**3. 暴露 Gateway Webhook**
+
+Webhook 挂载在共享 Gateway HTTP 服务器上（默认 `127.0.0.1:18790`）。使用 Cloudflare Tunnel、ngrok 或带 TLS 的反向代理暴露：
+
+```bash
+cloudflared tunnel --url http://localhost:18790
+```
+
+**4. 在 Meta 后台注册 Webhook**
+
+在 Meta App Dashboard → WhatsApp → Configuration 中设置：
+
+- **Callback URL：** `https://<你的公网地址>/webhook/whatsapp_cloud`
+- **Verify Token：** 与 `settings.verify_token` 完全一致
+
+点击 **Verify and save**，然后订阅 **messages** 字段。Meta 使用 `X-Hub-Signature-256` 对每次投递签名，PicoClaw 会拒绝未签名或签名不匹配的请求。
+
+**5. 运行**
+
+```bash
+picoclaw gateway
+```
+
+**支持范围**
+
+- 接收文本、图片、音频/语音、视频、文件、贴纸、位置、联系人、按钮和交互回复。
+- 入站媒体通过 Graph media 接口下载，并进入 PicoClaw 现有媒体管线。
+- 发送文本、图片、音频、视频和文件（流式上传，不会把整个文件读入内存）。
+- 超过 Meta 24 小时客服窗口的消息会返回明确错误：必须使用预先审核的模板。模板发送暂未实现。
+
+**旧版配置（已弃用）**
+
+现有配置仍可继续工作：
+
+- `type: "whatsapp_native"` + `settings.use_native: true`：whatsmeow，个人号码扫码配对，需要使用 `-tags whatsapp_native` 编译。
+- `type: "whatsapp"` + `settings.bridge_url`：外部 WebSocket Bridge。
 
 </details>
 

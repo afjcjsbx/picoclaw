@@ -17,29 +17,39 @@ import (
 
 // Channel type constants — single source of truth for all channel type names.
 const (
-	ChannelPico           = "pico"
-	ChannelPicoClient     = "pico_client"
-	ChannelTelegram       = "telegram"
-	ChannelDiscord        = "discord"
-	ChannelFeishu         = "feishu"
-	ChannelWeixin         = "weixin"
-	ChannelWeCom          = "wecom"
-	ChannelDingTalk       = "dingtalk"
-	ChannelSlack          = "slack"
-	ChannelMatrix         = "matrix"
-	ChannelDeltaChat      = "deltachat"
-	ChannelLINE           = "line"
-	ChannelOneBot         = "onebot"
-	ChannelQQ             = "qq"
-	ChannelIRC            = "irc"
-	ChannelVK             = "vk"
-	ChannelMaixCam        = "maixcam"
-	ChannelWhatsApp       = "whatsapp"
+	ChannelPico       = "pico"
+	ChannelPicoClient = "pico_client"
+	ChannelTelegram   = "telegram"
+	ChannelDiscord    = "discord"
+	ChannelFeishu     = "feishu"
+	ChannelWeixin     = "weixin"
+	ChannelWeCom      = "wecom"
+	ChannelDingTalk   = "dingtalk"
+	ChannelSlack      = "slack"
+	ChannelMatrix     = "matrix"
+	ChannelDeltaChat  = "deltachat"
+	ChannelLINE       = "line"
+	ChannelOneBot     = "onebot"
+	ChannelQQ         = "qq"
+	ChannelIRC        = "irc"
+	ChannelVK         = "vk"
+	ChannelMaixCam    = "maixcam"
+	// ChannelWhatsApp is the legacy external WebSocket bridge.
+	//
+	// Deprecated: use ChannelWhatsAppCloud for the official Meta API, or
+	// ChannelWhatsAppNative for an in-process personal-number client.
+	ChannelWhatsApp = "whatsapp"
+	// ChannelWhatsAppNative is the legacy whatsmeow (Linked Devices) client.
+	//
+	// Deprecated: whatsmeow is unofficial and business numbers cannot be
+	// paired reliably. Use ChannelWhatsAppCloud for business deployments.
 	ChannelWhatsAppNative = "whatsapp_native"
-	ChannelTeamsWebHook   = "teams_webhook"
-	ChannelMQTT           = "mqtt"
-	ChannelSlackWebHook   = "slack_webhook"
-	ChannelA2A            = "a2a"
+	// ChannelWhatsAppCloud is Meta's official WhatsApp Business Cloud API.
+	ChannelWhatsAppCloud = "whatsapp_cloud"
+	ChannelTeamsWebHook  = "teams_webhook"
+	ChannelMQTT          = "mqtt"
+	ChannelSlackWebHook  = "slack_webhook"
+	ChannelA2A           = "a2a"
 )
 
 func initChannel() {
@@ -722,6 +732,7 @@ var channelSettingsFactory = map[string]any{
 	ChannelMaixCam:        (MaixCamSettings{}),
 	ChannelWhatsApp:       (WhatsAppSettings{}),
 	ChannelWhatsAppNative: (WhatsAppSettings{}),
+	ChannelWhatsAppCloud:  (WhatsAppCloudSettings{}),
 	ChannelTeamsWebHook:   (TeamsWebhookSettings{}),
 	ChannelMQTT:           (MQTTSettings{}),
 	ChannelSlackWebHook:   (SlackWebhookSettings{}),

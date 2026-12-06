@@ -543,6 +543,12 @@ func defaultChannels() ChannelsConfig {
 				"bridge_url": "ws://localhost:3001",
 			},
 		},
+		"whatsapp_cloud": map[string]any{
+			"settings": map[string]any{
+				"webhook_path": "/webhook/whatsapp_cloud",
+				"api_version":  "v20.0",
+			},
+		},
 		"telegram": map[string]any{
 			"typing":      map[string]any{"enabled": true},
 			"placeholder": map[string]any{"enabled": true, "text": []string{"Thinking... 💭"}},

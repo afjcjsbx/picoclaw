@@ -60,7 +60,7 @@ pkg/channels/
 ├── discord/
 │   ├── init.go
 │   └── discord.go
-├── slack/ line/ onebot/ dingtalk/ feishu/ wecom/ qq/ whatsapp/ whatsapp_native/ maixcam/ pico/
+├── slack/ line/ onebot/ dingtalk/ feishu/ wecom/ qq/ whatsapp/ whatsapp_cloud/ whatsapp_native/ maixcam/ pico/
 │   └── ...
 
 pkg/bus/
@@ -1350,8 +1350,9 @@ make test                                       # Full test suite
 | `pkg/channels/feishu/` | `"feishu"` | — (architecture-specific build tags: `feishu_32.go` / `feishu_64.go`) |
 | `pkg/channels/wecom/` | `"wecom"` | MediaSender |
 | `pkg/channels/qq/` | `"qq"` | — |
-| `pkg/channels/whatsapp/` | `"whatsapp"` | — (Bridge mode) |
-| `pkg/channels/whatsapp_native/` | `"whatsapp_native"` | — (Native whatsmeow mode) |
+| `pkg/channels/whatsapp/` | `"whatsapp"` | — (Bridge mode, deprecated) |
+| `pkg/channels/whatsapp_cloud/` | `"whatsapp_cloud"` | MediaSender, WebhookHandler (official Cloud API) |
+| `pkg/channels/whatsapp_native/` | `"whatsapp_native"` | — (Native whatsmeow mode, deprecated) |
 | `pkg/channels/maixcam/` | `"maixcam"` | — |
 | `pkg/channels/mqtt/` | `"mqtt"` | — |
 | `pkg/channels/pico/` | `"pico"` | TypingCapable, CompactionStateCapable, ContextUsageCapable, PlaceholderCapable, MessageEditor, WebhookHandler |
@@ -1468,7 +1469,7 @@ agentLoop.Stop()               // Stop Agent
 
 4. **Pico Protocol**: `pkg/channels/pico/` implements a custom PicoClaw native protocol channel that receives messages via WebSocket webhook (`/pico/ws`).
 
-5. **WhatsApp has two modes**: `"whatsapp"` (Bridge mode, communicates via external bridge URL) and `"whatsapp_native"` (native whatsmeow mode, connects directly to WhatsApp). The channel's `type` selects the factory. Native mode also requires `settings.use_native: true`; `use_native` alone does not override `type: "whatsapp"`.
+5. **WhatsApp has three modes**: `"whatsapp_cloud"` (official Meta Business Cloud API, webhook-based, recommended), `"whatsapp"` (deprecated Bridge mode via external bridge URL), and `"whatsapp_native"` (deprecated whatsmeow mode, connects directly to WhatsApp). The channel's `type` selects the factory. Native mode also requires `settings.use_native: true`; `use_native` alone does not override `type: "whatsapp"`.
 
 6. **DingTalk uses Stream mode**: DingTalk uses the SDK's Stream/WebSocket mode (not HTTP webhook), so it does not implement `WebhookHandler`.
 

@@ -989,10 +989,24 @@ func (c StreamingConfig) WithDefaults(throttleSeconds, minGrowthChars int) Strea
 	return c
 }
 
+// WhatsAppSettings configures the deprecated bridge and whatsmeow clients.
+//
+// Deprecated: use WhatsAppCloudSettings for new deployments.
 type WhatsAppSettings struct {
 	BridgeURL        string `json:"bridge_url"         yaml:"-" env:"PICOCLAW_CHANNELS_WHATSAPP_BRIDGE_URL"`
 	UseNative        bool   `json:"use_native"         yaml:"-" env:"PICOCLAW_CHANNELS_WHATSAPP_USE_NATIVE"`
 	SessionStorePath string `json:"session_store_path" yaml:"-" env:"PICOCLAW_CHANNELS_WHATSAPP_SESSION_STORE_PATH"`
+}
+
+// WhatsAppCloudSettings configures the official WhatsApp Business Cloud API.
+// It uses only the standard library: an HTTP webhook receiver plus Graph API calls.
+type WhatsAppCloudSettings struct {
+	PhoneNumberID string       `json:"phone_number_id"       yaml:"-"                      env:"PICOCLAW_CHANNELS_WHATSAPP_CLOUD_PHONE_NUMBER_ID"`
+	AccessToken   SecureString `json:"access_token,omitzero" yaml:"access_token,omitempty" env:"PICOCLAW_CHANNELS_WHATSAPP_CLOUD_ACCESS_TOKEN"`
+	AppSecret     SecureString `json:"app_secret,omitzero"   yaml:"app_secret,omitempty"   env:"PICOCLAW_CHANNELS_WHATSAPP_CLOUD_APP_SECRET"`
+	VerifyToken   SecureString `json:"verify_token,omitzero" yaml:"verify_token,omitempty" env:"PICOCLAW_CHANNELS_WHATSAPP_CLOUD_VERIFY_TOKEN"`
+	WebhookPath   string       `json:"webhook_path"          yaml:"-"                      env:"PICOCLAW_CHANNELS_WHATSAPP_CLOUD_WEBHOOK_PATH"`
+	APIVersion    string       `json:"api_version"           yaml:"-"                      env:"PICOCLAW_CHANNELS_WHATSAPP_CLOUD_API_VERSION"`
 }
 
 type TelegramSettings struct {

@@ -5,6 +5,10 @@
 //
 // Copyright (c) 2026 PicoClaw contributors
 
+// Package whatsapp implements the legacy in-process whatsmeow client.
+//
+// Deprecated: whatsmeow is unofficial and can get a number banned. Use the
+// official Cloud API channel (pkg/channels/whatsapp_cloud) for business use.
 package whatsapp
 
 import (
@@ -83,6 +87,10 @@ func NewWhatsAppNativeChannel(
 }
 
 func (c *WhatsAppNativeChannel) Start(ctx context.Context) error {
+	logger.WarnC(
+		"whatsapp",
+		"DEPRECATED: whatsmeow is unofficial and ban-prone; migrate to type \"whatsapp_cloud\" (official Meta Cloud API)",
+	)
 	logger.InfoCF("whatsapp", "Starting WhatsApp native channel (whatsmeow)", map[string]any{"store": c.storePath})
 
 	// Reset lifecycle state from any previous Stop() so a restarted channel

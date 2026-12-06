@@ -16,7 +16,7 @@ Talk to your picoclaw through Telegram, Discord, WhatsApp, Matrix, QQ, DingTalk,
 | -------------------- | ------------------ | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | **Telegram**         | ⭐ Easy            | Recommended, voice-to-text, long polling (no public IP needed) | [Docs](../channels/telegram/)                                                                  |
 | **Discord**          | ⭐ Easy            | Socket Mode, group/DM support, rich bot ecosystem     | [Docs](../channels/discord/)                                                                           |
-| **WhatsApp**         | ⭐ Easy            | Native (QR scan) or Bridge URL                        | [Docs](#whatsapp)                                                                                                |
+| **WhatsApp**         | ⭐⭐⭐ Advanced    | Official Business Cloud API (webhook); legacy QR/bridge deprecated | [Docs](#whatsapp)                                                                                     |
 | **Weixin**           | ⭐ Easy            | Native QR scan (Tencent iLink API)                    | [Docs](#weixin)                                                                            |
 | **Slack**            | ⭐ Easy            | **Socket Mode** (no public IP needed), enterprise     | [Docs](../channels/slack/)                                                                             |
 | **Matrix**           | ⭐⭐ Medium        | Federated protocol, self-hosting supported            | [Docs](../channels/matrix/)                                                                            |
@@ -239,34 +239,78 @@ picoclaw gateway
 
 <a id="whatsapp"></a>
 <details>
-<summary><b>WhatsApp</b> (native via whatsmeow)</summary>
+<summary><b>WhatsApp</b> (official Business Cloud API)</summary>
 
-PicoClaw can connect to WhatsApp in two ways:
+PicoClaw uses Meta's official **WhatsApp Business Cloud API** for WhatsApp. It needs a Meta Business account, a dedicated business phone number, and a public HTTPS URL so Meta can deliver webhooks. No QR code, Node.js bridge, or third-party WhatsApp library is involved.
 
-- **Native (recommended):** In-process using [whatsmeow](https://github.com/tulir/whatsmeow). No separate bridge. Set `"type": "whatsapp_native"` and `"settings": {"use_native": true}`, and leave `bridge_url` empty. On first run, scan the QR code with WhatsApp (Linked Devices). Session is stored under your workspace (e.g. `workspace/whatsapp/`). The native channel is **optional** to keep the default binary small; build with `-tags whatsapp_native` (e.g. `make build-whatsapp-native` or `go build -tags whatsapp_native ./cmd/...`).
-- **Bridge:** Connect to an external WebSocket bridge. Keep `"type": "whatsapp"`, set `settings.bridge_url` (e.g. `ws://localhost:3001`), and keep `settings.use_native` false.
+> **Deprecated:** the whatsmeow client (`type: "whatsapp_native"`) and the WebSocket bridge (`type: "whatsapp"`) remain available for existing installations, but both are unofficial and can get a number banned. New deployments should use `type: "whatsapp_cloud"`.
 
-The `channel_list` key remains `whatsapp` in both modes. The `type` field selects the implementation; setting `use_native` alone does not switch an existing `type: "whatsapp"` entry to native mode.
+**1. Create the Meta app**
 
-**Configure (native)**
+1. Create an app at [developers.facebook.com/apps](https://developers.facebook.com/apps) with the "Connect with customers through WhatsApp" use case.
+2. Link a WhatsApp Business Account (WABA) and a business phone number.
+3. Copy the **Phone Number ID** (numeric, not the phone number), a **permanent System User access token**, the **App Secret**, and choose a random **Verify Token**.
+
+**2. Configure PicoClaw**
 
 ```json
 {
   "channel_list": {
-    "whatsapp": {
+    "whatsapp_cloud": {
       "enabled": true,
-      "type": "whatsapp_native",
-      "allow_from": [],
+      "type": "whatsapp_cloud",
+      "allow_from": ["15551234567"],
       "settings": {
-        "use_native": true,
-        "session_store_path": ""
+        "phone_number_id": "123456789012345",
+        "access_token": "EAA...",
+        "app_secret": "0123456789abcdef0123456789abcdef",
+        "verify_token": "a-long-random-string",
+        "webhook_path": "/webhook/whatsapp_cloud",
+        "api_version": "v20.0"
       }
     }
   }
 }
 ```
 
-If `session_store_path` is empty, the session is stored in `<workspace>/whatsapp/`. Run `picoclaw gateway`; on first run, scan the QR code printed in the terminal with WhatsApp → Linked Devices.
+`allow_from` contains `wa_id` values (country code, digits only). An empty list accepts every sender; `["*"]` does the same explicitly. Credentials can also come from environment variables: `PICOCLAW_CHANNELS_WHATSAPP_CLOUD_PHONE_NUMBER_ID`, `..._ACCESS_TOKEN`, `..._APP_SECRET`, and `..._VERIFY_TOKEN`.
+
+**3. Expose the gateway webhook**
+
+The webhook is mounted on the shared gateway HTTP server (default `127.0.0.1:18790`). Expose it through Cloudflare Tunnel, ngrok, or a reverse proxy with TLS:
+
+```bash
+cloudflared tunnel --url http://localhost:18790
+```
+
+**4. Register the webhook in Meta**
+
+In the Meta App Dashboard → WhatsApp → Configuration, set:
+
+- **Callback URL:** `https://<your-public-host>/webhook/whatsapp_cloud`
+- **Verify Token:** the same value as `settings.verify_token`
+
+Click **Verify and save**, then subscribe to the **messages** webhook field. Meta verifies the GET handshake and signs every delivery with `X-Hub-Signature-256`; PicoClaw rejects unsigned or mismatched payloads.
+
+**5. Run**
+
+```bash
+picoclaw gateway
+```
+
+**What is supported**
+
+- Inbound text, image, audio/voice note, video, document, sticker, location, contact, button, and interactive replies.
+- Inbound media is downloaded through the Graph media endpoint and passed to the normal PicoClaw media pipeline.
+- Outbound text, image, audio, video, and document (streamed upload, no full-file buffering).
+- Replies outside Meta's 24-hour customer service window fail with an explicit error: a pre-approved template is required. Template sending is not implemented yet.
+
+**Legacy configuration (deprecated)**
+
+The old clients keep working for existing configs:
+
+- `type: "whatsapp_native"` + `settings.use_native: true`: whatsmeow, QR pairing of a personal number. Requires building with `-tags whatsapp_native`.
+- `type: "whatsapp"` + `settings.bridge_url`: external WebSocket bridge.
 
 </details>
 

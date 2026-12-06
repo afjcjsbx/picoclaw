@@ -60,7 +60,7 @@ pkg/channels/
 ├── discord/
 │   ├── init.go
 │   └── discord.go
-├── slack/ line/ onebot/ dingtalk/ feishu/ wecom/ qq/ whatsapp/ whatsapp_native/ maixcam/ pico/
+├── slack/ line/ onebot/ dingtalk/ feishu/ wecom/ qq/ whatsapp/ whatsapp_cloud/ whatsapp_native/ maixcam/ pico/
 │   └── ...
 
 pkg/bus/
@@ -1331,8 +1331,9 @@ make test                                       # 全量测试
 | `pkg/channels/feishu/` | `"feishu"` | — (架构特定 build tags: `feishu_32.go` / `feishu_64.go`) |
 | `pkg/channels/wecom/` | `"wecom"` | MediaSender |
 | `pkg/channels/qq/` | `"qq"` | — |
-| `pkg/channels/whatsapp/` | `"whatsapp"` | — (Bridge 模式) |
-| `pkg/channels/whatsapp_native/` | `"whatsapp_native"` | — (原生 whatsmeow 模式) |
+| `pkg/channels/whatsapp/` | `"whatsapp"` | — (Bridge 模式，已弃用) |
+| `pkg/channels/whatsapp_cloud/` | `"whatsapp_cloud"` | MediaSender, WebhookHandler（官方 Cloud API） |
+| `pkg/channels/whatsapp_native/` | `"whatsapp_native"` | — (原生 whatsmeow 模式，已弃用) |
 | `pkg/channels/maixcam/` | `"maixcam"` | — |
 | `pkg/channels/mqtt/` | `"mqtt"` | — |
 | `pkg/channels/pico/` | `"pico"` | TypingCapable, CompactionStateCapable, ContextUsageCapable, PlaceholderCapable, MessageEditor, WebhookHandler |
@@ -1449,7 +1450,7 @@ agentLoop.Stop()               // 停止 Agent
 
 4. **Pico Protocol**：`pkg/channels/pico/` 实现了一个自定义的 PicoClaw 原生协议 channel，通过 WebSocket webhook (`/pico/ws`) 接收消息。
 
-5. **WhatsApp 有两种模式**：`"whatsapp"`（Bridge 模式，通过外部 bridge URL 通信）和 `"whatsapp_native"`（原生 whatsmeow 模式，直接连接 WhatsApp）。channel 的 `type` 决定使用哪个工厂。原生模式还需要 `settings.use_native: true`；仅设置 `use_native` 不会覆盖 `type: "whatsapp"`。
+5. **WhatsApp 有三种模式**：`"whatsapp_cloud"`（Meta 官方 Business Cloud API，基于 webhook，推荐）、`"whatsapp"`（已弃用的 Bridge 模式，通过外部 bridge URL 通信）和 `"whatsapp_native"`（已弃用的原生 whatsmeow 模式，直接连接 WhatsApp）。channel 的 `type` 决定使用哪个工厂。原生模式还需要 `settings.use_native: true`；仅设置 `use_native` 不会覆盖 `type: "whatsapp"`。
 
 6. **DingTalk 使用 Stream 模式**：DingTalk 使用 SDK 的 Stream/WebSocket 模式（非 HTTP webhook），因此不实现 `WebhookHandler`。
 
