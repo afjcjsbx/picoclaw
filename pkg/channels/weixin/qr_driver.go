@@ -109,7 +109,7 @@ func (d *qrDriver) poll(ctx context.Context, state *qrState) (StatusResponse, er
 	}
 	var login channelwasm.Login
 	if err := d.step(ctx, channelwasm.OpLoginPoll, input, &login); err != nil {
-		var failure *pluginFailure
+		var failure *pluginProtocolError
 		if ctx.Err() != nil || errors.As(err, &failure) && failure.protocol.Retryable {
 			return StatusResponse{}, nil
 		}

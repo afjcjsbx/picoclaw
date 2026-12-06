@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/gatewayipc"
 	"github.com/sipeed/picoclaw/pkg/health"
@@ -47,8 +48,8 @@ func TestLauncherUsesGatewayIPC(t *testing.T) {
 				return
 			}
 			upgrader := websocket.Upgrader{Subprotocols: []string{"token.pico-test"}}
-			conn, err := upgrader.Upgrade(w, r, nil)
-			if err == nil {
+			conn, upgradeErr := upgrader.Upgrade(w, r, nil)
+			if upgradeErr == nil {
 				defer conn.Close()
 				_ = conn.WriteMessage(websocket.TextMessage, []byte("ipc chat"))
 			}
@@ -121,12 +122,15 @@ func TestLauncherUsesGatewayIPC(t *testing.T) {
 			t.Errorf("%s = %d %s, want %q", path, rec.Code, rec.Body.String(), expected)
 		}
 	}
-	if err := h.reloadGatewayAfterConfigSave(config.DefaultConfig()); err != nil {
-		t.Fatalf("gateway reload over IPC: %v", err)
+	if reloadErr := h.reloadGatewayAfterConfigSave(config.DefaultConfig()); reloadErr != nil {
+		t.Fatalf("gateway reload over IPC: %v", reloadErr)
 	}
 
 	dialer := websocket.Dialer{Subprotocols: []string{"browser-test"}, HandshakeTimeout: 3 * time.Second}
-	conn, _, err := dialer.Dial("ws"+strings.TrimPrefix(launcher.URL, "http")+"/pico/ws", nil)
+	conn, wsResp, err := dialer.Dial("ws"+strings.TrimPrefix(launcher.URL, "http")+"/pico/ws", nil)
+	if wsResp != nil {
+		_ = wsResp.Body.Close()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -47,14 +47,14 @@ func TestWasmILinkRequestBounds(t *testing.T) {
 	} {
 		bad := good
 		bad.URL = url
-		if _, err := p.request(t.Context(), channelwasm.OpPoll, input, bad); err == nil {
+		if _, reqErr := p.request(t.Context(), channelwasm.OpPoll, input, bad); reqErr == nil {
 			t.Errorf("accepted %s", url)
 		}
 	}
 	for _, header := range []string{"Authorization", "Cookie", "Host", "Forwarded", "X-WECHAT-UIN"} {
 		bad := good
 		bad.Headers = map[string]string{header: "guest"}
-		if _, err := p.request(t.Context(), channelwasm.OpPoll, input, bad); err == nil {
+		if _, reqErr := p.request(t.Context(), channelwasm.OpPoll, input, bad); reqErr == nil {
 			t.Errorf("accepted guest header %s", header)
 		}
 	}
@@ -103,7 +103,7 @@ func TestWasmSendMissingReceiptCannotAuthorizeRetry(t *testing.T) {
 	})
 	var sent channelwasm.Sent
 	err := p.step(t.Context(), channelwasm.OpSendText, input, &sent)
-	var failure *pluginFailure
+	var failure *pluginProtocolError
 	if !responseCalled || !errors.As(err, &failure) || !failure.protocol.DeliveryUnknown || failure.protocol.Retryable {
 		t.Fatalf("missing receipt was not held: %v", err)
 	}

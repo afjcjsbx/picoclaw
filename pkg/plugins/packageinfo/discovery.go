@@ -15,7 +15,7 @@ type Installation struct {
 	Err      error
 }
 
-// scanPackages maps each package under the configured roots to its canonical
+// ScanPackages maps each package under the configured roots to its canonical
 // root. Packages are keyed by manifest name; a package with an invalid manifest
 // is keyed by its directory name so an explicit entry can still report the error.
 func ScanPackages(cfg config.PluginsConfig, workspace string) (map[string][]string, []Diagnostic) {

@@ -63,8 +63,8 @@ func Open(ctx context.Context, pkg Package, opts Options) (*Instance, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, moduleOpenLimit)
 	defer cancel()
-	if err := inspectModule(ctx, data, opts.MemoryPages); err != nil {
-		return nil, err
+	if inspectErr := inspectModule(ctx, data, opts.MemoryPages); inspectErr != nil {
+		return nil, inspectErr
 	}
 	compiled, err := extism.NewCompiledPlugin(ctx, extism.Manifest{
 		Wasm:         []extism.Wasm{extism.WasmData{Data: data}},

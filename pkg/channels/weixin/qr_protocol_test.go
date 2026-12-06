@@ -32,7 +32,10 @@ func TestCoreQRProtocolPersistsBindingWithoutReturningCredentials(t *testing.T) 
 				return
 			}
 			_ = json.NewEncoder(w).Encode(StatusResponse{
-				Status: qrConfirmed, BotToken: fixtureToken, IlinkBotID: "fixture-account", Baseurl: "https://example.com/",
+				Status:     qrConfirmed,
+				BotToken:   fixtureToken,
+				IlinkBotID: "fixture-account",
+				Baseurl:    "https://example.com/",
 			})
 		default:
 			http.NotFound(w, r)

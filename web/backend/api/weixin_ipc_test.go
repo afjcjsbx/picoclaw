@@ -34,7 +34,7 @@ func TestWeixinWebViaPrivateGatewayIPC(t *testing.T) {
 	})
 	mux.HandleFunc("POST "+weixin.QRProtocolPath, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer ipc-fixture-token" ||
-			r.Header.Get("X-PicoClaw-Config-Path") != h.configPath {
+			r.Header.Get("X-Picoclaw-Config-Path") != h.configPath {
 			http.Error(w, "missing trusted IPC authorization", http.StatusUnauthorized)
 			return
 		}

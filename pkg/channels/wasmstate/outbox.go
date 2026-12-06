@@ -60,13 +60,13 @@ func (s *Store) BeginSend(ctx context.Context, operationID string) (*SendAttempt
 	if errors.Is(err, sql.ErrNoRows) {
 		var result SendResult
 		var ids []byte
-		if err := tx.QueryRowContext(ctx, "SELECT status, message_ids FROM outbox WHERE id = ?", operationID).
-			Scan(&result.Status, &ids); err != nil {
-			return nil, SendResult{}, err
+		if scanErr := tx.QueryRowContext(ctx, "SELECT status, message_ids FROM outbox WHERE id = ?", operationID).
+			Scan(&result.Status, &ids); scanErr != nil {
+			return nil, SendResult{}, scanErr
 		}
 		if len(ids) != 0 {
-			if err := json.Unmarshal(ids, &result.MessageIDs); err != nil {
-				return nil, SendResult{}, err
+			if decodeErr := json.Unmarshal(ids, &result.MessageIDs); decodeErr != nil {
+				return nil, SendResult{}, decodeErr
 			}
 		}
 		return nil, result, nil

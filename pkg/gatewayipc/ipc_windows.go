@@ -29,7 +29,12 @@ func pipeEndpoint(home string) (string, *windows.SID, error) {
 	const volumeNameNT = 2
 	path := make([]uint16, 512)
 	for {
-		size, pathErr := windows.GetFinalPathNameByHandle(windows.Handle(dir.Fd()), &path[0], uint32(len(path)), volumeNameNT)
+		size, pathErr := windows.GetFinalPathNameByHandle(
+			windows.Handle(dir.Fd()),
+			&path[0],
+			uint32(len(path)),
+			volumeNameNT,
+		)
 		if pathErr != nil {
 			return "", nil, fmt.Errorf("resolve gateway IPC home: %w", pathErr)
 		}

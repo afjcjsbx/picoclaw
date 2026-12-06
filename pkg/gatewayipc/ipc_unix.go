@@ -86,9 +86,9 @@ func listen(home string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := clearStaleSocket(path); err != nil {
+	if clearErr := clearStaleSocket(path); clearErr != nil {
 		lock.Close()
-		return nil, err
+		return nil, clearErr
 	}
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
@@ -119,7 +119,8 @@ func lockEndpoint(path string) (*os.File, error) {
 		lock.Close()
 		return nil, fmt.Errorf("stat gateway IPC lock: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 ||
+		int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
 		lock.Close()
 		return nil, errors.New("gateway IPC lock must be a private regular file owned by the current user")
 	}

@@ -79,7 +79,10 @@ func TestGatewayIPCStartsAndReloadsWithoutTCP(t *testing.T) {
 
 	dialer := websocket.Dialer{NetDialContext: transport.DialContext, HandshakeTimeout: 2 * time.Second}
 	wsURL := "ws" + strings.TrimPrefix(base, "http") + "/pico/ws"
-	conn, _, err := dialer.Dial(wsURL, http.Header{"Authorization": {"Bearer test-pico-token"}})
+	conn, wsResp, err := dialer.Dial(wsURL, http.Header{"Authorization": {"Bearer test-pico-token"}})
+	if wsResp != nil {
+		_ = wsResp.Body.Close()
+	}
 	require.NoError(t, err)
 	require.NoError(t, conn.Close())
 
@@ -98,7 +101,11 @@ func TestGatewayIPCStartsAndReloadsWithoutTCP(t *testing.T) {
 	require.NoError(t, config.SaveConfig(path, cfg))
 	require.Empty(t, reloadGatewayTransportTest(t, client, base, record.Token, 2).LastError)
 	require.Equal(t, record, pid.ReadPidFileWithCheck(home))
-	require.Equal(t, http.StatusNotFound, gatewayStatus(t, client, base, http.MethodGet, "/.well-known/agent-card.json", ""))
+	require.Equal(
+		t,
+		http.StatusNotFound,
+		gatewayStatus(t, client, base, http.MethodGet, "/.well-known/agent-card.json", ""),
+	)
 
 	cameraPath := "/_ipc/maixcam/side-camera"
 	require.Equal(t, http.StatusUpgradeRequired, gatewayStatus(t, client, base, http.MethodGet, cameraPath, ""))
@@ -121,19 +128,22 @@ func TestGatewayIPCStartsAndReloadsWithoutTCP(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, gatewayStatus(t, client, base, http.MethodGet, cameraPath, ""))
 	closed := make(chan error, 1)
 	go func() {
-		_, err := stream.Read(make([]byte, 1))
-		closed <- err
+		_, readErr := stream.Read(make([]byte, 1))
+		closed <- readErr
 	}()
 	select {
-	case err := <-closed:
-		require.Error(t, err, "reload should close the retired device stream")
+	case readErr := <-closed:
+		require.Error(t, readErr, "reload should close the retired device stream")
 	case <-time.After(3 * time.Second):
 		t.Fatal("retired MaixCam connection remained open")
 	}
 	stop()
 	require.NoFileExists(t, filepath.Join(home, ".picoclaw.pid"))
 	transport.CloseIdleConnections()
-	_, err = client.Get(base + "/health")
+	resp, err = client.Get(base + "/health")
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	require.Error(t, err)
 }
 
@@ -154,7 +164,10 @@ func TestGatewayDefaultStartsTCP(t *testing.T) {
 	require.Equal(t, cfg.Gateway.Port, record.Port)
 	require.Equal(t, "127.0.0.1", record.Host)
 	pipeClient := &http.Client{Transport: gatewayipc.Transport(home), Timeout: 150 * time.Millisecond}
-	_, err = pipeClient.Get(gatewayipc.BaseURL + "/health")
+	resp, err := pipeClient.Get(gatewayipc.BaseURL + "/health")
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	require.Error(t, err)
 	stop()
 }
@@ -203,7 +216,12 @@ func gatewayTransportRequest(t *testing.T, client *http.Client, base, method, ro
 	return resp
 }
 
-func reloadGatewayTransportTest(t *testing.T, client *http.Client, base, token string, generation uint64) health.ReloadStatus {
+func reloadGatewayTransportTest(
+	t *testing.T,
+	client *http.Client,
+	base, token string,
+	generation uint64,
+) health.ReloadStatus {
 	t.Helper()
 	require.Equal(t, http.StatusAccepted, gatewayStatus(t, client, base, http.MethodPost, "/reload", token))
 	var status health.ReloadStatus

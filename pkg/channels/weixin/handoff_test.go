@@ -37,32 +37,32 @@ func TestWeixinHandoffUsesLatestModeAcrossRestarts(t *testing.T) {
 	if err := native.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}
-	store, err := wasmstate.OpenExisting(ctx, delivery.home, config.ChannelWeixin, delivery.account)
-	if !errors.Is(err, os.ErrNotExist) {
+	store, probeErr := wasmstate.OpenExisting(ctx, delivery.home, config.ChannelWeixin, delivery.account)
+	if !errors.Is(probeErr, os.ErrNotExist) {
 		if store != nil {
 			_ = store.Close()
 		}
 		t.Fatal("native-only polling unexpectedly created a SQLite database")
 	}
 
-	store, err = delivery.openWasm(ctx)
-	if err != nil {
-		t.Fatal(err)
+	store, openErr := delivery.openWasm(ctx)
+	if openErr != nil {
+		t.Fatal(openErr)
 	}
 	expectWeixinStoredState(t, ctx, store, "native-1", "native-first-token")
-	cursor, err := store.Cursor(ctx)
-	if err != nil {
-		t.Fatal(err)
+	cursor, cursorErr := store.Cursor(ctx)
+	if cursorErr != nil {
+		t.Fatal(cursorErr)
 	}
-	err = store.CommitPoll(ctx, cursor, "wasm-2", []wasmstate.PollMessage{{
+	commitErr := store.CommitPoll(ctx, cursor, "wasm-2", []wasmstate.PollMessage{{
 		InboxMessage: wasmstate.InboxMessage{
 			ID: "wasm-event", ChatID: "friend",
 			Payload: []byte(`{"sender_id":"friend","text":"pending-wasm-text"}`),
 		},
 		ReplyContext: []byte("wasm-latest-token"),
 	}})
-	if err != nil {
-		t.Fatal(err)
+	if commitErr != nil {
+		t.Fatal(commitErr)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
@@ -82,9 +82,9 @@ func TestWeixinHandoffUsesLatestModeAcrossRestarts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store, err = delivery.openWasm(ctx)
-	if err != nil {
-		t.Fatal(err)
+	store, openErr = delivery.openWasm(ctx)
+	if openErr != nil {
+		t.Fatal(openErr)
 	}
 	defer store.Close()
 	expectWeixinStoredState(t, ctx, store, "native-3", "native-latest-token")
@@ -103,9 +103,9 @@ func TestWeixinHandoffRejectsDuplicateAndWaitsForCanceledPoll(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	settings := &config.WeixinSettings{AccountID: "fixture-cancel", Token: *config.NewSecureString("fixture-bot")}
-	ch, err := NewWeixinChannel(&config.Channel{}, settings, bus.NewMessageBus())
-	if err != nil {
-		t.Fatal(err)
+	ch, createErr := NewWeixinChannel(&config.Channel{}, settings, bus.NewMessageBus())
+	if createErr != nil {
+		t.Fatal(createErr)
 	}
 	requested, unblock := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -134,9 +134,9 @@ func TestWeixinHandoffRejectsDuplicateAndWaitsForCanceledPoll(t *testing.T) {
 	if err := ch.Stop(expired); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Stop completed before the old poller exited: %v", err)
 	}
-	duplicate, err := NewWeixinChannel(&config.Channel{}, settings, bus.NewMessageBus())
-	if err != nil {
-		t.Fatal(err)
+	duplicate, createErr := NewWeixinChannel(&config.Channel{}, settings, bus.NewMessageBus())
+	if createErr != nil {
+		t.Fatal(createErr)
 	}
 	if err := duplicate.Start(ctx); err == nil {
 		t.Fatal("a replacement started while the old poller was stopping")
@@ -151,9 +151,9 @@ func TestWeixinHandoffRejectsDuplicateAndWaitsForCanceledPoll(t *testing.T) {
 		store.Close()
 		t.Fatal("a canceled handoff accepted ownership")
 	}
-	store, err := delivery.openWasm(ctx)
-	if err != nil {
-		t.Fatal(err)
+	store, openErr := delivery.openWasm(ctx)
+	if openErr != nil {
+		t.Fatal(openErr)
 	}
 	expectWeixinStoredState(t, ctx, store, "", "")
 	if err := store.Close(); err != nil {
@@ -161,8 +161,8 @@ func TestWeixinHandoffRejectsDuplicateAndWaitsForCanceledPoll(t *testing.T) {
 	}
 	// A deleted active store must not be replaced by a fresh store or the
 	// retired pre-Wasm native checkpoint.
-	paths, err := filepath.Glob(filepath.Join(delivery.home, "plugin-data", ".channel-state", "*.sqlite3"))
-	if err != nil || len(paths) != 1 {
+	paths, globErr := filepath.Glob(filepath.Join(delivery.home, "plugin-data", ".channel-state", "*.sqlite3"))
+	if globErr != nil || len(paths) != 1 {
 		t.Fatal("expected a single synthetic account database")
 	}
 	if err := os.Rename(paths[0], paths[0]+".fixture-unavailable"); err != nil {
@@ -190,9 +190,9 @@ func TestWeixinHandoffRetriesIncompleteNativeImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	interrupted, err := wasmstate.Open(ctx, delivery.home, config.ChannelWeixin, delivery.account)
-	if err != nil {
-		t.Fatal(err)
+	interrupted, openErr := wasmstate.Open(ctx, delivery.home, config.ChannelWeixin, delivery.account)
+	if openErr != nil {
+		t.Fatal(openErr)
 	}
 	// The earlier import reached SQLite, but the process stopped before it
 	// changed the owner. Native was able to start and advance in the meantime.
@@ -206,9 +206,9 @@ func TestWeixinHandoffRetriesIncompleteNativeImport(t *testing.T) {
 	if err := interrupted.Close(); err != nil {
 		t.Fatal(err)
 	}
-	store, err := delivery.openWasm(ctx)
-	if err != nil {
-		t.Fatal(err)
+	store, openErr := delivery.openWasm(ctx)
+	if openErr != nil {
+		t.Fatal(openErr)
 	}
 	defer store.Close()
 	expectWeixinStoredState(t, ctx, store, "native-authoritative", "native-authoritative-reply")

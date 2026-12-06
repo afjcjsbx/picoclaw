@@ -67,7 +67,7 @@ func PublishedSkills(cfg config.PluginsConfig, workspace string) ([]SkillPackage
 	return result, diagnostics
 }
 
-// filterPublishedSkills applies entry.SkillNames to discovered skills. A nil
+// FilterPublishedSkills applies entry.SkillNames to discovered skills. A nil
 // list keeps every skill; an explicit empty list keeps none.
 func FilterPublishedSkills(id string, names []string, entries []skills.PluginSkill) []skills.PluginSkill {
 	if names == nil {

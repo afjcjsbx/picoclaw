@@ -63,7 +63,7 @@ func (h *Handler) requestWeixinCore(ctx context.Context, input weixinCoreRequest
 			return weixinCoreReply{}, err
 		}
 		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-PicoClaw-Config-Path", h.configPath)
+		request.Header.Set("X-Picoclaw-Config-Path", h.configPath)
 		setGatewayReloadAuth(request, pidData.Token)
 		response, err := endpoint.client(15 * time.Second).Do(request)
 		if err != nil {

@@ -109,11 +109,11 @@ func (d weixinDeliveryState) openWasm(ctx context.Context) (*wasmstate.Store, er
 		return nil, err
 	}
 	if checkpoint.Mode == weixinWasmMode {
-		store, _, err := d.existingWasm(ctx)
-		if err != nil {
-			return nil, err
+		store, _, openErr := d.existingWasm(ctx)
+		if openErr != nil {
+			return nil, openErr
 		}
-		if err := d.save(checkpoint); err != nil {
+		if saveErr := d.save(checkpoint); saveErr != nil {
 			_ = store.Close()
 			return nil, errors.New("record private Wasm Weixin checkpoint")
 		}
@@ -121,7 +121,7 @@ func (d weixinDeliveryState) openWasm(ctx context.Context) (*wasmstate.Store, er
 	}
 	// Preserve native ownership even if this is a first migration from the
 	// old files and the process exits between importing and switching modes.
-	if err := d.save(checkpoint); err != nil {
+	if saveErr := d.save(checkpoint); saveErr != nil {
 		return nil, errors.New("record native Weixin checkpoint before Wasm handoff")
 	}
 	store, err := wasmstate.Open(ctx, d.home, config.ChannelWeixin, d.account)

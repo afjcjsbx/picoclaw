@@ -51,7 +51,9 @@ func TestWasmQRDriverConvertsContinuationAndKeepsBindingPrivate(t *testing.T) {
 			case 3:
 				require.Equal(t, channelwasm.OpLoginPoll, op)
 				require.Equal(t, map[string]string{"qr_handle": fixtureQRHandle, "poll_host": fixtureQRHost}, input)
-				return &pluginFailure{protocol: channelwasm.ProtocolError{Retryable: true, Message: fixtureQRToken}}
+				return &pluginProtocolError{
+					protocol: channelwasm.ProtocolError{Retryable: true, Message: fixtureQRToken},
+				}
 			case 4:
 				require.Equal(t, channelwasm.OpLoginPoll, op)
 				*login = channelwasm.Login{
@@ -209,9 +211,9 @@ func TestWasmQRProtocolWithCompiledPlugin(t *testing.T) {
 		default:
 			return nil, errors.New("unexpected QR request path")
 		}
-		body, err := json.Marshal(payload)
-		if err != nil {
-			return nil, err
+		body, marshalErr := json.Marshal(payload)
+		if marshalErr != nil {
+			return nil, marshalErr
 		}
 		return &http.Response{
 			StatusCode: http.StatusOK,

@@ -128,11 +128,11 @@ func LockPoll(home, channelID, key string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := protectStateDirectory(filepath.Dir(path)); err != nil {
-		return nil, err
+	if protectErr := protectStateDirectory(filepath.Dir(path)); protectErr != nil {
+		return nil, protectErr
 	}
-	if err := prepareStateFile(path); err != nil {
-		return nil, err
+	if prepareErr := prepareStateFile(path); prepareErr != nil {
+		return nil, prepareErr
 	}
 	file, err := os.OpenFile(path, os.O_RDWR, 0o600)
 	if err != nil {
@@ -151,19 +151,19 @@ func open(ctx context.Context, home, channelID, accountID string, create bool) (
 		return nil, err
 	}
 	if !create {
-		if err := checkStateFile(path); err != nil {
-			return nil, err
+		if stateErr := checkStateFile(path); stateErr != nil {
+			return nil, stateErr
 		}
 	}
 	if !sqliteAvailable {
 		return nil, errors.New("Wasm channel delivery requires SQLite support on this platform")
 	}
-	if err := protectStateDirectory(filepath.Dir(path)); err != nil {
-		return nil, err
+	if protectErr := protectStateDirectory(filepath.Dir(path)); protectErr != nil {
+		return nil, protectErr
 	}
 	if create {
-		if err := prepareStateFile(path); err != nil {
-			return nil, fmt.Errorf("prepare delivery state database: %w", err)
+		if prepareErr := prepareStateFile(path); prepareErr != nil {
+			return nil, fmt.Errorf("prepare delivery state database: %w", prepareErr)
 		}
 	}
 	path = filepath.ToSlash(path)

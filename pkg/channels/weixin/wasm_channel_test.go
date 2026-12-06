@@ -78,8 +78,8 @@ func TestWeixinPollLeaseRejectsAccountAndCredentialDuplicates(t *testing.T) {
 		{AccountID: "one", Token: *config.NewSecureString("rotated-token")},
 		{Token: *config.NewSecureString("fixture-token")},
 	} {
-		unexpected, err := acquireWeixinPoll(duplicate)
-		if err == nil {
+		unexpected, acquireErr := acquireWeixinPoll(duplicate)
+		if acquireErr == nil {
 			unexpected()
 			t.Fatal("a second poller acquired the same account or credential")
 		}
@@ -96,16 +96,16 @@ func TestWeixinPollLeaseRejectsAccountAndCredentialDuplicates(t *testing.T) {
 func TestWasmWeixinLostReceiptRemainsUnknownAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	home := t.TempDir()
-	store, err := wasmstate.Open(ctx, home, "weixin", "fixture")
-	if err != nil {
-		t.Fatal(err)
+	store, openErr := wasmstate.Open(ctx, home, "weixin", "fixture")
+	if openErr != nil {
+		t.Fatal(openErr)
 	}
 	defer func() { _ = store.Close() }()
-	cursor, err := store.Cursor(ctx)
-	if err != nil {
-		t.Fatal(err)
+	cursor, cursorErr := store.Cursor(ctx)
+	if cursorErr != nil {
+		t.Fatal(cursorErr)
 	}
-	err = store.CommitPoll(ctx, cursor, "next", []wasmstate.PollMessage{
+	commitErr := store.CommitPoll(ctx, cursor, "next", []wasmstate.PollMessage{
 		{
 			InboxMessage: wasmstate.InboxMessage{ID: "first", ChatID: "friend", Payload: []byte(`{}`)},
 			ReplyContext: []byte("private-first"),
@@ -115,8 +115,8 @@ func TestWasmWeixinLostReceiptRemainsUnknownAfterRestart(t *testing.T) {
 			ReplyContext: []byte("private-latest"),
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
+	if commitErr != nil {
+		t.Fatal(commitErr)
 	}
 
 	const base = "https://ilinkai.weixin.qq.com/"
@@ -171,9 +171,9 @@ func TestWasmWeixinLostReceiptRemainsUnknownAfterRestart(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	store, err = wasmstate.Open(ctx, home, "weixin", "fixture")
-	if err != nil {
-		t.Fatal(err)
+	store, openErr = wasmstate.Open(ctx, home, "weixin", "fixture")
+	if openErr != nil {
+		t.Fatal(openErr)
 	}
 	channel.run.store = store
 	if _, err := channel.Send(ctx, msg); !errors.Is(err, channels.ErrSendFailed) || attempts != 1 {

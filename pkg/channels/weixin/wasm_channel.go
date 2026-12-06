@@ -216,7 +216,7 @@ func (c *wasmWeixinChannel) poll(run *wasmWeixinRun) {
 		delay := 250*time.Millisecond - time.Since(started)
 		if err != nil {
 			delay = 2 * time.Second
-			var failure *pluginFailure
+			var failure *pluginProtocolError
 			if errors.As(err, &failure) && failure.protocol.Reauthenticate {
 				logger.WarnC("weixin", "Wasm Weixin session expired; rebind the account to resume polling")
 				delay = weixinSessionPauseDuration
@@ -253,8 +253,8 @@ func (c *wasmWeixinChannel) pollOnce(run *wasmWeixinRun) error {
 	if err != nil {
 		return err
 	}
-	if err := run.ctx.Err(); err != nil {
-		return err
+	if contextErr := run.ctx.Err(); contextErr != nil {
+		return contextErr
 	}
 	messages, err := c.inboxBatch(batch, cursor.Value)
 	if err != nil {
@@ -506,7 +506,7 @@ func (c *wasmWeixinChannel) deliverText(
 		"context_token": string(reply), "client_message_id": operation,
 	}, &sent)
 	if err != nil || ctx.Err() != nil || run.ctx.Err() != nil {
-		var failure *pluginFailure
+		var failure *pluginProtocolError
 		if ctx.Err() == nil && run.ctx.Err() == nil && errors.As(err, &failure) && !failure.protocol.DeliveryUnknown {
 			if failure.protocol.Retryable && !failure.protocol.Reauthenticate {
 				return wasmstate.SendResult{Status: wasmstate.SendRetryable}

@@ -2099,7 +2099,7 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 		if slices.Contains(removed, name) {
 			continue
 		}
-		if aware, ok := channel.(interface{ NeedsReload(*config.Config) bool }); ok && aware.NeedsReload(cfg) {
+		if aware, ok := channel.(interface{ NeedsReload(cfg *config.Config) bool }); ok && aware.NeedsReload(cfg) {
 			removed = append(removed, name)
 			added = append(added, name)
 		}

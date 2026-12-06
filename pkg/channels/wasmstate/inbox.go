@@ -28,9 +28,9 @@ type Cursor struct {
 // stable platform message key, including the conversation when needed for
 // uniqueness within the account.
 type InboxMessage struct {
-	ID      string
-	ChatID  string
-	Payload []byte
+	ID      string `json:"ID"`
+	ChatID  string `json:"ChatID"`
+	Payload []byte `json:"Payload"`
 }
 
 // PollMessage separates provider-private reply state from the inbox payload.
@@ -174,9 +174,9 @@ func insertInboxMessage(ctx context.Context, tx *sql.Tx, message PollMessage) er
 	}
 	if count == 0 {
 		var chatID string
-		if err := tx.QueryRowContext(ctx, "SELECT chat_id FROM inbox WHERE id = ?", message.ID).
-			Scan(&chatID); err != nil {
-			return err
+		if scanErr := tx.QueryRowContext(ctx, "SELECT chat_id FROM inbox WHERE id = ?", message.ID).
+			Scan(&chatID); scanErr != nil {
+			return scanErr
 		}
 		if chatID != message.ChatID {
 			return errors.New("a poll message ID belongs to a different chat")

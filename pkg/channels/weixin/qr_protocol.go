@@ -87,19 +87,23 @@ func executeQRRequest(ctx context.Context, configPath string, request qrRequest,
 	default:
 		return qrReply{}, errors.New("unknown WeChat QR action")
 	}
+	return runQRDriverStep(ctx, configPath, request, opts), nil
+}
+
+func runQRDriverStep(ctx context.Context, configPath string, request qrRequest, opts AuthFlowOpts) qrReply {
 	driver, err := openQRDriver(ctx, configPath, opts)
 	if err != nil {
-		return qrReply{Status: "error", Error: err.Error()}, nil
+		return qrReply{Status: "error", Error: err.Error()}
 	}
 	defer driver.close(ctx)
 	if request.Action == "start" {
-		state, content, err := driver.start(ctx)
-		if err != nil {
-			return qrReply{Status: "error", Error: err.Error()}, nil
+		state, content, startErr := driver.start(ctx)
+		if startErr != nil {
+			return qrReply{Status: "error", Error: startErr.Error()}
 		}
-		return qrReply{Status: state.Status, QRContent: content, State: &state}, nil
+		return qrReply{Status: state.Status, QRContent: content, State: &state}
 	}
-	return driver.pollReply(ctx, configPath, request.State), nil
+	return driver.pollReply(ctx, configPath, request.State)
 }
 
 func qrInfoReply(configPath string) qrReply {
@@ -122,8 +126,8 @@ func (d *qrDriver) pollReply(ctx context.Context, configPath string, state *qrSt
 		return qrReply{Status: state.Status, State: state}
 	}
 	if state.Status == qrConfirmed {
-		if err := SaveQRBinding(configPath, response, d.opts.BaseURL, d.opts.Proxy); err != nil {
-			return qrReply{Status: "error", Error: err.Error()}
+		if saveErr := SaveQRBinding(configPath, response, d.opts.BaseURL, d.opts.Proxy); saveErr != nil {
+			return qrReply{Status: "error", Error: saveErr.Error()}
 		}
 	}
 	return qrReply{Status: state.Status, AccountID: response.IlinkBotID}
