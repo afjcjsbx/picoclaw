@@ -9,7 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/sipeed/picoclaw/pkg/channels/weixin"
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/health"
 )
 
@@ -44,4 +47,24 @@ func TestWeixinQRIsPrivateToIPC(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWeixinQRReportsOnlyConfiguredDriver(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	if err := config.SaveConfig(configPath, config.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	server := health.NewHandler("fixture-bearer")
+	registerWeixinQR(server, configPath, true)
+	mux := http.NewServeMux()
+	server.RegisterOnMux(mux)
+	req := httptest.NewRequest(http.MethodPost, weixin.QRProtocolPath, strings.NewReader(`{"action":"info"}`))
+	req.Header.Set("Authorization", "Bearer fixture-bearer")
+	req.Header.Set("X-PicoClaw-Config-Path", configPath)
+	result := httptest.NewRecorder()
+	mux.ServeHTTP(result, req)
+	if result.Code != http.StatusOK || result.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("status %d, cache policy %q", result.Code, result.Header().Get("Cache-Control"))
+	}
+	require.JSONEq(t, `{"status":"ok","adapter":{"id":"native"}}`, result.Body.String())
 }

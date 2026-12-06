@@ -11,6 +11,8 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/mcp"
+	"github.com/sipeed/picoclaw/pkg/plugins/internal/pluginjson"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 // Publish is called serially per plugin, and concurrently across plugins. The
@@ -60,7 +62,7 @@ func (m *Manager) Statuses() []Status {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	result := make([]Status, 0, len(m.statuses))
-	for _, id := range sortedKeys(m.statuses) {
+	for _, id := range pluginjson.SortedKeys(m.statuses) {
 		status := m.statuses[id]
 		status.Diagnostics = append([]Diagnostic(nil), status.Diagnostics...)
 		result = append(result, status)
@@ -96,7 +98,7 @@ func (m *Manager) run() {
 	if !m.cfg.Enabled || m.ctx.Err() != nil {
 		return
 	}
-	items, diagnostics := discover(m.cfg, m.workspace)
+	items, diagnostics := packageinfo.Discover(m.cfg, m.workspace)
 	for _, d := range diagnostics {
 		m.diagnostic(d)
 	}
@@ -107,7 +109,7 @@ func (m *Manager) run() {
 			break
 		}
 		m.mu.Lock()
-		m.statuses[item.id] = Status{ID: item.id, Root: item.root, State: Discovered}
+		m.statuses[item.ID] = Status{ID: item.ID, Root: item.Root, State: Discovered}
 		m.mu.Unlock()
 		select {
 		case semaphore <- struct{}{}:
@@ -118,35 +120,35 @@ func (m *Manager) run() {
 			break
 		}
 		wg.Add(1)
-		go func(item installation) { defer wg.Done(); defer func() { <-semaphore }(); m.load(item) }(item)
+		go func(item packageinfo.Installation) { defer wg.Done(); defer func() { <-semaphore }(); m.load(item) }(item)
 	}
 	wg.Wait()
 }
 
-func (m *Manager) load(item installation) {
+func (m *Manager) load(item packageinfo.Installation) {
 	defer func() {
 		if p := recover(); p != nil {
-			m.diagnostic(Diagnostic{Plugin: item.id, Component: "runtime", Message: fmt.Sprintf("panic: %v", p)})
-			m.setState(item.id, Failed)
+			m.diagnostic(Diagnostic{Plugin: item.ID, Component: "runtime", Message: fmt.Sprintf("panic: %v", p)})
+			m.setState(item.ID, Failed)
 		}
 	}()
 	fail := func(component string, err error) {
-		m.diagnostic(Diagnostic{Plugin: item.id, Component: component, Message: err.Error()})
-		m.setState(item.id, Failed)
+		m.diagnostic(Diagnostic{Plugin: item.ID, Component: component, Message: err.Error()})
+		m.setState(item.ID, Failed)
 	}
-	if item.err != nil {
-		fail("discovery", item.err)
+	if item.Err != nil {
+		fail("discovery", item.Err)
 		return
 	}
-	m.setState(item.id, Loading)
-	data, err := ReadPackageFile(item.root, "plugin.json")
+	m.setState(item.ID, Loading)
+	data, err := ReadPackageFile(item.Root, "plugin.json")
 	if err != nil {
 		fail("manifest", err)
 		return
 	}
 	manifest, diagnostics, err := ParseManifest(data)
 	for _, d := range diagnostics {
-		d.Plugin = item.id
+		d.Plugin = item.ID
 		m.diagnostic(d)
 	}
 	if err != nil {
@@ -154,46 +156,46 @@ func (m *Manager) load(item installation) {
 		return
 	}
 	m.mu.Lock()
-	s := m.statuses[item.id]
+	s := m.statuses[item.ID]
 	s.Name = manifest.Name
-	m.statuses[item.id] = s
+	m.statuses[item.ID] = s
 	m.mu.Unlock()
 	dataRoot := m.cfg.DataRoot()
 	if !filepath.IsAbs(dataRoot) {
 		dataRoot = filepath.Join(m.workspace, dataRoot)
 	}
-	dataDir, err := prepareDataDirectory(dataRoot, item.id)
+	dataDir, err := prepareDataDirectory(dataRoot, item.ID)
 	if err != nil {
 		// A storage failure prevents local processes, not independent skills
 		// or remote MCP servers.
-		m.diagnostic(Diagnostic{Plugin: item.id, Component: "data", Message: err.Error()})
+		m.diagnostic(Diagnostic{Plugin: item.ID, Component: "data", Message: err.Error()})
 	}
 	pc := PluginContext{
 		Context:     m.ctx,
-		ID:          item.id,
-		Root:        item.root,
+		ID:          item.ID,
+		Root:        item.Root,
 		DataDir:     dataDir,
-		Logger:      slog.Default().With("plugin", item.id),
-		Config:      maps.Clone(item.entry.Config),
-		AllowHooks:  item.entry.AllowHooks,
+		Logger:      slog.Default().With("plugin", item.ID),
+		Config:      maps.Clone(item.Entry.Config),
+		AllowHooks:  item.Entry.AllowHooks,
 		InitTimeout: m.cfg.InitTimeout(),
 		CallTimeout: m.cfg.CallTimeout(),
 	}
-	p := &packagePlugin{manifest: manifest, manager: mcp.NewManager(), host: m, entry: item.entry}
+	p := &packagePlugin{manifest: manifest, manager: mcp.NewManager(), host: m, entry: item.Entry}
 	m.mu.Lock()
-	m.packages[item.id] = p
+	m.packages[item.ID] = p
 	m.mu.Unlock()
 	if err := p.Initialize(pc); err != nil {
 		fail("runtime", err)
 		return
 	}
 	m.mu.RLock()
-	hasDiagnostics := len(m.statuses[item.id].Diagnostics) > 0
+	hasDiagnostics := len(m.statuses[item.ID].Diagnostics) > 0
 	m.mu.RUnlock()
 	if hasDiagnostics {
-		m.setState(item.id, Degraded)
+		m.setState(item.ID, Degraded)
 	} else {
-		m.setState(item.id, Ready)
+		m.setState(item.ID, Ready)
 	}
 }
 
@@ -202,7 +204,7 @@ func (m *Manager) Close() error {
 		m.cancel()
 		m.Start()
 		<-m.done
-		for _, id := range sortedKeys(m.packages) {
+		for _, id := range pluginjson.SortedKeys(m.packages) {
 			if err := m.packages[id].Close(); err != nil {
 				m.diagnostic(Diagnostic{Plugin: id, Component: "shutdown", Message: err.Error()})
 			}
@@ -237,12 +239,12 @@ func (p *packagePlugin) Initialize(pc PluginContext) error {
 			p.host.diagnostic(d)
 		}
 	}
-	skillEntries, diagnostics := discoverSkills(pc.ID, pc.Root)
+	skillEntries, diagnostics := packageinfo.DiscoverSkills(pc.ID, pc.Root)
 	for _, d := range diagnostics {
 		p.host.diagnostic(d)
 	}
-	skillEntries = filterPublishedSkills(pc.ID, p.entry.SkillNames, skillEntries)
-	hasResources := len(skillEntries) > 0 || componentExists(pc.Root, "references")
+	skillEntries = packageinfo.FilterPublishedSkills(pc.ID, p.entry.SkillNames, skillEntries)
+	hasResources := len(skillEntries) > 0 || packageinfo.ComponentExists(pc.Root, "references")
 	hooks, diagnostics := discoverHooks(p.manifest, pc)
 	for _, d := range diagnostics {
 		p.host.diagnostic(d)
@@ -257,7 +259,7 @@ func (p *packagePlugin) Initialize(pc PluginContext) error {
 	}
 	publish(Capabilities{Skills: skillEntries, Hooks: processHooks, HasResources: hasResources})
 	servers := map[string]ServerSpec{}
-	if componentExists(pc.Root, "mcp.json") {
+	if packageinfo.ComponentExists(pc.Root, "mcp.json") {
 		data, err := ReadPackageFile(pc.Root, "mcp.json")
 		if err != nil {
 			report("mcp", err)
@@ -274,7 +276,7 @@ func (p *packagePlugin) Initialize(pc PluginContext) error {
 		}
 		servers = parsed
 	}
-	for _, name := range sortedKeys(p.entry.MCPOverrides) {
+	for _, name := range pluginjson.SortedKeys(p.entry.MCPOverrides) {
 		spec, err := parseServerOverride(p.entry.MCPOverrides[name])
 		if err != nil {
 			report("mcp:"+name, err)
@@ -291,7 +293,7 @@ func (p *packagePlugin) Initialize(pc PluginContext) error {
 		}
 		availableMCPHooks = append(availableMCPHooks, hook)
 	}
-	for _, name := range sortedKeys(servers) {
+	for _, name := range pluginjson.SortedKeys(servers) {
 		if pc.Context.Err() != nil {
 			return pc.Context.Err()
 		}

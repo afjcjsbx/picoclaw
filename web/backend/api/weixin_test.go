@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -70,7 +71,8 @@ func verifyWeixinBrowserFlow(t *testing.T, h *Handler, terminalStatus string) {
 		return body, reply
 	}
 	_, start := request(http.MethodPost, "/api/weixin/flows")
-	if start.FlowID == "" || start.Status != weixinStatusWait || !strings.HasPrefix(start.QRDataURI, "data:image/png;base64,") {
+	if start.FlowID == "" || start.Status != weixinStatusWait ||
+		!strings.HasPrefix(start.QRDataURI, "data:image/png;base64,") {
 		t.Fatal("browser did not receive the existing QR display contract")
 	}
 	flowPath := "/api/weixin/flows/" + start.FlowID
@@ -117,19 +119,34 @@ func newWeixinTestHandler(t *testing.T) *Handler {
 	return h
 }
 
+func expectWeixinAdapter(t *testing.T, h *Handler, status int, id string, abi int) {
+	t.Helper()
+	mux := http.NewServeMux()
+	h.registerWeixinRoutes(mux)
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/weixin/adapter?action=start", nil))
+	if response.Code != status || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("driver response = %d, headers %v", response.Code, response.Header())
+	}
+	if status != http.StatusOK {
+		return
+	}
+	want, err := json.Marshal(weixinAdapter{ID: id, ABI: abi})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(response.Body.String()) != string(want) {
+		t.Fatalf("unexpected fields in driver response: %s", response.Body.String())
+	}
+}
+
 func TestWeixinWebViaCoreStdioAndLegacy(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		name := "stdio"
-		if legacy {
-			name = "legacy"
-		}
+	for _, name := range []string{"stdio", "old-info", "legacy"} {
 		t.Run(name, func(t *testing.T) {
 			h := newWeixinTestHandler(t)
 			upstream := syntheticWeixin(t)
 			t.Setenv(weixinTestBase, upstream)
-			if legacy {
-				t.Setenv("PICOCLAW_WEIXIN_TEST_LEGACY", "1")
-			}
+			t.Setenv("PICOCLAW_WEIXIN_TEST_MODE", name)
 			originalCommand, originalLegacy := weixinCoreCommand, weixinLegacyRequest
 			t.Cleanup(func() { weixinCoreCommand, weixinLegacyRequest = originalCommand, originalLegacy })
 			weixinCoreCommand = func(ctx context.Context, _ string, args ...string) *exec.Cmd {
@@ -143,8 +160,13 @@ func TestWeixinWebViaCoreStdioAndLegacy(t *testing.T) {
 				legacyCalls++
 				return weixin.ServeQRRequest(ctx, configPath, input, output, weixin.AuthFlowOpts{BaseURL: upstream})
 			}
+			if name != "stdio" {
+				expectWeixinAdapter(t, h, http.StatusServiceUnavailable, "", 0)
+			} else {
+				expectWeixinAdapter(t, h, http.StatusOK, "native", 0)
+			}
 			verifyWeixinBrowserFlow(t, h, weixinStatusConfirmed)
-			if legacy && legacyCalls != 2 || !legacy && legacyCalls != 0 {
+			if name == "legacy" && legacyCalls != 2 || name != "legacy" && legacyCalls != 0 {
 				t.Fatalf("legacy QR calls = %d", legacyCalls)
 			}
 		})
@@ -156,12 +178,23 @@ func TestWeixinStdioChild(t *testing.T) {
 	if base == "" {
 		return
 	}
-	if os.Getenv("PICOCLAW_WEIXIN_TEST_LEGACY") == "1" {
+	mode := os.Getenv("PICOCLAW_WEIXIN_TEST_MODE")
+	if mode == "legacy" {
 		_, _ = io.WriteString(os.Stderr, "unknown flag: --json\n")
 		os.Exit(1)
 	}
 	logger.RedirectConsole(io.Discard)
-	if err := weixin.ServeQRRequest(t.Context(), os.Getenv(config.EnvConfig), os.Stdin, os.Stdout,
+	input, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		os.Exit(1)
+	}
+	if mode == "old-info" {
+		var request weixinCoreRequest
+		if json.Unmarshal(input, &request) != nil || request.Action == "info" {
+			os.Exit(1)
+		}
+	}
+	if err := weixin.ServeQRRequest(t.Context(), os.Getenv(config.EnvConfig), bytes.NewReader(input), os.Stdout,
 		weixin.AuthFlowOpts{BaseURL: base}); err != nil {
 		os.Exit(1)
 	}

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "weixin-ilink",
+  "version": "0.1.0",
+  "description": "Weixin iLink QR login and direct-text channel for PicoClaw",
+  "extensions": {
+    "picoclaw.channel": {
+      "abi": 1,
+      "type": "weixin",
+      "wasm": "channel.wasm"
+    }
+  }
+}

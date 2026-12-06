@@ -34,10 +34,20 @@ config so you can start the gateway immediately.
 Example:
   picoclaw auth weixin`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			flowOpts := weixin.AuthFlowOpts{BaseURL: baseURL, Proxy: proxy, Timeout: time.Duration(timeout) * time.Second}
+			flowOpts := weixin.AuthFlowOpts{
+				BaseURL: baseURL,
+				Proxy:   proxy,
+				Timeout: time.Duration(timeout) * time.Second,
+			}
 			if stdio {
 				logger.RedirectConsole(io.Discard)
-				return weixin.ServeQRRequest(cmd.Context(), internal.GetConfigPath(), cmd.InOrStdin(), cmd.OutOrStdout(), flowOpts)
+				return weixin.ServeQRRequest(
+					cmd.Context(),
+					internal.GetConfigPath(),
+					cmd.InOrStdin(),
+					cmd.OutOrStdout(),
+					flowOpts,
+				)
 			}
 			return runWeixinOnboard(cmd.Context(), flowOpts)
 		},
@@ -59,13 +69,14 @@ func registerWeixinCommand(cmd *cobra.Command) {
 
 func runWeixinOnboard(ctx context.Context, opts weixin.AuthFlowOpts) error {
 	fmt.Println("Starting Weixin (WeChat personal) login...")
-	botToken, userID, accountID, returnedBaseURL, err := weixin.PerformLoginInteractive(ctx, opts)
+	configPath := internal.GetConfigPath()
+	botToken, userID, accountID, returnedBaseURL, err := weixin.PerformConfiguredLoginInteractive(ctx, configPath, opts)
 	if err != nil {
 		return fmt.Errorf("login failed: %w", err)
 	}
 
 	binding := weixin.StatusResponse{BotToken: botToken, IlinkBotID: accountID, Baseurl: returnedBaseURL}
-	if err := weixin.SaveQRBinding(internal.GetConfigPath(), binding, opts.BaseURL, opts.Proxy); err != nil {
+	if err := weixin.SaveQRBinding(configPath, binding, opts.BaseURL, opts.Proxy); err != nil {
 		return err
 	}
 

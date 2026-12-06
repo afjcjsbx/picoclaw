@@ -16,6 +16,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
@@ -77,7 +78,7 @@ func writeTestFile(t *testing.T, root, path string, data []byte) {
 
 func fixturePlugin(t *testing.T) string {
 	t.Helper()
-	root, _ := canonicalRoot(t.TempDir())
+	root, _ := packageinfo.CanonicalRoot(t.TempDir())
 	writeTestFile(t, root, "plugin.json", manifestJSON(nil))
 	writeTestFile(
 		t,

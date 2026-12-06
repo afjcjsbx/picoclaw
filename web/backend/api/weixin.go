@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 const (
@@ -49,8 +50,24 @@ type weixinFlowResponse struct {
 
 // registerWeixinRoutes binds WeChat QR login endpoints to the ServeMux.
 func (h *Handler) registerWeixinRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/weixin/adapter", h.handleWeixinAdapter)
 	mux.HandleFunc("POST /api/weixin/flows", h.handleStartWeixinFlow)
 	mux.HandleFunc("GET /api/weixin/flows/{id}", h.handlePollWeixinFlow)
+}
+
+func (h *Handler) handleWeixinAdapter(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	reply, err := h.requestWeixinCore(ctx, weixinCoreRequest{Action: "info"})
+	adapter := reply.Adapter
+	if err != nil || reply.Status != "ok" || adapter == nil || !packageinfo.ValidName(adapter.ID) ||
+		adapter.ABI < 0 || (adapter.ABI == 0 && adapter.ID != "native") {
+		http.Error(w, "WeChat driver information is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(adapter)
 }
 
 // handleStartWeixinFlow starts a new WeChat QR login flow.

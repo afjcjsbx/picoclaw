@@ -1,4 +1,4 @@
-package plugins
+package packageinfo
 
 import (
 	"os"
@@ -25,42 +25,42 @@ func PublishedSkills(cfg config.PluginsConfig, workspace string) ([]SkillPackage
 	if !cfg.Enabled {
 		return nil, nil
 	}
-	installations, diagnostics := discover(cfg, workspace)
+	installations, diagnostics := Discover(cfg, workspace)
 	result := make([]SkillPackage, 0, len(installations))
 	for _, installation := range installations {
-		if installation.err != nil {
+		if installation.Err != nil {
 			continue
 		}
-		data, err := ReadPackageFile(installation.root, "plugin.json")
+		data, err := ReadPackageFile(installation.Root, "plugin.json")
 		if err != nil {
 			diagnostics = append(
 				diagnostics,
-				Diagnostic{Plugin: installation.id, Component: "manifest", Message: err.Error()},
+				Diagnostic{Plugin: installation.ID, Component: "manifest", Message: err.Error()},
 			)
 			continue
 		}
 		manifest, found, err := ParseManifest(data)
 		for _, d := range found {
-			d.Plugin = installation.id
+			d.Plugin = installation.ID
 			diagnostics = append(diagnostics, d)
 		}
 		if err != nil {
 			diagnostics = append(
 				diagnostics,
-				Diagnostic{Plugin: installation.id, Component: "manifest", Message: err.Error()},
+				Diagnostic{Plugin: installation.ID, Component: "manifest", Message: err.Error()},
 			)
 			continue
 		}
-		entries, found := discoverSkills(installation.id, installation.root)
+		entries, found := DiscoverSkills(installation.ID, installation.Root)
 		diagnostics = append(diagnostics, found...)
-		entries = filterPublishedSkills(installation.id, installation.entry.SkillNames, entries)
+		entries = FilterPublishedSkills(installation.ID, installation.Entry.SkillNames, entries)
 		if len(entries) == 0 {
 			continue
 		}
 		result = append(result, SkillPackage{
-			ID:     installation.id,
+			ID:     installation.ID,
 			Name:   manifest.Name,
-			Root:   installation.root,
+			Root:   installation.Root,
 			Skills: entries,
 		})
 	}
@@ -69,7 +69,7 @@ func PublishedSkills(cfg config.PluginsConfig, workspace string) ([]SkillPackage
 
 // filterPublishedSkills applies entry.SkillNames to discovered skills. A nil
 // list keeps every skill; an explicit empty list keeps none.
-func filterPublishedSkills(id string, names []string, entries []skills.PluginSkill) []skills.PluginSkill {
+func FilterPublishedSkills(id string, names []string, entries []skills.PluginSkill) []skills.PluginSkill {
 	if names == nil {
 		return entries
 	}
@@ -85,8 +85,8 @@ func filterPublishedSkills(id string, names []string, entries []skills.PluginSki
 	return kept
 }
 
-func discoverSkills(id, root string) ([]skills.PluginSkill, []Diagnostic) {
-	if !componentExists(root, "skills") {
+func DiscoverSkills(id, root string) ([]skills.PluginSkill, []Diagnostic) {
+	if !ComponentExists(root, "skills") {
 		return nil, nil
 	}
 	var result []skills.PluginSkill

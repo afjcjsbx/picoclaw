@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 const validMCP = `{"$schema":"` + MCPSchema + `","mcpServers":{"api":{"type":"streamable-http","url":"https://example.org/mcp"}}}`
@@ -50,7 +51,7 @@ func TestValidate(t *testing.T) {
 		{name: "bad mcp json", files: map[string]string{"mcp.json": `{"$schema":"x"}`}, want: []string{"mcp: missing or unsupported MCP $schema"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			root, _ := canonicalRoot(t.TempDir())
+			root, _ := packageinfo.CanonicalRoot(t.TempDir())
 			writeTestFile(t, root, "plugin.json", manifestJSON(test.manifest))
 			for name, content := range test.files {
 				writeTestFile(t, root, name, []byte(content))
@@ -78,7 +79,7 @@ func TestValidate(t *testing.T) {
 }
 
 func TestValidateReportsCapabilities(t *testing.T) {
-	root, _ := canonicalRoot(t.TempDir())
+	root, _ := packageinfo.CanonicalRoot(t.TempDir())
 	writeTestFile(t, root, "plugin.json", manifestJSON(hookExtension(
 		map[string]any{
 			"name":      "recall",
@@ -105,7 +106,7 @@ func TestValidateReportsCapabilities(t *testing.T) {
 }
 
 func TestValidateAppliesSkillNames(t *testing.T) {
-	root, _ := canonicalRoot(t.TempDir())
+	root, _ := packageinfo.CanonicalRoot(t.TempDir())
 	writeTestFile(t, root, "plugin.json", manifestJSON(nil))
 	for _, name := range []string{"keep", "drop"} {
 		writeTestFile(t, root, "skills/"+name+"/SKILL.md", []byte("---\nname: "+name+"\ndescription: Skill\n---\n"))

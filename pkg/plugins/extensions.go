@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/plugins/internal/pluginjson"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 type hookSpec struct {
@@ -31,7 +34,7 @@ func discoverHooks(manifest PluginManifest, pc PluginContext) ([]Hook, []Diagnos
 	}
 	raw, inline := manifest.Extensions[ExtensionNamespace]
 	file := filepath.Join(ExtensionNamespace, "hooks.json")
-	hasFile := componentExists(pc.Root, file)
+	hasFile := packageinfo.ComponentExists(pc.Root, file)
 	if inline && hasFile {
 		report(fmt.Errorf("hooks must be configured inline or in %s, not both", file))
 		return nil, diagnostics
@@ -47,7 +50,7 @@ func discoverHooks(manifest PluginManifest, pc PluginContext) ([]Hook, []Diagnos
 	if !inline && !hasFile {
 		return nil, nil
 	}
-	obj, err := object(raw)
+	obj, err := pluginjson.Object(raw)
 	if err != nil {
 		report(err)
 		return nil, diagnostics
@@ -61,14 +64,14 @@ func discoverHooks(manifest PluginManifest, pc PluginContext) ([]Hook, []Diagnos
 		return nil, diagnostics
 	}
 	var entries []json.RawMessage
-	if err := decodeField(obj["hooks"], &entries); err != nil {
+	if err := pluginjson.DecodeField(obj["hooks"], &entries); err != nil {
 		report(err)
 		return nil, diagnostics
 	}
 	seen := map[string]bool{}
 	for _, entry := range entries {
 		var spec hookSpec
-		fields, err := object(entry)
+		fields, err := pluginjson.Object(entry)
 		if err != nil {
 			report(err)
 			continue
@@ -118,7 +121,7 @@ func discoverHooks(manifest PluginManifest, pc PluginContext) ([]Hook, []Diagnos
 				report(fmt.Errorf("MCP hook %q requires a valid server and tool name", spec.Name))
 				continue
 			}
-			mcpFields, mcpErr := object(fields["mcp"])
+			mcpFields, mcpErr := pluginjson.Object(fields["mcp"])
 			if mcpErr != nil {
 				report(fmt.Errorf("MCP hook %q: %w", spec.Name, mcpErr))
 				continue

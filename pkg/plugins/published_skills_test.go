@@ -7,12 +7,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 func writeSkillPackage(t *testing.T, workspace, id string, skills ...string) string {
 	t.Helper()
 	writeTestFile(t, workspace, "plugins/"+id+"/plugin.json", manifestJSON(map[string]any{"name": id}))
-	root, err := canonicalRoot(filepath.Join(workspace, "plugins", id))
+	root, err := packageinfo.CanonicalRoot(filepath.Join(workspace, "plugins", id))
 	require.NoError(t, err)
 	for _, name := range skills {
 		writeTestFile(

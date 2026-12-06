@@ -18,8 +18,10 @@ import (
 	"github.com/sipeed/picoclaw/web/backend/utils"
 )
 
-var weixinCoreCommand = exec.CommandContext
-var weixinLegacyRequest = weixin.ServeQRRequest
+var (
+	weixinCoreCommand   = exec.CommandContext
+	weixinLegacyRequest = weixin.ServeQRRequest
+)
 
 type weixinCoreRequest struct {
 	Action string          `json:"action"`
@@ -31,6 +33,12 @@ type weixinCoreReply struct {
 	QRContent string          `json:"qr_content,omitempty"`
 	State     json.RawMessage `json:"state,omitempty"`
 	AccountID string          `json:"account_id,omitempty"`
+	Adapter   *weixinAdapter  `json:"adapter,omitempty"`
+}
+
+type weixinAdapter struct {
+	ID  string `json:"id"`
+	ABI int    `json:"abi,omitempty"`
 }
 
 func (h *Handler) requestWeixinCore(ctx context.Context, input weixinCoreRequest) (weixinCoreReply, error) {
@@ -45,7 +53,12 @@ func (h *Handler) requestWeixinCore(ctx context.Context, input weixinCoreRequest
 		}
 		endpoint := h.gatewayIPCEndpoint()
 		endpoint.url.Path = weixin.QRProtocolPath
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.url.String(), bytes.NewReader(payload))
+		request, err := http.NewRequestWithContext(
+			ctx,
+			http.MethodPost,
+			endpoint.url.String(),
+			bytes.NewReader(payload),
+		)
 		if err != nil {
 			return weixinCoreReply{}, err
 		}
@@ -68,10 +81,10 @@ func (h *Handler) requestWeixinCore(ctx context.Context, input weixinCoreRequest
 			return weixinCoreReply{}, errors.New("the core rejected the WeChat QR request")
 		}
 	}
-	return h.requestWeixinStdio(ctx, payload)
+	return h.requestWeixinStdio(ctx, payload, input.Action != "info")
 }
 
-func (h *Handler) requestWeixinStdio(ctx context.Context, payload []byte) (weixinCoreReply, error) {
+func (h *Handler) requestWeixinStdio(ctx context.Context, payload []byte, allowLegacy bool) (weixinCoreReply, error) {
 	cmd := weixinCoreCommand(ctx, utils.FindPicoclawBinary(), "auth", "weixin", "--json")
 	applyLauncherProcAttrs(cmd)
 	cmd.Env = append(os.Environ(), config.EnvHome+"="+globalConfigDir(), config.EnvConfig+"="+h.configPath)
@@ -81,14 +94,20 @@ func (h *Handler) requestWeixinStdio(ctx context.Context, payload []byte) (weixi
 		return decodeWeixinCoreReply(bytes.NewReader(output))
 	}
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("unknown flag: --json")) {
+	if !allowLegacy || !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("unknown flag: --json")) {
 		return weixinCoreReply{}, errors.New("could not run the core's WeChat QR command")
 	}
 
 	// Legacy standalone cores predate the stdio protocol. The launcher can
 	// use the same Core implementation locally without sending secrets over TCP.
 	var reply bytes.Buffer
-	if err := weixinLegacyRequest(ctx, h.configPath, bytes.NewReader(payload), &reply, weixin.AuthFlowOpts{}); err != nil {
+	if err := weixinLegacyRequest(
+		ctx,
+		h.configPath,
+		bytes.NewReader(payload),
+		&reply,
+		weixin.AuthFlowOpts{},
+	); err != nil {
 		return weixinCoreReply{}, err
 	}
 	return decodeWeixinCoreReply(&reply)

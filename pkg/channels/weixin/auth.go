@@ -26,9 +26,23 @@ func PerformLoginInteractive(
 	ctx context.Context,
 	opts AuthFlowOpts,
 ) (botToken, userID, accountID, baseURL string, err error) {
-	opts = normalizeAuthFlow(opts)
+	return PerformConfiguredLoginInteractive(ctx, "", opts)
+}
+
+// PerformConfiguredLoginInteractive selects a QR backend from the core config
+// before starting the terminal login flow. An empty path uses the native backend.
+func PerformConfiguredLoginInteractive(
+	ctx context.Context,
+	configPath string,
+	opts AuthFlowOpts,
+) (botToken, userID, accountID, baseURL string, err error) {
+	driver, err := openQRDriver(ctx, configPath, opts)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	defer driver.close(ctx)
 	logger.InfoC("weixin", "Requesting Weixin QR code...")
-	state, content, err := startQRCode(ctx, opts)
+	state, content, err := driver.start(ctx)
 	if err != nil {
 		return "", "", "", "", err
 	}
@@ -51,8 +65,11 @@ func PerformLoginInteractive(
 		case <-timeoutCtx.Done():
 			return "", "", "", "", fmt.Errorf("WeChat QR login: %w", timeoutCtx.Err())
 		case <-ticker.C:
-			response, err := pollQRCode(timeoutCtx, opts, &state)
+			response, err := driver.poll(timeoutCtx, &state)
 			if err != nil {
+				if driver.plugin != nil {
+					return "", "", "", "", err
+				}
 				continue
 			}
 			switch state.Status {
