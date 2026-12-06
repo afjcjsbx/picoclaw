@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net"
 	"net/http"
@@ -44,13 +45,8 @@ type StatusResponse struct {
 
 func NewServer(host string, port int, token string) *Server {
 	mux := http.NewServeMux()
-	s := &Server{
-		ready:     false,
-		startTime: time.Now(),
-		authToken: token,
-		mux:       mux,
-		protected: make(map[string]http.Handler),
-	}
+	s := NewHandler(token)
+	s.mux = mux
 
 	mux.HandleFunc("/health", s.healthHandler)
 	mux.HandleFunc("/ready", s.readyHandler)
@@ -66,6 +62,11 @@ func NewServer(host string, port int, token string) *Server {
 	}
 
 	return s
+}
+
+// NewHandler constructs health endpoints for an existing HTTP server.
+func NewHandler(token string) *Server {
+	return &Server{startTime: time.Now(), authToken: token, protected: make(map[string]http.Handler)}
 }
 
 // RegisterProtectedHandler registers an internal endpoint protected by the
@@ -107,6 +108,9 @@ func (s *Server) protectedHandler(next http.Handler) http.Handler {
 }
 
 func (s *Server) Start() error {
+	if s.server == nil {
+		return errors.New("health handlers require an existing server")
+	}
 	s.mu.Lock()
 	s.ready = true
 	s.mu.Unlock()
@@ -117,6 +121,9 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	s.ready = false
 	s.mu.Unlock()
+	if s.server == nil {
+		return nil
+	}
 	return s.server.Shutdown(ctx)
 }
 
