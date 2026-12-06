@@ -29,7 +29,13 @@ type qrReply struct {
 // continuation is opaque to the caller, so a restart or a switch from
 // IPC to stdio can resume a scan without storing a flow on disk. Credentials
 // are written by the core and never included in protocol replies.
-func ServeQRRequest(ctx context.Context, configPath string, input io.Reader, output io.Writer, opts AuthFlowOpts) error {
+func ServeQRRequest(
+	ctx context.Context,
+	configPath string,
+	input io.Reader,
+	output io.Writer,
+	opts AuthFlowOpts,
+) error {
 	const sizeLimit = 32 << 10
 	payload, err := io.ReadAll(io.LimitReader(input, sizeLimit+1))
 	if err != nil || len(payload) > sizeLimit {
@@ -56,28 +62,36 @@ func executeQRRequest(ctx context.Context, configPath string, request qrRequest,
 		if request.State != nil {
 			return qrReply{}, errors.New("unexpected WeChat QR state for start")
 		}
-		state, content, err := startQRCode(ctx, opts)
-		if err != nil {
-			return qrReply{Status: "error", Error: err.Error()}, nil
-		}
-		return qrReply{Status: state.Status, QRContent: content, State: &state}, nil
+		return startQRReply(ctx, opts), nil
 	case "poll":
 		state := request.State
 		if state == nil || state.Code == "" || (state.Status != qrWait && state.Status != qrScanned) ||
 			(state.PollHost != "" && !validQRRedirectHost(state.PollHost)) {
 			return qrReply{}, errors.New("invalid WeChat QR continuation")
 		}
-		response, err := pollQRCode(ctx, opts, state)
-		if err != nil || (state.Status == qrWait || state.Status == qrScanned) {
-			return qrReply{Status: state.Status, State: state}, nil
-		}
-		if state.Status == qrConfirmed {
-			if err := SaveQRBinding(configPath, response, opts.BaseURL, opts.Proxy); err != nil {
-				return qrReply{Status: "error", Error: err.Error()}, nil
-			}
-		}
-		return qrReply{Status: state.Status, AccountID: response.IlinkBotID}, nil
+		return pollQRReply(ctx, configPath, state, opts), nil
 	default:
 		return qrReply{}, errors.New("unknown WeChat QR action")
 	}
+}
+
+func startQRReply(ctx context.Context, opts AuthFlowOpts) qrReply {
+	state, content, err := startQRCode(ctx, opts)
+	if err != nil {
+		return qrReply{Status: "error", Error: err.Error()}
+	}
+	return qrReply{Status: state.Status, QRContent: content, State: &state}
+}
+
+func pollQRReply(ctx context.Context, configPath string, state *qrState, opts AuthFlowOpts) qrReply {
+	response, err := pollQRCode(ctx, opts, state)
+	if err != nil || state.Status == qrWait || state.Status == qrScanned {
+		return qrReply{Status: state.Status, State: state}
+	}
+	if state.Status == qrConfirmed {
+		if saveErr := SaveQRBinding(configPath, response, opts.BaseURL, opts.Proxy); saveErr != nil {
+			return qrReply{Status: "error", Error: saveErr.Error()}
+		}
+	}
+	return qrReply{Status: state.Status, AccountID: response.IlinkBotID}
 }

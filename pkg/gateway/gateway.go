@@ -300,7 +300,16 @@ func run(ctx context.Context, debug bool, homePath, configPath string, allowEmpt
 
 	logger.InfoCF("agent", "Agent initialized", startupStatus.logFields)
 
-	runningServices, err := setupAndStartServices(ctx, cfg, agentLoop, msgBus, pidData.Token, configPath, listenResult, opts.IPC)
+	runningServices, err := setupAndStartServices(
+		ctx,
+		cfg,
+		agentLoop,
+		msgBus,
+		pidData.Token,
+		configPath,
+		listenResult,
+		opts.IPC,
+	)
 	if err != nil {
 		shutdownGateway(&services{}, agentLoop, provider, msgBus, true)
 		return err

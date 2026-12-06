@@ -34,10 +34,20 @@ config so you can start the gateway immediately.
 Example:
   picoclaw auth weixin`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			flowOpts := weixin.AuthFlowOpts{BaseURL: baseURL, Proxy: proxy, Timeout: time.Duration(timeout) * time.Second}
+			flowOpts := weixin.AuthFlowOpts{
+				BaseURL: baseURL,
+				Proxy:   proxy,
+				Timeout: time.Duration(timeout) * time.Second,
+			}
 			if stdio {
 				logger.RedirectConsole(io.Discard)
-				return weixin.ServeQRRequest(cmd.Context(), internal.GetConfigPath(), cmd.InOrStdin(), cmd.OutOrStdout(), flowOpts)
+				return weixin.ServeQRRequest(
+					cmd.Context(),
+					internal.GetConfigPath(),
+					cmd.InOrStdin(),
+					cmd.OutOrStdout(),
+					flowOpts,
+				)
 			}
 			return runWeixinOnboard(cmd.Context(), flowOpts)
 		},

@@ -91,7 +91,8 @@ func newQRClient(baseURL, proxy string) (*ApiClient, error) {
 		return nil, err
 	}
 	client.HttpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) < 10 && req.URL.Scheme == via[0].URL.Scheme && req.URL.Host == via[0].URL.Host && req.URL.User == nil {
+		if len(via) < 10 && req.URL.Scheme == via[0].URL.Scheme && req.URL.Host == via[0].URL.Host &&
+			req.URL.User == nil {
 			return nil
 		}
 		// iLink provides cross-host handoffs in the JSON polling response.

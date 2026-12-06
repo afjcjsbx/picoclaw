@@ -70,7 +70,8 @@ func verifyWeixinBrowserFlow(t *testing.T, h *Handler, terminalStatus string) {
 		return body, reply
 	}
 	_, start := request(http.MethodPost, "/api/weixin/flows")
-	if start.FlowID == "" || start.Status != weixinStatusWait || !strings.HasPrefix(start.QRDataURI, "data:image/png;base64,") {
+	if start.FlowID == "" || start.Status != weixinStatusWait ||
+		!strings.HasPrefix(start.QRDataURI, "data:image/png;base64,") {
 		t.Fatal("browser did not receive the existing QR display contract")
 	}
 	flowPath := "/api/weixin/flows/" + start.FlowID

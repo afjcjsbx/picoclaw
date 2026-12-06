@@ -23,18 +23,28 @@ func TestWeixinWebViaPrivateGatewayIPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pidPath := writeTestPidFile(t, ppid.PidFileData{PID: os.Getpid(), Token: "ipc-fixture-token", Transport: ppid.TransportIPC})
+	pidPath := writeTestPidFile(
+		t,
+		ppid.PidFileData{PID: os.Getpid(), Token: "ipc-fixture-token", Transport: ppid.TransportIPC},
+	)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(health.StatusResponse{Status: "ok", PID: os.Getpid()})
 	})
 	mux.HandleFunc("POST "+weixin.QRProtocolPath, func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer ipc-fixture-token" || r.Header.Get("X-PicoClaw-Config-Path") != h.configPath {
+		if r.Header.Get("Authorization") != "Bearer ipc-fixture-token" ||
+			r.Header.Get("X-Picoclaw-Config-Path") != h.configPath {
 			http.Error(w, "missing trusted IPC authorization", http.StatusUnauthorized)
 			return
 		}
 		var reply bytes.Buffer
-		if err := weixin.ServeQRRequest(r.Context(), h.configPath, r.Body, &reply, weixin.AuthFlowOpts{BaseURL: upstream}); err != nil {
+		if err := weixin.ServeQRRequest(
+			r.Context(),
+			h.configPath,
+			r.Body,
+			&reply,
+			weixin.AuthFlowOpts{BaseURL: upstream},
+		); err != nil {
 			t.Error(err)
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return

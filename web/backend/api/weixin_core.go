@@ -18,8 +18,10 @@ import (
 	"github.com/sipeed/picoclaw/web/backend/utils"
 )
 
-var weixinCoreCommand = exec.CommandContext
-var weixinLegacyRequest = weixin.ServeQRRequest
+var (
+	weixinCoreCommand   = exec.CommandContext
+	weixinLegacyRequest = weixin.ServeQRRequest
+)
 
 type weixinCoreRequest struct {
 	Action string          `json:"action"`
@@ -45,12 +47,17 @@ func (h *Handler) requestWeixinCore(ctx context.Context, input weixinCoreRequest
 		}
 		endpoint := h.gatewayIPCEndpoint()
 		endpoint.url.Path = weixin.QRProtocolPath
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.url.String(), bytes.NewReader(payload))
+		request, err := http.NewRequestWithContext(
+			ctx,
+			http.MethodPost,
+			endpoint.url.String(),
+			bytes.NewReader(payload),
+		)
 		if err != nil {
 			return weixinCoreReply{}, err
 		}
 		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-PicoClaw-Config-Path", h.configPath)
+		request.Header.Set("X-Picoclaw-Config-Path", h.configPath)
 		setGatewayReloadAuth(request, pidData.Token)
 		response, err := endpoint.client(15 * time.Second).Do(request)
 		if err != nil {
@@ -88,7 +95,13 @@ func (h *Handler) requestWeixinStdio(ctx context.Context, payload []byte) (weixi
 	// Legacy standalone cores predate the stdio protocol. The launcher can
 	// use the same Core implementation locally without sending secrets over TCP.
 	var reply bytes.Buffer
-	if err := weixinLegacyRequest(ctx, h.configPath, bytes.NewReader(payload), &reply, weixin.AuthFlowOpts{}); err != nil {
+	if err := weixinLegacyRequest(
+		ctx,
+		h.configPath,
+		bytes.NewReader(payload),
+		&reply,
+		weixin.AuthFlowOpts{},
+	); err != nil {
 		return weixinCoreReply{}, err
 	}
 	return decodeWeixinCoreReply(&reply)

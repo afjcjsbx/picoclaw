@@ -36,7 +36,7 @@ func TestWeixinQRIsPrivateToIPC(t *testing.T) {
 			if tc.token != "" {
 				req.Header.Set("Authorization", "Bearer "+tc.token)
 			}
-			req.Header.Set("X-PicoClaw-Config-Path", tc.configPath)
+			req.Header.Set("X-Picoclaw-Config-Path", tc.configPath)
 			response := httptest.NewRecorder()
 			mux.ServeHTTP(response, req)
 			if response.Code != tc.want {
