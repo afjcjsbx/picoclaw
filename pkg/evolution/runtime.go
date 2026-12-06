@@ -33,6 +33,9 @@ type RuntimeOptions struct {
 	SuccessJudgeFactory func(workspace string) SuccessJudge
 	Applier             *Applier
 	ApplierFactory      func(workspace string) *Applier
+	// MaxLLMCallsPerRun bounds the LLM calls in one cold-path run. Zero
+	// leaves the budget unlimited.
+	MaxLLMCallsPerRun int
 }
 
 type Runtime struct {
@@ -49,6 +52,7 @@ type Runtime struct {
 	successJudgeFactory func(workspace string) SuccessJudge
 	applier             *Applier
 	applierFactory      func(workspace string) *Applier
+	maxLLMCallsPerRun   int
 }
 
 type TurnCaseInput struct {
@@ -90,6 +94,7 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 		successJudgeFactory: opts.SuccessJudgeFactory,
 		applier:             opts.Applier,
 		applierFactory:      opts.ApplierFactory,
+		maxLLMCallsPerRun:   opts.MaxLLMCallsPerRun,
 	}, nil
 }
 
@@ -228,6 +233,7 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 		return nil
 	}
 
+	ctx = WithLLMRunBudget(ctx, rt.maxLLMCallsPerRun)
 	mode := rt.cfg.EffectiveMode()
 	runID := fmt.Sprintf("%d", rt.now().UnixNano())
 	if mode == "" || mode == "observe" {
@@ -393,7 +399,7 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 		var normalizationNotes []string
 		evidence := draftEvidenceForRule(rule, taskRecords)
 		draft, normalizationNotes = rt.normalizeDraftForWorkspace(workspace, rule, matches, evidence, draft)
-		review := ReviewDraft(draft)
+		review := ReviewDraftWithContext(draft, DraftReviewContext{Rule: rule, Evidence: evidence})
 		draft.Status = review.Status
 		draft.ReviewNotes = appendUniqueStrings(draft.ReviewNotes, append(review.ReviewNotes, normalizationNotes...)...)
 		draft.ScanFindings = appendUniqueStrings(draft.ScanFindings, review.Findings...)
@@ -737,7 +743,7 @@ func (rt *Runtime) finalizeDraft(
 	draft.MatchedSkillRefs = collectSkillRefs(matches)
 
 	draft, normalizationNotes := rt.normalizeDraftForWorkspace(workspace, rule, matches, evidence, draft)
-	review := ReviewDraft(draft)
+	review := ReviewDraftWithContext(draft, DraftReviewContext{Rule: rule, Evidence: evidence})
 	draft.Status = review.Status
 	draft.ReviewNotes = append([]string(nil), review.ReviewNotes...)
 	draft.ReviewNotes = append(draft.ReviewNotes, normalizationNotes...)

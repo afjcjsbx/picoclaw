@@ -23,6 +23,7 @@ type evolutionBridge struct {
 	registry       *AgentRegistry
 	runtime        *evolution.Runtime
 	coldPathRunner *evolution.ColdPathRunner
+	cadence        *evolutionCadence
 	runtimeSub     runtimeevents.Subscription
 	bgCtx          context.Context
 	cancel         context.CancelFunc
@@ -47,6 +48,7 @@ func newEvolutionBridge(
 	}
 
 	modelID := resolvedEvolutionModelID(cfg, provider)
+	provider = evolution.NewBoundedProvider(provider, cfg.Evolution)
 	runtime, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: cfg.Evolution,
 		PatternClusterer: evolution.NewLLMPatternClusterer(
@@ -65,6 +67,7 @@ func newEvolutionBridge(
 		ApplierFactory: func(workspace string) *evolution.Applier {
 			return evolution.NewApplier(evolution.NewPaths(workspace, cfg.Evolution.StateDir), nil)
 		},
+		MaxLLMCallsPerRun: cfg.Evolution.EffectiveMaxCallsPerRun(),
 	})
 	if err != nil {
 		return nil, err
@@ -85,6 +88,11 @@ func newEvolutionBridge(
 			})
 		})
 	}
+	if bridge.coldPathRunner != nil && cfg.Evolution.RunsColdPathAfterTurn() {
+		bridge.cadence = newEvolutionCadence(cfg.Evolution, func(workspace string) {
+			bridge.coldPathRunner.Trigger(workspace)
+		}, nil)
+	}
 	if cfg.Evolution.RunsColdPathScheduled() {
 		bridge.startScheduledColdPath(cfg.Agents.Defaults.Workspace, cfg.Evolution.EffectiveColdPathTimes())
 		bridge.rememberScheduledColdPathWorkspaces(registryWorkspaces(registry))
@@ -95,6 +103,9 @@ func newEvolutionBridge(
 
 func resolvedEvolutionModelID(cfg *config.Config, provider providers.LLMProvider) string {
 	if cfg != nil {
+		if modelID := strings.TrimSpace(cfg.Evolution.Model); modelID != "" {
+			return modelID
+		}
 		if modelID := cfg.Agents.Defaults.GetModelName(); modelID != "" {
 			return modelID
 		}
@@ -130,6 +141,7 @@ func (b *evolutionBridge) Close() error {
 		b.cancel()
 	}
 	var closeErr error
+	b.cadence.Close()
 	if b.coldPathRunner != nil {
 		closeErr = b.coldPathRunner.Close()
 	}
@@ -209,7 +221,11 @@ func (b *evolutionBridge) handleTurnEndAsync(meta HookMeta, payload TurnEndPaylo
 			return
 		}
 		if b.coldPathRunner != nil && b.cfg.RunsColdPathAfterTurn() {
-			b.coldPathRunner.Trigger(input.Workspace)
+			if b.cadence != nil {
+				b.cadence.RecordTurn(input.Workspace, len(input.ToolExecutions))
+			} else {
+				b.coldPathRunner.Trigger(input.Workspace)
+			}
 		}
 	}()
 	return true

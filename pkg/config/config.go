@@ -68,6 +68,27 @@ type EvolutionConfig struct {
 	MinSuccessRatio float64  `json:"min_success_ratio,omitempty"`
 	ColdPathTrigger string   `json:"cold_path_trigger,omitempty"`
 	ColdPathTimes   []string `json:"cold_path_times,omitempty"`
+
+	// Cadence for the after_turn trigger. The cold path waits for enough
+	// turns or tool calls, then for the workspace to stay idle, and never
+	// more often than IntervalHours. Zero disables a threshold.
+	ReviewEveryTurns     int `json:"review_every_turns"`
+	ReviewEveryToolCalls int `json:"review_every_tool_calls"`
+	MinIdleMinutes       int `json:"min_idle_minutes"`
+	IntervalHours        int `json:"interval_hours"`
+
+	// Model optionally routes evolution clustering, judging, and drafting to a
+	// cheaper auxiliary model. Empty uses the agent's default model.
+	Model string `json:"model,omitempty"`
+	// MaxInputChars bounds the characters sent to the provider per evolution
+	// request. Zero disables the bound.
+	MaxInputChars int `json:"max_input_chars"`
+	// MaxCallsPerRun bounds LLM calls in one cold path. Zero disables the cap.
+	MaxCallsPerRun int `json:"max_calls_per_run"`
+	// SkipWhenBusy makes a cold path fall back to heuristics while another
+	// cold path is already waiting on the provider.
+	SkipWhenBusy bool `json:"skip_when_busy"`
+
 	// Deprecated: use MinTaskCount.
 	MinCaseCount int `json:"min_case_count,omitempty"`
 	// Deprecated: use MinSuccessRatio.
@@ -83,6 +104,15 @@ func (c EvolutionConfig) MarshalJSON() ([]byte, error) {
 		MinSuccessRatio float64  `json:"min_success_ratio,omitempty"`
 		ColdPathTrigger string   `json:"cold_path_trigger,omitempty"`
 		ColdPathTimes   []string `json:"cold_path_times,omitempty"`
+
+		ReviewEveryTurns     int    `json:"review_every_turns"`
+		ReviewEveryToolCalls int    `json:"review_every_tool_calls"`
+		MinIdleMinutes       int    `json:"min_idle_minutes"`
+		IntervalHours        int    `json:"interval_hours"`
+		Model                string `json:"model,omitempty"`
+		MaxInputChars        int    `json:"max_input_chars"`
+		MaxCallsPerRun       int    `json:"max_calls_per_run"`
+		SkipWhenBusy         bool   `json:"skip_when_busy"`
 	}{
 		Enabled:         c.Enabled,
 		Mode:            c.Mode,
@@ -91,6 +121,15 @@ func (c EvolutionConfig) MarshalJSON() ([]byte, error) {
 		MinSuccessRatio: c.EffectiveMinSuccessRatio(),
 		ColdPathTrigger: strings.TrimSpace(c.ColdPathTrigger),
 		ColdPathTimes:   c.EffectiveColdPathTimes(),
+
+		ReviewEveryTurns:     c.EffectiveReviewEveryTurns(),
+		ReviewEveryToolCalls: c.EffectiveReviewEveryToolCalls(),
+		MinIdleMinutes:       c.EffectiveMinIdleMinutes(),
+		IntervalHours:        c.EffectiveIntervalHours(),
+		Model:                strings.TrimSpace(c.Model),
+		MaxInputChars:        c.EffectiveMaxInputChars(),
+		MaxCallsPerRun:       c.EffectiveMaxCallsPerRun(),
+		SkipWhenBusy:         c.SkipWhenBusy,
 	}
 	if !out.Enabled {
 		out.Mode = ""
@@ -165,6 +204,30 @@ func (c EvolutionConfig) EffectiveMinSuccessRatio() float64 {
 		return ratio
 	}
 	return 0.7
+}
+
+func (c EvolutionConfig) EffectiveReviewEveryTurns() int {
+	return max(0, c.ReviewEveryTurns)
+}
+
+func (c EvolutionConfig) EffectiveReviewEveryToolCalls() int {
+	return max(0, c.ReviewEveryToolCalls)
+}
+
+func (c EvolutionConfig) EffectiveMinIdleMinutes() int {
+	return max(0, c.MinIdleMinutes)
+}
+
+func (c EvolutionConfig) EffectiveIntervalHours() int {
+	return max(0, c.IntervalHours)
+}
+
+func (c EvolutionConfig) EffectiveMaxInputChars() int {
+	return max(0, c.MaxInputChars)
+}
+
+func (c EvolutionConfig) EffectiveMaxCallsPerRun() int {
+	return max(0, c.MaxCallsPerRun)
 }
 
 func (c EvolutionConfig) EffectiveColdPathTimes() []string {

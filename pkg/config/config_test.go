@@ -407,10 +407,56 @@ func TestDefaultConfig_EvolutionDefaults(t *testing.T) {
 	assert.Equal(t, 2, cfg.Evolution.MinTaskCount)
 	assert.Equal(t, 0.7, cfg.Evolution.MinSuccessRatio)
 	assert.Equal(t, "after_turn", cfg.Evolution.ColdPathTrigger)
+	assert.Equal(t, 10, cfg.Evolution.ReviewEveryTurns)
+	assert.Equal(t, 10, cfg.Evolution.ReviewEveryToolCalls)
+	assert.Equal(t, 15, cfg.Evolution.MinIdleMinutes)
+	assert.Equal(t, 24, cfg.Evolution.IntervalHours)
+	assert.Equal(t, 64_000, cfg.Evolution.MaxInputChars)
+	assert.Equal(t, 64, cfg.Evolution.MaxCallsPerRun)
+	assert.True(t, cfg.Evolution.SkipWhenBusy)
 	assert.Equal(t, 2, cfg.Evolution.EffectiveMinTaskCount())
 	assert.Equal(t, 0.7, cfg.Evolution.EffectiveMinSuccessRatio())
 	assert.False(t, cfg.Evolution.RunsColdPathAutomatically())
 	assert.False(t, cfg.Evolution.EffectiveMode() == "apply")
+}
+
+func TestEvolutionConfig_EffectiveCadence(t *testing.T) {
+	cfg := EvolutionConfig{
+		ReviewEveryTurns:     -1,
+		ReviewEveryToolCalls: 4,
+		MinIdleMinutes:       0,
+		IntervalHours:        8,
+	}
+	assert.Equal(t, 0, cfg.EffectiveReviewEveryTurns())
+	assert.Equal(t, 4, cfg.EffectiveReviewEveryToolCalls())
+	assert.Equal(t, 0, cfg.EffectiveMinIdleMinutes())
+	assert.Equal(t, 8, cfg.EffectiveIntervalHours())
+}
+
+func TestEvolutionConfig_CadenceRoundTripsZero(t *testing.T) {
+	cfg := EvolutionConfig{Enabled: true, Mode: "draft"}
+	data, err := json.Marshal(cfg)
+	assert.NoError(t, err)
+	assert.Contains(t, string(data), `"review_every_turns":0`)
+	assert.Contains(t, string(data), `"review_every_tool_calls":0`)
+	assert.Contains(t, string(data), `"min_idle_minutes":0`)
+	assert.Contains(t, string(data), `"interval_hours":0`)
+}
+
+func TestEvolutionConfig_EffectiveLLMBudget(t *testing.T) {
+	cfg := EvolutionConfig{
+		Model:          "aux-model",
+		MaxInputChars:  -1,
+		MaxCallsPerRun: 12,
+		SkipWhenBusy:   false,
+	}
+	assert.Equal(t, 0, cfg.EffectiveMaxInputChars())
+	assert.Equal(t, 12, cfg.EffectiveMaxCallsPerRun())
+	data, err := json.Marshal(cfg)
+	assert.NoError(t, err)
+	assert.Contains(t, string(data), `"model":"aux-model"`)
+	assert.Contains(t, string(data), `"max_input_chars":0`)
+	assert.Contains(t, string(data), `"skip_when_busy":false`)
 }
 
 func TestEvolutionConfig_EffectiveMode(t *testing.T) {
