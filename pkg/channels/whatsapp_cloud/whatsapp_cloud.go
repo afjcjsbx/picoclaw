@@ -51,6 +51,7 @@ type WhatsAppCloudChannel struct {
 	apiVersion    string
 	phoneNumberID string
 	client        *http.Client
+	mediaClient   *http.Client
 	seen          *messageDeduper
 
 	ctx    context.Context
@@ -99,7 +100,7 @@ func NewWhatsAppCloudChannel(
 		channels.WithReasoningChannelID(bc.ReasoningChannelID),
 	)
 
-	return &WhatsAppCloudChannel{
+	ch := &WhatsAppCloudChannel{
 		BaseChannel:   base,
 		config:        cfg,
 		apiBase:       defaultAPIBase,
@@ -107,7 +108,21 @@ func NewWhatsAppCloudChannel(
 		phoneNumberID: phoneNumberID,
 		client:        &http.Client{Timeout: 60 * time.Second},
 		seen:          newMessageDeduper(recentMessageMax),
-	}, nil
+	}
+
+	// Inbound media downloads follow arbitrary Graph media URLs, so they use a
+	// hardened client that blocks private hosts at dial time and on redirects.
+	// allowPrivateMedia is only set by tests using a local httptest server.
+	mediaClient, err := utils.CreateSafeHTTPClient(utils.SafeHTTPClientOptions{
+		Timeout:           60 * time.Second,
+		AllowPrivateHosts: func() bool { return ch.allowPrivateMedia },
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create WhatsApp Cloud media client: %w", err)
+	}
+	ch.mediaClient = mediaClient
+
+	return ch, nil
 }
 
 func (c *WhatsAppCloudChannel) Start(ctx context.Context) error {

@@ -302,6 +302,64 @@ func TestProcessPayloadDownloadsInboundMedia(t *testing.T) {
 	}
 }
 
+func TestProcessPayloadRejectsPrivateMediaHost(t *testing.T) {
+	t.Parallel()
+
+	mediaBytes := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F'}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v20.0/media-1":
+			_ = json.NewEncoder(w).Encode(mediaMetadata{
+				URL:      serverURL(r) + "/download",
+				MimeType: "image/jpeg",
+				FileSize: int64(len(mediaBytes)),
+			})
+		case "/download":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(mediaBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	ch, messageBus := newTestChannel(t)
+	ch.apiBase = server.URL
+	ch.client = server.Client()
+	ch.SetMediaStore(media.NewFileMediaStore())
+
+	payload := webhookPayload{
+		Object: "whatsapp_business_account",
+		Entry: []webhookEntry{{
+			Changes: []webhookChange{{
+				Field: "messages",
+				Value: webhookValue{
+					Metadata: webhookMetadata{PhoneNumberID: "123456789012345"},
+					Messages: []webhookMessage{{
+						From: "15550001111",
+						ID:   "wamid.media",
+						Type: "image",
+						Image: &webhookMedia{
+							ID:       "media-1",
+							MimeType: "image/jpeg",
+							Caption:  "look",
+						},
+					}},
+				},
+			}},
+		}},
+	}
+	ch.processPayload(payload)
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		assert.Equal(t, "look", inbound.Content)
+		assert.Empty(t, inbound.Media, "private media host must be rejected")
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected inbound message")
+	}
+}
+
 func serverURL(r *http.Request) string {
 	scheme := "http"
 	if r.TLS != nil {

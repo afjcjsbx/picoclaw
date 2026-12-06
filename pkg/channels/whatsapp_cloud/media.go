@@ -271,7 +271,7 @@ func (c *WhatsAppCloudChannel) downloadMediaToTemp(
 	}
 	req.Header.Set("Authorization", "Bearer "+c.config.AccessToken.String())
 
-	resp, err := c.client.Do(req)
+	resp, err := c.mediaClient.Do(req)
 	if err != nil {
 		return "", "", fmt.Errorf("%w: download WhatsApp Cloud media: %v", channels.ErrTemporary, err)
 	}
