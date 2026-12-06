@@ -2392,16 +2392,28 @@ func TestClampReadPageBudgetKeepsSmallBudgetsUsable(t *testing.T) {
 }
 
 func TestReadFileToolsAdvertiseByteRangeSupport(t *testing.T) {
-	// The spill guidance names offset/length only for a read_file that takes
-	// them; the line-only mode rejects both.
-	if _, ok := any(&ReadFileTool{}).(toolshared.ByteRangeReader); !ok {
-		t.Error("the bytes tool reads byte ranges")
+	// The spill guidance names offset/length only for a read_file mode that
+	// takes them; the line-only mode rejects both.
+	tests := []struct {
+		name string
+		mode ReadMode
+		want bool
+	}{
+		{name: "bytes", mode: ReadModeBytes, want: true},
+		{name: "auto", mode: ReadModeAuto, want: true},
+		{name: "lines", mode: ReadModeLines, want: false},
 	}
-	if _, ok := any(&ReadFileAutoTool{}).(toolshared.ByteRangeReader); !ok {
-		t.Error("the auto tool reads byte ranges")
-	}
-	if _, ok := any(&ReadFileLinesTool{}).(toolshared.ByteRangeReader); ok {
-		t.Error("the line tool rejects offset and length")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tool := &ReadFileTool{mode: tt.mode}
+			reader, ok := any(tool).(toolshared.ByteRangeReader)
+			if !ok {
+				t.Fatal("read_file must implement ByteRangeReader so the registry can query the mode")
+			}
+			if got := reader.ReadsByteRange(); got != tt.want {
+				t.Fatalf("ReadsByteRange() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -2470,9 +2482,15 @@ func TestReadFileAutoTool_TextReadOpensFileOnce(t *testing.T) {
 	}
 
 	counter := &countingOpenFS{fileSystem: buildFs(workspace, true, nil)}
-	tool := newReadFileAutoTool(
-		workspace, counter, MaxReadFileSize,
-		DefaultReadFileMaxLines, DefaultReadFileMaxLineLength, newReadDedup(),
+	limits := &readLimits{
+		fs:        counter,
+		workspace: workspace,
+		maxSize:   MaxReadFileSize,
+		dedup:     newReadDedup(),
+	}
+	tool := newReadFileTool(
+		ReadModeAuto, limits,
+		DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
 	)
 
 	result := tool.Execute(context.Background(), map[string]any{"path": path})
@@ -2482,10 +2500,7 @@ func TestReadFileAutoTool_TextReadOpensFileOnce(t *testing.T) {
 	if counter.opens != 1 {
 		t.Fatalf("auto text read opened the file %d times, want 1", counter.opens)
 	}
-	if tool.bytes.dedup != tool.lines.dedup {
-		t.Fatal("auto mode must share one dedup map between the byte and line engines")
-	}
-	if tool.bytes.fs != tool.lines.fs {
-		t.Fatal("auto mode must share one filesystem between the byte and line engines")
+	if tool.bytes.readLimits != tool.lines.readLimits {
+		t.Fatal("both read engines must share one limits/state block")
 	}
 }

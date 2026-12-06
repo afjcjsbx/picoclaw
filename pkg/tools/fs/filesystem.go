@@ -332,7 +332,27 @@ func isWithinWorkspace(candidate, workspace string) bool {
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
-type ReadFileTool struct {
+// ReadMode selects the read_file paging engine.
+type ReadMode uint8
+
+const (
+	ReadModeAuto ReadMode = iota
+	ReadModeLines
+	ReadModeBytes
+)
+
+// ReadFileOptions configures the one read_file implementation. Mode defaults
+// to auto, and zero limits fall back to the package defaults.
+type ReadFileOptions struct {
+	Mode          ReadMode
+	MaxSize       int
+	MaxLines      int
+	MaxLineLength int
+}
+
+// readLimits is the state both paging engines share: one filesystem policy, one
+// dedup map and one inline budget per tool.
+type readLimits struct {
 	fs        fileSystem
 	workspace string
 	maxSize   int64 // max_read_file_size: the hard bound, never lowered by the inline budget
@@ -342,23 +362,25 @@ type ReadFileTool struct {
 	dedup       *readDedup
 }
 
-type ReadFileLinesTool struct {
-	fs            fileSystem
-	workspace     string
-	maxSize       int64 // max_read_file_size: the hard bound, never lowered by the inline budget
-	inlineLimit   int   // static inline budget used when the call carries none
-	maxLines      int
-	maxLineLength int
-	dedup         *readDedup
+type byteReadTool struct {
+	*readLimits
 }
 
-// ReadFileAutoTool is the default read_file implementation: it returns
-// line-numbered output for text files and falls back to raw byte output for
-// binary files. The caller can force byte mode by passing offset or length.
-type ReadFileAutoTool struct {
-	bytes     *ReadFileTool
-	lines     *ReadFileLinesTool
-	workspace string
+type lineReadTool struct {
+	*readLimits
+	maxLines      int
+	maxLineLength int
+}
+
+// ReadFileTool is the read_file implementation. Auto and lines modes return
+// line-numbered output for text files; auto mode falls back to raw bytes for
+// binary files. Bytes mode always returns raw output, and the caller can force
+// byte mode in auto mode by passing offset or length.
+type ReadFileTool struct {
+	mode   ReadMode
+	limits *readLimits
+	bytes  *byteReadTool
+	lines  *lineReadTool
 }
 
 func firstReadPatterns(allowPaths [][]*regexp.Regexp) []*regexp.Regexp {
@@ -385,45 +407,54 @@ func normalizeReadFileLineLimits(maxLines, maxLineLength int) (int, int) {
 	return maxLines, maxLineLength
 }
 
-// newReadFileTool and newReadFileLinesTool build the two paging engines without
-// opening their own filesystem or dedup state, so auto mode can share both.
-func newReadFileTool(workspace string, fs fileSystem, maxSize int64, dedup *readDedup) *ReadFileTool {
-	return &ReadFileTool{fs: fs, workspace: workspace, maxSize: maxSize, dedup: dedup}
-}
-
-func newReadFileLinesTool(
-	workspace string,
-	fs fileSystem,
-	maxSize int64,
+func newReadFileTool(
+	mode ReadMode,
+	limits *readLimits,
 	maxLines int,
 	maxLineLength int,
-	dedup *readDedup,
-) *ReadFileLinesTool {
-	maxLines, maxLineLength = normalizeReadFileLineLimits(maxLines, maxLineLength)
-	return &ReadFileLinesTool{
-		fs:            fs,
-		workspace:     workspace,
-		maxSize:       maxSize,
-		maxLines:      maxLines,
-		maxLineLength: maxLineLength,
-		dedup:         dedup,
+) *ReadFileTool {
+	return &ReadFileTool{
+		mode:   mode,
+		limits: limits,
+		bytes:  &byteReadTool{readLimits: limits},
+		lines:  &lineReadTool{readLimits: limits, maxLines: maxLines, maxLineLength: maxLineLength},
 	}
 }
 
+// NewReadFileToolWithOptions builds the single read_file tool. Both paging
+// engines share one filesystem, dedup map and inline budget.
+func NewReadFileToolWithOptions(
+	workspace string,
+	restrict bool,
+	opts ReadFileOptions,
+	allowPaths ...[]*regexp.Regexp,
+) *ReadFileTool {
+	maxLines, maxLineLength := normalizeReadFileLineLimits(opts.MaxLines, opts.MaxLineLength)
+	limits := &readLimits{
+		fs:        buildFs(workspace, restrict, firstReadPatterns(allowPaths)),
+		workspace: workspace,
+		maxSize:   normalizeReadFileMaxSize(opts.MaxSize),
+		dedup:     newReadDedup(),
+	}
+	return newReadFileTool(opts.Mode, limits, maxLines, maxLineLength)
+}
+
+// NewReadFileTool keeps the byte-only constructor used by existing callers.
 func NewReadFileTool(
 	workspace string,
 	restrict bool,
 	maxReadFileSize int,
 	allowPaths ...[]*regexp.Regexp,
 ) *ReadFileTool {
-	return newReadFileTool(
+	return NewReadFileToolWithOptions(
 		workspace,
-		buildFs(workspace, restrict, firstReadPatterns(allowPaths)),
-		normalizeReadFileMaxSize(maxReadFileSize),
-		newReadDedup(),
+		restrict,
+		ReadFileOptions{Mode: ReadModeBytes, MaxSize: maxReadFileSize},
+		allowPaths...,
 	)
 }
 
+// NewReadFileLinesTool keeps the line-only constructor used by existing callers.
 func NewReadFileLinesTool(
 	workspace string,
 	restrict bool,
@@ -431,32 +462,21 @@ func NewReadFileLinesTool(
 	maxLines int,
 	maxLineLength int,
 	allowPaths ...[]*regexp.Regexp,
-) *ReadFileLinesTool {
-	return newReadFileLinesTool(
+) *ReadFileTool {
+	return NewReadFileToolWithOptions(
 		workspace,
-		buildFs(workspace, restrict, firstReadPatterns(allowPaths)),
-		normalizeReadFileMaxSize(maxReadFileSize),
-		maxLines,
-		maxLineLength,
-		newReadDedup(),
+		restrict,
+		ReadFileOptions{
+			Mode:          ReadModeLines,
+			MaxSize:       maxReadFileSize,
+			MaxLines:      maxLines,
+			MaxLineLength: maxLineLength,
+		},
+		allowPaths...,
 	)
 }
 
-func newReadFileAutoTool(
-	workspace string,
-	fs fileSystem,
-	maxSize int64,
-	maxLines int,
-	maxLineLength int,
-	dedup *readDedup,
-) *ReadFileAutoTool {
-	return &ReadFileAutoTool{
-		bytes:     newReadFileTool(workspace, fs, maxSize, dedup),
-		lines:     newReadFileLinesTool(workspace, fs, maxSize, maxLines, maxLineLength, dedup),
-		workspace: workspace,
-	}
-}
-
+// NewReadFileAutoTool keeps the auto constructor used by existing callers.
 func NewReadFileAutoTool(
 	workspace string,
 	restrict bool,
@@ -464,10 +484,18 @@ func NewReadFileAutoTool(
 	maxLines int,
 	maxLineLength int,
 	allowPaths ...[]*regexp.Regexp,
-) *ReadFileAutoTool {
-	fs := buildFs(workspace, restrict, firstReadPatterns(allowPaths))
-	maxSize := normalizeReadFileMaxSize(maxReadFileSize)
-	return newReadFileAutoTool(workspace, fs, maxSize, maxLines, maxLineLength, newReadDedup())
+) *ReadFileTool {
+	return NewReadFileToolWithOptions(
+		workspace,
+		restrict,
+		ReadFileOptions{
+			Mode:          ReadModeAuto,
+			MaxSize:       maxReadFileSize,
+			MaxLines:      maxLines,
+			MaxLineLength: maxLineLength,
+		},
+		allowPaths...,
+	)
 }
 
 // SetMaxInlineResultChars sets the inline budget that caps one read page when
@@ -477,36 +505,25 @@ func NewReadFileAutoTool(
 // hard upper bound and is never lowered, so a turn served by a larger model
 // than the one the tool was built for gets larger pages again.
 func (t *ReadFileTool) SetMaxInlineResultChars(limit int) {
-	t.inlineLimit = limit
+	if t.limits != nil {
+		t.limits.inlineLimit = limit
+	}
 }
 
-func (t *ReadFileLinesTool) SetMaxInlineResultChars(limit int) {
-	t.inlineLimit = limit
+// ReadsByteRange reports whether the tool can read a byte range (offset/length).
+// The line-only mode rejects those arguments; bytes and auto modes accept them.
+func (t *ReadFileTool) ReadsByteRange() bool {
+	return t.mode != ReadModeLines
 }
-
-func (t *ReadFileAutoTool) SetMaxInlineResultChars(limit int) {
-	t.bytes.SetMaxInlineResultChars(limit)
-	t.lines.SetMaxInlineResultChars(limit)
-}
-
-// ReadsByteRange marks the tools that read a byte range (offset/length). The
-// line-only tool rejects those arguments, and the auto tool switches to raw bytes.
-func (t *ReadFileTool) ReadsByteRange() {}
-
-func (t *ReadFileAutoTool) ReadsByteRange() {}
 
 // ForgetReads drops the remembered reads of one session. The agent calls it
 // when the session's context was compacted, evicted or cleared, because an
 // earlier read result may no longer be visible to the model and a repeated read
 // must then return the content again instead of an "unchanged" stub.
-func (t *ReadFileTool) ForgetReads(sessionKey string) { t.dedup.forget(sessionKey) }
-
-func (t *ReadFileLinesTool) ForgetReads(sessionKey string) { t.dedup.forget(sessionKey) }
-
-func (t *ReadFileAutoTool) ForgetReads(sessionKey string) {
-	// Auto mode shares one dedup between both engines; scanning it twice would
-	// only repeat the same map walk.
-	t.bytes.ForgetReads(sessionKey)
+func (t *ReadFileTool) ForgetReads(sessionKey string) {
+	if t.limits != nil {
+		t.limits.dedup.forget(sessionKey)
+	}
 }
 
 // readPageBudget is the page size for one call: the agent's per-turn inline
@@ -527,27 +544,32 @@ func (t *ReadFileTool) Name() string {
 	return "read_file"
 }
 
-func (t *ReadFileLinesTool) Name() string {
-	return "read_file"
-}
-
-func (t *ReadFileAutoTool) Name() string {
-	return "read_file"
-}
-
 func (t *ReadFileTool) Description() string {
-	return "Read the contents of a file. Supports pagination via `offset` and `length`."
-}
-
-func (t *ReadFileLinesTool) Description() string {
-	return "Read a UTF-8 text file from the filesystem. Output always includes line numbers in the format `LINE_NUMBER|LINE_CONTENT` (1-indexed). Supports partial reads via `start_line` and `max_lines` for large text files."
-}
-
-func (t *ReadFileAutoTool) Description() string {
-	return "Read a file. Text files return line-numbered output in the format `LINE_NUMBER|LINE_CONTENT` (1-indexed) and support `start_line`/`max_lines`. Binary files automatically fall back to raw bytes: omit `offset` and `length` to read the default byte range, or pass them to paginate raw output. Passing `offset` or `length` forces raw byte mode for text files too."
+	switch t.mode {
+	case ReadModeLines:
+		return "Read a UTF-8 text file from the filesystem. Output always includes line numbers in the format `LINE_NUMBER|LINE_CONTENT` (1-indexed). Supports partial reads via `start_line` and `max_lines` for large text files."
+	case ReadModeBytes:
+		return "Read the contents of a file. Supports pagination via `offset` and `length`."
+	default:
+		return "Read a file. Text files return line-numbered output in the format `LINE_NUMBER|LINE_CONTENT` (1-indexed) and support `start_line`/`max_lines`. Binary files automatically fall back to raw bytes: omit `offset` and `length` to read the default byte range, or pass them to paginate raw output. Passing `offset` or `length` forces raw byte mode for text files too."
+	}
 }
 
 func (t *ReadFileTool) Parameters() map[string]any {
+	if t.limits == nil {
+		return autoReadParameters(MaxReadFileSize, 0)
+	}
+	switch t.mode {
+	case ReadModeLines:
+		return lineReadParameters()
+	case ReadModeBytes:
+		return byteReadParameters(t.limits.maxSize, t.limits.inlineLimit)
+	default:
+		return autoReadParameters(t.limits.maxSize, t.limits.inlineLimit)
+	}
+}
+
+func byteReadParameters(maxSize int64, inlineLimit int) map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -563,14 +585,14 @@ func (t *ReadFileTool) Parameters() map[string]any {
 			"length": map[string]any{
 				"type":        "integer",
 				"description": "Maximum number of bytes to read.",
-				"default":     clampReadPageBudget(t.maxSize, t.inlineLimit),
+				"default":     clampReadPageBudget(maxSize, inlineLimit),
 			},
 		},
 		"required": []string{"path"},
 	}
 }
 
-func (t *ReadFileLinesTool) Parameters() map[string]any {
+func lineReadParameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -592,7 +614,7 @@ func (t *ReadFileLinesTool) Parameters() map[string]any {
 	}
 }
 
-func (t *ReadFileAutoTool) Parameters() map[string]any {
+func autoReadParameters(maxSize int64, inlineLimit int) map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -617,20 +639,14 @@ func (t *ReadFileAutoTool) Parameters() map[string]any {
 			"length": map[string]any{
 				"type":        "integer",
 				"description": "Binary files or raw reads: maximum number of bytes to read. Omit to use the default read size.",
-				"default":     clampReadPageBudget(t.bytes.maxSize, t.bytes.inlineLimit),
+				"default":     clampReadPageBudget(maxSize, inlineLimit),
 			},
 		},
 		"required": []string{"path"},
 	}
 }
 
-// Execute reads one page and marks it as self-paged: the page is bounded by the
-// tool's own budget, so the generic large-result spill must not touch it.
-func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	return markSelfPaged(t.readPage(ctx, args))
-}
-
-func (t *ReadFileTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
+func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
 	path, ok := args["path"].(string)
 	if !ok {
 		return ErrorResult("path is required")
@@ -757,11 +773,7 @@ func (t *ReadFileTool) readPage(ctx context.Context, args map[string]any) *ToolR
 	return NewToolResult(header + "\n\n" + redactSecrets(string(data)))
 }
 
-func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	return markSelfPaged(t.readPage(ctx, args))
-}
-
-func (t *ReadFileLinesTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
+func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
 	path, ok := args["path"].(string)
 	if !ok {
 		return ErrorResult("path is required")
@@ -1026,14 +1038,35 @@ func (t *ReadFileLinesTool) readPage(ctx context.Context, args map[string]any) *
 			"file_bytes_read":        fileBytesRead,
 			"output_bytes_read":      outputBytesRead,
 			"first_line_byte_offset": firstLineByteOffset,
-			"tool":                   t.Name(),
+			"tool":                   "read_file",
 		})
 
 	t.dedup.record(dedupKey)
 	return NewToolResult(header + "\n\n" + content.String())
 }
 
-func (t *ReadFileAutoTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+// Execute reads one page and marks it as self-paged: the page is bounded by the
+// tool's own budget, so the generic large-result spill must not touch it.
+func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	if _, ok := args["path"].(string); !ok {
+		return ErrorResult("path is required")
+	}
+	if t.limits == nil {
+		return ErrorResult("read_file is not initialized")
+	}
+	var res *ToolResult
+	switch t.mode {
+	case ReadModeBytes:
+		res = t.bytes.readPage(ctx, args)
+	case ReadModeLines:
+		res = t.lines.readPage(ctx, args)
+	default:
+		res = t.readAuto(ctx, args)
+	}
+	return markSelfPaged(res)
+}
+
+func (t *ReadFileTool) readAuto(ctx context.Context, args map[string]any) *ToolResult {
 	if _, ok := args["path"].(string); !ok {
 		return ErrorResult("path is required")
 	}
@@ -1050,20 +1083,20 @@ func (t *ReadFileAutoTool) Execute(ctx context.Context, args map[string]any) *To
 	// page through text files that are better read raw (for example minified
 	// files with very long lines).
 	if byteArgs {
-		return t.bytes.Execute(ctx, args)
+		return t.bytes.readPage(ctx, args)
 	}
 
 	// Run line mode first: it already sniffs the first bytes, so a text file
 	// is opened once instead of once for classification and once to read.
 	res := t.lines.readPage(ctx, args)
 	if res == nil || !errors.Is(res.Err, errBinaryReadFile) {
-		return markSelfPaged(res)
+		return res
 	}
 	if lineArgs {
 		return ErrorResult("file appears to be binary; use offset/length to read raw bytes").
 			WithError(errBinaryReadFile)
 	}
-	return t.bytes.Execute(ctx, args)
+	return t.bytes.readPage(ctx, args)
 }
 
 // markSelfPaged flags a successful read page as bounded by the tool itself.
