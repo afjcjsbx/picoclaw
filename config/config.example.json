@@ -245,9 +245,6 @@
       "reasoning_channel_id": "",
       "settings": {
         "phone_number_id": "",
-        "access_token": "",
-        "app_secret": "",
-        "verify_token": "",
         "webhook_path": "/webhook/whatsapp_cloud",
         "api_version": "v20.0"
       }

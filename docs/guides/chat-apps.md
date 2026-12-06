@@ -253,6 +253,8 @@ PicoClaw uses Meta's official **WhatsApp Business Cloud API** for WhatsApp. It n
 
 **2. Configure PicoClaw**
 
+Keep the non-secret fields in `config.json`:
+
 ```json
 {
   "channel_list": {
@@ -262,9 +264,6 @@ PicoClaw uses Meta's official **WhatsApp Business Cloud API** for WhatsApp. It n
       "allow_from": ["15551234567"],
       "settings": {
         "phone_number_id": "123456789012345",
-        "access_token": "EAA...",
-        "app_secret": "0123456789abcdef0123456789abcdef",
-        "verify_token": "a-long-random-string",
         "webhook_path": "/webhook/whatsapp_cloud",
         "api_version": "v20.0"
       }
@@ -273,7 +272,24 @@ PicoClaw uses Meta's official **WhatsApp Business Cloud API** for WhatsApp. It n
 }
 ```
 
-`allow_from` contains `wa_id` values (country code, digits only). An empty list accepts every sender; `["*"]` does the same explicitly. Credentials can also come from environment variables: `PICOCLAW_CHANNELS_WHATSAPP_CLOUD_PHONE_NUMBER_ID`, `..._ACCESS_TOKEN`, `..._APP_SECRET`, and `..._VERIFY_TOKEN`.
+Store the credentials in `.security.yml`, next to `config.json` (for example `~/.picoclaw/.security.yml`):
+
+```yaml
+channel_list:
+  whatsapp_cloud:
+    settings:
+      access_token: "EAA..."
+      app_secret: "0123456789abcdef0123456789abcdef"
+      verify_token: "a-long-random-string"
+```
+
+Restrict the file and keep it out of version control:
+
+```bash
+chmod 600 ~/.picoclaw/.security.yml
+```
+
+`allow_from` contains `wa_id` values (country code, digits only). An empty list accepts every sender; `["*"]` does the same explicitly. Credentials can also come from environment variables, which take precedence over both files: `PICOCLAW_CHANNELS_WHATSAPP_CLOUD_PHONE_NUMBER_ID`, `..._ACCESS_TOKEN`, `..._APP_SECRET`, and `..._VERIFY_TOKEN`.
 
 **3. Expose the gateway webhook**
 
@@ -288,7 +304,7 @@ cloudflared tunnel --url http://localhost:18790
 In the Meta App Dashboard → WhatsApp → Configuration, set:
 
 - **Callback URL:** `https://<your-public-host>/webhook/whatsapp_cloud`
-- **Verify Token:** the same value as `settings.verify_token`
+- **Verify Token:** the same value as `verify_token` in `.security.yml` (or the `..._VERIFY_TOKEN` environment variable)
 
 Click **Verify and save**, then subscribe to the **messages** webhook field. Meta verifies the GET handshake and signs every delivery with `X-Hub-Signature-256`; PicoClaw rejects unsigned or mismatched payloads.
 

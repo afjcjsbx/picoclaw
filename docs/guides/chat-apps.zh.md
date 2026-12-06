@@ -247,6 +247,8 @@ PicoClaw 通过 Meta 官方 **WhatsApp Business Cloud API** 接入 WhatsApp。�
 
 **2. 配置 PicoClaw**
 
+在 `config.json` 中保留非敏感字段：
+
 ```json
 {
   "channel_list": {
@@ -256,9 +258,6 @@ PicoClaw 通过 Meta 官方 **WhatsApp Business Cloud API** 接入 WhatsApp。�
       "allow_from": ["15551234567"],
       "settings": {
         "phone_number_id": "123456789012345",
-        "access_token": "EAA...",
-        "app_secret": "0123456789abcdef0123456789abcdef",
-        "verify_token": "a-long-random-string",
         "webhook_path": "/webhook/whatsapp_cloud",
         "api_version": "v20.0"
       }
@@ -267,7 +266,24 @@ PicoClaw 通过 Meta 官方 **WhatsApp Business Cloud API** 接入 WhatsApp。�
 }
 ```
 
-`allow_from` 填写 `wa_id`（国家代码 + 号码，仅数字）。留空表示接受所有发送者；`["*"]` 显式表示同样含义。凭据也可通过环境变量提供：`PICOCLAW_CHANNELS_WHATSAPP_CLOUD_PHONE_NUMBER_ID`、`..._ACCESS_TOKEN`、`..._APP_SECRET`、`..._VERIFY_TOKEN`。
+将凭据放在与 `config.json` 同目录的 `.security.yml` 中（例如 `~/.picoclaw/.security.yml`）：
+
+```yaml
+channel_list:
+  whatsapp_cloud:
+    settings:
+      access_token: "EAA..."
+      app_secret: "0123456789abcdef0123456789abcdef"
+      verify_token: "a-long-random-string"
+```
+
+限制文件权限并加入版本控制忽略列表：
+
+```bash
+chmod 600 ~/.picoclaw/.security.yml
+```
+
+`allow_from` 填写 `wa_id`（国家代码 + 号码，仅数字）。留空表示接受所有发送者；`["*"]` 显式表示同样含义。凭据也可通过环境变量提供，环境变量优先级最高：`PICOCLAW_CHANNELS_WHATSAPP_CLOUD_PHONE_NUMBER_ID`、`..._ACCESS_TOKEN`、`..._APP_SECRET`、`..._VERIFY_TOKEN`。
 
 **3. 暴露 Gateway Webhook**
 
@@ -282,7 +298,7 @@ cloudflared tunnel --url http://localhost:18790
 在 Meta App Dashboard → WhatsApp → Configuration 中设置：
 
 - **Callback URL：** `https://<你的公网地址>/webhook/whatsapp_cloud`
-- **Verify Token：** 与 `settings.verify_token` 完全一致
+- **Verify Token：** 与 `.security.yml` 中的 `verify_token`（或 `..._VERIFY_TOKEN` 环境变量）完全一致
 
 点击 **Verify and save**，然后订阅 **messages** 字段。Meta 使用 `X-Hub-Signature-256` 对每次投递签名，PicoClaw 会拒绝未签名或签名不匹配的请求。
 
