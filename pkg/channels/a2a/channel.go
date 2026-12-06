@@ -125,31 +125,44 @@ func (c *Channel) Start(ctx context.Context) error {
 		ReadTimeout:       30 * time.Second, // request only; replies may take as long as a task
 		MaxHeaderBytes:    16 << 10,
 	}
-	c.mu.Lock()
-	c.srv, c.ctx, c.quit = srv, ctx, make(chan struct{})
-	c.mu.Unlock()
+	c.startServer(ctx, srv)
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.ErrorCF("a2a", "A2A server stopped", map[string]any{"error": err.Error()})
 		}
 	}()
-	c.SetRunning(true)
 	logger.InfoCF("a2a", "A2A channel listening", map[string]any{"addr": c.addr, "auth": len(c.tokens) > 0})
 	return nil
 }
 
+func (c *Channel) StartOnGatewayIPC(ctx context.Context) error {
+	c.startServer(ctx, nil)
+	return nil
+}
+
+func (c *Channel) startServer(ctx context.Context, server *http.Server) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.srv, c.ctx, c.quit = server, ctx, make(chan struct{})
+	c.SetRunning(true)
+}
+
 func (c *Channel) Stop(ctx context.Context) error {
-	c.SetRunning(false)
 	c.mu.Lock()
 	srv, quit := c.srv, c.quit
+	running := c.IsRunning()
+	c.SetRunning(false)
 	c.srv = nil
 	c.mu.Unlock()
-	if srv == nil {
+	if !running {
 		return nil
 	}
 	close(quit) // unblocks SSE handlers and blocking SendMessage waiters
 	for _, t := range c.reg.closeAll() {
 		c.stopTurn(t)
+	}
+	if srv == nil {
+		return nil
 	}
 	// Handlers already left via quit; the grace only covers idle/never-used conns.
 	sctx, cancel := context.WithTimeout(ctx, time.Second)
