@@ -119,19 +119,19 @@ picoclaw agent -s my-project -m "What changed in the workspace?"
 
 ## Gateway
 
-Starts the long-running service that owns channels, tools, cron, and the HTTP endpoints. Alias: `g`. See the [Gateway HTTP API](gateway-api.md) for endpoints and the [Debugging guide](../operations/debug.md) for log details.
+Starts the long-running service that owns channels, tools, cron, and HTTP endpoints served over local IPC. Alias: `g`. See the [Gateway HTTP API](gateway-api.md) for endpoints and the [Debugging guide](../operations/debug.md) for log details.
 
 | Flag | Description |
 | --- | --- |
 | `-E, --allow-empty` | Continue starting even when no default model is configured |
 | `-d, --debug` | Enable debug logging |
 | `-T, --no-truncate` | Disable string truncation in debug logs |
-| `--host` | Host address for gateway binding (overrides `gateway.host` for this run) |
 
 ```bash
 picoclaw gateway
 picoclaw gateway --debug
-picoclaw gateway -E --host 0.0.0.0
+picoclaw gateway -E
+picoclaw gateway health
 ```
 
 ## Model

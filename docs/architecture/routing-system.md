@@ -13,7 +13,7 @@ It is the combined pipeline that decides:
 3. whether the turn should use the agent's primary model or a configured light model
 
 This document covers the runtime path in `pkg/routing` and its integration in `pkg/agent`.
-It does not describe the launcher's HTTP `ServeMux` routes or the frontend's TanStack Router files under `web/`.
+It does not describe the separate workbench backend's HTTP routes or its client-side router.
 
 ## Routing Layers
 
@@ -279,8 +279,8 @@ That makes manual system flows, tests, and compatibility paths deterministic eve
 
 The repository also contains two unrelated route systems:
 
-- backend HTTP routes registered in `web/backend/api/router.go`
-- frontend file routes under `web/frontend/src/routes/`
+- backend HTTP routes registered in `WebGUI: webgui/core/api/router.go`
+- frontend file routes under `WebGUI: webgui/frontend/src/routes/`
 
 Those are launcher implementation details.
 They are separate from the runtime routing system described here.

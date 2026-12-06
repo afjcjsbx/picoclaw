@@ -11,7 +11,7 @@ description: "PicoClaw 支持多种聊天平台，使您的 Agent 能够连接�
 
 PicoClaw 支持多种聊天平台，使您的 Agent 能够连接到任何地方，包括 Telegram、Discord、WhatsApp、微信、QQ、钉钉、LINE、企业微信、飞书、Slack、IRC、OneBot、MQTT、MaixCam 等。
 
-> **注意**: 依赖 HTTP 回调的渠道共用同一个 Gateway HTTP 服务器（`gateway.host`:`gateway.port`，默认 `127.0.0.1:18790`），无需为每个渠道单独配置端口。飞书、钉钉、企业微信这类 Socket/Stream 模式渠道不依赖共享 webhook 服务器来接收入站消息。
+> 依赖 HTTP 回调的渠道可通过 WebGUI 后端或支持本机 IPC 的代理接收入站消息。飞书、钉钉和企业微信使用各自的流式连接。
 
 ### 核心渠道
 
@@ -513,15 +513,15 @@ picoclaw gateway
 }
 ```
 
-> LINE Webhook 挂载在共享 Gateway 服务器上（`gateway.host`:`gateway.port`，默认 `127.0.0.1:18790`）。
+> WebGUI 后端接收 LINE Webhook，并通过本机 IPC 转给核心。
 
 **3. 设置 Webhook URL**
 
 LINE 要求 HTTPS Webhook。使用反向代理或隧道：
 
 ```bash
-# 示例：使用 ngrok（Gateway 默认端口 18790）
-ngrok http 18790
+# 示例：将 ngrok 转发到 WebGUI 的默认端口
+ngrok http 18800
 ```
 
 然后在 LINE Developers Console 中将 Webhook URL 设置为 `https://your-domain/webhook/line` 并启用 **Use webhook**。

@@ -2,7 +2,7 @@
 
 PicoClaw is a self-hosted personal AI assistant written in Go: chat channels feed messages into an
 agent loop that calls LLM providers and tools (shell, files, Web, MCP, plugins, cron, subagents), and
-the Web launcher manages configuration. It is a single-user assistant, not a multi-tenant service.
+the separate WebGUI project manages dashboard configuration. It is a single-user assistant, not a multi-tenant service.
 
 The boundary that matters is between untrusted conversation and Web input and the host the agent runs
 on. PicoClaw is explicitly not a sandbox: `SECURITY.md` says the `exec` deny list cannot inspect
@@ -17,9 +17,7 @@ model instead of restating it.
   reactions and sender identity. `allow_from` selects accepted senders; an empty list accepts every
   sender, as documented.
 - Channel webhook listeners and the pico client/server transport, where the platform supports them.
-- The Web launcher and dashboard (`web/backend/*`): REST handlers under `/api`, the dashboard login
-  and cookie flow, WebSocket/SSE streams, and the config, model and skill endpoints that can rewrite
-  configuration and install code.
+- The gateway's private IPC endpoints for channel traffic, Pico WebSockets, health, and authenticated runtime management. Dashboard HTTP and browser authentication live in the independent WebGUI project.
 - LLM providers (`pkg/providers/*`): model output is untrusted as tool input. Prompt injection also
   arrives through messages, attachments, fetched pages, MCP results, skills and tool output.
 - Web tools (`pkg/tools/integration/web.go`): fetched pages, redirects, and any configured proxy. The
@@ -36,15 +34,14 @@ Most important:
 
 - `pkg/tools` path policy and the `exec` guard: `restrict_to_workspace` (default true),
   `allow_read_paths` / `allow_write_paths`, protected local files, deny and allow patterns, and
-  `allow_remote`.
+  `allow_remote` and `allow_local_workbench`.
 - `pkg/isolation`: `bwrap` on Linux, `sandbox-exec` on macOS, restricted token plus Job Object on
   Windows. It decides whether a child process can reach host files and the network.
 - `pkg/credential` and `pkg/config`: `.security.yml` loading, `enc://` key decryption (HKDF-SHA256
   with an SSH key and a passphrase), and redaction of secret values from tool results.
 - `pkg/agent`, `pkg/routing` and `pkg/session`: per-chat, per-agent and subagent isolation, turn
   profiles, and what reaches the model.
-- `web/backend`: dashboard authentication and the endpoints that persist configuration or install
-  code.
+- `pkg/gatewayipc`: private listener ownership and transport provenance.
 - `pkg/channels/*`: `allow_from` enforcement, webhook signature checks, attachment limits.
 - `pkg/mcp`, `pkg/plugins`, `pkg/skills`, `pkg/cron`, `pkg/heartbeat`, `pkg/evolution`: code and
   instructions that run with the assistant's privileges.
@@ -81,7 +78,7 @@ they matter only when enabled on real devices.
 
 ## Anything to leave alone
 
-- `tests/`, `docs/`, `examples/` and `assets/` are not production surfaces. Report them only when
+- `tests/`, `docs/`, `examples/`, `assets/` and `bak/` are not production surfaces. Report them only when
   they demonstrate a defect in shipped code.
 - Third-party services (LLM providers, chat platforms, ClawHub, GitHub) and the model's own safety
   behavior are out of scope.

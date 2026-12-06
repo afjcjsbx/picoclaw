@@ -15,7 +15,7 @@ const STATS = [
 ];
 
 const CARDS = [
-  ['🚀', 'Quick Start', 'Install and run with the launcher or Docker.', '/docs/guides/docker'],
+  ['🚀', 'Quick Start', 'Install the core CLI or run it with Docker.', '/docs/guides/docker'],
   ['🖥️', 'Web UI', 'Configure and chat from the browser.', '/docs/guides/webui'],
   ['🔌', 'Providers', 'model_list, fallbacks, per-model parameters.', '/docs/guides/providers'],
   ['💬', 'Chat Apps', 'Telegram, Discord, Slack, Matrix, WeCom and more.', '/docs/guides/chat-apps'],

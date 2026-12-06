@@ -26,10 +26,8 @@ The exec tool is used to execute shell commands.
 | `env_allowlist` | string[] | `[]` | Additional parent variable names inherited on top of the built-in allowlist. Use explicit names, never wildcards: allowlisting a secret passes it to every command |
 
 The web workbench's local command permission requires an authenticated
-session and a direct connection to the dashboard's loopback listener. Start the
-gateway with `picoclaw gateway --ipc` before starting the launcher, then enable
-**Allow Local Workbench Commands** under **Config → Run Commands**. TCP gateway
-connections and requests from trusted
+session and a direct connection to the dashboard's loopback listener. Use the workbench backend with the same OS account and Core data directory, then enable
+**Allow Local Workbench Commands** under **Config → Run Commands**. Requests from trusted
 reverse proxies or with forwarding headers use the remote policy. Configure
 any reverse proxy that connects from loopback under `trusted_proxy_cidrs` so
 proxied traffic is classified as remote even if the proxy omits forwarding

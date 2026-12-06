@@ -12,7 +12,7 @@ This document describes the runtime session system used by PicoClaw to:
 - preserve compatibility with legacy `agent:...` session keys while the runtime uses opaque canonical keys
 
 This document covers the core runtime path in `pkg/session`, `pkg/memory`, and `pkg/agent`.
-It does not describe launcher login cookies or dashboard authentication sessions in `web/backend/middleware`.
+It does not describe login cookies or dashboard authentication sessions maintained by WebGUI.
 
 > For how large session histories affect gateway startup and how to bound growth
 > with automatic pruning, see
@@ -251,7 +251,7 @@ That lets SubTurn reuse the same session-facing APIs without writing child-sessi
 
 The session system is consumed by more than the agent loop:
 
-- `web/backend/api/session.go` reads JSONL metadata and legacy JSON sessions to expose session history in the launcher UI.
+- The independent WebGUI backend reads JSONL metadata and older JSON sessions to display session history.
 - `pkg/agent/steering.go` can recover scope metadata for active steering flows.
 - tooling and tests can still refer to legacy aliases because alias resolution is handled below the agent loop.
 

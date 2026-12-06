@@ -109,30 +109,13 @@ python3 scripts/bench-agent-tui.py --cmd opencode --runs 3 --keys '\x03'
 
 ## Install
 
-### One-line install (Linux & macOS)
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/afjcjsbx/picoclaw/main/scripts/install.sh | sh
-```
-
-### Windows PowerShell
-
-```powershell
-irm https://raw.githubusercontent.com/afjcjsbx/picoclaw/main/scripts/install.ps1 | iex
-```
-
-The installer detects the CPU architecture, verifies the release checksum, installs both binaries, and starts the launcher. The Web UI opens at `http://localhost:18800`; on first run, create the dashboard password in the browser.
-
-### Precompiled binaries
-
-Download the binary for your platform from [GitHub Releases](https://github.com/afjcjsbx/picoclaw/releases).
+Download a CLI binary from the [core releases](https://github.com/afjcjsbx/picoclaw/releases) or run the installer script for your platform under `scripts/`. The scripts verify the release checksum.
 
 ### Build from source
 
 Prerequisites:
 
 - Go 1.27.4+
-- Node.js 22+ and pnpm 10.33.0+ for Web UI and launcher builds
 
 ```bash
 git clone https://github.com/afjcjsbx/picoclaw.git
@@ -140,14 +123,8 @@ cd picoclaw
 
 make deps
 
-# Install frontend dependencies
-(cd web/frontend && pnpm install --frozen-lockfile)
-
 # Build the core binary for the current platform
 make build
-
-# Build the Web UI Launcher (required for Web UI mode)
-make build-launcher
 
 # Build core binaries for all Makefile-managed platforms
 make build-all
@@ -186,80 +163,17 @@ That is the right choice when an external system provides memory instead, for ex
 
 ## Quick start
 
-### Web UI Launcher (recommended)
+### Command line
 
-The Web UI Launcher provides a browser-based interface for configuration and chat. It is the easiest way to get started — no command-line knowledge required.
+Run `picoclaw onboard` to initialize the workspace and configure a model. Use `picoclaw agent` for interactive chat or `picoclaw gateway` to start the channel service. The gateway API uses local IPC.
 
-**Option 1: double-click (desktop)**
+### Desktop and browser workbench
 
-After downloading from [GitHub Releases](https://github.com/afjcjsbx/picoclaw/releases), double-click `picoclaw-launcher` (or `picoclaw-launcher.exe` on Windows). Your browser opens automatically at `http://localhost:18800`.
+PicoClaw WebGUI supplies the desktop window, dashboard frontend and backend, and installer. Its backend connects to the core over local IPC. [Workbench guide](docs/guides/webui.md)
 
-**Option 2: command line**
+### Docker
 
-```bash
-picoclaw-launcher
-# Open http://localhost:18800 in your browser
-```
-
-> [!TIP]
-> **Remote access / Docker / VM:** add the `-public` flag to listen on all interfaces:
->
-> ```bash
-> picoclaw-launcher -public
-> ```
-
-**Getting started:** open the Web UI, then **1)** configure a provider (add your LLM API key) → **2)** configure a channel (e.g. Telegram) → **3)** start the gateway → **4)** chat.
-
-For detailed documentation, see the [Web UI & Launcher Guide](docs/guides/webui.md).
-
-<details>
-<summary><b>Docker (alternative)</b></summary>
-
-```bash
-# 1. Clone this repo
-git clone https://github.com/afjcjsbx/picoclaw.git
-cd picoclaw
-
-# 2. First run — auto-generates docker/data/config.json then exits
-#    (only triggers when both config.json and workspace/ are missing)
-docker compose -f docker/docker-compose.yml --profile launcher up
-# The container prints "First-run setup complete." and stops.
-
-# 3. Set your API keys
-vim docker/data/config.json
-
-# 4. Start
-docker compose -f docker/docker-compose.yml --profile launcher up -d
-# Open http://localhost:18800
-```
-
-> **Docker / VM users:** the gateway listens on `127.0.0.1` by default. Set `PICOCLAW_GATEWAY_HOST=0.0.0.0` or use the `-public` flag to make it accessible from the host.
-
-```bash
-# Check logs
-docker compose -f docker/docker-compose.yml logs -f
-
-# Stop
-docker compose -f docker/docker-compose.yml --profile launcher down
-
-# Update
-docker compose -f docker/docker-compose.yml pull
-docker compose -f docker/docker-compose.yml --profile launcher up -d
-```
-
-</details>
-
-<details>
-<summary><b>macOS: first-launch security warning</b></summary>
-
-macOS may block `picoclaw-launcher` on first launch because it is downloaded from the internet and not notarized through the Mac App Store.
-
-1. Double-click `picoclaw-launcher`. macOS shows a security warning: *"picoclaw-launcher" Not Opened — Apple could not verify "picoclaw-launcher" is free of malware that may harm your Mac or compromise your privacy.*
-2. Open **System Settings → Privacy & Security**, scroll to the **Security** section, click **Open Anyway**, then confirm **Open Anyway** in the dialog.
-
-After this one-time step, `picoclaw-launcher` opens normally on subsequent launches.
-
-</details>
+Use the `gateway` or `agent` Compose profile to run the core. [Docker guide](docs/guides/docker.md)
 
 ## Providers
 
@@ -368,7 +282,7 @@ Talk to your PicoClaw through 19+ messaging platforms:
 | **Slack Webhook** | Easy (Incoming Webhook URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#slack_webhook) |
 | **Teams Webhook** | Easy (Power Automate URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#teams_webhook) |
 
-> All webhook-based channels share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Feishu uses WebSocket/SDK mode and does not use the shared HTTP server.
+> The gateway serves channel webhooks over local IPC. WebGUI supplies HTTP ingress for supported webhooks.
 
 > Log verbosity is controlled by `gateway.log_level` (default: `warn`). Supported values: `debug`, `info`, `warn`, `error`, `fatal`. It can also be set via `PICOCLAW_LOG_LEVEL`. See [Configuration](docs/guides/configuration.md#gateway-log-level) for details.
 
@@ -588,8 +502,8 @@ For detailed guides beyond this README:
 
 | Topic | Description |
 |-------|-------------|
-| [Docker & Quick Start](docs/guides/docker.md) | Docker Compose setup, launcher/agent modes |
-| [Web UI & Launcher](docs/guides/webui.md) | Browser-based configuration, chat, remote access, tray, and logs |
+| [Docker & Quick Start](docs/guides/docker.md) | Docker Compose setup and gateway/agent modes |
+| [Desktop and browser workbench](docs/guides/webui.md) | Independent desktop and browser client |
 | [Chat Apps](docs/guides/chat-apps.md) | All 19+ channel setup guides |
 | [Configuration](docs/guides/configuration.md) | Environment variables, workspace layout, security sandbox |
 | [Plugin Installation](docs/guides/plugins.md) | Install and activate Agent Plugin packages |

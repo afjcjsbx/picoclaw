@@ -1,7 +1,7 @@
 ---
 lang: zh
 title: "Docker 与快速开始"
-description: "您也可以使用 Docker Compose 运行 PicoClaw，无需在本地安装任何环境。launcher 镜像包含两个二进制文件（picoclaw、picoclaw-launcher），默认启动 Web 控制台，提供基于浏览器的配置和聊天界面。"
+description: "使用 Docker Compose 运行 PicoClaw 核心。"
 ---
 # 🐳 Docker 与快速开始
 
@@ -13,7 +13,7 @@ description: "您也可以使用 Docker Compose 运行 PicoClaw，无需在本�
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/sipeed/picoclaw.git
+git clone https://github.com/afjcjsbx/picoclaw.git
 cd picoclaw
 
 # 2. 首次运行 — 自动生成 docker/data/config.json 后退出
@@ -28,8 +28,7 @@ vim docker/data/config.json   # 设置 provider API key、Bot Token 等
 docker compose -f docker/docker-compose.yml --profile gateway up -d
 ```
 
-> [!TIP]
-> **Docker 用户**: 默认情况下, Gateway 监听 `127.0.0.1`，该端口不会暴露到容器外。如果需要通过端口映射访问健康检查接口，请在环境变量中设置 `PICOCLAW_GATEWAY_HOST=0.0.0.0` 或修改 `config.json`。
+网关在容器中使用本地 IPC。可运行 `docker compose -f docker/docker-compose.yml exec picoclaw-gateway picoclaw gateway health` 检查状态。桌面与浏览器工作台单独安装。 [工作台文档](webui.md)
 
 ```bash
 # 5. 查看日志
@@ -38,19 +37,6 @@ docker compose -f docker/docker-compose.yml logs -f picoclaw-gateway
 # 6. 停止
 docker compose -f docker/docker-compose.yml --profile gateway down
 ```
-
-### Launcher 模式 (Web 控制台)
-
-`launcher` 镜像包含两个二进制文件（`picoclaw`、`picoclaw-launcher`），默认启动 Web 控制台，提供基于浏览器的配置和聊天界面。
-
-```bash
-docker compose -f docker/docker-compose.yml --profile launcher up -d
-```
-
-在浏览器中打开 <http://localhost:18800>。Launcher 会自动管理 Gateway 进程。
-
-> [!WARNING]
-> Web 控制台通过 dashboard 登录密码保护。**不要**将启动器暴露到不可信网络或公网。完整说明见 [配置指南](configuration.md) 中的「Web 启动器控制台」一节。
 
 ### Agent 模式 (一次性运行)
 
