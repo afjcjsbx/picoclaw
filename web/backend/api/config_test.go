@@ -1422,7 +1422,7 @@ func TestApplyConfigSecretsFromMap_TelegramToken(t *testing.T) {
 		},
 	}
 
-	applyConfigSecretsFromMap(cfg, raw)
+	cfg.ApplySecretsFromMap(raw)
 
 	if got := tgCfg.Token.String(); got != "secret-from-api" {
 		t.Fatalf("telegram token = %q, want %q", got, "secret-from-api")
@@ -1430,7 +1430,7 @@ func TestApplyConfigSecretsFromMap_TelegramToken(t *testing.T) {
 }
 
 func TestApplyConfigSecretsFromMap_TeamsWebhook(t *testing.T) {
-	// applyConfigSecretsFromMap recurses into nested maps to find
+	// ApplySecretsFromMap recurses into nested maps to find
 	// SecureString fields at any depth (e.g. webhook_url inside webhooks map).
 	cfg := config.DefaultConfig()
 	bc := &config.Channel{Enabled: true, Type: config.ChannelTeamsWebHook}
@@ -1463,7 +1463,7 @@ func TestApplyConfigSecretsFromMap_TeamsWebhook(t *testing.T) {
 		},
 	}
 
-	applyConfigSecretsFromMap(cfg, raw)
+	cfg.ApplySecretsFromMap(raw)
 
 	// Verify the decoded struct has the updated SecureString value
 	decoded, err := bc.GetDecoded()
@@ -1480,7 +1480,7 @@ func TestApplyConfigSecretsFromMap_TeamsWebhook(t *testing.T) {
 		t.Fatalf("webhook_url = %q, want %q", got, "https://example.com/hook-updated")
 	}
 	// Note: title is a plain string, not a SecureString, so it is NOT updated
-	// by applyConfigSecretsFromMap (only secure fields are handled).
+	// by ApplySecretsFromMap (only secure fields are handled).
 }
 
 func TestApplyConfigSecretsFromMap_MultipleChannels(t *testing.T) {
@@ -1523,7 +1523,7 @@ func TestApplyConfigSecretsFromMap_MultipleChannels(t *testing.T) {
 		},
 	}
 
-	applyConfigSecretsFromMap(cfg, raw)
+	cfg.ApplySecretsFromMap(raw)
 
 	if got := tgCfg.Token.String(); got != "new-telegram-token" {
 		t.Fatalf("telegram token = %q, want %q", got, "new-telegram-token")
@@ -1553,7 +1553,7 @@ func TestApplyConfigSecretsFromMap_SkipsNonStringValues(t *testing.T) {
 		},
 	}
 
-	applyConfigSecretsFromMap(cfg, raw)
+	cfg.ApplySecretsFromMap(raw)
 
 	if got := tgCfg.Token.String(); got != "original-token" {
 		t.Fatalf("telegram token = %q, want %q", got, "original-token")
@@ -1576,7 +1576,7 @@ func TestApplyConfigSecretsFromMap_ChannelNotDecodedYet(t *testing.T) {
 		},
 	}
 
-	applyConfigSecretsFromMap(cfg, raw)
+	cfg.ApplySecretsFromMap(raw)
 
 	decoded, err := bc.GetDecoded()
 	if err != nil {
