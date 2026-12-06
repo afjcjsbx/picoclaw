@@ -11,13 +11,10 @@ Short answers to questions that come up often. When an answer points to a full d
 Any Linux board from ~$10 upward, plus macOS and Windows. Recent builds use 10–20 MB of RAM and boot in under a second even on 0.6 GHz single-core CPUs. See the [Hardware Compatibility List](hardware-compatibility.md).
 
 **How do I install PicoClaw?**
-Use the one-line installer (Linux/macOS/PowerShell), download the binaries from [GitHub Releases](https://github.com/afjcjsbx/picoclaw/releases), or read the [Docker & Quick Start Guide](docker.md). The installer sets up both `picoclaw` and `picoclaw-launcher`.
+Download the core binary for your platform or use the repository installation scripts. [Core releases](https://github.com/afjcjsbx/picoclaw/releases) · [Docker guide](docker.md)
 
-**What is the difference between `picoclaw` and `picoclaw-launcher`?**
-`picoclaw` is the main binary and CLI ([CLI Reference](../reference/cli.md)). `picoclaw-launcher` is the browser-based dashboard that manages the Gateway for you — see the [Web UI & Launcher Guide](webui.md).
-
-**macOS says the launcher cannot be opened — what do I do?**
-Approve it once in System Settings → Privacy & Security → **Open Anyway**; the [repository README](https://github.com/afjcjsbx/picoclaw#readme) walks through it with screenshots.
+**Where is the desktop or browser interface?**
+The WebGUI project supplies the dashboard and installer. The core repository supplies the `picoclaw` CLI and IPC gateway. [Workbench guide](webui.md)
 
 **Can I switch from OpenClaw or Hermes?**
 Yes, but PicoClaw has no one-shot migration command. The supported path is a guided migration run by a coding agent with both repositories and your real config paths, so the mapping follows the current schemas instead of a stale converter. See [Migrating from OpenClaw, Hermes, or another agent](../migration/from-other-agents.md).
@@ -46,7 +43,7 @@ Or use the `/models` page in the [Web UI](webui.md). Provider setup is in [Provi
 ## Running
 
 **Which ports does PicoClaw use?**
-The Gateway listens on `127.0.0.1:18790` (`gateway.host`/`gateway.port`) and the launcher dashboard on `127.0.0.1:18800` (`-port`). Webhook channels share the Gateway port — see the [Gateway HTTP API](../reference/gateway-api.md).
+The gateway uses private IPC. WebGUI owns the browser port and any channel ingress it provides. [Gateway IPC API](../reference/gateway-api.md)
 
 **How do I see logs?**
 Gateway logs are written under your PicoClaw home (`logs/gateway.log`, with rotation configured by `gateway.log_max_size_mb`/`log_max_backups`), or read them from the `/logs` page in the Web UI. Use `picoclaw gateway --debug` for verbose output — see [Debugging](../operations/debug.md).

@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +15,7 @@ import (
 
 	proto "github.com/sipeed/picoclaw/pkg/a2a"
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 )
 
@@ -34,7 +33,10 @@ func newRig(t *testing.T, cfg config.A2ASettings) *rig {
 	t.Cleanup(b.Close)
 	ch, err := New(&config.Channel{}, &cfg, b)
 	require.NoError(t, err)
-	srv := httptest.NewServer(ch.routes())
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+proto.WellKnownPath, ch.handleCard)
+	mux.HandleFunc("POST "+proto.RPCPath, ch.handleRPC)
+	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return &rig{t: t, ch: ch, b: b, url: srv.URL}
 }
@@ -396,28 +398,25 @@ func TestBeginStreamOnlyForStreamingClients(t *testing.T) {
 	assert.Error(t, err, "blocking callers take the cheaper non-streaming path")
 }
 
-func TestStartStopBindsAndReleasesPort(t *testing.T) {
+func TestIPCRPCRequiresLocalPeerOrToken(t *testing.T) {
 	b := bus.NewMessageBus()
 	defer b.Close()
-	ch, err := New(&config.Channel{}, &config.A2ASettings{Port: freePort(t)}, b)
+	ch, err := New(&config.Channel{}, &config.A2ASettings{}, b)
 	require.NoError(t, err)
-	require.NoError(t, ch.Start(context.Background()))
-	resp, err := http.Get("http://" + ch.addr + proto.WellKnownPath)
-	require.NoError(t, err)
-	_, _ = io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
-	assert.Equal(t, 200, resp.StatusCode)
-	require.NoError(t, ch.Stop(context.Background()))
-	if c, err := net.DialTimeout("tcp", ch.addr, time.Second); err == nil {
-		c.Close()
-		t.Fatal("port still accepting after Stop")
+	require.NoError(t, ch.Start(t.Context()))
+	handler := ch.SharedHTTPRoutes()[http.MethodPost+" "+proto.RPCPath]
+	rpc := func(peer string) int {
+		req := httptest.NewRequest(http.MethodPost, proto.RPCPath, strings.NewReader(
+			`{"jsonrpc":"2.0","id":1,"method":"ListTasks","params":{}}`,
+		))
+		req.Header.Set(channels.SharedRemoteIPHeader, peer)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		return res.Code
 	}
-}
-
-func freePort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer ln.Close()
-	return ln.Addr().(*net.TCPAddr).Port
+	assert.Equal(t, http.StatusUnauthorized, rpc(""))
+	assert.Equal(t, http.StatusUnauthorized, rpc("192.0.2.1"))
+	assert.Equal(t, http.StatusOK, rpc("127.0.0.1"))
+	require.NoError(t, ch.Stop(t.Context()))
+	assert.Equal(t, http.StatusServiceUnavailable, rpc("127.0.0.1"))
 }

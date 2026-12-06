@@ -1,0 +1,152 @@
+[
+  {
+    "name": "request the first QR without credentials",
+    "input": {"v":1,"id":"qr-start","op":"login.start","phase":"prepare","data":{}},
+    "output": {"v":1,"id":"qr-start","kind":"http","data":{"method":"GET","url":"https://ilinkai.weixin.qq.com/ilink/bot/get_bot_qrcode?bot_type=3","headers":{"iLink-App-Id":"bot","iLink-App-ClientVersion":"131329"}}}
+  },
+  {
+    "name": "separate displayed QR content and private handle",
+    "input": {"v":1,"id":"qr-start","op":"login.start","phase":"response","data":{"http_status":200,"body_text":"{\"qrcode\":\"demo-handle\",\"qrcode_img_content\":\"https://example.invalid/synthetic-qr\"}"}},
+    "output": {"v":1,"id":"qr-start","kind":"login","data":{"state":"waiting","qr_handle":"demo-handle","qr_content":"https://example.invalid/synthetic-qr"}}
+  },
+  {
+    "name": "reject an incomplete QR response",
+    "input": {"v":1,"id":"qr-incomplete","op":"login.start","phase":"response","data":{"http_status":200,"body_text":"{\"qrcode\":\"demo-handle\"}"}},
+    "output": {"v":1,"id":"qr-incomplete","kind":"error","data":{"code":"invalid_qr_code","message":"iLink did not return a complete QR code","retryable":true}}
+  },
+  {
+    "name": "escape the QR handle on its authorized regional host",
+    "input": {"v":1,"id":"qr-poll","op":"login.poll","phase":"prepare","data":{"qr_handle":"synthetic+C /&","poll_host":"ilink-demo.weixin.qq.com"}},
+    "output": {"v":1,"id":"qr-poll","kind":"http","data":{"method":"GET","url":"https://ilink-demo.weixin.qq.com/ilink/bot/get_qrcode_status?qrcode=synthetic%2BC+%2F%26","headers":{"iLink-App-Id":"bot","iLink-App-ClientVersion":"131329"}}}
+  },
+  {
+    "name": "reject redirect host in a resumed poll",
+    "input": {"v":1,"id":"qr-poll-denied","op":"login.poll","phase":"prepare","data":{"qr_handle":"synthetic-handle","poll_host":"ilink-demo.weixin.qq.com@example.invalid"}},
+    "output": {"v":1,"id":"qr-poll-denied","kind":"error","data":{"code":"invalid_poll_host","message":"The iLink QR polling host is invalid"}}
+  },
+  {
+    "name": "wait for the QR scan",
+    "input": {"v":1,"id":"qr-wait","op":"login.poll","phase":"response","data":{"http_status":200,"body_text":"{\"status\":\"wait\"}"}},
+    "output": {"v":1,"id":"qr-wait","kind":"login","data":{"state":"waiting"}}
+  },
+  {
+    "name": "interpret iLink's scaned spelling",
+    "input": {"v":1,"id":"sample-1","op":"login.poll","phase":"response","data":{"http_status":200,"body_text":"{\"status\":\"scaned\"}"}},
+    "output": {"v":1,"id":"sample-1","kind":"login","data":{"state":"scanned"}}
+  },
+  {
+    "name": "accept only a permitted QR polling redirect",
+    "input": {"v":1,"id":"qr-redirect","op":"login.poll","phase":"response","data":{"http_status":200,"body_text":"{\"status\":\"scaned_but_redirect\",\"redirect_host\":\"ilink-demo.weixin.qq.com\"}"}},
+    "output": {"v":1,"id":"qr-redirect","kind":"login","data":{"state":"scanned","poll_host":"ilink-demo.weixin.qq.com"}}
+  },
+  {
+    "name": "reject a QR redirect outside the iLink domain boundary",
+    "input": {"v":1,"id":"qr-denied","op":"login.poll","phase":"response","data":{"http_status":200,"body_text":"{\"status\":\"scaned_but_redirect\",\"redirect_host\":\"ilink.weixin.qq.com.example.invalid\"}"}},
+    "output": {"v":1,"id":"qr-denied","kind":"error","data":{"code":"invalid_poll_host","message":"iLink returned an invalid QR polling host"}}
+  },
+  {
+    "name": "finish an expired login flow",
+    "input": {"v":1,"id":"qr-expired","op":"login.poll","phase":"response","data":{"http_status":200,"body_text":"{\"status\":\"expired\"}"}},
+    "output": {"v":1,"id":"qr-expired","kind":"login","data":{"state":"expired"}}
+  },
+  {
+    "name": "return a confirmed binding only to the host",
+    "input": {"v":1,"id":"qr-confirm","op":"login.poll","phase":"response","data":{"http_status":200,"body_text":"{\"status\":\"confirmed\",\"bot_token\":\"synthetic-bot-credential\",\"ilink_bot_id\":\"demo-bot\",\"ilink_user_id\":\"demo-user\",\"baseurl\":\"https://ilink-demo.weixin.qq.com\"}"}},
+    "output": {"v":1,"id":"qr-confirm","kind":"login","data":{"state":"confirmed","bot_token":"synthetic-bot-credential","account_id":"demo-bot","user_id":"demo-user","base_url":"https://ilink-demo.weixin.qq.com/"}}
+  },
+  {
+    "name": "reject a confirmed login with no credential",
+    "input": {"v":1,"id":"qr-half-binding","op":"login.poll","phase":"response","data":{"http_status":200,"body_text":"{\"status\":\"confirmed\",\"ilink_bot_id\":\"demo-bot\"}"}},
+    "output": {"v":1,"id":"qr-half-binding","kind":"error","data":{"code":"invalid_login_binding","message":"iLink confirmed login without a bot credential"}}
+  },
+  {
+    "name": "do not accept an unverified account origin",
+    "input": {"v":1,"id":"qr-bad-origin","op":"login.poll","phase":"response","data":{"http_status":200,"body_text":"{\"status\":\"confirmed\",\"bot_token\":\"synthetic-bot-credential\",\"baseurl\":\"http://ilinkai.weixin.qq.com\"}"}},
+    "output": {"v":1,"id":"qr-bad-origin","kind":"error","data":{"code":"invalid_base_url","message":"iLink returned an invalid account endpoint"}}
+  },
+  {
+    "name": "start polling with no prior cursor",
+    "input": {"v":1,"id":"poll-empty","op":"poll","phase":"prepare","data":{"cursor":""}},
+    "output": {"v":1,"id":"poll-empty","kind":"http","data":{"method":"POST","url":"https://ilinkai.weixin.qq.com/ilink/bot/getupdates","headers":{"iLink-App-Id":"bot","iLink-App-ClientVersion":"131329","Content-Type":"application/json"},"body_text":"{\"base_info\":{\"channel_version\":\"2.1.1\"}}"}}
+  },
+  {
+    "name": "restore the committed cursor on the bound origin",
+    "input": {"v":1,"id":"poll-restored","op":"poll","phase":"prepare","data":{"cursor":"synthetic-saved-cursor","base_url":"https://ilink-demo.weixin.qq.com/endpoint/"}},
+    "output": {"v":1,"id":"poll-restored","kind":"http","data":{"method":"POST","url":"https://ilink-demo.weixin.qq.com/endpoint/ilink/bot/getupdates","headers":{"iLink-App-Id":"bot","iLink-App-ClientVersion":"131329","Content-Type":"application/json"},"body_text":"{\"get_updates_buf\":\"synthetic-saved-cursor\",\"base_info\":{\"channel_version\":\"2.1.1\"}}"}}
+  },
+  {
+    "name": "normalize direct messages, preserve int64, and keep each message's reply state",
+    "input": {"v":1,"id":"poll-batch","op":"poll","phase":"response","data":{"http_status":200,"body_text":"{\"get_updates_buf\":\"demo-next\",\"msgs\":[{\"from_user_id\":\"demo-peer\",\"message_id\":9223372036854775807,\"client_id\":\"demo-client\",\"message_type\":1,\"context_token\":\"old-demo-context\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"合成文本\"}},{\"type\":1,\"text_item\":{\"text\":\"字段形状：\\\"message_id\\\": 42\"}}]},{\"from_user_id\":\"demo-peer\",\"message\\u005fid\":9223372036854775806,\"context_token\":\"latest-demo-context\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"精度不变\"}}]},{\"from_user_id\":\"demo-group-member\",\"group_id\":\"demo-group\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"群消息\"}}]},{\"from_user_id\":\"demo-photo\",\"context_token\":\"ignored-media-context\",\"item_list\":[{\"type\":2,\"image_item\":{}}]},{\"from_user_id\":\"demo-bot\",\"message_type\":2,\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"机器人回显\"}}]}]}"}},
+    "output": {"v":1,"id":"poll-batch","kind":"batch","data":{"messages":[{"id":"demo-client","chat_id":"demo-peer","sender_id":"demo-peer","text":"合成文本\n字段形状：\"message_id\": 42"},{"id":"9223372036854775806","chat_id":"demo-peer","sender_id":"demo-peer","text":"精度不变"}],"next_cursor":"demo-next","reply_state":[{"chat_id":"demo-peer","context_token":"old-demo-context","message_id":"demo-client"},{"chat_id":"demo-peer","context_token":"latest-demo-context","message_id":"9223372036854775806"}]}}
+  },
+  {
+    "name": "defer handling when the platform omits both identifiers",
+    "input": {"v":1,"id":"poll-no-message-id","op":"poll","phase":"response","data":{"http_status":200,"body_text":"{\"msgs\":[{\"from_user_id\":\"demo-peer\",\"context_token\":\"demo-chat-context\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"无平台消息键\"}}]}]}"}},
+    "output": {"v":1,"id":"poll-no-message-id","kind":"batch","data":{"messages":[{"id":"","chat_id":"demo-peer","sender_id":"demo-peer","text":"无平台消息键"}],"next_cursor":"","reply_state":[{"chat_id":"demo-peer","context_token":"demo-chat-context"}]}}
+  },
+  {
+    "name": "retain the committed cursor on an empty poll response",
+    "input": {"v":1,"id":"poll-timeout","op":"poll","phase":"response","data":{"http_status":200,"body_text":"{\"ret\":0,\"longpolling_timeout_ms\":35000}"}},
+    "output": {"v":1,"id":"poll-timeout","kind":"batch","data":{"messages":[],"next_cursor":"","reply_state":[]}}
+  },
+  {
+    "name": "hold the poll cursor when reauthentication is required",
+    "input": {"v":1,"id":"poll-reauth","op":"poll","phase":"response","data":{"http_status":200,"body_text":"{\"errcode\":-14,\"errmsg\":\"synthetic transport detail\",\"get_updates_buf\":\"do-not-commit\"}"}},
+    "output": {"v":1,"id":"poll-reauth","kind":"error","data":{"code":"reauthentication_required","message":"The iLink session has expired","reauthenticate":true}}
+  },
+  {
+    "name": "construct a final text reply with stable host client ID",
+    "input": {"v":1,"id":"send-1","op":"send.text","phase":"prepare","data":{"chat_id":"demo-peer","text":"合成回复 ✓","context_token":"synthetic-private-reply-context","client_message_id":"picoclaw-demo-send-1"}},
+    "output": {"v":1,"id":"send-1","kind":"http","data":{"method":"POST","url":"https://ilinkai.weixin.qq.com/ilink/bot/sendmessage","headers":{"iLink-App-Id":"bot","iLink-App-ClientVersion":"131329","Content-Type":"application/json"},"body_text":"{\"msg\":{\"to_user_id\":\"demo-peer\",\"client_id\":\"picoclaw-demo-send-1\",\"message_type\":2,\"message_state\":2,\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"合成回复 ✓\"}}],\"context_token\":\"synthetic-private-reply-context\"},\"base_info\":{\"channel_version\":\"2.1.1\"}}"}}
+  },
+  {
+    "name": "never post without a reply context",
+    "input": {"v":1,"id":"send-no-context","op":"send.text","phase":"prepare","data":{"chat_id":"demo-peer","text":"合成回复","client_message_id":"picoclaw-demo-send-2"}},
+    "output": {"v":1,"id":"send-no-context","kind":"error","data":{"code":"missing_reply_context","message":"The destination lacks a private reply context"}}
+  },
+  {
+    "name": "reject plaintext account endpoint before a credentialed request",
+    "input": {"v":1,"id":"send-no-plaintext","op":"send.text","phase":"prepare","data":{"chat_id":"demo-peer","text":"合成回复","client_message_id":"picoclaw-demo-send-3","context_token":"synthetic-private-reply-context","base_url":"http://ilinkai.weixin.qq.com"}},
+    "output": {"v":1,"id":"send-no-plaintext","kind":"error","data":{"code":"invalid_base_url","message":"Invalid iLink account endpoint"}}
+  },
+  {
+    "name": "accept a successful receipt with no platform ID",
+    "input": {"v":1,"id":"send-1","op":"send.text","phase":"response","data":{"http_status":200,"body_text":"{\"ret\":0,\"errcode\":0}"}},
+    "output": {"v":1,"id":"send-1","kind":"sent","data":{}}
+  },
+  {
+    "name": "include a returned platform message identifier without rounding",
+    "input": {"v":1,"id":"send-2","op":"send.text","phase":"response","data":{"http_status":200,"body_text":"{\"ret\":0,\"message_id\":9223372036854775807}"}},
+    "output": {"v":1,"id":"send-2","kind":"sent","data":{"message_id":"9223372036854775807"}}
+  },
+  {
+    "name": "never retry a send whose receipt was lost",
+    "input": {"v":1,"id":"send-no-receipt","op":"send.text","phase":"response","data":{"http_status":0,"body_text":""}},
+    "output": {"v":1,"id":"send-no-receipt","kind":"error","data":{"code":"delivery_unknown","message":"The send has no confirmed iLink receipt","delivery_unknown":true}}
+  },
+  {
+    "name": "upstream HTTP error can hide a delivered send",
+    "input": {"v":1,"id":"send-http-timeout","op":"send.text","phase":"response","data":{"http_status":504,"body_text":"synthetic reverse proxy timeout"}},
+    "output": {"v":1,"id":"send-http-timeout","kind":"error","data":{"code":"delivery_unknown","message":"The send has no confirmed iLink receipt","delivery_unknown":true}}
+  },
+  {
+    "name": "redact an invalid send receipt",
+    "input": {"v":1,"id":"send-invalid-receipt","op":"send.text","phase":"response","data":{"http_status":200,"body_text":"invalid body with a synthetic secret"}},
+    "output": {"v":1,"id":"send-invalid-receipt","kind":"error","data":{"code":"delivery_unknown","message":"The iLink send receipt is invalid","delivery_unknown":true}}
+  },
+  {
+    "name": "reserve final delivery by stopping on iLink reply exhaustion",
+    "input": {"v":1,"id":"send-exhausted","op":"send.text","phase":"response","data":{"http_status":200,"body_text":"{\"ret\":-2,\"errmsg\":\"prepare failed\"}"}},
+    "output": {"v":1,"id":"send-exhausted","kind":"error","data":{"code":"reply_limit","message":"iLink rejected the reply because the allowance was exhausted"}}
+  },
+  {
+    "name": "classify a well-formed non-delivery rejection as retryable",
+    "input": {"v":1,"id":"send-rejected","op":"send.text","phase":"response","data":{"http_status":200,"body_text":"{\"ret\":-3,\"errmsg\":\"synthetic transient rejection\"}"}},
+    "output": {"v":1,"id":"send-rejected","kind":"error","data":{"code":"ilink_rejected","message":"iLink rejected the request","retryable":true}}
+  },
+  {
+    "name": "reject an unauthorized account before sending again",
+    "input": {"v":1,"id":"send-expired","op":"send.text","phase":"response","data":{"http_status":401,"body_text":"synthetic unauthorized"}},
+    "output": {"v":1,"id":"send-expired","kind":"error","data":{"code":"reauthentication_required","message":"The iLink account needs authentication","reauthenticate":true}}
+  }
+]

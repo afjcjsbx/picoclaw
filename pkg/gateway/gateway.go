@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,11 +22,11 @@ import (
 	"github.com/sipeed/picoclaw/pkg/cron"
 	"github.com/sipeed/picoclaw/pkg/devices"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
+	"github.com/sipeed/picoclaw/pkg/gatewayipc"
 	"github.com/sipeed/picoclaw/pkg/health"
 	"github.com/sipeed/picoclaw/pkg/heartbeat"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/netbind"
 	"github.com/sipeed/picoclaw/pkg/pid"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/state"
@@ -61,7 +60,6 @@ type services struct {
 	VoiceAgentCancel context.CancelFunc
 	manualReloadChan chan struct{}
 	reloading        atomic.Bool
-	authToken        string
 }
 
 // setCronService swaps the running cron service. The health HTTP server keeps
@@ -116,10 +114,9 @@ func (j *gatewayReloadJob) cancelAndWait() {
 }
 
 // gatewayReloadLoop owns the main select loop. A reload runs in a goroutine so
-// SIGTERM is still processed immediately: the job is canceled and the loop
+// Shutdown is processed immediately: the job is canceled and the loop
 // returns only once the reload has unwound.
 type gatewayReloadLoop struct {
-	signals       <-chan os.Signal
 	configChanges <-chan *config.Config
 	manualReloads <-chan struct{}
 	reloading     *atomic.Bool
@@ -132,7 +129,7 @@ func (l *gatewayReloadLoop) run(ctx context.Context) {
 	var current *gatewayReloadJob
 	for {
 		select {
-		case <-l.signals:
+		case <-ctx.Done():
 			current.cancelAndWait()
 			return
 		case newCfg := <-l.configChanges:
@@ -161,8 +158,24 @@ func (l *gatewayReloadLoop) start(ctx context.Context, cfg *config.Config) *gate
 	return job
 }
 
-// Run starts the gateway runtime using the configuration loaded from configPath.
-func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runErr error) {
+// Run starts the gateway on its private local IPC listener.
+func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) error {
+	return RunContext(context.Background(), debug, homePath, configPath, allowEmptyStartup)
+}
+
+// RunContext starts the gateway until its context or a shutdown signal is canceled.
+func RunContext(ctx context.Context, debug bool, homePath, configPath string, allowEmptyStartup bool) error {
+	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return run(ctx, debug, homePath, configPath, allowEmptyStartup)
+}
+
+func run(
+	ctx context.Context,
+	debug bool,
+	homePath, configPath string,
+	allowEmptyStartup bool,
+) (runErr error) {
 	startedAt := time.Now()
 	logSizeMB, logBackups := config.ResolveGatewayLogRotation(configPath)
 	if err := logger.SetFileRotation(int64(logSizeMB)<<20, logBackups); err != nil {
@@ -185,12 +198,6 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 	} else {
 		logger.SetLevelFromString(config.ResolveGatewayLogLevel(configPath))
 	}
-	if storeErr := tools.ConfigureExecSessionStore(tools.ExecSessionStorePath(homePath)); storeErr != nil {
-		logger.WarnCF("tools", "Exec session persistence is disabled", map[string]any{
-			"error": storeErr.Error(),
-			"store": tools.ExecSessionStorePath(homePath),
-		})
-	}
 	defer func() {
 		if runErr != nil {
 			logger.ErrorCF("gateway", "Gateway startup failed", map[string]any{
@@ -208,10 +215,6 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 		return fmt.Errorf("error loading config: %w", err)
 	}
 
-	if err = preCheckConfig(cfg); err != nil {
-		return fmt.Errorf("config pre-check failed: %w", err)
-	}
-
 	// Debug mode permanently overrides the config log level to DEBUG.
 	if debug {
 		fmt.Println("🔍 Debug mode enabled")
@@ -221,37 +224,24 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 		logger.Infof("Log level set to %q", effectiveLogLevel)
 	}
 
-	bindPlan, listenResult, err := openGatewayListeners(cfg.Gateway.Host, cfg.Gateway.Port)
+	listener, err := gatewayipc.Listen(homePath)
 	if err != nil {
-		return fmt.Errorf("error opening gateway listeners: %w", err)
+		return fmt.Errorf("error opening gateway IPC listener: %w", err)
 	}
-	for _, degraded := range listenResult.Degraded {
-		logger.Warnf(
-			"Gateway is listening on fewer interfaces than requested; some clients may be unable to connect: %s",
-			degraded,
-		)
-	}
+	defer listener.Close()
 
-	// Enforce singleton: write PID file with generated token.
-	pidData, err := pid.WritePidFile(homePath, bindPlan.ProbeHost, cfg.Gateway.Port)
+	pidData, err := pid.WriteIPCPidFile(homePath)
 	if err != nil {
-		logger.Warnf("write pid file failed: %v", err)
-		for _, ln := range listenResult.Listeners {
-			_ = ln.Close()
-		}
 		return fmt.Errorf("singleton check failed: %w", err)
 	}
-	defer pid.RemovePidFile(homePath)
-	closeListeners := true
-	defer func() {
-		if !closeListeners {
-			return
-		}
-		for _, ln := range listenResult.Listeners {
-			_ = ln.Close()
-		}
-	}()
+	defer pid.RemovePidFileIfMatch(homePath, pidData.PID, pidData.Token)
 
+	if storeErr := tools.ConfigureExecSessionStore(tools.ExecSessionStorePath(homePath)); storeErr != nil {
+		logger.WarnCF("tools", "Exec session persistence is disabled", map[string]any{
+			"error": storeErr.Error(),
+			"store": tools.ExecSessionStorePath(homePath),
+		})
+	}
 	provider, modelID, err := createStartupProvider(cfg, allowEmptyStartup)
 	if err != nil {
 		return fmt.Errorf("error creating provider: %w", err)
@@ -271,17 +261,20 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 
 	logger.InfoCF("agent", "Agent initialized", startupStatus.logFields)
 
-	runningServices, err := setupAndStartServices(cfg, agentLoop, msgBus, pidData.Token, listenResult)
+	runningServices, err := setupAndStartServices(
+		ctx,
+		cfg,
+		agentLoop,
+		msgBus,
+		pidData.Token,
+		configPath,
+		listener,
+	)
 	if err != nil {
+		shutdownGateway(&services{}, agentLoop, provider, msgBus, true)
 		return err
 	}
-	// All services (channels + shared HTTP server) are up; mark the health
-	// server ready so GET /ready reports "ready". The health endpoints are
-	// mounted on the shared gateway mux, so Health.Server.Start() (which would
-	// otherwise set this) is never called — we flip the flag explicitly here.
-	runningServices.HealthServer.SetReady(true)
-	publishGatewayEvent(agentLoop, runtimeevents.KindGatewayReady, startedAt, nil)
-	closeListeners = false
+	// Health readiness is set after the shared listener and channels start.
 
 	// Setup manual reload channel for /reload endpoint
 	manualReloadChan := make(chan struct{}, 1)
@@ -301,14 +294,11 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 	}
 	runningServices.HealthServer.SetReloadFunc(reloadTrigger)
 	agentLoop.SetReloadFunc(reloadTrigger)
+	runningServices.HealthServer.SetReady(true)
+	publishGatewayEvent(agentLoop, runtimeevents.KindGatewayReady, startedAt, nil)
 
-	for _, bindHost := range listenResult.BindHosts {
-		fmt.Printf("✓ Gateway started on %s\n", net.JoinHostPort(bindHost, strconv.Itoa(cfg.Gateway.Port)))
-	}
+	fmt.Println("✓ Gateway started on local IPC")
 	fmt.Println("Press Ctrl+C to stop")
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	go agentLoop.Run(ctx)
 
@@ -322,27 +312,17 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 	}
 	defer stopWatch()
 
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-
 	reload := func(reloadCtx context.Context, newCfg *config.Config) error {
 		manual := newCfg == nil
 		if manual {
 			logger.Info("Manual reload triggered via /reload endpoint")
-			loaded, err := config.LoadConfig(configPath)
-			if err != nil {
-				return fmt.Errorf("error loading config for manual reload: %w", err)
-			}
-			if err = loaded.ValidateModelList(); err != nil {
-				return fmt.Errorf("config validation failed: %w", err)
-			}
-			newCfg = loaded
 		}
 
 		err := executeReload(
 			reloadCtx,
 			agentLoop,
 			newCfg,
+			configPath,
 			&provider,
 			runningServices,
 			msgBus,
@@ -356,7 +336,6 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 	}
 
 	loop := &gatewayReloadLoop{
-		signals:       sigChan,
 		configChanges: configReloadChan,
 		manualReloads: manualReloadChan,
 		reloading:     &runningServices.reloading,
@@ -366,13 +345,6 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 
 	logger.Info("Shutting down...")
 	shutdownGateway(runningServices, agentLoop, provider, msgBus, true)
-	return nil
-}
-
-func preCheckConfig(cfg *config.Config) error {
-	if cfg.Gateway.Port <= 0 || cfg.Gateway.Port > 65535 {
-		return fmt.Errorf("invalid gateway port: %d, port must be between 1 and 65535", cfg.Gateway.Port)
-	}
 	return nil
 }
 
@@ -428,6 +400,7 @@ func executeReload(
 	ctx context.Context,
 	agentLoop *agent.AgentLoop,
 	newCfg *config.Config,
+	configPath string,
 	provider *providers.LLMProvider,
 	runningServices *services,
 	msgBus *bus.MessageBus,
@@ -452,10 +425,14 @@ func executeReload(
 		publishGatewayEvent(agentLoop, runtimeevents.KindGatewayReloadCompleted, startedAt, nil)
 	}()
 
-	// Apply the same sanity checks as startup so a reload cannot install a
-	// config that startup would have rejected.
-	if err = preCheckConfig(newCfg); err != nil {
-		return fmt.Errorf("config pre-check failed: %w", err)
+	if newCfg == nil {
+		newCfg, err = config.LoadConfig(configPath)
+		if err != nil {
+			return fmt.Errorf("error loading config for manual reload: %w", err)
+		}
+		if err = newCfg.ValidateModelList(); err != nil {
+			return fmt.Errorf("config validation failed: %w", err)
+		}
 	}
 
 	err = handleConfigReload(ctx, agentLoop, newCfg, provider, runningServices, msgBus, allowEmptyStartup, debug)
@@ -484,13 +461,20 @@ func createStartupProvider(
 }
 
 func setupAndStartServices(
+	ctx context.Context,
 	cfg *config.Config,
 	agentLoop *agent.AgentLoop,
 	msgBus *bus.MessageBus,
 	authToken string,
-	listenResult netbind.OpenResult,
-) (*services, error) {
+	configPath string,
+	listener net.Listener,
+) (_ *services, startErr error) {
 	runningServices := &services{}
+	defer func() {
+		if startErr != nil {
+			stopAndCleanupServices(runningServices, serviceShutdownTimeout, false)
+		}
+	}()
 
 	execTimeout := time.Duration(cfg.Tools.Cron.ExecTimeoutMinutes) * time.Minute
 	var err error
@@ -562,25 +546,17 @@ func setupAndStartServices(
 		fmt.Println("⚠ Warning: No channels enabled")
 	}
 
-	runningServices.authToken = authToken
-	runningServices.HealthServer = health.NewServer(listenResult.ProbeHost, cfg.Gateway.Port, authToken)
+	runningServices.HealthServer = health.NewHandler(authToken)
+	if authToken != "" {
+		registerWeixinQR(runningServices.HealthServer, configPath)
+	}
 	runningServices.HealthServer.RegisterProtectedHandler(mcpStatusPath, mcpStatusHandler(agentLoop))
 	runningServices.HealthServer.RegisterProtectedHandler(subagentsStatusPath, subagentsStatusHandler(agentLoop))
 	registerCronHandlers(runningServices.HealthServer, runningServices.getCronService)
 
-	var listenAddr string
-	if len(listenResult.Listeners) > 0 {
-		listenAddr = listenResult.Listeners[0].Addr().String()
-	} else {
-		listenAddr = net.JoinHostPort(listenResult.ProbeHost, strconv.Itoa(cfg.Gateway.Port))
-	}
-	runningServices.ChannelManager.SetupHTTPServerListeners(
-		listenResult.Listeners,
-		listenAddr,
-		runningServices.HealthServer,
-	)
+	runningServices.ChannelManager.SetupIPCServer(listener, runningServices.HealthServer)
 
-	if err = runningServices.ChannelManager.StartAll(context.Background()); err != nil {
+	if err = runningServices.ChannelManager.StartAll(ctx); err != nil {
 		return nil, fmt.Errorf("error starting channels: %w", err)
 	}
 
@@ -592,11 +568,7 @@ func setupAndStartServices(
 		voiceAgent.Start(vaCtx)
 	}
 
-	healthAddr := net.JoinHostPort(listenResult.ProbeHost, strconv.Itoa(cfg.Gateway.Port))
-	fmt.Printf(
-		"✓ Health endpoints available at http://%s/health, /ready and /reload (POST)\n",
-		healthAddr,
-	)
+	fmt.Println("✓ Health endpoints available over local IPC at /health, /ready and /reload (POST)")
 
 	stateManager := state.NewManager(cfg.WorkspacePath())
 	runningServices.DeviceService = devices.NewService(devices.Config{
@@ -618,6 +590,9 @@ func stopAndCleanupServices(runningServices *services, shutdownTimeout time.Dura
 	defer shutdownCancel()
 
 	// reload should not stop channel manager
+	if !isReload && runningServices.HealthServer != nil {
+		runningServices.HealthServer.SetReady(false)
+	}
 	if !isReload && runningServices.ChannelManager != nil {
 		runningServices.ChannelManager.StopAll(shutdownCtx)
 	}

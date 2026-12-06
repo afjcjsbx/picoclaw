@@ -15,6 +15,10 @@ type SenderInfo struct {
 // inbound message. This is the source of truth for routing and session
 // allocation.
 type InboundContext struct {
+	// LocalWorkbench is verified by the Pico WebSocket handshake. It is
+	// process-local provenance, with no JSON or session representation.
+	LocalWorkbench bool `json:"-"`
+
 	Channel string `json:"channel"`
 	Account string `json:"account,omitempty"`
 
@@ -85,6 +89,9 @@ type ContextUsage struct {
 type TokenUsage = protocoltypes.TokenUsage
 
 type OutboundMessage struct {
+	// DeliveryID is assigned by the channel manager to each delivery attempt
+	// group and stays stable across retries of that particular message chunk.
+	DeliveryID       string         `json:"-"`
 	Channel          string         `json:"channel"`
 	ChatID           string         `json:"chat_id"`
 	Context          InboundContext `json:"context"`

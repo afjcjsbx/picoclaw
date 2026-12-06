@@ -79,7 +79,7 @@ Saving model settings from the Web UI triggers a reload automatically and clears
 
 A reload swaps the provider and the agent registry/configuration, restarts the cron, heartbeat, media, device and voice services, and restarts only the channels whose configuration changed. In-flight requests are allowed to drain before the previous provider is closed.
 
-**Not reloadable:** changing `gateway.host`, `gateway.port`, the log rotation settings (`log_max_size_mb`, `log_max_backups`) or the singleton PID file requires a full Gateway restart. Environment-variable overrides are also read only at startup.
+**Not reloadable:** changing the log rotation settings (`log_max_size_mb`, `log_max_backups`) or the singleton PID file requires a full Gateway restart. Environment-variable overrides are also read only at startup.
 
 `gateway.hot_reload` can also be set with the environment variable `PICOCLAW_GATEWAY_HOT_RELOAD`.
 
@@ -196,18 +196,9 @@ Example clean web policy:
 }
 ```
 
-### Web launcher dashboard
+### Desktop and browser workbench
 
-**picoclaw-launcher** serves a browser UI that requires password sign-in first. On first run, open `/launcher-setup` to create the dashboard password. Later manual sign-ins use `/launcher-login`.
-
-- **Config file**: Same directory as `config.json` (or the file pointed to by `PICOCLAW_CONFIG`). The launcher-specific file is `launcher-config.json`.
-- **Password storage**: On supported platforms, the password is stored as a bcrypt hash in `launcher-auth.db`. On platforms where the SQLite password store is unavailable, the bcrypt hash is stored in `launcher-config.json`.
-- **Legacy migration**: Older `launcher_token` values are migrated once into password login and removed from saved launcher config.
-- **Local auto-login**: When the launcher auto-opens a local browser after startup, it uses a one-shot loopback-only bootstrap endpoint to set the session cookie automatically.
-- **Unsupported auth paths**: URL token login (`?token=...`), `PICOCLAW_LAUNCHER_TOKEN`, and `Authorization: Bearer` dashboard auth are no longer supported.
-- **Sign-out**: Use **`POST /api/auth/logout`** with **`Content-Type: application/json`** (body may be `{}`). Do not rely on a GET URL for logout (CSRF-safe pattern).
-- **Brute-force**: **`POST /api/auth/login`** is **rate-limited per client IP per minute** (HTTP 429 when exceeded).
-- **Session lifetime**: The HttpOnly session cookie lasts about **31 days** by default, but sessions are invalidated when the launcher process restarts.
+The independent workbench owns dashboard sign-in, cookies, and dashboard configuration. [Workbench guide](webui.md)
 
 ### Skill Sources
 

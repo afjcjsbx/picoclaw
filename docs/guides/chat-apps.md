@@ -10,7 +10,7 @@ title: "Chat Apps Configuration"
 
 Talk to your picoclaw through Telegram, Discord, WhatsApp, Matrix, QQ, DingTalk, LINE, WeCom, Feishu, Slack, IRC, OneBot, MQTT, MaixCam, or Pico (native protocol)
 
-> **Note**: Channels that rely on HTTP callbacks share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Socket/stream-based channels such as Feishu, DingTalk, and WeCom do not rely on the shared webhook server for inbound delivery.
+> Channels that rely on HTTP callbacks can use supported WebGUI ingress or an IPC-aware proxy. Feishu, DingTalk, and WeCom use their own streaming connections.
 
 | Channel              | Difficulty         | Description                                           | Documentation                                                                                                    |
 | -------------------- | ------------------ | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -448,15 +448,15 @@ For full options (`device_id`, `join_on_invite`, `group_trigger`, `placeholder`,
 }
 ```
 
-> LINE webhook is served on the shared Gateway server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`).
+> The WebGUI backend receives LINE webhooks and forwards them to the core over local IPC.
 
 **3. Set up Webhook URL**
 
 LINE requires HTTPS for webhooks. Use a reverse proxy or tunnel:
 
 ```bash
-# Example with ngrok (gateway default port is 18790)
-ngrok http 18790
+# Example with the default WebGUI port
+ngrok http 18800
 ```
 
 Then set the Webhook URL in LINE Developers Console to `https://your-domain/webhook/line` and enable **Use webhook**.

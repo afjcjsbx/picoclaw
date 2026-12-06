@@ -132,6 +132,13 @@ func (c *LINEChannel) WebhookPath() string {
 	return "/webhook/line"
 }
 
+func (c *LINEChannel) SharedHTTPRoutes() map[string]http.Handler {
+	return map[string]http.Handler{
+		http.MethodPost + " " + channels.LINEWebhookIPCPath: c,
+		http.MethodPost + " " + c.WebhookPath():             c,
+	}
+}
+
 // ServeHTTP implements http.Handler for the shared HTTP server.
 func (c *LINEChannel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.webhookHandler(w, r)

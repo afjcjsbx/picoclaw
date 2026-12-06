@@ -1,7 +1,7 @@
 // Package a2a is the inbound A2A channel: it exposes PicoClaw as an A2A v1.0
 // server (JSON-RPC binding) so other agents can discover it and hand it tasks.
 //
-// Resource model: one listener goroutine, one goroutine per live HTTP request
+// Resource model: one goroutine per live HTTP request on the shared IPC listener
 // (net/http), tasks in a bounded in-RAM registry, no polling loops. A task
 // costs one registry entry (<= ~66 KiB, normally far less) and one timer; its
 // push webhooks (<= 3, ~2 KiB each) are freed when it finishes.
@@ -46,7 +46,6 @@ type principal struct {
 type Channel struct {
 	*channels.BaseChannel
 	cfg     *config.A2ASettings
-	addr    string
 	timeout time.Duration
 	maxBody int64
 	maxConc int
@@ -57,12 +56,11 @@ type Channel struct {
 	pushSem chan struct{} // bounds concurrent deliveries
 
 	mu   sync.Mutex
-	srv  *http.Server
 	ctx  context.Context
 	quit chan struct{}
 }
 
-// New validates cfg and builds the channel; nothing is bound until Start.
+// New validates cfg and builds the channel served by the gateway IPC listener.
 func New(bc *config.Channel, cfg *config.A2ASettings, b *bus.MessageBus) (*Channel, error) {
 	host, port := cfg.Host, cfg.Port
 	if host == "" {
@@ -79,7 +77,6 @@ func New(bc *config.Channel, cfg *config.A2ASettings, b *bus.MessageBus) (*Chann
 		BaseChannel: channels.NewBaseChannel("a2a", cfg, b, []string{"*"},
 			channels.WithReasoningChannelID(bc.ReasoningChannelID)),
 		cfg:     cfg,
-		addr:    net.JoinHostPort(host, fmt.Sprint(port)),
 		timeout: time.Duration(orDefault(cfg.TaskTimeoutSeconds, int(defaultTaskTimeout/time.Second))) * time.Second,
 		maxBody: int64(orDefault(cfg.MaxBodyBytes, defaultBody)),
 		maxConc: orDefault(cfg.MaxConcurrent, defaultConcurrent),
@@ -115,47 +112,26 @@ func isLoopback(host string) bool {
 }
 
 func (c *Channel) Start(ctx context.Context) error {
-	ln, err := net.Listen("tcp", c.addr)
-	if err != nil {
-		return fmt.Errorf("a2a: listen %s: %w", c.addr, err)
-	}
-	srv := &http.Server{
-		Handler:           c.routes(),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second, // request only; replies may take as long as a task
-		MaxHeaderBytes:    16 << 10,
-	}
 	c.mu.Lock()
-	c.srv, c.ctx, c.quit = srv, ctx, make(chan struct{})
-	c.mu.Unlock()
-	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.ErrorCF("a2a", "A2A server stopped", map[string]any{"error": err.Error()})
-		}
-	}()
+	defer c.mu.Unlock()
+	c.ctx, c.quit = ctx, make(chan struct{})
 	c.SetRunning(true)
-	logger.InfoCF("a2a", "A2A channel listening", map[string]any{"addr": c.addr, "auth": len(c.tokens) > 0})
+	logger.InfoCF("a2a", "A2A channel registered on gateway IPC", map[string]any{"auth": len(c.tokens) > 0})
 	return nil
 }
 
-func (c *Channel) Stop(ctx context.Context) error {
-	c.SetRunning(false)
+func (c *Channel) Stop(_ context.Context) error {
 	c.mu.Lock()
-	srv, quit := c.srv, c.quit
-	c.srv = nil
+	quit := c.quit
+	running := c.IsRunning()
+	c.SetRunning(false)
 	c.mu.Unlock()
-	if srv == nil {
+	if !running {
 		return nil
 	}
 	close(quit) // unblocks SSE handlers and blocking SendMessage waiters
 	for _, t := range c.reg.closeAll() {
 		c.stopTurn(t)
-	}
-	// Handlers already left via quit; the grace only covers idle/never-used conns.
-	sctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	if err := srv.Shutdown(sctx); err != nil {
-		return srv.Close()
 	}
 	return nil
 }

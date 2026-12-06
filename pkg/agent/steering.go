@@ -91,6 +91,26 @@ func normalizeSteeringScope(scope string) string {
 	return scope
 }
 
+// An authenticated workbench turn may consume only steering queued from the
+// same class of ingress. Scope keys are in-memory only.
+func steeringScopeForOrigin(sessionKey string, inbound *bus.InboundContext) string {
+	if inbound.IsLocalWorkbench() {
+		return "\x00workbench:" + sessionKey
+	}
+	return sessionKey
+}
+
+func (ts *turnState) steeringScope() string {
+	return steeringScopeForOrigin(ts.sessionKey, ts.opts.Dispatch.InboundContext)
+}
+
+func (al *AgentLoop) dequeueInitialSteering(sessionKey string, inbound *bus.InboundContext) []providers.Message {
+	if inbound.IsLocalWorkbench() {
+		return al.dequeueSteeringMessagesForScope(steeringScopeForOrigin(sessionKey, inbound))
+	}
+	return al.dequeueSteeringMessagesForScopeWithFallback(sessionKey)
+}
+
 // pushScope enqueues a steering message for the provided scope.
 func (sq *steeringQueue) pushScope(scope string, msg providers.Message) error {
 	sq.mu.Lock()
@@ -287,18 +307,20 @@ func (al *AgentLoop) clearSteeringMessagesForScope(scope string) int {
 func (al *AgentLoop) continueWithSteeringMessages(
 	ctx context.Context,
 	agent *AgentInstance,
-	sessionKey, channel, chatID string,
+	target continuationTarget,
 	scope *session.SessionScope,
 	steeringMsgs []providers.Message,
 ) (string, error) {
 	dispatch := DispatchRequest{
-		SessionKey:   sessionKey,
+		SessionKey:   target.SessionKey,
 		SessionScope: session.CloneScope(scope),
 	}
-	if channel != "" || chatID != "" {
+	if target.Inbound.IsLocalWorkbench() {
+		dispatch.InboundContext = cloneInboundContext(target.Inbound)
+	} else if target.Channel != "" || target.ChatID != "" {
 		dispatch.InboundContext = &bus.InboundContext{
-			Channel:  channel,
-			ChatID:   chatID,
+			Channel:  target.Channel,
+			ChatID:   target.ChatID,
 			ChatType: inferChatTypeFromSessionScope(scope),
 		}
 	}
@@ -344,6 +366,11 @@ func (al *AgentLoop) agentForSession(sessionKey string) *AgentInstance {
 //
 // If no steering messages are pending, it returns an empty string.
 func (al *AgentLoop) Continue(ctx context.Context, sessionKey, channel, chatID string) (string, error) {
+	return al.continueSteering(ctx, continuationTarget{SessionKey: sessionKey, Channel: channel, ChatID: chatID})
+}
+
+func (al *AgentLoop) continueSteering(ctx context.Context, target continuationTarget) (string, error) {
+	sessionKey := target.SessionKey
 	// Claim the session with a unique placeholder to prevent a TOCTOU race where two
 	// concurrent Continue calls for the same session both pass the active-turn
 	// check and create parallel turns. The placeholder is replaced by the real
@@ -351,6 +378,7 @@ func (al *AgentLoop) Continue(ctx context.Context, sessionKey, channel, chatID s
 	placeholder := &turnState{
 		turnID: "pending-continue-" + sessionKey + "-" + fmt.Sprintf("%d", al.turnSeq.Add(1)),
 		phase:  TurnPhaseSetup,
+		opts:   processOptions{Dispatch: DispatchRequest{InboundContext: target.Inbound}},
 	}
 	if _, loaded := al.activeTurnStates.LoadOrStore(sessionKey, placeholder); loaded {
 		if active := al.GetActiveTurnBySession(sessionKey); active != nil {
@@ -368,7 +396,7 @@ func (al *AgentLoop) Continue(ctx context.Context, sessionKey, channel, chatID s
 		al.warnMCPInitFailure(err)
 	}
 
-	steeringMsgs := al.dequeueSteeringMessagesForScopeWithFallback(sessionKey)
+	steeringMsgs := al.dequeueInitialSteering(sessionKey, target.Inbound)
 	if len(steeringMsgs) == 0 {
 		al.activeTurnStates.Delete(sessionKey)
 		return "", nil
@@ -391,7 +419,7 @@ func (al *AgentLoop) Continue(ctx context.Context, sessionKey, channel, chatID s
 		scope = metaStore.GetSessionScope(sessionKey)
 	}
 
-	return al.continueWithSteeringMessages(ctx, agent, sessionKey, channel, chatID, scope, steeringMsgs)
+	return al.continueWithSteeringMessages(ctx, agent, target, scope, steeringMsgs)
 }
 
 // ====================== Hard Abort ======================
@@ -413,7 +441,10 @@ func (al *AgentLoop) HardAbort(sessionKey string) error {
 	if !ok {
 		return fmt.Errorf("invalid turn state type for session %s", sessionKey)
 	}
+	return abortTurn(sessionKey, ts)
+}
 
+func abortTurn(sessionKey string, ts *turnState) error {
 	if strings.HasPrefix(ts.turnID, "pending-") {
 		return fmt.Errorf("turn is still initializing for session %s", sessionKey)
 	}

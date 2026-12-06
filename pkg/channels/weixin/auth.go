@@ -25,108 +25,66 @@ type AuthFlowOpts struct {
 func PerformLoginInteractive(
 	ctx context.Context,
 	opts AuthFlowOpts,
-) (botToken, userID, accountID, baseUrl string, err error) {
-	if opts.BaseURL == "" {
-		opts.BaseURL = "https://ilinkai.weixin.qq.com/"
-	}
-	if opts.BotType == "" {
-		opts.BotType = "3" // Default iLink Bot Type
-	}
-	if opts.Timeout == 0 {
-		opts.Timeout = 5 * time.Minute
-	}
+) (botToken, userID, accountID, baseURL string, err error) {
+	return PerformConfiguredLoginInteractive(ctx, "", opts)
+}
 
-	api, err := NewApiClient(opts.BaseURL, "", opts.Proxy)
+// PerformConfiguredLoginInteractive selects a QR backend from the core config
+// before starting the terminal login flow. An empty path uses the native backend.
+func PerformConfiguredLoginInteractive(
+	ctx context.Context,
+	configPath string,
+	opts AuthFlowOpts,
+) (botToken, userID, accountID, baseURL string, err error) {
+	driver, err := openQRDriver(ctx, configPath, opts)
 	if err != nil {
-		return "", "", "", "", fmt.Errorf("failed to create api client: %w", err)
+		return "", "", "", "", err
 	}
-	pollAPI := api
-
+	defer driver.close(ctx)
 	logger.InfoC("weixin", "Requesting Weixin QR code...")
-	qrResp, err := api.GetQRCode(ctx, opts.BotType)
+	state, content, err := driver.start(ctx)
 	if err != nil {
-		return "", "", "", "", fmt.Errorf("failed to get qrcode: %w", err)
+		return "", "", "", "", err
 	}
 
-	fmt.Println("\n=======================================================")
-	fmt.Println("Please scan the following QR code with WeChat to login:")
-	fmt.Println("=======================================================")
-	fmt.Println()
-
-	// Create Small QR
-	qrconfig := qrterminal.Config{
-		Level:      qrterminal.L,
-		Writer:     os.Stdout,
-		HalfBlocks: true,
-	}
-	qrterminal.GenerateWithConfig(qrResp.QrcodeImgContent, qrconfig)
-
-	fmt.Printf("\nQR Code Link: %s\n\n", qrResp.QrcodeImgContent)
+	fmt.Println("\nPlease scan the following QR code with WeChat to login:")
+	qrterminal.GenerateWithConfig(content, qrterminal.Config{
+		Level: qrterminal.L, Writer: os.Stdout, HalfBlocks: true,
+	})
+	fmt.Printf("\nQR Code Link: %s\n\n", content)
 	fmt.Println("Waiting for scan...")
 
-	timeoutCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+	timeoutCtx, cancel := context.WithDeadline(ctx, state.ExpiresAt)
 	defer cancel()
-
-	pollTicker := time.NewTicker(2 * time.Second)
-	defer pollTicker.Stop()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
 
 	scannedPrinted := false
-
 	for {
 		select {
 		case <-timeoutCtx.Done():
-			return "", "", "", "", fmt.Errorf("login timeout")
-		case <-pollTicker.C:
-			statusResp, err := pollAPI.GetQRCodeStatus(timeoutCtx, qrResp.Qrcode)
+			return "", "", "", "", fmt.Errorf("WeChat QR login: %w", timeoutCtx.Err())
+		case <-ticker.C:
+			response, err := driver.poll(timeoutCtx, &state)
 			if err != nil {
-				// Long poll timeout or temporary error
+				if driver.plugin != nil {
+					return "", "", "", "", err
+				}
 				continue
 			}
-
-			switch statusResp.Status {
-			case "wait":
-				// still waiting
-			case "scaned":
+			switch state.Status {
+			case qrScanned:
 				if !scannedPrinted {
-					fmt.Println("👀 QR Code scanned! Please confirm login on your WeChat app...")
+					fmt.Println("QR Code scanned. Confirm login in WeChat.")
 					scannedPrinted = true
 				}
-			case "confirmed":
-				if statusResp.BotToken == "" || statusResp.IlinkBotID == "" {
-					return "", "", "", "", fmt.Errorf("login confirmed but missing bot_token or ilink_bot_id")
+			case qrConfirmed:
+				if response.BotToken == "" || response.IlinkBotID == "" {
+					return "", "", "", "", fmt.Errorf("login confirmed without a bot token or account ID")
 				}
-				logger.InfoCF("weixin", "Login successful", map[string]any{
-					"account_id": statusResp.IlinkBotID,
-				})
-
-				return statusResp.BotToken, statusResp.IlinkUserID, statusResp.IlinkBotID, statusResp.Baseurl, nil
-			case "scaned_but_redirect":
-				if statusResp.RedirectHost == "" {
-					logger.WarnC(
-						"weixin",
-						"scaned_but_redirect received without redirect_host; continuing on current host",
-					)
-					continue
-				}
-				nextBaseURL := "https://" + statusResp.RedirectHost + "/"
-				nextAPI, nextErr := NewApiClient(nextBaseURL, "", opts.Proxy)
-				if nextErr != nil {
-					logger.WarnCF("weixin", "Failed to switch QR polling host", map[string]any{
-						"redirect_host": statusResp.RedirectHost,
-						"error":         nextErr.Error(),
-					})
-					continue
-				}
-				pollAPI = nextAPI
-				logger.InfoCF("weixin", "Switched QR polling host", map[string]any{
-					"redirect_host": statusResp.RedirectHost,
-				})
-			case "expired":
-				return "", "", "", "", fmt.Errorf("qrcode expired, please try again")
-			default:
-				logger.WarnCF("weixin", "Unknown QR code status", map[string]any{
-					"status": statusResp.Status,
-				})
+				return response.BotToken, response.IlinkUserID, response.IlinkBotID, response.Baseurl, nil
+			case qrExpired:
+				return "", "", "", "", fmt.Errorf("WeChat QR code expired")
 			}
 		}
 	}

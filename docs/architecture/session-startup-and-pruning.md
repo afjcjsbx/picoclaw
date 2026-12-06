@@ -100,8 +100,9 @@ ls ~/.picoclaw/workspace/sessions/*.jsonl | wc -l
 # database size
 ls -la ~/.picoclaw/workspace/sessions/seahorse.db*
 
-# time until the gateway is actually ready after a restart
-time while ! wget -qO- http://127.0.0.1:18791/ready | grep -q ready; do sleep 1; done
+# Set GATEWAY_SOCKET to this profile's socket in /tmp/picoclaw-ipc-$(id -u).
+# Measure readiness across a restart of that same profile.
+time while ! curl -fsS --unix-socket "${GATEWAY_SOCKET:?set the profile socket path}" http://gateway.local/ready >/dev/null; do sleep 1; done
 ```
 
 ## Automatic pruning

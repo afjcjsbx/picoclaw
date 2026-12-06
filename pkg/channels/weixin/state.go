@@ -101,14 +101,6 @@ func loadContextTokens(path string) (map[string]string, error) {
 	return decoded.Tokens, nil
 }
 
-func saveContextTokens(path string, tokens map[string]string) error {
-	data, err := json.Marshal(contextTokensFile{Tokens: tokens})
-	if err != nil {
-		return err
-	}
-	return fileutil.WriteFileAtomic(path, data, 0o600)
-}
-
 func (c *WeixinChannel) cdnBaseURL() string {
 	if base := strings.TrimSpace(c.config.CDNBaseURL); base != "" {
 		return strings.TrimRight(base, "/")

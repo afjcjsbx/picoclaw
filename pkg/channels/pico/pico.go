@@ -22,6 +22,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/gatewayipc"
 	"github.com/sipeed/picoclaw/pkg/identity"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	mediastore "github.com/sipeed/picoclaw/pkg/media"
@@ -35,12 +36,13 @@ const allSessionsSessionID = "*"
 
 // picoConn represents a single WebSocket connection.
 type picoConn struct {
-	id        string
-	conn      *websocket.Conn
-	sessionID string
-	writeMu   sync.Mutex
-	closed    atomic.Bool
-	cancel    context.CancelFunc // cancels per-connection goroutines (e.g. pingLoop)
+	localWorkbench bool
+	id             string
+	conn           *websocket.Conn
+	sessionID      string
+	writeMu        sync.Mutex
+	closed         atomic.Bool
+	cancel         context.CancelFunc // cancels per-connection goroutines (e.g. pingLoop)
 }
 
 var allowedInlineImageMIMETypes = map[string]struct{}{
@@ -285,7 +287,9 @@ func NewPicoChannel(
 }
 
 // createAndAddConnection checks MaxConnections and registers a connection atomically.
-func (c *PicoChannel) createAndAddConnection(conn *websocket.Conn, sessionID string, maxConns int) (*picoConn, error) {
+func (c *PicoChannel) createAndAddConnection(
+	conn *websocket.Conn, sessionID string, maxConns int, localWorkbench bool,
+) (*picoConn, error) {
 	c.connsMu.Lock()
 	defer c.connsMu.Unlock()
 	if len(c.connections) >= maxConns {
@@ -301,9 +305,10 @@ func (c *PicoChannel) createAndAddConnection(conn *websocket.Conn, sessionID str
 	}
 
 	pc := &picoConn{
-		id:        connID,
-		conn:      conn,
-		sessionID: sessionID,
+		localWorkbench: localWorkbench,
+		id:             connID,
+		conn:           conn,
+		sessionID:      sessionID,
 	}
 
 	c.connections[pc.id] = pc
@@ -1346,7 +1351,7 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pc, err := c.createAndAddConnection(conn, sessionID, maxConns)
+	pc, err := c.createAndAddConnection(conn, sessionID, maxConns, gatewayipc.IsLocalWorkbenchRequest(r))
 	if err != nil {
 		_ = conn.WriteControl(
 			websocket.CloseMessage,
@@ -1619,12 +1624,13 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 	}
 
 	inboundCtx := bus.InboundContext{
-		Channel:   "pico",
-		ChatID:    chatID,
-		ChatType:  "direct",
-		SenderID:  senderID,
-		MessageID: msg.ID,
-		Raw:       metadata,
+		LocalWorkbench: pc.localWorkbench,
+		Channel:        "pico",
+		ChatID:         chatID,
+		ChatType:       "direct",
+		SenderID:       senderID,
+		MessageID:      msg.ID,
+		Raw:            metadata,
 	}
 
 	c.HandleInboundContext(c.ctx, chatID, content, media, inboundCtx, sender)

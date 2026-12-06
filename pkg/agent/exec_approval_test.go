@@ -112,6 +112,73 @@ func requireUnixRiskClassifier(t *testing.T) {
 	}
 }
 
+func TestLocalWorkbenchApprovalRequiresMatchingProvenance(t *testing.T) {
+	al, mgr, origin, cleanup := newExecApprovalTestLoop(t)
+	defer cleanup()
+	al.cfg.Tools.Exec.AllowRemote = false
+	al.cfg.Tools.Exec.AllowLocalWorkbench = true
+	origin.Channel = "pico"
+	origin.LocalWorkbench = true
+	remote := origin
+	remote.LocalWorkbench = false
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	done := make(chan ApprovalDecision, 1)
+	hook := execUnknownCommandApprovalHook{agent: al}
+	go func() {
+		decision, _ := hook.ask(ctx, execApprovalRequest(origin, "sample-command"), "sample-command", "unknown command")
+		done <- decision
+	}()
+	token := execApprovalToken(t, waitExecApprovalPrompt(t, mgr))
+	if !al.tryHandleExecApproval(ctx, bus.InboundMessage{Context: remote, Content: "approve " + token}) {
+		t.Fatal("untrusted approval reply was not intercepted")
+	}
+	if found, count := al.soleExecApprovalToken(origin); found != token || count != 1 {
+		t.Fatal("untrusted reply consumed the trusted approval")
+	}
+	if !al.tryHandleExecApproval(ctx, bus.InboundMessage{Context: origin, Content: "approve " + token}) {
+		t.Fatal("trusted approval reply was not intercepted")
+	}
+	select {
+	case decision := <-done:
+		if !decision.Approved {
+			t.Fatalf("workbench reply was denied: %s", decision.Reason)
+		}
+	case <-ctx.Done():
+		t.Fatal("approval did not complete")
+	}
+}
+
+func TestLocalWorkbenchSteeringDoesNotMixProvenance(t *testing.T) {
+	al := &AgentLoop{steering: newSteeringQueue(SteeringAll)}
+	local := &bus.InboundContext{Channel: "pico", LocalWorkbench: true}
+	remote := &bus.InboundContext{Channel: "pico"}
+	const sessionKey = "shared"
+	for _, entry := range []struct{ scope, text string }{
+		{sessionKey, "ordinary Pico"},
+		{steeringScopeForOrigin(sessionKey, local), "local workbench"},
+		{manualSteeringScope, "manual fallback"},
+	} {
+		if err := al.steering.pushScope(entry.scope, providers.Message{Content: entry.text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, entry := range []struct {
+		origin *bus.InboundContext
+		want   string
+	}{{local, "local workbench"}, {local, ""}, {remote, "ordinary Pico"}, {remote, "manual fallback"}} {
+		messages := al.dequeueInitialSteering(sessionKey, entry.origin)
+		got := ""
+		if len(messages) == 1 {
+			got = messages[0].Content
+		}
+		if got != entry.want || len(messages) > 1 {
+			t.Fatalf("steering messages = %v, want %q", messages, entry.want)
+		}
+	}
+}
+
 func TestExecUnknownApprovalKnownCommandsBypassPrompt(t *testing.T) {
 	t.Parallel()
 
@@ -528,27 +595,70 @@ func TestExecUnknownApprovalRequiresOriginalSenderAndTopic(t *testing.T) {
 	}
 }
 
-type execApprovalProvider struct{ calls int }
+type execApprovalProvider struct {
+	calls      int
+	command    string
+	toolResult string
+}
 
 func (p *execApprovalProvider) Chat(
 	_ context.Context,
-	_ []providers.Message,
+	messages []providers.Message,
 	_ []providers.ToolDefinition,
 	_ string,
 	_ map[string]any,
 ) (*providers.LLMResponse, error) {
 	p.calls++
 	if p.calls == 1 {
+		command := p.command
+		if command == "" {
+			command = "./marker.sh"
+		}
 		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
 			ID:        "exec-1",
 			Name:      "exec",
-			Arguments: map[string]any{"action": "run", "command": "./marker.sh"},
+			Arguments: map[string]any{"action": "run", "command": command},
 		}}}, nil
+	}
+	if len(messages) > 0 {
+		p.toolResult = messages[len(messages)-1].Content
 	}
 	return &providers.LLMResponse{Content: "done"}, nil
 }
 
 func (p *execApprovalProvider) GetDefaultModel() string { return "exec-approval-test" }
+
+func TestLocalWorkbenchExecPermissionFollowsEachTurn(t *testing.T) {
+	provider := &execApprovalProvider{command: "echo workbench-output"}
+	al, agent, cleanup := newHookTestLoop(t, provider)
+	defer cleanup()
+	al.cfg.Tools.Exec.AllowLocalWorkbench = true
+	execTool, err := tools.NewExecToolWithConfig(agent.Workspace, true, al.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	al.RegisterTool(execTool)
+
+	for _, tc := range []struct {
+		trusted bool
+		want    string
+	}{{true, "workbench-output"}, {false, "restricted to internal channels"}, {true, "workbench-output"}} {
+		provider.calls = 0
+		provider.toolResult = ""
+		_, err := al.processMessage(t.Context(), bus.InboundMessage{
+			Context: bus.InboundContext{
+				Channel: "pico", ChatID: "pico:shared", SenderID: "pico-user", LocalWorkbench: tc.trusted,
+			},
+			Content: "run the check",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(provider.toolResult, tc.want) {
+			t.Fatalf("trusted=%t tool result = %q, want %q", tc.trusted, provider.toolResult, tc.want)
+		}
+	}
+}
 
 func TestExecUnknownApprovalRunsOnlyAfterConfirmation(t *testing.T) {
 	requireUnixRiskClassifier(t)

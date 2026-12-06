@@ -60,11 +60,7 @@ picoclaw gateway
 picoclaw agent -m "Reply with OK"
 ```
 
-If you run the Web UI, start the launcher and confirm that the dashboard loads:
-
-```bash
-picoclaw-launcher
-```
+If you use a desktop or browser dashboard, install the independent workbench and check that it connects to the gateway. [Workbench guide](../guides/webui.md)
 
 ## 4. Configuration compatibility
 

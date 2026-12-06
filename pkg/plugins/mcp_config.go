@@ -14,6 +14,8 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/plugins/internal/pluginjson"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 type ServerSpec struct {
@@ -28,7 +30,7 @@ type ServerSpec struct {
 }
 
 func ParseMCP(data []byte) (map[string]ServerSpec, []Diagnostic, error) {
-	fields, err := object(data)
+	fields, err := pluginjson.Object(data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -38,16 +40,16 @@ func ParseMCP(data []byte) (map[string]ServerSpec, []Diagnostic, error) {
 		}
 	}
 	var schema string
-	if err = decodeField(fields["$schema"], &schema); err != nil || schema != MCPSchema {
+	if err = pluginjson.DecodeField(fields["$schema"], &schema); err != nil || schema != MCPSchema {
 		return nil, nil, fmt.Errorf("missing or unsupported MCP $schema")
 	}
-	entries, err := object(fields["mcpServers"])
+	entries, err := pluginjson.Object(fields["mcpServers"])
 	if err != nil {
 		return nil, nil, fmt.Errorf("mcpServers: %w", err)
 	}
 	servers := map[string]ServerSpec{}
 	var diagnostics []Diagnostic
-	for _, name := range sortedKeys(entries) {
+	for _, name := range pluginjson.SortedKeys(entries) {
 		spec, err := parseServer(entries[name])
 		if err != nil {
 			diagnostics = append(diagnostics, Diagnostic{Component: "mcp:" + name, Message: err.Error()})
@@ -70,11 +72,11 @@ func parseServerOverride(raw []byte) (ServerSpec, error) {
 
 func parseServerConfig(raw []byte, allowDeferred bool) (ServerSpec, error) {
 	var spec ServerSpec
-	fields, err := object(raw)
+	fields, err := pluginjson.Object(raw)
 	if err != nil {
 		return spec, err
 	}
-	if err := decodeField(fields["type"], &spec.Type); err != nil {
+	if err := pluginjson.DecodeField(fields["type"], &spec.Type); err != nil {
 		return spec, fmt.Errorf("type: %w", err)
 	}
 	allowed := map[string]bool{"type": true}
@@ -105,19 +107,19 @@ func parseServerConfig(raw []byte, allowDeferred bool) (ServerSpec, error) {
 			}
 			for _, arg := range args {
 				var s string
-				if err := decodeField(arg, &s); err != nil {
+				if err := pluginjson.DecodeField(arg, &s); err != nil {
 					return spec, err
 				}
 			}
 		}
 		if key == "env" || key == "headers" {
-			obj, err := object(value)
+			obj, err := pluginjson.Object(value)
 			if err != nil {
 				return spec, err
 			}
 			for _, v := range obj {
 				var s string
-				if err := decodeField(v, &s); err != nil {
+				if err := pluginjson.DecodeField(v, &s); err != nil {
 					return spec, err
 				}
 			}
@@ -216,7 +218,7 @@ func applyMCPBearerToken(cfg *config.MCPServerConfig, dataDir, filename string) 
 	if filename == "" || filepath.IsAbs(filename) {
 		return fmt.Errorf("bearer token file must be relative to PLUGIN_DATA")
 	}
-	root, err := canonicalRoot(dataDir)
+	root, err := packageinfo.CanonicalRoot(dataDir)
 	if err != nil {
 		return fmt.Errorf("plugin data directory: %w", err)
 	}
@@ -246,7 +248,7 @@ func resolveMCPHeaderEnv(cfg *config.MCPServerConfig, overrideAuthorization bool
 		return nil
 	}
 	headers := make(map[string]string, len(cfg.Headers))
-	for _, name := range sortedKeys(cfg.Headers) {
+	for _, name := range pluginjson.SortedKeys(cfg.Headers) {
 		if overrideAuthorization && strings.EqualFold(name, "Authorization") {
 			continue
 		}

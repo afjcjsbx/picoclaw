@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/plugins/internal/pluginjson"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 func Expand(value, root, data string) string {
@@ -33,13 +36,13 @@ func Environment(root, data string, configured map[string]string) []string {
 			values[envKey(key)] = value
 		}
 	}
-	for _, key := range sortedKeys(configured) {
+	for _, key := range pluginjson.SortedKeys(configured) {
 		values[envKey(key)] = Expand(configured[key], root, data)
 	}
 	values["PLUGIN_ROOT"] = root
 	values["PLUGIN_DATA"] = data
 	result := make([]string, 0, len(values))
-	for _, key := range sortedKeys(values) {
+	for _, key := range pluginjson.SortedKeys(values) {
 		result = append(result, key+"="+values[key])
 	}
 	return result
@@ -49,7 +52,7 @@ func prepareDataDirectory(base, id string) (string, error) {
 	if mkdirErr := os.MkdirAll(base, 0o700); mkdirErr != nil {
 		return "", mkdirErr
 	}
-	base, err := canonicalRoot(base)
+	base, err := packageinfo.CanonicalRoot(base)
 	if err != nil {
 		return "", err
 	}

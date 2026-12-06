@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	proto "github.com/sipeed/picoclaw/pkg/a2a"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 )
 
@@ -35,11 +37,28 @@ type rpcResponse struct {
 	Error   *proto.RPCError `json:"error,omitempty"`
 }
 
-func (c *Channel) routes() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+proto.WellKnownPath, c.handleCard)
-	mux.HandleFunc("POST "+proto.RPCPath, c.handleRPC)
-	return mux
+func (c *Channel) SharedHTTPRoutes() map[string]http.Handler {
+	rpc := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !c.IsRunning() {
+			http.Error(w, "A2A channel not running", http.StatusServiceUnavailable)
+			return
+		}
+		peer, _ := netip.ParseAddr(r.Header.Get(channels.SharedRemoteIPHeader))
+		if len(c.tokens) == 0 && !peer.Unmap().IsLoopback() {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if peer.IsValid() {
+			r.RemoteAddr = net.JoinHostPort(peer.Unmap().WithZone("").String(), "0")
+		}
+		// Blocking replies and SSE follow the channel's task timeout.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		c.handleRPC(w, r)
+	})
+	return map[string]http.Handler{
+		http.MethodGet + " " + proto.WellKnownPath: http.HandlerFunc(c.handleCard),
+		http.MethodPost + " " + proto.RPCPath:      rpc,
+	}
 }
 
 // handleCard is public by design (discovery); it is rebuilt per request, never cached.

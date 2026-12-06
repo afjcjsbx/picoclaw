@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 // ResolveOAuthServer returns the same plugin MCP endpoint used at runtime, for
@@ -12,15 +13,15 @@ func ResolveOAuthServer(
 	cfg config.PluginsConfig,
 	workspace, pluginID, serverName string,
 ) (config.MCPServerConfig, error) {
-	items, _ := discover(cfg, workspace)
+	items, _ := packageinfo.Discover(cfg, workspace)
 	for _, item := range items {
-		if item.id != pluginID {
+		if item.ID != pluginID {
 			continue
 		}
-		if item.err != nil {
-			return config.MCPServerConfig{}, item.err
+		if item.Err != nil {
+			return config.MCPServerConfig{}, item.Err
 		}
-		oauth, enabled := item.entry.MCPOAuth[serverName]
+		oauth, enabled := item.Entry.MCPOAuth[serverName]
 		if !enabled {
 			return config.MCPServerConfig{}, fmt.Errorf(
 				"plugin MCP server %q has no OAuth configuration",
@@ -28,7 +29,7 @@ func ResolveOAuthServer(
 			)
 		}
 		var spec ServerSpec
-		raw, overridden := item.entry.MCPOverrides[serverName]
+		raw, overridden := item.Entry.MCPOverrides[serverName]
 		if overridden {
 			var err error
 			spec, err = parseServerOverride(raw)
@@ -36,7 +37,7 @@ func ResolveOAuthServer(
 				return config.MCPServerConfig{}, err
 			}
 		} else {
-			data, err := ReadPackageFile(item.root, "mcp.json")
+			data, err := ReadPackageFile(item.Root, "mcp.json")
 			if err != nil {
 				return config.MCPServerConfig{}, err
 			}
@@ -50,11 +51,11 @@ func ResolveOAuthServer(
 				return config.MCPServerConfig{}, fmt.Errorf("plugin MCP server %q not found", pluginID+":"+serverName)
 			}
 		}
-		server, _, _, err := spec.RuntimeConfig(item.root, "")
+		server, _, _, err := spec.RuntimeConfig(item.Root, "")
 		if err != nil {
 			return config.MCPServerConfig{}, err
 		}
-		if _, bearerFile := item.entry.MCPBearerTokenFiles[serverName]; bearerFile {
+		if _, bearerFile := item.Entry.MCPBearerTokenFiles[serverName]; bearerFile {
 			return config.MCPServerConfig{}, fmt.Errorf("plugin MCP OAuth cannot be combined with a bearer token file")
 		}
 		if overridden {

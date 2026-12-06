@@ -121,6 +121,7 @@ type continuationTarget struct {
 	SessionKey string
 	Channel    string
 	ChatID     string
+	Inbound    *bus.InboundContext
 }
 
 const (
@@ -252,12 +253,23 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 			placeholder := &turnState{
 				turnID: makePendingTurnID(sessionKey, al.turnSeq.Add(1)),
 				phase:  TurnPhaseSetup,
+				opts:   processOptions{Dispatch: DispatchRequest{InboundContext: &msg.Context}},
 			}
-			if _, loaded := al.activeTurnStates.LoadOrStore(sessionKey, placeholder); loaded {
+			if active, loaded := al.activeTurnStates.LoadOrStore(sessionKey, placeholder); loaded {
 				if msg.Channel == "system" {
 					// Producer text is not a command or a media upload: it
 					// joins the running turn as-is.
 					al.enqueueSystemSteering(msg, sessionKey, agentID)
+					continue
+				}
+
+				if active.(*turnState).opts.Dispatch.InboundContext.IsLocalWorkbench() != msg.Context.IsLocalWorkbench() {
+					al.publishActiveTurnCommandReply(
+						ctx,
+						msg,
+						sessionKey,
+						"A turn from another connection is running in this session. Send your message again after it finishes.",
+					)
 					continue
 				}
 
@@ -282,11 +294,15 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				}
 
 				// Another turn is already active (or reserved) for this session — enqueue
-				if err := al.enqueueSteeringMessage(sessionKey, agentID, providers.Message{
-					Role:    "user",
-					Content: msg.Content,
-					Media:   append([]string(nil), msg.Media...),
-				}); err != nil {
+				if err := al.enqueueSteeringMessage(
+					steeringScopeForOrigin(sessionKey, &msg.Context),
+					agentID,
+					providers.Message{
+						Role:    "user",
+						Content: msg.Content,
+						Media:   append([]string(nil), msg.Media...),
+					},
+				); err != nil {
 					logger.WarnCF("agent", "Failed to enqueue steering message",
 						map[string]any{
 							"error":       err.Error(),
@@ -360,12 +376,13 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					defer al.channelManager.InvokeTypingStop(m.Channel, m.ChatID)
 				}
 
-				if al.takePendingStop(sessionKey) {
+				if al.takePendingStop(steeringScopeForOrigin(sessionKey, &m.Context)) {
 					al.releaseSessionTurnState(sessionKey, nil)
 					target := &continuationTarget{
 						SessionKey: sessionKey,
 						Channel:    m.Channel,
 						ChatID:     m.ChatID,
+						Inbound:    &m.Context,
 					}
 					continued, continueErr := al.drainQueuedSteeringContinuations(ctx, target)
 					if continueErr != nil {

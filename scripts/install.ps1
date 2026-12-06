@@ -35,18 +35,15 @@ try {
 
     $extracted = Join-Path $temp 'extracted'
     Expand-Archive -LiteralPath $archive -DestinationPath $extracted
-    $launcher = Join-Path $extracted 'picoclaw-launcher.exe'
     $picoclaw = Join-Path $extracted 'picoclaw.exe'
-    if (-not (Test-Path -LiteralPath $launcher) -or -not (Test-Path -LiteralPath $picoclaw)) {
-        throw 'Release archive does not contain both PicoClaw binaries'
+    if (-not (Test-Path -LiteralPath $picoclaw)) {
+        throw 'Release archive does not contain the PicoClaw binary'
     }
 
     $installDir = Join-Path $env:LOCALAPPDATA 'Programs\PicoClaw'
     New-Item -ItemType Directory -Path $installDir -Force | Out-Null
     Copy-Item -LiteralPath $picoclaw -Destination (Join-Path $installDir 'picoclaw.exe') -Force
-    Copy-Item -LiteralPath $launcher -Destination (Join-Path $installDir 'picoclaw-launcher.exe') -Force
-    Start-Process -FilePath (Join-Path $installDir 'picoclaw-launcher.exe')
-    Write-Host "PicoClaw installed in $installDir; the Web UI is starting in your browser."
+    Write-Host "PicoClaw installed in $installDir."
 }
 finally {
     Remove-Item -LiteralPath $temp -Recurse -Force

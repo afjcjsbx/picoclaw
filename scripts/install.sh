@@ -63,14 +63,12 @@ fi
 
 mkdir "$tmp/extracted"
 tar -xzf "$tmp/$asset" -C "$tmp/extracted"
-if [ ! -f "$tmp/extracted/picoclaw" ] || [ ! -f "$tmp/extracted/picoclaw-launcher" ]; then
-  echo "Release archive does not contain both PicoClaw binaries" >&2
+if [ ! -f "$tmp/extracted/picoclaw" ]; then
+  echo "Release archive does not contain the PicoClaw binary" >&2
   exit 1
 fi
 
 install_dir="$HOME/.local/bin"
 mkdir -p "$install_dir"
 install -m 755 "$tmp/extracted/picoclaw" "$install_dir/picoclaw"
-install -m 755 "$tmp/extracted/picoclaw-launcher" "$install_dir/picoclaw-launcher"
-nohup "$install_dir/picoclaw-launcher" >/dev/null 2>&1 </dev/null &
-echo "PicoClaw installed in $install_dir; the Web UI is starting in your browser."
+echo "PicoClaw installed in $install_dir."

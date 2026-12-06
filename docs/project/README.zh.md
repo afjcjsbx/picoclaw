@@ -101,30 +101,13 @@ python3 scripts/bench-agent-tui.py --cmd opencode --runs 3 --keys '\x03'
 
 ## 安装
 
-### 一行安装（Linux 和 macOS）
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/afjcjsbx/picoclaw/main/scripts/install.sh | sh
-```
-
-### Windows PowerShell
-
-```powershell
-irm https://raw.githubusercontent.com/afjcjsbx/picoclaw/main/scripts/install.ps1 | iex
-```
-
-安装程序会检测 CPU 架构、校验发布包校验和、安装两个二进制文件并启动启动器。Web UI 会在 `http://localhost:18800` 打开；首次运行时，请在浏览器中创建仪表盘密码。
-
-### 预编译二进制文件
-
-从 [GitHub Releases](https://github.com/afjcjsbx/picoclaw/releases) 下载适合你平台的二进制文件。
+从 [核心仓库 Releases](https://github.com/afjcjsbx/picoclaw/releases) 下载适合当前平台的核心二进制，或使用本仓库 `scripts/` 下对应平台的安装脚本。脚本会校验发布包的校验和。
 
 ### 从源码构建
 
 前置要求：
 
 - Go 1.27.4+
-- Node.js 22+ 和 pnpm 10.33.0+（用于构建 Web UI 和启动器）
 
 ```bash
 git clone https://github.com/afjcjsbx/picoclaw.git
@@ -132,14 +115,8 @@ cd picoclaw
 
 make deps
 
-# 安装前端依赖
-(cd web/frontend && pnpm install --frozen-lockfile)
-
 # 为当前平台构建核心二进制文件
 make build
-
-# 构建 Web UI Launcher（Web UI 模式必需）
-make build-launcher
 
 # 为 Makefile 管理的所有平台构建核心二进制文件
 make build-all
@@ -178,80 +155,17 @@ make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_seah
 
 ## 快速开始
 
-### Web UI Launcher（推荐）
+### 命令行
 
-Web UI Launcher 提供基于浏览器的配置和聊天界面。这是最简单的上手方式——无需命令行知识。
+运行 `picoclaw onboard` 初始化并配置模型。用 `picoclaw agent` 对话，或运行 `picoclaw gateway` 启动渠道服务。网关 API 通过本机 IPC 提供。
 
-**方式一：双击启动（桌面）**
+### 桌面与浏览器工作台
 
-从 [GitHub Releases](https://github.com/afjcjsbx/picoclaw/releases) 下载后，双击 `picoclaw-launcher`（Windows 上为 `picoclaw-launcher.exe`）。浏览器会自动打开 `http://localhost:18800`。
+桌面窗口、Web 前后端和安装包由独立的 PicoClaw WebGUI 提供。工作台后端通过本机 IPC 调用本仓库的核心。 [工作台文档](../guides/webui.md)
 
-**方式二：命令行**
+### Docker
 
-```bash
-picoclaw-launcher
-# 在浏览器中打开 http://localhost:18800
-```
-
-> [!TIP]
-> **远程访问 / Docker / 虚拟机：** 添加 `-public` 参数以监听所有网络接口：
->
-> ```bash
-> picoclaw-launcher -public
-> ```
-
-**开始使用：** 打开 Web UI，然后 **1)** 配置 Provider（填入你的 LLM API Key）→ **2)** 配置渠道（例如 Telegram）→ **3)** 启动网关 → **4)** 开始聊天。
-
-详细文档请参阅 [Web UI 与 Launcher 指南](https://afjcjsbx.github.io/picoclaw/guides/webui.html)。
-
-<details>
-<summary><b>Docker（备选方案）</b></summary>
-
-```bash
-# 1. 克隆本仓库
-git clone https://github.com/afjcjsbx/picoclaw.git
-cd picoclaw
-
-# 2. 首次运行——自动生成 docker/data/config.json 后退出
-#    （仅在 config.json 和 workspace/ 均不存在时触发）
-docker compose -f docker/docker-compose.yml --profile launcher up
-# 容器打印 "First-run setup complete." 后停止。
-
-# 3. 填写 API Key
-vim docker/data/config.json
-
-# 4. 启动
-docker compose -f docker/docker-compose.yml --profile launcher up -d
-# 打开 http://localhost:18800
-```
-
-> **Docker / 虚拟机用户：** 网关默认监听 `127.0.0.1`。设置 `PICOCLAW_GATEWAY_HOST=0.0.0.0` 或使用 `-public` 参数，以便从宿主机访问。
-
-```bash
-# 查看日志
-docker compose -f docker/docker-compose.yml logs -f
-
-# 停止
-docker compose -f docker/docker-compose.yml --profile launcher down
-
-# 更新
-docker compose -f docker/docker-compose.yml pull
-docker compose -f docker/docker-compose.yml --profile launcher up -d
-```
-
-</details>
-
-<details>
-<summary><b>macOS：首次启动安全警告</b></summary>
-
-macOS 可能会在首次启动时拦截 `picoclaw-launcher`，因为它从互联网下载，且未经 Mac App Store 公证。
-
-1. 双击 `picoclaw-launcher`。macOS 会显示安全警告：*"picoclaw-launcher" 无法打开——Apple 无法验证 "picoclaw-launcher" 不含可能损害 Mac 或危及隐私的恶意软件。*
-2. 打开**系统设置 → 隐私与安全性**，向下滚动到**安全性**部分，点击**仍要打开**，然后在对话框中确认**仍要打开**。
-
-完成这一次性操作后，后续启动 `picoclaw-launcher` 将正常打开。
-
-</details>
+使用 Compose 的 `gateway` 或 `agent` profile 运行核心。 [Docker 指南](../guides/docker.zh.md)
 
 ## Providers
 
@@ -357,7 +271,7 @@ PicoClaw 通过 `model_list` 配置支持 30+ LLM Provider。使用 `protocol/mo
 | **Pico** | 简单（启用即可） | 原生协议 | 内置 |
 | **Pico Client** | 简单（WebSocket URL） | WebSocket | 内置 |
 
-> 所有基于 Webhook 的渠道共用同一个 Gateway HTTP 服务器（`gateway.host`:`gateway.port`，默认 `127.0.0.1:18790`）。飞书使用 WebSocket/SDK 模式，不使用共享 HTTP 服务器。
+> 核心通过本机 IPC 提供渠道 Webhook 处理程序。可通过 WebGUI 后端接收其支持的 HTTP 回调。飞书使用 SDK 的 WebSocket 连接。
 
 > 日志详细程度由 `gateway.log_level` 控制（默认：`warn`）。支持的值：`debug`、`info`、`warn`、`error`、`fatal`。也可通过 `PICOCLAW_LOG_LEVEL` 设置。详情请参阅[配置](https://afjcjsbx.github.io/picoclaw/guides/configuration.html#gateway-log-level)。
 
@@ -523,7 +437,7 @@ PicoClaw 通过 `cron` 工具支持定时提醒和重复任务：
 
 | 主题 | 说明 |
 |-------|-------------|
-| [Docker 与快速开始](https://afjcjsbx.github.io/picoclaw/guides/docker.html) | Docker Compose 配置、launcher/agent 模式 |
+| [Docker 与快速开始](https://afjcjsbx.github.io/picoclaw/guides/docker.html) | Docker Compose 配置、gateway/agent 模式 |
 | [聊天应用](https://afjcjsbx.github.io/picoclaw/guides/chat-apps.html) | 全部 19+ 渠道配置指南 |
 | [配置](https://afjcjsbx.github.io/picoclaw/guides/configuration.html) | 环境变量、工作区布局、安全沙箱 |
 | [插件安装](https://afjcjsbx.github.io/picoclaw/guides/plugins.html) | 安装并激活 Agent Plugin 包 |

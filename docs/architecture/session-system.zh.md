@@ -1,6 +1,6 @@
 ---
 lang: zh
-description: "PicoClaw 运行时的 Session 系统如何完成以下事情：Pkg/session、pkg/memory 和 pkg/agent 中的核心运行时链路。 它不讨论 web/backend/middleware 中 launcher 登录 Cookie 或 dashboard 鉴权 session。"
+description: "PicoClaw 运行时的 Session 系统如何完成以下事情：Pkg/session、pkg/memory 和 pkg/agent 中的核心运行时链路。 它不讨论 WebGUI 的登录 Cookie 或面板鉴权会话。"
 ---
 # Session 系统
 
@@ -13,7 +13,7 @@ description: "PicoClaw 运行时的 Session 系统如何完成以下事情：Pkg
 - 在运行时使用不透明 canonical key 的同时，继续兼容旧的 `agent:...` session key
 
 本文覆盖 `pkg/session`、`pkg/memory` 和 `pkg/agent` 中的核心运行时链路。
-它不讨论 `web/backend/middleware` 中 launcher 登录 Cookie 或 dashboard 鉴权 session。
+它不讨论 WebGUI 的登录 Cookie 或面板鉴权会话。
 
 ## 职责
 
@@ -241,7 +241,7 @@ agent loop 只依赖 `SessionStore` 接口，因此不需要写任何存储后�
 
 Session 系统不只被 agent loop 使用：
 
-- `web/backend/api/session.go` 会读取 JSONL metadata 和旧 JSON session，并把历史暴露给 launcher UI。
+- 独立的 WebGUI 后端会读取 JSONL 元数据和旧格式的 JSON 会话，以展示会话历史。
 - `pkg/agent/steering.go` 可以在 steering 场景下恢复 scope metadata。
 - 因为 alias 解析发生在 agent loop 之下，测试和工具仍然可以继续使用 legacy alias。
 

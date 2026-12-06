@@ -79,7 +79,7 @@ channel_list:
 picoclaw gateway
 ```
 
-The pico server binds on the shared gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`) under the path `/ws`.
+The Pico server exposes `/pico/ws` over the gateway’s private local IPC transport. Use a Pico-compatible proxy to reach it from another host. [Gateway IPC API](../../reference/gateway-api.md)
 
 ---
 
@@ -96,7 +96,7 @@ The pico server binds on the shared gateway HTTP server (`gateway.host`:`gateway
       "enabled": true,
       "type": "pico_client",
       "settings": {
-        "url": "wss://remote-host:18790/ws",
+        "url": "wss://remote-host/pico/ws",
         "token": "NOT_HERE",
         "session_id": "",
         "ping_interval": 30,
@@ -120,7 +120,7 @@ channel_list:
 
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
-| `url` | Yes | — | WebSocket URL of the remote pico server, e.g. `wss://host:18790/ws` |
+| `url` | Yes | — | WebSocket URL of the remote pico server, e.g. `wss://host/pico/ws` |
 | `token` | No | — | Bearer token to authenticate with the remote server. Stored in `.security.yml` |
 | `session_id` | No | — | Optional session identifier to resume an existing conversation on the remote server |
 | `ping_interval` | No | `30` | Seconds between WebSocket ping frames |

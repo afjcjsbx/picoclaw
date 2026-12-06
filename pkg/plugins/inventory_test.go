@@ -7,18 +7,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 func writePackageAt(t *testing.T, dir string, manifest []byte) string {
 	t.Helper()
 	writeTestFile(t, dir, "plugin.json", manifest)
-	root, err := canonicalRoot(dir)
+	root, err := packageinfo.CanonicalRoot(dir)
 	require.NoError(t, err)
 	return root
 }
 
 func TestInventoryCombinesEntriesPackagesAndStatuses(t *testing.T) {
-	base, err := canonicalRoot(t.TempDir())
+	base, err := packageinfo.CanonicalRoot(t.TempDir())
 	require.NoError(t, err)
 	pluginsDir := filepath.Join(base, "plugins")
 	alphaRoot := writePackageAt(t, filepath.Join(pluginsDir, "alpha"), manifestJSON(map[string]any{"name": "alpha"}))
@@ -58,7 +59,7 @@ func TestInventoryCombinesEntriesPackagesAndStatuses(t *testing.T) {
 }
 
 func TestInventoryStatesWithoutRuntimeStatuses(t *testing.T) {
-	base, err := canonicalRoot(t.TempDir())
+	base, err := packageinfo.CanonicalRoot(t.TempDir())
 	require.NoError(t, err)
 	pluginsDir := filepath.Join(base, "plugins")
 	alphaRoot := writePackageAt(t, filepath.Join(pluginsDir, "alpha"), manifestJSON(map[string]any{"name": "alpha"}))

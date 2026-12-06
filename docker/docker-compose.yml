@@ -38,26 +38,3 @@ services:
     #  - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/root/.picoclaw
-
-  # ─────────────────────────────────────────────
-  # PicoClaw Launcher (Web Console + Gateway)
-  #   docker compose -f docker/docker-compose.yml --profile launcher up
-  # ─────────────────────────────────────────────
-  picoclaw-launcher:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.launcher
-    image: docker.io/sipeed/picoclaw:launcher
-    container_name: picoclaw-launcher
-    restart: unless-stopped
-    profiles:
-      - launcher
-    environment:
-      - PICOCLAW_GATEWAY_HOST=0.0.0.0
-      # Dashboard auth uses a bcrypt password set at /launcher-setup on first run.
-      # PICOCLAW_LAUNCHER_HOST overrides the launcher bind address if needed.
-    ports:
-      - "18800:18800"
-      - "18790:18790"
-    volumes:
-      - ./data:/root/.picoclaw

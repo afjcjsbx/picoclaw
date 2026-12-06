@@ -1,10 +1,11 @@
+//go:build windows || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
+
 package agent
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/channels"
 	a2achannel "github.com/sipeed/picoclaw/pkg/channels/a2a"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/gatewayipc"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
@@ -57,11 +59,13 @@ func (p *a2aProvider) Chat(
 
 func (p *a2aProvider) GetDefaultModel() string { return "mock" }
 
-func a2aRPC(t *testing.T, url, method string, params any) map[string]any {
+func a2aRPC(t *testing.T, client *http.Client, method string, params any) map[string]any {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-	req, _ := http.NewRequest(http.MethodPost, url+"/a2a", strings.NewReader(string(body)))
-	resp, err := http.DefaultClient.Do(req)
+	req, _ := http.NewRequest(http.MethodPost, gatewayipc.BaseURL+proto.RPCPath, strings.NewReader(string(body)))
+	req.Header.Set(channels.SharedChannelHeader, "a2a")
+	req.Header.Set(channels.SharedRemoteIPHeader, "127.0.0.1")
+	resp, err := client.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	var out map[string]any
@@ -105,15 +109,19 @@ func TestA2AChannelThroughRealAgentLoop(t *testing.T) {
 	prov := &a2aProvider{canceled: make(chan struct{}), reached: make(chan struct{})}
 	al := NewAgentLoop(cfg, msgBus, prov)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	home := t.TempDir()
+	listener, err := gatewayipc.Listen(home)
 	require.NoError(t, err)
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
-	ch, err := a2achannel.New(&config.Channel{}, &config.A2ASettings{Port: port}, msgBus)
+	t.Cleanup(func() { _ = listener.Close() })
+	transport := gatewayipc.Transport(home)
+	t.Cleanup(transport.CloseIdleConnections)
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	ch, err := a2achannel.New(&config.Channel{}, &config.A2ASettings{}, msgBus)
 	require.NoError(t, err)
 	cm, err := channels.NewManager(&config.Config{}, msgBus, nil)
 	require.NoError(t, err)
 	cm.RegisterChannel("a2a", ch)
+	cm.SetupIPCServer(listener, nil)
 	al.SetChannelManager(cm)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -121,23 +129,22 @@ func TestA2AChannelThroughRealAgentLoop(t *testing.T) {
 	require.NoError(t, cm.StartAll(ctx))
 	defer func() { _ = cm.StopAll(context.Background()) }()
 	go func() { _ = al.Run(ctx) }()
-	url := fmt.Sprintf("http://127.0.0.1:%d", port)
 
 	// Reply is routed back to the right task.
-	state, text := a2aResult(t, a2aRPC(t, url, "SendMessage", a2aMsg("m1", "ctx-a", "hello")))
+	state, text := a2aResult(t, a2aRPC(t, client, "SendMessage", a2aMsg("m1", "ctx-a", "hello")))
 	assert.Equal(t, proto.StateCompleted, state)
 	assert.Contains(t, text, "call=1")
 	first := text
 
 	// Same context keeps its history; a different context starts clean.
-	_, again := a2aResult(t, a2aRPC(t, url, "SendMessage", a2aMsg("m2", "ctx-a", "hello again")))
-	_, other := a2aResult(t, a2aRPC(t, url, "SendMessage", a2aMsg("m3", "ctx-b", "hello")))
+	_, again := a2aResult(t, a2aRPC(t, client, "SendMessage", a2aMsg("m2", "ctx-a", "hello again")))
+	_, other := a2aResult(t, a2aRPC(t, client, "SendMessage", a2aMsg("m3", "ctx-b", "hello")))
 	msgs := func(s string) string { return s[strings.Index(s, "msgs="):] }
 	assert.NotEqual(t, msgs(first), msgs(again), "context a must accumulate history: %q vs %q", first, again)
 	assert.Equal(t, msgs(first), msgs(other), "context b must not see context a's history: %q vs %q", first, other)
 
 	// CancelTask interrupts the model call, not just the bookkeeping.
-	out := a2aRPC(t, url, "SendMessage", map[string]any{
+	out := a2aRPC(t, client, "SendMessage", map[string]any{
 		"message":       a2aMsg("m4", "ctx-c", "block")["message"],
 		"configuration": map[string]any{"returnImmediately": true},
 	})
@@ -153,7 +160,7 @@ func TestA2AChannelThroughRealAgentLoop(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("turn never reached the provider")
 	}
-	st, _ = a2aResult(t, a2aRPC(t, url, "CancelTask", map[string]any{"id": id}))
+	st, _ = a2aResult(t, a2aRPC(t, client, "CancelTask", map[string]any{"id": id}))
 	assert.Equal(t, proto.StateCanceled, st)
 	select {
 	case <-prov.canceled:

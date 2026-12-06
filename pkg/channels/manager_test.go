@@ -502,9 +502,16 @@ func TestSendWithRetryPublishesOutboundRuntimeEvents(t *testing.T) {
 func TestSendWithRetry_TemporaryThenSuccess(t *testing.T) {
 	m := newTestManager()
 	var callCount int
+	var deliveryID string
 	ch := &mockChannel{
-		sendFn: func(_ context.Context, _ bus.OutboundMessage) error {
+		sendFn: func(_ context.Context, msg bus.OutboundMessage) error {
 			callCount++
+			if callCount == 1 {
+				deliveryID = msg.DeliveryID
+			}
+			if deliveryID == "" || msg.DeliveryID != deliveryID {
+				t.Error("delivery ID must stay the same across attempts")
+			}
 			if callCount <= 2 {
 				return fmt.Errorf("network error: %w", ErrTemporary)
 			}
@@ -523,6 +530,16 @@ func TestSendWithRetry_TemporaryThenSuccess(t *testing.T) {
 
 	if callCount != 3 {
 		t.Fatalf("expected 3 Send calls (2 failures + 1 success), got %d", callCount)
+	}
+}
+
+func TestOutboundChunkSeparatesIdenticalParts(t *testing.T) {
+	msg := bus.OutboundMessage{Content: "duplicated", DeliveryID: "caller"}
+	first := outboundChunk(msg, "duplicate", 0, 2)
+	second := outboundChunk(msg, "duplicate", 1, 2)
+	retry := outboundChunk(msg, "duplicate", 0, 2)
+	if first.DeliveryID == second.DeliveryID || first.DeliveryID != retry.DeliveryID {
+		t.Fatal("split delivery IDs must be distinct across parts and stable across retries")
 	}
 }
 
