@@ -47,6 +47,11 @@ const (
 	lineContinuationPageSize = toolshared.DefaultReadPageBytes
 )
 
+// errBinaryReadFile is attached to the line-mode result when the file looks
+// binary. Auto mode uses it to switch to raw bytes instead of making a second
+// open/read pass just to classify the file.
+var errBinaryReadFile = errors.New("file appears to be binary")
+
 func ValidatePathWithAllowPaths(
 	path, workspace string,
 	restrict bool,
@@ -356,28 +361,67 @@ type ReadFileAutoTool struct {
 	workspace string
 }
 
+func firstReadPatterns(allowPaths [][]*regexp.Regexp) []*regexp.Regexp {
+	if len(allowPaths) == 0 {
+		return nil
+	}
+	return allowPaths[0]
+}
+
+func normalizeReadFileMaxSize(maxReadFileSize int) int64 {
+	if maxReadFileSize <= 0 {
+		return MaxReadFileSize
+	}
+	return int64(maxReadFileSize)
+}
+
+func normalizeReadFileLineLimits(maxLines, maxLineLength int) (int, int) {
+	if maxLines <= 0 {
+		maxLines = DefaultReadFileMaxLines
+	}
+	if maxLineLength <= 0 {
+		maxLineLength = DefaultReadFileMaxLineLength
+	}
+	return maxLines, maxLineLength
+}
+
+// newReadFileTool and newReadFileLinesTool build the two paging engines without
+// opening their own filesystem or dedup state, so auto mode can share both.
+func newReadFileTool(workspace string, fs fileSystem, maxSize int64, dedup *readDedup) *ReadFileTool {
+	return &ReadFileTool{fs: fs, workspace: workspace, maxSize: maxSize, dedup: dedup}
+}
+
+func newReadFileLinesTool(
+	workspace string,
+	fs fileSystem,
+	maxSize int64,
+	maxLines int,
+	maxLineLength int,
+	dedup *readDedup,
+) *ReadFileLinesTool {
+	maxLines, maxLineLength = normalizeReadFileLineLimits(maxLines, maxLineLength)
+	return &ReadFileLinesTool{
+		fs:            fs,
+		workspace:     workspace,
+		maxSize:       maxSize,
+		maxLines:      maxLines,
+		maxLineLength: maxLineLength,
+		dedup:         dedup,
+	}
+}
+
 func NewReadFileTool(
 	workspace string,
 	restrict bool,
 	maxReadFileSize int,
 	allowPaths ...[]*regexp.Regexp,
 ) *ReadFileTool {
-	var patterns []*regexp.Regexp
-	if len(allowPaths) > 0 {
-		patterns = allowPaths[0]
-	}
-
-	maxSize := int64(maxReadFileSize)
-	if maxSize <= 0 {
-		maxSize = MaxReadFileSize
-	}
-
-	return &ReadFileTool{
-		fs:        buildFs(workspace, restrict, patterns),
-		workspace: workspace,
-		maxSize:   maxSize,
-		dedup:     newReadDedup(),
-	}
+	return newReadFileTool(
+		workspace,
+		buildFs(workspace, restrict, firstReadPatterns(allowPaths)),
+		normalizeReadFileMaxSize(maxReadFileSize),
+		newReadDedup(),
+	)
 }
 
 func NewReadFileLinesTool(
@@ -388,29 +432,28 @@ func NewReadFileLinesTool(
 	maxLineLength int,
 	allowPaths ...[]*regexp.Regexp,
 ) *ReadFileLinesTool {
-	var patterns []*regexp.Regexp
-	if len(allowPaths) > 0 {
-		patterns = allowPaths[0]
-	}
+	return newReadFileLinesTool(
+		workspace,
+		buildFs(workspace, restrict, firstReadPatterns(allowPaths)),
+		normalizeReadFileMaxSize(maxReadFileSize),
+		maxLines,
+		maxLineLength,
+		newReadDedup(),
+	)
+}
 
-	maxSize := int64(maxReadFileSize)
-	if maxSize <= 0 {
-		maxSize = MaxReadFileSize
-	}
-	if maxLines <= 0 {
-		maxLines = DefaultReadFileMaxLines
-	}
-	if maxLineLength <= 0 {
-		maxLineLength = DefaultReadFileMaxLineLength
-	}
-
-	return &ReadFileLinesTool{
-		fs:            buildFs(workspace, restrict, patterns),
-		workspace:     workspace,
-		maxSize:       maxSize,
-		maxLines:      maxLines,
-		maxLineLength: maxLineLength,
-		dedup:         newReadDedup(),
+func newReadFileAutoTool(
+	workspace string,
+	fs fileSystem,
+	maxSize int64,
+	maxLines int,
+	maxLineLength int,
+	dedup *readDedup,
+) *ReadFileAutoTool {
+	return &ReadFileAutoTool{
+		bytes:     newReadFileTool(workspace, fs, maxSize, dedup),
+		lines:     newReadFileLinesTool(workspace, fs, maxSize, maxLines, maxLineLength, dedup),
+		workspace: workspace,
 	}
 }
 
@@ -422,11 +465,9 @@ func NewReadFileAutoTool(
 	maxLineLength int,
 	allowPaths ...[]*regexp.Regexp,
 ) *ReadFileAutoTool {
-	return &ReadFileAutoTool{
-		bytes:     NewReadFileTool(workspace, restrict, maxReadFileSize, allowPaths...),
-		lines:     NewReadFileLinesTool(workspace, restrict, maxReadFileSize, maxLines, maxLineLength, allowPaths...),
-		workspace: workspace,
-	}
+	fs := buildFs(workspace, restrict, firstReadPatterns(allowPaths))
+	maxSize := normalizeReadFileMaxSize(maxReadFileSize)
+	return newReadFileAutoTool(workspace, fs, maxSize, maxLines, maxLineLength, newReadDedup())
 }
 
 // SetMaxInlineResultChars sets the inline budget that caps one read page when
@@ -463,8 +504,9 @@ func (t *ReadFileTool) ForgetReads(sessionKey string) { t.dedup.forget(sessionKe
 func (t *ReadFileLinesTool) ForgetReads(sessionKey string) { t.dedup.forget(sessionKey) }
 
 func (t *ReadFileAutoTool) ForgetReads(sessionKey string) {
+	// Auto mode shares one dedup between both engines; scanning it twice would
+	// only repeat the same map walk.
 	t.bytes.ForgetReads(sessionKey)
-	t.lines.ForgetReads(sessionKey)
 }
 
 // readPageBudget is the page size for one call: the agent's per-turn inline
@@ -634,44 +676,15 @@ func (t *ReadFileTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		return readDedupResult(status, hits, path)
 	}
 
-	// sniff the first 512 bytes to detect binary content before loading
-	// it into the LLM context. Seeking back to 0 afterwards restores state.
-	sniff := make([]byte, 512)
-	sniffN, _ := file.Read(sniff)
-
-	// Reset read position to beginning before applying the caller's offset.
-	if seeker, ok := file.(io.Seeker); ok {
-		_, err = seeker.Seek(0, io.SeekStart)
-		if err != nil {
-			return ErrorResult(fmt.Sprintf("failed to reset file position after sniff: %v", err))
-		}
-	} else {
-		// Non-seekable: we consumed sniffN bytes above; account for them when
-		// discarding to reach the requested offset below.
-		// If offset < sniffN the data we already read covers it, which we
-		// cannot replay on a non-seekable stream — return a clear error.
-		if offset < int64(sniffN) && offset > 0 {
-			return ErrorResult(
-				"non-seekable file: cannot seek to an offset within the first 512 bytes after binary detection",
-			)
-		}
-	}
-
-	// Seek to the requested offset.
-	if seeker, ok := file.(io.Seeker); ok {
-		_, err = seeker.Seek(offset, io.SeekStart)
-		if err != nil {
-			return ErrorResult(fmt.Sprintf("failed to seek to offset %d: %v", offset, err))
-		}
-	} else if offset > 0 {
-		// Fallback for non-seekable streams: discard leading bytes.
-		// sniffN bytes were already consumed above, so subtract them.
-		remaining := offset - int64(sniffN)
-		if remaining > 0 {
-			_, err = io.CopyN(io.Discard, file, remaining)
-			if err != nil {
-				return ErrorResult(fmt.Sprintf("failed to advance to offset %d: %v", offset, err))
+	// Apply the caller's byte offset. Byte mode never inspects content, so a
+	// binary sniff would only add a read and a seek to every call.
+	if offset > 0 {
+		if seeker, ok := file.(io.Seeker); ok {
+			if _, err = seeker.Seek(offset, io.SeekStart); err != nil {
+				return ErrorResult(fmt.Sprintf("failed to seek to offset %d: %v", offset, err))
 			}
+		} else if _, err = io.CopyN(io.Discard, file, offset); err != nil {
+			return ErrorResult(fmt.Sprintf("failed to advance to offset %d: %v", offset, err))
 		}
 	}
 
@@ -813,7 +826,9 @@ func (t *ReadFileLinesTool) readPage(ctx context.Context, args map[string]any) *
 	}
 	sample = sample[:sampleN]
 	if isBinaryReadFileData(sample) {
-		return ErrorResult("file appears to be binary; switch read_file mode to 'bytes' for byte-based inspection")
+		return ErrorResult(
+			"file appears to be binary; switch read_file mode to 'bytes' for byte-based inspection",
+		).WithError(errBinaryReadFile)
 	}
 
 	reader := bufio.NewReaderSize(io.MultiReader(bytes.NewReader(sample), file), 32*1024)
@@ -1019,8 +1034,7 @@ func (t *ReadFileLinesTool) readPage(ctx context.Context, args map[string]any) *
 }
 
 func (t *ReadFileAutoTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	path, ok := args["path"].(string)
-	if !ok {
+	if _, ok := args["path"].(string); !ok {
 		return ErrorResult("path is required")
 	}
 
@@ -1039,36 +1053,17 @@ func (t *ReadFileAutoTool) Execute(ctx context.Context, args map[string]any) *To
 		return t.bytes.Execute(ctx, args)
 	}
 
-	binary, errResult := t.isBinary(path)
-	if errResult != nil {
-		return errResult
-	}
-	if !binary {
-		return t.lines.Execute(ctx, args)
+	// Run line mode first: it already sniffs the first bytes, so a text file
+	// is opened once instead of once for classification and once to read.
+	res := t.lines.readPage(ctx, args)
+	if res == nil || !errors.Is(res.Err, errBinaryReadFile) {
+		return markSelfPaged(res)
 	}
 	if lineArgs {
-		return ErrorResult("file appears to be binary; use offset/length to read raw bytes")
+		return ErrorResult("file appears to be binary; use offset/length to read raw bytes").
+			WithError(errBinaryReadFile)
 	}
 	return t.bytes.Execute(ctx, args)
-}
-
-func (t *ReadFileAutoTool) isBinary(path string) (bool, *ToolResult) {
-	file, err := t.bytes.fs.Open(path)
-	if err != nil {
-		return false, ErrorResult(err.Error())
-	}
-	defer file.Close()
-
-	if info, statErr := file.Stat(); statErr == nil && info.IsDir() {
-		return false, ErrorResult(fmt.Sprintf("failed to open file: path is a directory: %s", path))
-	}
-
-	sample := make([]byte, 512)
-	n, readErr := file.Read(sample)
-	if readErr != nil && readErr != io.EOF {
-		return false, ErrorResult(fmt.Sprintf("failed to read file: %v", readErr))
-	}
-	return isBinaryReadFileData(sample[:n]), nil
 }
 
 // markSelfPaged flags a successful read page as bounded by the tool itself.
