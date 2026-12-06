@@ -1,3 +1,6 @@
+// Package whatsapp implements the legacy external WebSocket bridge.
+//
+// Deprecated: use pkg/channels/whatsapp_cloud for the official Meta Cloud API.
 package whatsapp
 
 import (
@@ -57,6 +60,10 @@ func NewWhatsAppChannel(
 }
 
 func (c *WhatsAppChannel) Start(ctx context.Context) error {
+	logger.WarnC(
+		"whatsapp",
+		"DEPRECATED: the WhatsApp bridge is unofficial; migrate to type \"whatsapp_cloud\" (official Meta Cloud API)",
+	)
 	logger.InfoCF("whatsapp", "Starting WhatsApp channel", map[string]any{
 		"bridge_url": c.url,
 	})

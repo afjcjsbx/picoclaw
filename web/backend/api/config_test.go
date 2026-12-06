@@ -1320,6 +1320,39 @@ func TestValidateConfig_A2AListenerSecurity(t *testing.T) {
 	}
 }
 
+func TestValidateConfig_WhatsAppCloudCredentials(t *testing.T) {
+	cfg := config.DefaultConfig()
+	bc := cfg.Channels[config.ChannelWhatsAppCloud]
+	if bc == nil {
+		t.Fatal("missing default whatsapp_cloud channel")
+	}
+	bc.Enabled = true
+	decoded, err := bc.GetDecoded()
+	if err != nil {
+		t.Fatalf("GetDecoded() error = %v", err)
+	}
+	settings := decoded.(*config.WhatsAppCloudSettings)
+
+	errs := validateConfig(cfg)
+	joined := strings.Join(errs, "; ")
+	for _, field := range []string{"phone_number_id", "access_token", "app_secret", "verify_token"} {
+		if !strings.Contains(joined, field) {
+			t.Fatalf("expected %s validation error, got %#v", field, errs)
+		}
+	}
+
+	settings.PhoneNumberID = "123456789012345"
+	settings.AccessToken = *config.NewSecureString("EAA-token")
+	settings.AppSecret = *config.NewSecureString("app-secret")
+	settings.VerifyToken = *config.NewSecureString("verify-secret")
+	errs = validateConfig(cfg)
+	for _, e := range errs {
+		if strings.Contains(e, "whatsapp_cloud") {
+			t.Fatalf("expected no whatsapp_cloud validation errors with full credentials, got %#v", errs)
+		}
+	}
+}
+
 func TestHandlePatchConfig_A2ATokensPreserveReplaceAndClear(t *testing.T) {
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()

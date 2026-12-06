@@ -214,6 +214,13 @@ function isConfigured(
       return hasValue("bot_id")
     case "whatsapp":
       return hasValue("bridge_url")
+    case "whatsapp_cloud":
+      return (
+        hasValue("phone_number_id") &&
+        hasValue("access_token") &&
+        hasValue("app_secret") &&
+        hasValue("verify_token")
+      )
     case "whatsapp_native":
       return asBool(config.use_native)
     case "pico":
@@ -259,6 +266,13 @@ function getRequiredFieldKeys(channelName: string): string[] {
       return []
     case "whatsapp":
       return ["bridge_url"]
+    case "whatsapp_cloud":
+      return [
+        "phone_number_id",
+        "access_token",
+        "app_secret",
+        "verify_token",
+      ]
     case "pico":
       return ["token"]
     case "maixcam":
@@ -299,6 +313,7 @@ const CHANNELS_WITHOUT_DOCS = new Set([
   "matrix",
   "irc",
   "whatsapp",
+  "whatsapp_cloud",
   "whatsapp_native",
   "mqtt",
 ])

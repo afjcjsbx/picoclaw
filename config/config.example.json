@@ -238,6 +238,17 @@
         "session_store_path": ""
       }
     },
+    "whatsapp_cloud": {
+      "enabled": false,
+      "type": "whatsapp_cloud",
+      "allow_from": [],
+      "reasoning_channel_id": "",
+      "settings": {
+        "phone_number_id": "",
+        "webhook_path": "/webhook/whatsapp_cloud",
+        "api_version": "v20.0"
+      }
+    },
     "feishu": {
       "enabled": false,
       "type": "feishu",

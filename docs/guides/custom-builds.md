@@ -77,8 +77,9 @@ Available channel tags:
 | `channel_vk` | VK |
 | `channel_wecom` | WeCom |
 | `channel_weixin` | Weixin |
-| `channel_whatsapp` | WhatsApp Bridge |
-| `channel_whatsapp_native` | WhatsApp Native |
+| `channel_whatsapp` | WhatsApp Bridge (deprecated) |
+| `channel_whatsapp_cloud` | WhatsApp Business Cloud API (official) |
+| `channel_whatsapp_native` | WhatsApp Native, whatsmeow (deprecated) |
 
 If `custom_channels` is set without any `channel_<name>` tags, no built-in
 channel drivers are registered. The channel configuration schema remains in
@@ -91,9 +92,13 @@ Matrix is not compiled on `mipsle`, NetBSD, Android, or FreeBSD/ARM because of
 upstream SQLite and crypto dependency limitations. Selecting `channel_matrix`
 does not make it available on those targets.
 
-In a `custom_channels` build, the native WhatsApp implementation requires
-**both** `channel_whatsapp_native` and `whatsapp_native`. The first includes
-its channel registration; the second selects the real `whatsmeow`
+The official WhatsApp Business Cloud API channel (`channel_whatsapp_cloud`)
+uses only the Go standard library, so it adds no dependency or separate build
+tag beyond its channel tag. It is included in the default full-channel build.
+
+In a `custom_channels` build, the deprecated native WhatsApp implementation
+requires **both** `channel_whatsapp_native` and `whatsapp_native`. The first
+includes its channel registration; the second selects the real `whatsmeow`
 implementation instead of the lightweight stub. In the standard full-channel
 build, registration is already included, so only `whatsapp_native` is needed
 to select the real implementation. For example:

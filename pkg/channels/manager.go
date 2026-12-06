@@ -1140,6 +1140,11 @@ func (m *Manager) getChannelConfigAndEnabled(channelName string) (*config.Channe
 			return bc, settings.BridgeURL != ""
 		}
 		return bc, channelType == config.ChannelWhatsAppNative && settings.UseNative
+	case *config.WhatsAppCloudSettings:
+		return bc, settings.PhoneNumberID != "" &&
+			settings.AccessToken.String() != "" &&
+			settings.AppSecret.String() != "" &&
+			settings.VerifyToken.String() != ""
 	case *config.MatrixSettings:
 		return bc, settings.Homeserver != "" && settings.UserID != "" && settings.AccessToken.String() != ""
 	case *config.WeComSettings:

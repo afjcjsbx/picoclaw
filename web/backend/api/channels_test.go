@@ -112,6 +112,9 @@ func TestHandleListChannelCatalog_IncludesA2A(t *testing.T) {
 	if _, ok := findChannelCatalogItem("a2a"); !ok {
 		t.Fatal("channel catalog is missing a2a")
 	}
+	if _, ok := findChannelCatalogItem("whatsapp_cloud"); !ok {
+		t.Fatal("channel catalog is missing whatsapp_cloud")
+	}
 	found := false
 	for _, channel := range resp.Channels {
 		if channel.Name == "a2a" && channel.ConfigKey == "a2a" {

@@ -339,7 +339,7 @@ PicoClaw 通过 `model_list` 配置支持 30+ LLM Provider。使用 `protocol/mo
 |---------|-------|----------|------|
 | **Telegram** | 简单（bot token） | 长轮询 | [指南](https://afjcjsbx.github.io/picoclaw/channels/telegram/) |
 | **Discord** | 简单（bot token + intents） | WebSocket | [指南](https://afjcjsbx.github.io/picoclaw/channels/discord/) |
-| **WhatsApp** | 简单（扫码或 bridge URL） | 原生 / Bridge | [指南](https://afjcjsbx.github.io/picoclaw/guides/chat-apps.html#whatsapp) |
+| **WhatsApp** | 中等（Meta 应用 + HTTPS Webhook） | 官方 Business Cloud API | [指南](https://afjcjsbx.github.io/picoclaw/guides/chat-apps.html#whatsapp) |
 | **微信** | 简单（原生扫码） | iLink API | [指南](https://afjcjsbx.github.io/picoclaw/guides/chat-apps.html#weixin) |
 | **QQ** | 简单（AppID + AppSecret） | WebSocket | [指南](https://afjcjsbx.github.io/picoclaw/channels/qq/) |
 | **Slack** | 简单（bot + app token） | Socket Mode | [指南](https://afjcjsbx.github.io/picoclaw/channels/slack/) |
