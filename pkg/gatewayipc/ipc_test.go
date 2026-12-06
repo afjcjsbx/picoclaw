@@ -185,7 +185,10 @@ func TestReverseProxyWebSocketUpgrade(t *testing.T) {
 
 	dialer := &websocket.Dialer{HandshakeTimeout: testTimeout}
 	endpoint := "ws" + strings.TrimPrefix(frontend.URL, "http")
-	conn, _, err := dialer.Dial(endpoint, nil)
+	conn, wsResp, err := dialer.Dial(endpoint, nil)
+	if wsResp != nil {
+		_ = wsResp.Body.Close()
+	}
 	if err != nil {
 		t.Fatalf("websocket through reverse proxy: %v", err)
 	}

@@ -1283,7 +1283,11 @@ func (m *Manager) registerChannelHTTPHandler(name string, ch Channel) {
 	if m.ipcOnly {
 		for path, handler := range ipcRoutes(ch) {
 			if !m.mux.handleChannel(path, name, handler) {
-				logger.WarnCF("channels", "IPC channel path is already registered", map[string]any{"channel": name, "path": path})
+				logger.WarnCF(
+					"channels",
+					"IPC channel path is already registered",
+					map[string]any{"channel": name, "path": path},
+				)
 			}
 		}
 		return
@@ -1446,7 +1450,10 @@ func (m *Manager) StartAll(ctx context.Context) error {
 					logger.InfoCF("channels", "Shared HTTP server listening", map[string]any{
 						"addr": ln.Addr().String(),
 					})
-					if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+					if err := server.Serve(
+						ln,
+					); err != nil && !errors.Is(err, http.ErrServerClosed) &&
+						!errors.Is(err, net.ErrClosed) {
 						logger.ErrorCF("channels", "Shared HTTP server error", map[string]any{
 							"addr":  ln.Addr().String(),
 							"error": err.Error(),

@@ -69,8 +69,8 @@ func TestUnixPreservesOtherFilesAtEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("keep this"), 0o600); err != nil {
-		t.Fatal(err)
+	if writeErr := os.WriteFile(path, []byte("keep this"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	t.Cleanup(func() { os.Remove(path) })
 
@@ -98,8 +98,8 @@ func TestUnixLongHomeAndSymlink(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Remove(path + ".lock") })
 	link := filepath.Join(t.TempDir(), "alias")
-	if err := os.Symlink(home, link); err != nil {
-		t.Fatal(err)
+	if linkErr := os.Symlink(home, link); linkErr != nil {
+		t.Fatal(linkErr)
 	}
 	want, err := Listen(home)
 	if err != nil {
