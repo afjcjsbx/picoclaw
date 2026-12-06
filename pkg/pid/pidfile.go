@@ -78,10 +78,14 @@ func writePidFile(homePath string, next PidFileData) (*PidFileData, error) {
 	pidPath := pidFilePath(homePath)
 
 	// Check for existing PID file → singleton enforcement.
-	if data, err := readPidFileUnlocked(pidPath); err == nil {
+	if data, readErr := readPidFileUnlocked(pidPath); readErr == nil {
 		if (data.Transport == TransportIPC || next.Transport == TransportIPC) && isProcessRunning(data.PID) &&
 			(data.PID != 1 || isPicoclawProcess(data.PID)) {
-			return nil, fmt.Errorf("gateway PID file belongs to a live process (PID: %d, version: %s)", data.PID, data.Version)
+			return nil, fmt.Errorf(
+				"gateway PID file belongs to a live process (PID: %d, version: %s)",
+				data.PID,
+				data.Version,
+			)
 		}
 		if os.Getpid() != data.PID {
 			logger.Infof("found pid file (PID: %d, version: %s)", data.PID, data.Version)
@@ -102,8 +106,8 @@ func writePidFile(homePath string, next PidFileData) (*PidFileData, error) {
 			}
 			logger.Warnf("not running (PID: %d) so will remove the pid file: %s", data.PID, pidPath)
 		}
-	} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errInvalidPidFile) {
-		return nil, fmt.Errorf("failed to read current gateway PID file: %w", err)
+	} else if !errors.Is(readErr, os.ErrNotExist) && !errors.Is(readErr, errInvalidPidFile) {
+		return nil, fmt.Errorf("failed to read current gateway PID file: %w", readErr)
 	}
 
 	next.PID = os.Getpid()

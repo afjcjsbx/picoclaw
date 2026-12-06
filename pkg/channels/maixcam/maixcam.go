@@ -130,7 +130,10 @@ func (c *MaixCamChannel) upgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_, err = io.WriteString(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+protocol+"\r\n\r\n")
+	_, err = io.WriteString(
+		rw,
+		"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+protocol+"\r\n\r\n",
+	)
 	if err == nil {
 		err = rw.Flush()
 	}

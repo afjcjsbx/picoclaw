@@ -106,7 +106,7 @@ func TestWriteIPCPidFileKeepsLiveTransportAndRequiresMatchingToken(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WriteIPCPidFile(dir); err == nil {
+	if _, writeErr := WriteIPCPidFile(dir); writeErr == nil {
 		t.Fatal("IPC startup overwrote the live TCP record")
 	}
 	if !RemovePidFileIfMatch(dir, tcp.PID, tcp.Token) {
