@@ -553,6 +553,7 @@
       "unknown_command_policy": "ask",
       "approval_timeout_seconds": 300,
       "allow_remote": false,
+      "allow_local_workbench": false,
       "custom_deny_patterns": null,
       "custom_allow_patterns": null
     },

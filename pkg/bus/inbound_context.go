@@ -5,6 +5,11 @@ import (
 	"strings"
 )
 
+// IsLocalWorkbench reports verified local workbench provenance for a Pico turn.
+func (ctx *InboundContext) IsLocalWorkbench() bool {
+	return ctx != nil && ctx.Channel == "pico" && ctx.LocalWorkbench
+}
+
 // NormalizeInboundMessage ensures the inbound context is normalized and keeps
 // convenience mirrors in sync for runtime consumers.
 func NormalizeInboundMessage(msg InboundMessage) InboundMessage {
@@ -33,8 +38,9 @@ func NormalizeInboundMessage(msg InboundMessage) InboundMessage {
 	return msg
 }
 
-func (ctx InboundContext) isZero() bool {
+func (ctx *InboundContext) isZero() bool {
 	return ctx.Channel == "" &&
+		!ctx.LocalWorkbench &&
 		ctx.Account == "" &&
 		ctx.ChatID == "" &&
 		ctx.ChatType == "" &&
