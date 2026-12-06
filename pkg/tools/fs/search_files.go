@@ -411,6 +411,171 @@ type searchFileResult struct {
 	byteLimit bool
 }
 
+// hunkCollector turns the lines of one file into result rows. It owns the
+// context-merge state that used to live in five closures inside
+// scanSearchFile, so the scan loop only reads lines and calls observe.
+type hunkCollector struct {
+	path          string
+	matcher       searchMatcher
+	opts          searchFilesOptions
+	rowsSeen      *int
+	remainingRows int
+
+	rows    []string
+	seen    int // rows generated for this file, committed to rowsSeen on finish
+	matches int
+	done    bool
+
+	hunkOpen bool
+	lastHit  int
+	nextEmit int
+	buf      []searchLine
+	lookback []searchLine
+}
+
+func (c *hunkCollector) emitChunk(lines []searchLine) {
+	c.seen++
+	if *c.rowsSeen+c.seen <= c.opts.offset {
+		return
+	}
+	var block strings.Builder
+	var num [20]byte
+	block.WriteString(c.path)
+	block.WriteString(":\n")
+	for _, line := range lines {
+		if line.hit() {
+			block.WriteString("> ")
+		} else {
+			block.WriteString("  ")
+		}
+		block.Write(strconv.AppendInt(num[:0], int64(line.number), 10))
+		block.WriteString(": ")
+		block.WriteString(renderSearchLine(line, c.matcher))
+		block.WriteByte('\n')
+	}
+	c.rows = append(c.rows, strings.TrimSuffix(block.String(), "\n"))
+	if len(c.rows) >= c.remainingRows {
+		c.done = true
+	}
+}
+
+func (c *hunkCollector) emitMatchLine(line searchLine) {
+	c.seen++
+	if *c.rowsSeen+c.seen <= c.opts.offset {
+		return
+	}
+	var row strings.Builder
+	var num [20]byte
+	row.Grow(len(c.path) + len(line.text) + 16)
+	row.WriteString(c.path)
+	row.WriteByte(':')
+	row.Write(strconv.AppendInt(num[:0], int64(line.number), 10))
+	row.WriteString(": ")
+	row.WriteString(renderSearchLine(line, c.matcher))
+	c.rows = append(c.rows, row.String())
+	if len(c.rows) >= c.remainingRows {
+		c.done = true
+	}
+}
+
+func (c *hunkCollector) pushRing(line searchLine) {
+	c.lookback = append(c.lookback, line)
+	if len(c.lookback) > c.opts.context {
+		c.lookback = c.lookback[len(c.lookback)-c.opts.context:]
+	}
+}
+
+func (c *hunkCollector) flushChunks() {
+	for !c.done && len(c.buf) >= maxSearchHunkLines &&
+		c.nextEmit+maxSearchHunkLines-1 <= c.lastHit+c.opts.context {
+		c.emitChunk(c.buf[:maxSearchHunkLines])
+		c.buf = c.buf[maxSearchHunkLines:]
+		c.nextEmit += maxSearchHunkLines
+	}
+}
+
+func (c *hunkCollector) closeHunk() {
+	confirmed := min(len(c.buf), c.lastHit+c.opts.context-c.nextEmit+1)
+	for confirmed > 0 && !c.done {
+		chunk := min(confirmed, maxSearchHunkLines)
+		c.emitChunk(c.buf[:chunk])
+		c.buf = c.buf[chunk:]
+		c.nextEmit += chunk
+		confirmed -= chunk
+	}
+	// The lines left after the confirmed hunk sit past the merge window: they
+	// can only serve as leading context for a later hunk, so drop the oldest.
+	if len(c.buf) > 1 {
+		c.buf = c.buf[1:]
+	} else {
+		c.buf = c.buf[:0]
+	}
+	c.lookback = append(c.lookback[:0], c.buf...)
+	c.buf = c.buf[:0]
+	c.hunkOpen = false
+}
+
+func (c *hunkCollector) observe(number int, text string) {
+	current := searchLine{number: number, text: text, loc: c.matcher.findIndex(text)}
+	if current.hit() {
+		c.matches++
+	}
+	switch {
+	case c.opts.outputMode == "files_only" || c.opts.outputMode == "count":
+		// Counting only; the row is built after the scan. files_only needs a
+		// single hit, so it stops reading the file there.
+		if current.hit() && c.opts.outputMode == "files_only" {
+			c.done = true
+		}
+	case c.opts.context == 0:
+		if current.hit() {
+			c.emitMatchLine(current)
+		}
+	case current.hit():
+		if c.hunkOpen {
+			c.buf = append(c.buf, current)
+			c.lastHit = number
+		} else {
+			c.buf = append(c.buf[:0], c.lookback...)
+			c.buf = append(c.buf, current)
+			c.lookback = c.lookback[:0]
+			c.hunkOpen = true
+			c.lastHit = number
+			c.nextEmit = c.buf[0].number
+		}
+	case !c.hunkOpen:
+		c.pushRing(current)
+	case number < c.lastHit+2*c.opts.context+1:
+		c.buf = append(c.buf, current)
+	default:
+		c.closeHunk()
+		c.pushRing(current)
+	}
+	if c.opts.context > 0 {
+		c.flushChunks()
+	}
+}
+
+func (c *hunkCollector) finish() {
+	if !c.done && c.hunkOpen && c.opts.context > 0 {
+		confirmed := min(len(c.buf), c.lastHit+c.opts.context-c.nextEmit+1)
+		if confirmed > 0 {
+			c.emitChunk(c.buf[:confirmed])
+		}
+	}
+	if c.opts.outputMode != "content" && c.matches > 0 {
+		c.seen++
+		if *c.rowsSeen+c.seen > c.opts.offset {
+			if c.opts.outputMode == "files_only" {
+				c.rows = append(c.rows, c.path)
+			} else {
+				c.rows = append(c.rows, c.path+": "+strconv.Itoa(c.matches))
+			}
+		}
+	}
+	*c.rowsSeen += c.seen
+}
+
 // scanSearchFile streams one file line by line and formats its matches as
 // result rows, reading at most remainingBytes of content and never holding
 // the whole file in memory. When the file cannot be scanned in full because
@@ -473,102 +638,16 @@ func (t *SearchFilesTool) scanSearchFile(
 		return result, nil
 	}
 
-	var (
-		rows   []string
-		seen   int // rows generated for this file, committed to rowsSeen when the file is scanned in full
-		number int
-		done   bool
-
-		hunkOpen bool
-		lastHit  int
-		nextEmit int
-		buf      []searchLine
-		lookback []searchLine
-	)
-
-	emitChunk := func(lines []searchLine) {
-		seen++
-		if *rowsSeen+seen <= opts.offset {
-			return
-		}
-		var block strings.Builder
-		var num [20]byte
-		block.WriteString(path)
-		block.WriteString(":\n")
-		for _, line := range lines {
-			if line.hit() {
-				block.WriteString("> ")
-			} else {
-				block.WriteString("  ")
-			}
-			block.Write(strconv.AppendInt(num[:0], int64(line.number), 10))
-			block.WriteString(": ")
-			block.WriteString(renderSearchLine(line, matcher))
-			block.WriteByte('\n')
-		}
-		rows = append(rows, strings.TrimSuffix(block.String(), "\n"))
-		if len(rows) >= remainingRows {
-			done = true
-		}
+	collector := &hunkCollector{
+		path:          path,
+		matcher:       matcher,
+		opts:          opts,
+		rowsSeen:      rowsSeen,
+		remainingRows: remainingRows,
 	}
+	number := 0
 
-	emitMatchLine := func(line searchLine) {
-		seen++
-		if *rowsSeen+seen <= opts.offset {
-			return
-		}
-		var row strings.Builder
-		var num [20]byte
-		row.Grow(len(path) + len(line.text) + 16)
-		row.WriteString(path)
-		row.WriteByte(':')
-		row.Write(strconv.AppendInt(num[:0], int64(line.number), 10))
-		row.WriteString(": ")
-		row.WriteString(renderSearchLine(line, matcher))
-		rows = append(rows, row.String())
-		if len(rows) >= remainingRows {
-			done = true
-		}
-	}
-
-	pushRing := func(line searchLine) {
-		lookback = append(lookback, line)
-		if len(lookback) > opts.context {
-			lookback = lookback[len(lookback)-opts.context:]
-		}
-	}
-
-	flushChunks := func() {
-		for !done && len(buf) >= maxSearchHunkLines && nextEmit+maxSearchHunkLines-1 <= lastHit+opts.context {
-			emitChunk(buf[:maxSearchHunkLines])
-			buf = buf[maxSearchHunkLines:]
-			nextEmit += maxSearchHunkLines
-		}
-	}
-
-	closeHunk := func() {
-		confirmed := min(len(buf), lastHit+opts.context-nextEmit+1)
-		for confirmed > 0 && !done {
-			chunk := min(confirmed, maxSearchHunkLines)
-			emitChunk(buf[:chunk])
-			buf = buf[chunk:]
-			nextEmit += chunk
-			confirmed -= chunk
-		}
-		// The lines left after the confirmed hunk sit past the merge
-		// window: they can only serve as leading context for a later hunk,
-		// so drop the oldest one.
-		if len(buf) > 1 {
-			buf = buf[1:]
-		} else {
-			buf = buf[:0]
-		}
-		lookback = append(lookback[:0], buf...)
-		buf = buf[:0]
-		hunkOpen = false
-	}
-
-	for !done {
+	for !collector.done {
 		line, _, err := readSearchLine(reader, maxSearchLineBytes)
 		if err != nil {
 			if errors.Is(err, errSearchByteLimit) {
@@ -582,44 +661,7 @@ func (t *SearchFilesTool) scanSearchFile(
 		if line != "" {
 			number++
 			text := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-			current := searchLine{number: number, text: text, loc: matcher.findIndex(text)}
-			if current.hit() {
-				result.matches++
-			}
-			switch {
-			case opts.outputMode == "files_only" || opts.outputMode == "count":
-				// Counting only; the row is built after the scan. files_only
-				// needs a single hit, so it stops reading the file there.
-				if current.hit() && opts.outputMode == "files_only" {
-					done = true
-				}
-			case opts.context == 0:
-				if current.hit() {
-					emitMatchLine(current)
-				}
-			case current.hit():
-				if hunkOpen {
-					buf = append(buf, current)
-					lastHit = number
-				} else {
-					buf = append(buf[:0], lookback...)
-					buf = append(buf, current)
-					lookback = lookback[:0]
-					hunkOpen = true
-					lastHit = number
-					nextEmit = buf[0].number
-				}
-			case !hunkOpen:
-				pushRing(current)
-			case number < lastHit+2*opts.context+1:
-				buf = append(buf, current)
-			default:
-				closeHunk()
-				pushRing(current)
-			}
-			if opts.context > 0 {
-				flushChunks()
-			}
+			collector.observe(number, text)
 		}
 		if errors.Is(err, io.EOF) {
 			break
@@ -632,24 +674,9 @@ func (t *SearchFilesTool) scanSearchFile(
 		result.matches = 0
 		return result, nil
 	}
-	if !done && hunkOpen && opts.context > 0 {
-		confirmed := min(len(buf), lastHit+opts.context-nextEmit+1)
-		if confirmed > 0 {
-			emitChunk(buf[:confirmed])
-		}
-	}
-	if opts.outputMode != "content" && result.matches > 0 {
-		seen++
-		if *rowsSeen+seen > opts.offset {
-			if opts.outputMode == "files_only" {
-				rows = append(rows, path)
-			} else {
-				rows = append(rows, path+": "+strconv.Itoa(result.matches))
-			}
-		}
-	}
-	*rowsSeen += seen
-	result.rows = rows
+	collector.finish()
+	result.matches = collector.matches
+	result.rows = collector.rows
 	return result, nil
 }
 
@@ -787,6 +814,19 @@ func (b *budgetReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// searchWalker walks one search root. It holds the counters and the cached
+// macOS TCC state that the recursive closure used to capture.
+type searchWalker struct {
+	ctx       context.Context
+	fs        fileSystem
+	fullTree  bool
+	visit     func(string) (bool, error)
+	tccCheck  bool
+	absHome   string
+	scanned   int
+	truncated bool
+}
+
 func (t *SearchFilesTool) walkPath(
 	ctx context.Context,
 	path string,
@@ -807,69 +847,103 @@ func (t *SearchFilesTool) walkPath(
 		}
 		return 1, stop, err
 	}
-	filesScanned := 0
-	truncated := false
-	var walk func(string, bool, searchIgnoreStack) error
-	walk = func(dir string, isRoot bool, ignore searchIgnoreStack) error {
-		if err := ctx.Err(); err != nil {
+	w := newSearchWalker(ctx, t.fs, path, fullTree, visit)
+	if err := w.walk(path, true, nil); err != nil {
+		return w.scanned, w.truncated, err
+	}
+	return w.scanned, w.truncated, nil
+}
+
+func newSearchWalker(
+	ctx context.Context,
+	fs fileSystem,
+	root string,
+	fullTree bool,
+	visit func(string) (bool, error),
+) *searchWalker {
+	w := &searchWalker{ctx: ctx, fs: fs, fullTree: fullTree, visit: visit}
+	if runtime.GOOS == "darwin" && isAncestorOfHome(root) {
+		if home, err := os.UserHomeDir(); err == nil {
+			if absHome, err := filepath.Abs(home); err == nil {
+				w.tccCheck = true
+				w.absHome = absHome
+			}
+		}
+	}
+	return w
+}
+
+func (w *searchWalker) walk(dir string, isRoot bool, ignore searchIgnoreStack) error {
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	entries, err := w.fs.ReadDir(dir)
+	if err != nil {
+		if !isRoot {
+			return nil
+		}
+		return err
+	}
+	if set, ok := loadSearchIgnoreSet(w.fs, dir, entries); ok {
+		ignore = append(ignore[:len(ignore):len(ignore)], set)
+	}
+	for _, entry := range entries {
+		if err := w.ctx.Err(); err != nil {
 			return err
 		}
-		entries, err := t.fs.ReadDir(dir)
+		child := filepath.Join(dir, entry.Name())
+		if entry.IsDir() {
+			if w.skipDir(child, entry.Name()) || ignore.ignored(child, true) {
+				continue
+			}
+			if err := w.walk(child, false, ignore); err != nil {
+				return err
+			}
+			if w.truncated {
+				return nil
+			}
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		if ignore.ignored(child, false) {
+			continue
+		}
+		w.scanned++
+		if w.scanned > maxSearchFilesScanned && !w.fullTree {
+			w.truncated = true
+			return nil
+		}
+		stop, err := w.visit(child)
+		if errors.Is(err, errSearchSkipFile) {
+			continue
+		}
 		if err != nil {
-			if !isRoot {
-				return nil
-			}
 			return err
 		}
-		if set, ok := loadSearchIgnoreSet(t.fs, dir, entries); ok {
-			ignore = append(ignore[:len(ignore):len(ignore)], set)
+		if stop {
+			w.truncated = true
+			return nil
 		}
-		for _, entry := range entries {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			child := filepath.Join(dir, entry.Name())
-			if entry.IsDir() {
-				if shouldSkipSearchDir(path, child, entry.Name()) || ignore.ignored(child, true) {
-					continue
-				}
-				if err := walk(child, false, ignore); err != nil {
-					return err
-				}
-				if truncated {
-					return nil
-				}
-				continue
-			}
-			if !entry.Type().IsRegular() {
-				continue
-			}
-			if ignore.ignored(child, false) {
-				continue
-			}
-			filesScanned++
-			if filesScanned > maxSearchFilesScanned && !fullTree {
-				truncated = true
-				return nil
-			}
-			stop, err := visit(child)
-			if errors.Is(err, errSearchSkipFile) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if stop {
-				truncated = true
-				return nil
-			}
-		}
-		return nil
 	}
-	if err := walk(path, true, nil); err != nil {
-		return filesScanned, truncated, err
+	return nil
+}
+
+// skipDir applies the .git skip and, on macOS, the TCC-folder guard. The
+// home-directory comparison is computed once per walk, not per directory.
+func (w *searchWalker) skipDir(path, name string) bool {
+	if name == ".git" {
+		return true
 	}
-	return filesScanned, truncated, nil
+	if !w.tccCheck {
+		return false
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	return filepath.Dir(absPath) == w.absHome && isTCCProtectedDir(name)
 }
 
 // relativeSearchPath returns path relative to the search root for pattern
@@ -881,28 +955,6 @@ func relativeSearchPath(root, path string) string {
 		return filepath.Base(path)
 	}
 	return rel
-}
-
-func shouldSkipSearchDir(root, path, name string) bool {
-	if name == ".git" {
-		return true
-	}
-	if runtime.GOOS != "darwin" || !isAncestorOfHome(root) {
-		return false
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return false
-	}
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return false
-	}
-	absHome, err := filepath.Abs(home)
-	if err != nil {
-		return false
-	}
-	return filepath.Dir(absPath) == absHome && isTCCProtectedDir(name)
 }
 
 func isAncestorOfHome(root string) bool {
