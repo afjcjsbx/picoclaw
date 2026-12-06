@@ -442,6 +442,36 @@ func validateConfig(cfg *config.Config) []string {
 		}
 	}
 
+	// WhatsApp Cloud: credentials required when enabled
+	{
+		bc := cfg.Channels.GetByType(config.ChannelWhatsAppCloud)
+		if bc != nil && bc.Enabled {
+			if decoded, err := bc.GetDecoded(); err == nil && decoded != nil {
+				if c, ok := decoded.(*config.WhatsAppCloudSettings); ok {
+					var missing []string
+					if c.PhoneNumberID == "" {
+						missing = append(missing, "phone_number_id")
+					}
+					if c.AccessToken.String() == "" {
+						missing = append(missing, "access_token")
+					}
+					if c.AppSecret.String() == "" {
+						missing = append(missing, "app_secret")
+					}
+					if c.VerifyToken.String() == "" {
+						missing = append(missing, "verify_token")
+					}
+					if len(missing) > 0 {
+						errs = append(errs, fmt.Sprintf(
+							"channels.whatsapp_cloud.settings.%s required when whatsapp_cloud channel is enabled",
+							strings.Join(missing, ", "),
+						))
+					}
+				}
+			}
+		}
+	}
+
 	if cfg.Tools.Exec.Enabled {
 		errs = append(
 			errs,
