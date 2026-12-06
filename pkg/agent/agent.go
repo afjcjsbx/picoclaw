@@ -264,8 +264,12 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				}
 
 				if active.(*turnState).opts.Dispatch.InboundContext.IsLocalWorkbench() != msg.Context.IsLocalWorkbench() {
-					al.publishActiveTurnCommandReply(ctx, msg, sessionKey,
-						"A turn from another connection is running in this session. Send your message again after it finishes.")
+					al.publishActiveTurnCommandReply(
+						ctx,
+						msg,
+						sessionKey,
+						"A turn from another connection is running in this session. Send your message again after it finishes.",
+					)
 					continue
 				}
 
@@ -290,11 +294,15 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				}
 
 				// Another turn is already active (or reserved) for this session — enqueue
-				if err := al.enqueueSteeringMessage(steeringScopeForOrigin(sessionKey, &msg.Context), agentID, providers.Message{
-					Role:    "user",
-					Content: msg.Content,
-					Media:   append([]string(nil), msg.Media...),
-				}); err != nil {
+				if err := al.enqueueSteeringMessage(
+					steeringScopeForOrigin(sessionKey, &msg.Context),
+					agentID,
+					providers.Message{
+						Role:    "user",
+						Content: msg.Content,
+						Media:   append([]string(nil), msg.Media...),
+					},
+				); err != nil {
 					logger.WarnCF("agent", "Failed to enqueue steering message",
 						map[string]any{
 							"error":       err.Error(),

@@ -32,7 +32,11 @@ func (h *Handler) registerPicoRoutes(mux *http.ServeMux) {
 
 // createWsProxy creates a reverse proxy to the current gateway WebSocket endpoint.
 // The gateway bind host and port are resolved from the latest configuration.
-func (h *Handler) createWsProxy(endpoint gatewayEndpoint, origProtocol string, upstreamProtocol string) *httputil.ReverseProxy {
+func (h *Handler) createWsProxy(
+	endpoint gatewayEndpoint,
+	origProtocol string,
+	upstreamProtocol string,
+) *httputil.ReverseProxy {
 	wsProxy := &httputil.ReverseProxy{
 		Transport: endpoint.transport,
 		Rewrite: func(r *httputil.ProxyRequest) {

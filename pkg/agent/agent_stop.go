@@ -54,7 +54,10 @@ func (al *AgentLoop) tryHandleStopCommand(
 	return true
 }
 
-func (al *AgentLoop) stopActiveTurnForOrigin(sessionKey string, origin *bus.InboundContext) (commands.StopResult, error) {
+func (al *AgentLoop) stopActiveTurnForOrigin(
+	sessionKey string,
+	origin *bus.InboundContext,
+) (commands.StopResult, error) {
 	sessionKey = strings.TrimSpace(sessionKey)
 	if sessionKey == "" {
 		return commands.StopResult{}, fmt.Errorf("session key is required")
@@ -118,7 +121,7 @@ func (al *AgentLoop) killMovedExecSessions(sessionKey string, origin *bus.Inboun
 		return 0
 	}
 	if origin != nil && origin.Channel == "pico" {
-		if killer, ok := tool.(interface{ KillMovedPicoSessions(string, bool) int }); ok {
+		if killer, canKill := tool.(interface{ KillMovedPicoSessions(string, bool) int }); canKill {
 			return killer.KillMovedPicoSessions(sessionKey, origin.IsLocalWorkbench())
 		}
 		return 0

@@ -13,8 +13,8 @@ import (
 
 func TestPicoWebSocketProxyLocalWorkbenchProvenance(t *testing.T) {
 	type requestOrigin struct {
-		Marker string
-		Local  bool
+		Marker string `json:"marker"`
+		Local  bool   `json:"local"`
 	}
 	echoOrigin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(requestOrigin{

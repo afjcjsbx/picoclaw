@@ -108,7 +108,8 @@ func TestDashboardLocalWorkbenchRequiresAuthAndDirectConnection(t *testing.T) {
 				if IsLocalWorkbench(r) != tc.want {
 					t.Error("unexpected authenticated local workbench provenance")
 				}
-				if r.Header.Get(gatewayipc.LocalWorkbenchHeader) != "" || r.Trailer.Get(gatewayipc.LocalWorkbenchHeader) != "" {
+				if r.Header.Get(gatewayipc.LocalWorkbenchHeader) != "" ||
+					r.Trailer.Get(gatewayipc.LocalWorkbenchHeader) != "" {
 					t.Error("client marker reached the handler")
 				}
 				w.WriteHeader(http.StatusNoContent)

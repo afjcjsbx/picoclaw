@@ -17,7 +17,7 @@ import (
 const BaseURL = "http://gateway.local"
 
 // LocalWorkbenchHeader is set by the authenticated local workbench proxy.
-const LocalWorkbenchHeader = "X-PicoClaw-Local-Workbench"
+const LocalWorkbenchHeader = "X-Picoclaw-Local-Workbench"
 
 const gatewayAddress = "gateway.local:80"
 

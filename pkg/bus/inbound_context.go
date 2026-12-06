@@ -38,7 +38,7 @@ func NormalizeInboundMessage(msg InboundMessage) InboundMessage {
 	return msg
 }
 
-func (ctx InboundContext) isZero() bool {
+func (ctx *InboundContext) isZero() bool {
 	return ctx.Channel == "" &&
 		!ctx.LocalWorkbench &&
 		ctx.Account == "" &&

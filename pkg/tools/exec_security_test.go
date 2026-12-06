@@ -59,7 +59,10 @@ func TestExecTool_LocalWorkbenchOptInAndOwnership(t *testing.T) {
 	tool, _ := newSecurityExecTool(t, false)
 	remote := toolshared.WithToolContext(context.Background(), "pico", "pico:shared")
 	local := toolshared.WithLocalWorkbench(remote, true)
-	markedWeixin := toolshared.WithLocalWorkbench(toolshared.WithToolContext(context.Background(), "weixin", "chat"), true)
+	markedWeixin := toolshared.WithLocalWorkbench(
+		toolshared.WithToolContext(context.Background(), "weixin", "chat"),
+		true,
+	)
 	run := map[string]any{"action": "run", "command": "echo workbench"}
 	require.True(t, tool.Execute(local, run).IsError)
 

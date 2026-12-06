@@ -83,7 +83,14 @@ func isForwardedWorkbenchRequest(r *http.Request) bool {
 			return true
 		}
 		switch lower {
-		case "forwarded", "via", "x-real-ip", "x-client-ip", "x-proxyuser-ip", "cf-connecting-ip", "cf-ray", "true-client-ip":
+		case "forwarded",
+			"via",
+			"x-real-ip",
+			"x-client-ip",
+			"x-proxyuser-ip",
+			"cf-connecting-ip",
+			"cf-ray",
+			"true-client-ip":
 			return true
 		}
 	}
