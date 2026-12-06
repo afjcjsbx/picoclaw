@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -92,8 +93,41 @@ func TestWritePidFile(t *testing.T) {
 		t.Fatalf("failed to stat pid file: %v", err)
 	}
 	perm := info.Mode().Perm()
-	if perm != 0o600 {
+	// Windows reports the DOS read-only bit through FileMode; access is
+	// determined by ACLs, so the POSIX permission assertion is Unix-only.
+	if runtime.GOOS != "windows" && perm != 0o600 {
 		t.Errorf("file permission = %o, want 0600", perm)
+	}
+}
+
+func TestWriteIPCPidFileKeepsLiveTransportAndRequiresMatchingToken(t *testing.T) {
+	dir := t.TempDir()
+	tcp, err := WritePidFile(dir, "127.0.0.1", 18790)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteIPCPidFile(dir); err == nil {
+		t.Fatal("IPC startup overwrote the live TCP record")
+	}
+	if !RemovePidFileIfMatch(dir, tcp.PID, tcp.Token) {
+		t.Fatal("could not retire TCP record")
+	}
+
+	ipc, err := WriteIPCPidFile(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ipc.Transport != TransportIPC || ipc.Host != "" || ipc.Port != 0 || ipc.Token == "" {
+		t.Fatal("IPC record is missing its transport marker or contains a TCP address")
+	}
+	if _, err := WritePidFile(dir, "127.0.0.1", 18790); err == nil {
+		t.Fatal("TCP startup overwrote the live IPC record")
+	}
+	if RemovePidFileIfMatch(dir, ipc.PID, tcp.Token) {
+		t.Fatal("cleanup for the earlier gateway deleted the active record")
+	}
+	if !RemovePidFileIfMatch(dir, ipc.PID, ipc.Token) {
+		t.Fatal("active IPC record was not removed")
 	}
 }
 

@@ -2,19 +2,18 @@ package gateway
 
 import (
 	"context"
-	"os"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 )
 
-func TestGatewayReloadLoopCancelsRunningReloadOnSignal(t *testing.T) {
+func TestGatewayReloadLoopCancelsRunningReloadOnShutdown(t *testing.T) {
 	t.Parallel()
 
-	signals := make(chan os.Signal, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	configChanges := make(chan *config.Config, 1)
 	manualReloads := make(chan struct{})
 	var reloading atomic.Bool
@@ -22,7 +21,6 @@ func TestGatewayReloadLoopCancelsRunningReloadOnSignal(t *testing.T) {
 	started := make(chan struct{})
 	canceled := make(chan struct{})
 	loop := &gatewayReloadLoop{
-		signals:       signals,
 		configChanges: configChanges,
 		manualReloads: manualReloads,
 		reloading:     &reloading,
@@ -36,7 +34,7 @@ func TestGatewayReloadLoopCancelsRunningReloadOnSignal(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		loop.run(context.Background())
+		loop.run(ctx)
 		close(done)
 	}()
 
@@ -47,11 +45,11 @@ func TestGatewayReloadLoopCancelsRunningReloadOnSignal(t *testing.T) {
 		t.Fatal("reload did not start")
 	}
 
-	signals <- syscall.SIGTERM
+	cancel()
 	select {
 	case <-done:
 	case <-time.After(time.Second):
-		t.Fatal("reload loop did not return after SIGTERM")
+		t.Fatal("reload loop did not return after cancellation")
 	}
 
 	select {
@@ -67,7 +65,8 @@ func TestGatewayReloadLoopCancelsRunningReloadOnSignal(t *testing.T) {
 func TestGatewayReloadLoopSkipsWatcherReloadWhileOneIsRunning(t *testing.T) {
 	t.Parallel()
 
-	signals := make(chan os.Signal, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	configChanges := make(chan *config.Config, 1)
 	manualReloads := make(chan struct{})
 	var reloading atomic.Bool
@@ -76,7 +75,6 @@ func TestGatewayReloadLoopSkipsWatcherReloadWhileOneIsRunning(t *testing.T) {
 	started := make(chan struct{}, 2)
 	var calls atomic.Int32
 	loop := &gatewayReloadLoop{
-		signals:       signals,
 		configChanges: configChanges,
 		manualReloads: manualReloads,
 		reloading:     &reloading,
@@ -90,7 +88,7 @@ func TestGatewayReloadLoopSkipsWatcherReloadWhileOneIsRunning(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		loop.run(context.Background())
+		loop.run(ctx)
 		close(done)
 	}()
 
@@ -117,18 +115,19 @@ func TestGatewayReloadLoopSkipsWatcherReloadWhileOneIsRunning(t *testing.T) {
 		t.Fatalf("reload calls = %d, want 1", calls.Load())
 	}
 
-	signals <- syscall.SIGTERM
+	cancel()
 	select {
 	case <-done:
 	case <-time.After(time.Second):
-		t.Fatal("reload loop did not return after SIGTERM")
+		t.Fatal("reload loop did not return after cancellation")
 	}
 }
 
 func TestGatewayReloadLoopStartsManualReloadWithoutRecheckingFlag(t *testing.T) {
 	t.Parallel()
 
-	signals := make(chan os.Signal, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	configChanges := make(chan *config.Config)
 	manualReloads := make(chan struct{}, 1)
 	var reloading atomic.Bool
@@ -137,7 +136,6 @@ func TestGatewayReloadLoopStartsManualReloadWithoutRecheckingFlag(t *testing.T) 
 
 	called := make(chan struct{})
 	loop := &gatewayReloadLoop{
-		signals:       signals,
 		configChanges: configChanges,
 		manualReloads: manualReloads,
 		reloading:     &reloading,
@@ -152,7 +150,7 @@ func TestGatewayReloadLoopStartsManualReloadWithoutRecheckingFlag(t *testing.T) 
 
 	done := make(chan struct{})
 	go func() {
-		loop.run(context.Background())
+		loop.run(ctx)
 		close(done)
 	}()
 
@@ -168,10 +166,10 @@ func TestGatewayReloadLoopStartsManualReloadWithoutRecheckingFlag(t *testing.T) 
 		time.Sleep(time.Millisecond)
 	}
 
-	signals <- syscall.SIGTERM
+	cancel()
 	select {
 	case <-done:
 	case <-time.After(time.Second):
-		t.Fatal("reload loop did not return after SIGTERM")
+		t.Fatal("reload loop did not return after cancellation")
 	}
 }

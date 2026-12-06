@@ -1,6 +1,16 @@
 package channels
 
-import "net/http"
+import (
+	"context"
+	"net/http"
+)
+
+// gatewayIPCChannel is implemented by channels that normally own a separate
+// listener and can instead use the gateway's private local HTTP server.
+type gatewayIPCChannel interface {
+	StartOnGatewayIPC(context.Context) error
+	GatewayIPCRoutes() map[string]http.Handler
+}
 
 // WebhookHandler is an optional interface for channels that receive messages
 // via HTTP webhooks. Manager discovers channels implementing this interface

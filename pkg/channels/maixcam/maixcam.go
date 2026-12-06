@@ -1,12 +1,19 @@
 package maixcam
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/http/httpguts"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
@@ -55,17 +62,14 @@ func NewMaixCamChannel(
 func (c *MaixCamChannel) Start(ctx context.Context) error {
 	logger.InfoC("maixcam", "Starting MaixCam channel server")
 
-	c.ctx, c.cancel = context.WithCancel(ctx)
-
 	addr := fmt.Sprintf("%s:%d", c.config.Host, c.config.Port)
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
-		c.cancel()
 		return fmt.Errorf("failed to listen on %s: %w", addr, err)
 	}
 
 	c.listener = listener
-	c.SetRunning(true)
+	c.start(ctx)
 
 	logger.InfoCF("maixcam", "MaixCam server listening", map[string]any{
 		"host": c.config.Host,
@@ -75,6 +79,67 @@ func (c *MaixCamChannel) Start(ctx context.Context) error {
 	go c.acceptConnections()
 
 	return nil
+}
+
+func (c *MaixCamChannel) start(ctx context.Context) {
+	c.ctx, c.cancel = context.WithCancel(ctx)
+	c.SetRunning(true)
+}
+
+func (c *MaixCamChannel) StartOnGatewayIPC(ctx context.Context) error {
+	c.start(ctx)
+	return nil
+}
+
+func (c *MaixCamChannel) GatewayIPCRoutes() map[string]http.Handler {
+	path := "/_ipc/maixcam"
+	if c.Name() != "maixcam" {
+		path += "/" + c.Name()
+	}
+	return map[string]http.Handler{path: http.HandlerFunc(c.upgrade)}
+}
+
+type bufferedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c bufferedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
+
+func (c *MaixCamChannel) upgrade(w http.ResponseWriter, r *http.Request) {
+	const protocol = "picoclaw-maixcam"
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !r.ProtoAtLeast(1, 1) ||
+		!httpguts.HeaderValuesContainsToken(r.Header.Values("Connection"), "upgrade") ||
+		!strings.EqualFold(r.Header.Get("Upgrade"), protocol) {
+		w.Header().Set("Upgrade", protocol)
+		http.Error(w, "MaixCam requires an HTTP/1.1 upgrade", http.StatusUpgradeRequired)
+		return
+	}
+	if !c.IsRunning() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	conn, rw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		http.Error(w, "MaixCam upgrade failed", http.StatusInternalServerError)
+		return
+	}
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_, err = io.WriteString(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+protocol+"\r\n\r\n")
+	if err == nil {
+		err = rw.Flush()
+	}
+	if err != nil {
+		_ = conn.Close()
+		return
+	}
+	_ = conn.SetDeadline(time.Time{})
+	c.acceptConnection(bufferedConn{Conn: conn, reader: rw.Reader})
 }
 
 func (c *MaixCamChannel) acceptConnections() {
@@ -96,17 +161,24 @@ func (c *MaixCamChannel) acceptConnections() {
 				return
 			}
 
-			logger.InfoCF("maixcam", "New connection from MaixCam device", map[string]any{
-				"remote_addr": conn.RemoteAddr().String(),
-			})
-
-			c.clientsMux.Lock()
-			c.clients[conn] = true
-			c.clientsMux.Unlock()
-
-			go c.handleConnection(conn)
+			c.acceptConnection(conn)
 		}
 	}
+}
+
+func (c *MaixCamChannel) acceptConnection(conn net.Conn) {
+	c.clientsMux.Lock()
+	if c.ctx.Err() != nil {
+		c.clientsMux.Unlock()
+		_ = conn.Close()
+		return
+	}
+	c.clients[conn] = true
+	c.clientsMux.Unlock()
+	logger.InfoCF("maixcam", "New connection from MaixCam device", map[string]any{
+		"remote_addr": conn.RemoteAddr().String(),
+	})
+	go c.handleConnection(conn)
 }
 
 func (c *MaixCamChannel) handleConnection(conn net.Conn) {
@@ -129,7 +201,7 @@ func (c *MaixCamChannel) handleConnection(conn net.Conn) {
 		default:
 			var msg MaixCamMessage
 			if err := decoder.Decode(&msg); err != nil {
-				if err.Error() != "EOF" {
+				if !errors.Is(err, io.EOF) && c.ctx.Err() == nil {
 					logger.ErrorCF("maixcam", "Failed to decode message", map[string]any{
 						"error": err.Error(),
 					})
