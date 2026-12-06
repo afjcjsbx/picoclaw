@@ -8,7 +8,7 @@ import (
 // gatewayIPCChannel is implemented by channels that normally own a separate
 // listener and can instead use the gateway's private local HTTP server.
 type gatewayIPCChannel interface {
-	StartOnGatewayIPC(context.Context) error
+	StartOnGatewayIPC(ctx context.Context) error
 	GatewayIPCRoutes() map[string]http.Handler
 }
 

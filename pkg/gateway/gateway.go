@@ -173,13 +173,25 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) error 
 }
 
 // RunWithOptions starts the gateway until its context or a shutdown signal is canceled.
-func RunWithOptions(ctx context.Context, debug bool, homePath, configPath string, allowEmptyStartup bool, opts RunOptions) error {
+func RunWithOptions(
+	ctx context.Context,
+	debug bool,
+	homePath, configPath string,
+	allowEmptyStartup bool,
+	opts RunOptions,
+) error {
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	return run(ctx, debug, homePath, configPath, allowEmptyStartup, opts)
 }
 
-func run(ctx context.Context, debug bool, homePath, configPath string, allowEmptyStartup bool, opts RunOptions) (runErr error) {
+func run(
+	ctx context.Context,
+	debug bool,
+	homePath, configPath string,
+	allowEmptyStartup bool,
+	opts RunOptions,
+) (runErr error) {
 	startedAt := time.Now()
 	logSizeMB, logBackups := config.ResolveGatewayLogRotation(configPath)
 	if err := logger.SetFileRotation(int64(logSizeMB)<<20, logBackups); err != nil {
@@ -237,15 +249,15 @@ func run(ctx context.Context, debug bool, homePath, configPath string, allowEmpt
 	var listenResult netbind.OpenResult
 	var pidData *pid.PidFileData
 	if opts.IPC {
-		listener, err := gatewayipc.Listen(homePath)
-		if err != nil {
-			return fmt.Errorf("error opening gateway IPC listener: %w", err)
+		listener, listenErr := gatewayipc.Listen(homePath)
+		if listenErr != nil {
+			return fmt.Errorf("error opening gateway IPC listener: %w", listenErr)
 		}
 		listenResult.Listeners = []net.Listener{listener}
 	} else {
-		_, result, err := openGatewayListeners(cfg.Gateway.Host, cfg.Gateway.Port)
-		if err != nil {
-			return fmt.Errorf("error opening gateway listeners: %w", err)
+		_, result, listenErr := openGatewayListeners(cfg.Gateway.Host, cfg.Gateway.Port)
+		if listenErr != nil {
+			return fmt.Errorf("error opening gateway listeners: %w", listenErr)
 		}
 		listenResult = result
 		for _, degraded := range listenResult.Degraded {
@@ -637,7 +649,11 @@ func setupAndStartServices(
 		}
 		runningServices.ChannelManager.SetupIPCServer(listenResult.Listeners[0], runningServices.HealthServer)
 	} else {
-		runningServices.ChannelManager.SetupHTTPServerListeners(listenResult.Listeners, listenAddr, runningServices.HealthServer)
+		runningServices.ChannelManager.SetupHTTPServerListeners(
+			listenResult.Listeners,
+			listenAddr,
+			runningServices.HealthServer,
+		)
 	}
 
 	if err = runningServices.ChannelManager.StartAll(ctx); err != nil {
