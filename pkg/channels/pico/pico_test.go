@@ -1028,7 +1028,7 @@ func TestCreateAndAddConnection_RespectsMaxConnectionsConcurrently(t *testing.T)
 		go func() {
 			defer wg.Done()
 
-			pc, err := ch.createAndAddConnection(nil, sessionID, maxConns)
+			pc, err := ch.createAndAddConnection(nil, sessionID, maxConns, false)
 			mu.Lock()
 			defer mu.Unlock()
 
@@ -1062,7 +1062,7 @@ func TestCreateAndAddConnection_RespectsMaxConnectionsConcurrently(t *testing.T)
 func TestRemoveConnection_CleansBothIndexes(t *testing.T) {
 	ch := newTestPicoChannel(t)
 
-	pc, err := ch.createAndAddConnection(nil, "session-cleanup", 10)
+	pc, err := ch.createAndAddConnection(nil, "session-cleanup", 10, false)
 	if err != nil {
 		t.Fatalf("createAndAddConnection: %v", err)
 	}

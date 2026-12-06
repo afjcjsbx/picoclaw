@@ -65,7 +65,19 @@ var (
 	ctxKeyAgentID          = &toolCtxKey{"agentID"}
 	ctxKeySessionKey       = &toolCtxKey{"sessionKey"}
 	ctxKeySessionScope     = &toolCtxKey{"sessionScope"}
+	ctxKeyLocalWorkbench   = &toolCtxKey{"localWorkbench"}
 )
+
+// WithLocalWorkbench carries the ingress provenance of the current turn.
+func WithLocalWorkbench(ctx context.Context, trusted bool) context.Context {
+	return context.WithValue(ctx, ctxKeyLocalWorkbench, trusted)
+}
+
+// IsLocalWorkbench reports whether the current call comes from the local workbench.
+func IsLocalWorkbench(ctx context.Context) bool {
+	trusted, _ := ctx.Value(ctxKeyLocalWorkbench).(bool)
+	return trusted && ToolChannel(ctx) == "pico"
+}
 
 // WithToolContext returns a child context carrying channel and chatID.
 func WithToolContext(ctx context.Context, channel, chatID string) context.Context {

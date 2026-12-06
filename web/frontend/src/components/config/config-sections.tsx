@@ -696,6 +696,16 @@ export function ExecSection({ form, onFieldChange }: ExecSectionProps) {
       {form.execEnabled && (
         <>
           <SwitchCardField
+            label={t("pages.config.allow_local_workbench")}
+            hint={t("pages.config.allow_local_workbench_hint")}
+            layout="setting-row"
+            checked={form.allowLocalWorkbench}
+            onCheckedChange={(checked) =>
+              onFieldChange("allowLocalWorkbench", checked)
+            }
+          />
+
+          <SwitchCardField
             label={t("pages.config.allow_remote")}
             hint={t("pages.config.allow_remote_hint")}
             layout="setting-row"

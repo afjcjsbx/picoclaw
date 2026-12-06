@@ -23,7 +23,7 @@ func (al *AgentLoop) tryHandleStopCommand(
 		return true
 	}
 
-	result, err := al.stopActiveTurnForSession(sessionKey)
+	result, err := al.stopActiveTurnForOrigin(sessionKey, &msg.Context)
 
 	// This function is only called when loaded=true (another turn already
 	// claimed this session). If stopActiveTurnForSession found a pending
@@ -31,10 +31,11 @@ func (al *AgentLoop) tryHandleStopCommand(
 	// message's worker which hasn't started yet — arm a pending stop so the
 	// worker will bail when it checks before running.
 	if err == nil && !result.Stopped {
-		if ts := al.getActiveTurnState(sessionKey); ts != nil {
+		if ts := al.getActiveTurnState(sessionKey); ts != nil &&
+			ts.opts.Dispatch.InboundContext.IsLocalWorkbench() == msg.Context.IsLocalWorkbench() {
 			snap := ts.snapshot()
 			if strings.HasPrefix(snap.TurnID, pendingTurnPrefix) {
-				al.markPendingStop(sessionKey)
+				al.markPendingStop(steeringScopeForOrigin(sessionKey, &msg.Context))
 				result.Stopped = true
 			}
 		}
@@ -53,18 +54,24 @@ func (al *AgentLoop) tryHandleStopCommand(
 	return true
 }
 
-func (al *AgentLoop) stopActiveTurnForSession(sessionKey string) (commands.StopResult, error) {
+func (al *AgentLoop) stopActiveTurnForOrigin(
+	sessionKey string,
+	origin *bus.InboundContext,
+) (commands.StopResult, error) {
 	sessionKey = strings.TrimSpace(sessionKey)
 	if sessionKey == "" {
 		return commands.StopResult{}, fmt.Errorf("session key is required")
 	}
 
 	result := commands.StopResult{}
-	cleared := al.clearSteeringMessagesForScope(sessionKey)
-	killedMoved := al.killMovedExecSessions(sessionKey)
+	ts := al.getActiveTurnState(sessionKey)
+	if origin != nil && ts != nil && origin.IsLocalWorkbench() != ts.opts.Dispatch.InboundContext.IsLocalWorkbench() {
+		return result, nil
+	}
+	cleared := al.clearSteeringMessagesForScope(steeringScopeForOrigin(sessionKey, origin))
+	killedMoved := al.killMovedExecSessions(sessionKey, origin)
 	al.clearPendingSkills(sessionKey)
 
-	ts := al.getActiveTurnState(sessionKey)
 	if ts == nil {
 		result.Stopped = cleared > 0 || killedMoved > 0
 		return result, nil
@@ -82,7 +89,7 @@ func (al *AgentLoop) stopActiveTurnForSession(sessionKey string) (commands.StopR
 		return result, nil
 	}
 
-	if err := al.HardAbort(sessionKey); err != nil {
+	if err := abortTurn(sessionKey, ts); err != nil {
 		if al.getActiveTurnState(sessionKey) == nil {
 			result.Stopped = cleared > 0
 			return result, nil
@@ -97,7 +104,7 @@ func (al *AgentLoop) stopActiveTurnForSession(sessionKey string) (commands.StopR
 // killMovedExecSessions stops foreground exec commands that were moved to a
 // background session by steering. They are not tied to the turn context, so
 // /stop must terminate them explicitly. Explicit background jobs are untouched.
-func (al *AgentLoop) killMovedExecSessions(sessionKey string) int {
+func (al *AgentLoop) killMovedExecSessions(sessionKey string, origin *bus.InboundContext) int {
 	sessionKey = strings.TrimSpace(sessionKey)
 	if sessionKey == "" {
 		return 0
@@ -111,6 +118,14 @@ func (al *AgentLoop) killMovedExecSessions(sessionKey string) int {
 	}
 	tool, ok := agent.Tools.Get("exec")
 	if !ok {
+		return 0
+	}
+	if origin != nil && origin.Channel == "pico" {
+		if killer, canKill := tool.(interface {
+			KillMovedPicoSessions(sessionKey string, localWorkbench bool) int
+		}); canKill {
+			return killer.KillMovedPicoSessions(sessionKey, origin.IsLocalWorkbench())
+		}
 		return 0
 	}
 	killer, ok := tool.(interface {

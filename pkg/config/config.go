@@ -1648,6 +1648,7 @@ type ExecConfig struct {
 	// EnableDenyPatterns is used.
 	RiskClassifierEnabled *bool    `json:"risk_classifier_enabled,omitempty" env:"PICOCLAW_TOOLS_EXEC_RISK_CLASSIFIER_ENABLED"`
 	AllowRemote           bool     `json:"allow_remote"                      env:"PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE"`
+	AllowLocalWorkbench   bool     `json:"allow_local_workbench"             env:"PICOCLAW_TOOLS_EXEC_ALLOW_LOCAL_WORKBENCH"`
 	CustomDenyPatterns    []string `json:"custom_deny_patterns"              env:"PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS"`
 	CustomAllowPatterns   []string `json:"custom_allow_patterns"             env:"PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS"`
 	// CommandRules is the unified allow/deny list. Each entry maps a

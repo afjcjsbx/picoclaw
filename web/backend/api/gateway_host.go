@@ -6,10 +6,42 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/gatewayipc"
 	"github.com/sipeed/picoclaw/pkg/netbind"
+	ppid "github.com/sipeed/picoclaw/pkg/pid"
 )
+
+type gatewayEndpoint struct {
+	url       *url.URL
+	transport http.RoundTripper
+	ipc       bool
+}
+
+func (e gatewayEndpoint) client(timeout time.Duration) *http.Client {
+	return &http.Client{Transport: e.transport, Timeout: timeout}
+}
+
+func gatewayUsesIPC(pidData *ppid.PidFileData) bool {
+	return pidData != nil && pidData.Transport == ppid.TransportIPC
+}
+
+func (h *Handler) gatewayIPCEndpoint() gatewayEndpoint {
+	h.gatewayIPCOnce.Do(func() {
+		h.gatewayIPCTransport = gatewayipc.Transport(globalConfigDir())
+	})
+	target, _ := url.Parse(gatewayipc.BaseURL)
+	return gatewayEndpoint{url: target, transport: h.gatewayIPCTransport, ipc: true}
+}
+
+func (h *Handler) gatewayProxyEndpoint(pidData *ppid.PidFileData) gatewayEndpoint {
+	if gatewayUsesIPC(pidData) {
+		return h.gatewayIPCEndpoint()
+	}
+	return gatewayEndpoint{url: h.gatewayProxyURL()}
+}
 
 func (h *Handler) effectiveLauncherPublic() bool {
 	if h.serverHostExplicit {

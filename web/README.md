@@ -33,6 +33,14 @@ At runtime the launcher and the main PicoClaw engine are separate processes:
 4. The frontend talks only to the launcher backend.
 5. The launcher proxies chat traffic to the gateway through `/pico/ws`.
 
+The launcher starts the gateway with TCP by default. To use local IPC, start
+`picoclaw gateway --ipc` before starting the launcher. Both processes must use
+the same PicoClaw data directory (`PICOCLAW_HOME`) and operating system account.
+The launcher detects the running gateway from its PID file and uses IPC for
+gateway health, management requests, and chat. Starting the gateway again from
+the same launcher process, including Restart, preserves the detected transport.
+The dashboard continues to use its usual browser URL and authentication.
+
 ## Dashboard Capabilities
 
 The current frontend exposes these major pages and flows:
