@@ -696,8 +696,6 @@
   },
   "gateway": {
     "_comment": "Default log level is set to 'fatal'. Other available options are 'debug', 'info', 'warn' and 'error'.",
-    "host": "localhost",
-    "port": 18790,
     "hot_reload": false,
     "log_level": "fatal",
     "log_max_size_mb": 2,
