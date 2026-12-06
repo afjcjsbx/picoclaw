@@ -41,6 +41,9 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             base_sha=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json baseRefOid --jq '.baseRefOid')
             head_sha=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq '.headRefOid')
+            # Manual runs check out the dispatched ref only; pull in the PR's
+            # merge ref so the head commit is available to the analyzer.
+            git fetch --no-tags origin "refs/pull/$PR_NUMBER/merge"
           else
             base_sha="${{ github.event.pull_request.base.sha }}"
             head_sha="${{ github.event.pull_request.head.sha }}"
