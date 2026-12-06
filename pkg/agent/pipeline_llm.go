@@ -1168,11 +1168,11 @@ func (p *Pipeline) callCandidateWithRetry(
 		if err == nil {
 			return resp, nil
 		}
-		if attempt >= retry.max || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return nil, err
 		}
-		reason, transient := transientLLMRetryReason(err)
-		if !transient {
+		reason, retryable := retry.shouldRetry(err, attempt)
+		if !retryable {
 			return nil, err
 		}
 		backoff := retry.wait(attempt)
