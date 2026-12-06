@@ -11,9 +11,9 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
-// llmRetry is how many times, and how patiently, an LLM call is retried after a
-// transient upstream failure. It comes from the same settings as the main
-// loop's retries (max_llm_retries, llm_retry_backoff_secs).
+// llmRetry is the retry policy for an LLM call: how many times, how patiently,
+// and which failures are worth retrying. It comes from the same settings as the
+// main loop's retries (max_llm_retries, llm_retry_backoff_secs).
 type llmRetry struct {
 	max     int           // retries after the first attempt
 	backoff time.Duration // wait before retry n is n * backoff
@@ -38,6 +38,16 @@ func (r llmRetry) wait(retry int) time.Duration {
 	return time.Duration(retry+1) * r.backoff
 }
 
+// shouldRetry reports whether err is transient and the attempt budget still
+// allows another call. It is the single retry predicate shared by the
+// per-candidate and background-call loops.
+func (r llmRetry) shouldRetry(err error, attempt int) (string, bool) {
+	if err == nil || attempt >= r.max {
+		return "", false
+	}
+	return transientLLMRetryReason(err)
+}
+
 // chatRetryingTransient calls provider.Chat and retries while the failure is
 // transient according to transientLLMRetryReason (rate limits, 5xx, timeouts,
 // network errors), the same classification the main loop uses. It waits
@@ -55,11 +65,8 @@ func chatRetryingTransient(
 ) (*providers.LLMResponse, error) {
 	for attempt := 0; ; attempt++ {
 		resp, err := provider.Chat(ctx, messages, toolDefs, model, opts)
-		if err == nil || attempt >= retry.max {
-			return resp, err
-		}
-		reason, transient := transientLLMRetryReason(err)
-		if !transient {
+		reason, retryable := retry.shouldRetry(err, attempt)
+		if !retryable {
 			return resp, err
 		}
 		wait := retry.wait(attempt)
