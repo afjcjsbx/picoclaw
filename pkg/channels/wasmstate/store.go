@@ -13,8 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 )
 
@@ -156,6 +154,9 @@ func open(ctx context.Context, home, channelID, accountID string, create bool) (
 		if err := checkStateFile(path); err != nil {
 			return nil, err
 		}
+	}
+	if !sqliteAvailable {
+		return nil, errors.New("Wasm channel delivery requires SQLite support on this platform")
 	}
 	if err := protectStateDirectory(filepath.Dir(path)); err != nil {
 		return nil, err
