@@ -53,8 +53,9 @@ jobs:
           echo "head=$head_sha" >> "$GITHUB_OUTPUT"
 
       - name: Analyze pull request
-        uses: afjcjsbx/pr-code-stats@9a3a499cb911ae0d6073b8c8835959bd3a5fa0dc # v0.1.0
+        uses: afjcjsbx/pr-code-stats@496826fd1629a752f02753f6dbeb42b79661aee2 # v0.2.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          pr-number: ${{ inputs.pr-number }}
           base-sha: ${{ steps.pr.outputs.base }}
           head-sha: ${{ steps.pr.outputs.head }}
