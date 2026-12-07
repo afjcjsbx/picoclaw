@@ -30,6 +30,7 @@ type subagentRequest struct {
 	Task          string
 	Label         string
 	TargetAgentID string
+	ChildID       string
 }
 
 // subagentRunner is the single execution path behind spawn, subagent and
@@ -56,6 +57,7 @@ func (r *subagentRunner) prepare(args map[string]any, mode subagentMode) (subage
 	if mode == subagentForeground {
 		// The sync subagent tool has no agent_id argument; ignore one passed
 		// programmatically instead of silently changing its meaning.
+		req.ChildID = r.nextSubTurnID()
 		return req, nil
 	}
 
@@ -78,7 +80,18 @@ func (r *subagentRunner) prepare(args map[string]any, mode subagentMode) (subage
 	}
 
 	req.TargetAgentID = target
+	req.ChildID = r.nextSubTurnID()
 	return req, nil
+}
+
+// nextSubTurnID asks the spawner for the handle synchronously. Without an
+// allocator the engine generates the ID inside SpawnSubTurn.
+func (r *subagentRunner) nextSubTurnID() string {
+	allocator, ok := r.spawner.(SubTurnIDAllocator)
+	if !ok {
+		return ""
+	}
+	return allocator.NextSubTurnID()
 }
 
 // config builds the SubTurnConfig for one call. Async controls delivery only;
@@ -88,6 +101,8 @@ func (r *subagentRunner) config(req subagentRequest, mode subagentMode, async bo
 		SystemPrompt:  mode.systemPrompt(req),
 		Async:         async,
 		TargetAgentID: req.TargetAgentID,
+		ChildID:       req.ChildID,
+		Label:         req.Label,
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
@@ -55,6 +56,7 @@ func (t *SpawnTool) Name() string {
 func (t *SpawnTool) Description() string {
 	return "Spawn a subagent to handle a task in the background. Use this for complex or time-consuming tasks that can run independently. " +
 		"Call it several times in one step to run subagents in parallel. " +
+		"The acknowledgement returns a child_id; pass it to spawn_status to inspect the running subagent. " +
 		"The result arrives automatically when the subagent is done; never poll or sleep to wait for it."
 }
 
@@ -191,16 +193,33 @@ func (t *SpawnTool) execute(
 			next = "Its result is delivered to you automatically before you finish; " +
 				"do not poll, sleep or use exec to wait."
 		}
-		if req.Label != "" {
-			return toolshared.AsyncResult(
-				fmt.Sprintf("Spawned subagent '%s' for task: %s\n%s", req.Label, req.Task, next),
-			)
-		}
-		return toolshared.AsyncResult(fmt.Sprintf("Spawned subagent for task: %s\n%s", req.Task, next))
+		return toolshared.AsyncResult(spawnAck(req, next))
 	}
 
 	// Fallback: spawner not configured
 	return toolshared.ErrorResult("spawner not configured")
+}
+
+// spawnAck names the new child, its label and target agent, and includes the
+// handle the model can pass to spawn_status. Spawners without an ID allocator
+// fall back to the previous label-only wording.
+func spawnAck(req subagentRequest, next string) string {
+	if req.ChildID == "" {
+		if req.Label != "" {
+			return fmt.Sprintf("Spawned subagent '%s' for task: %s\n%s", req.Label, req.Task, next)
+		}
+		return fmt.Sprintf("Spawned subagent for task: %s\n%s", req.Task, next)
+	}
+
+	details := []string{"status: running"}
+	if req.Label != "" {
+		details = append(details, fmt.Sprintf("label: %q", req.Label))
+	}
+	if req.TargetAgentID != "" {
+		details = append(details, "agent: "+req.TargetAgentID)
+	}
+	return fmt.Sprintf("Spawned subagent child_id=%s (%s) for task: %s\n%s",
+		req.ChildID, strings.Join(details, ", "), req.Task, next)
 }
 
 // spawnSource names a spawned subagent for result attribution.

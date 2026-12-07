@@ -13,6 +13,8 @@ const subagentsStatusPath = "/internal/subagents/status"
 
 type subagentStatusTask struct {
 	TurnID       string `json:"turn_id"`
+	ChildID      string `json:"child_id,omitempty"`
+	Label        string `json:"label,omitempty"`
 	AgentID      string `json:"agent_id"`
 	AgentName    string `json:"agent_name,omitempty"`
 	ParentTurnID string `json:"parent_turn_id,omitempty"`
@@ -64,6 +66,8 @@ func buildSubagentStatusResponse(agentLoop *agent.AgentLoop) subagentStatusRespo
 		}
 		response.Active = append(response.Active, subagentStatusTask{
 			TurnID:       turn.TurnID,
+			ChildID:      turn.ChildID,
+			Label:        turn.Label,
 			AgentID:      turn.AgentID,
 			AgentName:    subagentAgentName(registry, turn.AgentID, turn.AgentID),
 			ParentTurnID: turn.ParentTurnID,

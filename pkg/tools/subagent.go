@@ -20,6 +20,13 @@ type SubTurnSlotWaiter interface {
 	WaitForSubTurnSlot(ctx context.Context) (release func(), err error)
 }
 
+// SubTurnIDAllocator lets a caller allocate the child turn ID synchronously,
+// before an async spawn returns the handle to the model. Spawners that do not
+// implement it still work: the engine generates the ID itself.
+type SubTurnIDAllocator interface {
+	NextSubTurnID() string
+}
+
 // SubTurnConfig holds configuration for spawning a sub-turn.
 type SubTurnConfig struct {
 	SystemPrompt       string
@@ -28,6 +35,11 @@ type SubTurnConfig struct {
 	Timeout            time.Duration // 0 = use default (5 minutes)
 	ActualSystemPrompt string
 	TargetAgentID      string // If set, run as this agent (its workspace, model, tools)
+
+	// ChildID is the handle returned to the caller. When empty the engine
+	// generates one. Label is the display label shown in live subagent status.
+	ChildID string
+	Label   string
 
 	// SlotHeld means the caller already reserved a concurrency slot through
 	// SubTurnSlotWaiter. SlotRelease releases it exactly once.

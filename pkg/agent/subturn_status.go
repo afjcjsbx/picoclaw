@@ -29,8 +29,13 @@ func (p *subagentStatusProvider) ListSubagents(sessionKey string) []tools.Subage
 		if turn.Depth == 0 {
 			continue // the root turn is the caller itself
 		}
+		id := turn.ChildID
+		if id == "" {
+			id = turn.TurnID
+		}
 		statuses = append(statuses, tools.SubagentStatus{
-			ID:         turn.TurnID,
+			ID:         id,
+			Label:      turn.Label,
 			ParentID:   turn.ParentTurnID,
 			AgentID:    turn.AgentID,
 			Task:       subagentTaskFromPrompt(turn.UserMessage),

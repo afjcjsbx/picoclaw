@@ -144,6 +144,12 @@ func (s *AgentLoopSpawner) SpawnSubTurn(
 	return spawnSubTurn(ctx, s.al, parentTS, cfg)
 }
 
+// NextSubTurnID implements tools.SubTurnIDAllocator. Async spawn tools call it
+// before acknowledging so the tool result can carry the child handle.
+func (s *AgentLoopSpawner) NextSubTurnID() string {
+	return s.al.generateSubTurnID()
+}
+
 // WaitForSubTurnSlot implements tools.SubTurnSlotWaiter. It reserves one
 // concurrency slot synchronously, bounded by concurrency_timeout_sec, so the
 // spawn tool can acknowledge only after admission is guaranteed.
@@ -291,7 +297,10 @@ func spawnSubTurn(
 	childCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	childID := al.generateSubTurnID()
+	childID := cfg.ChildID
+	if childID == "" {
+		childID = al.generateSubTurnID()
+	}
 
 	// Resolve the agent instance for the child turn.
 	// When TargetAgentID is set, look up that agent from the registry so the
@@ -361,6 +370,8 @@ func spawnSubTurn(
 	childTS := newTurnState(&agent, opts, scope)
 
 	// Set SubTurn-specific fields
+	childTS.childID = childID
+	childTS.label = cfg.Label
 	childTS.cancelFunc = cancel
 	childTS.critical = cfg.Critical
 	childTS.depth = parentTS.depth + 1
@@ -401,7 +412,8 @@ func spawnSubTurn(
 		childTS.eventMeta("spawnSubTurn", "subturn.spawn"),
 		SubTurnSpawnPayload{
 			AgentID:      childTS.agentID,
-			Label:        childID,
+			ChildID:      childID,
+			Label:        cfg.Label,
 			ParentTurnID: parentTS.turnID,
 		},
 	)

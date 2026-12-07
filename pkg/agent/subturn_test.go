@@ -745,6 +745,7 @@ func TestNestedSubTurnHierarchy(t *testing.T) {
 	type turnInfo struct {
 		parentID string
 		childID  string
+		label    string
 	}
 	var spawnedTurns []turnInfo
 	var mu sync.Mutex
@@ -763,7 +764,8 @@ func TestNestedSubTurnHierarchy(t *testing.T) {
 				mu.Lock()
 				spawnedTurns = append(spawnedTurns, turnInfo{
 					parentID: p.ParentTurnID,
-					childID:  p.Label,
+					childID:  p.ChildID,
+					label:    p.Label,
 				})
 				mu.Unlock()
 			}
@@ -782,7 +784,7 @@ func TestNestedSubTurnHierarchy(t *testing.T) {
 	}
 
 	// Spawn a child (depth 1)
-	childCfg := SubTurnConfig{}
+	childCfg := SubTurnConfig{ChildID: "subturn-custom", Label: "report"}
 	_, err := spawnSubTurn(context.Background(), al, rootTS, childCfg)
 	if err != nil {
 		t.Fatalf("failed to spawn child: %v", err)
@@ -797,6 +799,12 @@ func TestNestedSubTurnHierarchy(t *testing.T) {
 	}
 	if spawnedTurns[0].parentID != "root-turn" {
 		t.Errorf("expected parent ID 'root-turn', got %s", spawnedTurns[0].parentID)
+	}
+	if spawnedTurns[0].childID != "subturn-custom" {
+		t.Errorf("expected child ID 'subturn-custom', got %q", spawnedTurns[0].childID)
+	}
+	if spawnedTurns[0].label != "report" {
+		t.Errorf("expected label 'report', got %q", spawnedTurns[0].label)
 	}
 	mu.Unlock()
 

@@ -314,6 +314,7 @@ func appendRuntimeEventPayloadSummary(fields map[string]any, payload any) {
 		fields["hint_len"] = payload.HintLen
 	case SubTurnSpawnPayload:
 		fields["child_agent_id"] = payload.AgentID
+		fields["child_turn_id"] = payload.ChildID
 		fields["label"] = payload.Label
 	case SubTurnEndPayload:
 		fields["child_agent_id"] = payload.AgentID
