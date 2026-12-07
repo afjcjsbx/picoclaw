@@ -2,9 +2,8 @@ package tools
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"sync"
+	"strings"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/textutil"
@@ -25,11 +24,7 @@ type SubTurnSlotWaiter interface {
 
 // SubTurnConfig holds configuration for spawning a sub-turn.
 type SubTurnConfig struct {
-	Model              string
-	Tools              []toolshared.Tool
 	SystemPrompt       string
-	MaxTokens          int
-	Temperature        float64
 	Async              bool          // true for async (spawn), false for sync (subagent)
 	Critical           bool          // continue running after parent finishes gracefully
 	Timeout            time.Duration // 0 = use default (5 minutes)
@@ -40,228 +35,6 @@ type SubTurnConfig struct {
 	// SubTurnSlotWaiter. SlotRelease releases it exactly once.
 	SlotHeld    bool
 	SlotRelease func()
-}
-
-type SubagentTask struct {
-	ID            string
-	Task          string
-	Label         string
-	AgentID       string
-	OriginChannel string
-	OriginChatID  string
-	Status        string
-	Result        string
-	Created       int64
-}
-
-type SpawnSubTurnFunc func(
-	ctx context.Context,
-	task, label, agentID string,
-	tools *ToolRegistry,
-	maxTokens int,
-	temperature float64,
-	hasMaxTokens, hasTemperature bool,
-) (*toolshared.ToolResult, error)
-
-type SubagentManager struct {
-	tasks          map[string]*SubagentTask
-	mu             sync.RWMutex
-	defaultModel   string
-	workspace      string
-	tools          *ToolRegistry
-	maxTokens      int
-	temperature    float64
-	hasMaxTokens   bool
-	hasTemperature bool
-	nextID         int
-	spawner        SpawnSubTurnFunc
-}
-
-func NewSubagentManager(defaultModel, workspace string) *SubagentManager {
-	return &SubagentManager{
-		tasks:        make(map[string]*SubagentTask),
-		defaultModel: defaultModel,
-		workspace:    workspace,
-		tools:        NewToolRegistry(),
-		nextID:       1,
-	}
-}
-
-func (sm *SubagentManager) SetSpawner(spawner SpawnSubTurnFunc) {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-	sm.spawner = spawner
-}
-
-// SetLLMOptions sets max tokens and temperature for subagent LLM calls.
-func (sm *SubagentManager) SetLLMOptions(maxTokens int, temperature float64) {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-	sm.maxTokens = maxTokens
-	sm.hasMaxTokens = true
-	sm.temperature = temperature
-	sm.hasTemperature = true
-}
-
-// SetTools sets the tool registry for subagent execution.
-// If not set, subagent will have access to the provided tools.
-func (sm *SubagentManager) SetTools(tools *ToolRegistry) {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-	sm.tools = tools
-}
-
-// RegisterTool registers a tool for subagent execution.
-func (sm *SubagentManager) RegisterTool(tool toolshared.Tool) {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-	sm.tools.Register(tool)
-}
-
-func (sm *SubagentManager) Spawn(
-	ctx context.Context,
-	task, label, agentID, originChannel, originChatID string,
-	callback toolshared.AsyncCallback,
-) (string, error) {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-
-	taskID := fmt.Sprintf("subagent-%d", sm.nextID)
-	sm.nextID++
-
-	subagentTask := &SubagentTask{
-		ID:            taskID,
-		Task:          task,
-		Label:         label,
-		AgentID:       agentID,
-		OriginChannel: originChannel,
-		OriginChatID:  originChatID,
-		Status:        "running",
-		Created:       time.Now().UnixMilli(),
-	}
-	sm.tasks[taskID] = subagentTask
-
-	// Start task in background with context cancellation support
-	go sm.runTask(ctx, subagentTask, callback)
-
-	if label != "" {
-		return fmt.Sprintf("Spawned subagent '%s' for task: %s", label, task), nil
-	}
-	return fmt.Sprintf("Spawned subagent for task: %s", task), nil
-}
-
-func (sm *SubagentManager) runTask(
-	ctx context.Context,
-	task *SubagentTask,
-	callback toolshared.AsyncCallback,
-) {
-	// Status/Created are initialized by the caller in Spawn before the task is
-	// published in sm.tasks; writing them here would race with readers that
-	// observe the task under the manager lock.
-	// TODO(eventbus): once subagents are modeled as child turns inside
-	// pkg/agent, emit SubTurnEnd and SubTurnResultDelivered from the parent
-	// AgentLoop instead of this legacy manager.
-
-	// Check if context is already canceled before starting
-	select {
-	case <-ctx.Done():
-		sm.mu.Lock()
-		task.Status = "canceled"
-		task.Result = "Task canceled before execution"
-		sm.mu.Unlock()
-		return
-	default:
-	}
-
-	sm.mu.RLock()
-	spawner := sm.spawner
-	tools := sm.tools
-	maxTokens := sm.maxTokens
-	temperature := sm.temperature
-	hasMaxTokens := sm.hasMaxTokens
-	hasTemperature := sm.hasTemperature
-	sm.mu.RUnlock()
-
-	var result *toolshared.ToolResult
-	var err error
-
-	if spawner != nil {
-		result, err = spawner(
-			ctx,
-			task.Task,
-			task.Label,
-			task.AgentID,
-			tools,
-			maxTokens,
-			temperature,
-			hasMaxTokens,
-			hasTemperature,
-		)
-	} else {
-		err = errors.New("no spawner configured; subagent cannot run")
-	}
-
-	// The spawner contract does not guarantee a result on success; guard the
-	// success path so a (nil, nil) return becomes an explicit error instead of
-	// a nil dereference.
-	if err == nil && result == nil {
-		err = errors.New("subagent returned no result")
-	}
-
-	sm.mu.Lock()
-	defer func() {
-		sm.mu.Unlock()
-		// Call callback if provided and result is set
-		if callback != nil && result != nil {
-			callback(ctx, result)
-		}
-	}()
-
-	if err != nil {
-		task.Status = "failed"
-		task.Result = fmt.Sprintf("Error: %v", err)
-		// Check if it was canceled
-		if ctx.Err() != nil {
-			task.Status = "canceled"
-			task.Result = "Task canceled during execution"
-		}
-		result = &toolshared.ToolResult{
-			ForLLM:  task.Result,
-			ForUser: "",
-			Silent:  false,
-			IsError: true,
-			Async:   false,
-			Err:     err,
-		}
-	} else {
-		task.Status = "completed"
-		task.Result = result.ForLLM
-	}
-}
-
-// GetTaskCopy returns a copy of the task with the given ID, taken under the
-// read lock, so the caller receives a consistent snapshot with no data race.
-func (sm *SubagentManager) GetTaskCopy(taskID string) (SubagentTask, bool) {
-	sm.mu.RLock()
-	defer sm.mu.RUnlock()
-	task, ok := sm.tasks[taskID]
-	if !ok {
-		return SubagentTask{}, false
-	}
-	return *task, true
-}
-
-// ListTaskCopies returns value copies of all tasks, taken under the read lock,
-// so callers receive consistent snapshots with no data race.
-func (sm *SubagentManager) ListTaskCopies() []SubagentTask {
-	sm.mu.RLock()
-	defer sm.mu.RUnlock()
-
-	copies := make([]SubagentTask, 0, len(sm.tasks))
-	for _, task := range sm.tasks {
-		copies = append(copies, *task)
-	}
-	return copies
 }
 
 // stringArg reads a string tool argument, returning "" when it is absent.
@@ -280,21 +53,11 @@ func subagentSystemPrompt(role, instruction, task string) string {
 // SubagentTool executes a subagent task synchronously and returns the result.
 // It directly calls SubTurnSpawner with Async=false for synchronous execution.
 type SubagentTool struct {
-	spawner      SubTurnSpawner
-	defaultModel string
-	maxTokens    int
-	temperature  float64
+	spawner SubTurnSpawner
 }
 
-func NewSubagentTool(manager *SubagentManager) *SubagentTool {
-	if manager == nil {
-		return &SubagentTool{}
-	}
-	return &SubagentTool{
-		defaultModel: manager.defaultModel,
-		maxTokens:    manager.maxTokens,
-		temperature:  manager.temperature,
-	}
+func NewSubagentTool() *SubagentTool {
+	return &SubagentTool{}
 }
 
 // SetSpawner sets the SubTurnSpawner for direct sub-turn execution.
@@ -329,8 +92,9 @@ func (t *SubagentTool) Parameters() map[string]any {
 
 func (t *SubagentTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	task, ok := args["task"].(string)
-	if !ok {
-		return toolshared.ErrorResult("task is required").WithError(fmt.Errorf("task parameter is required"))
+	if !ok || strings.TrimSpace(task) == "" {
+		return toolshared.ErrorResult("task is required and must be a non-empty string").
+			WithError(fmt.Errorf("task parameter is required"))
 	}
 
 	label := stringArg(args, "label")
@@ -347,45 +111,44 @@ func (t *SubagentTool) Execute(ctx context.Context, args map[string]any) *toolsh
 	)
 
 	// Use spawner if available (direct SpawnSubTurn call)
-	if t.spawner != nil {
-		result, err := t.spawner.SpawnSubTurn(ctx, SubTurnConfig{
-			Model:        t.defaultModel,
-			Tools:        nil, // Will inherit from parent via context
-			SystemPrompt: systemPrompt,
-			MaxTokens:    t.maxTokens,
-			Temperature:  t.temperature,
-			Async:        false, // Synchronous execution
-		})
-		if err != nil {
-			return toolshared.ErrorResult(fmt.Sprintf("Subagent execution failed: %v", err)).WithError(err)
-		}
-
-		// Format result for display
-		userContent := result.ForLLM
-		if result.ForUser != "" {
-			userContent = result.ForUser
-		}
-		const maxUserLen = 500
-		if len(userContent) > maxUserLen {
-			userContent = textutil.TruncateBytes(userContent, maxUserLen) + "..."
-		}
-
-		labelStr := label
-		if labelStr == "" {
-			labelStr = "(unnamed)"
-		}
-		llmContent := fmt.Sprintf("Subagent task completed:\nLabel: %s\nResult: %s",
-			labelStr, result.ForLLM)
-
-		return &toolshared.ToolResult{
-			ForLLM:  llmContent,
-			ForUser: userContent,
-			Silent:  false,
-			IsError: result.IsError,
-			Async:   false,
-		}
+	if t.spawner == nil {
+		return toolshared.ErrorResult("subagent spawner not configured").
+			WithError(fmt.Errorf("spawner not set"))
 	}
 
-	// Fallback: spawner not configured
-	return toolshared.ErrorResult("Subagent manager not configured").WithError(fmt.Errorf("spawner not set"))
+	result, err := t.spawner.SpawnSubTurn(ctx, SubTurnConfig{
+		SystemPrompt: systemPrompt,
+		Async:        false, // Synchronous execution
+	})
+	if err != nil {
+		return toolshared.ErrorResult(fmt.Sprintf("Subagent execution failed: %v", err)).WithError(err)
+	}
+	if result == nil {
+		return toolshared.ErrorResult("Subagent execution returned no result")
+	}
+
+	// Format result for display
+	userContent := result.ForLLM
+	if result.ForUser != "" {
+		userContent = result.ForUser
+	}
+	const maxUserLen = 500
+	if len(userContent) > maxUserLen {
+		userContent = textutil.TruncateBytes(userContent, maxUserLen) + "..."
+	}
+
+	labelStr := label
+	if labelStr == "" {
+		labelStr = "(unnamed)"
+	}
+	llmContent := fmt.Sprintf("Subagent task completed:\nLabel: %s\nResult: %s",
+		labelStr, result.ForLLM)
+
+	return &toolshared.ToolResult{
+		ForLLM:  llmContent,
+		ForUser: userContent,
+		Silent:  false,
+		IsError: result.IsError,
+		Async:   false,
+	}
 }

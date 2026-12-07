@@ -1,0 +1,56 @@
+package agent
+
+import (
+	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/tools"
+)
+
+// subagentStatusProvider adapts the live turn registry to the spawn_status
+// tool. It reports only sub-turns that are still running and scopes the result
+// to the caller's session.
+type subagentStatusProvider struct {
+	al *AgentLoop
+}
+
+func newSubagentStatusProvider(al *AgentLoop) tools.SubagentStatusProvider {
+	return &subagentStatusProvider{al: al}
+}
+
+// ListSubagents implements tools.SubagentStatusProvider.
+func (p *subagentStatusProvider) ListSubagents(sessionKey string) []tools.SubagentStatus {
+	if p == nil || p.al == nil || sessionKey == "" {
+		return nil
+	}
+
+	turns := p.al.GetActiveTurnTree(sessionKey)
+	statuses := make([]tools.SubagentStatus, 0, len(turns))
+	for _, turn := range turns {
+		if turn.Depth == 0 {
+			continue // the root turn is the caller itself
+		}
+		statuses = append(statuses, tools.SubagentStatus{
+			ID:         turn.TurnID,
+			ParentID:   turn.ParentTurnID,
+			AgentID:    turn.AgentID,
+			Task:       subagentTaskFromPrompt(turn.UserMessage),
+			Phase:      string(turn.Phase),
+			SessionKey: turn.SessionKey,
+			Channel:    turn.Channel,
+			ChatID:     turn.ChatID,
+			Depth:      turn.Depth,
+			StartedAt:  turn.StartedAt,
+		})
+	}
+	return statuses
+}
+
+// subagentTaskFromPrompt returns the task line from the prompt that spawning
+// tools build. Delegated tasks are already raw text and pass through unchanged.
+func subagentTaskFromPrompt(prompt string) string {
+	const marker = "\n\nTask: "
+	if idx := strings.LastIndex(prompt, marker); idx >= 0 {
+		return strings.TrimSpace(prompt[idx+len(marker):])
+	}
+	return strings.TrimSpace(prompt)
+}
