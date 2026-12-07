@@ -447,7 +447,7 @@ Notes:
 
 - This is an allowlist, not a preference hint.
 - Tool names are matched against the runtime tool name 1:1.
-- Use runtime tool names such as `web_search`, `web_fetch`, `spawn`, `subagent`, `send_file`.
+- Use runtime tool names such as `web_search`, `web_fetch`, `spawn`, `send_file`.
 - Tool declarations in `AGENT.md` are used by runtime/tooling, but they are not injected into the discovery prompt.
 
 ### Agent Discovery (Automatic)
@@ -1429,7 +1429,7 @@ Loop detection is a guard, on by default, within one turn against consecutive id
 | `failure_repeat_threshold` | `3` | Number of consecutive failed calls of the same tool, with any arguments, that triggers a turn-local warning message to the model. |
 | `failure_critical_threshold` | `8` | Number of consecutive failed calls of the same tool that stops the turn. Must be greater than `failure_repeat_threshold`; if not, the default is used. A successful call, or a failure of another tool, restarts the count. |
 | `max_web_searches` | `50` | Per-turn ceiling on `web_search` calls. The next call is refused with a message telling the model to answer with what it has. `0` disables the cap. |
-| `max_subagents` | `50` | Per-turn ceiling on `spawn`, `subagent` and `delegate` calls combined. `0` disables the cap. |
+| `max_subagents` | `50` | Per-turn ceiling on `spawn` calls (including `tasks[]` batches). `0` disables the cap. |
 | `exempt_tools` | `[]` | Extra tool names that may repeat an identical call (pollers). Added to the built-in `spawn_status` and `*_poll` exemptions. |
 
 Calls are compared using the tool name, the complete arguments and the result, so legitimate pagination, different paths or IDs, and a file re-read after an edit all remain distinct. Output that embeds a timestamp or duration never repeats, so such a call is only caught by the failure thresholds. Pollers are excluded because waiting on a state that has not changed yet is not a loop: `spawn_status`, every tool whose name ends in `_poll`, and the tools listed in `exempt_tools`. An excluded call also resets any preceding repeat streak. The feature is enabled by default and complements, rather than replaces, `max_tool_iterations`.

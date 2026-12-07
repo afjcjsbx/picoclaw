@@ -163,10 +163,11 @@ func TestSubagentGoalContract(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
+		wait bool
 		make func() (executableTool, *mockSpawner)
 	}{
 		{
-			name: "spawn",
+			name: "spawn async",
 			make: func() (executableTool, *mockSpawner) {
 				spawner := &mockSpawner{done: make(chan struct{})}
 				tool := NewSpawnTool()
@@ -175,10 +176,11 @@ func TestSubagentGoalContract(t *testing.T) {
 			},
 		},
 		{
-			name: "subagent",
+			name: "spawn wait",
+			wait: true,
 			make: func() (executableTool, *mockSpawner) {
 				spawner := &mockSpawner{}
-				tool := NewSubagentTool()
+				tool := NewSpawnTool()
 				tool.SetSpawner(spawner)
 				return tool, spawner
 			},
@@ -186,11 +188,15 @@ func TestSubagentGoalContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tool, spawner := tc.make()
-			result := tool.Execute(context.Background(), map[string]any{
+			args := map[string]any{
 				"task":    task,
 				"context": sharedContext,
 				"label":   "report-task",
-			})
+			}
+			if tc.wait {
+				args["wait"] = true
+			}
+			result := tool.Execute(context.Background(), args)
 			if result == nil || result.IsError {
 				t.Fatalf("execution failed: %v", result)
 			}
@@ -229,6 +235,13 @@ type panickingSpawner struct{}
 
 func (m *panickingSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error) {
 	panic("spawner exploded")
+}
+
+// nilResultSpawner always returns (nil, nil).
+type nilResultSpawner struct{}
+
+func (m *nilResultSpawner) SpawnSubTurn(_ context.Context, _ SubTurnConfig) (*toolshared.ToolResult, error) {
+	return nil, nil
 }
 
 func TestSpawnTool_ExecuteAsync_PanicRecovered(t *testing.T) {

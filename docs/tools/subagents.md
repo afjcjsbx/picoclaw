@@ -7,22 +7,18 @@ Subagent tools let an agent hand work to isolated sub-turns or to other named ag
 
 | Tool | Style | What it does | Switch (default) |
 |------|-------|--------------|------------------|
-| `spawn` | async | Start a subagent in the background; returns immediately | `tools.spawn.enabled` (`true`) |
-| `subagent` | sync | Run a sub-task and wait for the result | `tools.subagent.enabled` (`true`) |
-| `spawn_status` | inspect/control | List, stop or steer the subagents running in the conversation | `tools.spawn_status.enabled` (`false`) |
-| `delegate` | sync | Hand a task to a named peer agent and wait | always registered (multi-agent setups) |
+| `spawn` | async/sync | Start one or more subagents; `wait=true` returns their result | `tools.spawn.enabled` (`true`) |
+| `spawn_status` | control | List, stop or steer the subagents running in the conversation | `tools.spawn_status.enabled` (`false`) |
+
+`subagent` and `delegate` are no longer separate model-facing tools. Use `spawn(wait=true)` for synchronous work and `spawn(agent_id=..., wait=true)` to target a peer agent.
 
 For the workflow perspective (heartbeat integration, background reporting), see [Spawn & Async Tasks](../guides/spawn-tasks.md). For execution internals, see the [Sub-turn architecture](../architecture/subturn.md) notes.
 
 ## Registration rules
 
-The switches interact, and some tools depend on others:
-
-- `spawn` is registered when `tools.spawn.enabled` **and** `tools.subagent.enabled` are true.
+- `spawn` is registered when `tools.spawn.enabled` **and** `tools.subagent.enabled` are true. `tools.subagent.enabled` remains the legacy runtime switch for subagent execution; there is no standalone `subagent` tool.
 - `spawn_status` is registered when `tools.spawn_status.enabled` **and** `tools.subagent.enabled` are true.
-- The synchronous `subagent` tool is registered whenever the subagent tooling is active, that is when `tools.subagent.enabled` is true and at least one of `spawn` or `spawn_status` is enabled. It has no dedicated sub-switch beyond that.
 - If `spawn` or `spawn_status` is enabled while `tools.subagent.enabled` is `false`, PicoClaw logs `spawn/spawn_status tools require subagent to be enabled` and registers neither.
-- `delegate` has no config switch: it is registered automatically for every agent whenever more than one agent exists in the configuration.
 
 ## `spawn`
 
@@ -59,6 +55,7 @@ Each task supports the same fields as a single spawn plus `group`. Tasks with th
 | `context` | string | no | Shared background for the goal, or the default for batch tasks without their own context |
 | `label` | string | no | Short label for display in status output |
 | `agent_id` | string | no | Target a specific peer agent instead of a generic child turn |
+| `wait` | boolean | no | Wait for the result instead of returning immediately. `spawn(wait=true)` replaces the old `subagent`; add `agent_id` to replace `delegate`. |
 | `group` | string | no | Group name used to consolidate batch results |
 | `timeout_seconds` | number | no | Wall-clock limit; `0` uses `default_timeout_minutes` |
 | `inactivity_timeout_seconds` | number | no | Cancel the child if it makes no progress for this long; `0` disables it |
@@ -93,19 +90,6 @@ Large output is written under `.artifacts/subagent/`, the result is reduced to a
 
 `output_schema` is a deliberately small JSON Schema subset: `type`, `properties`, `required`, `items`, `enum`, `minItems`, `maxItems`, `minLength`, `maxLength` and `additionalProperties: false`. A schema failure does not discard the result; it is delivered with `schema_valid=false` and bounded `schema_errors`.
 
-## `subagent`
-
-Executes one subagent goal synchronously and returns the result. Use it for bounded work that the parent needs before continuing. It accepts `task`, `context`, `label`, `timeout_seconds`, `inactivity_timeout_seconds` and `output_schema`.
-
-| Argument | Type | Required | Description |
-|----------|------|----------|-------------|
-| `task` | string | yes | The goal for the subagent |
-| `context` | string | no | Background the child needs to understand the goal |
-| `label` | string | no | Short label for display |
-| `timeout_seconds` | number | no | Wall-clock limit; `0` uses the configured default |
-| `inactivity_timeout_seconds` | number | no | Cancel after this much inactivity; `0` disables it |
-| `output_schema` | object | no | Lightweight JSON schema for the final result |
-
 ## `spawn_status`
 
 Lists and controls the subagents that are still running in the current conversation. `action=list` (the default) lists every live subagent, or one when `task_id` is set. Completed subagents disappear from the list, so there is no task history to page through.
@@ -118,31 +102,16 @@ Lists and controls the subagents that are still running in the current conversat
 | `task_id` | string | for stop/steer | `child_id` returned by `spawn` (for example `subturn-3`) |
 | `message` | string | for steer | Message to inject into the child turn |
 
-## `delegate`
-
-Delegates a goal to another agent by ID and waits for the result. The target runs with its own workspace, model, tools and system prompt. It accepts the same `context`, `timeout_seconds`, `inactivity_timeout_seconds` and `output_schema` options as `subagent`.
-
-| Argument | Type | Required | Description |
-|----------|------|----------|-------------|
-| `agent_id` | string | yes | ID of the target agent |
-| `task` | string | yes | Clear description of the goal to delegate |
-| `context` | string | no | Background the target needs to understand the goal |
-| `timeout_seconds` | number | no | Wall-clock limit; `0` uses the configured default |
-| `inactivity_timeout_seconds` | number | no | Cancel after this much inactivity; `0` disables it |
-| `output_schema` | object | no | Lightweight JSON schema for the final result |
-
-Delegation and targeted spawning are restricted by the caller's subagent allowlist: an agent can only target peers listed in its `agents.list[].subagents.allow_agents` configuration. When the subagents block is absent or `allow_agents` is unset, no peer can be targeted; `["*"]` allows all peers.
-
 ## Agent configuration
 
 Which peers are visible and spawnable is controlled by the multi-agent configuration:
 
 | Config | Type | Default | Description |
 |--------|------|---------|-------------|
-| `agents.list[].subagents.allow_agents` | string[] | unset (none) | Peer agent IDs this agent may spawn or delegate to; `["*"]` allows all peers |
+| `agents.list[].subagents.allow_agents` | string[] | unset (none) | Peer agent IDs this agent may spawn; `["*"]` allows all peers |
 | `agents.list[].subagents.model` | object | — | Optional model override (`primary` / `fallbacks`) when this agent runs as a subagent |
 
-Each peer's identity comes from its `AGENT.md` frontmatter (`name`, `description`, `tools`, `skills`, and optional model overrides). When an agent has `spawn` and at least one allowed peer, PicoClaw injects the eligible peers into the system prompt automatically, so `spawn(..., agent_id="research")` and `delegate` work without a separate discovery call.
+Each peer's identity comes from its `AGENT.md` frontmatter (`name`, `description`, `tools`, `skills`, and optional model overrides). When an agent has `spawn` and at least one allowed peer, PicoClaw injects the eligible peers into the system prompt automatically, so `spawn(..., agent_id="research")` works without a separate discovery call.
 
 ## Runtime limits
 

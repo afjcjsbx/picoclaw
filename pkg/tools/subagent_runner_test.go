@@ -11,7 +11,6 @@ func TestSubagentRunnerPrepare(t *testing.T) {
 		allowlistCheck: func(targetAgentID string) bool {
 			return targetAgentID == "allowed"
 		},
-		selfAgentID: "self",
 	}
 
 	tests := []struct {
@@ -34,22 +33,10 @@ func TestSubagentRunnerPrepare(t *testing.T) {
 			wantErr: "task is required",
 		},
 		{
-			name:    "delegate requires agent id",
-			mode:    subagentDelegate,
-			args:    map[string]any{"task": "do work"},
-			wantErr: "agent_id is required",
-		},
-		{
-			name:    "delegate rejects self",
-			mode:    subagentDelegate,
-			args:    map[string]any{"task": "do work", "agent_id": "SELF"},
-			wantErr: "cannot delegate to self",
-		},
-		{
-			name:    "delegate checks allowlist",
-			mode:    subagentDelegate,
+			name:    "foreground checks allowlist",
+			mode:    subagentForeground,
 			args:    map[string]any{"task": "do work", "agent_id": "nope"},
-			wantErr: "not allowed to delegate",
+			wantErr: "not allowed to spawn",
 		},
 		{
 			name:    "background checks allowlist",
@@ -58,14 +45,8 @@ func TestSubagentRunnerPrepare(t *testing.T) {
 			wantErr: "not allowed to spawn",
 		},
 		{
-			name:      "foreground ignores agent id",
+			name:      "foreground normalizes target",
 			mode:      subagentForeground,
-			args:      map[string]any{"task": "do work", "agent_id": "allowed"},
-			wantAgent: "",
-		},
-		{
-			name:      "delegate normalizes target",
-			mode:      subagentDelegate,
 			args:      map[string]any{"task": "do work", "agent_id": " Allowed "},
 			wantAgent: "allowed",
 		},

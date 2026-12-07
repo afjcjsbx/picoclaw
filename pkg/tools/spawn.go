@@ -65,7 +65,8 @@ func (t *SpawnTool) Description() string {
 	return "Spawn one or more subagents to handle goals in the background. Use this for complex or time-consuming work that can run independently. " +
 		"Pass tasks[] to start a batch in one call; the batch size is capped at the configured per-parent max_concurrent. " +
 		"The acknowledgement lists a child_id for every task; pass one to spawn_status to inspect it. " +
-		"Results carry status, duration, truncation and optional schema metadata, and are consolidated per group when tasks share one; never poll or sleep to wait for them."
+		"Set wait=true to run synchronously and return the result; otherwise results arrive later and are consolidated per group. " +
+		"Results carry status, duration, truncation and optional schema metadata; never poll or sleep to wait for them."
 }
 
 func (t *SpawnTool) Parameters() map[string]any {
@@ -144,6 +145,10 @@ func (t *SpawnTool) Parameters() map[string]any {
 				"description": "Batch of goals to spawn in parallel; capped by the configured max_concurrent",
 				"items":       itemSchema,
 			},
+			"wait": map[string]any{
+				"type":        "boolean",
+				"description": "Wait for the result instead of returning immediately. Use wait=true for the old sync subagent/delegate behavior.",
+			},
 		},
 	}
 }
@@ -171,7 +176,7 @@ func (t *SpawnTool) execute(
 	args map[string]any,
 	cb toolshared.AsyncCallback,
 ) *toolshared.ToolResult {
-	requests, batchID, errResult := t.prepareRequests(args)
+	requests, batchID, wait, errResult := t.prepareRequests(args)
 	if errResult != nil {
 		return errResult
 	}
@@ -182,23 +187,15 @@ func (t *SpawnTool) execute(
 		return toolshared.ErrorResult("spawner not configured")
 	}
 
-	// Reserve admission for every task before acknowledging. The batch size is
-	// already capped at max_concurrent, so a full batch can wait for existing
-	// children but never for another task in the same batch.
-	tasks := make([]*spawnTask, len(requests))
-	if waiter, ok := t.runner.spawner.(SubTurnSlotWaiter); ok {
-		for i := range requests {
-			release, err := waiter.WaitForSubTurnSlot(ctx)
-			if err != nil {
-				releaseSpawnSlots(tasks)
-				return toolshared.ErrorResult(fmt.Sprintf("Spawn failed: %v", err)).WithError(err)
-			}
-			tasks[i] = &spawnTask{req: requests[i], slotHeld: true, slotRelease: release}
-		}
-	} else {
-		for i := range requests {
-			tasks[i] = &spawnTask{req: requests[i]}
-		}
+	// Reserve admission for every task before running or acknowledging. The
+	// batch size is already capped at max_concurrent, so a full batch can wait
+	// for existing children but never for another task in the same batch.
+	tasks, errResult := t.reserveSlots(ctx, requests)
+	if errResult != nil {
+		return errResult
+	}
+	if wait {
+		return t.executeWait(ctx, tasks, batchID)
 	}
 
 	useCollector := cb != nil || hasChildTracker(ctx)
@@ -247,28 +244,163 @@ func (t *SpawnTool) execute(
 	return toolshared.AsyncResult(formatSpawnAck(requests, batchID, next))
 }
 
+// reserveSlots acquires one concurrency slot per task before any child starts.
+func (t *SpawnTool) reserveSlots(
+	ctx context.Context,
+	requests []subagentRequest,
+) ([]*spawnTask, *toolshared.ToolResult) {
+	tasks := make([]*spawnTask, len(requests))
+	waiter, ok := t.runner.spawner.(SubTurnSlotWaiter)
+	if !ok {
+		for i := range requests {
+			tasks[i] = &spawnTask{req: requests[i]}
+		}
+		return tasks, nil
+	}
+
+	for i := range requests {
+		release, err := waiter.WaitForSubTurnSlot(ctx)
+		if err != nil {
+			releaseSpawnSlots(tasks)
+			return nil, toolshared.ErrorResult(fmt.Sprintf("Spawn failed: %v", err)).WithError(err)
+		}
+		tasks[i] = &spawnTask{req: requests[i], slotHeld: true, slotRelease: release}
+	}
+	return tasks, nil
+}
+
+// executeWait runs every task synchronously and returns one structured result.
+func (t *SpawnTool) executeWait(ctx context.Context, tasks []*spawnTask, batchID string) *toolshared.ToolResult {
+	type indexedResult struct {
+		index  int
+		result groupedTaskResult
+	}
+
+	results := make(chan indexedResult, len(tasks))
+	for i, task := range tasks {
+		go func(index int, task *spawnTask) {
+			results <- indexedResult{
+				index: index,
+				result: groupedTaskResult{
+					req:    task.req,
+					result: t.runSyncTask(ctx, task),
+				},
+			}
+		}(i, task)
+	}
+
+	ordered := make([]groupedTaskResult, len(tasks))
+	for range tasks {
+		item := <-results
+		ordered[item.index] = item.result
+	}
+
+	if batchID == "" && len(ordered) == 1 {
+		return t.runner.formatResult(ordered[0].req, subagentForeground, ordered[0].result)
+	}
+	return formatSyncBatchResult(batchID, ordered)
+}
+
+func (t *SpawnTool) runSyncTask(ctx context.Context, task *spawnTask) (result *toolshared.ToolResult) {
+	if task.slotRelease != nil {
+		defer task.slotRelease()
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			logger.ErrorCF("spawn", "sync spawn panic recovered",
+				map[string]any{
+					"panic": fmt.Sprintf("%v", r),
+					"stack": string(debug.Stack()),
+				})
+			result = toolshared.ErrorResult("spawn failed unexpectedly").
+				WithError(fmt.Errorf("spawn panic: %v", r))
+		}
+	}()
+
+	cfg := t.runner.config(task.req, false)
+	cfg.SlotHeld = task.slotHeld
+	cfg.SlotRelease = task.slotRelease
+
+	res, err := t.runner.spawner.SpawnSubTurn(ctx, cfg)
+	if err != nil {
+		return toolshared.ErrorResult(fmt.Sprintf("Spawn failed: %v", err)).WithError(err)
+	}
+	if res == nil {
+		return toolshared.ErrorResult("spawn returned no result")
+	}
+	applyOutputSchema(&task.req, res)
+	return res
+}
+
+func formatSyncBatchResult(batchID string, results []groupedTaskResult) *toolshared.ToolResult {
+	const maxBatchRunes = 24000
+	if batchID == "" {
+		batchID = "batch"
+	}
+
+	counts := map[string]int{}
+	isError := true
+	for _, item := range results {
+		status := SubTurnStatusCompleted
+		if item.req.Outcome != nil && item.req.Outcome.Status != "" {
+			status = item.req.Outcome.Status
+		} else if item.result.IsError || item.result.Err != nil {
+			status = SubTurnStatusFailed
+		}
+		counts[status]++
+		if !item.result.IsError && item.result.Err == nil {
+			isError = false
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("[Spawn batch result] batch=%s tasks=%d", batchID, len(results)))
+	for _, status := range []string{
+		SubTurnStatusCompleted,
+		SubTurnStatusFailed,
+		SubTurnStatusTimeout,
+		SubTurnStatusCanceled,
+	} {
+		if n := counts[status]; n > 0 {
+			b.WriteString(fmt.Sprintf(" %s=%d", status, n))
+		}
+	}
+	b.WriteString("\n")
+	for _, item := range results {
+		b.WriteString("\n")
+		b.WriteString(formatSubagentBlock(item.req, item.result))
+		b.WriteString("\n")
+	}
+
+	return &toolshared.ToolResult{
+		ForLLM:  boundRunes(strings.TrimSpace(b.String()), maxBatchRunes),
+		IsError: isError,
+	}
+}
+
 // prepareRequests parses either the single task surface or the batch tasks[]
 // surface. It returns the requests in spawn order and a batch ID when the call
 // used the batch form.
-func (t *SpawnTool) prepareRequests(args map[string]any) ([]subagentRequest, string, *toolshared.ToolResult) {
+func (t *SpawnTool) prepareRequests(args map[string]any) ([]subagentRequest, string, bool, *toolshared.ToolResult) {
+	wait, _ := args["wait"].(bool)
 	rawTasks, hasTasks := args["tasks"]
 	taskValue, hasTask := args["task"]
 	taskText, _ := taskValue.(string)
 
 	if hasTasks && rawTasks != nil {
 		if hasTask && strings.TrimSpace(taskText) != "" {
-			return nil, "", toolshared.ErrorResult("provide either task or tasks, not both")
+			return nil, "", false, toolshared.ErrorResult("provide either task or tasks, not both")
 		}
 		items, ok := taskMapSlice(rawTasks)
 		if !ok {
-			return nil, "", toolshared.ErrorResult("tasks must be an array of objects")
+			return nil, "", false, toolshared.ErrorResult("tasks must be an array of objects")
 		}
 		if len(items) == 0 {
-			return nil, "", toolshared.ErrorResult("tasks must contain at least one task")
+			return nil, "", false, toolshared.ErrorResult("tasks must contain at least one task")
 		}
 		maxItems := t.runner.maxBatchTasks()
 		if len(items) > maxItems {
-			return nil, "", toolshared.ErrorResult(fmt.Sprintf(
+			return nil, "", false, toolshared.ErrorResult(fmt.Sprintf(
 				"too many tasks: %d requested, max_concurrent allows %d per spawn call",
 				len(items), maxItems,
 			))
@@ -299,19 +431,19 @@ func (t *SpawnTool) prepareRequests(args map[string]any) ([]subagentRequest, str
 
 			req, errResult := t.runner.validate(merged, subagentBackground)
 			if errResult != nil {
-				return nil, "", prefixedTaskError(i, errResult)
+				return nil, "", false, prefixedTaskError(i, errResult)
 			}
 			t.runner.allocate(&req)
 			requests = append(requests, req)
 		}
-		return requests, batchIDFor(requests), nil
+		return requests, batchIDFor(requests), wait, nil
 	}
 
 	req, errResult := t.runner.prepare(args, subagentBackground)
 	if errResult != nil {
-		return nil, "", errResult
+		return nil, "", false, errResult
 	}
-	return []subagentRequest{req}, "", nil
+	return []subagentRequest{req}, "", wait, nil
 }
 
 // spawnTask couples one request with the concurrency slot reserved for it.

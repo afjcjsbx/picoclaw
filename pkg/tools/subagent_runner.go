@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -16,14 +15,11 @@ import (
 type subagentMode int
 
 const (
-	// subagentBackground is the async spawn tool: the parent is acknowledged
+	// subagentBackground is an async spawn: the parent is acknowledged
 	// immediately and the result arrives later.
 	subagentBackground subagentMode = iota
-	// subagentForeground is the sync subagent tool: the caller waits.
+	// subagentForeground is spawn(wait=true): the caller waits for the result.
 	subagentForeground
-	// subagentDelegate is the sync delegate tool: the caller waits and the
-	// child runs as a specific peer agent.
-	subagentDelegate
 )
 
 // subagentRequest is the validated, shared shape of a spawn/subagent/delegate
@@ -47,12 +43,10 @@ type subagentRequest struct {
 type subagentRunner struct {
 	spawner        SubTurnSpawner
 	allowlistCheck func(targetAgentID string) bool
-	selfAgentID    string
 }
 
-// validate checks the common tool arguments and resolves the target agent.
-// Delegate requires agent_id and rejects self-delegation; spawn and subagent
-// treat it as an optional peer target.
+// validate checks the common tool arguments and resolves the optional peer
+// target. spawn handles both the async and wait=true forms.
 func (r *subagentRunner) validate(args map[string]any, mode subagentMode) (subagentRequest, *toolshared.ToolResult) {
 	req := subagentRequest{
 		Context: strings.TrimSpace(stringArg(args, "context")),
@@ -88,27 +82,11 @@ func (r *subagentRunner) validate(args map[string]any, mode subagentMode) (subag
 		req.OutputSchema = schema
 	}
 
-	if mode == subagentForeground {
-		// The sync subagent tool has no agent_id argument; ignore one passed
-		// programmatically instead of silently changing its meaning.
-		return req, nil
-	}
-
 	target := strings.TrimSpace(stringArg(args, "agent_id"))
-	if mode == subagentDelegate {
-		if target == "" {
-			return req, toolshared.ErrorResult("agent_id is required and must be a non-empty string")
-		}
+	if target != "" {
 		target = routing.NormalizeAgentID(target)
-		if r.selfAgentID != "" && target == r.selfAgentID {
-			return req, toolshared.ErrorResult("cannot delegate to self")
-		}
 	}
-
 	if target != "" && r.allowlistCheck != nil && !r.allowlistCheck(target) {
-		if mode == subagentDelegate {
-			return req, toolshared.ErrorResult(fmt.Sprintf("not allowed to delegate to agent %q", target))
-		}
 		return req, toolshared.ErrorResult(fmt.Sprintf("not allowed to spawn agent '%s'", target))
 	}
 
@@ -173,17 +151,6 @@ func (r *subagentRunner) config(req subagentRequest, async bool) SubTurnConfig {
 	}
 }
 
-// call invokes the configured spawner. It leaves the nil-spawner message to
-// each tool so the error matches that tool's public contract.
-func (r *subagentRunner) call(
-	ctx context.Context,
-	req subagentRequest,
-	mode subagentMode,
-	async bool,
-) (*toolshared.ToolResult, error) {
-	return r.spawner.SpawnSubTurn(ctx, r.config(req, async))
-}
-
 // applyOutputSchema validates a child result against the optional schema and
 // records the outcome. A schema failure does not discard the child's output:
 // the result is still delivered with schema_valid=false.
@@ -204,10 +171,6 @@ func (r *subagentRunner) formatResult(
 	result *toolshared.ToolResult,
 ) *toolshared.ToolResult {
 	block := formatSubagentBlock(req, result)
-	if mode == subagentDelegate {
-		block = fmt.Sprintf("[Response from agent %q]\n%s", req.TargetAgentID, block)
-	}
-
 	out := &toolshared.ToolResult{
 		ForLLM:  block,
 		IsError: result.IsError || result.Err != nil,
@@ -221,10 +184,6 @@ func (r *subagentRunner) formatResult(
 		}
 		out.ForUser = textutil.TruncateBytes(userContent, 500)
 	case subagentBackground:
-		if result.ForUser != "" {
-			out.ForUser = textutil.TruncateBytes(result.ForUser, 1000)
-		}
-	case subagentDelegate:
 		if result.ForUser != "" {
 			out.ForUser = textutil.TruncateBytes(result.ForUser, 1000)
 		}

@@ -30,10 +30,9 @@ Every built-in tool is enabled or disabled individually through `tools.<key>.ena
 | `self` | `tools.self.enabled` | `false` | Read-only configuration snapshot; `tools.self.write` additionally allows per-session model switching. See [Self tool](../tools/self.md) |
 | `message` | `tools.message.enabled` | `true` | Media attachments gated by `tools.message.media_enabled` (`false`); see [Messaging tools](../tools/messaging.md) |
 | `reaction` | `tools.reaction.enabled` | `false` | Fails gracefully on channels without reaction support; see [Messaging tools](../tools/messaging.md) |
-| `spawn` | `tools.spawn.enabled` | `true` | Requires `tools.subagent.enabled`; see [Subagent tools](../tools/subagents.md) |
-| `subagent` | `tools.subagent.enabled` | `true` | The sync `subagent` tool also requires `spawn` or `spawn_status` to be enabled |
-| `spawn_status` | `tools.spawn_status.enabled` | `false` | Requires `tools.subagent.enabled` |
-| `delegate` | — | multi-agent setups | Registered automatically when more than one agent exists |
+| `spawn` | `tools.spawn.enabled` | `true` | Async by default; `wait=true` for synchronous work. Requires `tools.subagent.enabled`; see [Subagent tools](../tools/subagents.md) |
+| subagent runtime | `tools.subagent.enabled` | `true` | Legacy runtime switch required by `spawn`; no standalone `subagent` tool |
+| `spawn_status` | `tools.spawn_status.enabled` | `false` | Control plane for live subagents (`list`/`stop`/`steer`); requires `tools.subagent.enabled` |
 | `find_skills` | `tools.find_skills.enabled` | `true` | Requires `tools.skills.enabled`; see [Skills tools](../tools/skills.md) |
 | `install_skill` | `tools.install_skill.enabled` | `true` | Requires `tools.skills.enabled`; see [Skills tools](../tools/skills.md) |
 | `i2c`, `spi`, `serial` | `tools.i2c.enabled`, `tools.spi.enabled`, `tools.serial.enabled` | `false` | Platform-specific; see [Hardware tools](../tools/hardware.md) |

@@ -146,10 +146,6 @@ func buildToolSupport(cfg *config.Config) []toolSupportItem {
 			if cfg.Agents.Defaults.Memory.Enabled {
 				status = "enabled"
 			}
-		case "delegate":
-			if len(cfg.Agents.List) > 1 {
-				status = "enabled"
-			}
 		case "short_grep", "short_expand":
 			if isSeahorseContextManager(cfg) {
 				status = "enabled"
