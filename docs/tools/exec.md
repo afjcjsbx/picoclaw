@@ -18,11 +18,22 @@ The exec tool is used to execute shell commands.
 | `risk_overrides` | object[] | `[]` | Operator-defined command overrides (JSON only). Each entry has `pattern` (regular expression, anchored automatically) and `level`: a risk level, or `allow` to always approve, or `block` to always reject. `block` wins over `allow`; otherwise the most severe match wins. Inactive when `risk_classifier_enabled` is `false` or on Windows |
 | `unknown_command_policy` | string | `"ask"` | What to do with a command the AST classifier cannot resolve: `ask` (default), `allow`, or `block`. A `command_rules` allow match bypasses this gate. Inactive when `risk_classifier_enabled` is `false` or on Windows |
 | `approval_timeout_seconds` | int | `300` | How long an unknown-command approval prompt waits for the user before the command is denied. `0` means the default (300s). It overrides `hooks.defaults.approval_timeout_ms` for this prompt |
-| `allow_remote` | bool | `false` | When `false`, exec only accepts commands that originate from internal channels (`cli`, `system`, `subagent`). Remote channels are then blocked (fail-closed): an empty channel is also rejected. Set it to `true` only when remote command execution is explicitly intended |
+| `allow_remote` | bool | `false` | Permit exec from remote channels. Internal channels can use exec with this setting off |
+| `allow_local_workbench` | bool | `false` | Permit exec for authenticated local workbench turns over private gateway IPC. Command guards and approvals still apply. Also configurable with `PICOCLAW_TOOLS_EXEC_ALLOW_LOCAL_WORKBENCH` |
 | `timeout_seconds` | int | `180` | Command timeout in seconds. `0` means the default (180s). Foreground runs are capped at `600`s; a larger configured timeout promotes commands to a tracked background session |
 | `max_output_chars` | int | `50000` | Foreground output cap. Longer output keeps the first 40% and the last 60% around a `[OUTPUT TRUNCATED - N chars omitted out of T total]` notice, while the full stream is spilled to a workspace artifact (normally `<exec working dir>/.artifacts/tool/exec_*.log`, or `<tmp>/picoclaw-artifacts/tool` when that directory is not writable; up to 5,000,000 bytes). The inline view is also bounded by the effective model-aware tool-result budget; the artifact preserves the full stream. `0` means the default (50000) |
 | `env_set` | object | `{}` | Variables always injected into every exec child process. Values are trusted configuration: they override inherited variables, including `PATH`. Every listed value reaches every command, so only add secrets here when the commands genuinely need them |
 | `env_allowlist` | string[] | `[]` | Additional parent variable names inherited on top of the built-in allowlist. Use explicit names, never wildcards: allowlisting a secret passes it to every command |
+
+The web workbench's local command permission requires an authenticated
+session and a direct connection to the dashboard's loopback listener. Start the
+gateway with `picoclaw gateway --ipc` before starting the launcher, then enable
+**Allow Local Workbench Commands** under **Config → Run Commands**. TCP gateway
+connections and requests from trusted
+reverse proxies or with forwarding headers use the remote policy. Configure
+any reverse proxy that connects from loopback under `trusted_proxy_cidrs` so
+proxied traffic is classified as remote even if the proxy omits forwarding
+headers. Messaging channels, including Weixin and Feishu, use the remote policy.
 
 `allow_remote` controls direct exec calls. Scheduled cron command jobs are
 authorized by `tools.cron.command_allowed_remotes` instead and are not blocked by

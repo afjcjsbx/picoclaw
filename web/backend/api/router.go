@@ -20,6 +20,8 @@ type Handler struct {
 	serverAllowLocalhostBypass bool
 	serverTrustedProxyCIDRs    []string
 	debug                      bool
+	gatewayIPCOnce             sync.Once
+	gatewayIPCTransport        http.RoundTripper
 	// Serializes model-related config writes. Other config endpoints still
 	// coordinate their own load-modify-save cycles.
 	configMu    sync.Mutex

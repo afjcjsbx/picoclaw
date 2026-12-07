@@ -8,6 +8,7 @@ export interface CoreConfigForm {
   toolFeedbackMaxArgsLength: string
   toolFeedbackSeparateMessages: boolean
   execEnabled: boolean
+  allowLocalWorkbench: boolean
   allowRemote: boolean
   enableDenyPatterns: boolean
   customDenyPatternsText: string
@@ -98,7 +99,8 @@ export const EMPTY_FORM: CoreConfigForm = {
   toolFeedbackMaxArgsLength: "300",
   toolFeedbackSeparateMessages: false,
   execEnabled: true,
-  allowRemote: true,
+  allowLocalWorkbench: false,
+  allowRemote: false,
   enableDenyPatterns: true,
   customDenyPatternsText: "",
   customAllowPatternsText: "",
@@ -250,10 +252,8 @@ export function buildFormFromConfig(config: unknown): CoreConfigForm {
       exec.enabled === undefined
         ? EMPTY_FORM.execEnabled
         : asBool(exec.enabled),
-    allowRemote:
-      exec.allow_remote === undefined
-        ? EMPTY_FORM.allowRemote
-        : asBool(exec.allow_remote),
+    allowLocalWorkbench: asBool(exec.allow_local_workbench),
+    allowRemote: asBool(exec.allow_remote),
     enableDenyPatterns:
       exec.enable_deny_patterns === undefined
         ? EMPTY_FORM.enableDenyPatterns

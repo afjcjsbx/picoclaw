@@ -156,7 +156,7 @@ toolLoop:
 		// takes precedence over loop termination: the user asked for a change
 		// of direction, so let the model react to it. The loop guard still
 		// applies on the next iteration if the model keeps repeating the call.
-		if steerMsgs := al.dequeueSteeringMessagesForScope(ts.sessionKey); len(steerMsgs) > 0 {
+		if steerMsgs := al.dequeueSteeringMessagesForScope(ts.steeringScope()); len(steerMsgs) > 0 {
 			logger.InfoCF("agent", "Steering arrived during critical loop detection; continuing turn",
 				map[string]any{
 					"agent_id":       ts.agent.ID,
@@ -216,7 +216,7 @@ toolLoop:
 	}
 
 	// Poll for newly arrived steering
-	if steerMsgs := al.dequeueSteeringMessagesForScope(ts.sessionKey); len(steerMsgs) > 0 {
+	if steerMsgs := al.dequeueSteeringMessagesForScope(ts.steeringScope()); len(steerMsgs) > 0 {
 		logger.InfoCF("agent", "Steering arrived after tool delivery; continuing turn",
 			map[string]any{
 				"agent_id":       ts.agent.ID,
