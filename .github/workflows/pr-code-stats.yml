@@ -13,6 +13,7 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  issues: write # create and assign PR size labels
 
 concurrency:
   group: pr-code-stats-${{ github.event.pull_request.number || inputs.pr-number }}
@@ -56,7 +57,7 @@ jobs:
           echo "head=$head_sha" >> "$GITHUB_OUTPUT"
 
       - name: Analyze pull request
-        uses: afjcjsbx/pr-code-stats@496826fd1629a752f02753f6dbeb42b79661aee2 # v0.2.0
+        uses: afjcjsbx/pr-code-stats@656a4246e69b58707c14134b68d7f6867737d0c9 # post-v0.2.0, adds size labels
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           pr-number: ${{ inputs.pr-number }}
