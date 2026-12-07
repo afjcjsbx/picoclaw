@@ -144,7 +144,7 @@ func spillSubTurnResult(
 			filepath.Join(workspace, ".artifacts", "subagent"),
 			toolshared.SanitizeIdentifierComponent(childID)+"_*.txt",
 			result.ForLLM,
-			0,
+			subTurnArtifactMaxRunes,
 			"SUBTURN",
 		)
 	}
