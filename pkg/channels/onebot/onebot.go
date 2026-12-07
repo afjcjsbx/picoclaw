@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,20 +21,20 @@ import (
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
 type OneBotChannel struct {
 	*channels.BaseChannel
 	config        *config.OneBotSettings
 	downloadFn    func(urlStr, filename string) string
-	conn          *websocket.Conn
+	conn          *wsutil.Conn
 	ctx           context.Context
 	cancel        context.CancelFunc
 	dedup         map[string]struct{}
 	dedupRing     []string
 	dedupIdx      int
 	mu            sync.Mutex
-	writeMu       sync.Mutex
 	echoCounter   int64
 	selfID        int64
 	pending       map[string]chan json.RawMessage
@@ -186,27 +187,23 @@ func (c *OneBotChannel) Start(ctx context.Context) error {
 }
 
 func (c *OneBotChannel) connect() error {
-	dialer := websocket.DefaultDialer
-	dialer.HandshakeTimeout = 10 * time.Second
-
-	header := make(map[string][]string)
+	header := make(http.Header)
 	if c.config.AccessToken.String() != "" {
-		header["Authorization"] = []string{"Bearer " + c.config.AccessToken.String()}
+		header.Set("Authorization", "Bearer "+c.config.AccessToken.String())
 	}
 
-	conn, resp, err := dialer.Dial(c.config.WSUrl, header)
-	if resp != nil {
-		_ = resp.Body.Close()
-	}
+	conn, err := wsutil.Dial(c.ctx, c.config.WSUrl, header, 10*time.Second)
 	if err != nil {
 		return err
 	}
 
-	conn.SetPongHandler(func(appData string) error {
-		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-		return nil
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	})
-	_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	if err := conn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
+		_ = conn.Close()
+		return err
+	}
 
 	c.mu.Lock()
 	c.conn = conn
@@ -218,7 +215,7 @@ func (c *OneBotChannel) connect() error {
 	return nil
 }
 
-func (c *OneBotChannel) pinger(conn *websocket.Conn) {
+func (c *OneBotChannel) pinger(conn *wsutil.Conn) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 
@@ -227,9 +224,7 @@ func (c *OneBotChannel) pinger(conn *websocket.Conn) {
 		case <-c.ctx.Done():
 			return
 		case <-ticker.C:
-			c.writeMu.Lock()
 			err := conn.WriteMessage(websocket.PingMessage, nil)
-			c.writeMu.Unlock()
 			if err != nil {
 				logger.DebugCF("onebot", "Ping write failed, stopping pinger", map[string]any{
 					"error": err.Error(),
@@ -319,12 +314,7 @@ func (c *OneBotChannel) sendAPIRequest(action string, params any, timeout time.D
 		return nil, fmt.Errorf("failed to marshal API request: %w", err)
 	}
 
-	c.writeMu.Lock()
-	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	err = conn.WriteMessage(websocket.TextMessage, data)
-	_ = conn.SetWriteDeadline(time.Time{})
-	c.writeMu.Unlock()
-
 	if err != nil {
 		return nil, fmt.Errorf("failed to write API request: %w", err)
 	}
@@ -435,12 +425,7 @@ func (c *OneBotChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]st
 		return nil, fmt.Errorf("failed to marshal OneBot request: %w", err)
 	}
 
-	c.writeMu.Lock()
-	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	err = conn.WriteMessage(websocket.TextMessage, data)
-	_ = conn.SetWriteDeadline(time.Time{})
-	c.writeMu.Unlock()
-
 	if err != nil {
 		logger.ErrorCF("onebot", "Failed to send message", map[string]any{
 			"error": err.Error(),
@@ -546,12 +531,7 @@ func (c *OneBotChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMess
 		return nil, fmt.Errorf("failed to marshal OneBot request: %w", err)
 	}
 
-	c.writeMu.Lock()
-	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	err = conn.WriteMessage(websocket.TextMessage, data)
-	_ = conn.SetWriteDeadline(time.Time{})
-	c.writeMu.Unlock()
-
 	if err != nil {
 		logger.ErrorCF("onebot", "Failed to send media message", map[string]any{
 			"error": err.Error(),
