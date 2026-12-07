@@ -27,14 +27,17 @@ When spawning a SubTurn, you must provide a `SubTurnConfig`:
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `SystemPrompt` | `string` | The task description for the sub-turn. Sent as the first user message to the LLM (not as a system prompt override). |
-| `ActualSystemPrompt` | `string` | Optional explicit system prompt to replace the agent's default. Leave empty to inherit the parent agent's system prompt. |
+| `Context` / `Goal` | `string` | The child's first user message is built from a shared context block plus the concrete goal. `Goal` takes precedence over the legacy `SystemPrompt` field. |
+| `SystemPrompt` | `string` | Legacy fallback for the first user message when `Goal` is empty. |
+| `ActualSystemPrompt` | `string` | Optional explicit system prompt to replace the agent's default. Leave empty to inherit the stable parent agent prompt; task and label are never injected here. |
 | `TargetAgentID` | `string` | Run as this registry agent, using its workspace, model, tools and system prompt. Empty runs as the parent agent. |
 | `ChildID` | `string` | Handle for the child turn. Empty asks the engine to generate one. The spawn tool allocates it synchronously so the acknowledgement can carry it. |
 | `Label` | `string` | Optional display label shown by live subagent status. |
 | `Async` | `bool` | Controls the result delivery mode (Synchronous vs. Asynchronous). |
 | `Critical` | `bool` | If `true`, the sub-turn continues running even if the parent finishes gracefully. |
-| `Timeout` | `time.Duration` | Maximum execution time (default: 5 minutes). |
+| `Timeout` | `time.Duration` | Wall-clock limit (default: 5 minutes). |
+| `InactivityTimeout` | `time.Duration` | Cancel a child that makes no progress for this long; `0` disables it. |
+| `Outcome` | `*tools.SubTurnOutcome` | Optional structured output filled by the engine: status, reason, duration, result length, truncation, spill path and timeout metadata. |
 | `SlotHeld` / `SlotRelease` | `bool` / `func()` | The caller already reserved a concurrency slot and hands its idempotent release function to the engine. |
 
 > **Note:** The `Async` flag does **not** make the call non-blocking. It only controls whether the result is also delivered to the parent's `pendingResults` channel. Both modes block the caller until the sub-turn completes. For true non-blocking execution, the caller must spawn the sub-turn in a separate goroutine.
@@ -155,8 +158,8 @@ SubTurns emit runtime events through `pkg/events` for observability and debuggin
 
 | Event Kind | When Emitted | Payload |
 |:------|:-------------|:--------|
-| `agent.subturn.spawn` | Sub-turn successfully initialized | `SubTurnSpawnPayload{AgentID, ChildID, Label, ParentTurnID}` |
-| `agent.subturn.end` | Sub-turn finishes (success or error) | `SubTurnEndPayload{AgentID, Status}` |
+| `agent.subturn.spawn` | Sub-turn successfully initialized | `SubTurnSpawnPayload{AgentID, ChildID, Label, ParentTurnID, Goal, ContextLen, Model, Depth}` |
+| `agent.subturn.end` | Sub-turn finishes (success or error) | `SubTurnEndPayload{AgentID, ChildID, Label, Status, Reason, DurationMS, ResultLen, Truncated, TimeoutPhase, LastEventAgeMS}` |
 | `agent.subturn.result_delivered` | Async result successfully delivered to parent | `SubTurnResultDeliveredPayload{TargetChannel, TargetChatID, ContentLen}` |
 | `agent.subturn.orphan` | Result cannot be delivered (parent finished or channel full) | `SubTurnOrphanPayload{ParentTurnID, ChildTurnID, Reason}` |
 
@@ -235,7 +238,7 @@ ctx = withTurnState(ctx, turnState)
 
 - Allows critical SubTurns to continue after parent cancellation
 - Prevents parent timeout from affecting child execution
-- Child has its own timeout for self-protection (`Timeout` config or 5 minutes default)
+- Child has its own wall-clock timeout (`Timeout` or 5 minutes default) and optional inactivity watchdog (`InactivityTimeout`)
 
 ## Error Types
 

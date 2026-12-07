@@ -191,12 +191,24 @@ type SubTurnSpawnPayload struct {
 	ChildID      string
 	Label        string
 	ParentTurnID string
+	Goal         string
+	ContextLen   int
+	Model        string
+	Depth        int
 }
 
 // SubTurnEndPayload describes the completion of a child turn.
 type SubTurnEndPayload struct {
-	AgentID string
-	Status  string
+	AgentID        string
+	ChildID        string
+	Label          string
+	Status         string
+	Reason         string
+	DurationMS     int64
+	ResultLen      int
+	Truncated      bool
+	TimeoutPhase   string
+	LastEventAgeMS int64
 }
 
 // SubTurnResultDeliveredPayload describes delivery of a sub-turn result.

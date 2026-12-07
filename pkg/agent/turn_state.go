@@ -100,6 +100,8 @@ type ActiveTurnInfo struct {
 	TurnID       string
 	ChildID      string
 	Label        string
+	Goal         string
+	Model        string
 	AgentID      string
 	SessionKey   string
 	Channel      string
@@ -243,6 +245,7 @@ type turnState struct {
 	turnID            string
 	childID           string // registry handle for sub-turns; empty for root turns
 	label             string // display label supplied by the spawning tool
+	goal              string // goal supplied by the spawning tool
 	agentID           string
 	sessionKey        string
 	activeSkills      []string
@@ -261,7 +264,16 @@ type turnState struct {
 	phase        TurnPhase
 	iteration    int
 	startedAt    time.Time
+	lastActivity time.Time
 	finalContent string
+
+	// Timeout metadata. timedOut is set by the inactivity watchdog or when the
+	// wall-clock deadline fires during finalization, so the outcome can report
+	// the phase and how long the child had been idle.
+	timedOut            bool
+	timeoutReason       string
+	timeoutPhase        string
+	timeoutLastEventAge time.Duration
 
 	followUps []bus.InboundMessage
 
@@ -362,6 +374,7 @@ func newTurnState(agent *AgentInstance, opts processOptions, scope turnEventScop
 		media:               append([]string(nil), opts.Dispatch.Media...),
 		phase:               TurnPhaseSetup,
 		startedAt:           time.Now(),
+		lastActivity:        time.Now(),
 		loopDetectionConfig: agent.LoopDetection.Normalized(),
 	}
 
@@ -531,10 +544,17 @@ func (ts *turnState) snapshot() ActiveTurnInfo {
 	ts.mu.RLock()
 	defer ts.mu.RUnlock()
 
+	model := ""
+	if ts.agent != nil {
+		model = ts.agent.Model
+	}
+
 	return ActiveTurnInfo{
 		TurnID:       ts.turnID,
 		ChildID:      ts.childID,
 		Label:        ts.label,
+		Goal:         ts.goal,
+		Model:        model,
 		AgentID:      ts.agentID,
 		SessionKey:   ts.sessionKey,
 		Channel:      ts.channel,
@@ -553,12 +573,43 @@ func (ts *turnState) setPhase(phase TurnPhase) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	ts.phase = phase
+	ts.lastActivity = time.Now()
 }
 
 func (ts *turnState) setIteration(iteration int) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	ts.iteration = iteration
+	ts.lastActivity = time.Now()
+}
+
+func (ts *turnState) lastActivityAge() time.Duration {
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+	if ts.lastActivity.IsZero() {
+		return 0
+	}
+	return time.Since(ts.lastActivity)
+}
+
+func (ts *turnState) markTimedOut(reason string) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.timedOut {
+		return
+	}
+	ts.timedOut = true
+	ts.timeoutReason = reason
+	ts.timeoutPhase = string(ts.phase)
+	if !ts.lastActivity.IsZero() {
+		ts.timeoutLastEventAge = time.Since(ts.lastActivity)
+	}
+}
+
+func (ts *turnState) timeoutDetails() (phase string, lastEventAge time.Duration, reason string, ok bool) {
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+	return ts.timeoutPhase, ts.timeoutLastEventAge, ts.timeoutReason, ts.timedOut
 }
 
 func (ts *turnState) currentIteration() int {

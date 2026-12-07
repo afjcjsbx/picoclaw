@@ -90,8 +90,8 @@ func TestDelegateTool_Execute_Success(t *testing.T) {
 	if spawner.lastCfg.Async {
 		t.Error("delegate should be synchronous (Async=false)")
 	}
-	if spawner.lastCfg.SystemPrompt != "summarize the logs" {
-		t.Errorf("SystemPrompt = %q, want %q", spawner.lastCfg.SystemPrompt, "summarize the logs")
+	if spawner.lastCfg.Goal != "summarize the logs" {
+		t.Errorf("Goal = %q, want %q", spawner.lastCfg.Goal, "summarize the logs")
 	}
 }
 

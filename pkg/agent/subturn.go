@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,6 +41,10 @@ const (
 	// subTurnPendingResultsBuffer is the buffer size of the per-turn SubTurn
 	// result channel used to deliver async SubTurn results back to their parent.
 	subTurnPendingResultsBuffer = 16
+	// subTurnInlineResultRunes bounds one child result inline. Larger output is
+	// written to a workspace artifact and summarized, so a single subagent cannot
+	// flood the parent context.
+	subTurnInlineResultRunes = 12000
 )
 
 var (
@@ -150,6 +155,12 @@ func (s *AgentLoopSpawner) NextSubTurnID() string {
 	return s.al.generateSubTurnID()
 }
 
+// MaxSubTurnsPerCall implements tools.SubTurnConcurrencyLimiter. spawn caps a
+// batch tasks[] at the configured per-parent max_concurrent.
+func (s *AgentLoopSpawner) MaxSubTurnsPerCall() int {
+	return s.al.getSubTurnConfig().maxConcurrent
+}
+
 // WaitForSubTurnSlot implements tools.SubTurnSlotWaiter. It reserves one
 // concurrency slot synchronously, bounded by concurrency_timeout_sec, so the
 // spawn tool can acknowledge only after admission is guaranteed.
@@ -218,6 +229,14 @@ func spawnSubTurn(
 	parentTS *turnState,
 	cfg SubTurnConfig,
 ) (result *toolshared.ToolResult, err error) {
+	start := time.Now()
+	childID := cfg.ChildID
+	var childTS *turnState
+	var finalStatus TurnEndStatus
+	defer func() {
+		finalizeSubTurnOutcome(cfg.Outcome, start, childID, err, finalStatus, childTS)
+	}()
+
 	// Get effective SubTurn configuration
 	rtCfg := al.getSubTurnConfig()
 
@@ -297,7 +316,6 @@ func spawnSubTurn(
 	childCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	childID := cfg.ChildID
 	if childID == "" {
 		childID = al.generateSubTurnID()
 	}
@@ -337,9 +355,13 @@ func spawnSubTurn(
 	}
 
 	// Create processOptions for the child turn
+	userMessage := cfg.SystemPrompt
+	if strings.TrimSpace(cfg.Goal) != "" {
+		userMessage = tools.SubagentGoalMessage(cfg.Context, cfg.Goal)
+	}
 	dispatch := DispatchRequest{
 		SessionKey:     childID,
-		UserMessage:    cfg.SystemPrompt,
+		UserMessage:    userMessage,
 		Media:          nil,
 		InboundContext: cloneInboundContext(parentTS.opts.Dispatch.InboundContext),
 	}
@@ -367,11 +389,12 @@ func spawnSubTurn(
 	)
 
 	// Create child turnState using the new API
-	childTS := newTurnState(&agent, opts, scope)
+	childTS = newTurnState(&agent, opts, scope)
 
 	// Set SubTurn-specific fields
 	childTS.childID = childID
 	childTS.label = cfg.Label
+	childTS.goal = cfg.Goal
 	childTS.cancelFunc = cancel
 	childTS.critical = cfg.Critical
 	childTS.depth = parentTS.depth + 1
@@ -398,6 +421,10 @@ func spawnSubTurn(
 
 	childTS.ctx = childCtx
 
+	if cfg.InactivityTimeout > 0 {
+		startSubTurnInactivityWatchdog(childCtx, childTS, cfg.InactivityTimeout, cancel)
+	}
+
 	// Register child turn state so GetAllActiveTurns/Subagents can find it
 	al.activeTurnStates.Store(childID, childTS)
 	defer al.activeTurnStates.Delete(childID)
@@ -415,6 +442,10 @@ func spawnSubTurn(
 			ChildID:      childID,
 			Label:        cfg.Label,
 			ParentTurnID: parentTS.turnID,
+			Goal:         previewSubTurnText(cfg.Goal, 600),
+			ContextLen:   len([]rune(cfg.Context)),
+			Model:        childTS.agent.Model,
+			Depth:        childTS.depth,
 		},
 	)
 
@@ -431,20 +462,48 @@ func spawnSubTurn(
 			})
 		}
 
+		finalizeSubTurnOutcome(cfg.Outcome, start, childID, err, finalStatus, childTS)
+
 		// Result Delivery Strategy (Async vs Sync)
 		if cfg.Async {
 			deliverSubTurnResult(al, parentTS, childID, result)
 		}
 
-		status := "completed"
-		if err != nil {
-			status = "error"
+		status := tools.SubTurnStatusCompleted
+		reason := ""
+		resultLen := 0
+		truncated := false
+		timeoutPhase := ""
+		lastEventAgeMS := int64(0)
+		durationMS := time.Since(start).Milliseconds()
+		if cfg.Outcome != nil {
+			status = cfg.Outcome.Status
+			reason = cfg.Outcome.Reason
+			resultLen = cfg.Outcome.ResultLen
+			truncated = cfg.Outcome.Truncated
+			timeoutPhase = cfg.Outcome.TimeoutPhase
+			lastEventAgeMS = cfg.Outcome.LastEventAge.Milliseconds()
+			durationMS = cfg.Outcome.Duration.Milliseconds()
+		} else if err != nil {
+			status = tools.SubTurnStatusFailed
+			reason = err.Error()
+		}
+		if result != nil && resultLen == 0 {
+			resultLen = len(result.ForLLM)
 		}
 		al.emitEvent(runtimeevents.KindAgentSubTurnEnd,
 			childTS.eventMeta("spawnSubTurn", "subturn.end"),
 			SubTurnEndPayload{
-				AgentID: childTS.agentID,
-				Status:  status,
+				AgentID:        childTS.agentID,
+				ChildID:        childID,
+				Label:          cfg.Label,
+				Status:         status,
+				Reason:         reason,
+				DurationMS:     durationMS,
+				ResultLen:      resultLen,
+				Truncated:      truncated,
+				TimeoutPhase:   timeoutPhase,
+				LastEventAgeMS: lastEventAgeMS,
 			},
 		)
 	}()
@@ -452,6 +511,7 @@ func spawnSubTurn(
 	// 7. Execute sub-turn via the real agent loop.
 	pipeline := NewPipeline(al)
 	turnRes, turnErr := al.runTurn(childCtx, childTS, pipeline)
+	finalStatus = turnRes.status
 
 	// Release the concurrency semaphore immediately after runTurn completes,
 	// before the cleanup defer runs. This prevents a deadlock where:
@@ -464,12 +524,20 @@ func spawnSubTurn(
 		semAcquired = false // prevent the defer from double-releasing
 	}
 
-	// Convert turnResult to a tool result.
+	// Convert turnResult to a tool result, keeping partial output on failure so
+	// a timeout or cancel still returns the work the child completed.
 	if turnErr != nil {
 		err = turnErr
 		result = &toolshared.ToolResult{
-			Err:    turnErr,
-			ForLLM: fmt.Sprintf("SubTurn failed: %v", turnErr),
+			Err:     turnErr,
+			IsError: true,
+		}
+		partial := strings.TrimSpace(turnRes.finalContent)
+		if partial != "" {
+			result.ForLLM = fmt.Sprintf("SubTurn failed: %v\n\nPartial output:\n%s", turnErr, partial)
+			result.ForUser = partial
+		} else {
+			result.ForLLM = fmt.Sprintf("SubTurn failed: %v", turnErr)
 		}
 	} else {
 		result = &toolshared.ToolResult{
@@ -478,6 +546,7 @@ func spawnSubTurn(
 		}
 	}
 
+	spillSubTurnResult(childTS.workspace, childID, result, cfg.Outcome)
 	return result, err
 }
 

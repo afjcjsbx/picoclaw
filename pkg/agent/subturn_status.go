@@ -33,12 +33,16 @@ func (p *subagentStatusProvider) ListSubagents(sessionKey string) []tools.Subage
 		if id == "" {
 			id = turn.TurnID
 		}
+		task := turn.Goal
+		if task == "" {
+			task = subagentTaskFromPrompt(turn.UserMessage)
+		}
 		statuses = append(statuses, tools.SubagentStatus{
 			ID:         id,
 			Label:      turn.Label,
 			ParentID:   turn.ParentTurnID,
 			AgentID:    turn.AgentID,
-			Task:       subagentTaskFromPrompt(turn.UserMessage),
+			Task:       task,
 			Phase:      string(turn.Phase),
 			SessionKey: turn.SessionKey,
 			Channel:    turn.Channel,
@@ -53,9 +57,13 @@ func (p *subagentStatusProvider) ListSubagents(sessionKey string) []tools.Subage
 // subagentTaskFromPrompt returns the task line from the prompt that spawning
 // tools build. Delegated tasks are already raw text and pass through unchanged.
 func subagentTaskFromPrompt(prompt string) string {
-	const marker = "\n\nTask: "
-	if idx := strings.LastIndex(prompt, marker); idx >= 0 {
-		return strings.TrimSpace(prompt[idx+len(marker):])
+	const taskMarker = "\n\nTask: "
+	if idx := strings.LastIndex(prompt, taskMarker); idx >= 0 {
+		return strings.TrimSpace(prompt[idx+len(taskMarker):])
+	}
+	const goalMarker = "Goal:\n"
+	if idx := strings.LastIndex(prompt, goalMarker); idx >= 0 {
+		return strings.TrimSpace(prompt[idx+len(goalMarker):])
 	}
 	return strings.TrimSpace(prompt)
 }

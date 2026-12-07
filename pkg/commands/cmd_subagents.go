@@ -12,6 +12,9 @@ import (
 // agent.ActiveTurnInfo that /subagents needs, to avoid a circular dependency.
 type TurnInfo struct {
 	TurnID       string
+	ChildID      string
+	Label        string
+	Goal         string
 	ParentTurnID string
 	AgentID      string
 	UserMessage  string
@@ -61,6 +64,12 @@ func FormatSubagentsReply(turns []TurnInfo, now time.Time) string {
 		if !isRoot {
 			subagentNum++
 			name = fmt.Sprintf("Subagent %d", subagentNum)
+			if turn.Label != "" {
+				name += fmt.Sprintf(" %q", turn.Label)
+			}
+			if turn.ChildID != "" {
+				name += " [" + turn.ChildID + "]"
+			}
 		}
 
 		parts := []string{name}
@@ -73,7 +82,7 @@ func FormatSubagentsReply(turns []TurnInfo, now time.Time) string {
 		}
 		tree.WriteString(head + strings.Join(parts, " · ") + "\n")
 
-		if preview := compactPreview(turn.UserMessage, subagentPreviewMaxRunes); preview != "" {
+		if preview := compactPreview(previewText(turn), subagentPreviewMaxRunes); preview != "" {
 			tree.WriteString(indent + `"` + preview + `"` + "\n")
 		}
 
@@ -137,6 +146,13 @@ func formatElapsed(d time.Duration) string {
 		d = 0
 	}
 	return d.Round(time.Second).String()
+}
+
+func previewText(turn TurnInfo) string {
+	if strings.TrimSpace(turn.Goal) != "" {
+		return turn.Goal
+	}
+	return turn.UserMessage
 }
 
 // compactPreview collapses whitespace and truncates to maxRunes characters.
