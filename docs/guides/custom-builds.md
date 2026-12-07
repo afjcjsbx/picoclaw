@@ -175,17 +175,17 @@ DWARF debug data. All builds used the same target and linker settings:
 
 | Profile | Build tags | Size |
 | --- | --- | ---: |
-| Full default channels and Seahorse | `goolm,stdjson` | 35,310,242 bytes (33.67 MiB) |
-| Telegram only, with Seahorse | `goolm,stdjson,custom_channels,channel_telegram` | 26,512,146 bytes (25.28 MiB) |
-| Telegram only, without Seahorse | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse` | 22,308,130 bytes (21.27 MiB) |
+| Full default channels and Seahorse | `goolm,stdjson` | 33,553,042 bytes (32.00 MiB) |
+| Telegram only, with Seahorse | `goolm,stdjson,custom_channels,channel_telegram` | 24,720,194 bytes (23.58 MiB) |
+| Telegram only, without Seahorse | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse` | 20,498,594 bytes (19.55 MiB) |
 
-In this measurement, selecting Telegram alone reduced the binary by 8.39 MiB
-(24.9%). Omitting Seahorse from that profile saved a further 4.01 MiB (15.9%).
-The final profile was 12.40 MiB (36.8%) smaller than the full default build.
+In this measurement, selecting Telegram alone reduced the binary by 8.42 MiB
+(26.3%). Omitting Seahorse from that profile saved a further 4.03 MiB (17.1%).
+The final profile was 12.45 MiB (38.9%) smaller than the full default build.
 
-The full profile is about 4.4 MiB smaller than the previous reference
-measurement because the OpenAI and Anthropic provider SDKs were replaced by the
-existing raw HTTP clients.
+The full profile is about 2.0 MiB smaller than the same revision built with
+`github.com/github/copilot-sdk/go`, because the GitHub Copilot provider now
+uses a built-in JSON-RPC client.
 
 `-trimpath` keeps local filesystem paths out of the binary and is a prerequisite
 for reproducible builds. On the full profile it saves about 0.20 MiB compared
