@@ -1,13 +1,9 @@
-//go:build amd64 || arm64 || riscv64 || mips64 || ppc64
-
 package feishu
 
 import (
 	"context"
 	"errors"
 	"testing"
-
-	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
@@ -213,7 +209,7 @@ func TestExtractFeishuSenderID(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		sender *larkim.EventSender
+		sender *EventSender
 		want   string
 	}{
 		{
@@ -223,13 +219,13 @@ func TestExtractFeishuSenderID(t *testing.T) {
 		},
 		{
 			name:   "nil sender ID",
-			sender: &larkim.EventSender{SenderId: nil},
+			sender: &EventSender{SenderId: nil},
 			want:   "",
 		},
 		{
 			name: "userId preferred",
-			sender: &larkim.EventSender{
-				SenderId: &larkim.UserId{
+			sender: &EventSender{
+				SenderId: &UserId{
 					UserId:  strPtr("u_abc123"),
 					OpenId:  strPtr("ou_def456"),
 					UnionId: strPtr("on_ghi789"),
@@ -239,8 +235,8 @@ func TestExtractFeishuSenderID(t *testing.T) {
 		},
 		{
 			name: "openId fallback",
-			sender: &larkim.EventSender{
-				SenderId: &larkim.UserId{
+			sender: &EventSender{
+				SenderId: &UserId{
 					UserId:  strPtr(""),
 					OpenId:  strPtr("ou_def456"),
 					UnionId: strPtr("on_ghi789"),
@@ -250,8 +246,8 @@ func TestExtractFeishuSenderID(t *testing.T) {
 		},
 		{
 			name: "unionId fallback",
-			sender: &larkim.EventSender{
-				SenderId: &larkim.UserId{
+			sender: &EventSender{
+				SenderId: &UserId{
 					UserId:  strPtr(""),
 					OpenId:  strPtr(""),
 					UnionId: strPtr("on_ghi789"),
@@ -261,8 +257,8 @@ func TestExtractFeishuSenderID(t *testing.T) {
 		},
 		{
 			name: "all empty strings",
-			sender: &larkim.EventSender{
-				SenderId: &larkim.UserId{
+			sender: &EventSender{
+				SenderId: &UserId{
 					UserId:  strPtr(""),
 					OpenId:  strPtr(""),
 					UnionId: strPtr(""),
@@ -272,8 +268,8 @@ func TestExtractFeishuSenderID(t *testing.T) {
 		},
 		{
 			name: "nil userId pointer falls through",
-			sender: &larkim.EventSender{
-				SenderId: &larkim.UserId{
+			sender: &EventSender{
+				SenderId: &UserId{
 					UserId:  nil,
 					OpenId:  strPtr("ou_def456"),
 					UnionId: nil,
