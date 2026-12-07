@@ -523,7 +523,7 @@ picoclaw gateway
 <details>
 <summary><b>Feishu (Lark)</b></summary>
 
-PicoClaw connects to Feishu via WebSocket/SDK mode — no public webhook URL or callback server needed.
+PicoClaw connects to Feishu via WebSocket long-connection mode — no public webhook URL or callback server needed.
 
 **1. Create an app**
 
