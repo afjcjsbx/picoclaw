@@ -16,6 +16,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	cliprovider "github.com/sipeed/picoclaw/pkg/providers/cli"
+	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 )
 
 // CallLLM performs an LLM call with fallback support, hook invocation, and retry logic.
@@ -795,6 +796,24 @@ func (p *Pipeline) CallLLM(
 	}
 	logger.DebugCF("agent", "LLM response", llmResponseFields)
 
+	// A provider that says it produced tool calls but sent none has not
+	// completed the turn: the user saw the preamble, but nothing will run.
+	// Treat it as a protocol failure instead of a direct answer.
+	if len(exec.response.ToolCalls) == 0 && !exec.gracefulTerminal &&
+		isToolCallFinishReason(exec.response.FinishReason) {
+		logger.ErrorCF("agent", "LLM finished with tool_calls but returned no tool calls", map[string]any{
+			"agent_id":      ts.agent.ID,
+			"iteration":     iteration,
+			"finish_reason": exec.response.FinishReason,
+			"content_chars": len(exec.response.Content),
+		})
+		return ControlBreak, fmt.Errorf(
+			"%w: provider finished with finish_reason=%q but returned no tool calls",
+			protocoltypes.ErrToolCallMarkup,
+			exec.response.FinishReason,
+		)
+	}
+
 	// No-tool-call path: steering check and direct response
 	if len(exec.response.ToolCalls) == 0 || exec.gracefulTerminal {
 		responseContent := exec.response.Content
@@ -1118,6 +1137,21 @@ func finishReasonMatches(configured, actual string) bool {
 		return true
 	}
 	return isTruncatedFinishReason(configured) && isTruncatedFinishReason(actual)
+}
+
+// isToolCallFinishReason reports whether a provider finish_reason promises a
+// structured tool call. Providers spell it "tool_calls", "tool-call",
+// "function_call", or "tool_use"; none of them are valid with an empty call
+// list.
+func isToolCallFinishReason(reason string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(reason))
+	normalized = strings.ReplaceAll(normalized, "-", "_")
+	switch normalized {
+	case "tool_calls", "tool_call", "function_call", "tool_use":
+		return true
+	default:
+		return false
+	}
 }
 
 // chatWithDuration calls provider.Chat and stamps the elapsed time on the

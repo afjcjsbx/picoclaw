@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 	"github.com/sipeed/picoclaw/pkg/redact"
 )
 
@@ -12,6 +14,11 @@ import (
 func formatProcessingError(err error) string {
 	if err == nil {
 		return ""
+	}
+
+	if errors.Is(err, protocoltypes.ErrToolCallMarkup) {
+		return "Error processing message: the model reported a tool call but did not provide one PicoClaw could execute. " +
+			"The requested action was not executed. Retry the request, or switch to a different model/provider."
 	}
 
 	msg := fmt.Sprintf("Error processing message: %v", err)

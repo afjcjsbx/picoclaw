@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- DeepSeek V4.1 Flash responses that leak native DSML tool-call markup into the message text now recover complete calls for DeepSeek models with tools declared, strip the markup from the visible reply, and execute the calls. If the markup is present but no complete call can be recovered, or the provider reports `finish_reason=tool_calls` with no calls, the turn now fails with a visible error instead of ending silently.
 - `pico_client` no longer forwards the remote agent's tool cards (`tool_calls`, `tool_result`, `tool_feedback`) into the local agent loop as if they were user messages. This also prevents the live exec output updates from being replayed as inbound turns.
 
 ### Security
