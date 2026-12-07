@@ -69,6 +69,11 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 	return c.ws.ReadMessage()
 }
 
+// ReadJSON reads one JSON message. It must be called from a single goroutine.
+func (c *Conn) ReadJSON(v any) error {
+	return c.ws.ReadJSON(v)
+}
+
 // WriteMessage serializes writes and applies the configured write deadline.
 func (c *Conn) WriteMessage(messageType int, data []byte) error {
 	c.writeMu.Lock()
@@ -78,6 +83,33 @@ func (c *Conn) WriteMessage(messageType int, data []byte) error {
 		return err
 	}
 	return c.ws.WriteMessage(messageType, data)
+}
+
+// WriteJSON serializes writes and sends v as a JSON text message.
+func (c *Conn) WriteJSON(v any) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	if err := c.ws.SetWriteDeadline(time.Now().Add(c.writeTimeout)); err != nil {
+		return err
+	}
+	return c.ws.WriteJSON(v)
+}
+
+// SetPongHandler installs the handler called when a pong frame is received.
+func (c *Conn) SetPongHandler(handler func(string) error) {
+	c.ws.SetPongHandler(handler)
+}
+
+// SetPingHandler installs the handler called when a ping frame is received.
+func (c *Conn) SetPingHandler(handler func(string) error) {
+	c.ws.SetPingHandler(handler)
+}
+
+// WriteControl writes a control frame. Gorilla allows control-frame writes to
+// run concurrently with other writes.
+func (c *Conn) WriteControl(messageType int, data []byte, deadline time.Time) error {
+	return c.ws.WriteControl(messageType, data, deadline)
 }
 
 // Close closes the underlying connection.

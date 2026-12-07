@@ -1,6 +1,7 @@
 package onebot
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,7 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gorilla/websocket"
+
+	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
 )
 
@@ -122,5 +128,58 @@ func TestParseMessageSegments_StoresDownloadedMediaRef(t *testing.T) {
 	}
 	if meta.Filename != "image.png" {
 		t.Fatalf("meta.Filename = %q, want %q", meta.Filename, "image.png")
+	}
+}
+
+func TestSendWritesThroughSharedWebSocket(t *testing.T) {
+	received := make(chan map[string]any, 1)
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade: %v", err)
+			return
+		}
+		defer conn.Close()
+
+		var request map[string]any
+		if err := conn.ReadJSON(&request); err != nil {
+			t.Errorf("read request: %v", err)
+			return
+		}
+		received <- request
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	cfg := &config.OneBotSettings{
+		WSUrl: "ws" + strings.TrimPrefix(server.URL, "http"),
+	}
+	ch, err := NewOneBotChannel(&config.Channel{Type: config.ChannelOneBot}, cfg, bus.NewMessageBus())
+	if err != nil {
+		t.Fatalf("NewOneBotChannel() error = %v", err)
+	}
+	ch.ctx, ch.cancel = context.WithCancel(context.Background())
+	defer ch.Stop(context.Background())
+
+	if err := ch.connect(); err != nil {
+		t.Fatalf("connect() error = %v", err)
+	}
+	ch.SetRunning(true)
+
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "private:42",
+		Content: "hello",
+	}); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+
+	select {
+	case request := <-received:
+		if request["action"] != "send_private_msg" {
+			t.Fatalf("action = %v, want send_private_msg", request["action"])
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for outbound request")
 	}
 }
