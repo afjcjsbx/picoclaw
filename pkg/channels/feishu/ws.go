@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -22,6 +21,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
 // Feishu long-connection protocol constants. The protocol is a websocket
@@ -316,7 +316,7 @@ func newFeishuWSClient(
 }
 
 func (c *feishuWSClient) Start(ctx context.Context) error {
-	backoff := time.Second
+	backoff := wsutil.NewBackoff(time.Second, 30*time.Second)
 	for {
 		if contextDone(ctx) {
 			return nil
@@ -330,10 +330,9 @@ func (c *feishuWSClient) Start(ctx context.Context) error {
 			logger.WarnCF("feishu", "Failed to fetch websocket endpoint", map[string]any{
 				"error": err.Error(),
 			})
-			if !sleepContext(ctx, jitter(backoff)) {
+			if !backoff.Wait(ctx) {
 				return nil
 			}
-			backoff = nextBackoff(backoff)
 			continue
 		}
 
@@ -345,25 +344,23 @@ func (c *feishuWSClient) Start(ctx context.Context) error {
 			logger.WarnCF("feishu", "Failed to connect websocket", map[string]any{
 				"error": err.Error(),
 			})
-			if !sleepContext(ctx, jitter(backoff)) {
+			if !backoff.Wait(ctx) {
 				return nil
 			}
-			backoff = nextBackoff(backoff)
 			continue
 		}
 
 		logger.InfoC("feishu", "Feishu websocket connected")
-		backoff = time.Second
+		backoff.Reset()
 		c.runConnection(ctx, conn, serviceID, config)
 
 		if contextDone(ctx) {
 			return nil
 		}
 		logger.WarnC("feishu", "Feishu websocket disconnected, reconnecting")
-		if !sleepContext(ctx, jitter(backoff)) {
+		if !backoff.Wait(ctx) {
 			return nil
 		}
-		backoff = nextBackoff(backoff)
 	}
 }
 
@@ -407,19 +404,14 @@ func (c *feishuWSClient) fetchEndpoint(ctx context.Context) (string, *wsClientCo
 	return result.Data.URL, result.Data.ClientConfig, nil
 }
 
-func (c *feishuWSClient) dial(ctx context.Context, endpoint string) (*websocket.Conn, int64, error) {
+func (c *feishuWSClient) dial(ctx context.Context, endpoint string) (*wsutil.Conn, int64, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, 0, fmt.Errorf("feishu ws endpoint parse: %w", err)
 	}
 	serviceID, _ := strconv.ParseInt(parsed.Query().Get("service_id"), 10, 32)
 
-	dialer := *websocket.DefaultDialer
-	dialer.HandshakeTimeout = 15 * time.Second
-	conn, resp, err := dialer.DialContext(ctx, endpoint, nil)
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
+	conn, err := wsutil.Dial(ctx, endpoint, nil, 15*time.Second)
 	if err != nil {
 		return nil, 0, fmt.Errorf("feishu ws dial: %w", err)
 	}
@@ -429,7 +421,7 @@ func (c *feishuWSClient) dial(ctx context.Context, endpoint string) (*websocket.
 
 func (c *feishuWSClient) runConnection(
 	ctx context.Context,
-	conn *websocket.Conn,
+	conn *wsutil.Conn,
 	serviceID int64,
 	config *wsClientConfig,
 ) {
@@ -447,29 +439,19 @@ func (c *feishuWSClient) runConnection(
 
 	// Closing the socket on cancellation unblocks ReadMessage immediately
 	// instead of waiting for the read deadline.
-	connDone := make(chan struct{})
-	defer close(connDone)
-	go func() {
-		select {
-		case <-connCtx.Done():
-			_ = conn.Close()
-		case <-connDone:
-		}
-	}()
+	stopClose := conn.CloseOnCancel(connCtx)
+	defer stopClose()
 
-	stopPing := make(chan struct{})
-	defer close(stopPing)
-	go session.pingLoop(connCtx, stopPing)
+	go session.pingLoop(connCtx)
 
 	session.readLoop(connCtx)
 }
 
 type wsSession struct {
 	client    *feishuWSClient
-	conn      *websocket.Conn
+	conn      *wsutil.Conn
 	serviceID int64
 
-	writeMu      sync.Mutex
 	pingInterval atomic.Int64
 
 	combineMu sync.Mutex
@@ -481,7 +463,7 @@ type partialPayload struct {
 	expires time.Time
 }
 
-func (s *wsSession) pingLoop(ctx context.Context, stop <-chan struct{}) {
+func (s *wsSession) pingLoop(ctx context.Context) {
 	for {
 		if err := s.sendPing(); err != nil {
 			logger.DebugCF("feishu", "Feishu websocket ping failed", map[string]any{
@@ -490,15 +472,8 @@ func (s *wsSession) pingLoop(ctx context.Context, stop <-chan struct{}) {
 		}
 
 		interval := time.Duration(s.pingInterval.Load())
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if !wsutil.Wait(ctx, interval) {
 			return
-		case <-stop:
-			timer.Stop()
-			return
-		case <-timer.C:
 		}
 	}
 }
@@ -661,12 +636,6 @@ func marshalEventResponse(code int) []byte {
 }
 
 func (s *wsSession) write(payload []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
-	if err := s.conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		return err
-	}
 	return s.conn.WriteMessage(websocket.BinaryMessage, payload)
 }
 
@@ -753,34 +722,4 @@ func contextDone(ctx context.Context) bool {
 	default:
 		return false
 	}
-}
-
-func sleepContext(ctx context.Context, delay time.Duration) bool {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
-}
-
-func nextBackoff(current time.Duration) time.Duration {
-	const maxBackoff = 30 * time.Second
-	next := current * 2
-	if next > maxBackoff {
-		return maxBackoff
-	}
-	return next
-}
-
-func jitter(delay time.Duration) time.Duration {
-	if delay <= 0 {
-		return 0
-	}
-	// ±20% jitter avoids reconnect storms after a Feishu outage.
-	delta := float64(delay) * 0.2
-	return time.Duration(float64(delay) + (rand.Float64()*2-1)*delta) //nolint:gosec // jitter only
 }

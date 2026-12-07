@@ -1,0 +1,103 @@
+// Package wsutil contains shared WebSocket transport primitives used by the
+// channel implementations. Protocol-specific framing, handshakes, heartbeats
+// and event acknowledgement remain in the channel packages.
+package wsutil
+
+import (
+	"context"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// DefaultWriteTimeout bounds a single WebSocket write when no custom timeout
+// is configured.
+const DefaultWriteTimeout = 10 * time.Second
+
+// Conn wraps a gorilla WebSocket connection with serialized writes and a
+// per-write deadline. Reads must come from a single goroutine, matching
+// gorilla's contract.
+type Conn struct {
+	ws           *websocket.Conn
+	writeMu      sync.Mutex
+	writeTimeout time.Duration
+}
+
+// New wraps an already-established WebSocket connection.
+func New(ws *websocket.Conn) *Conn {
+	return &Conn{ws: ws, writeTimeout: DefaultWriteTimeout}
+}
+
+// Dial opens a WebSocket connection, closes the handshake response body on
+// both success and failure, and wraps the result in a Conn.
+func Dial(
+	ctx context.Context,
+	rawURL string,
+	header http.Header,
+	handshakeTimeout time.Duration,
+) (*Conn, error) {
+	dialer := *websocket.DefaultDialer
+	if handshakeTimeout > 0 {
+		dialer.HandshakeTimeout = handshakeTimeout
+	}
+
+	ws, resp, err := dialer.DialContext(ctx, rawURL, header)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return New(ws), nil
+}
+
+// SetReadDeadline arms the read deadline for the next read.
+func (c *Conn) SetReadDeadline(deadline time.Time) error {
+	return c.ws.SetReadDeadline(deadline)
+}
+
+// SetReadLimit caps the size of an inbound message.
+func (c *Conn) SetReadLimit(limit int64) {
+	c.ws.SetReadLimit(limit)
+}
+
+// ReadMessage reads one complete message. It must be called from a single
+// goroutine.
+func (c *Conn) ReadMessage() (int, []byte, error) {
+	return c.ws.ReadMessage()
+}
+
+// WriteMessage serializes writes and applies the configured write deadline.
+func (c *Conn) WriteMessage(messageType int, data []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	if err := c.ws.SetWriteDeadline(time.Now().Add(c.writeTimeout)); err != nil {
+		return err
+	}
+	return c.ws.WriteMessage(messageType, data)
+}
+
+// Close closes the underlying connection.
+func (c *Conn) Close() error {
+	return c.ws.Close()
+}
+
+// CloseOnCancel closes the connection when ctx is done, which unblocks a
+// pending ReadMessage. The returned stop function must be called exactly once
+// to release the watcher.
+func (c *Conn) CloseOnCancel(ctx context.Context) func() {
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = c.Close()
+		case <-done:
+		}
+	}()
+	return func() {
+		close(done)
+	}
+}
