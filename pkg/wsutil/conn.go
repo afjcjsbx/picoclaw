@@ -58,6 +58,14 @@ func (c *Conn) SetReadDeadline(deadline time.Time) error {
 	return c.ws.SetReadDeadline(deadline)
 }
 
+// SetWriteTimeout sets the per-write deadline. A non-positive timeout clears
+// the write deadline, matching gorilla's default behavior.
+func (c *Conn) SetWriteTimeout(timeout time.Duration) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	c.writeTimeout = timeout
+}
+
 // SetReadLimit caps the size of an inbound message.
 func (c *Conn) SetReadLimit(limit int64) {
 	c.ws.SetReadLimit(limit)
@@ -79,7 +87,7 @@ func (c *Conn) WriteMessage(messageType int, data []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
-	if err := c.ws.SetWriteDeadline(time.Now().Add(c.writeTimeout)); err != nil {
+	if err := c.armWriteDeadline(); err != nil {
 		return err
 	}
 	return c.ws.WriteMessage(messageType, data)
@@ -90,10 +98,17 @@ func (c *Conn) WriteJSON(v any) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
-	if err := c.ws.SetWriteDeadline(time.Now().Add(c.writeTimeout)); err != nil {
+	if err := c.armWriteDeadline(); err != nil {
 		return err
 	}
 	return c.ws.WriteJSON(v)
+}
+
+func (c *Conn) armWriteDeadline() error {
+	if c.writeTimeout <= 0 {
+		return c.ws.SetWriteDeadline(time.Time{})
+	}
+	return c.ws.SetWriteDeadline(time.Now().Add(c.writeTimeout))
 }
 
 // SetPongHandler installs the handler called when a pong frame is received.
