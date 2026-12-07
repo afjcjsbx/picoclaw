@@ -3,10 +3,8 @@ package tools
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -53,7 +51,7 @@ func subagentSystemPrompt(role, instruction, task string) string {
 // SubagentTool executes a subagent task synchronously and returns the result.
 // It directly calls SubTurnSpawner with Async=false for synchronous execution.
 type SubagentTool struct {
-	spawner SubTurnSpawner
+	runner subagentRunner
 }
 
 func NewSubagentTool() *SubagentTool {
@@ -62,7 +60,7 @@ func NewSubagentTool() *SubagentTool {
 
 // SetSpawner sets the SubTurnSpawner for direct sub-turn execution.
 func (t *SubagentTool) SetSpawner(spawner SubTurnSpawner) {
-	t.spawner = spawner
+	t.runner.spawner = spawner
 }
 
 func (t *SubagentTool) Name() string {
@@ -91,35 +89,17 @@ func (t *SubagentTool) Parameters() map[string]any {
 }
 
 func (t *SubagentTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
-	task, ok := args["task"].(string)
-	if !ok || strings.TrimSpace(task) == "" {
-		return toolshared.ErrorResult("task is required and must be a non-empty string").
-			WithError(fmt.Errorf("task parameter is required"))
+	req, errResult := t.runner.prepare(args, subagentForeground)
+	if errResult != nil {
+		return errResult.WithError(fmt.Errorf("task parameter is required"))
 	}
 
-	label := stringArg(args, "label")
-
-	// Build system prompt for subagent
-	role := "You are a subagent"
-	if label != "" {
-		role = fmt.Sprintf("You are a subagent labeled %q", label)
-	}
-	systemPrompt := subagentSystemPrompt(
-		role,
-		"Complete the given task independently and provide a clear, concise result.",
-		task,
-	)
-
-	// Use spawner if available (direct SpawnSubTurn call)
-	if t.spawner == nil {
+	if t.runner.spawner == nil {
 		return toolshared.ErrorResult("subagent spawner not configured").
 			WithError(fmt.Errorf("spawner not set"))
 	}
 
-	result, err := t.spawner.SpawnSubTurn(ctx, SubTurnConfig{
-		SystemPrompt: systemPrompt,
-		Async:        false, // Synchronous execution
-	})
+	result, err := t.runner.call(ctx, req, subagentForeground, false)
 	if err != nil {
 		return toolshared.ErrorResult(fmt.Sprintf("Subagent execution failed: %v", err)).WithError(err)
 	}
@@ -127,28 +107,5 @@ func (t *SubagentTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		return toolshared.ErrorResult("Subagent execution returned no result")
 	}
 
-	// Format result for display
-	userContent := result.ForLLM
-	if result.ForUser != "" {
-		userContent = result.ForUser
-	}
-	const maxUserLen = 500
-	if len(userContent) > maxUserLen {
-		userContent = textutil.TruncateBytes(userContent, maxUserLen) + "..."
-	}
-
-	labelStr := label
-	if labelStr == "" {
-		labelStr = "(unnamed)"
-	}
-	llmContent := fmt.Sprintf("Subagent task completed:\nLabel: %s\nResult: %s",
-		labelStr, result.ForLLM)
-
-	return &toolshared.ToolResult{
-		ForLLM:  llmContent,
-		ForUser: userContent,
-		Silent:  false,
-		IsError: result.IsError,
-		Async:   false,
-	}
+	return t.runner.syncResult(req, subagentForeground, result)
 }
