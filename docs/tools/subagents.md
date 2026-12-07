@@ -9,7 +9,7 @@ Subagent tools let an agent hand work to isolated sub-turns or to other named ag
 |------|-------|--------------|------------------|
 | `spawn` | async | Start a subagent in the background; returns immediately | `tools.spawn.enabled` (`true`) |
 | `subagent` | sync | Run a sub-task and wait for the result | `tools.subagent.enabled` (`true`) |
-| `spawn_status` | inspect | List the subagents still running in the conversation | `tools.spawn_status.enabled` (`false`) |
+| `spawn_status` | inspect/control | List, stop or steer the subagents running in the conversation | `tools.spawn_status.enabled` (`false`) |
 | `delegate` | sync | Hand a task to a named peer agent and wait | always registered (multi-agent setups) |
 
 For the workflow perspective (heartbeat integration, background reporting), see [Spawn & Async Tasks](../guides/spawn-tasks.md). For execution internals, see the [Sub-turn architecture](../architecture/subturn.md) notes.
@@ -108,11 +108,15 @@ Executes one subagent goal synchronously and returns the result. Use it for boun
 
 ## `spawn_status`
 
-Shows the subagents that are still running in the current conversation. Without arguments it lists every running subagent; with a `child_id` it returns the details of one. Completed subagents disappear from the list when they finish, so there is no task history to page through.
+Lists and controls the subagents that are still running in the current conversation. `action=list` (the default) lists every live subagent, or one when `task_id` is set. Completed subagents disappear from the list, so there is no task history to page through.
+
+`action=stop` hard-aborts a live child, including its descendants. `action=steer` queues a message for the child; the child consumes it after the current LLM/tool step, like user steering on a normal turn. Both actions are scoped to the caller's own turn tree.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
-| `task_id` | string | no | `child_id` returned by `spawn` (for example `subturn-3`); omit to list every running subagent |
+| `action` | string | no | `list` (default), `stop` or `steer` |
+| `task_id` | string | for stop/steer | `child_id` returned by `spawn` (for example `subturn-3`) |
+| `message` | string | for steer | Message to inject into the child turn |
 
 ## `delegate`
 
@@ -160,6 +164,6 @@ Operational behavior that matters:
 - CLI one-shot turns join their spawned children before answering; gateway and chat channels keep the fire-and-forget follow-up behavior.
 - Subagents share the parent's workspace security boundary; they do not bypass sandbox or path restrictions.
 - `spawn` acknowledges only after reserving a concurrency slot, and its `child_id` is the handle used by `spawn_status`.
-- `spawn_status` reads the live turn registry and is scoped to the caller's session, so it never reports subagents from another conversation.
+- `spawn_status` reads the live turn registry and is scoped to the caller's session, so it never lists, stops or steers subagents from another conversation.
 - Spawned background tasks are marked critical so they survive graceful parent completion; hard aborts (including `/stop` on a root turn) cascade to child and grandchild sub-turns.
 - In chat channels, `/subagents` shows the active subagent tree for the current session.

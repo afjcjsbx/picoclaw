@@ -383,6 +383,7 @@ func registerSharedTools(
 			if spawnStatusEnabled {
 				statusTool := tools.NewSpawnStatusTool()
 				statusTool.SetStatusProvider(newSubagentStatusProvider(al))
+				statusTool.SetController(newSubagentController(al))
 				agent.Tools.Register(statusTool)
 			}
 		} else if (spawnEnabled || spawnStatusEnabled) && !cfg.Tools.IsToolEnabled("subagent") {

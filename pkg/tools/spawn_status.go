@@ -33,11 +33,19 @@ type SubagentStatusProvider interface {
 	ListSubagents(sessionKey string) []SubagentStatus
 }
 
-// SpawnStatusTool reports the live subagents of the current conversation. It
-// reads the agent turn registry, which owns every sub-turn; there is no
-// separate task ledger to drift out of sync.
+// SubagentController stops or steers one live subagent. Implementations must
+// verify that childID belongs to sessionKey before acting.
+type SubagentController interface {
+	StopSubagent(sessionKey, childID string) error
+	SteerSubagent(sessionKey, childID, message string) error
+}
+
+// SpawnStatusTool lists the live subagents of the current conversation and,
+// when a controller is wired, stops or steers one of them. It reads the agent
+// turn registry, which owns every sub-turn.
 type SpawnStatusTool struct {
-	provider SubagentStatusProvider
+	provider   SubagentStatusProvider
+	controller SubagentController
 }
 
 // NewSpawnStatusTool creates a SpawnStatusTool without a status provider.
@@ -51,29 +59,41 @@ func (t *SpawnStatusTool) SetStatusProvider(provider SubagentStatusProvider) {
 	t.provider = provider
 }
 
+// SetController wires stop/steer actions. List remains available without it.
+func (t *SpawnStatusTool) SetController(controller SubagentController) {
+	t.controller = controller
+}
+
 func (t *SpawnStatusTool) Name() string {
 	return "spawn_status"
 }
 
 func (t *SpawnStatusTool) Description() string {
-	return "Get the live status of subagents running in this conversation. " +
-		"Lists every subagent spawned with spawn, subagent or delegate that is still running, " +
-		"or returns details for one subagent when task_id is provided. " +
-		"Pass the child_id returned by spawn as task_id. " +
-		"Completed subagents disappear from the list when they finish."
+	return "Inspect or control subagents running in this conversation. " +
+		"action=list (default) lists every live subagent or, with task_id, one of them; " +
+		"action=stop aborts a live child; action=steer queues a message for a live child. " +
+		"Pass the child_id returned by spawn as task_id. Completed subagents disappear from the list."
 }
 
 func (t *SpawnStatusTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
+			"action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"list", "stop", "steer"},
+				"description": "list (default), stop or steer",
+			},
 			"task_id": map[string]any{
 				"type": "string",
 				"description": "Optional child_id of a running subagent, as returned by spawn. " +
-					"When omitted, every running subagent in this conversation is listed.",
+					"Required for stop and steer.",
+			},
+			"message": map[string]any{
+				"type":        "string",
+				"description": "Steering message for action=steer",
 			},
 		},
-		"required": []string{},
 	}
 }
 
@@ -82,15 +102,51 @@ func (t *SpawnStatusTool) Execute(ctx context.Context, args map[string]any) *too
 		return toolshared.ErrorResult("subagent status provider not configured")
 	}
 
-	var taskID string
-	if rawTaskID, ok := args["task_id"]; ok && rawTaskID != nil {
-		taskIDStr, ok := rawTaskID.(string)
-		if !ok {
-			return toolshared.ErrorResult("task_id must be a string")
-		}
-		taskID = strings.TrimSpace(taskIDStr)
+	taskID, errResult := optionalStringArg(args, "task_id")
+	if errResult != nil {
+		return errResult
 	}
 
+	action := strings.ToLower(strings.TrimSpace(stringArg(args, "action")))
+	if action == "" {
+		action = "list"
+	}
+
+	switch action {
+	case "list":
+		return t.list(ctx, taskID)
+	case "stop":
+		if taskID == "" {
+			return toolshared.ErrorResult("task_id is required for action=stop")
+		}
+		if t.controller == nil {
+			return toolshared.ErrorResult("subagent controller not configured")
+		}
+		if err := t.controller.StopSubagent(toolshared.ToolSessionKey(ctx), taskID); err != nil {
+			return toolshared.ErrorResult(fmt.Sprintf("Stop failed for child_id=%s: %v", taskID, err)).WithError(err)
+		}
+		return toolshared.NewToolResult(fmt.Sprintf("Stopped subagent child_id=%s", taskID))
+	case "steer":
+		if taskID == "" {
+			return toolshared.ErrorResult("task_id is required for action=steer")
+		}
+		message := strings.TrimSpace(stringArg(args, "message"))
+		if message == "" {
+			return toolshared.ErrorResult("message is required for action=steer")
+		}
+		if t.controller == nil {
+			return toolshared.ErrorResult("subagent controller not configured")
+		}
+		if err := t.controller.SteerSubagent(toolshared.ToolSessionKey(ctx), taskID, message); err != nil {
+			return toolshared.ErrorResult(fmt.Sprintf("Steer failed for child_id=%s: %v", taskID, err)).WithError(err)
+		}
+		return toolshared.NewToolResult(fmt.Sprintf("Steering message queued for child_id=%s", taskID))
+	default:
+		return toolshared.ErrorResult(fmt.Sprintf("unknown action %q: use list, stop or steer", action))
+	}
+}
+
+func (t *SpawnStatusTool) list(ctx context.Context, taskID string) *toolshared.ToolResult {
 	sessionKey := toolshared.ToolSessionKey(ctx)
 	tasks := t.provider.ListSubagents(sessionKey)
 
@@ -157,4 +213,16 @@ func spawnStatusFormatTask(task *SubagentStatus) string {
 	}
 
 	return sb.String()
+}
+
+func optionalStringArg(args map[string]any, name string) (string, *toolshared.ToolResult) {
+	raw, ok := args[name]
+	if !ok || raw == nil {
+		return "", nil
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return "", toolshared.ErrorResult(name + " must be a string")
+	}
+	return strings.TrimSpace(value), nil
 }

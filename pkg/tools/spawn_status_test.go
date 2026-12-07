@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -213,5 +214,136 @@ func TestSpawnStatusFormatTask_TruncatesLongTask(t *testing.T) {
 	}
 	if !utf8.ValidString(task) {
 		t.Errorf("truncated task is not valid UTF-8: %q", task)
+	}
+}
+
+type fakeSubagentController struct {
+	stopped  string
+	steered  string
+	message  string
+	stopErr  error
+	steerErr error
+}
+
+func (f *fakeSubagentController) StopSubagent(sessionKey, childID string) error {
+	f.stopped = childID
+	return f.stopErr
+}
+
+func (f *fakeSubagentController) SteerSubagent(sessionKey, childID, message string) error {
+	f.steered = childID
+	f.message = message
+	return f.steerErr
+}
+
+func TestSpawnStatusTool_StopAction(t *testing.T) {
+	controller := &fakeSubagentController{}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(&fakeSubagentStatusProvider{})
+	tool.SetController(controller)
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"action":  "stop",
+		"task_id": "subturn-3",
+	})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if controller.stopped != "subturn-3" {
+		t.Errorf("Stopped = %q, want subturn-3", controller.stopped)
+	}
+	if !strings.Contains(result.ForLLM, "Stopped subagent child_id=subturn-3") {
+		t.Errorf("unexpected output: %s", result.ForLLM)
+	}
+}
+
+func TestSpawnStatusTool_SteerAction(t *testing.T) {
+	controller := &fakeSubagentController{}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(&fakeSubagentStatusProvider{})
+	tool.SetController(controller)
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"action":  "steer",
+		"task_id": "subturn-4",
+		"message": "focus on the pricing section",
+	})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if controller.steered != "subturn-4" {
+		t.Errorf("Steered = %q, want subturn-4", controller.steered)
+	}
+	if controller.message != "focus on the pricing section" {
+		t.Errorf("message = %q", controller.message)
+	}
+}
+
+func TestSpawnStatusTool_ControlValidation(t *testing.T) {
+	tests := []struct {
+		name       string
+		controller SubagentController
+		args       map[string]any
+		wantErr    string
+	}{
+		{
+			name:    "stop requires task id",
+			args:    map[string]any{"action": "stop"},
+			wantErr: "task_id is required",
+		},
+		{
+			name:    "steer requires task id",
+			args:    map[string]any{"action": "steer", "message": "go"},
+			wantErr: "task_id is required",
+		},
+		{
+			name:    "steer requires message",
+			args:    map[string]any{"action": "steer", "task_id": "subturn-1"},
+			wantErr: "message is required",
+		},
+		{
+			name:    "unknown action",
+			args:    map[string]any{"action": "pause"},
+			wantErr: "unknown action",
+		},
+		{
+			name:       "stop requires controller",
+			controller: nil,
+			args:       map[string]any{"action": "stop", "task_id": "subturn-1"},
+			wantErr:    "controller not configured",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tool := NewSpawnStatusTool()
+			tool.SetStatusProvider(&fakeSubagentStatusProvider{})
+			tool.SetController(tt.controller)
+			result := tool.Execute(context.Background(), tt.args)
+			if !result.IsError {
+				t.Fatalf("expected error %q, got: %s", tt.wantErr, result.ForLLM)
+			}
+			if !strings.Contains(result.ForLLM, tt.wantErr) {
+				t.Errorf("error = %q, want %q", result.ForLLM, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestSpawnStatusTool_StopControllerError(t *testing.T) {
+	controller := &fakeSubagentController{stopErr: errors.New("no such child")}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(&fakeSubagentStatusProvider{})
+	tool.SetController(controller)
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"action":  "stop",
+		"task_id": "subturn-404",
+	})
+	if !result.IsError {
+		t.Fatal("expected stop error")
+	}
+	if result.Err == nil || !strings.Contains(result.ForLLM, "no such child") {
+		t.Errorf("error not propagated: %v / %s", result.Err, result.ForLLM)
 	}
 }
