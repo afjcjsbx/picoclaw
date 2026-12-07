@@ -9,7 +9,7 @@ Subagent tools let an agent hand work to isolated sub-turns or to other named ag
 |------|-------|--------------|------------------|
 | `spawn` | async | Start a subagent in the background; returns immediately | `tools.spawn.enabled` (`true`) |
 | `subagent` | sync | Run a sub-task and wait for the result | `tools.subagent.enabled` (`true`) |
-| `spawn_status` | inspect | List or inspect spawned tasks for the conversation | `tools.spawn_status.enabled` (`false`) |
+| `spawn_status` | inspect | List the subagents still running in the conversation | `tools.spawn_status.enabled` (`false`) |
 | `delegate` | sync | Hand a task to a named peer agent and wait | always registered (multi-agent setups) |
 
 For the workflow perspective (heartbeat integration, background reporting), see [Spawn & Async Tasks](../guides/spawn-tasks.md). For execution internals, see the [Sub-turn architecture](../architecture/subturn.md) notes.
@@ -47,11 +47,11 @@ Executes a subagent task synchronously and returns the result. Use it for bounde
 
 ## `spawn_status`
 
-Inspects spawned tasks. Without arguments it lists the tasks visible to the current conversation; with an ID it returns the details of one task (for example `subagent-1`).
+Shows the subagents that are still running in the current conversation. Without arguments it lists every running subagent; with an ID it returns the details of one. Completed subagents disappear from the list when they finish, so there is no task history to page through.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
-| `task_id` | string | no | Task ID to inspect (for example `subagent-1`); omit to list visible tasks |
+| `task_id` | string | no | ID of a running subagent, as shown by the list; omit to list every running subagent |
 
 ## `delegate`
 
@@ -94,6 +94,6 @@ Operational behavior that matters:
 - `spawn` reserves a concurrency slot before acknowledging. If every slot stays busy for `concurrency_timeout_sec`, the call returns an explicit error instead of acknowledging a task that would be dropped.
 - CLI one-shot turns join their spawned children before answering; gateway and chat channels keep the fire-and-forget follow-up behavior.
 - Subagents share the parent's workspace security boundary; they do not bypass sandbox or path restrictions.
-- `spawn_status` is scoped to the current conversation when channel/chat context exists.
+- `spawn_status` reads the live turn registry and is scoped to the caller's session, so it never reports subagents from another conversation.
 - Spawned background tasks are marked critical so they survive graceful parent completion; hard aborts (including `/stop` on a root turn) cascade to child and grandchild sub-turns.
 - In chat channels, `/subagents` shows the active subagent tree for the current session.

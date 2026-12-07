@@ -91,7 +91,7 @@ func (p *todoSubturnProvider) Chat(
 }
 
 func TestTodoSubturnPlanCleanup(t *testing.T) {
-	al, cfg, _, _, cleanup := newTestAgentLoop(t)
+	al, _, _, _, cleanup := newTestAgentLoop(t) //nolint:dogsled
 	defer cleanup()
 	agent := al.registry.GetDefaultAgent()
 	tool := tools.NewTodoTool()
@@ -105,7 +105,7 @@ func TestTodoSubturnPlanCleanup(t *testing.T) {
 		pendingResults: make(chan *toolshared.ToolResult, 4),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
-	_, err := spawnSubTurn(context.Background(), al, parent, SubTurnConfig{Model: cfg.Agents.Defaults.ModelName})
+	_, err := spawnSubTurn(context.Background(), al, parent, SubTurnConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

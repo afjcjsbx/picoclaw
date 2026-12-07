@@ -257,7 +257,6 @@ func TestTurnProfile_SubTurnInheritsParentToolProfile(t *testing.T) {
 	})
 
 	_, err = spawnSubTurn(context.Background(), al, parentTS, SubTurnConfig{
-		Model:        "test-model",
 		SystemPrompt: "child task",
 		Timeout:      time.Second,
 	})

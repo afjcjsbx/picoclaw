@@ -35,24 +35,14 @@ func beginChild(ctx context.Context) func(*toolshared.ToolResult) {
 
 type SpawnTool struct {
 	spawner        SubTurnSpawner
-	defaultModel   string
-	maxTokens      int
-	temperature    float64
 	allowlistCheck func(targetAgentID string) bool
 }
 
 // Compile-time check: SpawnTool implements AsyncExecutor.
 var _ toolshared.AsyncExecutor = (*SpawnTool)(nil)
 
-func NewSpawnTool(manager *SubagentManager) *SpawnTool {
-	if manager == nil {
-		return &SpawnTool{}
-	}
-	return &SpawnTool{
-		defaultModel: manager.defaultModel,
-		maxTokens:    manager.maxTokens,
-		temperature:  manager.temperature,
-	}
+func NewSpawnTool() *SpawnTool {
+	return &SpawnTool{}
 }
 
 // SetSpawner sets the SubTurnSpawner for direct sub-turn execution.
@@ -185,11 +175,7 @@ func (t *SpawnTool) execute(
 				}()
 
 				res, err := t.spawner.SpawnSubTurn(ctx, SubTurnConfig{
-					Model:         t.defaultModel,
-					Tools:         nil, // Will inherit from parent via context
 					SystemPrompt:  systemPrompt,
-					MaxTokens:     t.maxTokens,
-					Temperature:   t.temperature,
 					Async:         deliverInternally,
 					Critical:      true, // Background spawn should survive parent turn completion
 					TargetAgentID: targetAgentID,
@@ -237,7 +223,7 @@ func (t *SpawnTool) execute(
 	}
 
 	// Fallback: spawner not configured
-	return toolshared.ErrorResult("Subagent manager not configured")
+	return toolshared.ErrorResult("spawner not configured")
 }
 
 // spawnSource names a spawned subagent for result attribution.

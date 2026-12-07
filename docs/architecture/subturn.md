@@ -188,7 +188,7 @@ type AgentLoopSpawner struct { al *AgentLoop }
 func (s *AgentLoopSpawner) SpawnSubTurn(ctx context.Context, cfg tools.SubTurnConfig) (*toolshared.ToolResult, error)
 ```
 
-This implements the `tools.SubTurnSpawner` interface for use by tools that need to spawn sub-turns without a direct import of the `agent` package (avoiding circular dependencies). It converts `tools.SubTurnConfig` → `agent.SubTurnConfig` before delegating to the internal `spawnSubTurn`.
+This implements the `tools.SubTurnSpawner` interface for use by tools that need to spawn sub-turns without a direct import of the `agent` package (avoiding circular dependencies). `agent.SubTurnConfig` is an alias of `tools.SubTurnConfig`, so the value is passed through unchanged.
 
 ### NewSubTurnSpawner
 

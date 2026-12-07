@@ -115,7 +115,7 @@ var toolCatalog = []ToolSpec{
 	},
 	{Name: "subagent", Category: "agents", Description: "Run a subagent task synchronously and return its result."},
 	{Name: "todo", Category: "agents", Description: "Track a session-local plan for multi-step work."},
-	{Name: "spawn_status", Category: "agents", Description: "Query the status of spawned subagents."},
+	{Name: "spawn_status", Category: "agents", Description: "List the subagents still running in this conversation."},
 	{
 		Name:        "self",
 		Category:    "introspection",

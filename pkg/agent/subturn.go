@@ -43,9 +43,8 @@ const (
 )
 
 var (
-	ErrDepthLimitExceeded   = errors.New("sub-turn depth limit exceeded")
-	ErrInvalidSubTurnConfig = errors.New("invalid sub-turn config")
-	ErrConcurrencyTimeout   = errors.New("timeout waiting for concurrency slot")
+	ErrDepthLimitExceeded = errors.New("sub-turn depth limit exceeded")
+	ErrConcurrencyTimeout = errors.New("timeout waiting for concurrency slot")
 )
 
 // getSubTurnConfig returns the effective SubTurn configuration with defaults applied.
@@ -280,19 +279,13 @@ func spawnSubTurn(
 		return nil, ErrDepthLimitExceeded
 	}
 
-	// 2. Config validation: Model is required unless TargetAgentID is set
-	//    (the target agent provides its own model).
-	if cfg.Model == "" && cfg.TargetAgentID == "" {
-		return nil, ErrInvalidSubTurnConfig
-	}
-
-	// 3. Determine timeout for child SubTurn
+	// 2. Determine timeout for child SubTurn
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = rtCfg.defaultTimeout
 	}
 
-	// 4. Create INDEPENDENT child context (not derived from parent ctx).
+	// 3. Create INDEPENDENT child context (not derived from parent ctx).
 	// This allows the child to continue running after parent finishes gracefully.
 	// The child has its own timeout for self-protection.
 	childCtx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -398,12 +391,12 @@ func spawnSubTurn(
 	al.activeTurnStates.Store(childID, childTS)
 	defer al.activeTurnStates.Delete(childID)
 
-	// 5. Establish parent-child relationship (thread-safe)
+	// 4. Establish parent-child relationship (thread-safe)
 	parentTS.mu.Lock()
 	parentTS.childTurnIDs = append(parentTS.childTurnIDs, childID)
 	parentTS.mu.Unlock()
 
-	// 6. Emit Spawn event
+	// 5. Emit Spawn event
 	al.emitEvent(runtimeevents.KindAgentSubTurnSpawn,
 		childTS.eventMeta("spawnSubTurn", "subturn.spawn"),
 		SubTurnSpawnPayload{
@@ -413,7 +406,7 @@ func spawnSubTurn(
 		},
 	)
 
-	// 7. Defer cleanup: deliver result (for async), emit End event, and recover from panics
+	// 6. Defer cleanup: deliver result (for async), emit End event, and recover from panics
 	defer func() {
 		if r := recover(); r != nil {
 			logger.RecoverPanicNoExit(r)
@@ -444,7 +437,7 @@ func spawnSubTurn(
 		)
 	}()
 
-	// 8. Execute sub-turn via the real agent loop.
+	// 7. Execute sub-turn via the real agent loop.
 	pipeline := NewPipeline(al)
 	turnRes, turnErr := al.runTurn(childCtx, childTS, pipeline)
 
