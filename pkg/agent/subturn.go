@@ -45,6 +45,9 @@ const (
 	// written to a workspace artifact and summarized, so a single subagent cannot
 	// flood the parent context.
 	subTurnInlineResultRunes = 12000
+	// subTurnArtifactMaxRunes caps the spill artifact itself; a runaway child
+	// cannot fill the workspace with an unbounded file.
+	subTurnArtifactMaxRunes = 250_000
 )
 
 var (
