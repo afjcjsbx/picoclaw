@@ -21,6 +21,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
 func newTestPicoChannel(t *testing.T) *PicoChannel {
@@ -1761,7 +1762,7 @@ func (c *PicoChannel) addConnForTest(pc *picoConn) {
 	bySession[pc.id] = pc
 }
 
-func newTestPicoWebSocket(t *testing.T) (*websocket.Conn, <-chan PicoMessage, func()) {
+func newTestPicoWebSocket(t *testing.T) (*wsutil.Conn, <-chan PicoMessage, func()) {
 	t.Helper()
 
 	received := make(chan PicoMessage, 4)
@@ -1783,16 +1784,15 @@ func newTestPicoWebSocket(t *testing.T) (*websocket.Conn, <-chan PicoMessage, fu
 	}))
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	clientConn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	clientConn, err := wsutil.Dial(context.Background(), wsURL, nil, 0)
 	if err != nil {
 		server.Close()
 		t.Fatalf("Dial() error = %v", err)
 	}
 
 	cleanup := func() {
-		clientConn.Close()
+		_ = clientConn.Close()
 		server.Close()
 	}
-	defer resp.Body.Close()
 	return clientConn, received, cleanup
 }
