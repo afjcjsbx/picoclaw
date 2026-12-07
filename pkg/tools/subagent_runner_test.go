@@ -95,6 +95,26 @@ func TestSubagentRunnerPrepare(t *testing.T) {
 	}
 }
 
+func TestSubagentRunnerPrepareAllocatesChildID(t *testing.T) {
+	runner := &subagentRunner{spawner: &mockSpawner{nextID: "subturn-7"}}
+
+	req, errResult := runner.prepare(map[string]any{"task": "do work", "label": "report"}, subagentBackground)
+	if errResult != nil {
+		t.Fatalf("unexpected error: %s", errResult.ForLLM)
+	}
+	if req.ChildID != "subturn-7" {
+		t.Errorf("ChildID = %q, want subturn-7", req.ChildID)
+	}
+
+	cfg := runner.config(req, subagentBackground, true)
+	if cfg.ChildID != "subturn-7" {
+		t.Errorf("config ChildID = %q, want subturn-7", cfg.ChildID)
+	}
+	if cfg.Label != "report" {
+		t.Errorf("config Label = %q, want report", cfg.Label)
+	}
+}
+
 func TestSubagentModeSystemPrompt(t *testing.T) {
 	tests := []struct {
 		name string

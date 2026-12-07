@@ -18,7 +18,7 @@ By using a SubTurn, an agent can break down a problem and run a separate LLM inv
 - **Depth & Concurrency Limits**: Prevents infinite loops and resource exhaustion.
   - **Maximum Depth**: Up to 3 nested levels.
   - **Maximum Concurrency**: Up to 3 concurrent sub-turns per parent turn by default (managed via a semaphore with a 30-second timeout). Each concurrent sub-turn holds its own context, so the default is kept low for low-RAM devices. Raise it with `agents.defaults.subturn.max_concurrent`; values above 32 are capped at 32.
-- **Context Protection**: Supports soft context limits (`MaxContextRunes`). It proactively truncates old messages (while preserving system prompts and recent context) before hitting the provider's hard context window limit.
+- **Context Protection**: The turn profile and context manager bound history before the provider's hard context window limit. Sub-turns inherit the parent turn profile.
 - **Error Recovery**: Automatically detects and recovers from provider context length exceeded errors and truncation errors by compressing history and retrying.
 
 ## Configuration (`SubTurnConfig`)
@@ -27,15 +27,15 @@ When spawning a SubTurn, you must provide a `SubTurnConfig`:
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `Model` | `string` | The LLM model to use for the sub-turn (e.g., `gpt-4o-mini`). **Required.** |
-| `Tools` | `[]toolshared.Tool` | Tools granted to the sub-turn. If empty, it inherits the parent's tools. |
 | `SystemPrompt` | `string` | The task description for the sub-turn. Sent as the first user message to the LLM (not as a system prompt override). |
 | `ActualSystemPrompt` | `string` | Optional explicit system prompt to replace the agent's default. Leave empty to inherit the parent agent's system prompt. |
-| `MaxTokens` | `int` | Maximum tokens for the generated response. |
+| `TargetAgentID` | `string` | Run as this registry agent, using its workspace, model, tools and system prompt. Empty runs as the parent agent. |
+| `ChildID` | `string` | Handle for the child turn. Empty asks the engine to generate one. The spawn tool allocates it synchronously so the acknowledgement can carry it. |
+| `Label` | `string` | Optional display label shown by live subagent status. |
 | `Async` | `bool` | Controls the result delivery mode (Synchronous vs. Asynchronous). |
 | `Critical` | `bool` | If `true`, the sub-turn continues running even if the parent finishes gracefully. |
 | `Timeout` | `time.Duration` | Maximum execution time (default: 5 minutes). |
-| `MaxContextRunes`| `int` | Soft context limit. `0` = auto-calculate (75% of model's context window, recommended), `-1` = no limit (disable soft truncation, rely only on hard context error recovery), `>0` = use specified rune limit. |
+| `SlotHeld` / `SlotRelease` | `bool` / `func()` | The caller already reserved a concurrency slot and hands its idempotent release function to the engine. |
 
 > **Note:** The `Async` flag does **not** make the call non-blocking. It only controls whether the result is also delivered to the parent's `pendingResults` channel. Both modes block the caller until the sub-turn completes. For true non-blocking execution, the caller must spawn the sub-turn in a separate goroutine.
 
@@ -52,7 +52,6 @@ This is the standard mode where the caller needs the result immediately to proce
 **Example:**
 ```go
 cfg := agent.SubTurnConfig{
-    Model:        "gpt-4o-mini",
     SystemPrompt: "Analyze the provided codebase...",
     Async:        false,
 }
@@ -71,7 +70,6 @@ Used for "fire-and-forget" operations or parallel processing where the parent tu
 **Example:**
 ```go
 cfg := agent.SubTurnConfig{
-    Model:        "gpt-4o-mini",
     SystemPrompt: "Run a background security scan...",
     Async:        true,
 }
@@ -157,7 +155,7 @@ SubTurns emit runtime events through `pkg/events` for observability and debuggin
 
 | Event Kind | When Emitted | Payload |
 |:------|:-------------|:--------|
-| `agent.subturn.spawn` | Sub-turn successfully initialized | `SubTurnSpawnPayload{AgentID, Label, ParentTurnID}` |
+| `agent.subturn.spawn` | Sub-turn successfully initialized | `SubTurnSpawnPayload{AgentID, ChildID, Label, ParentTurnID}` |
 | `agent.subturn.end` | Sub-turn finishes (success or error) | `SubTurnEndPayload{AgentID, Status}` |
 | `agent.subturn.result_delivered` | Async result successfully delivered to parent | `SubTurnResultDeliveredPayload{TargetChannel, TargetChatID, ContentLen}` |
 | `agent.subturn.orphan` | Result cannot be delivered (parent finished or channel full) | `SubTurnOrphanPayload{ParentTurnID, ChildTurnID, Reason}` |
@@ -198,6 +196,14 @@ func NewSubTurnSpawner(al *AgentLoop) *AgentLoopSpawner
 
 Creates a new spawner instance for the given AgentLoop. Pass the returned value to `SpawnTool.SetSpawner()` or `SubagentTool.SetSpawner()` during tool registration.
 
+### NextSubTurnID
+
+```go
+func (s *AgentLoopSpawner) NextSubTurnID() string
+```
+
+Implements the optional `tools.SubTurnIDAllocator` interface. The async spawn tool calls it before acknowledging so the tool result can carry the `child_id` returned by `spawn`. Tools that spawn synchronously can ignore it; the engine generates an ID when `SubTurnConfig.ChildID` is empty.
+
 ### Continue
 
 ```go
@@ -236,7 +242,6 @@ ctx = withTurnState(ctx, turnState)
 | Error | Condition |
 |:------|:----------|
 | `ErrDepthLimitExceeded` | SubTurn depth exceeds 3 levels |
-| `ErrInvalidSubTurnConfig` | Required field `Model` is empty |
 | `ErrConcurrencyTimeout` | All concurrency slots (3 by default) occupied for 30+ seconds |
 | Context errors | Parent context cancelled during semaphore acquisition |
 
@@ -268,24 +273,7 @@ A full `pendingResults` channel (buffer size: 16) does **not** orphan a result b
 
 ## Tool Inheritance
 
-### When `cfg.Tools` is empty:
-- SubTurn inherits **all** tools from the parent agent
-- Tools are registered in a new `ToolRegistry` instance
-- Tool TTL is managed independently from parent
-
-### When `cfg.Tools` is specified:
-- Only the specified tools are available to the SubTurn
-- Parent tools are **NOT** merged
-- Use this to restrict SubTurn capabilities for security or focus
-
-**Example - Restricted SubTurn:**
-```go
-cfg := agent.SubTurnConfig{
-    Model: "gpt-4o-mini",
-    Tools: []toolshared.Tool{readOnlyTool}, // Only read-only access
-    SystemPrompt: "Analyze the file structure...",
-}
-```
+A SubTurn clones the parent agent's tool registry. The clone isolates child registrations from the parent, and because the spawn tools themselves are registered after the clone, a child cannot recursively spawn by default. Use `TargetAgentID` when the child must run with a different agent's toolset.
 
 ## Reference
 
@@ -298,4 +286,3 @@ cfg := agent.SubTurnConfig{
 | `defaultSubTurnTimeout` | 5m |
 | `maxEphemeralHistorySize` | 50 messages |
 | `pendingResults` buffer | 16 |
-| `MaxContextRunes` default | 75% of model context window |

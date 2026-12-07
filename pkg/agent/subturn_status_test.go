@@ -21,6 +21,8 @@ func TestSubagentStatusProviderListsLiveChildren(t *testing.T) {
 	}
 	child := &turnState{
 		turnID:          "main-turn-2",
+		childID:         "subturn-1",
+		label:           "report",
 		sessionKey:      "subturn-1",
 		depth:           1,
 		agentID:         "main",
@@ -41,8 +43,11 @@ func TestSubagentStatusProviderListsLiveChildren(t *testing.T) {
 		t.Fatalf("ListSubagents() returned %d entries, want 1", len(got))
 	}
 	entry := got[0]
-	if entry.ID != "main-turn-2" {
-		t.Errorf("ID = %q, want main-turn-2", entry.ID)
+	if entry.ID != "subturn-1" {
+		t.Errorf("ID = %q, want subturn-1", entry.ID)
+	}
+	if entry.Label != "report" {
+		t.Errorf("Label = %q, want report", entry.Label)
 	}
 	if entry.ParentID != "main-turn-1" {
 		t.Errorf("ParentID = %q, want main-turn-1", entry.ParentID)

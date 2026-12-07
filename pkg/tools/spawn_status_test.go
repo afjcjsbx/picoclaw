@@ -100,8 +100,9 @@ func TestSpawnStatusTool_ListRunning(t *testing.T) {
 	now := time.Now()
 	provider := &fakeSubagentStatusProvider{items: []SubagentStatus{
 		{
-			ID:        "main-turn-7",
-			ParentID:  "main-turn-2",
+			ID:        "subturn-7",
+			Label:     "report",
+			ParentID:  "subturn-root",
 			AgentID:   "researcher",
 			Task:      "Do task B",
 			Phase:     "tools",
@@ -109,8 +110,8 @@ func TestSpawnStatusTool_ListRunning(t *testing.T) {
 			StartedAt: now.Add(time.Second),
 		},
 		{
-			ID:        "main-turn-5",
-			ParentID:  "main-turn-2",
+			ID:        "subturn-5",
+			ParentID:  "subturn-root",
 			AgentID:   "main",
 			Task:      "Do task A",
 			Phase:     "running",
@@ -129,28 +130,28 @@ func TestSpawnStatusTool_ListRunning(t *testing.T) {
 	if !strings.Contains(result.ForLLM, "2 running") {
 		t.Errorf("Expected running count in header, got: %s", result.ForLLM)
 	}
-	for _, want := range []string{"main-turn-5", "main-turn-7", "Do task A", "Do task B", "researcher", "phase=tools"} {
+	for _, want := range []string{"subturn-5", "subturn-7", "Do task A", "Do task B", "researcher", "phase=tools", `label="report"`} {
 		if !strings.Contains(result.ForLLM, want) {
 			t.Errorf("Expected %q in output, got:\n%s", want, result.ForLLM)
 		}
 	}
-	if strings.Index(result.ForLLM, "main-turn-5") > strings.Index(result.ForLLM, "main-turn-7") {
+	if strings.Index(result.ForLLM, "subturn-5") > strings.Index(result.ForLLM, "subturn-7") {
 		t.Errorf("tasks should be ordered by start time, got:\n%s", result.ForLLM)
 	}
 }
 
 func TestSpawnStatusTool_GetByID(t *testing.T) {
 	provider := &fakeSubagentStatusProvider{items: []SubagentStatus{
-		{ID: "main-turn-42", AgentID: "main", Task: "Specific task", Phase: "finalizing"},
+		{ID: "subturn-42", AgentID: "main", Task: "Specific task", Phase: "finalizing"},
 	}}
 	tool := NewSpawnStatusTool()
 	tool.SetStatusProvider(provider)
 
-	result := tool.Execute(context.Background(), map[string]any{"task_id": "main-turn-42"})
+	result := tool.Execute(context.Background(), map[string]any{"task_id": "subturn-42"})
 	if result.IsError {
 		t.Fatalf("Expected success, got error: %s", result.ForLLM)
 	}
-	for _, want := range []string{"main-turn-42", "phase=finalizing", "Specific task"} {
+	for _, want := range []string{"subturn-42", "phase=finalizing", "Specific task"} {
 		if !strings.Contains(result.ForLLM, want) {
 			t.Errorf("Expected %q in output, got: %s", want, result.ForLLM)
 		}

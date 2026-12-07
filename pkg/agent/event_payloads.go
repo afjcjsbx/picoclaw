@@ -188,6 +188,7 @@ type InterruptReceivedPayload struct {
 // SubTurnSpawnPayload describes the creation of a child turn.
 type SubTurnSpawnPayload struct {
 	AgentID      string
+	ChildID      string
 	Label        string
 	ParentTurnID string
 }

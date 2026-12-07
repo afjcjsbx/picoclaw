@@ -14,6 +14,7 @@ import (
 // SubagentStatus is a snapshot of one subagent that is still running.
 type SubagentStatus struct {
 	ID         string
+	Label      string
 	ParentID   string
 	AgentID    string
 	Task       string
@@ -58,6 +59,7 @@ func (t *SpawnStatusTool) Description() string {
 	return "Get the live status of subagents running in this conversation. " +
 		"Lists every subagent spawned with spawn, subagent or delegate that is still running, " +
 		"or returns details for one subagent when task_id is provided. " +
+		"Pass the child_id returned by spawn as task_id. " +
 		"Completed subagents disappear from the list when they finish."
 }
 
@@ -67,7 +69,7 @@ func (t *SpawnStatusTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"task_id": map[string]any{
 				"type": "string",
-				"description": "Optional ID of a running subagent, as shown by the list. " +
+				"description": "Optional child_id of a running subagent, as returned by spawn. " +
 					"When omitted, every running subagent in this conversation is listed.",
 			},
 		},
@@ -127,6 +129,9 @@ func spawnStatusFormatTask(task *SubagentStatus) string {
 	var sb strings.Builder
 
 	header := fmt.Sprintf("[%s] status=running", task.ID)
+	if task.Label != "" {
+		header += fmt.Sprintf(" label=%q", task.Label)
+	}
 	if task.Phase != "" {
 		header += fmt.Sprintf(" phase=%s", task.Phase)
 	}

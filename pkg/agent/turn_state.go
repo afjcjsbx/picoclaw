@@ -98,6 +98,8 @@ type turnResult struct {
 
 type ActiveTurnInfo struct {
 	TurnID       string
+	ChildID      string
+	Label        string
 	AgentID      string
 	SessionKey   string
 	Channel      string
@@ -239,6 +241,8 @@ type turnState struct {
 	scope   turnEventScope
 
 	turnID            string
+	childID           string // registry handle for sub-turns; empty for root turns
+	label             string // display label supplied by the spawning tool
 	agentID           string
 	sessionKey        string
 	activeSkills      []string
@@ -529,6 +533,8 @@ func (ts *turnState) snapshot() ActiveTurnInfo {
 
 	return ActiveTurnInfo{
 		TurnID:       ts.turnID,
+		ChildID:      ts.childID,
+		Label:        ts.label,
 		AgentID:      ts.agentID,
 		SessionKey:   ts.sessionKey,
 		Channel:      ts.channel,

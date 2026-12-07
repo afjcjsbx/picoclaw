@@ -13,6 +13,11 @@ import (
 type mockSpawner struct {
 	lastConfig SubTurnConfig
 	done       chan struct{}
+	nextID     string
+}
+
+func (m *mockSpawner) NextSubTurnID() string {
+	return m.nextID
 }
 
 func (m *mockSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error) {
@@ -95,6 +100,44 @@ func TestSpawnTool_Execute_ValidTask(t *testing.T) {
 	}
 	if !spawner.lastConfig.Critical {
 		t.Error("SpawnTool should mark background subturns as critical")
+	}
+}
+
+func TestSpawnTool_AckReturnsChildHandle(t *testing.T) {
+	spawner := &mockSpawner{done: make(chan struct{}), nextID: "subturn-42"}
+	tool := NewSpawnTool()
+	tool.SetSpawner(spawner)
+
+	results := make(chan *toolshared.ToolResult, 1)
+	ack := tool.ExecuteAsync(
+		context.Background(),
+		map[string]any{"task": "write the report", "label": "pricing", "agent_id": "researcher"},
+		func(_ context.Context, result *toolshared.ToolResult) { results <- result },
+	)
+	if ack == nil || ack.IsError {
+		t.Fatalf("spawn should be acknowledged, got: %+v", ack)
+	}
+	for _, want := range []string{
+		"child_id=subturn-42",
+		"status: running",
+		`label: "pricing"`,
+		"agent: researcher",
+	} {
+		if !strings.Contains(ack.ForLLM, want) {
+			t.Errorf("acknowledgement missing %q: %s", want, ack.ForLLM)
+		}
+	}
+
+	select {
+	case <-spawner.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the spawned subagent never ran")
+	}
+	if spawner.lastConfig.ChildID != "subturn-42" {
+		t.Errorf("ChildID = %q, want subturn-42", spawner.lastConfig.ChildID)
+	}
+	if spawner.lastConfig.Label != "pricing" {
+		t.Errorf("Label = %q, want pricing", spawner.lastConfig.Label)
 	}
 }
 
