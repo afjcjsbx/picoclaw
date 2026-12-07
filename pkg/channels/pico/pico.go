@@ -583,8 +583,7 @@ func (c *PicoChannel) finalizeTrackedToolFeedbackMessage(
 	payload map[string]any,
 	contextUsage *bus.ContextUsage,
 ) ([]string, bool) {
-	msgID, baseContent, ok := c.TakeToolFeedbackMessage(chatID)
-	if !ok || editFn == nil {
+	if editFn == nil {
 		return nil, false
 	}
 	if payload == nil {
@@ -595,11 +594,9 @@ func (c *PicoChannel) finalizeTrackedToolFeedbackMessage(
 	if _, ok := payload[PayloadKeyContent]; !ok {
 		payload[PayloadKeyContent] = content
 	}
-	if err := editFn(ctx, chatID, msgID, payload, contextUsage); err != nil {
-		c.RecordToolFeedbackMessage(chatID, msgID, baseContent)
-		return nil, false
-	}
-	return []string{msgID}, true
+	return c.FinalizeTrackedWith(chatID, func(msgID, _ string) error {
+		return editFn(ctx, chatID, msgID, payload, contextUsage)
+	})
 }
 
 func (c *PicoChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, bool) {

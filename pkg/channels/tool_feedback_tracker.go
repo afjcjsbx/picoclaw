@@ -89,19 +89,40 @@ func (t *ToolFeedbackTracker) DismissTracked(ctx context.Context, chatID, messag
 
 // FinalizeTracked performs the standard finalize-into-reply logic for channels
 // whose edit function has the signature (ctx, chatID, messageID, content string) error.
-// On edit failure the tracked entry is re-recorded so the caller can retry.
+// On edit failure the tracked entry is restored so the caller can retry, but
+// only if no Clear, StopAll or newer Record happened while the edit was running.
 func (t *ToolFeedbackTracker) FinalizeTracked(
 	ctx context.Context,
 	chatID, content string,
 	editFn func(context.Context, string, string, string) error,
 ) ([]string, bool) {
-	msgID, baseContent, ok := t.TakeToolFeedbackMessage(chatID)
-	if !ok || editFn == nil {
+	if editFn == nil {
 		return nil, false
 	}
-	if err := editFn(ctx, chatID, msgID, content); err != nil {
-		t.RecordToolFeedbackMessage(chatID, msgID, baseContent)
+	chatID = strings.TrimSpace(chatID)
+	return t.FinalizeTrackedWith(chatID, func(messageID, _ string) error {
+		return editFn(ctx, chatID, messageID, content)
+	})
+}
+
+// FinalizeTrackedWith is FinalizeTracked for channels that need a different
+// edit payload. The callback receives the taken message ID and its last base
+// content; a failed edit restores the entry only when the caller still owns it.
+func (t *ToolFeedbackTracker) FinalizeTrackedWith(
+	chatID string,
+	editFn func(messageID, baseContent string) error,
+) ([]string, bool) {
+	if t.Progress == nil || editFn == nil {
 		return nil, false
 	}
-	return []string{msgID}, true
+	chatID = strings.TrimSpace(chatID)
+	entry := t.Progress.takeEntry(chatID)
+	if entry == nil {
+		return nil, false
+	}
+	if err := editFn(entry.messageID, entry.baseContent); err != nil {
+		t.Progress.restoreEntry(chatID, entry, entry.messageID, entry.baseContent, false)
+		return nil, false
+	}
+	return []string{entry.messageID}, true
 }

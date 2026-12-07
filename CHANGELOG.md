@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Telegram tool-feedback cards can no longer be resurrected by a stale edit failure after a cleanup (`Clear`, `StopAll` or a newer progress update), and cleanup now cancels the in-flight edit instead of waiting for it. Plain-text fallback is limited to genuine HTML/Markdown parse failures.
+- Telegram now shares the platform's flood-control deadline across every write from one bot instance: sends, edits, drafts, typing, deletions, reactions, command registration and media fail locally until `retry_after` expires, and overlapping 429 responses cannot shorten the cooldown. Background feedback traffic therefore stops instead of burning requests during a rate-limit window.
 - `pico_client` no longer forwards the remote agent's tool cards (`tool_calls`, `tool_result`, `tool_feedback`) into the local agent loop as if they were user messages. This also prevents the live exec output updates from being replayed as inbound turns.
 
 ### Security

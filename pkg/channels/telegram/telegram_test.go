@@ -168,6 +168,7 @@ func newTestChannelWithConstructor(
 		ToolFeedbackTracker: channels.NewToolFeedbackTracker(channels.NewToolFeedbackAnimator(nil), nil),
 		bot:                 bot,
 		chatIDs:             make(map[string]int64),
+		flood:               newTelegramWriteGate(),
 		bc:                  &config.Channel{Type: config.ChannelTelegram, Enabled: true},
 		tgCfg:               &config.TelegramSettings{},
 	}
@@ -899,6 +900,24 @@ func TestSend_RateLimitClassifiedForRetry(t *testing.T) {
 	// No immediate plain-text fallback: it would burn another token inside the
 	// same rate-limit window.
 	assert.Len(t, caller.calls, 1, "429 must not trigger the plain-text fallback")
+}
+
+func TestSend_BadRequestWithoutParseErrorDoesNotFallbackToPlainText(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			return telegramAPIErrorResponse(400, "Bad Request: chat not found", 0), nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+
+	_, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "12345",
+		Content: "Hello",
+	})
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, channels.ErrSendFailed)
+	assert.Len(t, caller.calls, 1, "non-parse 400 must not trigger the plain-text fallback")
 }
 
 func TestSend_ServerErrorDoesNotFallbackToPlainText(t *testing.T) {

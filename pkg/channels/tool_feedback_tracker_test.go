@@ -110,6 +110,39 @@ func TestToolFeedbackTracker_FinalizeTracked_EditFailureRestoresTracked(t *testi
 	}
 }
 
+func TestToolFeedbackTracker_FinalizeTracked_DoesNotRestoreAfterClear(t *testing.T) {
+	editStarted := make(chan struct{})
+	releaseEdit := make(chan struct{})
+	tr := channels.NewToolFeedbackTracker(channels.NewToolFeedbackAnimator(nil), nil)
+	tr.RecordToolFeedbackMessage("chat-1", "msg-1", "🔧 `read_file`")
+
+	finalizeDone := make(chan bool)
+	go func() {
+		_, ok := tr.FinalizeTracked(
+			context.Background(),
+			"chat-1",
+			"final reply",
+			func(context.Context, string, string, string) error {
+				close(editStarted)
+				<-releaseEdit
+				return errors.New("network error")
+			},
+		)
+		finalizeDone <- ok
+	}()
+
+	<-editStarted
+	tr.ClearToolFeedbackMessage("chat-1")
+	close(releaseEdit)
+
+	if ok := <-finalizeDone; ok {
+		t.Fatal("FinalizeTracked() = true after clear, want false")
+	}
+	if msgID, tracked := tr.CurrentToolFeedbackMessage("chat-1"); tracked {
+		t.Fatalf("stale finalization restored message %q after clear", msgID)
+	}
+}
+
 func TestToolFeedbackTracker_FinalizeTracked_StopsTrackingBeforeEdit(t *testing.T) {
 	tr := channels.NewToolFeedbackTracker(channels.NewToolFeedbackAnimator(nil), nil)
 	tr.RecordToolFeedbackMessage("chat-1", "msg-1", "🔧 `read_file`")

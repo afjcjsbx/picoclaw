@@ -84,6 +84,7 @@ type TelegramChannel struct {
 	bc        *config.Channel
 	chatIDsMu sync.Mutex
 	chatIDs   map[string]int64
+	flood     *telegramWriteGate
 	ctx       context.Context
 	cancel    context.CancelFunc
 	tgCfg     *config.TelegramSettings
@@ -201,6 +202,7 @@ func NewTelegramChannel(
 		bot:         bot,
 		bc:          bc,
 		chatIDs:     make(map[string]int64),
+		flood:       newTelegramWriteGate(),
 		tgCfg:       telegramCfg,
 
 		mediaGroups:     make(map[string]*telegramMediaGroup),
@@ -480,6 +482,35 @@ type sendChunkParams struct {
 	replyMarkup   *telego.InlineKeyboardMarkup
 }
 
+// isTelegramParseError reports whether Telegram rejected the payload itself,
+// typically malformed HTML/MarkdownV2 entities. Only these errors are safe to
+// retry as plain text.
+func isTelegramParseError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *ta.Error
+	if errors.As(err, &apiErr) {
+		return apiErr.ErrorCode == http.StatusBadRequest && isTelegramParseErrorMessage(apiErr.Description)
+	}
+	return isTelegramParseErrorMessage(err.Error())
+}
+
+func isTelegramParseErrorMessage(msg string) bool {
+	msg = strings.ToLower(msg)
+	for _, marker := range []string{
+		"can't parse entities",
+		"unsupported start tag",
+		"can't find end tag",
+		"unmatched end tag",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // classifyTelegramError maps a telego API error to the channel sentinel that
 // Manager's retry loop keys on. Rate limits keep the platform-provided retry
 // window instead of being flattened to ErrTemporary.
@@ -509,6 +540,10 @@ func (c *TelegramChannel) sendChunk(
 	ctx context.Context,
 	params sendChunkParams,
 ) (string, error) {
+	if err := c.flood.check(); err != nil {
+		return "", fmt.Errorf("telegram send: %w", err)
+	}
+
 	tgMsg := tu.Message(tu.ID(params.chatID), params.content)
 	tgMsg.MessageThreadID = params.threadID
 	if params.replyMarkup != nil {
@@ -530,13 +565,13 @@ func (c *TelegramChannel) sendChunk(
 
 	pMsg, err := c.bot.SendMessage(ctx, tgMsg)
 	if err != nil {
-		firstErr := classifyTelegramError(err)
+		firstErr := classifyTelegramWriteError(c.flood, err)
 
 		// Only retry as plain text when Telegram rejected the payload itself
 		// (typically malformed HTML/MarkdownV2). Rate limits and transient
 		// failures must keep their classification and retry window; an
 		// immediate second call would just burn another token.
-		if !errors.Is(firstErr, channels.ErrSendFailed) {
+		if !errors.Is(firstErr, channels.ErrSendFailed) || !isTelegramParseError(err) {
 			return "", fmt.Errorf("telegram send: %w", firstErr)
 		}
 
@@ -546,7 +581,7 @@ func (c *TelegramChannel) sendChunk(
 		tgMsg.ParseMode = ""
 		pMsg, err = c.bot.SendMessage(ctx, tgMsg)
 		if err != nil {
-			return "", fmt.Errorf("telegram send: %w", classifyTelegramError(err))
+			return "", fmt.Errorf("telegram send: %w", classifyTelegramWriteError(c.flood, err))
 		}
 	}
 
@@ -564,9 +599,14 @@ func (c *TelegramChannel) StartTyping(ctx context.Context, chatID string) (func(
 		return func() {}, err
 	}
 	stop := channels.RunTyping(ctx, 4*time.Second, 5*time.Minute, func(sendCtx context.Context) {
+		if c.flood.check() != nil {
+			return
+		}
 		a := tu.ChatAction(tu.ID(cid), telego.ChatActionTyping)
 		a.MessageThreadID = threadID
-		_ = c.bot.SendChatAction(sendCtx, a)
+		if err := c.bot.SendChatAction(sendCtx, a); err != nil {
+			classifyTelegramWriteError(c.flood, err)
+		}
 	})
 	return stop, nil
 }
@@ -582,6 +622,10 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 	if err != nil {
 		return err
 	}
+	if gateErr := c.flood.check(); gateErr != nil {
+		return gateErr
+	}
+
 	parsedContent := parseContent(content, useMarkdownV2)
 	editMsg := tu.EditMessageText(tu.ID(cid), mid, parsedContent)
 	// Command usage replies can be delivered by editing a placeholder instead
@@ -595,44 +639,54 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 		editMsg.WithParseMode(telego.ModeHTML)
 	}
 	_, err = c.bot.EditMessageText(ctx, editMsg)
-	if err != nil {
-		// If it failed because it was already modified (likely from a previous
-		// attempt that timed out on our end but landed on Telegram), we treat
-		// it as success to prevent the Manager from sending a duplicate message.
+	if err == nil {
+		return nil
+	}
+
+	// If it failed because it was already modified (likely from a previous
+	// attempt that timed out on our end but landed on Telegram), we treat
+	// it as success to prevent the Manager from sending a duplicate message.
+	if strings.Contains(err.Error(), "message is not modified") {
+		return nil
+	}
+
+	classified := classifyTelegramWriteError(c.flood, err)
+
+	// Only fallback to plain text when Telegram rejected the payload itself
+	// (typically malformed HTML/MarkdownV2). Rate limits and transient failures
+	// must keep their classification and retry window.
+	if errors.Is(classified, channels.ErrSendFailed) && isTelegramParseError(err) {
+		logParseFailed(err, useMarkdownV2)
+		fallback := tu.EditMessageText(tu.ID(cid), mid, content)
+		fallback.ReplyMarkup = editMsg.ReplyMarkup
+		_, err = c.bot.EditMessageText(ctx, fallback)
+		if err == nil {
+			return nil
+		}
 		if strings.Contains(err.Error(), "message is not modified") {
 			return nil
 		}
-
-		// Only fallback to plain text if the error looks like a parsing failure (Bad Request).
-		// Network errors or timeouts should NOT trigger a retry with different content.
-		if strings.Contains(err.Error(), "Bad Request") {
-			logParseFailed(err, useMarkdownV2)
-			fallback := tu.EditMessageText(tu.ID(cid), mid, content)
-			fallback.ReplyMarkup = editMsg.ReplyMarkup
-			_, err = c.bot.EditMessageText(ctx, fallback)
-		}
+		classified = classifyTelegramWriteError(c.flood, err)
 	}
 
-	if err != nil {
-		if strings.Contains(err.Error(), "message is not modified") {
-			return nil
-		}
-
-		if isPostConnectError(err) {
-			logger.WarnCF(
-				"telegram",
-				"EditMessage likely landed but result is unknown; swallowing error to prevent duplicate",
-				map[string]any{
-					"chat_id": chatID,
-					"mid":     mid,
-					"error":   err.Error(),
-				},
-			)
-			return nil // Swallow to prevent Manager fallback to a new SendMessage
-		}
+	if errors.Is(classified, channels.ErrRateLimit) {
+		return classified
 	}
 
-	return err
+	if isPostConnectError(err) {
+		logger.WarnCF(
+			"telegram",
+			"EditMessage likely landed but result is unknown; swallowing error to prevent duplicate",
+			map[string]any{
+				"chat_id": chatID,
+				"mid":     mid,
+				"error":   err.Error(),
+			},
+		)
+		return nil // Swallow to prevent Manager fallback to a new SendMessage
+	}
+
+	return classified
 }
 
 // DeleteMessage implements channels.MessageDeleter.
@@ -645,10 +699,16 @@ func (c *TelegramChannel) DeleteMessage(ctx context.Context, chatID string, mess
 	if err != nil {
 		return err
 	}
-	return c.bot.DeleteMessage(ctx, &telego.DeleteMessageParams{
+	if err := c.flood.check(); err != nil {
+		return err
+	}
+	if err := c.bot.DeleteMessage(ctx, &telego.DeleteMessageParams{
 		ChatID:    tu.ID(cid),
 		MessageID: mid,
-	})
+	}); err != nil {
+		return classifyTelegramWriteError(c.flood, err)
+	}
+	return nil
 }
 
 // ReactToMessage implements channels.ReactionCapable.
@@ -665,6 +725,9 @@ func (c *TelegramChannel) ReactToMessage(ctx context.Context, chatID, messageID 
 	if err != nil {
 		return func() {}, fmt.Errorf("invalid message ID %s: %w", messageID, err)
 	}
+	if gateErr := c.flood.check(); gateErr != nil {
+		return func() {}, gateErr
+	}
 
 	err = c.bot.SetMessageReaction(ctx, &telego.SetMessageReactionParams{
 		ChatID:    tu.ID(cid),
@@ -674,7 +737,7 @@ func (c *TelegramChannel) ReactToMessage(ctx context.Context, chatID, messageID 
 		},
 	})
 	if err != nil {
-		return func() {}, fmt.Errorf("telegram react: %w", classifyTelegramError(err))
+		return func() {}, fmt.Errorf("telegram react: %w", classifyTelegramWriteError(c.flood, err))
 	}
 
 	var undone atomic.Bool
@@ -684,10 +747,14 @@ func (c *TelegramChannel) ReactToMessage(ctx context.Context, chatID, messageID 
 		}
 		undoCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if c.flood.check() != nil {
+			return
+		}
 		if err := c.bot.SetMessageReaction(undoCtx, &telego.SetMessageReactionParams{
 			ChatID:    tu.ID(cid),
 			MessageID: mid,
 		}); err != nil {
+			classifyTelegramWriteError(c.flood, err)
 			logger.DebugCF("telegram", "Failed to remove reaction", map[string]any{
 				"chat_id":    chatID,
 				"message_id": messageID,
@@ -749,11 +816,14 @@ func (c *TelegramChannel) SendPlaceholder(ctx context.Context, chatID string) (s
 		return "", err
 	}
 
+	if gateErr := c.flood.check(); gateErr != nil {
+		return "", gateErr
+	}
 	phMsg := tu.Message(tu.ID(cid), text)
 	phMsg.MessageThreadID = threadID
 	pMsg, err := c.bot.SendMessage(ctx, phMsg)
 	if err != nil {
-		return "", err
+		return "", classifyTelegramWriteError(c.flood, err)
 	}
 
 	return fmt.Sprintf("%d", pMsg.MessageID), nil
@@ -763,6 +833,9 @@ func (c *TelegramChannel) SendPlaceholder(ctx context.Context, chatID string) (s
 func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) ([]string, error) {
 	if !c.IsRunning() {
 		return nil, channels.ErrNotRunning
+	}
+	if err := c.flood.check(); err != nil {
+		return nil, fmt.Errorf("telegram send media: %w", err)
 	}
 	trackedChatID := telegramToolFeedbackChatKey(msg.ChatID, &msg.Context)
 	trackedMsgID, hasTrackedMsg := c.currentToolFeedbackMessage(trackedChatID)
@@ -795,7 +868,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 				"count": len(msg.Parts),
 				"error": err.Error(),
 			})
-			return nil, fmt.Errorf("telegram send media group: %w", classifyTelegramError(err))
+			return nil, fmt.Errorf("telegram send media group: %w", classifyTelegramWriteError(c.flood, err))
 		}
 		if len(groupIDs) > 0 {
 			messageIDs = append(messageIDs, groupIDs...)
@@ -902,7 +975,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 				"type":  part.Type,
 				"error": err.Error(),
 			})
-			return nil, fmt.Errorf("telegram send media: %w", classifyTelegramError(err))
+			return nil, fmt.Errorf("telegram send media: %w", classifyTelegramWriteError(c.flood, err))
 		}
 	}
 
@@ -1175,6 +1248,9 @@ func (c *TelegramChannel) handleApprovalCallback(
 // clearApprovalKeyboard removes the inline keyboard after a decision. Telegram
 // treats an empty inline keyboard as a request to remove the markup.
 func (c *TelegramChannel) clearApprovalKeyboard(ctx context.Context, query telego.CallbackQuery) {
+	if c.flood.check() != nil {
+		return
+	}
 	chat := query.Message.GetChat()
 	_, err := c.bot.EditMessageReplyMarkup(ctx, &telego.EditMessageReplyMarkupParams{
 		ChatID:      tu.ID(chat.ID),
@@ -1182,6 +1258,7 @@ func (c *TelegramChannel) clearApprovalKeyboard(ctx context.Context, query teleg
 		ReplyMarkup: &telego.InlineKeyboardMarkup{InlineKeyboard: [][]telego.InlineKeyboardButton{}},
 	})
 	if err != nil && !strings.Contains(err.Error(), "message is not modified") {
+		classifyTelegramWriteError(c.flood, err)
 		logger.DebugCF("telegram", "Failed to clear approval keyboard", map[string]any{
 			"chat_id":    chat.ID,
 			"message_id": query.Message.GetMessageID(),
@@ -1235,18 +1312,21 @@ func (c *TelegramChannel) handleSkillCallback(
 		}
 
 		c.answerCallbackQuery(ctx, query.ID, "", false)
-		chat := query.Message.GetChat()
-		_, err := c.bot.EditMessageReplyMarkup(ctx, &telego.EditMessageReplyMarkupParams{
-			ChatID:      tu.ID(chat.ID),
-			MessageID:   query.Message.GetMessageID(),
-			ReplyMarkup: markup,
-		})
-		if err != nil && !strings.Contains(err.Error(), "message is not modified") {
-			logger.WarnCF("telegram", "Failed to edit skill menu", map[string]any{
-				"chat_id":    chat.ID,
-				"message_id": query.Message.GetMessageID(),
-				"error":      err.Error(),
+		if c.flood.check() == nil {
+			chat := query.Message.GetChat()
+			_, err := c.bot.EditMessageReplyMarkup(ctx, &telego.EditMessageReplyMarkupParams{
+				ChatID:      tu.ID(chat.ID),
+				MessageID:   query.Message.GetMessageID(),
+				ReplyMarkup: markup,
 			})
+			if err != nil && !strings.Contains(err.Error(), "message is not modified") {
+				classifyTelegramWriteError(c.flood, err)
+				logger.WarnCF("telegram", "Failed to edit skill menu", map[string]any{
+					"chat_id":    chat.ID,
+					"message_id": query.Message.GetMessageID(),
+					"error":      err.Error(),
+				})
+			}
 		}
 		return nil
 	}
@@ -1300,18 +1380,21 @@ func (c *TelegramChannel) handleModelCallback(
 		}
 
 		c.answerCallbackQuery(ctx, query.ID, "", false)
-		chat := query.Message.GetChat()
-		_, err := c.bot.EditMessageReplyMarkup(ctx, &telego.EditMessageReplyMarkupParams{
-			ChatID:      tu.ID(chat.ID),
-			MessageID:   query.Message.GetMessageID(),
-			ReplyMarkup: markup,
-		})
-		if err != nil && !strings.Contains(err.Error(), "message is not modified") {
-			logger.WarnCF("telegram", "Failed to edit model menu", map[string]any{
-				"chat_id":    chat.ID,
-				"message_id": query.Message.GetMessageID(),
-				"error":      err.Error(),
+		if c.flood.check() == nil {
+			chat := query.Message.GetChat()
+			_, err := c.bot.EditMessageReplyMarkup(ctx, &telego.EditMessageReplyMarkupParams{
+				ChatID:      tu.ID(chat.ID),
+				MessageID:   query.Message.GetMessageID(),
+				ReplyMarkup: markup,
 			})
+			if err != nil && !strings.Contains(err.Error(), "message is not modified") {
+				classifyTelegramWriteError(c.flood, err)
+				logger.WarnCF("telegram", "Failed to edit model menu", map[string]any{
+					"chat_id":    chat.ID,
+					"message_id": query.Message.GetMessageID(),
+					"error":      err.Error(),
+				})
+			}
 		}
 		return nil
 	}
@@ -1321,6 +1404,9 @@ func (c *TelegramChannel) handleModelCallback(
 }
 
 func (c *TelegramChannel) answerCallbackQuery(ctx context.Context, queryID, text string, alert bool) {
+	if c.flood.check() != nil {
+		return
+	}
 	params := &telego.AnswerCallbackQueryParams{
 		CallbackQueryID: queryID,
 	}
@@ -1329,6 +1415,7 @@ func (c *TelegramChannel) answerCallbackQuery(ctx context.Context, queryID, text
 		params.ShowAlert = alert
 	}
 	if err := c.bot.AnswerCallbackQuery(ctx, params); err != nil {
+		classifyTelegramWriteError(c.flood, err)
 		logger.DebugCF("telegram", "Failed to answer callback query", map[string]any{
 			"error": err.Error(),
 		})
@@ -2347,6 +2434,7 @@ func (c *TelegramChannel) BeginStream(ctx context.Context, chatID string) (chann
 	streamCfg := c.tgCfg.Streaming.WithDefaults(3, 200)
 	return &telegramStreamer{
 		bot:              c.bot,
+		flood:            c.flood,
 		chatID:           cid,
 		threadID:         threadID,
 		draftID:          cryptoRandInt(),
@@ -2360,6 +2448,7 @@ func (c *TelegramChannel) BeginStream(ctx context.Context, chatID string) (chann
 // stream was already visible enough to keep or should fall back to Chat().
 type telegramStreamer struct {
 	bot              *telego.Bot
+	flood            *telegramWriteGate
 	chatID           int64
 	threadID         int
 	draftID          int
@@ -2387,6 +2476,11 @@ func (s *telegramStreamer) Update(ctx context.Context, content string) error {
 		return nil
 	}
 
+	if err := s.flood.check(); err != nil {
+		s.failed = true
+		return fmt.Errorf("telegram draft update: %w", err)
+	}
+
 	htmlContent := markdownToTelegramHTML(content)
 	s.draftTouched = true
 
@@ -2398,11 +2492,12 @@ func (s *telegramStreamer) Update(ctx context.Context, content string) error {
 		ParseMode:       telego.ModeHTML,
 	})
 	if err != nil {
+		classified := classifyTelegramWriteError(s.flood, err)
 		logger.WarnCF("telegram", "sendMessageDraft failed, disabling streaming", map[string]any{
-			"error": err.Error(),
+			"error": classified.Error(),
 		})
 		s.failed = true
-		return fmt.Errorf("telegram draft update: %w", err)
+		return fmt.Errorf("telegram draft update: %w", classified)
 	}
 
 	s.lastLen = len(content)
@@ -2411,21 +2506,37 @@ func (s *telegramStreamer) Update(ctx context.Context, content string) error {
 }
 
 func (s *telegramStreamer) Finalize(ctx context.Context, content string) error {
+	if err := s.flood.check(); err != nil {
+		return fmt.Errorf("telegram finalize: %w", err)
+	}
+
 	htmlContent := markdownToTelegramHTML(content)
 	tgMsg := tu.Message(tu.ID(s.chatID), htmlContent)
 	tgMsg.MessageThreadID = s.threadID
 	tgMsg.ParseMode = telego.ModeHTML
 
 	if _, err := s.bot.SendMessage(ctx, tgMsg); err != nil {
-		// Fallback to plain text
-		tgMsg.ParseMode = ""
-		if _, err = s.bot.SendMessage(ctx, tgMsg); err != nil {
-			logger.ErrorCF("telegram", "Finalize failed after HTML and plain-text attempts", map[string]any{
+		classified := classifyTelegramWriteError(s.flood, err)
+		// Fallback to plain text only when Telegram rejected the payload itself.
+		// Rate limits and transient failures must keep their retry window.
+		if !errors.Is(classified, channels.ErrSendFailed) || !isTelegramParseError(err) {
+			logger.ErrorCF("telegram", "Finalize failed without plain-text fallback", map[string]any{
 				"chat_id": s.chatID,
-				"error":   err.Error(),
+				"error":   classified.Error(),
 				"len":     len(content),
 			})
-			return fmt.Errorf("telegram finalize: %w", err)
+			return fmt.Errorf("telegram finalize: %w", classified)
+		}
+
+		tgMsg.ParseMode = ""
+		if _, err = s.bot.SendMessage(ctx, tgMsg); err != nil {
+			classified = classifyTelegramWriteError(s.flood, err)
+			logger.ErrorCF("telegram", "Finalize failed after HTML and plain-text attempts", map[string]any{
+				"chat_id": s.chatID,
+				"error":   classified.Error(),
+				"len":     len(content),
+			})
+			return fmt.Errorf("telegram finalize: %w", classified)
 		}
 	}
 	s.Cancel(ctx)
@@ -2442,12 +2553,16 @@ func (s *telegramStreamer) clearDraft(ctx context.Context) {
 	if !s.draftTouched {
 		return
 	}
+	if s.flood.check() != nil {
+		return
+	}
 	if err := s.bot.SendMessageDraft(ctx, &telego.SendMessageDraftParams{
 		ChatID:          s.chatID,
 		MessageThreadID: s.threadID,
 		DraftID:         s.draftID,
 		Text:            " ",
 	}); err != nil {
+		classifyTelegramWriteError(s.flood, err)
 		logger.DebugCF("telegram", "failed to clear streaming draft", map[string]any{
 			"chat_id": s.chatID,
 			"error":   err.Error(),
