@@ -85,6 +85,9 @@ type ContextUsage struct {
 type TokenUsage = protocoltypes.TokenUsage
 
 type OutboundMessage struct {
+	// DeliveryID is assigned by the channel manager to each delivery attempt
+	// group and stays stable across retries of that particular message chunk.
+	DeliveryID       string         `json:"-"`
 	Channel          string         `json:"channel"`
 	ChatID           string         `json:"chat_id"`
 	Context          InboundContext `json:"context"`

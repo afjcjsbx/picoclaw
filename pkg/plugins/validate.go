@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/plugins/internal/pluginjson"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 // Report is the static view of one package: what the host would discover,
@@ -31,7 +33,7 @@ type Report struct {
 // The component walk mirrors packagePlugin.Initialize; keep the two in step.
 func Validate(id, path string, entry config.PluginEntryConfig) (Report, error) {
 	var r Report
-	root, err := canonicalRoot(path)
+	root, err := packageinfo.CanonicalRoot(path)
 	if err != nil {
 		return r, err
 	}
@@ -57,7 +59,7 @@ func Validate(id, path string, entry config.PluginEntryConfig) (Report, error) {
 		return r, err
 	}
 
-	skillEntries, found := discoverSkills(id, root)
+	skillEntries, found := packageinfo.DiscoverSkills(id, root)
 	add(found...)
 	for _, skill := range skillEntries {
 		// Every skill above was linted; the entry may still publish only some.
@@ -73,7 +75,7 @@ func Validate(id, path string, entry config.PluginEntryConfig) (Report, error) {
 		return r, err
 	}
 	defer os.RemoveAll(scratch)
-	if scratch, err = canonicalRoot(scratch); err != nil {
+	if scratch, err = packageinfo.CanonicalRoot(scratch); err != nil {
 		return r, err
 	}
 	hooks, found := discoverHooks(manifest, PluginContext{
@@ -82,7 +84,7 @@ func Validate(id, path string, entry config.PluginEntryConfig) (Report, error) {
 	add(found...)
 
 	servers := map[string]ServerSpec{}
-	if componentExists(root, "mcp.json") {
+	if packageinfo.ComponentExists(root, "mcp.json") {
 		data, err := ReadPackageFile(root, "mcp.json")
 		if err != nil {
 			report("mcp", err)
@@ -96,7 +98,7 @@ func Validate(id, path string, entry config.PluginEntryConfig) (Report, error) {
 		}
 		servers = parsed
 	}
-	for _, name := range sortedKeys(entry.MCPOverrides) {
+	for _, name := range pluginjson.SortedKeys(entry.MCPOverrides) {
 		spec, err := parseServerOverride(entry.MCPOverrides[name])
 		if err != nil {
 			report("mcp:"+name, err)
@@ -105,7 +107,7 @@ func Validate(id, path string, entry config.PluginEntryConfig) (Report, error) {
 		}
 		servers[name] = spec
 	}
-	r.Servers = sortedKeys(servers)
+	r.Servers = pluginjson.SortedKeys(servers)
 
 	for _, hook := range hooks {
 		if hook.MCP != nil {

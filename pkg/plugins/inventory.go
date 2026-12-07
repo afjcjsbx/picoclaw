@@ -5,6 +5,8 @@ import (
 	"sort"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/plugins/internal/pluginjson"
+	"github.com/sipeed/picoclaw/pkg/plugins/packageinfo"
 )
 
 // Installed describes one plugin the host knows about: a configured entry, or a
@@ -21,11 +23,11 @@ type Installed struct {
 // statuses comes from Manager.Statuses and may be nil when the host has not
 // started. Inventory never enables a package.
 func Inventory(cfg config.PluginsConfig, workspace string, statuses []Status) []Installed {
-	candidates, _ := scanPackages(cfg, workspace)
+	candidates, _ := packageinfo.ScanPackages(cfg, workspace)
 	byID := map[string]*Installed{}
 	claimed := map[string]bool{}
 
-	for _, id := range sortedKeys(cfg.Entries) {
+	for _, id := range pluginjson.SortedKeys(cfg.Entries) {
 		entry := cfg.Entries[id]
 		item := &Installed{ID: id, State: "disabled", Root: entryRoot(id, entry, workspace, candidates)}
 		if entry.Enabled && cfg.Enabled {
@@ -58,7 +60,7 @@ func Inventory(cfg config.PluginsConfig, workspace string, statuses []Status) []
 	}
 
 	var result []Installed
-	for _, id := range sortedKeys(candidates) {
+	for _, id := range pluginjson.SortedKeys(candidates) {
 		if _, configured := byID[id]; configured {
 			continue
 		}
@@ -89,7 +91,7 @@ func entryRoot(id string, entry config.PluginEntryConfig, workspace string, cand
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(workspace, path)
 		}
-		if root, err := canonicalRoot(path); err == nil {
+		if root, err := packageinfo.CanonicalRoot(path); err == nil {
 			return root
 		}
 		return filepath.Clean(path)

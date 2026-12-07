@@ -1,4 +1,4 @@
-package plugins
+package packageinfo
 
 import (
 	"fmt"
@@ -6,18 +6,19 @@ import (
 	"path/filepath"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/plugins/internal/pluginjson"
 )
 
-type installation struct {
-	id, root string
-	entry    config.PluginEntryConfig
-	err      error
+type Installation struct {
+	ID, Root string
+	Entry    config.PluginEntryConfig
+	Err      error
 }
 
-// scanPackages maps each package under the configured roots to its canonical
+// ScanPackages maps each package under the configured roots to its canonical
 // root. Packages are keyed by manifest name; a package with an invalid manifest
 // is keyed by its directory name so an explicit entry can still report the error.
-func scanPackages(cfg config.PluginsConfig, workspace string) (map[string][]string, []Diagnostic) {
+func ScanPackages(cfg config.PluginsConfig, workspace string) (map[string][]string, []Diagnostic) {
 	candidates := map[string][]string{}
 	seenRoots := map[string]bool{}
 	var diagnostics []Diagnostic
@@ -31,7 +32,7 @@ func scanPackages(cfg config.PluginsConfig, workspace string) (map[string][]stri
 			continue
 		}
 		for _, entry := range entries {
-			root, err := canonicalRoot(filepath.Join(directory, entry.Name()))
+			root, err := CanonicalRoot(filepath.Join(directory, entry.Name()))
 			if err != nil || seenRoots[root] {
 				continue
 			}
@@ -53,37 +54,37 @@ func scanPackages(cfg config.PluginsConfig, workspace string) (map[string][]stri
 	return candidates, diagnostics
 }
 
-func discover(cfg config.PluginsConfig, workspace string) ([]installation, []Diagnostic) {
-	candidates, diagnostics := scanPackages(cfg, workspace)
-	var result []installation
+func Discover(cfg config.PluginsConfig, workspace string) ([]Installation, []Diagnostic) {
+	candidates, diagnostics := ScanPackages(cfg, workspace)
+	var result []Installation
 	used := map[string]bool{}
-	for _, id := range sortedKeys(cfg.Entries) {
+	for _, id := range pluginjson.SortedKeys(cfg.Entries) {
 		entry := cfg.Entries[id]
 		if !entry.Enabled {
 			continue
 		}
-		item := installation{id: id, entry: entry}
+		item := Installation{ID: id, Entry: entry}
 		switch {
 		case !ValidName(id):
-			item.err = fmt.Errorf("invalid installation id %q", id)
+			item.Err = fmt.Errorf("invalid installation id %q", id)
 		case entry.Path != "":
 			path := entry.Path
 			if !filepath.IsAbs(path) {
 				path = filepath.Join(workspace, path)
 			}
-			item.root, item.err = canonicalRoot(path)
+			item.Root, item.Err = CanonicalRoot(path)
 		case len(candidates[id]) == 1:
-			item.root = candidates[id][0]
+			item.Root = candidates[id][0]
 		case len(candidates[id]) > 1:
-			item.err = fmt.Errorf("ambiguous plugin %q: configure an explicit path", id)
+			item.Err = fmt.Errorf("ambiguous plugin %q: configure an explicit path", id)
 		default:
-			item.err = fmt.Errorf("plugin %q was not found", id)
+			item.Err = fmt.Errorf("plugin %q was not found", id)
 		}
-		if item.err == nil {
-			if used[item.root] {
-				item.err = fmt.Errorf("plugin root is already enabled under another id")
+		if item.Err == nil {
+			if used[item.Root] {
+				item.Err = fmt.Errorf("plugin root is already enabled under another id")
 			}
-			used[item.root] = true
+			used[item.Root] = true
 		}
 		result = append(result, item)
 	}

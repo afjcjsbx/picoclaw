@@ -17,13 +17,21 @@ picoclaw auth weixin
 This command will:
 1. Request a QR code from the iLink API and display it in your terminal.
 2. Wait for you to scan the QR code with your WeChat mobile app.
-3. Upon approval, automatically save the generated access token to your `~/.picoclaw/config.json`.
+3. On approval, save the binding settings and put the bot token in PicoClaw's private security configuration next to the selected `config.json`.
 
 After onboarding, you can start the gateway:
 
 ```bash
 picoclaw gateway
 ```
+
+You can also bind or rebind from **Channels → Weixin** in the bundled Web UI.
+The launcher sends QR operations to Core over authenticated local IPC when the
+gateway runs with `--ipc`. With the default TCP gateway, or while the gateway is
+stopped, the launcher calls the local Core executable through stdin and stdout.
+For older Core executables without the JSON command, the launcher runs the same
+QR implementation locally. All three paths keep the polling continuation and
+bot token out of browser responses. Existing bindings are used after upgrading.
 
 ---
 
@@ -37,7 +45,6 @@ You can also manually configure the filter rules in `config.json` under the `cha
     "weixin": {
       "enabled": true,
       "type": "weixin",
-      "token": "YOUR_WEIXIN_TOKEN",
       "allow_from": [
         "user_id_1",
         "user_id_2"
@@ -53,7 +60,6 @@ You can also manually configure the filter rules in `config.json` under the `cha
 | Field | Description |
 |---|---|
 | `enabled` | Set to `true` to enable the channel at startup. |
-| `token` | The authentication token obtained via QR login. |
 | `allow_from` | (Optional) List of WeChat User IDs permitted to interact with the bot. If empty, anyone who can send messages to the connected account can trigger the bot. |
 | `proxy` | (Optional) HTTP proxy address (e.g. `http://localhost:7890`) for environments where connection to `ilinkai.weixin.qq.com` is restricted. |
 

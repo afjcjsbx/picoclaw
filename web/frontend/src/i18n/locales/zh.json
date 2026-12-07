@@ -651,6 +651,10 @@
       "a2a": "A2A"
     },
     "weixin": {
+      "adapterLabel": "已配置的驱动",
+      "adapterNative": "内置 iLink",
+      "adapterABI": "（Wasm ABI {{abi}}）",
+      "adapterUnavailable": "暂不可用",
       "bindTitle": "微信账号绑定",
       "bindDesc": "使用微信扫描二维码以绑定您的个人微信账号。",
       "bind": "绑定微信",

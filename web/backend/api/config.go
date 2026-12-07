@@ -82,6 +82,8 @@ func (h *Handler) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	if execAllowRemoteOmitted(body) {
 		cfg.Tools.Exec.AllowRemote = config.DefaultConfig().Tools.Exec.AllowRemote
 	}
+	h.configMu.Lock()
+	defer h.configMu.Unlock()
 	existingCfg, loadErr := config.LoadConfig(h.configPath)
 	if loadErr != nil {
 		http.Error(w, fmt.Sprintf("Failed to load existing config: %v", loadErr), http.StatusInternalServerError)
@@ -153,6 +155,8 @@ func (h *Handler) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.configMu.Lock()
+	defer h.configMu.Unlock()
 	// Load existing config and marshal to a map for merging
 	cfg, err := config.LoadConfig(h.configPath)
 	if err != nil {
@@ -243,6 +247,9 @@ func (h *Handler) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 //
 //	POST /api/config/reset
 func (h *Handler) handleResetConfig(w http.ResponseWriter, r *http.Request) {
+	h.configMu.Lock()
+	defer h.configMu.Unlock()
+
 	if err := config.ResetToDefaults(h.configPath); err != nil {
 		http.Error(w, fmt.Sprintf("Failed to reset config: %v", err), http.StatusInternalServerError)
 		return

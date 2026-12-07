@@ -85,6 +85,15 @@ export async function resetAppConfig(): Promise<ConfigActionResponse> {
 
 // WeChat QR login flow API
 
+export interface WeixinAdapter {
+  id: string
+  abi?: number
+}
+
+export function getWeixinAdapter(signal: AbortSignal): Promise<WeixinAdapter> {
+  return request<WeixinAdapter>("/api/weixin/adapter", { signal })
+}
+
 export interface WeixinFlowResponse {
   flow_id: string
   status: "wait" | "scaned" | "confirmed" | "expired" | "error"

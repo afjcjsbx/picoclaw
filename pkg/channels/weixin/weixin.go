@@ -2,6 +2,7 @@ package weixin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/identity"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/plugins/channelwasm"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -26,18 +28,17 @@ type WeixinChannel struct {
 	api         *ApiClient
 	mediaClient *http.Client
 	config      *config.WeixinSettings
-	ctx         context.Context
+	pollMu      sync.Mutex
 	cancel      context.CancelFunc
+	pollDone    chan struct{}
 	bus         *bus.MessageBus
 	// contextTokens stores the last context_token per user (from_user_id → context_token).
 	// This is required by the iLink API to associate replies with the right chat session.
-	contextTokens     sync.Map
-	typingMu          sync.Mutex
-	typingCache       map[string]typingTicketCacheEntry
-	pauseMu           sync.Mutex
-	pauseUntil        time.Time
-	syncBufPath       string
-	contextTokensPath string
+	contextTokens sync.Map
+	typingMu      sync.Mutex
+	typingCache   map[string]typingTicketCacheEntry
+	pauseMu       sync.Mutex
+	pauseUntil    time.Time
 
 	// replies counts the messages sent to each user since their last inbound
 	// message, so tool feedback cannot use up the iLink reply allowance.
@@ -45,7 +46,30 @@ type WeixinChannel struct {
 }
 
 func init() {
-	channels.RegisterSafeFactory(config.ChannelWeixin, NewWeixinChannel)
+	channels.RegisterSafeFactoryFull(config.ChannelWeixin, newConfiguredWeixinChannel)
+}
+
+func newConfiguredWeixinChannel(
+	cfg *config.Config,
+	bc *config.Channel,
+	settings *config.WeixinSettings,
+	b *bus.MessageBus,
+) (channels.Channel, error) {
+	pkg, err := channelwasm.FindEnabled(cfg.Plugins, cfg.WorkspacePath(), config.ChannelWeixin)
+	if errors.Is(err, channelwasm.ErrNotEnabled) {
+		return NewWeixinChannel(bc, settings, b)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return newWasmWeixinChannel(bc, settings, b, pkg), nil
+}
+
+// NeedsReload enables an explicit switch to a Wasm package without a channel
+// settings change. A broken explicit selection is reported by the factory.
+func (c *WeixinChannel) NeedsReload(cfg *config.Config) bool {
+	_, err := channelwasm.FindEnabled(cfg.Plugins, cfg.WorkspacePath(), config.ChannelWeixin)
+	return !errors.Is(err, channelwasm.ErrNotEnabled)
 }
 
 // NewWeixinChannel creates a new WeixinChannel from config.
@@ -77,79 +101,84 @@ func NewWeixinChannel(
 	)
 
 	return &WeixinChannel{
-		BaseChannel:       base,
-		api:               api,
-		mediaClient:       mediaClient,
-		config:            cfg,
-		bus:               messageBus,
-		typingCache:       make(map[string]typingTicketCacheEntry),
-		syncBufPath:       buildWeixinSyncBufPath(cfg),
-		contextTokensPath: buildWeixinContextTokensPath(cfg),
+		BaseChannel: base,
+		api:         api,
+		mediaClient: mediaClient,
+		config:      cfg,
+		bus:         messageBus,
+		typingCache: make(map[string]typingTicketCacheEntry),
 	}, nil
 }
 
 func (c *WeixinChannel) Start(ctx context.Context) error {
+	c.pollMu.Lock()
+	defer c.pollMu.Unlock()
+	if c.pollDone != nil {
+		select {
+		case <-c.pollDone:
+		default:
+			return errors.New("Weixin polling is already running or stopping")
+		}
+	}
+	release, err := acquireWeixinPoll(c.config)
+	if err != nil {
+		return err
+	}
+	delivery := newWeixinDeliveryState(c.config)
+	checkpoint, pending, err := delivery.openNative(ctx)
+	if err != nil {
+		release()
+		return err
+	}
 	logger.InfoC("weixin", "Starting Weixin channel")
-	c.ctx, c.cancel = context.WithCancel(ctx)
+	runCtx, cancel := context.WithCancel(ctx)
+	c.cancel = cancel
+	done := make(chan struct{})
+	c.pollDone = done
+	c.contextTokens.Clear()
+	for userID, token := range checkpoint.Contexts {
+		c.contextTokens.Store(userID, token)
+	}
 	c.SetRunning(true)
-	c.restoreContextTokens()
-	go c.pollLoop(c.ctx)
+	go func() {
+		defer close(done)
+		defer release()
+		defer c.SetRunning(false)
+		if pending != nil {
+			err := dispatchWeixinInbox(runCtx, pending, c.BaseChannel, c.replies.reset, false)
+			_ = pending.Close()
+			if err != nil {
+				if runCtx.Err() == nil {
+					logger.ErrorC("weixin", "Could not resume the pending Weixin inbox")
+				}
+				return
+			}
+			checkpoint.PendingWasm = false
+			if err := delivery.save(checkpoint); err != nil {
+				logger.ErrorC("weixin", "Could not finish the Weixin inbox handoff")
+				return
+			}
+		}
+		c.pollLoop(runCtx, delivery, checkpoint)
+	}()
 	logger.InfoC("weixin", "Weixin channel started")
 	return nil
 }
 
-// restoreContextTokens loads persisted context tokens from disk into memory.
-func (c *WeixinChannel) restoreContextTokens() {
-	tokens, err := loadContextTokens(c.contextTokensPath)
-	if err != nil {
-		logger.WarnCF("weixin", "Failed to load persisted context tokens", map[string]any{
-			"path":  c.contextTokensPath,
-			"error": err.Error(),
-		})
-		return
-	}
-	if len(tokens) == 0 {
-		return
-	}
-	for userID, token := range tokens {
-		c.contextTokens.Store(userID, token)
-	}
-	logger.InfoCF("weixin", "Restored context tokens from disk", map[string]any{
-		"path":  c.contextTokensPath,
-		"count": len(tokens),
-	})
-}
-
-// persistContextTokens saves all in-memory context tokens to disk.
-func (c *WeixinChannel) persistContextTokens() {
-	tokens := make(map[string]string)
-	c.contextTokens.Range(func(k, v any) bool {
-		if userID, ok := k.(string); ok {
-			if token, ok := v.(string); ok {
-				tokens[userID] = token
-			}
-		}
-		return true
-	})
-	if err := saveContextTokens(c.contextTokensPath, tokens); err != nil {
-		logger.WarnCF("weixin", "Failed to persist context tokens", map[string]any{
-			"path":  c.contextTokensPath,
-			"error": err.Error(),
-		})
-	}
-}
-
 func (c *WeixinChannel) Stop(ctx context.Context) error {
 	logger.InfoC("weixin", "Stopping Weixin channel")
+	c.pollMu.Lock()
 	c.SetRunning(false)
+	done := c.pollDone
 	if c.cancel != nil {
 		c.cancel()
 	}
-	return nil
+	c.pollMu.Unlock()
+	return waitWeixinStop(ctx, done)
 }
 
 // pollLoop is the long-poll receive loop. It runs until ctx is canceled.
-func (c *WeixinChannel) pollLoop(ctx context.Context) {
+func (c *WeixinChannel) pollLoop(ctx context.Context, delivery weixinDeliveryState, checkpoint weixinCheckpoint) {
 	const (
 		defaultPollTimeoutMs = 35_000
 		retryDelay           = 2 * time.Second
@@ -158,20 +187,6 @@ func (c *WeixinChannel) pollLoop(ctx context.Context) {
 	)
 
 	consecutiveFails := 0
-	getUpdatesBuf, err := loadGetUpdatesBuf(c.syncBufPath)
-	if err != nil {
-		logger.WarnCF("weixin", "Failed to load persisted get_updates_buf", map[string]any{
-			"path":  c.syncBufPath,
-			"error": err.Error(),
-		})
-		getUpdatesBuf = ""
-	} else if getUpdatesBuf != "" {
-		logger.InfoCF("weixin", "Resuming persisted get_updates_buf", map[string]any{
-			"path":   c.syncBufPath,
-			"bytes":  len(getUpdatesBuf),
-			"source": "disk",
-		})
-	}
 	nextTimeoutMs := defaultPollTimeoutMs
 
 	for {
@@ -193,7 +208,7 @@ func (c *WeixinChannel) pollLoop(ctx context.Context) {
 		pollCtx, pollCancel := context.WithTimeout(ctx, time.Duration(nextTimeoutMs+5000)*time.Millisecond)
 
 		resp, err := c.api.GetUpdates(pollCtx, GetUpdatesReq{
-			GetUpdatesBuf: getUpdatesBuf,
+			GetUpdatesBuf: checkpoint.Cursor,
 		})
 		pollCancel()
 
@@ -229,6 +244,9 @@ func (c *WeixinChannel) pollLoop(ctx context.Context) {
 			continue
 		}
 
+		if ctx.Err() != nil {
+			return
+		}
 		if isSessionExpiredStatus(resp.Ret, resp.Errcode) {
 			remaining := c.pauseSession("getupdates", resp.Ret, resp.Errcode, resp.Errmsg)
 			select {
@@ -261,29 +279,55 @@ func (c *WeixinChannel) pollLoop(ctx context.Context) {
 			nextTimeoutMs = resp.LongpollingTimeoutMs
 		}
 
-		// Advance cursor
-		if resp.GetUpdatesBuf != "" {
-			getUpdatesBuf = resp.GetUpdatesBuf
-			if err := saveGetUpdatesBuf(c.syncBufPath, getUpdatesBuf); err != nil {
-				logger.WarnCF("weixin", "Failed to persist get_updates_buf", map[string]any{
-					"path":  c.syncBufPath,
-					"error": err.Error(),
-				})
+		// Do not advance past an inbox page if cancellation interrupted its
+		// delivery. A partially accepted page can replay after restart.
+		for _, msg := range resp.Msgs {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := c.handleInboundMessage(ctx, msg); err != nil {
+				if ctx.Err() == nil {
+					logger.ErrorC("weixin", "Could not finish dispatching the native Weixin poll page")
+				}
+				return
 			}
 		}
-
-		// Dispatch messages
-		for _, msg := range resp.Msgs {
-			c.handleInboundMessage(ctx, msg)
+		if c.updateCheckpoint(&checkpoint, resp) {
+			if err := delivery.save(checkpoint); err != nil {
+				logger.ErrorC("weixin", "Could not commit the native Weixin poll checkpoint")
+				return
+			}
 		}
 	}
 }
 
+func (c *WeixinChannel) updateCheckpoint(checkpoint *weixinCheckpoint, response *GetUpdatesResp) bool {
+	changed := response.GetUpdatesBuf != "" && checkpoint.Cursor != response.GetUpdatesBuf
+	if changed {
+		checkpoint.Cursor = response.GetUpdatesBuf
+	}
+	for _, message := range response.Msgs {
+		value, ok := c.contextTokens.Load(message.FromUserID)
+		if !ok {
+			continue
+		}
+		token := value.(string)
+		if checkpoint.Contexts == nil {
+			checkpoint.Contexts = make(map[string]string)
+		}
+		if checkpoint.Contexts[message.FromUserID] != token {
+			checkpoint.Contexts[message.FromUserID] = token
+			changed = true
+		}
+	}
+	return changed
+}
+
 // handleInboundMessage converts a WeixinMessage to a bus.InboundMessage.
-func (c *WeixinChannel) handleInboundMessage(ctx context.Context, msg WeixinMessage) {
+func (c *WeixinChannel) handleInboundMessage(ctx context.Context, msg WeixinMessage) error {
 	fromUserID := msg.FromUserID
 	if fromUserID == "" {
-		return
+		return nil
 	}
 	// iLink grants a fresh reply allowance for every inbound message.
 	c.replies.reset(fromUserID)
@@ -293,34 +337,7 @@ func (c *WeixinChannel) handleInboundMessage(ctx context.Context, msg WeixinMess
 		messageID = uuid.New().String()
 	}
 
-	// Build text content from item_list
-	var parts []string
-	for _, item := range msg.ItemList {
-		switch item.Type {
-		case MessageItemTypeText:
-			if item.TextItem != nil && item.TextItem.Text != "" {
-				parts = append(parts, item.TextItem.Text)
-			}
-		case MessageItemTypeVoice:
-			if item.VoiceItem != nil && item.VoiceItem.Text != "" {
-				// Use voice → text transcription from server
-				parts = append(parts, item.VoiceItem.Text)
-			} else {
-				parts = append(parts, "[audio]")
-			}
-		case MessageItemTypeImage:
-			parts = append(parts, "[image]")
-		case MessageItemTypeFile:
-			if item.FileItem != nil && item.FileItem.FileName != "" {
-				parts = append(parts, fmt.Sprintf("[file: %s]", item.FileItem.FileName))
-			} else {
-				parts = append(parts, "[file]")
-			}
-		case MessageItemTypeVideo:
-			parts = append(parts, "[video]")
-		}
-	}
-
+	parts := inboundTextParts(msg)
 	var mediaRefs []string
 	if mediaItem := selectInboundMediaItem(msg); mediaItem != nil {
 		ref, err := c.downloadMediaFromItem(ctx, fromUserID, messageID, mediaItem)
@@ -338,7 +355,7 @@ func (c *WeixinChannel) handleInboundMessage(ctx context.Context, msg WeixinMess
 
 	content := strings.Join(parts, "\n")
 	if content == "" && len(mediaRefs) == 0 {
-		return
+		return nil
 	}
 
 	sender := bus.SenderInfo{
@@ -353,13 +370,12 @@ func (c *WeixinChannel) handleInboundMessage(ctx context.Context, msg WeixinMess
 		logger.DebugCF("weixin", "Message rejected by allowlist", map[string]any{
 			"from_user_id": fromUserID,
 		})
-		return
+		return nil
 	}
 
 	metadata := map[string]string{
-		"from_user_id":  fromUserID,
-		"context_token": msg.ContextToken,
-		"session_id":    msg.SessionID,
+		"from_user_id": fromUserID,
+		"session_id":   msg.SessionID,
 	}
 
 	logger.DebugCF("weixin", "Received message", map[string]any{
@@ -371,7 +387,6 @@ func (c *WeixinChannel) handleInboundMessage(ctx context.Context, msg WeixinMess
 	// Store context_token for outbound reply association
 	if msg.ContextToken != "" {
 		c.contextTokens.Store(fromUserID, msg.ContextToken)
-		c.persistContextTokens()
 	}
 
 	inboundCtx := bus.InboundContext{
@@ -382,13 +397,37 @@ func (c *WeixinChannel) handleInboundMessage(ctx context.Context, msg WeixinMess
 		MessageID: messageID,
 		Raw:       metadata,
 	}
-	if msg.ContextToken != "" {
-		inboundCtx.ReplyHandles = map[string]string{
-			"context_token": msg.ContextToken,
+	return c.HandleInboundContext(ctx, fromUserID, content, mediaRefs, inboundCtx, sender)
+}
+
+func inboundTextParts(msg WeixinMessage) []string {
+	var parts []string
+	for _, item := range msg.ItemList {
+		switch item.Type {
+		case MessageItemTypeText:
+			if item.TextItem != nil && item.TextItem.Text != "" {
+				parts = append(parts, item.TextItem.Text)
+			}
+		case MessageItemTypeVoice:
+			if item.VoiceItem != nil && item.VoiceItem.Text != "" {
+				// Use the server's voice transcription when available.
+				parts = append(parts, item.VoiceItem.Text)
+			} else {
+				parts = append(parts, "[audio]")
+			}
+		case MessageItemTypeImage:
+			parts = append(parts, "[image]")
+		case MessageItemTypeFile:
+			if item.FileItem != nil && item.FileItem.FileName != "" {
+				parts = append(parts, fmt.Sprintf("[file: %s]", item.FileItem.FileName))
+			} else {
+				parts = append(parts, "[file]")
+			}
+		case MessageItemTypeVideo:
+			parts = append(parts, "[video]")
 		}
 	}
-
-	c.HandleInboundContext(ctx, fromUserID, content, mediaRefs, inboundCtx, sender)
+	return parts
 }
 
 // Send implements channels.Channel by sending a text message to the WeChat user.

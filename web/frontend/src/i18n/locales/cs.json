@@ -685,6 +685,10 @@
       "a2a": "A2A"
     },
     "weixin": {
+      "adapterLabel": "Nastavený ovladač",
+      "adapterNative": "Vestavěný iLink",
+      "adapterABI": "(Wasm ABI {{abi}})",
+      "adapterUnavailable": "Nedostupné",
       "bindTitle": "Propojení účtu WeChat",
       "bindDesc": "Naskenujte QR kód pomocí WeChat pro propojení osobního účtu.",
       "bind": "Propojit WeChat",

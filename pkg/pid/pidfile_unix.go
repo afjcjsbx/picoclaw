@@ -11,6 +11,10 @@ import (
 	"syscall"
 )
 
+func lockPIDHandle(file *os.File) error {
+	return syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+}
+
 // isProcessRunning checks whether a process with the given PID is alive
 // on Unix-like systems using signal(0).
 func isProcessRunning(pid int) bool {

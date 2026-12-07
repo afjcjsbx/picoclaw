@@ -685,6 +685,10 @@
       "a2a": "A2A"
     },
     "weixin": {
+      "adapterLabel": "Configured driver",
+      "adapterNative": "Built-in iLink",
+      "adapterABI": "(Wasm ABI {{abi}})",
+      "adapterUnavailable": "Unavailable",
       "bindTitle": "WeChat Account Binding",
       "bindDesc": "Scan the QR code with WeChat to bind your personal account.",
       "bind": "Bind WeChat",
