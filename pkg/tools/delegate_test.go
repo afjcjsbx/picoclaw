@@ -294,6 +294,24 @@ func TestDelegateTool_Execute_SelfDelegation_Normalized(t *testing.T) {
 	}
 }
 
+func TestDelegateTool_Execute_DoesNotMutateSpawnerResult(t *testing.T) {
+	shared := &toolshared.ToolResult{ForLLM: "body"}
+	tool := NewDelegateTool()
+	tool.SetSpawner(&delegateMockSpawner{result: shared})
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"agent_id": "researcher",
+		"task":     "test",
+	})
+
+	if !strings.Contains(result.ForLLM, `[Response from agent "researcher"]`) {
+		t.Errorf("result should contain attribution, got: %s", result.ForLLM)
+	}
+	if shared.ForLLM != "body" {
+		t.Errorf("shared result was mutated: %q", shared.ForLLM)
+	}
+}
+
 // nilResultSpawner always returns (nil, nil).
 type nilResultSpawner struct{}
 

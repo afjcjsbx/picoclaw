@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
-	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
@@ -34,8 +33,7 @@ func beginChild(ctx context.Context) func(*toolshared.ToolResult) {
 }
 
 type SpawnTool struct {
-	spawner        SubTurnSpawner
-	allowlistCheck func(targetAgentID string) bool
+	runner subagentRunner
 }
 
 // Compile-time check: SpawnTool implements AsyncExecutor.
@@ -47,7 +45,7 @@ func NewSpawnTool() *SpawnTool {
 
 // SetSpawner sets the SubTurnSpawner for direct sub-turn execution.
 func (t *SpawnTool) SetSpawner(spawner SubTurnSpawner) {
-	t.spawner = spawner
+	t.runner.spawner = spawner
 }
 
 func (t *SpawnTool) Name() string {
@@ -82,7 +80,7 @@ func (t *SpawnTool) Parameters() map[string]any {
 }
 
 func (t *SpawnTool) SetAllowlistChecker(check func(targetAgentID string) bool) {
-	t.allowlistCheck = check
+	t.runner.allowlistCheck = check
 }
 
 func (t *SpawnTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
@@ -104,40 +102,19 @@ func (t *SpawnTool) execute(
 	args map[string]any,
 	cb toolshared.AsyncCallback,
 ) *toolshared.ToolResult {
-	task, ok := args["task"].(string)
-	if !ok || strings.TrimSpace(task) == "" {
-		return toolshared.ErrorResult("task is required and must be a non-empty string")
+	req, errResult := t.runner.prepare(args, subagentBackground)
+	if errResult != nil {
+		return errResult
 	}
-
-	label := stringArg(args, "label")
-	targetAgentID := strings.TrimSpace(stringArg(args, "agent_id"))
-
-	// Check allowlist if targeting a specific agent
-	if targetAgentID != "" && t.allowlistCheck != nil {
-		if !t.allowlistCheck(targetAgentID) {
-			return toolshared.ErrorResult(fmt.Sprintf("not allowed to spawn agent '%s'", targetAgentID))
-		}
-	}
-
-	// Build system prompt for spawned subagent
-	role := "You are a spawned subagent running in the background"
-	if label != "" {
-		role = fmt.Sprintf("You are a spawned subagent labeled %q running in the background", label)
-	}
-	systemPrompt := subagentSystemPrompt(
-		role,
-		"Complete the given task independently and report back when done.",
-		task,
-	)
 
 	// Use spawner if available (direct SpawnSubTurn call)
-	if t.spawner != nil {
+	if t.runner.spawner != nil {
 		// Reserve admission before acknowledging. If all slots are busy the
 		// tool call waits (bounded by concurrency_timeout_sec) instead of
 		// acknowledging a task that the parent turn would drop on exit.
 		slotHeld := false
 		var slotRelease func()
-		if waiter, ok := t.spawner.(SubTurnSlotWaiter); ok {
+		if waiter, ok := t.runner.spawner.(SubTurnSlotWaiter); ok {
 			release, err := waiter.WaitForSubTurnSlot(ctx)
 			if err != nil {
 				return toolshared.ErrorResult(fmt.Sprintf("Spawn failed: %v", err)).WithError(err)
@@ -174,14 +151,12 @@ func (t *SpawnTool) execute(
 					}
 				}()
 
-				res, err := t.spawner.SpawnSubTurn(ctx, SubTurnConfig{
-					SystemPrompt:  systemPrompt,
-					Async:         deliverInternally,
-					Critical:      true, // Background spawn should survive parent turn completion
-					TargetAgentID: targetAgentID,
-					SlotHeld:      slotHeld,
-					SlotRelease:   slotRelease,
-				})
+				cfg := t.runner.config(req, subagentBackground, deliverInternally)
+				cfg.Critical = true // Background spawn should survive parent turn completion
+				cfg.SlotHeld = slotHeld
+				cfg.SlotRelease = slotRelease
+
+				res, err := t.runner.spawner.SpawnSubTurn(ctx, cfg)
 				if err != nil {
 					return toolshared.ErrorResult(fmt.Sprintf("Spawn failed: %v", err)).WithError(err)
 				}
@@ -196,7 +171,7 @@ func (t *SpawnTool) execute(
 				tagged := *result
 				tagged.ForLLM = fmt.Sprintf(
 					"[Result from subagent %s]\n%s",
-					spawnSource(label, targetAgentID),
+					spawnSource(req.Label, req.TargetAgentID),
 					result.ForLLM,
 				)
 				result = &tagged
@@ -216,10 +191,12 @@ func (t *SpawnTool) execute(
 			next = "Its result is delivered to you automatically before you finish; " +
 				"do not poll, sleep or use exec to wait."
 		}
-		if label != "" {
-			return toolshared.AsyncResult(fmt.Sprintf("Spawned subagent '%s' for task: %s\n%s", label, task, next))
+		if req.Label != "" {
+			return toolshared.AsyncResult(
+				fmt.Sprintf("Spawned subagent '%s' for task: %s\n%s", req.Label, req.Task, next),
+			)
 		}
-		return toolshared.AsyncResult(fmt.Sprintf("Spawned subagent for task: %s\n%s", task, next))
+		return toolshared.AsyncResult(fmt.Sprintf("Spawned subagent for task: %s\n%s", req.Task, next))
 	}
 
 	// Fallback: spawner not configured

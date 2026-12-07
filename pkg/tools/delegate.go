@@ -3,9 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
-	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/routing"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -14,9 +12,7 @@ import (
 // generic), delegate targets a named agent and runs the task using that
 // agent's own workspace, model, and tools.
 type DelegateTool struct {
-	spawner        SubTurnSpawner
-	allowlistCheck func(targetAgentID string) bool
-	selfAgentID    string
+	runner subagentRunner
 }
 
 func NewDelegateTool() *DelegateTool {
@@ -24,15 +20,15 @@ func NewDelegateTool() *DelegateTool {
 }
 
 func (t *DelegateTool) SetSpawner(spawner SubTurnSpawner) {
-	t.spawner = spawner
+	t.runner.spawner = spawner
 }
 
 func (t *DelegateTool) SetAllowlistChecker(check func(targetAgentID string) bool) {
-	t.allowlistCheck = check
+	t.runner.allowlistCheck = check
 }
 
 func (t *DelegateTool) SetSelfAgentID(id string) {
-	t.selfAgentID = id
+	t.runner.selfAgentID = id
 }
 
 func (t *DelegateTool) Name() string {
@@ -64,42 +60,23 @@ func (t *DelegateTool) Parameters() map[string]any {
 }
 
 func (t *DelegateTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
-	rawAgentID, _ := args["agent_id"].(string)
-	if strings.TrimSpace(rawAgentID) == "" {
-		return toolshared.ErrorResult("agent_id is required and must be a non-empty string")
-	}
-	agentID := routing.NormalizeAgentID(rawAgentID)
-
-	task, _ := args["task"].(string)
-	if strings.TrimSpace(task) == "" {
-		return toolshared.ErrorResult("task is required and must be a non-empty string")
+	req, errResult := t.runner.prepare(args, subagentDelegate)
+	if errResult != nil {
+		return errResult
 	}
 
-	if t.selfAgentID != "" && agentID == t.selfAgentID {
-		return toolshared.ErrorResult("cannot delegate to self")
-	}
-
-	if t.allowlistCheck != nil && !t.allowlistCheck(agentID) {
-		return toolshared.ErrorResult(fmt.Sprintf("not allowed to delegate to agent %q", agentID))
-	}
-
-	if t.spawner == nil {
+	if t.runner.spawner == nil {
 		return toolshared.ErrorResult("delegate tool not configured")
 	}
 
-	result, err := t.spawner.SpawnSubTurn(ctx, SubTurnConfig{
-		TargetAgentID: agentID,
-		SystemPrompt:  task,
-		Async:         false,
-	})
+	result, err := t.runner.call(ctx, req, subagentDelegate, false)
 	if err != nil {
-		return toolshared.ErrorResult(fmt.Sprintf("delegation to agent %q failed: %v", agentID, err)).WithError(err)
+		return toolshared.ErrorResult(fmt.Sprintf("delegation to agent %q failed: %v", req.TargetAgentID, err)).
+			WithError(err)
 	}
 	if result == nil {
-		return toolshared.ErrorResult(fmt.Sprintf("delegation to agent %q returned no result", agentID))
+		return toolshared.ErrorResult(fmt.Sprintf("delegation to agent %q returned no result", req.TargetAgentID))
 	}
 
-	result.ForLLM = fmt.Sprintf("[Response from agent %q]\n%s", agentID, result.ForLLM)
-
-	return result
+	return t.runner.syncResult(req, subagentDelegate, result)
 }
