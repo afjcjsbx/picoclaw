@@ -58,22 +58,62 @@ func (p *subagentStatusProvider) ListSubagents(sessionKey string) []tools.Subage
 		if _, live := seen[recent.childID]; live {
 			continue
 		}
-		statuses = append(statuses, tools.SubagentStatus{
-			ID:            recent.childID,
-			Label:         recent.label,
-			AgentID:       recent.agentID,
-			Task:          recent.goal,
-			Status:        recent.status,
-			Reason:        recent.reason,
-			SessionKey:    sessionKey,
-			Depth:         recent.depth,
-			StartedAt:     recent.startedAt,
-			FinishedAt:    recent.finishedAt,
-			Duration:      recent.duration,
-			ResultSummary: recent.resultSummary,
-		})
+		statuses = append(statuses, recentSubTurnStatus(sessionKey, recent))
 	}
 	return statuses
+}
+
+// TakeSubagent implements tools.SubagentContinuationSource.
+func (p *subagentStatusProvider) TakeSubagent(sessionKey, childID string) (tools.SubagentStatus, bool) {
+	if p == nil || p.al == nil {
+		return tools.SubagentStatus{}, false
+	}
+	recent, ok := p.al.recentSubTurns.take(sessionKey, childID)
+	if !ok {
+		return tools.SubagentStatus{}, false
+	}
+	return recentSubTurnStatus(sessionKey, recent), true
+}
+
+// RestoreSubagent implements tools.SubagentContinuationSource. It puts a recent
+// child back when a continuation fails before the new run starts.
+func (p *subagentStatusProvider) RestoreSubagent(sessionKey string, status tools.SubagentStatus) {
+	if p == nil || p.al == nil || status.ID == "" {
+		return
+	}
+	session, _ := status.Session.(*ephemeralSessionStore)
+	p.al.recentSubTurns.remember(sessionKey, &recentSubTurn{
+		childID:       status.ID,
+		agentID:       status.AgentID,
+		label:         status.Label,
+		goal:          status.Task,
+		status:        status.Status,
+		reason:        status.Reason,
+		duration:      status.Duration,
+		depth:         status.Depth,
+		startedAt:     status.StartedAt,
+		finishedAt:    status.FinishedAt,
+		resultSummary: status.ResultSummary,
+		session:       session,
+	})
+}
+
+func recentSubTurnStatus(sessionKey string, recent *recentSubTurn) tools.SubagentStatus {
+	return tools.SubagentStatus{
+		ID:            recent.childID,
+		Label:         recent.label,
+		AgentID:       recent.agentID,
+		Task:          recent.goal,
+		Status:        recent.status,
+		Reason:        recent.reason,
+		SessionKey:    sessionKey,
+		Depth:         recent.depth,
+		StartedAt:     recent.startedAt,
+		FinishedAt:    recent.finishedAt,
+		Duration:      recent.duration,
+		ResultSummary: recent.resultSummary,
+		Session:       recent.session,
+	}
 }
 
 // subagentTaskFromPrompt returns the task line from the prompt that spawning
