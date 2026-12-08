@@ -62,11 +62,9 @@ func (t *SpawnTool) Name() string {
 }
 
 func (t *SpawnTool) Description() string {
-	return "Spawn one or more subagents to handle goals in the background. Use this for complex or time-consuming work that can run independently. " +
-		"Pass tasks[] to start a batch in one call; the batch size is capped at the configured per-parent max_concurrent. " +
-		"The acknowledgement lists a child_id for every task; pass one to spawn_status to inspect it. " +
-		"Set wait=true to run synchronously and return the result; otherwise results arrive later and are consolidated per group. " +
-		"Results carry status, duration, truncation and optional schema metadata; never poll or sleep to wait for them."
+	return "Spawn one or more subagents for independent work. Use tasks[] for a batch (capped by max_concurrent); " +
+		"the ack returns a child_id per task. Set wait=true for synchronous results; otherwise results arrive as consolidated follow-ups. " +
+		"Pass a child_id to spawn_status to inspect it; never poll or sleep."
 }
 
 func (t *SpawnTool) Parameters() map[string]any {

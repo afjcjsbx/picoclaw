@@ -95,11 +95,9 @@ func (t *SpawnStatusTool) Name() string {
 }
 
 func (t *SpawnStatusTool) Description() string {
-	return "Inspect or control subagents in this conversation. " +
-		"action=list (default) lists running subagents plus recently completed ones, or one with task_id; " +
-		"action=continue resumes a completed child with a new message; " +
-		"action=stop aborts a live child; action=steer queues a message for a live child. " +
-		"Pass the child_id returned by spawn as task_id. Recent results and child sessions are retained for a short, bounded window."
+	return "Inspect or control subagents here. action=list (default) lists running and recent children; " +
+		"action=continue resumes a completed child; action=stop aborts a live child; action=steer queues a message. " +
+		"Pass spawn's child_id as task_id."
 }
 
 func (t *SpawnStatusTool) Parameters() map[string]any {
