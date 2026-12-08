@@ -8246,7 +8246,7 @@ func TestRunWorkerPanicReleasesSessionTurnState(t *testing.T) {
 	}
 }
 
-func TestAgentLoop_Run_ReleasesMediaScopeAfterTurn(t *testing.T) {
+func TestAgentLoop_Run_RetainsInboundMediaAfterTurn(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	cfg := &config.Config{
@@ -8260,12 +8260,16 @@ func TestAgentLoop_Run_ReleasesMediaScopeAfterTurn(t *testing.T) {
 		},
 	}
 
-	store := media.NewFileMediaStore()
+	store := media.NewFileMediaStoreWithCleanup(media.MediaCleanerConfig{
+		Enabled:  true,
+		MaxAge:   10 * time.Millisecond,
+		Interval: time.Hour,
+	})
 	mediaPath := filepath.Join(tmpDir, "inbound.png")
 	if err := os.WriteFile(mediaPath, []byte{0x89, 0x50, 0x4E, 0x47}, 0o644); err != nil {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
-	scope := "test:media-release-scope"
+	scope := "test:media-retention-scope"
 	ref, err := store.Store(
 		mediaPath,
 		media.MediaMeta{Filename: "inbound.png", ContentType: "image/png"},
@@ -8304,21 +8308,33 @@ func TestAgentLoop_Run_ReleasesMediaScopeAfterTurn(t *testing.T) {
 		t.Fatalf("PublishInbound failed: %v", err)
 	}
 
-	deadline := time.Now().Add(responseTimeout)
-	for {
-		_, resolveErr := store.Resolve(ref)
-		_, statErr := os.Stat(mediaPath)
-		if resolveErr != nil && os.IsNotExist(statErr) {
-			break
+	select {
+	case outbound := <-msgBus.OutboundChan():
+		if outbound.Content != "ack" {
+			t.Fatalf("outbound content = %q, want %q", outbound.Content, "ack")
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf(
-				"media scope not released after turn: resolveErr=%v statErr=%v",
-				resolveErr,
-				statErr,
-			)
-		}
-		time.Sleep(10 * time.Millisecond)
+	case <-time.After(responseTimeout):
+		t.Fatal("timed out waiting for turn to finish")
+	}
+
+	// The turn must leave the inbound media resolvable for follow-ups.
+	if _, err := store.Resolve(ref); err != nil {
+		t.Fatalf("inbound media ref was released after the turn: %v", err)
+	}
+	if _, err := os.Stat(mediaPath); err != nil {
+		t.Fatalf("inbound media file was deleted after the turn: %v", err)
+	}
+
+	// The TTL cleaner, not the agent turn, owns the eventual cleanup.
+	time.Sleep(20 * time.Millisecond)
+	if removed := store.CleanExpired(); removed != 1 {
+		t.Fatalf("CleanExpired() removed %d entries, want 1", removed)
+	}
+	if _, err := store.Resolve(ref); err == nil {
+		t.Fatal("expired media ref should be unresolvable")
+	}
+	if _, err := os.Stat(mediaPath); !os.IsNotExist(err) {
+		t.Fatalf("expired media file should be deleted, stat err = %v", err)
 	}
 }
 
