@@ -87,6 +87,8 @@ Fields:
 
 Large output is written under `.artifacts/subagent/`, the result is reduced to a bounded head/tail preview, and the header points at the full artifact path. Partial output is always kept when a child fails, times out or is canceled.
 
+`outstanding` lists tracked background `exec` sessions still running when the child answers. The CLI and gateway persist those sessions under `$PICOCLAW_HOME/state/exec-sessions/`; if PicoClaw exits first, the next start restores the session as `interrupted` with its recorded PID instead of forgetting it. An explicitly stopped child does not send a canceled follow-up: its stop acknowledgement is the only delivery, and its `status=canceled` entry stays in the recent roster.
+
 ### Output schema
 
 `output_schema` is a deliberately small JSON Schema subset: `type`, `properties`, `required`, `items`, `enum`, `minItems`, `maxItems`, `minLength`, `maxLength` and `additionalProperties: false`. A schema failure does not discard the result; it is delivered with `schema_valid=false` and bounded `schema_errors`.
@@ -97,7 +99,7 @@ Lists and controls the subagents in the current conversation. `action=list` (the
 
 `action=continue` resumes a completed child with a new message, reusing its retained session and the same `child_id`. Use `wait=true` to get the new result synchronously; otherwise it arrives as a follow-up.
 
-`action=stop` hard-aborts a live child, including its descendants. `action=steer` queues a message for a live child; the child consumes it after the current LLM/tool step, like user steering on a normal turn. All actions are scoped to the caller's own turn tree.
+`action=stop` hard-aborts a live child, including its descendants. The stop acknowledgement is the only result the parent receives: the canceled child is not queued as a second follow-up, but it remains visible in the recent roster with `status=canceled`. `action=steer` queues a message for a live child; the child consumes it after the current LLM/tool step, like user steering on a normal turn. All actions are scoped to the caller's own turn tree.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
@@ -119,7 +121,7 @@ When the parent context is compacted, PicoClaw appends a small `<subagents>` blo
 </subagents>
 ```
 
-It lists at most 10 direct children: running first, then recently completed ones. The block is added only when a summary already exists, so normal turns pay no extra tokens.
+It lists at most 10 direct children: running first, then recently completed ones. The block is added only when a summary already exists, so normal turns pay no extra tokens. It is assembled for the next model call, so the roster reflects the children present at that moment; the stored summary itself is not rewritten.
 
 ## Agent configuration
 
