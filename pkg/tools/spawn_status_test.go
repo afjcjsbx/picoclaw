@@ -439,9 +439,10 @@ func (f *fakeSessionStore) ListSessions() []string             { return nil }
 func (f *fakeSessionStore) Close() error                       { return nil }
 
 type fakeContinueSpawner struct {
-	cfg   SubTurnConfig
-	calls int
-	err   error
+	cfg      SubTurnConfig
+	calls    int
+	err      error
+	suppress bool
 }
 
 func (f *fakeContinueSpawner) SpawnSubTurn(_ context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error) {
@@ -450,7 +451,11 @@ func (f *fakeContinueSpawner) SpawnSubTurn(_ context.Context, cfg SubTurnConfig)
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &toolshared.ToolResult{ForLLM: "follow-up done", ForUser: "follow-up done"}, nil
+	return &toolshared.ToolResult{
+		ForLLM:           "follow-up done",
+		ForUser:          "follow-up done",
+		SuppressDelivery: f.suppress,
+	}, nil
 }
 
 func TestSpawnStatusTool_ContinueWait(t *testing.T) {
@@ -521,6 +526,33 @@ func TestSpawnStatusTool_ContinueAsync(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("callback never ran")
+	}
+}
+
+func TestSpawnStatusTool_ContinueSuppressedResultIsNotDelivered(t *testing.T) {
+	session := &fakeSessionStore{}
+	provider := &fakeSubagentStatusProvider{items: []SubagentStatus{{
+		ID: "subturn-1", Status: "completed", Session: session,
+	}}}
+	spawner := &fakeContinueSpawner{suppress: true}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(provider)
+	tool.SetSpawner(spawner)
+
+	results := make(chan *toolshared.ToolResult, 1)
+	ack := tool.ExecuteAsync(context.Background(), map[string]any{
+		"action":  "continue",
+		"task_id": "subturn-1",
+		"message": "stop this continuation",
+	}, func(_ context.Context, result *toolshared.ToolResult) { results <- result })
+	if ack == nil || ack.IsError || !ack.Async {
+		t.Fatalf("ack = %+v, want async success", ack)
+	}
+
+	select {
+	case result := <-results:
+		t.Fatalf("suppressed continuation was delivered: %+v", result)
+	case <-time.After(300 * time.Millisecond):
 	}
 }
 

@@ -26,7 +26,28 @@ func (c *subagentController) StopSubagent(sessionKey, childID string) error {
 	if _, err := c.findSubagent(sessionKey, childID); err != nil {
 		return err
 	}
-	return c.al.HardAbort(childID)
+	// The caller already receives "Stopped subagent ..."; a later canceled
+	// follow-up would be a duplicate. Mark the child before HardAbort so the
+	// asynchronous delivery path drops its result. The recent roster still
+	// records the canceled outcome.
+	var child *turnState
+	if value, ok := c.al.activeTurnStates.Load(childID); ok {
+		child, _ = value.(*turnState)
+	}
+	if child != nil {
+		child.suppressResultDelivery.Store(true)
+	}
+	if err := c.al.HardAbort(childID); err != nil {
+		if child != nil {
+			child.suppressResultDelivery.Store(false)
+		}
+		return err
+	}
+	return nil
+}
+
+func suppressSubTurnDelivery(ts *turnState) bool {
+	return ts != nil && ts.suppressResultDelivery.Load()
 }
 
 func (c *subagentController) SteerSubagent(sessionKey, childID, message string) error {
