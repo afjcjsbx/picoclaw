@@ -122,6 +122,20 @@ func (cb *ContextBuilder) WithSplitOnMarker(enabled bool) *ContextBuilder {
 	return cb
 }
 
+// WithSubagentGuidance adds the concise "when to delegate" policy for agents
+// that expose the spawn tool. Turn profiles that hide spawn automatically omit
+// the block at build time.
+func (cb *ContextBuilder) WithSubagentGuidance() *ContextBuilder {
+	if err := cb.RegisterPromptContributor(subagentGuidancePromptContributor{}); err != nil {
+		logger.WarnCF(
+			"agent",
+			"Failed to register subagent guidance prompt contributor",
+			map[string]any{"error": err.Error()},
+		)
+	}
+	return cb
+}
+
 func (cb *ContextBuilder) WithAgentDiscovery(
 	agentID string,
 	discover func(agentID string) []AgentDescriptor,
