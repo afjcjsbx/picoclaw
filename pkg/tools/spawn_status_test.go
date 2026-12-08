@@ -347,3 +347,39 @@ func TestSpawnStatusTool_StopControllerError(t *testing.T) {
 		t.Errorf("error not propagated: %v / %s", result.Err, result.ForLLM)
 	}
 }
+
+func TestSpawnStatusTool_ListsRecentCompleted(t *testing.T) {
+	now := time.Now()
+	provider := &fakeSubagentStatusProvider{items: []SubagentStatus{
+		{
+			ID: "subturn-1", Label: "running", Task: "live task",
+			Status: "running", Phase: "tools", StartedAt: now.Add(-5 * time.Second),
+		},
+		{
+			ID: "subturn-2", Label: "finished", Task: "finished task",
+			Status: "completed", Duration: 2 * time.Second,
+			FinishedAt: now.Add(-time.Minute), ResultSummary: "the full result",
+		},
+	}}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(provider)
+
+	result := tool.Execute(context.Background(), map[string]any{})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	for _, want := range []string{
+		"2 total, 1 running",
+		"[subturn-1] status=running",
+		"[subturn-2] status=completed",
+		"duration=2s",
+		"result: the full result",
+	} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Errorf("output missing %q:\n%s", want, result.ForLLM)
+		}
+	}
+	if strings.Index(result.ForLLM, "subturn-1") > strings.Index(result.ForLLM, "subturn-2") {
+		t.Errorf("running child should sort first:\n%s", result.ForLLM)
+	}
+}

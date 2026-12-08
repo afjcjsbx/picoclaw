@@ -11,19 +11,24 @@ import (
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
-// SubagentStatus is a snapshot of one subagent that is still running.
+// SubagentStatus is a snapshot of one subagent, running or recently finished.
 type SubagentStatus struct {
-	ID         string
-	Label      string
-	ParentID   string
-	AgentID    string
-	Task       string
-	Phase      string
-	SessionKey string
-	Channel    string
-	ChatID     string
-	Depth      int
-	StartedAt  time.Time
+	ID            string
+	Label         string
+	ParentID      string
+	AgentID       string
+	Task          string
+	Phase         string
+	Status        string
+	Reason        string
+	SessionKey    string
+	Channel       string
+	ChatID        string
+	Depth         int
+	StartedAt     time.Time
+	FinishedAt    time.Time
+	Duration      time.Duration
+	ResultSummary string
 }
 
 // SubagentStatusProvider lists the subagents currently running for a session.
@@ -69,10 +74,10 @@ func (t *SpawnStatusTool) Name() string {
 }
 
 func (t *SpawnStatusTool) Description() string {
-	return "Inspect or control subagents running in this conversation. " +
-		"action=list (default) lists every live subagent or, with task_id, one of them; " +
+	return "Inspect or control subagents in this conversation. " +
+		"action=list (default) lists running subagents plus recently completed ones, or one with task_id; " +
 		"action=stop aborts a live child; action=steer queues a message for a live child. " +
-		"Pass the child_id returned by spawn as task_id. Completed subagents disappear from the list."
+		"Pass the child_id returned by spawn as task_id. Recent results are retained for a short, bounded window."
 }
 
 func (t *SpawnStatusTool) Parameters() map[string]any {
@@ -164,14 +169,32 @@ func (t *SpawnStatusTool) list(ctx context.Context, taskID string) *toolshared.T
 	}
 
 	sort.Slice(tasks, func(i, j int) bool {
-		if !tasks[i].StartedAt.Equal(tasks[j].StartedAt) {
-			return tasks[i].StartedAt.Before(tasks[j].StartedAt)
+		runningI := tasks[i].Status == "" || tasks[i].Status == "running"
+		runningJ := tasks[j].Status == "" || tasks[j].Status == "running"
+		if runningI != runningJ {
+			return runningI
+		}
+		if runningI {
+			if !tasks[i].StartedAt.Equal(tasks[j].StartedAt) {
+				return tasks[i].StartedAt.Before(tasks[j].StartedAt)
+			}
+			return tasks[i].ID < tasks[j].ID
+		}
+		if !tasks[i].FinishedAt.Equal(tasks[j].FinishedAt) {
+			return tasks[i].FinishedAt.After(tasks[j].FinishedAt)
 		}
 		return tasks[i].ID < tasks[j].ID
 	})
 
+	running := 0
+	for _, task := range tasks {
+		if task.Status == "" || task.Status == "running" {
+			running++
+		}
+	}
+
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Subagent status report (%d running):\n\n", len(tasks)))
+	sb.WriteString(fmt.Sprintf("Subagent status report (%d total, %d running):\n\n", len(tasks), running))
 	for i := range tasks {
 		sb.WriteString(spawnStatusFormatTask(&tasks[i]))
 		sb.WriteString("\n\n")
@@ -184,12 +207,31 @@ func (t *SpawnStatusTool) list(ctx context.Context, taskID string) *toolshared.T
 func spawnStatusFormatTask(task *SubagentStatus) string {
 	var sb strings.Builder
 
-	header := fmt.Sprintf("[%s] status=running", task.ID)
+	status := task.Status
+	if status == "" {
+		status = "running"
+	}
+	header := fmt.Sprintf("[%s] status=%s", task.ID, status)
 	if task.Label != "" {
 		header += fmt.Sprintf(" label=%q", task.Label)
 	}
-	if task.Phase != "" {
-		header += fmt.Sprintf(" phase=%s", task.Phase)
+	if status == "running" {
+		if task.Phase != "" {
+			header += fmt.Sprintf(" phase=%s", task.Phase)
+		}
+		if !task.StartedAt.IsZero() {
+			header += " elapsed=" + formatSubagentDuration(time.Since(task.StartedAt))
+		}
+	} else {
+		if task.Duration > 0 {
+			header += " duration=" + formatSubagentDuration(task.Duration)
+		}
+		if task.Reason != "" {
+			header += fmt.Sprintf(" reason=%q", task.Reason)
+		}
+		if !task.FinishedAt.IsZero() {
+			header += " finished=" + task.FinishedAt.UTC().Format("2006-01-02 15:04:05 UTC")
+		}
 	}
 	if task.AgentID != "" {
 		header += fmt.Sprintf(" agent=%s", task.AgentID)
@@ -211,8 +253,23 @@ func spawnStatusFormatTask(task *SubagentStatus) string {
 		taskText := textutil.TruncateRunesWithSuffix(strings.TrimSpace(task.Task), maxTaskLen, "…")
 		sb.WriteString(fmt.Sprintf("\n  task: %s", taskText))
 	}
+	if task.ResultSummary != "" {
+		const maxResultLen = 300
+		resultText := textutil.TruncateRunesWithSuffix(strings.TrimSpace(task.ResultSummary), maxResultLen, "…")
+		sb.WriteString(fmt.Sprintf("\n  result: %s", resultText))
+	}
 
 	return sb.String()
+}
+
+func formatSubagentDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	return d.Round(time.Second).String()
 }
 
 func optionalStringArg(args map[string]any, name string) (string, *toolshared.ToolResult) {

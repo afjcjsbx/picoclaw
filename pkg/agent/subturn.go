@@ -561,6 +561,7 @@ func spawnSubTurn(
 	}
 
 	spillSubTurnResult(childTS.workspace, childID, result, cfg.Outcome)
+	al.rememberRecentSubTurn(parentTS, childTS, cfg.Outcome, result)
 	return result, err
 }
 

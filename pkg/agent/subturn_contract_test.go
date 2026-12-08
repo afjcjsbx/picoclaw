@@ -71,6 +71,7 @@ func newContractParent(t *testing.T, al *AgentLoop) *turnState {
 	return &turnState{
 		ctx:            context.Background(),
 		turnID:         "parent-contract",
+		sessionKey:     "session-contract",
 		depth:          0,
 		agent:          agent,
 		session:        newEphemeralSession(),
@@ -321,5 +322,41 @@ func TestSpawnSubTurnWallClockTimeoutMetadata(t *testing.T) {
 	}
 	if outcome.LastEventAge <= 0 {
 		t.Errorf("outcome LastEventAge = %v, want > 0", outcome.LastEventAge)
+	}
+}
+
+func TestSpawnSubTurnIsRememberedInRoster(t *testing.T) {
+	al, _, _, _, cleanup := newTestAgentLoop(t) //nolint:dogsled
+	defer cleanup()
+	provider := &contractProvider{response: "done"}
+	useContractProvider(t, al, provider)
+
+	parent := newContractParent(t, al)
+	outcome := &tools.SubTurnOutcome{}
+	result, err := spawnSubTurn(context.Background(), al, parent, tools.SubTurnConfig{
+		Goal:    "recent goal",
+		Label:   "recent",
+		Outcome: outcome,
+	})
+	if err != nil {
+		t.Fatalf("spawnSubTurn: %v", err)
+	}
+	if result == nil {
+		t.Fatal("expected result")
+	}
+
+	statuses := newSubagentStatusProvider(al).ListSubagents(parent.sessionKey)
+	if len(statuses) != 1 {
+		t.Fatalf("statuses = %d, want 1", len(statuses))
+	}
+	status := statuses[0]
+	if status.Status != tools.SubTurnStatusCompleted {
+		t.Errorf("status = %q, want completed", status.Status)
+	}
+	if status.Task != "recent goal" || status.Label != "recent" {
+		t.Errorf("status task/label = %+v", status)
+	}
+	if status.ResultSummary != "done" {
+		t.Errorf("result summary = %q, want done", status.ResultSummary)
 	}
 }

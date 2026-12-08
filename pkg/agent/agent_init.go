@@ -100,6 +100,7 @@ func NewAgentLoop(
 		steering:          newSteeringQueue(parseSteeringMode(cfg.Agents.Defaults.SteeringMode)),
 		workerSem:         make(chan struct{}, workerPoolSize),
 		usageAnchors:      newUsageAnchorStore(),
+		recentSubTurns:    newSubagentRecentStore(),
 		ownsRuntimeEvents: true,
 	}
 	for _, opt := range opts {

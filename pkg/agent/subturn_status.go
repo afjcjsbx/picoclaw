@@ -6,9 +6,8 @@ import (
 	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
-// subagentStatusProvider adapts the live turn registry to the spawn_status
-// tool. It reports only sub-turns that are still running and scopes the result
-// to the caller's session.
+// subagentStatusProvider adapts the live turn registry and the bounded recent
+// roster to the spawn_status tool. Results are scoped to the caller's session.
 type subagentStatusProvider struct {
 	al *AgentLoop
 }
@@ -24,7 +23,8 @@ func (p *subagentStatusProvider) ListSubagents(sessionKey string) []tools.Subage
 	}
 
 	turns := p.al.GetActiveTurnTree(sessionKey)
-	statuses := make([]tools.SubagentStatus, 0, len(turns))
+	statuses := make([]tools.SubagentStatus, 0, len(turns)+maxRecentSubTurnsPerSession)
+	seen := make(map[string]struct{}, len(turns))
 	for _, turn := range turns {
 		if turn.Depth == 0 {
 			continue // the root turn is the caller itself
@@ -37,6 +37,7 @@ func (p *subagentStatusProvider) ListSubagents(sessionKey string) []tools.Subage
 		if task == "" {
 			task = subagentTaskFromPrompt(turn.UserMessage)
 		}
+		seen[id] = struct{}{}
 		statuses = append(statuses, tools.SubagentStatus{
 			ID:         id,
 			Label:      turn.Label,
@@ -44,11 +45,32 @@ func (p *subagentStatusProvider) ListSubagents(sessionKey string) []tools.Subage
 			AgentID:    turn.AgentID,
 			Task:       task,
 			Phase:      string(turn.Phase),
+			Status:     "running",
 			SessionKey: turn.SessionKey,
 			Channel:    turn.Channel,
 			ChatID:     turn.ChatID,
 			Depth:      turn.Depth,
 			StartedAt:  turn.StartedAt,
+		})
+	}
+
+	for _, recent := range p.al.recentSubTurns.list(sessionKey) {
+		if _, live := seen[recent.childID]; live {
+			continue
+		}
+		statuses = append(statuses, tools.SubagentStatus{
+			ID:            recent.childID,
+			Label:         recent.label,
+			AgentID:       recent.agentID,
+			Task:          recent.goal,
+			Status:        recent.status,
+			Reason:        recent.reason,
+			SessionKey:    sessionKey,
+			Depth:         recent.depth,
+			StartedAt:     recent.startedAt,
+			FinishedAt:    recent.finishedAt,
+			Duration:      recent.duration,
+			ResultSummary: recent.resultSummary,
 		})
 	}
 	return statuses
