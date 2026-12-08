@@ -292,3 +292,34 @@ func TestSubTurnEventsCarryGoalAndOutcome(t *testing.T) {
 		t.Error("end Truncated should be false")
 	}
 }
+
+func TestSpawnSubTurnWallClockTimeoutMetadata(t *testing.T) {
+	al, _, _, _, cleanup := newTestAgentLoop(t) //nolint:dogsled
+	defer cleanup()
+	provider := &contractProvider{block: true}
+	useContractProvider(t, al, provider)
+
+	parent := newContractParent(t, al)
+	outcome := &tools.SubTurnOutcome{}
+	start := time.Now()
+	_, err := spawnSubTurn(context.Background(), al, parent, tools.SubTurnConfig{
+		Goal:    "deadline",
+		Timeout: 80 * time.Millisecond,
+		Outcome: outcome,
+	})
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("wall-clock timeout did not fire promptly")
+	}
+	if outcome.Status != tools.SubTurnStatusTimeout {
+		t.Errorf("outcome Status = %q, want timeout", outcome.Status)
+	}
+	if outcome.TimeoutPhase == "" {
+		t.Error("outcome TimeoutPhase should be set")
+	}
+	if outcome.LastEventAge <= 0 {
+		t.Errorf("outcome LastEventAge = %v, want > 0", outcome.LastEventAge)
+	}
+}

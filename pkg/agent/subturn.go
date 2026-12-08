@@ -424,6 +424,15 @@ func spawnSubTurn(
 
 	childTS.ctx = childCtx
 
+	// Capture wall-clock deadline metadata before error finalization updates the
+	// phase or the last-activity timestamp.
+	go func() {
+		<-childCtx.Done()
+		if errors.Is(childCtx.Err(), context.DeadlineExceeded) {
+			childTS.markTimedOut("deadline_exceeded")
+		}
+	}()
+
 	if cfg.InactivityTimeout > 0 {
 		startSubTurnInactivityWatchdog(childCtx, childTS, cfg.InactivityTimeout, cancel)
 	}
