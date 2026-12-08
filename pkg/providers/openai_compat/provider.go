@@ -590,7 +590,13 @@ func (p *Provider) Chat(
 		return nil, common.HandleErrorResponse(resp, p.apiBase)
 	}
 
-	return common.ReadAndParseResponse(resp, p.apiBase)
+	result, err := common.ReadAndParseResponse(resp, p.apiBase)
+	if err != nil {
+		return nil, err
+	}
+	// TODO(deepseek-dsml): remove this recovery call once OpenCode Go
+	// normalizes DeepSeek DSML upstream.
+	return recoverDSMLToolCalls(result, model, len(tools) > 0)
 }
 
 func (p *Provider) usesResponsesAPI() bool {
@@ -844,7 +850,17 @@ func (p *Provider) ChatStreamEvents(
 		return nil, common.HandleErrorResponse(resp, p.apiBase)
 	}
 
-	return parseStreamResponse(ctx, withStreamingReadIdleTimeout(resp.Body, defaultStreamingReadIdleTimeout), onChunk)
+	result, err := parseStreamResponse(
+		ctx,
+		withStreamingReadIdleTimeout(resp.Body, defaultStreamingReadIdleTimeout),
+		onChunk,
+	)
+	if err != nil {
+		return nil, err
+	}
+	// TODO(deepseek-dsml): remove this recovery call once OpenCode Go
+	// normalizes DeepSeek DSML upstream.
+	return recoverDSMLToolCalls(result, model, len(tools) > 0)
 }
 
 func withStreamingReadIdleTimeout(body io.ReadCloser, timeout time.Duration) io.ReadCloser {

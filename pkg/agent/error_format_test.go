@@ -2,10 +2,12 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/providers/common"
+	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 	"github.com/sipeed/picoclaw/pkg/redact"
 )
 
@@ -49,6 +51,25 @@ func TestFormatProcessingError_NonAuth(t *testing.T) {
 	want := "Error processing message: connection reset by peer"
 	if got != want {
 		t.Fatalf("formatted error = %q, want %q", got, want)
+	}
+}
+
+func TestFormatProcessingError_ToolCallMarkup(t *testing.T) {
+	err := fmt.Errorf(
+		"%w: %s",
+		protocoltypes.ErrToolCallMarkup,
+		"tool-call markup was present but no complete call could be recovered",
+	)
+
+	got := formatProcessingError(err)
+	if !strings.Contains(got, "reported a tool call but did not provide one") {
+		t.Fatalf("formatted error missing tool-call markup hint: %q", got)
+	}
+	if !strings.Contains(got, "requested action was not executed") {
+		t.Fatalf("formatted error missing no-action notice: %q", got)
+	}
+	if strings.Contains(got, "no complete call could be recovered") {
+		t.Fatalf("formatted error leaked provider detail: %q", got)
 	}
 }
 
