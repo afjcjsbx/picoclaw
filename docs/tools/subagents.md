@@ -107,6 +107,19 @@ Lists and controls the subagents in the current conversation. `action=list` (the
 
 Continuation replays at most the last 20 retained messages, not the full tool trace, so it stays cheap on low-RAM devices. The child keeps its agent, label, goal history and result summary; the new round's result replaces the roster entry when it finishes.
 
+## Compaction roster
+
+When the parent context is compacted, PicoClaw appends a small `<subagents>` block to the summary:
+
+```text
+<subagents>
+- subturn-7 (helper, running): pricing research
+- subturn-6 (main, idle): report summary
+</subagents>
+```
+
+It lists at most 10 direct children: running first, then recently completed ones. The block is added only when a summary already exists, so normal turns pay no extra tokens.
+
 ## Agent configuration
 
 Which peers are visible and spawnable is controlled by the multi-agent configuration:

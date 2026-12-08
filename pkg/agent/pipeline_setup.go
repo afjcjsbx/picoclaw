@@ -35,6 +35,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			warnSessionStoreError(ts.sessionKey, "assemble", err)
 		}
 	}
+	summary = p.al.augmentSummaryWithSubagents(ts.sessionKey, summary)
 	ts.captureRestorePoint(history, summary)
 
 	contextualSkills := ts.activeSkills
@@ -87,6 +88,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			} else if err != nil {
 				warnSessionStoreError(ts.sessionKey, "assemble", err)
 			}
+			summary = p.al.augmentSummaryWithSubagents(ts.sessionKey, summary)
 			originalHistoryCount := len(history)
 			var fit bool
 			history, messages, fit = trimHistoryToFitContextWindowForProvider(
