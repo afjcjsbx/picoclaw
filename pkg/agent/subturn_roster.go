@@ -36,6 +36,9 @@ func (al *AgentLoop) subagentRosterBlock(sessionKey string) string {
 	entries := make([]subagentRosterEntry, 0, subagentRosterMaxEntries)
 	seen := make(map[string]struct{}, subagentRosterMaxEntries)
 	for _, turn := range al.GetActiveTurnTree(sessionKey) {
+		if len(entries) >= subagentRosterMaxEntries {
+			break
+		}
 		if turn.Depth == 0 {
 			continue
 		}
