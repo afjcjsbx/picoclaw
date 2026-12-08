@@ -297,3 +297,31 @@ func TestSpawnTool_ExecuteAsync_NilSpawnerResult(t *testing.T) {
 		t.Fatal("callback was not invoked for nil spawner result")
 	}
 }
+
+// The batch item schema intentionally stays compact: top-level properties
+// describe the same fields, and repeating them inside every item is pure
+// per-request prompt overhead.
+func TestSpawnTool_BatchItemSchemaIsCompact(t *testing.T) {
+	params := NewSpawnTool().Parameters()
+	props, ok := params["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("spawn parameters have no properties map")
+	}
+	tasks, ok := props["tasks"].(map[string]any)
+	if !ok {
+		t.Fatal("spawn parameters have no tasks property")
+	}
+	items, ok := tasks["items"].(map[string]any)
+	if !ok {
+		t.Fatal("tasks has no items schema")
+	}
+	if _, ok := items["properties"]; ok {
+		t.Fatal("batch item schema should not repeat per-field properties")
+	}
+	desc, _ := items["description"].(string)
+	for _, want := range []string{"task", "context", "group", "output_schema"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("compact item description missing %q: %s", want, desc)
+		}
+	}
+}

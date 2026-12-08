@@ -70,42 +70,14 @@ func (t *SpawnTool) Description() string {
 }
 
 func (t *SpawnTool) Parameters() map[string]any {
+	// Keep the batch item schema compact: the top-level properties already
+	// describe the same fields. Repeating them inside every item costs roughly
+	// 850 characters on every request. The tool still validates each item in
+	// prepareRequests, so the description is enough for the model to shape it.
 	itemSchema := map[string]any{
 		"type": "object",
-		"properties": map[string]any{
-			"task": map[string]any{
-				"type":        "string",
-				"description": "The goal for this subagent",
-			},
-			"context": map[string]any{
-				"type":        "string",
-				"description": "Optional background for this goal; inherited from the top-level context when omitted",
-			},
-			"label": map[string]any{
-				"type":        "string",
-				"description": "Optional short label for display",
-			},
-			"group": map[string]any{
-				"type":        "string",
-				"description": "Optional group name; tasks in one group return one consolidated result",
-			},
-			"agent_id": map[string]any{
-				"type":        "string",
-				"description": "Optional target agent ID for this task",
-			},
-			"timeout_seconds": map[string]any{
-				"type":        "number",
-				"description": "Optional wall-clock limit in seconds; 0 uses the configured default",
-			},
-			"inactivity_timeout_seconds": map[string]any{
-				"type":        "number",
-				"description": "Optional inactivity limit in seconds; 0 disables it",
-			},
-			"output_schema": map[string]any{
-				"type":        "object",
-				"description": "Optional lightweight JSON schema for this task's final result",
-			},
-		},
+		"description": "Batch item: task (string, required); optional context/label/group/agent_id " +
+			"(string), timeout_seconds/inactivity_timeout_seconds (number), output_schema (object).",
 		"required": []string{"task"},
 	}
 
