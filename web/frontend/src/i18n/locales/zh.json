@@ -1191,7 +1191,7 @@
           "title": "运行时限制",
           "description": "应用于每个子回合的全局限制。0 表示使用内置默认值。",
           "max_depth": "最大深度",
-          "max_depth_hint": "默认：3",
+          "max_depth_hint": "默认：1",
           "max_concurrent": "最大并发",
           "max_concurrent_hint": "默认：3，上限 32",
           "concurrency_timeout_sec": "并发等待（秒）",

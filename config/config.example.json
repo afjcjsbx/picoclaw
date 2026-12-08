@@ -23,7 +23,7 @@
       "max_bootstrap_chars": 20000,
       "max_bootstrap_total_chars": 24000,
       "subturn": {
-        "max_depth": 3,
+        "max_depth": 1,
         "max_concurrent": 3
       },
       "memory": {

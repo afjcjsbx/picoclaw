@@ -1108,7 +1108,7 @@
           "title": "Runtime limits",
           "description": "Global bounds applied to every sub-turn. Zero keeps the built-in default.",
           "max_depth": "Max depth",
-          "max_depth_hint": "Default: 3",
+          "max_depth_hint": "Default: 1",
           "max_concurrent": "Max concurrent",
           "max_concurrent_hint": "Default: 3, capped at 32",
           "concurrency_timeout_sec": "Concurrency wait (seconds)",

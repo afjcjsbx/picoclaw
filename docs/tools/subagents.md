@@ -83,7 +83,7 @@ Sub-turn execution is bounded by the global SubTurn settings under `agents.defau
 
 | Config | Type | Default | Description |
 |--------|------|---------|-------------|
-| `max_depth` | int | `3` | Maximum nested sub-turn depth |
+| `max_depth` | int | `1` | Maximum nested sub-turn depth: `1` allows direct children but rejects grandchildren |
 | `max_concurrent` | int | `3` | Concurrent sub-turns per parent turn; values above the hard cap of `32` are clamped |
 | `concurrency_timeout_sec` | int | `30` | How long a sub-turn waits for a concurrency slot before failing |
 | `default_timeout_minutes` | int | `5` | Default per-sub-turn timeout |

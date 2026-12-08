@@ -85,6 +85,7 @@ func TestSubTurnJoinsAsyncChildren(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = tmp
 	cfg.Agents.Defaults.ModelName = "m-root"
+	cfg.Agents.Defaults.SubTurn.MaxDepth = 3
 	ag := func(id, model string, allow ...string) config.AgentConfig {
 		a := config.AgentConfig{ID: id, Workspace: tmp + "/" + id, Model: &config.AgentModelConfig{Primary: model}}
 		if len(allow) > 0 {
@@ -179,6 +180,7 @@ func TestSubTurnOutlivesChildrenOnIterationCap(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = tmp
 	cfg.Agents.Defaults.ModelName = "m-root"
+	cfg.Agents.Defaults.SubTurn.MaxDepth = 3
 	cfg.Agents.Defaults.MaxToolIterations = 2
 	ag := func(id string, allow ...string) config.AgentConfig {
 		a := config.AgentConfig{ID: id, Workspace: tmp + "/" + id, Model: &config.AgentModelConfig{Primary: "m-" + id}}
@@ -275,6 +277,7 @@ func TestRootHardAbortCancelsSubTurns(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = tmp
 	cfg.Agents.Defaults.ModelName = "m-root"
+	cfg.Agents.Defaults.SubTurn.MaxDepth = 3
 	ag := func(id string, allow ...string) config.AgentConfig {
 		a := config.AgentConfig{ID: id, Workspace: tmp + "/" + id, Model: &config.AgentModelConfig{Primary: "m-" + id}}
 		if len(allow) > 0 {

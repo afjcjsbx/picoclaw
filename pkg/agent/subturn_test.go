@@ -2506,6 +2506,31 @@ func TestGetSubTurnConfig_MaxConcurrent(t *testing.T) {
 	}
 }
 
+func TestGetSubTurnConfig_MaxDepth(t *testing.T) {
+	tests := []struct {
+		name       string
+		configured int
+		want       int
+	}{
+		{"unset uses one-level default", 0, 1},
+		{"negative uses one-level default", -1, 1},
+		{"explicit one level is kept", 1, 1},
+		{"explicit deeper nesting is kept", 3, 3},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Agents.Defaults.SubTurn.MaxDepth = tt.configured
+			al := &AgentLoop{cfg: cfg}
+
+			if got := al.getSubTurnConfig().maxDepth; got != tt.want {
+				t.Fatalf("maxDepth = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestSpawnSubTurn_SuppressesToolFeedback verifies that a child turn inherits the
 // parent's chat context but never publishes its own tool feedback to that chat.
 func TestSpawnSubTurn_SuppressesToolFeedback(t *testing.T) {

@@ -241,7 +241,7 @@ ctx = withTurnState(ctx, turnState)
 
 | Error | Condition |
 |:------|:----------|
-| `ErrDepthLimitExceeded` | SubTurn depth exceeds 3 levels |
+| `ErrDepthLimitExceeded` | SubTurn depth exceeds the configured maximum (default 1 level) |
 | `ErrConcurrencyTimeout` | All concurrency slots (3 by default) occupied for 30+ seconds |
 | Context errors | Parent context cancelled during semaphore acquisition |
 
@@ -279,7 +279,7 @@ A SubTurn clones the parent agent's tool registry. The clone isolates child regi
 
 | Constant | Value |
 |:---------|:------|
-| `maxSubTurnDepth` | 3 |
+| `defaultMaxSubTurnDepth` | 1 |
 | `defaultMaxConcurrentSubTurns` | 3 |
 | `maxSubTurnConcurrency` (hard cap per parent turn) | 32 |
 | `concurrencyTimeout` | 30s |
