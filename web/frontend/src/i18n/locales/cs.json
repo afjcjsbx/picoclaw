@@ -1108,7 +1108,7 @@
           "title": "Runtime limity",
           "description": "Globální limity pro každý sub-turn. Nula ponechá vestavěný výchozí stav.",
           "max_depth": "Maximální hloubka",
-          "max_depth_hint": "Výchozí: 3",
+          "max_depth_hint": "Výchozí: 1",
           "max_concurrent": "Maximální souběžnost",
           "max_concurrent_hint": "Výchozí: 3, max. 32",
           "concurrency_timeout_sec": "Čekání na souběžnost (sekundy)",

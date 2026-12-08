@@ -322,6 +322,7 @@ func newTestAgentLoop(
 				ModelName:         "test-model",
 				MaxTokens:         4096,
 				MaxToolIterations: 10,
+				SubTurn:           config.SubTurnConfig{MaxDepth: 3},
 			},
 		},
 	}

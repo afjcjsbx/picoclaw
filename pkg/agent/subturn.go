@@ -18,8 +18,10 @@ import (
 
 // ====================== Config & Constants ======================
 const (
-	// Default values for SubTurn configuration (used when config is not set or is zero)
-	defaultMaxSubTurnDepth = 3
+	// defaultMaxSubTurnDepth is the default nesting limit. One level allows a
+	// root turn to spawn direct children while preventing grandchildren; raise
+	// it via agents.defaults.subturn.max_depth when deeper nesting is needed.
+	defaultMaxSubTurnDepth = 1
 	// defaultMaxConcurrentSubTurns is the default number of SubTurns a single
 	// parent turn may run at once. It is intentionally small: each concurrent
 	// SubTurn runs an in-process agent loop with its own context and history, so
