@@ -190,7 +190,7 @@ func (t *SpawnStatusTool) execute(
 		}
 		return toolshared.NewToolResult(fmt.Sprintf("Steering message queued for child_id=%s", taskID))
 	default:
-		return toolshared.ErrorResult(fmt.Sprintf("unknown action %q: use list, stop or steer", action))
+		return toolshared.ErrorResult(fmt.Sprintf("unknown action %q: use list, continue, stop or steer", action))
 	}
 }
 
@@ -400,7 +400,7 @@ func (t *SpawnStatusTool) list(ctx context.Context, taskID string) *toolshared.T
 				return toolshared.NewToolResult(spawnStatusFormatTask(&task))
 			}
 		}
-		return toolshared.ErrorResult(fmt.Sprintf("No running subagent found with ID: %s", taskID))
+		return toolshared.ErrorResult(fmt.Sprintf("No subagent found with ID: %s", taskID))
 	}
 
 	if len(tasks) == 0 {

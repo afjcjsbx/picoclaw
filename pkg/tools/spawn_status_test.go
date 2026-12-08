@@ -186,8 +186,8 @@ func TestSpawnStatusTool_GetByID_NotFound(t *testing.T) {
 	if !result.IsError {
 		t.Errorf("Expected error for nonexistent task, got: %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "nonexistent-999") {
-		t.Errorf("Expected task ID in error message, got: %s", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "No subagent found with ID: nonexistent-999") {
+		t.Errorf("Expected actionable not-found error, got: %s", result.ForLLM)
 	}
 }
 
@@ -295,6 +295,21 @@ func TestSpawnStatusTool_SteerAction(t *testing.T) {
 	}
 	if controller.message != "focus on the pricing section" {
 		t.Errorf("message = %q", controller.message)
+	}
+}
+
+func TestSpawnStatusTool_UnknownActionMentionsContinue(t *testing.T) {
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(&fakeSubagentStatusProvider{})
+
+	result := tool.Execute(context.Background(), map[string]any{"action": "pause"})
+	if !result.IsError {
+		t.Fatal("expected error for unknown action")
+	}
+	for _, want := range []string{"list", "continue", "stop", "steer"} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Errorf("unknown-action error should mention %q: %s", want, result.ForLLM)
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/providers/common"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -298,9 +299,46 @@ func TestSpawnTool_ExecuteAsync_NilSpawnerResult(t *testing.T) {
 	}
 }
 
-// The batch item schema intentionally stays compact: top-level properties
-// describe the same fields, and repeating them inside every item is pure
-// per-request prompt overhead.
+// A batch must survive the registry's schema validation, including optional
+// fields that only appear in the compact item description.
+func TestSpawnTool_BatchItemsPassRegistryValidation(t *testing.T) {
+	tool := NewSpawnTool()
+	tool.SetSpawner(&batchMockSpawner{max: 3})
+	registry := NewToolRegistry()
+	registry.Register(tool)
+
+	result := registry.Execute(context.Background(), "spawn", map[string]any{
+		"tasks": []any{
+			map[string]any{
+				"task":            "first goal",
+				"label":           "first",
+				"group":           "math",
+				"timeout_seconds": float64(30),
+			},
+			map[string]any{
+				"task":          "second goal",
+				"output_schema": map[string]any{"type": "object"},
+			},
+		},
+		"wait": true,
+	})
+	if result == nil {
+		t.Fatal("registry returned nil result")
+	}
+	if result.IsError {
+		t.Fatalf("batch rejected by registry validation: %s", result.ForLLM)
+	}
+	for _, want := range []string{"first goal", "second goal"} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Errorf("batch result missing %q:\n%s", want, result.ForLLM)
+		}
+	}
+}
+
+// The batch item schema stays compact: item properties carry types only, while
+// the shared description documents their meaning. The properties must still be
+// declared so schema-constrained models (and Gemini's schema sanitizer) can
+// emit real items instead of empty objects.
 func TestSpawnTool_BatchItemSchemaIsCompact(t *testing.T) {
 	params := NewSpawnTool().Parameters()
 	props, ok := params["properties"].(map[string]any)
@@ -315,13 +353,56 @@ func TestSpawnTool_BatchItemSchemaIsCompact(t *testing.T) {
 	if !ok {
 		t.Fatal("tasks has no items schema")
 	}
-	if _, ok := items["properties"]; ok {
-		t.Fatal("batch item schema should not repeat per-field properties")
+	itemProps, ok := items["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("batch item schema must declare properties so models can emit items")
+	}
+	for _, want := range []string{
+		"task", "context", "label", "group", "agent_id",
+		"timeout_seconds", "inactivity_timeout_seconds", "output_schema",
+	} {
+		prop, ok := itemProps[want].(map[string]any)
+		if !ok {
+			t.Errorf("batch item schema missing %q property", want)
+			continue
+		}
+		if len(prop) != 1 || prop["type"] == nil {
+			t.Errorf("batch item property %q should carry only its type, got %#v", want, prop)
+		}
 	}
 	desc, _ := items["description"].(string)
 	for _, want := range []string{"task", "context", "group", "output_schema"} {
 		if !strings.Contains(desc, want) {
 			t.Fatalf("compact item description missing %q: %s", want, desc)
 		}
+	}
+}
+
+// Gemini-style providers sanitize JSON Schema and drop additionalProperties.
+// The batch item must keep its declared fields through that transform.
+func TestSpawnTool_BatchItemSchemaSurvivesGoogleSanitization(t *testing.T) {
+	params := common.SanitizeSchemaForGoogle(NewSpawnTool().Parameters())
+	props, _ := params["properties"].(map[string]any)
+	tasks, _ := props["tasks"].(map[string]any)
+	items, _ := tasks["items"].(map[string]any)
+	itemProps, ok := items["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("sanitized batch item lost its properties: %#v", items)
+	}
+	if _, ok := itemProps["task"]; !ok {
+		t.Fatalf("sanitized batch item lost the task property: %#v", itemProps)
+	}
+	if _, ok := itemProps["group"]; !ok {
+		t.Fatalf("sanitized batch item lost the group property: %#v", itemProps)
+	}
+	required, _ := items["required"].([]string)
+	foundTask := false
+	for _, field := range required {
+		if field == "task" {
+			foundTask = true
+		}
+	}
+	if !foundTask {
+		t.Fatalf("sanitized batch item lost the required task field: %#v", items)
 	}
 }
