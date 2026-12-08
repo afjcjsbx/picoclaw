@@ -35,6 +35,13 @@ type SubTurnConcurrencyLimiter interface {
 	MaxSubTurnsPerCall() int
 }
 
+// SubTurnOutstanding is one piece of background work still running in a child.
+type SubTurnOutstanding struct {
+	Kind   string // shell or subagent
+	ID     string
+	Detail string
+}
+
 // SubTurnOutcome is the structured result of one sub-turn. The engine fills it
 // before SpawnSubTurn returns, so callers can report status, timing and
 // truncation without parsing model-visible text.
@@ -48,6 +55,7 @@ type SubTurnOutcome struct {
 	SpillPath    string
 	TimeoutPhase string
 	LastEventAge time.Duration
+	Outstanding  []SubTurnOutstanding
 
 	// SchemaValid and SchemaErrors are filled by the tool layer after it
 	// validates the final content against an optional output schema.

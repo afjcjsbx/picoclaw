@@ -83,6 +83,7 @@ Fields:
 - `truncated`: `true` when the output exceeded the inline budget.
 - `timeout_phase` and `last_event_age_ms`: set on inactivity/deadline timeouts.
 - `schema_valid` and `schema_errors`: set when `output_schema` was provided.
+- `outstanding`: background work still running in the child (for example a tracked `exec` session or a descendant subagent).
 
 Large output is written under `.artifacts/subagent/`, the result is reduced to a bounded head/tail preview, and the header points at the full artifact path. Partial output is always kept when a child fails, times out or is canceled.
 

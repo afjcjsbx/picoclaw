@@ -556,6 +556,10 @@ func spawnSubTurn(
 		semAcquired = false // prevent the defer from double-releasing
 	}
 
+	if cfg.Outcome != nil {
+		cfg.Outcome.Outstanding = al.collectOutstandingWork(childID)
+	}
+
 	// Convert turnResult to a tool result, keeping partial output on failure so
 	// a timeout or cancel still returns the work the child completed.
 	if turnErr != nil {

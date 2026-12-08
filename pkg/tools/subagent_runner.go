@@ -270,6 +270,36 @@ func formatSubagentBlock(req subagentRequest, result *toolshared.ToolResult) str
 	b.WriteString(req.Goal)
 	b.WriteString("\n\nResult:\n")
 	b.WriteString(body)
+	if outcome != nil && len(outcome.Outstanding) > 0 {
+		b.WriteString("\n\noutstanding:\n")
+		for _, item := range outcome.Outstanding {
+			detail := strings.Join(strings.Fields(item.Detail), " ")
+			switch item.Kind {
+			case "shell":
+				b.WriteString("- shell")
+				if item.ID != "" {
+					b.WriteString(" (" + item.ID + ")")
+				}
+				if detail != "" {
+					b.WriteString(": " + detail)
+				}
+			case "subagent":
+				b.WriteString("- subagent")
+				if item.ID != "" {
+					b.WriteString(" " + item.ID)
+				}
+				if detail != "" {
+					b.WriteString(" (" + detail + ")")
+				}
+			default:
+				b.WriteString("- " + item.Kind)
+				if detail != "" {
+					b.WriteString(": " + detail)
+				}
+			}
+			b.WriteString("\n")
+		}
+	}
 	return b.String()
 }
 
