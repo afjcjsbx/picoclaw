@@ -85,6 +85,10 @@ Generates an image from a prompt with an image-capable OpenAI, Gemini, or OpenRo
 
 Configuration summary: `tools.image_generate.enabled` (default `false`) and `tools.image_generate.model_name` (alias of the `model_list` entry to use; `PICOCLAW_TOOLS_IMAGE_GENERATE_MODEL_NAME`). Full setup and supported arguments are documented in the [image generation guide](image-generation.md).
 
+## Images in conversation history
+
+A user image is sent inline on the turn that carries it. In later turns the image is represented by an `[image:/path]` tag in the session history, and the model can call `load_image` to load the file again. Inbound files stay in the media store until the cleanup window below expires them, so a follow-up question about a recent image can still reopen it.
+
 ## Media cleanup
 
 Inbound and outbound media files are stored in a shared media directory (`picoclaw_media` under the system temporary directory). A background cleaner deletes stale files so long-running gateways do not accumulate data.

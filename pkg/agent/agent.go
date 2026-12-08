@@ -385,20 +385,10 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					return
 				}
 
-				if al.mediaStore != nil && m.MediaScope != "" {
-					// Release inbound media only after the turn that consumes it
-					// completes. The previous TODO placed this in the dispatch
-					// loop, where it ran before the worker read the files.
-					defer func() {
-						if releaseErr := al.mediaStore.ReleaseAll(m.MediaScope); releaseErr != nil {
-							logger.WarnCF("agent", "Failed to release media", map[string]any{
-								"scope": m.MediaScope,
-								"error": releaseErr.Error(),
-							})
-						}
-					}()
-				}
-
+				// Inbound media is intentionally left to the media-store TTL
+				// cleaner. Releasing the per-message scope here deleted files
+				// that later turns still reference from session history, so a
+				// follow-up could not reload the image with load_image.
 				al.runTurnWithSteering(ctx, m)
 			}(msg, placeholder)
 		}
