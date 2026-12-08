@@ -3,6 +3,7 @@ package channels
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -174,6 +175,104 @@ func TestToolFeedbackAnimator_StopsAfterMaximumDuration(t *testing.T) {
 	}
 	if currentID, ok := animator.Current("chat-1"); !ok || currentID != "msg-1" {
 		t.Fatalf("Current() after animation expiry = (%q, %v), want (msg-1, true)", currentID, ok)
+	}
+}
+
+func TestToolFeedbackAnimator_UpdateFailureAfterClearDoesNotRestore(t *testing.T) {
+	editStarted := make(chan struct{})
+	releaseEdit := make(chan struct{})
+	animator := NewToolFeedbackAnimator(func(context.Context, string, string, string) error {
+		close(editStarted)
+		<-releaseEdit
+		return errors.New("edit failed")
+	})
+	defer animator.StopAll()
+
+	animator.Record("chat-1", "msg-1", "🔧 `read_file`\nChecking config")
+
+	updateDone := make(chan error)
+	go func() {
+		_, _, err := animator.Update(context.Background(), "chat-1", "🔧 `write_file`\nUpdating config")
+		updateDone <- err
+	}()
+
+	<-editStarted
+	animator.Clear("chat-1")
+	close(releaseEdit)
+
+	if err := <-updateDone; err == nil {
+		t.Fatal("Update() error = nil, want edit failure")
+	}
+	if msgID, ok := animator.Current("chat-1"); ok {
+		t.Fatalf("Current() after stale Update failure = (%q, true), want no tracked message", msgID)
+	}
+}
+
+func TestToolFeedbackAnimator_StaleUpdateDoesNotReplaceNewerRecord(t *testing.T) {
+	editStarted := make(chan struct{})
+	releaseEdit := make(chan struct{})
+	animator := NewToolFeedbackAnimator(func(context.Context, string, string, string) error {
+		close(editStarted)
+		<-releaseEdit
+		return nil
+	})
+	defer animator.StopAll()
+
+	animator.Record("chat-1", "msg-1", "🔧 `read_file`\nChecking config")
+
+	updateDone := make(chan struct{})
+	go func() {
+		defer close(updateDone)
+		_, _, _ = animator.Update(context.Background(), "chat-1", "🔧 `write_file`\nUpdating config")
+	}()
+
+	<-editStarted
+	animator.Record("chat-1", "msg-2", "🔧 `exec`\nRunning")
+	close(releaseEdit)
+	<-updateDone
+
+	msgID, ok := animator.Current("chat-1")
+	if !ok || msgID != "msg-2" {
+		t.Fatalf("Current() after stale Update = (%q, %v), want (msg-2, true)", msgID, ok)
+	}
+}
+
+func TestToolFeedbackAnimator_ClearCancelsInFlightEdit(t *testing.T) {
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	var startOnce sync.Once
+
+	animator := NewToolFeedbackAnimator(func(ctx context.Context, _, _, _ string) error {
+		startOnce.Do(func() { close(started) })
+		<-ctx.Done()
+		close(canceled)
+		return ctx.Err()
+	})
+	animator.animationInterval = time.Millisecond
+	defer animator.StopAll()
+
+	animator.Record("chat-1", "msg-1", "🔧 `read_file`\nChecking config")
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("animation edit did not start")
+	}
+
+	clearDone := make(chan struct{})
+	go func() {
+		animator.Clear("chat-1")
+		close(clearDone)
+	}()
+
+	select {
+	case <-clearDone:
+	case <-time.After(time.Second):
+		t.Fatal("Clear() blocked waiting for the in-flight edit")
+	}
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("Clear() did not cancel the in-flight edit context")
 	}
 }
 

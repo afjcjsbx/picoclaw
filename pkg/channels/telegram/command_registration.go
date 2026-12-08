@@ -39,6 +39,9 @@ func commandRegistrationDelay(attempt int) time.Duration {
 
 // RegisterCommands registers bot commands on Telegram platform.
 func (c *TelegramChannel) RegisterCommands(ctx context.Context, defs []commands.Definition) error {
+	if err := c.flood.check(); err != nil {
+		return err
+	}
 	if !c.commandsEnabled() {
 		defs = nil
 	}
@@ -54,9 +57,12 @@ func (c *TelegramChannel) RegisterCommands(ctx context.Context, defs []commands.
 		return nil
 	}
 
-	return c.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{
+	if err := c.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{
 		Commands: botCommands,
-	})
+	}); err != nil {
+		return classifyTelegramWriteError(c.flood, err)
+	}
+	return nil
 }
 
 func telegramBotCommands(defs []commands.Definition) []telego.BotCommand {
