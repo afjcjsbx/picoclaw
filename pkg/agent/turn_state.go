@@ -90,6 +90,9 @@ type turnResult struct {
 	modelName    string
 	status       TurnEndStatus
 	followUps    []bus.InboundMessage
+	// messages is the final model-visible conversation for a SubTurn. It is
+	// captured only for child turns so a finished child can be continued.
+	messages []providers.Message
 }
 
 // =============================================================================

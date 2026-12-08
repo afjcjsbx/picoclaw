@@ -114,6 +114,7 @@ type processOptions struct {
 	AllowInterimPicoPublish bool                // Whether pico tool-call interim text can be published when SendResponse is false
 	SuppressToolFeedback    bool                // Whether to suppress inline tool feedback messages
 	NoHistory               bool                // If true, don't load session history (for heartbeat)
+	SeedHistory             []providers.Message // Optional history used when NoHistory is set (SubTurn continuation)
 	SkipInitialSteeringPoll bool                // If true, skip the steering poll at loop start (used by Continue)
 	JoinSubTurns            bool                // Root turn waits for spawned children before answering (CLI)
 }

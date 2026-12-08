@@ -92,15 +92,20 @@ Large output is written under `.artifacts/subagent/`, the result is reduced to a
 
 ## `spawn_status`
 
-Lists and controls the subagents in the current conversation. `action=list` (the default) lists every running subagent plus recently completed children, or one when `task_id` is set. The recent roster is bounded (10 per session, 30 minutes) and stores only a short result preview, not the full history.
+Lists and controls the subagents in the current conversation. `action=list` (the default) lists every running subagent plus recently completed children, or one when `task_id` is set. The recent roster is bounded (10 per session, 30 minutes) and stores a short result preview plus a bounded child history.
 
-`action=stop` hard-aborts a live child, including its descendants. `action=steer` queues a message for the child; the child consumes it after the current LLM/tool step, like user steering on a normal turn. Both actions are scoped to the caller's own turn tree.
+`action=continue` resumes a completed child with a new message, reusing its retained session and the same `child_id`. Use `wait=true` to get the new result synchronously; otherwise it arrives as a follow-up.
+
+`action=stop` hard-aborts a live child, including its descendants. `action=steer` queues a message for a live child; the child consumes it after the current LLM/tool step, like user steering on a normal turn. All actions are scoped to the caller's own turn tree.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
-| `action` | string | no | `list` (default), `stop` or `steer` |
-| `task_id` | string | for stop/steer | `child_id` returned by `spawn` (for example `subturn-3`) |
-| `message` | string | for steer | Message to inject into the child turn |
+| `action` | string | no | `list` (default), `continue`, `stop` or `steer` |
+| `task_id` | string | for continue/stop/steer | `child_id` returned by `spawn` (for example `subturn-3`) |
+| `message` | string | for continue/steer | Follow-up message for `continue`, steering message for `steer` |
+| `wait` | boolean | no | For `continue`, wait for the new result instead of returning immediately |
+
+Continuation replays at most the last 20 retained messages, not the full tool trace, so it stays cheap on low-RAM devices. The child keeps its agent, label, goal history and result summary; the new round's result replaces the roster entry when it finishes.
 
 ## Agent configuration
 

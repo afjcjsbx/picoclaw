@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
@@ -225,4 +226,15 @@ func recentSubTurnResultSummary(result *toolshared.ToolResult) string {
 		return ""
 	}
 	return previewSubTurnText(strings.Join(strings.Fields(text), " "), recentSubTurnSummaryRunes)
+}
+
+func nonSystemMessages(messages []providers.Message) []providers.Message {
+	out := make([]providers.Message, 0, len(messages))
+	for _, message := range messages {
+		if strings.EqualFold(message.Role, "system") {
+			continue
+		}
+		out = append(out, message)
+	}
+	return out
 }

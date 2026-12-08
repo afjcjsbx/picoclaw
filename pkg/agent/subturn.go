@@ -50,6 +50,10 @@ const (
 	// subTurnArtifactMaxRunes caps the spill artifact itself; a runaway child
 	// cannot fill the workspace with an unbounded file.
 	subTurnArtifactMaxRunes = 250_000
+	// seedHistoryMaxMessages bounds the history replayed into a continuation.
+	// The ephemeral store keeps 50 messages for retention; only the recent tail
+	// is needed to resume and keeps the prompt small on low-RAM devices.
+	seedHistoryMaxMessages = 20
 )
 
 var (
@@ -345,7 +349,10 @@ func spawnSubTurn(
 	if baseAgent == nil {
 		return nil, errors.New("parent turnState has no agent instance")
 	}
-	ephemeralStore := newEphemeralSession()
+	ephemeralStore := cfg.Session
+	if ephemeralStore == nil {
+		ephemeralStore = newEphemeralSession()
+	}
 	agent := *baseAgent // shallow copy
 	agent.Sessions = ephemeralStore
 	// Clone the tool registry so child turn's tool registrations
@@ -384,6 +391,17 @@ func spawnSubTurn(
 	}
 	if !opts.TurnProfile.Enabled {
 		opts.TurnProfile = parentTS.opts.TurnProfile
+	}
+	if cfg.Session != nil {
+		if history, historyErr := cfg.Session.GetHistory(ctx, childID); historyErr == nil {
+			if len(history) > seedHistoryMaxMessages {
+				history = history[len(history)-seedHistoryMaxMessages:]
+			}
+			opts.SeedHistory = messageutil.FilterInvalidHistoryMessages(history)
+		} else {
+			logger.WarnCF("subturn", "Failed to load continuation history",
+				map[string]any{"child_id": childID, "error": historyErr.Error()})
+		}
 	}
 
 	// Create event scope for the child turn
@@ -561,6 +579,16 @@ func spawnSubTurn(
 	}
 
 	spillSubTurnResult(childTS.workspace, childID, result, cfg.Outcome)
+	if childTS.session != nil && len(turnRes.messages) > 0 {
+		if storeErr := childTS.session.SetHistory(
+			context.Background(),
+			childID,
+			nonSystemMessages(turnRes.messages),
+		); storeErr != nil {
+			logger.WarnCF("subturn", "Failed to retain continuation history",
+				map[string]any{"child_id": childID, "error": storeErr.Error()})
+		}
+	}
 	al.rememberRecentSubTurn(parentTS, childTS, cfg.Outcome, result)
 	return result, err
 }

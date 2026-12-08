@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/session"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -73,6 +74,9 @@ type SubTurnConfig struct {
 	ActualSystemPrompt string
 	TargetAgentID      string // If set, run as this agent (its workspace, model, tools)
 	Outcome            *SubTurnOutcome
+	// Session optionally reuses a completed child's ephemeral history for a
+	// continuation. Nil creates a fresh session.
+	Session session.SessionStore
 
 	// ChildID is the handle returned to the caller. When empty the engine
 	// generates one. Label is the display label shown in live subagent status.
