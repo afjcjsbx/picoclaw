@@ -84,40 +84,40 @@ func (t *SpawnTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"task": map[string]any{
 				"type":        "string",
-				"description": "A single goal; use tasks[] for a batch",
+				"description": "One goal; use tasks for a batch.",
 			},
 			"context": map[string]any{
 				"type":        "string",
-				"description": "Shared background for the goal or every batch task that does not set its own context",
+				"description": "Shared background for the goal or batch items.",
 			},
 			"label": map[string]any{
 				"type":        "string",
-				"description": "Optional short label for a single task",
+				"description": "Short display label.",
 			},
 			"agent_id": map[string]any{
 				"type":        "string",
-				"description": "Optional target agent ID for a single task",
+				"description": "Target peer agent ID.",
 			},
 			"timeout_seconds": map[string]any{
 				"type":        "number",
-				"description": "Optional wall-clock limit in seconds for a single task",
+				"description": "Wall-clock limit in seconds; 0 uses the default.",
 			},
 			"inactivity_timeout_seconds": map[string]any{
 				"type":        "number",
-				"description": "Optional inactivity limit in seconds for a single task",
+				"description": "No-progress limit in seconds; 0 disables it.",
 			},
 			"output_schema": map[string]any{
 				"type":        "object",
-				"description": "Optional lightweight JSON schema for a single task's final result",
+				"description": "Optional JSON schema for the final result.",
 			},
 			"tasks": map[string]any{
 				"type":        "array",
-				"description": "Batch of goals to spawn in parallel; capped by the configured max_concurrent",
+				"description": "Batch goals; capped by max_concurrent.",
 				"items":       itemSchema,
 			},
 			"wait": map[string]any{
 				"type":        "boolean",
-				"description": "Wait for the result instead of returning immediately. Use wait=true for the old sync subagent/delegate behavior.",
+				"description": "Wait for completion instead of returning now.",
 			},
 		},
 	}

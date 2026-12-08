@@ -107,20 +107,19 @@ func (t *SpawnStatusTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"list", "continue", "stop", "steer"},
-				"description": "list (default), continue, stop or steer",
+				"description": "list (default), continue, stop, steer",
 			},
 			"task_id": map[string]any{
-				"type": "string",
-				"description": "Optional child_id of a subagent, as returned by spawn. " +
-					"Required for continue, stop and steer.",
+				"type":        "string",
+				"description": "child_id from spawn; required for continue/stop/steer.",
 			},
 			"message": map[string]any{
 				"type":        "string",
-				"description": "Follow-up message for action=continue or steering message for action=steer",
+				"description": "Follow-up for continue; steering text for steer.",
 			},
 			"wait": map[string]any{
 				"type":        "boolean",
-				"description": "For action=continue, wait for the new result instead of returning immediately",
+				"description": "For continue, wait for the result.",
 			},
 		},
 	}
