@@ -260,25 +260,55 @@ func slackFirstMediaCaption(parts []bus.MediaPart) string {
 	return ""
 }
 
+// slackReactionNames maps the canonical reaction set to Slack emoji names.
+var slackReactionNames = map[channels.ReactionEmoji]string{
+	channels.ReactionEmojiThumbsUp: "thumbsup",
+	channels.ReactionEmojiHeart:    "heart",
+	channels.ReactionEmojiLaugh:    "joy",
+	channels.ReactionEmojiParty:    "tada",
+	channels.ReactionEmojiEyes:     "eyes",
+	channels.ReactionEmojiCheck:    "white_check_mark",
+	channels.ReactionEmojiCross:    "x",
+	channels.ReactionEmojiPray:     "pray",
+	channels.ReactionEmojiFire:     "fire",
+}
+
 // ReactToMessage implements channels.ReactionCapable.
-// It adds an "eyes" (👀) reaction to the inbound message and returns an undo function
-// that removes the reaction.
+// It adds an "eyes" (👀) reaction to the inbound message and returns an undo
+// function that removes the reaction.
 func (c *SlackChannel) ReactToMessage(ctx context.Context, chatID, messageID string) (func(), error) {
+	return c.reactWithName(ctx, chatID, messageID, "eyes")
+}
+
+// ReactToMessageWithEmoji implements channels.EmojiReactionCapable.
+func (c *SlackChannel) ReactToMessageWithEmoji(
+	ctx context.Context,
+	chatID, messageID string,
+	emoji channels.ReactionEmoji,
+) (func(), error) {
+	name, ok := slackReactionNames[emoji]
+	if !ok {
+		return func() {}, fmt.Errorf("slack does not support reaction %s", emoji)
+	}
+	return c.reactWithName(ctx, chatID, messageID, name)
+}
+
+func (c *SlackChannel) reactWithName(
+	ctx context.Context,
+	chatID, messageID, name string,
+) (func(), error) {
 	channelID, _ := parseSlackChatID(chatID)
 	if channelID == "" {
 		return func() {}, nil
 	}
 
-	c.api.AddReaction("eyes", slack.ItemRef{
-		Channel:   channelID,
-		Timestamp: messageID,
-	})
+	item := slack.ItemRef{Channel: channelID, Timestamp: messageID}
+	if err := c.api.AddReaction(name, item); err != nil {
+		return func() {}, fmt.Errorf("slack react: %w", err)
+	}
 
 	return func() {
-		c.api.RemoveReaction("eyes", slack.ItemRef{
-			Channel:   channelID,
-			Timestamp: messageID,
-		})
+		_ = c.api.RemoveReaction(name, item)
 	}, nil
 }
 

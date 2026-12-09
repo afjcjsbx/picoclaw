@@ -334,6 +334,21 @@ func (c *FeishuChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus
 	return c.finalizeTrackedToolFeedbackMessage(ctx, msg.ChatID, msg.Content, c.EditMessage)
 }
 
+// feishuReactionEmojiTypes maps the canonical reaction set to Feishu
+// emoji_type keys. The keys are case-sensitive and come from the official
+// emoji list: https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce
+var feishuReactionEmojiTypes = map[channels.ReactionEmoji]string{
+	channels.ReactionEmojiThumbsUp: "THUMBSUP",
+	channels.ReactionEmojiHeart:    "HEART",
+	channels.ReactionEmojiLaugh:    "LOL",
+	channels.ReactionEmojiParty:    "PARTY",
+	channels.ReactionEmojiEyes:     "GLANCE",
+	channels.ReactionEmojiCheck:    "CheckMark",
+	channels.ReactionEmojiCross:    "CrossMark",
+	channels.ReactionEmojiPray:     "THANKS",
+	channels.ReactionEmojiFire:     "Fire",
+}
+
 // ReactToMessage implements channels.ReactionCapable.
 // Adds a reaction (randomly chosen from config) and returns an undo function to remove it.
 func (c *FeishuChannel) ReactToMessage(ctx context.Context, chatID, messageID string) (func(), error) {
@@ -351,10 +366,30 @@ func (c *FeishuChannel) ReactToMessage(ctx context.Context, chatID, messageID st
 		chosenEmoji = candidates[rand.Intn(len(candidates))]
 	}
 
-	reactionID, err := c.client.createReaction(ctx, messageID, chosenEmoji)
+	return c.reactWithEmojiType(ctx, messageID, chosenEmoji)
+}
+
+// ReactToMessageWithEmoji implements channels.EmojiReactionCapable.
+func (c *FeishuChannel) ReactToMessageWithEmoji(
+	ctx context.Context,
+	chatID, messageID string,
+	emoji channels.ReactionEmoji,
+) (func(), error) {
+	emojiType, ok := feishuReactionEmojiTypes[emoji]
+	if !ok {
+		return func() {}, fmt.Errorf("feishu does not support reaction %s", emoji)
+	}
+	return c.reactWithEmojiType(ctx, messageID, emojiType)
+}
+
+func (c *FeishuChannel) reactWithEmojiType(
+	ctx context.Context,
+	messageID, emojiType string,
+) (func(), error) {
+	reactionID, err := c.client.createReaction(ctx, messageID, emojiType)
 	if err != nil {
 		logger.ErrorCF("feishu", "Failed to add reaction", map[string]any{
-			"emoji":      chosenEmoji,
+			"emoji":      emojiType,
 			"message_id": messageID,
 			"error":      err.Error(),
 		})
