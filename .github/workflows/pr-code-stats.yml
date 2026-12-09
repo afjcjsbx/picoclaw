@@ -1,0 +1,65 @@
+name: PR Code Statistics
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: 'Pull request number to analyze'
+        required: true
+        type: string
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write # create and assign PR size labels
+
+concurrency:
+  group: pr-code-stats-${{ github.event.pull_request.number || inputs.pr-number }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.event.action != 'labeled' || github.event.label.name == 'pr-code-stats'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve pull request SHAs
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            base_sha=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json baseRefOid --jq '.baseRefOid')
+            head_sha=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq '.headRefOid')
+            # Manual runs check out the dispatched ref only; pull in the PR's
+            # merge ref so the head commit is available to the analyzer.
+            git fetch --no-tags origin "refs/pull/$PR_NUMBER/merge"
+          else
+            base_sha="${{ github.event.pull_request.base.sha }}"
+            head_sha="${{ github.event.pull_request.head.sha }}"
+          fi
+          if [ -z "$base_sha" ] || [ -z "$head_sha" ]; then
+            echo "Could not resolve base/head SHA for PR ${PR_NUMBER:-${{ github.event.pull_request.number }}}" >&2
+            exit 1
+          fi
+          echo "base=$base_sha" >> "$GITHUB_OUTPUT"
+          echo "head=$head_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Analyze pull request
+        uses: afjcjsbx/pr-code-stats@656a4246e69b58707c14134b68d7f6867737d0c9 # post-v0.2.0, adds size labels
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pr-number: ${{ inputs.pr-number }}
+          base-sha: ${{ steps.pr.outputs.base }}
+          head-sha: ${{ steps.pr.outputs.head }}

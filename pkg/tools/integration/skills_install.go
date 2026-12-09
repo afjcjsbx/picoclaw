@@ -13,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/skills"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -73,7 +74,7 @@ func (t *InstallSkillTool) Parameters() map[string]any {
 	}
 }
 
-func (t *InstallSkillTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *InstallSkillTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	// Install lock to prevent concurrent directory operations.
 	// Ideally this should be done at a `slug` level, currently, its at a `workspace` level.
 	t.mu.Lock()
@@ -81,7 +82,7 @@ func (t *InstallSkillTool) Execute(ctx context.Context, args map[string]any) *To
 
 	slug, _ := args["slug"].(string)
 	if strings.TrimSpace(slug) == "" {
-		return ErrorResult("identifier is required and must be a non-empty string")
+		return toolshared.ErrorResult("identifier is required and must be a non-empty string")
 	}
 
 	// Validate registry
@@ -90,19 +91,19 @@ func (t *InstallSkillTool) Execute(ctx context.Context, args map[string]any) *To
 		registryName = defaultSkillRegistryName
 	}
 	if err := utils.ValidateSkillIdentifier(registryName); err != nil {
-		return ErrorResult(fmt.Sprintf("invalid registry %q: error: %s", registryName, err.Error()))
+		return toolshared.ErrorResult(fmt.Sprintf("invalid registry %q: error: %s", registryName, err.Error()))
 	}
 
 	// Resolve which registry to use.
 	registry := t.registryMgr.GetRegistry(registryName)
 	if registry == nil {
-		return ErrorResult(fmt.Sprintf("registry %q not found", registryName))
+		return toolshared.ErrorResult(fmt.Sprintf("registry %q not found", registryName))
 	}
 
 	// Validate target and resolve install directory.
 	dirName, err := registry.ResolveInstallDirName(slug)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("invalid slug %q: error: %s", slug, err.Error()))
+		return toolshared.ErrorResult(fmt.Sprintf("invalid slug %q: error: %s", slug, err.Error()))
 	}
 
 	version, _ := args["version"].(string)
@@ -151,7 +152,7 @@ func (t *InstallSkillTool) Execute(ctx context.Context, args map[string]any) *To
 
 	if !force {
 		if _, statErr := os.Stat(targetDir); statErr == nil {
-			return ErrorResult(
+			return toolshared.ErrorResult(
 				fmt.Sprintf("skill %q already installed at %s. Use force=true to reinstall.", slug, targetDir),
 			)
 		}
@@ -159,17 +160,17 @@ func (t *InstallSkillTool) Execute(ctx context.Context, args map[string]any) *To
 		if _, statErr := os.Stat(targetDir); statErr == nil {
 			backupDir = filepath.Join(skillsDir, fmt.Sprintf(".%s.picoclaw-backup-%d", dirName, time.Now().UnixNano()))
 			if renameErr := os.Rename(targetDir, backupDir); renameErr != nil {
-				return ErrorResult(fmt.Sprintf("failed to prepare reinstall for %q: %v", slug, renameErr))
+				return toolshared.ErrorResult(fmt.Sprintf("failed to prepare reinstall for %q: %v", slug, renameErr))
 			}
 		} else if !os.IsNotExist(statErr) {
-			return ErrorResult(fmt.Sprintf("failed to inspect existing install for %q: %v", slug, statErr))
+			return toolshared.ErrorResult(fmt.Sprintf("failed to inspect existing install for %q: %v", slug, statErr))
 		}
 	}
 
 	// Ensure skills directory exists.
 	if mkdirErr := os.MkdirAll(skillsDir, 0o755); mkdirErr != nil {
 		restorePreviousInstall()
-		return ErrorResult(fmt.Sprintf("failed to create skills directory: %v", mkdirErr))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to create skills directory: %v", mkdirErr))
 	}
 
 	// Download and install (handles metadata, version resolution, extraction).
@@ -177,18 +178,18 @@ func (t *InstallSkillTool) Execute(ctx context.Context, args map[string]any) *To
 	if err != nil {
 		// Clean up partial install.
 		cleanupFailedInstall("Failed to remove partial install")
-		return ErrorResult(fmt.Sprintf("failed to install %q: %v", slug, err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to install %q: %v", slug, err))
 	}
 
 	// Moderation: block malware.
 	if result.IsMalwareBlocked {
 		cleanupFailedInstall("Failed to remove partial install")
-		return ErrorResult(fmt.Sprintf("skill %q is flagged as malicious and cannot be installed", slug))
+		return toolshared.ErrorResult(fmt.Sprintf("skill %q is flagged as malicious and cannot be installed", slug))
 	}
 
 	if !workspaceHasValidInstalledSkill(t.workspace, dirName) {
 		cleanupFailedInstall("Failed to remove invalid installed skill")
-		return ErrorResult(fmt.Sprintf("failed to install %q: registry archive is not a valid skill", slug))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to install %q: registry archive is not a valid skill", slug))
 	}
 
 	// Write origin metadata.
@@ -203,7 +204,7 @@ func (t *InstallSkillTool) Execute(ctx context.Context, args map[string]any) *To
 				"version":  result.Version,
 			})
 		cleanupFailedInstall("Failed to roll back install after metadata write failure")
-		return ErrorResult(fmt.Sprintf("failed to persist skill metadata for %q: %v", slug, err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to persist skill metadata for %q: %v", slug, err))
 	}
 	if backupDir != "" {
 		if rmErr := os.RemoveAll(backupDir); rmErr != nil {
@@ -229,7 +230,7 @@ func (t *InstallSkillTool) Execute(ctx context.Context, args map[string]any) *To
 	}
 	output += "\nThe skill is now available and can be loaded in the current session."
 
-	return SilentResult(output)
+	return toolshared.SilentResult(output)
 }
 
 // originMeta tracks which registry a skill was installed from.

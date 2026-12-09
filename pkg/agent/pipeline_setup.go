@@ -19,7 +19,11 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 
 	var history []providers.Message
 	var summary string
-	if !ts.opts.NoHistory {
+	if ts.opts.NoHistory {
+		if len(ts.opts.SeedHistory) > 0 {
+			history = append([]providers.Message(nil), ts.opts.SeedHistory...)
+		}
+	} else {
 		if resp, err := p.ContextManager.Assemble(ctx, &AssembleRequest{
 			SessionKey: ts.sessionKey,
 			Budget:     ts.agent.ContextWindow,
@@ -31,6 +35,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			warnSessionStoreError(ts.sessionKey, "assemble", err)
 		}
 	}
+	summary = p.al.augmentSummaryWithSubagents(ts.sessionKey, summary)
 	ts.captureRestorePoint(history, summary)
 
 	contextualSkills := ts.activeSkills
@@ -68,7 +73,10 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 					"session_key": ts.sessionKey,
 					"error":       err.Error(),
 				})
+			} else {
+				p.invalidateUsageAnchor(ts)
 			}
+			forgetSeenReads(ts.agent, ts.sessionKey)
 			ts.refreshRestorePointFromSession(ts.agent)
 			if resp, err := p.ContextManager.Assemble(ctx, &AssembleRequest{
 				SessionKey: ts.sessionKey,
@@ -80,6 +88,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			} else if err != nil {
 				warnSessionStoreError(ts.sessionKey, "assemble", err)
 			}
+			summary = p.al.augmentSummaryWithSubagents(ts.sessionKey, summary)
 			originalHistoryCount := len(history)
 			var fit bool
 			history, messages, fit = trimHistoryToFitContextWindowForProvider(
@@ -171,13 +180,14 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	exec.currentTurnStart = currentTurnStart
 	exec.activeCandidates = activeCandidates
 	exec.activeModel = activeModel
-	exec.activeModelConfig = resolveActiveModelConfig(
+	modelCfg := resolveActiveModelConfig(
 		p.Cfg,
 		ts.agent.Workspace,
 		activeCandidates,
 		activeModel,
 		p.Cfg.Agents.Defaults.Provider,
 	)
+	exec.setActiveModelConfig(modelCfg, p.Cfg, ts.agent)
 	exec.llmModelName = activeModelName
 	exec.activeProvider = activeProvider
 	exec.usedLight = usedLight

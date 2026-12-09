@@ -30,6 +30,8 @@ func TestHandleListTools(t *testing.T) {
 	cfg.Tools.MCP.Discovery.Enabled = true
 	cfg.Tools.MCP.Discovery.UseRegex = true
 	cfg.Tools.MCP.Discovery.UseBM25 = false
+	cfg.Tools.Self.Enabled = true
+	cfg.Tools.Self.Write = true
 	err = config.SaveConfig(configPath, cfg)
 	if err != nil {
 		t.Fatalf("SaveConfig() error = %v", err)
@@ -87,6 +89,12 @@ func TestHandleListTools(t *testing.T) {
 			"tool_search_tool_bm25 config_key = %q, want mcp.discovery.use_bm25",
 			gotTools["tool_search_tool_bm25"].ConfigKey,
 		)
+	}
+	if gotTools["self"].Status != "enabled" {
+		t.Fatalf("self status = %q, want enabled", gotTools["self"].Status)
+	}
+	if gotTools["self"].WriteEnabled == nil || !*gotTools["self"].WriteEnabled {
+		t.Fatalf("self write_enabled = %#v, want true", gotTools["self"].WriteEnabled)
 	}
 	if runtime.GOOS == "linux" {
 		if gotTools["i2c"].Status != "disabled" {
@@ -252,6 +260,72 @@ func TestHandleUpdateToolState(t *testing.T) {
 	if !updated.Tools.Serial.Enabled {
 		t.Fatalf("serial should be enabled: %#v", updated.Tools.Serial)
 	}
+
+	recSelf := httptest.NewRecorder()
+	reqSelf := httptest.NewRequest(
+		http.MethodPut,
+		"/api/tools/self/state",
+		bytes.NewBufferString(`{"enabled":true,"write":true}`),
+	)
+	reqSelf.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(recSelf, reqSelf)
+	if recSelf.Code != http.StatusOK {
+		t.Fatalf("self status = %d, want %d, body=%s", recSelf.Code, http.StatusOK, recSelf.Body.String())
+	}
+
+	updated, err = config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig(updated self) error = %v", err)
+	}
+	if !updated.Tools.Self.Enabled || !updated.Tools.Self.Write {
+		t.Fatalf("self should be enabled with write mode: %#v", updated.Tools.Self)
+	}
+
+	recSelfWriteOff := httptest.NewRecorder()
+	reqSelfWriteOff := httptest.NewRequest(
+		http.MethodPut,
+		"/api/tools/self/state",
+		bytes.NewBufferString(`{"enabled":true,"write":false}`),
+	)
+	reqSelfWriteOff.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(recSelfWriteOff, reqSelfWriteOff)
+	if recSelfWriteOff.Code != http.StatusOK {
+		t.Fatalf(
+			"self write-off status = %d, want %d, body=%s",
+			recSelfWriteOff.Code,
+			http.StatusOK,
+			recSelfWriteOff.Body.String(),
+		)
+	}
+
+	updated, err = config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig(updated self write-off) error = %v", err)
+	}
+	if !updated.Tools.Self.Enabled || updated.Tools.Self.Write {
+		t.Fatalf("self should stay enabled with write mode off: %#v", updated.Tools.Self)
+	}
+}
+
+func TestHandleUpdateToolState_RejectsWriteForNonSelfTool(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		http.MethodPut,
+		"/api/tools/exec/state",
+		bytes.NewBufferString(`{"enabled":true,"write":true}`),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
 }
 
 func TestHandleListTools_ReportsWebSearchEnabledWhenToolIsOn(t *testing.T) {
@@ -324,6 +398,7 @@ func TestHandleGetWebSearchConfig(t *testing.T) {
 	}
 	cfg.Tools.Web.PreferNative = false
 	cfg.Tools.Web.Provider = "sogou"
+	cfg.Tools.Web.MultiConcurrency = 4
 	cfg.Tools.Web.Sogou.Enabled = true
 	cfg.Tools.Web.Sogou.MaxResults = 6
 	cfg.Tools.Web.Brave.Enabled = true
@@ -353,6 +428,21 @@ func TestHandleGetWebSearchConfig(t *testing.T) {
 	}
 	if resp.CurrentService != "sogou" {
 		t.Fatalf("current_service = %q, want sogou", resp.CurrentService)
+	}
+	if resp.MultiConcurrency != 4 {
+		t.Fatalf("multi_concurrency = %d, want 4", resp.MultiConcurrency)
+	}
+	foundMulti := false
+	for _, provider := range resp.Providers {
+		if provider.ID == "multi" {
+			foundMulti = true
+			if !provider.Configured {
+				t.Fatal("multi provider should be configured when Sogou is ready")
+			}
+		}
+	}
+	if !foundMulti {
+		t.Fatal("expected multi provider option")
 	}
 	if !resp.Settings["brave"].APIKeySet {
 		t.Fatalf("brave api_key_set should be true: %#v", resp.Settings["brave"])
@@ -424,6 +514,7 @@ func TestHandleUpdateWebSearchConfig(t *testing.T) {
 		"/api/tools/web-search-config",
 		bytes.NewBufferString(`{
 			"provider":"brave",
+			"multi_concurrency":4,
 			"prefer_native":false,
 			"proxy":"http://127.0.0.1:7890",
 			"settings":{
@@ -446,6 +537,9 @@ func TestHandleUpdateWebSearchConfig(t *testing.T) {
 	}
 	if updated.Tools.Web.Provider != "brave" {
 		t.Fatalf("provider = %q, want brave", updated.Tools.Web.Provider)
+	}
+	if updated.Tools.Web.MultiConcurrency != 4 {
+		t.Fatalf("multi_concurrency = %d, want 4", updated.Tools.Web.MultiConcurrency)
 	}
 	if updated.Tools.Web.PreferNative {
 		t.Fatal("prefer_native should be false after update")
@@ -540,6 +634,50 @@ func TestHandleUpdateWebSearchConfig_PreservesAndReplacesMultiKeys(t *testing.T)
 	}
 }
 
+func TestWebSearchProviderCatalogMatchesConfig(t *testing.T) {
+	configured := make(map[string]bool, len(config.WebSearchProviderNames()))
+	for _, name := range config.WebSearchProviderNames() {
+		configured[name] = true
+	}
+	seen := make(map[string]bool, len(webSearchProviderCatalog))
+	for _, meta := range webSearchProviderCatalog {
+		if seen[meta.ID] {
+			t.Fatalf("duplicate UI provider %q", meta.ID)
+		}
+		seen[meta.ID] = true
+		switch meta.ID {
+		case "auto", "multi":
+		default:
+			if !configured[meta.ID] {
+				t.Fatalf("UI provider %q is not in config.WebSearchProviderNames()", meta.ID)
+			}
+		}
+	}
+	for name := range configured {
+		if !seen[name] {
+			t.Fatalf("config provider %q is missing from the UI catalog", name)
+		}
+	}
+}
+
+func TestNormalizeWebSearchProvider_Multi(t *testing.T) {
+	got, ok := config.NormalizeWebSearchProviderName(" Multi ")
+	if !ok || got != "multi" {
+		t.Fatalf("NormalizeWebSearchProviderName() = %q, %v, want multi, true", got, ok)
+	}
+}
+
+func TestResolveCurrentWebSearchProvider_MultiMode(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Tools.Web.Provider = "multi"
+	cfg.Tools.Web.Sogou.Enabled = true
+	cfg.Tools.Web.DuckDuckGo.Enabled = true
+
+	if got := resolveCurrentWebSearchProvider(cfg); got != "multi" {
+		t.Fatalf("resolveCurrentWebSearchProvider() = %q, want multi", got)
+	}
+}
+
 func TestResolveCurrentWebSearchProvider_PrefersConfiguredProvidersInAutoMode(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Tools.Web.Provider = "auto"
@@ -606,7 +744,7 @@ func TestResolveCurrentWebSearchProvider_IgnoresPreferNativeInConfigView(t *test
 func TestTodoToolSupportAndToggle(t *testing.T) {
 	cfg := config.DefaultConfig()
 	for _, enabled := range []bool{true, false, true} {
-		if err := applyToolState(cfg, "todo", enabled); err != nil {
+		if err := cfg.SetToolEnabled("todo", enabled); err != nil {
 			t.Fatal(err)
 		}
 		if cfg.Tools.IsToolEnabled("todo") != enabled {
@@ -637,7 +775,7 @@ func TestToolCatalogIncludesRuntimeTools(t *testing.T) {
 	cfg.Agents.List = []config.AgentConfig{{ID: "main"}, {ID: "helper"}}
 	cfg.Agents.Defaults.ContextManager = "seahorse"
 
-	items := make(map[string]toolSupportItem, len(toolCatalog))
+	items := make(map[string]toolSupportItem, len(config.ToolCatalog()))
 	for _, item := range buildToolSupport(cfg) {
 		items[item.Name] = item
 	}
@@ -646,7 +784,7 @@ func TestToolCatalogIncludesRuntimeTools(t *testing.T) {
 		"read_file", "write_file", "edit_file", "append_file", "list_dir", "search_files", "exec",
 		"cron", "web_search", "web_fetch", "message", "reaction", "send_file", "load_image",
 		"send_tts", "image_generate", "find_skills", "install_skill", "spawn", "subagent",
-		"spawn_status", "delegate", "todo", "memory", "short_grep", "short_expand",
+		"spawn_status", "self", "todo", "memory", "short_grep", "short_expand",
 		"i2c", "spi", "serial", "tool_search_tool_regex", "tool_search_tool_bm25",
 	} {
 		if _, ok := items[name]; !ok {
@@ -654,7 +792,7 @@ func TestToolCatalogIncludesRuntimeTools(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"delegate", "short_grep", "short_expand"} {
+	for _, name := range []string{"short_grep", "short_expand"} {
 		item, ok := items[name]
 		if !ok {
 			continue
@@ -676,9 +814,6 @@ func TestToolCatalogIncludesRuntimeTools(t *testing.T) {
 	if items["todo"].ReadOnly {
 		t.Error("todo should be toggleable from the web UI")
 	}
-	if items["delegate"].Status != "enabled" {
-		t.Errorf("delegate status = %q, want enabled with multiple agents", items["delegate"].Status)
-	}
 	if items["short_grep"].Status != "enabled" || items["short_expand"].Status != "enabled" {
 		t.Errorf("seahorse tools should be enabled: grep=%q expand=%q",
 			items["short_grep"].Status, items["short_expand"].Status)
@@ -694,21 +829,18 @@ func TestToolCatalogDerivedStates(t *testing.T) {
 	cfg.Tools.SpawnStatus.Enabled = false
 	cfg.Tools.Subagent.Enabled = true
 
-	items := make(map[string]toolSupportItem, len(toolCatalog))
+	items := make(map[string]toolSupportItem, len(config.ToolCatalog()))
 	for _, item := range buildToolSupport(cfg) {
 		items[item.Name] = item
 	}
 	if items["subagent"].Status != "blocked" || items["subagent"].ReasonCode != "requires_spawn" {
 		t.Fatalf("subagent = %#v, want blocked/requires_spawn", items["subagent"])
 	}
-	if items["delegate"].Status != "disabled" {
-		t.Fatalf("delegate status = %q, want disabled with a single agent", items["delegate"].Status)
-	}
 	if items["short_grep"].Status != "disabled" {
 		t.Fatalf("short_grep status = %q, want disabled without seahorse", items["short_grep"].Status)
 	}
 
-	if err := applyToolState(cfg, "subagent", true); err != nil {
+	if err := cfg.SetToolEnabled("subagent", true); err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.Tools.Spawn.Enabled {
@@ -733,8 +865,8 @@ func TestToolCatalogNewToggles(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := config.DefaultConfig()
 			for _, enabled := range []bool{false, true} {
-				if err := applyToolState(cfg, tt.name, enabled); err != nil {
-					t.Fatalf("applyToolState(%q, %v): %v", tt.name, enabled, err)
+				if err := cfg.SetToolEnabled(tt.name, enabled); err != nil {
+					t.Fatalf("SetToolEnabled(%q, %v): %v", tt.name, enabled, err)
 				}
 				if got := tt.enabled(cfg); got != enabled {
 					t.Fatalf("enabled(%q) = %v, want %v", tt.name, got, enabled)

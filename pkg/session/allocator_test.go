@@ -1,6 +1,7 @@
 package session
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
@@ -77,6 +78,47 @@ func TestAllocateRouteSession_GroupPeer(t *testing.T) {
 	}
 	if allocation.Scope.Values["chat"] != "channel:c001" {
 		t.Fatalf("Scope.Values[chat] = %q, want channel:c001", allocation.Scope.Values["chat"])
+	}
+}
+
+func TestAllocateRouteSession_ConversationDimension(t *testing.T) {
+	allocate := func(conversationID, senderID string) Allocation {
+		return AllocateRouteSession(AllocationInput{
+			AgentID: "main",
+			Context: bus.InboundContext{
+				Channel:        "discord",
+				Account:        "default",
+				ChatID:         "channel-1",
+				ChatType:       "channel",
+				ConversationID: conversationID,
+				SenderID:       senderID,
+			},
+			SessionPolicy: routing.SessionPolicy{
+				Dimensions: []string{"chat", "sender", "conversation"},
+			},
+		})
+	}
+
+	firstTag := allocate("tag-1", "user-1")
+	secondTag := allocate("tag-2", "user-1")
+	firstReply := allocate("tag-1", "user-1")
+	otherUserReply := allocate("tag-1", "user-2")
+
+	if firstTag.SessionKey == secondTag.SessionKey {
+		t.Fatalf("independent tags shared a session key: %q", firstTag.SessionKey)
+	}
+	if firstTag.SessionKey != firstReply.SessionKey {
+		t.Fatalf("reply did not continue the root session: %q != %q", firstReply.SessionKey, firstTag.SessionKey)
+	}
+	if firstTag.SessionKey == otherUserReply.SessionKey {
+		t.Fatalf("different users shared a session key: %q", firstTag.SessionKey)
+	}
+	if got := firstTag.Scope.Values["conversation"]; got != "tag-1" {
+		t.Fatalf("Scope.Values[conversation] = %q, want tag-1", got)
+	}
+	wantDimensions := []string{"chat", "sender", "conversation"}
+	if !reflect.DeepEqual(firstTag.Scope.Dimensions, wantDimensions) {
+		t.Fatalf("Scope.Dimensions = %v, want %v", firstTag.Scope.Dimensions, wantDimensions)
 	}
 }
 

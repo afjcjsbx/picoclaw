@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -114,7 +116,7 @@ func TestShellTool_TimeoutKillsSetsidChild(t *testing.T) {
 	tool.SetTimeout(2 * time.Second)
 
 	command, pidFile := setsidHelperCommand(t)
-	result := tool.Execute(WithToolContext(context.Background(), "cli", "test"), map[string]any{
+	result := tool.Execute(toolshared.WithToolContext(context.Background(), "cli", "test"), map[string]any{
 		"action":  "run",
 		"command": command,
 	})
@@ -139,7 +141,7 @@ func TestShellTool_BackgroundKillKillsSetsidChild(t *testing.T) {
 	sm := NewSessionManager()
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	command, pidFile := setsidHelperCommand(t)
 	result := tool.Execute(ctx, map[string]any{
@@ -150,7 +152,7 @@ func TestShellTool_BackgroundKillKillsSetsidChild(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("background run failed: %s", result.ForLLM)
 	}
-	var response ExecResponse
+	var response toolshared.ExecResponse
 	if err := json.Unmarshal([]byte(result.ForLLM), &response); err != nil {
 		t.Fatalf("decode background response: %v", err)
 	}

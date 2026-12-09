@@ -4,6 +4,10 @@ type ExecResponse struct {
 	SessionID string `json:"sessionId,omitempty"`
 	Status    string `json:"status,omitempty"`
 
+	// Reason carries a stable machine-readable code for non-success states,
+	// such as "session_lost" when the session is no longer tracked.
+	Reason string `json:"reason,omitempty"`
+
 	// ExitCode is nil until the session has finished. A finished session
 	// includes 0 so callers can distinguish a successful exit from no exit.
 	ExitCode *int `json:"exitCode,omitempty"`

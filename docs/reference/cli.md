@@ -24,8 +24,10 @@ Every command accepts the global `--no-color` flag, which disables ANSI colors i
 | [`auth`](#auth) | OAuth login, credentials, and QR channel setup |
 | [`skills`](#skills) | Install and manage skills |
 | [`cron`](#cron) | Manage scheduled tasks |
+| [`plugin`](#plugin) | Manage agent plugins |
 | [`mcp`](#mcp) | Manage MCP servers |
-| [`migrate`](#migrate) | Migrate from OpenClaw |
+
+PicoClaw does not include a configuration migration command. Moving from OpenClaw, Hermes, or another agent is a guided process run by a coding agent with access to both repositories; see [Migrating from OpenClaw, Hermes, or another agent](../migration/from-other-agents.md).
 
 ## Onboard
 
@@ -57,8 +59,16 @@ picoclaw config reset --force
 ```bash
 picoclaw status    # Show configuration, model, and runtime status (alias: s)
 picoclaw version   # Show version information (alias: v)
-picoclaw update    # Check and apply updates from GitHub releases
+picoclaw update    # Check for a newer release and ask before applying it
 ```
+
+`update` queries the latest GitHub release first and prints the current and
+latest versions. When no newer release exists, it exits without downloading.
+When one exists, it asks for confirmation before downloading and replacing the
+binary; a non-interactive stdin (for example in a script) applies the update
+without prompting. Development builds created by the Makefile (`v0.5.4-128-g…`)
+are compared by the tag they are based on. Do not restart or power off the
+device while the update is downloading or being applied.
 
 `update` flags:
 
@@ -67,6 +77,8 @@ picoclaw update    # Check and apply updates from GitHub releases
 | `--platform` | Target platform (default: current `GOOS`) |
 | `--arch` | Target architecture (default: current `GOARCH`) |
 | `-u, --url` | Direct URL to a release asset or release page |
+| `--check` | Only check for a newer release; never download or apply it |
+| `-y, --yes` | Apply the update without asking for confirmation |
 
 ## Usage
 
@@ -87,7 +99,7 @@ picoclaw usage --json          # Machine-readable output
 
 Each session keeps running totals in its metadata, updated as messages are written. Truncating, compacting, or clearing a session's history does not reduce its totals. The command only reads metadata, so it can run while the gateway is active. Pruning a session also deletes its totals. Sessions written before this version have no totals yet: the gateway counts them from their files when it starts, and `picoclaw usage` counts them on the fly until then.
 
-Input tokens are split into fresh prompt tokens, cache reads, and cache writes. Costs are the amounts providers report; a session whose provider reports no cost shows `-` in tables.
+Input tokens are split into fresh prompt tokens, cache reads, and cache writes, each shown with its percentage of all input tokens. Percentages are rounded to one decimal and may not add up to exactly 100%. Costs are the amounts providers report; a session whose provider reports no cost shows `-` in tables.
 
 ## Agent
 
@@ -176,11 +188,20 @@ Manages credentials and channel QR flows. Providers and `model_list` setup are c
 | `--no-browser` | Do not auto-open a browser during OAuth login |
 | `--setup-token` | Use the setup-token flow for Anthropic (from `claude setup-token`) |
 
+`auth weixin` flags:
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--timeout` | `300` | Login timeout in seconds |
+| `--proxy` | *(none)* | HTTP proxy URL (e.g. `http://localhost:7890`) |
+| `--base-url` | `https://ilinkai.weixin.qq.com/` | iLink API base URL |
+
 ```bash
 picoclaw auth login --provider anthropic
 picoclaw auth login --provider openai --device-code
 picoclaw auth wecom
 picoclaw auth weixin --timeout 300
+picoclaw auth weixin --proxy http://localhost:7890
 ```
 
 ## Skills
@@ -193,8 +214,6 @@ Manages installed skills, builtin skills, and registry installs. See the [Skills
 | `skills show <name>` | Show skill details |
 | `skills search [query]` | Search available skills |
 | `skills install <owner>/<repo>/<path>` | Install a skill from GitHub, or `--registry <name> <slug>` from a configured registry |
-| `skills install-builtin` | Install all builtin skills to the workspace |
-| `skills list-builtin` | List available builtin skills |
 | `skills remove <name>` | Remove an installed skill (aliases: `rm`, `uninstall`) |
 
 ```bash
@@ -205,7 +224,7 @@ picoclaw skills install --registry clawhub github
 
 ## Cron
 
-Manages scheduled tasks that deliver agent-generated messages to a channel. Job behavior, delivery modes, and storage are documented in [Scheduled Tasks and Cron Jobs](cron.md).
+Manages scheduled tasks that deliver agent-generated messages to a channel. Alias: `c`. Job behavior, delivery modes, and storage are documented in [Scheduled Tasks and Cron Jobs](cron.md).
 
 | Subcommand | Purpose |
 | --- | --- |
@@ -230,6 +249,22 @@ picoclaw cron add --name "Morning brief" --message "Summarize my calendar" --cro
 picoclaw cron list
 picoclaw cron disable 1
 ```
+
+## Plugin
+
+Manages agent plugin entries in `config.json`. Full reference: [Plugin CLI](plugins-cli.md).
+
+| Subcommand | Purpose |
+| --- | --- |
+| `plugin list` | List installed plugins |
+| `plugin show <name>` | Show plugin details |
+| `plugin add <name> <path-or-url>` | Add or update a plugin |
+| `plugin remove <name>` | Remove a plugin (alias: `rm`) |
+| `plugin enable <name>` / `plugin disable <name>` | Enable or disable a plugin |
+| `plugin edit` | Open the plugin config in `$EDITOR` |
+| `plugin init` | Scaffold a new plugin package |
+| `plugin validate <path>` | Validate a plugin package |
+| `plugin test <name>` | Test a plugin |
 
 ## MCP
 
@@ -302,22 +337,3 @@ picoclaw restore backup.tar.gz --dry-run
 ```
 
 A newer config schema is refused unless `--force` is given. An older schema is restored and migrated on the next start. Absolute JSON config paths under the source home are rewritten to the target home. Files already present in the target are preserved unless the archive contains the same path.
-
-## Migrate
-
-Migrates configuration and workspace files from OpenClaw into PicoClaw.
-
-| Flag | Description |
-| --- | --- |
-| `--from` | Source to migrate from (default `openclaw`) |
-| `--source-home` | Override source home directory (default: `~/.openclaw`) |
-| `--target-home` | Override target home directory (default: `~/.picoclaw`) |
-| `--dry-run` | Show what would be migrated without making changes |
-| `--config-only` / `--workspace-only` | Migrate only config or only workspace files |
-| `--refresh` | Re-sync workspace files from OpenClaw (repeatable) |
-| `--force` | Skip confirmation prompts |
-
-```bash
-picoclaw migrate --dry-run
-picoclaw migrate --from openclaw
-```

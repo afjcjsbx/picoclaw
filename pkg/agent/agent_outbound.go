@@ -4,15 +4,17 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/constants"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/sipeed/picoclaw/pkg/session"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
@@ -84,14 +86,88 @@ type publishResponseOptions struct {
 	// surviveCanceledContext detaches the publish from the parent context so
 	// the message is still handed to the bus when the parent is already done.
 	surviveCanceledContext bool
+	// synchronous delivers through the channel manager and waits for the
+	// channel send outcome instead of only handing the message to the bus.
+	synchronous bool
+}
+
+// destinationChatTypes are the chat kinds tried, in order, to map a bare
+// channel+chatID onto its conversation: a sender knows the address but not
+// whether it is a DM or a group.
+var destinationChatTypes = []string{"direct", "group", "channel"}
+
+// deliveryConfirmationTimeout bounds a synchronous channel send, including
+// rate-limit waits and retries. Cron owns the outer job timeout; this is a
+// last-resort bound for a channel that never returns.
+const deliveryConfirmationTimeout = 2 * time.Minute
+
+// RecordDelivered appends a message the user has just seen in channel:chatID
+// to the history of the conversation behind that chat. Without it, text sent
+// from another session (a cron job, the message tool aimed at another chat) is
+// missing from the chat's own history, and its agent cannot make sense of the
+// user's reply.
+//
+// The destination is the session an inbound message from that chat would use,
+// found by key rather than by address. Nothing is written when that is the
+// producer's own session (its turn already holds the text), when the chat has
+// no stored conversation, or when a turn is running on it: an append there
+// could land between a tool call and its result.
+func (al *AgentLoop) RecordDelivered(ctx context.Context, producerKey, channel, chatID, content string) {
+	content = strings.TrimSpace(content)
+	if content == "" || channel == "" || chatID == "" || constants.IsInternalChannel(channel) {
+		return
+	}
+	for _, chatType := range destinationChatTypes {
+		msg := bus.InboundMessage{Context: bus.InboundContext{
+			Channel:  channel,
+			ChatID:   chatID,
+			ChatType: chatType,
+			SenderID: chatID,
+		}}
+		route, agent, err := al.resolveMessageRoute(msg)
+		if err != nil {
+			return
+		}
+		key := al.allocateRouteSession(route, msg).SessionKey
+		if key == producerKey {
+			return
+		}
+		// The store can say whether a conversation exists; without that the
+		// chat type cannot be told apart, so nothing is recorded.
+		store, ok := agent.Sessions.(session.MetadataAwareSessionStore)
+		if !ok || store.GetSessionScope(key) == nil {
+			continue
+		}
+		if al.getActiveTurnState(key) != nil {
+			logger.DebugCF("agent", "Skipped recording delivered message (turn running)",
+				map[string]any{"session_key": key})
+			return
+		}
+		delivered := providers.Message{Role: "assistant", Content: content}
+		if err := agent.Sessions.AddFullMessage(ctx, key, delivered); err != nil {
+			warnSessionStoreError(key, "record delivered message", err)
+			return
+		}
+		if al.contextManager != nil {
+			if err := al.contextManager.Ingest(ctx, &IngestRequest{SessionKey: key, Message: delivered}); err != nil {
+				logger.WarnCF("agent", "Context manager ingest failed", map[string]any{
+					"session_key": key,
+					"error":       err.Error(),
+				})
+			}
+		}
+		return
+	}
 }
 
 // PublishResponseIfNeeded publishes a response unless the message tool already
 // delivered to the same chat during this round. It is the default path for
 // non-interactive turns (cron, CLI) where a synchronous tool result may be the
-// only delivery.
+// only delivery. A published response is also recorded in the destination
+// chat's history (see RecordDelivered), since these turns run in their own
+// session.
 func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatID, sessionKey, response string) {
-	al.publishResponseIfNeeded(
+	published := al.publishResponseIfNeeded(
 		ctx,
 		nil,
 		channel,
@@ -101,6 +177,9 @@ func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatI
 		al.latestAssistantUsage(ctx, sessionKey, response),
 		publishResponseOptions{},
 	)
+	if published {
+		al.RecordDelivered(ctx, sessionKey, channel, chatID, response)
+	}
 }
 
 // PublishResponseForInbound publishes the terminal reply of an interactive
@@ -133,6 +212,46 @@ func (al *AgentLoop) publishFinalResponseForInbound(
 	)
 }
 
+// DeliverResponse is PublishResponseIfNeeded for callers that must know the
+// reply reached the destination, not just the outbound bus (a cron run must
+// not report "ok" when the channel send failed).
+func (al *AgentLoop) DeliverResponse(ctx context.Context, channel, chatID, sessionKey, response string) error {
+	published, err := al.deliverResponse(
+		ctx, nil, channel, chatID, sessionKey, response,
+		al.latestAssistantUsage(ctx, sessionKey, response),
+		publishResponseOptions{synchronous: true},
+	)
+	if published {
+		al.RecordDelivered(ctx, sessionKey, channel, chatID, response)
+	}
+	return err
+}
+
+// DeliverMessage sends a command job result to channel:chat and reports the
+// channel error when the message could not be delivered.
+func (al *AgentLoop) DeliverMessage(ctx context.Context, channel, chatID, content string) error {
+	return al.sendOutbound(ctx, bus.OutboundMessage{
+		Channel: channel,
+		ChatID:  chatID,
+		Context: bus.NewOutboundContext(channel, chatID, ""),
+		Content: content,
+	})
+}
+
+// sendOutbound prefers the channel manager's synchronous send path, which
+// reports whether the channel accepted the message. Without a manager it falls
+// back to the bus, where only a hand-off failure can be observed.
+func (al *AgentLoop) sendOutbound(ctx context.Context, msg bus.OutboundMessage) error {
+	msg = bus.NormalizeOutboundMessage(msg)
+	if al.channelManager != nil && msg.Channel != "" && !constants.IsInternalChannel(msg.Channel) {
+		// The bus applies redaction on PublishOutbound; keep the synchronous
+		// path from bypassing that boundary.
+		msg.Content = redact.Content(msg.Content)
+		return al.channelManager.SendMessage(ctx, msg)
+	}
+	return al.bus.PublishOutbound(ctx, msg)
+}
+
 func (al *AgentLoop) publishResponseIfNeeded(
 	ctx context.Context,
 	inbound *bus.InboundContext,
@@ -140,8 +259,31 @@ func (al *AgentLoop) publishResponseIfNeeded(
 	usage *bus.TokenUsage,
 	opts publishResponseOptions,
 ) bool {
+	published, err := al.deliverResponse(ctx, inbound, channel, chatID, sessionKey, response, usage, opts)
+	if err != nil {
+		// A reply that never reached the bus used to vanish without a trace.
+		// Log it so silent turns stay diagnosable.
+		logger.WarnCF("agent", "Failed to publish outbound response", map[string]any{
+			"channel":     channel,
+			"chat_id":     chatID,
+			"content_len": len(response),
+			"error":       err.Error(),
+		})
+	}
+	return published
+}
+
+// deliverResponse reports whether response was handed to the bus; a nil error
+// with false means it was intentionally suppressed.
+func (al *AgentLoop) deliverResponse(
+	ctx context.Context,
+	inbound *bus.InboundContext,
+	channel, chatID, sessionKey, response string,
+	usage *bus.TokenUsage,
+	opts publishResponseOptions,
+) (bool, error) {
 	if response == "" {
-		return false
+		return false, nil
 	}
 
 	alreadySentToSameChat := false
@@ -172,7 +314,7 @@ func (al *AgentLoop) publishResponseIfNeeded(
 			"Skipped outbound (message tool already sent to same chat)",
 			map[string]any{"channel": channel, "chat_id": chatID},
 		)
-		return false
+		return false, nil
 	}
 
 	msg := bus.OutboundMessage{
@@ -194,19 +336,24 @@ func (al *AgentLoop) publishResponseIfNeeded(
 	if opts.surviveCanceledContext {
 		pubCtx = context.WithoutCancel(ctx)
 	}
-	pubCtx, pubCancel := context.WithTimeout(pubCtx, 10*time.Second)
+	var pubCancel context.CancelFunc
+	if opts.synchronous {
+		// A channel send may spend time in rate limiting and retries. The
+		// caller (cron) bounds the whole run; this is only a safety net.
+		pubCtx, pubCancel = context.WithTimeout(pubCtx, deliveryConfirmationTimeout)
+	} else {
+		pubCtx, pubCancel = context.WithTimeout(pubCtx, 10*time.Second)
+	}
 	defer pubCancel()
 
-	if err := al.bus.PublishOutbound(pubCtx, msg); err != nil {
-		// A reply that never reached the bus used to vanish without a trace.
-		// Log it so silent turns stay diagnosable.
-		logger.WarnCF("agent", "Failed to publish outbound response", map[string]any{
-			"channel":     channel,
-			"chat_id":     chatID,
-			"content_len": len(response),
-			"error":       err.Error(),
-		})
-		return false
+	var err error
+	if opts.synchronous {
+		err = al.sendOutbound(pubCtx, msg)
+	} else {
+		err = al.bus.PublishOutbound(pubCtx, msg)
+	}
+	if err != nil {
+		return false, err
 	}
 	logger.InfoCF("agent", "Published outbound response",
 		map[string]any{
@@ -214,7 +361,7 @@ func (al *AgentLoop) publishResponseIfNeeded(
 			"chat_id":     chatID,
 			"content_len": len(response),
 		})
-	return true
+	return true, nil
 }
 
 // latestAssistantUsage returns the usage attached to the persisted assistant
@@ -244,7 +391,7 @@ func (al *AgentLoop) latestAssistantUsage(
 		if strings.TrimSpace(msg.Content) != strings.TrimSpace(response) {
 			return nil
 		}
-		return tokenUsageFromProviders(msg.Usage)
+		return msg.Usage.TokenUsage()
 	}
 	return nil
 }
@@ -375,7 +522,12 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 		return
 	}
 
-	rawToolCalls, err := json.Marshal(visibleToolCalls)
+	msg, err := buildPicoToolCallsMessage(
+		outboundMessageForTurnWithOptions(ts, "", outboundTurnMessageOptions{
+			modelName: modelName,
+		}),
+		visibleToolCalls,
+	)
 	if err != nil {
 		logger.WarnCF("agent", "Failed to serialize pico tool calls", map[string]any{
 			"channel": ts.channel,
@@ -385,24 +537,63 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 		return
 	}
 
-	msg := outboundMessageForTurnWithOptions(ts, "", outboundTurnMessageOptions{
-		kind:      messageKindToolCalls,
-		modelName: modelName,
-		raw: map[string]string{
-			metadataKeyToolCalls: string(rawToolCalls),
-		},
-	})
-
-	pubCtx, pubCancel := context.WithTimeout(ctx, 3*time.Second)
-	err = al.bus.PublishOutbound(pubCtx, msg)
-	pubCancel()
-	if err != nil && !errors.Is(err, context.DeadlineExceeded) &&
+	if err := publishOutboundToolActivity(ctx, al, msg); err != nil &&
+		!errors.Is(err, context.DeadlineExceeded) &&
 		!errors.Is(err, context.Canceled) &&
 		!errors.Is(err, bus.ErrBusClosed) {
 		logger.WarnCF("agent", "Failed to publish pico tool calls", map[string]any{
 			"channel": ts.channel,
 			"chat_id": ts.chatID,
 			"error":   err.Error(),
+		})
+	}
+}
+
+func (al *AgentLoop) publishPicoToolResult(
+	ctx context.Context,
+	ts *turnState,
+	toolCallID, output string,
+) {
+	al.publishPicoToolResultWithOptions(ctx, ts, toolCallID, output, false)
+}
+
+// publishPicoLiveToolResult publishes a partial output snapshot. Unlike the
+// final result, a missing UI connection is expected (the user may have closed
+// the tab) and must not log a warning for every snapshot.
+func (al *AgentLoop) publishPicoLiveToolResult(
+	ctx context.Context,
+	ts *turnState,
+	toolCallID, output string,
+) {
+	al.publishPicoToolResultWithOptions(ctx, ts, toolCallID, output, true)
+}
+
+func (al *AgentLoop) publishPicoToolResultWithOptions(
+	ctx context.Context,
+	ts *turnState,
+	toolCallID, output string,
+	live bool,
+) {
+	if al == nil || al.bus == nil || ts == nil || ts.channel != "pico" ||
+		!ts.opts.AllowInterimPicoPublish || strings.TrimSpace(toolCallID) == "" {
+		return
+	}
+
+	msg := buildPicoToolResultMessage(
+		outboundMessageForTurn(ts, ""),
+		toolCallID,
+		output,
+	)
+	if err := publishOutboundToolActivity(ctx, al, msg); err != nil &&
+		!errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, context.Canceled) &&
+		!errors.Is(err, bus.ErrBusClosed) &&
+		!(live && errors.Is(err, channels.ErrSendFailed)) {
+		logger.WarnCF("agent", "Failed to publish pico tool result", map[string]any{
+			"channel":      ts.channel,
+			"chat_id":      ts.chatID,
+			"tool_call_id": toolCallID,
+			"error":        err.Error(),
 		})
 	}
 }

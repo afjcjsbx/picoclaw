@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // ExpandTool recovers full message content by ID.
@@ -67,10 +67,10 @@ func (t *ExpandTool) Parameters() map[string]any {
 	}
 }
 
-func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	idsRaw, ok := args["message_ids"].([]any)
 	if !ok || len(idsRaw) == 0 {
-		return tools.ErrorResult(
+		return toolshared.ErrorResult(
 			"Missing required 'message_ids' argument. " +
 				"Example: {\"message_ids\": [\"10\", \"25\"]}")
 	}
@@ -82,7 +82,7 @@ func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *tools.To
 		case string:
 			var n int64
 			if _, err := fmt.Sscanf(v, "%d", &n); err != nil {
-				return tools.ErrorResult(fmt.Sprintf("Invalid message_id %q: %v", v, err))
+				return toolshared.ErrorResult(fmt.Sprintf("Invalid message_id %q: %v", v, err))
 			}
 			messageIDs = append(messageIDs, n)
 		case float64:
@@ -95,12 +95,12 @@ func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *tools.To
 	if !allConversations {
 		var found bool
 		var err error
-		conversationID, found, err = t.engine.ConversationIDForSession(ctx, tools.ToolSessionKey(ctx))
+		conversationID, found, err = t.engine.ConversationIDForSession(ctx, toolshared.ToolSessionKey(ctx))
 		if err != nil {
-			return tools.ErrorResult("Expand failed: resolve current conversation: " + err.Error())
+			return toolshared.ErrorResult("Expand failed: resolve current conversation: " + err.Error())
 		}
 		if !found {
-			return tools.ErrorResult(
+			return toolshared.ErrorResult(
 				"Expand failed: no current conversation found for this session. " +
 					"Use all_conversations: true to expand across conversations.",
 			)
@@ -109,7 +109,7 @@ func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *tools.To
 
 	result, err := t.engine.ExpandMessagesScoped(ctx, messageIDs, conversationID, allConversations)
 	if err != nil {
-		return tools.ErrorResult("Expand failed: " + err.Error())
+		return toolshared.ErrorResult("Expand failed: " + err.Error())
 	}
 
 	// Build response with filtered parts
@@ -152,7 +152,7 @@ func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *tools.To
 	}
 	data, err := json.Marshal(output)
 	if err != nil {
-		return tools.ErrorResult(fmt.Sprintf("failed to marshal expand result: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to marshal expand result: %v", err))
 	}
-	return tools.NewToolResult(string(data))
+	return toolshared.NewToolResult(string(data))
 }

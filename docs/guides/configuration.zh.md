@@ -73,6 +73,8 @@ PicoClaw 将数据存储在您配置的工作区中（默认：`~/.picoclaw/work
 
 > **提示：** 对 `AGENT.md`、`SOUL.md`、`USER.md` 和 `memory/MEMORY.md` 的修改会通过文件修改时间（mtime）在运行时自动检测。**无需重启 gateway**，Agent 将在下一次请求时自动加载最新内容。
 
+`agents.defaults.max_bootstrap_chars` 和 `agents.defaults.max_bootstrap_total_chars` 限制注入系统提示的工作区引导文件（`AGENT.md`/`AGENTS.md`、`SOUL.md`、`IDENTITY.md`）。默认每个文件最多 `20000` 个字符，整个引导区块最多 `24000` 个字符（包含标题）。超限内容会按 UTF-8 边界截断，并附带原文件大小和 `read_file` 提示。无论配置如何，从磁盘读取的单个文件最多 2 MiB。`USER.md` 不属于该缓存区块，而是通过记忆区块注入，并由 `memory.user_char_limit` 限制。
+
 ### Agent 自进化
 
 `evolution` 配置块控制 PicoClaw 的自进化运行时。启用后，Agent 会把已完成的回合记录为学习记录。在更高模式下，它可以聚类重复出现的成功模式、生成技能草稿，并可选择把已接受的草稿应用到工作区技能中。
@@ -194,15 +196,45 @@ dammi le ultime news
 
 ### 统一命令执行策略
 
-- 通用斜杠命令通过 `pkg/agent/loop.go` 中的 `commands.Executor` 统一执行。
+- 通用斜杠命令通过 Agent 循环中的 `commands.Executor` 统一执行。
 - Channel 适配器不再在本地消费通用命令；它们只负责把入站文本转发到 bus/agent 路径。Telegram 仍会在启动时自动注册其支持的命令菜单，例如 `/start`、`/help`、`/show`、`/list`、`/use`。
 - 来自 `<workspace>/commands/` 和 `<PICOCLAW_HOME>/commands/` 的自定义提示词命令会展开为用户提示词，并继续走正常的 Agent 回合。详见 [Custom Prompt Commands](custom-commands.md)。
 - 未注册的斜杠命令（例如 `/foo`）会透传给 LLM 按普通输入处理。
-- 已注册但当前 channel 不支持的命令（例如 WhatsApp 上的 `/show`）会返回明确的用户可见错误，并停止后续处理。
+
+#### 在单个 Channel 上启用或禁用全部命令
+
+在 `channel_list` 的某个频道配置中将 `commands_enabled` 设为 `false`，即可禁用该已配置频道的所有斜杠命令。该选项是二元的：要么全部启用，要么全部禁用。省略时默认值为 `true`。
+
+```json
+{
+  "channel_list": {
+    "telegram": {
+      "enabled": true,
+      "type": "telegram",
+      "commands_enabled": false,
+      "settings": {
+        "token": "YOUR_TELEGRAM_BOT_TOKEN"
+      }
+    },
+    "discord": {
+      "enabled": true,
+      "type": "discord",
+      "commands_enabled": true,
+      "settings": {
+        "token": "YOUR_DISCORD_BOT_TOKEN"
+      }
+    }
+  }
+}
+```
+
+禁用后，内置命令、别名、自定义提示词命令以及活跃回合中的 `/stop` 都会返回明确提示并被拒绝。这些命令还会从 `/help`、Web UI 命令面板（如适用）以及 Telegram/Discord 命令菜单中隐藏。普通聊天消息仍可正常使用，其他已配置频道不受影响。
+
+此设置作用于整个 `channel_list.<name>` 集成，而不是单个群组、线程或 Discord 文本频道。如果需要限制谁可以与频道交互，请使用该频道的 `allow_from` 列表。
 
 ### Session 隔离
 
-Session scope 决定了聊天、用户、线程和 space 之间共享多少上下文。
+Session scope 决定了聊天、用户、线程、会话和 space 之间共享多少上下文。
 
 - 全局默认值使用 `session.dimensions`
 - 如果只想让某条路由例外，使用 dispatch rule 上的 `session_dimensions`

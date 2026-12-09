@@ -56,6 +56,8 @@ Oversized MCP text results are bounded, not dropped: the model keeps the first 4
 > **Note:** If `discovery.enabled` is `true`, you MUST enable at least one search engine (`use_bm25` or `use_regex`),
 > otherwise the application will fail to start.
 
+Deferred MCP tools stay out of model tool definitions until discovery promotes them. An authorized agent may still execute a registered deferred MCP tool when the model supplies its exact name; this does not promote the tool or expose its schema. Agent allowlists, turn profiles, approval hooks, and argument validation still apply.
+
 ## Per-Server Config
 
 | Config     | Type    | Required | Description                                                                                                                                                     |
@@ -69,9 +71,36 @@ Oversized MCP text results are bounded, not dropped: the model keeps the first 4
 | `env_file` | string  | no       | Path to environment file for stdio process                                                                                                                      |
 | `inherit_env` | bool | no | Pass the full PicoClaw process environment to this stdio server. Defaults to `false`. |
 | `supports_parallel_tool_calls` | bool | no | Allow this server's tool calls to run concurrently when the model emits several in one response (up to `agents.defaults.max_parallel_tool_calls`). Defaults to `false`: calls run one by one. Per server, not global. |
+| `allow_tools` | array | no | If non-empty, only register the listed raw MCP tool names for this server (case-insensitive); every other tool the server exposes is ignored. Empty/unset means "allow all". |
+| `exclude_tools` | array | no | Do not register the listed raw MCP tool names for this server (case-insensitive). Applied after `allow_tools`, so an exclude always wins over an allow on the same name. |
 | `url`      | string  | sse/http | Endpoint URL for `sse`/`http` transport                                                                                                                         |
 | `headers`  | object  | no       | HTTP headers for `sse`/`http` transport                                                                                                                         |
 | `oauth`    | object  | no       | Browser OAuth for remote servers; run `picoclaw mcp login <name>` before connecting. Cannot be combined with an `Authorization` header.                         |
+
+### Tool filtering
+
+`allow_tools` and `exclude_tools` narrow down which of a server's tools are registered, per server. The names are the **raw** tool names the server reports (for example `search`, `create_issue`), not the `mcp_<server>_<tool>` runtime names, and matching is case-insensitive. `allow_tools` acts as an allowlist when non-empty; `exclude_tools` then removes any matching survivors, so an exclude always wins on a name that appears in both. A tool removed here is never registered — hidden or otherwise — and never reaches any agent.
+
+```json
+{
+  "tools": {
+    "mcp": {
+      "enabled": true,
+      "servers": {
+        "github": {
+          "enabled": true,
+          "command": "npx",
+          "args": ["-y", "@modelcontextprotocol/server-github"],
+          "allow_tools": ["search_repositories", "create_issue"],
+          "exclude_tools": ["create_issue"]
+        }
+      }
+    }
+  }
+}
+```
+
+The CLI supports the same filters: `picoclaw mcp add github --allow-tools search_repositories --exclude-tools create_issue -- npx -y @modelcontextprotocol/server-github` (both flags are repeatable).
 
 ## Transport Behavior
 
@@ -235,3 +264,41 @@ default (deferred). `aws` explicitly opts in to deferred mode even though it is 
 > It can pin a server's tools as always-visible (`"deferred": false`) or hidden (`"deferred": true`),
 > but it cannot enable discovery on its own: with `discovery.enabled: false` the search tools are
 > not registered, so `"deferred": true` is ignored and the server's tools stay visible.
+
+### 5) Browser automation with Playwright
+
+Playwright MCP exposes a real Chromium browser as MCP tools. This example attaches to a headless Chromium already listening on loopback; omit `--cdp-endpoint` to let Playwright launch and manage its own browser. Install the server with `npm install -g @playwright/mcp` and use the absolute path printed by `command -v playwright-mcp`.
+
+```json
+{
+  "tools": {
+    "mcp": {
+      "enabled": true,
+      "servers": {
+        "playwright": {
+          "enabled": true,
+          "type": "stdio",
+          "command": "/usr/local/bin/playwright-mcp",
+          "args": [
+            "--cdp-endpoint",
+            "http://127.0.0.1:9222",
+            "--headless",
+            "--isolated",
+            "--user-agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+            "--timeout-navigation",
+            "45000",
+            "--idle-timeout",
+            "300000",
+            "--output-dir",
+            "/root/.picoclaw/workspace/browser"
+          ],
+          "deferred": false
+        }
+      }
+    }
+  }
+}
+```
+
+`deferred` is optional and only matters when tool discovery is enabled. Keep `supports_parallel_tool_calls` at its default `false` because browser actions are stateful. See [Browser automation](browser-automation.md) for the Chromium CDP setup, the full flag reference, the browser workflow, security notes, and troubleshooting.

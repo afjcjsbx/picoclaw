@@ -6,6 +6,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -39,8 +40,7 @@ func newBoundedOutput(maxChars int, spillDir string) *boundedOutput {
 	if maxChars <= 0 {
 		maxChars = 1
 	}
-	headRunes := int(float64(maxChars) * toolshared.HeadTailHeadRatio)
-	tailRunes := maxChars - headRunes
+	headRunes, tailRunes := textutil.HeadTailBudgets(maxChars)
 	return &boundedOutput{
 		maxRunes:       maxChars,
 		headRunes:      headRunes,
@@ -149,9 +149,9 @@ func (b *boundedOutput) Render() boundedOutputView {
 	}
 
 	b.finishRuneCountLocked()
-	head := toolshared.RunePrefix(string(trimPartialRuneSuffix(b.head)), b.headRunes)
-	tail := toolshared.RuneSuffix(
-		string(trimPartialRuneSuffix(trimPartialRunePrefix(b.tail))),
+	head := textutil.RunePrefix(string(textutil.TrimPartialUTF8Suffix(b.head)), b.headRunes)
+	tail := textutil.RuneSuffix(
+		string(textutil.TrimPartialUTF8Suffix(textutil.TrimPartialUTF8Prefix(b.tail))),
 		b.tailRunes,
 	)
 	omittedRunes := b.totalRunes - int64(utf8.RuneCountInString(head)) - int64(utf8.RuneCountInString(tail))
@@ -172,6 +172,19 @@ func (b *boundedOutput) Render() boundedOutputView {
 		TotalBytes:   b.totalBytes,
 		OmittedBytes: omittedBytes,
 	}
+}
+
+// LiveView returns the newest bytes retained in the tail window for a live UI
+// snapshot. Unlike Render it does not finalize the rune count, so it is safe to
+// call while the command is still writing and never interferes with the final
+// truncation accounting.
+func (b *boundedOutput) LiveView() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	tail := textutil.TrimPartialUTF8Prefix(b.tail)
+	tail = textutil.TrimPartialUTF8Suffix(tail)
+	return string(tail)
 }
 
 // SpillPath returns the artifact path when the full stream overflowed the
@@ -202,28 +215,6 @@ func (b *boundedOutput) Close() error {
 		toolshared.PruneArtifacts(b.spill.dir, maxAge, maxFiles)
 	}
 	return err
-}
-
-func trimPartialRuneSuffix(b []byte) []byte {
-	for len(b) > 0 {
-		r, size := utf8.DecodeLastRune(b)
-		if r != utf8.RuneError || size > 1 {
-			return b
-		}
-		b = b[:len(b)-1]
-	}
-	return b
-}
-
-func trimPartialRunePrefix(b []byte) []byte {
-	for len(b) > 0 {
-		r, size := utf8.DecodeRune(b)
-		if r != utf8.RuneError || size > 1 {
-			return b
-		}
-		b = b[1:]
-	}
-	return b
 }
 
 func (b *boundedOutput) countRunesLocked(p []byte) {

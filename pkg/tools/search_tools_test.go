@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // Dummy tool to fill the registry in our tests.
@@ -21,8 +23,8 @@ func (m *mockSearchableTool) Parameters() map[string]any {
 	return map[string]any{"type": "object"}
 }
 
-func (m *mockSearchableTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	return SilentResult("mock executed: " + m.name)
+func (m *mockSearchableTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
+	return toolshared.SilentResult("mock executed: " + m.name)
 }
 
 // Helper to initialize a populated ToolRegistry
@@ -54,7 +56,7 @@ func setupPopulatedRegistry() *ToolRegistry {
 
 // discoveryResults parses the JSON payload of a tool-discovery result, so a test
 // can inspect the tools a search unlocked.
-func discoveryResults(t *testing.T, res *ToolResult) []ToolSearchResult {
+func discoveryResults(t *testing.T, res *toolshared.ToolResult) []ToolSearchResult {
 	t.Helper()
 	if res.IsError {
 		t.Fatalf("search failed: %s", res.ForLLM)

@@ -158,35 +158,6 @@ func latestUserContent(messages []providers.Message) string {
 	return ""
 }
 
-func toolFeedbackExplanationFromResponse(
-	response *providers.LLMResponse,
-	messages []providers.Message,
-) string {
-	if response == nil {
-		return ""
-	}
-	explanation := strings.TrimSpace(response.Content)
-	if explanation == "" {
-		explanation = toolFeedbackExplanationFromToolCalls(response.ToolCalls)
-	}
-	if explanation == "" {
-		explanation = toolFeedbackExplanationFromMessages(messages)
-	}
-	return explanation
-}
-
-func toolFeedbackExplanationFromToolCalls(toolCalls []providers.ToolCall) string {
-	for _, tc := range toolCalls {
-		if tc.ExtraContent == nil {
-			continue
-		}
-		if explanation := strings.TrimSpace(tc.ExtraContent.ToolFeedbackExplanation); explanation != "" {
-			return explanation
-		}
-	}
-	return ""
-}
-
 func toolFeedbackExplanationForToolCall(
 	response *providers.LLMResponse,
 	toolCall providers.ToolCall,
@@ -217,7 +188,10 @@ func toolFeedbackExplanationFromMessages(messages []providers.Message) string {
 }
 
 func toolFeedbackArgsPreview(args map[string]any, maxLen int) string {
-	argsJSON := utils.FormatArgsJSON(args, true, false)
+	// Keep the preview human-readable: HTML escaping would turn "2>" into
+	// "\u003e", which Telegram MarkdownV2 renders as "u003e" because the
+	// backslash is consumed as an escape character inside code blocks.
+	argsJSON := utils.FormatArgsJSON(args, true, true)
 	return utils.Truncate(argsJSON, maxLen)
 }
 
@@ -232,12 +206,7 @@ func cloneEventArguments(args map[string]any) map[string]any {
 	if len(args) == 0 {
 		return nil
 	}
-
-	cloned := make(map[string]any, len(args))
-	for k, v := range args {
-		cloned[k] = v
-	}
-	return cloned
+	return maps.Clone(args)
 }
 
 func hookDeniedToolContent(prefix, reason string) string {
@@ -245,87 +214,6 @@ func hookDeniedToolContent(prefix, reason string) string {
 		return prefix
 	}
 	return prefix + ": " + reason
-}
-
-func appendEventContextFields(fields map[string]any, turnCtx *TurnContext) {
-	if turnCtx == nil {
-		return
-	}
-
-	if inbound := turnCtx.Inbound; inbound != nil {
-		if inbound.Channel != "" {
-			fields["inbound_channel"] = inbound.Channel
-		}
-		if inbound.Account != "" {
-			fields["inbound_account"] = inbound.Account
-		}
-		if inbound.ChatID != "" {
-			fields["inbound_chat_id"] = inbound.ChatID
-		}
-		if inbound.ChatType != "" {
-			fields["inbound_chat_type"] = inbound.ChatType
-		}
-		if inbound.TopicID != "" {
-			fields["inbound_topic_id"] = inbound.TopicID
-		}
-		if inbound.SpaceType != "" {
-			fields["inbound_space_type"] = inbound.SpaceType
-		}
-		if inbound.SpaceID != "" {
-			fields["inbound_space_id"] = inbound.SpaceID
-		}
-		if inbound.SenderID != "" {
-			fields["inbound_sender_id"] = inbound.SenderID
-		}
-		if inbound.Mentioned {
-			fields["inbound_mentioned"] = true
-		}
-	}
-
-	if route := turnCtx.Route; route != nil {
-		if route.AgentID != "" {
-			fields["route_agent_id"] = route.AgentID
-		}
-		if route.Channel != "" {
-			fields["route_channel"] = route.Channel
-		}
-		if route.AccountID != "" {
-			fields["route_account_id"] = route.AccountID
-		}
-		if route.MatchedBy != "" {
-			fields["route_matched_by"] = route.MatchedBy
-		}
-		if len(route.SessionPolicy.Dimensions) > 0 {
-			fields["route_dimensions"] = strings.Join(route.SessionPolicy.Dimensions, ",")
-		}
-		if count := len(route.SessionPolicy.IdentityLinks); count > 0 {
-			fields["route_identity_link_count"] = count
-		}
-	}
-
-	if scope := turnCtx.Scope; scope != nil {
-		if scope.Version > 0 {
-			fields["scope_version"] = scope.Version
-		}
-		if scope.AgentID != "" {
-			fields["scope_agent_id"] = scope.AgentID
-		}
-		if scope.Channel != "" {
-			fields["scope_channel"] = scope.Channel
-		}
-		if scope.Account != "" {
-			fields["scope_account"] = scope.Account
-		}
-		if len(scope.Dimensions) > 0 {
-			fields["scope_dimensions"] = strings.Join(scope.Dimensions, ",")
-		}
-		for dim, value := range scope.Values {
-			if dim == "" || value == "" {
-				continue
-			}
-			fields["scope_"+dim] = value
-		}
-	}
 }
 
 func inferMediaType(filename, contentType string) string {
@@ -462,6 +350,7 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// formatMessagesForLog formats messages for logging
 func formatMessagesForLog(messages []providers.Message) string {
 	if len(messages) == 0 {
 		return "[]"
@@ -497,6 +386,7 @@ func formatMessagesForLog(messages []providers.Message) string {
 	return sb.String()
 }
 
+// formatToolsForLog formats tool definitions for logging
 func formatToolsForLog(toolDefs []providers.ToolDefinition) string {
 	if len(toolDefs) == 0 {
 		return "[]"
@@ -573,31 +463,16 @@ func responseReasoningContent(response *providers.LLMResponse) string {
 	return ""
 }
 
-func tokenUsageFromProviders(usage *providers.UsageInfo) *bus.TokenUsage {
-	if usage == nil {
-		return nil
-	}
-	if usage.PromptTokens <= 0 && usage.CompletionTokens <= 0 && usage.TotalTokens <= 0 && usage.CostUSD <= 0 {
-		return nil
-	}
-	return &bus.TokenUsage{
-		InputTokens:         usage.PromptTokens,
-		OutputTokens:        usage.CompletionTokens,
-		TotalTokens:         usage.TotalTokens,
-		CacheReadTokens:     usage.CacheReadTokens,
-		CacheCreationTokens: usage.CacheCreationTokens,
-		CostUSD:             usage.CostUSD,
-		Requests:            usage.Requests,
-		ContextTokens:       usage.ContextTokens,
-	}
-}
-
+// shallowCloneLLMOptions creates a shallow copy of LLM options map.
+// Note: This is a shallow copy - nested maps/slices are shared.
 func shallowCloneLLMOptions(opts map[string]any) map[string]any {
-	clone := make(map[string]any, len(opts))
-	maps.Copy(clone, opts)
-	return clone
+	if opts == nil {
+		return map[string]any{}
+	}
+	return maps.Clone(opts)
 }
 
+// hasMediaRefs checks if any message has media references.
 func hasMediaRefs(messages []providers.Message) bool {
 	for _, msg := range messages {
 		if len(msg.Media) > 0 {
@@ -614,18 +489,6 @@ func lightModelName(agent *AgentInstance, usedLight bool) string {
 		}
 	}
 	return agent.Model
-}
-
-func modelNameFromIdentityKey(identityKey string) string {
-	identityKey = strings.TrimSpace(identityKey)
-	if identityKey == "" {
-		return ""
-	}
-	parts := strings.SplitN(identityKey, "/", 2)
-	if len(parts) == 2 {
-		return parts[1]
-	}
-	return identityKey
 }
 
 func modelAliasFromCandidateIdentityKey(identityKey string) string {
@@ -707,6 +570,8 @@ func (al *AgentLoop) closeReloadedProvider(ctx context.Context, provider provide
 	provider.Close()
 }
 
+// makePendingTurnID generates a unique turn ID for placeholder turns.
+// Format: "pending-{sessionKey}-{sequence}"
 func makePendingTurnID(sessionKey string, seq uint64) string {
 	return pendingTurnPrefix + sessionKey + "-" + fmt.Sprintf("%d", seq)
 }
@@ -738,13 +603,8 @@ func mapCommandError(result commands.ExecuteResult) string {
 	return fmt.Sprintf("Failed to execute /%s: %v", result.Command, result.Err)
 }
 
-func isNativeSearchProvider(p providers.LLMProvider) bool {
-	if ns, ok := p.(providers.NativeSearchCapable); ok {
-		return ns.SupportsNativeSearch()
-	}
-	return false
-}
-
+// filterClientWebSearch returns a copy of tools with the client-side
+// web_search tool removed. Used when native provider search is preferred.
 func filterClientWebSearch(tools []providers.ToolDefinition) []providers.ToolDefinition {
 	result := make([]providers.ToolDefinition, 0, len(tools))
 	for _, t := range tools {

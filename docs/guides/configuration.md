@@ -117,7 +117,15 @@ The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, 
     "min_task_count": 2,
     "min_success_ratio": 0.7,
     "cold_path_trigger": "after_turn",
-    "cold_path_times": []
+    "cold_path_times": [],
+    "review_every_turns": 10,
+    "review_every_tool_calls": 10,
+    "min_idle_minutes": 15,
+    "interval_hours": 24,
+    "model": "",
+    "max_input_chars": 64000,
+    "max_calls_per_run": 64,
+    "skip_when_busy": true
   }
 }
 ```
@@ -131,6 +139,16 @@ The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, 
 | `min_success_ratio` | `0.7` | Minimum success ratio for a task cluster. Use a value greater than `0` and up to `1`. |
 | `cold_path_trigger` | `after_turn` | Runs draft generation `after_turn`, on a `scheduled` cadence, or disables automatic cold-path runs when set to `manual`. There is no user-facing manual trigger yet. Applies only in `draft` and `apply` modes. |
 | `cold_path_times` | `[]` | Scheduled run times used when `cold_path_trigger` is `scheduled`, written as `HH:MM` strings. |
+| `review_every_turns` | `10` | After-turn cadence: completed turns required before a cold path. `0` disables the turn threshold. |
+| `review_every_tool_calls` | `10` | After-turn cadence: tool executions required before a cold path. `0` disables the tool threshold. |
+| `min_idle_minutes` | `15` | After-turn cadence: minutes the workspace must stay idle before the cold path starts. |
+| `interval_hours` | `24` | Minimum hours between two after-turn cold paths. `0` disables the interval. |
+| `model` | `""` | Optional auxiliary model for evolution clustering, judging, and drafting. Empty uses the agent's default model. |
+| `max_input_chars` | `64000` | Maximum characters sent to the provider per evolution request. `0` disables the bound. |
+| `max_calls_per_run` | `64` | Maximum LLM calls in one cold path. `0` disables the cap. |
+| `skip_when_busy` | `true` | When another cold path is already waiting on the provider, fall back to the heuristic clusterer/judge/draft generator instead of queueing. |
+
+> **Deprecated aliases**: `min_case_count` (replaced by `min_task_count`) and `min_success_rate` (replaced by `min_success_ratio`) are still accepted in `config.json` for backward compatibility but are deprecated. If both the new and the old name are set, the new name takes precedence. Use the new names for all new configuration.
 
 Use `observe` first if you want to inspect learning records without generating skill changes. Use `draft` when you want PicoClaw to prepare reviewable improvements. Use `apply` only when you are comfortable letting accepted drafts update workspace skills.
 
@@ -230,20 +248,54 @@ dammi le ultime news
 
 ### Unified Command Execution Policy
 
-- Generic slash commands are executed through a single path in `pkg/agent/loop.go` via `commands.Executor`.
+- Generic slash commands are executed through a single path in the agent loop via `commands.Executor`.
 - Channel adapters no longer consume generic commands locally; they forward inbound text to the bus/agent path. Telegram still auto-registers supported commands such as `/start`, `/help`, `/show`, `/list`, `/use` at startup.
 - Custom prompt commands from `<workspace>/commands/` and `<PICOCLAW_HOME>/commands/` are expanded into a user prompt and continue through the normal agent turn. See [Custom Prompt Commands](custom-commands.md).
-- Unknown slash command (for example `/foo`) passes through to normal LLM processing.
-- Registered but unsupported command on the current channel (for example `/show` on WhatsApp) returns an explicit user-facing error and stops further processing.
+- Unknown slash commands (for example `/foo`) pass through to normal LLM processing.
+
+#### Enable or Disable All Commands on One Channel
+
+Set `commands_enabled` to `false` on a `channel_list` entry to disable every slash command for that configured channel. The option is binary: all commands are enabled or all commands are disabled. An omitted value defaults to `true`.
+
+```json
+{
+  "channel_list": {
+    "telegram": {
+      "enabled": true,
+      "type": "telegram",
+      "commands_enabled": false,
+      "settings": {
+        "token": "YOUR_TELEGRAM_BOT_TOKEN"
+      }
+    },
+    "discord": {
+      "enabled": true,
+      "type": "discord",
+      "commands_enabled": true,
+      "settings": {
+        "token": "YOUR_DISCORD_BOT_TOKEN"
+      }
+    }
+  }
+}
+```
+
+When disabled, built-in commands, aliases, custom prompt commands, and `/stop` during an active turn are rejected with an explicit notice. The commands are removed from `/help`, the Web UI command palette when applicable, and Telegram/Discord command menus. Normal chat messages continue to work, and other configured channels are unaffected.
+
+This setting applies to the whole `channel_list.<name>` integration, not to an individual group, thread, or Discord text channel. Use the channel `allow_from` list when you need to restrict who can interact with the channel.
 
 ### Session Isolation
 
-Session scope controls how much memory is shared between chats, users, threads, and spaces.
+Session scope controls how much memory is shared between chats, users, threads, conversations, and spaces.
 
 - Use `session.dimensions` for the global default.
 - Use `session_dimensions` on a dispatch rule for one routed exception.
 
 For step-by-step recipes and isolation patterns, see the [Session Guide](session-guide.md).
+
+### Session Write Durability
+
+`session.durable_writes` (default `true`, env `PICOCLAW_SESSION_DURABLE_WRITES`) controls whether session writes are fsynced before they are acknowledged. When `true`, each message append and metadata update is fsynced, so the session file survives a power failure without data loss. When `false`, PicoClaw still uses atomic temp-and-rename writes so session files stay consistent after a crash, but the most recent writes may be lost on power failure. Disabling durability trades some crash safety for lower write latency and reduced flash wear on constrained devices.
 
 ### Context Manager (Seahorse)
 
@@ -273,6 +325,21 @@ manager the pruning configuration is accepted but does nothing.
 For activation and fallback rules, storage schema, compaction algorithms,
 retrieval semantics, pruning, security properties, and implementation gaps, see
 [Seahorse Memory](../architecture/seahorse-memory.md).
+
+### Session Pruning
+
+`session.prune` configures automatic deletion of old chat sessions. Pruning only runs when the Seahorse context manager is active; with the legacy manager the block is accepted but does nothing. Pruning is opt-in (`enabled: false` by default) because it permanently deletes session data. Sessions are deleted oldest-first by last activity; the single most recently active session is never deleted, whatever the thresholds are.
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `enabled` | `false` | Master switch. Nothing is deleted until this is `true`. |
+| `max_age_days` | `0` (disabled) | Delete sessions whose last activity is older than this many days. |
+| `max_sessions` | `0` (disabled) | Keep at most this many of the most recently active sessions. |
+| `max_db_size_mb` | `0` (disabled) | When the Seahorse SQLite database exceeds this size in MiB, prune the oldest sessions until it fits and then vacuum. |
+| `check_interval_minutes` | `0` (effective `60`) | How often the background prune pass runs. Zero uses the default of 60 minutes. |
+| `vacuum` | `true` when omitted | Run `VACUUM` after a prune pass that deleted sessions. The database-size guard always vacuums. |
+
+Environment overrides use the prefix `PICOCLAW_SESSION_PRUNE_`. For the full settings table with environment keys, see [Seahorse Memory](../architecture/seahorse-memory.md).
 
 ### Routing
 
@@ -347,6 +414,15 @@ In the example above, the VIP rule must appear before the broader group rule.
 Because routing is strictly ordered, more specific rules should be placed
 earlier and broader fallback rules later.
 
+The model-routing config also supports two mid-turn escalation guards inside `agents.defaults.routing`:
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `escalation_prompt_tokens` | `32768` | Switch to the primary model for the rest of the turn when a light-model response reports more prompt tokens than this. `0` uses the default. |
+| `escalation_tool_iterations` | `3` | Switch to the primary model for the rest of the turn after this many consecutive light-model responses that requested tools. `0` uses the default. |
+
+Escalation happens at most once per turn.
+
 For more complete routing and model-tier examples, see the [Routing Guide](routing-guide.md).
 
 ### Agent Tool Allowlist
@@ -371,7 +447,7 @@ Notes:
 
 - This is an allowlist, not a preference hint.
 - Tool names are matched against the runtime tool name 1:1.
-- Use runtime tool names such as `web_search`, `web_fetch`, `spawn`, `subagent`, `send_file`.
+- Use runtime tool names such as `web_search`, `web_fetch`, `spawn`, `send_file`.
 - Tool declarations in `AGENT.md` are used by runtime/tooling, but they are not injected into the discovery prompt.
 
 ### Agent Discovery (Automatic)
@@ -552,7 +628,7 @@ Parameters:
 Behavior notes:
 
 * Binary-looking files are rejected with guidance to switch `read_file` to `mode = bytes` or `mode = auto`
-* Extremely long single lines are cut after `tools.read_file.max_line_length` characters with a ` ... [truncated]` marker, and the read continues with the next line; if the byte budget runs out mid-line, the header reports that cut instead
+* Extremely long single lines are cut after `tools.read_file.max_line_length` characters with a ` ... [truncated]` marker, and the read continues with the next line; if the byte budget runs out mid-line, the header gives the raw byte offset needed to continue the line in bytes mode
 
 Use `mode = lines` when:
 
@@ -575,6 +651,17 @@ Use `mode = lines` when:
   }
 }
 ```
+
+### Self Tool
+
+The `self` tool lets the model read PicoClaw's effective configuration with credentials redacted. With `write` enabled it can also switch the current session to a configured model for subsequent turns.
+
+| Config Key | Type | Default | Description |
+|------------|------|---------|-------------|
+| `tools.self.enabled` | bool | `false` | Registers the `self` tool |
+| `tools.self.write` | bool | `false` | Allows `set_model` and `reset_model`; the default is read-only |
+
+Session model changes are in memory only. `/clear`, `/model`, a config reload or a restart restore the configured model. See the [Self tool](../tools/self.md) reference for actions, redaction rules and examples.
 
 ### Exec Security
 
@@ -968,6 +1055,8 @@ Opt-in example:
 | `channel_list.<name>.settings.streaming.min_growth_chars` | int | Pico default after enabling: `1` | Minimum character growth before sending an intermediate update; final content is always flushed |
 | `model_list[].streaming.enabled` | bool | `false` | Allows this model entry to try provider streaming requests |
 
+> **Per-model sampling parameters**: each `model_list` entry also accepts `max_tokens`, `temperature`, and `context_window`, which override the matching `agents.defaults` values for requests routed to that entry. See [Providers & Model Configuration](providers.md) for the full field reference and override semantics.
+
 Legacy Telegram environment variables remain compatible: `PICOCLAW_CHANNELS_TELEGRAM_STREAMING_ENABLED`, `PICOCLAW_CHANNELS_TELEGRAM_STREAMING_THROTTLE_SECONDS`, and `PICOCLAW_CHANNELS_TELEGRAM_STREAMING_MIN_GROWTH_CHARS`. They only apply to Telegram settings and do not enable or modify Pico `settings.streaming`.
 
 Failure behavior is intentionally conservative: if streaming fails before any visible chunk is sent, PicoClaw retries once through the normal `Chat()` path. If a chunk has already been shown to the user, PicoClaw does not send a second non-streaming answer, because that would duplicate visible output.
@@ -1244,7 +1333,25 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 >
 > **`memory`** (`agents.defaults.memory`): bounds the persistent memory injected into the system prompt. `memory_enabled` (default `true`) injects `memory/MEMORY.md` (`USER.md` is injected either way) and registers the `memory` tool (`add` / `replace` / `remove` on `MEMORY.md` or `USER.md`). `memory_char_limit` (`2200`) and `user_char_limit` (`1375`) cap those files; a write past the cap is refused with `success: false`, the characters to free and the current entries, and nothing is truncated or dropped silently. `daily_notes_enabled` (`true`) injects the last `recent_daily_notes_count` (`3`) daily notes (`memory/YYYYMM/YYYYMMDD.md`), each capped at `daily_notes_char_limit` (`1000`). A file that is already over its cap (for example a hand-edited `MEMORY.md`) is never rewritten: the prompt gets the newest sections whole, older ones reduced to their headings, and a footer pointing to the full file. The prompt carries a snapshot frozen when the session starts, so memory written mid-session reaches the file at once but shows up from the next session (or after `/clear`), which keeps the provider prompt cache warm. While memory is enabled, `write_file`, `edit_file` and `append_file` refuse any write to `MEMORY.md` and `USER.md` (reading them is fine), so the limits cannot be bypassed: only the `memory` tool changes them. The `exec` tool is not covered. Limits count characters, not bytes; a non-positive limit means the default.
 >
+> **`max_bootstrap_chars`** / **`max_bootstrap_total_chars`** (`agents.defaults`): cap the workspace bootstrap files injected into the system prompt (`AGENT.md` or legacy `AGENTS.md`, `SOUL.md`, and `IDENTITY.md`). Defaults are `20000` characters per file and `24000` characters for the rendered block as a whole, including headings. A file that exceeds its cap is cut on a UTF-8 boundary, and the prompt gets a short notice with the original size and a `read_file` hint for the full content. Files are read from disk with a 2 MiB hard limit regardless of these settings. `USER.md` is not part of the cached bootstrap block; it is injected through the memory block and is capped by `memory.user_char_limit`.
+>
 > **`max_parallel_turns`**: Controls concurrent processing of messages from different sessions. `5` is the default; `0` or `1` = sequential; `>1` = parallel. Messages from the same session are always serialized. See [Steering docs](../architecture/steering.md) for details.
+>
+> **`steering_mode`** (`agents.defaults`, default `"one-at-a-time"`, env `PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE`): controls how many queued steering messages are injected between tool calls. `"one-at-a-time"` injects one steering message per inter-tool check; `"all"` drains the whole steering queue at once. See [Steering](../architecture/steering.md) for the full injection model.
+>
+> **`auxiliary`** (`agents.defaults.auxiliary`): sends background LLM work to a dedicated `model_list` entry instead of the agent's own model. Each slot is a `model_name`; leave it empty to keep the agent's model. `compaction` is used when old history is summarized (so a cheap model can do it); `vision` handles turns with images and takes precedence over `image_model`, which keeps working on its own. The entry's own settings apply to the work routed to it: `api_base`, `request_timeout`, `extra_body`, `custom_headers`, `rpm`, `thinking_level` and `max_tokens`. A slot naming a model that is not in `model_list`, or the agent's own primary model, is ignored with a warning and the agent's model is used. Example: `"auxiliary": {"compaction": "gpt-4o-mini", "vision": "gemini-flash"}`.
+>
+> **`split_on_marker`** (`agents.defaults`, default `false`, env `PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER`): when enabled, PicoClaw injects a system-prompt directive instructing the model to place `<|[SPLIT]|>` between distinct parts of its response. At runtime the assistant reply is split on that marker and delivered as multiple messages. This can improve readability on platforms that render long messages poorly, but it relies on the model following the instruction.
+>
+> **`summarize_message_threshold`** (`agents.defaults`): **Deprecated and ignored.** This field is accepted in config for compatibility but has no effect. Summarization is driven by `summarize_token_percent` instead.
+>
+> **`llm_retry_on_empty_content`** (`agents.defaults`, default `true`): when the model returns a successful response with no text content and no tool calls, PicoClaw retries the request using the same budget as transient provider errors (see `max_llm_retries`). Responses that include tool calls are never retried on this condition; an empty text body is intentional when the model is requesting tools.
+>
+> **`llm_retry_on_finish_reasons`** (`agents.defaults`, default `["length"]`): list of `finish_reason` values that cause an otherwise-successful response to be retried. The built-in entry `"length"` also covers `"truncated"`, which some provider paths use for the same condition. Set to `[]` to disable finish-reason retries. Both fields share the same retry budget and backoff as transient provider errors.
+>
+> **`max_llm_retries`** (`agents.defaults`, default `2`, env `PICOCLAW_AGENTS_DEFAULTS_MAX_LLM_RETRIES`): number of additional attempts after the first LLM call fails with a transient error (rate limit, 5xx, timeout, network issue) or with a semantic condition covered by `llm_retry_on_empty_content` or `llm_retry_on_finish_reasons`. `0` disables retries.
+>
+> **`llm_retry_backoff_secs`** (`agents.defaults`, default `2`, env `PICOCLAW_AGENTS_DEFAULTS_LLM_RETRY_BACKOFF_SECS`): base wait in seconds between retry attempts. The actual wait before retry _n_ (0-based) is `(n + 1) × llm_retry_backoff_secs`, so with the default of `2` the waits are 2 s, 4 s, …
 
 </details>
 
@@ -1291,7 +1398,7 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 
 ### Tool Loop Detection
 
-Loop detection is an optional guard against consecutive identical tool calls within one turn:
+Loop detection is a guard, on by default, within one turn against consecutive identical tool calls, one tool failing over and over, and runaway web searches or subagent spawns:
 
 ```json
 {
@@ -1301,14 +1408,31 @@ Loop detection is an optional guard against consecutive identical tool calls wit
         "enabled": true,
         "repeat_threshold": 3,
         "critical_threshold": 6,
-        "window_size": 20
+        "window_size": 20,
+        "failure_repeat_threshold": 3,
+        "failure_critical_threshold": 8,
+        "max_web_searches": 50,
+        "max_subagents": 50,
+        "exempt_tools": []
       }
     }
   }
 }
 ```
 
-At `repeat_threshold`, PicoClaw adds a turn-local warning for the model. At `critical_threshold`, it stops the loop with a final response. `window_size` bounds the per-turn hash history and must cover the critical threshold. Calls are compared using the tool name and complete arguments, so legitimate pagination and different paths or IDs remain distinct. `spawn_status` polling is excluded because the same request can return a new task status; it also resets any preceding repeat streak. The feature is disabled by default and complements, rather than replaces, `max_tool_iterations`.
+| Field | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Enable loop detection, including the failure thresholds and the per-turn caps. Set to `false` to turn every check off. |
+| `repeat_threshold` | `3` | Number of consecutive identical tool calls that triggers a turn-local warning message to the model. |
+| `critical_threshold` | `6` | Number of consecutive identical tool calls that stops the loop and returns a final response. Must be greater than `repeat_threshold`; if not, the default is used. |
+| `window_size` | `20` | Size of the per-turn call-hash ring buffer. Must be at least as large as `critical_threshold`. |
+| `failure_repeat_threshold` | `3` | Number of consecutive failed calls of the same tool, with any arguments, that triggers a turn-local warning message to the model. |
+| `failure_critical_threshold` | `8` | Number of consecutive failed calls of the same tool that stops the turn. Must be greater than `failure_repeat_threshold`; if not, the default is used. A successful call, or a failure of another tool, restarts the count. |
+| `max_web_searches` | `50` | Per-turn ceiling on `web_search` calls. The next call is refused with a message telling the model to answer with what it has. `0` disables the cap. |
+| `max_subagents` | `50` | Per-turn ceiling on `spawn` calls (including `tasks[]` batches). `0` disables the cap. |
+| `exempt_tools` | `[]` | Extra tool names that may repeat an identical call (pollers). Added to the built-in `spawn_status` and `*_poll` exemptions. |
+
+Calls are compared using the tool name, the complete arguments and the result, so legitimate pagination, different paths or IDs, and a file re-read after an edit all remain distinct. Output that embeds a timestamp or duration never repeats, so such a call is only caught by the failure thresholds. Pollers are excluded because waiting on a state that has not changed yet is not a loop: `spawn_status`, every tool whose name ends in `_poll`, and the tools listed in `exempt_tools`. An excluded call also resets any preceding repeat streak. The feature is enabled by default and complements, rather than replaces, `max_tool_iterations`.
 
 ### Scheduled Tasks / Reminders
 
@@ -1341,3 +1465,4 @@ Command cron jobs can execute shell commands. By default, remote channels cannot
 | [Steering](../architecture/steering.md) | Inject messages into a running agent loop between tool calls |
 | [SubTurn](../architecture/subturn.md) | Subagent coordination, concurrency control, lifecycle |
 | [Context Management](../architecture/agent-refactor/context.md) | Context boundary detection, proactive budget check, compression |
+| [Tools Configuration](../reference/tools_configuration.md) | Tool-result artifact settings: the effective per-result budget scales with the model's context window; `artifact_max_files` (default `128`) and `artifact_max_age_hours` (default `24`) control retention |

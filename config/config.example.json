@@ -20,8 +20,10 @@
       "max_tool_budget_warning_ratio": 0.75,
       "max_parallel_turns": 5,
       "max_parallel_tool_calls": 4,
+      "max_bootstrap_chars": 20000,
+      "max_bootstrap_total_chars": 24000,
       "subturn": {
-        "max_depth": 3,
+        "max_depth": 1,
         "max_concurrent": 3
       },
       "memory": {
@@ -35,6 +37,10 @@
       "vision_max_image_dimension": 1568,
       "vision_jpeg_quality": 85,
       "summarize_token_percent": 75,
+      "protect_first_n": 1,
+      "protect_last_n": 4,
+      "min_tail_user_messages": 1,
+      "tail_token_budget": null,
       "split_on_marker": false,
       "max_llm_retries": 2,
       "llm_retry_backoff_secs": 2,
@@ -46,10 +52,15 @@
         "separate_messages": false
       },
       "loop_detection": {
-        "enabled": false,
+        "enabled": true,
         "repeat_threshold": 3,
         "critical_threshold": 6,
-        "window_size": 20
+        "window_size": 20,
+        "failure_repeat_threshold": 3,
+        "failure_critical_threshold": 8,
+        "max_web_searches": 50,
+        "max_subagents": 50,
+        "exempt_tools": []
       }
     }
   },
@@ -71,7 +82,15 @@
     "min_task_count": 2,
     "min_success_ratio": 0.7,
     "cold_path_trigger": "after_turn",
-    "cold_path_times": []
+    "cold_path_times": [],
+    "review_every_turns": 10,
+    "review_every_tool_calls": 10,
+    "min_idle_minutes": 15,
+    "interval_hours": 24,
+    "model": "",
+    "max_input_chars": 64000,
+    "max_calls_per_run": 64,
+    "skip_when_busy": true
   },
   "model_list": [
     {
@@ -160,6 +179,7 @@
       "enabled": false,
       "type": "telegram",
       "allow_from": ["YOUR_USER_ID"],
+      "commands_enabled": true,
       "reasoning_channel_id": "",
       "settings": {
         "token": "YOUR_TELEGRAM_BOT_TOKEN",
@@ -175,13 +195,16 @@
       "enabled": false,
       "type": "discord",
       "allow_from": [],
+      "commands_enabled": true,
       "group_trigger": {
         "mention_only": false
       },
       "reasoning_channel_id": "",
       "settings": {
         "token": "YOUR_DISCORD_BOT_TOKEN",
-        "proxy": ""
+        "proxy": "",
+        "allow_dm": true,
+        "channel_ids": []
       }
     },
     "qq": {
@@ -416,6 +439,7 @@
         "max_results": 5
       },
       "provider": "auto",
+      "multi_concurrency": 3,
       "sogou": {
         "enabled": true,
         "max_results": 5
@@ -532,6 +556,10 @@
       "custom_deny_patterns": null,
       "custom_allow_patterns": null
     },
+    "self": {
+      "enabled": false,
+      "write": false
+    },
     "skills": {
       "enabled": true,
       "registries": {
@@ -558,11 +586,7 @@
         "proxy": "http://127.0.0.1:7891",
         "token": ""
       },
-      "max_concurrent_searches": 2,
-      "search_cache": {
-        "max_size": 50,
-        "ttl_seconds": 300
-      }
+      "max_concurrent_searches": 2
     },
     "media_cleanup": {
       "enabled": true,
@@ -572,6 +596,12 @@
     "image_generate": {
       "enabled": false,
       "model_name": ""
+    },
+    "load_video": {
+      "enabled": false,
+      "model_name": "",
+      "timeout_seconds": 180,
+      "temperature": 0.1
     },
     "append_file": {
       "enabled": true

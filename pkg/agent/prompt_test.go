@@ -7,43 +7,6 @@ import (
 	"testing"
 )
 
-func TestPromptRegistry_RejectsRegisteredSourceWrongPlacement(t *testing.T) {
-	registry := NewPromptRegistry()
-	if err := registry.RegisterSource(PromptSourceDescriptor{
-		ID:      "test:source",
-		Owner:   "test",
-		Allowed: []PromptPlacement{{Layer: PromptLayerCapability, Slot: PromptSlotTooling}},
-	}); err != nil {
-		t.Fatalf("RegisterSource() error = %v", err)
-	}
-
-	err := registry.ValidatePart(PromptPart{
-		ID:      "wrong.placement",
-		Layer:   PromptLayerContext,
-		Slot:    PromptSlotRuntime,
-		Source:  PromptSource{ID: "test:source"},
-		Content: "runtime text",
-	})
-	if err == nil {
-		t.Fatal("ValidatePart() error = nil, want placement error")
-	}
-}
-
-func TestPromptRegistry_AllowsUnregisteredSourceInCompatibilityMode(t *testing.T) {
-	registry := NewPromptRegistry()
-
-	err := registry.ValidatePart(PromptPart{
-		ID:      "unregistered.part",
-		Layer:   PromptLayerCapability,
-		Slot:    PromptSlotMCP,
-		Source:  PromptSource{ID: "mcp:dynamic-server"},
-		Content: "dynamic MCP prompt",
-	})
-	if err != nil {
-		t.Fatalf("ValidatePart() error = %v, want nil for unregistered source", err)
-	}
-}
-
 func TestRenderPromptPartsLegacy_UsesLayerAndSlotOrder(t *testing.T) {
 	parts := []PromptPart{
 		{
@@ -358,6 +321,60 @@ func TestContextBuilder_SuppressesAgentDiscoveryContributorWhenToolsUnavailable(
 	}
 }
 
+func TestContextBuilder_CollectsSubagentGuidance(t *testing.T) {
+	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
+	cb := NewContextBuilder(t.TempDir()).WithSubagentGuidance()
+
+	messages := cb.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
+	system := messages[0]
+	if !strings.Contains(system.Content, "## Subagent orchestration") {
+		t.Fatalf("system prompt missing subagent guidance: %q", system.Content)
+	}
+	if !strings.Contains(system.Content, "2+ independent parts") ||
+		!strings.Contains(system.Content, "instead of doing those parts sequentially yourself") ||
+		!strings.Contains(system.Content, "one- or two-step mechanical work") {
+		t.Fatalf("subagent guidance is missing its use/skip rule: %q", system.Content)
+	}
+
+	var found bool
+	for _, part := range system.SystemParts {
+		if part.PromptSource == string(PromptSourceSubagent) {
+			found = true
+			if part.PromptLayer != string(PromptLayerCapability) || part.PromptSlot != string(PromptSlotTooling) {
+				t.Fatalf("subagent guidance metadata = %#v, want capability/tooling", part)
+			}
+			if part.CacheControl == nil || part.CacheControl.Type != "ephemeral" {
+				t.Fatalf("subagent guidance cache control = %#v, want ephemeral", part.CacheControl)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("system parts missing subagent guidance metadata")
+	}
+}
+
+func TestContextBuilder_SuppressesSubagentGuidance(t *testing.T) {
+	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
+	cb := NewContextBuilder(t.TempDir()).WithSubagentGuidance()
+
+	for _, req := range []PromptBuildRequest{
+		{CurrentMessage: "hello", SuppressToolUseRule: true},
+		{CurrentMessage: "hello", SuppressSubagentGuidance: true},
+		{CurrentMessage: "hello", AllowedTools: []string{"echo_text"}},
+	} {
+		messages := cb.BuildMessagesFromPrompt(req)
+		system := messages[0]
+		if strings.Contains(system.Content, "## Subagent orchestration") {
+			t.Fatalf("system prompt includes subagent guidance when spawn is unavailable: %q", system.Content)
+		}
+		for _, part := range system.SystemParts {
+			if part.PromptSource == string(PromptSourceSubagent) {
+				t.Fatalf("system parts include subagent guidance when spawn is unavailable: %#v", part)
+			}
+		}
+	}
+}
+
 func TestContextBuilder_CustomToolAllowListSuppressesUnallowedToolContributors(t *testing.T) {
 	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
 	cb := NewContextBuilder(t.TempDir()).
@@ -407,12 +424,7 @@ func TestContextBuilder_CustomToolAllowListSuppressesUnallowedToolContributors(t
 }
 
 type testPromptContributor struct {
-	desc PromptSourceDescriptor
 	part PromptPart
-}
-
-func (c testPromptContributor) PromptSource() PromptSourceDescriptor {
-	return c.desc
 }
 
 func (c testPromptContributor) ContributePrompt(_ context.Context, _ PromptBuildRequest) ([]PromptPart, error) {
@@ -425,16 +437,11 @@ func TestContextBuilder_CollectsRegisteredPromptContributors(t *testing.T) {
 
 	sourceID := PromptSourceID("test:contributor")
 	err := cb.RegisterPromptContributor(testPromptContributor{
-		desc: PromptSourceDescriptor{
-			ID:      sourceID,
-			Owner:   "test",
-			Allowed: []PromptPlacement{{Layer: PromptLayerCapability, Slot: PromptSlotMCP}},
-		},
 		part: PromptPart{
 			ID:      "capability.mcp.test",
 			Layer:   PromptLayerCapability,
 			Slot:    PromptSlotMCP,
-			Source:  PromptSource{ID: sourceID, Name: "test"},
+			Source:  PromptSource{ID: sourceID},
 			Content: "registered contributor prompt",
 		},
 	})

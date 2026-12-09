@@ -177,7 +177,7 @@ func (c *LLMPatternClusterer) BuildPatterns(
 		},
 		{
 			Role:    "user",
-			Content: buildPatternClusterPrompt(workspace, tasks, existing),
+			Content: buildPatternClusterPrompt(ctx, workspace, tasks, existing),
 		},
 	}, nil, model, map[string]any{"temperature": 0})
 	if err != nil || resp == nil || strings.TrimSpace(resp.Content) == "" {
@@ -249,7 +249,7 @@ func (c *LLMPatternClusterer) BuildPatternsWithEvidence(
 		},
 		{
 			Role:    "user",
-			Content: buildPatternClusterPrompt(workspace, evidenceTasks, existing),
+			Content: buildPatternClusterPrompt(ctx, workspace, evidenceTasks, existing),
 		},
 	}, nil, model, map[string]any{"temperature": 0})
 	if err != nil || resp == nil || strings.TrimSpace(resp.Content) == "" {
@@ -558,7 +558,12 @@ func parseLLMClusterResponse(content string) (llmClusterResponse, bool) {
 	})
 }
 
-func buildPatternClusterPrompt(workspace string, tasks []LearningRecord, existing []LearningRecord) string {
+func buildPatternClusterPrompt(
+	ctx context.Context,
+	workspace string,
+	tasks []LearningRecord,
+	existing []LearningRecord,
+) string {
 	type taskPayload struct {
 		ID                 string `json:"id"`
 		Summary            string `json:"summary"`
@@ -571,10 +576,12 @@ func buildPatternClusterPrompt(workspace string, tasks []LearningRecord, existin
 	}
 	payload := struct {
 		Instruction      string           `json:"instruction"`
+		Focus            string           `json:"focus,omitempty"`
 		ExistingPatterns []patternPayload `json:"existing_patterns,omitempty"`
 		Tasks            []taskPayload    `json:"tasks"`
 	}{
 		Instruction: "Group tasks that have the same reusable task meaning. Use existing pattern labels when they fit. Labels must be lowercase hyphenated and must not include concrete values.",
+		Focus:       FocusFromContext(ctx),
 	}
 	for _, pattern := range existing {
 		if pattern.WorkspaceID != workspace {
@@ -740,4 +747,17 @@ func labelSummary(label string) string {
 		return "Learned task pattern."
 	}
 	return strings.ToUpper(label[:1]) + label[1:] + "."
+}
+
+func collectRecordIDs(cluster []LearningRecord) []string {
+	ids := make([]string, 0, len(cluster))
+	for _, record := range cluster {
+		ids = append(ids, record.ID)
+	}
+	return ids
+}
+
+func stableRuleID(workspaceID, key string) string {
+	sum := sha1.Sum([]byte(workspaceID + "\x00" + key))
+	return "rule-" + hex.EncodeToString(sum[:6])
 }

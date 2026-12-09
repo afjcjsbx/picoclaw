@@ -29,6 +29,11 @@ export interface SessionDetail {
       cache_creation_tokens?: number
       requests?: number
       context_tokens?: number
+      duration_ms?: number
+      elapsed_ms?: number
+      tool_duration_ms?: number
+      tool_calls?: number
+      average_ttft_ms?: number
       cost_usd?: number
     }
     media?: string[]
@@ -48,6 +53,8 @@ export interface SessionDetail {
       extra_content?: {
         tool_feedback_explanation?: string
       }
+      input?: string
+      output?: string
     }[]
   }[]
   summary: string
@@ -55,6 +62,25 @@ export interface SessionDetail {
   updated: string
   forked_from?: string
   fork_index?: number
+  context_usage?: {
+    used_tokens: number
+    total_tokens: number
+    history_tokens?: number
+    compress_at_tokens?: number
+    summarize_at_tokens?: number
+    used_percent?: number
+  }
+}
+
+export interface SessionUsageSummary {
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  cache_read_tokens?: number
+  cache_creation_tokens?: number
+  cost_usd?: number
+  requests?: number
+  turns?: number
 }
 
 export interface SessionSearchResult {
@@ -122,6 +148,23 @@ export async function getSessionHistory(
   )
   if (!res.ok) {
     throw new Error(`Failed to fetch session ${id}: ${res.status}`)
+  }
+  return res.json()
+}
+
+export async function getSessionUsage(
+  id: string,
+  signal?: AbortSignal,
+): Promise<SessionUsageSummary | undefined> {
+  const res = await launcherFetch(
+    `/api/sessions/${encodeURIComponent(id)}/usage`,
+    { signal },
+  )
+  if (res.status === 404) {
+    return undefined
+  }
+  if (!res.ok) {
+    throw new Error(`Failed to fetch session usage ${id}: ${res.status}`)
   }
   return res.json()
 }

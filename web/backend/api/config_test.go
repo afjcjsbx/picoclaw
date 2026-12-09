@@ -290,6 +290,7 @@ func TestHandlePatchConfig_SavesChannelListSettingsPatch(t *testing.T) {
 			"feishu": {
 				"enabled": true,
 				"allow_from": ["ou_patch_user"],
+				"commands_enabled": false,
 				"settings": {
 					"app_id": "cli_patch_app",
 					"app_secret": "patch-secret",
@@ -321,6 +322,9 @@ func TestHandlePatchConfig_SavesChannelListSettingsPatch(t *testing.T) {
 	}
 	if len(bc.AllowFrom) != 1 || bc.AllowFrom[0] != "ou_patch_user" {
 		t.Fatalf("feishu allow_from = %#v, want [\"ou_patch_user\"]", bc.AllowFrom)
+	}
+	if bc.CommandsAreEnabled() {
+		t.Fatal("feishu commands_enabled should be false after PATCH")
 	}
 	decoded, err := bc.GetDecoded()
 	if err != nil {
@@ -363,6 +367,12 @@ func TestHandlePatchConfig_NormalizesStringChannelArrayFields(t *testing.T) {
 				"settings": {
 					"channels": "#ops,\n#dev,\n#ops",
 					"request_caps": "multi-prefix，echo-message\tbatch，multi-prefix"
+				}
+			},
+			"discord": {
+				"type": "discord",
+				"settings": {
+					"channel_ids": "123，456\n123"
 				}
 			}
 		}
@@ -438,6 +448,18 @@ func TestHandlePatchConfig_NormalizesStringChannelArrayFields(t *testing.T) {
 			"irc request_caps = %#v, want [\"multi-prefix\", \"echo-message\", \"batch\"]",
 			ircCfg.RequestCaps,
 		)
+	}
+
+	discordChannel := cfg.Channels[config.ChannelDiscord]
+	decoded, err = discordChannel.GetDecoded()
+	if err != nil {
+		t.Fatalf("GetDecoded() discord error = %v", err)
+	}
+	discordCfg := decoded.(*config.DiscordSettings)
+	if len(discordCfg.ChannelIDs) != 2 ||
+		discordCfg.ChannelIDs[0] != "123" ||
+		discordCfg.ChannelIDs[1] != "456" {
+		t.Fatalf("discord channel_ids = %#v, want [\"123\", \"456\"]", discordCfg.ChannelIDs)
 	}
 }
 
@@ -817,7 +839,7 @@ func TestHandleUpdateConfig_SucceedsWhenPicoTokenInSecurityOnly(t *testing.T) {
 
 	// PUT request with pico enabled but no token in JSON — token is in .security.yml
 	req := httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewBufferString(`{
-		"version": 1,
+		"version": 3,
 		"agents": {
 			"defaults": {
 				"workspace": "~/.picoclaw/workspace",
@@ -885,7 +907,7 @@ func TestHandlePatchConfig_SucceedsWhenPicoTokenInSecurityOnly(t *testing.T) {
 
 func TestHandleUpdateConfig_AppliesGatewayLogLevel(t *testing.T) {
 	assertGatewayLogLevelApplied(t, http.MethodPut, `{
-		"version": 1,
+		"version": 3,
 		"agents": {
 			"defaults": {
 				"workspace": "~/.picoclaw/workspace",
@@ -1271,6 +1293,114 @@ func TestHandleTestCommandPatterns_InvalidJSON(t *testing.T) {
 	}
 }
 
+func TestValidateConfig_A2AListenerSecurity(t *testing.T) {
+	cfg := config.DefaultConfig()
+	bc := cfg.Channels[config.ChannelA2A]
+	if bc == nil {
+		t.Fatal("missing default a2a channel")
+	}
+	bc.Enabled = true
+	decoded, err := bc.GetDecoded()
+	if err != nil {
+		t.Fatalf("GetDecoded() error = %v", err)
+	}
+	settings := decoded.(*config.A2ASettings)
+	settings.Host = "0.0.0.0"
+
+	errs := validateConfig(cfg)
+	if !strings.Contains(strings.Join(errs, "; "), "tokens is required") {
+		t.Fatalf("expected non-loopback token validation error, got %#v", errs)
+	}
+
+	settings.Tokens = config.SimpleSecureStrings("token")
+	settings.Port = 70000
+	errs = validateConfig(cfg)
+	if !strings.Contains(strings.Join(errs, "; "), "port must be between") {
+		t.Fatalf("expected A2A port validation error, got %#v", errs)
+	}
+}
+
+func TestHandlePatchConfig_A2ATokensPreserveReplaceAndClear(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	bc := cfg.Channels[config.ChannelA2A]
+	if bc == nil {
+		t.Fatal("missing default a2a channel")
+	}
+	bc.Enabled = true
+	decoded, err := bc.GetDecoded()
+	if err != nil {
+		t.Fatalf("GetDecoded() error = %v", err)
+	}
+	decoded.(*config.A2ASettings).Tokens = config.SimpleSecureStrings("old-token")
+	if saveErr := config.SaveConfig(configPath, cfg); saveErr != nil {
+		t.Fatalf("SaveConfig() error = %v", saveErr)
+	}
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	patch := func(body string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPatch, "/api/config", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PATCH /api/config status = %d, body=%s", rec.Code, rec.Body.String())
+		}
+	}
+	loadTokens := func() []string {
+		t.Helper()
+		loaded, loadErr := config.LoadConfig(configPath)
+		if loadErr != nil {
+			t.Fatalf("LoadConfig() error = %v", loadErr)
+		}
+		decoded, decodeErr := loaded.Channels[config.ChannelA2A].GetDecoded()
+		if decodeErr != nil {
+			t.Fatalf("GetDecoded() error = %v", decodeErr)
+		}
+		return decoded.(*config.A2ASettings).Tokens.Values()
+	}
+
+	// Omitting tokens preserves the security-file values.
+	patch(`{"channel_list":{"a2a":{"settings":{"port":9911}}}}`)
+	if got := loadTokens(); len(got) != 1 || got[0] != "old-token" {
+		t.Fatalf("tokens after omitted patch = %#v, want [old-token]", got)
+	}
+
+	// A submitted array replaces the complete list.
+	patch(`{"channel_list":{"a2a":{"settings":{"tokens":["new-a","new-b"]}}}}`)
+	if got := loadTokens(); len(got) != 2 || got[0] != "new-a" || got[1] != "new-b" {
+		t.Fatalf("tokens after replace patch = %#v, want [new-a new-b]", got)
+	}
+	configJSON, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("ReadFile(config.json) error = %v", err)
+	}
+	if strings.Contains(string(configJSON), "new-a") || strings.Contains(string(configJSON), "new-b") {
+		t.Fatalf("config.json leaked A2A tokens: %s", configJSON)
+	}
+	securityYAML, err := os.ReadFile(filepath.Join(filepath.Dir(configPath), config.SecurityConfigFile))
+	if err != nil {
+		t.Fatalf("ReadFile(.security.yml) error = %v", err)
+	}
+	if !strings.Contains(string(securityYAML), "new-a") || !strings.Contains(string(securityYAML), "new-b") {
+		t.Fatalf(".security.yml missing A2A tokens: %s", securityYAML)
+	}
+
+	// An explicit empty array clears the list.
+	patch(`{"channel_list":{"a2a":{"settings":{"tokens":[]}}}}`)
+	if got := loadTokens(); len(got) != 0 {
+		t.Fatalf("tokens after clear patch = %#v, want empty", got)
+	}
+}
+
 func TestApplyConfigSecretsFromMap_TelegramToken(t *testing.T) {
 	cfg := config.DefaultConfig()
 	bc := cfg.Channels["telegram"]
@@ -1292,7 +1422,7 @@ func TestApplyConfigSecretsFromMap_TelegramToken(t *testing.T) {
 		},
 	}
 
-	applyConfigSecretsFromMap(cfg, raw)
+	cfg.ApplySecretsFromMap(raw)
 
 	if got := tgCfg.Token.String(); got != "secret-from-api" {
 		t.Fatalf("telegram token = %q, want %q", got, "secret-from-api")
@@ -1300,7 +1430,7 @@ func TestApplyConfigSecretsFromMap_TelegramToken(t *testing.T) {
 }
 
 func TestApplyConfigSecretsFromMap_TeamsWebhook(t *testing.T) {
-	// applyConfigSecretsFromMap recurses into nested maps to find
+	// ApplySecretsFromMap recurses into nested maps to find
 	// SecureString fields at any depth (e.g. webhook_url inside webhooks map).
 	cfg := config.DefaultConfig()
 	bc := &config.Channel{Enabled: true, Type: config.ChannelTeamsWebHook}
@@ -1333,7 +1463,7 @@ func TestApplyConfigSecretsFromMap_TeamsWebhook(t *testing.T) {
 		},
 	}
 
-	applyConfigSecretsFromMap(cfg, raw)
+	cfg.ApplySecretsFromMap(raw)
 
 	// Verify the decoded struct has the updated SecureString value
 	decoded, err := bc.GetDecoded()
@@ -1350,7 +1480,7 @@ func TestApplyConfigSecretsFromMap_TeamsWebhook(t *testing.T) {
 		t.Fatalf("webhook_url = %q, want %q", got, "https://example.com/hook-updated")
 	}
 	// Note: title is a plain string, not a SecureString, so it is NOT updated
-	// by applyConfigSecretsFromMap (only secure fields are handled).
+	// by ApplySecretsFromMap (only secure fields are handled).
 }
 
 func TestApplyConfigSecretsFromMap_MultipleChannels(t *testing.T) {
@@ -1393,7 +1523,7 @@ func TestApplyConfigSecretsFromMap_MultipleChannels(t *testing.T) {
 		},
 	}
 
-	applyConfigSecretsFromMap(cfg, raw)
+	cfg.ApplySecretsFromMap(raw)
 
 	if got := tgCfg.Token.String(); got != "new-telegram-token" {
 		t.Fatalf("telegram token = %q, want %q", got, "new-telegram-token")
@@ -1423,7 +1553,7 @@ func TestApplyConfigSecretsFromMap_SkipsNonStringValues(t *testing.T) {
 		},
 	}
 
-	applyConfigSecretsFromMap(cfg, raw)
+	cfg.ApplySecretsFromMap(raw)
 
 	if got := tgCfg.Token.String(); got != "original-token" {
 		t.Fatalf("telegram token = %q, want %q", got, "original-token")
@@ -1446,7 +1576,7 @@ func TestApplyConfigSecretsFromMap_ChannelNotDecodedYet(t *testing.T) {
 		},
 	}
 
-	applyConfigSecretsFromMap(cfg, raw)
+	cfg.ApplySecretsFromMap(raw)
 
 	decoded, err := bc.GetDecoded()
 	if err != nil {

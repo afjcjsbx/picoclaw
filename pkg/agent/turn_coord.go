@@ -12,7 +12,11 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
-func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipeline) (turnResult, error) {
+func (al *AgentLoop) runTurn(
+	ctx context.Context,
+	ts *turnState,
+	pipeline *Pipeline,
+) (result turnResult, err error) {
 	if ts != nil && ts.agent != nil {
 		modelMu := ts.agent.modelStateMutex()
 		modelMu.RLock()
@@ -38,6 +42,16 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 	if al.takePendingStop(ts.sessionKey) {
 		_ = ts.requestHardAbort()
 	}
+
+	var exec *turnExecution
+	defer func() {
+		// Only child turns need their final conversation retained for a later
+		// continuation; root turns must not pay the extra slice.
+		if exec == nil || ts.parentTurnState == nil {
+			return
+		}
+		result.messages = turnHistoryMessages(exec.messages, result.finalContent)
+	}()
 
 	turnStatus := TurnEndStatusCompleted
 	defer func() {
@@ -115,7 +129,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 	}
 
 	// SetupTurn extracts the one-time initialization phase.
-	exec, err := pipeline.SetupTurn(turnCtx, ts)
+	exec, err = pipeline.SetupTurn(turnCtx, ts)
 	if err != nil {
 		return turnResult{}, err
 	}
@@ -272,7 +286,8 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 			if finalContent == "" {
 				finalContent = emptyResponseFallback(ts)
 			}
-			result, finalizeErr := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
+			var finalizeErr error
+			result, finalizeErr = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 			if finalizeErr != nil {
 				turnStatus = TurnEndStatusError
 			}
@@ -308,7 +323,8 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 				if exec.allResponsesHandled {
 					finalContent = ""
 				}
-				result, finalizeErr := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
+				var finalizeErr error
+				result, finalizeErr = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 				if finalizeErr != nil {
 					turnStatus = TurnEndStatusError
 				}
@@ -367,7 +383,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 		return al.abortTurn(ts)
 	}
 
-	result, err := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
+	result, err = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 	if err != nil {
 		turnStatus = TurnEndStatusError
 	}
@@ -392,6 +408,14 @@ func (al *AgentLoop) abortTurn(ts *turnState) (turnResult, error) {
 	return turnResult{status: TurnEndStatusAborted}, nil
 }
 
+// selectCandidates returns the model candidates and resolved model name to use
+// for a conversation turn. When model routing is configured and the incoming
+// message scores below the complexity threshold, it returns the light model
+// candidates instead of the primary ones.
+//
+// The returned (candidates, model) pair is used for all LLM calls within one
+// turn — tool follow-up iterations use the same tier as the initial call so
+// that a multi-step tool chain doesn't switch models mid-way.
 func (al *AgentLoop) selectCandidates(
 	agent *AgentInstance,
 	userMsg string,
@@ -423,27 +447,28 @@ func (al *AgentLoop) selectCandidates(
 	return agent.LightCandidates, resolvedCandidateModel(agent.LightCandidates, agent.Router.LightModel()), true
 }
 
+// resolveContextManager selects the ContextManager implementation based on config.
 func (al *AgentLoop) resolveContextManager() ContextManager {
 	name := al.cfg.Agents.Defaults.ContextManager
-	if name == "" || name == "legacy" {
+	switch name {
+	case "seahorse":
+		cm, err := newSeahorseContextManager(al)
+		if err != nil {
+			logger.WarnCF("agent", "Failed to create context manager, falling back to legacy", map[string]any{
+				"name":  name,
+				"error": err.Error(),
+			})
+			return &legacyContextManager{al: al}
+		}
+		return cm
+	default:
+		if name != "" && name != "legacy" {
+			logger.WarnCF("agent", "Unknown context manager, falling back to legacy", map[string]any{
+				"name": name,
+			})
+		}
 		return &legacyContextManager{al: al}
 	}
-	factory, ok := lookupContextManager(name)
-	if !ok {
-		logger.WarnCF("agent", "Unknown context manager, falling back to legacy", map[string]any{
-			"name": name,
-		})
-		return &legacyContextManager{al: al}
-	}
-	cm, err := factory(al.cfg.Agents.Defaults.ContextManagerConfig, al)
-	if err != nil {
-		logger.WarnCF("agent", "Failed to create context manager, falling back to legacy", map[string]any{
-			"name":  name,
-			"error": err.Error(),
-		})
-		return &legacyContextManager{al: al}
-	}
-	return cm
 }
 
 // steeringIterationHardCap bounds how far steering/graceful interrupts can
@@ -459,4 +484,20 @@ func steeringIterationHardCap(maxIterations int) int {
 		hardCap = floor
 	}
 	return hardCap
+}
+
+// turnHistoryMessages copies the child conversation and makes sure the final
+// assistant answer is included even when NoHistory skipped session persistence.
+func turnHistoryMessages(messages []providers.Message, finalContent string) []providers.Message {
+	out := append([]providers.Message(nil), messages...)
+	if finalContent == "" {
+		return out
+	}
+	if len(out) > 0 {
+		last := out[len(out)-1]
+		if last.Role == "assistant" && last.Content == finalContent {
+			return out
+		}
+	}
+	return append(out, providers.Message{Role: "assistant", Content: finalContent})
 }

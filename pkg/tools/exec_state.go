@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // maxExecStateEntries bounds how many conversations keep exec state. The state
@@ -39,8 +41,8 @@ func newExecStateStore() *execStateStore {
 
 func execStateKeyFromContext(ctx context.Context) (execStateKey, bool) {
 	key := execStateKey{
-		agentID:    ToolAgentID(ctx),
-		sessionKey: ToolSessionKey(ctx),
+		agentID:    toolshared.ToolAgentID(ctx),
+		sessionKey: toolshared.ToolSessionKey(ctx),
 	}
 	if key.agentID == "" || key.sessionKey == "" {
 		return execStateKey{}, false

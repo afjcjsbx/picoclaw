@@ -16,7 +16,23 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/tools"
 )
+
+// configureExecSessionPersistence enables the durable exec session store for
+// the CLI. Without it, a background command started by an agent (including a
+// subagent) is only tracked in memory and becomes an untracked orphan when the
+// one-shot process exits. The gateway configures the same store at startup.
+func configureExecSessionPersistence() {
+	home := internal.GetPicoclawHome()
+	storePath := tools.ExecSessionStorePath(home)
+	if err := tools.ConfigureExecSessionStore(storePath); err != nil {
+		logger.WarnCF("tools", "Exec session persistence is disabled", map[string]any{
+			"error": err.Error(),
+			"store": storePath,
+		})
+	}
+}
 
 func agentCmd(message, sessionKey, model string, debug bool) error {
 	if sessionKey == "" {
@@ -29,6 +45,7 @@ func agentCmd(message, sessionKey, model string, debug bool) error {
 	}
 
 	logger.ConfigureFromEnv()
+	configureExecSessionPersistence()
 
 	if debug {
 		logger.SetLevel(logger.DEBUG)
@@ -44,10 +61,8 @@ func agentCmd(message, sessionKey, model string, debug bool) error {
 		return fmt.Errorf("error creating provider: %w", err)
 	}
 
-	// Use the resolved model ID from provider creation
-	if modelID != "" {
-		cfg.Agents.Defaults.ModelName = modelID
-	}
+	// Use the resolved model ID from provider creation, unless the name is a model_list alias
+	cfg.Agents.Defaults.ModelName = providers.DefaultModelRef(cfg, modelID)
 
 	msgBus := bus.NewMessageBus()
 	defer msgBus.Close()

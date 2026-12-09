@@ -200,6 +200,7 @@ For `stdio`:
 - `--env` is supported
 - `--env-file` is supported and stored in `env_file`
 - `--inherit-env` is supported and stored as `inherit_env: true`
+- `--allow-tools` / `--exclude-tools` are supported (repeatable) and stored in `allow_tools` / `exclude_tools`; they apply to every transport
 - `--header` is rejected
 - `-- <command> [args...]` is supported and recommended for unambiguous parsing
 

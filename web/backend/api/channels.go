@@ -32,6 +32,7 @@ var channelCatalog = []channelCatalogItem{
 	{Name: "matrix", ConfigKey: "matrix"},
 	{Name: "irc", ConfigKey: "irc"},
 	{Name: "mqtt", ConfigKey: "mqtt"},
+	{Name: "a2a", ConfigKey: "a2a"},
 }
 
 type channelConfigResponse struct {
@@ -91,26 +92,6 @@ func findChannelCatalogItem(name string) (channelCatalogItem, bool) {
 	return channelCatalogItem{}, false
 }
 
-var channelSecretFieldMap = map[string][]string{
-	"weixin":          {"token"},
-	"telegram":        {"token"},
-	"discord":         {"token"},
-	"slack":           {"bot_token", "app_token"},
-	"feishu":          {"app_secret", "encrypt_key", "verification_token"},
-	"dingtalk":        {"client_secret"},
-	"line":            {"channel_secret", "channel_access_token"},
-	"qq":              {"app_secret"},
-	"onebot":          {"access_token"},
-	"wecom":           {"secret"},
-	"pico":            {"token"},
-	"matrix":          {"access_token"},
-	"irc":             {"password", "nickserv_password", "sasl_password"},
-	"whatsapp":        {},
-	"whatsapp_native": {},
-	"maixcam":         {},
-	"mqtt":            {"username", "password"},
-}
-
 func buildChannelConfigResponse(cfg *config.Config, item channelCatalogItem) channelConfigResponse {
 	resp := channelConfigResponse{
 		ConfiguredSecrets: []string{},
@@ -127,8 +108,10 @@ func buildChannelConfigResponse(cfg *config.Config, item channelCatalogItem) cha
 		}
 	}
 
-	// Detect configured secrets by checking the raw Settings JSON
-	secrets := detectConfiguredSecrets(bc.Settings, item.Name)
+	// Detect configured secrets from the typed settings, so the field list
+	// follows the SecureString/SecureStrings declarations instead of a
+	// channel-by-channel map that can drift.
+	secrets := detectConfiguredSecrets(bc.Settings, bc.SecureFieldNames())
 	resp.ConfiguredSecrets = secrets
 
 	// Parse settings into a generic map for JSON response
@@ -139,6 +122,7 @@ func buildChannelConfigResponse(cfg *config.Config, item channelCatalogItem) cha
 			return resp
 		}
 	}
+	mergeA2ADefaultSettings(settings, item)
 
 	// Remove secure fields from response
 	for _, key := range secrets {
@@ -154,11 +138,34 @@ func defaultChannelConfig(configKey string) *config.Channel {
 	return config.DefaultConfig().Channels.Get(configKey)
 }
 
+// mergeA2ADefaultSettings keeps the Web UI useful for existing configs that
+// only set a few A2A fields. The channel itself applies the same defaults at
+// runtime; here they are exposed so the form can display and edit them.
+func mergeA2ADefaultSettings(settings map[string]any, item channelCatalogItem) {
+	if item.Name != config.ChannelA2A {
+		return
+	}
+	bc := defaultChannelConfig(item.ConfigKey)
+	if bc == nil || len(bc.Settings) == 0 {
+		return
+	}
+	var defaults map[string]any
+	if err := json.Unmarshal(bc.Settings, &defaults); err != nil {
+		return
+	}
+	for key, value := range defaults {
+		if _, exists := settings[key]; !exists {
+			settings[key] = value
+		}
+	}
+}
+
 func addChannelCommonConfig(settings map[string]any, bc *config.Channel) {
 	settings["enabled"] = bc.Enabled
 	if len(bc.AllowFrom) > 0 {
 		settings["allow_from"] = []string(bc.AllowFrom)
 	}
+	settings["commands_enabled"] = bc.CommandsAreEnabled()
 	if bc.ReasoningChannelID != "" {
 		settings["reasoning_channel_id"] = bc.ReasoningChannelID
 	}
@@ -209,34 +216,38 @@ func channelStreamingConfig(bc *config.Channel) (config.StreamingConfig, bool) {
 	return streaming, ok
 }
 
-func detectConfiguredSecrets(settings config.RawNode, channelName string) []string {
+func detectConfiguredSecrets(settings config.RawNode, fields []string) []string {
+	found := []string{}
+	if len(settings) == 0 || len(fields) == 0 {
+		return found
+	}
+
 	var m map[string]any
 	if err := json.Unmarshal(settings, &m); err != nil {
-		return nil
+		return found
 	}
 
-	fields, ok := channelSecretFieldMap[channelName]
-	if !ok {
-		return nil
-	}
-
-	var found []string
 	for _, key := range fields {
-		if val, exists := m[key]; exists {
-			switch v := val.(type) {
-			case string:
-				if v != "" {
-					found = append(found, key)
-				}
-			case map[string]any:
-				if s, ok := v["s"].(string); ok && s != "" {
-					found = append(found, key)
-				}
+		if secretValuePresent(m[key]) {
+			found = append(found, key)
+		}
+	}
+	return found
+}
+
+func secretValuePresent(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return v != ""
+	case map[string]any:
+		s, ok := v["s"].(string)
+		return ok && s != ""
+	case []any:
+		for _, item := range v {
+			if secretValuePresent(item) {
+				return true
 			}
 		}
 	}
-	if found == nil {
-		return []string{}
-	}
-	return found
+	return false
 }

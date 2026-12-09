@@ -29,6 +29,7 @@ This is the documentation home for the community-maintained fork of PicoClaw. Se
 | [Design Notes](design/) | Proposals and investigations |
 | [Migration](migration/) | Breaking changes and upgrade notes |
 | [Maintenance status](project/maintenance-status.md) | Upstream vs fork release dates and migration path |
+| [Migrating from OpenClaw, Hermes, or another agent](migration/from-other-agents.md) | Run a reviewed, guided migration with a coding agent |
 | [Migrating from sipeed/picoclaw](migration/from-sipeed-picoclaw.md) | Back up, install, and verify the fork |
 | [Project Translations](https://github.com/afjcjsbx/picoclaw/tree/main/docs/project) | Chinese translations of the repository README and contributing guide |
 
@@ -36,6 +37,7 @@ This is the documentation home for the community-maintained fork of PicoClaw. Se
 
 - [Configuration Guide](guides/configuration.md)
 - [Tools Configuration](reference/tools_configuration.md)
+- [Browser automation](tools/browser-automation.md)
 - [CLI Reference](reference/cli.md)
 - [Gateway HTTP API](reference/gateway-api.md)
 - [Scheduled Tasks and Cron Jobs](reference/cron.md)

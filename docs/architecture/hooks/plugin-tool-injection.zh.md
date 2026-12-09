@@ -521,7 +521,7 @@ func (h *WeatherPluginHook) BeforeTool(
 
         // 设置 HookResult，使用 respond action
         next := call.Clone()
-        next.HookResult = &tools.ToolResult{
+        next.HookResult = &toolshared.ToolResult{
             ForLLM:  getWeatherData(city),
             Silent:  false,
             IsError: false,

@@ -1,6 +1,9 @@
 package bus
 
-import "strings"
+import (
+	"maps"
+	"strings"
+)
 
 // NormalizeInboundMessage ensures the inbound context is normalized and keeps
 // convenience mirrors in sync for runtime consumers.
@@ -36,6 +39,7 @@ func (ctx InboundContext) isZero() bool {
 		ctx.ChatID == "" &&
 		ctx.ChatType == "" &&
 		ctx.TopicID == "" &&
+		ctx.ConversationID == "" &&
 		ctx.SpaceID == "" &&
 		ctx.SpaceType == "" &&
 		ctx.SenderID == "" &&
@@ -53,6 +57,7 @@ func normalizeInboundContext(ctx InboundContext) InboundContext {
 	ctx.ChatID = strings.TrimSpace(ctx.ChatID)
 	ctx.ChatType = normalizeKind(ctx.ChatType)
 	ctx.TopicID = strings.TrimSpace(ctx.TopicID)
+	ctx.ConversationID = strings.TrimSpace(ctx.ConversationID)
 	ctx.SpaceID = strings.TrimSpace(ctx.SpaceID)
 	ctx.SpaceType = normalizeKind(ctx.SpaceType)
 	ctx.SenderID = strings.TrimSpace(ctx.SenderID)
@@ -68,12 +73,7 @@ func cloneStringMap(src map[string]string) map[string]string {
 	if len(src) == 0 {
 		return nil
 	}
-
-	dst := make(map[string]string, len(src))
-	for k, v := range src {
-		dst[k] = v
-	}
-	return dst
+	return maps.Clone(src)
 }
 
 func normalizeKind(kind string) string {

@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sipeed/picoclaw/pkg/constants"
+	"github.com/sipeed/picoclaw/pkg/logger"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // PtyKeyMode represents arrow key encoding mode for PTY sessions.
@@ -33,30 +35,40 @@ var (
 )
 
 type ProcessSession struct {
-	mu           sync.Mutex
-	ID           string
-	PID          int
-	Command      string
-	PTY          bool
-	Background   bool
-	StartTime    int64
-	ExitTime     int64
-	ExitCode     int
-	Status       string
-	ownerAgentID string
-	ownerChannel string
-	ownerChatID  string
-	stdinWriter  io.Writer
-	stdoutPipe   io.Reader
-	outputBuffer *bytes.Buffer
-	outputBase   int64
-	totalOutput  int64
-	ptyMaster    *os.File
+	mu              sync.Mutex
+	ID              string
+	PID             int
+	Command         string
+	PTY             bool
+	Background      bool
+	StartTime       int64
+	ExitTime        int64
+	ExitCode        int
+	Status          string
+	ownerAgentID    string
+	ownerChannel    string
+	ownerChatID     string
+	ownerSessionKey string
+	// movedFromForeground marks a session created by promoting a running
+	// foreground command. /stop kills these sessions for the conversation;
+	// explicit background runs are left alone.
+	movedFromForeground bool
+	stdinWriter         io.Writer
+	stdoutPipe          io.Reader
+	outputBuffer        *bytes.Buffer
+	outputBase          int64
+	totalOutput         int64
+	ptyMaster           *os.File
 
 	// spill receives the full session stream once the in-memory window
-	// overflows. Its path is the artifact returned to the model; the file is
-	// capped at maxOutputSpillBytes like a foreground artifact.
+	// overflows. For a persisted background session it is opened from the
+	// first byte with a stable path and doubles as the durable session log.
 	spill spillFile
+
+	// persistent marks a session whose output is mirrored to the exec session
+	// store. manager is the owning SessionManager, if any.
+	persistent bool
+	manager    *SessionManager
 
 	// ptyKeyMode tracks arrow key encoding mode (CSI vs SS3)
 	ptyKeyMode PtyKeyMode
@@ -70,6 +82,12 @@ type ProcessSession struct {
 	// the agent when it exits. notifyStarted guards the one-shot watcher.
 	onComplete    func()
 	notifyStarted bool
+
+	// waiting counts callers blocked on the exit; resultSeen is set once one
+	// returned the final output. The model already has the result then, so the
+	// completion notice would only repeat it and cost another turn.
+	waiting    int
+	resultSeen bool
 
 	// idleChecks counts consecutive poll/wait calls that saw no new output;
 	// lastCheckLen is the total output length they compared against.
@@ -95,7 +113,15 @@ func (s *ProcessSession) noteCheck() int {
 func (s *ProcessSession) IsDone() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.Status == "done" || s.Status == "exited"
+	return s.Status == "done" || s.Status == "exited" || s.Status == "interrupted"
+}
+
+// IsInterrupted reports whether the session was restored after a gateway
+// restart and its process is no longer attached. The exit status is unknown.
+func (s *ProcessSession) IsInterrupted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Status == "interrupted"
 }
 
 func (s *ProcessSession) GetPtyKeyMode() PtyKeyMode {
@@ -124,18 +150,20 @@ func (s *ProcessSession) GetExitCode() int {
 
 func (s *ProcessSession) killProcess() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if s.Status != "running" {
+		s.mu.Unlock()
 		return ErrSessionDone
 	}
 
 	pid := s.PID
 	if pid <= 0 {
+		s.mu.Unlock()
 		return ErrSessionNotFound
 	}
 
 	if err := killProcessGroup(pid); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 
@@ -150,6 +178,8 @@ func (s *ProcessSession) killProcess() error {
 
 	s.killed = true
 	s.finishLocked(-1)
+	s.mu.Unlock()
+	s.persist()
 	return nil
 }
 
@@ -157,17 +187,28 @@ func (s *ProcessSession) Kill() error {
 	return s.killProcess()
 }
 
+// persist snapshots the session through its manager, if it has one.
+func (s *ProcessSession) persist() {
+	s.mu.Lock()
+	manager := s.manager
+	s.mu.Unlock()
+	if manager != nil {
+		manager.persist(s)
+	}
+}
+
 // finish records a terminal state and closes Done exactly once. A killed
 // session keeps the -1 exit code set by killProcess; a late reader cannot
 // overwrite it with the signal-derived status.
 func (s *ProcessSession) finish(exitCode int) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.finishLocked(exitCode)
+	s.mu.Unlock()
+	s.persist()
 }
 
 func (s *ProcessSession) finishLocked(exitCode int) {
-	if s.Status == "done" || s.Status == "exited" {
+	if s.Status == "done" || s.Status == "exited" || s.Status == "interrupted" {
 		return
 	}
 	s.ExitCode = exitCode
@@ -180,7 +221,7 @@ func (s *ProcessSession) finishLocked(exitCode int) {
 		close(s.done)
 		s.doneClosed = true
 	}
-	// A non-PTY reader calls finish after its last append, so the artifact can
+	// A non-PTY reader calls finish after its last append, so the artifacts can
 	// be closed now. PTY readers can deliver a final tail after Wait returns;
 	// their descriptor is released by the session cleanup instead.
 	if !s.PTY {
@@ -199,7 +240,7 @@ func (s *ProcessSession) Done() <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureDoneLocked()
-	if (s.Status == "done" || s.Status == "exited") && !s.doneClosed {
+	if (s.Status == "done" || s.Status == "exited" || s.Status == "interrupted") && !s.doneClosed {
 		close(s.done)
 		s.doneClosed = true
 	}
@@ -220,8 +261,8 @@ func (s *ProcessSession) SetCompletion(fn func()) {
 }
 
 // StartNotify arms the completion watcher. It returns false when no callback
-// was installed or the watcher was already armed. A killed session does not
-// emit a completion notification.
+// was installed or the watcher was already armed. A killed session, or one
+// whose final output a wait already returned, does not emit a notification.
 func (s *ProcessSession) StartNotify() bool {
 	s.mu.Lock()
 	if s.notifyStarted || s.onComplete == nil {
@@ -235,13 +276,28 @@ func (s *ProcessSession) StartNotify() bool {
 	go func() {
 		<-s.Done()
 		s.mu.Lock()
-		killed := s.killed
+		skip := s.killed || s.waiting > 0 || s.resultSeen
 		s.mu.Unlock()
-		if !killed {
+		if !skip {
 			fn()
 		}
 	}()
 	return true
+}
+
+// beginWait registers a caller blocked on the session's exit.
+func (s *ProcessSession) beginWait() {
+	s.mu.Lock()
+	s.waiting++
+	s.mu.Unlock()
+}
+
+// endWait unregisters it. delivered is true when it returned the final output.
+func (s *ProcessSession) endWait(delivered bool) {
+	s.mu.Lock()
+	s.waiting--
+	s.resultSeen = s.resultSeen || delivered
+	s.mu.Unlock()
 }
 
 // NotifyEnabled reports whether the completion watcher was armed.
@@ -304,7 +360,23 @@ func (s *ProcessSession) appendOutput(p []byte) {
 	}
 	s.totalOutput += int64(len(p))
 	_, _ = s.outputBuffer.Write(p)
+
+	// A persisted background session mirrors every chunk to its stable log.
+	// The same file is the session artifact, so no second spill is created.
+	if s.persistent {
+		if !s.spill.active() && !s.spill.off {
+			s.spill.start(nil)
+		}
+		s.spill.write(p)
+	}
+
 	if s.outputBuffer.Len() <= maxOutputBufferSize {
+		return
+	}
+	if s.persistent {
+		drop := s.outputBuffer.Len() - maxOutputBufferSize
+		s.outputBuffer.Next(drop)
+		s.outputBase += int64(drop)
 		return
 	}
 
@@ -324,7 +396,9 @@ func (s *ProcessSession) appendOutput(p []byte) {
 }
 
 // SpillInfo returns the session artifact path and whether it reached the size
-// cap. Both values are set only after the in-memory window overflows.
+// cap. For a persisted background session the artifact is opened from the
+// first output chunk; otherwise it is created after the in-memory window
+// overflows.
 func (s *ProcessSession) SpillInfo() (path string, capped bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -416,11 +490,11 @@ func (s *ProcessSession) DroppedBytes() int64 {
 	return s.outputBase
 }
 
-func (s *ProcessSession) ToSessionInfo() SessionInfo {
+func (s *ProcessSession) ToSessionInfo() toolshared.SessionInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return SessionInfo{
+	return toolshared.SessionInfo{
 		ID:           s.ID,
 		Command:      s.Command,
 		Status:       s.Status,
@@ -442,13 +516,23 @@ func (s *ProcessSession) isOwnedBy(agentID, channel, chatID string) bool {
 		s.ownerChatID == chatID
 }
 
+// isMovedForSession reports whether a still-running session was created by
+// promoting a foreground command from the given conversation.
+func (s *ProcessSession) isMovedForSession(sessionKey string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.movedFromForeground &&
+		s.ownerSessionKey == strings.TrimSpace(sessionKey) &&
+		s.Status == "running"
+}
+
 // retentionTime returns the session's terminal state and the timestamp the
 // retention window should start from: exit time for completed sessions,
 // start time as a fallback for manually constructed or legacy records.
 func (s *ProcessSession) retentionTime() (done bool, ts int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	done = s.Status == "done" || s.Status == "exited"
+	done = s.Status == "done" || s.Status == "exited" || s.Status == "interrupted"
 	ts = s.ExitTime
 	if ts == 0 {
 		ts = s.StartTime
@@ -459,6 +543,7 @@ func (s *ProcessSession) retentionTime() (done bool, ts int64) {
 type SessionManager struct {
 	mu       sync.RWMutex
 	sessions map[string]*ProcessSession
+	store    *sessionStore
 	stopCh   chan struct{}
 	stopOnce sync.Once
 }
@@ -495,6 +580,41 @@ func (sm *SessionManager) Stop() {
 	})
 }
 
+// KillMovedForSession terminates running sessions that were created by
+// promoting a foreground command from sessionKey. Explicit background runs are
+// not touched. It returns the number of sessions killed.
+func (sm *SessionManager) KillMovedForSession(sessionKey string) int {
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey == "" {
+		return 0
+	}
+
+	// Copy the session list before taking any per-session lock: a session
+	// finishing under its own lock may call back into the manager to persist.
+	sm.mu.RLock()
+	sessions := make([]*ProcessSession, 0, len(sm.sessions))
+	for _, session := range sm.sessions {
+		sessions = append(sessions, session)
+	}
+	sm.mu.RUnlock()
+
+	killed := 0
+	for _, session := range sessions {
+		if !session.isMovedForSession(sessionKey) {
+			continue
+		}
+		if err := session.Kill(); err != nil {
+			if !errors.Is(err, ErrSessionDone) && !errors.Is(err, ErrSessionNotFound) {
+				logger.WarnCF("shell", "Failed to stop moved foreground session",
+					map[string]any{"session_id": session.ID, "error": err.Error()})
+			}
+			continue
+		}
+		killed++
+	}
+	return killed
+}
+
 // cleanupOldSessions removes sessions whose retention window has elapsed.
 // The window starts when the session exits, not when it started, so a long
 // job keeps its final output readable for the full period.
@@ -505,17 +625,101 @@ func (sm *SessionManager) cleanupOldSessions() {
 	cutoff := time.Now().Add(-30 * time.Minute)
 	for id, session := range sm.sessions {
 		done, ts := session.retentionTime()
-		if done && ts < cutoff.Unix() {
-			session.closeSpill()
-			delete(sm.sessions, id)
+		if !done || ts >= cutoff.Unix() {
+			continue
+		}
+		session.closeSpill()
+		delete(sm.sessions, id)
+		if sm.store != nil {
+			sm.store.remove(id)
 		}
 	}
 }
 
 func (sm *SessionManager) Add(session *ProcessSession) {
+	session.mu.Lock()
+	session.manager = sm
+	session.mu.Unlock()
+
 	sm.mu.Lock()
-	defer sm.mu.Unlock()
 	sm.sessions[session.ID] = session
+	sm.mu.Unlock()
+
+	sm.persist(session)
+}
+
+// UseStore attaches a durable session store and loads the records it contains.
+// It is called once during process startup, before commands are accepted. A
+// missing or unreadable record is skipped; a record that was running when the
+// previous process exited is restored as interrupted, never as completed.
+func (sm *SessionManager) UseStore(store *sessionStore) error {
+	if store == nil {
+		return nil
+	}
+	records, err := store.load()
+	if err != nil {
+		return err
+	}
+
+	sm.mu.Lock()
+	sm.store = store
+	restored := make([]*ProcessSession, 0, len(records))
+	for _, rec := range records {
+		if _, exists := sm.sessions[rec.ID]; exists {
+			continue
+		}
+		session := store.loadSession(rec, sm)
+		sm.sessions[session.ID] = session
+		restored = append(restored, session)
+	}
+	sm.mu.Unlock()
+
+	// Persist the reconciled state so a second restart keeps the interrupted
+	// status and exit times instead of recomputing them.
+	for _, session := range restored {
+		sm.persist(session)
+	}
+	return nil
+}
+
+// AttachStore makes a background session durable. The log is opened lazily on
+// the first output chunk, so a command that fails to start leaves no file.
+func (sm *SessionManager) AttachStore(session *ProcessSession) {
+	if session == nil {
+		return
+	}
+	sm.mu.RLock()
+	store := sm.store
+	sm.mu.RUnlock()
+	if store == nil {
+		return
+	}
+
+	session.mu.Lock()
+	session.persistent = true
+	session.spill = spillFile{fixedPath: store.logPath(session.ID), limit: maxOutputSpillBytes}
+	session.mu.Unlock()
+}
+
+// persist writes the current session snapshot when persistence is enabled.
+// A write failure is logged and ignored: disk trouble must not stop a command
+// or its output pump.
+func (sm *SessionManager) persist(session *ProcessSession) {
+	if session == nil {
+		return
+	}
+	sm.mu.RLock()
+	store := sm.store
+	sm.mu.RUnlock()
+	if store == nil {
+		return
+	}
+	if err := store.save(recordFromSession(session)); err != nil {
+		logger.WarnCF("tools", "Failed to persist exec session", map[string]any{
+			"session_id": session.ID,
+			"error":      err.Error(),
+		})
+	}
 }
 
 func (sm *SessionManager) Get(sessionID string) (*ProcessSession, error) {
@@ -552,15 +756,19 @@ func (sm *SessionManager) GetForCaller(
 
 func (sm *SessionManager) Remove(sessionID string) {
 	sm.mu.Lock()
-	defer sm.mu.Unlock()
 	delete(sm.sessions, sessionID)
+	store := sm.store
+	sm.mu.Unlock()
+	if store != nil {
+		store.remove(sessionID)
+	}
 }
 
-func (sm *SessionManager) List() []SessionInfo {
+func (sm *SessionManager) List() []toolshared.SessionInfo {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 
-	result := make([]SessionInfo, 0, len(sm.sessions))
+	result := make([]toolshared.SessionInfo, 0, len(sm.sessions))
 	for _, session := range sm.sessions {
 		result = append(result, session.ToSessionInfo())
 	}
@@ -568,14 +776,48 @@ func (sm *SessionManager) List() []SessionInfo {
 	return result
 }
 
+// ListRunningForSessionKey returns running sessions owned by one session key.
+// It is used to report outstanding shell work in a subagent result.
+func (sm *SessionManager) ListRunningForSessionKey(sessionKey string) []toolshared.SessionInfo {
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sm == nil || sessionKey == "" {
+		return nil
+	}
+
+	sm.mu.RLock()
+	sessions := make([]*ProcessSession, 0, len(sm.sessions))
+	for _, session := range sm.sessions {
+		sessions = append(sessions, session)
+	}
+	sm.mu.RUnlock()
+
+	result := make([]toolshared.SessionInfo, 0, len(sessions))
+	for _, session := range sessions {
+		session.mu.Lock()
+		owned := session.ownerSessionKey == sessionKey
+		running := session.Status == "running"
+		session.mu.Unlock()
+		if owned && running {
+			result = append(result, session.ToSessionInfo())
+		}
+	}
+	return result
+}
+
+// OutstandingExecSessions returns running exec sessions owned by a turn. It is
+// the low-cost source used when a child reports outstanding background work.
+func OutstandingExecSessions(sessionKey string) []toolshared.SessionInfo {
+	return getSessionManager().ListRunningForSessionKey(sessionKey)
+}
+
 // ListForCaller returns the sessions visible to the caller. Internal channels
 // see everything; remote callers only see sessions they own.
-func (sm *SessionManager) ListForCaller(agentID, channel, chatID string) []SessionInfo {
+func (sm *SessionManager) ListForCaller(agentID, channel, chatID string) []toolshared.SessionInfo {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 
 	showAll := constants.IsInternalChannel(strings.TrimSpace(channel))
-	result := make([]SessionInfo, 0, len(sm.sessions))
+	result := make([]toolshared.SessionInfo, 0, len(sm.sessions))
 	for _, session := range sm.sessions {
 		if !showAll && !session.isOwnedBy(agentID, channel, chatID) {
 			continue

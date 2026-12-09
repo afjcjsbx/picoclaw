@@ -119,6 +119,31 @@ func TestChatRetryingTransient(t *testing.T) {
 	})
 }
 
+func TestLLMRetryShouldRetry(t *testing.T) {
+	retry := llmRetry{max: 2}
+	cases := []struct {
+		name       string
+		err        error
+		attempt    int
+		wantReason string
+		wantOK     bool
+	}{
+		{"first transient", httpStatusError(429), 0, "rate_limit", true},
+		{"last allowed attempt", httpStatusError(503), 1, "server_error", true},
+		{"budget exhausted", httpStatusError(503), 2, "", false},
+		{"non-transient", httpStatusError(400), 0, "", false},
+		{"success", nil, 0, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reason, ok := retry.shouldRetry(tc.err, tc.attempt)
+			if ok != tc.wantOK || reason != tc.wantReason {
+				t.Fatalf("shouldRetry() = (%q, %v), want (%q, %v)", reason, ok, tc.wantReason, tc.wantOK)
+			}
+		})
+	}
+}
+
 func TestLLMRetryWait(t *testing.T) {
 	retry := llmRetry{max: 3, backoff: 2 * time.Second}
 	for n, want := range []time.Duration{2 * time.Second, 4 * time.Second, 6 * time.Second} {
@@ -154,6 +179,7 @@ func TestLegacySummarizer_RetriesOverloadedUpstream(t *testing.T) {
 			},
 		},
 	}
+	legacyProtectionOff(&cfg.Agents.Defaults)
 	provider := &overloadProvider{errs: []error{httpStatusError(502)}}
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
 	agent := al.registry.GetDefaultAgent()
@@ -178,7 +204,16 @@ func TestLegacySummarizer_RetriesOverloadedUpstream(t *testing.T) {
 
 func TestSeahorseCompleteFn_RetriesOverloadedUpstream(t *testing.T) {
 	complete := func(p providers.LLMProvider, retry llmRetry) (string, error) {
-		return providerToCompleteFn(p, "m", retry)(context.Background(), "summarize", seahorse.CompleteOptions{})
+		return providerToCompleteFnWithOptions(
+			p,
+			"m",
+			retry,
+			nil,
+		)(
+			context.Background(),
+			"summarize",
+			seahorse.CompleteOptions{},
+		)
 	}
 
 	p := &overloadProvider{errs: []error{httpStatusError(503)}}

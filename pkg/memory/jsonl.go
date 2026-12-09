@@ -38,6 +38,11 @@ const (
 	maxLineSize = 10 * 1024 * 1024 // 10 MB
 )
 
+// MaxSessionJSONLLineSize is the maximum size of a single JSONL record. Web
+// readers that stream session files themselves use it so their limit matches
+// the store instead of keeping a second copy.
+const MaxSessionJSONLLineSize = maxLineSize
+
 // SessionMeta holds per-session metadata stored in a .meta.json file.
 //
 // Scope is stored as raw JSON so pkg/memory can stay decoupled from the
@@ -333,11 +338,11 @@ func (s *JSONLStore) sessionLock(key string) *sync.Mutex {
 }
 
 func (s *JSONLStore) jsonlPath(key string) string {
-	return filepath.Join(s.dir, sanitizeKey(key)+".jsonl")
+	return sessionBasePath(s.dir, key) + ".jsonl"
 }
 
 func (s *JSONLStore) metaPath(key string) string {
-	return filepath.Join(s.dir, sanitizeKey(key)+".meta.json")
+	return sessionBasePath(s.dir, key) + ".meta.json"
 }
 
 // sanitizeKey converts a session key to a safe filename component.
@@ -807,12 +812,19 @@ func (s *JSONLStore) restoreRawJSONL(sessionKey string, data []byte, existed boo
 // cost of json.Unmarshal on logically truncated messages.
 // Malformed trailing lines (e.g. from a crash) are silently skipped.
 func readMessages(path string, skip int) ([]providers.Message, error) {
+	msgs, _, err := readMessagesFile(path, skip)
+	return msgs, err
+}
+
+// readMessagesFile is readMessages plus whether the file exists, so callers
+// can distinguish a cleared session (empty file) from a missing one.
+func readMessagesFile(path string, skip int) ([]providers.Message, bool, error) {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
-		return []providers.Message{}, nil
+		return []providers.Message{}, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("memory: open jsonl: %w", err)
+		return nil, false, fmt.Errorf("memory: open jsonl: %w", err)
 	}
 	defer f.Close()
 
@@ -847,13 +859,13 @@ func readMessages(path string, skip int) ([]providers.Message, error) {
 		msgs = append(msgs, msg)
 	}
 	if scanner.Err() != nil {
-		return nil, fmt.Errorf("memory: scan jsonl: %w", scanner.Err())
+		return nil, true, fmt.Errorf("memory: scan jsonl: %w", scanner.Err())
 	}
 
 	if msgs == nil {
 		msgs = []providers.Message{}
 	}
-	return msgs, nil
+	return msgs, true, nil
 }
 
 // scanRetainedMessageLines returns the total number of non-empty raw JSONL

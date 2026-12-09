@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"maps"
+	"strconv"
 	"strings"
 	"time"
 
@@ -191,9 +193,26 @@ func (h *execUnknownCommandApprovalHook) ask(
 			"This request expires in %s.\n\n%sCommand: %s",
 		token, token, remaining.Round(time.Second), reasonLine, display,
 	)
+	outboundCtx := outboundContextFromInbound(
+		req.Context.Inbound,
+		origin.Channel,
+		origin.ChatID,
+		origin.MessageID,
+	)
+	if outboundCtx.Raw == nil {
+		outboundCtx.Raw = make(map[string]string, 5)
+	}
+	outboundCtx.Raw[metadataKeyMessageKind] = messageKindApproval
+	outboundCtx.Raw[metadataKeyApprovalToken] = token
+	outboundCtx.Raw[metadataKeyApprovalCommand] = display
+	outboundCtx.Raw[metadataKeyApprovalExpires] = strconv.FormatInt(deadline.UnixMilli(), 10)
+	if reason != "" {
+		outboundCtx.Raw[metadataKeyApprovalReason] = reason
+	}
+
 	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err := al.channelManager.SendMessage(sendCtx, bus.OutboundMessage{
-		Context:    origin,
+		Context:    outboundCtx,
 		AgentID:    req.Meta.AgentID,
 		SessionKey: req.Meta.SessionKey,
 		Content:    message,
@@ -376,7 +395,14 @@ func (al *AgentLoop) sendExecApprovalReply(ctx context.Context, origin bus.Inbou
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 
-	msg := bus.OutboundMessage{Context: origin, Content: content}
+	outboundCtx := origin
+	outboundCtx.Raw = maps.Clone(origin.Raw)
+	if outboundCtx.Raw == nil {
+		outboundCtx.Raw = make(map[string]string, 1)
+	}
+	outboundCtx.Raw[metadataKeyMessageKind] = messageKindApprovalNotice
+
+	msg := bus.OutboundMessage{Context: outboundCtx, Content: content}
 	if al.channelManager != nil {
 		if err := al.channelManager.SendMessage(sendCtx, msg); err == nil {
 			return

@@ -15,6 +15,7 @@ export function ToolsPage() {
     activeTab,
     expandedProvider,
     groupedTools,
+    pendingSelfWriteName,
     pendingToolName,
     providerLabelMap,
     searchQuery,
@@ -33,6 +34,7 @@ export function ToolsPage() {
     setStatusFilter,
     saveWebSearchConfig,
     toggleExpandedProvider,
+    toggleSelfWrite,
     toggleTool,
     updateWebSearchDraft,
   } = useToolsPage()
@@ -60,10 +62,12 @@ export function ToolsPage() {
               statusFilter={statusFilter}
               isLoading={isToolsLoading}
               hasError={hasToolsError}
+              pendingSelfWriteName={pendingSelfWriteName}
               pendingToolName={pendingToolName}
               onSearchQueryChange={setSearchQuery}
               onStatusFilterChange={setStatusFilter}
               onOpenWebSearchSettings={() => setActiveTab("web-search")}
+              onToggleSelfWrite={toggleSelfWrite}
               onToggleTool={toggleTool}
             />
           ) : (

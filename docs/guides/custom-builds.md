@@ -11,6 +11,20 @@ These tags affect the executable being built. They do not remove packages from
 the source tree or from `go.mod`, and they do not change other binaries such as
 `cmd/membench`.
 
+## The `goolm` and `stdjson` Tags
+
+These two tags appear in every Makefile example. They are pass-through tags for
+dependencies, not for PicoClaw's own packages:
+
+| Tag | Dependency | Effect |
+| --- | --- | --- |
+| `goolm` | `maunium.net/go/mautrix` (Matrix) | Selects the pure-Go olm cryptography implementation instead of the system `libolm` C library. Required for `CGO_ENABLED=0` builds. Without it, Matrix E2EE falls back to `libolm` which needs CGO. |
+| `stdjson` | `github.com/bytedance/sonic` | Disables sonic's SIMD-accelerated JSON parser and falls back to stdlib `encoding/json`. Required on architectures where sonic's native implementation is unavailable (mipsle, s390x, loong64, riscv64). |
+
+Omit `goolm` only if you are building with CGO enabled and have `libolm` installed
+on the target system. Omit `stdjson` only on amd64 or arm64 targets where sonic
+runs. For any other target or a fully static build, keep both.
+
 ## Default Build
 
 The regular Makefile targets use `GO_BUILD_TAGS=goolm,stdjson`. Without
@@ -43,6 +57,7 @@ Available channel tags:
 
 | Tag | Channel |
 | --- | --- |
+| `channel_a2a` | A2A (Agent-to-Agent) |
 | `channel_deltachat` | Delta Chat |
 | `channel_dingtalk` | DingTalk |
 | `channel_discord` | Discord |
@@ -154,19 +169,28 @@ declares SQLite because the default build and other repository targets need it.
 
 ## Measured Binary Sizes
 
-These reference measurements use Go 1.27.3 on macOS ARM64, with
-`CGO_ENABLED=0` and linker flags `-s -w` to strip symbols and DWARF debug data.
-All builds used the same target and linker settings:
+These reference measurements use Go 1.27.4 on macOS ARM64, with
+`CGO_ENABLED=0`, `-trimpath`, and linker flags `-s -w` to strip symbols and
+DWARF debug data. All builds used the same target and linker settings:
 
 | Profile | Build tags | Size |
 | --- | --- | ---: |
-| Full default channels and Seahorse | `goolm,stdjson` | 50,442,210 bytes (48.11 MiB) |
-| Telegram only, with Seahorse | `goolm,stdjson,custom_channels,channel_telegram` | 41,954,818 bytes (40.01 MiB) |
-| Telegram only, without Seahorse | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse` | 37,757,298 bytes (36.01 MiB) |
+| Full default channels and Seahorse | `goolm,stdjson` | 33,553,042 bytes (32.00 MiB) |
+| Telegram only, with Seahorse | `goolm,stdjson,custom_channels,channel_telegram` | 24,720,194 bytes (23.58 MiB) |
+| Telegram only, without Seahorse | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse` | 20,498,594 bytes (19.55 MiB) |
 
-In this measurement, selecting Telegram alone reduced the binary by 8.09 MiB
-(16.8%). Omitting Seahorse from that profile saved a further 4.00 MiB (10.0%).
-The final profile was 12.10 MiB (25.1%) smaller than the full default build.
+In this measurement, selecting Telegram alone reduced the binary by 8.42 MiB
+(26.3%). Omitting Seahorse from that profile saved a further 4.03 MiB (17.1%).
+The final profile was 12.45 MiB (38.9%) smaller than the full default build.
+
+The full profile is about 2.0 MiB smaller than the same revision built with
+`github.com/github/copilot-sdk/go`, because the GitHub Copilot provider now
+uses a built-in JSON-RPC client.
+
+`-trimpath` keeps local filesystem paths out of the binary and is a prerequisite
+for reproducible builds. On the full profile it saves about 0.20 MiB compared
+with the same build without it. The release builds in `.goreleaser.yaml` pass
+the same flag.
 
 Sizes vary with Go version, operating system, architecture, linker settings,
 and selected features. Use these figures as a reproducible reference, not as a
@@ -176,14 +200,14 @@ The profiles can be reproduced with these commands:
 
 ```bash
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
-  -tags 'goolm,stdjson' -ldflags '-s -w' \
+  -trimpath -tags 'goolm,stdjson' -ldflags '-s -w' \
   -o /tmp/picoclaw-full ./cmd/picoclaw
 
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
-  -tags 'goolm,stdjson,custom_channels,channel_telegram' -ldflags '-s -w' \
+  -trimpath -tags 'goolm,stdjson,custom_channels,channel_telegram' -ldflags '-s -w' \
   -o /tmp/picoclaw-telegram ./cmd/picoclaw
 
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
-  -tags 'goolm,stdjson,custom_channels,channel_telegram,no_seahorse' -ldflags '-s -w' \
+  -trimpath -tags 'goolm,stdjson,custom_channels,channel_telegram,no_seahorse' -ldflags '-s -w' \
   -o /tmp/picoclaw-telegram-no-seahorse ./cmd/picoclaw
 ```

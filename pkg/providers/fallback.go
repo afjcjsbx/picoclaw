@@ -79,92 +79,93 @@ func (fc *FallbackChain) Acquire(ctx context.Context, key string) error {
 	return fc.rl.Wait(ctx, key)
 }
 
-// ResolveCandidates parses model config into a deduplicated candidate list.
-func ResolveCandidates(cfg ModelConfig, defaultProvider string) []FallbackCandidate {
-	return ResolveCandidatesWithLookup(cfg, defaultProvider, nil)
+// tryRL enforces the per-candidate local rate limit.
+// Returns (skip=true, nil) when the caller should skip to the next candidate,
+// or (skip=true, err) when ctx was canceled and the chain must abort.
+// Returns (false, nil) when a token was acquired and execution can proceed.
+func (fc *FallbackChain) tryRL(ctx context.Context, key string, isLast bool) (skip bool, waitErr error) {
+	if fc.rl == nil {
+		return false, nil
+	}
+	if fc.rl.TryAcquire(key) {
+		return false, nil
+	}
+	if !isLast {
+		return true, nil
+	}
+	return true, fc.rl.Wait(ctx, key)
 }
 
-func ResolveCandidatesWithLookup(
-	cfg ModelConfig,
-	defaultProvider string,
-	lookup func(raw string) (resolved string, ok bool),
-) []FallbackCandidate {
-	seen := make(map[string]bool)
-	var candidates []FallbackCandidate
+// callPolicy describes how one class of fallback calls treats failures. The
+// candidate loop, rate limiting and attempt bookkeeping are shared; text and
+// image calls differ only in error classification and cooldown involvement.
+type callPolicy struct {
+	kind              string
+	useCooldown       bool
+	abortUnclassified bool
+	classify          func(error, FallbackCandidate) *FailoverError
+}
 
-	addCandidate := func(raw string) {
-		candidateRaw := strings.TrimSpace(raw)
-		if lookup != nil {
-			if resolved, ok := lookup(candidateRaw); ok {
-				candidateRaw = resolved
+var textCallPolicy = callPolicy{
+	kind:              "fallback",
+	useCooldown:       true,
+	abortUnclassified: true,
+	classify: func(err error, candidate FallbackCandidate) *FailoverError {
+		return ClassifyError(err, candidate.Provider, candidate.Model)
+	},
+}
+
+var imageCallPolicy = callPolicy{
+	kind:        "image fallback",
+	useCooldown: false,
+	classify: func(err error, candidate FallbackCandidate) *FailoverError {
+		msg := strings.ToLower(err.Error())
+		if IsImageDimensionError(msg) || IsImageSizeError(msg) {
+			return &FailoverError{
+				Reason:   FailoverFormat,
+				Provider: candidate.Provider,
+				Model:    candidate.Model,
+				Wrapped:  err,
 			}
 		}
-
-		ref := ParseModelRef(candidateRaw, defaultProvider)
-		if ref == nil {
-			return
-		}
-		key := ModelKey(ref.Provider, ref.Model)
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		candidates = append(candidates, FallbackCandidate{
-			Provider:    ref.Provider,
-			Model:       ref.Model,
-			DisplayName: candidateRaw,
-		})
-	}
-
-	// Primary first.
-	addCandidate(cfg.Primary)
-
-	// Then fallbacks.
-	for _, fb := range cfg.Fallbacks {
-		addCandidate(fb)
-	}
-
-	return candidates
+		return nil
+	},
 }
 
-// Execute runs the fallback chain for text/chat requests.
-// It tries each candidate in order, respecting cooldowns and error classification.
-//
-// Behavior:
-//   - Candidates in cooldown are skipped (logged as skipped attempt).
-//   - context.Canceled aborts immediately (user abort, no fallback).
-//   - Non-retriable errors (format) abort immediately.
-//   - Retriable errors trigger fallback to next candidate.
-//   - Success marks provider as good (resets cooldown).
-//   - If all fail, returns aggregate error with all attempts.
-func (fc *FallbackChain) Execute(
-	ctx context.Context,
-	candidates []FallbackCandidate,
-	run func(ctx context.Context, provider, model string) (*LLMResponse, error),
-) (*FallbackResult, error) {
-	return fc.ExecuteCandidate(
-		ctx,
-		candidates,
-		func(ctx context.Context, candidate FallbackCandidate) (*LLMResponse, error) {
-			return run(ctx, candidate.Provider, candidate.Model)
-		},
-	)
-}
-
-// ExecuteCandidate runs the fallback chain and passes the complete candidate
-// to the caller so model-list identity metadata remains available.
+// ExecuteCandidate runs the text fallback chain. The complete candidate is
+// passed to the caller so model-list identity metadata remains available.
 func (fc *FallbackChain) ExecuteCandidate(
 	ctx context.Context,
 	candidates []FallbackCandidate,
 	run func(ctx context.Context, candidate FallbackCandidate) (*LLMResponse, error),
 ) (*FallbackResult, error) {
+	return fc.runCandidates(ctx, candidates, run, textCallPolicy)
+}
+
+// ExecuteImageCandidate runs the image fallback chain, preserving model-list
+// identity metadata for each attempt.
+func (fc *FallbackChain) ExecuteImageCandidate(
+	ctx context.Context,
+	candidates []FallbackCandidate,
+	run func(ctx context.Context, candidate FallbackCandidate) (*LLMResponse, error),
+) (*FallbackResult, error) {
+	return fc.runCandidates(ctx, candidates, run, imageCallPolicy)
+}
+
+func (fc *FallbackChain) runCandidates(
+	ctx context.Context,
+	candidates []FallbackCandidate,
+	run func(ctx context.Context, candidate FallbackCandidate) (*LLMResponse, error),
+	policy callPolicy,
+) (*FallbackResult, error) {
 	if len(candidates) == 0 {
-		return nil, fmt.Errorf("fallback: no candidates configured")
+		return nil, fmt.Errorf("%s: no candidates configured", policy.kind)
 	}
 
 	result := &FallbackResult{
 		Attempts: make([]FallbackAttempt, 0, len(candidates)),
 	}
+	last := len(candidates) - 1
 
 	for i, candidate := range candidates {
 		// Check context before each attempt.
@@ -174,18 +175,25 @@ func (fc *FallbackChain) ExecuteCandidate(
 
 		// Check cooldown per stable candidate identity, not just provider/model.
 		// This allows aliases and multi-key configs to fail over independently.
-		cooldownKey := candidate.StableKey()
-		if !fc.cooldown.IsAvailable(cooldownKey) {
-			remaining := fc.cooldown.CooldownRemaining(cooldownKey)
+		// Image calls skip the tracker entirely: they must not bench a model
+		// because of a request-specific image failure.
+		key := candidate.StableKey()
+		if policy.useCooldown && !fc.cooldown.IsAvailable(key) {
+			remaining := fc.cooldown.CooldownRemaining(key)
+			skipReason := fc.cooldown.CooldownReason(key)
+			if skipReason == "" {
+				skipReason = FailoverRateLimit
+			}
 			result.Attempts = append(result.Attempts, FallbackAttempt{
 				Provider: candidate.Provider,
 				Model:    candidate.Model,
 				Skipped:  true,
-				Reason:   FailoverRateLimit,
+				Reason:   skipReason,
 				Error: fmt.Errorf(
-					"%s in cooldown (%s remaining)",
-					cooldownKey,
+					"%s in cooldown (%s remaining): %s",
+					key,
 					remaining.Round(time.Second),
+					skipReason,
 				),
 			})
 			continue
@@ -193,43 +201,36 @@ func (fc *FallbackChain) ExecuteCandidate(
 
 		// Enforce per-candidate rate limit before calling the provider.
 		// If this candidate is locally saturated, try other candidates first.
-		if fc.rl != nil {
-			if !fc.rl.TryAcquire(cooldownKey) {
-				if i < len(candidates)-1 {
-					result.Attempts = append(result.Attempts, FallbackAttempt{
-						Provider: candidate.Provider,
-						Model:    candidate.Model,
-						Skipped:  true,
-						Reason:   FailoverRateLimit,
-						Error:    fmt.Errorf("%s waiting for local rate limit token", cooldownKey),
-					})
-					continue
-				}
-				if waitErr := fc.rl.Wait(ctx, cooldownKey); waitErr != nil {
-					result.Attempts = append(result.Attempts, FallbackAttempt{
-						Provider: candidate.Provider,
-						Model:    candidate.Model,
-						Skipped:  true,
-						Reason:   FailoverRateLimit,
-						Error:    waitErr,
-					})
-					return nil, waitErr
-				}
+		if skip, waitErr := fc.tryRL(ctx, key, i == last); skip {
+			errVal := waitErr
+			if errVal == nil {
+				errVal = fmt.Errorf("%s waiting for local rate limit token", key)
 			}
+			result.Attempts = append(result.Attempts, FallbackAttempt{
+				Provider: candidate.Provider,
+				Model:    candidate.Model,
+				Skipped:  true,
+				Reason:   FailoverRateLimit,
+				Error:    errVal,
+			})
+			if waitErr != nil {
+				return nil, waitErr
+			}
+			continue
 		}
 
-		// Execute the run function.
 		start := time.Now()
 		resp, err := run(ctx, candidate)
 		elapsed := time.Since(start)
 
 		if err == nil {
-			// Success.
-			fc.cooldown.MarkSuccess(cooldownKey)
+			if policy.useCooldown {
+				fc.cooldown.MarkSuccess(key)
+			}
 			result.Response = resp
 			result.Provider = candidate.Provider
 			result.Model = candidate.Model
-			result.IdentityKey = candidate.StableKey()
+			result.IdentityKey = key
 			return result, nil
 		}
 
@@ -244,44 +245,25 @@ func (fc *FallbackChain) ExecuteCandidate(
 			return nil, context.Canceled
 		}
 
-		// Classify the error.
-		failErr := ClassifyError(err, candidate.Provider, candidate.Model)
-
+		failErr := policy.classify(err, candidate)
 		if failErr == nil {
-			// Unclassifiable error: do not fallback, return immediately.
 			result.Attempts = append(result.Attempts, FallbackAttempt{
 				Provider: candidate.Provider,
 				Model:    candidate.Model,
 				Error:    err,
 				Duration: elapsed,
 			})
-			return nil, fmt.Errorf("fallback: unclassified error from %s/%s: %w",
-				candidate.Provider, candidate.Model, err)
-		}
-
-		// Non-retriable error: abort immediately.
-		if !failErr.IsRetriable() {
-			result.Attempts = append(result.Attempts, FallbackAttempt{
-				Provider: candidate.Provider,
-				Model:    candidate.Model,
-				Error:    failErr,
-				Reason:   failErr.Reason,
-				Duration: elapsed,
-			})
-			return nil, failErr
-		}
-
-		// Retriable error: mark failure and continue to next candidate.
-		// An unusable response means the provider answered but produced nothing
-		// we can use, so it is not put into cooldown: the next request should
-		// try it again instead of silently skipping it for a while.
-		if failErr.Reason != FailoverUnusable {
-			if failErr.Reason == FailoverBilling && failErr.BillingUnverified {
-				fc.cooldown.MarkFailureWithoutBillingCooldown(cooldownKey, failErr.Reason)
-			} else {
-				fc.cooldown.MarkFailure(cooldownKey, failErr.Reason)
+			if policy.abortUnclassified {
+				// Unclassifiable text error: do not fallback, return immediately.
+				return nil, fmt.Errorf("%s: unclassified error from %s/%s: %w",
+					policy.kind, candidate.Provider, candidate.Model, err)
 			}
+			if i == last {
+				return nil, &FallbackExhaustedError{Attempts: result.Attempts}
+			}
+			continue
 		}
+
 		result.Attempts = append(result.Attempts, FallbackAttempt{
 			Provider: candidate.Provider,
 			Model:    candidate.Model,
@@ -290,134 +272,29 @@ func (fc *FallbackChain) ExecuteCandidate(
 			Duration: elapsed,
 		})
 
-		// If this was the last candidate, return aggregate error.
-		if i == len(candidates)-1 {
+		// Non-retriable error: abort immediately.
+		if !failErr.IsRetriable() {
+			return nil, failErr
+		}
+
+		// Retriable error: mark failure and continue to next candidate.
+		// An unusable response means the provider answered but produced nothing
+		// we can use, so it is not put into cooldown: the next request should
+		// try it again instead of silently skipping it for a while.
+		if policy.useCooldown && failErr.Reason != FailoverUnusable {
+			if failErr.Reason == FailoverBilling && failErr.BillingUnverified {
+				fc.cooldown.MarkFailureWithoutBillingCooldown(key, failErr.Reason)
+			} else {
+				fc.cooldown.MarkFailure(key, failErr.Reason)
+			}
+		}
+
+		if i == last {
 			return nil, &FallbackExhaustedError{Attempts: result.Attempts}
 		}
 	}
 
 	// All candidates were skipped (all in cooldown).
-	return nil, &FallbackExhaustedError{Attempts: result.Attempts}
-}
-
-// ExecuteImage runs the fallback chain for image/vision requests.
-// Simpler than Execute: no cooldown checks (image endpoints have different rate limits).
-// Image dimension/size errors abort immediately (non-retriable).
-func (fc *FallbackChain) ExecuteImage(
-	ctx context.Context,
-	candidates []FallbackCandidate,
-	run func(ctx context.Context, provider, model string) (*LLMResponse, error),
-) (*FallbackResult, error) {
-	return fc.ExecuteImageCandidate(
-		ctx,
-		candidates,
-		func(ctx context.Context, candidate FallbackCandidate) (*LLMResponse, error) {
-			return run(ctx, candidate.Provider, candidate.Model)
-		},
-	)
-}
-
-// ExecuteImageCandidate preserves model-list identity metadata for each image
-// fallback attempt.
-func (fc *FallbackChain) ExecuteImageCandidate(
-	ctx context.Context,
-	candidates []FallbackCandidate,
-	run func(ctx context.Context, candidate FallbackCandidate) (*LLMResponse, error),
-) (*FallbackResult, error) {
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("image fallback: no candidates configured")
-	}
-
-	result := &FallbackResult{
-		Attempts: make([]FallbackAttempt, 0, len(candidates)),
-	}
-
-	for i, candidate := range candidates {
-		if ctx.Err() == context.Canceled {
-			return nil, context.Canceled
-		}
-
-		// Enforce per-candidate rate limit before calling the provider.
-		// If this candidate is locally saturated, try other candidates first.
-		imageKey := candidate.StableKey()
-		if fc.rl != nil {
-			if !fc.rl.TryAcquire(imageKey) {
-				if i < len(candidates)-1 {
-					result.Attempts = append(result.Attempts, FallbackAttempt{
-						Provider: candidate.Provider,
-						Model:    candidate.Model,
-						Skipped:  true,
-						Reason:   FailoverRateLimit,
-						Error:    fmt.Errorf("%s waiting for local rate limit token", imageKey),
-					})
-					continue
-				}
-				if waitErr := fc.rl.Wait(ctx, imageKey); waitErr != nil {
-					result.Attempts = append(result.Attempts, FallbackAttempt{
-						Provider: candidate.Provider,
-						Model:    candidate.Model,
-						Skipped:  true,
-						Reason:   FailoverRateLimit,
-						Error:    waitErr,
-					})
-					return nil, waitErr
-				}
-			}
-		}
-
-		start := time.Now()
-		resp, err := run(ctx, candidate)
-		elapsed := time.Since(start)
-
-		if err == nil {
-			result.Response = resp
-			result.Provider = candidate.Provider
-			result.Model = candidate.Model
-			result.IdentityKey = candidate.StableKey()
-			return result, nil
-		}
-
-		if ctx.Err() == context.Canceled {
-			result.Attempts = append(result.Attempts, FallbackAttempt{
-				Provider: candidate.Provider,
-				Model:    candidate.Model,
-				Error:    err,
-				Duration: elapsed,
-			})
-			return nil, context.Canceled
-		}
-
-		// Image dimension/size errors are non-retriable.
-		errMsg := strings.ToLower(err.Error())
-		if IsImageDimensionError(errMsg) || IsImageSizeError(errMsg) {
-			result.Attempts = append(result.Attempts, FallbackAttempt{
-				Provider: candidate.Provider,
-				Model:    candidate.Model,
-				Error:    err,
-				Reason:   FailoverFormat,
-				Duration: elapsed,
-			})
-			return nil, &FailoverError{
-				Reason:   FailoverFormat,
-				Provider: candidate.Provider,
-				Model:    candidate.Model,
-				Wrapped:  err,
-			}
-		}
-
-		// Any other error: record and try next.
-		result.Attempts = append(result.Attempts, FallbackAttempt{
-			Provider: candidate.Provider,
-			Model:    candidate.Model,
-			Error:    err,
-			Duration: elapsed,
-		})
-
-		if i == len(candidates)-1 {
-			return nil, &FallbackExhaustedError{Attempts: result.Attempts}
-		}
-	}
-
 	return nil, &FallbackExhaustedError{Attempts: result.Attempts}
 }
 

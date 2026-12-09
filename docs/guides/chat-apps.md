@@ -29,7 +29,7 @@ Talk to your picoclaw through Telegram, Discord, WhatsApp, Matrix, QQ, DingTalk,
 | **OneBot**           | ⭐⭐ Medium        | NapCat/Go-CQHTTP compatible, community ecosystem      | [Docs](../channels/onebot/)                                                                            |
 | **MQTT**             | ⭐ Easy            | Any MQTT client via broker pub/sub                    | [Docs](../channels/mqtt/)                                                                              |
 | **MaixCam**          | ⭐ Easy            | Hardware integration channel for Sipeed AI cameras    | [Docs](../channels/maixcam/)                                                                           |
-| **Pico**             | ⭐ Easy            | Native PicoClaw protocol channel                      |                                                                                                                  |
+| **Pico**             | ⭐ Easy            | Native PicoClaw protocol channel                      | [Docs](../channels/pico/)                                                                                        |
 
 ## Outbound-only channels
 
@@ -151,6 +151,12 @@ You can also inspect skills and MCP servers directly from Telegram:
 - `/use <skill>` and then send the actual request in the next message
 - `/use clear`
 
+When you send a command that needs a sub-command (for example `/list`), the usage reply includes inline-keyboard buttons for the sub-commands that can run without arguments. Tapping one runs the equivalent slash command, so you do not have to type it again.
+
+Sending `/use` without arguments replies with a paginated skill picker. Tapping a skill runs `/use <skill>` and arms that skill for your next message.
+
+Sending `/switch model` (or `/list models`) replies with a paginated model picker. Tapping a model runs `/switch model <index>` and switches to it immediately.
+
 **4. Advanced Formatting**
 You can set use_markdown_v2: true to enable enhanced formatting options. This allows the bot to utilize the full range of Telegram MarkdownV2 features, including nested styles, spoilers, and custom fixed-width blocks.
 
@@ -237,8 +243,10 @@ picoclaw gateway
 
 PicoClaw can connect to WhatsApp in two ways:
 
-- **Native (recommended):** In-process using [whatsmeow](https://github.com/tulir/whatsmeow). No separate bridge. Set `"use_native": true` and leave `bridge_url` empty. On first run, scan the QR code with WhatsApp (Linked Devices). Session is stored under your workspace (e.g. `workspace/whatsapp/`). The native channel is **optional** to keep the default binary small; build with `-tags whatsapp_native` (e.g. `make build-whatsapp-native` or `go build -tags whatsapp_native ./cmd/...`).
-- **Bridge:** Connect to an external WebSocket bridge. Set `bridge_url` (e.g. `ws://localhost:3001`) and keep `use_native` false.
+- **Native (recommended):** In-process using [whatsmeow](https://github.com/tulir/whatsmeow). No separate bridge. Set `"type": "whatsapp_native"` and `"settings": {"use_native": true}`, and leave `bridge_url` empty. On first run, scan the QR code with WhatsApp (Linked Devices). Session is stored under your workspace (e.g. `workspace/whatsapp/`). The native channel is **optional** to keep the default binary small; build with `-tags whatsapp_native` (e.g. `make build-whatsapp-native` or `go build -tags whatsapp_native ./cmd/...`).
+- **Bridge:** Connect to an external WebSocket bridge. Keep `"type": "whatsapp"`, set `settings.bridge_url` (e.g. `ws://localhost:3001`), and keep `settings.use_native` false.
+
+The `channel_list` key remains `whatsapp` in both modes. The `type` field selects the implementation; setting `use_native` alone does not switch an existing `type: "whatsapp"` entry to native mode.
 
 **Configure (native)**
 
@@ -247,10 +255,12 @@ PicoClaw can connect to WhatsApp in two ways:
   "channel_list": {
     "whatsapp": {
       "enabled": true,
-      "type": "whatsapp",
-      "use_native": true,
-      "session_store_path": "",
-      "allow_from": []
+      "type": "whatsapp_native",
+      "allow_from": [],
+      "settings": {
+        "use_native": true,
+        "session_store_path": ""
+      }
     }
   }
 }
@@ -513,7 +523,7 @@ picoclaw gateway
 <details>
 <summary><b>Feishu (Lark)</b></summary>
 
-PicoClaw connects to Feishu via WebSocket/SDK mode — no public webhook URL or callback server needed.
+PicoClaw connects to Feishu via WebSocket long-connection mode — no public webhook URL or callback server needed.
 
 **1. Create an app**
 
@@ -599,18 +609,39 @@ picoclaw gateway
     "irc": {
       "enabled": true,
       "type": "irc",
-      "server": "irc.libera.chat:6697",
-      "tls": true,
-      "nick": "picoclaw-bot",
-      "channels": ["#your-channel"],
-      "password": "",
+      "settings": {
+        "server": "irc.libera.chat:6697",
+        "tls": true,
+        "nick": "picoclaw-bot",
+        "user": "",
+        "real_name": "",
+        "channels": ["#your-channel"],
+        "password": "",
+        "nickserv_password": "",
+        "sasl_user": "",
+        "sasl_password": "",
+        "request_caps": []
+      },
       "allow_from": []
     }
   }
 }
 ```
 
-Optional: `nickserv_password` for NickServ authentication, `sasl_user`/`sasl_password` for SASL auth.
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `server` | Yes | — | IRC server address in `host:port` format |
+| `tls` | No | `false` | Enable TLS. Recommended for port 6697 |
+| `nick` | Yes | — | Bot's IRC nickname |
+| `user` | No | same as `nick` | IRC username (the ident field). Defaults to `nick` when empty |
+| `real_name` | No | `""` | Real name field shown in `/whois`. Defaults to `nick` when empty |
+| `channels` | Yes | — | List of IRC channels to join on connect (e.g. `["#general"]`) |
+| `password` | No | — | Server password (for password-protected servers). Stored in `.security.yml` |
+| `nickserv_password` | No | — | NickServ identify password sent on connect. Stored in `.security.yml` |
+| `sasl_user` | No | — | SASL PLAIN username for SASL authentication |
+| `sasl_password` | No | — | SASL PLAIN password. Stored in `.security.yml` |
+| `request_caps` | No | `[]` | Additional IRCv3 capability names to request during capability negotiation |
+| `allow_from` | No | `[]` | Allowlist of IRC nicks; empty means all nicks are allowed |
 
 **2. Run**
 
@@ -618,7 +649,7 @@ Optional: `nickserv_password` for NickServ authentication, `sasl_user`/`sasl_pas
 picoclaw gateway
 ```
 
-The bot will connect to the IRC server and join the specified channels.
+The bot connects to the IRC server, negotiates capabilities, authenticates (if configured), and joins the listed channels.
 
 </details>
 
@@ -725,5 +756,143 @@ mosquitto_sub -t "/picoclaw/assistant/device1/response"
 ```
 
 For full configuration options see [MQTT Channel Docs](../channels/mqtt/).
+
+</details>
+
+<a id="slack_webhook"></a>
+<details>
+<summary><b>Slack Webhook (outbound-only)</b></summary>
+
+`slack_webhook` is an **outbound-only** channel. PicoClaw can deliver messages to Slack via Incoming Webhooks, but it never receives or processes inbound messages from Slack. Use it as a notification destination alongside a bidirectional control channel.
+
+**1. Create a Slack Incoming Webhook**
+
+1. Go to [Slack API apps](https://api.slack.com/apps), create or open your app.
+2. Navigate to **Incoming Webhooks** and enable it.
+3. Click **Add New Webhook to Workspace**, select the target channel, and copy the HTTPS URL.
+
+**2. Configure**
+
+```json
+{
+  "channel_list": {
+    "slack_webhook": {
+      "enabled": true,
+      "type": "slack_webhook",
+      "settings": {
+        "webhooks": {
+          "default": {
+            "webhook_url": "NOT_HERE",
+            "username": "PicoClaw",
+            "icon_emoji": ":robot_face:"
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Store the actual webhook URL in `~/.picoclaw/.security.yml`:
+
+```yaml
+channel_list:
+  slack_webhook:
+    settings:
+      webhooks:
+        default:
+          webhook_url: "https://hooks.slack.com/services/..."
+```
+
+**Configuration fields**
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `webhooks` | Yes | Map of named webhook targets. A `default` target is required |
+| `webhooks.<name>.webhook_url` | Yes | HTTPS Incoming Webhook URL (must use `https://`) |
+| `webhooks.<name>.username` | No | Display name override for the bot in Slack |
+| `webhooks.<name>.icon_emoji` | No | Emoji override for the bot icon in Slack (e.g. `:robot_face:`) |
+
+**3. Send a message to Slack**
+
+Use the `message` tool from any control channel and pass the webhook target name as `chat_id` (defaults to `default` when omitted):
+
+```
+Send the deployment summary to slack_webhook
+```
+
+**4. Run**
+
+```bash
+picoclaw gateway
+```
+
+</details>
+
+<a id="teams_webhook"></a>
+<details>
+<summary><b>Teams Webhook (outbound-only)</b></summary>
+
+`teams_webhook` is an **outbound-only** channel. PicoClaw can deliver messages to Microsoft Teams via Power Automate workflow webhooks, but it never receives or processes inbound messages from Teams.
+
+**1. Create a Teams Incoming Webhook**
+
+1. In Microsoft Teams, open the channel or chat you want to post to.
+2. Go to **Connectors** (or use Power Automate to create a workflow with an HTTP trigger) and add an **Incoming Webhook**.
+3. Copy the generated HTTPS URL.
+
+**2. Configure**
+
+```json
+{
+  "channel_list": {
+    "teams_webhook": {
+      "enabled": true,
+      "type": "teams_webhook",
+      "settings": {
+        "webhooks": {
+          "default": {
+            "webhook_url": "NOT_HERE",
+            "title": "PicoClaw Notification"
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Store the actual webhook URL in `~/.picoclaw/.security.yml`:
+
+```yaml
+channel_list:
+  teams_webhook:
+    settings:
+      webhooks:
+        default:
+          webhook_url: "https://prod-xx.westeurope.logic.azure.com/..."
+```
+
+**Configuration fields**
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `webhooks` | Yes | Map of named webhook targets. A `default` target is required |
+| `webhooks.<name>.webhook_url` | Yes | HTTPS Power Automate webhook URL (must use `https://`) |
+| `webhooks.<name>.title` | No | Card title shown in the Teams message. Defaults to `PicoClaw Notification` |
+
+**3. Send a message to Teams**
+
+Use the `message` tool from any control channel and pass the webhook target name as `chat_id` (defaults to `default` when omitted):
+
+```
+Send the alert to teams_webhook
+```
+
+**4. Run**
+
+```bash
+picoclaw gateway
+```
 
 </details>

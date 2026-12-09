@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"time"
 
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
 )
 
@@ -17,6 +18,9 @@ type runRequest struct {
 	pty        bool
 	background bool
 	notify     bool
+	// notifyGiven is set when the caller passed notify, so only an explicit
+	// notify=true is rejected on a foreground run.
+	notifyGiven bool
 	// cwd is the explicit working directory; empty means reuse the remembered
 	// one.
 	cwd string
@@ -65,7 +69,11 @@ type runPlan struct {
 // spills oversized results to an artifact that keeps the raw output on disk,
 // and the agent loop then replaces known secrets in the model-facing content
 // with [FILTERED] (tools.filter_sensitive_data).
-func (t *ExecTool) executeRun(ctx context.Context, args map[string]any, cb AsyncCallback) *ToolResult {
+func (t *ExecTool) executeRun(
+	ctx context.Context,
+	args map[string]any,
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	req, errResult := parseRunRequest(args)
 	if errResult != nil {
 		return errResult
@@ -86,27 +94,34 @@ func (t *ExecTool) executeRun(ctx context.Context, args map[string]any, cb Async
 	}
 
 	if plan.background {
-		return t.runBackground(ctx, plan.command, cwd, req.pty, plan.note, req.notify, cb)
+		// The default notice needs a callback to deliver it; without one the
+		// model is told to poll instead.
+		notify := req.notify && (req.notifyGiven || cb != nil)
+		return t.runBackground(ctx, plan.command, cwd, req.pty, plan.note, notify, cb)
 	}
-	return t.runSync(ctx, plan.command, cwd, plan.timeout, analysis)
+	return t.runSync(ctx, plan.command, cwd, plan.timeout, analysis, cb, req.notify)
 }
 
-func parseRunRequest(args map[string]any) (runRequest, *ToolResult) {
+func parseRunRequest(args map[string]any) (runRequest, *toolshared.ToolResult) {
 	command, ok := args["command"].(string)
 	if !ok {
-		return runRequest{}, ErrorResult("command is required")
+		return runRequest{}, toolshared.ErrorResult("command is required")
 	}
+	_, notifyGiven := args["notify"]
 	req := runRequest{
-		command:    command,
-		pty:        boolArg(args, "pty"),
-		background: boolArg(args, "background"),
-		notify:     boolArg(args, "notify"),
+		command:     command,
+		pty:         boolArg(args, "pty"),
+		background:  boolArg(args, "background"),
+		notifyGiven: notifyGiven,
 	}
+	// A background run reports its own exit unless the caller opts out. A PTY
+	// session is interactive and may never exit on its own, so it stays silent.
+	req.notify = boolArg(args, "notify") || (!notifyGiven && !req.pty)
 	req.cwd, _ = args["cwd"].(string)
 
 	if value, provided, valid := numberArg(args, "timeout", 0); provided {
 		if !valid || value > float64(maxTimeoutSeconds) {
-			return runRequest{}, ErrorResult("timeout must be a non-negative integer number of seconds")
+			return runRequest{}, toolshared.ErrorResult("timeout must be a non-negative integer number of seconds")
 		}
 		req.hasTimeout = true
 		req.timeoutSeconds = int64(value)
@@ -116,7 +131,7 @@ func parseRunRequest(args map[string]any) (runRequest, *ToolResult) {
 
 // planRun decides whether the run is foreground or tracked background and
 // which timeout applies, and rejects argument combinations that cannot work.
-func (t *ExecTool) planRun(req runRequest, analysis shellguard.Analysis) (runPlan, *ToolResult) {
+func (t *ExecTool) planRun(req runRequest, analysis shellguard.Analysis) (runPlan, *toolshared.ToolResult) {
 	plan := runPlan{command: req.command, background: req.background, timeout: t.timeout}
 
 	// On Unix, `sh -c "server &"` returns as soon as the job starts: a
@@ -139,7 +154,7 @@ func (t *ExecTool) planRun(req runRequest, analysis shellguard.Analysis) (runPla
 		// timeout=0 means "no timeout", which is already how background sessions behave.
 		if plan.background && req.timeoutSeconds != 0 {
 			if req.background {
-				return runPlan{}, ErrorResult("timeout is only supported for foreground commands")
+				return runPlan{}, toolshared.ErrorResult("timeout is only supported for foreground commands")
 			}
 			// The caller asked for a foreground timeout, but the trailing '&'
 			// already moved the command to the background, where timeouts do
@@ -167,15 +182,15 @@ func (t *ExecTool) planRun(req runRequest, analysis shellguard.Analysis) (runPla
 	if reason := untrackedDetachReason(
 		plan.command, analysis, plan.background || promoted, trailingConverted,
 	); reason != "" {
-		return runPlan{}, ErrorResult(reason)
+		return runPlan{}, toolshared.ErrorResult(reason)
 	}
 
 	if req.pty && !ptySupported {
-		return runPlan{}, ErrorResult("PTY is not supported on Windows. Use background=true without pty.")
+		return runPlan{}, toolshared.ErrorResult("PTY is not supported on Windows. Use background=true without pty.")
 	}
 
-	if req.notify && !plan.background && !promoted {
-		return runPlan{}, ErrorResult(
+	if req.notifyGiven && req.notify && !plan.background && !promoted {
+		return runPlan{}, toolshared.ErrorResult(
 			"notify is only supported with background=true or when the run is promoted to background",
 		)
 	}
