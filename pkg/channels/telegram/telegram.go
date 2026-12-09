@@ -74,6 +74,15 @@ const (
 	telegramHTTPTLSHandshakeTimeout   = 15 * time.Second
 	telegramHTTPResponseHeaderTimeout = 60 * time.Second
 	telegramHTTPIdleConnTimeout       = 90 * time.Second
+
+	// telegramChatAdminCacheTTL bounds how long the administrator list of a
+	// chat is reused. The list is only fetched for messages that pass the group
+	// trigger, and caching it keeps a getChatAdministrators round trip off every
+	// group message while still noticing privilege changes within minutes.
+	telegramChatAdminCacheTTL = 5 * time.Minute
+	// telegramChatAdminLookupTimeout bounds the extra API call so a slow
+	// Telegram response cannot delay an otherwise ready inbound message.
+	telegramChatAdminLookupTimeout = 5 * time.Second
 )
 
 type TelegramChannel struct {
@@ -84,9 +93,13 @@ type TelegramChannel struct {
 	bc        *config.Channel
 	chatIDsMu sync.Mutex
 	chatIDs   map[string]int64
-	ctx       context.Context
-	cancel    context.CancelFunc
-	tgCfg     *config.TelegramSettings
+
+	chatAdminsMu sync.Mutex
+	chatAdmins   map[int64]telegramChatAdmins
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	tgCfg  *config.TelegramSettings
 
 	registerFunc      func(context.Context, []commands.Definition) error
 	commandDefs       func() []commands.Definition
@@ -102,6 +115,13 @@ type telegramMediaGroup struct {
 	messages   []*telego.Message
 	timer      *time.Timer
 	generation uint64
+}
+
+// telegramChatAdmins caches the administrator user IDs of a chat. It is only
+// populated for messages that pass the group trigger filter.
+type telegramChatAdmins struct {
+	members   map[int64]struct{}
+	expiresAt time.Time
 }
 
 type telegramMessageParts struct {
@@ -1698,6 +1718,17 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 		"username":   user.Username,
 		"first_name": user.FirstName,
 		"is_group":   fmt.Sprintf("%t", message.Chat.Type != "private"),
+		"chat_type":  message.Chat.Type,
+	}
+	if message.Chat.Type == "private" {
+		metadata["sender_is_admin"] = "false"
+	} else {
+		if title := strings.TrimSpace(message.Chat.Title); title != "" {
+			metadata["chat_title"] = title
+		}
+		if isAdmin, known := c.telegramSenderIsAdmin(ctx, chatID, user.ID); known {
+			metadata["sender_is_admin"] = strconv.FormatBool(isAdmin)
+		}
 	}
 
 	inboundCtx := bus.InboundContext{
@@ -1725,6 +1756,68 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 		sender,
 	)
 	return nil
+}
+
+// telegramSenderIsAdmin reports whether userID is an administrator of chatID.
+// It returns known=false when Telegram cannot provide the administrator list
+// (for example because the bot itself is not an administrator), so callers can
+// omit the field instead of reporting a wrong status.
+func (c *TelegramChannel) telegramSenderIsAdmin(
+	ctx context.Context,
+	chatID, userID int64,
+) (isAdmin, known bool) {
+	if c == nil || c.bot == nil || chatID == 0 || userID == 0 {
+		return false, false
+	}
+
+	now := time.Now()
+	c.chatAdminsMu.Lock()
+	cached, ok := c.chatAdmins[chatID]
+	if ok && cached.expiresAt.After(now) {
+		_, isAdmin = cached.members[userID]
+		c.chatAdminsMu.Unlock()
+		return isAdmin, true
+	}
+	c.chatAdminsMu.Unlock()
+
+	lookupCtx, cancel := context.WithTimeout(ctx, telegramChatAdminLookupTimeout)
+	defer cancel()
+	admins, err := c.bot.GetChatAdministrators(lookupCtx, &telego.GetChatAdministratorsParams{
+		ChatID:     tu.ID(chatID),
+		ReturnBots: true,
+	})
+	if err != nil {
+		// Best-effort metadata: a failure must never block an inbound message.
+		// Context cancellation is expected during shutdown and is not logged.
+		if ctx.Err() == nil {
+			logger.DebugCF("telegram", "Failed to get chat administrators", map[string]any{
+				"chat_id": chatID,
+				"error":   err.Error(),
+			})
+		}
+		return false, false
+	}
+
+	members := make(map[int64]struct{}, len(admins))
+	for _, admin := range admins {
+		if admin == nil {
+			continue
+		}
+		members[admin.MemberUser().ID] = struct{}{}
+	}
+
+	c.chatAdminsMu.Lock()
+	if c.chatAdmins == nil {
+		c.chatAdmins = make(map[int64]telegramChatAdmins)
+	}
+	c.chatAdmins[chatID] = telegramChatAdmins{
+		members:   members,
+		expiresAt: now.Add(telegramChatAdminCacheTTL),
+	}
+	c.chatAdminsMu.Unlock()
+
+	_, isAdmin = members[userID]
+	return isAdmin, true
 }
 
 // telegramMediaDownloadFailureText builds the user-facing notice for attachments

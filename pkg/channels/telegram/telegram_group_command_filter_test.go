@@ -24,6 +24,9 @@ func (c getMeCaller) Call(_ context.Context, url string, _ *ta.RequestData) (*ta
 		result := fmt.Sprintf(`{"id":1,"is_bot":true,"first_name":"bot","username":%q}`, c.username)
 		return &ta.Response{Ok: true, Result: []byte(result)}, nil
 	}
+	if strings.HasSuffix(url, "/getChatAdministrators") {
+		return &ta.Response{Ok: true, Result: []byte("[]")}, nil
+	}
 	return &ta.Response{Ok: true, Result: []byte("true")}, nil
 }
 

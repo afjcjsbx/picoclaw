@@ -339,6 +339,8 @@ func TestHandleMessage_GroupDownloadFailureRespectsGroupTrigger(t *testing.T) {
 			caller := &stubCaller{
 				callFn: func(_ context.Context, url string, _ *ta.RequestData) (*ta.Response, error) {
 					switch {
+					case strings.Contains(url, "getChatAdministrators"):
+						return successChatAdministratorsResponse(t), nil
 					case strings.Contains(url, "getFile"):
 						return nil, errors.New(`api: 400 "Bad Request: file not found"`)
 					case strings.Contains(url, "sendMessage"):
@@ -447,6 +449,8 @@ func TestHandleMessage_GroupAddressedMessageDownloadsMedia(t *testing.T) {
 			switch {
 			case strings.HasSuffix(url, "/getMe"):
 				return successUserResponse(t, &telego.User{ID: 1, IsBot: true, Username: "testbot"}), nil
+			case strings.Contains(url, "getChatAdministrators"):
+				return successChatAdministratorsResponse(t), nil
 			case strings.Contains(url, "getFile"):
 				return nil, errors.New(`api: 400 "Bad Request: file not found"`)
 			case strings.Contains(url, "sendMessage"):

@@ -130,6 +130,21 @@ func successUserResponse(t *testing.T, user *telego.User) *ta.Response {
 	return &ta.Response{Ok: true, Result: b}
 }
 
+// successChatAdministratorsResponse builds a getChatAdministrators response.
+func successChatAdministratorsResponse(t *testing.T, admins ...telego.User) *ta.Response {
+	t.Helper()
+	members := make([]map[string]any, 0, len(admins))
+	for _, admin := range admins {
+		members = append(members, map[string]any{
+			"status": telego.MemberStatusAdministrator,
+			"user":   admin,
+		})
+	}
+	b, err := json.Marshal(members)
+	require.NoError(t, err)
+	return &ta.Response{Ok: true, Result: b}
+}
+
 // telegramAPIErrorResponse builds the API error Telegram returns for a failed method.
 func telegramAPIErrorResponse(code int, description string, retryAfter int) *ta.Response {
 	apiErr := &ta.Error{ErrorCode: code, Description: description}
@@ -1477,6 +1492,169 @@ func TestHandleMessage_NoForum_NoThreadMetadata(t *testing.T) {
 
 	assert.Equal(t, "group", inbound.Context.ChatType)
 	assert.Empty(t, inbound.Context.TopicID)
+}
+
+func TestHandleMessage_GroupRawMetadata(t *testing.T) {
+	tests := []struct {
+		name      string
+		admins    []telego.User
+		wantAdmin string
+	}{
+		{
+			name:      "sender is administrator",
+			admins:    []telego.User{{ID: 7, FirstName: "Alice"}},
+			wantAdmin: "true",
+		},
+		{
+			name:      "sender is a regular member",
+			admins:    []telego.User{{ID: 8, FirstName: "Bob"}},
+			wantAdmin: "false",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			caller := &stubCaller{
+				callFn: func(_ context.Context, url string, _ *ta.RequestData) (*ta.Response, error) {
+					if strings.Contains(url, "getChatAdministrators") {
+						return successChatAdministratorsResponse(t, tc.admins...), nil
+					}
+					t.Fatalf("unexpected API call: %s", url)
+					return nil, nil
+				},
+			}
+			ch := newTestChannel(t, caller)
+			ch.ctx = context.Background()
+			messageBus := bus.NewMessageBus()
+			ch.BaseChannel = channels.NewBaseChannel("telegram", nil, messageBus, nil)
+			ch.SetRunning(true)
+
+			msg := &telego.Message{
+				Text:      "hello group",
+				MessageID: 12,
+				Chat: telego.Chat{
+					ID:    -100999,
+					Type:  "supergroup",
+					Title: "Ops Room",
+				},
+				From: &telego.User{ID: 7, FirstName: "Alice", Username: "alice"},
+			}
+
+			require.NoError(t, ch.handleMessage(context.Background(), msg))
+
+			inbound, ok := <-messageBus.InboundChan()
+			require.True(t, ok, "expected inbound message")
+			assert.Equal(t, "Ops Room", inbound.Context.Raw["chat_title"])
+			assert.Equal(t, "supergroup", inbound.Context.Raw["chat_type"])
+			assert.Equal(t, "true", inbound.Context.Raw["is_group"])
+			assert.Equal(t, tc.wantAdmin, inbound.Context.Raw["sender_is_admin"])
+		})
+	}
+}
+
+func TestHandleMessage_GroupRawMetadataCachesAdministrators(t *testing.T) {
+	adminCalls := 0
+	caller := &stubCaller{
+		callFn: func(_ context.Context, url string, _ *ta.RequestData) (*ta.Response, error) {
+			if strings.Contains(url, "getChatAdministrators") {
+				adminCalls++
+				return successChatAdministratorsResponse(t, telego.User{ID: 7, FirstName: "Alice"}), nil
+			}
+			t.Fatalf("unexpected API call: %s", url)
+			return nil, nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+	ch.ctx = context.Background()
+	messageBus := bus.NewMessageBus()
+	ch.BaseChannel = channels.NewBaseChannel("telegram", nil, messageBus, nil)
+	ch.SetRunning(true)
+
+	first := &telego.Message{
+		Text:      "first",
+		MessageID: 21,
+		Chat:      telego.Chat{ID: -42, Type: "group", Title: "Team"},
+		From:      &telego.User{ID: 7, FirstName: "Alice"},
+	}
+	second := &telego.Message{
+		Text:      "second",
+		MessageID: 22,
+		Chat:      telego.Chat{ID: -42, Type: "group", Title: "Team"},
+		From:      &telego.User{ID: 100, FirstName: "Mallory"},
+	}
+
+	require.NoError(t, ch.handleMessage(context.Background(), first))
+	require.NoError(t, ch.handleMessage(context.Background(), second))
+
+	firstInbound, ok := <-messageBus.InboundChan()
+	require.True(t, ok)
+	secondInbound, ok := <-messageBus.InboundChan()
+	require.True(t, ok)
+
+	assert.Equal(t, "true", firstInbound.Context.Raw["sender_is_admin"])
+	assert.Equal(t, "false", secondInbound.Context.Raw["sender_is_admin"])
+	assert.Equal(t, 1, adminCalls, "administrator list must be cached per chat")
+}
+
+func TestHandleMessage_GroupRawMetadataOmitsAdminOnLookupFailure(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(_ context.Context, url string, _ *ta.RequestData) (*ta.Response, error) {
+			if strings.Contains(url, "getChatAdministrators") {
+				return telegramAPIErrorResponse(403, "Forbidden: bot is not an administrator", 0), nil
+			}
+			t.Fatalf("unexpected API call: %s", url)
+			return nil, nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+	ch.ctx = context.Background()
+	messageBus := bus.NewMessageBus()
+	ch.BaseChannel = channels.NewBaseChannel("telegram", nil, messageBus, nil)
+	ch.SetRunning(true)
+
+	msg := &telego.Message{
+		Text:      "hello group",
+		MessageID: 31,
+		Chat:      telego.Chat{ID: -43, Type: "supergroup", Title: "Support"},
+		From:      &telego.User{ID: 7, FirstName: "Alice"},
+	}
+
+	require.NoError(t, ch.handleMessage(context.Background(), msg))
+
+	inbound, ok := <-messageBus.InboundChan()
+	require.True(t, ok, "metadata lookup failure must not drop the message")
+	assert.Equal(t, "Support", inbound.Context.Raw["chat_title"])
+	assert.NotContains(t, inbound.Context.Raw, "sender_is_admin")
+}
+
+func TestHandleMessage_PrivateRawMetadata(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(_ context.Context, url string, _ *ta.RequestData) (*ta.Response, error) {
+			t.Fatalf("unexpected API call: %s", url)
+			return nil, nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+	ch.ctx = context.Background()
+	messageBus := bus.NewMessageBus()
+	ch.BaseChannel = channels.NewBaseChannel("telegram", nil, messageBus, nil)
+	ch.SetRunning(true)
+
+	msg := &telego.Message{
+		Text:      "hello in private",
+		MessageID: 41,
+		Chat:      telego.Chat{ID: 42, Type: "private", Title: "Alice"},
+		From:      &telego.User{ID: 7, FirstName: "Alice"},
+	}
+
+	require.NoError(t, ch.handleMessage(context.Background(), msg))
+
+	inbound, ok := <-messageBus.InboundChan()
+	require.True(t, ok)
+	assert.Equal(t, "private", inbound.Context.Raw["chat_type"])
+	assert.Equal(t, "false", inbound.Context.Raw["is_group"])
+	assert.Equal(t, "false", inbound.Context.Raw["sender_is_admin"])
+	assert.NotContains(t, inbound.Context.Raw, "chat_title")
 }
 
 func TestHandleMessage_ReplyThread_NonForum_NoIsolation(t *testing.T) {
