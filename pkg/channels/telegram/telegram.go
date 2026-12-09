@@ -1547,6 +1547,34 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 	c.chatIDs[platformID] = chatID
 	c.chatIDsMu.Unlock()
 
+	// In group chats, apply the unified group trigger filter before downloading
+	// any attachment. Otherwise an allowed user could post media in a group
+	// without addressing the bot and the channel would download it only to drop
+	// the message afterwards: wasted bandwidth and disk, and a privacy concern
+	// for attachments the bot was never meant to fetch.
+	isMentioned := false
+	if message.Chat.Type != "private" {
+		isMentioned = c.isBotMentioned(message)
+		// Replying directly to one of the bot's own messages is an implicit
+		// mention: users expect the conversation to continue without having
+		// to @mention the bot on every follow-up.
+		if !isMentioned && c.isReplyToSelf(message) {
+			isMentioned = true
+		}
+		triggerContent := telegramMessagesTextContent(messages)
+		if isMentioned {
+			triggerContent = c.stripBotMention(triggerContent)
+		}
+		if respond, _ := c.ShouldRespondInGroup(isMentioned, triggerContent); !respond {
+			logger.DebugCF("telegram", "Group message ignored before media download", map[string]any{
+				"chat_id":    chatID,
+				"message_id": message.MessageID,
+				"mentioned":  isMentioned,
+			})
+			return nil
+		}
+	}
+
 	content := ""
 	mediaPaths := []string{}
 	failedMedia := []string{}
@@ -1594,16 +1622,11 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 		content = "[media only]"
 	}
 
-	// In group chats, apply unified group trigger filtering
-	isMentioned := false
+	// Re-apply the group trigger filter to the complete content (which now
+	// includes media markers) so configured prefixes are stripped from what the
+	// agent receives. The check before the download loop already discarded the
+	// messages the bot must ignore.
 	if message.Chat.Type != "private" {
-		isMentioned = c.isBotMentioned(message)
-		// Replying directly to one of the bot's own messages is an implicit
-		// mention: users expect the conversation to continue without having
-		// to @mention the bot on every follow-up.
-		if !isMentioned && c.isReplyToSelf(message) {
-			isMentioned = true
-		}
 		if isMentioned {
 			content = c.stripBotMention(content)
 		}
@@ -1758,6 +1781,47 @@ func (c *TelegramChannel) notifyMediaDownloadFailure(
 	}
 }
 
+// telegramMessagesTextContent joins the textual portions (text, caption,
+// location) of messages without downloading any attachment. It mirrors the
+// textual part of collectTelegramMessageParts so that the group trigger filter
+// can run before attachments are fetched.
+func telegramMessagesTextContent(messages []*telego.Message) string {
+	content := ""
+	for _, msg := range messages {
+		for _, part := range telegramMessageTextParts(msg) {
+			if content != "" {
+				content += "\n"
+			}
+			content += part
+		}
+	}
+	return content
+}
+
+// telegramMessageTextParts returns the textual portions of a message without
+// touching its attachments.
+func telegramMessageTextParts(msg *telego.Message) []string {
+	if msg == nil {
+		return nil
+	}
+
+	var parts []string
+	if text := strings.TrimSpace(msg.Text); text != "" {
+		parts = append(parts, text)
+	}
+	if caption := strings.TrimSpace(msg.Caption); caption != "" {
+		parts = append(parts, caption)
+	}
+	if msg.Location != nil {
+		parts = append(parts, fmt.Sprintf(
+			"[User location: lat=%.6f, lng=%.6f]",
+			msg.Location.Latitude,
+			msg.Location.Longitude,
+		))
+	}
+	return parts
+}
+
 func (c *TelegramChannel) collectTelegramMessageParts(
 	ctx context.Context,
 	msg *telego.Message,
@@ -1765,22 +1829,9 @@ func (c *TelegramChannel) collectTelegramMessageParts(
 	total int,
 	storeMedia func(localPath, filename string) string,
 ) telegramMessageParts {
-	parts := telegramMessageParts{}
+	parts := telegramMessageParts{content: telegramMessageTextParts(msg)}
 	if msg == nil {
 		return parts
-	}
-	if text := strings.TrimSpace(msg.Text); text != "" {
-		parts.content = append(parts.content, text)
-	}
-	if caption := strings.TrimSpace(msg.Caption); caption != "" {
-		parts.content = append(parts.content, caption)
-	}
-	if msg.Location != nil {
-		parts.content = append(parts.content, fmt.Sprintf(
-			"[User location: lat=%.6f, lng=%.6f]",
-			msg.Location.Latitude,
-			msg.Location.Longitude,
-		))
 	}
 	if len(msg.Photo) > 0 {
 		photo := msg.Photo[len(msg.Photo)-1]

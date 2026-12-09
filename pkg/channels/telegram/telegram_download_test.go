@@ -371,6 +371,125 @@ func TestHandleMessage_GroupDownloadFailureRespectsGroupTrigger(t *testing.T) {
 	}
 }
 
+// TestHandleMessage_GroupIgnoredMessageSkipsMediaDownload pins the privacy and
+// bandwidth fix: when the group trigger filter rejects a message, its
+// attachments must never be downloaded. Previously the download ran before the
+// filter, so media the bot was never meant to process still hit the network and
+// disk only to be discarded afterwards.
+func TestHandleMessage_GroupIgnoredMessageSkipsMediaDownload(t *testing.T) {
+	tests := []struct {
+		name         string
+		groupTrigger config.GroupTriggerConfig
+		message      *telego.Message
+	}{
+		{
+			name:         "mention-only group without mention",
+			groupTrigger: config.GroupTriggerConfig{MentionOnly: true},
+			message: &telego.Message{
+				MessageID: 7,
+				Chat:      telego.Chat{ID: -42, Type: "supergroup"},
+				From:      &telego.User{ID: 99, FirstName: "Alice"},
+				Voice:     &telego.Voice{FileID: "voice-file"},
+			},
+		},
+		{
+			name:         "prefix trigger group without matching prefix",
+			groupTrigger: config.GroupTriggerConfig{Prefixes: []string{"!ask"}},
+			message: &telego.Message{
+				MessageID: 7,
+				Chat:      telego.Chat{ID: -42, Type: "supergroup"},
+				From:      &telego.User{ID: 99, FirstName: "Alice"},
+				Caption:   "look at this",
+				Voice:     &telego.Voice{FileID: "voice-file"},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			caller := &stubCaller{
+				callFn: func(_ context.Context, url string, _ *ta.RequestData) (*ta.Response, error) {
+					if strings.HasSuffix(url, "/getMe") {
+						return successUserResponse(t, &telego.User{ID: 1, IsBot: true, Username: "testbot"}), nil
+					}
+					t.Fatalf("unexpected API call for an ignored group message: %s", url)
+					return nil, nil
+				},
+			}
+			ch := newTestChannel(t, caller)
+			ch.ctx = context.Background()
+			messageBus := bus.NewMessageBus()
+			ch.BaseChannel = channels.NewBaseChannel("telegram", nil, messageBus, nil,
+				channels.WithMaxMessageLength(4000),
+				channels.WithGroupTrigger(tc.groupTrigger),
+			)
+			ch.SetRunning(true)
+
+			require.NoError(t, ch.handleMessage(context.Background(), tc.message))
+
+			require.Zero(t, countAPICalls(caller, "getFile"), "ignored group media must not be downloaded")
+			require.Zero(t, countAPICalls(caller, "sendMessage"), "ignored group message must not trigger notices")
+			select {
+			case inbound := <-messageBus.InboundChan():
+				t.Fatalf("ignored group message must not be forwarded: %+v", inbound)
+			default:
+			}
+		})
+	}
+}
+
+// TestHandleMessage_GroupAddressedMessageDownloadsMedia guards the other side of
+// the early filter: an addressed media message in a mention-only group must
+// still download its attachment and reach the agent.
+func TestHandleMessage_GroupAddressedMessageDownloadsMedia(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(_ context.Context, url string, _ *ta.RequestData) (*ta.Response, error) {
+			switch {
+			case strings.HasSuffix(url, "/getMe"):
+				return successUserResponse(t, &telego.User{ID: 1, IsBot: true, Username: "testbot"}), nil
+			case strings.Contains(url, "getFile"):
+				return nil, errors.New(`api: 400 "Bad Request: file not found"`)
+			case strings.Contains(url, "sendMessage"):
+				return successResponse(t), nil
+			default:
+				t.Fatalf("unexpected API call: %s", url)
+				return nil, nil
+			}
+		},
+	}
+	ch := newTestChannel(t, caller)
+	ch.ctx = context.Background()
+	messageBus := bus.NewMessageBus()
+	ch.BaseChannel = channels.NewBaseChannel("telegram", nil, messageBus, nil,
+		channels.WithMaxMessageLength(4000),
+		channels.WithGroupTrigger(config.GroupTriggerConfig{MentionOnly: true}),
+	)
+	ch.SetRunning(true)
+
+	msg := &telego.Message{
+		MessageID: 7,
+		Chat:      telego.Chat{ID: -42, Type: "supergroup"},
+		From:      &telego.User{ID: 99, FirstName: "Alice"},
+		Caption:   "@testbot listen",
+		CaptionEntities: []telego.MessageEntity{{
+			Type:   telego.EntityTypeMention,
+			Offset: 0,
+			Length: len([]rune("@testbot")),
+		}},
+		Voice: &telego.Voice{FileID: "voice-file"},
+	}
+
+	require.NoError(t, ch.handleMessage(context.Background(), msg))
+
+	require.Equal(t, 1, countAPICalls(caller, "getFile"), "addressed group media must still be downloaded")
+	select {
+	case inbound := <-messageBus.InboundChan():
+		assert.Equal(t, "listen", inbound.Content)
+	case <-time.After(time.Second):
+		t.Fatal("addressed group message must be forwarded")
+	}
+}
+
 func TestTelegramMediaDownloadFailureText(t *testing.T) {
 	single := telegramMediaDownloadFailureText([]string{"audio", "audio"})
 	assert.Contains(t, single, "the attachment (audio)")
