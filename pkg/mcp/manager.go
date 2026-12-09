@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -539,20 +540,29 @@ func (m *Manager) CallTool(
 		Name:      toolName,
 		Arguments: arguments,
 	}
+	replaySafe := mcpToolIsReadOnly(conn, toolName)
 
 	result, err := conn.Session.CallTool(ctx, params)
 	if err != nil {
-		if !conn.plugin && shouldReconnectCallError(err) {
+		if !conn.plugin && shouldReconnectCallError(err, conn.Config) {
 			logger.WarnCF("mcp", "MCP server session was lost during tool call, reconnecting",
 				map[string]any{
 					"server": serverName,
 					"tool":   toolName,
+					"replay": replaySafe,
 					"error":  err.Error(),
 				})
 
 			reconnectedConn, reconnectErr := m.reconnectServer(ctx, serverName, conn)
 			if reconnectErr != nil {
 				return nil, fmt.Errorf("failed to recover lost MCP session: %w", reconnectErr)
+			}
+			if !replaySafe {
+				return nil, fmt.Errorf(
+					"%w: server %s reconnected; check whether the previous call took effect before retrying",
+					errCallOutcomeUncertain,
+					serverName,
+				)
 			}
 
 			result, err = reconnectedConn.Session.CallTool(ctx, params)
@@ -616,7 +626,17 @@ func listServerTools(
 	return tools, nil
 }
 
-func shouldReconnectCallError(err error) bool {
+// errCallOutcomeUncertain reports that a tool call lost its session and the
+// manager reconnected without replaying the call. The tool may or may not have
+// completed on the server before the session was lost.
+var errCallOutcomeUncertain = errors.New("MCP tool call outcome uncertain after session loss")
+
+// mcpSessionGateCode is the JSON-RPC code used by the TypeScript MCP SDK
+// streamable-HTTP example when a request carries a session ID the server no
+// longer knows.
+const mcpSessionGateCode = -32000
+
+func shouldReconnectCallError(err error, cfg config.MCPServerConfig) bool {
 	if err == nil {
 		return false
 	}
@@ -630,21 +650,63 @@ func shouldReconnectCallError(err error) bool {
 	if errors.Is(err, mcp.ErrSessionMissing) || strings.Contains(msg, mcp.ErrSessionMissing.Error()) {
 		return true
 	}
-	// Servers answering a stale Mcp-Session-Id with HTTP 404 plus a JSON-RPC error
-	// body make the SDK return "<rpc error>: rejected by transport: Not Found"
-	// instead of ErrSessionMissing, and keep the dead session bound to the connection.
-	if strings.HasSuffix(msg, "rejected by transport: "+strings.ToLower(http.StatusText(http.StatusNotFound))) {
-		return true
+
+	// The remaining cases are HTTP status heuristics: a stdio server cannot
+	// answer with an HTTP 400/404.
+	switch config.EffectiveMCPTransportType(cfg) {
+	case "http", "sse":
+	default:
+		return false
 	}
+
+	var rpcErr *jsonrpc.Error
+	hasRPCError := errors.As(err, &rpcErr) && rpcErr != nil
+
 	// GitHub answers an expired Mcp-Session-Id with HTTP 400 and the plain-text
 	// body "invalid session". The SDK cannot decode that body, so it surfaces only
 	// "Bad Request" and marks the connection terminal. Reconnect so the next
-	// attempt negotiates a fresh session.
+	// attempt negotiates a fresh session. A JSON-RPC 400 is usually a per-call
+	// rejection and must not trigger a reconnect unless it is the session gate.
 	if strings.HasSuffix(msg, ": "+strings.ToLower(http.StatusText(http.StatusBadRequest))) {
-		// A plain non-JSON 400 is terminal at the transport layer, so a fresh
-		// session is the only recovery. A JSON-RPC 400 is usually a per-call
-		// rejection; reconnect only when it is session-related.
-		return !strings.Contains(msg, "rejected by transport:") || strings.Contains(msg, "session")
+		if !hasRPCError {
+			// No structured error survived: this is either the plain-text body
+			// GitHub sends for an expired session, or a JSON-RPC rejection whose
+			// type was lost in wrapping. Only the latter mentions a transport
+			// rejection, and then only a session-related one is recoverable.
+			if strings.Contains(msg, "rejected by transport:") {
+				return strings.Contains(msg, "session")
+			}
+			return true
+		}
+		return rpcErr.Code == mcpSessionGateCode && isMCPSessionGateMessage(rpcErr.Message)
+	}
+
+	// Servers answering a stale Mcp-Session-Id with HTTP 404 plus a JSON-RPC error
+	// body make the SDK return "<rpc error>: rejected by transport: Not Found"
+	// instead of ErrSessionMissing, and keep the dead session bound to the connection.
+	return strings.HasSuffix(msg, "rejected by transport: "+strings.ToLower(http.StatusText(http.StatusNotFound)))
+}
+
+// isMCPSessionGateMessage matches the two lost-session answers produced by the
+// TypeScript MCP SDK's streamable-HTTP example. The match is intentionally
+// exact: a per-call error that merely quotes these words must not reconnect.
+func isMCPSessionGateMessage(message string) bool {
+	message = strings.TrimSpace(message)
+	return strings.EqualFold(message, "Bad Request: No valid session ID provided") ||
+		strings.EqualFold(message, "Bad Request: Server not initialized")
+}
+
+// mcpToolIsReadOnly reports whether the server advertised the tool as
+// read-only. Tools without annotations are treated as write-capable: replaying
+// them after a lost session could execute the action twice.
+func mcpToolIsReadOnly(conn *ServerConnection, toolName string) bool {
+	if conn == nil {
+		return false
+	}
+	for _, tool := range conn.Tools {
+		if tool != nil && tool.Name == toolName {
+			return tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+		}
 	}
 	return false
 }

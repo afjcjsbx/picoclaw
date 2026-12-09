@@ -970,6 +970,77 @@ func TestCallTool_ReconnectsWhenHTTPServerLosesSession(t *testing.T) {
 	}
 }
 
+func TestCallTool_DoesNotReplayWriteToolAfterSessionLoss(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+	})
+
+	staleConn, staleTransport, err := newScriptedServerConnection(
+		"session-1",
+		nil,
+		fmt.Errorf(`sending "tools/call": failed to connect (session ID: session-1): %w`, sdkmcp.ErrSessionMissing),
+	)
+	if err != nil {
+		t.Fatalf("newScriptedServerConnection(stale) error = %v", err)
+	}
+	staleConn.Tools[0].Name = "write"
+	staleConn.Tools[0].Annotations = nil
+
+	freshConn, freshTransport, err := newScriptedServerConnection(
+		"session-2",
+		&sdkmcp.CallToolResult{
+			Content: []sdkmcp.Content{
+				&sdkmcp.TextContent{Text: "must not run"},
+			},
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("newScriptedServerConnection(fresh) error = %v", err)
+	}
+	freshConn.Tools[0].Name = "write"
+	freshConn.Tools[0].Annotations = nil
+
+	connectCalls := 0
+	connectServerFunc = func(context.Context, string, config.MCPServerConfig) (*ServerConnection, error) {
+		connectCalls++
+		return freshConn, nil
+	}
+
+	mgr := NewManager()
+	mgr.servers["writes"] = staleConn
+	t.Cleanup(func() {
+		if conn, ok := mgr.GetServer("writes"); ok {
+			_ = conn.Session.Close()
+		}
+	})
+
+	result, err := mgr.CallTool(context.Background(), "writes", "write", map[string]any{})
+	if !errors.Is(err, errCallOutcomeUncertain) {
+		t.Fatalf("CallTool() error = %v, want errCallOutcomeUncertain", err)
+	}
+	if result != nil {
+		t.Fatalf("CallTool() result = %#v, want nil", result)
+	}
+	if connectCalls != 1 {
+		t.Fatalf("connectCalls = %d, want 1", connectCalls)
+	}
+	if staleTransport.toolCallCalls != 1 {
+		t.Fatalf("stale toolCallCalls = %d, want 1", staleTransport.toolCallCalls)
+	}
+	if freshTransport.toolCallCalls != 0 {
+		t.Fatalf("fresh toolCallCalls = %d, want 0 (write tool must not be replayed)", freshTransport.toolCallCalls)
+	}
+	conn, ok := mgr.GetServer("writes")
+	if !ok {
+		t.Fatal("expected writes server to remain connected after reconnect")
+	}
+	if conn.Session.ID() != "session-2" {
+		t.Fatalf("Session.ID() = %q, want %q", conn.Session.ID(), "session-2")
+	}
+}
+
 func TestClose_IdempotentOnEmptyManager(t *testing.T) {
 	mgr := NewManager()
 
@@ -1133,6 +1204,7 @@ func newScriptedServerConnection(
 				Name:        "echo",
 				Description: "Echo test tool",
 				InputSchema: map[string]any{"type": "object"},
+				Annotations: &sdkmcp.ToolAnnotations{ReadOnlyHint: true},
 			},
 		},
 	}, transport, nil
@@ -1384,58 +1456,123 @@ func TestLoadFromMCPConfigBoundsConcurrentConnects(t *testing.T) {
 }
 
 func TestShouldReconnectCallError(t *testing.T) {
+	httpCfg := config.MCPServerConfig{
+		Enabled: true,
+		Type:    "http",
+		URL:     "https://example.invalid/mcp",
+	}
+	stdioCfg := config.MCPServerConfig{
+		Enabled: true,
+		Type:    "stdio",
+		Command: "server",
+	}
+	rpcError := func(code int64, message string) error {
+		return fmt.Errorf(
+			`sending "tools/call": %w: rejected by transport: Bad Request`,
+			&jsonrpc.Error{Code: code, Message: message},
+		)
+	}
 	tests := []struct {
 		name string
 		err  error
+		cfg  config.MCPServerConfig
 		want bool
 	}{
-		{"nil", nil, false},
+		{"nil", nil, httpCfg, false},
 		{
 			"typed ErrConnectionClosed",
 			fmt.Errorf(`calling "tools/call": %w: client is closing: EOF`, sdkmcp.ErrConnectionClosed),
+			httpCfg,
 			true,
 		},
-		{"ErrConnectionClosed text only", fmt.Errorf(`calling "tools/call": connection closed`), true},
-		{"typed ErrSessionMissing", fmt.Errorf("sending: %w", sdkmcp.ErrSessionMissing), true},
-		{"ErrSessionMissing text only", fmt.Errorf("failed to connect: session not found"), true},
+		{"ErrConnectionClosed text only", fmt.Errorf(`calling "tools/call": connection closed`), httpCfg, true},
+		{"typed ErrSessionMissing", fmt.Errorf("sending: %w", sdkmcp.ErrSessionMissing), httpCfg, true},
+		{"ErrSessionMissing text only", fmt.Errorf("failed to connect: session not found"), httpCfg, true},
 		{
 			"404 with JSON-RPC error body",
 			fmt.Errorf(
 				`calling "tools/call": sending "tools/call": Unknown mcp-session-id: rejected by transport: Not Found`,
 			),
+			httpCfg,
 			true,
 		},
 		{
 			"404 with other JSON-RPC error body",
 			fmt.Errorf(`sending "tools/call": Session terminated: rejected by transport: Not Found`),
+			httpCfg,
 			true,
 		},
 		{
 			"400 with plain-text invalid session",
 			fmt.Errorf(`calling "tools/call": sending "tools/call": Bad Request`),
+			httpCfg,
 			true,
 		},
 		{
 			"400 with JSON-RPC invalid session",
 			fmt.Errorf(`calling "tools/call": Invalid session: rejected by transport: Bad Request`),
+			httpCfg,
 			true,
 		},
 		{
 			"400 with unrelated JSON-RPC error body",
 			fmt.Errorf(`calling "tools/call": Invalid params: rejected by transport: Bad Request`),
+			httpCfg,
 			false,
 		},
-		{"transient 503", fmt.Errorf(`rejected by transport: sending "tools/call": Service Unavailable`), false},
+		{
+			"400 TS session gate no valid session ID",
+			rpcError(mcpSessionGateCode, "Bad Request: No valid session ID provided"),
+			httpCfg,
+			true,
+		},
+		{
+			"400 TS session gate server not initialized",
+			rpcError(mcpSessionGateCode, "Bad Request: Server not initialized"),
+			httpCfg,
+			true,
+		},
+		{
+			"400 TS session gate on stdio",
+			rpcError(mcpSessionGateCode, "Bad Request: No valid session ID provided"),
+			stdioCfg,
+			false,
+		},
+		{
+			"400 plain text on stdio",
+			fmt.Errorf(`sending "tools/call": Bad Request`),
+			stdioCfg,
+			false,
+		},
+		{
+			"400 JSON-RPC invalid params quoting session gate",
+			rpcError(jsonrpc.CodeInvalidParams, "No valid session ID provided"),
+			httpCfg,
+			false,
+		},
+		{
+			"400 JSON-RPC session gate code with another message",
+			rpcError(mcpSessionGateCode, "Bad Request: Unsupported protocol version"),
+			httpCfg,
+			false,
+		},
+		{
+			"transient 503",
+			fmt.Errorf(`rejected by transport: sending "tools/call": Service Unavailable`),
+			httpCfg,
+			false,
+		},
 		{
 			"401 with JSON-RPC error body",
 			fmt.Errorf(`sending "tools/call": Unauthorized: rejected by transport: Unauthorized`),
+			httpCfg,
 			false,
 		},
-		{"unrelated protocol error", fmt.Errorf(`calling "tools/call": invalid params`), false},
+		{"unrelated protocol error", fmt.Errorf(`calling "tools/call": invalid params`), httpCfg, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := shouldReconnectCallError(tt.err); got != tt.want {
+			if got := shouldReconnectCallError(tt.err, tt.cfg); got != tt.want {
 				t.Fatalf("shouldReconnectCallError(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
@@ -1449,6 +1586,7 @@ func TestCallTool_ReconnectsWhenServerExpiresSessionWith404JSONRPCBody(t *testin
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "echo",
 		Description: "Echo test tool",
+		Annotations: &sdkmcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(context.Context, *sdkmcp.CallToolRequest, map[string]any) (*sdkmcp.CallToolResult, any, error) {
 		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "ok"}}}, nil, nil
 	})
@@ -1529,6 +1667,7 @@ func TestCallTool_ReconnectsWhenServerExpiresSessionWith400PlainTextBody(t *test
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "echo",
 		Description: "Echo test tool",
+		Annotations: &sdkmcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(context.Context, *sdkmcp.CallToolRequest, map[string]any) (*sdkmcp.CallToolResult, any, error) {
 		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "ok"}}}, nil, nil
 	})
