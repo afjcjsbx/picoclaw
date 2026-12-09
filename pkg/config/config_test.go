@@ -1952,6 +1952,44 @@ func TestLoadConfig_AcceptsRemovedMaxInlineResultChars(t *testing.T) {
 	}
 }
 
+func TestLoadConfig_AcceptsRemovedMCPDiscoverySwitches(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	raw := `{
+		"version": 3,
+		"tools": {
+			"mcp": {
+				"enabled": true,
+				"discovery": {
+					"enabled": true,
+					"ttl": 5,
+					"max_search_results": 5,
+					"use_bm25": true,
+					"use_regex": false
+				}
+			}
+		}
+	}`
+	if err := os.WriteFile(configPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want a config that still loads", err)
+	}
+	if !cfg.Tools.MCP.Discovery.Enabled {
+		t.Fatal("known fields around the removed keys were not loaded")
+	}
+	if cfg.Tools.MCP.Discovery.TTL != 5 || cfg.Tools.MCP.Discovery.MaxSearchResults != 5 {
+		t.Fatalf(
+			"discovery settings around the removed keys were not loaded: ttl=%d max_search_results=%d",
+			cfg.Tools.MCP.Discovery.TTL,
+			cfg.Tools.MCP.Discovery.MaxSearchResults,
+		)
+	}
+}
+
 func TestDefaultConfig_ExecAllowRemoteDisabled(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Tools.Exec.AllowRemote {
