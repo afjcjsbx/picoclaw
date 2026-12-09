@@ -281,8 +281,14 @@ func (ts *turnState) tokenBudgetIdentity() (sessionKey, channel, senderID string
 // tokenBudgetExempt reports whether the turn is an internal heartbeat run.
 // Heartbeats have no user sender to charge and are bounded by their own
 // configuration, so they neither consume nor get blocked by daily budgets.
+// The exemption is explicit: NoHistory is also used by turn profiles and
+// sub-turns and must not disable the budgets.
 func (ts *turnState) tokenBudgetExempt() bool {
-	return ts != nil && ts.parentTurnState == nil && ts.opts.NoHistory
+	root := ts
+	for root != nil && root.parentTurnState != nil {
+		root = root.parentTurnState
+	}
+	return root != nil && root.opts.TokenBudgetExempt
 }
 
 // tokenBudgetNotice renders the user-facing notice and the runtime-event

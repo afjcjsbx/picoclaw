@@ -195,6 +195,70 @@ func TestTokenBudgetStopsTurnBeforeNextLLMCall(t *testing.T) {
 	}
 }
 
+func TestTokenBudgetAppliesWithHistoryOffProfile(t *testing.T) {
+	provider := &tokenBudgetUsageProvider{usage: providers.UsageInfo{TotalTokens: 10}}
+	cfg := tokenBudgetTestConfig(t, 10, 0)
+	cfg.Agents.Defaults.TurnProfile = config.TurnProfileConfig{
+		Enabled: true,
+		History: config.TurnProfileBlock{Mode: config.TurnProfileModeOff},
+	}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	defer al.Close()
+
+	const sessionKey = "agent:test:history-off-budget"
+	if _, err := al.ProcessDirectWithChannel(
+		context.Background(), "hello", sessionKey, "telegram", "chat1",
+	); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	reply, err := al.ProcessDirectWithChannel(context.Background(), "again", sessionKey, "telegram", "chat1")
+	if err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	if provider.calls != 1 {
+		t.Fatalf("provider calls = %d, want 1 (history-off turns must still be budgeted)", provider.calls)
+	}
+	if !strings.Contains(reply, "Daily token budget for this conversation reached") {
+		t.Fatalf("reply = %q, want the session budget notice", reply)
+	}
+}
+
+func TestTokenBudgetExemptionUsesExplicitFlag(t *testing.T) {
+	noHistory := &turnState{opts: processOptions{NoHistory: true}}
+	if noHistory.tokenBudgetExempt() {
+		t.Fatal("NoHistory alone must not exempt a turn from token budgets")
+	}
+
+	root := &turnState{opts: processOptions{TokenBudgetExempt: true}}
+	if !root.tokenBudgetExempt() {
+		t.Fatal("explicitly exempt root turn was not exempt")
+	}
+	child := &turnState{parentTurnState: root}
+	if !child.tokenBudgetExempt() {
+		t.Fatal("sub-turn of an exempt root must inherit the exemption")
+	}
+	if (*turnState)(nil).tokenBudgetExempt() {
+		t.Fatal("nil turn must not be exempt")
+	}
+}
+
+func TestTokenBudgetExemptsHeartbeat(t *testing.T) {
+	provider := &tokenBudgetUsageProvider{usage: providers.UsageInfo{TotalTokens: 10}}
+	al := NewAgentLoop(tokenBudgetTestConfig(t, 10, 0), bus.NewMessageBus(), provider)
+	defer al.Close()
+
+	ctx := context.Background()
+	if _, err := al.ProcessHeartbeat(ctx, "tick", "telegram", "chat1"); err != nil {
+		t.Fatalf("first heartbeat: %v", err)
+	}
+	if _, err := al.ProcessHeartbeat(ctx, "tick", "telegram", "chat1"); err != nil {
+		t.Fatalf("second heartbeat: %v", err)
+	}
+	if provider.calls != 2 {
+		t.Fatalf("provider calls = %d, want 2 (heartbeats must bypass the daily budget)", provider.calls)
+	}
+}
+
 func TestTokenBudgetBlocksLLMCommandsOnly(t *testing.T) {
 	provider := &tokenBudgetUsageProvider{usage: providers.UsageInfo{TotalTokens: 10}}
 	al := NewAgentLoop(tokenBudgetTestConfig(t, 10, 0), bus.NewMessageBus(), provider)

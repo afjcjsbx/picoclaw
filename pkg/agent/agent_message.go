@@ -107,6 +107,7 @@ func (al *AgentLoop) ProcessHeartbeat(
 		SendResponse:         false,
 		SuppressToolFeedback: true,
 		NoHistory:            true, // Don't load session history for heartbeat
+		TokenBudgetExempt:    true, // Heartbeats have no user sender to charge
 	})
 }
 
