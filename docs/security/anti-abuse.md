@@ -99,6 +99,10 @@ Behavior:
   used and limit values and the local-midnight reset. There is no silent mode.
 - Sub-turns charge their usage to the root turn's session and sender, so
   delegating work does not bypass the budgets.
+- Messages that arrive while a turn is running are checked before they are
+  admitted to that turn. When they run as a continuation turn, their usage is
+  charged to the sender that admitted the batch; in a mixed-sender group batch
+  the most recently admitted sender is used.
 - Heartbeat runs are exempt because they have no user sender and are bounded by
   their own configuration.
 - The counters reset at local midnight. They persist in

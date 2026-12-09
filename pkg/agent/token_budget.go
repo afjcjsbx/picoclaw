@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -351,6 +352,14 @@ func (al *AgentLoop) tokenBudgetBlockedNotice(
 		senderLimit,
 	)
 	return tokenBudgetNotice(status, channel, senderID)
+}
+
+// emitTokenBudgetExceeded publishes one runtime event per exhausted budget
+// scope.
+func (al *AgentLoop) emitTokenBudgetExceeded(meta HookMeta, payloads []TokenBudgetExceededPayload) {
+	for _, payload := range payloads {
+		al.emitEvent(runtimeevents.KindAgentTokenBudgetExceeded, meta, payload)
+	}
 }
 
 // tokenBudgetBlockedNoticeForTurn checks the budgets using the root turn's

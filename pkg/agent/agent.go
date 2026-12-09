@@ -282,12 +282,37 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					continue
 				}
 
+				// A running turn cannot be interrupted by the pre-turn budget
+				// check in processMessage, so enforce the sender's budget before
+				// admitting more work into its steering queue.
+				if msg.Channel != "system" {
+					if notice, exceeded := al.tokenBudgetBlockedNotice(
+						sessionKey,
+						msg.Channel,
+						msg.SenderID,
+					); notice != "" {
+						meta := HookMeta{
+							AgentID:    agentID,
+							SessionKey: sessionKey,
+							Source:     "token_budget",
+							turnContext: newTurnContext(
+								&msg.Context,
+								nil,
+								nil,
+							),
+						}
+						al.emitTokenBudgetExceeded(meta, exceeded)
+						al.publishActiveTurnCommandReply(ctx, msg, sessionKey, notice)
+						continue
+					}
+				}
+
 				// Another turn is already active (or reserved) for this session — enqueue
-				if err := al.enqueueSteeringMessage(sessionKey, agentID, providers.Message{
+				if err := al.enqueueSteeringMessageFrom(sessionKey, agentID, providers.Message{
 					Role:    "user",
 					Content: msg.Content,
 					Media:   append([]string(nil), msg.Media...),
-				}); err != nil {
+				}, msg.SenderID); err != nil {
 					logger.WarnCF("agent", "Failed to enqueue steering message",
 						map[string]any{
 							"error":       err.Error(),

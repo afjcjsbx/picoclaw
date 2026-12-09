@@ -115,6 +115,63 @@ func TestTokenBudgetBlocksSenderAcrossSessions(t *testing.T) {
 	}
 }
 
+func TestTokenBudgetBlocksSenderOnSteeringContinuation(t *testing.T) {
+	provider := &tokenBudgetUsageProvider{usage: providers.UsageInfo{TotalTokens: 10}}
+	al := NewAgentLoop(tokenBudgetTestConfig(t, 0, 10), bus.NewMessageBus(), provider)
+	defer al.Close()
+
+	const sessionKey = "agent:test:steering-budget"
+	if _, err := al.ProcessDirectWithChannel(
+		context.Background(), "hello", sessionKey, "telegram", "chat1",
+	); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if provider.calls != 1 {
+		t.Fatalf("first turn calls = %d, want 1", provider.calls)
+	}
+
+	// The sender budget is now exhausted. A message queued while a turn was
+	// active is handled by Continue, which must not bypass the sender budget.
+	if err := al.enqueueSteeringMessageFrom(sessionKey, "main", providers.Message{
+		Role:    "user",
+		Content: "queued while running",
+	}, "direct"); err != nil {
+		t.Fatalf("enqueue steering message: %v", err)
+	}
+
+	reply, err := al.Continue(context.Background(), sessionKey, "telegram", "chat1")
+	if err != nil {
+		t.Fatalf("Continue: %v", err)
+	}
+	if provider.calls != 1 {
+		t.Fatalf("provider calls after continuation = %d, want 1", provider.calls)
+	}
+	if !strings.Contains(reply, "Daily token budget for this sender") {
+		t.Fatalf("continuation reply = %q, want the sender budget notice", reply)
+	}
+}
+
+func TestSteeringQueueReturnsSenderForContinuation(t *testing.T) {
+	sq := newSteeringQueue(SteeringAll)
+	if err := sq.pushScopeFrom("session", providers.Message{Role: "user", Content: "one"}, "sender-1"); err != nil {
+		t.Fatalf("push sender-1: %v", err)
+	}
+	if err := sq.pushScopeFrom("session", providers.Message{Role: "user", Content: "two"}, "sender-2"); err != nil {
+		t.Fatalf("push sender-2: %v", err)
+	}
+	if err := sq.pushScopeFrom("session", providers.Message{Role: "user", Content: "system"}, ""); err != nil {
+		t.Fatalf("push system: %v", err)
+	}
+
+	msgs, sender := sq.dequeueScopeWithFallbackSender("session")
+	if len(msgs) != 3 {
+		t.Fatalf("dequeued messages = %d, want 3", len(msgs))
+	}
+	if sender != "sender-2" {
+		t.Fatalf("continuation sender = %q, want sender-2", sender)
+	}
+}
+
 func TestTokenBudgetStopsTurnBeforeNextLLMCall(t *testing.T) {
 	provider := &tokenBudgetUsageProvider{
 		usage: providers.UsageInfo{TotalTokens: 10},
