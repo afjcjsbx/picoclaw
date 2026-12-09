@@ -52,7 +52,23 @@ func (t *DelegateTool) Parameters() map[string]any {
 			},
 			"task": map[string]any{
 				"type":        "string",
-				"description": "Clear description of the task to delegate",
+				"description": "Clear description of the goal to delegate",
+			},
+			"context": map[string]any{
+				"type":        "string",
+				"description": "Optional background the target agent needs to understand the goal",
+			},
+			"timeout_seconds": map[string]any{
+				"type":        "number",
+				"description": "Optional wall-clock limit in seconds; 0 uses the configured default",
+			},
+			"inactivity_timeout_seconds": map[string]any{
+				"type":        "number",
+				"description": "Optional inactivity limit in seconds; 0 disables it",
+			},
+			"output_schema": map[string]any{
+				"type":        "object",
+				"description": "Optional lightweight JSON schema for the final result",
 			},
 		},
 		"required": []string{"agent_id", "task"},
@@ -78,5 +94,6 @@ func (t *DelegateTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		return toolshared.ErrorResult(fmt.Sprintf("delegation to agent %q returned no result", req.TargetAgentID))
 	}
 
-	return t.runner.syncResult(req, subagentDelegate, result)
+	applyOutputSchema(&req, result)
+	return t.runner.formatResult(req, subagentDelegate, result)
 }

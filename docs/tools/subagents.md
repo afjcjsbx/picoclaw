@@ -26,26 +26,85 @@ The switches interact, and some tools depend on others:
 
 ## `spawn`
 
-Starts a subagent for a task in the background. The subagent completes the task independently and reports back; it never blocks the current tool call. Several `spawn` calls in one step run in parallel, and each result is tagged with `[Result from subagent "<label>" (agent <id>)]`.
+Starts one or more subagents in the background. The call returns immediately; results arrive later as follow-ups. Several separate `spawn` calls in one step still run in parallel, and `tasks[]` starts a whole batch with one call.
 
-The acknowledgement returns a `child_id` (for example `subturn-3`), its initial `status: running`, and the label/agent when present. Pass that `child_id` to `spawn_status` to inspect the running subagent. The handle only identifies a live child: once the subagent finishes, its result arrives normally and the ID is no longer listed.
+The acknowledgement returns a `child_id` (for example `subturn-3`) for every task, its initial `status: running`, and the label/agent/group when present. Pass a `child_id` to `spawn_status` to inspect a live child.
 
-When `spawn` is called from a sub-turn (for example a peer agent that was itself spawned or delegated to), that sub-turn waits for its spawned children before it finishes, and their results are handed back to its model. Root turns do not wait: results arrive as a follow-up message.
+### Context and goal
+
+`context` is the shared background; `task` is the concrete goal. The child receives them as its first user message:
+
+```text
+Context:
+<context>
+
+Goal:
+<task>
+```
+
+The child system prompt stays stable and never contains the task or label. The goal and label travel as request metadata, not prompt text.
+
+### Batch
+
+`tasks[]` accepts one object per goal. The batch is capped at the configured per-parent `max_concurrent` (`agents.defaults.subturn.max_concurrent`, default `3`; the tool returns an explicit error above it).
+
+Each task supports the same fields as a single spawn plus `group`. Tasks with the same `group` produce one consolidated follow-up; tasks without a group produce one follow-up each.
+
+### Arguments
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
-| `task` | string | yes | The task for the subagent to complete |
+| `task` | string | one of `task`/`tasks` | Goal for a single task |
+| `tasks` | object[] | one of `task`/`tasks` | Batch of goals; each item has `task`, optional `context`, `label`, `group`, `agent_id`, `timeout_seconds`, `inactivity_timeout_seconds`, `output_schema` |
+| `context` | string | no | Shared background for the goal, or the default for batch tasks without their own context |
 | `label` | string | no | Short label for display in status output |
 | `agent_id` | string | no | Target a specific peer agent instead of a generic child turn |
+| `group` | string | no | Group name used to consolidate batch results |
+| `timeout_seconds` | number | no | Wall-clock limit; `0` uses `default_timeout_minutes` |
+| `inactivity_timeout_seconds` | number | no | Cancel the child if it makes no progress for this long; `0` disables it |
+| `output_schema` | object | no | Lightweight JSON schema for the final result |
+
+### Structured results
+
+Every child result starts with a structured header, for example:
+
+```text
+[Subagent result] child_id=subturn-3 status=completed duration_ms=1240 truncated=false label="report"
+Goal:
+write the report
+
+Result:
+...
+```
+
+Fields:
+
+- `status`: `completed`, `failed`, `canceled` or `timeout`.
+- `reason`: timeout/cancel/error reason when relevant.
+- `duration_ms`: wall-clock duration, including queue wait.
+- `child_id`: the handle returned by `spawn`.
+- `truncated`: `true` when the output exceeded the inline budget.
+- `timeout_phase` and `last_event_age_ms`: set on inactivity/deadline timeouts.
+- `schema_valid` and `schema_errors`: set when `output_schema` was provided.
+
+Large output is written under `.artifacts/subagent/`, the result is reduced to a bounded head/tail preview, and the header points at the full artifact path. Partial output is always kept when a child fails, times out or is canceled.
+
+### Output schema
+
+`output_schema` is a deliberately small JSON Schema subset: `type`, `properties`, `required`, `items`, `enum`, `minItems`, `maxItems`, `minLength`, `maxLength` and `additionalProperties: false`. A schema failure does not discard the result; it is delivered with `schema_valid=false` and bounded `schema_errors`.
 
 ## `subagent`
 
-Executes a subagent task synchronously and returns the result. Use it for bounded work that the parent needs before continuing.
+Executes one subagent goal synchronously and returns the result. Use it for bounded work that the parent needs before continuing. It accepts `task`, `context`, `label`, `timeout_seconds`, `inactivity_timeout_seconds` and `output_schema`.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
-| `task` | string | yes | The task for the subagent to complete |
+| `task` | string | yes | The goal for the subagent |
+| `context` | string | no | Background the child needs to understand the goal |
 | `label` | string | no | Short label for display |
+| `timeout_seconds` | number | no | Wall-clock limit; `0` uses the configured default |
+| `inactivity_timeout_seconds` | number | no | Cancel after this much inactivity; `0` disables it |
+| `output_schema` | object | no | Lightweight JSON schema for the final result |
 
 ## `spawn_status`
 
@@ -57,12 +116,16 @@ Shows the subagents that are still running in the current conversation. Without 
 
 ## `delegate`
 
-Delegates a task to another agent by ID and waits for the result. The task runs as the target peer agent, with that peer's identity, model, workspace, and tools — unlike `spawn`/`subagent`, which run a generic child turn.
+Delegates a goal to another agent by ID and waits for the result. The target runs with its own workspace, model, tools and system prompt. It accepts the same `context`, `timeout_seconds`, `inactivity_timeout_seconds` and `output_schema` options as `subagent`.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
 | `agent_id` | string | yes | ID of the target agent |
-| `task` | string | yes | Clear description of the task to delegate |
+| `task` | string | yes | Clear description of the goal to delegate |
+| `context` | string | no | Background the target needs to understand the goal |
+| `timeout_seconds` | number | no | Wall-clock limit; `0` uses the configured default |
+| `inactivity_timeout_seconds` | number | no | Cancel after this much inactivity; `0` disables it |
+| `output_schema` | object | no | Lightweight JSON schema for the final result |
 
 Delegation and targeted spawning are restricted by the caller's subagent allowlist: an agent can only target peers listed in its `agents.list[].subagents.allow_agents` configuration. When the subagents block is absent or `allow_agents` is unset, no peer can be targeted; `["*"]` allows all peers.
 
@@ -93,7 +156,7 @@ Environment variables use the `PICOCLAW_AGENTS_DEFAULTS_SUBTURN_` prefix (for ex
 
 Operational behavior that matters:
 
-- `spawn` reserves a concurrency slot before acknowledging. If every slot stays busy for `concurrency_timeout_sec`, the call returns an explicit error instead of acknowledging a task that would be dropped.
+- `spawn` reserves one concurrency slot per task before acknowledging. A batch can wait for existing children, but never acknowledges a task that the parent would drop; `concurrency_timeout_sec` bounds the wait.
 - CLI one-shot turns join their spawned children before answering; gateway and chat channels keep the fire-and-forget follow-up behavior.
 - Subagents share the parent's workspace security boundary; they do not bypass sandbox or path restrictions.
 - `spawn` acknowledges only after reserving a concurrency slot, and its `child_id` is the handle used by `spawn_status`.

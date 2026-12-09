@@ -26,14 +26,7 @@ func (m *mockSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*too
 		close(m.done)
 	}
 
-	// Extract task from system prompt for response
-	task := cfg.SystemPrompt
-	if strings.Contains(task, "Task: ") {
-		parts := strings.Split(task, "Task: ")
-		if len(parts) > 1 {
-			task = parts[1]
-		}
-	}
+	task := cfg.Goal
 	return &toolshared.ToolResult{
 		ForLLM:  "Task completed: " + task,
 		ForUser: "Task completed",
@@ -156,86 +149,76 @@ func TestSpawnTool_Execute_NoSpawner(t *testing.T) {
 	}
 }
 
-// TestSubagentPromptText pins the exact system prompt handed to the sub-turn
-// spawner by both spawning tools, so the shared builder keeps the wording.
-func TestSubagentPromptText(t *testing.T) {
-	const task = "write the report"
+// TestSubagentGoalContract pins the context/goal contract: the task and label
+// stay out of the child system prompt and travel in SubTurnConfig fields.
+func TestSubagentGoalContract(t *testing.T) {
+	const (
+		task          = "write the report"
+		sharedContext = "the parent is auditing pricing"
+	)
 
-	tests := []struct {
-		name     string
-		label    string
-		expected string
+	type executableTool interface {
+		Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult
+	}
+
+	for _, tc := range []struct {
+		name string
+		make func() (executableTool, *mockSpawner)
 	}{
 		{
-			name: "without label",
-			expected: "You are a spawned subagent running in the background. " +
-				"Complete the given task independently and report back when done.\n\nTask: " + task,
+			name: "spawn",
+			make: func() (executableTool, *mockSpawner) {
+				spawner := &mockSpawner{done: make(chan struct{})}
+				tool := NewSpawnTool()
+				tool.SetSpawner(spawner)
+				return tool, spawner
+			},
 		},
 		{
-			name:  "with label",
-			label: "report-task",
-			expected: "You are a spawned subagent labeled \"report-task\" running in the background. " +
-				"Complete the given task independently and report back when done.\n\nTask: " + task,
+			name: "subagent",
+			make: func() (executableTool, *mockSpawner) {
+				spawner := &mockSpawner{}
+				tool := NewSubagentTool()
+				tool.SetSpawner(spawner)
+				return tool, spawner
+			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run("spawn "+tt.name, func(t *testing.T) {
-			spawner := &mockSpawner{done: make(chan struct{})}
-			tool := NewSpawnTool()
-			tool.SetSpawner(spawner)
-
-			args := map[string]any{"task": task}
-			if tt.label != "" {
-				args["label"] = tt.label
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tool, spawner := tc.make()
+			result := tool.Execute(context.Background(), map[string]any{
+				"task":    task,
+				"context": sharedContext,
+				"label":   "report-task",
+			})
+			if result == nil || result.IsError {
+				t.Fatalf("execution failed: %v", result)
 			}
-			if result := tool.Execute(context.Background(), args); result == nil || result.IsError {
-				t.Fatalf("spawn failed: %v", result)
+			if spawner.done != nil {
+				select {
+				case <-spawner.done:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the spawned subagent never ran")
+				}
 			}
-
-			select {
-			case <-spawner.done:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the spawned subagent never ran")
+			cfg := spawner.lastConfig
+			if cfg.Goal != task {
+				t.Errorf("Goal = %q, want %q", cfg.Goal, task)
 			}
-			if spawner.lastConfig.SystemPrompt != tt.expected {
-				t.Errorf("system prompt =\n%q\nwant\n%q", spawner.lastConfig.SystemPrompt, tt.expected)
+			if cfg.Context != sharedContext {
+				t.Errorf("Context = %q, want %q", cfg.Context, sharedContext)
 			}
-		})
-	}
-
-	subagentTests := []struct {
-		name     string
-		label    string
-		expected string
-	}{
-		{
-			name: "without label",
-			expected: "You are a subagent. " +
-				"Complete the given task independently and provide a clear, concise result.\n\nTask: " + task,
-		},
-		{
-			name:  "with label",
-			label: "report-task",
-			expected: "You are a subagent labeled \"report-task\". " +
-				"Complete the given task independently and provide a clear, concise result.\n\nTask: " + task,
-		},
-	}
-
-	for _, tt := range subagentTests {
-		t.Run("subagent "+tt.name, func(t *testing.T) {
-			spawner := &mockSpawner{}
-			tool := NewSubagentTool()
-			tool.SetSpawner(spawner)
-
-			args := map[string]any{"task": task}
-			if tt.label != "" {
-				args["label"] = tt.label
+			if cfg.Label != "report-task" {
+				t.Errorf("Label = %q, want report-task", cfg.Label)
 			}
-			tool.Execute(context.Background(), args)
-
-			if spawner.lastConfig.SystemPrompt != tt.expected {
-				t.Errorf("system prompt =\n%q\nwant\n%q", spawner.lastConfig.SystemPrompt, tt.expected)
+			if cfg.SystemPrompt != "" {
+				t.Errorf("SystemPrompt must stay empty, got %q", cfg.SystemPrompt)
+			}
+			if cfg.ActualSystemPrompt != "" {
+				t.Errorf("ActualSystemPrompt must stay stable/inherited, got %q", cfg.ActualSystemPrompt)
+			}
+			if strings.Contains(cfg.Goal, "report-task") {
+				t.Error("label must not leak into the goal")
 			}
 		})
 	}

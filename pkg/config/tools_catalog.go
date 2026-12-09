@@ -111,7 +111,7 @@ var toolCatalog = []ToolSpec{
 	{
 		Name:        "spawn",
 		Category:    "agents",
-		Description: "Launch a background subagent for long-running or delegated work.",
+		Description: "Launch one or more background subagents for long-running or delegated work.",
 	},
 	{Name: "subagent", Category: "agents", Description: "Run a subagent task synchronously and return its result."},
 	{Name: "todo", Category: "agents", Description: "Track a session-local plan for multi-step work."},

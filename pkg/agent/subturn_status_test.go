@@ -29,7 +29,8 @@ func TestSubagentStatusProviderListsLiveChildren(t *testing.T) {
 		parentTurnID:    "main-turn-1",
 		parentTurnState: root,
 		phase:           TurnPhaseTools,
-		userMessage:     "You are a spawned subagent. Complete the task.\n\nTask: inspect the logs",
+		goal:            "inspect the logs",
+		userMessage:     "Context:\nthe parent is auditing\n\nGoal:\ninspect the logs",
 		startedAt:       started,
 	}
 	al.activeTurnStates.Store(root.sessionKey, root)
@@ -97,7 +98,12 @@ func TestSubagentTaskFromPrompt(t *testing.T) {
 		want   string
 	}{
 		{
-			name:   "spawn prompt",
+			name:   "goal prompt",
+			prompt: "Context:\nthe parent is auditing\n\nGoal:\nwrite the report",
+			want:   "write the report",
+		},
+		{
+			name:   "legacy task prompt",
 			prompt: "You are a spawned subagent labeled \"x\". Complete the task.\n\nTask: write the report",
 			want:   "write the report",
 		},

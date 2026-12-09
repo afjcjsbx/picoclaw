@@ -147,9 +147,12 @@ func TestSubagentTool_Execute_NoLabel(t *testing.T) {
 		t.Errorf("Expected success without label, got error: %s", result.ForLLM)
 	}
 
-	// ForLLM should show (unnamed) for missing label
-	if !strings.Contains(result.ForLLM, "(unnamed)") {
-		t.Errorf("ForLLM should show '(unnamed)' for missing label, got: %s", result.ForLLM)
+	// ForLLM should keep the goal and omit the label field entirely
+	if !strings.Contains(result.ForLLM, "Goal:\nTest task without label") {
+		t.Errorf("ForLLM should contain the goal, got: %s", result.ForLLM)
+	}
+	if strings.Contains(result.ForLLM, "label=") {
+		t.Errorf("ForLLM should omit label when empty, got: %s", result.ForLLM)
 	}
 }
 

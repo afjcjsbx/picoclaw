@@ -15,6 +15,8 @@ type subagentStatusTask struct {
 	TurnID       string `json:"turn_id"`
 	ChildID      string `json:"child_id,omitempty"`
 	Label        string `json:"label,omitempty"`
+	Goal         string `json:"goal,omitempty"`
+	Model        string `json:"model,omitempty"`
 	AgentID      string `json:"agent_id"`
 	AgentName    string `json:"agent_name,omitempty"`
 	ParentTurnID string `json:"parent_turn_id,omitempty"`
@@ -68,13 +70,15 @@ func buildSubagentStatusResponse(agentLoop *agent.AgentLoop) subagentStatusRespo
 			TurnID:       turn.TurnID,
 			ChildID:      turn.ChildID,
 			Label:        turn.Label,
+			Goal:         turn.Goal,
+			Model:        turn.Model,
 			AgentID:      turn.AgentID,
 			AgentName:    subagentAgentName(registry, turn.AgentID, turn.AgentID),
 			ParentTurnID: turn.ParentTurnID,
 			SessionKey:   turn.SessionKey,
 			Channel:      turn.Channel,
 			ChatID:       turn.ChatID,
-			Task:         trimSubagentTask(turn.UserMessage),
+			Task:         trimSubagentTask(subagentTaskText(turn)),
 			Phase:        string(turn.Phase),
 			Iteration:    turn.Iteration,
 			Depth:        turn.Depth,
@@ -110,6 +114,13 @@ func trimSubagentTask(task string) string {
 		return task
 	}
 	return string(runes[:maxRunes]) + "…"
+}
+
+func subagentTaskText(turn agent.ActiveTurnInfo) string {
+	if goal := strings.TrimSpace(turn.Goal); goal != "" {
+		return goal
+	}
+	return turn.UserMessage
 }
 
 func formatSubagentStart(startedAt time.Time) string {
