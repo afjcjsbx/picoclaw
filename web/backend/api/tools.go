@@ -150,10 +150,8 @@ func buildToolSupport(cfg *config.Config) []toolSupportItem {
 			if isSeahorseContextManager(cfg) {
 				status = "enabled"
 			}
-		case "tool_search_tool_regex":
-			status, reasonCode = resolveDiscoveryToolSupport(cfg, cfg.Tools.MCP.Discovery.UseRegex)
-		case "tool_search_tool_bm25":
-			status, reasonCode = resolveDiscoveryToolSupport(cfg, cfg.Tools.MCP.Discovery.UseBM25)
+		case "tool_search":
+			status, reasonCode = resolveDiscoveryToolSupport(cfg)
 		case "web_search":
 			status, reasonCode = resolveWebSearchToolSupport(cfg)
 		case "i2c", "spi":
@@ -220,14 +218,8 @@ func resolveSerialToolSupport(enabled bool) (string, string) {
 	}
 }
 
-func resolveDiscoveryToolSupport(cfg *config.Config, methodEnabled bool) (string, string) {
-	if !cfg.Tools.IsToolEnabled("mcp") {
-		return "disabled", ""
-	}
-	if !cfg.Tools.MCP.Discovery.Enabled {
-		return "blocked", "requires_mcp_discovery"
-	}
-	if !methodEnabled {
+func resolveDiscoveryToolSupport(cfg *config.Config) (string, string) {
+	if !cfg.Tools.MCP.Enabled || !cfg.Tools.MCP.Discovery.Enabled {
 		return "disabled", ""
 	}
 	return "enabled", ""

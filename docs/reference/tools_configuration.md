@@ -37,7 +37,7 @@ Every built-in tool is enabled or disabled individually through `tools.<key>.ena
 | `install_skill` | `tools.install_skill.enabled` | `true` | Requires `tools.skills.enabled`; see [Skills tools](../tools/skills.md) |
 | `i2c`, `spi`, `serial` | `tools.i2c.enabled`, `tools.spi.enabled`, `tools.serial.enabled` | `false` | Platform-specific; see [Hardware tools](../tools/hardware.md) |
 | MCP tools | `tools.mcp.enabled` | `false` | Servers under `tools.mcp.servers`; see [MCP tools](../tools/mcp.md) |
-| MCP discovery | `tools.mcp.discovery.enabled` | `false` | Registers `tool_search_tool_bm25` / `tool_search_tool_regex`; see [Tool discovery](../tools/mcp.md#tool-discovery-lazy-loading) |
+| MCP discovery | `tools.mcp.discovery.enabled` | `false` | Registers `tool_search`; see [Tool discovery](../tools/mcp.md#tool-discovery-lazy-loading) |
 | `memory` | `agents.defaults.memory.memory_enabled` | `true` | Injects MEMORY.md into the system prompt and registers the `memory` tool; see [Memory tool](../tools/memory.md) and [Memory options](#memory) |
 
 Two related settings sit outside the pattern:

@@ -132,8 +132,6 @@ export interface MCPDiscoverySettings {
   enabled: boolean
   ttl?: number
   max_search_results?: number
-  use_bm25: boolean
-  use_regex: boolean
 }
 
 export interface MCPRuntimeSettings {

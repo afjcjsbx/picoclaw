@@ -23,7 +23,7 @@ The web dashboard also provides an MCP page with a **Servers** tab for adding, e
 When connecting to multiple MCP servers, exposing hundreds of tools simultaneously can exhaust the LLM's context window
 and increase API costs. The **Discovery** feature solves this by keeping MCP tools *hidden* by default.
 
-Instead of loading all tools, the LLM is provided with a lightweight search tool (using BM25 keyword matching or Regex).
+Instead of loading all tools, the LLM is provided with a lightweight BM25 search tool (`tool_search`).
 When the LLM needs a specific capability, it searches the hidden library. Matching tools are then temporarily "unlocked"
 and injected into the context for a configured number of turns (`ttl`).
 
@@ -50,11 +50,6 @@ Oversized MCP text results are bounded, not dropped: the model keeps the first 4
 | `enabled`            | bool | false   | Global default: if `true`, all MCP tools are hidden and loaded on-demand via search; if `false`, all tools are loaded into context and discovery is off. Individual servers can only opt *out* with `deferred: false` while this is `true`; a per-server `deferred: true` has no effect when this is `false`. |
 | `ttl`                | int  | 5       | Number of conversational turns a discovered tool remains unlocked                                                                 |
 | `max_search_results` | int  | 5       | Maximum number of tools returned per search query                                                                                 |
-| `use_bm25`           | bool | true    | Enable the natural language/keyword search tool (`tool_search_tool_bm25`). **Warning**: consumes more resources than regex search |
-| `use_regex`          | bool | false   | Enable the regex pattern search tool (`tool_search_tool_regex`)                                                                   |
-
-> **Note:** If `discovery.enabled` is `true`, you MUST enable at least one search engine (`use_bm25` or `use_regex`),
-> otherwise the application will fail to start.
 
 Deferred MCP tools stay out of model tool definitions until discovery promotes them. An authorized agent may still execute a registered deferred MCP tool when the model supplies its exact name; this does not promote the tool or expose its schema. Agent allowlists, turn profiles, approval hooks, and argument validation still apply.
 
@@ -63,7 +58,7 @@ Deferred MCP tools stay out of model tool definitions until discovery promotes t
 | Config     | Type    | Required | Description                                                                                                                                                     |
 |------------|---------|----------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `enabled`  | bool    | yes      | Enable this MCP server                                                                                                                                          |
-| `deferred` | bool    | no       | Per-server override, effective only when `discovery.enabled` is `true`. `true` = tools are hidden and discoverable via search; `false` = tools are always visible in context. When omitted, the global `discovery.enabled` value applies. Ignored (tools always visible) when `discovery.enabled` is `false`, because the discovery search tools are not registered in that case. |
+| `deferred` | bool    | no       | Per-server override, effective only when `discovery.enabled` is `true`. `true` = tools are hidden and discoverable via search; `false` = tools are always visible in context. When omitted, the global `discovery.enabled` value applies. Ignored (tools always visible) when `discovery.enabled` is `false`, because the discovery search tool is not registered in that case. |
 | `type`     | string  | no       | Transport type: `stdio`, `sse`, `http` (alias: `streamable-http`)                                                                                               |
 | `command`  | string  | stdio    | Executable command for stdio transport                                                                                                                          |
 | `args`     | array   | no       | Command arguments for stdio transport                                                                                                                           |
@@ -165,7 +160,7 @@ The CLI supports the same filters: `picoclaw mcp add github --allow-tools search
 
 ### 3) Massive MCP setup with Tool Discovery enabled
 
-*In this example, the LLM will only see the `tool_search_tool_bm25`. It will search and unlock Github or Postgres tools
+*In this example, the LLM will only see the `tool_search` tool. It will search and unlock Github or Postgres tools
 dynamically only when requested by the user.*
 
 ```json
@@ -176,9 +171,7 @@ dynamically only when requested by the user.*
       "discovery": {
         "enabled": true,
         "ttl": 5,
-        "max_search_results": 5,
-        "use_bm25": true,
-        "use_regex": false
+        "max_search_results": 5
       },
       "servers": {
         "github": {
@@ -233,8 +226,7 @@ default (deferred). `aws` explicitly opts in to deferred mode even though it is 
       "discovery": {
         "enabled": true,
         "ttl": 5,
-        "max_search_results": 5,
-        "use_bm25": true
+        "max_search_results": 5
       },
       "servers": {
         "filesystem": {
@@ -262,7 +254,7 @@ default (deferred). `aws` explicitly opts in to deferred mode even though it is 
 
 > **Note:** A per-server `deferred` value only takes effect when `discovery.enabled` is `true`.
 > It can pin a server's tools as always-visible (`"deferred": false`) or hidden (`"deferred": true`),
-> but it cannot enable discovery on its own: with `discovery.enabled: false` the search tools are
+> but it cannot enable discovery on its own: with `discovery.enabled: false` the search tool is
 > not registered, so `"deferred": true` is ignored and the server's tools stay visible.
 
 ### 5) Browser automation with Playwright

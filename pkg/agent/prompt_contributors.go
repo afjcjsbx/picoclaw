@@ -9,8 +9,7 @@ import (
 )
 
 type toolDiscoveryPromptContributor struct {
-	useBM25  bool
-	useRegex bool
+	enabled bool
 }
 
 func (c toolDiscoveryPromptContributor) ContributePrompt(
@@ -20,12 +19,10 @@ func (c toolDiscoveryPromptContributor) ContributePrompt(
 	if req.SuppressToolUseRule {
 		return nil, nil
 	}
-	useBM25 := c.useBM25 && promptAllowsTool(req, tools.BM25SearchToolName)
-	useRegex := c.useRegex && promptAllowsTool(req, tools.RegexSearchToolName)
-	if !useBM25 && !useRegex {
+	if !c.enabled || !promptAllowsTool(req, tools.ToolSearchName) {
 		return nil, nil
 	}
-	content := formatToolDiscoveryRule(useBM25, useRegex)
+	content := formatToolDiscoveryRule()
 	if strings.TrimSpace(content) == "" {
 		return nil, nil
 	}

@@ -369,16 +369,6 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 
 	// Initializes Discovery Tools only if enabled by configuration
 	if al.cfg.Tools.MCP.Enabled && al.cfg.Tools.MCP.Discovery.Enabled {
-		useBM25 := al.cfg.Tools.MCP.Discovery.UseBM25
-		useRegex := al.cfg.Tools.MCP.Discovery.UseRegex
-
-		// Fail fast: If discovery is enabled but no search method is turned on
-		if !useBM25 && !useRegex {
-			return fmt.Errorf(
-				"tool discovery is enabled but neither 'use_bm25' nor 'use_regex' is set to true in the configuration",
-			)
-		}
-
 		ttl := al.cfg.Tools.MCP.Discovery.TTL
 		if ttl <= 0 {
 			ttl = 5 // Default value
@@ -390,7 +380,7 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 		}
 
 		logger.InfoCF("agent", "Initializing tool discovery", map[string]any{
-			"bm25": useBM25, "regex": useRegex, "ttl": ttl, "max_results": maxSearchResults,
+			"ttl": ttl, "max_results": maxSearchResults,
 		})
 
 		for _, agentID := range agentIDs {
@@ -402,12 +392,7 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 				continue
 			}
 
-			if useRegex {
-				agent.Tools.Register(tools.NewRegexSearchTool(agent.Tools, ttl, maxSearchResults))
-			}
-			if useBM25 {
-				agent.Tools.Register(tools.NewBM25SearchTool(agent.Tools, ttl, maxSearchResults))
-			}
+			agent.Tools.Register(tools.NewBM25SearchTool(agent.Tools, ttl, maxSearchResults))
 		}
 	}
 

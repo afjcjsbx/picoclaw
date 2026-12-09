@@ -109,12 +109,12 @@ func catalogLocations(summary string) []string {
 func TestPluginToolDeferredOverride(t *testing.T) {
 	deferred := true
 	eager := false
-	discovery := config.ToolDiscoveryConfig{Enabled: true, UseBM25: true}
+	discovery := config.ToolDiscoveryConfig{Enabled: true}
 	if !pluginToolDeferred(discovery, nil) || !pluginToolDeferred(discovery, &deferred) ||
 		pluginToolDeferred(discovery, &eager) {
 		t.Fatal("plugin per-server deferred setting did not override global discovery")
 	}
-	if pluginToolDeferred(config.ToolDiscoveryConfig{Enabled: false, UseBM25: true}, &deferred) {
+	if pluginToolDeferred(config.ToolDiscoveryConfig{Enabled: false}, &deferred) {
 		t.Fatal("plugin tool was hidden while global discovery was disabled")
 	}
 }
@@ -376,7 +376,7 @@ func TestOfficialMem0PluginRemoteMCPAndNativeHooks(t *testing.T) {
 			},
 		}},
 	}
-	cfg.Tools.MCP.Discovery = config.ToolDiscoveryConfig{Enabled: true, UseBM25: true}
+	cfg.Tools.MCP.Discovery = config.ToolDiscoveryConfig{Enabled: true}
 	cfg.Agents.Defaults.ToolFeedback.Enabled = true
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -289,7 +289,7 @@ MCP 工具支持与外部 Model Context Protocol 服务器集成。
 
 当连接多个 MCP 服务器时，同时暴露数百个工具可能会耗尽 LLM 的上下文窗口并增加 API 成本。**Discovery** 功能通过默认*隐藏* MCP 工具来解决此问题。
 
-LLM 不会加载所有工具，而是获得一个轻量级搜索工具（使用 BM25 关键词匹配或正则表达式）。当 LLM 需要特定功能时，它会搜索隐藏的工具库。匹配的工具随后被临时"解锁"并注入上下文中，持续配置的轮数（`ttl`）。
+LLM 不会加载所有工具，而是获得一个轻量级 BM25 搜索工具（`tool_search`）。当 LLM 需要特定功能时，它会搜索隐藏的工具库。匹配的工具随后被临时"解锁"并注入上下文中，持续配置的轮数（`ttl`）。
 
 ### 全局配置
 
@@ -309,11 +309,6 @@ LLM 不会加载所有工具，而是获得一个轻量级搜索工具（使用 
 | `enabled`            | bool | false  | 如果为 true，MCP 工具将被隐藏并按需通过搜索加载。如果为 false，所有工具都会被加载                             |
 | `ttl`                | int  | 5      | 已发现工具保持解锁状态的对话轮数                                                                              |
 | `max_search_results` | int  | 5      | 每次搜索查询返回的最大工具数                                                                                  |
-| `use_bm25`           | bool | true   | 启用自然语言/关键词搜索工具（`tool_search_tool_bm25`）。**警告**：比正则搜索消耗更多资源                       |
-| `use_regex`          | bool | false  | 启用正则模式搜索工具（`tool_search_tool_regex`）                                                              |
-
-> **注意：** 如果 `discovery.enabled` 为 `true`，你**必须**启用至少一个搜索引擎（`use_bm25` 或 `use_regex`），
-> 否则应用程序将无法启动。
 
 ### 单服务器配置
 
@@ -387,7 +382,7 @@ LLM 不会加载所有工具，而是获得一个轻量级搜索工具（使用 
 
 #### 3) 启用工具发现的大规模 MCP 设置
 
-*在此示例中，LLM 只会看到 `tool_search_tool_bm25`。它将仅在用户请求时动态搜索并解锁 Github 或 Postgres 工具。*
+*在此示例中，LLM 只会看到 `tool_search`。它将仅在用户请求时动态搜索并解锁 Github 或 Postgres 工具。*
 
 ```json
 {
@@ -397,9 +392,7 @@ LLM 不会加载所有工具，而是获得一个轻量级搜索工具（使用 
       "discovery": {
         "enabled": true,
         "ttl": 5,
-        "max_search_results": 5,
-        "use_bm25": true,
-        "use_regex": false
+        "max_search_results": 5
       },
       "servers": {
         "github": {

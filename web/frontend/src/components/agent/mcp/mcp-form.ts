@@ -37,8 +37,6 @@ export interface MCPDiscoveryForm {
   enabled: boolean
   ttl: string
   maxResults: string
-  useBM25: boolean
-  useRegex: boolean
 }
 
 export interface MCPConfigForm {
@@ -53,8 +51,6 @@ export const EMPTY_MCP_CONFIG_FORM: MCPConfigForm = {
     enabled: false,
     ttl: "5",
     maxResults: "5",
-    useBM25: true,
-    useRegex: false,
   },
   servers: {},
 }
@@ -144,14 +140,6 @@ export function buildMCPConfigForm(config: unknown): MCPConfigForm {
         discovery.max_search_results,
         EMPTY_MCP_CONFIG_FORM.discovery.maxResults,
       ),
-      useBM25: asBool(
-        discovery.use_bm25,
-        EMPTY_MCP_CONFIG_FORM.discovery.useBM25,
-      ),
-      useRegex: asBool(
-        discovery.use_regex,
-        EMPTY_MCP_CONFIG_FORM.discovery.useRegex,
-      ),
     },
     servers: Object.fromEntries(
       Object.entries(servers).map(([name, server]) => [
@@ -180,16 +168,8 @@ export function buildStringMapMergePatch(
 export function buildMCPDiscoveryPatch(
   discovery: MCPDiscoveryForm,
 ): MCPDiscoverySettings {
-  if (discovery.enabled && !discovery.useBM25 && !discovery.useRegex) {
-    throw new Error(
-      "MCP discovery requires at least one search method (BM25 or regex).",
-    )
-  }
-
   const patch: MCPDiscoverySettings = {
     enabled: discovery.enabled,
-    use_bm25: discovery.useBM25,
-    use_regex: discovery.useRegex,
   }
 
   if (discovery.enabled) {

@@ -41,10 +41,8 @@ func toolSpecEnabled(cfg *Config, spec ToolSpec) bool {
 	switch spec.Name {
 	case "memory":
 		return cfg.Agents.Defaults.Memory.Enabled
-	case "tool_search_tool_regex":
-		return cfg.Tools.MCP.Discovery.UseRegex
-	case "tool_search_tool_bm25":
-		return cfg.Tools.MCP.Discovery.UseBM25
+	case "tool_search":
+		return cfg.Tools.MCP.Discovery.Enabled
 	default:
 		return cfg.Tools.IsToolEnabled(spec.Key())
 	}
@@ -64,6 +62,13 @@ func TestSetToolEnabledDependencies(t *testing.T) {
 			enable: "spawn_status",
 			check: func(c *Config) bool {
 				return c.Tools.Spawn.Enabled && c.Tools.Subagent.Enabled
+			},
+		},
+		{
+			name:   "tool_search",
+			enable: "tool_search",
+			check: func(c *Config) bool {
+				return c.Tools.MCP.Enabled && c.Tools.MCP.Discovery.Enabled
 			},
 		},
 		{

@@ -1484,9 +1484,7 @@ mcpServers: []
 			MCP: config.MCPConfig{
 				ToolConfig: config.ToolConfig{Enabled: true},
 				Discovery: config.ToolDiscoveryConfig{
-					Enabled:  true,
-					UseBM25:  true,
-					UseRegex: false,
+					Enabled: true,
 				},
 				Servers: map[string]config.MCPServerConfig{
 					"github": {Enabled: true},
@@ -1504,7 +1502,7 @@ mcpServers: []
 		t.Fatal("expected empty mcpServers allowlist to deny all servers")
 	}
 	messages := agent.ContextBuilder.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
-	if prompt := messages[0].Content; strings.Contains(prompt, tools.BM25SearchToolName) {
+	if prompt := messages[0].Content; strings.Contains(prompt, tools.ToolSearchName) {
 		t.Fatalf("expected no tool discovery prompt when no MCP servers are selected, got %q", prompt)
 	}
 }
@@ -1530,9 +1528,7 @@ mcpServers: [github]
 			MCP: config.MCPConfig{
 				ToolConfig: config.ToolConfig{Enabled: true},
 				Discovery: config.ToolDiscoveryConfig{
-					Enabled:  true,
-					UseBM25:  true,
-					UseRegex: false,
+					Enabled: true,
 				},
 				Servers: map[string]config.MCPServerConfig{
 					"github": {Enabled: true},
@@ -1547,7 +1543,7 @@ mcpServers: [github]
 	}, &cfg.Agents.Defaults, cfg, &mockProvider{})
 
 	messages := agent.ContextBuilder.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
-	if prompt := messages[0].Content; !strings.Contains(prompt, tools.BM25SearchToolName) {
+	if prompt := messages[0].Content; !strings.Contains(prompt, tools.ToolSearchName) {
 		t.Fatalf("expected tool discovery prompt when a discoverable MCP server is selected, got %q", prompt)
 	}
 }

@@ -154,7 +154,7 @@ export function MCPSettingsTab() {
                         )}
                         hint={t(
                           "pages.agent.mcp.settings.discovery_enabled_hint",
-                          "Allow MCP discovery tools to search registered servers.",
+                          "Allow the `tool_search` tool to search registered MCP servers by keyword (BM25).",
                         )}
                         layout="setting-row"
                         checked={form.discovery.enabled}
@@ -212,48 +212,6 @@ export function MCPSettingsTab() {
                               }
                             />
                           </Field>
-
-                          <SwitchCardField
-                            label={t(
-                              "pages.agent.mcp.settings.discovery_use_bm25",
-                              "Use BM25 ranking",
-                            )}
-                            hint={t(
-                              "pages.agent.mcp.settings.discovery_use_bm25_hint",
-                              "Use BM25 lexical scoring for MCP discovery results.",
-                            )}
-                            layout="setting-row"
-                            checked={form.discovery.useBM25}
-                            disabled={
-                              saveMutation.isPending ||
-                              (form.discovery.useBM25 &&
-                                !form.discovery.useRegex)
-                            }
-                            onCheckedChange={(checked) =>
-                              updateDiscovery("useBM25", checked)
-                            }
-                          />
-
-                          <SwitchCardField
-                            label={t(
-                              "pages.agent.mcp.settings.discovery_use_regex",
-                              "Enable regex search",
-                            )}
-                            hint={t(
-                              "pages.agent.mcp.settings.discovery_use_regex_hint",
-                              "Allow regex-based matching in MCP discovery.",
-                            )}
-                            layout="setting-row"
-                            checked={form.discovery.useRegex}
-                            disabled={
-                              saveMutation.isPending ||
-                              (form.discovery.useRegex &&
-                                !form.discovery.useBM25)
-                            }
-                            onCheckedChange={(checked) =>
-                              updateDiscovery("useRegex", checked)
-                            }
-                          />
                         </>
                       )}
                     </>

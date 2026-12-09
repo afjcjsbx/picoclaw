@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The separate MCP tool-discovery engines are gone: `tool_search_tool_regex` and the `tools.mcp.discovery.use_bm25` / `use_regex` switches are removed. Discovery now always exposes the BM25 search tool as `tool_search` whenever `tools.mcp.discovery.enabled` is true; existing `use_bm25` / `use_regex` config keys and their `PICOCLAW_TOOLS_DISCOVERY_USE_*` environment variables are ignored.
 - `tools.max_inline_result_chars` and `PICOCLAW_TOOLS_MAX_INLINE_RESULT_CHARS` are gone. The per-result budget now always follows the model's declared context window (4–64 KiB, with the historical 16 KiB fallback when it is undeclared), so a result no longer spills early because of a lower configured ceiling. Existing config keys are ignored, and artifact persistence can no longer be disabled from the config.
 
 ### Fixed
