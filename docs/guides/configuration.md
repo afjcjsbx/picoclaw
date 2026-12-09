@@ -1446,7 +1446,7 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 
 ### Tool Loop Detection
 
-Loop detection is a guard, on by default, within one turn against consecutive identical tool calls, one tool failing over and over, and runaway web searches or subagent spawns:
+Loop detection is a guard, on by default, within one turn against consecutive identical tool calls, one tool failing over and over, repeated denials of the same tool, and runaway web searches or subagent spawns:
 
 ```json
 {
@@ -1481,6 +1481,8 @@ Loop detection is a guard, on by default, within one turn against consecutive id
 | `exempt_tools` | `[]` | Extra tool names that may repeat an identical call (pollers). Added to the built-in `spawn_status` and `*_poll` exemptions. |
 
 Calls are compared using the tool name, the complete arguments and the result, so legitimate pagination, different paths or IDs, and a file re-read after an edit all remain distinct. Output that embeds a timestamp or duration never repeats, so such a call is only caught by the failure thresholds. Pollers are excluded because waiting on a state that has not changed yet is not a loop: `spawn_status`, every tool whose name ends in `_poll`, and the tools listed in `exempt_tools`. An excluded call also resets any preceding repeat streak. The feature is enabled by default and complements, rather than replaces, `max_tool_iterations`.
+
+Denied calls have their own rule. A call denied by the turn profile, a hook, an approval request or a per-turn cap counts as a denial: the tool result tells the model the action will not succeed if retried and names the change that would unblock it, and a second denial of the same tool stops the turn with a message naming the blocker and the unblock step. A successful call of the same tool clears its count. Denied calls do not use the failure thresholds above, so a policy rejection stops the turn sooner than a tool that merely failed, and retrying cannot re-prompt the user.
 
 ### Scheduled Tasks / Reminders
 

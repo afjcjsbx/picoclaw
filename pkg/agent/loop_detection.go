@@ -103,6 +103,38 @@ func (ts *turnState) recordToolFailure(toolName string, failed bool) (loopStatus
 	}
 }
 
+// deniedToolCriticalThreshold is the number of denials of one tool in a single
+// turn that stops the turn. A denial is a decision the model cannot overturn by
+// retrying, so unlike a failing tool it gets one chance to adapt.
+const deniedToolCriticalThreshold = 2
+
+// recordToolDenial counts denied calls per tool for the turn. Counts survive
+// other tools' successes: an approval or policy that rejected a tool once is
+// unlikely to allow the same tool later in the same turn, and a retry can
+// re-prompt the user. A successful call of the same tool clears its count.
+func (ts *turnState) recordToolDenial(toolName string) (loopStatus, int) {
+	if ts == nil || !ts.loopDetectionConfig.Enabled {
+		return loopStatusNone, 0
+	}
+	if ts.deniedToolCounts == nil {
+		ts.deniedToolCounts = make(map[string]int, 1)
+	}
+	count := ts.deniedToolCounts[toolName] + 1
+	ts.deniedToolCounts[toolName] = count
+	if count >= deniedToolCriticalThreshold {
+		return loopStatusCritical, count
+	}
+	return loopStatusNone, count
+}
+
+// clearToolDenial forgets a tool's denial count after the same tool succeeds.
+func (ts *turnState) clearToolDenial(toolName string) {
+	if ts == nil || ts.deniedToolCounts == nil {
+		return
+	}
+	delete(ts.deniedToolCounts, toolName)
+}
+
 // loopExempt reports whether a tool may repeat an identical call: pollers
 // (spawn_status, anything ending in _poll, plus exempt_tools) wait on a state
 // that has not changed yet, which is not a loop.
