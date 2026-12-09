@@ -72,6 +72,15 @@ type ReactionCapable interface {
 	ReactToMessage(ctx context.Context, chatID, messageID string) (undo func(), err error)
 }
 
+// EmojiReactionCapable — optional extension of ReactionCapable for channels
+// that can add a caller-chosen reaction. Implementations MUST return an error
+// for emojis they cannot represent instead of silently substituting a
+// different one. ReactToMessage keeps using the channel's acknowledgment
+// reaction and does not need to delegate to this method.
+type EmojiReactionCapable interface {
+	ReactToMessageWithEmoji(ctx context.Context, chatID, messageID string, emoji ReactionEmoji) (undo func(), err error)
+}
+
 // PlaceholderCapable — channels that can send a placeholder message
 // (e.g. "Thinking... 💭") that will later be edited to the actual response.
 // The channel MUST also implement MessageEditor for the placeholder to be useful.

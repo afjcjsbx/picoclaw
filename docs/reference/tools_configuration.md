@@ -29,7 +29,7 @@ Every built-in tool is enabled or disabled individually through `tools.<key>.ena
 | `todo` | `tools.todo.enabled` | `false` | See [Todo planning tool](../tools/todo.md) |
 | `self` | `tools.self.enabled` | `false` | Read-only configuration snapshot; `tools.self.write` additionally allows per-session model switching. See [Self tool](../tools/self.md) |
 | `message` | `tools.message.enabled` | `true` | Media attachments gated by `tools.message.media_enabled` (`false`); see [Messaging tools](../tools/messaging.md) |
-| `reaction` | `tools.reaction.enabled` | `false` | Fails gracefully on channels without reaction support; see [Messaging tools](../tools/messaging.md) |
+| `reaction` | `tools.reaction.enabled` | `false` | Optional canonical emoji (👍 ❤️ 😂 🎉 👀 ✅ ❌ 🙏 🔥) with per-channel support; fails gracefully on channels without reaction support; see [Messaging tools](../tools/messaging.md) |
 | `spawn` | `tools.spawn.enabled` | `true` | Async by default; `wait=true` for synchronous work. Requires `tools.subagent.enabled`; see [Subagent tools](../tools/subagents.md) |
 | subagent runtime | `tools.subagent.enabled` | `true` | Legacy runtime switch required by `spawn`; no standalone `subagent` tool |
 | `spawn_status` | `tools.spawn_status.enabled` | `false` | Control plane for live subagents (`list`/`stop`/`steer`); requires `tools.subagent.enabled` |

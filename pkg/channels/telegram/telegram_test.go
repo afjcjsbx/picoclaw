@@ -1120,6 +1120,67 @@ func TestReactToMessage_AddsReactionAndUndoIsIdempotent(t *testing.T) {
 	assert.Len(t, caller.calls, 2, "undo must be idempotent")
 }
 
+func TestTelegramReactionEmojiMapping(t *testing.T) {
+	if got := telegramReactionEmojis[channels.ReactionEmojiHeart]; got != "❤" {
+		t.Fatalf("heart mapping = %q, want the Telegram-native %q", got, "❤")
+	}
+	for _, emoji := range []channels.ReactionEmoji{
+		channels.ReactionEmojiLaugh,
+		channels.ReactionEmojiCheck,
+		channels.ReactionEmojiCross,
+	} {
+		if _, ok := telegramReactionEmojis[emoji]; ok {
+			t.Errorf("%s must not be mapped: Telegram does not allow it", emoji)
+		}
+	}
+}
+
+func TestReactToMessageWithEmoji_AddsChosenReaction(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			return &ta.Response{Ok: true, Result: []byte("true")}, nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+
+	undo, err := ch.ReactToMessageWithEmoji(
+		context.Background(), "-1001234567890/42", "678", channels.ReactionEmojiFire,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, undo)
+
+	require.Len(t, caller.calls, 1)
+	assert.Contains(t, caller.calls[0].URL, "setMessageReaction")
+
+	var setParams struct {
+		Reaction []struct {
+			Emoji string `json:"emoji"`
+		} `json:"reaction"`
+	}
+	require.NoError(t, json.Unmarshal(caller.calls[0].Data.BodyRaw, &setParams))
+	require.Len(t, setParams.Reaction, 1)
+	assert.Equal(t, "🔥", setParams.Reaction[0].Emoji)
+}
+
+func TestReactToMessageWithEmoji_UnsupportedEmoji(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			t.Fatal("should not be called")
+			return nil, nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+
+	undo, err := ch.ReactToMessageWithEmoji(
+		context.Background(), "-1001234567890/42", "678", channels.ReactionEmojiCheck,
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not support reaction")
+	require.NotNil(t, undo)
+	undo()
+	assert.Empty(t, caller.calls)
+}
+
 func TestReactToMessage_APIErrorKeepsUndoNoop(t *testing.T) {
 	caller := &stubCaller{
 		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {

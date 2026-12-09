@@ -136,19 +136,50 @@ func (c *OneBotChannel) setMsgEmojiLike(messageID string, emojiID int, set bool)
 	}()
 }
 
+const oneBotAckReactionID = 289
+
+// oneBotReactionEmojiIDs maps the canonical reaction set to QQ reaction IDs.
+// Only the acknowledgment reaction (👍, ID 289) is mapped because it is the
+// only ID that is verified across OneBot/NapCat implementations; other IDs are
+// implementation-specific and would add the wrong reaction.
+var oneBotReactionEmojiIDs = map[channels.ReactionEmoji]int{
+	channels.ReactionEmojiThumbsUp: oneBotAckReactionID,
+}
+
 // ReactToMessage implements channels.ReactionCapable.
 // It adds an emoji reaction (ID 289) to group messages and returns an undo function.
 // Private messages return a no-op since reactions are only meaningful in groups.
 func (c *OneBotChannel) ReactToMessage(ctx context.Context, chatID, messageID string) (func(), error) {
+	return c.reactWithEmojiID(ctx, chatID, messageID, oneBotAckReactionID)
+}
+
+// ReactToMessageWithEmoji implements channels.EmojiReactionCapable.
+func (c *OneBotChannel) ReactToMessageWithEmoji(
+	ctx context.Context,
+	chatID, messageID string,
+	emoji channels.ReactionEmoji,
+) (func(), error) {
+	emojiID, ok := oneBotReactionEmojiIDs[emoji]
+	if !ok {
+		return func() {}, fmt.Errorf("onebot does not support reaction %s", emoji)
+	}
+	return c.reactWithEmojiID(ctx, chatID, messageID, emojiID)
+}
+
+func (c *OneBotChannel) reactWithEmojiID(
+	ctx context.Context,
+	chatID, messageID string,
+	emojiID int,
+) (func(), error) {
 	// Only react in group chats
 	if !strings.HasPrefix(chatID, "group:") {
 		return func() {}, nil
 	}
 
-	c.setMsgEmojiLike(messageID, 289, true)
+	c.setMsgEmojiLike(messageID, emojiID, true)
 
 	return func() {
-		c.setMsgEmojiLike(messageID, 289, false)
+		c.setMsgEmojiLike(messageID, emojiID, false)
 	}, nil
 }
 

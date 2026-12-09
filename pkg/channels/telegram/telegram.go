@@ -76,6 +76,19 @@ const (
 	telegramHTTPIdleConnTimeout       = 90 * time.Second
 )
 
+// telegramReactionEmojis maps the canonical reaction set to the emojis accepted
+// by Telegram's setMessageReaction. Telegram only allows a fixed list of
+// standard reactions; emojis outside that list are deliberately omitted so the
+// channel returns a clear error instead of an opaque API failure.
+var telegramReactionEmojis = map[channels.ReactionEmoji]string{
+	channels.ReactionEmojiThumbsUp: "👍",
+	channels.ReactionEmojiHeart:    "❤",
+	channels.ReactionEmojiParty:    "🎉",
+	channels.ReactionEmojiEyes:     "👀",
+	channels.ReactionEmojiPray:     "🙏",
+	channels.ReactionEmojiFire:     "🔥",
+}
+
 type TelegramChannel struct {
 	*channels.BaseChannel
 	channels.ToolFeedbackTracker
@@ -653,10 +666,32 @@ func (c *TelegramChannel) DeleteMessage(ctx context.Context, chatID string, mess
 
 // ReactToMessage implements channels.ReactionCapable.
 // It adds the acknowledgment reaction (👀) to a message and returns an undo
-// function that removes all reactions previously set by the bot. Telegram
-// clears the bot's reactions when the reaction list is empty, so the undo
-// call needs no extra API method. The undo function is idempotent.
+// function that removes all reactions previously set by the bot.
 func (c *TelegramChannel) ReactToMessage(ctx context.Context, chatID, messageID string) (func(), error) {
+	return c.reactWithEmoji(ctx, chatID, messageID, telegramAckReaction)
+}
+
+// ReactToMessageWithEmoji implements channels.EmojiReactionCapable.
+func (c *TelegramChannel) ReactToMessageWithEmoji(
+	ctx context.Context,
+	chatID, messageID string,
+	emoji channels.ReactionEmoji,
+) (func(), error) {
+	native, ok := telegramReactionEmojis[emoji]
+	if !ok {
+		return func() {}, fmt.Errorf("telegram does not support reaction %s", emoji)
+	}
+	return c.reactWithEmoji(ctx, chatID, messageID, native)
+}
+
+// reactWithEmoji adds a native Telegram reaction and returns an undo function
+// that removes all reactions previously set by the bot. Telegram clears the
+// bot's reactions when the reaction list is empty, so the undo call needs no
+// extra API method. The undo function is idempotent.
+func (c *TelegramChannel) reactWithEmoji(
+	ctx context.Context,
+	chatID, messageID, emoji string,
+) (func(), error) {
 	cid, _, err := parseTelegramChatID(chatID)
 	if err != nil {
 		return func() {}, fmt.Errorf("invalid chat ID %s: %w", chatID, err)
@@ -670,7 +705,7 @@ func (c *TelegramChannel) ReactToMessage(ctx context.Context, chatID, messageID 
 		ChatID:    tu.ID(cid),
 		MessageID: mid,
 		Reaction: []telego.ReactionType{
-			&telego.ReactionTypeEmoji{Type: telego.ReactionEmoji, Emoji: telegramAckReaction},
+			&telego.ReactionTypeEmoji{Type: telego.ReactionEmoji, Emoji: emoji},
 		},
 	})
 	if err != nil {
