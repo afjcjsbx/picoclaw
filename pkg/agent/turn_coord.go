@@ -360,7 +360,11 @@ func (al *AgentLoop) runTurn(
 	// The hard cap can end the turn with steering already pulled off the
 	// queue. Hand it back so the post-turn continuation still delivers it.
 	if ts.parentTurnState == nil {
-		al.requeueSteeringMessagesForScope(ts.sessionKey, exec.pendingMessages)
+		al.requeueSteeringMessagesForScopeFrom(
+			ts.sessionKey,
+			exec.pendingMessages,
+			ts.opts.Dispatch.SenderID(),
+		)
 		exec.pendingMessages = nil
 	}
 

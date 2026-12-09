@@ -346,6 +346,19 @@ func validateConfig(cfg *config.Config) []string {
 		errs = append(errs, err.Error())
 	}
 
+	if err := cfg.ValidateTokenBudgets(); err != nil {
+		errs = append(errs, err.Error())
+	}
+
+	for name, bc := range cfg.Channels {
+		if bc == nil {
+			continue
+		}
+		if err := bc.InboundRateLimit.Validate(); err != nil {
+			errs = append(errs, fmt.Sprintf("channel %q inbound_rate_limit: %v", name, err))
+		}
+	}
+
 	// Gateway port range
 	if cfg.Gateway.Port != 0 && (cfg.Gateway.Port < 1 || cfg.Gateway.Port > 65535) {
 		errs = append(errs, fmt.Sprintf("gateway.port %d is out of valid range (1-65535)", cfg.Gateway.Port))

@@ -1587,3 +1587,150 @@ func TestApplyConfigSecretsFromMap_ChannelNotDecodedYet(t *testing.T) {
 		t.Fatalf("telegram token = %q, want %q", got, "lazy-decoded-token")
 	}
 }
+
+func TestValidateConfigRejectsAntiAbuseQuotas(t *testing.T) {
+	negativeRateLimit := func(cfg *config.Config) {
+		bc := cfg.Channels.Get(config.ChannelTelegram)
+		if bc == nil {
+			t.Fatal("missing telegram channel")
+		}
+		bc.InboundRateLimit = config.InboundRateLimitConfig{
+			Enabled:           true,
+			MessagesPerMinute: -1,
+			Burst:             -1,
+		}
+	}
+
+	for _, tt := range []struct {
+		name   string
+		mutate func(*config.Config)
+		want   string
+	}{
+		{
+			name: "negative session budget",
+			mutate: func(cfg *config.Config) {
+				cfg.Agents.Defaults.DailySessionTokenBudget = -1
+			},
+			want: "daily_session_token_budget must be >= 0",
+		},
+		{
+			name: "negative sender budget",
+			mutate: func(cfg *config.Config) {
+				cfg.Agents.Defaults.DailySenderTokenBudget = -1
+			},
+			want: "daily_sender_token_budget must be >= 0",
+		},
+		{
+			name:   "negative inbound rate limit",
+			mutate: negativeRateLimit,
+			want:   "inbound_rate_limit",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			tt.mutate(cfg)
+
+			errs := validateConfig(cfg)
+			joined := strings.Join(errs, "\n")
+			if !strings.Contains(joined, tt.want) {
+				t.Fatalf("validateConfig errors = %v, want %q", errs, tt.want)
+			}
+		})
+	}
+}
+
+func TestHandleUpdateConfigRejectsAntiAbuseQuotas(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewBufferString(`{
+		"version": 3,
+		"agents": {
+			"defaults": {
+				"workspace": "~/.picoclaw/workspace",
+				"daily_session_token_budget": -5
+			}
+		},
+		"channel_list": {
+			"telegram": {
+				"enabled": false,
+				"type": "telegram",
+				"inbound_rate_limit": {
+					"enabled": true,
+					"messages_per_minute": -1
+				}
+			}
+		},
+		"model_list": [
+			{
+				"model_name": "custom-default",
+				"model": "openai/gpt-4o",
+				"api_keys": ["sk-default"]
+			}
+		]
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "daily_session_token_budget") || !strings.Contains(body, "inbound_rate_limit") {
+		t.Fatalf("response = %s, want both quota validation errors", body)
+	}
+
+	reloaded, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("config was left invalid after rejected PUT: %v", err)
+	}
+	if reloaded.Agents.Defaults.DailySessionTokenBudget != 0 {
+		t.Fatalf("daily_session_token_budget = %d, want the rejected value not to be saved",
+			reloaded.Agents.Defaults.DailySessionTokenBudget)
+	}
+}
+
+func TestHandlePatchConfigRejectsAntiAbuseQuotas(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodPatch, "/api/config", bytes.NewBufferString(`{
+		"agents": {
+			"defaults": {
+				"daily_sender_token_budget": -5
+			}
+		},
+		"channel_list": {
+			"telegram": {
+				"inbound_rate_limit": {
+					"enabled": true,
+					"burst": -1
+				}
+			}
+		}
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "daily_sender_token_budget") || !strings.Contains(body, "inbound_rate_limit") {
+		t.Fatalf("response = %s, want both quota validation errors", body)
+	}
+
+	if _, err := config.LoadConfig(configPath); err != nil {
+		t.Fatalf("config was left invalid after rejected PATCH: %v", err)
+	}
+}

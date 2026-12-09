@@ -31,6 +31,15 @@ func (p *Pipeline) CallLLM(
 	al := p.al
 	mediaOpts := mediaResolveOptionsFor(p.Cfg)
 
+	if notice, exceeded := al.tokenBudgetBlockedNoticeForTurn(ts); notice != "" {
+		meta := ts.eventMeta("runTurn", "token_budget.blocked")
+		for _, payload := range exceeded {
+			al.emitEvent(runtimeevents.KindAgentTokenBudgetExceeded, meta, payload)
+		}
+		exec.finalContent = notice
+		return ControlBreak, nil
+	}
+
 	// PreLLM: resolve media refs (except on iteration 1 where user media is already resolved)
 	if iteration > 1 {
 		exec.messages = resolveMediaRefsWithOptions(exec.messages, p.MediaStore, mediaOpts, exec.currentTurnStart)
@@ -718,6 +727,7 @@ func (p *Pipeline) CallLLM(
 	if ts != nil {
 		ts.SetLastFinishReason(exec.response.FinishReason)
 		ts.AddUsage(exec.llmModelName, exec.response.Usage)
+		al.recordTokenBudgetUsage(ts, exec.response.Usage)
 	}
 	// Remember the real prompt size so the next compaction decision extends it
 	// with only the appended messages instead of re-estimating all history.
