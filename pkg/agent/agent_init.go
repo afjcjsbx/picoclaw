@@ -359,9 +359,8 @@ func registerSharedTools(
 			}
 		}
 
-		// spawn, subagent and spawn_status share the SubTurn engine. The
-		// status tool reads the live turn registry directly, so there is no
-		// second task ledger to keep in sync.
+		// spawn and spawn_status share the SubTurn engine. The status tool reads
+		// the live turn registry directly, so there is no second task ledger.
 		spawnEnabled := cfg.Tools.IsToolEnabled("spawn")
 		spawnStatusEnabled := cfg.Tools.IsToolEnabled("spawn_status")
 		if (spawnEnabled || spawnStatusEnabled) && cfg.Tools.IsToolEnabled("subagent") {
@@ -374,34 +373,15 @@ func registerSharedTools(
 				})
 
 				agent.Tools.Register(spawnTool)
-
-				// Also register the synchronous subagent tool
-				subagentTool := tools.NewSubagentTool()
-				subagentTool.SetSpawner(NewSubTurnSpawner(al))
-				agent.Tools.Register(subagentTool)
 			}
 			if spawnStatusEnabled {
 				statusTool := tools.NewSpawnStatusTool()
 				statusTool.SetStatusProvider(newSubagentStatusProvider(al))
+				statusTool.SetController(newSubagentController(al))
 				agent.Tools.Register(statusTool)
 			}
 		} else if (spawnEnabled || spawnStatusEnabled) && !cfg.Tools.IsToolEnabled("subagent") {
 			logger.WarnCF("agent", "spawn/spawn_status tools require subagent to be enabled", nil)
-		}
-
-		// Register delegate tool for multi-agent setups.
-		// Auto-enabled when multiple agents exist. Delegation uses the SubTurn
-		// mechanism directly (not SubagentManager) and is independent of the
-		// subagent tool.
-		if len(registry.ListAgentIDs()) > 1 {
-			delegateTool := tools.NewDelegateTool()
-			delegateTool.SetSpawner(NewSubTurnSpawner(al))
-			currentAgentID := agentID
-			delegateTool.SetSelfAgentID(currentAgentID)
-			delegateTool.SetAllowlistChecker(func(targetAgentID string) bool {
-				return registry.CanSpawnSubagent(currentAgentID, targetAgentID)
-			})
-			agent.Tools.Register(delegateTool)
 		}
 
 		// A2A tools exist only when remote agents are configured (a2a_agents).

@@ -238,7 +238,7 @@ func TestSubTurnOutlivesChildrenOnIterationCap(t *testing.T) {
 }
 
 // HardAbort on a root turn must cancel the sub-turns it started, even when the
-// root is blocked in a synchronous delegate.
+// root is blocked in a synchronous spawn(wait=true).
 func TestRootHardAbortCancelsSubTurns(t *testing.T) {
 	var canceled, timedOut, bossCalls atomic.Int32
 	slowExited := make(chan struct{}, 2)
@@ -254,7 +254,7 @@ func TestRootHardAbortCancelsSubTurns(t *testing.T) {
 				}
 			}
 			return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
-				ID: "d", Name: "delegate", Arguments: map[string]any{"agent_id": "boss", "task": "go"},
+				ID: "d", Name: "spawn", Arguments: map[string]any{"agent_id": "boss", "task": "go", "wait": true},
 			}}}
 		case "m-boss":
 			if bossCalls.Add(1) == 1 {

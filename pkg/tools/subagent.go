@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -102,83 +101,4 @@ func SubagentGoalMessage(context, goal string) string {
 func stringArg(args map[string]any, name string) string {
 	value, _ := args[name].(string)
 	return value
-}
-
-// SubagentTool executes a subagent task synchronously and returns the result.
-// It directly calls SubTurnSpawner with Async=false for synchronous execution.
-type SubagentTool struct {
-	runner subagentRunner
-}
-
-func NewSubagentTool() *SubagentTool {
-	return &SubagentTool{}
-}
-
-// SetSpawner sets the SubTurnSpawner for direct sub-turn execution.
-func (t *SubagentTool) SetSpawner(spawner SubTurnSpawner) {
-	t.runner.spawner = spawner
-}
-
-func (t *SubagentTool) Name() string {
-	return "subagent"
-}
-
-func (t *SubagentTool) Description() string {
-	return "Execute a subagent task synchronously and return the result. Use this for delegating specific tasks to an independent agent instance. Returns execution summary to user and full details to LLM."
-}
-
-func (t *SubagentTool) Parameters() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"task": map[string]any{
-				"type":        "string",
-				"description": "The goal for the subagent to complete",
-			},
-			"context": map[string]any{
-				"type":        "string",
-				"description": "Optional background the subagent needs to understand the goal",
-			},
-			"label": map[string]any{
-				"type":        "string",
-				"description": "Optional short label for the task (for display)",
-			},
-			"timeout_seconds": map[string]any{
-				"type":        "number",
-				"description": "Optional wall-clock limit in seconds; 0 uses the configured default",
-			},
-			"inactivity_timeout_seconds": map[string]any{
-				"type":        "number",
-				"description": "Optional inactivity limit in seconds; 0 disables it",
-			},
-			"output_schema": map[string]any{
-				"type":        "object",
-				"description": "Optional lightweight JSON schema for the final result",
-			},
-		},
-		"required": []string{"task"},
-	}
-}
-
-func (t *SubagentTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
-	req, errResult := t.runner.prepare(args, subagentForeground)
-	if errResult != nil {
-		return errResult.WithError(fmt.Errorf("task parameter is required"))
-	}
-
-	if t.runner.spawner == nil {
-		return toolshared.ErrorResult("subagent spawner not configured").
-			WithError(fmt.Errorf("spawner not set"))
-	}
-
-	result, err := t.runner.call(ctx, req, subagentForeground, false)
-	if err != nil {
-		return toolshared.ErrorResult(fmt.Sprintf("Subagent execution failed: %v", err)).WithError(err)
-	}
-	if result == nil {
-		return toolshared.ErrorResult("Subagent execution returned no result")
-	}
-
-	applyOutputSchema(&req, result)
-	return t.runner.formatResult(req, subagentForeground, result)
 }

@@ -54,7 +54,7 @@ func (ts *turnState) loopCapRefusal(toolName string) string {
 	switch toolName {
 	case "web_search":
 		used, limit, what = &ts.loopWebSearches, cfg.MaxWebSearches, "web searches"
-	case "spawn", "subagent", "delegate":
+	case "spawn":
 		used, limit, what = &ts.loopSubagents, cfg.MaxSubagents, "subagents"
 	default:
 		return ""

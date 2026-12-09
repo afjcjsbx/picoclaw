@@ -281,3 +281,61 @@ func TestFormatSubagentBlockStructuredFields(t *testing.T) {
 		}
 	}
 }
+
+func TestSpawnTool_WaitReturnsSynchronousResult(t *testing.T) {
+	spawner := &batchMockSpawner{max: 3}
+	tool := NewSpawnTool()
+	tool.SetSpawner(spawner)
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"task": "write the report",
+		"wait": true,
+	})
+	if result == nil || result.IsError {
+		t.Fatalf("wait spawn failed: %+v", result)
+	}
+	if result.Async {
+		t.Error("wait=true must return a synchronous result")
+	}
+	for _, want := range []string{
+		"[Subagent result]",
+		"status=completed",
+		"Goal:\nwrite the report",
+		"done: write the report",
+	} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Errorf("result missing %q:\n%s", want, result.ForLLM)
+		}
+	}
+}
+
+func TestSpawnTool_WaitBatchReturnsOneResult(t *testing.T) {
+	spawner := &batchMockSpawner{max: 3}
+	tool := NewSpawnTool()
+	tool.SetSpawner(spawner)
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"wait": true,
+		"tasks": []any{
+			map[string]any{"task": "first"},
+			map[string]any{"task": "second"},
+		},
+	})
+	if result == nil || result.IsError {
+		t.Fatalf("wait batch failed: %+v", result)
+	}
+	if result.Async {
+		t.Error("wait=true batch must return a synchronous result")
+	}
+	for _, want := range []string{
+		"[Spawn batch result]",
+		"tasks=2",
+		"completed=2",
+		"first",
+		"second",
+	} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Errorf("batch result missing %q:\n%s", want, result.ForLLM)
+		}
+	}
+}

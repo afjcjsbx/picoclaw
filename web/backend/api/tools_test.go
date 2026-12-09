@@ -784,7 +784,7 @@ func TestToolCatalogIncludesRuntimeTools(t *testing.T) {
 		"read_file", "write_file", "edit_file", "append_file", "list_dir", "search_files", "exec",
 		"cron", "web_search", "web_fetch", "message", "reaction", "send_file", "load_image",
 		"send_tts", "image_generate", "find_skills", "install_skill", "spawn", "subagent",
-		"spawn_status", "delegate", "self", "todo", "memory", "short_grep", "short_expand",
+		"spawn_status", "self", "todo", "memory", "short_grep", "short_expand",
 		"i2c", "spi", "serial", "tool_search_tool_regex", "tool_search_tool_bm25",
 	} {
 		if _, ok := items[name]; !ok {
@@ -792,7 +792,7 @@ func TestToolCatalogIncludesRuntimeTools(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"delegate", "short_grep", "short_expand"} {
+	for _, name := range []string{"short_grep", "short_expand"} {
 		item, ok := items[name]
 		if !ok {
 			continue
@@ -813,9 +813,6 @@ func TestToolCatalogIncludesRuntimeTools(t *testing.T) {
 	}
 	if items["todo"].ReadOnly {
 		t.Error("todo should be toggleable from the web UI")
-	}
-	if items["delegate"].Status != "enabled" {
-		t.Errorf("delegate status = %q, want enabled with multiple agents", items["delegate"].Status)
 	}
 	if items["short_grep"].Status != "enabled" || items["short_expand"].Status != "enabled" {
 		t.Errorf("seahorse tools should be enabled: grep=%q expand=%q",
@@ -838,9 +835,6 @@ func TestToolCatalogDerivedStates(t *testing.T) {
 	}
 	if items["subagent"].Status != "blocked" || items["subagent"].ReasonCode != "requires_spawn" {
 		t.Fatalf("subagent = %#v, want blocked/requires_spawn", items["subagent"])
-	}
-	if items["delegate"].Status != "disabled" {
-		t.Fatalf("delegate status = %q, want disabled with a single agent", items["delegate"].Status)
 	}
 	if items["short_grep"].Status != "disabled" {
 		t.Fatalf("short_grep status = %q, want disabled without seahorse", items["short_grep"].Status)

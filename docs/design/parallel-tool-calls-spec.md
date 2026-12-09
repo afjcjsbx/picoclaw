@@ -77,7 +77,7 @@ Initial assignment:
 | `list_dir` | path-scoped | read `path` (a directory covers its whole subtree) |
 | `search_files` | path-scoped | read `path` (defaults to the workspace root, whole subtree) |
 | `write_file`, `edit_file`, `append_file` | path-scoped | write `path` |
-| `exec`, process sessions, `cron`, `todo`, `spawn`, `spawn_status`, `subagent`, `delegate`, `install_skill`, `clawhub`, hardware (`i2c`, `spi`, `serial`) | sequential | — (side effects, shared state or hardware) |
+| `exec`, process sessions, `cron`, `todo`, `spawn`, `spawn_status`, `install_skill`, `clawhub`, hardware (`i2c`, `spi`, `serial`) | sequential | — (side effects, shared state or hardware) |
 | `message`, `reaction`, `send_file`, `send_tts` | sequential | — (delivery order to the user is observable) |
 | MCP tools (`mcp_*`) | sequential | — |
 | unknown / unregistered tool | sequential | — (the error shows up in order) |
@@ -194,7 +194,7 @@ Why this shape: `messages`, the session, `loopDetectionHistory` (not protected b
 
 **Hard abort.** Checked after the segment; if active, `ToolControlBreak` as before (results discarded).
 
-**Async tools** (`AsyncExecutor`: `spawn`, `subagent`, …) are classified as sequential: they return immediately with `AsyncResult`, so there is nothing to gain, and callbacks stay per-call as before.
+**Async tools** (`AsyncExecutor`: `spawn`, …) are classified as sequential: they return immediately with `AsyncResult`, so there is nothing to gain, and callbacks stay per-call as before.
 
 **Tool feedback.** No change to `toolFeedbackBatch`: it is invoked in `prepare`, in order; compact mode (one message per response) keeps working.
 
