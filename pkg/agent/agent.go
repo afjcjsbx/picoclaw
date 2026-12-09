@@ -55,6 +55,7 @@ type AgentLoop struct {
 	// usageAnchors keeps the last provider-reported prompt size per session so
 	// compaction can use real usage instead of re-estimating history.
 	usageAnchors   *usageAnchorStore
+	tokenBudget    *dailyTokenBudget
 	fallback       *providers.FallbackChain
 	channelManager interfaces.ChannelManager
 	mediaStore     media.MediaStore
@@ -416,6 +417,7 @@ func (al *AgentLoop) Stop() {
 
 // Close releases resources held by agent session stores. Call after Stop.
 func (al *AgentLoop) Close() {
+	al.tokenBudget.Flush()
 	al.clearSessionModelOverrides()
 	al.closePlugins(true)
 	mcpManager := al.mcp.takeManager()

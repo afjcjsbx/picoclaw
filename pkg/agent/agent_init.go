@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -75,6 +76,11 @@ func NewAgentLoop(
 		stateManager = state.NewManager(defaultAgent.Workspace)
 	}
 
+	tokenBudgetPath := ""
+	if defaultAgent != nil && strings.TrimSpace(defaultAgent.Workspace) != "" {
+		tokenBudgetPath = filepath.Join(defaultAgent.Workspace, "state", "token_budget.json")
+	}
+
 	bridge, err := newEvolutionBridge(registry, cfg, provider)
 	if err != nil {
 		logger.WarnCF("agent", "Failed to initialize evolution bridge", map[string]any{
@@ -100,6 +106,7 @@ func NewAgentLoop(
 		steering:          newSteeringQueue(parseSteeringMode(cfg.Agents.Defaults.SteeringMode)),
 		workerSem:         make(chan struct{}, workerPoolSize),
 		usageAnchors:      newUsageAnchorStore(),
+		tokenBudget:       newDailyTokenBudget(tokenBudgetPath),
 		ownsRuntimeEvents: true,
 	}
 	for _, opt := range opts {

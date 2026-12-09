@@ -149,6 +149,14 @@ type ChannelOutboundPayload struct {
 	Retries          int      `json:"retries,omitempty"`
 }
 
+// ChannelInboundRateLimitPayload describes a message dropped by the per-sender
+// inbound rate limiter.
+type ChannelInboundRateLimitPayload struct {
+	SenderID          string `json:"sender_id,omitempty"`
+	MessagesPerMinute int    `json:"messages_per_minute,omitempty"`
+	Burst             int    `json:"burst,omitempty"`
+}
+
 type toolFeedbackMessageTracker interface {
 	RecordToolFeedbackMessage(chatID, messageID, content string)
 	ClearToolFeedbackMessage(chatID string)
@@ -1091,6 +1099,33 @@ func (m *Manager) initChannel(typeName, channelName string) {
 		// Inject config-key name so runtime Name() matches the config entry.
 		if setter, ok := ch.(interface{ SetName(name string) }); ok {
 			setter.SetName(channelName)
+		}
+		if cfg := m.config.Load(); cfg != nil {
+			if bc := cfg.Channels[channelName]; bc != nil && bc.InboundRateLimit.Enabled {
+				if setter, ok := ch.(interface {
+					SetInboundRateLimit(cfg config.InboundRateLimitConfig)
+				}); ok {
+					setter.SetInboundRateLimit(bc.InboundRateLimit)
+				}
+				if setter, ok := ch.(interface {
+					SetInboundRateLimitObserver(observer InboundRateLimitObserver)
+				}); ok {
+					perMinute, burst := bc.InboundRateLimit.Effective()
+					setter.SetInboundRateLimitObserver(func(senderID string) {
+						m.publishChannelEvent(
+							runtimeevents.KindChannelInboundRateLimited,
+							channelName,
+							runtimeevents.Scope{Channel: channelName, SenderID: senderID},
+							runtimeevents.SeverityWarn,
+							ChannelInboundRateLimitPayload{
+								SenderID:          senderID,
+								MessagesPerMinute: perMinute,
+								Burst:             burst,
+							},
+						)
+					})
+				}
+			}
 		}
 		m.channels[channelName] = ch
 		m.publishChannelEvent(

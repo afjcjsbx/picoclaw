@@ -35,6 +35,18 @@ func (al *AgentLoop) handleCommand(
 		return commandsDisabledReply, true
 	}
 
+	// Commands that perform their own LLM work must respect the daily token
+	// budgets too; administrative and read-only commands stay available.
+	if name, ok := commands.CommandName(msg.Content); ok && (name == "compact" || name == "learn") {
+		if notice, _ := al.tokenBudgetBlockedNotice(
+			opts.Dispatch.SessionKey,
+			opts.Dispatch.Channel(),
+			opts.Dispatch.SenderID(),
+		); notice != "" {
+			return notice, true
+		}
+	}
+
 	if matched, handled, reply := al.applyExplicitSkillCommand(msg.Content, agent, opts); matched {
 		return reply, handled
 	}

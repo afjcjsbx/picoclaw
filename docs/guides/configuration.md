@@ -284,6 +284,54 @@ When disabled, built-in commands, aliases, custom prompt commands, and `/stop` d
 
 This setting applies to the whole `channel_list.<name>` integration, not to an individual group, thread, or Discord text channel. Use the channel `allow_from` list when you need to restrict who can interact with the channel.
 
+### Anti-Abuse Quotas
+
+Two opt-in controls limit abuse from chat users:
+
+- `inbound_rate_limit` on a channel entry limits how many messages one sender
+  may deliver to that channel instance per minute:
+
+  ```json
+  {
+    "channel_list": {
+      "telegram": {
+        "enabled": true,
+        "inbound_rate_limit": {
+          "enabled": true,
+          "messages_per_minute": 2,
+          "burst": 2
+        }
+      }
+    }
+  }
+  ```
+
+  Omitted or zero values default to `2` messages per minute and a `burst` of
+  `2`. Messages over the limit are dropped before the agent sees them.
+
+- `agents.defaults.daily_session_token_budget` and
+  `agents.defaults.daily_sender_token_budget` cap provider-reported tokens per
+  local calendar day for a conversation and for a sender across a channel:
+
+  ```json
+  {
+    "agents": {
+      "defaults": {
+        "daily_session_token_budget": 100000,
+        "daily_sender_token_budget": 300000
+      }
+    }
+  }
+  ```
+
+  Both default to `0` (off). Budgets are checked before each turn and before
+  each LLM call. Exhausted budgets send a notice on every blocked message and
+  reset at local midnight. Counters persist in
+  `<workspace>/state/token_budget.json`.
+
+See [Anti-Abuse Quotas](../security/anti-abuse.md) for the full behavior and
+validation rules.
+
 ### Session Isolation
 
 Session scope controls how much memory is shared between chats, users, threads, conversations, and spaces.
