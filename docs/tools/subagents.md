@@ -92,7 +92,7 @@ Large output is written under `.artifacts/subagent/`, the result is reduced to a
 
 ## `spawn_status`
 
-Lists and controls the subagents that are still running in the current conversation. `action=list` (the default) lists every live subagent, or one when `task_id` is set. Completed subagents disappear from the list, so there is no task history to page through.
+Lists and controls the subagents in the current conversation. `action=list` (the default) lists every running subagent plus recently completed children, or one when `task_id` is set. The recent roster is bounded (10 per session, 30 minutes) and stores only a short result preview, not the full history.
 
 `action=stop` hard-aborts a live child, including its descendants. `action=steer` queues a message for the child; the child consumes it after the current LLM/tool step, like user steering on a normal turn. Both actions are scoped to the caller's own turn tree.
 
