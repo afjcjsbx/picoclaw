@@ -276,7 +276,7 @@ func (c *BaseChannel) HandleInboundContext(
 		resolvedSenderID = senderID
 	}
 
-	if c.inboundRateLimiter != nil {
+	if c.inboundRateLimiter != nil && !inboundRateLimitExempt(content) {
 		senderKey := sender.CanonicalID
 		if senderKey == "" {
 			senderKey = sender.PlatformID

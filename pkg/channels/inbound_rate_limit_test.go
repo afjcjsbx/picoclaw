@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,5 +170,107 @@ func TestHandleInboundContextRateLimitDisabledByDefault(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatalf("received %d messages, want 3", i)
 		}
+	}
+}
+
+func TestInboundRateLimitExemptClassification(t *testing.T) {
+	token := strings.Repeat("a", execApprovalTokenHexLen)
+
+	for _, tt := range []struct {
+		content string
+		want    bool
+	}{
+		{"/stop", true},
+		{"!stop", true},
+		{"/stop@picoclaw_bot", true},
+		{"approve " + token, true},
+		{"deny " + token, true},
+		{"/approve " + token, true},
+		{"/deny " + token, true},
+		{"@picoclaw_bot approve " + token, true},
+		{"approve " + strings.Repeat("a", execApprovalTokenHexLen-1), false},
+		{"approve " + strings.Repeat("z", execApprovalTokenHexLen), false},
+		{"approve", false},
+		{"deny", false},
+		{"hello", false},
+		{"/stopwatch", false},
+	} {
+		if got := inboundRateLimitExempt(tt.content); got != tt.want {
+			t.Errorf("inboundRateLimitExempt(%q) = %v, want %v", tt.content, got, tt.want)
+		}
+	}
+}
+
+func TestHandleInboundContextExemptsControlPlaneMessages(t *testing.T) {
+	msgBus := bus.NewMessageBus()
+	defer msgBus.Close()
+
+	ch := NewBaseChannel("telegram", nil, msgBus, nil)
+	ch.SetInboundRateLimit(config.InboundRateLimitConfig{
+		Enabled:           true,
+		MessagesPerMinute: 1,
+		Burst:             1,
+	})
+
+	sender := bus.SenderInfo{Platform: "telegram", PlatformID: "1", CanonicalID: "telegram:1"}
+	send := func(content string) {
+		if err := ch.HandleInboundContext(
+			context.Background(), "chat-1", content, nil,
+			bus.InboundContext{Channel: "telegram", ChatID: "chat-1", SenderID: "telegram:1"},
+			sender,
+		); err != nil {
+			t.Fatalf("HandleInboundContext(%q): %v", content, err)
+		}
+	}
+
+	// The first message consumes the only token; control-plane messages must
+	// still reach the agent.
+	send("hello")
+	send("/stop")
+	send("approve " + strings.Repeat("a", execApprovalTokenHexLen))
+
+	for i := 0; i < 3; i++ {
+		select {
+		case <-msgBus.InboundChan():
+		case <-time.After(time.Second):
+			t.Fatalf("received %d messages, want 3", i)
+		}
+	}
+}
+
+func TestHandleInboundContextStillLimitsBareApprovalWord(t *testing.T) {
+	msgBus := bus.NewMessageBus()
+	defer msgBus.Close()
+
+	ch := NewBaseChannel("telegram", nil, msgBus, nil)
+	ch.SetInboundRateLimit(config.InboundRateLimitConfig{
+		Enabled:           true,
+		MessagesPerMinute: 1,
+		Burst:             1,
+	})
+
+	sender := bus.SenderInfo{Platform: "telegram", PlatformID: "1", CanonicalID: "telegram:1"}
+	for _, content := range []string{"hello", "approve"} {
+		if err := ch.HandleInboundContext(
+			context.Background(), "chat-1", content, nil,
+			bus.InboundContext{Channel: "telegram", ChatID: "chat-1", SenderID: "telegram:1"},
+			sender,
+		); err != nil {
+			t.Fatalf("HandleInboundContext(%q): %v", content, err)
+		}
+	}
+
+	select {
+	case msg := <-msgBus.InboundChan():
+		if msg.Content != "hello" {
+			t.Fatalf("published %q, want only the first message", msg.Content)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first message was not published")
+	}
+	select {
+	case msg := <-msgBus.InboundChan():
+		t.Fatalf("bare approval word was published despite the limit: %+v", msg)
+	default:
 	}
 }

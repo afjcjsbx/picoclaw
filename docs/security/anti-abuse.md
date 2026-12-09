@@ -59,6 +59,10 @@ Rules and validation:
 - Senders without a stable ID are not rate limited.
 - The limit applies to messages that would otherwise be processed; messages
   already rejected by `allow_from` are ignored first.
+- Control-plane messages bypass the limit: `/stop` and token-form exec approval
+  replies (`approve <token>` / `deny <token>`) must never be dropped. The bare
+  `approve` / `deny` short form is not exempt because, with no request pending,
+  it is ordinary chat and would let a sender bypass the limit by repeating it.
 
 ## Daily token budgets
 
