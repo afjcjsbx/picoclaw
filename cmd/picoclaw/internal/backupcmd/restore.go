@@ -10,15 +10,10 @@ import (
 )
 
 type restoreOptions struct {
-	Home           string
-	Config         string
-	SSHKey         string
-	PassphraseFile string
-	Force          bool
-	AllowRunning   bool
+	commonOptions
 	NoSSHKey       bool
 	NoSafetyBackup bool
-	DryRun         bool
+	Force          bool
 }
 
 // NewRestoreCommand builds the `picoclaw restore` command.
@@ -76,23 +71,12 @@ overwrite their counterparts.`,
 		},
 	}
 
-	cmd.Flags().StringVar(&opts.Home, "home", "",
-		"Target PicoClaw home (default: PICOCLAW_HOME or ~/.picoclaw)")
-	cmd.Flags().StringVar(&opts.Config, "config", "",
-		"Target config path (default: <home>/config.json or PICOCLAW_CONFIG)")
-	cmd.Flags().StringVar(&opts.SSHKey, "ssh-key", "",
-		"Target credential SSH key (default: PICOCLAW_SSH_KEY_PATH or ~/.ssh/picoclaw_ed25519.key)")
-	cmd.Flags().StringVar(&opts.PassphraseFile, "passphrase-file", "",
-		"Read the archive passphrase from a file instead of the terminal")
+	opts.addFlags(cmd)
 	cmd.Flags().BoolVarP(&opts.Force, "force", "f", false,
 		"Restore over an existing installation (creates a safety backup)")
-	cmd.Flags().BoolVar(&opts.AllowRunning, "allow-running", false,
-		"Best-effort restore while the gateway is running (not recommended)")
 	cmd.Flags().BoolVar(&opts.NoSSHKey, "no-ssh-key", false, "Do not restore the credential SSH key")
 	cmd.Flags().BoolVar(&opts.NoSafetyBackup, "no-safety-backup", false,
 		"Do not create a pre-restore safety archive")
-	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false,
-		"Read the manifest and check the target without writing")
 
 	return cmd
 }

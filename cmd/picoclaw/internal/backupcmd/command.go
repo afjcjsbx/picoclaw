@@ -14,16 +14,34 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 )
 
-type backupOptions struct {
+type commonOptions struct {
 	Home           string
 	Config         string
 	SSHKey         string
-	Output         string
-	Encrypt        bool
 	PassphraseFile string
 	AllowRunning   bool
-	Force          bool
 	DryRun         bool
+}
+
+func (o *commonOptions) addFlags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&o.Home, "home", "",
+		"PicoClaw home (default: PICOCLAW_HOME or ~/.picoclaw)")
+	cmd.Flags().StringVar(&o.Config, "config", "",
+		"Config file (default: <home>/config.json or PICOCLAW_CONFIG)")
+	cmd.Flags().StringVar(&o.SSHKey, "ssh-key", "",
+		"Credential SSH key (default: PICOCLAW_SSH_KEY_PATH or ~/.ssh/picoclaw_ed25519.key)")
+	cmd.Flags().StringVar(&o.PassphraseFile, "passphrase-file", "",
+		"Read the archive passphrase from a file instead of the terminal")
+	cmd.Flags().BoolVar(&o.AllowRunning, "allow-running", false,
+		"Best-effort operation while the gateway is running (not recommended)")
+	cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "Show what would be done without writing")
+}
+
+type backupOptions struct {
+	commonOptions
+	Output  string
+	Encrypt bool
+	Force   bool
 }
 
 // NewBackupCommand builds the `picoclaw backup` command.
@@ -37,8 +55,8 @@ func NewBackupCommand() *cobra.Command {
 The snapshot contains PICOCLAW_HOME, the config and .security.yml files when
 they live outside the home, and the credential SSH key used by enc:// API keys.
 Caches, logs, temporary files and sandbox runtime directories are skipped. A
-MANIFEST.json inside the archive records per-file hashes, sizes, modes and the
-config schema version.
+MANIFEST.json inside the archive records the entry tree, per-file hashes and
+sizes, and the config schema version.
 
 Use --encrypt to protect the archive with a passphrase (AES-256-GCM with a
 scrypt-derived key). The passphrase is read from PICOCLAW_BACKUP_PASSPHRASE, from
@@ -85,20 +103,10 @@ scrypt-derived key). The passphrase is read from PICOCLAW_BACKUP_PASSPHRASE, fro
 
 	cmd.Flags().StringVarP(&opts.Output, "output", "o", "",
 		"Output archive (default: picoclaw-backup-<timestamp>.tar.gz in the current directory)")
-	cmd.Flags().StringVar(&opts.Home, "home", "",
-		"PicoClaw home to back up (default: PICOCLAW_HOME or ~/.picoclaw)")
-	cmd.Flags().StringVar(&opts.Config, "config", "",
-		"Config file to back up (default: <home>/config.json or PICOCLAW_CONFIG)")
-	cmd.Flags().StringVar(&opts.SSHKey, "ssh-key", "",
-		"Credential SSH key (default: PICOCLAW_SSH_KEY_PATH or ~/.ssh/picoclaw_ed25519.key)")
 	cmd.Flags().BoolVar(&opts.Encrypt, "encrypt", false,
 		"Encrypt the archive with a passphrase (AES-256-GCM + scrypt)")
-	cmd.Flags().StringVar(&opts.PassphraseFile, "passphrase-file", "",
-		"Read the archive passphrase from a file instead of the terminal")
-	cmd.Flags().BoolVar(&opts.AllowRunning, "allow-running", false,
-		"Best-effort backup while the gateway is running (not recommended)")
+	opts.addFlags(cmd)
 	cmd.Flags().BoolVarP(&opts.Force, "force", "f", false, "Overwrite an existing output archive")
-	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Show what would be archived without writing")
 
 	return cmd
 }
@@ -135,7 +143,7 @@ func printBackupResult(out io.Writer, result *backuppkg.Result) {
 		fmt.Fprintf(out, "  Symlinks:  %d\n", result.Manifest.SymlinkCount)
 	}
 	fmt.Fprintf(out, "  Config:    version %d\n", result.Manifest.ConfigVersion)
-	for _, file := range result.Manifest.Files {
+	for _, file := range result.Manifest.ExtraFiles {
 		fmt.Fprintf(out, "  File:      %s %s\n", sanitizeMessage(file.Kind), sanitizeMessage(file.Source))
 	}
 	if result.Encrypted {

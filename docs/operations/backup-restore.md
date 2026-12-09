@@ -66,9 +66,12 @@ contains:
 - format and manifest version, creation time, PicoClaw version;
 - the config schema version and original config path;
 - the source home, platform, and hostname;
-- every archived file with size, mode, modification time, and SHA-256;
-- directories, safe relative symlinks, and skipped entries;
+- the entry tree: types, file sizes and SHA-256 hashes, and symlink targets;
+- skipped entries;
 - the encryption parameters (algorithm and scrypt cost).
+
+Modes and modification times are stored in the tar headers and are not
+duplicated in the manifest.
 
 `picoclaw restore` extracts to a staging directory, checks every size and
 SHA-256 against the manifest, rejects duplicate, absolute, or `..` paths and
@@ -159,8 +162,8 @@ Keep the same layout when in doubt.
 ## Operational notes
 
 - Restore extracts to a staging directory next to the target before validating
-  hashes, so keep free space for the uncompressed snapshot and the restored
-  files (roughly twice the snapshot size).
+  hashes, so keep free space for the uncompressed snapshot. Restored files are
+  moved into place, not copied a second time.
 - Run the backup and restore with the gateway stopped. `--allow-running` is a
   best-effort option and can capture a database mid-write.
 - Stop the Web UI launcher too if it is running; `launcher-auth.db` is a SQLite

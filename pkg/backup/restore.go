@@ -62,7 +62,7 @@ type extractedInfo struct {
 
 // Inspect reads the manifest without extracting the archive.
 func Inspect(archivePath, passphrase string) (*Manifest, error) {
-	tr, closeFn, err := openArchive(archivePath, passphrase)
+	tr, _, closeFn, err := openArchive(archivePath, passphrase)
 	if err != nil {
 		return nil, err
 	}
@@ -107,37 +107,11 @@ func Restore(opts RestoreOptions) (*RestoreResult, error) {
 		return nil, fmt.Errorf("archive %s is not a regular file", archivePath)
 	}
 
-	home, err := absolutePath(opts.Home)
-	if err != nil {
-		return nil, fmt.Errorf("resolve home: %w", err)
-	}
-	if homeErr := validateHomePath(home); homeErr != nil {
-		return nil, homeErr
-	}
-	configPath := opts.ConfigPath
-	if configPath == "" {
-		configPath = filepath.Join(home, "config.json")
-	}
-	if configPath, err = absolutePath(configPath); err != nil {
-		return nil, fmt.Errorf("resolve config path: %w", err)
-	}
-	sshKeyPath := opts.SSHKeyPath
-	if sshKeyPath == "" {
-		sshKeyPath = DefaultSSHKeyPath()
-	}
-	if sshKeyPath != "" {
-		if sshKeyPath, err = absolutePath(sshKeyPath); err != nil {
-			return nil, fmt.Errorf("resolve SSH key path: %w", err)
-		}
-	}
-
-	encrypted, err := IsEncrypted(archivePath)
+	home, configPath, sshKeyPath, err := resolveInstallPaths(opts.Home, opts.ConfigPath, opts.SSHKeyPath)
 	if err != nil {
 		return nil, err
 	}
-	if encrypted && strings.TrimSpace(opts.Passphrase) == "" {
-		return nil, ErrPassphraseRequired
-	}
+
 	if !opts.AllowRunning && gatewayRunning(home) {
 		return nil, fmt.Errorf(
 			"the PicoClaw gateway is running for %s; stop it before restoring (or pass --allow-running)",
@@ -150,13 +124,9 @@ func Restore(opts RestoreOptions) (*RestoreResult, error) {
 		if inspectErr != nil {
 			return nil, inspectErr
 		}
-		result := resultFromManifest(manifest, archivePath, home)
+		result := baseRestoreResult(manifest, archivePath, home, sshKeyPath, opts)
 		result.DryRun = true
-		result.Warnings = append(result.Warnings, manifest.Warnings...)
-		if !opts.NoSSHKey {
-			result.SSHKeyPath = targetSSHKey(manifest, sshKeyPath)
-		}
-		if versionErr := checkConfigVersion(manifest, "", opts.Force, result); versionErr != nil {
+		if versionErr := checkConfigVersion(manifest, configSnapshot{}, false, opts.Force, result); versionErr != nil {
 			return nil, versionErr
 		}
 		targetExists, existsErr := targetInstallationExists(home, configPath)
@@ -179,27 +149,28 @@ func Restore(opts RestoreOptions) (*RestoreResult, error) {
 	}
 	defer os.RemoveAll(staging)
 
-	manifest, extracted, extractErr := extractArchive(archivePath, opts.Passphrase, staging)
+	extracted, extractErr := extractArchive(archivePath, opts.Passphrase, staging)
 	if extractErr != nil {
 		return nil, extractErr
 	}
-	if validateErr := validateEntries(manifest, extracted); validateErr != nil {
+	if validateErr := validateEntries(extracted.manifest, extracted.files); validateErr != nil {
 		return nil, validateErr
 	}
 
-	result := resultFromManifest(manifest, archivePath, home)
-	result.Warnings = append(result.Warnings, manifest.Warnings...)
-	if !opts.NoSSHKey {
-		result.SSHKeyPath = targetSSHKey(manifest, sshKeyPath)
-	} else if hasFileKind(manifest, FileKindSSHKey) {
-		result.Warnings = append(result.Warnings, "credential SSH key will not be restored (--no-ssh-key)")
-	}
+	manifest := extracted.manifest
+	result := baseRestoreResult(manifest, archivePath, home, sshKeyPath, opts)
 
 	stagedConfig, stagedErr := stagedConfigPath(manifest, staging)
 	if stagedErr != nil {
 		return nil, stagedErr
 	}
-	if versionErr := checkConfigVersion(manifest, stagedConfig, opts.Force, result); versionErr != nil {
+	cfgSnap := configSnapshot{}
+	if stagedConfig != "" {
+		var cfgWarnings []string
+		cfgSnap, cfgWarnings = readConfigSnapshot(stagedConfig)
+		result.Warnings = append(result.Warnings, cfgWarnings...)
+	}
+	if versionErr := checkConfigVersion(manifest, cfgSnap, stagedConfig != "", opts.Force, result); versionErr != nil {
 		return nil, versionErr
 	}
 
@@ -211,20 +182,18 @@ func Restore(opts RestoreOptions) (*RestoreResult, error) {
 		return nil, fmt.Errorf("target %s already contains a PicoClaw installation (use --force)", home)
 	}
 	if exists && !opts.NoSafetyBackup {
-		safety, safetyErr := createSafetyBackup(home, configPath, sshKeyPath, encrypted, opts.Passphrase, now)
+		safety, safetyErr := createSafetyBackup(home, configPath, sshKeyPath, extracted.encrypted, opts.Passphrase, now)
 		if safetyErr != nil {
 			return nil, fmt.Errorf("create pre-restore safety backup: %w", safetyErr)
 		}
 		result.SafetyBackup = safety
 	}
 
-	cfgSnap, cfgWarnings := configSnapshotFromStaged(stagedConfig)
-	result.Warnings = append(result.Warnings, cfgWarnings...)
 	if preflightErr := preflightFiles(staging, manifest, configPath, sshKeyPath, opts); preflightErr != nil {
 		return nil, preflightErr
 	}
 
-	rootFiles, dirs, symlinks, restoreErr := restoreHome(staging, home, manifest.Entries, opts.Force, &result.Warnings)
+	rootFiles, dirs, symlinks, restoreErr := restoreHome(staging, home, extracted.entries, opts.Force, &result.Warnings)
 	if restoreErr != nil {
 		return nil, restoreErr
 	}
@@ -246,6 +215,21 @@ func Restore(opts RestoreOptions) (*RestoreResult, error) {
 	return result, nil
 }
 
+func baseRestoreResult(
+	manifest *Manifest,
+	archivePath, home, sshKeyPath string,
+	opts RestoreOptions,
+) *RestoreResult {
+	result := resultFromManifest(manifest, archivePath, home)
+	result.Warnings = append(result.Warnings, manifest.Warnings...)
+	if !opts.NoSSHKey {
+		result.SSHKeyPath = targetSSHKey(manifest, sshKeyPath)
+	} else if hasFileKind(manifest, FileKindSSHKey) {
+		result.Warnings = append(result.Warnings, "credential SSH key will not be restored (--no-ssh-key)")
+	}
+	return result
+}
+
 func resultFromManifest(manifest *Manifest, archivePath, home string) *RestoreResult {
 	return &RestoreResult{
 		ArchivePath: archivePath, Home: home,
@@ -262,7 +246,7 @@ func targetSSHKey(manifest *Manifest, configured string) string {
 }
 
 func hasFileKind(manifest *Manifest, kind string) bool {
-	for _, file := range manifest.Files {
+	for _, file := range manifest.ExtraFiles {
 		if file.Kind == kind {
 			return true
 		}
@@ -278,24 +262,25 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-func openArchive(archivePath, passphrase string) (*tar.Reader, func(), error) {
+func openArchive(archivePath, passphrase string) (*tar.Reader, bool, func(), error) {
 	file, err := os.Open(archivePath)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, nil, err
 	}
 	closeFile := func() { _ = file.Close() }
 	buffered := bufio.NewReaderSize(file, 64*1024)
 	head, _ := buffered.Peek(len(cryptMagic))
+	encrypted := len(head) == len(cryptMagic) && bytes.Equal(head, cryptMagic)
 	var reader io.Reader = buffered
-	if len(head) == len(cryptMagic) && bytes.Equal(head, cryptMagic) {
+	if encrypted {
 		if passphrase == "" {
 			closeFile()
-			return nil, nil, ErrPassphraseRequired
+			return nil, false, nil, ErrPassphraseRequired
 		}
 		decrypted, decryptErr := newDecryptReader(buffered, passphrase)
 		if decryptErr != nil {
 			closeFile()
-			return nil, nil, decryptErr
+			return nil, false, nil, decryptErr
 		}
 		reader = decrypted
 	}
@@ -303,21 +288,31 @@ func openArchive(archivePath, passphrase string) (*tar.Reader, func(), error) {
 	if err != nil {
 		closeFile()
 		if errors.Is(err, ErrDecrypt) {
-			return nil, nil, err
+			return nil, false, nil, err
 		}
-		return nil, nil, fmt.Errorf("open gzip stream: %w", err)
+		return nil, false, nil, fmt.Errorf("open gzip stream: %w", err)
 	}
-	return tar.NewReader(gz), func() { _ = gz.Close(); closeFile() }, nil
+	return tar.NewReader(gz), encrypted, func() { _ = gz.Close(); closeFile() }, nil
 }
 
-func extractArchive(archivePath, passphrase, staging string) (*Manifest, map[string]extractedInfo, error) {
-	tr, closeFn, err := openArchive(archivePath, passphrase)
+type extraction struct {
+	manifest  *Manifest
+	entries   []Entry
+	files     map[string]extractedInfo
+	encrypted bool
+}
+
+func extractArchive(archivePath, passphrase, staging string) (*extraction, error) {
+	tr, encrypted, closeFn, err := openArchive(archivePath, passphrase)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer closeFn()
 
-	extracted := make(map[string]extractedInfo)
+	result := &extraction{
+		files:     make(map[string]extractedInfo),
+		encrypted: encrypted,
+	}
 	seen := make(map[string]bool)
 	type pendingLink struct{ rel, target string }
 	var links []pendingLink
@@ -326,7 +321,6 @@ func extractArchive(archivePath, passphrase, staging string) (*Manifest, map[str
 		entry Entry
 	}
 	var dirs []pendingDir
-	var manifest *Manifest
 	totalBytes := int64(0)
 	items := 0
 
@@ -336,123 +330,152 @@ func extractArchive(archivePath, passphrase, staging string) (*Manifest, map[str
 			break
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("read archive: %w", err)
+			return nil, fmt.Errorf("read archive: %w", err)
 		}
 		items++
 		if items > maxArchiveItems {
-			return nil, nil, fmt.Errorf("archive exceeds the %d-entry safety limit", maxArchiveItems)
+			return nil, fmt.Errorf("archive exceeds the %d-entry safety limit", maxArchiveItems)
 		}
 		if header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA {
 			totalBytes += header.Size
 			if totalBytes > maxArchiveBytes {
-				return nil, nil, fmt.Errorf("archive exceeds the %d-byte safety limit", maxArchiveBytes)
+				return nil, fmt.Errorf("archive exceeds the %d-byte safety limit", maxArchiveBytes)
 			}
 		}
 
 		cleanName := path.Clean(header.Name)
 		if cleanName == ManifestName {
-			if manifest != nil || seen[ManifestName] {
-				return nil, nil, fmt.Errorf("duplicate %s entry", ManifestName)
+			if result.manifest != nil || seen[ManifestName] {
+				return nil, fmt.Errorf("duplicate %s entry", ManifestName)
 			}
 			seen[ManifestName] = true
 			data, readErr := readLimited(tr, maxManifestSize)
 			if readErr != nil {
-				return nil, nil, readErr
+				return nil, readErr
 			}
-			manifest, err = parseManifest(data)
+			result.manifest, err = parseManifest(data)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			continue
 		}
 		if seen[cleanName] {
-			return nil, nil, fmt.Errorf("duplicate archive entry %q", header.Name)
+			return nil, fmt.Errorf("duplicate archive entry %q", header.Name)
 		}
 		seen[cleanName] = true
-		if !strings.HasPrefix(cleanName, ArchiveHomePrefix) && !strings.HasPrefix(cleanName, ArchiveExtraPrefix) {
-			return nil, nil, fmt.Errorf("archive entry %q is outside the PicoClaw tree", header.Name)
+
+		inHome := strings.HasPrefix(cleanName, ArchiveHomePrefix)
+		inExtra := strings.HasPrefix(cleanName, ArchiveExtraPrefix)
+		if !inHome && !inExtra {
+			return nil, fmt.Errorf("archive entry %q is outside the PicoClaw tree", header.Name)
+		}
+		var homePath string
+		if inHome {
+			homePath = strings.TrimPrefix(cleanName, ArchiveHomePrefix)
+			if homePath == "" {
+				return nil, fmt.Errorf("archive entry %q has an empty home path", header.Name)
+			}
 		}
 		rel, err := secureArchivePath(header.Name)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		target := filepath.Join(staging, rel)
 		if !pathWithin(staging, target) {
-			return nil, nil, fmt.Errorf("archive entry %q escapes the staging directory", header.Name)
+			return nil, fmt.Errorf("archive entry %q escapes the staging directory", header.Name)
 		}
 
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o700); err != nil {
-				return nil, nil, fmt.Errorf("create directory %s: %w", target, err)
+			if inExtra {
+				return nil, fmt.Errorf("unsupported directory %q in the archive", header.Name)
 			}
-			dirs = append(dirs, pendingDir{rel: cleanName, entry: Entry{
-				Path: cleanName, Mode: uint32(header.Mode) & 0o777, ModTime: header.ModTime,
-			}})
-			extracted[cleanName] = extractedInfo{kind: EntryDir}
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				return nil, fmt.Errorf("create directory %s: %w", target, err)
+			}
+			entry := Entry{
+				Path: homePath, Type: EntryDir, Mode: uint32(header.Mode) & 0o777, ModTime: header.ModTime,
+			}
+			dirs = append(dirs, pendingDir{rel: cleanName, entry: entry})
+			result.entries = append(result.entries, entry)
+			result.files[cleanName] = extractedInfo{kind: EntryDir}
 		case tar.TypeReg, tar.TypeRegA:
 			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-				return nil, nil, fmt.Errorf("create parent for %s: %w", target, err)
+				return nil, fmt.Errorf("create parent for %s: %w", target, err)
 			}
 			file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 			if err != nil {
-				return nil, nil, fmt.Errorf("create %s: %w", target, err)
+				return nil, fmt.Errorf("create %s: %w", target, err)
 			}
 			hasher := sha256.New()
 			size, copyErr := io.Copy(io.MultiWriter(file, hasher), tr)
 			closeErr := file.Close()
 			if copyErr != nil {
-				return nil, nil, fmt.Errorf("extract %s: %w", target, copyErr)
+				return nil, fmt.Errorf("extract %s: %w", target, copyErr)
 			}
 			if closeErr != nil {
-				return nil, nil, fmt.Errorf("close %s: %w", target, closeErr)
+				return nil, fmt.Errorf("close %s: %w", target, closeErr)
 			}
 			if size != header.Size {
-				return nil, nil, fmt.Errorf("short read for %s", header.Name)
+				return nil, fmt.Errorf("short read for %s", header.Name)
 			}
 			if err := os.Chmod(target, os.FileMode(header.Mode)&0o777); err != nil {
-				return nil, nil, fmt.Errorf("chmod %s: %w", target, err)
+				return nil, fmt.Errorf("chmod %s: %w", target, err)
 			}
 			if !header.ModTime.IsZero() {
 				_ = os.Chtimes(target, header.ModTime, header.ModTime)
 			}
-			extracted[cleanName] = extractedInfo{
-				kind: EntryFile, size: size, sha256: hex.EncodeToString(hasher.Sum(nil)),
+			hash := hex.EncodeToString(hasher.Sum(nil))
+			result.files[cleanName] = extractedInfo{kind: EntryFile, size: size, sha256: hash}
+			if inHome {
+				result.entries = append(result.entries, Entry{
+					Path: homePath, Type: EntryFile, Mode: uint32(header.Mode) & 0o777,
+					Size: size, ModTime: header.ModTime, SHA256: hash,
+				})
 			}
 		case tar.TypeSymlink:
+			if inExtra {
+				return nil, fmt.Errorf("unsupported symlink %q in the archive", header.Name)
+			}
 			if err := safeLinkTarget(cleanName, header.Linkname); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			links = append(links, pendingLink{rel: cleanName, target: header.Linkname})
-			extracted[cleanName] = extractedInfo{kind: EntrySymlink, link: filepath.ToSlash(header.Linkname)}
+			result.files[cleanName] = extractedInfo{
+				kind: EntrySymlink, link: filepath.ToSlash(header.Linkname),
+			}
+			result.entries = append(result.entries, Entry{
+				Path: homePath, Type: EntrySymlink, Mode: uint32(header.Mode) & 0o777,
+				ModTime: header.ModTime, LinkTarget: header.Linkname,
+			})
 		default:
-			return nil, nil, fmt.Errorf("unsupported archive entry type for %q", header.Name)
+			return nil, fmt.Errorf("unsupported archive entry type for %q", header.Name)
 		}
 	}
-	if manifest == nil {
-		return nil, nil, fmt.Errorf("archive has no %s", ManifestName)
+	if result.manifest == nil {
+		return nil, fmt.Errorf("archive has no %s", ManifestName)
 	}
 
 	for _, link := range links {
 		target := filepath.Join(staging, filepath.FromSlash(link.rel))
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-			return nil, nil, fmt.Errorf("create symlink parent: %w", err)
+			return nil, fmt.Errorf("create symlink parent: %w", err)
 		}
 		if err := os.Symlink(link.target, target); err != nil {
-			return nil, nil, fmt.Errorf("create symlink %s: %w", target, err)
+			return nil, fmt.Errorf("create symlink %s: %w", target, err)
 		}
 	}
 	for i := len(dirs) - 1; i >= 0; i-- {
 		target := filepath.Join(staging, filepath.FromSlash(dirs[i].rel))
 		if err := applyMetadata(target, dirs[i].entry); err != nil {
-			return nil, nil, fmt.Errorf("apply directory metadata %s: %w", target, err)
+			return nil, fmt.Errorf("apply directory metadata %s: %w", target, err)
 		}
 	}
-	return manifest, extracted, nil
+	return result, nil
 }
 
 func validateEntries(manifest *Manifest, extracted map[string]extractedInfo) error {
-	expected := make(map[string]Entry, len(manifest.Entries)+len(manifest.Files))
+	expected := make(map[string]Entry, len(manifest.Entries)+len(manifest.ExtraFiles))
 	for _, entry := range manifest.Entries {
 		rel, err := secureArchivePath(entry.Path)
 		if err != nil {
@@ -464,11 +487,13 @@ func validateEntries(manifest *Manifest, extracted map[string]extractedInfo) err
 		}
 		expected[archivePath] = entry
 	}
-	for _, file := range manifest.Files {
-		if _, duplicate := expected[file.ArchivePath]; duplicate {
-			return fmt.Errorf("duplicate manifest file %q", file.ArchivePath)
+	for _, file := range manifest.ExtraFiles {
+		if _, duplicate := expected[file.Path]; duplicate {
+			return fmt.Errorf("duplicate manifest file %q", file.Path)
 		}
-		expected[file.ArchivePath] = file.Entry
+		expected[file.Path] = Entry{
+			Path: file.Path, Type: EntryFile, Size: file.Size, SHA256: file.SHA256,
+		}
 	}
 
 	for archivePath := range expected {
@@ -486,29 +511,29 @@ func validateEntries(manifest *Manifest, extracted map[string]extractedInfo) err
 		}
 	}
 
-	for archivePath, entry := range expected {
+	for archivePath, want := range expected {
 		info, ok := extracted[archivePath]
 		if !ok {
 			return fmt.Errorf("archive is missing %q", archivePath)
 		}
-		if info.kind != entry.Type {
-			return fmt.Errorf("archive entry %q has type %s, manifest says %s", archivePath, info.kind, entry.Type)
+		if info.kind != want.Type {
+			return fmt.Errorf("archive entry %q has type %s, manifest says %s", archivePath, info.kind, want.Type)
 		}
-		switch entry.Type {
+		switch want.Type {
 		case EntryFile:
-			if info.size != entry.Size || !strings.EqualFold(info.sha256, entry.SHA256) {
+			if info.size != want.Size || !strings.EqualFold(info.sha256, want.SHA256) {
 				return fmt.Errorf("checksum mismatch for %q", archivePath)
 			}
 		case EntrySymlink:
-			if err := safeLinkTarget(entry.Path, entry.LinkTarget); err != nil {
+			if err := safeLinkTarget(want.Path, want.LinkTarget); err != nil {
 				return err
 			}
-			if info.link != filepath.ToSlash(entry.LinkTarget) {
+			if info.link != filepath.ToSlash(want.LinkTarget) {
 				return fmt.Errorf("symlink target mismatch for %q", archivePath)
 			}
 		case EntryDir:
 		default:
-			return fmt.Errorf("manifest entry %q has unknown type %q", archivePath, entry.Type)
+			return fmt.Errorf("manifest entry %q has unknown type %q", archivePath, want.Type)
 		}
 	}
 	for archivePath := range extracted {
@@ -537,8 +562,10 @@ func parseManifest(data []byte) (*Manifest, error) {
 	if manifest.ConfigVersion < 0 {
 		return nil, fmt.Errorf("backup manifest has invalid config version %d", manifest.ConfigVersion)
 	}
-	seenKinds := make(map[string]bool, len(manifest.Files))
-	for _, file := range manifest.Files {
+	// Home entries are validated against the extracted tree by validateEntries;
+	// the manifest is untrusted input either way.
+	seenKinds := make(map[string]bool, len(manifest.ExtraFiles))
+	for _, file := range manifest.ExtraFiles {
 		switch file.Kind {
 		case FileKindConfig, FileKindSecurity, FileKindSSHKey:
 		default:
@@ -548,26 +575,24 @@ func parseManifest(data []byte) (*Manifest, error) {
 			return nil, fmt.Errorf("backup manifest has duplicate %q file", file.Kind)
 		}
 		seenKinds[file.Kind] = true
-		if _, err := secureArchivePath(file.ArchivePath); err != nil {
-			return nil, fmt.Errorf("backup manifest file %q: %w", file.ArchivePath, err)
+		if !strings.HasPrefix(file.Path, ArchiveExtraPrefix) {
+			return nil, fmt.Errorf("backup manifest file %q is outside %s", file.Path, ArchiveExtraPrefix)
 		}
-		if file.Entry.Type != EntryFile {
-			return nil, fmt.Errorf("backup manifest file %q is not a regular file", file.ArchivePath)
+		if _, err := secureArchivePath(file.Path); err != nil {
+			return nil, fmt.Errorf("backup manifest file %q: %w", file.Path, err)
 		}
 	}
 	return &manifest, nil
 }
 
 func stagedConfigPath(manifest *Manifest, staging string) (string, error) {
-	if hasFileKind(manifest, FileKindConfig) {
-		for _, file := range manifest.Files {
-			if file.Kind == FileKindConfig {
-				rel, err := secureArchivePath(file.ArchivePath)
-				if err != nil {
-					return "", err
-				}
-				return filepath.Join(staging, rel), nil
+	for _, file := range manifest.ExtraFiles {
+		if file.Kind == FileKindConfig {
+			rel, err := secureArchivePath(file.Path)
+			if err != nil {
+				return "", err
 			}
+			return filepath.Join(staging, rel), nil
 		}
 	}
 	if !pathWithin(manifest.Home, manifest.ConfigPath) {
@@ -584,29 +609,24 @@ func stagedConfigPath(manifest *Manifest, staging string) (string, error) {
 	return filepath.Join(staging, filepath.FromSlash(strings.TrimSuffix(ArchiveHomePrefix, "/")), rel), nil
 }
 
-func configSnapshotFromStaged(stagedConfig string) (configSnapshot, []string) {
-	if stagedConfig == "" {
-		return configSnapshot{}, nil
-	}
-	return readConfigSnapshot(stagedConfig)
-}
-
-func checkConfigVersion(manifest *Manifest, stagedConfig string, force bool, result *RestoreResult) error {
+func checkConfigVersion(
+	manifest *Manifest,
+	snap configSnapshot,
+	hasStagedConfig bool,
+	force bool,
+	result *RestoreResult,
+) error {
 	actual := manifest.ConfigVersion
-	if stagedConfig != "" {
-		snap, warnings := readConfigSnapshot(stagedConfig)
-		result.Warnings = append(result.Warnings, warnings...)
-		if snap.Valid {
-			if snap.Version != manifest.ConfigVersion {
-				message := fmt.Sprintf("config version mismatch: manifest says %d, file says %d",
-					manifest.ConfigVersion, snap.Version)
-				if !force {
-					return fmt.Errorf("%s (use --force to proceed)", message)
-				}
-				result.Warnings = append(result.Warnings, message)
+	if hasStagedConfig && snap.Valid {
+		if snap.Version != manifest.ConfigVersion {
+			message := fmt.Sprintf("config version mismatch: manifest says %d, file says %d",
+				manifest.ConfigVersion, snap.Version)
+			if !force {
+				return fmt.Errorf("%s (use --force to proceed)", message)
 			}
-			actual = snap.Version
+			result.Warnings = append(result.Warnings, message)
 		}
+		actual = snap.Version
 	}
 	result.ConfigVersion = actual
 	if actual > config.CurrentVersion {
@@ -625,7 +645,7 @@ func checkConfigVersion(manifest *Manifest, stagedConfig string, force bool, res
 		result.Warnings = append(result.Warnings, fmt.Sprintf("config version %d will be migrated to %d on first start",
 			actual, config.CurrentVersion))
 	}
-	if actual == 0 && stagedConfig != "" {
+	if actual == 0 && hasStagedConfig {
 		result.ConfigMigrationNeeded = true
 		result.Warnings = append(
 			result.Warnings,
@@ -722,11 +742,9 @@ func restoreHome(staging, target string, entries []Entry, force bool, warnings *
 			if err := safeDir(target, filepath.Dir(dst), force); err != nil {
 				return 0, 0, 0, err
 			}
-			if err := copyFileAtomic(
+			if err := moveFile(
 				filepath.Join(staging, ArchiveHomePrefix, rel),
 				dst,
-				os.FileMode(entry.Mode)&0o777,
-				entry.ModTime,
 				force,
 			); err != nil {
 				return 0, 0, 0, err
@@ -774,21 +792,27 @@ func restoreHome(staging, target string, entries []Entry, force bool, warnings *
 	return files, dirs, symlinks, nil
 }
 
+func archivedFileTarget(kind, configPath, sshKeyPath string) (string, error) {
+	switch kind {
+	case FileKindConfig:
+		return configPath, nil
+	case FileKindSecurity:
+		return filepath.Join(filepath.Dir(configPath), config.SecurityConfigFile), nil
+	case FileKindSSHKey:
+		return sshKeyPath, nil
+	default:
+		return "", fmt.Errorf("unknown archived file kind %q", kind)
+	}
+}
+
 func preflightFiles(staging string, manifest *Manifest, configPath, sshKeyPath string, opts RestoreOptions) error {
-	for _, file := range manifest.Files {
-		var target string
-		switch file.Kind {
-		case FileKindConfig:
-			target = configPath
-		case FileKindSecurity:
-			target = filepath.Join(filepath.Dir(configPath), config.SecurityConfigFile)
-		case FileKindSSHKey:
-			if opts.NoSSHKey {
-				continue
-			}
-			target = sshKeyPath
-		default:
-			return fmt.Errorf("unknown archived file kind %q", file.Kind)
+	for _, file := range manifest.ExtraFiles {
+		if file.Kind == FileKindSSHKey && opts.NoSSHKey {
+			continue
+		}
+		target, err := archivedFileTarget(file.Kind, configPath, sshKeyPath)
+		if err != nil {
+			return err
 		}
 		if target == "" {
 			return fmt.Errorf("cannot restore %s: no target path", file.Kind)
@@ -806,7 +830,7 @@ func preflightFiles(staging string, manifest *Manifest, configPath, sshKeyPath s
 		if file.Kind != FileKindSSHKey || opts.Force {
 			continue
 		}
-		rel, err := secureArchivePath(file.ArchivePath)
+		rel, err := secureArchivePath(file.Path)
 		if err != nil {
 			return err
 		}
@@ -833,32 +857,34 @@ func restoreFiles(
 ) (int, string, error) {
 	restored := 0
 	restoredSSH := ""
-	for _, file := range manifest.Files {
-		rel, err := secureArchivePath(file.ArchivePath)
+	for _, file := range manifest.ExtraFiles {
+		if file.Kind == FileKindSSHKey && opts.NoSSHKey {
+			continue
+		}
+		target, err := archivedFileTarget(file.Kind, configPath, sshKeyPath)
+		if err != nil {
+			return 0, "", err
+		}
+		if target == "" {
+			return 0, "", fmt.Errorf("cannot restore %s: no target path", file.Kind)
+		}
+		rel, err := secureArchivePath(file.Path)
 		if err != nil {
 			return 0, "", err
 		}
 		source := filepath.Join(staging, rel)
-		switch file.Kind {
-		case FileKindConfig:
-			if err := copyFileAtomic(source, configPath, 0o600, file.Entry.ModTime, true); err != nil {
+		if file.Kind == FileKindSSHKey {
+			if err := restoreSSHKey(source, target, opts.Force); err != nil {
 				return 0, "", err
 			}
-		case FileKindSecurity:
-			target := filepath.Join(filepath.Dir(configPath), config.SecurityConfigFile)
-			if err := copyFileAtomic(source, target, 0o600, file.Entry.ModTime, true); err != nil {
+			restoredSSH = target
+		} else {
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 				return 0, "", err
 			}
-		case FileKindSSHKey:
-			if opts.NoSSHKey {
-				continue
-			}
-			if err := restoreSSHKey(source, sshKeyPath, opts.Force); err != nil {
+			if err := fileutil.CopyFile(source, target, 0o600); err != nil {
 				return 0, "", err
 			}
-			restoredSSH = sshKeyPath
-		default:
-			return 0, "", fmt.Errorf("unknown archived file kind %q", file.Kind)
 		}
 		restored++
 	}
@@ -890,7 +916,7 @@ func restoreSSHKey(source, target string, force bool) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return copyFileAtomic(source, target, 0o600, time.Time{}, true)
+	return fileutil.CopyFile(source, target, 0o600)
 }
 
 func rewriteConfigHome(configPath, oldHome, newHome string, warnings *[]string) {
@@ -1061,7 +1087,9 @@ func makeSymlink(root, target, linkTarget string, force bool) error {
 	return os.Symlink(linkTarget, target)
 }
 
-func copyFileAtomic(source, target string, mode os.FileMode, modTime time.Time, force bool) error {
+// moveFile moves a staged file into place. Staging lives next to the target
+// home, so rename is atomic and avoids a second write and fsync.
+func moveFile(source, target string, force bool) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return err
 	}
@@ -1072,46 +1100,18 @@ func copyFileAtomic(source, target string, mode os.FileMode, modTime time.Time, 
 		if !force {
 			return fmt.Errorf("%s already exists (use --force)", target)
 		}
+		if runtime.GOOS == "windows" {
+			if removeErr := os.Remove(target); removeErr != nil && !os.IsNotExist(removeErr) {
+				return removeErr
+			}
+		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".picoclaw-restore-*")
-	if err != nil {
-		return err
+	if err := os.Rename(source, target); err != nil {
+		return fmt.Errorf("move %s: %w", target, err)
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	input, err := os.Open(source)
-	if err != nil {
-		tmp.Close()
-		return err
-	}
-	_, copyErr := io.Copy(tmp, input)
-	input.Close()
-	if copyErr != nil {
-		tmp.Close()
-		return copyErr
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, mode&0o777); err != nil {
-		return err
-	}
-	if !modTime.IsZero() {
-		_ = os.Chtimes(tmpName, modTime, modTime)
-	}
-	if force && runtime.GOOS == "windows" {
-		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-	}
-	return os.Rename(tmpName, target)
+	return nil
 }
 
 func applyMetadata(target string, entry Entry) error {

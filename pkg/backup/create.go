@@ -42,15 +42,12 @@ type Result struct {
 	DryRun     bool
 	Manifest   *Manifest
 	Bytes      int64
-	Duration   time.Duration
 }
 
 type backupPlan struct {
-	manifest     Manifest
-	entries      []plannedEntry
-	files        []plannedFile
-	skipped      []SkippedEntry
-	skippedCount int
+	manifest Manifest
+	entries  []plannedEntry
+	files    []plannedFile
 }
 
 // Create writes a portable snapshot of a PicoClaw installation.
@@ -60,35 +57,14 @@ func Create(opts CreateOptions) (*Result, error) {
 		start = time.Now()
 	}
 
-	home, err := absolutePath(opts.Home)
+	home, configPath, sshKeyPath, err := resolveInstallPaths(opts.Home, opts.ConfigPath, opts.SSHKeyPath)
 	if err != nil {
-		return nil, fmt.Errorf("resolve home: %w", err)
-	}
-	if homeErr := validateHomePath(home); homeErr != nil {
-		return nil, homeErr
+		return nil, err
 	}
 	if info, statErr := os.Stat(home); statErr != nil {
 		return nil, fmt.Errorf("home %s: %w", home, statErr)
 	} else if !info.IsDir() {
 		return nil, fmt.Errorf("home %s is not a directory", home)
-	}
-
-	configPath := opts.ConfigPath
-	if configPath == "" {
-		configPath = filepath.Join(home, "config.json")
-	}
-	if configPath, err = absolutePath(configPath); err != nil {
-		return nil, fmt.Errorf("resolve config path: %w", err)
-	}
-
-	sshKeyPath := opts.SSHKeyPath
-	if sshKeyPath == "" {
-		sshKeyPath = DefaultSSHKeyPath()
-	}
-	if sshKeyPath != "" {
-		if sshKeyPath, err = absolutePath(sshKeyPath); err != nil {
-			return nil, fmt.Errorf("resolve SSH key path: %w", err)
-		}
 	}
 
 	outputPath := opts.OutputPath
@@ -147,7 +123,6 @@ func Create(opts CreateOptions) (*Result, error) {
 	if opts.DryRun {
 		fillManifestFromPlan(&plan.manifest, plan)
 		result.Bytes = plan.manifest.TotalBytes
-		result.Duration = time.Since(start)
 		return result, nil
 	}
 	if err := writeSnapshot(outputPath, plan, opts); err != nil {
@@ -156,7 +131,6 @@ func Create(opts CreateOptions) (*Result, error) {
 	if info, err := os.Stat(outputPath); err == nil {
 		result.Bytes = info.Size()
 	}
-	result.Duration = time.Since(start)
 	return result, nil
 }
 
@@ -175,7 +149,6 @@ func planBackup(
 		ConfigPath:    configPath,
 		Home:          home,
 		Platform:      runtime.GOOS + "/" + runtime.GOARCH,
-		Excluded:      manifestExclusions(),
 		Warnings:      warnings,
 	}
 	manifest.PicoClawVersion = opts.Version
@@ -193,11 +166,11 @@ func planBackup(
 	if err != nil {
 		return nil, fmt.Errorf("plan home: %w", err)
 	}
+	manifest.Skipped = skipped
+	manifest.SkippedCount = skippedCount
 	plan := &backupPlan{
-		manifest:     manifest,
-		entries:      entries,
-		skipped:      skipped,
-		skippedCount: skippedCount,
+		manifest: manifest,
+		entries:  entries,
 	}
 
 	if needsFileExtra(home, configPath) {
@@ -261,7 +234,7 @@ func planTotals(plan *backupPlan) (int, int64) {
 		}
 	}
 	for _, file := range plan.files {
-		totalBytes += file.file.Entry.Size
+		totalBytes += file.file.Size
 	}
 	return items, totalBytes
 }
@@ -281,32 +254,12 @@ func fillManifestFromPlan(manifest *Manifest, plan *backupPlan) {
 		}
 		manifest.Entries = append(manifest.Entries, entry)
 	}
-	manifest.Files = make([]ArchivedFile, 0, len(plan.files))
-	for _, file := range plan.files {
-		manifest.Files = append(manifest.Files, file.file)
+	manifest.ExtraFiles = make([]ArchivedFile, 0, len(plan.files))
+	for _, planned := range plan.files {
+		manifest.ExtraFiles = append(manifest.ExtraFiles, planned.file)
 		manifest.FileCount++
-		manifest.TotalBytes += file.file.Entry.Size
+		manifest.TotalBytes += planned.file.Size
 	}
-	manifest.Skipped = plan.skipped
-	manifest.SkippedCount = plan.skippedCount
-}
-
-func manifestExclusions() []ExcludedRule {
-	rules := append([]ExcludedRule(nil), excludedTopLevelDirs...)
-	rules = append(
-		rules,
-		ExcludedRule{Path: "**/*.log", Reason: "log file"},
-		ExcludedRule{Path: "**/.DS_Store, **/._*, **/Thumbs.db, **/desktop.ini", Reason: "OS metadata"},
-		ExcludedRule{
-			Path:   "**/*.tmp, **/.tmp-*, **/*.pid, **/*.sock, **/*.swp, **/*~",
-			Reason: "temporary or runtime file",
-		},
-		ExcludedRule{
-			Path:   "**/node_modules/, **/__pycache__/, **/.venv/, **/venv/",
-			Reason: "reinstallable dependencies and tool caches",
-		},
-	)
-	return rules
 }
 
 func writeSnapshot(outputPath string, plan *backupPlan, opts CreateOptions) (retErr error) {
@@ -320,8 +273,8 @@ func writeSnapshot(outputPath string, plan *backupPlan, opts CreateOptions) (ret
 	}
 	defer func() {
 		if retErr != nil {
-			file.Close()
-			os.Remove(tmpPath)
+			_ = file.Close()
+			_ = os.Remove(tmpPath)
 		}
 	}()
 
@@ -339,21 +292,11 @@ func writeSnapshot(outputPath string, plan *backupPlan, opts CreateOptions) (ret
 
 	gz := gzip.NewWriter(writer)
 	tw := tar.NewWriter(gz)
-	closeAll := func() {
-		_ = tw.Close()
-		_ = gz.Close()
-		if encryptor != nil {
-			_ = encryptor.Close()
-		}
+	if err = writePlan(tw, plan); err != nil {
+		return err
 	}
-	if writeErr := writePlan(tw, plan); writeErr != nil {
-		closeAll()
-		return writeErr
-	}
-
 	manifestData, err := json.MarshalIndent(&plan.manifest, "", "  ")
 	if err != nil {
-		closeAll()
 		return fmt.Errorf("encode manifest: %w", err)
 	}
 	if err := writeTarEntry(
@@ -365,20 +308,12 @@ func writeSnapshot(outputPath string, plan *backupPlan, opts CreateOptions) (ret
 		"",
 		manifestData,
 	); err != nil {
-		closeAll()
 		return err
 	}
 	if err := tw.Close(); err != nil {
-		gz.Close()
-		if encryptor != nil {
-			encryptor.Close()
-		}
 		return fmt.Errorf("close tar: %w", err)
 	}
 	if err := gz.Close(); err != nil {
-		if encryptor != nil {
-			encryptor.Close()
-		}
 		return fmt.Errorf("close gzip: %w", err)
 	}
 	if encryptor != nil {
@@ -393,61 +328,47 @@ func writeSnapshot(outputPath string, plan *backupPlan, opts CreateOptions) (ret
 		return fmt.Errorf("close output: %w", err)
 	}
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		os.Remove(tmpPath)
 		return fmt.Errorf("secure output: %w", err)
 	}
 	if opts.Force && runtime.GOOS == "windows" {
 		if err := os.Remove(outputPath); err != nil && !os.IsNotExist(err) {
-			os.Remove(tmpPath)
 			return fmt.Errorf("replace existing output: %w", err)
 		}
 	}
 	if err := os.Rename(tmpPath, outputPath); err != nil {
-		os.Remove(tmpPath)
 		return fmt.Errorf("commit output: %w", err)
 	}
 	return nil
 }
 
 func writePlan(tw *tar.Writer, plan *backupPlan) error {
-	plan.manifest.Entries = make([]Entry, 0, len(plan.entries))
-	for _, item := range plan.entries {
-		entry := item.entry
+	for i := range plan.entries {
+		item := &plan.entries[i]
+		entry := &item.entry
 		name := ArchiveHomePrefix + entry.Path
 		if entry.Type == EntryFile {
-			hash, size, err := writeTarFile(tw, name, item.abs, &entry)
+			hash, size, modTime, err := writeTarFile(tw, name, item.abs)
 			if err != nil {
 				return err
 			}
-			entry.Size = size
-			entry.SHA256 = hash
-			plan.manifest.FileCount++
-			plan.manifest.TotalBytes += size
-		} else if err := writeTarEntry(tw, name, tarType(entry.Type), int64(entry.Mode)&0o777, entry.ModTime, entry.LinkTarget, nil); err != nil {
+			entry.SHA256, entry.Size, entry.ModTime = hash, size, modTime
+		} else if err := writeTarEntry(
+			tw, name, tarType(entry.Type), int64(entry.Mode)&0o777, entry.ModTime, entry.LinkTarget, nil,
+		); err != nil {
 			return err
-		} else if entry.Type == EntryDir {
-			plan.manifest.DirCount++
-		} else {
-			plan.manifest.SymlinkCount++
 		}
-		plan.manifest.Entries = append(plan.manifest.Entries, entry)
 	}
 
-	plan.manifest.Files = make([]ArchivedFile, 0, len(plan.files))
-	for _, planned := range plan.files {
-		file := planned.file
-		hash, size, err := writeTarFile(tw, file.ArchivePath, planned.abs, &file.Entry)
+	for i := range plan.files {
+		item := &plan.files[i]
+		hash, size, _, err := writeTarFile(tw, item.file.Path, item.abs)
 		if err != nil {
 			return err
 		}
-		file.Entry.Size = size
-		file.Entry.SHA256 = hash
-		plan.manifest.Files = append(plan.manifest.Files, file)
-		plan.manifest.FileCount++
-		plan.manifest.TotalBytes += size
+		item.file.SHA256, item.file.Size = hash, size
 	}
-	plan.manifest.Skipped = plan.skipped
-	plan.manifest.SkippedCount = plan.skippedCount
+
+	fillManifestFromPlan(&plan.manifest, plan)
 	return nil
 }
 
@@ -494,37 +415,36 @@ func writeTarEntry(
 	return nil
 }
 
-func writeTarFile(tw *tar.Writer, name, source string, entry *Entry) (string, int64, error) {
+func writeTarFile(tw *tar.Writer, name, source string) (string, int64, time.Time, error) {
 	file, err := os.Open(source)
 	if err != nil {
-		return "", 0, fmt.Errorf("open %s: %w", source, err)
+		return "", 0, time.Time{}, fmt.Errorf("open %s: %w", source, err)
 	}
 	defer file.Close()
 
 	info, err := file.Stat()
 	if err != nil {
-		return "", 0, fmt.Errorf("stat %s: %w", source, err)
+		return "", 0, time.Time{}, fmt.Errorf("stat %s: %w", source, err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", 0, fmt.Errorf("%s changed type during backup", source)
+		return "", 0, time.Time{}, fmt.Errorf("%s changed type during backup", source)
 	}
 	header := &tar.Header{
-		Name: name, Mode: int64(entry.Mode) & 0o777, Size: info.Size(),
+		Name: name, Mode: int64(info.Mode().Perm()), Size: info.Size(),
 		ModTime: info.ModTime(), Typeflag: tar.TypeReg, Format: tar.FormatPAX,
 	}
 	if headerErr := tw.WriteHeader(header); headerErr != nil {
-		return "", 0, fmt.Errorf("write %s header: %w", name, headerErr)
+		return "", 0, time.Time{}, fmt.Errorf("write %s header: %w", name, headerErr)
 	}
 	hasher := sha256.New()
 	written, err := io.Copy(io.MultiWriter(tw, hasher), file)
 	if err != nil {
-		return "", 0, fmt.Errorf("write %s: %w", name, err)
+		return "", 0, time.Time{}, fmt.Errorf("write %s: %w", name, err)
 	}
 	if written != info.Size() {
-		return "", 0, fmt.Errorf("%s changed size during backup", source)
+		return "", 0, time.Time{}, fmt.Errorf("%s changed size during backup", source)
 	}
-	entry.ModTime = info.ModTime()
-	return hex.EncodeToString(hasher.Sum(nil)), written, nil
+	return hex.EncodeToString(hasher.Sum(nil)), written, info.ModTime(), nil
 }
 
 func gatewayRunning(home string) bool {
@@ -551,4 +471,29 @@ func validateHomePath(home string) error {
 		return fmt.Errorf("refusing to use the user home directory %q as a PicoClaw home", home)
 	}
 	return nil
+}
+
+func resolveInstallPaths(home, configPath, sshKeyPath string) (string, string, string, error) {
+	home, err := absolutePath(home)
+	if err != nil {
+		return "", "", "", fmt.Errorf("resolve home: %w", err)
+	}
+	if err = validateHomePath(home); err != nil {
+		return "", "", "", err
+	}
+	if configPath == "" {
+		configPath = filepath.Join(home, "config.json")
+	}
+	if configPath, err = absolutePath(configPath); err != nil {
+		return "", "", "", fmt.Errorf("resolve config path: %w", err)
+	}
+	if sshKeyPath == "" {
+		sshKeyPath = DefaultSSHKeyPath()
+	}
+	if sshKeyPath != "" {
+		if sshKeyPath, err = absolutePath(sshKeyPath); err != nil {
+			return "", "", "", fmt.Errorf("resolve SSH key path: %w", err)
+		}
+	}
+	return home, configPath, sshKeyPath, nil
 }

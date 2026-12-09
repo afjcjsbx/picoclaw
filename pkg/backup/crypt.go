@@ -72,13 +72,28 @@ func effectiveScryptLogN() uint32 {
 }
 
 func currentEncryptionInfo() *EncryptionInfo {
+	return encryptionInfo(effectiveScryptLogN(), defaultScryptR, defaultScryptP)
+}
+
+func encryptionInfo(logN, r, p uint32) *EncryptionInfo {
 	return &EncryptionInfo{
 		Algorithm: "aes-256-gcm",
 		KDF:       "scrypt",
-		KDFLogN:   effectiveScryptLogN(),
-		KDFR:      defaultScryptR,
-		KDFP:      defaultScryptP,
+		KDFLogN:   logN,
+		KDFR:      r,
+		KDFP:      p,
 	}
+}
+
+func (p *cryptParams) info() *EncryptionInfo {
+	return encryptionInfo(p.logN, p.r, p.p)
+}
+
+func chunkNonce(prefix [cryptNoncePrefix]byte, counter uint32) []byte {
+	var nonce [cryptNoncePrefix + 4]byte
+	copy(nonce[:cryptNoncePrefix], prefix[:])
+	binary.BigEndian.PutUint32(nonce[cryptNoncePrefix:], counter)
+	return nonce[:]
 }
 
 type cryptParams struct {
@@ -207,14 +222,7 @@ func newEncryptWriter(dst io.Writer, passphrase string) (*encryptWriter, *Encryp
 		prefix: params.nonceStart,
 		buf:    make([]byte, 0, cryptChunkSize),
 	}
-	info := &EncryptionInfo{
-		Algorithm: "aes-256-gcm",
-		KDF:       "scrypt",
-		KDFLogN:   params.logN,
-		KDFR:      params.r,
-		KDFP:      params.p,
-	}
-	return writer, info, nil
+	return writer, params.info(), nil
 }
 
 func (w *encryptWriter) Write(p []byte) (int, error) {
@@ -248,21 +256,13 @@ func (w *encryptWriter) flushChunk() error {
 		return fmt.Errorf("write encrypted chunk length: %w", err)
 	}
 
-	nonce := w.nonce()
-	ciphertext := w.aead.Seal(nil, nonce, w.buf, w.params.header)
+	ciphertext := w.aead.Seal(nil, chunkNonce(w.prefix, w.counter), w.buf, w.params.header)
 	if _, err := w.dst.Write(ciphertext); err != nil {
 		return fmt.Errorf("write encrypted chunk: %w", err)
 	}
 	w.counter++
 	w.buf = w.buf[:0]
 	return nil
-}
-
-func (w *encryptWriter) nonce() []byte {
-	var nonce [cryptNoncePrefix + 4]byte
-	copy(nonce[:cryptNoncePrefix], w.prefix[:])
-	binary.BigEndian.PutUint32(nonce[cryptNoncePrefix:], w.counter)
-	return nonce[:]
 }
 
 // Close flushes the last chunk and writes the end marker. Truncation before
@@ -354,20 +354,13 @@ func (r *decryptReader) readChunk() error {
 	if _, err := io.ReadFull(r.src, ciphertext); err != nil {
 		return fmt.Errorf("%w: archive is truncated", ErrDecrypt)
 	}
-	plain, err := r.aead.Open(nil, r.nonce(), ciphertext, r.params.header)
+	plain, err := r.aead.Open(nil, chunkNonce(r.prefix, r.counter), ciphertext, r.params.header)
 	if err != nil {
 		return fmt.Errorf("%w: wrong passphrase or corrupted archive", ErrDecrypt)
 	}
 	r.counter++
 	r.plain = plain
 	return nil
-}
-
-func (r *decryptReader) nonce() []byte {
-	var nonce [cryptNoncePrefix + 4]byte
-	copy(nonce[:cryptNoncePrefix], r.prefix[:])
-	binary.BigEndian.PutUint32(nonce[cryptNoncePrefix:], r.counter)
-	return nonce[:]
 }
 
 // IsEncrypted reports whether path starts with the PicoClaw encrypted backup

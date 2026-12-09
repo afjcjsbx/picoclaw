@@ -11,7 +11,7 @@ const (
 	// FormatName identifies the manifest format.
 	FormatName = "picoclaw-backup"
 	// FormatVersion is the archive layout version understood by this binary.
-	FormatVersion = 2
+	FormatVersion = 3
 	// ManifestName is the manifest entry inside the archive.
 	ManifestName = "MANIFEST.json"
 
@@ -44,6 +44,10 @@ const (
 )
 
 // Manifest describes one snapshot and is stored inside the archive.
+//
+// Mode and modification time live in the tar headers; the manifest only records
+// the entry tree and file digests, so it stays small on memory-constrained
+// devices.
 type Manifest struct {
 	Format          string    `json:"format"`
 	FormatVersion   int       `json:"format_version"`
@@ -57,9 +61,8 @@ type Manifest struct {
 
 	Encryption *EncryptionInfo `json:"encryption,omitempty"`
 	Entries    []Entry         `json:"entries,omitempty"`
-	Files      []ArchivedFile  `json:"files,omitempty"`
+	ExtraFiles []ArchivedFile  `json:"extra_files,omitempty"`
 
-	Excluded     []ExcludedRule `json:"excluded,omitempty"`
 	Warnings     []string       `json:"warnings,omitempty"`
 	Skipped      []SkippedEntry `json:"skipped,omitempty"`
 	SkippedCount int            `json:"skipped_count,omitempty"`
@@ -70,23 +73,26 @@ type Manifest struct {
 	TotalBytes   int64 `json:"total_bytes"`
 }
 
-// Entry describes one directory entry relative to PICOCLAW_HOME.
+// Entry describes one archived entry. Mode and ModTime are taken from the tar
+// headers during restore and are deliberately not serialized in the manifest.
 type Entry struct {
-	Path       string    `json:"path"`
-	Type       string    `json:"type"`
-	Mode       uint32    `json:"mode"`
-	Size       int64     `json:"size"`
-	ModTime    time.Time `json:"mod_time"`
-	SHA256     string    `json:"sha256,omitempty"`
-	LinkTarget string    `json:"link_target,omitempty"`
+	Path       string `json:"path"`
+	Type       string `json:"type"`
+	Size       int64  `json:"size,omitempty"`
+	SHA256     string `json:"sha256,omitempty"`
+	LinkTarget string `json:"link_target,omitempty"`
+
+	Mode    uint32    `json:"-"`
+	ModTime time.Time `json:"-"`
 }
 
 // ArchivedFile is one file stored outside the home tree.
 type ArchivedFile struct {
-	Kind        string `json:"kind"`
-	Source      string `json:"source"`
-	ArchivePath string `json:"archive_path"`
-	Entry       Entry  `json:"entry"`
+	Kind   string `json:"kind"`
+	Source string `json:"source"`
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
 }
 
 // EncryptionInfo records the archive encryption parameters.
@@ -96,12 +102,6 @@ type EncryptionInfo struct {
 	KDFLogN   uint32 `json:"kdf_log_n"`
 	KDFR      uint32 `json:"kdf_r"`
 	KDFP      uint32 `json:"kdf_p"`
-}
-
-// ExcludedRule documents a path class deliberately left out of the snapshot.
-type ExcludedRule struct {
-	Path   string `json:"path"`
-	Reason string `json:"reason"`
 }
 
 // SkippedEntry records a file that could not be archived safely.

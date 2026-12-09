@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,7 +31,7 @@ func TestCreateRestoreRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, config.CurrentVersion, created.Manifest.ConfigVersion)
 	require.NotEmpty(t, created.Manifest.Entries)
-	require.NotEmpty(t, created.Manifest.Files)
+	require.NotEmpty(t, created.Manifest.ExtraFiles)
 	require.FileExists(t, archive)
 
 	manifest, err := Inspect(archive, "")
@@ -85,6 +86,39 @@ func TestCreateRestoreRoundTrip(t *testing.T) {
 		_, err := os.Lstat(filepath.Join(target.home, path))
 		require.True(t, os.IsNotExist(err), "%s should be excluded", path)
 	}
+}
+
+func TestManifestOmitsTarMetadata(t *testing.T) {
+	source := newTestInstallation(t)
+	archive := filepath.Join(t.TempDir(), "snapshot.tar.gz")
+	_, err := Create(CreateOptions{
+		Home: source.home, ConfigPath: source.config, SSHKeyPath: source.sshKey,
+		OutputPath: archive, AllowRunning: true,
+	})
+	require.NoError(t, err)
+
+	file, err := os.Open(archive)
+	require.NoError(t, err)
+	defer file.Close()
+	gz, err := gzip.NewReader(file)
+	require.NoError(t, err)
+	tr := tar.NewReader(gz)
+	for {
+		header, readErr := tr.Next()
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		require.NoError(t, readErr)
+		if header.Name != ManifestName {
+			continue
+		}
+		data, readErr := io.ReadAll(tr)
+		require.NoError(t, readErr)
+		require.NotContains(t, string(data), `"mode"`)
+		require.NotContains(t, string(data), `"mod_time"`)
+		return
+	}
+	t.Fatal("manifest entry not found")
 }
 
 func TestEncryptedRoundTrip(t *testing.T) {

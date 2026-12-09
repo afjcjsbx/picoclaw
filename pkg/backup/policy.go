@@ -15,7 +15,12 @@ import (
 )
 
 // excludedTopLevelDirs are runtime state that is recreated on the target.
-var excludedTopLevelDirs = []ExcludedRule{
+type exclusionRule struct {
+	Path   string
+	Reason string
+}
+
+var excludedTopLevelDirs = []exclusionRule{
 	{Path: "cache/", Reason: "cache: recreated automatically"},
 	{Path: "logs/", Reason: "logs: machine-specific and recreated automatically"},
 	{Path: "runtime-user-env/", Reason: "ephemeral sandbox HOME/TMPDIR/XDG directories"},
@@ -219,10 +224,14 @@ func walkHome(home string, skip map[string]bool) ([]plannedEntry, []SkippedEntry
 		}
 		rel = filepath.ToSlash(rel)
 		if !validRelativePath(rel) {
-			skippedCount++
-			if len(skipped) < maxSkippedEntries {
-				skipped = append(skipped, SkippedEntry{Path: abs, Reason: "path is not portable or not valid UTF-8"})
+			recordSkip(&skipped, &skippedCount, abs, "path is not portable or not valid UTF-8")
+			if d.IsDir() {
+				return fs.SkipDir
 			}
+			return nil
+		}
+		if reason, ok := excluded(rel, d.IsDir()); ok {
+			recordSkip(&skipped, &skippedCount, abs, reason)
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -232,16 +241,6 @@ func walkHome(home string, skip map[string]bool) ([]plannedEntry, []SkippedEntry
 		info, err := d.Info()
 		if err != nil {
 			return fmt.Errorf("stat %s: %w", abs, err)
-		}
-		if reason, ok := excluded(rel, d.IsDir()); ok {
-			skippedCount++
-			if len(skipped) < maxSkippedEntries {
-				skipped = append(skipped, SkippedEntry{Path: abs, Reason: reason})
-			}
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
 		}
 
 		entry := Entry{Path: rel, Mode: uint32(info.Mode().Perm()), Size: info.Size(), ModTime: info.ModTime()}
@@ -258,20 +257,14 @@ func walkHome(home string, skip map[string]bool) ([]plannedEntry, []SkippedEntry
 			}
 			target = filepath.ToSlash(target)
 			if linkErr := safeLinkTarget(rel, target); linkErr != nil {
-				skippedCount++
-				if len(skipped) < maxSkippedEntries {
-					skipped = append(skipped, SkippedEntry{Path: abs, Reason: linkErr.Error()})
-				}
+				recordSkip(&skipped, &skippedCount, abs, linkErr.Error())
 				return nil
 			}
 			entry.Type = EntrySymlink
 			entry.Size = 0
 			entry.LinkTarget = target
 		default:
-			skippedCount++
-			if len(skipped) < maxSkippedEntries {
-				skipped = append(skipped, SkippedEntry{Path: abs, Reason: "unsupported file type"})
-			}
+			recordSkip(&skipped, &skippedCount, abs, "unsupported file type")
 			return nil
 		}
 		entries = append(entries, plannedEntry{entry: entry, abs: abs})
@@ -281,6 +274,13 @@ func walkHome(home string, skip map[string]bool) ([]plannedEntry, []SkippedEntry
 		return nil, nil, 0, err
 	}
 	return entries, skipped, skippedCount, nil
+}
+
+func recordSkip(skipped *[]SkippedEntry, count *int, path, reason string) {
+	*count++
+	if len(*skipped) < maxSkippedEntries {
+		*skipped = append(*skipped, SkippedEntry{Path: path, Reason: reason})
+	}
 }
 
 func planFile(kind, source, archivePath string) (*plannedFile, error) {
@@ -296,13 +296,7 @@ func planFile(kind, source, archivePath string) (*plannedFile, error) {
 	}
 	return &plannedFile{
 		file: ArchivedFile{
-			Kind:        kind,
-			Source:      source,
-			ArchivePath: archivePath,
-			Entry: Entry{
-				Path: archivePath, Type: EntryFile,
-				Mode: uint32(info.Mode().Perm()), Size: info.Size(), ModTime: info.ModTime(),
-			},
+			Kind: kind, Source: source, Path: archivePath, Size: info.Size(),
 		},
 		abs: source,
 	}, nil
