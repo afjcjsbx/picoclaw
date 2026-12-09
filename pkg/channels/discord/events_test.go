@@ -60,7 +60,7 @@ func assertNoEvent(t *testing.T, messageBus *bus.MessageBus) {
 func TestHandleGuildMemberAdd_ForwardsEvent(t *testing.T) {
 	messageJoin := true
 	ch, messageBus, session := newEventTestChannel(t, &config.DiscordSettings{
-		Events: config.DiscordEventSettings{MemberJoin: messageJoin, ChannelID: "welcome-1"},
+		Events: config.DiscordEventSettings{MemberJoin: messageJoin, MemberChannelID: "welcome-1"},
 	})
 	if err := session.State.GuildAdd(&discordgo.Guild{
 		ID:              "guild-1",
@@ -154,13 +154,13 @@ func TestHandleGuildMemberEvents_SkipsDisabledBotsAndSelf(t *testing.T) {
 		{
 			name: "bot member",
 			join: true,
-			cfg:  config.DiscordEventSettings{MemberJoin: true, ChannelID: "welcome-1"},
+			cfg:  config.DiscordEventSettings{MemberJoin: true, MemberChannelID: "welcome-1"},
 			user: &discordgo.User{ID: "user-1", Username: "alice", Bot: true},
 		},
 		{
 			name: "self member",
 			join: true,
-			cfg:  config.DiscordEventSettings{MemberJoin: true, ChannelID: "welcome-1"},
+			cfg:  config.DiscordEventSettings{MemberJoin: true, MemberChannelID: "welcome-1"},
 			user: &discordgo.User{ID: "bot-1", Username: "picoclaw"},
 		},
 	}
@@ -187,7 +187,7 @@ func TestHandleGuildMemberEvents_SkipsDisabledBotsAndSelf(t *testing.T) {
 
 func TestHandleGuildMemberRemove_ForwardsEvent(t *testing.T) {
 	ch, messageBus, session := newEventTestChannel(t, &config.DiscordSettings{
-		Events: config.DiscordEventSettings{MemberLeave: true, ChannelID: "welcome-1"},
+		Events: config.DiscordEventSettings{MemberLeave: true, MemberChannelID: "welcome-1"},
 	})
 	if err := session.State.GuildAdd(&discordgo.Guild{
 		ID:          "guild-1",

@@ -45,7 +45,7 @@ Discord is a free voice, video, and text chat application designed for communiti
           "member_leave": false,
           "message_update": false,
           "message_delete": false,
-          "channel_id": "YOUR_WELCOME_CHANNEL_ID"
+          "member_channel_id": "YOUR_WELCOME_CHANNEL_ID"
         }
       }
     }
@@ -71,7 +71,7 @@ Discord is a free voice, video, and text chat application designed for communiti
 | settings.events.member_leave   | bool | No   | Forward members who left the server to the agent. Requires the Server Members Intent                                                            |
 | settings.events.message_update | bool | No   | Forward user message edits to the agent                                                                                                        |
 | settings.events.message_delete | bool | No   | Forward user message deletions to the agent                                                                                                    |
-| settings.events.channel_id     | string | No | Channel that receives member join/leave notices. When empty, the guild system channel is used                                                  |
+| settings.events.member_channel_id     | string | No | Channel that receives member join/leave notices, typically the welcome channel. When empty, the guild system channel is used                                                  |
 
 Set `allow_dm` to `false` to make the bot ignore direct messages and DM interactions while continuing to handle mentions in guild channels.
 
@@ -130,19 +130,19 @@ PicoClaw can forward Discord server events to the agent as system notices. This 
       "member_leave": true,
       "message_update": true,
       "message_delete": true,
-      "channel_id": "123456789012345678"
+      "member_channel_id": "123456789012345678"
     }
   }
 }
 ```
 
-- `member_join` and `member_leave` are delivered to `events.channel_id`. When `channel_id` is empty, the guild system channel is used. With a non-empty `channel_ids` allowlist, the fallback system channel must be in the allowlist; an explicit `events.channel_id` always wins.
+- `member_join` and `member_leave` are delivered to `events.member_channel_id`, typically the welcome channel. When `member_channel_id` is empty, the guild system channel is used. With a non-empty `channel_ids` allowlist, the fallback system channel must be in the allowlist; an explicit `events.member_channel_id` always wins.
 - Member events require the **Server Members Intent** in the Discord Developer Portal. If it is missing, the gateway rejects the connection with a disallowed intent error.
 - `message_update` and `message_delete` are delivered to the channel containing the affected message and require the **Message Content Intent**. The regular `allow_from`, `channel_ids`, and `allow_dm` filters apply, so messages from bots and disallowed users or channels are ignored.
 - Message events use a bounded in-memory cache of the most recent messages. Edits and deletions of messages sent before PicoClaw started are ignored because their previous content is unknown.
 - Every forwarded event starts an agent turn. Enable only the events you need to avoid unnecessary model calls.
 
-All event options are also available through `PICOCLAW_CHANNELS_DISCORD_EVENTS_JOIN`, `PICOCLAW_CHANNELS_DISCORD_EVENTS_LEAVE`, `PICOCLAW_CHANNELS_DISCORD_EVENTS_UPDATE`, `PICOCLAW_CHANNELS_DISCORD_EVENTS_DELETE`, and `PICOCLAW_CHANNELS_DISCORD_EVENTS_CHANNEL_ID`.
+All event options are also available through `PICOCLAW_CHANNELS_DISCORD_EVENTS_JOIN`, `PICOCLAW_CHANNELS_DISCORD_EVENTS_LEAVE`, `PICOCLAW_CHANNELS_DISCORD_EVENTS_UPDATE`, `PICOCLAW_CHANNELS_DISCORD_EVENTS_DELETE`, and `PICOCLAW_CHANNELS_DISCORD_EVENTS_MEMBER_CHANNEL_ID`.
 
 ## Visible Execution Feedback
 

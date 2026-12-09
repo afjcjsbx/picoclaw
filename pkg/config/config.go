@@ -1033,9 +1033,9 @@ type DiscordEventSettings struct {
 	MessageUpdate bool `json:"message_update,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_UPDATE"`
 	// MessageDelete forwards deleted user messages to the agent.
 	MessageDelete bool `json:"message_delete,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_DELETE"`
-	// ChannelID is the destination channel for member join/leave notices.
-	// When empty, the guild system channel is used.
-	ChannelID string `json:"channel_id,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_CHANNEL_ID"`
+	// MemberChannelID is the destination channel for member join/leave
+	// notices. When empty, the guild system channel is used.
+	MemberChannelID string `json:"member_channel_id,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_MEMBER_CHANNEL_ID"`
 }
 
 // MemberEventsEnabled reports whether any member lifecycle event is forwarded.

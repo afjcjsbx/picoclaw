@@ -32,7 +32,7 @@ Discord 是一个专为社区设计的免费语音、视频和文本聊天应用
           "member_leave": false,
           "message_update": false,
           "message_delete": false,
-          "channel_id": "YOUR_WELCOME_CHANNEL_ID"
+          "member_channel_id": "YOUR_WELCOME_CHANNEL_ID"
         }
       }
     }
@@ -55,7 +55,7 @@ Discord 是一个专为社区设计的免费语音、视频和文本聊天应用
 | settings.events.member_leave   | bool | 否 | 将离开服务器的成员转发给 Agent。需要 Server Members Intent                                               |
 | settings.events.message_update | bool | 否 | 将用户编辑的消息转发给 Agent                                                                             |
 | settings.events.message_delete | bool | 否 | 将用户删除的消息转发给 Agent                                                                             |
-| settings.events.channel_id     | string | 否 | 接收成员加入/离开通知的频道。留空时使用服务器的系统频道                                                |
+| settings.events.member_channel_id     | string | 否 | 接收成员加入/离开通知的频道，通常是欢迎频道。留空时使用服务器的系统频道                                                |
 
 将 `allow_dm` 设置为 `false` 后，机器人会忽略私信和 DM 中的交互，同时继续处理服务器频道中的提及。
 
@@ -114,19 +114,19 @@ PicoClaw 可以将 Discord 服务器事件作为系统通知转发给 Agent。�
       "member_leave": true,
       "message_update": true,
       "message_delete": true,
-      "channel_id": "123456789012345678"
+      "member_channel_id": "123456789012345678"
     }
   }
 }
 ```
 
-- `member_join` 和 `member_leave` 会发送到 `events.channel_id`。留空时使用服务器的系统频道。如果设置了 `channel_ids` 白名单，回退使用的系统频道必须位于白名单中；显式设置的 `events.channel_id` 始终优先。
+- `member_join` 和 `member_leave` 会发送到 `events.member_channel_id`，通常是欢迎频道。留空时使用服务器的系统频道。如果设置了 `channel_ids` 白名单，回退使用的系统频道必须位于白名单中；显式设置的 `events.member_channel_id` 始终优先。
 - 成员事件需要在 Discord 开发者门户中启用 **Server Members Intent**。如果未启用，网关会以 disallowed intent 错误拒绝连接。
 - `message_update` 和 `message_delete` 会发送到受影响消息所在的频道，并且需要 **Message Content Intent**。常规的 `allow_from`、`channel_ids` 和 `allow_dm` 过滤仍然生效，因此机器人、被禁止的用户或频道中的消息会被忽略。
 - 消息事件使用有界的内存消息缓存。PicoClaw 启动前发送的消息无法获知修改前的内容，因此这些消息的编辑和删除会被忽略。
 - 每个转发的事件都会启动一次 Agent 回合。请只启用需要的事件，以免产生额外的模型调用。
 
-所有事件选项也可以通过 `PICOCLAW_CHANNELS_DISCORD_EVENTS_JOIN`、`PICOCLAW_CHANNELS_DISCORD_EVENTS_LEAVE`、`PICOCLAW_CHANNELS_DISCORD_EVENTS_UPDATE`、`PICOCLAW_CHANNELS_DISCORD_EVENTS_DELETE` 和 `PICOCLAW_CHANNELS_DISCORD_EVENTS_CHANNEL_ID` 设置。
+所有事件选项也可以通过 `PICOCLAW_CHANNELS_DISCORD_EVENTS_JOIN`、`PICOCLAW_CHANNELS_DISCORD_EVENTS_LEAVE`、`PICOCLAW_CHANNELS_DISCORD_EVENTS_UPDATE`、`PICOCLAW_CHANNELS_DISCORD_EVENTS_DELETE` 和 `PICOCLAW_CHANNELS_DISCORD_EVENTS_MEMBER_CHANNEL_ID` 设置。
 
 ## 设置流程
 

@@ -238,7 +238,7 @@ func (c *DiscordChannel) memberEventChannel(s *discordgo.Session, guildID string
 	if c == nil || c.config == nil {
 		return ""
 	}
-	if id := strings.TrimSpace(c.config.Events.ChannelID); id != "" {
+	if id := strings.TrimSpace(c.config.Events.MemberChannelID); id != "" {
 		return id
 	}
 	guild := c.stateGuild(s, guildID)
