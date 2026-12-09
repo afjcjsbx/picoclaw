@@ -888,6 +888,56 @@ func TestChannel_DiscordAllowDMDecode(t *testing.T) {
 	assert.False(t, settings.DMAllowed())
 }
 
+func TestChannel_DiscordEventsDecode(t *testing.T) {
+	var channel Channel
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"enabled": true,
+		"type": "discord",
+		"settings": {
+			"events": {
+				"member_join": true,
+				"member_leave": true,
+				"message_update": true,
+				"message_delete": true,
+				"member_channel_id": "welcome-1"
+			}
+		}
+	}`), &channel))
+
+	var settings DiscordSettings
+	require.NoError(t, channel.Decode(&settings))
+	assert.True(t, settings.Events.MemberJoin)
+	assert.True(t, settings.Events.MemberLeave)
+	assert.True(t, settings.Events.MessageUpdate)
+	assert.True(t, settings.Events.MessageDelete)
+	assert.Equal(t, "welcome-1", settings.Events.MemberChannelID)
+	assert.True(t, settings.Events.MemberEventsEnabled())
+	assert.True(t, settings.Events.MessageEventsEnabled())
+}
+
+func TestInitChannelList_DiscordEventsEnvCompat(t *testing.T) {
+	t.Setenv("PICOCLAW_CHANNELS_DISCORD_EVENTS_JOIN", "true")
+	t.Setenv("PICOCLAW_CHANNELS_DISCORD_EVENTS_DELETE", "true")
+	t.Setenv("PICOCLAW_CHANNELS_DISCORD_EVENTS_MEMBER_CHANNEL_ID", "welcome-1")
+
+	channels := ChannelsConfig{
+		"discord": {
+			Type:     ChannelDiscord,
+			Enabled:  true,
+			Settings: RawNode(`{}`),
+		},
+	}
+	require.NoError(t, InitChannelList(channels))
+
+	decoded, err := channels["discord"].GetDecoded()
+	require.NoError(t, err)
+	discordCfg := decoded.(*DiscordSettings)
+	assert.True(t, discordCfg.Events.MemberJoin)
+	assert.True(t, discordCfg.Events.MessageDelete)
+	assert.False(t, discordCfg.Events.MemberLeave)
+	assert.Equal(t, "welcome-1", discordCfg.Events.MemberChannelID)
+}
+
 // ═══════════════════════════════════════════════════
 //  SecureStrings (ApiKeys) full flow
 // ═══════════════════════════════════════════════════
