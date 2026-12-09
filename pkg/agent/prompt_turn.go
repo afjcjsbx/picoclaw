@@ -28,6 +28,8 @@ func promptBuildRequestForTurn(
 		SessionKey:        ts.sessionKey,
 		ActiveSkills:      activeSkillNames(ts.agent, ts.opts),
 		Overlays:          promptOverlaysForOptions(ts.opts),
+
+		SuppressSubagentGuidance: ts.opts.SuppressSubagentGuidance,
 	}
 	hasCallableTools := true
 	if ts.profile.Enabled {

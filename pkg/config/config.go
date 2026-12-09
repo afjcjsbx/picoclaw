@@ -1088,11 +1088,38 @@ type FeishuSettings struct {
 }
 
 type DiscordSettings struct {
-	Token            SecureString        `json:"token,omitzero"              yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_DISCORD_TOKEN"`
-	Proxy            string              `json:"proxy"                       yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_PROXY"`
-	AllowDM          *bool               `json:"allow_dm,omitempty"          yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_DM"`
-	AllowAttachments *bool               `json:"allow_attachments,omitempty" yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_ATTACHMENTS"`
-	ChannelIDs       FlexibleStringSlice `json:"channel_ids,omitempty"       yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_CHANNEL_IDS"`
+	Token            SecureString         `json:"token,omitzero"              yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_DISCORD_TOKEN"`
+	Proxy            string               `json:"proxy"                       yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_PROXY"`
+	AllowDM          *bool                `json:"allow_dm,omitempty"          yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_DM"`
+	AllowAttachments *bool                `json:"allow_attachments,omitempty" yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_ATTACHMENTS"`
+	ChannelIDs       FlexibleStringSlice  `json:"channel_ids,omitempty"       yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_CHANNEL_IDS"`
+	Events           DiscordEventSettings `json:"events,omitzero"             yaml:"-"`
+}
+
+// DiscordEventSettings selects which Discord server events are forwarded to
+// the agent as system messages. Every event is disabled by default.
+type DiscordEventSettings struct {
+	// MemberJoin forwards new server members to the agent.
+	MemberJoin bool `json:"member_join,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_JOIN"`
+	// MemberLeave forwards members who left the server to the agent.
+	MemberLeave bool `json:"member_leave,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_LEAVE"`
+	// MessageUpdate forwards edited user messages to the agent.
+	MessageUpdate bool `json:"message_update,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_UPDATE"`
+	// MessageDelete forwards deleted user messages to the agent.
+	MessageDelete bool `json:"message_delete,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_DELETE"`
+	// MemberChannelID is the destination channel for member join/leave
+	// notices. When empty, the guild system channel is used.
+	MemberChannelID string `json:"member_channel_id,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_MEMBER_CHANNEL_ID"`
+}
+
+// MemberEventsEnabled reports whether any member lifecycle event is forwarded.
+func (c DiscordEventSettings) MemberEventsEnabled() bool {
+	return c.MemberJoin || c.MemberLeave
+}
+
+// MessageEventsEnabled reports whether any message lifecycle event is forwarded.
+func (c DiscordEventSettings) MessageEventsEnabled() bool {
+	return c.MessageUpdate || c.MessageDelete
 }
 
 // DMAllowed reports whether the Discord channel accepts direct messages.

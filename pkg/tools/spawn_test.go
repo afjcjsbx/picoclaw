@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/providers/common"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -26,18 +27,25 @@ func (m *mockSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*too
 		close(m.done)
 	}
 
-	// Extract task from system prompt for response
-	task := cfg.SystemPrompt
-	if strings.Contains(task, "Task: ") {
-		parts := strings.Split(task, "Task: ")
-		if len(parts) > 1 {
-			task = parts[1]
-		}
-	}
+	task := cfg.Goal
 	return &toolshared.ToolResult{
 		ForLLM:  "Task completed: " + task,
 		ForUser: "Task completed",
 	}, nil
+}
+
+func TestSpawnTool_DescriptionTeachesWhenToDelegate(t *testing.T) {
+	description := NewSpawnTool().Description()
+	for _, want := range []string{
+		"2+ independent parts",
+		"instead of doing them sequentially yourself",
+		"reasoning-heavy",
+		"one- or two-step mechanical work",
+	} {
+		if !strings.Contains(description, want) {
+			t.Fatalf("spawn description missing %q: %q", want, description)
+		}
+	}
 }
 
 func TestSpawnTool_Execute_EmptyTask(t *testing.T) {
@@ -156,86 +164,82 @@ func TestSpawnTool_Execute_NoSpawner(t *testing.T) {
 	}
 }
 
-// TestSubagentPromptText pins the exact system prompt handed to the sub-turn
-// spawner by both spawning tools, so the shared builder keeps the wording.
-func TestSubagentPromptText(t *testing.T) {
-	const task = "write the report"
+// TestSubagentGoalContract pins the context/goal contract: the task and label
+// stay out of the child system prompt and travel in SubTurnConfig fields.
+func TestSubagentGoalContract(t *testing.T) {
+	const (
+		task          = "write the report"
+		sharedContext = "the parent is auditing pricing"
+	)
 
-	tests := []struct {
-		name     string
-		label    string
-		expected string
+	type executableTool interface {
+		Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult
+	}
+
+	for _, tc := range []struct {
+		name string
+		wait bool
+		make func() (executableTool, *mockSpawner)
 	}{
 		{
-			name: "without label",
-			expected: "You are a spawned subagent running in the background. " +
-				"Complete the given task independently and report back when done.\n\nTask: " + task,
+			name: "spawn async",
+			make: func() (executableTool, *mockSpawner) {
+				spawner := &mockSpawner{done: make(chan struct{})}
+				tool := NewSpawnTool()
+				tool.SetSpawner(spawner)
+				return tool, spawner
+			},
 		},
 		{
-			name:  "with label",
-			label: "report-task",
-			expected: "You are a spawned subagent labeled \"report-task\" running in the background. " +
-				"Complete the given task independently and report back when done.\n\nTask: " + task,
+			name: "spawn wait",
+			wait: true,
+			make: func() (executableTool, *mockSpawner) {
+				spawner := &mockSpawner{}
+				tool := NewSpawnTool()
+				tool.SetSpawner(spawner)
+				return tool, spawner
+			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run("spawn "+tt.name, func(t *testing.T) {
-			spawner := &mockSpawner{done: make(chan struct{})}
-			tool := NewSpawnTool()
-			tool.SetSpawner(spawner)
-
-			args := map[string]any{"task": task}
-			if tt.label != "" {
-				args["label"] = tt.label
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tool, spawner := tc.make()
+			args := map[string]any{
+				"task":    task,
+				"context": sharedContext,
+				"label":   "report-task",
 			}
-			if result := tool.Execute(context.Background(), args); result == nil || result.IsError {
-				t.Fatalf("spawn failed: %v", result)
+			if tc.wait {
+				args["wait"] = true
 			}
-
-			select {
-			case <-spawner.done:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the spawned subagent never ran")
+			result := tool.Execute(context.Background(), args)
+			if result == nil || result.IsError {
+				t.Fatalf("execution failed: %v", result)
 			}
-			if spawner.lastConfig.SystemPrompt != tt.expected {
-				t.Errorf("system prompt =\n%q\nwant\n%q", spawner.lastConfig.SystemPrompt, tt.expected)
+			if spawner.done != nil {
+				select {
+				case <-spawner.done:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the spawned subagent never ran")
+				}
 			}
-		})
-	}
-
-	subagentTests := []struct {
-		name     string
-		label    string
-		expected string
-	}{
-		{
-			name: "without label",
-			expected: "You are a subagent. " +
-				"Complete the given task independently and provide a clear, concise result.\n\nTask: " + task,
-		},
-		{
-			name:  "with label",
-			label: "report-task",
-			expected: "You are a subagent labeled \"report-task\". " +
-				"Complete the given task independently and provide a clear, concise result.\n\nTask: " + task,
-		},
-	}
-
-	for _, tt := range subagentTests {
-		t.Run("subagent "+tt.name, func(t *testing.T) {
-			spawner := &mockSpawner{}
-			tool := NewSubagentTool()
-			tool.SetSpawner(spawner)
-
-			args := map[string]any{"task": task}
-			if tt.label != "" {
-				args["label"] = tt.label
+			cfg := spawner.lastConfig
+			if cfg.Goal != task {
+				t.Errorf("Goal = %q, want %q", cfg.Goal, task)
 			}
-			tool.Execute(context.Background(), args)
-
-			if spawner.lastConfig.SystemPrompt != tt.expected {
-				t.Errorf("system prompt =\n%q\nwant\n%q", spawner.lastConfig.SystemPrompt, tt.expected)
+			if cfg.Context != sharedContext {
+				t.Errorf("Context = %q, want %q", cfg.Context, sharedContext)
+			}
+			if cfg.Label != "report-task" {
+				t.Errorf("Label = %q, want report-task", cfg.Label)
+			}
+			if cfg.SystemPrompt != "" {
+				t.Errorf("SystemPrompt must stay empty, got %q", cfg.SystemPrompt)
+			}
+			if cfg.ActualSystemPrompt != "" {
+				t.Errorf("ActualSystemPrompt must stay stable/inherited, got %q", cfg.ActualSystemPrompt)
+			}
+			if strings.Contains(cfg.Goal, "report-task") {
+				t.Error("label must not leak into the goal")
 			}
 		})
 	}
@@ -246,6 +250,13 @@ type panickingSpawner struct{}
 
 func (m *panickingSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error) {
 	panic("spawner exploded")
+}
+
+// nilResultSpawner always returns (nil, nil).
+type nilResultSpawner struct{}
+
+func (m *nilResultSpawner) SpawnSubTurn(_ context.Context, _ SubTurnConfig) (*toolshared.ToolResult, error) {
+	return nil, nil
 }
 
 func TestSpawnTool_ExecuteAsync_PanicRecovered(t *testing.T) {
@@ -299,5 +310,113 @@ func TestSpawnTool_ExecuteAsync_NilSpawnerResult(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("callback was not invoked for nil spawner result")
+	}
+}
+
+// A batch must survive the registry's schema validation, including optional
+// fields that only appear in the compact item description.
+func TestSpawnTool_BatchItemsPassRegistryValidation(t *testing.T) {
+	tool := NewSpawnTool()
+	tool.SetSpawner(&batchMockSpawner{max: 3})
+	registry := NewToolRegistry()
+	registry.Register(tool)
+
+	result := registry.Execute(context.Background(), "spawn", map[string]any{
+		"tasks": []any{
+			map[string]any{
+				"task":            "first goal",
+				"label":           "first",
+				"group":           "math",
+				"timeout_seconds": float64(30),
+			},
+			map[string]any{
+				"task":          "second goal",
+				"output_schema": map[string]any{"type": "object"},
+			},
+		},
+		"wait": true,
+	})
+	if result == nil {
+		t.Fatal("registry returned nil result")
+	}
+	if result.IsError {
+		t.Fatalf("batch rejected by registry validation: %s", result.ForLLM)
+	}
+	for _, want := range []string{"first goal", "second goal"} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Errorf("batch result missing %q:\n%s", want, result.ForLLM)
+		}
+	}
+}
+
+// The batch item schema stays compact: item properties carry types only, while
+// the shared description documents their meaning. The properties must still be
+// declared so schema-constrained models (and Gemini's schema sanitizer) can
+// emit real items instead of empty objects.
+func TestSpawnTool_BatchItemSchemaIsCompact(t *testing.T) {
+	params := NewSpawnTool().Parameters()
+	props, ok := params["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("spawn parameters have no properties map")
+	}
+	tasks, ok := props["tasks"].(map[string]any)
+	if !ok {
+		t.Fatal("spawn parameters have no tasks property")
+	}
+	items, ok := tasks["items"].(map[string]any)
+	if !ok {
+		t.Fatal("tasks has no items schema")
+	}
+	itemProps, ok := items["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("batch item schema must declare properties so models can emit items")
+	}
+	for _, want := range []string{
+		"task", "context", "label", "group", "agent_id",
+		"timeout_seconds", "inactivity_timeout_seconds", "output_schema",
+	} {
+		prop, ok := itemProps[want].(map[string]any)
+		if !ok {
+			t.Errorf("batch item schema missing %q property", want)
+			continue
+		}
+		if len(prop) != 1 || prop["type"] == nil {
+			t.Errorf("batch item property %q should carry only its type, got %#v", want, prop)
+		}
+	}
+	desc, _ := items["description"].(string)
+	for _, want := range []string{"task", "context", "group", "output_schema"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("compact item description missing %q: %s", want, desc)
+		}
+	}
+}
+
+// Gemini-style providers sanitize JSON Schema and drop additionalProperties.
+// The batch item must keep its declared fields through that transform.
+func TestSpawnTool_BatchItemSchemaSurvivesGoogleSanitization(t *testing.T) {
+	params := common.SanitizeSchemaForGoogle(NewSpawnTool().Parameters())
+	props, _ := params["properties"].(map[string]any)
+	tasks, _ := props["tasks"].(map[string]any)
+	items, _ := tasks["items"].(map[string]any)
+	itemProps, ok := items["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("sanitized batch item lost its properties: %#v", items)
+	}
+	if _, ok := itemProps["task"]; !ok {
+		t.Fatalf("sanitized batch item lost the task property: %#v", itemProps)
+	}
+	if _, ok := itemProps["group"]; !ok {
+		t.Fatalf("sanitized batch item lost the group property: %#v", itemProps)
+	}
+	required, _ := items["required"].([]string)
+	foundTask := false
+	for _, field := range required {
+		if field == "task" {
+			foundTask = true
+		}
+	}
+	if !foundTask {
+		t.Fatalf("sanitized batch item lost the required task field: %#v", items)
 	}
 }

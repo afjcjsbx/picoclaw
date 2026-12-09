@@ -445,6 +445,9 @@ func (al *AgentLoop) buildCommandsRuntime(
 			for _, info := range tree {
 				turns = append(turns, commands.TurnInfo{
 					TurnID:       info.TurnID,
+					ChildID:      info.ChildID,
+					Label:        info.Label,
+					Goal:         info.Goal,
 					ParentTurnID: info.ParentTurnID,
 					AgentID:      info.AgentID,
 					UserMessage:  info.UserMessage,

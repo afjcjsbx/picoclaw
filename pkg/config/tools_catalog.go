@@ -111,21 +111,23 @@ var toolCatalog = []ToolSpec{
 	{
 		Name:        "spawn",
 		Category:    "agents",
-		Description: "Launch a background subagent for long-running or delegated work.",
+		Description: "Launch one or more background subagents for long-running or delegated work.",
 	},
-	{Name: "subagent", Category: "agents", Description: "Run a subagent task synchronously and return its result."},
+	{
+		Name:        "subagent",
+		Category:    "agents",
+		Description: "Subagent runtime switch required by spawn; there is no separate subagent tool.",
+	},
 	{Name: "todo", Category: "agents", Description: "Track a session-local plan for multi-step work."},
-	{Name: "spawn_status", Category: "agents", Description: "List the subagents still running in this conversation."},
+	{
+		Name:        "spawn_status",
+		Category:    "agents",
+		Description: "List, stop or steer the subagents running in this conversation.",
+	},
 	{
 		Name:        "self",
 		Category:    "introspection",
 		Description: "Read the effective configuration and let the model switch this session's model.",
-	},
-	{
-		Name:        "delegate",
-		Category:    "agents",
-		Description: "Hand a task to another configured agent and wait for its result. Registered automatically when more than one agent exists.",
-		ReadOnly:    true,
 	},
 	{
 		Name:        "memory",
@@ -228,7 +230,7 @@ func (c *Config) SetToolEnabled(name string, enabled bool) error {
 	case "memory":
 		c.Agents.Defaults.Memory.Enabled = enabled
 		return nil
-	case "delegate", "short_grep", "short_expand":
+	case "short_grep", "short_expand":
 		return fmt.Errorf("tool %q cannot be updated", name)
 	default:
 		return c.Tools.SetToolEnabled(name, enabled)

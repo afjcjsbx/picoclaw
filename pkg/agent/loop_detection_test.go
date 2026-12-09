@@ -374,14 +374,15 @@ func TestLoopCapRefusal(t *testing.T) {
 	if got := ts.loopCapRefusal("web_search"); !strings.Contains(got, "Blocked web_search") {
 		t.Fatalf("third web_search not refused: %q", got)
 	}
-	// spawn, subagent and delegate share one cap; other tools are never capped.
+	// spawn has its own cap; other tools are never capped.
 	if got := ts.loopCapRefusal("spawn"); got != "" {
 		t.Fatalf("first spawn refused: %s", got)
 	}
-	for _, name := range []string{"spawn", "subagent", "delegate"} {
-		if got := ts.loopCapRefusal(name); got == "" {
-			t.Fatalf("%s past the cap was not refused", name)
-		}
+	if got := ts.loopCapRefusal("spawn"); got == "" {
+		t.Fatal("spawn past the cap was not refused")
+	}
+	if got := ts.loopCapRefusal("subagent"); got != "" {
+		t.Fatalf("removed subagent alias should not be capped: %s", got)
 	}
 	if got := ts.loopCapRefusal("read_file"); got != "" {
 		t.Fatalf("uncapped tool refused: %s", got)

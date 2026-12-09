@@ -776,6 +776,40 @@ func (sm *SessionManager) List() []toolshared.SessionInfo {
 	return result
 }
 
+// ListRunningForSessionKey returns running sessions owned by one session key.
+// It is used to report outstanding shell work in a subagent result.
+func (sm *SessionManager) ListRunningForSessionKey(sessionKey string) []toolshared.SessionInfo {
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sm == nil || sessionKey == "" {
+		return nil
+	}
+
+	sm.mu.RLock()
+	sessions := make([]*ProcessSession, 0, len(sm.sessions))
+	for _, session := range sm.sessions {
+		sessions = append(sessions, session)
+	}
+	sm.mu.RUnlock()
+
+	result := make([]toolshared.SessionInfo, 0, len(sessions))
+	for _, session := range sessions {
+		session.mu.Lock()
+		owned := session.ownerSessionKey == sessionKey
+		running := session.Status == "running"
+		session.mu.Unlock()
+		if owned && running {
+			result = append(result, session.ToSessionInfo())
+		}
+	}
+	return result
+}
+
+// OutstandingExecSessions returns running exec sessions owned by a turn. It is
+// the low-cost source used when a child reports outstanding background work.
+func OutstandingExecSessions(sessionKey string) []toolshared.SessionInfo {
+	return getSessionManager().ListRunningForSessionKey(sessionKey)
+}
+
 // ListForCaller returns the sessions visible to the caller. Internal channels
 // see everything; remote callers only see sessions they own.
 func (sm *SessionManager) ListForCaller(agentID, channel, chatID string) []toolshared.SessionInfo {

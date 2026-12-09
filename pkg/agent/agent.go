@@ -85,6 +85,7 @@ type AgentLoop struct {
 	// activeTurnStates tracks active turns per session to prevent duplicates.
 	activeTurnStates sync.Map
 	subTurnCounter   atomic.Int64
+	recentSubTurns   *subagentRecentStore
 
 	turnSeq atomic.Uint64
 
@@ -102,21 +103,23 @@ type AgentLoop struct {
 
 // processOptions configures how a message is processed
 type processOptions struct {
-	Dispatch                DispatchRequest // Normalized routed request boundary for this turn
-	SenderDisplayName       string          // Current sender display name for dynamic context
-	ForcedSkills            []string        // Skills explicitly requested for this message
-	TurnProfile             config.EffectiveTurnProfile
-	SystemPromptOverride    string              // Override the default system prompt (Used by SubTurns)
-	InitialSteeringMessages []providers.Message // Steering messages from refactor/agent
-	DefaultResponse         string              // Response when LLM returns empty
-	EnableSummary           bool                // Whether to trigger summarization
-	SendResponse            bool                // Whether to send response via bus
-	AllowInterimPicoPublish bool                // Whether pico tool-call interim text can be published when SendResponse is false
-	SuppressToolFeedback    bool                // Whether to suppress inline tool feedback messages
-	NoHistory               bool                // If true, don't load session history (for heartbeat)
-	TokenBudgetExempt       bool                // If true, neither charge nor block daily token budgets (heartbeat)
-	SkipInitialSteeringPoll bool                // If true, skip the steering poll at loop start (used by Continue)
-	JoinSubTurns            bool                // Root turn waits for spawned children before answering (CLI)
+	Dispatch                 DispatchRequest // Normalized routed request boundary for this turn
+	SenderDisplayName        string          // Current sender display name for dynamic context
+	ForcedSkills             []string        // Skills explicitly requested for this message
+	TurnProfile              config.EffectiveTurnProfile
+	SystemPromptOverride     string              // Override the default system prompt (Used by SubTurns)
+	InitialSteeringMessages  []providers.Message // Steering messages from refactor/agent
+	DefaultResponse          string              // Response when LLM returns empty
+	EnableSummary            bool                // Whether to trigger summarization
+	SendResponse             bool                // Whether to send response via bus
+	AllowInterimPicoPublish  bool                // Whether pico tool-call interim text can be published when SendResponse is false
+	SuppressToolFeedback     bool                // Whether to suppress inline tool feedback messages
+	SuppressSubagentGuidance bool                // Whether to omit the "when to delegate" prompt block (leaf sub-turns)
+	NoHistory                bool                // If true, don't load session history (for heartbeat)
+	TokenBudgetExempt        bool                // If true, neither charge nor block daily token budgets (heartbeat)
+	SeedHistory              []providers.Message // Optional history used when NoHistory is set (SubTurn continuation)
+	SkipInitialSteeringPoll  bool                // If true, skip the steering poll at loop start (used by Continue)
+	JoinSubTurns             bool                // Root turn waits for spawned children before answering (CLI)
 }
 
 type continuationTarget struct {
