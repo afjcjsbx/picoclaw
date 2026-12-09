@@ -178,6 +178,9 @@ func addChannelCommonConfig(settings map[string]any, bc *config.Channel) {
 	if bc.Placeholder.Enabled || len(bc.Placeholder.Text) > 0 {
 		settings["placeholder"] = bc.Placeholder
 	}
+	if !bc.InboundRateLimit.IsZero() {
+		settings["inbound_rate_limit"] = bc.InboundRateLimit
+	}
 	if _, exists := settings["streaming"]; !exists {
 		if streaming, ok := channelStreamingConfig(bc); ok {
 			if !streaming.IsZero() {

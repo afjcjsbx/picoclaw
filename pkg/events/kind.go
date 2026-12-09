@@ -44,6 +44,9 @@ const (
 	KindAgentSubTurnOrphan Kind = "agent.subturn.orphan"
 	// KindAgentError is emitted when agent execution reports an error.
 	KindAgentError Kind = "agent.error"
+	// KindAgentTokenBudgetExceeded is emitted when a daily token budget blocks
+	// an LLM call or a new turn.
+	KindAgentTokenBudgetExceeded Kind = "agent.token_budget_exceeded"
 
 	// KindChannelLifecycleStarted is emitted when a channel starts.
 	KindChannelLifecycleStarted Kind = "channel.lifecycle.started"
@@ -65,6 +68,9 @@ const (
 	KindChannelMessageOutboundFailed Kind = "channel.message.outbound_failed"
 	// KindChannelRateLimited is emitted when channel rate limiting blocks delivery.
 	KindChannelRateLimited Kind = "channel.rate_limited"
+	// KindChannelInboundRateLimited is emitted when the per-sender inbound
+	// rate limit drops a message before it reaches the agent.
+	KindChannelInboundRateLimited Kind = "channel.inbound_rate_limited"
 
 	// KindBusPublishFailed is emitted when message bus publish fails.
 	KindBusPublishFailed Kind = "bus.publish.failed"
@@ -125,6 +131,7 @@ var knownKinds = []Kind{
 	KindAgentSubTurnResultDelivered,
 	KindAgentSubTurnOrphan,
 	KindAgentError,
+	KindAgentTokenBudgetExceeded,
 	KindChannelLifecycleStarted,
 	KindChannelLifecycleInitialized,
 	KindChannelLifecycleStartFailed,
@@ -135,6 +142,7 @@ var knownKinds = []Kind{
 	KindChannelMessageOutboundSent,
 	KindChannelMessageOutboundFailed,
 	KindChannelRateLimited,
+	KindChannelInboundRateLimited,
 	KindBusPublishFailed,
 	KindBusMessageDropped,
 	KindBusCloseStarted,

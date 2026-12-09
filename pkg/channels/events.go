@@ -66,6 +66,16 @@ func channelEventAttrs(payload any) map[string]any {
 			attrs["retries"] = payload.Retries
 		}
 		return attrs
+	case ChannelInboundRateLimitPayload:
+		attrs := map[string]any{}
+		setAttrString(attrs, "sender_id", payload.SenderID)
+		if payload.MessagesPerMinute > 0 {
+			attrs["messages_per_minute"] = payload.MessagesPerMinute
+		}
+		if payload.Burst > 0 {
+			attrs["burst"] = payload.Burst
+		}
+		return attrs
 	default:
 		return nil
 	}

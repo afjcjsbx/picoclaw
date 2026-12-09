@@ -44,6 +44,7 @@ const SKIP_FIELDS = new Set([
 // Fields that are objects/nested — show as JSON or skip.
 const OBJECT_FIELDS = new Set([
   "group_trigger",
+  "inbound_rate_limit",
   "typing",
   "placeholder",
   "allow_token_query",

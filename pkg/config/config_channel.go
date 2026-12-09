@@ -227,15 +227,16 @@ func (r *RawNode) IsEmpty() bool {
 //nolint:recvcheck
 type Channel struct {
 	name               string
-	Enabled            bool                `json:"enabled"                    yaml:"-"`
-	Type               string              `json:"type"                       yaml:"-"`
-	AllowFrom          FlexibleStringSlice `json:"allow_from,omitempty"       yaml:"-"`
-	CommandsEnabled    *bool               `json:"commands_enabled,omitempty" yaml:"-"`
-	ReasoningChannelID string              `json:"reasoning_channel_id"       yaml:"-"`
-	GroupTrigger       GroupTriggerConfig  `json:"group_trigger,omitempty"    yaml:"-"`
-	Typing             TypingConfig        `json:"typing,omitempty"           yaml:"-"`
-	Placeholder        PlaceholderConfig   `json:"placeholder,omitempty"      yaml:"-"`
-	Settings           RawNode             `json:"settings,omitzero"          yaml:"settings,omitempty"`
+	Enabled            bool                   `json:"enabled"                     yaml:"-"`
+	Type               string                 `json:"type"                        yaml:"-"`
+	AllowFrom          FlexibleStringSlice    `json:"allow_from,omitempty"        yaml:"-"`
+	CommandsEnabled    *bool                  `json:"commands_enabled,omitempty"  yaml:"-"`
+	ReasoningChannelID string                 `json:"reasoning_channel_id"        yaml:"-"`
+	GroupTrigger       GroupTriggerConfig     `json:"group_trigger,omitempty"     yaml:"-"`
+	Typing             TypingConfig           `json:"typing,omitempty"            yaml:"-"`
+	Placeholder        PlaceholderConfig      `json:"placeholder,omitempty"       yaml:"-"`
+	InboundRateLimit   InboundRateLimitConfig `json:"inbound_rate_limit,omitzero" yaml:"-"`
+	Settings           RawNode                `json:"settings,omitzero"           yaml:"settings,omitempty"`
 	extend             any
 }
 
@@ -613,6 +614,7 @@ var BaseFieldNames = map[string]struct{}{
 	"group_trigger":        {},
 	"typing":               {},
 	"placeholder":          {},
+	"inbound_rate_limit":   {},
 }
 
 // ─── Internal helpers ───
@@ -735,6 +737,9 @@ func InitChannelList(channels ChannelsConfig) error {
 		}
 		if !isValidChannelType(bc.Type) {
 			return fmt.Errorf("channel %q has unknown type %q", name, bc.Type)
+		}
+		if err := bc.InboundRateLimit.Validate(); err != nil {
+			return fmt.Errorf("channel %q inbound_rate_limit: %w", name, err)
 		}
 		// Decode into the correct typed settings
 		if target := newChannelSettings(bc.Type); target != nil {

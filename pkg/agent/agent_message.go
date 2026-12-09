@@ -9,6 +9,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/constants"
+	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/session"
@@ -106,6 +107,7 @@ func (al *AgentLoop) ProcessHeartbeat(
 		SendResponse:         false,
 		SuppressToolFeedback: true,
 		NoHistory:            true, // Don't load session history for heartbeat
+		TokenBudgetExempt:    true, // Heartbeats have no user sender to charge
 	})
 }
 
@@ -231,6 +233,27 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 				"session_key": opts.Dispatch.SessionKey,
 				"skills":      strings.Join(pending, ","),
 			})
+	}
+
+	if notice, exceeded := al.tokenBudgetBlockedNotice(
+		opts.Dispatch.SessionKey,
+		opts.Dispatch.Channel(),
+		opts.Dispatch.SenderID(),
+	); notice != "" {
+		meta := HookMeta{
+			AgentID:    agent.ID,
+			SessionKey: opts.Dispatch.SessionKey,
+			Source:     "token_budget",
+			turnContext: newTurnContext(
+				opts.Dispatch.InboundContext,
+				opts.Dispatch.RouteResult,
+				opts.Dispatch.SessionScope,
+			),
+		}
+		for _, payload := range exceeded {
+			al.emitEvent(runtimeevents.KindAgentTokenBudgetExceeded, meta, payload)
+		}
+		return notice, nil
 	}
 
 	return al.runAgentLoop(ctx, agent, opts)
