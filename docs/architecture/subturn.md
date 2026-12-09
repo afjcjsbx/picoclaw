@@ -152,6 +152,10 @@ Every turn owns its own 16-slot `pendingResults` channel and concurrency semapho
 
 All active turns are registered in `AgentLoop.activeTurnStates` (`sync.Map`, keyed by session key). A reservation sentinel is stored atomically via `LoadOrStore` before the worker starts, then replaced with the real `*turnState` when `runTurn` registers. This prevents a TOCTOU race where multiple messages for the same session could spawn concurrent workers. The sentinel is cleaned up by the worker's deferred cleanup. This allows `HardAbort` and `/subagents` observability commands to find and operate on active turns.
 
+## Compaction Roster
+
+When a compacted summary is assembled, the agent appends a bounded `<subagents>` block with the current session's direct children: running children first, then up to 10 recently finished ones. The block is generated from the live turn tree plus the recent-child roster and is not persisted; it only refreshes the summary handed to the model after compaction.
+
 ## Runtime Event Integration
 
 SubTurns emit runtime events through `pkg/events` for observability and debugging:

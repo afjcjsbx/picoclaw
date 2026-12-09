@@ -964,7 +964,7 @@ func (ts *turnState) ingestMessage(ctx context.Context, al *AgentLoop, msg provi
 func (ts *turnState) restoreSession(agent *AgentInstance) error {
 	ts.mu.RLock()
 	history := append([]providers.Message(nil), ts.restorePointHistory...)
-	summary := ts.restorePointSummary
+	summary := stripSubagentRoster(ts.restorePointSummary)
 	ts.mu.RUnlock()
 
 	// restoreSession has no context of its own; restoring only touches the
