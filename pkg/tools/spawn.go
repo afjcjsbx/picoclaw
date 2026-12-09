@@ -62,49 +62,31 @@ func (t *SpawnTool) Name() string {
 }
 
 func (t *SpawnTool) Description() string {
-	return "Spawn one or more subagents to handle goals in the background. Use this for complex or time-consuming work that can run independently. " +
-		"Pass tasks[] to start a batch in one call; the batch size is capped at the configured per-parent max_concurrent. " +
-		"The acknowledgement lists a child_id for every task; pass one to spawn_status to inspect it. " +
-		"Set wait=true to run synchronously and return the result; otherwise results arrive later and are consolidated per group. " +
-		"Results carry status, duration, truncation and optional schema metadata; never poll or sleep to wait for them."
+	return "Spawn one or more subagents for independent work. Use tasks[] for a batch (capped by max_concurrent); " +
+		"the ack returns a child_id per task. Set wait=true for synchronous results; otherwise results arrive as follow-ups, " +
+		"consolidated per group. Pass a child_id to spawn_status to inspect it; never poll or sleep."
 }
 
 func (t *SpawnTool) Parameters() map[string]any {
+	// Keep the batch item schema compact: the top-level properties already
+	// describe the same fields, so item properties carry types only. The
+	// properties must exist, though: schema-constrained models (and providers
+	// that sanitize JSON Schema, such as Gemini) treat an object without
+	// properties as empty and send "{}" items, which fails runtime validation.
+	// Every item is still validated in prepareRequests.
 	itemSchema := map[string]any{
 		"type": "object",
+		"description": "Batch item: task (string, required); optional context/label/group/agent_id " +
+			"(string), timeout_seconds/inactivity_timeout_seconds (number), output_schema (object).",
 		"properties": map[string]any{
-			"task": map[string]any{
-				"type":        "string",
-				"description": "The goal for this subagent",
-			},
-			"context": map[string]any{
-				"type":        "string",
-				"description": "Optional background for this goal; inherited from the top-level context when omitted",
-			},
-			"label": map[string]any{
-				"type":        "string",
-				"description": "Optional short label for display",
-			},
-			"group": map[string]any{
-				"type":        "string",
-				"description": "Optional group name; tasks in one group return one consolidated result",
-			},
-			"agent_id": map[string]any{
-				"type":        "string",
-				"description": "Optional target agent ID for this task",
-			},
-			"timeout_seconds": map[string]any{
-				"type":        "number",
-				"description": "Optional wall-clock limit in seconds; 0 uses the configured default",
-			},
-			"inactivity_timeout_seconds": map[string]any{
-				"type":        "number",
-				"description": "Optional inactivity limit in seconds; 0 disables it",
-			},
-			"output_schema": map[string]any{
-				"type":        "object",
-				"description": "Optional lightweight JSON schema for this task's final result",
-			},
+			"task":                       map[string]any{"type": "string"},
+			"context":                    map[string]any{"type": "string"},
+			"label":                      map[string]any{"type": "string"},
+			"group":                      map[string]any{"type": "string"},
+			"agent_id":                   map[string]any{"type": "string"},
+			"timeout_seconds":            map[string]any{"type": "number"},
+			"inactivity_timeout_seconds": map[string]any{"type": "number"},
+			"output_schema":              map[string]any{"type": "object"},
 		},
 		"required": []string{"task"},
 	}
@@ -114,40 +96,44 @@ func (t *SpawnTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"task": map[string]any{
 				"type":        "string",
-				"description": "A single goal; use tasks[] for a batch",
+				"description": "One goal; use tasks for a batch.",
 			},
 			"context": map[string]any{
 				"type":        "string",
-				"description": "Shared background for the goal or every batch task that does not set its own context",
+				"description": "Shared background for the goal or batch items.",
 			},
 			"label": map[string]any{
 				"type":        "string",
-				"description": "Optional short label for a single task",
+				"description": "Short label for a single task.",
+			},
+			"group": map[string]any{
+				"type":        "string",
+				"description": "Group name; same-group batch results are consolidated.",
 			},
 			"agent_id": map[string]any{
 				"type":        "string",
-				"description": "Optional target agent ID for a single task",
+				"description": "Target peer agent ID.",
 			},
 			"timeout_seconds": map[string]any{
 				"type":        "number",
-				"description": "Optional wall-clock limit in seconds for a single task",
+				"description": "Wall-clock limit in seconds; 0 uses the default.",
 			},
 			"inactivity_timeout_seconds": map[string]any{
 				"type":        "number",
-				"description": "Optional inactivity limit in seconds for a single task",
+				"description": "No-progress limit in seconds; 0 disables it.",
 			},
 			"output_schema": map[string]any{
 				"type":        "object",
-				"description": "Optional lightweight JSON schema for a single task's final result",
+				"description": "Optional JSON schema for the final result.",
 			},
 			"tasks": map[string]any{
 				"type":        "array",
-				"description": "Batch of goals to spawn in parallel; capped by the configured max_concurrent",
+				"description": "Batch goals; capped by max_concurrent.",
 				"items":       itemSchema,
 			},
 			"wait": map[string]any{
 				"type":        "boolean",
-				"description": "Wait for the result instead of returning immediately. Use wait=true for the old sync subagent/delegate behavior.",
+				"description": "Wait for completion instead of returning now.",
 			},
 		},
 	}
@@ -409,6 +395,7 @@ func (t *SpawnTool) prepareRequests(args map[string]any) ([]subagentRequest, str
 		defaults := map[string]any{}
 		for _, key := range []string{
 			"context",
+			"group",
 			"agent_id",
 			"timeout_seconds",
 			"inactivity_timeout_seconds",

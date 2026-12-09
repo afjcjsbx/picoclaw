@@ -95,11 +95,9 @@ func (t *SpawnStatusTool) Name() string {
 }
 
 func (t *SpawnStatusTool) Description() string {
-	return "Inspect or control subagents in this conversation. " +
-		"action=list (default) lists running subagents plus recently completed ones, or one with task_id; " +
-		"action=continue resumes a completed child with a new message; " +
-		"action=stop aborts a live child; action=steer queues a message for a live child. " +
-		"Pass the child_id returned by spawn as task_id. Recent results and child sessions are retained for a short, bounded window."
+	return "Inspect or control subagents here. action=list (default) lists running and recent children; " +
+		"action=continue resumes a completed child; action=stop aborts a live child; action=steer queues a message. " +
+		"Pass spawn's child_id as task_id."
 }
 
 func (t *SpawnStatusTool) Parameters() map[string]any {
@@ -109,20 +107,19 @@ func (t *SpawnStatusTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"list", "continue", "stop", "steer"},
-				"description": "list (default), continue, stop or steer",
+				"description": "list (default), continue, stop, steer",
 			},
 			"task_id": map[string]any{
-				"type": "string",
-				"description": "Optional child_id of a subagent, as returned by spawn. " +
-					"Required for continue, stop and steer.",
+				"type":        "string",
+				"description": "child_id from spawn; required for continue/stop/steer.",
 			},
 			"message": map[string]any{
 				"type":        "string",
-				"description": "Follow-up message for action=continue or steering message for action=steer",
+				"description": "Follow-up for continue; steering text for steer.",
 			},
 			"wait": map[string]any{
 				"type":        "boolean",
-				"description": "For action=continue, wait for the new result instead of returning immediately",
+				"description": "For continue, wait for the result.",
 			},
 		},
 	}
@@ -193,7 +190,7 @@ func (t *SpawnStatusTool) execute(
 		}
 		return toolshared.NewToolResult(fmt.Sprintf("Steering message queued for child_id=%s", taskID))
 	default:
-		return toolshared.ErrorResult(fmt.Sprintf("unknown action %q: use list, stop or steer", action))
+		return toolshared.ErrorResult(fmt.Sprintf("unknown action %q: use list, continue, stop or steer", action))
 	}
 }
 
@@ -403,7 +400,7 @@ func (t *SpawnStatusTool) list(ctx context.Context, taskID string) *toolshared.T
 				return toolshared.NewToolResult(spawnStatusFormatTask(&task))
 			}
 		}
-		return toolshared.ErrorResult(fmt.Sprintf("No running subagent found with ID: %s", taskID))
+		return toolshared.ErrorResult(fmt.Sprintf("No subagent found with ID: %s", taskID))
 	}
 
 	if len(tasks) == 0 {
