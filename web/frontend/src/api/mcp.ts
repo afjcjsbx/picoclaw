@@ -169,3 +169,17 @@ export function updateMCPServerSettings(
 export function removeMCPServer(name: string): Promise<void> {
   return patchMCPServers({ [name]: null })
 }
+
+export async function reconnectMCPServer(name: string): Promise<void> {
+  const response = await launcherFetch("/api/agents/mcp/reconnect", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ server: name }),
+  })
+  if (response.ok) return
+
+  const detail = await response.text().catch(() => "")
+  throw new Error(
+    detail.trim() || `API error: ${response.status} ${response.statusText}`,
+  )
+}

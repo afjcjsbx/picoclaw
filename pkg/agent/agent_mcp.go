@@ -316,12 +316,8 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 					continue
 				}
 
-				mcpTool := integrationtools.NewMCPTool(mcpManager, serverName, tool)
+				mcpTool := al.newAgentMCPTool(mcpManager, serverName, tool, serverCfg, agent.Workspace)
 				toolName := mcpTool.Name()
-				mcpTool.SetWorkspace(agent.Workspace)
-				mcpTool.SetMaxInlineTextRunes(al.cfg.Tools.MCP.GetMaxInlineTextChars())
-				mcpTool.SetEventPublisher(al.runtimeEvents)
-				mcpTool.SetParallelSafe(serverCfg.SupportsParallelToolCalls)
 
 				if registerAsHidden {
 					agent.Tools.RegisterHidden(mcpTool)
@@ -397,6 +393,120 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 	}
 
 	return nil
+}
+
+// ReconnectMCPServer re-dials one MCP server on demand. When the server had no
+// live session, its tools were never registered, so they are added to every
+// agent after a successful dial. A server that was already connected keeps its
+// existing registrations; the manager swaps the session underneath them.
+func (al *AgentLoop) ReconnectMCPServer(ctx context.Context, name string) error {
+	cfg := al.GetConfig()
+	if cfg == nil {
+		return fmt.Errorf("agent configuration is unavailable")
+	}
+	if !cfg.Tools.MCP.Enabled || !cfg.Tools.IsToolEnabled("mcp") {
+		return fmt.Errorf("%w: MCP integration is disabled", mcp.ErrServerDisabled)
+	}
+
+	mcpManager := al.mcp.getManager()
+	if mcpManager == nil {
+		return fmt.Errorf("MCP runtime is not initialized")
+	}
+
+	_, hadConnection := mcpManager.GetServer(name)
+	if err := mcpManager.ReconnectServer(ctx, name); err != nil {
+		return err
+	}
+	if hadConnection {
+		return nil
+	}
+	if conn, ok := mcpManager.GetServer(name); ok {
+		al.registerMCPToolsForServer(mcpManager, name, conn)
+	}
+	return nil
+}
+
+func (al *AgentLoop) newAgentMCPTool(
+	mcpManager *mcp.Manager,
+	serverName string,
+	tool *sdkmcp.Tool,
+	serverCfg config.MCPServerConfig,
+	workspace string,
+) *integrationtools.MCPTool {
+	mcpTool := integrationtools.NewMCPTool(mcpManager, serverName, tool)
+	mcpTool.SetWorkspace(workspace)
+	mcpTool.SetMaxInlineTextRunes(al.cfg.Tools.MCP.GetMaxInlineTextChars())
+	mcpTool.SetEventPublisher(al.runtimeEvents)
+	mcpTool.SetParallelSafe(serverCfg.SupportsParallelToolCalls)
+	return mcpTool
+}
+
+// registerMCPToolsForServer adds the tools of a server that has just connected
+// for the first time. Already-registered tools are skipped so a reconnect does
+// not replace the live MCPTool instances or duplicate the prompt contributor.
+func (al *AgentLoop) registerMCPToolsForServer(
+	mcpManager *mcp.Manager,
+	serverName string,
+	conn *mcp.ServerConnection,
+) {
+	mcpCfg, _, ok := al.mcpInitializationConfig()
+	if !ok {
+		return
+	}
+	serverCfg, ok := mcpCfg.Servers[serverName]
+	if !ok {
+		return
+	}
+	serverTools := filterMCPToolsByConfig(conn.Tools, serverCfg)
+	if len(serverTools) == 0 {
+		return
+	}
+	registerAsHidden := serverCfg.EffectiveDeferred(mcpCfg.Discovery.Enabled)
+
+	for _, agentID := range al.registry.ListAgentIDs() {
+		agent, ok := al.registry.GetAgent(agentID)
+		if !ok || !agent.AllowsMCPServer(serverName) {
+			continue
+		}
+		hadTools := false
+		registered := 0
+		for _, tool := range serverTools {
+			mcpTool := al.newAgentMCPTool(mcpManager, serverName, tool, serverCfg, agent.Workspace)
+			toolName := mcpTool.Name()
+			if agent.Tools.HasRegistered(toolName) {
+				hadTools = true
+				continue
+			}
+			if registerAsHidden {
+				agent.Tools.RegisterHidden(mcpTool)
+			} else {
+				agent.Tools.Register(mcpTool)
+			}
+			if !toolRegistryIncludes(agent.Tools, toolName) {
+				continue
+			}
+			registered++
+		}
+		if registered == 0 {
+			continue
+		}
+		if !hadTools {
+			registerMCPServerPromptContributor(
+				agentID,
+				agent,
+				serverName,
+				registered,
+				registerAsHidden,
+			)
+		}
+		logger.InfoCF("agent", "Registered MCP tools after reconnect",
+			map[string]any{
+				"agent_id": agentID,
+				"server":   serverName,
+				"tools":    registered,
+				"deferred": registerAsHidden,
+			})
+	}
 }
 
 // MCPServerStatuses returns a read-only snapshot for runtime diagnostics. It

@@ -16,7 +16,7 @@ If you prefer not to edit JSON manually, PicoClaw also provides an MCP configura
 
 These commands manage the same `tools.mcp.servers` section documented below. See [MCP Server CLI](../reference/mcp-cli.md) for command syntax, examples, and behavior details.
 
-The web dashboard also provides an MCP page with a **Servers** tab for adding, editing, and monitoring configured stdio/SSE/HTTP servers, a **Catalog** tab with one-click presets for popular servers, and a **Settings** tab for the global MCP integration and tool discovery options. Presets that require credentials prompt for them during installation.
+The web dashboard also provides an MCP page with a **Servers** tab for adding, editing, monitoring, and reconnecting configured stdio/SSE/HTTP servers, a **Catalog** tab with one-click presets for popular servers, and a **Settings** tab for the global MCP integration and tool discovery options. The **Reconnect** and **Reconnect all** actions run inside the gateway and re-dial the live connection; they do not start a second server process from the launcher. Presets that require credentials prompt for them during installation.
 
 ## Tool Discovery (Lazy Loading)
 

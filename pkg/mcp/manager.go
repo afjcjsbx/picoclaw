@@ -128,6 +128,10 @@ type Manager struct {
 	closed        atomic.Bool    // set once by Close; read without the mutex to fail closed
 	wg            sync.WaitGroup // tracks in-flight CallTool calls
 	watchWG       sync.WaitGroup // tracks session disconnect observers
+	// reconnectMu serializes manual reconnects so two dashboard clicks cannot
+	// dial the same server at once. It is separate from mu because dialing can
+	// block for a long time and must not hold the registry lock.
+	reconnectMu sync.Mutex
 }
 
 var connectServerFunc = connectServer
