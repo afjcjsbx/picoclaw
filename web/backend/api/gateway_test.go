@@ -115,6 +115,7 @@ func resetGatewayTestState(t *testing.T) {
 		gateway.mu.Lock()
 		gateway.cmd = nil
 		gateway.pidData = nil
+		gateway.ipc = false
 		gateway.owned = false
 		gateway.bootDefaultModel = ""
 		gateway.bootConfigSignature = ""
