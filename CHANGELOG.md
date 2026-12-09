@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Telegram now applies the group trigger filter before downloading attachments, so media posted in a group without addressing the bot is never fetched. This avoids wasted bandwidth and disk, and prevents the bot from pulling attachments it was never meant to process.
 - `pico_client` no longer forwards the remote agent's tool cards (`tool_calls`, `tool_result`, `tool_feedback`) into the local agent loop as if they were user messages. This also prevents the live exec output updates from being replayed as inbound turns.
 
 ### Security
