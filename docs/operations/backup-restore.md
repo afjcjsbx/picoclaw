@@ -17,6 +17,10 @@ picoclaw restore picoclaw-backup.tar.gz
 The default archive name is `picoclaw-backup-<YYYYMMDD-HHMMSS>.tar.gz` in the
 current directory. Encrypted archives get a `.enc` suffix automatically.
 
+`picoclaw backup` reports scan and write progress on stderr. On a terminal the
+line updates in place; when stderr is redirected it emits periodic log lines.
+The final report goes to stdout.
+
 ## What is included
 
 The archive contains:

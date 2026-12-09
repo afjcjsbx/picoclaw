@@ -192,10 +192,11 @@ func validRelativePath(rel string) bool {
 }
 
 // walkHome selects every migratable entry under home.
-func walkHome(home string, skip map[string]bool) ([]plannedEntry, []SkippedEntry, int, error) {
+func walkHome(home string, skip map[string]bool, progress Progress) ([]plannedEntry, []SkippedEntry, int, error) {
 	var entries []plannedEntry
 	var skipped []SkippedEntry
 	skippedCount := 0
+	tracker := newProgressTracker(progress, PhaseScan, 0, 0)
 	source := home
 	if info, err := os.Lstat(home); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		resolved, err := filepath.EvalSymlinks(home)
@@ -247,6 +248,7 @@ func walkHome(home string, skip map[string]bool) ([]plannedEntry, []SkippedEntry
 		switch {
 		case info.Mode().IsRegular():
 			entry.Type = EntryFile
+			tracker.add(info.Size())
 		case info.IsDir():
 			entry.Type = EntryDir
 			entry.Size = 0
@@ -273,6 +275,7 @@ func walkHome(home string, skip map[string]bool) ([]plannedEntry, []SkippedEntry
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	tracker.finish()
 	return entries, skipped, skippedCount, nil
 }
 

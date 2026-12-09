@@ -81,6 +81,9 @@ scrypt-derived key). The passphrase is read from PICOCLAW_BACKUP_PASSPHRASE, fro
 				return fmt.Errorf("--passphrase-file requires --encrypt")
 			}
 
+			progress := newProgressPrinter(cmd.ErrOrStderr())
+			defer progress.Finish()
+
 			result, err := backuppkg.Create(backuppkg.CreateOptions{
 				Home:         home,
 				ConfigPath:   configPath,
@@ -92,6 +95,7 @@ scrypt-derived key). The passphrase is read from PICOCLAW_BACKUP_PASSPHRASE, fro
 				Force:        opts.Force,
 				DryRun:       opts.DryRun,
 				Version:      config.GetVersion(),
+				Progress:     progress.Update,
 			})
 			if err != nil {
 				return err

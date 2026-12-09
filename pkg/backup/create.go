@@ -20,6 +20,26 @@ import (
 	"github.com/sipeed/picoclaw/pkg/pid"
 )
 
+// Progress phases reported by Create.
+const (
+	PhaseScan     = "scan"
+	PhaseWrite    = "write"
+	PhaseFinalize = "finalize"
+)
+
+// ProgressEvent is a throttled snapshot of backup progress.
+type ProgressEvent struct {
+	Phase      string
+	Files      int
+	Bytes      int64
+	TotalFiles int
+	TotalBytes int64
+	Done       bool
+}
+
+// Progress receives progress events from Create. It is called synchronously.
+type Progress func(ProgressEvent)
+
 // CreateOptions controls a snapshot run.
 type CreateOptions struct {
 	Home         string
@@ -33,6 +53,7 @@ type CreateOptions struct {
 	DryRun       bool
 	Version      string
 	Now          time.Time
+	Progress     Progress
 }
 
 // Result describes a completed or planned snapshot.
@@ -48,6 +69,53 @@ type backupPlan struct {
 	manifest Manifest
 	entries  []plannedEntry
 	files    []plannedFile
+}
+
+type progressTracker struct {
+	fn         Progress
+	phase      string
+	files      int
+	bytes      int64
+	totalFiles int
+	totalBytes int64
+	last       time.Time
+}
+
+func newProgressTracker(fn Progress, phase string, totalFiles int, totalBytes int64) *progressTracker {
+	return &progressTracker{
+		fn: fn, phase: phase, totalFiles: totalFiles, totalBytes: totalBytes,
+	}
+}
+
+func (p *progressTracker) add(size int64) {
+	p.files++
+	p.bytes += size
+	p.report(false)
+}
+
+func (p *progressTracker) report(force bool) {
+	if p.fn == nil {
+		return
+	}
+	now := time.Now()
+	if !force && !p.last.IsZero() && now.Sub(p.last) < 250*time.Millisecond {
+		return
+	}
+	p.last = now
+	p.fn(ProgressEvent{
+		Phase: p.phase, Files: p.files, Bytes: p.bytes,
+		TotalFiles: p.totalFiles, TotalBytes: p.totalBytes,
+	})
+}
+
+func (p *progressTracker) finish() {
+	if p.fn == nil {
+		return
+	}
+	p.fn(ProgressEvent{
+		Phase: p.phase, Files: p.files, Bytes: p.bytes,
+		TotalFiles: p.totalFiles, TotalBytes: p.totalBytes, Done: true,
+	})
 }
 
 // Create writes a portable snapshot of a PicoClaw installation.
@@ -162,7 +230,7 @@ func planBackup(
 		manifest.Encryption = currentEncryptionInfo()
 	}
 
-	entries, skipped, skippedCount, err := walkHome(home, skip)
+	entries, skipped, skippedCount, err := walkHome(home, skip, opts.Progress)
 	if err != nil {
 		return nil, fmt.Errorf("plan home: %w", err)
 	}
@@ -292,8 +360,11 @@ func writeSnapshot(outputPath string, plan *backupPlan, opts CreateOptions) (ret
 
 	gz := gzip.NewWriter(writer)
 	tw := tar.NewWriter(gz)
-	if err = writePlan(tw, plan); err != nil {
+	if err = writePlan(tw, plan, opts.Progress); err != nil {
 		return err
+	}
+	if opts.Progress != nil {
+		opts.Progress(ProgressEvent{Phase: PhaseFinalize})
 	}
 	manifestData, err := json.MarshalIndent(&plan.manifest, "", "  ")
 	if err != nil {
@@ -338,10 +409,22 @@ func writeSnapshot(outputPath string, plan *backupPlan, opts CreateOptions) (ret
 	if err := os.Rename(tmpPath, outputPath); err != nil {
 		return fmt.Errorf("commit output: %w", err)
 	}
+	if opts.Progress != nil {
+		opts.Progress(ProgressEvent{Phase: PhaseFinalize, Done: true})
+	}
 	return nil
 }
 
-func writePlan(tw *tar.Writer, plan *backupPlan) error {
+func writePlan(tw *tar.Writer, plan *backupPlan, progress Progress) error {
+	totalFiles := len(plan.files)
+	for _, item := range plan.entries {
+		if item.entry.Type == EntryFile {
+			totalFiles++
+		}
+	}
+	_, totalBytes := planTotals(plan)
+	tracker := newProgressTracker(progress, PhaseWrite, totalFiles, totalBytes)
+
 	for i := range plan.entries {
 		item := &plan.entries[i]
 		entry := &item.entry
@@ -352,6 +435,7 @@ func writePlan(tw *tar.Writer, plan *backupPlan) error {
 				return err
 			}
 			entry.SHA256, entry.Size, entry.ModTime = hash, size, modTime
+			tracker.add(size)
 		} else if err := writeTarEntry(
 			tw, name, tarType(entry.Type), int64(entry.Mode)&0o777, entry.ModTime, entry.LinkTarget, nil,
 		); err != nil {
@@ -366,8 +450,10 @@ func writePlan(tw *tar.Writer, plan *backupPlan) error {
 			return err
 		}
 		item.file.SHA256, item.file.Size = hash, size
+		tracker.add(size)
 	}
 
+	tracker.finish()
 	fillManifestFromPlan(&plan.manifest, plan)
 	return nil
 }

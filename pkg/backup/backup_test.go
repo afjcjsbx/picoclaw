@@ -121,6 +121,41 @@ func TestManifestOmitsTarMetadata(t *testing.T) {
 	t.Fatal("manifest entry not found")
 }
 
+func TestCreateReportsProgress(t *testing.T) {
+	source := newTestInstallation(t)
+	archive := filepath.Join(t.TempDir(), "snapshot.tar.gz")
+	var events []ProgressEvent
+	_, err := Create(CreateOptions{
+		Home: source.home, ConfigPath: source.config, SSHKeyPath: source.sshKey,
+		OutputPath: archive, AllowRunning: true,
+		Progress: func(event ProgressEvent) {
+			events = append(events, event)
+		},
+	})
+	require.NoError(t, err)
+
+	sawScan, sawWrite, sawWriteDone, sawFinalize := false, false, false, false
+	for _, event := range events {
+		switch event.Phase {
+		case PhaseScan:
+			sawScan = true
+		case PhaseWrite:
+			sawWrite = true
+			if event.Done {
+				sawWriteDone = true
+				require.Equal(t, event.TotalFiles, event.Files)
+				require.Equal(t, event.TotalBytes, event.Bytes)
+			}
+		case PhaseFinalize:
+			sawFinalize = true
+		}
+	}
+	require.True(t, sawScan)
+	require.True(t, sawWrite)
+	require.True(t, sawWriteDone)
+	require.True(t, sawFinalize)
+}
+
 func TestEncryptedRoundTrip(t *testing.T) {
 	previous := scryptLogN
 	scryptLogN = 10

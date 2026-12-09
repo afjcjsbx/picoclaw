@@ -290,7 +290,7 @@ picoclaw mcp list --status
 
 ## Backup
 
-Creates a portable snapshot of the migratable PicoClaw state: home, workspace, sessions, memory, skills, cron jobs, auth files, config/`.security.yml` outside the home, and the credential SSH key. Caches, logs, temporary files, and sandbox runtime directories are skipped. A `MANIFEST.json` with per-file SHA-256 hashes and the config schema version is stored inside the archive. See [Backup and restore](../operations/backup-restore.md).
+Creates a portable snapshot of the migratable PicoClaw state: home, workspace, sessions, memory, skills, cron jobs, auth files, config/`.security.yml` outside the home, and the credential SSH key. Caches, logs, temporary files, and sandbox runtime directories are skipped. A `MANIFEST.json` with per-file SHA-256 hashes and the config schema version is stored inside the archive. Scan and write progress is printed to stderr; the final summary goes to stdout. See [Backup and restore](../operations/backup-restore.md).
 
 | Flag | Description |
 | --- | --- |
