@@ -308,13 +308,17 @@ type turnState struct {
 	initialHistoryLength int                         // Snapshot of history length at turn start
 
 	// Additional SubTurn fields
-	ctx             context.Context    // Context for this turn
-	cancelFunc      context.CancelFunc // Cancel function for this turn's context
-	critical        bool               // Whether this SubTurn should continue after parent ends
-	parentTurnState *turnState         // Reference to parent turnState
-	parentEnded     atomic.Bool        // Whether parent has ended
-	closeOnce       sync.Once          // Ensures pendingResults channel is closed once
-	finishedChan    chan struct{}      // Closed when turn finishes
+	ctx        context.Context    // Context for this turn
+	cancelFunc context.CancelFunc // Cancel function for this turn's context
+	critical   bool               // Whether this SubTurn should continue after parent ends
+	// suppressResultDelivery is set when the parent explicitly stops this
+	// child. The stop acknowledgement is the only result the parent needs; the
+	// canceled child remains visible in spawn_status.
+	suppressResultDelivery atomic.Bool
+	parentTurnState        *turnState    // Reference to parent turnState
+	parentEnded            atomic.Bool   // Whether parent has ended
+	closeOnce              sync.Once     // Ensures pendingResults channel is closed once
+	finishedChan           chan struct{} // Closed when turn finishes
 
 	// Token budget tracking
 	tokenBudget      *atomic.Int64        // Shared token budget counter

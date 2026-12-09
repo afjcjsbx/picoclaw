@@ -284,7 +284,9 @@ func (t *SpawnStatusTool) continueSubagent(
 			}
 			return toolshared.ErrorResult(fmt.Sprintf("Continue failed: %v", err)).WithError(err)
 		}
-		return formatContinuationResult(status, message, result, cfg.Outcome)
+		formatted := formatContinuationResult(status, message, result, cfg.Outcome)
+		formatted.SuppressDelivery = result.SuppressDelivery
+		return formatted
 	}
 
 	track := beginChild(ctx)
@@ -318,9 +320,19 @@ func (t *SpawnStatusTool) continueSubagent(
 				t.restoreContinuation(ctx, status)
 				return toolshared.ErrorResult("continuation returned no result")
 			}
-			return formatContinuationResult(status, message, res, cfg.Outcome)
+			formatted := formatContinuationResult(status, message, res, cfg.Outcome)
+			formatted.SuppressDelivery = res.SuppressDelivery
+			return formatted
 		}()
 
+		if result != nil && result.SuppressDelivery {
+			// The continued child was stopped explicitly; release the parent's
+			// join (if any) without queuing a duplicate canceled follow-up.
+			if track != nil {
+				track(nil)
+			}
+			return
+		}
 		if track != nil {
 			track(result)
 		} else if cb != nil {

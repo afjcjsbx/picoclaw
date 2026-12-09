@@ -36,6 +36,12 @@ type ToolResult struct {
 	// When true, the tool will complete later and notify via callback.
 	Async bool `json:"async"`
 
+	// SuppressDelivery marks a result that must not be delivered as a
+	// follow-up. It is used when the parent explicitly stopped a subagent: the
+	// stop acknowledgement is the only result the parent needs, while the
+	// canceled child stays visible in spawn_status.
+	SuppressDelivery bool `json:"-"`
+
 	// Err is the underlying error (not JSON serialized).
 	// Used for internal error handling and logging.
 	Err error `json:"-"`

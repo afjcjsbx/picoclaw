@@ -120,6 +120,72 @@ func TestSpawnTool_BatchAckAndConsolidatedGroup(t *testing.T) {
 	}
 }
 
+func TestSpawnTool_SuppressedResultIsNotDelivered(t *testing.T) {
+	spawner := &batchMockSpawner{
+		max: 3,
+		result: func(SubTurnConfig) *toolshared.ToolResult {
+			return &toolshared.ToolResult{
+				ForLLM:           "canceled child",
+				SuppressDelivery: true,
+			}
+		},
+	}
+	tool := NewSpawnTool()
+	tool.SetSpawner(spawner)
+
+	results := make(chan *toolshared.ToolResult, 1)
+	ack := tool.ExecuteAsync(context.Background(), map[string]any{
+		"task": "stopped child",
+	}, func(_ context.Context, result *toolshared.ToolResult) { results <- result })
+	if ack == nil || ack.IsError {
+		t.Fatalf("spawn should be acknowledged, got: %+v", ack)
+	}
+
+	select {
+	case result := <-results:
+		t.Fatalf("suppressed result was delivered: %+v", result)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+type recordingChildTracker struct {
+	results chan *toolshared.ToolResult
+}
+
+func (t *recordingChildTracker) Begin() func(*toolshared.ToolResult) {
+	return func(result *toolshared.ToolResult) { t.results <- result }
+}
+
+func TestSpawnTool_SuppressedResultReleasesTrackerWithoutMessage(t *testing.T) {
+	spawner := &batchMockSpawner{
+		max: 3,
+		result: func(SubTurnConfig) *toolshared.ToolResult {
+			return &toolshared.ToolResult{
+				ForLLM:           "canceled child",
+				SuppressDelivery: true,
+			}
+		},
+	}
+	tool := NewSpawnTool()
+	tool.SetSpawner(spawner)
+
+	tracker := &recordingChildTracker{results: make(chan *toolshared.ToolResult, 1)}
+	ctx := WithChildTracker(context.Background(), tracker)
+	ack := tool.ExecuteAsync(ctx, map[string]any{"task": "stopped child"}, nil)
+	if ack == nil || ack.IsError {
+		t.Fatalf("spawn should be acknowledged, got: %+v", ack)
+	}
+
+	select {
+	case result := <-tracker.results:
+		if result != nil {
+			t.Fatalf("tracker received a message for a suppressed result: %+v", result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("suppressed result never released the child tracker")
+	}
+}
+
 func TestSpawnTool_BatchHonorsMaxConcurrent(t *testing.T) {
 	spawner := &batchMockSpawner{max: 2}
 	tool := NewSpawnTool()

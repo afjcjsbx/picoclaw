@@ -523,7 +523,20 @@ func (t *SpawnTool) collectGroup(
 	results := make([]groupedTaskResult, 0, group.expected)
 	for i := 0; i < group.expected; i++ {
 		taskResult := <-group.results
+		// A child stopped by the parent already produced its "Stopped
+		// subagent" acknowledgement. Do not send a second canceled follow-up.
+		if taskResult.result != nil && taskResult.result.SuppressDelivery {
+			continue
+		}
 		results = append(results, groupedTaskResult{req: taskResult.req, result: taskResult.result})
+	}
+
+	if len(results) == 0 {
+		// Still release the parent's join/wait group, but queue no message.
+		if group.done != nil {
+			group.done(nil)
+		}
+		return
 	}
 
 	var result *toolshared.ToolResult

@@ -496,8 +496,18 @@ func spawnSubTurn(
 
 		finalizeSubTurnOutcome(cfg.Outcome, start, childID, err, finalStatus, childTS)
 
+		// An explicitly stopped child must not queue a second "canceled"
+		// follow-up after the stop acknowledgement. The canceled outcome is
+		// still recorded in the recent roster.
+		if suppressSubTurnDelivery(childTS) {
+			if result == nil {
+				result = &toolshared.ToolResult{}
+			}
+			result.SuppressDelivery = true
+		}
+
 		// Result Delivery Strategy (Async vs Sync)
-		if cfg.Async {
+		if cfg.Async && !suppressSubTurnDelivery(childTS) {
 			deliverSubTurnResult(al, parentTS, childID, result)
 		}
 
@@ -557,6 +567,10 @@ func spawnSubTurn(
 	}
 
 	if cfg.Outcome != nil {
+		// Finalize before the recent roster snapshot: a canceled or timed-out
+		// child must not be remembered as "completed" just because the cleanup
+		// defer runs after rememberRecentSubTurn.
+		finalizeSubTurnOutcome(cfg.Outcome, start, childID, turnErr, finalStatus, childTS)
 		cfg.Outcome.Outstanding = al.collectOutstandingWork(childID)
 	}
 
@@ -683,6 +697,10 @@ func (ts *turnState) joinChildren(ctx context.Context, filter func(string) strin
 //   - agent.subturn.orphan: delivery failed (parent finished or delivery raced
 //     with the parent finishing)
 func deliverSubTurnResult(al *AgentLoop, parentTS *turnState, childID string, result *toolshared.ToolResult) {
+	if result != nil && result.SuppressDelivery {
+		return
+	}
+
 	// pendingResults is never closed (Finish only closes finishedChan), so
 	// send-on-closed-channel panics should not happen. The recover remains as
 	// a safety net for unexpected nil/closed channel states.
