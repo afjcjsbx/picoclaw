@@ -135,6 +135,7 @@ const (
 	toolLimitResponse          = "I've reached `max_tool_iterations` without a final response. Increase `max_tool_iterations` in config.json if this task needs more tool steps."
 	loopDetectionResponse      = "I stopped because the same tool call was repeated too many times without making progress. Try refining the request or adjusting `loop_detection` in config.json."
 	loopFailureResponse        = "I stopped because the same tool kept failing without progress. Try refining the request or adjusting `loop_detection` in config.json."
+	deniedToolResponse         = "I stopped because the same tool was denied twice in this turn. Retrying cannot change an approval or policy decision; the denial and its reason are in the conversation. Change the policy or grant the approval, then continue."
 	handledToolResponseSummary = "Requested output delivered via tool attachment."
 	sessionKeyAgentPrefix      = "agent:"
 	pendingTurnPrefix          = "pending-"

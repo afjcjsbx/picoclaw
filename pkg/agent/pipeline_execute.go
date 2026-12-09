@@ -174,9 +174,13 @@ toolLoop:
 				"repeats":  loopDetectionCount,
 			})
 		exec.allResponsesHandled = false
-		exec.finalContent = loopDetectionResponse
-		if batch.loopFailure {
+		switch {
+		case batch.loopDenied:
+			exec.finalContent = deniedToolResponse
+		case batch.loopFailure:
 			exec.finalContent = loopFailureResponse
+		default:
+			exec.finalContent = loopDetectionResponse
 		}
 		return ToolControlBreak
 	}

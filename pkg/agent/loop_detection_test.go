@@ -315,6 +315,36 @@ func TestTurnStateRecordToolFailureThresholds(t *testing.T) {
 	}
 }
 
+func TestTurnStateRecordToolDenialStopsOnSecondDenial(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{Enabled: true}}
+
+	if status, count := ts.recordToolDenial("exec"); status != loopStatusNone || count != 1 {
+		t.Fatalf("first denial: status=%v count=%d, want none/1", status, count)
+	}
+	// Counting is per tool: denying another one does not advance this streak.
+	if status, count := ts.recordToolDenial("read_file"); status != loopStatusNone || count != 1 {
+		t.Fatalf("other tool denial: status=%v count=%d, want none/1", status, count)
+	}
+	if status, count := ts.recordToolDenial("exec"); status != loopStatusCritical || count != 2 {
+		t.Fatalf("second denial: status=%v count=%d, want critical/2", status, count)
+	}
+}
+
+func TestTurnStateRecordToolDenialResetsAfterSameToolSucceeds(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{Enabled: true}}
+
+	ts.recordToolDenial("exec")
+	ts.clearToolDenial("exec")
+	if status, count := ts.recordToolDenial("exec"); status != loopStatusNone || count != 1 {
+		t.Fatalf("denial after success: status=%v count=%d, want none/1", status, count)
+	}
+
+	off := &turnState{}
+	if status, count := off.recordToolDenial("exec"); status != loopStatusNone || count != 0 {
+		t.Fatalf("disabled detection reported %v/%d", status, count)
+	}
+}
+
 type failingToolProvider struct{ callCount int }
 
 func (p *failingToolProvider) Chat(

@@ -90,10 +90,14 @@ type toolBatch struct {
 	loopCount   int
 	loopTool    string
 	loopFailure bool // the loop is a tool failing, not an identical call repeated
+	loopDenied  bool // the loop is a tool denied by approval or policy
 }
 
 func (b *toolBatch) recordLoopCall(toolName string, toolArgs map[string]any, result string, failed bool) bool {
 	status, count := b.ts.recordToolCall(toolName, toolArgs, result)
+	if !failed {
+		b.ts.clearToolDenial(toolName)
+	}
 	failure := false
 	if fStatus, fCount := b.ts.recordToolFailure(toolName, failed); fStatus > status {
 		status, count, failure = fStatus, fCount, true
@@ -103,6 +107,21 @@ func (b *toolBatch) recordLoopCall(toolName string, toolArgs map[string]any, res
 		b.loopCount = count
 		b.loopTool = toolName
 		b.loopFailure = failure
+		b.loopDenied = false
+	}
+	return status == loopStatusCritical
+}
+
+// recordDeniedCall counts a denied call and reports a critical block once the
+// same tool has been denied too many times in this turn.
+func (b *toolBatch) recordDeniedCall(pc *preparedCall) bool {
+	status, count := b.ts.recordToolDenial(pc.name)
+	if status > b.loopStatus {
+		b.loopStatus = status
+		b.loopCount = count
+		b.loopTool = pc.name
+		b.loopFailure = false
+		b.loopDenied = true
 	}
 	return status == loopStatusCritical
 }
@@ -711,8 +730,7 @@ func (b *toolBatch) checkpoint(i int) bool {
 func (b *toolBatch) finish(pc *preparedCall) (toolStep, bool) {
 	switch pc.kind {
 	case preparedDenied:
-		b.finishDenied(pc)
-		return toolStepContinue, false
+		return toolStepContinue, b.finishDenied(pc)
 	case preparedRespond:
 		return toolStepContinue, b.finishRespond(pc)
 	default:
@@ -720,7 +738,7 @@ func (b *toolBatch) finish(pc *preparedCall) (toolStep, bool) {
 	}
 }
 
-func (b *toolBatch) finishDenied(pc *preparedCall) {
+func (b *toolBatch) finishDenied(pc *preparedCall) bool {
 	b.exec.allResponsesHandled = false
 	b.al.emitEvent(
 		runtimeevents.KindAgentToolExecSkipped,
@@ -735,6 +753,7 @@ func (b *toolBatch) finishDenied(pc *preparedCall) {
 		Content:    pc.denyContent,
 		ToolCallID: pc.tc.ID,
 	}, false)
+	return b.recordDeniedCall(pc)
 }
 
 // outboundMediaMessage builds the channel message that delivers refs to the
