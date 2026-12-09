@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -32,6 +33,25 @@ func (p *deniedToolProvider) Chat(
 }
 
 func (p *deniedToolProvider) GetDefaultModel() string { return "denied-tool-provider" }
+
+func TestDeniedToolNoticeNamesTheUnblock(t *testing.T) {
+	notice := deniedToolNotice("exec", approvalDeniedHint)
+	for _, want := range []string{
+		"`exec`",
+		"will not succeed if retried",
+		"Do not call",
+		"Finish the remaining authorized work",
+		approvalDeniedHint,
+	} {
+		if !strings.Contains(notice, want) {
+			t.Fatalf("notice missing %q: %q", want, notice)
+		}
+	}
+
+	if noHint := deniedToolNotice("exec", ""); strings.Contains(noHint, "unblock it:") {
+		t.Fatalf("notice without a hint kept the colon: %q", noHint)
+	}
+}
 
 func TestAgentLoop_DeniedToolStopsOnSecondDenial(t *testing.T) {
 	provider := &deniedToolProvider{}

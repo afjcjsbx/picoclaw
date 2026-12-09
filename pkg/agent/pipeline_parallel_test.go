@@ -428,7 +428,7 @@ func TestExecuteTools_HookDenyInsideParallelSegmentKeepsOrder(t *testing.T) {
 
 	assertToolMessages(t, h.toolMessages(),
 		toolMsg{"c1", "done:a"},
-		toolMsg{"c2", "Tool execution denied by hook: tool denied by hook"},
+		toolMsg{"c2", "Tool execution denied by hook: tool denied by hook" + deniedToolNotice("par_b", hookDeniedHint)},
 		toolMsg{"c3", "done:c"},
 	)
 }

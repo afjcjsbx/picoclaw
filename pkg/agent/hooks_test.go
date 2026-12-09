@@ -927,8 +927,8 @@ func TestAgentLoop_Hooks_ToolApproverCanDeny(t *testing.T) {
 		t.Fatalf("runAgentLoop failed: %v", err)
 	}
 	expected := "Tool execution denied by approval hook: blocked"
-	if resp != expected {
-		t.Fatalf("expected %q, got %q", expected, resp)
+	if !strings.HasPrefix(resp, expected) || !strings.Contains(resp, "[Denied]") {
+		t.Fatalf("expected %q with a denial notice, got %q", expected, resp)
 	}
 
 	events := collectRuntimeEventStream(runtimeCh)
@@ -1074,8 +1074,8 @@ func TestAgentLoop_Hooks_ToolDenyAction(t *testing.T) {
 	}
 
 	expected := "Tool execution denied by hook: tool denied by hook"
-	if resp != expected {
-		t.Fatalf("expected %q, got %q", expected, resp)
+	if !strings.HasPrefix(resp, expected) || !strings.Contains(resp, "[Denied]") {
+		t.Fatalf("expected %q with a denial notice, got %q", expected, resp)
 	}
 }
 

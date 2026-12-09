@@ -172,8 +172,8 @@ func TestAgentLoop_MountProcessHook_ApprovalDeny(t *testing.T) {
 	}
 
 	expected := "Tool execution denied by approval hook: blocked by ipc hook"
-	if resp != expected {
-		t.Fatalf("expected %q, got %q", expected, resp)
+	if !strings.HasPrefix(resp, expected) || !strings.Contains(resp, "[Denied]") {
+		t.Fatalf("expected %q with a denial notice, got %q", expected, resp)
 	}
 
 	events := collectRuntimeEventStream(runtimeCh)
