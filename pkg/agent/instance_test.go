@@ -102,6 +102,72 @@ func TestNewAgentInstance_UsesDefaultsTemperatureAndMaxTokens(t *testing.T) {
 	}
 }
 
+func TestNewAgentInstance_SubagentGuidanceTracksSpawnTool(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		spawn    bool
+		subagent bool
+		want     bool
+	}{
+		{name: "spawn and subagent enabled", spawn: true, subagent: true, want: true},
+		{name: "spawn disabled", spawn: false, subagent: true, want: false},
+		{name: "subagent disabled", spawn: true, subagent: false, want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{
+				Agents: config.AgentsConfig{
+					Defaults: config.AgentDefaults{
+						Workspace:         t.TempDir(),
+						ModelName:         "test-model",
+						MaxTokens:         1234,
+						MaxToolIterations: 5,
+					},
+				},
+			}
+			cfg.Tools.Spawn.Enabled = tt.spawn
+			cfg.Tools.Subagent.Enabled = tt.subagent
+
+			agent := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
+			messages := agent.ContextBuilder.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
+			prompt := messages[0].Content
+			got := strings.Contains(prompt, "## Subagent orchestration")
+			if got != tt.want {
+				t.Fatalf("subagent guidance present = %t, want %t:\n%s", got, tt.want, prompt)
+			}
+		})
+	}
+}
+
+func TestNewAgentInstance_SubagentGuidanceRespectsDefinitionAllowlist(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(workspace, "AGENT.md"),
+		[]byte("---\ntools: [read_file]\n---\n# Agent\n"),
+		0o644,
+	); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	cfg := &config.Config{
+		Agents: config.AgentsConfig{
+			Defaults: config.AgentDefaults{
+				Workspace:         workspace,
+				ModelName:         "test-model",
+				MaxTokens:         1234,
+				MaxToolIterations: 5,
+			},
+		},
+	}
+	cfg.Tools.Spawn.Enabled = true
+	cfg.Tools.Subagent.Enabled = true
+
+	agent := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
+	messages := agent.ContextBuilder.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
+	if strings.Contains(messages[0].Content, "## Subagent orchestration") {
+		t.Fatalf("subagent guidance must follow the agent tool allowlist:\n%s", messages[0].Content)
+	}
+}
+
 func TestNewAgentInstance_ConfiguresArtifactRetention(t *testing.T) {
 	tmpDir := t.TempDir()
 

@@ -86,6 +86,35 @@ func (c mcpServerPromptContributor) ContributePrompt(
 	}, nil
 }
 
+// subagentGuidancePromptContributor teaches when to delegate. Keep it short:
+// every spawn-capable prompt carries it on every request.
+type subagentGuidancePromptContributor struct{}
+
+const subagentGuidanceText = "## Subagent orchestration\n\n" +
+	"Whenever a request has 2+ independent parts, split it and call `spawn` with `tasks[]` (or one call per part) " +
+	"instead of doing those parts sequentially yourself. Delegate reasoning-heavy work that would flood this context " +
+	"with intermediate results; keep one- or two-step mechanical work local. Children start fresh: put everything they " +
+	"need in `task`/`context`. Use `spawn_status` only to inspect or control live children, never to poll."
+
+func (c subagentGuidancePromptContributor) ContributePrompt(
+	_ context.Context,
+	req PromptBuildRequest,
+) ([]PromptPart, error) {
+	if req.SuppressToolUseRule || req.SuppressSubagentGuidance || !promptAllowsTool(req, "spawn") {
+		return nil, nil
+	}
+	return []PromptPart{
+		{
+			ID:      "capability.subagent_guidance",
+			Layer:   PromptLayerCapability,
+			Slot:    PromptSlotTooling,
+			Source:  PromptSource{ID: PromptSourceSubagent},
+			Content: subagentGuidanceText,
+			Cache:   PromptCacheEphemeral,
+		},
+	}, nil
+}
+
 type agentDiscoveryPromptContributor struct {
 	agentID  string
 	discover func(agentID string) []AgentDescriptor

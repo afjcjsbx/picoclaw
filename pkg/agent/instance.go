@@ -261,6 +261,16 @@ func NewAgentInstance(
 			defaults.RestrictToWorkspace,
 			defaults.AllowReadOutsideWorkspace,
 		)
+	spawnAllowedByDefinition := agentToolAllowlist == nil
+	for _, name := range agentToolAllowlist {
+		if strings.EqualFold(strings.TrimSpace(name), "spawn") {
+			spawnAllowedByDefinition = true
+			break
+		}
+	}
+	if cfg.Tools.IsToolEnabled("spawn") && cfg.Tools.IsToolEnabled("subagent") && spawnAllowedByDefinition {
+		contextBuilder = contextBuilder.WithSubagentGuidance()
+	}
 	if defaults.Memory.Enabled {
 		toolsRegistry.Register(tools.NewMemoryTool(
 			workspace, defaults.Memory.GetMemoryCharLimit(), defaults.Memory.GetUserCharLimit(),

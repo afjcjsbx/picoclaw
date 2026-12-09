@@ -366,6 +366,13 @@ func spawnSubTurn(
 		}
 	}
 
+	// A child at the depth limit is a leaf: it cannot call spawn, so the
+	// "when to delegate" prompt block would only advertise a dead tool.
+	childCanSpawn := parentTS.depth+1 < rtCfg.maxDepth && agent.Tools != nil
+	if childCanSpawn {
+		_, childCanSpawn = agent.Tools.Get("spawn")
+	}
+
 	// Create processOptions for the child turn
 	userMessage := cfg.SystemPrompt
 	if strings.TrimSpace(cfg.Goal) != "" {
@@ -378,16 +385,17 @@ func spawnSubTurn(
 		InboundContext: cloneInboundContext(parentTS.opts.Dispatch.InboundContext),
 	}
 	opts := processOptions{
-		Dispatch:                dispatch,
-		SenderDisplayName:       parentTS.opts.SenderDisplayName,
-		TurnProfile:             parentTS.profile,
-		SystemPromptOverride:    cfg.ActualSystemPrompt,
-		DefaultResponse:         "",
-		EnableSummary:           false,
-		SendResponse:            false,
-		SuppressToolFeedback:    true, // child inherits the parent's chat context; don't leak its tool calls there
-		NoHistory:               true, // SubTurns don't use session history
-		SkipInitialSteeringPoll: true,
+		Dispatch:                 dispatch,
+		SenderDisplayName:        parentTS.opts.SenderDisplayName,
+		TurnProfile:              parentTS.profile,
+		SystemPromptOverride:     cfg.ActualSystemPrompt,
+		DefaultResponse:          "",
+		EnableSummary:            false,
+		SendResponse:             false,
+		SuppressToolFeedback:     true, // child inherits the parent's chat context; don't leak its tool calls there
+		SuppressSubagentGuidance: !childCanSpawn,
+		NoHistory:                true, // SubTurns don't use session history
+		SkipInitialSteeringPoll:  true,
 	}
 	if !opts.TurnProfile.Enabled {
 		opts.TurnProfile = parentTS.opts.TurnProfile

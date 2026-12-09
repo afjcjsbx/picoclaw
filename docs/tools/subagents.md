@@ -20,6 +20,10 @@ For the workflow perspective (heartbeat integration, background reporting), see 
 - `spawn_status` is registered when `tools.spawn_status.enabled` **and** `tools.subagent.enabled` are true.
 - If `spawn` or `spawn_status` is enabled while `tools.subagent.enabled` is `false`, PicoClaw logs `spawn/spawn_status tools require subagent to be enabled` and registers neither.
 
+## Delegation guidance
+
+When `spawn` is available, PicoClaw adds a short orchestration note to the system prompt: split work with two or more independent parts into `spawn` tasks instead of running them sequentially, and keep one- or two-step mechanical work local. The note is omitted for leaf sub-turns and for turn profiles that hide `spawn`, so it never advertises a tool the agent cannot call.
+
 ## `spawn`
 
 Starts one or more subagents in the background. The call returns immediately; results arrive later as follow-ups. Several separate `spawn` calls in one step still run in parallel, and `tasks[]` starts a whole batch with one call.

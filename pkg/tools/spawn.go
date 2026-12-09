@@ -62,9 +62,11 @@ func (t *SpawnTool) Name() string {
 }
 
 func (t *SpawnTool) Description() string {
-	return "Spawn one or more subagents for independent work. Use tasks[] for a batch (capped by max_concurrent); " +
-		"the ack returns a child_id per task. Set wait=true for synchronous results; otherwise results arrive as follow-ups, " +
-		"consolidated per group. Pass a child_id to spawn_status to inspect it; never poll or sleep."
+	return "Spawn isolated subagents for independent work. When a task has 2+ independent parts, call spawn once " +
+		"with tasks[] (or one call per part) instead of doing them sequentially yourself. Delegate reasoning-heavy work " +
+		"that would flood your context; keep one- or two-step mechanical work local. The ack returns a child_id per task. " +
+		"Set wait=true for synchronous results; otherwise results arrive as follow-ups, consolidated per group. Pass a " +
+		"child_id to spawn_status to inspect it; never poll or sleep."
 }
 
 func (t *SpawnTool) Parameters() map[string]any {
