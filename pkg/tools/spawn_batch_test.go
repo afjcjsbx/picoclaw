@@ -257,6 +257,10 @@ func TestFormatSubagentBlockStructuredFields(t *testing.T) {
 			SpillPath:    "/tmp/out.txt",
 			TimeoutPhase: "tools",
 			LastEventAge: 30 * time.Second,
+			Outstanding: []SubTurnOutstanding{
+				{Kind: "shell", ID: "sess-1", Detail: "npm run dev"},
+				{Kind: "subagent", ID: "subturn-10", Detail: "helper, running: watch logs"},
+			},
 		},
 	}
 	result := &toolshared.ToolResult{ForLLM: "partial output"}
@@ -275,6 +279,9 @@ func TestFormatSubagentBlockStructuredFields(t *testing.T) {
 		"full_output=/tmp/out.txt",
 		"Goal:\nwrite the report",
 		"Result:\npartial output",
+		"outstanding:",
+		"- shell (sess-1): npm run dev",
+		"- subagent subturn-10 (helper, running: watch logs)",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block missing %q:\n%s", want, block)

@@ -37,7 +37,7 @@ When spawning a SubTurn, you must provide a `SubTurnConfig`:
 | `Critical` | `bool` | If `true`, the sub-turn continues running even if the parent finishes gracefully. |
 | `Timeout` | `time.Duration` | Wall-clock limit (default: 5 minutes). |
 | `InactivityTimeout` | `time.Duration` | Cancel a child that makes no progress for this long; `0` disables it. |
-| `Outcome` | `*tools.SubTurnOutcome` | Optional structured output filled by the engine: status, reason, duration, result length, truncation, spill path and timeout metadata. |
+| `Outcome` | `*tools.SubTurnOutcome` | Optional structured output filled by the engine: status, reason, duration, result length, truncation, spill path, timeout metadata and outstanding background work. |
 | `SlotHeld` / `SlotRelease` | `bool` / `func()` | The caller already reserved a concurrency slot and hands its idempotent release function to the engine. |
 
 > **Note:** The `Async` flag does **not** make the call non-blocking. It only controls whether the result is also delivered to the parent's `pendingResults` channel. Both modes block the caller until the sub-turn completes. For true non-blocking execution, the caller must spawn the sub-turn in a separate goroutine.
