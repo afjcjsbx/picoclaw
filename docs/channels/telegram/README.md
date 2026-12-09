@@ -59,7 +59,7 @@ The Telegram channel uses long polling via the Telegram Bot API for bot-based co
 
 ## Reactions
 
-The Telegram channel supports message reactions. The gateway acknowledges each inbound message with a 👀 reaction and removes it when the reply is sent, and the `reaction` tool can add the same reaction on demand.
+The Telegram channel supports message reactions. The gateway acknowledges each inbound message with a 👀 reaction and removes it when the reply is sent, and the `reaction` tool can add the same reaction on demand or one of the supported emojis (👍 ❤️ 🎉 👀 🙏 🔥). Telegram only allows its fixed reaction list, so the tool returns a clear error for other emojis.
 
 ## Command approvals
 

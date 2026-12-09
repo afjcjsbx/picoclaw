@@ -41,7 +41,9 @@ Media files go through the same read policy as other filesystem reads: protected
 
 ## `reaction`
 
-Adds a lightweight reaction (for example a thumb-up) to a message, defaulting to the current inbound message. It is disabled by default; set `tools.reaction.enabled` to `true` to register it. It fails gracefully on channels that do not implement reactions.
+Adds a lightweight reaction to a message, defaulting to the current inbound message. It is disabled by default; set `tools.reaction.enabled` to `true` to register it. It fails gracefully on channels that do not implement reactions.
+
+The model can either omit `emoji` to use the channel's default acknowledgment reaction, or pick one of the canonical emojis 👍 ❤️ 😂 🎉 👀 ✅ ❌ 🙏 🔥. Shortcodes such as `:thumbsup:` and names such as `white_check_mark` are normalized too. Each channel maps the canonical value to its native format and may support a subset:
 
 | Config | Type | Default | Description |
 |--------|------|---------|-------------|
@@ -54,5 +56,15 @@ Environment variable: `PICOCLAW_TOOLS_REACTION_ENABLED`.
 | `message_id` | string | no | Target message ID; defaults to the current inbound message |
 | `channel` | string | no | Target channel. Defaults to the current conversation's channel |
 | `chat_id` | string | no | Target chat/user ID. Defaults to the current conversation |
+| `emoji` | string | no | One of 👍 ❤️ 😂 🎉 👀 ✅ ❌ 🙏 🔥, or a shortcode such as `:thumbsup:`. Omit for the channel's default reaction |
+
+Per-channel support:
+
+| Channel | Supported emojis | Notes |
+|---------|------------------|-------|
+| Telegram | 👍 ❤️ 🎉 👀 🙏 🔥 | Telegram only accepts its fixed reaction list; unsupported emojis return an error |
+| Slack | all nine | Mapped to Slack emoji names such as `thumbsup` and `white_check_mark` |
+| Feishu | all nine | Mapped to Feishu `emoji_type` keys such as `THUMBSUP` and `CheckMark` |
+| OneBot | 👍 | Only the verified acknowledgment reaction ID; other emojis return an error |
 
 Reaction support is checked at call time against the channel implementation (Discord, Telegram, Slack, Feishu, and OneBot implement it); on unsupported channels the tool returns an error and the agent continues normally. The gateway also uses the same capability to acknowledge inbound messages with a working reaction and remove it when the reply is sent.

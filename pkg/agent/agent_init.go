@@ -281,21 +281,33 @@ func registerSharedTools(
 		}
 		if cfg.Tools.IsToolEnabled("reaction") {
 			reactionTool := integrationtools.NewReactionTool()
-			reactionTool.SetReactionCallback(func(ctx context.Context, channel, chatID, messageID string) error {
+			react := func(ctx context.Context, channel, chatID, messageID string, emoji channels.ReactionEmoji) error {
 				if al.channelManager == nil {
 					return fmt.Errorf("channel manager not configured")
 				}
-				ch, ok := al.channelManager.GetChannel(channel)
-				if !ok {
+				ch, found := al.channelManager.GetChannel(channel)
+				if !found {
 					return fmt.Errorf("channel %s not found", channel)
 				}
-				rc, ok := ch.(channels.ReactionCapable)
-				if !ok {
-					return fmt.Errorf("channel %s does not support reactions", channel)
+				if emoji == "" {
+					rc, supported := ch.(channels.ReactionCapable)
+					if !supported {
+						return fmt.Errorf("channel %s does not support reactions", channel)
+					}
+					_, err := rc.ReactToMessage(ctx, chatID, messageID)
+					return err
 				}
-				_, err := rc.ReactToMessage(ctx, chatID, messageID)
+				erc, supported := ch.(channels.EmojiReactionCapable)
+				if !supported {
+					return fmt.Errorf("channel %s does not support custom reactions", channel)
+				}
+				_, err := erc.ReactToMessageWithEmoji(ctx, chatID, messageID, emoji)
 				return err
+			}
+			reactionTool.SetReactionCallback(func(ctx context.Context, channel, chatID, messageID string) error {
+				return react(ctx, channel, chatID, messageID, "")
 			})
+			reactionTool.SetEmojiReactionCallback(react)
 			agent.Tools.Register(reactionTool)
 		}
 
