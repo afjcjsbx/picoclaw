@@ -496,8 +496,6 @@ func computeConfigSignature(cfg *config.Config) string {
 		{cfg.Tools.SPI.Enabled, "spi"},
 		{cfg.Tools.MCP.Enabled, "mcp"},
 		{cfg.Tools.MCP.Discovery.Enabled, "mcp_discovery"},
-		{cfg.Tools.MCP.Discovery.UseRegex, "mcp_discovery_regex"},
-		{cfg.Tools.MCP.Discovery.UseBM25, "mcp_discovery_bm25"},
 	}
 	toolSignatures := make([]string, 0, len(toolFlags))
 	for _, tf := range toolFlags {

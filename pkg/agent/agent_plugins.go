@@ -55,7 +55,7 @@ func pluginRelativePath(root, path string) string {
 }
 
 func pluginToolDeferred(discovery config.ToolDiscoveryConfig, override *bool) bool {
-	if !discovery.Enabled || (!discovery.UseBM25 && !discovery.UseRegex) {
+	if !discovery.Enabled {
 		return false
 	}
 	if override != nil {
@@ -180,7 +180,7 @@ func (al *AgentLoop) publishPlugin(
 		}
 		mcpToolsByAgent[id] = mcpTools
 		if registeredMCP && cfg.Tools.MCP.Discovery.Enabled {
-			agent.ContextBuilder.WithToolDiscovery(cfg.Tools.MCP.Discovery.UseBM25, cfg.Tools.MCP.Discovery.UseRegex)
+			agent.ContextBuilder.WithToolDiscovery(true)
 			d := cfg.Tools.MCP.Discovery
 			ttl, limit := d.TTL, d.MaxSearchResults
 			if ttl <= 0 {
@@ -189,13 +189,8 @@ func (al *AgentLoop) publishPlugin(
 			if limit <= 0 {
 				limit = 5
 			}
-			// Search tools are shared agent infrastructure; existing ones win.
-			if d.UseRegex {
-				_, _ = agent.Tools.RegisterUnique(tools.NewRegexSearchTool(agent.Tools, ttl, limit), false)
-			}
-			if d.UseBM25 {
-				_, _ = agent.Tools.RegisterUnique(tools.NewBM25SearchTool(agent.Tools, ttl, limit), false)
-			}
+			// Search is shared agent infrastructure; an existing tool wins.
+			_, _ = agent.Tools.RegisterUnique(tools.NewBM25SearchTool(agent.Tools, ttl, limit), false)
 		}
 	}
 	for _, hook := range capabilities.Hooks {

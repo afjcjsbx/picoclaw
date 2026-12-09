@@ -356,7 +356,7 @@ none. Agent `tools` allowlists still apply. Agent `mcpServers` declarations use
 
 Plugin MCP activation is controlled by `plugins`, independently of the native
 `tools.mcp.enabled` server list. Existing MCP discovery settings are reused when
-a search method is enabled. Runtime tool names have an `mcp_plugin_` prefix and
+discovery is enabled. Runtime tool names have an `mcp_plugin_` prefix and
 a stable hash suffix to fit provider limits and avoid ambiguous normalization.
 Use the emitted tool definitions to obtain exact names for a tool allowlist.
 Plugin tools never overwrite built-ins or existing tools.
@@ -591,9 +591,7 @@ exposes Mem0's tools directly on every model call:
     "mcp": {
       "enabled": true,
       "discovery": {
-        "enabled": true,
-        "use_bm25": true,
-        "use_regex": false
+        "enabled": true
       }
     }
   },

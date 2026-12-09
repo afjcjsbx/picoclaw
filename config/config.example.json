@@ -492,9 +492,7 @@
       "discovery": {
         "enabled": false,
         "ttl": 5,
-        "max_search_results": 5,
-        "use_bm25": true,
-        "use_regex": false
+        "max_search_results": 5
       },
       "servers": {
         "context7": {

@@ -18,8 +18,6 @@ describe("buildMCPConfigForm", () => {
             enabled: true,
             ttl: 9,
             max_search_results: 7,
-            use_bm25: false,
-            use_regex: true,
           },
           servers: {
             local: {
@@ -48,8 +46,6 @@ describe("buildMCPConfigForm", () => {
       enabled: true,
       ttl: "9",
       maxResults: "7",
-      useBM25: false,
-      useRegex: true,
     })
     expect(form.servers.local).toMatchObject({
       enabled: true,
@@ -78,31 +74,15 @@ describe("buildStringMapMergePatch", () => {
 })
 
 describe("buildMCPDiscoveryPatch", () => {
-  it("requires at least one search method when discovery is enabled", () => {
-    expect(() =>
-      buildMCPDiscoveryPatch({
-        enabled: true,
-        ttl: "5",
-        maxResults: "5",
-        useBM25: false,
-        useRegex: false,
-      }),
-    ).toThrow("at least one search method")
-  })
-
   it("omits numeric fields when discovery is disabled", () => {
     expect(
       buildMCPDiscoveryPatch({
         enabled: false,
         ttl: "",
         maxResults: "",
-        useBM25: true,
-        useRegex: false,
       }),
     ).toEqual({
       enabled: false,
-      use_bm25: true,
-      use_regex: false,
     })
   })
 })
