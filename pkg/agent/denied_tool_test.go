@@ -53,6 +53,32 @@ func TestDeniedToolNoticeNamesTheUnblock(t *testing.T) {
 	}
 }
 
+func TestDeniedToolStopMessageNamesBlockerAndUnblock(t *testing.T) {
+	msg := deniedToolStopMessage(
+		"exec",
+		2,
+		"Tool execution denied by approval hook: blocked",
+		approvalDeniedHint,
+	)
+	for _, want := range []string{
+		"`exec`",
+		"denied 2 times",
+		"Last denial: Tool execution denied by approval hook: blocked.",
+		"To unblock it: " + approvalDeniedHint,
+		"completed before the denial",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("stop message missing %q: %q", want, msg)
+		}
+	}
+
+	// A reason that already ends in a period must not gain a second one.
+	terminated := deniedToolStopMessage("exec", 2, "not allowed by the active turn profile.", "")
+	if strings.Contains(terminated, "profile..") {
+		t.Fatalf("stop message doubled the period: %q", terminated)
+	}
+}
+
 func TestAgentLoop_DeniedToolStopsOnSecondDenial(t *testing.T) {
 	provider := &deniedToolProvider{}
 	al, agent, cleanup := newHookTestLoop(t, provider)
@@ -73,8 +99,14 @@ func TestAgentLoop_DeniedToolStopsOnSecondDenial(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runAgentLoop failed: %v", err)
 	}
-	if resp != deniedToolResponse {
-		t.Fatalf("response = %q, want %q", resp, deniedToolResponse)
+	want := deniedToolStopMessage(
+		"echo_text",
+		deniedToolCriticalThreshold,
+		"Tool execution denied by approval hook: blocked",
+		approvalDeniedHint,
+	)
+	if resp != want {
+		t.Fatalf("response = %q, want %q", resp, want)
 	}
 	if provider.calls != deniedToolCriticalThreshold {
 		t.Fatalf("provider calls = %d, want %d", provider.calls, deniedToolCriticalThreshold)

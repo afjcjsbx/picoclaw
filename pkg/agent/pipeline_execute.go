@@ -176,7 +176,12 @@ toolLoop:
 		exec.allResponsesHandled = false
 		switch {
 		case batch.loopDenied:
-			exec.finalContent = deniedToolResponse
+			exec.finalContent = deniedToolStopMessage(
+				loopDetectionTool,
+				loopDetectionCount,
+				batch.loopDenyReason,
+				batch.loopDenyHint,
+			)
 		case batch.loopFailure:
 			exec.finalContent = loopFailureResponse
 		default:

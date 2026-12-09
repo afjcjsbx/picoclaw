@@ -87,11 +87,13 @@ type toolBatch struct {
 	feedback           *toolFeedbackBatch
 	toolMessages       int // tool messages appended so far; the last one carries the budget notice
 
-	loopStatus  loopStatus
-	loopCount   int
-	loopTool    string
-	loopFailure bool // the loop is a tool failing, not an identical call repeated
-	loopDenied  bool // the loop is a tool denied by approval or policy
+	loopStatus     loopStatus
+	loopCount      int
+	loopTool       string
+	loopFailure    bool   // the loop is a tool failing, not an identical call repeated
+	loopDenied     bool   // the loop is a tool denied by approval or policy
+	loopDenyReason string // last denial of the tool that ended the turn
+	loopDenyHint   string // unblock step for the last denial
 }
 
 func (b *toolBatch) recordLoopCall(toolName string, toolArgs map[string]any, result string, failed bool) bool {
@@ -123,6 +125,8 @@ func (b *toolBatch) recordDeniedCall(pc *preparedCall) bool {
 		b.loopTool = pc.name
 		b.loopFailure = false
 		b.loopDenied = true
+		b.loopDenyReason = pc.denyContent
+		b.loopDenyHint = pc.denyHint
 	}
 	return status == loopStatusCritical
 }
