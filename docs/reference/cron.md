@@ -157,6 +157,15 @@ Without a `command`, PicoClaw sends the saved message through the agent loop as 
 
 A turn started by a cron job receives a tool registry without `cron`, so the agent cannot call it to manage jobs. This also applies to subagents spawned by that turn.
 
+### Silent runs
+
+A run that found nothing to report can suppress delivery:
+
+- an agent turn is silent when its final reply is empty/whitespace-only or contains the `[SILENT]` marker;
+- a command job is silent when it produces no output or its output is the `[SILENT]` marker.
+
+The marker is case-insensitive and is recognized when it is the whole response, opens the response (`[SILENT] no changes`), or sits on its own first or last line; a marker inside a sentence is normal content and is delivered. A silent run records `state.lastStatus: "ok"` and `state.lastRunAtMs` like any successful run, but no message is sent to the job's channel. Every agent-turn cron run is told about `[SILENT]` automatically, so a monitor's message only needs to define what counts as nothing to report; quiet intervals then produce no chat noise.
+
 ## Config and Security Gates
 
 ### `tools.cron`
