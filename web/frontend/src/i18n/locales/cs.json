@@ -1177,6 +1177,7 @@
         "reconnect_all": "Znovu připojit vše",
         "reconnect_success": "Server MCP byl znovu připojen.",
         "reconnect_all_success": "Servery MCP byly znovu připojeny.",
+        "reconnect_all_idle": "Všechny povolené servery MCP jsou nečinné; spustí se při dalším volání nástroje.",
         "reconnect_error": "Server MCP se nepodařilo znovu připojit.",
         "search_placeholder": "Hledat servery nebo nástroje...",
         "load_error": "Načtení stavu MCP selhalo.",
