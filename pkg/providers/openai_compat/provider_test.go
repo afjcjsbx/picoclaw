@@ -2836,3 +2836,48 @@ func TestBuildRequestBody_GeminiInjectsThoughtSignatureSentinel(t *testing.T) {
 		t.Fatalf("did not expect extra_content for non-Gemini endpoint, got %s", string(raw))
 	}
 }
+
+// A large image reaches the endpoint intact, with a Content-Length instead of
+// chunked transfer encoding.
+func TestProviderChat_LargeImageIsSentWithContentLength(t *testing.T) {
+	dataURL := "data:image/png;base64," + strings.Repeat("QUJD", 60<<10)
+	var (
+		chunked bool
+		length  int64
+		got     []byte
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunked, length = len(r.TransferEncoding) > 0, r.ContentLength
+		got, _ = io.ReadAll(r.Body)
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"seen"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", server.URL, "")
+	resp, err := p.Chat(t.Context(),
+		[]Message{{Role: "user", Content: "what is this?", Media: []string{dataURL}}},
+		nil, "m", nil)
+	if err != nil || resp.Content != "seen" {
+		t.Fatalf("Chat = %v, %v", resp, err)
+	}
+	if chunked || length != int64(len(got)) {
+		t.Fatalf("chunked=%v Content-Length=%d body=%d bytes", chunked, length, len(got))
+	}
+	var req struct {
+		Messages []struct {
+			Content []struct {
+				Type     string `json:"type"`
+				ImageURL struct {
+					URL string `json:"url"`
+				} `json:"image_url"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(got, &req); err != nil {
+		t.Fatalf("request is not valid JSON: %v", err)
+	}
+	parts := req.Messages[0].Content
+	if len(parts) != 2 || parts[1].Type != "image_url" || parts[1].ImageURL.URL != dataURL {
+		t.Fatalf("image part did not survive intact: %d parts", len(parts))
+	}
+}
