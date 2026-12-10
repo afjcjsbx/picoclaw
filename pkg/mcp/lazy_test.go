@@ -221,6 +221,43 @@ func TestCallToolRefreshesToolCacheInBackground(t *testing.T) {
 	}
 }
 
+// Cache files of removed servers and of servers whose process-defining config
+// changed (a rotated API key in env) must not pile up on flash.
+func TestLoadFromMCPConfigPrunesStaleToolCaches(t *testing.T) {
+	dir := t.TempDir()
+	cfg := lazyTestConfig(0)
+	tools := []*sdkmcp.Tool{{Name: "echo", InputSchema: map[string]any{"type": "object"}}}
+	seed := NewManager(WithLazyServers(dir))
+	seed.saveToolCache("lazy", &ServerConnection{Config: cfg, Tools: tools})
+	current := seed.toolCachePath("lazy", cfg)
+
+	rotated := cfg
+	rotated.Env = map[string]string{"API_KEY": "old"}
+	seed.saveToolCache("lazy", &ServerConnection{Config: rotated, Tools: tools})
+	removed := seed.toolCachePath("lazy", rotated)
+	if removed == current {
+		t.Fatal("env does not change the cache key")
+	}
+	seed.saveToolCache("gone", &ServerConnection{Config: cfg, Tools: tools})
+	gone := seed.toolCachePath("gone", cfg)
+
+	unrelated := filepath.Join(dir, "notes.json") // not a cache file name
+	if err := os.WriteFile(unrelated, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(WithLazyServers(dir))
+	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(cfg), ""); err != nil {
+		t.Fatal(err)
+	}
+	for path, wantKept := range map[string]bool{current: true, unrelated: true, removed: false, gone: false} {
+		_, err := os.Stat(path)
+		if kept := err == nil; kept != wantKept {
+			t.Fatalf("%s kept = %v, want %v", filepath.Base(path), kept, wantKept)
+		}
+	}
+}
+
 func TestLoadFromMCPConfigLazyServesFromCacheWithoutDialing(t *testing.T) {
 	dir := t.TempDir()
 	cfg := lazyTestConfig(0)

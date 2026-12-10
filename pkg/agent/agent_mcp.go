@@ -175,16 +175,13 @@ func (al *AgentLoop) mcpInitializationConfig() (config.MCPConfig, string, bool) 
 // parallel-safety, discovery) are intentionally excluded: a reload can rebuild
 // the agent tool registries over the existing live connections.
 type mcpServerConnectionSignature struct {
-	Enabled    bool                   `json:"enabled"`
-	Type       string                 `json:"type,omitempty"`
-	Command    string                 `json:"command,omitempty"`
-	Args       []string               `json:"args,omitempty"`
-	Env        map[string]string      `json:"env,omitempty"`
-	EnvFile    string                 `json:"env_file,omitempty"`
-	InheritEnv bool                   `json:"inherit_env,omitempty"`
-	URL        string                 `json:"url,omitempty"`
-	Headers    map[string]string      `json:"headers,omitempty"`
-	OAuth      *config.MCPOAuthConfig `json:"oauth,omitempty"`
+	Enabled bool   `json:"enabled"`
+	Type    string `json:"type,omitempty"`
+	// The fields that decide which process runs, shared with the lazy tool cache key.
+	mcp.ProcessIdentity
+	URL     string                 `json:"url,omitempty"`
+	Headers map[string]string      `json:"headers,omitempty"`
+	OAuth   *config.MCPOAuthConfig `json:"oauth,omitempty"`
 
 	Lazy               bool `json:"lazy,omitempty"`
 	IdleTimeoutSeconds int  `json:"idle_timeout_seconds,omitempty"`
@@ -201,16 +198,12 @@ func mcpConnectionSignature(cfg *config.Config, mcpCfg config.MCPConfig, workspa
 	servers := make(map[string]mcpServerConnectionSignature, len(mcpCfg.Servers))
 	for name, server := range mcpCfg.Servers {
 		servers[name] = mcpServerConnectionSignature{
-			Enabled:    server.Enabled,
-			Type:       server.Type,
-			Command:    server.Command,
-			Args:       append([]string(nil), server.Args...),
-			Env:        server.Env,
-			EnvFile:    server.EnvFile,
-			InheritEnv: server.InheritEnv,
-			URL:        server.URL,
-			Headers:    server.Headers,
-			OAuth:      server.OAuth,
+			Enabled:         server.Enabled,
+			Type:            server.Type,
+			ProcessIdentity: mcp.ProcessIdentityOf(server),
+			URL:             server.URL,
+			Headers:         server.Headers,
+			OAuth:           server.OAuth,
 
 			Lazy:               server.Lazy,
 			IdleTimeoutSeconds: server.IdleTimeoutSeconds,

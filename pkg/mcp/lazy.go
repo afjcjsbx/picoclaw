@@ -51,18 +51,83 @@ func (m *Manager) lazyEnabled(cfg config.MCPServerConfig) bool {
 	return m.lazyDir != "" && cfg.Lazy && config.EffectiveMCPTransportType(cfg) == "stdio"
 }
 
+// ProcessIdentity is the part of a stdio server's config that decides which
+// process runs. The tool cache key and the agent's reload signature both embed
+// it, so a new process-defining field is added in one place.
+type ProcessIdentity struct {
+	Command    string            `json:"command,omitempty"`
+	Args       []string          `json:"args,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	EnvFile    string            `json:"env_file,omitempty"`
+	InheritEnv bool              `json:"inherit_env,omitempty"`
+}
+
+// ProcessIdentityOf extracts cfg's process-defining fields.
+func ProcessIdentityOf(cfg config.MCPServerConfig) ProcessIdentity {
+	return ProcessIdentity{
+		Command:    cfg.Command,
+		Args:       cfg.Args,
+		Env:        cfg.Env,
+		EnvFile:    cfg.EnvFile,
+		InheritEnv: cfg.InheritEnv,
+	}
+}
+
 // toolCachePath keys the cache by everything that changes which process runs.
 func (m *Manager) toolCachePath(name string, cfg config.MCPServerConfig) string {
 	raw, _ := json.Marshal(struct {
-		Name       string            `json:"name"`
-		Command    string            `json:"command"`
-		Args       []string          `json:"args"`
-		Env        map[string]string `json:"env"`
-		EnvFile    string            `json:"env_file"`
-		InheritEnv bool              `json:"inherit_env"`
-	}{name, cfg.Command, cfg.Args, cfg.Env, cfg.EnvFile, cfg.InheritEnv})
+		Name string `json:"name"`
+		ProcessIdentity
+	}{name, ProcessIdentityOf(cfg)})
 	sum := sha256.Sum256(raw)
 	return filepath.Join(m.lazyDir, hex.EncodeToString(sum[:])+".json")
+}
+
+// pruneToolCache removes cache files no configured lazy server maps to any more:
+// removed servers, and servers whose command, args or env changed (a rotated API
+// key in env gives a new key). Only files named like a cache file are touched.
+func (m *Manager) pruneToolCache(servers map[string]config.MCPServerConfig, workspace string) {
+	if m.lazyDir == "" {
+		return
+	}
+	keep := make(map[string]struct{}, len(servers))
+	for name, cfg := range servers {
+		if m.lazyEnabled(cfg) {
+			cfg.EnvFile = absEnvFile(cfg.EnvFile, workspace)
+			keep[filepath.Base(m.toolCachePath(name, cfg))] = struct{}{}
+		}
+	}
+	entries, err := os.ReadDir(m.lazyDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		file := entry.Name()
+		if _, ok := keep[file]; ok || entry.IsDir() || !isToolCacheFile(file) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(m.lazyDir, file)); err == nil {
+			logger.DebugCF("mcp", "Removed stale MCP tool cache", map[string]any{"file": file})
+		}
+	}
+}
+
+// isToolCacheFile matches "<sha256 hex>.json", the names toolCachePath produces.
+func isToolCacheFile(file string) bool {
+	stem, ok := strings.CutSuffix(file, ".json")
+	if !ok || len(stem) != hex.EncodedLen(sha256.Size) {
+		return false
+	}
+	_, err := hex.DecodeString(stem)
+	return err == nil
+}
+
+// absEnvFile anchors a relative env_file at the workspace.
+func absEnvFile(envFile, workspace string) string {
+	if envFile == "" || filepath.IsAbs(envFile) || workspace == "" {
+		return envFile
+	}
+	return filepath.Join(workspace, envFile)
 }
 
 // loadToolCache returns nil on a missing, corrupt or empty cache.

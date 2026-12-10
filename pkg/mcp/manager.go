@@ -208,6 +208,8 @@ func (m *Manager) LoadFromMCPConfig(
 			"count": len(mcpCfg.Servers),
 		})
 
+	m.pruneToolCache(mcpCfg.Servers, workspacePath)
+
 	var (
 		wg      sync.WaitGroup
 		success atomic.Int64
@@ -260,7 +262,7 @@ func (m *Manager) LoadFromMCPConfig(
 					errs <- err
 					return
 				}
-				serverCfg.EnvFile = filepath.Join(workspace, serverCfg.EnvFile)
+				serverCfg.EnvFile = absEnvFile(serverCfg.EnvFile, workspace)
 			}
 
 			lazy := m.lazyEnabled(serverCfg)
