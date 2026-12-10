@@ -350,6 +350,10 @@ func validateConfig(cfg *config.Config) []string {
 		errs = append(errs, err.Error())
 	}
 
+	if err := cfg.ValidateVoiceMode(); err != nil {
+		errs = append(errs, err.Error())
+	}
+
 	for name, bc := range cfg.Channels {
 		if bc == nil {
 			continue

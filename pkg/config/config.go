@@ -1351,10 +1351,45 @@ type DevicesConfig struct {
 }
 
 type VoiceConfig struct {
+	Mode              string `json:"mode,omitempty"               env:"PICOCLAW_VOICE_MODE"`
 	ModelName         string `json:"model_name,omitempty"         env:"PICOCLAW_VOICE_MODEL_NAME"`
 	TTSModelName      string `json:"tts_model_name,omitempty"     env:"PICOCLAW_VOICE_TTS_MODEL_NAME"`
 	EchoTranscription bool   `json:"echo_transcription"           env:"PICOCLAW_VOICE_ECHO_TRANSCRIPTION"`
 	ElevenLabsAPIKey  string `json:"elevenlabs_api_key,omitempty" env:"PICOCLAW_VOICE_ELEVENLABS_API_KEY"`
+}
+
+// NormalizeVoiceMode validates a default voice mode and returns its canonical
+// form. An empty value means "off".
+func NormalizeVoiceMode(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "off":
+		return "off", nil
+	case "on":
+		return "on", nil
+	case "tts":
+		return "tts", nil
+	default:
+		return "", fmt.Errorf("voice.mode %q is invalid: expected off, on, or tts", mode)
+	}
+}
+
+// EffectiveMode returns the normalized default voice mode. Invalid values fall
+// back to "off"; LoadConfig rejects them before the config is used.
+func (v VoiceConfig) EffectiveMode() string {
+	mode, err := NormalizeVoiceMode(v.Mode)
+	if err != nil {
+		return "off"
+	}
+	return mode
+}
+
+// ValidateVoiceMode checks the configured default voice mode.
+func (c *Config) ValidateVoiceMode() error {
+	if c == nil {
+		return nil
+	}
+	_, err := NormalizeVoiceMode(c.Voice.Mode)
+	return err
 }
 
 type ModelStreamingConfig struct {
@@ -2392,6 +2427,9 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	if err = cfg.ValidateTokenBudgets(); err != nil {
+		return nil, err
+	}
+	if err = cfg.ValidateVoiceMode(); err != nil {
 		return nil, err
 	}
 	cfg.Gateway.Host, err = resolveGatewayHostFromEnv(gatewayHostBeforeEnv)

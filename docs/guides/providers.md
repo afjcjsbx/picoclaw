@@ -285,6 +285,19 @@ You can configure a dedicated text-to-speech model with `voice.tts_model_name`.
 When the provider needs model-specific TTS request fields, put them in
 `model_list[].extra_body`.
 
+Set `voice.mode` to choose the default automatic TTS behavior:
+
+| Value | Behavior |
+| ----- | -------- |
+| `off` (default) | Text replies only |
+| `on` | Synthesize audio only when the incoming message contains audio |
+| `tts` | Synthesize audio for every reply |
+
+The in-chat `/voice off|on|tts` command overrides `voice.mode` for the current
+session only; after a restart the configured default applies again. Voice
+replies require `tools.send_tts.enabled` and a resolvable TTS model; otherwise
+PicoClaw keeps the mode off and logs a startup warning.
+
 Example with OpenRouter `microsoft/mai-voice-2`:
 
 ```json

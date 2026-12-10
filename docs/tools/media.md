@@ -76,6 +76,7 @@ Configuration:
 | Config | Type | Default | Description |
 |--------|------|---------|-------------|
 | `tools.send_tts.enabled` | bool | `false` | Register the tool |
+| `voice.mode` | string | `off` | Default automatic TTS mode: `off`, `on` (only after inbound audio), or `tts` (every reply) |
 
 Even when enabled, the tool is only registered when PicoClaw detects a TTS provider: set `voice.tts_model_name` to a TTS-capable entry in `model_list` (see [Configuration](../guides/configuration.md) and [Providers](../guides/providers.md)). If the tool is enabled but no provider is found, PicoClaw logs a warning at startup and the tool stays unavailable.
 
