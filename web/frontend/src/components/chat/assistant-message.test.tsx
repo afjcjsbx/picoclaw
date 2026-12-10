@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import { AssistantMessage } from "./assistant-message"
@@ -164,5 +164,29 @@ describe("AssistantMessage actions", () => {
     expect(
       screen.queryByRole("button", { name: "chat.turnStats.open" }),
     ).not.toBeInTheDocument()
+  })
+})
+
+describe("AssistantMessage image attachments", () => {
+  it("opens the image in an in-app viewer instead of navigating away", async () => {
+    render(
+      <AssistantMessage
+        content=""
+        attachments={[
+          {
+            type: "image",
+            url: "/pico/media/image-1",
+            filename: "photo.png",
+          },
+        ]}
+      />,
+    )
+
+    const preview = screen.getByRole("button", { name: "photo.png" })
+    fireEvent.click(preview)
+
+    const dialog = await screen.findByRole("dialog")
+    const image = within(dialog).getByRole("img", { name: "photo.png" })
+    expect(image).toHaveAttribute("src", "/pico/media/image-1")
   })
 })
