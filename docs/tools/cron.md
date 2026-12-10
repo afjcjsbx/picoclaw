@@ -67,3 +67,11 @@ One-time jobs show `one-time at <time>`. `get` and `update` return the raw job J
 ```
 
 Rendered times are informational; scheduling and storage always use the raw epoch fields, and the agent does not need shell `date` conversions to report them.
+
+## Silent runs
+
+Monitor jobs can run without posting a message when there is nothing to report. An agent turn suppresses delivery when its final reply is empty (or whitespace-only) or the silence marker `[SILENT]`; a command job suppresses delivery when its output is empty or `[SILENT]`. The marker is case-insensitive, may be the whole reply or its own first or last line, and tolerates a short note after it (`[SILENT] no changes`); a marker inside a sentence is treated as normal content. A silent run is still recorded as `ok` in the job state.
+
+```json
+{"action": "add", "message": "Check the disk; if nothing changed, reply exactly [SILENT].", "every_seconds": 3600}
+```
