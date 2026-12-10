@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -807,7 +808,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 	}
 
 	for _, part := range msg.Parts {
-		localPath, err := store.Resolve(part.Ref)
+		localPath, meta, err := store.ResolveWithMeta(part.Ref)
 		if err != nil {
 			logger.ErrorCF("telegram", "Failed to resolve media ref", map[string]any{
 				"ref":   part.Ref,
@@ -854,10 +855,13 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 				tgResult, err = c.bot.SendDocument(ctx, docParams)
 			}
 		case "audio":
-			// Send OGG files with "voice" in the filename as Telegram voice
+			// Deliver TTS replies and files explicitly named "voice" as voice
 			// bubbles (SendVoice) instead of audio attachments (SendAudio).
-			fn := strings.ToLower(part.Filename)
-			if strings.Contains(fn, "voice") && (strings.HasSuffix(fn, ".ogg") || strings.HasSuffix(fn, ".oga")) {
+			filename := part.Filename
+			if filename == "" {
+				filename = meta.Filename
+			}
+			if telegramShouldSendVoice(filename, meta.ContentType, meta.Source) {
 				vparams := &telego.SendVoiceParams{
 					ChatID:          tu.ID(chatID),
 					MessageThreadID: threadID,
@@ -911,6 +915,41 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 	}
 
 	return messageIDs, nil
+}
+
+// telegramShouldSendVoice reports whether an audio part should be delivered as
+// a Telegram voice note instead of an audio attachment. TTS replies (source
+// "tool:send_tts") and files explicitly named "voice" become voice notes when
+// their container is one Telegram accepts for sendVoice: OGG/OPUS, MP3, or M4A.
+func telegramShouldSendVoice(filename, contentType, source string) bool {
+	if source != "tool:send_tts" && !strings.Contains(strings.ToLower(filename), "voice") {
+		return false
+	}
+
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == "" {
+		ext = telegramAudioExtensionForContentType(contentType)
+	}
+
+	switch ext {
+	case ".ogg", ".oga", ".mp3", ".m4a":
+		return true
+	default:
+		return false
+	}
+}
+
+func telegramAudioExtensionForContentType(contentType string) string {
+	switch strings.ToLower(strings.TrimSpace(contentType)) {
+	case "audio/ogg", "application/ogg":
+		return ".ogg"
+	case "audio/mpeg", "audio/mp3":
+		return ".mp3"
+	case "audio/mp4", "audio/m4a", "audio/x-m4a":
+		return ".m4a"
+	default:
+		return ""
+	}
 }
 
 func telegramCanSendMediaGroup(parts []bus.MediaPart) bool {
