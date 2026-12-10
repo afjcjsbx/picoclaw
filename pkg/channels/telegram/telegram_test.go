@@ -247,6 +247,26 @@ func TestSendMedia_AudioVoiceDelivery(t *testing.T) {
 			wantMethod:  "sendVoice",
 		},
 		{
+			name:        "tts m4a uses voice",
+			filename:    "tts-123.m4a",
+			contentType: "audio/mp4",
+			source:      "tool:send_tts",
+			wantMethod:  "sendVoice",
+		},
+		{
+			name:        "content type resolves extensionless tts",
+			filename:    "tts-123",
+			contentType: "audio/mpeg",
+			source:      "tool:send_tts",
+			wantMethod:  "sendVoice",
+		},
+		{
+			name:        "voice filename ogg uses voice",
+			filename:    "my-voice.ogg",
+			contentType: "audio/ogg",
+			wantMethod:  "sendVoice",
+		},
+		{
 			name:        "voice filename mp3 uses voice",
 			filename:    "my-voice.mp3",
 			contentType: "audio/mpeg",
