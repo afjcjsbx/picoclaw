@@ -137,7 +137,7 @@ type Manager struct {
 	mu            sync.RWMutex
 	closed        atomic.Bool    // set once by Close; read without the mutex to fail closed
 	wg            sync.WaitGroup // tracks in-flight CallTool calls
-	watchWG       sync.WaitGroup // tracks session disconnect observers
+	watchWG       sync.WaitGroup // tracks session disconnect observers and cache writes
 	// reconnectMu serializes manual reconnects so two dashboard clicks cannot
 	// dial the same server at once. It is separate from mu because dialing can
 	// block for a long time and must not hold the registry lock.
@@ -873,6 +873,10 @@ func (m *Manager) reconnectServer(
 		replaced := m.replaceConnection(serverName, freshConn)
 		m.setServerStatusLocked(serverName, freshConn.Config, ConnectionConnected, nil, freshConn.Tools)
 		m.watchWG.Add(1)
+		saveCache := m.lazyEnabled(freshConn.Config)
+		if saveCache {
+			m.watchWG.Add(1)
+		}
 		m.mu.Unlock()
 		m.publishServerEvent(
 			runtimeevents.KindMCPServerConnected,
@@ -883,7 +887,14 @@ func (m *Manager) reconnectServer(
 		)
 		go m.watchServerConnection(serverName, freshConn)
 		closeReplacedConnection(replaced)
-		m.saveToolCache(serverName, freshConn)
+		if saveCache {
+			// The caller is waiting to use freshConn; the cache file is not needed
+			// until the next start.
+			go func() {
+				defer m.watchWG.Done()
+				m.saveToolCache(serverName, freshConn)
+			}()
+		}
 		return freshConn, nil
 	}
 

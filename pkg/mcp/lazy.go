@@ -8,6 +8,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -81,12 +83,21 @@ func (m *Manager) loadToolCache(name string, cfg config.MCPServerConfig) []*mcp.
 }
 
 // saveToolCache refreshes the cache after a real dial. It only writes when the
-// bytes change, so steady state costs no flash writes.
+// bytes change, so steady state costs no flash writes. Tools are stored sorted by
+// name: a server that lists them in map order would otherwise rewrite the file on
+// every start.
 func (m *Manager) saveToolCache(name string, conn *ServerConnection) {
 	if !m.lazyEnabled(conn.Config) || len(conn.Tools) == 0 {
 		return
 	}
-	data, err := json.Marshal(conn.Tools)
+	tools := slices.Clone(conn.Tools)
+	slices.SortStableFunc(tools, func(a, b *mcp.Tool) int {
+		if a == nil || b == nil {
+			return 0
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	data, err := json.Marshal(tools)
 	if err != nil {
 		return
 	}

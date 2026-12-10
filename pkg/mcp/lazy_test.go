@@ -171,6 +171,55 @@ func TestIdleDurationClampsInsteadOfOverflowing(t *testing.T) {
 	}
 }
 
+// A server that lists its tools in a different order on each start has not
+// changed; rewriting the cache would wear flash for nothing.
+func TestToolCacheIgnoresToolOrder(t *testing.T) {
+	m := NewManager(WithLazyServers(t.TempDir()))
+	cfg := lazyTestConfig(0)
+	a := &sdkmcp.Tool{Name: "a", InputSchema: map[string]any{"type": "object"}}
+	b := &sdkmcp.Tool{Name: "b", InputSchema: map[string]any{"type": "object"}}
+
+	m.saveToolCache("lazy", &ServerConnection{Config: cfg, Tools: []*sdkmcp.Tool{b, a}})
+	path := m.toolCachePath("lazy", cfg)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	m.saveToolCache("lazy", &ServerConnection{Config: cfg, Tools: []*sdkmcp.Tool{a, b}})
+	if info, err := os.Stat(path); err != nil || !info.ModTime().Equal(old) {
+		t.Fatalf("reordered tools rewrote the cache file (err=%v)", err)
+	}
+	if got := m.loadToolCache("lazy", cfg); len(got) != 2 || got[0].Name != "a" {
+		t.Fatalf("cached tools = %#v, want sorted by name", got)
+	}
+}
+
+// The cache write after a start on the call path happens in the background and
+// is joined by Close.
+func TestCallToolRefreshesToolCacheInBackground(t *testing.T) {
+	d := &lazyDialer{}
+	d.install(t)
+	dir := t.TempDir()
+	cfg := lazyTestConfig(0)
+	m := NewManager(WithLazyServers(dir))
+	m.saveToolCache("lazy", &ServerConnection{
+		Config: cfg,
+		Tools:  []*sdkmcp.Tool{{Name: "old", InputSchema: map[string]any{"type": "object"}}},
+	})
+	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(cfg), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CallTool(context.Background(), "lazy", "echo", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Close(); err != nil { // joins the background write
+		t.Fatal(err)
+	}
+	if got := m.loadToolCache("lazy", cfg); len(got) != 1 || got[0].Name != "echo" {
+		t.Fatalf("cache after start = %#v, want the live tool list", got)
+	}
+}
+
 func TestLoadFromMCPConfigLazyServesFromCacheWithoutDialing(t *testing.T) {
 	dir := t.TempDir()
 	cfg := lazyTestConfig(0)
