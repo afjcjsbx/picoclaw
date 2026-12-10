@@ -95,8 +95,7 @@ IMPORTANT: When user asks to be reminded or scheduled, you MUST call this tool.
 Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → at_seconds=600). 
 Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → every_seconds=7200). 
 Use 'cron_expr' for complex recurring schedules. 
-Use 'command' to execute shell commands directly.
-For monitor jobs, tell the job message to reply exactly '[SILENT]' when there is nothing to report: that run delivers nothing.`
+Use 'command' to execute shell commands directly.`
 }
 
 // Parameters returns the tool parameters schema
@@ -740,22 +739,19 @@ func (t *CronTool) runJob(ctx context.Context, args map[string]any) *toolshared.
 	)
 }
 
-// cronSilentMarker is the sentinel an agent turn or command job can return to
-// suppress delivery of a run that produced nothing worth reporting.
-const cronSilentMarker = "[SILENT]"
-
 // isSilentCronResponse reports whether a cron result is a silence marker: an
-// empty/whitespace-only response, the marker alone, or the marker as its own
-// first or last line (so a short note around it still stays quiet). The check
-// is case-insensitive; a marker buried in a sentence is real content and is
-// delivered.
+// empty/whitespace-only response, constants.CronSilentMarker alone, or the
+// marker as its own first or last line (so a short note around it still stays
+// quiet). The check is case-insensitive; a marker buried in a sentence is real
+// content and is delivered.
 func isSilentCronResponse(response string) bool {
 	trimmed := strings.TrimSpace(response)
 	if trimmed == "" {
 		return true
 	}
-	if len(trimmed) >= len(cronSilentMarker) &&
-		strings.EqualFold(trimmed[:len(cronSilentMarker)], cronSilentMarker) {
+	marker := constants.CronSilentMarker
+	if len(trimmed) >= len(marker) &&
+		strings.EqualFold(trimmed[:len(marker)], marker) {
 		return true
 	}
 
@@ -770,8 +766,8 @@ func isSilentCronResponse(response string) bool {
 		}
 		lastLine = line
 	}
-	return strings.EqualFold(firstLine, cronSilentMarker) ||
-		strings.EqualFold(lastLine, cronSilentMarker)
+	return strings.EqualFold(firstLine, marker) ||
+		strings.EqualFold(lastLine, marker)
 }
 
 // ExecuteJob runs a cron job through the agent (or through the exec tool for

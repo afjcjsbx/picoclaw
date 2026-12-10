@@ -70,8 +70,8 @@ Rendered times are informational; scheduling and storage always use the raw epoc
 
 ## Silent runs
 
-Monitor jobs can run without posting a message when there is nothing to report. An agent turn suppresses delivery when its final reply is empty (or whitespace-only) or the silence marker `[SILENT]`; a command job suppresses delivery when its output is empty or `[SILENT]`. The marker is case-insensitive, may be the whole reply or its own first or last line, and tolerates a short note after it (`[SILENT] no changes`); a marker inside a sentence is treated as normal content. A silent run is still recorded as `ok` in the job state.
+Monitor jobs can run without posting a message when there is nothing to report. An agent turn suppresses delivery when its final reply is empty (or whitespace-only) or the silence marker `[SILENT]`; a command job suppresses delivery when its output is empty or `[SILENT]`. Every agent-turn cron run is told automatically that `[SILENT]` is available, so the job message only needs to describe what counts as nothing to report. The marker is case-insensitive, may be the whole reply or its own first or last line, and tolerates a short note after it (`[SILENT] no changes`); a marker inside a sentence is treated as normal content. A silent run is still recorded as `ok` in the job state.
 
 ```json
-{"action": "add", "message": "Check the disk; if nothing changed, reply exactly [SILENT].", "every_seconds": 3600}
+{"action": "add", "message": "Check the disk and report only significant changes.", "every_seconds": 3600}
 ```

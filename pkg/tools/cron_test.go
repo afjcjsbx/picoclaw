@@ -12,6 +12,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/constants"
 	"github.com/sipeed/picoclaw/pkg/cron"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
@@ -1488,6 +1489,16 @@ func TestCronTool_ExecuteJobSkipsSilentCommandOutput(t *testing.T) {
 				t.Fatalf("unexpected delivered command output: %q", executor.deliveredText)
 			}
 		})
+	}
+}
+
+func TestCronTool_DescriptionOmitsSilenceMarker(t *testing.T) {
+	tool := newTestCronTool(t)
+	if desc := tool.Description(); strings.Contains(desc, constants.CronSilentMarker) {
+		t.Fatalf(
+			"cron tool description must not carry %s; the rule belongs to the scheduled-turn prompt",
+			constants.CronSilentMarker,
+		)
 	}
 }
 
