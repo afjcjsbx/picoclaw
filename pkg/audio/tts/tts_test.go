@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
@@ -114,7 +116,7 @@ func TestOpenAITTSProvider_SynthesizeSuccess(t *testing.T) {
 }
 
 func TestOpenAITTSProvider_SynthesizeNon200(t *testing.T) {
-	t.Parallel()
+	stubTTSRetrySleep(t)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -400,5 +402,353 @@ func TestSynthesizeAndStore_UsesStreamProvidedAudioMetadata(t *testing.T) {
 	}
 	if filepath.Ext(meta.Filename) != ".mp3" {
 		t.Fatalf("filename extension = %q, want %q", filepath.Ext(meta.Filename), ".mp3")
+	}
+}
+
+// stubTTSRetrySleep replaces the backoff wait and records requested delays.
+// Tests that call it must not use t.Parallel because it mutates the package
+// hook used by Synthesize.
+func stubTTSRetrySleep(t *testing.T) *[]time.Duration {
+	t.Helper()
+
+	delays := make([]time.Duration, 0, ttsMaxAttempts)
+	original := ttsRetrySleep
+	ttsRetrySleep = func(_ context.Context, delay time.Duration) bool {
+		delays = append(delays, delay)
+		return true
+	}
+	t.Cleanup(func() {
+		ttsRetrySleep = original
+	})
+
+	return &delays
+}
+
+func readTTSStream(t *testing.T, stream io.ReadCloser) string {
+	t.Helper()
+	defer stream.Close()
+
+	data, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("read stream failed: %v", err)
+	}
+	return string(data)
+}
+
+func TestOpenAITTSProvider_RetriesRateLimitWithRetryAfter(t *testing.T) {
+	delays := stubTTSRetrySleep(t)
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.Body.Close()
+		if requests.Add(1) == 1 {
+			w.Header().Set("Retry-After", "5")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"rate limited"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("audio"))
+	}))
+	defer server.Close()
+
+	provider := NewOpenAITTSProvider("k123", server.URL, "", "")
+	stream, err := provider.Synthesize(context.Background(), "hello")
+	if err != nil {
+		t.Fatalf("Synthesize failed: %v", err)
+	}
+	if data := readTTSStream(t, stream); data != "audio" {
+		t.Fatalf("response body mismatch: got %q", data)
+	}
+
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("request count mismatch: got %d, want 2", got)
+	}
+	if len(*delays) != 1 {
+		t.Fatalf("retry count mismatch: got %d, want 1", len(*delays))
+	}
+	if (*delays)[0] != 5*time.Second {
+		t.Fatalf("retry delay = %s, want 5s from Retry-After", (*delays)[0])
+	}
+}
+
+func TestOpenAITTSProvider_RetriesServerErrorsWithBackoff(t *testing.T) {
+	delays := stubTTSRetrySleep(t)
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.Body.Close()
+		if requests.Add(1) < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"busy"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("audio"))
+	}))
+	defer server.Close()
+
+	provider := NewOpenAITTSProvider("k123", server.URL, "", "")
+	stream, err := provider.Synthesize(context.Background(), "hello")
+	if err != nil {
+		t.Fatalf("Synthesize failed: %v", err)
+	}
+	if data := readTTSStream(t, stream); data != "audio" {
+		t.Fatalf("response body mismatch: got %q", data)
+	}
+
+	if got := requests.Load(); got != 3 {
+		t.Fatalf("request count mismatch: got %d, want 3", got)
+	}
+	if len(*delays) != 2 {
+		t.Fatalf("retry count mismatch: got %d, want 2", len(*delays))
+	}
+	if first := (*delays)[0]; first < 800*time.Millisecond || first > 1200*time.Millisecond {
+		t.Fatalf("first retry delay = %s, want 1s +/- 20%%", first)
+	}
+	if second := (*delays)[1]; second < 1600*time.Millisecond || second > 2400*time.Millisecond {
+		t.Fatalf("second retry delay = %s, want 2s +/- 20%%", second)
+	}
+}
+
+func TestOpenAITTSProvider_StopsAfterMaxAttempts(t *testing.T) {
+	delays := stubTTSRetrySleep(t)
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.Body.Close()
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"busy"}`))
+	}))
+	defer server.Close()
+
+	provider := NewOpenAITTSProvider("k123", server.URL, "", "")
+	_, err := provider.Synthesize(context.Background(), "hello")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "status 503") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if got := requests.Load(); got != ttsMaxAttempts {
+		t.Fatalf("request count mismatch: got %d, want %d", got, ttsMaxAttempts)
+	}
+	if len(*delays) != ttsMaxAttempts-1 {
+		t.Fatalf("retry count mismatch: got %d, want %d", len(*delays), ttsMaxAttempts-1)
+	}
+}
+
+func TestOpenAITTSProvider_DoesNotRetryGenericClientError(t *testing.T) {
+	delays := stubTTSRetrySleep(t)
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.Body.Close()
+		requests.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"HTTP 400","code":400}}`))
+	}))
+	defer server.Close()
+
+	provider := NewOpenAITTSProvider("k123", server.URL, "", "")
+	_, err := provider.Synthesize(context.Background(), "hello")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "status 400") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("request count mismatch: got %d, want 1", got)
+	}
+	if len(*delays) != 0 {
+		t.Fatalf("retry count mismatch: got %d, want 0", len(*delays))
+	}
+}
+
+func TestOpenAITTSProvider_RetriesTransportError(t *testing.T) {
+	delays := stubTTSRetrySleep(t)
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.Body.Close()
+		if requests.Add(1) == 1 {
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("response writer does not support hijacking")
+				return
+			}
+			conn, _, hijackErr := hijacker.Hijack()
+			if hijackErr != nil {
+				t.Errorf("hijack failed: %v", hijackErr)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("audio"))
+	}))
+	defer server.Close()
+
+	provider := NewOpenAITTSProvider("k123", server.URL, "", "")
+	stream, err := provider.Synthesize(context.Background(), "hello")
+	if err != nil {
+		t.Fatalf("Synthesize failed: %v", err)
+	}
+	if data := readTTSStream(t, stream); data != "audio" {
+		t.Fatalf("response body mismatch: got %q", data)
+	}
+
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("request count mismatch: got %d, want 2", got)
+	}
+	if len(*delays) != 1 {
+		t.Fatalf("retry count mismatch: got %d, want 1", len(*delays))
+	}
+}
+
+func TestOpenAITTSProvider_RetriesClientTimeout(t *testing.T) {
+	delays := stubTTSRetrySleep(t)
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.Body.Close()
+		if requests.Add(1) == 1 {
+			time.Sleep(150 * time.Millisecond)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("audio"))
+	}))
+	defer server.Close()
+
+	provider := NewOpenAITTSProvider("k123", server.URL, "", "")
+	provider.httpClient.Timeout = 50 * time.Millisecond
+
+	stream, err := provider.Synthesize(context.Background(), "hello")
+	if err != nil {
+		t.Fatalf("Synthesize failed: %v", err)
+	}
+	if data := readTTSStream(t, stream); data != "audio" {
+		t.Fatalf("response body mismatch: got %q", data)
+	}
+
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("request count mismatch: got %d, want 2", got)
+	}
+	if len(*delays) != 1 {
+		t.Fatalf("retry count mismatch: got %d, want 1", len(*delays))
+	}
+}
+
+func TestOpenAITTSProvider_DoesNotRetryCanceledContext(t *testing.T) {
+	delays := stubTTSRetrySleep(t)
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.Body.Close()
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("audio"))
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	provider := NewOpenAITTSProvider("k123", server.URL, "", "")
+	_, err := provider.Synthesize(ctx, "hello")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("request count mismatch: got %d, want 0", got)
+	}
+	if len(*delays) != 0 {
+		t.Fatalf("retry count mismatch: got %d, want 0", len(*delays))
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		raw  string
+		want time.Duration
+	}{
+		{name: "empty", raw: "", want: 0},
+		{name: "seconds", raw: "7", want: 7 * time.Second},
+		{name: "zero", raw: "0", want: 0},
+		{name: "negative", raw: "-3", want: 0},
+		{name: "invalid", raw: "soon", want: 0},
+		{name: "http date future", raw: now.Add(12 * time.Second).Format(http.TimeFormat), want: 12 * time.Second},
+		{name: "http date past", raw: now.Add(-time.Minute).Format(http.TimeFormat), want: 0},
+		{name: "clamped", raw: "600", want: ttsRetryMaxDelay},
+		{name: "huge numeric", raw: "999999999999999999999", want: ttsRetryMaxDelay},
+		{name: "huge negative numeric", raw: "-999999999999999999999", want: 0},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := parseRetryAfter(tc.raw, now); got != tc.want {
+				t.Fatalf("parseRetryAfter(%q) = %s, want %s", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTTSRetryDelay(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		attempt    int
+		retryAfter time.Duration
+		min        time.Duration
+		max        time.Duration
+	}{
+		{
+			name:    "first attempt",
+			attempt: 1,
+			min:     800 * time.Millisecond,
+			max:     1200 * time.Millisecond,
+		},
+		{
+			name:    "second attempt",
+			attempt: 2,
+			min:     1600 * time.Millisecond,
+			max:     2400 * time.Millisecond,
+		},
+		{
+			name:       "retry after wins",
+			attempt:    1,
+			retryAfter: 7 * time.Second,
+			min:        7 * time.Second,
+			max:        7 * time.Second,
+		},
+		{
+			name:       "retry after clamped",
+			attempt:    1,
+			retryAfter: time.Minute,
+			min:        ttsRetryMaxDelay,
+			max:        ttsRetryMaxDelay,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ttsRetryDelay(tc.attempt, tc.retryAfter)
+			if got < tc.min || got > tc.max {
+				t.Fatalf("ttsRetryDelay(%d, %s) = %s, want between %s and %s",
+					tc.attempt, tc.retryAfter, got, tc.min, tc.max)
+			}
+		})
 	}
 }
