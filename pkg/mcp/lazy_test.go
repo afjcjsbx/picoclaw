@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -157,6 +158,16 @@ func TestToolCacheRoundTrip(t *testing.T) {
 	}
 	if m.loadToolCache("lazy", cfg) != nil {
 		t.Fatal("cache with a null tool must be a miss")
+	}
+}
+
+func TestIdleDurationClampsInsteadOfOverflowing(t *testing.T) {
+	if got := idleDuration(90); got != 90*time.Second {
+		t.Fatalf("idleDuration(90) = %v", got)
+	}
+	// math.MaxInt seconds overflows a Duration on 64-bit builds.
+	if got := idleDuration(math.MaxInt); got <= 24*time.Hour*365 {
+		t.Fatalf("idleDuration(MaxInt) = %v, want a huge positive timeout", got)
 	}
 }
 

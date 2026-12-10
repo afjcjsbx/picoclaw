@@ -385,7 +385,7 @@ func (m *Manager) replaceConnection(name string, conn *ServerConnection) *Server
 	previous := m.servers[name]
 	m.servers[name] = conn
 	if conn.Session != nil && conn.Config.IdleTimeoutSeconds > 0 && m.lazyEnabled(conn.Config) {
-		conn.idleFor = time.Duration(conn.Config.IdleTimeoutSeconds) * idleTimeoutUnit
+		conn.idleFor = idleDuration(conn.Config.IdleTimeoutSeconds)
 		conn.idle = time.AfterFunc(conn.idleFor, func() { m.park(name, conn) })
 	}
 	return previous

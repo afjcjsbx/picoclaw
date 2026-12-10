@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -25,6 +26,17 @@ import (
 
 // idleTimeoutUnit scales idle_timeout_seconds; tests shrink it.
 var idleTimeoutUnit = time.Second
+
+// idleDuration converts idle_timeout_seconds. A value too large for a Duration
+// is clamped, not wrapped: a wrapped negative timer would fire at once and stop
+// the server after every call.
+func idleDuration(seconds int) time.Duration {
+	n := int64(seconds)
+	if limit := int64(math.MaxInt64 / idleTimeoutUnit); n > limit {
+		n = limit
+	}
+	return time.Duration(n) * idleTimeoutUnit
+}
 
 // WithLazyServers lets servers with lazy:true defer their process start. Only
 // the agent's manager passes it, so CLI probes and plugins stay eager.
