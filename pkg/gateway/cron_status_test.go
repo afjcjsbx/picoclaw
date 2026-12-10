@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -46,8 +47,8 @@ func TestCronStatusHandlersListJobs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddJob() error = %v", err)
 	}
-	if updated := cs.EnableJob(job.ID, false); updated == nil {
-		t.Fatal("EnableJob() returned nil")
+	if updated, err := cs.EnableJob(job.ID, false); err != nil || updated == nil {
+		t.Fatalf("EnableJob() = %+v, %v", updated, err)
 	}
 
 	recorder := httptest.NewRecorder()
@@ -221,6 +222,53 @@ func TestCronStatusHandlersRunJobBusy(t *testing.T) {
 	)
 	if recorder.Code != http.StatusTooManyRequests {
 		t.Fatalf("status = %d, want 429 (body %s)", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestCronStatusHandlersRejectEnableOfExpiredOneTimeJob(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "cron", "jobs.json")
+	if err := os.MkdirAll(filepath.Dir(storePath), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	past := time.Now().Add(-time.Hour).UnixMilli()
+	store := cron.CronStore{
+		Version: 1,
+		Jobs: []cron.CronJob{{
+			ID:       "expired",
+			Name:     "Expired",
+			Enabled:  false,
+			Schedule: cron.CronSchedule{Kind: "at", AtMS: &past},
+			Payload:  cron.CronPayload{Message: "m", Channel: "cli", To: "direct"},
+		}},
+	}
+	data, err := json.Marshal(store)
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	if err := os.WriteFile(storePath, data, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	cs := cron.NewCronService(storePath, nil)
+
+	recorder := httptest.NewRecorder()
+	newCronTestMux(cs).ServeHTTP(
+		recorder,
+		httptest.NewRequest(
+			http.MethodPatch,
+			cronJobsPath+"/expired",
+			strings.NewReader(`{"enabled":true}`),
+		),
+	)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH status = %d, want 400 (body %s)", recorder.Code, recorder.Body.String())
+	}
+
+	job, ok := cs.GetJob("expired")
+	if !ok {
+		t.Fatal("expired job disappeared after rejected enable")
+	}
+	if job.Enabled || job.State.NextRunAtMS != nil {
+		t.Fatalf("rejected enable left a zombie job: %+v", job)
 	}
 }
 

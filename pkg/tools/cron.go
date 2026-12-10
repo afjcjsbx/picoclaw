@@ -705,9 +705,9 @@ func (t *CronTool) enableJob(ctx context.Context, args map[string]any, enable bo
 		return errResult
 	}
 
-	updatedJob := t.cronService.EnableJob(jobID, enable)
-	if updatedJob == nil {
-		return toolshared.ErrorResult(fmt.Sprintf("Job %s not found", jobID))
+	updatedJob, err := t.cronService.EnableJob(jobID, enable)
+	if err != nil {
+		return toolshared.ErrorResult(fmt.Sprintf("Error updating job %s: %v", jobID, err))
 	}
 
 	status := "enabled"

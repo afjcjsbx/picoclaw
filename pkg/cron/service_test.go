@@ -160,8 +160,8 @@ func TestCronService_UpdateJobRecomputesNextRunOnScheduleOrEnabledChange(t *test
 		t.Fatalf("next run should be recomputed, still %d", initialNextRun)
 	}
 
-	if disabled := cs.EnableJob(job.ID, false); disabled == nil {
-		t.Fatal("EnableJob(false) returned nil")
+	if disabled, err := cs.EnableJob(job.ID, false); err != nil || disabled == nil {
+		t.Fatalf("EnableJob(false) = %+v, %v", disabled, err)
 	}
 	disabled, ok := cs.GetJob(job.ID)
 	if !ok {
@@ -581,10 +581,25 @@ func TestCronService_StartupFinalizesExpiredOneTimeJobs(t *testing.T) {
 	past := now - 3_600_000
 	every := int64(60_000)
 
-	expired, err := cs.AddJob("Expired", CronSchedule{Kind: "at", AtMS: &past}, "m", "cli", "direct")
-	if err != nil {
-		t.Fatalf("AddJob failed: %v", err)
-	}
+	// Seed a legacy store entry: AddJob now rejects past one-time schedules,
+	// but stores written by older versions can still contain one.
+	cs.mu.Lock()
+	cs.store.Jobs = append(cs.store.Jobs, CronJob{
+		ID:      "expired",
+		Name:    "Expired",
+		Enabled: true,
+		Schedule: CronSchedule{
+			Kind: "at",
+			AtMS: &past,
+		},
+		Payload:        CronPayload{Message: "m", Channel: "cli", To: "direct"},
+		State:          CronJobState{NextRunAtMS: &past},
+		CreatedAtMS:    past,
+		UpdatedAtMS:    past,
+		DeleteAfterRun: true,
+	})
+	cs.mu.Unlock()
+
 	if _, err := cs.AddJob(
 		"Recurring",
 		CronSchedule{Kind: "every", EveryMS: &every},
@@ -599,7 +614,7 @@ func TestCronService_StartupFinalizesExpiredOneTimeJobs(t *testing.T) {
 
 	jobs := cs.ListJobs(true)
 	for _, job := range jobs {
-		if job.ID == expired.ID {
+		if job.ID == "expired" {
 			t.Fatalf("expired one-time job was neither dropped nor finalized: %+v", job)
 		}
 	}
@@ -648,7 +663,10 @@ func TestCronService_EnableJobReturnsCopy(t *testing.T) {
 		t.Fatalf("AddJob failed: %v", err)
 	}
 
-	ret := cs.EnableJob(j.ID, true)
+	ret, err := cs.EnableJob(j.ID, true)
+	if err != nil {
+		t.Fatalf("EnableJob returned error: %v", err)
+	}
 	if ret == nil {
 		t.Fatal("EnableJob returned nil")
 	}

@@ -876,13 +876,26 @@ func validateCronSchedule(schedule CronSchedule) error {
 	return nil
 }
 
+// validateFutureSchedule rejects schedules that cannot produce a next run now,
+// including one-time schedules whose instant already elapsed. Storing such a
+// job would leave it enabled with a nil next run, so it could never fire.
+func validateFutureSchedule(schedule CronSchedule, nowMS int64) error {
+	if err := validateCronSchedule(schedule); err != nil {
+		return err
+	}
+	if schedule.Kind == "at" && *schedule.AtMS <= nowMS {
+		return fmt.Errorf("at schedule %s is in the past", time.UnixMilli(*schedule.AtMS).Format(time.RFC3339))
+	}
+	return nil
+}
+
 func (cs *CronService) AddJob(
 	name string,
 	schedule CronSchedule,
 	message string,
 	channel, to string,
 ) (*CronJob, error) {
-	if err := validateCronSchedule(schedule); err != nil {
+	if err := validateFutureSchedule(schedule, time.Now().UnixMilli()); err != nil {
 		return nil, err
 	}
 
@@ -945,16 +958,28 @@ func (cs *CronService) UpdateJob(job *CronJob) error {
 
 	for i := range cs.store.Jobs {
 		if cs.store.Jobs[i].ID == job.ID {
+			now := time.Now().UnixMilli()
+			if err := validateFutureSchedule(job.Schedule, now); err != nil {
+				return fmt.Errorf("invalid schedule: %w", err)
+			}
+
 			previous := cs.store.Jobs[i]
 			updated := cloneCronJob(*job)
 			if len(updated.State.RunHistory) == 0 && len(previous.State.RunHistory) > 0 {
 				updated.State.RunHistory = append([]CronRunRecord(nil), previous.State.RunHistory...)
 			}
-			now := time.Now().UnixMilli()
 			updated.UpdatedAtMS = now
 			if updated.Enabled {
-				if previous.Enabled != updated.Enabled || !sameSchedule(previous.Schedule, updated.Schedule) {
-					updated.State.NextRunAtMS = cs.computeNextRun(&updated.Schedule, now)
+				next := cs.computeNextRun(&updated.Schedule, now)
+				if next == nil {
+					return fmt.Errorf("schedule cannot produce a next run")
+				}
+				// Preserve the current next run on payload-only updates, but heal
+				// an enabled job that somehow has none.
+				if previous.Enabled != updated.Enabled ||
+					!sameSchedule(previous.Schedule, updated.Schedule) ||
+					updated.State.NextRunAtMS == nil {
+					updated.State.NextRunAtMS = next
 				}
 			} else {
 				updated.State.NextRunAtMS = nil
@@ -1052,7 +1077,7 @@ func (cs *CronService) removeJobUnsafe(jobID string) bool {
 	return removed
 }
 
-func (cs *CronService) EnableJob(jobID string, enabled bool) *CronJob {
+func (cs *CronService) EnableJob(jobID string, enabled bool) (*CronJob, error) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 
@@ -1061,14 +1086,24 @@ func (cs *CronService) EnableJob(jobID string, enabled bool) *CronJob {
 	for i := range cs.store.Jobs {
 		job := &cs.store.Jobs[i]
 		if job.ID == jobID {
-			job.Enabled = enabled
-			job.UpdatedAtMS = time.Now().UnixMilli()
-
+			now := time.Now().UnixMilli()
 			if enabled {
-				job.State.NextRunAtMS = cs.computeNextRun(&job.Schedule, time.Now().UnixMilli())
+				// Disabling is always safe; enabling a job whose schedule
+				// cannot produce a next run would only create a zombie.
+				if err := validateCronSchedule(job.Schedule); err != nil {
+					return nil, fmt.Errorf("cannot enable job: %w", err)
+				}
+				next := cs.computeNextRun(&job.Schedule, now)
+				if next == nil {
+					return nil, fmt.Errorf("cannot enable job: schedule cannot produce a next run")
+				}
+				job.Enabled = true
+				job.State.NextRunAtMS = next
 			} else {
+				job.Enabled = false
 				job.State.NextRunAtMS = nil
 			}
+			job.UpdatedAtMS = now
 
 			if err := cs.saveStoreUnsafe(); err != nil {
 				log.Printf("[cron] failed to save store after enable: %v", err)
@@ -1077,11 +1112,11 @@ func (cs *CronService) EnableJob(jobID string, enabled bool) *CronJob {
 			cs.notify()
 
 			updated := cloneCronJob(*job)
-			return &updated
+			return &updated, nil
 		}
 	}
 
-	return nil
+	return nil, ErrJobNotFound
 }
 
 func (cs *CronService) ListJobs(includeDisabled bool) []CronJob {

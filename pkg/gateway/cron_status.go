@@ -151,9 +151,13 @@ func handleCronUpdate(
 		writeCronError(w, http.StatusBadRequest, "enabled is required")
 		return
 	}
-	job := cs.EnableJob(id, *request.Enabled)
-	if job == nil {
-		writeCronError(w, http.StatusNotFound, cron.ErrJobNotFound.Error())
+	job, err := cs.EnableJob(id, *request.Enabled)
+	if err != nil {
+		if errors.Is(err, cron.ErrJobNotFound) {
+			writeCronError(w, http.StatusNotFound, err.Error())
+		} else {
+			writeCronError(w, http.StatusBadRequest, err.Error())
+		}
 		return
 	}
 	writeCronJSON(w, http.StatusOK, job)
