@@ -150,14 +150,21 @@ func (m *Manager) park(name string, conn *ServerConnection) {
 		map[string]any{"server": name})
 }
 
-// touchIdle restarts the idle countdown after a call.
+// touchIdle restarts the idle countdown after a call. A connection that was
+// replaced or closed stays stopped: a call finishing late must not re-arm its
+// timer, which would keep the dead connection and the Manager reachable.
 func (c *ServerConnection) touchIdle() {
-	if c.idle != nil {
+	c.idleMu.Lock()
+	defer c.idleMu.Unlock()
+	if c.idle != nil && !c.idleStopped {
 		c.idle.Reset(c.idleFor)
 	}
 }
 
 func (c *ServerConnection) stopIdle() {
+	c.idleMu.Lock()
+	defer c.idleMu.Unlock()
+	c.idleStopped = true
 	if c.idle != nil {
 		c.idle.Stop()
 	}

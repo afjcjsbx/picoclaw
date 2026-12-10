@@ -342,6 +342,27 @@ func TestLazyServerParksAfterIdleTimeout(t *testing.T) {
 	}
 }
 
+// A call that outlives a manual reconnect finishes after closeReplacedConnection
+// stopped the old timer; it must not revive it.
+func TestTouchIdleDoesNotReviveStoppedTimer(t *testing.T) {
+	d := &lazyDialer{}
+	d.install(t)
+	m := NewManager(WithLazyServers(t.TempDir()))
+	if err := m.ConnectServer(context.Background(), "lazy", lazyTestConfig(3600)); err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := m.GetServer("lazy")
+	if conn.idle == nil {
+		t.Fatal("live lazy connection has no idle timer")
+	}
+
+	closeReplacedConnection(conn)
+	conn.touchIdle()
+	if conn.idle.Stop() {
+		t.Fatal("touchIdle re-armed the timer of a replaced connection")
+	}
+}
+
 func TestParkRespectsInflightAndClose(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)

@@ -124,6 +124,9 @@ type ServerConnection struct {
 	inflight atomic.Int32 // calls using this connection; park never swaps it while > 0
 	idle     *time.Timer  // stops the process after idleFor without a call
 	idleFor  time.Duration
+
+	idleMu      sync.Mutex // guards re-arming idle against stopIdle
+	idleStopped bool       // set once the connection was replaced or closed
 }
 
 // Manager manages multiple MCP server connections
