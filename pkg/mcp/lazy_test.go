@@ -363,6 +363,30 @@ func TestTouchIdleDoesNotReviveStoppedTimer(t *testing.T) {
 	}
 }
 
+// A reconnect holds a pin without being a call, so nothing re-arms the timer
+// when it fails; the refused park has to.
+func TestParkRearmsTimerWhileConnectionIsPinned(t *testing.T) {
+	originalUnit := idleTimeoutUnit
+	idleTimeoutUnit = 5 * time.Millisecond
+	t.Cleanup(func() { idleTimeoutUnit = originalUnit })
+
+	d := &lazyDialer{}
+	d.install(t)
+	m := NewManager(WithLazyServers(t.TempDir()))
+	if err := m.ConnectServer(context.Background(), "lazy", lazyTestConfig(1)); err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := m.GetServer("lazy")
+
+	conn.inflight.Add(1)
+	time.Sleep(40 * time.Millisecond) // several timer periods, every park refused
+	if current, _ := m.GetServer("lazy"); current != conn {
+		t.Fatal("park stopped a pinned server")
+	}
+	conn.inflight.Add(-1) // pin dropped, no call finished, nothing touches the timer
+	d.waitClosed(t, 1)
+}
+
 func TestParkRespectsInflightAndClose(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)

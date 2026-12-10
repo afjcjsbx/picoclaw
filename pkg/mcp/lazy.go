@@ -133,14 +133,21 @@ func (m *Manager) setIdleLocked(name string, cfg config.MCPServerConfig, tools [
 }
 
 // park stops conn's process and leaves a placeholder behind. It does nothing
-// while a call uses conn or once conn is no longer the registered one.
+// while a call uses conn or once conn is no longer the registered one. A pin
+// that is not a call (a failed reconnect) never re-arms the countdown on its
+// own, so a refused park arms it again.
 func (m *Manager) park(name string, conn *ServerConnection) {
 	if conn.Session == nil {
 		return
 	}
 	m.mu.Lock()
-	if m.closed.Load() || m.servers[name] != conn || conn.inflight.Load() > 0 {
+	if m.closed.Load() || m.servers[name] != conn {
 		m.mu.Unlock()
+		return
+	}
+	if conn.inflight.Load() > 0 {
+		m.mu.Unlock()
+		conn.touchIdle()
 		return
 	}
 	replaced := m.setIdleLocked(name, conn.Config, conn.Tools)
