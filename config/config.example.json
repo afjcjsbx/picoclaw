@@ -655,6 +655,7 @@
     "monitor_usb": true
   },
   "voice": {
+    "mode": "off",
     "model_name": "",
     "echo_transcription": false
   },
