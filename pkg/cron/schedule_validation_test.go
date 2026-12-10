@@ -19,6 +19,7 @@ func TestAddJobRejectsInvalidSchedules(t *testing.T) {
 		"cron malformed":          {Kind: "cron", Expr: "not a cron"},
 		"cron bad timezone":       {Kind: "cron", Expr: "*/5 * * * *", TZ: "Mars/Olympus"},
 		"at without timestamp":    {Kind: "at"},
+		"at in the past":          {Kind: "at", AtMS: int64Ptr(time.Now().Add(-time.Minute).UnixMilli())},
 	}
 
 	for name, schedule := range cases {
@@ -40,11 +41,10 @@ func TestAddJobAcceptsValidSchedules(t *testing.T) {
 	every := int64(60_000)
 	at := time.Now().Add(time.Hour).UnixMilli()
 	cases := map[string]CronSchedule{
-		"every":         {Kind: "every", EveryMS: &every},
-		"cron":          {Kind: "cron", Expr: "*/5 * * * *"},
-		"cron with tz":  {Kind: "cron", Expr: "0 9 * * *", TZ: "Europe/Rome"},
-		"one time at":   {Kind: "at", AtMS: &at},
-		"past one time": {Kind: "at", AtMS: int64Ptr(1)},
+		"every":        {Kind: "every", EveryMS: &every},
+		"cron":         {Kind: "cron", Expr: "*/5 * * * *"},
+		"cron with tz": {Kind: "cron", Expr: "0 9 * * *", TZ: "Europe/Rome"},
+		"one time at":  {Kind: "at", AtMS: &at},
 	}
 
 	for name, schedule := range cases {
@@ -72,5 +72,99 @@ func TestAddJobInvalidCronErrorMentionsExpression(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "not a cron") {
 		t.Fatalf("error %q does not mention the rejected expression", err)
+	}
+}
+
+func TestUpdateJobRejectsInvalidSchedules(t *testing.T) {
+	cases := map[string]CronSchedule{
+		"cron malformed":    {Kind: "cron", Expr: "not a cron"},
+		"cron bad timezone": {Kind: "cron", Expr: "*/5 * * * *", TZ: "Mars/Olympus"},
+		"at in the past":    {Kind: "at", AtMS: int64Ptr(time.Now().Add(-time.Minute).UnixMilli())},
+	}
+
+	for name, schedule := range cases {
+		t.Run(name, func(t *testing.T) {
+			cs := NewCronService(filepath.Join(t.TempDir(), "jobs.json"), nil)
+			every := int64(60_000)
+			job, err := cs.AddJob("job", CronSchedule{Kind: "every", EveryMS: &every}, "msg", "", "")
+			if err != nil {
+				t.Fatalf("AddJob() error = %v", err)
+			}
+
+			job.Schedule = schedule
+			if err := cs.UpdateJob(job); err == nil {
+				t.Fatalf("UpdateJob() accepted invalid schedule %+v", schedule)
+			}
+
+			stored, ok := cs.GetJob(job.ID)
+			if !ok {
+				t.Fatal("job disappeared after rejected update")
+			}
+			if stored.Schedule.Kind != "every" || stored.Schedule.EveryMS == nil {
+				t.Fatalf("rejected update changed the stored schedule: %+v", stored.Schedule)
+			}
+			if stored.State.NextRunAtMS == nil {
+				t.Fatal("rejected update left the job without a next run")
+			}
+		})
+	}
+}
+
+func TestUpdateJobRejectsScheduleWithoutNextRun(t *testing.T) {
+	cs := NewCronService(filepath.Join(t.TempDir(), "jobs.json"), nil)
+	every := int64(60_000)
+	job, err := cs.AddJob("job", CronSchedule{Kind: "every", EveryMS: &every}, "msg", "", "")
+	if err != nil {
+		t.Fatalf("AddJob() error = %v", err)
+	}
+
+	// Structurally valid but the year already elapsed: gronx cannot produce a
+	// next run, so persisting it would create an enabled job with no next run.
+	job.Schedule = CronSchedule{Kind: "cron", Expr: "0 0 1 1 * 2020"}
+	if err := validateCronSchedule(job.Schedule); err != nil {
+		t.Fatalf("expected schedule to pass structural validation, got %v", err)
+	}
+	if next := cs.computeNextRun(&job.Schedule, time.Now().UnixMilli()); next != nil {
+		t.Fatalf("expected exhausted schedule to have no next run, got %d", *next)
+	}
+	if err := cs.UpdateJob(job); err == nil {
+		t.Fatal("UpdateJob() accepted a schedule without a next run")
+	}
+
+	stored, ok := cs.GetJob(job.ID)
+	if !ok {
+		t.Fatal("job disappeared after rejected update")
+	}
+	if stored.Schedule.Kind != "every" || stored.State.NextRunAtMS == nil {
+		t.Fatalf("rejected update changed the stored job: %+v", stored)
+	}
+}
+
+func TestEnableJobRejectsExpiredOneTimeJob(t *testing.T) {
+	cs := NewCronService(filepath.Join(t.TempDir(), "jobs.json"), nil)
+	at := time.Now().Add(time.Hour).UnixMilli()
+	job, err := cs.AddJob("once", CronSchedule{Kind: "at", AtMS: &at}, "msg", "", "")
+	if err != nil {
+		t.Fatalf("AddJob() error = %v", err)
+	}
+	if _, err := cs.EnableJob(job.ID, false); err != nil {
+		t.Fatalf("EnableJob(false) error = %v", err)
+	}
+
+	// Simulate a legacy store entry whose one-time instant already elapsed.
+	cs.mu.Lock()
+	past := time.Now().Add(-time.Hour).UnixMilli()
+	cs.store.Jobs[0].Schedule.AtMS = &past
+	cs.mu.Unlock()
+
+	if _, err := cs.EnableJob(job.ID, true); err == nil {
+		t.Fatal("EnableJob(true) enabled an expired one-time job")
+	}
+	stored, ok := cs.GetJob(job.ID)
+	if !ok {
+		t.Fatal("job disappeared after rejected enable")
+	}
+	if stored.Enabled || stored.State.NextRunAtMS != nil {
+		t.Fatalf("rejected enable left a zombie job: %+v", stored)
 	}
 }

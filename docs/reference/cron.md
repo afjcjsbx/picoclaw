@@ -114,6 +114,11 @@ Omit `command` to preserve it, set `command` to a non-empty string to replace
 it, or set `command` to `""` to clear it. Setting or replacing a command
 requires the same channel allowlist and confirmation gates as command
 creation; clearing it does not.
+Updates are validated before they are stored: an invalid cron expression, an
+unknown time zone, a one-time instant in the past, or a schedule that cannot
+produce a next run is rejected and leaves the existing job unchanged. Enabling
+a job with such a schedule fails the same way instead of leaving it enabled
+with no next run.
 
 ### Running a job on demand
 
