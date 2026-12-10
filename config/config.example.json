@@ -503,6 +503,14 @@
             "CONTEXT7_API_KEY": "ctx7sk-xx"
           }
         },
+        "floo": {
+          "enabled": false,
+          "type": "http",
+          "url": "https://api.getfloo.com/mcp",
+          "headers": {
+            "Authorization": "Bearer ${FLOO_KEY}"
+          }
+        },
         "filesystem": {
           "enabled": false,
           "command": "npx",
