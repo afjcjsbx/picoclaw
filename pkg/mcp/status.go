@@ -14,6 +14,7 @@ const (
 	ConnectionDisconnected ConnectionState = "disconnected"
 	ConnectionConnecting   ConnectionState = "connecting"
 	ConnectionConnected    ConnectionState = "connected"
+	ConnectionIdle         ConnectionState = "idle" // lazy stdio server, process not running
 	ConnectionError        ConnectionState = "error"
 )
 

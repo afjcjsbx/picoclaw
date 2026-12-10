@@ -1233,6 +1233,7 @@
           "connecting": "Připojování",
           "error": "Chyba",
           "disconnected": "Odpojeno",
+          "idle": "Nečinný",
           "disabled": "Vypnuto"
         },
         "transport_label": "Způsob připojení",

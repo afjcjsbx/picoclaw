@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -184,6 +185,9 @@ type mcpServerConnectionSignature struct {
 	URL        string                 `json:"url,omitempty"`
 	Headers    map[string]string      `json:"headers,omitempty"`
 	OAuth      *config.MCPOAuthConfig `json:"oauth,omitempty"`
+
+	Lazy               bool `json:"lazy,omitempty"`
+	IdleTimeoutSeconds int  `json:"idle_timeout_seconds,omitempty"`
 }
 
 // mcpConnectionSignature returns a stable digest of the MCP settings that
@@ -207,6 +211,9 @@ func mcpConnectionSignature(cfg *config.Config, mcpCfg config.MCPConfig, workspa
 			URL:        server.URL,
 			Headers:    server.Headers,
 			OAuth:      server.OAuth,
+
+			Lazy:               server.Lazy,
+			IdleTimeoutSeconds: server.IdleTimeoutSeconds,
 		}
 	}
 
@@ -239,7 +246,10 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 	}
 
 	al.mcp.initOnce.Do(func() {
-		mcpManager := mcp.NewManager(mcp.WithRuntimeEvents(al.runtimeEvents))
+		mcpManager := mcp.NewManager(
+			mcp.WithRuntimeEvents(al.runtimeEvents),
+			mcp.WithLazyServers(filepath.Join(config.GetHome(), "cache", "mcp")),
+		)
 
 		if err := mcpManager.LoadFromMCPConfig(ctx, mcpCfg, workspacePath); err != nil {
 			wrappedErr := fmt.Errorf("failed to load MCP servers: %w", err)

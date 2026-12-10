@@ -118,6 +118,12 @@ type ServerConnection struct {
 	Session     *mcp.ClientSession
 	Tools       []*mcp.Tool
 	reconnectMu sync.Mutex
+
+	// Lazy stdio servers only (see lazy.go). A nil Session marks a placeholder
+	// whose process is not running.
+	inflight atomic.Int32 // calls using this connection; park never swaps it while > 0
+	idle     *time.Timer  // stops the process after idleFor without a call
+	idleFor  time.Duration
 }
 
 // Manager manages multiple MCP server connections
@@ -133,6 +139,8 @@ type Manager struct {
 	// dial the same server at once. It is separate from mu because dialing can
 	// block for a long time and must not hold the registry lock.
 	reconnectMu sync.Mutex
+	// lazyDir is the tool-schema cache directory; empty keeps every server eager.
+	lazyDir string
 }
 
 var connectServerFunc = connectServer
@@ -252,6 +260,12 @@ func (m *Manager) LoadFromMCPConfig(
 				serverCfg.EnvFile = filepath.Join(workspace, serverCfg.EnvFile)
 			}
 
+			lazy := m.lazyEnabled(serverCfg)
+			if lazy && m.installFromCache(name, serverCfg) {
+				success.Add(1)
+				return
+			}
+
 			if err := m.ConnectServer(ctx, name, serverCfg); err != nil {
 				logger.ErrorCF("mcp", "Failed to connect to MCP server",
 					map[string]any{
@@ -260,6 +274,13 @@ func (m *Manager) LoadFromMCPConfig(
 					})
 				errs <- fmt.Errorf("failed to connect to server %s: %w", name, err)
 				return
+			}
+			if lazy {
+				// Cache miss: this dial only discovered the tools (and wrote the
+				// cache). Release the process until the first call.
+				if conn, ok := m.GetServer(name); ok {
+					m.park(name, conn)
+				}
 			}
 			success.Add(1)
 		}(name, serverCfg, workspacePath)
@@ -341,6 +362,7 @@ func (m *Manager) ConnectServer(
 	// Closing the replaced session can block on the network (a streamable
 	// session sends a DELETE on close), so it must never run under m.mu.
 	closeReplacedConnection(replaced)
+	m.saveToolCache(name, conn)
 
 	// Publish observations after releasing the manager lock: the event bus must
 	// never run while the connection registry is locked.
@@ -362,6 +384,10 @@ func (m *Manager) ConnectServer(
 func (m *Manager) replaceConnection(name string, conn *ServerConnection) *ServerConnection {
 	previous := m.servers[name]
 	m.servers[name] = conn
+	if conn.Session != nil && conn.Config.IdleTimeoutSeconds > 0 && m.lazyEnabled(conn.Config) {
+		conn.idleFor = time.Duration(conn.Config.IdleTimeoutSeconds) * idleTimeoutUnit
+		conn.idle = time.AfterFunc(conn.idleFor, func() { m.park(name, conn) })
+	}
 	return previous
 }
 
@@ -373,6 +399,7 @@ func closeReplacedConnection(conn *ServerConnection) {
 	if conn == nil {
 		return
 	}
+	conn.stopIdle()
 	if conn.cancel != nil {
 		conn.cancel()
 	}
@@ -532,6 +559,9 @@ func (m *Manager) CallTool(
 	conn, ok := m.servers[serverName]
 	if ok {
 		m.wg.Add(1) // Add to WaitGroup while holding the lock
+		// Pin under the same lock park uses to swap, so a call can never lose
+		// its connection to an idle stop between lookup and use.
+		conn.inflight.Add(1)
 	}
 	m.mu.RUnlock()
 
@@ -539,6 +569,24 @@ func (m *Manager) CallTool(
 		return nil, fmt.Errorf("server %s not found", serverName)
 	}
 	defer m.wg.Done()
+	// conn is reassigned on lazy start or reconnect; release the current one.
+	defer func() {
+		conn.inflight.Add(-1)
+		conn.touchIdle()
+	}()
+
+	// A nil Session is a lazy placeholder: start the server on first use. The
+	// bound covers a racing idle stop swapping a new placeholder in again.
+	for i := 0; conn.Session == nil; i++ {
+		if i == 2 {
+			return nil, fmt.Errorf("MCP server %s did not start", serverName)
+		}
+		next, err := m.reconnectServer(ctx, serverName, conn)
+		if err != nil {
+			return nil, fmt.Errorf("failed to start MCP server %s: %w", serverName, err)
+		}
+		conn = pinMove(conn, next)
+	}
 
 	params := &mcp.CallToolParams{
 		Name:      toolName,
@@ -569,7 +617,11 @@ func (m *Manager) CallTool(
 				)
 			}
 
-			result, err = reconnectedConn.Session.CallTool(ctx, params)
+			conn = pinMove(conn, reconnectedConn)
+			if conn.Session == nil { // idle-stopped again right after the redial
+				return nil, fmt.Errorf("failed to call tool: MCP server %s stopped during retry", serverName)
+			}
+			result, err = conn.Session.CallTool(ctx, params)
 			if err == nil {
 				return result, nil
 			}
@@ -727,6 +779,11 @@ func (m *Manager) reconnectServer(
 	staleConn.reconnectMu.Lock()
 	defer staleConn.reconnectMu.Unlock()
 
+	// Keep an idle stop from swapping staleConn out while the dial runs;
+	// otherwise the status would stay "connecting" for a connection nobody owns.
+	staleConn.inflight.Add(1)
+	defer staleConn.inflight.Add(-1)
+
 	if m.closed.Load() {
 		return nil, fmt.Errorf("manager is closed")
 	}
@@ -778,6 +835,7 @@ func (m *Manager) reconnectServer(
 		)
 		go m.watchServerConnection(serverName, freshConn)
 		closeReplacedConnection(replaced)
+		m.saveToolCache(serverName, freshConn)
 		return freshConn, nil
 	}
 
@@ -861,6 +919,7 @@ func (m *Manager) close(parent context.Context, timeout time.Duration) error {
 		if conn == nil {
 			continue
 		}
+		conn.stopIdle()
 		if conn.cancel != nil {
 			conn.cancel()
 		}

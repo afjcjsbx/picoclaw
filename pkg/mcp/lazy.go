@@ -1,0 +1,161 @@
+package mcp
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/fileutil"
+	"github.com/sipeed/picoclaw/pkg/logger"
+)
+
+// Lazy stdio servers keep no process until their first tool call. The tool
+// list the model needs up front comes from a small JSON file per server; a
+// server without a cache is started once to discover its tools and then
+// released. A lazy server is a ServerConnection with a nil Session in
+// Manager.servers, so registration, status and dashboards see it as usual and
+// CallTool starts it through reconnectServer.
+
+// idleTimeoutUnit scales idle_timeout_seconds; tests shrink it.
+var idleTimeoutUnit = time.Second
+
+// WithLazyServers lets servers with lazy:true defer their process start. Only
+// the agent's manager passes it, so CLI probes and plugins stay eager.
+func WithLazyServers(cacheDir string) ManagerOption {
+	return func(m *Manager) { m.lazyDir = cacheDir }
+}
+
+func (m *Manager) lazyEnabled(cfg config.MCPServerConfig) bool {
+	return m.lazyDir != "" && cfg.Lazy && config.EffectiveMCPTransportType(cfg) == "stdio"
+}
+
+// toolCachePath keys the cache by everything that changes which process runs.
+func (m *Manager) toolCachePath(name string, cfg config.MCPServerConfig) string {
+	raw, _ := json.Marshal(struct {
+		Name       string            `json:"name"`
+		Command    string            `json:"command"`
+		Args       []string          `json:"args"`
+		Env        map[string]string `json:"env"`
+		EnvFile    string            `json:"env_file"`
+		InheritEnv bool              `json:"inherit_env"`
+	}{name, cfg.Command, cfg.Args, cfg.Env, cfg.EnvFile, cfg.InheritEnv})
+	sum := sha256.Sum256(raw)
+	return filepath.Join(m.lazyDir, hex.EncodeToString(sum[:])+".json")
+}
+
+// loadToolCache returns nil on a missing, corrupt or empty cache.
+func (m *Manager) loadToolCache(name string, cfg config.MCPServerConfig) []*mcp.Tool {
+	data, err := os.ReadFile(m.toolCachePath(name, cfg))
+	if err != nil {
+		return nil
+	}
+	var tools []*mcp.Tool
+	if json.Unmarshal(data, &tools) != nil {
+		return nil
+	}
+	for _, tool := range tools {
+		if tool == nil {
+			return nil
+		}
+	}
+	return tools
+}
+
+// saveToolCache refreshes the cache after a real dial. It only writes when the
+// bytes change, so steady state costs no flash writes.
+func (m *Manager) saveToolCache(name string, conn *ServerConnection) {
+	if !m.lazyEnabled(conn.Config) || len(conn.Tools) == 0 {
+		return
+	}
+	data, err := json.Marshal(conn.Tools)
+	if err != nil {
+		return
+	}
+	path := m.toolCachePath(name, conn.Config)
+	previous, readErr := os.ReadFile(path)
+	if readErr == nil && bytes.Equal(previous, data) {
+		return
+	}
+	if err := fileutil.WriteFileAtomicNoSync(path, data, 0o600); err != nil {
+		logger.WarnCF("mcp", "Failed to write MCP tool cache",
+			map[string]any{"server": name, "error": err.Error()})
+		return
+	}
+	if readErr == nil {
+		logger.InfoCF("mcp", "MCP server tool list changed; restart to refresh the registered tools",
+			map[string]any{"server": name})
+	}
+}
+
+// installFromCache registers a lazy server without starting it. It reports
+// false on a cache miss so the caller discovers the tools with a real dial.
+func (m *Manager) installFromCache(name string, cfg config.MCPServerConfig) bool {
+	tools := m.loadToolCache(name, cfg)
+	if len(tools) == 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed.Load() {
+		return false
+	}
+	m.setIdleLocked(name, cfg, tools)
+	logger.InfoCF("mcp", "MCP server registered lazily from tool cache",
+		map[string]any{"server": name, "tool_count": len(tools)})
+	return true
+}
+
+// setIdleLocked installs a placeholder with no process. Callers hold m.mu and
+// pass the returned connection to closeReplacedConnection after unlocking.
+func (m *Manager) setIdleLocked(name string, cfg config.MCPServerConfig, tools []*mcp.Tool) *ServerConnection {
+	replaced := m.replaceConnection(name, &ServerConnection{Config: cfg, Tools: tools})
+	m.setServerStatusLocked(name, cfg, ConnectionIdle, nil, tools)
+	return replaced
+}
+
+// park stops conn's process and leaves a placeholder behind. It does nothing
+// while a call uses conn or once conn is no longer the registered one.
+func (m *Manager) park(name string, conn *ServerConnection) {
+	if conn.Session == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.closed.Load() || m.servers[name] != conn || conn.inflight.Load() > 0 {
+		m.mu.Unlock()
+		return
+	}
+	replaced := m.setIdleLocked(name, conn.Config, conn.Tools)
+	m.mu.Unlock()
+	closeReplacedConnection(replaced)
+	logger.InfoCF("mcp", "Stopped idle MCP server; it restarts on the next call",
+		map[string]any{"server": name})
+}
+
+// touchIdle restarts the idle countdown after a call.
+func (c *ServerConnection) touchIdle() {
+	if c.idle != nil {
+		c.idle.Reset(c.idleFor)
+	}
+}
+
+func (c *ServerConnection) stopIdle() {
+	if c.idle != nil {
+		c.idle.Stop()
+	}
+}
+
+// pinMove hands a call's in-flight pin from one connection to another.
+func pinMove(from, to *ServerConnection) *ServerConnection {
+	if to != from {
+		to.inflight.Add(1)
+		from.inflight.Add(-1)
+	}
+	return to
+}

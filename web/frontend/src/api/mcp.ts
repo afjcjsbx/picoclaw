@@ -1,7 +1,7 @@
 import { launcherFetch } from "@/api/http"
 
 export type MCPConnectionStatus =
-  "connected" | "error" | "disconnected" | "connecting" | "disabled"
+  "connected" | "error" | "disconnected" | "connecting" | "idle" | "disabled"
 
 export interface MCPToolParameter {
   name: string

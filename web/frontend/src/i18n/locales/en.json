@@ -1233,6 +1233,7 @@
           "connecting": "Connecting",
           "error": "Error",
           "disconnected": "Disconnected",
+          "idle": "Idle",
           "disabled": "Disabled"
         },
         "transport_label": "Transport",

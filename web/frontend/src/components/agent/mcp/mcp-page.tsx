@@ -203,7 +203,8 @@ export function MCPPage() {
 
   const reconnectAll = async () => {
     const names = (query.data?.servers ?? [])
-      .filter((server) => server.configured_enabled)
+      // An idle lazy server would be started just to be "reconnected".
+      .filter((server) => server.configured_enabled && server.status !== "idle")
       .map((server) => server.name)
     if (names.length === 0) return
 
@@ -335,6 +336,7 @@ export function MCPPage() {
                         "all",
                         "connected",
                         "connecting",
+                        "idle",
                         "error",
                         "disconnected",
                         "disabled",
