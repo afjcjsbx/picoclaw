@@ -163,11 +163,9 @@ func (c *ServerConnection) stopIdle() {
 	}
 }
 
-// pinMove hands a call's in-flight pin from one connection to another.
-func pinMove(from, to *ServerConnection) *ServerConnection {
-	if to != from {
-		to.inflight.Add(1)
-		from.inflight.Add(-1)
-	}
-	return to
+// release drops a pin taken for a call or reconnect and restarts the idle
+// countdown.
+func (c *ServerConnection) release() {
+	c.inflight.Add(-1)
+	c.touchIdle()
 }

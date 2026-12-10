@@ -407,6 +407,76 @@ func TestCallToolRetriesWhenPlaceholderIsReplacedDuringStart(t *testing.T) {
 	}
 }
 
+// Concurrent calls against a server whose idle timer fires constantly must all
+// succeed: none may lose its connection to an idle stop mid-handoff.
+func TestLazyConcurrentCallsSurviveAggressiveIdleStop(t *testing.T) {
+	originalUnit := idleTimeoutUnit
+	idleTimeoutUnit = 100 * time.Microsecond
+	t.Cleanup(func() { idleTimeoutUnit = originalUnit })
+
+	d := &lazyDialer{}
+	d.install(t)
+	m := NewManager(WithLazyServers(t.TempDir()))
+	t.Cleanup(func() { _ = m.Close() })
+	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(lazyTestConfig(1)), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				if _, err := m.CallTool(context.Background(), "lazy", "echo", nil); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("CallTool() = %v", err)
+	}
+}
+
+// An idle stop that fires right after reconnectServer returns must not close the
+// connection the caller is about to use.
+func TestReconnectServerReturnsPinnedConnection(t *testing.T) {
+	d := &lazyDialer{}
+	d.install(t)
+	m := NewManager(WithLazyServers(t.TempDir()))
+	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(lazyTestConfig(0)), ""); err != nil {
+		t.Fatal(err)
+	}
+	placeholder, _ := m.GetServer("lazy")
+	placeholder.inflight.Add(1)
+
+	started, err := m.reconnectServer(context.Background(), "lazy", placeholder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.park("lazy", started) // the idle timer firing in the handoff window
+	if current, _ := m.GetServer("lazy"); current != started || started.Session == nil {
+		t.Fatal("idle stop closed a connection reconnectServer had just handed out")
+	}
+
+	// A caller that lost the race to another start gets that connection pinned too.
+	other, err := m.reconnectServer(context.Background(), "lazy", placeholder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other != started || started.inflight.Load() != 2 {
+		t.Fatalf("other = %p (want %p), inflight = %d (want 2)", other, started, started.inflight.Load())
+	}
+	other.release()
+	started.release()
+	placeholder.release()
+}
+
 func TestReconnectServerStartsIdleServer(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)

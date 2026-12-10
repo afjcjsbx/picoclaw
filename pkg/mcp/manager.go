@@ -569,14 +569,12 @@ func (m *Manager) CallTool(
 		return nil, fmt.Errorf("server %s not found", serverName)
 	}
 	defer m.wg.Done()
-	// conn is reassigned on lazy start or reconnect; release the current one.
-	defer func() {
-		conn.inflight.Add(-1)
-		conn.touchIdle()
-	}()
+	// conn is reassigned on lazy start or reconnect; the call always holds
+	// exactly one pin, on the current conn.
+	defer func() { conn.release() }()
 
 	// A nil Session is a lazy placeholder: start the server on first use. The
-	// bound covers a racing idle stop swapping a new placeholder in again.
+	// bound covers another caller's start being idle-stopped before we see it.
 	for i := 0; conn.Session == nil; i++ {
 		if i == 2 {
 			return nil, fmt.Errorf("MCP server %s did not start", serverName)
@@ -585,7 +583,8 @@ func (m *Manager) CallTool(
 		if err != nil {
 			return nil, fmt.Errorf("failed to start MCP server %s: %w", serverName, err)
 		}
-		conn = pinMove(conn, next)
+		conn.release()
+		conn = next
 	}
 
 	params := &mcp.CallToolParams{
@@ -610,6 +609,7 @@ func (m *Manager) CallTool(
 				return nil, fmt.Errorf("failed to recover lost MCP session: %w", reconnectErr)
 			}
 			if !replaySafe {
+				reconnectedConn.release()
 				return nil, fmt.Errorf(
 					"%w: server %s reconnected; check whether the previous call took effect before retrying",
 					errCallOutcomeUncertain,
@@ -617,8 +617,9 @@ func (m *Manager) CallTool(
 				)
 			}
 
-			conn = pinMove(conn, reconnectedConn)
-			if conn.Session == nil { // idle-stopped again right after the redial
+			conn.release()
+			conn = reconnectedConn
+			if conn.Session == nil { // another caller's start was idle-stopped meanwhile
 				return nil, fmt.Errorf("failed to call tool: MCP server %s stopped during retry", serverName)
 			}
 			result, err = conn.Session.CallTool(ctx, params)
@@ -767,6 +768,12 @@ func mcpToolIsReadOnly(conn *ServerConnection, toolName string) bool {
 	return false
 }
 
+// reconnectServer redials serverName and returns the connection that replaced
+// staleConn. The caller must hold a pin on staleConn, which keeps an idle stop
+// from swapping it out mid-dial (the status would stay "connecting" for a
+// connection nobody owns). The returned connection is pinned for the caller too,
+// under m.mu, so an idle stop cannot close it before the caller uses it; the
+// caller drops that pin with release.
 func (m *Manager) reconnectServer(
 	ctx context.Context,
 	serverName string,
@@ -779,17 +786,15 @@ func (m *Manager) reconnectServer(
 	staleConn.reconnectMu.Lock()
 	defer staleConn.reconnectMu.Unlock()
 
-	// Keep an idle stop from swapping staleConn out while the dial runs;
-	// otherwise the status would stay "connecting" for a connection nobody owns.
-	staleConn.inflight.Add(1)
-	defer staleConn.inflight.Add(-1)
-
 	if m.closed.Load() {
 		return nil, fmt.Errorf("manager is closed")
 	}
 
 	m.mu.RLock()
 	currentConn, ok := m.servers[serverName]
+	if ok && currentConn != staleConn {
+		currentConn.inflight.Add(1)
+	}
 	m.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("server %s not found", serverName)
@@ -822,6 +827,7 @@ func (m *Manager) reconnectServer(
 	}
 
 	if currentConn == staleConn {
+		freshConn.inflight.Add(1) // before replaceConnection arms the idle timer
 		replaced := m.replaceConnection(serverName, freshConn)
 		m.setServerStatusLocked(serverName, freshConn.Config, ConnectionConnected, nil, freshConn.Tools)
 		m.watchWG.Add(1)
@@ -839,6 +845,7 @@ func (m *Manager) reconnectServer(
 		return freshConn, nil
 	}
 
+	currentConn.inflight.Add(1)
 	m.mu.Unlock()
 	_ = freshConn.Session.Close()
 	return currentConn, nil
