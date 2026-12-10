@@ -805,6 +805,28 @@ func (p *Pipeline) CallLLM(
 	}
 	logger.DebugCF("agent", "LLM response", llmResponseFields)
 
+	// A tool call written as text is not executed: ask the model once to
+	// invoke it natively instead of ending the turn on half-done work. Skipped
+	// once the stream already showed the text to the user (a retry would
+	// duplicate it). The correction is turn-local like a loop warning.
+	if len(exec.response.ToolCalls) == 0 && !exec.gracefulTerminal &&
+		exec.textToolCallRetries < maxTextToolCallRetries && !streamPublishedVisible(exec) &&
+		looksLikeTextToolCall(exec.response.Content, exec.providerToolDefs) {
+		exec.textToolCallRetries++
+		cancelConfiguredStreamingLLM(turnCtx, exec)
+		logger.WarnCF("agent", "Tool call written as text; asking the model to retry natively",
+			map[string]any{
+				"agent_id":  ts.agent.ID,
+				"iteration": iteration,
+				"model":     exec.llmModelName,
+			})
+		corrected := providers.Message{Role: "assistant", Content: exec.response.Content}
+		correction := providers.Message{Role: "system", Content: textToolCallCorrection}
+		exec.messages = append(exec.messages, corrected, correction)
+		exec.loopWarnings = append(exec.loopWarnings, corrected, correction)
+		return ControlContinue, nil
+	}
+
 	// No-tool-call path: steering check and direct response
 	if len(exec.response.ToolCalls) == 0 || exec.gracefulTerminal {
 		responseContent := exec.response.Content

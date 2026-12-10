@@ -162,6 +162,8 @@ type turnExecution struct {
 	// imageRouteDisabled is set once the image model failed and the turn fell
 	// back to the base model, so later iterations do not route to it again.
 	imageRouteDisabled bool
+	// textToolCallRetries counts correction retries after a tool call written as text.
+	textToolCallRetries int
 
 	// LLM call per-iteration state
 	response            *providers.LLMResponse
