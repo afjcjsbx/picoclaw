@@ -64,7 +64,7 @@ The file is copied into the shared media store and delivered by the channel. If 
 
 ## `send_tts`
 
-Synthesizes speech from text and sends it as an audio file to the user.
+Synthesizes speech from text and sends it as an audio reply. On channels that support native voice notes (for example Telegram), TTS audio is delivered as a voice message when the provider returns OGG/OPUS, MP3, or M4A; other formats are sent as regular audio files.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
