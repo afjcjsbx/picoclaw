@@ -25,13 +25,16 @@ func cronListCmd(storePath string) {
 			schedule = fmt.Sprintf("every %ds", *job.Schedule.EveryMS/1000)
 		} else if job.Schedule.Kind == "cron" {
 			schedule = job.Schedule.Expr
+			if job.Schedule.TZ != "" {
+				schedule += " (" + job.Schedule.TZ + ")"
+			}
 		} else {
 			schedule = "one-time"
 		}
 
 		nextRun := "scheduled"
 		if job.State.NextRunAtMS != nil {
-			nextTime := time.UnixMilli(*job.State.NextRunAtMS)
+			nextTime := time.UnixMilli(*job.State.NextRunAtMS).In(job.Schedule.Location())
 			nextRun = nextTime.Format("2006-01-02 15:04")
 		}
 

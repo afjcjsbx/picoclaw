@@ -168,3 +168,45 @@ func TestEnableJobRejectsExpiredOneTimeJob(t *testing.T) {
 		t.Fatalf("rejected enable left a zombie job: %+v", stored)
 	}
 }
+
+func TestCronScheduleLocation(t *testing.T) {
+	rome, err := time.LoadLocation("Europe/Rome")
+	if err != nil {
+		t.Fatalf("LoadLocation(Europe/Rome) error = %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		schedule CronSchedule
+		want     *time.Location
+	}{
+		{
+			name:     "cron with zone",
+			schedule: CronSchedule{Kind: "cron", Expr: "0 9 * * *", TZ: "Europe/Rome"},
+			want:     rome,
+		},
+		{
+			name:     "cron without zone",
+			schedule: CronSchedule{Kind: "cron", Expr: "0 9 * * *"},
+			want:     time.Local,
+		},
+		{
+			name:     "cron with invalid zone falls back to local",
+			schedule: CronSchedule{Kind: "cron", Expr: "0 9 * * *", TZ: "Mars/Olympus"},
+			want:     time.Local,
+		},
+		{
+			name:     "every ignores zone",
+			schedule: CronSchedule{Kind: "every", EveryMS: int64Ptr(60_000), TZ: "Europe/Rome"},
+			want:     time.Local,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.schedule.Location(); got.String() != tt.want.String() {
+				t.Fatalf("Location() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

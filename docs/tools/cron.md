@@ -26,11 +26,12 @@ Command jobs must also pass the exec guards: they are rejected when `tools.exec.
 | `name` | string | — | Optional job display name (used by `add` and `update`) |
 | `at_seconds` | int | one-time | Fire once, this many seconds from now (`600` = 10 minutes); the job is removed after it runs |
 | `every_seconds` | int | recurring | Recurring interval in seconds (`7200` = every 2 hours) |
-| `cron_expr` | string | recurring | Cron expression for complex schedules (`0 9 * * *`, evaluated in the process time zone) |
+| `cron_expr` | string | recurring | Cron expression for complex schedules (`0 9 * * *`) |
+| `timezone` | string | — | IANA time zone for `cron_expr` (`Europe/Rome`, `America/New_York`); omitted means the process time zone. On `update`, pass `""` to clear a per-job zone |
 | `command` | string | — | Shell command to execute instead of just showing the message (for example `df -h`) |
 | `command_confirm` | bool | — | Explicit confirmation for scheduling or modifying a command job; required when `tools.cron.allow_command` is `false` |
 
-Schedule fields are mutually exclusive and at least one is required for `add`; if several are supplied, priority is `at_seconds` > `every_seconds` > `cron_expr`. Use `get` before editing and `update` to change a job without losing its payload. `run` triggers a job on demand without waiting: execution is asynchronous (same path as the scheduler), the service guarantees it cannot overlap a concurrent scheduled run, and output is delivered to the job's own channel/chat. On remote channels the tool can only list, get, update, run, remove, enable, and disable jobs bound to the current channel/chat. The Pico WebUI channel is single-owner — one shared token and the fixed `pico-user` sender — so its jobs are scoped to the whole channel: a job created in one WebUI conversation remains visible and manageable from every other conversation. Command jobs still require the channel to be allowed by `tools.cron.command_allowed_remotes`.
+Schedule fields are mutually exclusive and at least one is required for `add`; if several are supplied, priority is `at_seconds` > `every_seconds` > `cron_expr`. `timezone` is accepted only with a `cron_expr` schedule: combining it with `at_seconds` or `every_seconds` is rejected instead of silently ignored. Use `get` before editing and `update` to change a job without losing its payload. `run` triggers a job on demand without waiting: execution is asynchronous (same path as the scheduler), the service guarantees it cannot overlap a concurrent scheduled run, and output is delivered to the job's own channel/chat. On remote channels the tool can only list, get, update, run, remove, enable, and disable jobs bound to the current channel/chat. The Pico WebUI channel is single-owner — one shared token and the fixed `pico-user` sender — so its jobs are scoped to the whole channel: a job created in one WebUI conversation remains visible and manageable from every other conversation. Command jobs still require the channel to be allowed by `tools.cron.command_allowed_remotes`.
 
 ## Examples
 
@@ -52,15 +53,31 @@ Reschedule a job while keeping its payload:
 {"action": "update", "job_id": "79095b2f5685a0f2", "cron_expr": "30 10 * * *"}
 ```
 
-## Output
+Daily job evaluated in New York time regardless of the process time zone:
 
-`list` shows each job with its schedule and, when known, the last and next run as ISO 8601 timestamps (RFC 3339) carrying the process time zone's UTC offset:
-
-```text
-- Daily report (id: 79095b2f5685a0f2, 0 9 * * *, last run: 2026-10-18T09:00:00+02:00 (ok), next run: 2026-10-19T09:00:00+02:00)
+```json
+{"action": "add", "message": "Send the daily report", "cron_expr": "0 9 * * *", "timezone": "America/New_York"}
 ```
 
-One-time jobs show `one-time at <time>`. `get` and `update` return the raw job JSON — including `state.nextRunAtMs` and `state.lastRunAtMs` as epoch milliseconds — plus a derived `localTimes` object with `lastRun` and `nextRun` in the same ISO 8601 format:
+Change only the time zone of an existing cron job, or clear it to fall back to the process zone:
+
+```json
+{"action": "update", "job_id": "79095b2f5685a0f2", "timezone": "Europe/Rome"}
+```
+
+```json
+{"action": "update", "job_id": "79095b2f5685a0f2", "timezone": ""}
+```
+
+## Output
+
+`list` shows each job with its schedule and, when known, the last and next run as ISO 8601 timestamps (RFC 3339) carrying the schedule's UTC offset. For cron jobs the offset is the job's own time zone when `timezone` is set, otherwise the process time zone. The schedule line includes the zone name when the job has one:
+
+```text
+- Daily report (id: 79095b2f5685a0f2, 0 9 * * * (America/New_York), last run: 2026-10-18T09:00:00-04:00 (ok), next run: 2026-10-19T09:00:00-04:00)
+```
+
+One-time jobs show `one-time at <time>`. `get` and `update` return the raw job JSON — including `state.nextRunAtMs` and `state.lastRunAtMs` as epoch milliseconds — plus a derived `localTimes` object with `lastRun` and `nextRun` in the same ISO 8601 format, rendered in the job's time zone when one is set:
 
 ```json
 {"id": "79095b2f5685a0f2", "localTimes": {"lastRun": "2026-10-18T09:00:00+02:00", "nextRun": "2026-10-19T09:00:00+02:00"}}

@@ -15,21 +15,36 @@ PicoClaw currently uses three schedule forms in the cron tool:
 - `every_seconds`: recurring interval, in seconds.
 - `cron_expr`: recurring cron expression such as `0 9 * * *`.
 
-`cron_expr` is evaluated in the time zone of the PicoClaw process, which is set
-by the `TZ` environment variable (for example `TZ=Europe/Rome`). When `TZ` is
-unset, the system time zone is used, which is usually UTC in containers and on
-servers, so `0 9 * * *` would fire at 09:00 UTC. Set `TZ` before starting the
-gateway; changing it requires a restart. There is no per-job time zone in the
-agent tool or the CLI.
+By default, `cron_expr` is evaluated in the time zone of the PicoClaw process,
+which is set by the `TZ` environment variable (for example `TZ=Europe/Rome`).
+When `TZ` is unset, the system time zone is used, which is usually UTC in
+containers and on servers, so `0 9 * * *` would fire at 09:00 UTC. Set `TZ`
+before starting the gateway; changing it requires a restart.
 
-A per-job time zone can be set by editing `<workspace>/cron/jobs.json` directly.
-Add a `tz` field to the job's `schedule` object using an IANA location name
-(validated with `time.LoadLocation`):
+A cron job can carry its own time zone instead. Pass `timezone` to the agent
+tool or `--tz` to `picoclaw cron add`:
+
+```json
+{"action": "add", "message": "Morning summary", "cron_expr": "0 9 * * *", "timezone": "America/New_York"}
+```
+
+```bash
+picoclaw cron add --name "Morning summary" --message "Daily report" --cron "0 9 * * *" --tz America/New_York
+```
+
+The zone is an IANA location name validated with `time.LoadLocation`. `add`,
+`update`, and the CLI reject an unknown name; combine the zone only with
+`--cron`/`cron_expr`, because `every` and `at` schedules are absolute intervals
+and have no zone of their own. On `update`, pass `"timezone": ""` to clear a
+per-job zone and fall back to the process time zone.
+
+The same value can be set by editing `<workspace>/cron/jobs.json` directly. Add
+a `tz` field to the job's `schedule` object:
 
 ```json
 {
   "schedule": {
-    "kind": "cron_expr",
+    "kind": "cron",
     "expr": "0 9 * * *",
     "tz": "America/New_York"
   }
@@ -37,8 +52,9 @@ Add a `tz` field to the job's `schedule` object using an IANA location name
 ```
 
 When `tz` is set on a job, that job's expression is evaluated in the specified
-zone regardless of the process `TZ` setting. An invalid location name is logged
-and the job is skipped on its next tick.
+zone regardless of the process `TZ` setting, and the times rendered by the
+agent tool and `picoclaw cron list` use that zone. An invalid location name that
+is already stored in the file is logged and the job is skipped on its next tick.
 
 The agent sees the current date and the active zone in the `Current Date` line
 of its prompt, for example `Thursday, October 15, 2026 (Europe/Rome, CEST,
@@ -52,6 +68,7 @@ The CLI command `picoclaw cron add` currently supports recurring jobs only:
 
 - `--every <seconds>`
 - `--cron '<expr>'`
+- `--tz <IANA zone>`: evaluate `--cron` in this zone (`--cron` only)
 
 There is no CLI flag for a one-time `at` job today.
 
@@ -59,6 +76,7 @@ Examples:
 
 ```bash
 picoclaw cron add --name "Daily summary" --message "Summarize today's logs" --cron "0 18 * * *"
+picoclaw cron add --name "New York open" --message "Market opens" --cron "0 9 * * *" --tz America/New_York
 picoclaw cron add --name "Ping" --message "heartbeat" --every 300
 ```
 
@@ -73,9 +91,10 @@ The agent-facing `cron` tool supports these actions:
 - `run`: execute one accessible job right now by `job_id`, without waiting for its schedule.
 - `remove`, `enable`, `disable`: existing management actions.
 
-`list` renders run times as ISO 8601 (RFC 3339) timestamps with the process
-time zone's UTC offset (the same zone used to evaluate cron expressions), for
-example `2026-10-19T09:00:00+02:00`; `get` and `update` return the raw job JSON —
+`list` renders run times as ISO 8601 (RFC 3339) timestamps with the UTC offset
+of the zone used to evaluate the job (its own `timezone` when set, otherwise the
+process time zone), for example `2026-10-19T09:00:00+02:00`; `get` and `update`
+return the raw job JSON —
 epoch fields `state.nextRunAtMs` and `state.lastRunAtMs` included — together
 with a derived `localTimes` object (`lastRun`, `nextRun`) in that same format.
 Rendered times are informational; scheduling and storage always use the raw
@@ -108,12 +127,14 @@ Example tool calls:
 {"action":"update","job_id":"79095b2f5685a0f2","cron_expr":"30 10 * * *"}
 ```
 
-`update` accepts `name`, `message`, `command`, and exactly one schedule field
-(`at_seconds`, `every_seconds`, or `cron_expr`).
+`update` accepts `name`, `message`, `command`, `timezone`, and at most one
+schedule field (`at_seconds`, `every_seconds`, or `cron_expr`).
 Omit `command` to preserve it, set `command` to a non-empty string to replace
 it, or set `command` to `""` to clear it. Setting or replacing a command
 requires the same channel allowlist and confirmation gates as command
-creation; clearing it does not.
+creation; clearing it does not. `timezone` follows the same pattern for cron
+jobs: omit it to preserve the current zone, pass an IANA name to change it, or
+pass `""` to clear it. A time zone on a non-cron schedule is rejected.
 Updates are validated before they are stored: an invalid cron expression, an
 unknown time zone, a one-time instant in the past, or a schedule that cannot
 produce a next run is rejected and leaves the existing job unchanged. Enabling

@@ -636,6 +636,243 @@ func TestCronTool_UpdateValidationErrors(t *testing.T) {
 	}
 }
 
+func TestCronTool_AddJobWithTimezone(t *testing.T) {
+	tool := newTestCronTool(t)
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
+
+	result := tool.Execute(ctx, map[string]any{
+		"action":    "add",
+		"message":   "morning report",
+		"cron_expr": "0 9 * * *",
+		"timezone":  "America/New_York",
+	})
+	if result.IsError {
+		t.Fatalf("add failed: %s", result.ForLLM)
+	}
+
+	jobs := tool.cronService.ListJobs(true)
+	if len(jobs) != 1 {
+		t.Fatalf("expected one job, got %d", len(jobs))
+	}
+	job := jobs[0]
+	if job.Schedule.Kind != "cron" || job.Schedule.TZ != "America/New_York" {
+		t.Fatalf("timezone was not stored: %+v", job.Schedule)
+	}
+	if job.State.NextRunAtMS == nil {
+		t.Fatal("job has no next run")
+	}
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation() error = %v", err)
+	}
+	next := time.UnixMilli(*job.State.NextRunAtMS).In(loc)
+	if next.Hour() != 9 || next.Minute() != 0 {
+		t.Fatalf("next run = %s, want 09:00 in America/New_York", next.Format(time.RFC3339))
+	}
+}
+
+func TestCronTool_AddJobTimezoneValidation(t *testing.T) {
+	tool := newTestCronTool(t)
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
+
+	tests := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{
+			name: "timezone without cron expression",
+			args: map[string]any{
+				"action":        "add",
+				"message":       "interval job",
+				"every_seconds": float64(60),
+				"timezone":      "Europe/Rome",
+			},
+			want: "timezone is only supported with cron_expr",
+		},
+		{
+			name: "invalid timezone",
+			args: map[string]any{
+				"action":    "add",
+				"message":   "daily job",
+				"cron_expr": "0 9 * * *",
+				"timezone":  "Mars/Olympus",
+			},
+			want: "not a valid IANA location",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := tool.Execute(ctx, tt.args)
+			if !result.IsError {
+				t.Fatalf("expected error, got: %s", result.ForLLM)
+			}
+			if !strings.Contains(result.ForLLM, tt.want) {
+				t.Fatalf("error = %q, want substring %q", result.ForLLM, tt.want)
+			}
+			if jobs := tool.cronService.ListJobs(true); len(jobs) != 0 {
+				t.Fatalf("invalid job was stored: %+v", jobs)
+			}
+		})
+	}
+}
+
+func TestCronTool_UpdateTimezone(t *testing.T) {
+	tool := newTestCronTool(t)
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
+	job, err := tool.cronService.AddJob(
+		"daily",
+		cron.CronSchedule{Kind: "cron", Expr: "0 9 * * *"},
+		"daily message",
+		"cli",
+		"direct",
+	)
+	if err != nil {
+		t.Fatalf("AddJob() error = %v", err)
+	}
+
+	result := tool.Execute(ctx, map[string]any{
+		"action":   "update",
+		"job_id":   job.ID,
+		"timezone": "Asia/Tokyo",
+	})
+	if result.IsError {
+		t.Fatalf("update failed: %s", result.ForLLM)
+	}
+	updated, ok := tool.cronService.GetJob(job.ID)
+	if !ok {
+		t.Fatal("updated job not found")
+	}
+	if updated.Schedule.TZ != "Asia/Tokyo" {
+		t.Fatalf("timezone not updated: %+v", updated.Schedule)
+	}
+	tokyo, err := time.LoadLocation("Asia/Tokyo")
+	if err != nil {
+		t.Fatalf("LoadLocation() error = %v", err)
+	}
+	if updated.State.NextRunAtMS == nil {
+		t.Fatal("timezone update removed the next run")
+	}
+	if next := time.UnixMilli(*updated.State.NextRunAtMS).In(tokyo); next.Hour() != 9 {
+		t.Fatalf("next run = %s, want 09:00 in Asia/Tokyo", next.Format(time.RFC3339))
+	}
+
+	// Changing only the expression must keep the job's zone.
+	result = tool.Execute(ctx, map[string]any{
+		"action":    "update",
+		"job_id":    job.ID,
+		"cron_expr": "30 10 * * *",
+	})
+	if result.IsError {
+		t.Fatalf("expression update failed: %s", result.ForLLM)
+	}
+	updated, _ = tool.cronService.GetJob(job.ID)
+	if updated.Schedule.Expr != "30 10 * * *" {
+		t.Fatalf("expression not updated: %+v", updated.Schedule)
+	}
+	if updated.Schedule.TZ != "Asia/Tokyo" {
+		t.Fatalf("expression update dropped the timezone: %+v", updated.Schedule)
+	}
+
+	// An explicit empty value clears the per-job zone.
+	result = tool.Execute(ctx, map[string]any{
+		"action":   "update",
+		"job_id":   job.ID,
+		"timezone": "",
+	})
+	if result.IsError {
+		t.Fatalf("clearing timezone failed: %s", result.ForLLM)
+	}
+	updated, _ = tool.cronService.GetJob(job.ID)
+	if updated.Schedule.TZ != "" {
+		t.Fatalf("timezone was not cleared: %+v", updated.Schedule)
+	}
+}
+
+func TestCronTool_UpdateTimezoneRejectsNonCronSchedule(t *testing.T) {
+	tool := newTestCronTool(t)
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
+	everyMS := int64(60_000)
+	job, err := tool.cronService.AddJob(
+		"interval",
+		cron.CronSchedule{Kind: "every", EveryMS: &everyMS},
+		"interval message",
+		"cli",
+		"direct",
+	)
+	if err != nil {
+		t.Fatalf("AddJob() error = %v", err)
+	}
+
+	tests := map[string]map[string]any{
+		"timezone alone": {
+			"action":   "update",
+			"job_id":   job.ID,
+			"timezone": "Europe/Rome",
+		},
+		"timezone with every_seconds": {
+			"action":        "update",
+			"job_id":        job.ID,
+			"every_seconds": float64(120),
+			"timezone":      "Europe/Rome",
+		},
+	}
+
+	for name, args := range tests {
+		t.Run(name, func(t *testing.T) {
+			result := tool.Execute(ctx, args)
+			if !result.IsError || !strings.Contains(result.ForLLM, "timezone is only supported with cron_expr") {
+				t.Fatalf("want timezone-only-for-cron error, got: %+v", result)
+			}
+		})
+	}
+
+	stored, ok := tool.cronService.GetJob(job.ID)
+	if !ok {
+		t.Fatal("job disappeared after rejected update")
+	}
+	if stored.Schedule.Kind != "every" || stored.Schedule.TZ != "" {
+		t.Fatalf("rejected update changed the schedule: %+v", stored.Schedule)
+	}
+}
+
+func TestCronTool_ListRendersNextRunInJobTimezone(t *testing.T) {
+	tool := newTestCronTool(t)
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "direct")
+
+	result := tool.Execute(ctx, map[string]any{
+		"action":    "add",
+		"message":   "tokyo report",
+		"cron_expr": "0 9 * * *",
+		"timezone":  "Asia/Tokyo",
+	})
+	if result.IsError {
+		t.Fatalf("add failed: %s", result.ForLLM)
+	}
+
+	jobs := tool.cronService.ListJobs(true)
+	if len(jobs) != 1 || jobs[0].State.NextRunAtMS == nil {
+		t.Fatalf("unexpected stored job: %+v", jobs)
+	}
+	tokyo, err := time.LoadLocation("Asia/Tokyo")
+	if err != nil {
+		t.Fatalf("LoadLocation() error = %v", err)
+	}
+
+	result = tool.Execute(ctx, map[string]any{"action": "list"})
+	if result.IsError {
+		t.Fatalf("list failed: %s", result.ForLLM)
+	}
+	if want := "0 9 * * * (Asia/Tokyo)"; !strings.Contains(result.ForLLM, want) {
+		t.Fatalf("list should show the job timezone %q, got: %s", want, result.ForLLM)
+	}
+	next := time.UnixMilli(*jobs[0].State.NextRunAtMS).In(tokyo).Format(cronLocalTimeLayout)
+	if want := "next run: " + next; !strings.Contains(result.ForLLM, want) {
+		t.Fatalf("list should show next run in the job timezone %q, got: %s", want, result.ForLLM)
+	}
+}
+
 func TestCronTool_ListFiltersJobsForRemoteChannel(t *testing.T) {
 	tool := newTestCronTool(t)
 	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
