@@ -869,14 +869,22 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 					Caption:         part.Caption,
 				}
 				tgResult, err = c.bot.SendVoice(ctx, vparams)
-			} else {
-				params := &telego.SendAudioParams{
-					ChatID:          tu.ID(chatID),
-					MessageThreadID: threadID,
-					Audio:           telego.InputFile{File: file},
-					Caption:         part.Caption,
+				if err != nil && telegramCanFallbackToAudio(err) {
+					logger.WarnCF("telegram", "Voice delivery rejected, retrying as audio", map[string]any{
+						"error": err.Error(),
+					})
+					if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+						file.Close()
+						return nil, fmt.Errorf(
+							"telegram rewind media after voice failure: %w: %w",
+							channels.ErrTemporary,
+							seekErr,
+						)
+					}
+					tgResult, err = c.sendAudioFile(ctx, chatID, threadID, file, part.Caption)
 				}
-				tgResult, err = c.bot.SendAudio(ctx, params)
+			} else {
+				tgResult, err = c.sendAudioFile(ctx, chatID, threadID, file, part.Caption)
 			}
 		case "video":
 			params := &telego.SendVideoParams{
@@ -915,6 +923,38 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 	}
 
 	return messageIDs, nil
+}
+
+// sendAudioFile delivers an audio part as a regular Telegram audio attachment.
+func (c *TelegramChannel) sendAudioFile(
+	ctx context.Context,
+	chatID int64,
+	threadID int,
+	file *os.File,
+	caption string,
+) (*telego.Message, error) {
+	return c.bot.SendAudio(ctx, &telego.SendAudioParams{
+		ChatID:          tu.ID(chatID),
+		MessageThreadID: threadID,
+		Audio:           telego.InputFile{File: file},
+		Caption:         caption,
+	})
+}
+
+// telegramCanFallbackToAudio reports whether a failed SendVoice call should be
+// retried as a regular audio attachment. Telegram replies with 400 Bad Request
+// when the recipient disabled voice messages or when the uploaded container
+// cannot be rendered as a voice note; in both cases the same file can still be
+// delivered as audio. Other 400s, such as an unknown chat, would fail the same
+// way and are surfaced unchanged.
+func telegramCanFallbackToAudio(err error) bool {
+	var apiErr *ta.Error
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode != http.StatusBadRequest {
+		return false
+	}
+	description := strings.ToLower(apiErr.Description)
+	return strings.Contains(description, "voice_messages_forbidden") ||
+		strings.Contains(description, "file type")
 }
 
 // telegramShouldSendVoice reports whether an audio part should be delivered as
