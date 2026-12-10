@@ -18,6 +18,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 )
 
 func lazyTestConfig(idleSeconds int) config.MCPServerConfig {
@@ -430,6 +431,33 @@ func TestTouchIdleDoesNotReviveStoppedTimer(t *testing.T) {
 	conn.touchIdle()
 	if conn.idle.Stop() {
 		t.Fatal("touchIdle re-armed the timer of a replaced connection")
+	}
+}
+
+// Subscribers see a lazy server leave the connected state, so their view of
+// liveness matches the dashboard's idle state.
+func TestParkPublishesIdleEvent(t *testing.T) {
+	d := &lazyDialer{}
+	d.install(t)
+	eventBus := runtimeevents.NewBus()
+	defer func() { _ = eventBus.Close() }()
+	_, eventsCh, err := eventBus.Channel().OfKind(runtimeevents.KindMCPServerIdle).
+		SubscribeChan(t.Context(), runtimeevents.SubscribeOptions{Name: "mcp-idle", Buffer: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(WithLazyServers(t.TempDir()), WithRuntimeEvents(eventBus))
+	if err := m.ConnectServer(context.Background(), "lazy", lazyTestConfig(0)); err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := m.GetServer("lazy")
+	m.park("lazy", conn)
+
+	idle := receiveMCPRuntimeEvent(t, eventsCh)
+	if idle.Kind != runtimeevents.KindMCPServerIdle || idle.Source.Name != "lazy" ||
+		idle.Severity != runtimeevents.SeverityInfo || idle.Attrs["tool_count"] != 1 {
+		t.Fatalf("idle event = %+v", idle)
 	}
 }
 

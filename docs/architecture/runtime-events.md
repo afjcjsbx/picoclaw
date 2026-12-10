@@ -156,6 +156,7 @@ Token counts on `agent.llm.response` come from the provider usage report. They s
 | `mcp.server.connecting` | The MCP manager is about to connect to a server. | `server`, `type` |
 | `mcp.server.connected` | An MCP server connects and its tool list has been initialized. | `server`, `type`, `tool_count` |
 | `mcp.server.failed` | An MCP server connection fails, or the manager is closed before connecting. | `server`, `type`, `error`; severity is `error` |
+| `mcp.server.idle` | A lazy MCP server's process is stopped (idle timeout, discovery only, or it exited on its own); the next tool call starts it again. | `server`, `type`, `tool_count` |
 | `mcp.tool.discovered` | A tool from an MCP server is discovered and registered. | `server`, `type`, `tool` |
 | `mcp.tool.call.start` | The MCP tool wrapper starts a remote tool call. | `server`, `tool`; when emitted inside an agent turn, scope includes turn/chat information |
 | `mcp.tool.call.end` | The MCP tool wrapper finishes a remote tool call, including failures. | `server`, `tool`, `duration_ms`, `is_error`, `error` |

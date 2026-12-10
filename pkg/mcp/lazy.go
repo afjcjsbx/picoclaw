@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
@@ -166,6 +167,7 @@ func (m *Manager) park(name string, conn *ServerConnection) {
 	closeReplacedConnection(replaced)
 	logger.InfoCF("mcp", "Stopped idle MCP server; it restarts on the next call",
 		map[string]any{"server": name})
+	m.publishServerEvent(runtimeevents.KindMCPServerIdle, name, conn.Config, len(conn.Tools), nil)
 }
 
 // touchIdle restarts the idle countdown after a call. A connection that was

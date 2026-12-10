@@ -444,6 +444,7 @@ func (m *Manager) watchServerConnection(name string, conn *ServerConnection) {
 		if err != nil {
 			m.publishServerEvent(runtimeevents.KindMCPServerFailed, name, conn.Config, len(conn.Tools), err)
 		}
+		m.publishServerEvent(runtimeevents.KindMCPServerIdle, name, conn.Config, len(conn.Tools), nil)
 		return
 	}
 	state := ConnectionDisconnected
