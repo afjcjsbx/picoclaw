@@ -612,6 +612,15 @@ func TestCronTool_UpdateValidationErrors(t *testing.T) {
 			},
 			want: "only one of",
 		},
+		{
+			name: "invalid cron expression",
+			args: map[string]any{
+				"action":    "update",
+				"job_id":    job.ID,
+				"cron_expr": "not a cron",
+			},
+			want: "invalid cron expression",
+		},
 	}
 
 	for _, tt := range tests {
