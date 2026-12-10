@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Web UI now opens assistant image attachments in an in-app viewer instead of navigating to the temporary `/pico/media/...` URL. The media file expires with `tools.media_cleanup` (30 minutes by default) and the in-memory mapping is recreated on a gateway reload or restart, so the cached thumbnail stayed visible while opening its URL in a new tab returned 404.
 - Telegram now applies the group trigger filter before downloading attachments, so media posted in a group without addressing the bot is never fetched. This avoids wasted bandwidth and disk, and prevents the bot from pulling attachments it was never meant to process.
 - `pico_client` no longer forwards the remote agent's tool cards (`tool_calls`, `tool_result`, `tool_feedback`) into the local agent loop as if they were user messages. This also prevents the live exec output updates from being replayed as inbound turns.
 - A tool call denied by the turn profile, a hook, an approval request or a per-turn cap now goes through loop detection. The first denial tells the model the action will not succeed if retried and what would unblock it; a second denial of the same tool stops the turn with the last denial reason and the unblock step in the final response. A successful call of the same tool clears the count, and denied calls do not use the failure thresholds.
