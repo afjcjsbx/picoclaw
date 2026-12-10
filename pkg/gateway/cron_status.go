@@ -104,6 +104,8 @@ func handleCronRun(
 		writeCronJSON(w, http.StatusAccepted, map[string]string{"status": "running"})
 	case errors.Is(err, cron.ErrJobRunning):
 		writeCronError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, cron.ErrServiceBusy):
+		writeCronError(w, http.StatusTooManyRequests, err.Error())
 	case errors.Is(err, cron.ErrJobNotFound):
 		writeCronError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, cron.ErrServiceNotRunning):

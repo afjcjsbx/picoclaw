@@ -162,6 +162,8 @@ If you disable `tools.cron`, users can no longer create or manage jobs through t
 
 `tools.cron.exec_timeout_minutes` sets the timeout used for scheduled command execution. Default: `5`. Set `0` for no timeout.
 
+`tools.cron.max_concurrent` caps how many jobs execute at the same time. Default: `5`; `0` removes the cap. When a scheduler tick finds more due jobs than free slots, the extra occurrences are consumed and recorded with `state.lastStatus: "skipped"` and a `busy: concurrency limit N reached` reason. They are not queued, so the next occurrence follows the job's normal schedule. A one-time job skipped this way is finalized like a completed run: removed when `deleteAfterRun` is set, disabled otherwise. A manual `run` returns a busy error immediately when every slot is occupied. Keep this cap low on memory-constrained hosts: every non-command job is a full agent turn.
+
 ### `tools.exec`
 
 Scheduled command jobs depend on `tools.exec.enabled`. Default: `true`.

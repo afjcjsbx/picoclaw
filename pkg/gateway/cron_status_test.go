@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -159,6 +160,68 @@ func TestCronStatusHandlersRunJob(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("manual run was not recorded")
+}
+
+func TestCronStatusHandlersRunJobBusy(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "cron", "jobs.json")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+
+	cs := cron.NewCronService(storePath, func(job *cron.CronJob) (string, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return "ok", nil
+	})
+	cs.SetMaxConcurrent(1)
+	if err := cs.Start(); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(cs.Stop)
+
+	everyMS := time.Hour.Milliseconds()
+	first, err := cs.AddJob(
+		"First",
+		cron.CronSchedule{Kind: "every", EveryMS: &everyMS},
+		"msg",
+		"cli",
+		"direct",
+	)
+	if err != nil {
+		t.Fatalf("AddJob() error = %v", err)
+	}
+	second, err := cs.AddJob(
+		"Second",
+		cron.CronSchedule{Kind: "every", EveryMS: &everyMS},
+		"msg",
+		"cli",
+		"direct",
+	)
+	if err != nil {
+		t.Fatalf("AddJob() error = %v", err)
+	}
+
+	if err := cs.RunJob(first.ID); err != nil {
+		t.Fatalf("RunJob() error = %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first job never started")
+	}
+
+	recorder := httptest.NewRecorder()
+	newCronTestMux(cs).ServeHTTP(
+		recorder,
+		httptest.NewRequest(http.MethodPost, cronJobsPath+"/"+second.ID+"/run", nil),
+	)
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429 (body %s)", recorder.Code, recorder.Body.String())
+	}
 }
 
 func TestCronStatusHandlersUnknownJob(t *testing.T) {
