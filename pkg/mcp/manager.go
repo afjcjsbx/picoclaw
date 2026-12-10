@@ -423,6 +423,22 @@ func (m *Manager) watchServerConnection(name string, conn *ServerConnection) {
 		m.mu.Unlock()
 		return
 	}
+	if m.lazyEnabled(conn.Config) && !m.closed.Load() {
+		// The process ended on its own (a crash or OOM kill; park swaps conn out
+		// before closing it, so it never lands here). Leave a placeholder so the
+		// next call starts the server cleanly instead of failing on a dead
+		// session and reporting the call's outcome as uncertain.
+		replaced := m.setIdleLocked(name, conn.Config, conn.Tools)
+		m.setServerStatusLocked(name, conn.Config, ConnectionIdle, err, conn.Tools)
+		m.mu.Unlock()
+		closeReplacedConnection(replaced)
+		logger.WarnCF("mcp", "Lazy MCP server process ended; it restarts on the next call",
+			map[string]any{"server": name})
+		if err != nil {
+			m.publishServerEvent(runtimeevents.KindMCPServerFailed, name, conn.Config, len(conn.Tools), err)
+		}
+		return
+	}
 	state := ConnectionDisconnected
 	if err != nil && !m.closed.Load() {
 		state = ConnectionError

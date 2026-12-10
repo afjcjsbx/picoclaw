@@ -363,6 +363,35 @@ func TestTouchIdleDoesNotReviveStoppedTimer(t *testing.T) {
 	}
 }
 
+// A lazy process that dies while idle must leave a placeholder behind, so the
+// next call starts a fresh one instead of failing on the dead session.
+func TestLazyServerCrashLeavesPlaceholder(t *testing.T) {
+	d := &lazyDialer{}
+	d.install(t)
+	m := NewManager(WithLazyServers(t.TempDir()))
+	t.Cleanup(func() { _ = m.Close() })
+	if err := m.ConnectServer(context.Background(), "lazy", lazyTestConfig(0)); err != nil {
+		t.Fatal(err)
+	}
+	live, _ := m.GetServer("lazy")
+	_ = live.Session.Close() // the process ends without going through park
+
+	deadline := time.Now().Add(5 * time.Second)
+	for lazyStatus(t, m) != ConnectionIdle && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	conn, _ := m.GetServer("lazy")
+	if lazyStatus(t, m) != ConnectionIdle || conn.Session != nil || len(conn.Tools) == 0 {
+		t.Fatalf("not a placeholder: status=%q session=%v", lazyStatus(t, m), conn.Session)
+	}
+	if _, err := m.CallTool(context.Background(), "lazy", "echo", nil); err != nil {
+		t.Fatalf("CallTool() after crash = %v", err)
+	}
+	if d.dials() != 2 {
+		t.Fatalf("dials = %d, want 2", d.dials())
+	}
+}
+
 // A reconnect holds a pin without being a call, so nothing re-arms the timer
 // when it fails; the refused park has to.
 func TestParkRearmsTimerWhileConnectionIsPinned(t *testing.T) {
