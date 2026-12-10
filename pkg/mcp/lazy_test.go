@@ -493,6 +493,37 @@ func TestReconnectServerStartsIdleServer(t *testing.T) {
 	}
 }
 
+// A manual reconnect that finds the server idle-stopped again after its redial
+// must start it, not report success with a placeholder left behind.
+func TestReconnectServerRestartsWhenPlaceholderIsReplacedDuringStart(t *testing.T) {
+	d := &lazyDialer{}
+	d.install(t)
+	cfg := lazyTestConfig(0)
+	m := NewManager(WithLazyServers(t.TempDir()))
+	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(cfg), ""); err != nil {
+		t.Fatal(err)
+	}
+	placeholder, _ := m.GetServer("lazy")
+
+	d.mu.Lock()
+	d.onDial = func(n int) {
+		if n != 2 {
+			return
+		}
+		m.mu.Lock()
+		m.servers["lazy"] = &ServerConnection{Config: cfg, Tools: placeholder.Tools}
+		m.mu.Unlock()
+	}
+	d.mu.Unlock()
+
+	if err := m.ReconnectServer(context.Background(), "lazy"); err != nil {
+		t.Fatalf("ReconnectServer() = %v", err)
+	}
+	if conn, _ := m.GetServer("lazy"); conn.Session == nil {
+		t.Fatal("ReconnectServer returned with the server still idle")
+	}
+}
+
 // TestLazyHelperServer is the stdio MCP server started by
 // TestLazyStdioRealProcess (the test binary re-executes itself). It records its
 // pid so the test can count spawns, and does nothing in a normal test run.

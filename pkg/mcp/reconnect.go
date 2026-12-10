@@ -71,9 +71,10 @@ func (m *Manager) ReconnectServer(ctx context.Context, name string) error {
 		if err != nil {
 			return err
 		}
+		// A lazy server may have been idle-stopped again right after the redial.
 		conn.release()
-		conn = next // released by the deferred call above
-		return nil
+		conn, err = m.ensureStarted(ctx, name, next) // released by the deferred call above
+		return err
 	}
 	return m.ConnectServer(ctx, name, status.Config)
 }

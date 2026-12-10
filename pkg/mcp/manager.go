@@ -573,18 +573,10 @@ func (m *Manager) CallTool(
 	// exactly one pin, on the current conn.
 	defer func() { conn.release() }()
 
-	// A nil Session is a lazy placeholder: start the server on first use. The
-	// bound covers another caller's start being idle-stopped before we see it.
-	for i := 0; conn.Session == nil; i++ {
-		if i == 2 {
-			return nil, fmt.Errorf("MCP server %s did not start", serverName)
-		}
-		next, err := m.reconnectServer(ctx, serverName, conn)
-		if err != nil {
-			return nil, fmt.Errorf("failed to start MCP server %s: %w", serverName, err)
-		}
-		conn.release()
-		conn = next
+	// A nil Session is a lazy placeholder: start the server on first use.
+	var err error
+	if conn, err = m.ensureStarted(ctx, serverName, conn); err != nil {
+		return nil, err
 	}
 
 	params := &mcp.CallToolParams{
@@ -618,9 +610,9 @@ func (m *Manager) CallTool(
 			}
 
 			conn.release()
-			conn = reconnectedConn
-			if conn.Session == nil { // another caller's start was idle-stopped meanwhile
-				return nil, fmt.Errorf("failed to call tool: MCP server %s stopped during retry", serverName)
+			var startErr error
+			if conn, startErr = m.ensureStarted(ctx, serverName, reconnectedConn); startErr != nil {
+				return nil, fmt.Errorf("failed to call tool: %w", startErr)
 			}
 			result, err = conn.Session.CallTool(ctx, params)
 			if err == nil {
@@ -766,6 +758,30 @@ func mcpToolIsReadOnly(conn *ServerConnection, toolName string) bool {
 		}
 	}
 	return false
+}
+
+// ensureStarted turns conn into a live connection, starting a lazy server when
+// conn is its placeholder. The caller holds one pin and always keeps exactly one:
+// the returned connection carries it, also on error, so the caller releases it
+// once. The bound covers another caller's start being idle-stopped before we see
+// it.
+func (m *Manager) ensureStarted(
+	ctx context.Context,
+	serverName string,
+	conn *ServerConnection,
+) (*ServerConnection, error) {
+	for i := 0; conn.Session == nil; i++ {
+		if i == 2 {
+			return conn, fmt.Errorf("MCP server %s did not start", serverName)
+		}
+		next, err := m.reconnectServer(ctx, serverName, conn)
+		if err != nil {
+			return conn, fmt.Errorf("failed to start MCP server %s: %w", serverName, err)
+		}
+		conn.release()
+		conn = next
+	}
+	return conn, nil
 }
 
 // reconnectServer redials serverName and returns the connection that replaced
