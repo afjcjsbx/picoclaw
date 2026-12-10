@@ -33,6 +33,17 @@ func lazyTestMCPConfig(cfg config.MCPServerConfig) config.MCPConfig {
 	}
 }
 
+// newLazyTestManager returns a manager backed by a test cache directory. Close
+// runs before TempDir's cleanup, so it joins the background cache writes that a
+// start schedules; otherwise they race the directory removal.
+func newLazyTestManager(t *testing.T, opts ...ManagerOption) *Manager {
+	t.Helper()
+	opts = append([]ManagerOption{WithLazyServers(t.TempDir())}, opts...)
+	m := NewManager(opts...)
+	t.Cleanup(func() { _ = m.Close() })
+	return m
+}
+
 // lazyDialer replaces connectServerFunc with scripted connections and records
 // every dial and the moment each transport is closed.
 type lazyDialer struct {
@@ -101,7 +112,7 @@ func lazyStatus(t *testing.T, m *Manager) ConnectionState {
 }
 
 func TestToolCacheRoundTrip(t *testing.T) {
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	cfg := lazyTestConfig(0)
 
 	// Decode the way the SDK does for tools/list, so the cached shape is the
@@ -171,7 +182,7 @@ func TestIdleDurationClampsInsteadOfOverflowing(t *testing.T) {
 // A server that lists its tools in a different order on each start has not
 // changed; rewriting the cache would wear flash for nothing.
 func TestToolCacheIgnoresToolOrder(t *testing.T) {
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	cfg := lazyTestConfig(0)
 	a := &sdkmcp.Tool{Name: "a", InputSchema: map[string]any{"type": "object"}}
 	b := &sdkmcp.Tool{Name: "b", InputSchema: map[string]any{"type": "object"}}
@@ -199,6 +210,7 @@ func TestCallToolRefreshesToolCacheInBackground(t *testing.T) {
 	dir := t.TempDir()
 	cfg := lazyTestConfig(0)
 	m := NewManager(WithLazyServers(dir))
+	t.Cleanup(func() { _ = m.Close() })
 	m.saveToolCache("lazy", &ServerConnection{
 		Config: cfg,
 		Tools:  []*sdkmcp.Tool{{Name: "old", InputSchema: map[string]any{"type": "object"}}},
@@ -243,6 +255,7 @@ func TestLoadFromMCPConfigPrunesStaleToolCaches(t *testing.T) {
 	}
 
 	m := NewManager(WithLazyServers(dir))
+	t.Cleanup(func() { _ = m.Close() })
 	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(cfg), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -271,6 +284,7 @@ func TestLoadFromMCPConfigLazyServesFromCacheWithoutDialing(t *testing.T) {
 	}
 
 	m := NewManager(WithLazyServers(dir))
+	t.Cleanup(func() { _ = m.Close() })
 	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(cfg), ""); err != nil {
 		t.Fatalf("LoadFromMCPConfig() = %v", err)
 	}
@@ -287,6 +301,7 @@ func TestLoadFromMCPConfigLazyServesFromCacheWithoutDialing(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)
 	eager := NewManager()
+	t.Cleanup(func() { _ = eager.Close() })
 	if err := eager.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(cfg), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -302,6 +317,7 @@ func TestLoadFromMCPConfigLazyCacheMissDiscoversOnceThenParks(t *testing.T) {
 	cfg := lazyTestConfig(0)
 
 	m := NewManager(WithLazyServers(dir))
+	t.Cleanup(func() { _ = m.Close() })
 	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(cfg), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +360,7 @@ func TestCallToolStartsLazyServerOnFirstCall(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)
 	cfg := lazyTestConfig(0)
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(cfg), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +404,7 @@ func TestCallToolStartsLazyServerOnFirstCall(t *testing.T) {
 func TestCallToolLazyStartFailureKeepsPlaceholder(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(lazyTestConfig(0)), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +437,7 @@ func TestLazyServerParksAfterIdleTimeout(t *testing.T) {
 
 	d := &lazyDialer{}
 	d.install(t)
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(lazyTestConfig(50)), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +467,7 @@ func TestLazyServerParksAfterIdleTimeout(t *testing.T) {
 func TestTouchIdleDoesNotReviveStoppedTimer(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	if err := m.ConnectServer(context.Background(), "lazy", lazyTestConfig(3600)); err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +496,7 @@ func TestParkPublishesIdleEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := NewManager(WithLazyServers(t.TempDir()), WithRuntimeEvents(eventBus))
+	m := newLazyTestManager(t, WithRuntimeEvents(eventBus))
 	if err := m.ConnectServer(context.Background(), "lazy", lazyTestConfig(0)); err != nil {
 		t.Fatal(err)
 	}
@@ -499,8 +515,7 @@ func TestParkPublishesIdleEvent(t *testing.T) {
 func TestLazyServerCrashLeavesPlaceholder(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)
-	m := NewManager(WithLazyServers(t.TempDir()))
-	t.Cleanup(func() { _ = m.Close() })
+	m := newLazyTestManager(t)
 	if err := m.ConnectServer(context.Background(), "lazy", lazyTestConfig(0)); err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +547,7 @@ func TestParkRearmsTimerWhileConnectionIsPinned(t *testing.T) {
 
 	d := &lazyDialer{}
 	d.install(t)
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	if err := m.ConnectServer(context.Background(), "lazy", lazyTestConfig(1)); err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +566,7 @@ func TestParkRespectsInflightAndClose(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)
 	cfg := lazyTestConfig(0)
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	if err := m.ConnectServer(context.Background(), "lazy", cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +600,7 @@ func TestCallToolRetriesWhenPlaceholderIsReplacedDuringStart(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)
 	cfg := lazyTestConfig(0)
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(cfg), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -621,8 +636,7 @@ func TestLazyConcurrentCallsSurviveAggressiveIdleStop(t *testing.T) {
 
 	d := &lazyDialer{}
 	d.install(t)
-	m := NewManager(WithLazyServers(t.TempDir()))
-	t.Cleanup(func() { _ = m.Close() })
+	m := newLazyTestManager(t)
 	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(lazyTestConfig(1)), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -653,7 +667,7 @@ func TestLazyConcurrentCallsSurviveAggressiveIdleStop(t *testing.T) {
 func TestReconnectServerReturnsPinnedConnection(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(lazyTestConfig(0)), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -685,7 +699,7 @@ func TestReconnectServerReturnsPinnedConnection(t *testing.T) {
 func TestReconnectServerStartsIdleServer(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(lazyTestConfig(0)), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -703,7 +717,7 @@ func TestReconnectServerStartsIdleServer(t *testing.T) {
 func TestLazyStartDialsWithDetachedContext(t *testing.T) {
 	d := &lazyDialer{}
 	d.install(t)
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(lazyTestConfig(0)), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -746,7 +760,7 @@ func TestReconnectServerRestartsWhenPlaceholderIsReplacedDuringStart(t *testing.
 	d := &lazyDialer{}
 	d.install(t)
 	cfg := lazyTestConfig(0)
-	m := NewManager(WithLazyServers(t.TempDir()))
+	m := newLazyTestManager(t)
 	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(cfg), ""); err != nil {
 		t.Fatal(err)
 	}
