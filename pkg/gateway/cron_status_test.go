@@ -9,13 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/cron"
 )
 
 func newCronTestService(t *testing.T) *cron.CronService {
 	t.Helper()
 	storePath := filepath.Join(t.TempDir(), "cron", "jobs.json")
-	cs := cron.NewCronService(storePath, nil)
+	cs := cron.NewCronService(storePath, func(*cron.CronJob) (string, error) { return "ok", nil })
 	if err := cs.Start(); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
@@ -159,6 +160,50 @@ func TestCronStatusHandlersRunJob(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("manual run was not recorded")
+}
+
+func TestCronStatusHandlersRunJobWithoutScheduler(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "cron", "jobs.json")
+	cs := cron.NewCronService(storePath, nil)
+	everyMS := time.Hour.Milliseconds()
+	job, err := cs.AddJob(
+		"Stopped",
+		cron.CronSchedule{Kind: "every", EveryMS: &everyMS},
+		"msg",
+		"cli",
+		"direct",
+	)
+	if err != nil {
+		t.Fatalf("AddJob() error = %v", err)
+	}
+
+	recorder := httptest.NewRecorder()
+	newCronTestMux(cs).ServeHTTP(
+		recorder,
+		httptest.NewRequest(http.MethodPost, cronJobsPath+"/"+job.ID+"/run", nil),
+	)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (body %s)", recorder.Code, recorder.Body.String())
+	}
+	if _, ok := cs.GetJob(job.ID); !ok {
+		t.Fatal("rejected manual run must keep the job")
+	}
+}
+
+func TestSetupCronToolDisabledLeavesSchedulerStopped(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Tools.Cron.Enabled = false
+
+	cs, enabled, err := setupCronTool(nil, nil, t.TempDir(), false, 0, cfg)
+	if err != nil {
+		t.Fatalf("setupCronTool() error = %v", err)
+	}
+	if enabled {
+		t.Fatal("setupCronTool() reported an enabled scheduler without the cron tool")
+	}
+	if status := cs.Status(); status["enabled"] != false || status["handlerAvailable"] != false {
+		t.Fatalf("status = %+v, want stopped scheduler and no handler", status)
+	}
 }
 
 func TestCronStatusHandlersUnknownJob(t *testing.T) {

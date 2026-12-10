@@ -158,7 +158,7 @@ A turn started by a cron job receives a tool registry without `cron`, so the age
 
 `tools.cron.enabled` controls whether the agent-facing `cron` tool is registered. Default: `true`.
 
-If you disable `tools.cron`, users can no longer create or manage jobs through the agent tool. The gateway still starts `CronService`, but it does not install the job execution callback. As a result, due jobs do not actually run; one-time jobs may be deleted and recurring jobs may be rescheduled without executing their payload. Jobs that fire without a callback are recorded with `state.lastStatus: "skipped"`. The CLI still uses the same job store.
+If you disable `tools.cron`, users can no longer create or manage jobs through the agent tool. The gateway keeps the `CronService` available to the status and management endpoints, but does not start its scheduler and does not install the job execution callback. Pending jobs keep their stored `state.nextRunAtMs`: due occurrences are not advanced, one-time jobs are not deleted, and nothing is recorded as `skipped` while the tool is disabled. Re-enabling the tool (or restarting the gateway with it enabled) starts the scheduler, which recomputes next runs and finalizes one-time jobs whose scheduled time already elapsed. The CLI still uses the same job store, and job changes made through the status endpoints are persisted even while the scheduler is stopped.
 
 `tools.cron.exec_timeout_minutes` sets the timeout used for scheduled command execution. Default: `5`. Set `0` for no timeout.
 
@@ -266,4 +266,4 @@ Notes:
 - one-time jobs whose scheduled time elapsed while the gateway was down are dropped on the next startup (or disabled when they are not marked for deletion), instead of lingering as enabled jobs that never fire
 - recurring jobs stay in the store until removed
 - disabled jobs stay in the store and still appear in `picoclaw cron list`
-- each run records its outcome in the job state: `state.lastStatus` is `"ok"` on success, `"error"` with the reason in `state.lastError` when the agent turn failed, a scheduled command was disabled or failed, or the result could not be delivered to the job's channel, and `"skipped"` when no execution callback is installed (see `tools.cron`)
+- each run records its outcome in the job state: `state.lastStatus` is `"ok"` on success, `"error"` with the reason in `state.lastError` when the agent turn failed, a scheduled command was disabled or failed, or the result could not be delivered to the job's channel, and `"skipped"` only as a defensive marker if the handler disappears mid-run

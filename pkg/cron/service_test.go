@@ -362,7 +362,7 @@ func TestCronService_ExecutionFlow(t *testing.T) {
 	}
 }
 
-func TestCronService_NilHandlerMarksJobsSkipped(t *testing.T) {
+func TestCronService_NilHandlerDoesNotConsumeJobs(t *testing.T) {
 	cs, _ := setupService(t, nil)
 
 	if err := cs.Start(); err != nil {
@@ -370,29 +370,89 @@ func TestCronService_NilHandlerMarksJobsSkipped(t *testing.T) {
 	}
 	defer cs.Stop()
 
-	everyMS := int64(50)
-	job, err := cs.AddJob("NoHandler", CronSchedule{Kind: "every", EveryMS: &everyMS}, "msg", "cli", "direct")
+	target := time.Now().Add(200 * time.Millisecond).UnixMilli()
+	job, err := cs.AddJob("NoHandler", CronSchedule{Kind: "at", AtMS: &target}, "msg", "cli", "direct")
 	if err != nil {
 		t.Fatalf("AddJob failed: %v", err)
 	}
 
-	var skipped *CronJob
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if current, ok := cs.GetJob(job.ID); ok && current.State.LastStatus == "skipped" {
-			skipped = current
-			break
+	// Wait until the occurrence is due, then run the scheduler check directly:
+	// with no handler it must leave the job untouched.
+	time.Sleep(250 * time.Millisecond)
+	cs.checkJobs()
+
+	current, ok := cs.GetJob(job.ID)
+	if !ok {
+		t.Fatal("one-time job was consumed while no handler was configured")
+	}
+	if !current.Enabled || current.State.NextRunAtMS == nil || *current.State.NextRunAtMS != target {
+		t.Fatalf("job schedule changed without a handler: %+v", current.State)
+	}
+	if current.State.LastRunAtMS != nil || current.State.LastStatus != "" || len(current.State.RunHistory) != 0 {
+		t.Fatalf("job recorded a run without a handler: %+v", current.State)
+	}
+
+	// Installing a handler must wake the scheduler and run the pending occurrence.
+	ran := make(chan string, 1)
+	cs.SetOnJob(func(job *CronJob) (string, error) {
+		ran <- job.ID
+		return "ok", nil
+	})
+	select {
+	case got := <-ran:
+		if got != job.ID {
+			t.Fatalf("ran %q, want %q", got, job.ID)
 		}
-		time.Sleep(50 * time.Millisecond)
+	case <-time.After(3 * time.Second):
+		t.Fatal("pending occurrence was not executed after installing a handler")
 	}
-	if skipped == nil {
-		t.Fatal("job with nil handler was not marked skipped")
+
+	waitAllIdle(t, cs)
+	if _, ok := cs.GetJob(job.ID); ok {
+		t.Fatal("one-time job should be finalized after running")
 	}
-	if skipped.State.LastError != "no job handler configured" {
-		t.Fatalf("LastError = %q, want no handler reason", skipped.State.LastError)
+}
+
+func TestCronService_StatusReportsHandlerAvailability(t *testing.T) {
+	cs, _ := setupService(t, nil)
+
+	if got := cs.Status()["handlerAvailable"]; got != false {
+		t.Fatalf("handlerAvailable = %v, want false", got)
 	}
-	if skipped.State.LastRunAtMS == nil {
-		t.Fatal("expected LastRunAtMS to be recorded for skipped job")
+
+	cs.SetOnJob(func(*CronJob) (string, error) { return "ok", nil })
+	if got := cs.Status()["handlerAvailable"]; got != true {
+		t.Fatalf("handlerAvailable = %v, want true", got)
+	}
+}
+
+func TestCronService_RunJobWithoutHandlerKeepsOneTimeJob(t *testing.T) {
+	cs, _ := setupService(t, nil)
+
+	if err := cs.Start(); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer cs.Stop()
+
+	target := time.Now().Add(time.Hour).UnixMilli()
+	job, err := cs.AddJob("Manual", CronSchedule{Kind: "at", AtMS: &target}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+
+	if err := cs.RunJob(job.ID); !errors.Is(err, ErrNoJobHandler) {
+		t.Fatalf("RunJob error = %v, want ErrNoJobHandler", err)
+	}
+
+	current, ok := cs.GetJob(job.ID)
+	if !ok {
+		t.Fatal("manual run without a handler consumed the one-time job")
+	}
+	if !current.Enabled || current.State.NextRunAtMS == nil {
+		t.Fatalf("manual run without a handler changed the job: %+v", current.State)
+	}
+	if current.State.LastRunAtMS != nil || current.State.LastStatus != "" {
+		t.Fatalf("manual run without a handler recorded state: %+v", current.State)
 	}
 }
 
@@ -944,8 +1004,10 @@ func TestCronService_RunJobErrors(t *testing.T) {
 		t.Fatalf("Start failed: %v", err)
 	}
 	defer cs.Stop()
-	if err := cs.RunJob("missing"); err == nil {
-		t.Fatal("RunJob on unknown job should fail")
+
+	cs.SetOnJob(func(*CronJob) (string, error) { return "ok", nil })
+	if err := cs.RunJob("missing"); !errors.Is(err, ErrJobNotFound) {
+		t.Fatalf("RunJob on unknown job error = %v, want ErrJobNotFound", err)
 	}
 }
 

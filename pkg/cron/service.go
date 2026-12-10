@@ -75,6 +75,7 @@ var (
 	ErrJobRunning        = errors.New("job is already running")
 	ErrJobNotFound       = errors.New("job not found")
 	ErrServiceNotRunning = errors.New("cron service is not running")
+	ErrNoJobHandler      = errors.New("no job handler configured")
 )
 
 type CronService struct {
@@ -176,13 +177,17 @@ func (cs *CronService) runLoop(stopChan chan struct{}) {
 		// every loop, recalculate the next wake time
 		cs.mu.RLock()
 		nextWake := cs.getNextWakeMS()
+		handlerAvailable := cs.onJob != nil
 		cs.mu.RUnlock()
 
 		var delay time.Duration
 		now := time.Now().UnixMilli()
 
-		if nextWake == nil {
-			// no jobs, sleep for a long time (or until a new job is added)
+		if nextWake == nil || !handlerAvailable {
+			// No jobs, or no handler to run them: sleep for a long time (or
+			// until a job or handler is installed). Staying idle instead of
+			// waking on a due time that cannot be consumed also avoids a hot
+			// loop when occurrences pile up while the handler is missing.
 			delay = time.Hour
 		} else {
 			diff := *nextWake - now
@@ -223,6 +228,14 @@ func (cs *CronService) checkJobs() {
 	cs.mu.Lock()
 
 	if !cs.running {
+		cs.mu.Unlock()
+		return
+	}
+
+	// Without a handler a due occurrence cannot be executed. Leave the
+	// schedule untouched instead of advancing it (and finalizing one-time
+	// jobs) so disabling the cron tool does not silently consume reminders.
+	if cs.onJob == nil {
 		cs.mu.Unlock()
 		return
 	}
@@ -309,6 +322,11 @@ func (cs *CronService) RunJob(jobID string) error {
 
 	if !cs.running {
 		return ErrServiceNotRunning
+	}
+	if cs.onJob == nil {
+		// Executing without a handler would consume a one-time job and record
+		// it as skipped. Reject it so the occurrence stays scheduled.
+		return ErrNoJobHandler
 	}
 	found := false
 	for i := range cs.store.Jobs {
@@ -587,6 +605,9 @@ func (cs *CronService) SetOnJob(handler JobHandler) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	cs.onJob = handler
+	// Wake the scheduler: it idles while no handler is installed, so a job
+	// that became due in the meantime must be picked up immediately.
+	cs.notify()
 }
 
 func newEmptyStore() *CronStore {
@@ -982,9 +1003,10 @@ func (cs *CronService) Status() map[string]any {
 	}
 
 	return map[string]any{
-		"enabled":      cs.running,
-		"jobs":         len(cs.store.Jobs),
-		"nextWakeAtMS": cs.getNextWakeMS(),
+		"enabled":          cs.running,
+		"handlerAvailable": cs.onJob != nil,
+		"jobs":             len(cs.store.Jobs),
+		"nextWakeAtMS":     cs.getNextWakeMS(),
 	}
 }
 

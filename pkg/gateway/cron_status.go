@@ -108,6 +108,8 @@ func handleCronRun(
 		writeCronError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, cron.ErrServiceNotRunning):
 		writeCronError(w, http.StatusServiceUnavailable, err.Error())
+	case errors.Is(err, cron.ErrNoJobHandler):
+		writeCronError(w, http.StatusServiceUnavailable, err.Error())
 	default:
 		writeCronError(w, http.StatusInternalServerError, err.Error())
 	}
