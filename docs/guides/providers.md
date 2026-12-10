@@ -451,6 +451,13 @@ picks the endpoint from the model ID prefix, so just name the model:
 > `picoclaw-<model_name>` for background calls such as summarization. An
 > explicit `custom_headers` entry for that header takes precedence.
 >
+> DeepSeek models (`deepseek-*`) on the chat route follow DeepSeek's native
+> thinking contract: PicoClaw sets `thinking` explicitly (including when
+> `thinking_level` is unset), replays `reasoning_content` on tool rounds, and,
+> if the endpoint rejects those fields, retries once without them and remembers
+> the rejection for that model. Other OpenCode Go models keep the previous
+> behavior of stripping assistant reasoning.
+>
 > The Responses endpoint is called without `temperature` (reasoning models
 > reject it). For a model PicoClaw routes wrongly, use `provider: "openai"` or
 > `"anthropic-messages"` with the full family URL as `api_base` instead.
