@@ -235,6 +235,27 @@ func TestLoadFromMCPConfigLazyCacheMissDiscoversOnceThenParks(t *testing.T) {
 	}
 }
 
+// Without a cache the next start would need another discovery dial, so parking
+// would only add a spawn and a stop to every start.
+func TestLoadFromMCPConfigLazyKeepsServerRunningWhenCacheCannotBeWritten(t *testing.T) {
+	d := &lazyDialer{}
+	d.install(t)
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(WithLazyServers(filepath.Join(blocker, "mcp"))) // cannot be created under a file
+	t.Cleanup(func() { _ = m.Close() })
+
+	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(lazyTestConfig(0)), ""); err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := m.GetServer("lazy")
+	if conn.Session == nil || lazyStatus(t, m) != ConnectionConnected {
+		t.Fatalf("server was parked without a cache: session=%v status=%q", conn.Session, lazyStatus(t, m))
+	}
+}
+
 func TestCallToolStartsLazyServerOnFirstCall(t *testing.T) {
 	gate := make(chan struct{})
 	d := &lazyDialer{}

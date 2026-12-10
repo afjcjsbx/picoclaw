@@ -279,10 +279,17 @@ func (m *Manager) LoadFromMCPConfig(
 				return
 			}
 			if lazy {
-				// Cache miss: this dial only discovered the tools (and wrote the
-				// cache). Release the process until the first call.
+				// Cache miss: this dial only discovered the tools. Release the
+				// process until the first call, but only once the cache holds them:
+				// otherwise every start would spawn and stop it again, worse than
+				// eager. The idle timer still stops it after idle_timeout_seconds.
 				if conn, ok := m.GetServer(name); ok {
-					m.park(name, conn)
+					if len(m.loadToolCache(name, serverCfg)) > 0 {
+						m.park(name, conn)
+					} else {
+						logger.WarnCF("mcp", "MCP tool cache is unavailable; keeping the lazy server running",
+							map[string]any{"server": name})
+					}
 				}
 			}
 			success.Add(1)
