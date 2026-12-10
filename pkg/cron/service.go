@@ -230,19 +230,14 @@ func (cs *CronService) checkJobs() {
 	cs.syncFromDiskUnsafe()
 
 	now := time.Now().UnixMilli()
+
+	// Work on a copy so a failed save leaves both memory and disk untouched.
+	next := cloneStore(cs.store)
 	var dueJobIDs []string
 
-	// Collect jobs that are due (we need to copy them to execute outside lock)
-	for i := range cs.store.Jobs {
-		job := &cs.store.Jobs[i]
+	for i := range next.Jobs {
+		job := &next.Jobs[i]
 		if job.Enabled && job.State.NextRunAtMS != nil && *job.State.NextRunAtMS <= now {
-			// Claim under the same lock RunJob uses: whoever claims first runs the
-			// job, the other side backs off. The skipped occurrence is covered by
-			// the run already in flight and the schedule is advanced below.
-			if !cs.claimJobUnsafe(job.ID) {
-				log.Printf("[cron] job '%s' (id: %s) is still running, skipping scheduled run", job.Name, job.ID)
-				continue
-			}
 			dueJobIDs = append(dueJobIDs, job.ID)
 		}
 	}
@@ -250,23 +245,40 @@ func (cs *CronService) checkJobs() {
 	// Advance the schedule for due jobs synchronously before unlocking. This
 	// keeps the scheduler loop's wake time valid while the handler runs in a
 	// goroutine, and prevents duplicate execution.
-	for i := range cs.store.Jobs {
-		job := &cs.store.Jobs[i]
+	for i := range next.Jobs {
+		job := &next.Jobs[i]
 		if job.State.NextRunAtMS == nil || *job.State.NextRunAtMS > now {
 			continue
 		}
 		cs.advanceNextRun(job, now)
 	}
 
-	if err := cs.saveStoreUnsafe(); err != nil {
-		log.Printf("[cron] failed to save store: %v", err)
+	// Record the occurrence before running it. If this write fails the run
+	// would be lost (or repeated) after a restart, so skip it and retry on the
+	// next tick instead of executing a job whose run cannot be recorded.
+	if err := cs.commitStoreUnsafe(next); err != nil {
+		log.Printf("[cron] failed to save store before running due jobs, retrying next tick: %v", err)
+		cs.mu.Unlock()
+		return
+	}
+
+	// Claim under the same lock RunJob uses: whoever claims first runs the job,
+	// the other side backs off. The skipped occurrence is covered by the run
+	// already in flight and its schedule was advanced above.
+	runnable := dueJobIDs[:0]
+	for _, jobID := range dueJobIDs {
+		if !cs.claimJobUnsafe(jobID) {
+			log.Printf("[cron] job %s is still running, skipping scheduled run", jobID)
+			continue
+		}
+		runnable = append(runnable, jobID)
 	}
 
 	cs.mu.Unlock()
 
 	// Execute jobs outside the lock, each in its own goroutine so a slow
 	// handler does not block the scheduler loop or other due jobs.
-	for _, jobID := range dueJobIDs {
+	for _, jobID := range runnable {
 		go cs.executeClaimedJob(jobID)
 	}
 }
@@ -628,7 +640,12 @@ func (cs *CronService) loadStore() error {
 }
 
 func (cs *CronService) saveStoreUnsafe() error {
-	data, err := json.MarshalIndent(cs.store, "", "  ")
+	return cs.writeStoreUnsafe(cs.store)
+}
+
+// writeStoreUnsafe persists store without changing the in-memory state.
+func (cs *CronService) writeStoreUnsafe(store *CronStore) error {
+	data, err := json.MarshalIndent(store, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -639,6 +656,17 @@ func (cs *CronService) saveStoreUnsafe() error {
 	}
 	// Our own write must not look like an external edit.
 	cs.storeStat, _ = os.Stat(cs.storePath)
+	return nil
+}
+
+// commitStoreUnsafe makes next the in-memory store only after it was written
+// to disk. A failed write leaves memory on the previous state, so mutators can
+// report the error without leaving the service ahead of what a restart loads.
+func (cs *CronService) commitStoreUnsafe(next *CronStore) error {
+	if err := cs.writeStoreUnsafe(next); err != nil {
+		return err
+	}
+	cs.store = next
 	return nil
 }
 
@@ -786,8 +814,9 @@ func (cs *CronService) AddJob(
 		DeleteAfterRun: deleteAfterRun,
 	}
 
-	cs.store.Jobs = append(cs.store.Jobs, job)
-	if err := cs.saveStoreUnsafe(); err != nil {
+	next := cloneStore(cs.store)
+	next.Jobs = append(next.Jobs, cloneCronJob(job))
+	if err := cs.commitStoreUnsafe(next); err != nil {
 		return nil, err
 	}
 
@@ -815,9 +844,10 @@ func (cs *CronService) UpdateJob(job *CronJob) error {
 
 	cs.syncFromDiskUnsafe()
 
-	for i := range cs.store.Jobs {
-		if cs.store.Jobs[i].ID == job.ID {
-			previous := cs.store.Jobs[i]
+	next := cloneStore(cs.store)
+	for i := range next.Jobs {
+		if next.Jobs[i].ID == job.ID {
+			previous := next.Jobs[i]
 			updated := cloneCronJob(*job)
 			if len(updated.State.RunHistory) == 0 && len(previous.State.RunHistory) > 0 {
 				updated.State.RunHistory = append([]CronRunRecord(nil), previous.State.RunHistory...)
@@ -831,14 +861,26 @@ func (cs *CronService) UpdateJob(job *CronJob) error {
 			} else {
 				updated.State.NextRunAtMS = nil
 			}
-			cs.store.Jobs[i] = updated
+			next.Jobs[i] = updated
+
+			if err := cs.commitStoreUnsafe(next); err != nil {
+				return err
+			}
 
 			cs.notify()
 
-			return cs.saveStoreUnsafe()
+			return nil
 		}
 	}
 	return ErrJobNotFound
+}
+
+func cloneStore(store *CronStore) *CronStore {
+	clone := &CronStore{Version: store.Version, Jobs: make([]CronJob, len(store.Jobs))}
+	for i := range store.Jobs {
+		clone.Jobs[i] = cloneCronJob(store.Jobs[i])
+	}
+	return clone
 }
 
 func cloneCronJob(job CronJob) CronJob {
@@ -903,25 +945,26 @@ func (cs *CronService) RemoveJob(jobID string) bool {
 }
 
 func (cs *CronService) removeJobUnsafe(jobID string) bool {
-	before := len(cs.store.Jobs)
-	var jobs []CronJob
-	for _, job := range cs.store.Jobs {
+	next := cloneStore(cs.store)
+	jobs := make([]CronJob, 0, len(next.Jobs))
+	for _, job := range next.Jobs {
 		if job.ID != jobID {
 			jobs = append(jobs, job)
 		}
 	}
-	cs.store.Jobs = jobs
-	removed := len(cs.store.Jobs) < before
+	if len(jobs) == len(next.Jobs) {
+		return false
+	}
+	next.Jobs = jobs
 
-	if removed {
-		if err := cs.saveStoreUnsafe(); err != nil {
-			log.Printf("[cron] failed to save store after remove: %v", err)
-		}
+	if err := cs.commitStoreUnsafe(next); err != nil {
+		log.Printf("[cron] failed to save store after remove: %v", err)
+		return false
 	}
 
 	cs.notify()
 
-	return removed
+	return true
 }
 
 func (cs *CronService) EnableJob(jobID string, enabled bool) *CronJob {
@@ -930,8 +973,9 @@ func (cs *CronService) EnableJob(jobID string, enabled bool) *CronJob {
 
 	cs.syncFromDiskUnsafe()
 
-	for i := range cs.store.Jobs {
-		job := &cs.store.Jobs[i]
+	next := cloneStore(cs.store)
+	for i := range next.Jobs {
+		job := &next.Jobs[i]
 		if job.ID == jobID {
 			job.Enabled = enabled
 			job.UpdatedAtMS = time.Now().UnixMilli()
@@ -942,8 +986,9 @@ func (cs *CronService) EnableJob(jobID string, enabled bool) *CronJob {
 				job.State.NextRunAtMS = nil
 			}
 
-			if err := cs.saveStoreUnsafe(); err != nil {
+			if err := cs.commitStoreUnsafe(next); err != nil {
 				log.Printf("[cron] failed to save store after enable: %v", err)
+				return nil
 			}
 
 			cs.notify()
