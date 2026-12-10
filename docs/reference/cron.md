@@ -267,3 +267,4 @@ Notes:
 - recurring jobs stay in the store until removed
 - disabled jobs stay in the store and still appear in `picoclaw cron list`
 - each run records its outcome in the job state: `state.lastStatus` is `"ok"` on success, `"error"` with the reason in `state.lastError` when the agent turn failed, a scheduled command was disabled or failed, or the result could not be delivered to the job's channel, and `"skipped"` when no execution callback is installed (see `tools.cron`)
+- failure text is capped at 1 KiB and passed through the shared credential redactor before it is written to `jobs.json`, so a provider error that echoes a request URL, header, or token cannot grow the store or persist the credential; the same bounded text appears in `runHistory` and the cron tool's `get` output
