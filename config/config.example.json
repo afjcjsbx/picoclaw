@@ -495,54 +495,36 @@
         "max_search_results": 5
       },
       "servers": {
-        "context7": {
+        "playwright": {
           "enabled": false,
-          "type": "http",
-          "url": "https://mcp.context7.com/mcp",
-          "headers": {
-            "CONTEXT7_API_KEY": "ctx7sk-xx"
-          }
-        },
-        "filesystem": {
-          "enabled": false,
-          "command": "npx",
-          "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
-          "lazy": true,
-          "idle_timeout_seconds": 300
-        },
-        "github": {
-          "enabled": false,
-          "command": "npx",
-          "args": ["-y", "@modelcontextprotocol/server-github"],
-          "env": {
-            "GITHUB_PERSONAL_ACCESS_TOKEN": "YOUR_GITHUB_TOKEN"
-          }
-        },
-        "brave-search": {
-          "enabled": false,
-          "command": "npx",
-          "args": ["-y", "@modelcontextprotocol/server-brave-search"],
-          "env": {
-            "BRAVE_API_KEY": "YOUR_BRAVE_API_KEY"
-          }
-        },
-        "postgres": {
-          "enabled": false,
+          "deferred": true,
           "command": "npx",
           "args": [
             "-y",
-            "@modelcontextprotocol/server-postgres",
-            "postgresql://user:password@localhost/dbname"
-          ]
+            "@playwright/mcp@latest",
+            "--cdp-endpoint",
+            "http://127.0.0.1:9222",
+            "--headless",
+            "--isolated",
+            "--user-agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+            "--timeout-navigation",
+            "120000",
+            "--idle-timeout",
+            "300000",
+            "--output-dir",
+            "/root/.picoclaw/workspace/browser"
+          ],
+          "lazy": true,
+          "idle_timeout_seconds": 300,
+          "type": "stdio"
         },
-        "slack": {
+        "deepwiki": {
           "enabled": false,
-          "command": "npx",
-          "args": ["-y", "@modelcontextprotocol/server-slack"],
-          "env": {
-            "SLACK_BOT_TOKEN": "YOUR_SLACK_BOT_TOKEN",
-            "SLACK_TEAM_ID": "YOUR_SLACK_TEAM_ID"
-          }
+          "deferred": true,
+          "command": "",
+          "type": "http",
+          "url": "https://mcp.deepwiki.com/mcp"
         }
       }
     },
