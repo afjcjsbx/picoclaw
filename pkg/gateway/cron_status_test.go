@@ -168,7 +168,6 @@ func TestCronStatusHandlersRunJobBusy(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseOnce)
 
 	cs := cron.NewCronService(storePath, func(job *cron.CronJob) (string, error) {
 		select {
@@ -205,6 +204,22 @@ func TestCronStatusHandlersRunJobBusy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddJob() error = %v", err)
 	}
+
+	// Release the blocking handler and wait for executeJobByID to persist its
+	// final state before t.TempDir removes the store directory. This cleanup
+	// runs before the earlier cs.Stop and TempDir cleanups (LIFO).
+	t.Cleanup(func() {
+		releaseOnce()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			current, ok := cs.GetJob(first.ID)
+			if !ok || current.State.LastRunAtMS != nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Error("manual cron job did not finish before test cleanup")
+	})
 
 	if err := cs.RunJob(first.ID); err != nil {
 		t.Fatalf("RunJob() error = %v", err)
