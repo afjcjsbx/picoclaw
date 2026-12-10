@@ -1033,6 +1033,7 @@
         "reconnect_all": "全部重新连接",
         "reconnect_success": "MCP 服务器已重新连接。",
         "reconnect_all_success": "MCP 服务器已全部重新连接。",
+        "reconnect_all_idle": "所有已启用的 MCP 服务器均处于空闲状态；下次调用工具时会自动启动。",
         "reconnect_error": "无法重新连接 MCP 服务器。",
         "search_placeholder": "搜索服务器或工具...",
         "load_error": "加载 MCP 状态失败。",
@@ -1090,6 +1091,7 @@
           "connecting": "连接中",
           "error": "错误",
           "disconnected": "已断开",
+          "idle": "空闲",
           "disabled": "已禁用"
         },
         "transport_label": "传输方式",

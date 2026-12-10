@@ -187,9 +187,12 @@ export function MCPPage() {
     })
   }, [deferredSearch, query.data?.servers, statusFilter])
 
+  // An idle lazy server has its tools registered and starts on the next call,
+  // so it counts as available, like the tools it contributes below.
   const connectedCount =
-    query.data?.servers.filter((server) => server.status === "connected")
-      .length ?? 0
+    query.data?.servers.filter(
+      (server) => server.status === "connected" || server.status === "idle",
+    ).length ?? 0
   const toolCount =
     query.data?.servers.reduce(
       (total, server) => total + server.tool_count,
@@ -202,10 +205,24 @@ export function MCPPage() {
   )
 
   const reconnectAll = async () => {
-    const names = (query.data?.servers ?? [])
-      .filter((server) => server.configured_enabled)
+    const enabled = (query.data?.servers ?? []).filter(
+      (server) => server.configured_enabled,
+    )
+    // An idle lazy server would be started just to be "reconnected".
+    const names = enabled
+      .filter((server) => server.status !== "idle")
       .map((server) => server.name)
-    if (names.length === 0) return
+    if (names.length === 0) {
+      if (enabled.length > 0) {
+        toast.info(
+          t(
+            "pages.agent.mcp.reconnect_all_idle",
+            "All enabled MCP servers are idle; they start on the next tool call.",
+          ),
+        )
+      }
+      return
+    }
 
     setReconnectingAll(true)
     try {
@@ -335,6 +352,7 @@ export function MCPPage() {
                         "all",
                         "connected",
                         "connecting",
+                        "idle",
                         "error",
                         "disconnected",
                         "disabled",

@@ -1177,6 +1177,7 @@
         "reconnect_all": "Reconnect all",
         "reconnect_success": "MCP server reconnected.",
         "reconnect_all_success": "MCP servers reconnected.",
+        "reconnect_all_idle": "All enabled MCP servers are idle; they start on the next tool call.",
         "reconnect_error": "Could not reconnect the MCP server.",
         "search_placeholder": "Search servers or tools...",
         "load_error": "Failed to load MCP status.",
@@ -1233,6 +1234,7 @@
           "connecting": "Connecting",
           "error": "Error",
           "disconnected": "Disconnected",
+          "idle": "Idle",
           "disabled": "Disabled"
         },
         "transport_label": "Transport",

@@ -2193,6 +2193,14 @@ type MCPServerConfig struct {
 	// InheritEnv passes the full parent environment to the stdio process when explicitly enabled.
 	// By default, only basic process variables and explicitly configured variables are passed.
 	InheritEnv bool `json:"inherit_env,omitempty"`
+	// Lazy defers spawning a stdio server until its first tool call. Tool
+	// schemas come from an on-disk cache so the model still sees the tools.
+	// Ignored for sse/http (no process to save).
+	Lazy bool `json:"lazy,omitempty"`
+	// IdleTimeoutSeconds stops a lazy stdio server after this many seconds
+	// without a tool call; the next call starts it again. <= 0 never stops it.
+	// Server state held in the process is lost when it stops.
+	IdleTimeoutSeconds int `json:"idle_timeout_seconds,omitempty"`
 	// Type is "stdio", "sse", "http", or "streamable-http".
 	// "http" and "streamable-http" both select streamable HTTP request-response
 	// mode, while "sse" keeps the standalone SSE listener enabled for

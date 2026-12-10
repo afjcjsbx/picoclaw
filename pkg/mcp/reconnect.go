@@ -41,7 +41,17 @@ func (m *Manager) ReconnectServer(ctx context.Context, name string) error {
 	m.mu.RLock()
 	status, ok := m.statuses[name]
 	conn := m.servers[name]
+	if conn != nil {
+		// Pinned under the lock park uses, so an idle stop cannot swap conn out
+		// before reconnectServer runs and turn this into a silent no-op.
+		conn.inflight.Add(1)
+	}
 	m.mu.RUnlock()
+	defer func() {
+		if conn != nil {
+			conn.release()
+		}
+	}()
 	if m.closed.Load() {
 		return fmt.Errorf("mcp manager is closed")
 	}
@@ -57,7 +67,13 @@ func (m *Manager) ReconnectServer(ctx context.Context, name string) error {
 
 	logger.InfoCF("mcp", "Manual MCP reconnect requested", map[string]any{"server": name})
 	if conn != nil {
-		_, err := m.reconnectServer(ctx, name, conn)
+		next, err := m.reconnectServer(ctx, name, conn)
+		if err != nil {
+			return err
+		}
+		// A lazy server may have been idle-stopped again right after the redial.
+		conn.release()
+		conn, err = m.ensureStarted(ctx, name, next) // released by the deferred call above
 		return err
 	}
 	return m.ConnectServer(ctx, name, status.Config)

@@ -506,7 +506,9 @@
         "filesystem": {
           "enabled": false,
           "command": "npx",
-          "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+          "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+          "lazy": true,
+          "idle_timeout_seconds": 300
         },
         "github": {
           "enabled": false,

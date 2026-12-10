@@ -103,6 +103,9 @@ const (
 	KindMCPServerConnecting Kind = "mcp.server.connecting"
 	// KindMCPServerFailed is emitted when an MCP server fails.
 	KindMCPServerFailed Kind = "mcp.server.failed"
+	// KindMCPServerIdle is emitted when a lazy MCP server's process is stopped;
+	// the next tool call starts it again.
+	KindMCPServerIdle Kind = "mcp.server.idle"
 	// KindMCPToolDiscovered is emitted when an MCP tool is discovered.
 	KindMCPToolDiscovered Kind = "mcp.tool.discovered"
 	// KindMCPToolCallStart is emitted when an MCP tool call starts.
@@ -157,6 +160,7 @@ var knownKinds = []Kind{
 	KindMCPServerConnected,
 	KindMCPServerConnecting,
 	KindMCPServerFailed,
+	KindMCPServerIdle,
 	KindMCPToolDiscovered,
 	KindMCPToolCallStart,
 	KindMCPToolCallEnd,

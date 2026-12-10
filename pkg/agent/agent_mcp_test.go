@@ -162,6 +162,19 @@ func TestMCPConnectionSignatureIgnoresRegistrationOnlyChanges(t *testing.T) {
 		t.Fatal("command change must invalidate the MCP connection signature")
 	}
 
+	for name, mutate := range map[string]func(*config.MCPServerConfig){
+		"lazy":                 func(s *config.MCPServerConfig) { s.Lazy = true },
+		"idle_timeout_seconds": func(s *config.MCPServerConfig) { s.IdleTimeoutSeconds = 60 },
+	} {
+		lazyChanged := newMCPConfig()
+		server = lazyChanged.Servers["github"]
+		mutate(&server)
+		lazyChanged.Servers["github"] = server
+		if got := mcpConnectionSignature(cfg, lazyChanged, workspace); got == base {
+			t.Fatalf("%s change must invalidate the MCP connection signature", name)
+		}
+	}
+
 	isolationChanged := *cfg
 	isolationChanged.Isolation.Enabled = true
 	if got := mcpConnectionSignature(&isolationChanged, newMCPConfig(), workspace); got == base {

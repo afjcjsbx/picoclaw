@@ -320,6 +320,8 @@ LLM 不会加载所有工具，而是获得一个轻量级 BM25 搜索工具（`
 | `args`     | array  | 否       | stdio 传输的命令参数               |
 | `env`      | object | 否       | stdio 进程的环境变量               |
 | `env_file` | string | 否       | stdio 进程的环境文件路径           |
+| `lazy` | bool | 否 | 仅 stdio：首次调用工具时才启动进程，工具列表来自磁盘缓存。默认 `false`。 |
+| `idle_timeout_seconds` | int | 否 | 配合 `lazy`：空闲这么多秒后停止进程，下次调用时重新启动。`0`（默认）表示不停止。进程内存中的状态会丢失。 |
 | `url`      | string | sse/http | `sse`/`http` 传输的端点 URL        |
 | `headers`  | object | 否       | `sse`/`http` 传输的 HTTP 头        |
 | `allow_tools` | array | 否 | 非空时，仅注册此服务器列出的原始工具名（不区分大小写）；其余工具一律忽略。为空表示允许全部。 |
@@ -417,7 +419,6 @@ LLM 不会加载所有工具，而是获得一个轻量级 BM25 搜索工具（`
         },
         "slack": {
           "enabled": true,
-          "type": "slack",
           "command": "npx",
           "args": [
             "-y",

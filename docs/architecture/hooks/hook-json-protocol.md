@@ -506,7 +506,7 @@ Representative `kind` values by family:
 | `channel.*` | `channel.lifecycle.started`, `channel.lifecycle.stopped`, `channel.message.outbound_sent`, `channel.message.outbound_failed`, `channel.rate_limited`, `channel.inbound_rate_limited` |
 | `bus.*` | `bus.publish.failed`, `bus.message.dropped`, `bus.close.started`, `bus.close.completed` |
 | `gateway.*` | `gateway.start`, `gateway.ready`, `gateway.shutdown`, `gateway.reload.started`, `gateway.reload.completed`, `gateway.reload.failed` |
-| `mcp.*` | `mcp.server.connected`, `mcp.server.connecting`, `mcp.server.failed`, `mcp.tool.discovered`, `mcp.tool.call.start`, `mcp.tool.call.end` |
+| `mcp.*` | `mcp.server.connected`, `mcp.server.connecting`, `mcp.server.failed`, `mcp.server.idle`, `mcp.tool.discovered`, `mcp.tool.call.start`, `mcp.tool.call.end` |
 
 Setting `observe` to `["*"]` or `["all"]` (or the empty string `[""]`) subscribes to
 every runtime event kind. This is equivalent to listing every kind individually and
