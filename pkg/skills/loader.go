@@ -182,9 +182,8 @@ func (sl *SkillsLoader) ListSkills() []SkillInfo {
 			return
 		}
 		for _, d := range dirs {
-			if !d.IsDir() {
-				continue
-			}
+			// No d.IsDir() check: it is false for symlinked skill dirs. Stat follows
+			// symlinks and already fails (ENOTDIR) for non-directories.
 			skillFile := filepath.Join(dir, d.Name(), "SKILL.md")
 			if _, err := os.Stat(skillFile); err != nil {
 				continue
