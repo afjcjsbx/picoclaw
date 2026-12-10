@@ -75,6 +75,20 @@ func (e *openAITTSAPIError) Error() string {
 	return fmt.Sprintf("API error (status %d): %s", e.statusCode, e.body)
 }
 
+// openAITTSTransportError wraps failures from the HTTP transport, such as
+// connection resets, DNS failures and client timeouts.
+type openAITTSTransportError struct {
+	err error
+}
+
+func (e *openAITTSTransportError) Error() string {
+	return "failed to send request: " + e.err.Error()
+}
+
+func (e *openAITTSTransportError) Unwrap() error {
+	return e.err
+}
+
 func NewOpenAITTSProvider(apiKey string, apiBase string, proxyURL string, model string) *OpenAITTSProvider {
 	return NewOpenAITTSProviderWithOptions(apiKey, apiBase, proxyURL, model, OpenAITTSOptions{})
 }
@@ -191,17 +205,25 @@ func (t *OpenAITTSProvider) Synthesize(ctx context.Context, text string) (io.Rea
 			continue
 		}
 
-		if !isAPIError || !isRetryableTTSStatus(apiErr.statusCode) || attempt == ttsMaxAttempts {
+		retryable := isAPIError && isRetryableTTSStatus(apiErr.statusCode)
+		if !retryable && isRetryableTTSTransportError(ctx, err) {
+			retryable = true
+		}
+		if !retryable || attempt == ttsMaxAttempts {
 			break
 		}
 
-		delay := ttsRetryDelay(attempt, apiErr.retryAfter)
-		logger.WarnCF("voice-tts", "Retrying TTS after transient provider error", map[string]any{
+		var retryAfter time.Duration
+		if isAPIError {
+			retryAfter = apiErr.retryAfter
+		}
+		delay := ttsRetryDelay(attempt, retryAfter)
+		logger.WarnCF("voice-tts", "Retrying TTS after transient error", map[string]any{
 			"model":        t.model,
-			"status":       apiErr.statusCode,
 			"attempt":      attempt,
 			"max_attempts": ttsMaxAttempts,
 			"delay_ms":     delay.Milliseconds(),
+			"error":        err.Error(),
 		})
 		if !ttsRetrySleep(ctx, delay) {
 			break
@@ -213,6 +235,14 @@ func (t *OpenAITTSProvider) Synthesize(ctx context.Context, text string) (io.Rea
 
 func isRetryableTTSStatus(statusCode int) bool {
 	return statusCode == http.StatusTooManyRequests || statusCode >= http.StatusInternalServerError
+}
+
+// isRetryableTTSTransportError reports whether err came from the HTTP
+// transport (connection reset, DNS failure, client timeout) and the caller's
+// context is still alive. A canceled or expired context is not retried.
+func isRetryableTTSTransportError(ctx context.Context, err error) bool {
+	var transportErr *openAITTSTransportError
+	return errors.As(err, &transportErr) && ctx.Err() == nil
 }
 
 func ttsRetryDelay(failedAttempt int, retryAfter time.Duration) time.Duration {
@@ -297,7 +327,7 @@ func (t *OpenAITTSProvider) doSpeechRequest(
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, &openAITTSTransportError{err: err}
 	}
 
 	if resp.StatusCode != http.StatusOK {
