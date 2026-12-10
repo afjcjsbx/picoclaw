@@ -786,6 +786,17 @@ func mcpToolIsReadOnly(conn *ServerConnection, toolName string) bool {
 	return false
 }
 
+// detachedDialContext returns a context canceled with ctx that carries none of
+// ctx's values. The SDK keeps the dial context for the life of the session, so
+// dialing with a tool call's context would pin that turn's values (tool context,
+// channel, session) for as long as the process runs. Call the returned func once
+// the dial returns to drop the link to ctx.
+func detachedDialContext(ctx context.Context) (context.Context, func()) {
+	dial, cancel := context.WithCancel(context.Background())
+	stop := context.AfterFunc(ctx, cancel)
+	return dial, func() { stop() }
+}
+
 // ensureStarted turns conn into a live connection, starting a lazy server when
 // conn is its placeholder. The caller holds one pin and always keeps exactly one:
 // the returned connection carries it, also on error, so the caller releases it
@@ -847,7 +858,9 @@ func (m *Manager) reconnectServer(
 
 	m.setServerStatus(serverName, staleConn.Config, ConnectionConnecting, nil, staleConn.Tools)
 	m.publishServerEvent(runtimeevents.KindMCPServerConnecting, serverName, staleConn.Config, len(staleConn.Tools), nil)
-	freshConn, err := connectServerFunc(ctx, serverName, staleConn.Config)
+	dialCtx, linked := detachedDialContext(ctx)
+	freshConn, err := connectServerFunc(dialCtx, serverName, staleConn.Config)
+	linked()
 	if err != nil {
 		m.setServerStatus(serverName, staleConn.Config, ConnectionError, err, staleConn.Tools)
 		m.publishServerEvent(runtimeevents.KindMCPServerFailed, serverName, staleConn.Config, len(staleConn.Tools), err)

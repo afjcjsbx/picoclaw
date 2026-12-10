@@ -637,6 +637,48 @@ func TestReconnectServerStartsIdleServer(t *testing.T) {
 	}
 }
 
+// The dial context lives as long as the session. It must not carry the starting
+// call's values, but a canceled call still has to abort the dial.
+func TestLazyStartDialsWithDetachedContext(t *testing.T) {
+	d := &lazyDialer{}
+	d.install(t)
+	m := NewManager(WithLazyServers(t.TempDir()))
+	if err := m.LoadFromMCPConfig(context.Background(), lazyTestMCPConfig(lazyTestConfig(0)), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	type turnKey struct{}
+	callCtx, cancelCall := context.WithCancel(context.WithValue(context.Background(), turnKey{}, "turn"))
+	defer cancelCall()
+	inner := connectServerFunc
+	var (
+		leaked   any
+		canceled bool
+	)
+	connectServerFunc = func(ctx context.Context, name string, cfg config.MCPServerConfig) (*ServerConnection, error) {
+		leaked = ctx.Value(turnKey{})
+		cancelCall()
+		select {
+		case <-ctx.Done():
+			canceled = true
+		case <-time.After(5 * time.Second):
+		}
+		return inner(context.Background(), name, cfg)
+	}
+
+	placeholder, _ := m.GetServer("lazy")
+	placeholder.inflight.Add(1)
+	if _, err := m.reconnectServer(callCtx, "lazy", placeholder); err != nil {
+		t.Fatal(err)
+	}
+	if leaked != nil {
+		t.Fatalf("dial context carries the call's values: %v", leaked)
+	}
+	if !canceled {
+		t.Fatal("canceling the call did not cancel the dial context")
+	}
+}
+
 // A manual reconnect that finds the server idle-stopped again after its redial
 // must start it, not report success with a placeholder left behind.
 func TestReconnectServerRestartsWhenPlaceholderIsReplacedDuringStart(t *testing.T) {
