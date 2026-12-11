@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -362,7 +363,7 @@ func TestCronService_ExecutionFlow(t *testing.T) {
 	}
 }
 
-func TestCronService_NilHandlerMarksJobsSkipped(t *testing.T) {
+func TestCronService_NilHandlerDoesNotConsumeJobs(t *testing.T) {
 	cs, _ := setupService(t, nil)
 
 	if err := cs.Start(); err != nil {
@@ -370,29 +371,89 @@ func TestCronService_NilHandlerMarksJobsSkipped(t *testing.T) {
 	}
 	defer cs.Stop()
 
-	everyMS := int64(50)
-	job, err := cs.AddJob("NoHandler", CronSchedule{Kind: "every", EveryMS: &everyMS}, "msg", "cli", "direct")
+	target := time.Now().Add(200 * time.Millisecond).UnixMilli()
+	job, err := cs.AddJob("NoHandler", CronSchedule{Kind: "at", AtMS: &target}, "msg", "cli", "direct")
 	if err != nil {
 		t.Fatalf("AddJob failed: %v", err)
 	}
 
-	var skipped *CronJob
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if current, ok := cs.GetJob(job.ID); ok && current.State.LastStatus == "skipped" {
-			skipped = current
-			break
+	// Wait until the occurrence is due, then run the scheduler check directly:
+	// with no handler it must leave the job untouched.
+	time.Sleep(250 * time.Millisecond)
+	cs.checkJobs()
+
+	current, ok := cs.GetJob(job.ID)
+	if !ok {
+		t.Fatal("one-time job was consumed while no handler was configured")
+	}
+	if !current.Enabled || current.State.NextRunAtMS == nil || *current.State.NextRunAtMS != target {
+		t.Fatalf("job schedule changed without a handler: %+v", current.State)
+	}
+	if current.State.LastRunAtMS != nil || current.State.LastStatus != "" || len(current.State.RunHistory) != 0 {
+		t.Fatalf("job recorded a run without a handler: %+v", current.State)
+	}
+
+	// Installing a handler must wake the scheduler and run the pending occurrence.
+	ran := make(chan string, 1)
+	cs.SetOnJob(func(job *CronJob) (string, error) {
+		ran <- job.ID
+		return "ok", nil
+	})
+	select {
+	case got := <-ran:
+		if got != job.ID {
+			t.Fatalf("ran %q, want %q", got, job.ID)
 		}
-		time.Sleep(50 * time.Millisecond)
+	case <-time.After(3 * time.Second):
+		t.Fatal("pending occurrence was not executed after installing a handler")
 	}
-	if skipped == nil {
-		t.Fatal("job with nil handler was not marked skipped")
+
+	waitAllIdle(t, cs)
+	if _, ok := cs.GetJob(job.ID); ok {
+		t.Fatal("one-time job should be finalized after running")
 	}
-	if skipped.State.LastError != "no job handler configured" {
-		t.Fatalf("LastError = %q, want no handler reason", skipped.State.LastError)
+}
+
+func TestCronService_StatusReportsHandlerAvailability(t *testing.T) {
+	cs, _ := setupService(t, nil)
+
+	if got := cs.Status()["handlerAvailable"]; got != false {
+		t.Fatalf("handlerAvailable = %v, want false", got)
 	}
-	if skipped.State.LastRunAtMS == nil {
-		t.Fatal("expected LastRunAtMS to be recorded for skipped job")
+
+	cs.SetOnJob(func(*CronJob) (string, error) { return "ok", nil })
+	if got := cs.Status()["handlerAvailable"]; got != true {
+		t.Fatalf("handlerAvailable = %v, want true", got)
+	}
+}
+
+func TestCronService_RunJobWithoutHandlerKeepsOneTimeJob(t *testing.T) {
+	cs, _ := setupService(t, nil)
+
+	if err := cs.Start(); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer cs.Stop()
+
+	target := time.Now().Add(time.Hour).UnixMilli()
+	job, err := cs.AddJob("Manual", CronSchedule{Kind: "at", AtMS: &target}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+
+	if err := cs.RunJob(job.ID); !errors.Is(err, ErrNoJobHandler) {
+		t.Fatalf("RunJob error = %v, want ErrNoJobHandler", err)
+	}
+
+	current, ok := cs.GetJob(job.ID)
+	if !ok {
+		t.Fatal("manual run without a handler consumed the one-time job")
+	}
+	if !current.Enabled || current.State.NextRunAtMS == nil {
+		t.Fatalf("manual run without a handler changed the job: %+v", current.State)
+	}
+	if current.State.LastRunAtMS != nil || current.State.LastStatus != "" {
+		t.Fatalf("manual run without a handler recorded state: %+v", current.State)
 	}
 }
 
@@ -962,8 +1023,10 @@ func TestCronService_RunJobErrors(t *testing.T) {
 		t.Fatalf("Start failed: %v", err)
 	}
 	defer cs.Stop()
-	if err := cs.RunJob("missing"); err == nil {
-		t.Fatal("RunJob on unknown job should fail")
+
+	cs.SetOnJob(func(*CronJob) (string, error) { return "ok", nil })
+	if err := cs.RunJob("missing"); !errors.Is(err, ErrJobNotFound) {
+		t.Fatalf("RunJob on unknown job error = %v, want ErrJobNotFound", err)
 	}
 }
 
@@ -1042,6 +1105,146 @@ func TestCronService_RunJobRejectedWhileScheduledRunInFlight(t *testing.T) {
 	}
 	release()
 	waitIdle(t, cs, job.ID)
+}
+
+// A burst of due jobs must not outrun the execution cap: the extra occurrence
+// is consumed and recorded as skipped: busy instead of being queued.
+func TestCronService_MaxConcurrentSkipsBusyScheduledRun(t *testing.T) {
+	cs, calls, started, release := newBlockingService(t)
+	cs.SetMaxConcurrent(1)
+
+	everyMS := time.Hour.Milliseconds()
+	first, err := cs.AddJob("First", CronSchedule{Kind: "every", EveryMS: &everyMS}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+	second, err := cs.AddJob("Second", CronSchedule{Kind: "every", EveryMS: &everyMS}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+
+	cs.mu.Lock()
+	past := time.Now().UnixMilli() - 1
+	for i := range cs.store.Jobs {
+		cs.store.Jobs[i].State.NextRunAtMS = &past
+	}
+	cs.mu.Unlock()
+	cs.checkJobs()
+	waitStarted(t, started)
+
+	got, ok := cs.GetJob(second.ID)
+	if !ok {
+		t.Fatalf("job %s disappeared", second.ID)
+	}
+	if got.State.LastStatus != "skipped" {
+		t.Fatalf("LastStatus = %q, want skipped", got.State.LastStatus)
+	}
+	if !strings.Contains(got.State.LastError, "busy") {
+		t.Fatalf("LastError = %q, want busy reason", got.State.LastError)
+	}
+	if len(got.State.RunHistory) == 0 || got.State.RunHistory[0].Status != "skipped" {
+		t.Fatalf("RunHistory = %+v, want a leading skipped record", got.State.RunHistory)
+	}
+	if got.State.NextRunAtMS == nil || *got.State.NextRunAtMS <= time.Now().UnixMilli() {
+		t.Fatalf("skipped occurrence did not advance schedule: %v", got.State.NextRunAtMS)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1 with a single slot", calls.Load())
+	}
+
+	release()
+	waitAllIdle(t, cs)
+
+	if _, ok := cs.GetJob(first.ID); !ok {
+		t.Fatalf("job %s disappeared", first.ID)
+	}
+}
+
+// A manual run must report busy immediately instead of waiting for a slot.
+func TestCronService_RunJobRejectsWhenAtCapacity(t *testing.T) {
+	cs, calls, started, release := newBlockingService(t)
+	cs.SetMaxConcurrent(1)
+
+	everyMS := time.Hour.Milliseconds()
+	first, err := cs.AddJob("First", CronSchedule{Kind: "every", EveryMS: &everyMS}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+	second, err := cs.AddJob("Second", CronSchedule{Kind: "every", EveryMS: &everyMS}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+
+	if err := cs.RunJob(first.ID); err != nil {
+		t.Fatalf("first RunJob failed: %v", err)
+	}
+	waitStarted(t, started)
+
+	if err := cs.RunJob(second.ID); !errors.Is(err, ErrServiceBusy) {
+		t.Fatalf("second RunJob error = %v, want ErrServiceBusy", err)
+	}
+	cs.mu.RLock()
+	_, claimed := cs.inFlight[second.ID]
+	cs.mu.RUnlock()
+	if claimed {
+		t.Fatal("rejected manual run left the job claimed")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", calls.Load())
+	}
+
+	release()
+	waitIdle(t, cs, first.ID)
+	if err := cs.RunJob(second.ID); err != nil {
+		t.Fatalf("RunJob after capacity freed failed: %v", err)
+	}
+	waitIdle(t, cs, second.ID)
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want 2", calls.Load())
+	}
+}
+
+// A one-time job whose only occurrence is dropped for capacity must be
+// finalized, not left enabled with no next run.
+func TestCronService_BusySkippedOneTimeJobIsFinalized(t *testing.T) {
+	cs, calls, started, release := newBlockingService(t)
+	cs.SetMaxConcurrent(1)
+
+	everyMS := time.Hour.Milliseconds()
+	blocker, err := cs.AddJob("Blocker", CronSchedule{Kind: "every", EveryMS: &everyMS}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+	if err = cs.RunJob(blocker.ID); err != nil {
+		t.Fatalf("RunJob failed: %v", err)
+	}
+	waitStarted(t, started)
+
+	at := time.Now().Add(time.Hour).UnixMilli()
+	oneTime, err := cs.AddJob("Reminder", CronSchedule{Kind: "at", AtMS: &at}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+
+	cs.mu.Lock()
+	past := time.Now().UnixMilli() - 1
+	for i := range cs.store.Jobs {
+		if cs.store.Jobs[i].ID == oneTime.ID {
+			cs.store.Jobs[i].State.NextRunAtMS = &past
+		}
+	}
+	cs.mu.Unlock()
+	cs.checkJobs()
+
+	if _, ok := cs.GetJob(oneTime.ID); ok {
+		t.Fatal("one-time job skipped for capacity was not finalized")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", calls.Load())
+	}
+
+	release()
+	waitAllIdle(t, cs)
 }
 
 // Hammer RunJob and scheduler ticks together (run with -race): the handler must

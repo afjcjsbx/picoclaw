@@ -664,16 +664,24 @@ to prefer recent memories.
 
 The same hook declarations work with other MCP providers by changing the
 server, tool names and arguments. Supermemory, for example, uses
-`search_memory(query, containerTag)` and
-`add_memory(content, action, containerTag)`. Its hosted endpoint supports
-OAuth with `picoclaw mcp login <plugin-id>:<server-name>`; API-key bearer
-authentication also works. A real API test confirmed recall and capture with
-Supermemory on 5 October 2026.
+`search_memory(query, namespace)` and `add_memory(content, namespace)`; the
+older `containerTag` input is deprecated but still accepted. Its hosted
+endpoint supports OAuth with `picoclaw mcp login <plugin-id>:<server-name>`;
+API-key bearer authentication also works. A real API test confirmed recall and
+capture with Supermemory on 5 October 2026.
 
 MCP arguments are filtered for configured secrets and the target server's
 authentication values. The `${user_message}` and `${assistant_message}` shortcuts
 are bounded to 6,000 bytes each; context added to the prompt is bounded to
 12,000 bytes. Each agent's MCP server allowlist still applies.
+
+### Other memory layers
+
+Honcho, Hindsight and Supermemory are not built-in providers; PicoClaw supports
+them through the same generic MCP client and hook pattern. See
+[External memory layers](memory-layers.md) for the verified tool names, OAuth
+and bearer-token setup, ready-to-paste `hooks.json` files, and the edge cases of
+asynchronous capture, duplicate writes and bounded context injection.
 
 ### Process hooks
 

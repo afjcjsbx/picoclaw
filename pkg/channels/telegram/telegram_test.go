@@ -224,6 +224,186 @@ func TestSendMedia_ImageFallbacksToDocumentOnInvalidDimensions(t *testing.T) {
 	assert.Equal(t, "caption", constructor.calls[1].Parameters["caption"])
 }
 
+func TestSendMedia_AudioVoiceDelivery(t *testing.T) {
+	tests := []struct {
+		name        string
+		filename    string
+		contentType string
+		source      string
+		wantMethod  string
+	}{
+		{
+			name:        "tts mp3 uses voice",
+			filename:    "tts-123.mp3",
+			contentType: "audio/mpeg",
+			source:      "tool:send_tts",
+			wantMethod:  "sendVoice",
+		},
+		{
+			name:        "tts ogg uses voice",
+			filename:    "tts-123.ogg",
+			contentType: "audio/ogg",
+			source:      "tool:send_tts",
+			wantMethod:  "sendVoice",
+		},
+		{
+			name:        "tts m4a uses voice",
+			filename:    "tts-123.m4a",
+			contentType: "audio/mp4",
+			source:      "tool:send_tts",
+			wantMethod:  "sendVoice",
+		},
+		{
+			name:        "content type resolves extensionless tts",
+			filename:    "tts-123",
+			contentType: "audio/mpeg",
+			source:      "tool:send_tts",
+			wantMethod:  "sendVoice",
+		},
+		{
+			name:        "voice filename ogg uses voice",
+			filename:    "my-voice.ogg",
+			contentType: "audio/ogg",
+			wantMethod:  "sendVoice",
+		},
+		{
+			name:        "voice filename mp3 uses voice",
+			filename:    "my-voice.mp3",
+			contentType: "audio/mpeg",
+			wantMethod:  "sendVoice",
+		},
+		{name: "ordinary mp3 stays audio", filename: "track.mp3", contentType: "audio/mpeg", wantMethod: "sendAudio"},
+		{
+			name:        "tts wav stays audio",
+			filename:    "tts-123.wav",
+			contentType: "audio/wav",
+			source:      "tool:send_tts",
+			wantMethod:  "sendAudio",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			constructor := &multipartRecordingConstructor{}
+			caller := &stubCaller{
+				callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+					if !strings.Contains(url, tc.wantMethod) {
+						t.Fatalf("API call = %s, want %s", url, tc.wantMethod)
+					}
+					return successResponse(t), nil
+				},
+			}
+			ch := newTestChannelWithConstructor(t, caller, constructor)
+			store := media.NewFileMediaStore()
+			ch.SetMediaStore(store)
+
+			content := []byte("fake-audio")
+			localPath := filepath.Join(t.TempDir(), "audio"+filepath.Ext(tc.filename))
+			require.NoError(t, os.WriteFile(localPath, content, 0o644))
+			ref, err := store.Store(localPath, media.MediaMeta{
+				Filename:    tc.filename,
+				ContentType: tc.contentType,
+				Source:      tc.source,
+			}, "scope-1")
+			require.NoError(t, err)
+
+			ids, err := ch.SendMedia(context.Background(), bus.OutboundMediaMessage{
+				ChatID: "12345",
+				Parts:  []bus.MediaPart{{Type: "audio", Ref: ref}},
+			})
+			require.NoError(t, err)
+			assert.Len(t, ids, 1)
+			require.Len(t, caller.calls, 1)
+			assert.Contains(t, caller.calls[0].URL, tc.wantMethod)
+			require.Len(t, constructor.calls, 1)
+
+			field := "audio"
+			if tc.wantMethod == "sendVoice" {
+				field = "voice"
+			}
+			assert.Equal(t, len(content), constructor.calls[0].FileSizes[field])
+		})
+	}
+}
+
+func TestSendMedia_VoiceFallbackToAudio(t *testing.T) {
+	tests := []struct {
+		name         string
+		description  string
+		wantFallback bool
+	}{
+		{
+			name:         "recipient voice privacy falls back",
+			description:  "Bad Request: VOICE_MESSAGES_FORBIDDEN",
+			wantFallback: true,
+		},
+		{
+			name:         "unsupported voice container falls back",
+			description:  "Bad Request: wrong file type",
+			wantFallback: true,
+		},
+		{
+			name:         "unrelated bad request is surfaced",
+			description:  "Bad Request: chat not found",
+			wantFallback: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			constructor := &multipartRecordingConstructor{}
+			caller := &stubCaller{
+				callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+					switch {
+					case strings.Contains(url, "sendVoice"):
+						return telegramAPIErrorResponse(400, tc.description, 0), nil
+					case strings.Contains(url, "sendAudio"):
+						return successResponse(t), nil
+					default:
+						t.Fatalf("unexpected API call: %s", url)
+						return nil, nil
+					}
+				},
+			}
+			ch := newTestChannelWithConstructor(t, caller, constructor)
+			store := media.NewFileMediaStore()
+			ch.SetMediaStore(store)
+
+			content := []byte("fake-audio")
+			localPath := filepath.Join(t.TempDir(), "tts-123.ogg")
+			require.NoError(t, os.WriteFile(localPath, content, 0o644))
+			ref, err := store.Store(localPath, media.MediaMeta{
+				Filename:    "tts-123.ogg",
+				ContentType: "audio/ogg",
+				Source:      "tool:send_tts",
+			}, "scope-1")
+			require.NoError(t, err)
+
+			ids, err := ch.SendMedia(context.Background(), bus.OutboundMediaMessage{
+				ChatID: "12345",
+				Parts:  []bus.MediaPart{{Type: "audio", Ref: ref}},
+			})
+			if !tc.wantFallback {
+				require.Error(t, err)
+				assert.ErrorIs(t, err, channels.ErrSendFailed)
+				assert.Empty(t, ids)
+				assert.Len(t, caller.calls, 1)
+				assert.Contains(t, caller.calls[0].URL, "sendVoice")
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Len(t, ids, 1)
+			require.Len(t, caller.calls, 2)
+			assert.Contains(t, caller.calls[0].URL, "sendVoice")
+			assert.Contains(t, caller.calls[1].URL, "sendAudio")
+			require.Len(t, constructor.calls, 2)
+			assert.Equal(t, len(content), constructor.calls[0].FileSizes["voice"])
+			assert.Equal(t, len(content), constructor.calls[1].FileSizes["audio"])
+		})
+	}
+}
+
 func TestBlockPrivateMediaDownloads(t *testing.T) {
 	assert.True(t, (*TelegramChannel)(nil).blockPrivateMediaDownloads())
 

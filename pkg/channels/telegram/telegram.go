@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -807,7 +808,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 	}
 
 	for _, part := range msg.Parts {
-		localPath, err := store.Resolve(part.Ref)
+		localPath, meta, err := store.ResolveWithMeta(part.Ref)
 		if err != nil {
 			logger.ErrorCF("telegram", "Failed to resolve media ref", map[string]any{
 				"ref":   part.Ref,
@@ -854,10 +855,13 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 				tgResult, err = c.bot.SendDocument(ctx, docParams)
 			}
 		case "audio":
-			// Send OGG files with "voice" in the filename as Telegram voice
+			// Deliver TTS replies and files explicitly named "voice" as voice
 			// bubbles (SendVoice) instead of audio attachments (SendAudio).
-			fn := strings.ToLower(part.Filename)
-			if strings.Contains(fn, "voice") && (strings.HasSuffix(fn, ".ogg") || strings.HasSuffix(fn, ".oga")) {
+			filename := part.Filename
+			if filename == "" {
+				filename = meta.Filename
+			}
+			if telegramShouldSendVoice(filename, meta.ContentType, meta.Source) {
 				vparams := &telego.SendVoiceParams{
 					ChatID:          tu.ID(chatID),
 					MessageThreadID: threadID,
@@ -865,14 +869,22 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 					Caption:         part.Caption,
 				}
 				tgResult, err = c.bot.SendVoice(ctx, vparams)
-			} else {
-				params := &telego.SendAudioParams{
-					ChatID:          tu.ID(chatID),
-					MessageThreadID: threadID,
-					Audio:           telego.InputFile{File: file},
-					Caption:         part.Caption,
+				if err != nil && telegramCanFallbackToAudio(err) {
+					logger.WarnCF("telegram", "Voice delivery rejected, retrying as audio", map[string]any{
+						"error": err.Error(),
+					})
+					if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+						file.Close()
+						return nil, fmt.Errorf(
+							"telegram rewind media after voice failure: %w: %w",
+							channels.ErrTemporary,
+							seekErr,
+						)
+					}
+					tgResult, err = c.sendAudioFile(ctx, chatID, threadID, file, part.Caption)
 				}
-				tgResult, err = c.bot.SendAudio(ctx, params)
+			} else {
+				tgResult, err = c.sendAudioFile(ctx, chatID, threadID, file, part.Caption)
 			}
 		case "video":
 			params := &telego.SendVideoParams{
@@ -911,6 +923,73 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 	}
 
 	return messageIDs, nil
+}
+
+// sendAudioFile delivers an audio part as a regular Telegram audio attachment.
+func (c *TelegramChannel) sendAudioFile(
+	ctx context.Context,
+	chatID int64,
+	threadID int,
+	file *os.File,
+	caption string,
+) (*telego.Message, error) {
+	return c.bot.SendAudio(ctx, &telego.SendAudioParams{
+		ChatID:          tu.ID(chatID),
+		MessageThreadID: threadID,
+		Audio:           telego.InputFile{File: file},
+		Caption:         caption,
+	})
+}
+
+// telegramCanFallbackToAudio reports whether a failed SendVoice call should be
+// retried as a regular audio attachment. Telegram replies with 400 Bad Request
+// when the recipient disabled voice messages or when the uploaded container
+// cannot be rendered as a voice note; in both cases the same file can still be
+// delivered as audio. Other 400s, such as an unknown chat, would fail the same
+// way and are surfaced unchanged.
+func telegramCanFallbackToAudio(err error) bool {
+	var apiErr *ta.Error
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode != http.StatusBadRequest {
+		return false
+	}
+	description := strings.ToLower(apiErr.Description)
+	return strings.Contains(description, "voice_messages_forbidden") ||
+		strings.Contains(description, "file type")
+}
+
+// telegramShouldSendVoice reports whether an audio part should be delivered as
+// a Telegram voice note instead of an audio attachment. TTS replies (source
+// "tool:send_tts") and files explicitly named "voice" become voice notes when
+// their container is one Telegram accepts for sendVoice: OGG/OPUS, MP3, or M4A.
+func telegramShouldSendVoice(filename, contentType, source string) bool {
+	if source != "tool:send_tts" && !strings.Contains(strings.ToLower(filename), "voice") {
+		return false
+	}
+
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == "" {
+		ext = telegramAudioExtensionForContentType(contentType)
+	}
+
+	switch ext {
+	case ".ogg", ".oga", ".mp3", ".m4a":
+		return true
+	default:
+		return false
+	}
+}
+
+func telegramAudioExtensionForContentType(contentType string) string {
+	switch strings.ToLower(strings.TrimSpace(contentType)) {
+	case "audio/ogg", "application/ogg":
+		return ".ogg"
+	case "audio/mpeg", "audio/mp3":
+		return ".mp3"
+	case "audio/mp4", "audio/m4a", "audio/x-m4a":
+		return ".m4a"
+	default:
+		return ""
+	}
 }
 
 func telegramCanSendMediaGroup(parts []bus.MediaPart) bool {

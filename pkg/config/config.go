@@ -1351,10 +1351,45 @@ type DevicesConfig struct {
 }
 
 type VoiceConfig struct {
+	Mode              string `json:"mode,omitempty"               env:"PICOCLAW_VOICE_MODE"`
 	ModelName         string `json:"model_name,omitempty"         env:"PICOCLAW_VOICE_MODEL_NAME"`
 	TTSModelName      string `json:"tts_model_name,omitempty"     env:"PICOCLAW_VOICE_TTS_MODEL_NAME"`
 	EchoTranscription bool   `json:"echo_transcription"           env:"PICOCLAW_VOICE_ECHO_TRANSCRIPTION"`
 	ElevenLabsAPIKey  string `json:"elevenlabs_api_key,omitempty" env:"PICOCLAW_VOICE_ELEVENLABS_API_KEY"`
+}
+
+// NormalizeVoiceMode validates a default voice mode and returns its canonical
+// form. An empty value means "off".
+func NormalizeVoiceMode(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "off":
+		return "off", nil
+	case "on":
+		return "on", nil
+	case "tts":
+		return "tts", nil
+	default:
+		return "", fmt.Errorf("voice.mode %q is invalid: expected off, on, or tts", mode)
+	}
+}
+
+// EffectiveMode returns the normalized default voice mode. Invalid values fall
+// back to "off"; LoadConfig rejects them before the config is used.
+func (v VoiceConfig) EffectiveMode() string {
+	mode, err := NormalizeVoiceMode(v.Mode)
+	if err != nil {
+		return "off"
+	}
+	return mode
+}
+
+// ValidateVoiceMode checks the configured default voice mode.
+func (c *Config) ValidateVoiceMode() error {
+	if c == nil {
+		return nil
+	}
+	_, err := NormalizeVoiceMode(c.Voice.Mode)
+	return err
 }
 
 type ModelStreamingConfig struct {
@@ -1721,12 +1756,20 @@ type WebToolsConfig struct {
 	PrivateHostWhitelist FlexibleStringSlice `yaml:"-" json:"private_host_whitelist,omitempty" env:"PICOCLAW_TOOLS_WEB_PRIVATE_HOST_WHITELIST"`
 }
 
+// DefaultCronMaxConcurrent is the default number of cron jobs that may execute
+// at the same time.
+const DefaultCronMaxConcurrent = 5
+
 type CronToolsConfig struct {
 	ToolConfig `envPrefix:"PICOCLAW_TOOLS_CRON_"`
 	// 0 means no timeout.
 	ExecTimeoutMinutes    int      `json:"exec_timeout_minutes"    env:"PICOCLAW_TOOLS_CRON_EXEC_TIMEOUT_MINUTES"`
 	AllowCommand          bool     `json:"allow_command"           env:"PICOCLAW_TOOLS_CRON_ALLOW_COMMAND"`
 	CommandAllowedRemotes []string `json:"command_allowed_remotes" env:"PICOCLAW_TOOLS_CRON_COMMAND_ALLOWED_REMOTES"`
+	// MaxConcurrent caps how many jobs run at the same time. A due occurrence
+	// that finds every slot busy is skipped and recorded with lastStatus
+	// "skipped". 0 disables the cap.
+	MaxConcurrent int `json:"max_concurrent" env:"PICOCLAW_TOOLS_CRON_MAX_CONCURRENT"`
 }
 
 // ExecConfig configures shell command execution.
@@ -2392,6 +2435,9 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	if err = cfg.ValidateTokenBudgets(); err != nil {
+		return nil, err
+	}
+	if err = cfg.ValidateVoiceMode(); err != nil {
 		return nil, err
 	}
 	cfg.Gateway.Host, err = resolveGatewayHostFromEnv(gatewayHostBeforeEnv)

@@ -34,6 +34,7 @@ const sidebars = {
       d('guides/routing-guide', 'Routing'),
       d('guides/spawn-tasks', 'Spawn & Async Tasks'),
       d('guides/plugins', 'Installing Plugins'),
+      d('guides/memory-layers', 'External Memory Layers'),
       d('guides/writing-a-plugin', 'Writing a Plugin'),
       d('guides/skills-authoring', 'Authoring Skills'),
       d('guides/custom-commands', 'Custom Commands'),
