@@ -107,7 +107,7 @@ func (t *SearchTool) browse(ctx context.Context, sessions []session, limit int, 
 	p := newPage(pageLimit(ctx))
 	shown := 0
 	for _, se := range sessions[:min(limit, len(sessions))] {
-		if !p.line(t.st.sessionLine(se)) {
+		if !p.line(t.st.sessionLine(ctx, se)) {
 			break
 		}
 		shown++
@@ -145,6 +145,10 @@ func (t *SearchTool) search(
 		if remaining == 0 || stopped {
 			break
 		}
+		if ctx.Err() != nil {
+			stopped = true
+			break
+		}
 		scanned++
 		per := min(maxHitsPerSession, remaining)
 		if se.summary != "" {
@@ -176,7 +180,7 @@ func (t *SearchTool) search(
 		if se.summary != "" {
 			remaining--
 		}
-		if !p.line(t.st.sessionLine(se)) {
+		if !p.line(t.st.sessionLine(ctx, se)) {
 			break
 		}
 		if se.summary != "" {

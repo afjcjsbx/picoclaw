@@ -1144,3 +1144,33 @@ func TestBrowseShowsUpToMaxByDefault(t *testing.T) {
 	explicit := run(t, search, callCtx("cli", "other"), map[string]any{"limit": 2})
 	mustContain(t, explicit, "2 of 9 sessions")
 }
+
+func TestCancelledContextStopsReads(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:a", "user", "hello")
+	search, history := f.tools("agent")
+	base := callCtx("cli", "agent:main:cur")
+	ctx, cancel := context.WithCancel(base)
+	cancel()
+
+	if res := search.Execute(ctx, nil); !res.IsError {
+		t.Fatalf("canceled search returned data:\n%s", res.ForLLM)
+	}
+	if res := history.Execute(ctx, map[string]any{"session": f.ref("agent:main:a")}); !res.IsError {
+		t.Fatalf("canceled history returned data:\n%s", res.ForLLM)
+	}
+}
+
+func TestTitleScanIsBounded(t *testing.T) {
+	f := newFixture(t)
+	// More than titleScanBytes of tool output before the first user message.
+	f.full("late", providers.Message{Role: "tool", Content: strings.Repeat("x", titleScanBytes+1024)})
+	f.add("late", "user", "title after the cap")
+	f.add("early", "user", "title at the head")
+
+	search, _ := f.tools("agent")
+	got := run(t, search, callCtx("cli", "other"), nil)
+	mustContain(t, got, `"title at the head"`)
+	mustContain(t, got, `""`)
+	mustNotContain(t, got, `"title after the cap"`)
+}

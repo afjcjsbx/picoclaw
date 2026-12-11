@@ -49,7 +49,14 @@ const (
 
 	snippetRadius = 80
 	titleRunes    = 80
-	timeLayout    = "2006-01-02 15:04"
+	// titleScanBytes bounds the head read while looking for the first user
+	// message. A session whose first user message is later gets an empty title
+	// instead of an unbounded read.
+	titleScanBytes = 64 << 10
+	// maxMetaBytes bounds one .meta.json read. A corrupt or hostile metadata
+	// file must not allocate without a limit.
+	maxMetaBytes = 4 << 20
+	timeLayout   = "2006-01-02 15:04"
 )
 
 // toolLinePrefix starts every persisted tool message: Role is the first
@@ -214,7 +221,8 @@ func (s *store) list(ctx context.Context, o listOpts) ([]session, error) {
 	aliased := map[string]struct{}{}
 	n := 0
 	err := memory.EachSessionMeta(s.dir, func(stem string, meta memory.SessionMeta) bool {
-		if n++; n%cancelEvery == 0 && ctx.Err() != nil {
+		n++
+		if ctx.Err() != nil {
 			return false
 		}
 		for _, alias := range meta.Aliases {
@@ -257,12 +265,21 @@ func (s *store) list(ctx context.Context, o listOpts) ([]session, error) {
 func (s *store) resolve(ctx context.Context, ref string) (session, memory.SessionMeta, error) {
 	ref = strings.ToLower(strings.TrimSpace(ref))
 	unknown := fmt.Errorf("unknown session %q: use a ref from session_search", ref)
+	if err := ctx.Err(); err != nil {
+		return session{}, memory.SessionMeta{}, err
+	}
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return session{}, memory.SessionMeta{}, unknown
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return session{}, memory.SessionMeta{}, ctxErr
+	}
 	var stems []string
-	for _, entry := range entries {
+	for i, entry := range entries {
+		if i%cancelEvery == 0 && ctx.Err() != nil {
+			return session{}, memory.SessionMeta{}, ctx.Err()
+		}
 		if stem, ok := strings.CutSuffix(entry.Name(), ".meta.json"); ok && refOf(stem) == ref {
 			stems = append(stems, stem)
 		}
@@ -273,9 +290,13 @@ func (s *store) resolve(ctx context.Context, ref string) (session, memory.Sessio
 	if len(stems) == 0 {
 		return session{}, memory.SessionMeta{}, unknown
 	}
-	data, err := os.ReadFile(filepath.Join(s.dir, stems[0]+".meta.json"))
+	metaPath := filepath.Join(s.dir, stems[0]+".meta.json")
+	if info, statErr := os.Stat(metaPath); statErr == nil && info.Size() > maxMetaBytes {
+		return session{}, memory.SessionMeta{}, unknown
+	}
+	data, err := os.ReadFile(metaPath)
 	var meta memory.SessionMeta
-	if err != nil || json.Unmarshal(data, &meta) != nil || !s.allowed(ctx, meta) {
+	if err != nil || len(data) > maxMetaBytes || json.Unmarshal(data, &meta) != nil || !s.allowed(ctx, meta) {
 		// A session hidden by visibility looks the same as a missing one.
 		return session{}, memory.SessionMeta{}, unknown
 	}
@@ -307,9 +328,17 @@ type textMessage struct {
 }
 
 // title is the first user message of a session, read from the head of the file.
-func (s *store) title(se session) string {
+func (s *store) title(ctx context.Context, se session) string {
 	title := ""
-	_, _ = memory.EachSessionLine(s.path(se), se.skip, func(_ int, line []byte) bool {
+	budget := int64(titleScanBytes)
+	_, _ = memory.EachSessionLine(s.path(se), se.skip, func(i int, line []byte) bool {
+		if i%cancelEvery == 0 && ctx.Err() != nil {
+			return false
+		}
+		budget -= int64(len(line))
+		if budget < 0 {
+			return false
+		}
 		if bytes.HasPrefix(line, toolLinePrefix) || len(line) > maxDecodeBytes {
 			return true
 		}
@@ -324,13 +353,13 @@ func (s *store) title(se session) string {
 }
 
 // sessionLine renders the one-line description of a session.
-func (s *store) sessionLine(se session) string {
+func (s *store) sessionLine(ctx context.Context, se session) string {
 	channel := se.channel
 	if channel == "" {
 		channel = "-"
 	}
 	return fmt.Sprintf("[%s] %s %q %q ~%d msgs",
-		se.ref, se.updated.UTC().Format(timeLayout), channel, s.title(se), se.count)
+		se.ref, se.updated.UTC().Format(timeLayout), channel, s.title(ctx, se), se.count)
 }
 
 // terms are the keywords of a query. Every term must occur in a message.

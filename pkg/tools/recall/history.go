@@ -339,7 +339,7 @@ func scanGuard(ctx context.Context, i, n int, budget *int64) error {
 	if *budget -= int64(n); *budget < 0 {
 		return errScanBudget
 	}
-	if i%cancelEvery == cancelEvery-1 {
+	if i%cancelEvery == 0 {
 		return ctx.Err()
 	}
 	return nil

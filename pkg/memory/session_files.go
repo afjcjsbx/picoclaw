@@ -14,6 +14,10 @@ import (
 	"github.com/sipeed/picoclaw/pkg/usage"
 )
 
+// maxSessionMetaSize bounds one metadata read. Summaries are small, and a
+// corrupt or hostile .meta.json must not allocate without a limit.
+const maxSessionMetaSize = 4 << 20
+
 // SessionFileBase returns the sanitized filename stem shared by a session's
 // JSONL history and metadata files.
 func SessionFileBase(sessionKey string) string {
@@ -148,6 +152,10 @@ func EachSessionMeta(dir string, fn func(stem string, meta SessionMeta) bool) er
 	for _, entry := range entries {
 		stem, ok := strings.CutSuffix(entry.Name(), ".meta.json")
 		if !ok || entry.IsDir() {
+			continue
+		}
+		if info, infoErr := entry.Info(); infoErr == nil && info.Size() > maxSessionMetaSize {
+			log.Printf("memory: skipping oversized meta %s (%d bytes)", entry.Name(), info.Size())
 			continue
 		}
 		data, readErr := os.ReadFile(filepath.Join(dir, entry.Name()))
