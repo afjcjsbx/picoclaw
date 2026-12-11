@@ -7,7 +7,7 @@ The `cron` tool lets the agent schedule jobs. A job fires as a reminder, as a fu
 
 | Config | Type | Default | Description |
 |--------|------|---------|-------------|
-| `tools.cron.enabled` | bool | `true` | Enable the agent-facing `cron` tool |
+| `tools.cron.enabled` | bool | `true` | Enable the agent-facing `cron` tool and the job scheduler; when `false`, pending jobs are kept but not executed |
 | `tools.cron.allow_command` | bool | `true` | Allow command jobs; when `false`, scheduling one still works if the call passes `command_confirm=true` |
 | `tools.cron.command_allowed_remotes` | string[] | `[]` | Remote channels (or `channel:chat_id` values) allowed to schedule and run command jobs, independent of `tools.exec.allow_remote`; `*` allows every remote channel |
 | `tools.cron.exec_timeout_minutes` | int | `5` | Execution timeout in minutes for command jobs; `0` means no timeout |
