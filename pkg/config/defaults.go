@@ -451,6 +451,10 @@ func DefaultConfig() *Config {
 				Enabled: true,
 			},
 			SendTTS: ToolConfig{},
+			SessionSearch: SessionSearchToolConfig{
+				ToolConfig: ToolConfig{Enabled: true},
+				Visibility: SessionVisibilityChat,
+			},
 			MCP: MCPConfig{
 				ToolConfig: ToolConfig{},
 				Discovery: ToolDiscoveryConfig{

@@ -878,3 +878,43 @@ func TestToolCatalogNewToggles(t *testing.T) {
 		})
 	}
 }
+
+func TestToolCatalogSessionSearchStates(t *testing.T) {
+	tests := []struct {
+		name          string
+		enabled       bool
+		contextMgr    string
+		wantStatus    string
+		wantReasonKey string
+	}{
+		{"legacy default", true, "", "enabled", ""},
+		{"legacy explicit", true, "legacy", "enabled", ""},
+		{"seahorse blocks", true, "seahorse", "blocked", "requires_legacy_context_manager"},
+		{"switched off", false, "", "disabled", ""},
+		{"switched off under seahorse", false, "seahorse", "disabled", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Tools.SessionSearch.Enabled = tt.enabled
+			cfg.Agents.Defaults.ContextManager = tt.contextMgr
+
+			var got *toolSupportItem
+			for _, item := range buildToolSupport(cfg) {
+				if item.Name == "session_search" {
+					got = &item
+				}
+			}
+			if got == nil {
+				t.Fatal("session_search missing from the catalog")
+			}
+			if got.Status != tt.wantStatus || got.ReasonCode != tt.wantReasonKey {
+				t.Fatalf("session_search = %q/%q, want %q/%q",
+					got.Status, got.ReasonCode, tt.wantStatus, tt.wantReasonKey)
+			}
+			if got.ReadOnly {
+				t.Fatal("session_search must be toggleable from the web UI")
+			}
+		})
+	}
+}

@@ -26,6 +26,7 @@ import (
 	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
 	hardwaretools "github.com/sipeed/picoclaw/pkg/tools/hardware"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
+	recalltools "github.com/sipeed/picoclaw/pkg/tools/recall"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -183,6 +184,16 @@ func registerSharedTools(
 
 		if cfg.Tools.IsToolEnabled("self") {
 			agent.Tools.Register(newSelfTool(al, cfg.Tools.Self.Write))
+		}
+		// Past-session recall exists for the legacy context manager, whose
+		// compaction deletes what it summarizes; seahorse has short_grep. The
+		// runtime type is checked, not the config string: seahorse falls back to
+		// legacy when it cannot start.
+		if _, legacy := al.contextManager.(*legacyContextManager); legacy && cfg.Tools.IsToolEnabled("session_search") {
+			search, history := recalltools.NewSessionTools(
+				agentSessionsDir(agent.Workspace), cfg.Tools.SessionSearch.Visibility)
+			agent.Tools.Register(search)
+			agent.Tools.Register(history)
 		}
 		if cfg.Tools.IsToolEnabled("web") {
 			searchTool, err := integrationtools.NewWebSearchTool(integrationtools.WebSearchToolOptionsFromConfig(cfg))

@@ -239,7 +239,7 @@ func NewAgentInstance(
 		}
 	}
 
-	sessionsDir := filepath.Join(workspace, "sessions")
+	sessionsDir := agentSessionsDir(workspace)
 	sessions, err := initSessionStore(sessionsDir, cfg.Session.DurableWritesEnabled())
 	if err != nil {
 		logger.ErrorCF("agent", "Failed to initialize session store",
@@ -875,4 +875,9 @@ func runBudgetDurations(seconds int, threshold float64) (budget, warnAfter time.
 	}
 	budget = time.Duration(seconds) * time.Second
 	return budget, time.Duration(float64(budget) * threshold)
+}
+
+// agentSessionsDir is where an agent keeps its session transcripts.
+func agentSessionsDir(workspace string) string {
+	return filepath.Join(workspace, "sessions")
 }

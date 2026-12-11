@@ -1014,7 +1014,8 @@
           "requires_skills": "需要先启用 `tools.skills`，该技能注册表工具才能使用。",
           "requires_subagent": "需要先启用 `tools.subagent`，`spawn` 才能委派任务。",
           "requires_web_search_provider": "请至少配置一个可用的外部网络搜索 provider。",
-          "requires_spawn": "需要先启用 `tools.spawn` 或 `tools.spawn_status`，`subagent` 工具才能运行。"
+          "requires_spawn": "需要先启用 `tools.spawn` 或 `tools.spawn_status`，`subagent` 工具才能运行。",
+          "requires_legacy_context_manager": "历史会话搜索仅在 legacy 上下文管理器下可用；seahorse 已提供 `short_grep`。"
         },
         "automatic": "自动",
         "self_write": {
