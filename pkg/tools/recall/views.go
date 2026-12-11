@@ -25,11 +25,12 @@ var fileOps = map[string]string{
 
 // row is one tool call of an activity view.
 type row struct {
-	ord   int
-	at    *time.Time // when the assistant issued the call
-	label string     // exec: status; files: operation
-	text  string     // exec: command; files: path
-	out   string     // exec output, only with include_tools
+	ord       int
+	at        *time.Time // when the assistant issued the call
+	label     string     // exec: status; files: operation
+	text      string     // exec: command; files: path (clipped for display)
+	matchText string     // full command or path for match filtering
+	out       string     // exec output, only with include_tools
 }
 
 type callArgs struct {
@@ -113,6 +114,7 @@ func appendRows(group []*row, byID map[string]*row, ord int, m message, exec boo
 				continue
 			}
 			w.label, w.text = "unknown", clip(args.Command, rowTextRunes)
+			w.matchText = args.Command
 			byID[c.ID] = w
 		} else {
 			op, ok := fileOps[c.Function.Name]
@@ -120,6 +122,7 @@ func appendRows(group []*row, byID map[string]*row, ord int, m message, exec boo
 				continue
 			}
 			w.label, w.text = op, clip(args.Path, rowTextRunes)
+			w.matchText = args.Path
 		}
 		group = append(group, w)
 	}
@@ -161,7 +164,14 @@ func (a histArgs) keep(w *row) bool {
 	if a.failuresOnly && w.label != "timeout" && !strings.HasPrefix(w.label, "failed") {
 		return false
 	}
-	return a.match == "" || textutil.IndexFold(w.text, a.match, a.matchLower) >= 0
+	if a.match == "" {
+		return true
+	}
+	text := w.matchText
+	if text == "" {
+		text = w.text
+	}
+	return textutil.IndexFold(text, a.match, a.matchLower) >= 0
 }
 
 func (w *row) format(exec bool) string {

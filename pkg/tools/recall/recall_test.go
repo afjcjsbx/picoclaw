@@ -638,6 +638,32 @@ func TestFilePathPagingKeepsMessageGroupTogether(t *testing.T) {
 	mustNotContain(t, got, "next:")
 }
 
+func TestActivityMatchUsesFullCommandAndPath(t *testing.T) {
+	f := newFixture(t)
+	key := "agent:main:a"
+	longCmd := "headcmd " + strings.Repeat("a ", 200) + " NEEDLE " + strings.Repeat("b ", 200) + " tailcmd"
+	longPath := "headdir/" + strings.Repeat("d/", 200) + "NEEDLE.txt/" + strings.Repeat("e/", 200) + "tailfile"
+	f.full(key, providers.Message{Role: "assistant", ToolCalls: []providers.ToolCall{
+		execCall("1", longCmd),
+		{
+			ID:       "2",
+			Type:     "function",
+			Function: &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"` + longPath + `"}`},
+		},
+	}})
+	_, history := f.tools("agent")
+	ctx := callCtx("cli", "other")
+	ref := f.ref(key)
+
+	execOut := run(t, history, ctx, map[string]any{"session": ref, "view": "exec", "match": "needle"})
+	mustContain(t, execOut, "headcmd", "tailcmd")
+	mustNotContain(t, execOut, "Nothing to show")
+
+	fileOut := run(t, history, ctx, map[string]any{"session": ref, "view": "files", "match": "needle"})
+	mustContain(t, fileOut, "headdir/", "tailfile")
+	mustNotContain(t, fileOut, "Nothing to show")
+}
+
 func TestViewFiles(t *testing.T) {
 	f := newFixture(t)
 	key := "agent:main:a"
