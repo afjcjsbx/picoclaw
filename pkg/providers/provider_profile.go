@@ -79,5 +79,9 @@ func buildModelPrefixStrippingPrefixes() map[string]struct{} {
 			prefixes[id] = struct{}{}
 		}
 	}
+	// Legacy compatibility: "google" was stripped before the profile table
+	// owned the set. Gemini itself uses TransportGemini, but an OpenAI-compatible
+	// call with a google/ model prefix kept the old stripping behavior.
+	prefixes["google"] = struct{}{}
 	return prefixes
 }
