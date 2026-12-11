@@ -1255,3 +1255,13 @@ func TestSearchNormalizesUnicode(t *testing.T) {
 	mustContain(t, run(t, search, ctx, map[string]any{"query": "café"}), "cafe")
 	mustContain(t, run(t, search, ctx, map[string]any{"query": "οδυσσευς"}), "ΟΔΥΣΣΕΥΣ")
 }
+
+func TestDaysExcludesUndatedMessages(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:a", "user", "needle dated")
+	f.appendRaw("agent:main:a", `{"role":"user","content":"needle undated"}`)
+	search, _ := f.tools("agent")
+	got := run(t, search, callCtx("cli", "other"), map[string]any{"query": "needle", "days": 1})
+	mustContain(t, got, "needle dated")
+	mustNotContain(t, got, "needle undated")
+}

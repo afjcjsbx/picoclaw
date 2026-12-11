@@ -90,6 +90,7 @@ Known limits:
 - A forked session repeats the messages it copied from its parent, so a search can show the same text twice.
 - `visibility: channel` compares the channel only, not the account or chat; it does not isolate users. Use `chat` (default) for multi-user deployments.
 - `visibility: agent` reads every user's sessions on every channel; only use it for a trusted single-user deployment.
+- With `days`, a message without a timestamp is excluded: it cannot be proven recent. A session summary has no timestamp and is still matched by the session's update time.
 - A search that matches nothing reads every session, which can take a few seconds on slow storage.
 - A session that cannot be read (permissions, a line beyond the 10 MiB store cap) is skipped; the header reports how many sessions were skipped.
 - Messages longer than 1 MiB are not decoded: `session_history` shows a placeholder and `session_search` reports them as skipped.

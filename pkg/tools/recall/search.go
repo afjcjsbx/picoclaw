@@ -246,8 +246,12 @@ func (s *store) scan(
 		if json.Unmarshal(line, &m) != nil || (m.Role != "user" && m.Role != "assistant") {
 			return true
 		}
-		if !cutoff.IsZero() && m.CreatedAt != nil && m.CreatedAt.Before(cutoff) {
-			return true
+		if !cutoff.IsZero() {
+			// An undated message cannot be proven recent, so a days filter
+			// excludes it rather than matching old text by accident.
+			if m.CreatedAt == nil || m.CreatedAt.Before(cutoff) {
+				return true
+			}
 		}
 		if snippet := match.snippet(m.Content); snippet != "" {
 			hits = append(hits, hit{ord: i, role: m.Role, at: m.CreatedAt, snippet: snippet})
