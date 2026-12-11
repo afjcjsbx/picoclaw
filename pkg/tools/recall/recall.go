@@ -110,7 +110,9 @@ func newStore(dir, visibility string) *store {
 // check rejects callers that must not read transcripts. The a2a channel serves
 // untrusted remote peers; sub-turns inherit the channel of their parent turn.
 func (s *store) check(ctx context.Context) error {
-	if toolshared.ToolChannel(ctx) == config.ChannelA2A {
+	// Normalize before comparing: a caller that uppercases or pads the
+	// channel must not bypass the untrusted-peer deny.
+	if normalizeScopeValue(toolshared.ToolChannel(ctx)) == normalizeScopeValue(config.ChannelA2A) {
 		return errors.New("session recall is not available on the a2a channel")
 	}
 	return nil

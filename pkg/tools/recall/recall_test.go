@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	sessionpkg "github.com/sipeed/picoclaw/pkg/session"
@@ -472,10 +471,14 @@ func TestA2AIsDenied(t *testing.T) {
 	f := newFixture(t)
 	f.add("agent:main:a", "user", "zebra")
 	search, history := f.tools("agent")
-	ctx := callCtx(config.ChannelA2A, "peer")
 
-	mustContain(t, runErr(t, search, ctx, map[string]any{"query": "zebra"}), "a2a")
-	mustContain(t, runErr(t, history, ctx, map[string]any{"session": f.ref("agent:main:a")}), "a2a")
+	for _, channel := range []string{"a2a", "A2A", " a2a", "a2a ", "a2a\n", "\tA2A\t"} {
+		t.Run(fmt.Sprintf("%q", channel), func(t *testing.T) {
+			ctx := callCtx(channel, "peer")
+			mustContain(t, runErr(t, search, ctx, map[string]any{"query": "zebra"}), "a2a")
+			mustContain(t, runErr(t, history, ctx, map[string]any{"session": f.ref("agent:main:a")}), "a2a")
+		})
+	}
 }
 
 func TestHistoryTailFromAndPaging(t *testing.T) {
