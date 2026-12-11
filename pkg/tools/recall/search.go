@@ -129,6 +129,7 @@ func (t *SearchTool) search(
 	budget := int64(maxScanBytes)
 	remaining := limit
 	scanned := 0
+	skipped := 0
 	stopped := false // the deadline or the byte budget ended the scan
 	for _, se := range sessions {
 		if remaining == 0 || stopped {
@@ -143,7 +144,18 @@ func (t *SearchTool) search(
 		if per > 0 {
 			var err error
 			hits, err = t.st.scan(ctx, se, match, cutoff, per, &budget)
-			stopped = err != nil
+			if err != nil {
+				// A single unreadable or oversized file must not hide the
+				// remaining sessions. Only the scan budget and the deadline are
+				// fatal; everything else is local to this file.
+				if errors.Is(err, errScanBudget) ||
+					errors.Is(err, context.DeadlineExceeded) ||
+					errors.Is(err, context.Canceled) {
+					stopped = true
+				} else {
+					skipped++
+				}
+			}
 		}
 		if se.summary == "" && len(hits) == 0 {
 			continue
@@ -164,6 +176,13 @@ func (t *SearchTool) search(
 	}
 	head := fmt.Sprintf("session_search %q: scanned %d/%d sessions (times UTC)",
 		strings.Join(match.raw, " "), scanned, len(sessions))
+	if skipped > 0 {
+		noun := "sessions"
+		if skipped == 1 {
+			noun = "session"
+		}
+		head += fmt.Sprintf(", skipped %d unreadable %s", skipped, noun)
+	}
 	if cut || stopped || p.cut {
 		head += ", truncated"
 	}

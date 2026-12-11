@@ -196,6 +196,26 @@ func TestSearchDaysSkipsOldSessionsAndMessages(t *testing.T) {
 	mustNotContain(t, got, "long ago", "stale")
 }
 
+func TestSearchSkipsUnreadableSession(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:healthy", "user", "zebra healthy older")
+	f.age("agent:main:healthy", time.Now().AddDate(0, 0, -1))
+
+	// A line beyond the scanner cap makes this session unreadable. It is newer
+	// than the healthy one, so a fatal error here would hide the older match.
+	f.scope("agent:main:huge", "cli")
+	path := filepath.Join(f.dir, memory.SessionFileBase("agent:main:huge")+".jsonl")
+	line := strings.Repeat("x", memory.MaxSessionJSONLLineSize+1) + "\n"
+	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	search, _ := f.tools("agent")
+	got := run(t, search, callCtx("cli", "other"), map[string]any{"query": "zebra"})
+
+	mustContain(t, got, "zebra healthy older", "skipped 1 unreadable session")
+}
+
 func TestSearchRedactsSecrets(t *testing.T) {
 	f := newFixture(t)
 	secret := "ghp_" + strings.Repeat("a1B2c3", 6)
