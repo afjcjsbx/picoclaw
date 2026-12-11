@@ -12,6 +12,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/constants"
 	"github.com/sipeed/picoclaw/pkg/cron"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
@@ -611,6 +612,15 @@ func TestCronTool_UpdateValidationErrors(t *testing.T) {
 				"cron_expr":     "0 9 * * *",
 			},
 			want: "only one of",
+		},
+		{
+			name: "invalid cron expression",
+			args: map[string]any{
+				"action":    "update",
+				"job_id":    job.ID,
+				"cron_expr": "not a cron",
+			},
+			want: "invalid cron expression",
 		},
 	}
 
@@ -1397,6 +1407,98 @@ func TestCronTool_ExecuteJobSkipsEmptyAgentResponse(t *testing.T) {
 
 	if executor.publishedResp != "" {
 		t.Fatalf("unexpected published response: %q", executor.publishedResp)
+	}
+}
+
+func TestIsSilentCronResponse(t *testing.T) {
+	tests := []struct {
+		name     string
+		response string
+		want     bool
+	}{
+		{name: "empty", response: "", want: true},
+		{name: "whitespace only", response: " \n\t ", want: true},
+		{name: "marker", response: "[SILENT]", want: true},
+		{name: "marker lowercase and padded", response: "  [silent]\n", want: true},
+		{name: "marker with note on same line", response: "[SILENT] no changes", want: true},
+		{name: "marker first line", response: "[SILENT]\nNo changes detected.", want: true},
+		{name: "marker last line", response: "No changes detected.\n[SILENT]", want: true},
+		{name: "marker mid sentence", response: "Use [SILENT] to suppress delivery.", want: false},
+		{name: "marker mid report", response: "Line one.\n[SILENT]\nLine three.", want: false},
+		{name: "normal reply", response: "Disk usage is 95%.", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isSilentCronResponse(tt.response); got != tt.want {
+				t.Fatalf("isSilentCronResponse(%q) = %v, want %v", tt.response, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCronTool_ExecuteJobSkipsSilentAgentResponse(t *testing.T) {
+	tests := []struct {
+		name     string
+		response string
+	}{
+		{name: "marker", response: "[SILENT]"},
+		{name: "lowercase marker", response: "[silent]"},
+		{name: "marker with note", response: "[SILENT] no changes detected"},
+		{name: "whitespace only", response: "  \n\t "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			executor := &stubJobExecutor{response: tt.response}
+			tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+
+			job := &cron.CronJob{ID: "job-silent"}
+			job.Payload.Channel = "telegram"
+			job.Payload.To = "chat-1"
+			job.Payload.Message = "monitor something"
+
+			mustExecuteJobOK(t, tool, job)
+
+			if executor.publishedResp != "" {
+				t.Fatalf("unexpected published response for %q: %q", tt.response, executor.publishedResp)
+			}
+		})
+	}
+}
+
+func TestCronTool_ExecuteJobSkipsSilentCommandOutput(t *testing.T) {
+	tests := []struct {
+		name    string
+		command string
+	}{
+		{name: "silence marker", command: "echo '[SILENT]'"},
+		{name: "no output", command: "true"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			executor := &stubJobExecutor{}
+			tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+
+			job := &cron.CronJob{}
+			job.Payload.Channel = "cli"
+			job.Payload.To = "direct"
+			job.Payload.Command = tt.command
+
+			mustExecuteJobOK(t, tool, job)
+
+			if executor.deliveredText != "" {
+				t.Fatalf("unexpected delivered command output: %q", executor.deliveredText)
+			}
+		})
+	}
+}
+
+func TestCronTool_DescriptionOmitsSilenceMarker(t *testing.T) {
+	tool := newTestCronTool(t)
+	if desc := tool.Description(); strings.Contains(desc, constants.CronSilentMarker) {
+		t.Fatalf(
+			"cron tool description must not carry %s; the rule belongs to the scheduled-turn prompt",
+			constants.CronSilentMarker,
+		)
 	}
 }
 

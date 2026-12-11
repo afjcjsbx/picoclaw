@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/constants"
 	"github.com/sipeed/picoclaw/pkg/isolation"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -1003,7 +1004,7 @@ func formatSystemMemory(ram uint64) string {
 }
 
 func (cb *ContextBuilder) buildDynamicContext(
-	channel, chatID, senderID, senderDisplayName string,
+	channel, chatID, senderID, senderDisplayName, sessionKey string,
 ) string {
 	rt := fmt.Sprintf(
 		"%s %s, Go %s, %d logical CPUs",
@@ -1021,6 +1022,19 @@ func (cb *ContextBuilder) buildDynamicContext(
 	}
 	if senderLine := formatCurrentSenderLine(senderID, senderDisplayName); senderLine != "" {
 		fmt.Fprintf(&sb, "\n\n## Current Sender\n%s", senderLine)
+	}
+
+	// A scheduled run is the only turn that may suppress its own delivery, so
+	// the rule is injected here instead of in the cron tool schema, which every
+	// interactive LLM call would pay for. Subagents of a cron turn keep the
+	// cron sender but have their own session key; only the root run gets it.
+	if senderID == "cron" && strings.HasPrefix(sessionKey, cronSessionKeyPrefix) {
+		fmt.Fprintf(
+			&sb,
+			"\n\n## Scheduled Run\nThis turn is a scheduled cron run. If there is nothing to report, "+
+				"respond with exactly %s and nothing else to suppress delivery.",
+			constants.CronSilentMarker,
+		)
 	}
 
 	return sb.String()
@@ -1101,6 +1115,7 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			req.ChatID,
 			req.SenderID,
 			req.SenderDisplayName,
+			req.SessionKey,
 		)
 		dynamicChars = len(dynamicCtx)
 		runtimePart := PromptPart{

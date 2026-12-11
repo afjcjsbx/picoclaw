@@ -984,6 +984,7 @@ func setupCronTool(
 	cronService := cron.NewCronService(cronStorePath, nil)
 	// Pick up hand edits and `picoclaw cron` CLI changes to jobs.json without a restart.
 	cronService.SetReloadInterval(cfg.Power.ScalePollInterval(2 * time.Second))
+	cronService.SetMaxConcurrent(cfg.Tools.Cron.MaxConcurrent)
 
 	var cronTool *tools.CronTool
 	if cfg.Tools.IsToolEnabled("cron") {

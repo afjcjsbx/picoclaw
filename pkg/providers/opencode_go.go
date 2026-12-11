@@ -120,6 +120,10 @@ func newOpenCodeGoProvider(cfg *config.ModelConfig, modelID, userAgent string) (
 			openai_compat.WithCustomHeaders(cfg.CustomHeaders),
 		)
 		p.SetProviderName("opencode-go")
+		// The OpenCode Go chat route multiplexes model families. Mark the model
+		// so DeepSeek's reasoning replay contract follows deepseek-* even though
+		// the provider name is "opencode-go".
+		p.SetReasoningReplayModel(modelID)
 		p.SetSessionHeader(opencodeGoSessionHeader, fallbackSession)
 		return p, nil
 	}

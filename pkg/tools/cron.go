@@ -705,9 +705,9 @@ func (t *CronTool) enableJob(ctx context.Context, args map[string]any, enable bo
 		return errResult
 	}
 
-	updatedJob := t.cronService.EnableJob(jobID, enable)
-	if updatedJob == nil {
-		return toolshared.ErrorResult(fmt.Sprintf("Job %s not found", jobID))
+	updatedJob, err := t.cronService.EnableJob(jobID, enable)
+	if err != nil {
+		return toolshared.ErrorResult(fmt.Sprintf("Error updating job %s: %v", jobID, err))
 	}
 
 	status := "enabled"
@@ -737,6 +737,37 @@ func (t *CronTool) runJob(ctx context.Context, args map[string]any) *toolshared.
 	return toolshared.SilentResult(
 		fmt.Sprintf("Cron job '%s' triggered; its output will be delivered to the job's channel", job.Name),
 	)
+}
+
+// isSilentCronResponse reports whether a cron result is a silence marker: an
+// empty/whitespace-only response, constants.CronSilentMarker alone, or the
+// marker as its own first or last line (so a short note around it still stays
+// quiet). The check is case-insensitive; a marker buried in a sentence is real
+// content and is delivered.
+func isSilentCronResponse(response string) bool {
+	trimmed := strings.TrimSpace(response)
+	if trimmed == "" {
+		return true
+	}
+	marker := constants.CronSilentMarker
+	if len(trimmed) >= len(marker) &&
+		strings.EqualFold(trimmed[:len(marker)], marker) {
+		return true
+	}
+
+	firstLine, lastLine := "", ""
+	for _, line := range strings.Split(trimmed, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if firstLine == "" {
+			firstLine = line
+		}
+		lastLine = line
+	}
+	return strings.EqualFold(firstLine, marker) ||
+		strings.EqualFold(lastLine, marker)
 }
 
 // ExecuteJob runs a cron job through the agent (or through the exec tool for
@@ -806,6 +837,12 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 			)
 		}
 
+		// A monitor command can print the silence marker, or nothing at all, to
+		// acknowledge a run that found nothing worth reporting.
+		if isSilentCronResponse(result.ForUser) || strings.TrimSpace(result.ForUser) == execNoOutputText {
+			return "ok", nil
+		}
+
 		output := fmt.Sprintf("Scheduled command '%s' executed:\n%s", job.Payload.Command, result.ForUser)
 		if err := t.publishJobOutput(channel, chatID, output); err != nil {
 			return "", fmt.Errorf("cron job %s: %w", job.ID, err)
@@ -825,6 +862,12 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 	)
 	if err != nil {
 		return "", fmt.Errorf("cron job %s: %w", job.ID, err)
+	}
+
+	// A monitor turn that found nothing to report returns the silence marker
+	// (or an empty reply); skip the channel send entirely.
+	if isSilentCronResponse(response) {
+		return "ok", nil
 	}
 
 	deliverCtx, deliverCancel := context.WithTimeout(ctx, cronDeliveryTimeout)

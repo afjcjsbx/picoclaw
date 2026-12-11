@@ -1,6 +1,7 @@
 package cron
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -57,14 +58,18 @@ func cronRemoveCmd(storePath, jobID string) {
 
 func cronSetJobEnabled(storePath, jobID string, enabled bool) {
 	cs := cron.NewCronService(storePath, nil)
-	job := cs.EnableJob(jobID, enabled)
-	if job != nil {
-		state := "enabled"
-		if !enabled {
-			state = "disabled"
+	job, err := cs.EnableJob(jobID, enabled)
+	if err != nil {
+		if errors.Is(err, cron.ErrJobNotFound) {
+			fmt.Printf("✗ Job %s not found\n", jobID)
+		} else {
+			fmt.Printf("✗ %v\n", err)
 		}
-		fmt.Printf("✓ Job '%s' %s\n", job.Name, state)
-	} else {
-		fmt.Printf("✗ Job %s not found\n", jobID)
+		return
 	}
+	state := "enabled"
+	if !enabled {
+		state = "disabled"
+	}
+	fmt.Printf("✓ Job '%s' %s\n", job.Name, state)
 }

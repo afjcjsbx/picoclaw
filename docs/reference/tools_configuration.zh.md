@@ -279,6 +279,7 @@ Cron 工具用于调度周期性任务。
 |------------------------|------|--------|-------------------------------------|
 | `exec_timeout_minutes` | int  | 5      | 执行超时时间（分钟），0 表示无限制  |
 | `allow_command`        | bool | false  | 允许 cron 任务执行 shell 命令       |
+| `max_concurrent`       | int  | 5      | 同时执行的任务数上限；0 表示无限制。超出上限的到期任务会被跳过并记录为 `skipped` |
 
 <a id="mcp-tool"></a>
 ## MCP 工具

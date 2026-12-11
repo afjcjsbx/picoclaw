@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,8 +48,8 @@ func TestCronStatusHandlersListJobs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddJob() error = %v", err)
 	}
-	if updated := cs.EnableJob(job.ID, false); updated == nil {
-		t.Fatal("EnableJob() returned nil")
+	if updated, err := cs.EnableJob(job.ID, false); err != nil || updated == nil {
+		t.Fatalf("EnableJob() = %+v, %v", updated, err)
 	}
 
 	recorder := httptest.NewRecorder()
@@ -190,6 +192,83 @@ func TestCronStatusHandlersRunJobWithoutScheduler(t *testing.T) {
 	}
 }
 
+func TestCronStatusHandlersRunJobBusy(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "cron", "jobs.json")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+
+	cs := cron.NewCronService(storePath, func(job *cron.CronJob) (string, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return "ok", nil
+	})
+	cs.SetMaxConcurrent(1)
+	if err := cs.Start(); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(cs.Stop)
+
+	everyMS := time.Hour.Milliseconds()
+	first, err := cs.AddJob(
+		"First",
+		cron.CronSchedule{Kind: "every", EveryMS: &everyMS},
+		"msg",
+		"cli",
+		"direct",
+	)
+	if err != nil {
+		t.Fatalf("AddJob() error = %v", err)
+	}
+	second, err := cs.AddJob(
+		"Second",
+		cron.CronSchedule{Kind: "every", EveryMS: &everyMS},
+		"msg",
+		"cli",
+		"direct",
+	)
+	if err != nil {
+		t.Fatalf("AddJob() error = %v", err)
+	}
+
+	// Release the blocking handler and wait for executeJobByID to persist its
+	// final state before t.TempDir removes the store directory. This cleanup
+	// runs before the earlier cs.Stop and TempDir cleanups (LIFO).
+	t.Cleanup(func() {
+		releaseOnce()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			current, ok := cs.GetJob(first.ID)
+			if !ok || current.State.LastRunAtMS != nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Error("manual cron job did not finish before test cleanup")
+	})
+
+	if err := cs.RunJob(first.ID); err != nil {
+		t.Fatalf("RunJob() error = %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first job never started")
+	}
+
+	recorder := httptest.NewRecorder()
+	newCronTestMux(cs).ServeHTTP(
+		recorder,
+		httptest.NewRequest(http.MethodPost, cronJobsPath+"/"+second.ID+"/run", nil),
+	)
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429 (body %s)", recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestSetupCronToolDisabledLeavesSchedulerStopped(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Tools.Cron.Enabled = false
@@ -203,6 +282,53 @@ func TestSetupCronToolDisabledLeavesSchedulerStopped(t *testing.T) {
 	}
 	if status := cs.Status(); status["enabled"] != false || status["handlerAvailable"] != false {
 		t.Fatalf("status = %+v, want stopped scheduler and no handler", status)
+	}
+}
+
+func TestCronStatusHandlersRejectEnableOfExpiredOneTimeJob(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "cron", "jobs.json")
+	if err := os.MkdirAll(filepath.Dir(storePath), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	past := time.Now().Add(-time.Hour).UnixMilli()
+	store := cron.CronStore{
+		Version: 1,
+		Jobs: []cron.CronJob{{
+			ID:       "expired",
+			Name:     "Expired",
+			Enabled:  false,
+			Schedule: cron.CronSchedule{Kind: "at", AtMS: &past},
+			Payload:  cron.CronPayload{Message: "m", Channel: "cli", To: "direct"},
+		}},
+	}
+	data, err := json.Marshal(store)
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	if err := os.WriteFile(storePath, data, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	cs := cron.NewCronService(storePath, nil)
+
+	recorder := httptest.NewRecorder()
+	newCronTestMux(cs).ServeHTTP(
+		recorder,
+		httptest.NewRequest(
+			http.MethodPatch,
+			cronJobsPath+"/expired",
+			strings.NewReader(`{"enabled":true}`),
+		),
+	)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH status = %d, want 400 (body %s)", recorder.Code, recorder.Body.String())
+	}
+
+	job, ok := cs.GetJob("expired")
+	if !ok {
+		t.Fatal("expired job disappeared after rejected enable")
+	}
+	if job.Enabled || job.State.NextRunAtMS != nil {
+		t.Fatalf("rejected enable left a zombie job: %+v", job)
 	}
 }
 

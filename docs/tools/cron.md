@@ -11,6 +11,7 @@ The `cron` tool lets the agent schedule jobs. A job fires as a reminder, as a fu
 | `tools.cron.allow_command` | bool | `true` | Allow command jobs; when `false`, scheduling one still works if the call passes `command_confirm=true` |
 | `tools.cron.command_allowed_remotes` | string[] | `[]` | Remote channels (or `channel:chat_id` values) allowed to schedule and run command jobs, independent of `tools.exec.allow_remote`; `*` allows every remote channel |
 | `tools.cron.exec_timeout_minutes` | int | `5` | Execution timeout in minutes for command jobs; `0` means no timeout |
+| `tools.cron.max_concurrent` | int | `5` | Maximum number of jobs executing at the same time; `0` means unlimited. A due occurrence that finds every slot busy is skipped and recorded with `lastStatus: "skipped"` and a `busy` reason |
 
 Environment overrides use the `PICOCLAW_TOOLS_CRON_` prefix, for example `PICOCLAW_TOOLS_CRON_EXEC_TIMEOUT_MINUTES=10`.
 
@@ -30,7 +31,7 @@ Command jobs must also pass the exec guards: they are rejected when `tools.exec.
 | `command` | string | — | Shell command to execute instead of just showing the message (for example `df -h`) |
 | `command_confirm` | bool | — | Explicit confirmation for scheduling or modifying a command job; required when `tools.cron.allow_command` is `false` |
 
-Schedule fields are mutually exclusive and at least one is required for `add`; if several are supplied, priority is `at_seconds` > `every_seconds` > `cron_expr`. Use `get` before editing and `update` to change a job without losing its payload. `run` triggers a job on demand without waiting: execution is asynchronous (same path as the scheduler), the service guarantees it cannot overlap a concurrent scheduled run, and output is delivered to the job's own channel/chat. On remote channels the tool can only list, get, update, run, remove, enable, and disable jobs bound to the current channel/chat. The Pico WebUI channel is single-owner — one shared token and the fixed `pico-user` sender — so its jobs are scoped to the whole channel: a job created in one WebUI conversation remains visible and manageable from every other conversation. Command jobs still require the channel to be allowed by `tools.cron.command_allowed_remotes`.
+Schedule fields are mutually exclusive and at least one is required for `add`; if several are supplied, priority is `at_seconds` > `every_seconds` > `cron_expr`. Use `get` before editing and `update` to change a job without losing its payload. `run` triggers a job on demand without waiting: execution is asynchronous (same path as the scheduler), the service guarantees it cannot overlap a concurrent scheduled run, and output is delivered to the job's own channel/chat. If every execution slot is occupied, `run` returns a busy error immediately instead of waiting. On remote channels the tool can only list, get, update, run, remove, enable, and disable jobs bound to the current channel/chat. The Pico WebUI channel is single-owner — one shared token and the fixed `pico-user` sender — so its jobs are scoped to the whole channel: a job created in one WebUI conversation remains visible and manageable from every other conversation. Command jobs still require the channel to be allowed by `tools.cron.command_allowed_remotes`.
 
 ## Examples
 
@@ -67,3 +68,11 @@ One-time jobs show `one-time at <time>`. `get` and `update` return the raw job J
 ```
 
 Rendered times are informational; scheduling and storage always use the raw epoch fields, and the agent does not need shell `date` conversions to report them.
+
+## Silent runs
+
+Monitor jobs can run without posting a message when there is nothing to report. An agent turn suppresses delivery when its final reply is empty (or whitespace-only) or the silence marker `[SILENT]`; a command job suppresses delivery when its output is empty or `[SILENT]`. Every agent-turn cron run is told automatically that `[SILENT]` is available, so the job message only needs to describe what counts as nothing to report. The marker is case-insensitive, may be the whole reply or its own first or last line, and tolerates a short note after it (`[SILENT] no changes`); a marker inside a sentence is treated as normal content. A silent run is still recorded as `ok` in the job state.
+
+```json
+{"action": "add", "message": "Check the disk and report only significant changes.", "every_seconds": 3600}
+```
