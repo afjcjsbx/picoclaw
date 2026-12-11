@@ -1194,3 +1194,14 @@ func TestTailTooLargeDoesNotShowOldPage(t *testing.T) {
 	activity := run(t, history, ctx, map[string]any{"session": ref, "view": "exec"})
 	mustContain(t, activity, "newest page unavailable")
 }
+
+func TestSessionRefIsWideEnoughForCollisions(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:a", "user", "hello")
+	if got := len(f.ref("agent:main:a")); got != refLen {
+		t.Fatalf("ref length = %d, want %d", got, refLen)
+	}
+	if refLen < 16 {
+		t.Fatalf("refLen = %d; 8 hex chars collide around 77k sessions", refLen)
+	}
+}

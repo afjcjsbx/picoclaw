@@ -44,8 +44,10 @@ const (
 	maxDecodeBytes = 1 << 20
 	// pageBytes is the static cap of a result, lowered by the model's budget.
 	pageBytes = 16 << 10
-	// refLen is the length of a session ref in hex characters.
-	refLen = 8
+	// refLen is the length of a session ref in hex characters. 16 hex chars
+	// (64 bits) keep the birthday collision bound in the billions instead of
+	// tens of thousands.
+	refLen = 16
 
 	snippetRadius = 80
 	titleRunes    = 80

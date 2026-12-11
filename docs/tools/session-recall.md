@@ -21,13 +21,13 @@ Sessions are read straight from the agent's `sessions/` directory. Nothing is in
 | `days` | Only sessions and messages from the last N days. |
 | `limit` | Maximum results (default 8, maximum 20). With no query, browse defaults to 20 so the target session is not hidden. At most 3 hits per session. |
 
-The result names each session by a short `ref`, with its last update (UTC), channel, title (its first user message) and approximate message count. Each hit shows the message `#index`, role, time and a snippet. Use the ref and index with `session_history`:
+The result names each session by a 16-hex-character `ref`, with its last update (UTC), channel, title (its first user message) and approximate message count. Each hit shows the message `#index`, role, time and a snippet. Use the ref and index with `session_history`:
 
 ```
 session_search "zebra": scanned 3/9 sessions (times UTC)
-[a1b2c3d4] 2026-07-02 14:05 "telegram" "deploy staging fails…" ~38 msgs
+[a1b2c3d4e5f60718] 2026-07-02 14:05 "telegram" "deploy staging fails…" ~38 msgs
   #12 user 2026-07-02 14:05: …the codeword is zebra-42…
-  read: session_history session=a1b2c3d4 from=9
+  read: session_history session=a1b2c3d4e5f60718 from=9
 ```
 
 ## `session_history`
