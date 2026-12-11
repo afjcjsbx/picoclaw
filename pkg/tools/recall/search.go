@@ -73,9 +73,12 @@ func (t *SearchTool) Execute(ctx context.Context, args map[string]any) *toolshar
 	if days > 0 {
 		cutoff = time.Now().AddDate(0, 0, -days)
 	}
-	query, _ := args["query"].(string)
+	query, err := stringArg(args, "query")
+	if err != nil {
+		return toolshared.ErrorResult(err.Error())
+	}
 	if strings.TrimSpace(query) == "" {
-		if _, ok := args["limit"]; !ok {
+		if raw, ok := args["limit"]; !ok || raw == nil {
 			limit = defaultBrowseLimit
 		}
 	}

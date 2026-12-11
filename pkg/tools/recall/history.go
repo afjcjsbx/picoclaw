@@ -119,11 +119,13 @@ type histArgs struct {
 
 func parseHistArgs(args map[string]any) (histArgs, error) {
 	a := histArgs{from: -1}
-	a.ref, _ = args["session"].(string)
+	var err error
+	if a.ref, err = stringArg(args, "session"); err != nil {
+		return a, err
+	}
 	if strings.TrimSpace(a.ref) == "" {
 		return a, errors.New("session is required: use a ref from session_search")
 	}
-	var err error
 	if a.limit, err = intArg(args, "limit", defaultHistoryLimit, 1, maxHistoryLimit); err != nil {
 		return a, err
 	}
@@ -151,10 +153,18 @@ func parseHistArgs(args map[string]any) (histArgs, error) {
 	if a.beforeSet && a.from >= 0 {
 		return a, errors.New("use from or before, not both")
 	}
-	a.includeTools, _ = args["include_tools"].(bool)
-	a.view, _ = args["view"].(string)
-	a.match, _ = args["match"].(string)
-	a.failuresOnly, _ = args["failures_only"].(bool)
+	if a.includeTools, err = boolArg(args, "include_tools"); err != nil {
+		return a, err
+	}
+	if a.view, err = stringArg(args, "view"); err != nil {
+		return a, err
+	}
+	if a.match, err = stringArg(args, "match"); err != nil {
+		return a, err
+	}
+	if a.failuresOnly, err = boolArg(args, "failures_only"); err != nil {
+		return a, err
+	}
 	switch {
 	case a.view != "" && a.view != "exec" && a.view != "files":
 		return a, errors.New(`view must be "exec" or "files"`)
@@ -176,7 +186,7 @@ func parseHistArgs(args map[string]any) (histArgs, error) {
 // non-negative floor: a negative from/before/row is a caller mistake, not a
 // request for the oldest page.
 func optionalIntArg(args map[string]any, key string, def int) (int, bool, error) {
-	if _, ok := args[key]; !ok {
+	if raw, ok := args[key]; !ok || raw == nil {
 		return def, false, nil
 	}
 	v, err := toolshared.Int64Arg(args, key, int64(def))

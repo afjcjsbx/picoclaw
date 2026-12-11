@@ -607,6 +607,19 @@ func TestHistoryErrors(t *testing.T) {
 		{"negative from", map[string]any{"session": ref, "from": -3}, "from must be >= 0"},
 		{"negative before", map[string]any{"session": ref, "before": -1}, "before must be >= 0"},
 		{"negative row", map[string]any{"session": ref, "view": "exec", "from": 0, "row": -1}, "row must be >= 0"},
+		{"session not a string", map[string]any{"session": 123}, "session must be a string"},
+		{"view not a string", map[string]any{"session": ref, "view": 123}, "view must be a string"},
+		{"match not a string", map[string]any{"session": ref, "view": "exec", "match": 123}, "match must be a string"},
+		{
+			"include_tools not a bool",
+			map[string]any{"session": ref, "include_tools": "maybe"},
+			"include_tools must be a boolean",
+		},
+		{
+			"failures_only not a bool",
+			map[string]any{"session": ref, "view": "exec", "failures_only": 1},
+			"failures_only must be a boolean",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1204,4 +1217,27 @@ func TestSessionRefIsWideEnoughForCollisions(t *testing.T) {
 	if refLen < 16 {
 		t.Fatalf("refLen = %d; 8 hex chars collide around 77k sessions", refLen)
 	}
+}
+
+func TestNullOptionalArgsAreAbsent(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:a", "user", "hello needle")
+	search, history := f.tools("agent")
+	ctx := callCtx("cli", "other")
+	ref := f.ref("agent:main:a")
+
+	// History: null numeric optionals must use defaults, not error.
+	got := run(t, history, ctx, map[string]any{
+		"session": ref, "from": nil, "limit": nil, "max_chars": nil,
+		"include_tools": nil, "view": nil, "match": nil, "failures_only": nil,
+	})
+	mustContain(t, got, "hello needle")
+
+	// Search: null query means browse; null numeric optionals use defaults.
+	got = run(t, search, ctx, map[string]any{"query": nil, "limit": nil, "days": nil})
+	mustContain(t, got, "hello needle")
+
+	// Wrong query type is an error, not a silent browse.
+	mustContain(t, runErr(t, search, ctx, map[string]any{"query": 12345}), "query must be a string")
+	mustContain(t, runErr(t, search, ctx, map[string]any{"query": []any{"x"}}), "query must be a string")
 }

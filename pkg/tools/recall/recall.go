@@ -500,11 +500,50 @@ func done(text string) *toolshared.ToolResult {
 }
 
 // intArg reads an optional integer argument and clamps it to [lo, hi]; an
-// absent argument is def.
+// absent or null argument is def.
 func intArg(args map[string]any, key string, def, lo, hi int) (int, error) {
+	if raw, ok := args[key]; ok && raw == nil {
+		return def, nil
+	}
 	v, err := toolshared.Int64Arg(args, key, int64(def))
 	if err != nil {
 		return 0, err
 	}
 	return int(min(max(v, int64(lo)), int64(hi))), nil
+}
+
+// stringArg reads an optional string argument. A present non-string value is
+// an error instead of being silently ignored; null means absent.
+func stringArg(args map[string]any, key string) (string, error) {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return "", nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("%s must be a string", key)
+	}
+	return s, nil
+}
+
+// boolArg reads an optional boolean. Models sometimes send "true"/"false" as
+// strings; accept those, but reject numbers and objects instead of defaulting
+// to false.
+func boolArg(args map[string]any, key string) (bool, error) {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return false, nil
+	}
+	switch v := raw.(type) {
+	case bool:
+		return v, nil
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true":
+			return true, nil
+		case "false":
+			return false, nil
+		}
+	}
+	return false, fmt.Errorf("%s must be a boolean", key)
 }
