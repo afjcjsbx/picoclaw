@@ -122,10 +122,8 @@ func ResolveAPIBase(cfg *config.ModelConfig) string {
 }
 
 // CreateProviderFromConfig creates a provider based on the ModelConfig.
-// It uses ExtractProtocol to determine which provider to create.
-// Supported protocol families include OpenAI-compatible prefixes (e.g., openai, openrouter, groq),
-// Azure OpenAI, Amazon Bedrock, Anthropic (including messages), and various CLI/compatibility shims.
-// See the switch on protocol in this function for the authoritative list.
+// It uses ExtractProtocol to resolve the provider profile, then dispatches on
+// the profile's transport instead of a vendor-name switch.
 // Returns the provider, the effective model ID from ExtractProtocol, and any error.
 func CreateProviderFromConfig(cfg *config.ModelConfig) (LLMProvider, string, error) {
 	if cfg == nil {
@@ -137,281 +135,245 @@ func CreateProviderFromConfig(cfg *config.ModelConfig) (LLMProvider, string, err
 	}
 
 	protocol, modelID := ExtractProtocol(cfg)
-	authMethod := strings.ToLower(strings.TrimSpace(cfg.AuthMethod))
+	profile, ok := providerProfileForName(protocol)
+	if !ok {
+		return nil, "", fmt.Errorf("unknown protocol %q in model %q", protocol, cfg.Model)
+	}
 
+	authMethod := strings.ToLower(strings.TrimSpace(cfg.AuthMethod))
 	userAgent := cfg.UserAgent
 	if userAgent == "" {
 		userAgent = fmt.Sprintf("PicoClaw/%s", config.Version)
 	}
 
-	switch protocol {
-	case "openai":
-		// OpenAI with OAuth/token auth (Codex-style)
-		if authMethod == "oauth" || authMethod == "token" {
-			provider, err := createCodexAuthProvider()
-			if err != nil {
-				return nil, "", err
-			}
-			return finalizeProviderFromConfig(provider, modelID, cfg)
+	provider, err := createProviderForProfile(cfg, profile, modelID, authMethod, userAgent)
+	if err != nil {
+		return nil, "", err
+	}
+	return finalizeProviderFromConfig(provider, modelID, cfg)
+}
+
+func createProviderForProfile(
+	cfg *config.ModelConfig,
+	profile ProviderProfile,
+	modelID string,
+	authMethod string,
+	userAgent string,
+) (LLMProvider, error) {
+	switch profile.wireTransport() {
+	case TransportOpenAIChat:
+		return createOpenAICompatibleProvider(cfg, profile, authMethod, userAgent)
+
+	case TransportAnthropicMessages:
+		return createAnthropicMessagesProvider(cfg, profile, userAgent)
+
+	case TransportGemini:
+		return createGeminiProvider(cfg, profile, userAgent)
+
+	case TransportAzure:
+		return createAzureProvider(cfg, userAgent)
+
+	case TransportBedrock:
+		return createBedrockProvider(cfg)
+
+	case TransportOpenCodeGo:
+		return newOpenCodeGoProvider(cfg, modelID, userAgent)
+
+	case TransportAntigravity:
+		return oauthprovider.NewAntigravityProvider(), nil
+
+	case TransportClaudeCLI:
+		workspace := cfg.Workspace
+		if workspace == "" {
+			workspace = "."
 		}
-		// OpenAI with API key
+		return cliprovider.NewClaudeCliProvider(workspace), nil
+
+	case TransportCodexCLI:
+		workspace := cfg.Workspace
+		if workspace == "" {
+			workspace = "."
+		}
+		return cliprovider.NewCodexCliProvider(workspace), nil
+
+	case TransportGitHubCopilot:
 		apiBase := cfg.APIBase
 		if apiBase == "" {
-			apiBase = getDefaultAPIBase(protocol)
+			apiBase = profile.DefaultAPIBase
 		}
-		if cfg.APIKey() == "" && requiresAPIKeyForEndpoint(protocol, apiBase) {
-			return nil, "", missingAPIKeyError(protocol, apiBase)
+		connectMode := cfg.ConnectMode
+		if connectMode == "" {
+			connectMode = "grpc"
 		}
-		provider := openai_compat.NewProvider(
-			cfg.APIKey(),
-			apiBase,
-			cfg.Proxy,
-			openai_compat.WithMaxTokensField(cfg.MaxTokensField),
-			openai_compat.WithUserAgent(userAgent),
-			openai_compat.WithRequestTimeout(time.Duration(cfg.RequestTimeout)*time.Second),
-			openai_compat.WithExtraBody(cfg.ExtraBody),
-			openai_compat.WithCustomHeaders(cfg.CustomHeaders),
-		)
-		provider.SetProviderName(protocol)
-		return finalizeProviderFromConfig(provider, modelID, cfg)
+		return cliprovider.NewGitHubCopilotProvider(apiBase, connectMode, modelID)
 
-	case "azure":
-		// Azure OpenAI uses deployment-based URLs. Auth is Bearer token via api_key
-		// when set; otherwise falls back to Entra ID (DefaultAzureCredential).
-		if cfg.APIBase == "" {
-			return nil, "", fmt.Errorf(
-				"api_base is required for azure protocol (e.g., https://your-resource.openai.azure.com)",
-			)
-		}
-		if cfg.APIKey() != "" {
-			return finalizeProviderFromConfig(azure.NewProviderWithTimeout(
-				cfg.APIKey(),
-				cfg.APIBase,
-				cfg.Proxy,
-				userAgent,
-				cfg.RequestTimeout,
-			), modelID, cfg)
-		}
-		provider, err := azure.NewProviderWithIdentityAndTimeout(
-			cfg.APIBase,
-			cfg.Proxy,
-			userAgent,
-			cfg.RequestTimeout,
-		)
-		if err != nil {
-			return nil, "", err
-		}
-		return finalizeProviderFromConfig(provider, modelID, cfg)
+	default:
+		return nil, fmt.Errorf("unknown protocol %q in model %q", profile.ID, cfg.Model)
+	}
+}
 
-	case "bedrock":
-		// AWS Bedrock uses AWS SDK credentials (env vars, profiles, IAM roles, etc.)
-		// api_base can be:
-		//   - A full endpoint URL: https://bedrock-runtime.us-east-1.amazonaws.com
-		//   - A region name: us-east-1 (AWS SDK resolves endpoint automatically)
-		var opts []bedrock.Option
-		if cfg.APIBase != "" {
-			if !strings.Contains(cfg.APIBase, "://") {
-				// Treat as region: let AWS SDK resolve the correct endpoint
-				// (supports all AWS partitions: aws, aws-cn, aws-us-gov, etc.)
-				opts = append(opts, bedrock.WithRegion(cfg.APIBase))
-			} else {
-				// Full endpoint URL provided (for custom endpoints or testing)
-				opts = append(opts, bedrock.WithBaseEndpoint(cfg.APIBase))
-			}
+func createOpenAICompatibleProvider(
+	cfg *config.ModelConfig,
+	profile ProviderProfile,
+	authMethod string,
+	userAgent string,
+) (LLMProvider, error) {
+	// OAuth/token auth bypasses the API-key path.
+	if authMethod == "oauth" || authMethod == "token" {
+		switch profile.ID {
+		case "openai":
+			return createCodexAuthProvider()
+		case "anthropic":
+			return createClaudeAuthProvider()
 		}
-		// Use a separate timeout for AWS config loading (credential resolution can block)
-		initTimeout := 30 * time.Second
-		if cfg.RequestTimeout > 0 {
-			reqTimeout := time.Duration(cfg.RequestTimeout) * time.Second
-			// Set request timeout for API calls
-			opts = append(opts, bedrock.WithRequestTimeout(reqTimeout))
-			// Ensure init timeout is at least as large as request timeout
-			if reqTimeout > initTimeout {
-				initTimeout = reqTimeout
-			}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), initTimeout)
-		defer cancel()
-		// Note: AWS_PROFILE env var is automatically used by AWS SDK
-		provider, err := bedrock.NewProvider(ctx, opts...)
-		if err != nil {
-			return nil, "", fmt.Errorf("creating bedrock provider: %w", err)
-		}
-		return finalizeProviderFromConfig(provider, modelID, cfg)
+	}
 
-	case "litellm", "lmstudio", "gpt4free", "openrouter", "groq", "zhipu", "nvidia", "venice",
-		"nearai", "ollama", "moonshot", "shengsuanyun", "siliconflow", "deepseek", "cerebras",
-		"vivgrid", "volcengine", "vllm", "qwen-portal", "qwen-intl", "qwen-us", "mistral",
-		"avian", "longcat", "modelscope", "novita", "byteplus", "alibaba-coding", "zai", "mimo":
-		// All other OpenAI-compatible HTTP providers
-		apiBase := cfg.APIBase
+	var apiBase string
+	if profile.ID == "anthropic" {
+		// The Anthropic OpenAI-compatible endpoint lives below /v1.
+		apiBase = common.NormalizeBaseURL(cfg.APIBase, profile.DefaultAPIBase, true)
+		if cfg.APIKey() == "" {
+			return nil, fmt.Errorf("api_key is required for anthropic protocol (model: %s)", cfg.Model)
+		}
+	} else {
+		apiBase = cfg.APIBase
 		if apiBase == "" {
-			apiBase = getDefaultAPIBase(protocol)
+			apiBase = profile.DefaultAPIBase
 		}
-		if cfg.APIKey() == "" && requiresAPIKeyForEndpoint(protocol, apiBase) {
-			return nil, "", missingAPIKeyError(protocol, apiBase)
+		if cfg.APIKey() == "" && requiresAPIKeyForEndpoint(profile, apiBase) {
+			return nil, missingAPIKeyError(profile.ID, apiBase)
 		}
-		provider := openai_compat.NewProvider(
-			cfg.APIKey(),
-			apiBase,
-			cfg.Proxy,
-			openai_compat.WithMaxTokensField(cfg.MaxTokensField),
-			openai_compat.WithUserAgent(userAgent),
-			openai_compat.WithRequestTimeout(time.Duration(cfg.RequestTimeout)*time.Second),
-			openai_compat.WithExtraBody(cfg.ExtraBody),
-			openai_compat.WithCustomHeaders(cfg.CustomHeaders),
-		)
-		provider.SetProviderName(protocol)
-		return finalizeProviderFromConfig(provider, modelID, cfg)
+	}
 
-	case "opencode-go":
-		provider, err := newOpenCodeGoProvider(cfg, modelID, userAgent)
-		if err != nil {
-			return nil, "", err
-		}
-		return finalizeProviderFromConfig(provider, modelID, cfg)
-
-	case "gemini":
-		apiBase := cfg.APIBase
-		if apiBase == "" {
-			apiBase = getDefaultAPIBase(protocol)
-		}
-		if cfg.APIKey() == "" && requiresAPIKeyForEndpoint(protocol, apiBase) {
-			return nil, "", missingAPIKeyError(protocol, apiBase)
-		}
-		return finalizeProviderFromConfig(httpapi.NewGeminiProvider(
-			cfg.APIKey(),
-			apiBase,
-			cfg.Proxy,
-			userAgent,
-			cfg.RequestTimeout,
-			cfg.ExtraBody,
-			cfg.CustomHeaders,
-		), modelID, cfg)
-
-	case "minimax":
-		// Minimax requires reasoning_split: true in the request body
-		apiBase := cfg.APIBase
-		if apiBase == "" {
-			apiBase = getDefaultAPIBase(protocol)
-		}
-		if cfg.APIKey() == "" && requiresAPIKeyForEndpoint(protocol, apiBase) {
-			return nil, "", missingAPIKeyError(protocol, apiBase)
-		}
-		extraBody := cfg.ExtraBody
+	extraBody := cfg.ExtraBody
+	if profile.ID == "minimax" {
+		// Minimax requires reasoning_split: true in the request body.
 		if extraBody == nil {
 			extraBody = make(map[string]any)
 		}
 		if _, ok := extraBody["reasoning_split"]; !ok {
 			extraBody["reasoning_split"] = true
 		}
-		provider := openai_compat.NewProvider(
-			cfg.APIKey(),
-			apiBase,
-			cfg.Proxy,
-			openai_compat.WithMaxTokensField(cfg.MaxTokensField),
-			openai_compat.WithUserAgent(userAgent),
-			openai_compat.WithRequestTimeout(time.Duration(cfg.RequestTimeout)*time.Second),
-			openai_compat.WithExtraBody(extraBody),
-			openai_compat.WithCustomHeaders(cfg.CustomHeaders),
-		)
-		provider.SetProviderName(protocol)
-		return finalizeProviderFromConfig(provider, modelID, cfg)
-
-	case "anthropic":
-		if authMethod == "oauth" || authMethod == "token" {
-			// Use OAuth credentials from auth store
-			provider, err := createClaudeAuthProvider()
-			if err != nil {
-				return nil, "", err
-			}
-			return finalizeProviderFromConfig(provider, modelID, cfg)
-		}
-		// Use API key with HTTP API
-		apiBase := common.NormalizeBaseURL(cfg.APIBase, "https://api.anthropic.com/v1", true)
-		if cfg.APIKey() == "" {
-			return nil, "", fmt.Errorf("api_key is required for anthropic protocol (model: %s)", cfg.Model)
-		}
-		provider := openai_compat.NewProvider(
-			cfg.APIKey(),
-			apiBase,
-			cfg.Proxy,
-			openai_compat.WithMaxTokensField(cfg.MaxTokensField),
-			openai_compat.WithUserAgent(userAgent),
-			openai_compat.WithRequestTimeout(time.Duration(cfg.RequestTimeout)*time.Second),
-			openai_compat.WithExtraBody(cfg.ExtraBody),
-			openai_compat.WithCustomHeaders(cfg.CustomHeaders),
-		)
-		provider.SetProviderName(protocol)
-		return finalizeProviderFromConfig(provider, modelID, cfg)
-
-	case "anthropic-messages":
-		// Anthropic Messages API with native format (HTTP-based, no SDK)
-		apiBase := cfg.APIBase
-		if apiBase == "" {
-			apiBase = "https://api.anthropic.com/v1"
-		}
-		if cfg.APIKey() == "" {
-			return nil, "", fmt.Errorf("api_key is required for anthropic-messages protocol (model: %s)", cfg.Model)
-		}
-		return finalizeProviderFromConfig(anthropicmessages.NewProviderWithTimeout(
-			cfg.APIKey(),
-			apiBase,
-			userAgent,
-			cfg.RequestTimeout,
-		), modelID, cfg)
-
-	case "alibaba-coding-anthropic":
-		// Alibaba Coding Plan with Anthropic-compatible API
-		apiBase := cfg.APIBase
-		if apiBase == "" {
-			apiBase = getDefaultAPIBase(protocol)
-		}
-		if cfg.APIKey() == "" {
-			return nil, "", fmt.Errorf("api_key is required for %q protocol (model: %s)", protocol, cfg.Model)
-		}
-		return finalizeProviderFromConfig(anthropicmessages.NewProviderWithTimeout(
-			cfg.APIKey(),
-			apiBase,
-			userAgent,
-			cfg.RequestTimeout,
-		), modelID, cfg)
-
-	case "antigravity":
-		return finalizeProviderFromConfig(oauthprovider.NewAntigravityProvider(), modelID, cfg)
-
-	case "claude-cli":
-		workspace := cfg.Workspace
-		if workspace == "" {
-			workspace = "."
-		}
-		return finalizeProviderFromConfig(cliprovider.NewClaudeCliProvider(workspace), modelID, cfg)
-
-	case "codex-cli":
-		workspace := cfg.Workspace
-		if workspace == "" {
-			workspace = "."
-		}
-		return finalizeProviderFromConfig(cliprovider.NewCodexCliProvider(workspace), modelID, cfg)
-
-	case "github-copilot":
-		apiBase := cfg.APIBase
-		if apiBase == "" {
-			apiBase = "localhost:4321"
-		}
-		connectMode := cfg.ConnectMode
-		if connectMode == "" {
-			connectMode = "grpc"
-		}
-		provider, err := cliprovider.NewGitHubCopilotProvider(apiBase, connectMode, modelID)
-		if err != nil {
-			return nil, "", err
-		}
-		return finalizeProviderFromConfig(provider, modelID, cfg)
-
-	default:
-		return nil, "", fmt.Errorf("unknown protocol %q in model %q", protocol, cfg.Model)
 	}
+
+	provider := openai_compat.NewProvider(
+		cfg.APIKey(),
+		apiBase,
+		cfg.Proxy,
+		openai_compat.WithMaxTokensField(cfg.MaxTokensField),
+		openai_compat.WithUserAgent(userAgent),
+		openai_compat.WithRequestTimeout(time.Duration(cfg.RequestTimeout)*time.Second),
+		openai_compat.WithExtraBody(extraBody),
+		openai_compat.WithCustomHeaders(cfg.CustomHeaders),
+		openai_compat.WithModelPrefixStripping(modelPrefixStrippingPrefixes),
+	)
+	provider.SetProviderName(profile.ID)
+	return provider, nil
+}
+
+func createAnthropicMessagesProvider(
+	cfg *config.ModelConfig,
+	profile ProviderProfile,
+	userAgent string,
+) (LLMProvider, error) {
+	apiBase := cfg.APIBase
+	if apiBase == "" {
+		apiBase = profile.DefaultAPIBase
+	}
+	if cfg.APIKey() == "" {
+		return nil, fmt.Errorf("api_key is required for %q protocol (model: %s)", profile.ID, cfg.Model)
+	}
+	return anthropicmessages.NewProviderWithTimeout(
+		cfg.APIKey(),
+		apiBase,
+		userAgent,
+		cfg.RequestTimeout,
+	), nil
+}
+
+func createGeminiProvider(
+	cfg *config.ModelConfig,
+	profile ProviderProfile,
+	userAgent string,
+) (LLMProvider, error) {
+	apiBase := cfg.APIBase
+	if apiBase == "" {
+		apiBase = profile.DefaultAPIBase
+	}
+	if cfg.APIKey() == "" && requiresAPIKeyForEndpoint(profile, apiBase) {
+		return nil, missingAPIKeyError(profile.ID, apiBase)
+	}
+	return httpapi.NewGeminiProvider(
+		cfg.APIKey(),
+		apiBase,
+		cfg.Proxy,
+		userAgent,
+		cfg.RequestTimeout,
+		cfg.ExtraBody,
+		cfg.CustomHeaders,
+	), nil
+}
+
+func createAzureProvider(cfg *config.ModelConfig, userAgent string) (LLMProvider, error) {
+	// Azure OpenAI uses deployment-based URLs. Auth is Bearer token via api_key
+	// when set; otherwise falls back to Entra ID (DefaultAzureCredential).
+	if cfg.APIBase == "" {
+		return nil, fmt.Errorf(
+			"api_base is required for azure protocol (e.g., https://your-resource.openai.azure.com)",
+		)
+	}
+	if cfg.APIKey() != "" {
+		return azure.NewProviderWithTimeout(
+			cfg.APIKey(),
+			cfg.APIBase,
+			cfg.Proxy,
+			userAgent,
+			cfg.RequestTimeout,
+		), nil
+	}
+	return azure.NewProviderWithIdentityAndTimeout(
+		cfg.APIBase,
+		cfg.Proxy,
+		userAgent,
+		cfg.RequestTimeout,
+	)
+}
+
+func createBedrockProvider(cfg *config.ModelConfig) (LLMProvider, error) {
+	// AWS Bedrock uses AWS SDK credentials (env vars, profiles, IAM roles, etc.)
+	// api_base can be:
+	//   - A full endpoint URL: https://bedrock-runtime.us-east-1.amazonaws.com
+	//   - A region name: us-east-1 (AWS SDK resolves endpoint automatically)
+	var opts []bedrock.Option
+	if cfg.APIBase != "" {
+		if !strings.Contains(cfg.APIBase, "://") {
+			// Treat as region: let AWS SDK resolve the correct endpoint
+			// (supports all AWS partitions: aws, aws-cn, aws-us-gov, etc.)
+			opts = append(opts, bedrock.WithRegion(cfg.APIBase))
+		} else {
+			// Full endpoint URL provided (for custom endpoints or testing)
+			opts = append(opts, bedrock.WithBaseEndpoint(cfg.APIBase))
+		}
+	}
+	// Use a separate timeout for AWS config loading (credential resolution can block)
+	initTimeout := 30 * time.Second
+	if cfg.RequestTimeout > 0 {
+		reqTimeout := time.Duration(cfg.RequestTimeout) * time.Second
+		// Set request timeout for API calls
+		opts = append(opts, bedrock.WithRequestTimeout(reqTimeout))
+		// Ensure init timeout is at least as large as request timeout
+		if reqTimeout > initTimeout {
+			initTimeout = reqTimeout
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), initTimeout)
+	defer cancel()
+	// Note: AWS_PROFILE env var is automatically used by AWS SDK
+	provider, err := bedrock.NewProvider(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("creating bedrock provider: %w", err)
+	}
+	return provider, nil
 }
 
 func finalizeProviderFromConfig(
@@ -461,8 +423,8 @@ func finalizeProviderFromConfig(
 }
 
 func isEmptyAPIKeyAllowed(protocol string) bool {
-	option, ok := modelProviderOptionForName(protocol)
-	return ok && option.EmptyAPIKeyAllowed
+	profile, ok := providerProfileForName(protocol)
+	return ok && profile.EmptyAPIKeyAllowed
 }
 
 // requiresAPIKeyForEndpoint reports whether an empty api_key is invalid for the
@@ -470,8 +432,8 @@ func isEmptyAPIKeyAllowed(protocol string) bool {
 // (vllm, lmstudio, ollama, ...) keep working. For all others an empty key is
 // only accepted when api_base points at a custom endpoint, which may be a
 // keyless local proxy; the provider's official endpoint requires a key.
-func requiresAPIKeyForEndpoint(protocol, apiBase string) bool {
-	if isEmptyAPIKeyAllowed(protocol) {
+func requiresAPIKeyForEndpoint(profile ProviderProfile, apiBase string) bool {
+	if profile.EmptyAPIKeyAllowed {
 		return false
 	}
 
@@ -480,7 +442,7 @@ func requiresAPIKeyForEndpoint(protocol, apiBase string) bool {
 		return true
 	}
 
-	defaultBase := strings.TrimRight(strings.TrimSpace(getDefaultAPIBase(protocol)), "/")
+	defaultBase := strings.TrimRight(strings.TrimSpace(profile.DefaultAPIBase), "/")
 	if defaultBase == "" {
 		return false
 	}
@@ -501,7 +463,6 @@ func missingAPIKeyError(protocol, apiBase string) error {
 // IsEmptyAPIKeyAllowedForProtocol reports whether a protocol allows requests
 // without api_key when using its default local endpoint.
 func IsEmptyAPIKeyAllowedForProtocol(protocol string) bool {
-	protocol = strings.ToLower(strings.TrimSpace(protocol))
 	return isEmptyAPIKeyAllowed(protocol)
 }
 
@@ -510,23 +471,21 @@ func IsEmptyAPIKeyAllowedForProtocol(protocol string) bool {
 // bridges, and OAuth-only managed providers even if they do not require an
 // explicit api_key field.
 func IsHTTPAPIProtocol(protocol string) bool {
-	protocol = NormalizeProvider(protocol)
-	option, ok := modelProviderOptionsByName[protocol]
-	return ok && option.httpAPI
+	profile, ok := providerProfileForName(protocol)
+	return ok && profile.wireTransport().isHTTPAPI()
 }
 
 // DefaultAPIBaseForProtocol returns the configured default API base for a protocol.
 // It returns empty string if the protocol has no default base.
 func DefaultAPIBaseForProtocol(protocol string) string {
-	protocol = strings.ToLower(strings.TrimSpace(protocol))
 	return getDefaultAPIBase(protocol)
 }
 
 // getDefaultAPIBase returns the default API base URL for a given protocol.
 func getDefaultAPIBase(protocol string) string {
-	option, ok := modelProviderOptionForName(protocol)
+	profile, ok := providerProfileForName(protocol)
 	if !ok {
 		return ""
 	}
-	return option.DefaultAPIBase
+	return profile.DefaultAPIBase
 }

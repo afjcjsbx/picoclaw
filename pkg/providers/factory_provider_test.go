@@ -1355,7 +1355,7 @@ func TestBuildModelProviderAliasMap(t *testing.T) {
 	}
 
 	seenAliases := make(map[string]string, len(aliases))
-	for provider, option := range modelProviderOptionsByName {
+	for provider, option := range providerProfilesByName {
 		got, ok := aliases[provider]
 		if !ok {
 			t.Fatalf("canonical provider %q missing from alias map", provider)

@@ -6,7 +6,7 @@ import "testing"
 // fields derived from the map literal: ID matches the map key, DefaultModelAllowed
 // is the inverse of NoDefaultModel, and IsCreatableModelProvider ≡ IsSupportedModelProvider.
 func TestProviderMetadataDerivedFields(t *testing.T) {
-	for key, opt := range modelProviderOptionsByName {
+	for key, opt := range providerProfilesByName {
 		if opt.ID != key {
 			t.Errorf("provider %q: ID = %q, want %q", key, opt.ID, key)
 		}
@@ -22,7 +22,7 @@ func TestProviderMetadataDerivedFields(t *testing.T) {
 	}
 
 	// elevenlabs is the one exception: NoDefaultModel must be true.
-	el, ok := modelProviderOptionsByName["elevenlabs"]
+	el, ok := providerProfilesByName["elevenlabs"]
 	if !ok {
 		t.Fatal("elevenlabs entry missing from catalog")
 	}
@@ -34,7 +34,7 @@ func TestProviderMetadataDerivedFields(t *testing.T) {
 	}
 
 	// All other providers must have DefaultModelAllowed = true.
-	for key, opt := range modelProviderOptionsByName {
+	for key, opt := range providerProfilesByName {
 		if key == "elevenlabs" {
 			continue
 		}

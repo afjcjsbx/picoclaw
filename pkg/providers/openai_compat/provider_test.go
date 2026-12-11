@@ -1563,6 +1563,26 @@ func TestBuildRequestBody_KeepsTemperatureForSupportedModel(t *testing.T) {
 	}
 }
 
+func testModelPrefixStripping() map[string]struct{} {
+	return map[string]struct{}{
+		"litellm":     {},
+		"nearai":      {},
+		"venice":      {},
+		"moonshot":    {},
+		"groq":        {},
+		"ollama":      {},
+		"deepseek":    {},
+		"openrouter":  {},
+		"siliconflow": {},
+		"zhipu":       {},
+		"mistral":     {},
+		"vivgrid":     {},
+		"minimax":     {},
+		"novita":      {},
+		"lmstudio":    {},
+	}
+}
+
 func TestProviderChat_StripsMoonshotPrefixAndNormalizesKimiTemperature(t *testing.T) {
 	var requestBody map[string]any
 
@@ -1584,7 +1604,7 @@ func TestProviderChat_StripsMoonshotPrefixAndNormalizesKimiTemperature(t *testin
 	}))
 	defer server.Close()
 
-	p := NewProvider("key", server.URL, "")
+	p := NewProvider("key", server.URL, "", WithModelPrefixStripping(testModelPrefixStripping()))
 	_, err := p.Chat(
 		t.Context(),
 		[]Message{{Role: "user", Content: "hi"}},
@@ -1625,7 +1645,7 @@ func TestProviderChat_StripsKnownProviderPrefixes(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := NewProvider("key", server.URL, "")
+	p := NewProvider("key", server.URL, "", WithModelPrefixStripping(testModelPrefixStripping()))
 	tests := []struct {
 		name      string
 		input     string
@@ -1763,40 +1783,22 @@ func TestProviderChat_AcceptsNumericOptionTypes(t *testing.T) {
 }
 
 func TestNormalizeModel_UsesAPIBase(t *testing.T) {
-	if got := normalizeModel("deepseek/deepseek-chat", "https://api.deepseek.com/v1"); got != "deepseek-chat" {
-		t.Fatalf("normalizeModel(deepseek) = %q, want %q", got, "deepseek-chat")
+	prefixes := testModelPrefixStripping()
+	assertNormalized := func(model, apiBase, want string) {
+		t.Helper()
+		if got := normalizeModel(model, apiBase, prefixes); got != want {
+			t.Fatalf("normalizeModel(%q) = %q, want %q", model, got, want)
+		}
 	}
-	if got := normalizeModel("lmstudio/openai/gpt-oss-20b", "http://localhost:1234/v1"); got != "openai/gpt-oss-20b" {
-		t.Fatalf("normalizeModel(lmstudio) = %q, want %q", got, "openai/gpt-oss-20b")
-	}
-	if got := normalizeModel("venice/venice-uncensored", "https://api.venice.ai/api/v1"); got != "venice-uncensored" {
-		t.Fatalf("normalizeModel(venice) = %q, want %q", got, "venice-uncensored")
-	}
-	if got := normalizeModel("openrouter/auto", "https://openrouter.ai/api/v1"); got != "openrouter/auto" {
-		t.Fatalf("normalizeModel(openrouter) = %q, want %q", got, "openrouter/auto")
-	}
-	if got := normalizeModel("vivgrid/managed", "https://api.vivgrid.com/v1"); got != "managed" {
-		t.Fatalf("normalizeModel(vivgrid) = %q, want %q", got, "managed")
-	}
-	if got := normalizeModel("vivgrid/auto", "https://api.vivgrid.com/v1"); got != "auto" {
-		t.Fatalf("normalizeModel(vivgrid auto) = %q, want %q", got, "auto")
-	}
-	if got := normalizeModel(
-		"siliconflow/deepseek-ai/DeepSeek-V3",
-		"https://api.siliconflow.cn/v1",
-	); got != "deepseek-ai/DeepSeek-V3" {
-		t.Fatalf(
-			"normalizeModel(siliconflow) = %q, want %q",
-			got,
-			"deepseek-ai/DeepSeek-V3",
-		)
-	}
-	if got := normalizeModel(
-		"novita/deepseek/deepseek-v3.2",
-		"https://api.novita.ai/openai",
-	); got != "deepseek/deepseek-v3.2" {
-		t.Fatalf("normalizeModel(novita) = %q, want %q", got, "deepseek/deepseek-v3.2")
-	}
+
+	assertNormalized("deepseek/deepseek-chat", "https://api.deepseek.com/v1", "deepseek-chat")
+	assertNormalized("lmstudio/openai/gpt-oss-20b", "http://localhost:1234/v1", "openai/gpt-oss-20b")
+	assertNormalized("venice/venice-uncensored", "https://api.venice.ai/api/v1", "venice-uncensored")
+	assertNormalized("openrouter/auto", "https://openrouter.ai/api/v1", "openrouter/auto")
+	assertNormalized("vivgrid/managed", "https://api.vivgrid.com/v1", "managed")
+	assertNormalized("vivgrid/auto", "https://api.vivgrid.com/v1", "auto")
+	assertNormalized("siliconflow/deepseek-ai/DeepSeek-V3", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3")
+	assertNormalized("novita/deepseek/deepseek-v3.2", "https://api.novita.ai/openai", "deepseek/deepseek-v3.2")
 }
 
 func TestProviderChat_NVIDIAPreservesNamespacedModelID(t *testing.T) {

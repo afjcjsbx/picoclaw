@@ -118,6 +118,7 @@ func newOpenCodeGoProvider(cfg *config.ModelConfig, modelID, userAgent string) (
 			openai_compat.WithRequestTimeout(time.Duration(cfg.RequestTimeout)*time.Second),
 			openai_compat.WithExtraBody(cfg.ExtraBody),
 			openai_compat.WithCustomHeaders(cfg.CustomHeaders),
+			openai_compat.WithModelPrefixStripping(modelPrefixStrippingPrefixes),
 		)
 		p.SetProviderName("opencode-go")
 		// The OpenCode Go chat route multiplexes model families. Mark the model
