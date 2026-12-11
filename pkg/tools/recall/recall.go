@@ -223,9 +223,7 @@ type listOpts struct {
 func (s *store) list(ctx context.Context, o listOpts) ([]session, error) {
 	var out []session
 	aliased := map[string]struct{}{}
-	n := 0
 	err := memory.EachSessionMeta(s.dir, func(stem string, meta memory.SessionMeta) bool {
-		n++
 		if ctx.Err() != nil {
 			return false
 		}
