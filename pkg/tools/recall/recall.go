@@ -229,11 +229,14 @@ func (s *store) list(ctx context.Context, o listOpts) ([]session, error) {
 		if ctx.Err() != nil {
 			return false
 		}
-		for _, alias := range meta.Aliases {
-			aliased[alias] = struct{}{}
-		}
 		if !s.allowed(ctx, meta) {
 			return true
+		}
+		// Only a visible session may shadow its legacy alias. Collecting
+		// aliases from hidden sessions would let one channel's stale metadata
+		// hide another channel's live session.
+		for _, alias := range meta.Aliases {
+			aliased[alias] = struct{}{}
 		}
 		if o.cur != "" && (meta.Key == o.cur || slices.Contains(meta.Aliases, o.cur)) {
 			return true

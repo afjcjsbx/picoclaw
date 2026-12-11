@@ -1265,3 +1265,16 @@ func TestDaysExcludesUndatedMessages(t *testing.T) {
 	mustContain(t, got, "needle dated")
 	mustNotContain(t, got, "needle undated")
 }
+
+func TestHiddenSessionAliasDoesNotHideVisibleSession(t *testing.T) {
+	f := newFixture(t)
+	f.scopeChat("visible", "telegram", "default", "direct:visible")
+	f.add("visible", "user", "visible marker")
+	f.scopeChat("hidden", "discord", "default", "direct:hidden", "visible")
+	f.add("hidden", "user", "hidden marker")
+
+	search, _ := f.tools("channel")
+	got := run(t, search, callCtx("telegram", "current"), nil)
+	mustContain(t, got, "visible marker")
+	mustNotContain(t, got, "hidden marker")
+}
