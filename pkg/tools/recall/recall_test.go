@@ -1129,3 +1129,18 @@ func TestSearchPrintsConcreteCursors(t *testing.T) {
 	mustContain(t, got, "#12 user", "session_history session=", "from=9")
 	mustNotContain(t, got, "<#-3>")
 }
+
+func TestBrowseShowsUpToMaxByDefault(t *testing.T) {
+	f := newFixture(t)
+	for i := 0; i < 9; i++ {
+		f.add(fmt.Sprintf("agent:main:s%d", i), "user", fmt.Sprintf("session title %d", i))
+	}
+	search, _ := f.tools("agent")
+	got := run(t, search, callCtx("cli", "other"), nil)
+	mustContain(t, got, "9 of 9 sessions", "session title 8")
+	if strings.Contains(got, "8 of 9") {
+		t.Fatalf("browse still hid the ninth session:\n%s", got)
+	}
+	explicit := run(t, search, callCtx("cli", "other"), map[string]any{"limit": 2})
+	mustContain(t, explicit, "2 of 9 sessions")
+}

@@ -16,6 +16,10 @@ import (
 
 const (
 	defaultSearchLimit = 8
+	// defaultBrowseLimit shows every session the maximum page allows. The old
+	// default of 8 hid the target session and models concluded it did not
+	// exist instead of raising the limit.
+	defaultBrowseLimit = maxSearchLimit
 	maxSearchLimit     = 20
 	maxHitsPerSession  = 3
 	maxDays            = 3650
@@ -70,6 +74,11 @@ func (t *SearchTool) Execute(ctx context.Context, args map[string]any) *toolshar
 		cutoff = time.Now().AddDate(0, 0, -days)
 	}
 	query, _ := args["query"].(string)
+	if strings.TrimSpace(query) == "" {
+		if _, ok := args["limit"]; !ok {
+			limit = defaultBrowseLimit
+		}
+	}
 	var match *terms
 	if strings.TrimSpace(query) != "" {
 		if match, err = parseTerms(query); err != nil {

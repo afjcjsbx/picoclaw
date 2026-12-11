@@ -19,7 +19,7 @@ Sessions are read straight from the agent's `sessions/` directory. Nothing is in
 |-----------|-------------|
 | `query` | Keywords separated by spaces (at most 6, 2 characters or more each, 256 bytes in total). A single Han, kana, Hangul, Thai, Lao, Khmer or Myanmar character is accepted. Every keyword must appear in the same message, case-insensitively. User and assistant text and session summaries are searched. **Omit it** to list recent sessions instead. |
 | `days` | Only sessions and messages from the last N days. |
-| `limit` | Maximum results (default 8, maximum 20). At most 3 hits per session. |
+| `limit` | Maximum results (default 8, maximum 20). With no query, browse defaults to 20 so the target session is not hidden. At most 3 hits per session. |
 
 The result names each session by a short `ref`, with its last update (UTC), channel, title (its first user message) and approximate message count. Each hit shows the message `#index`, role, time and a snippet. Use the ref and index with `session_history`:
 
