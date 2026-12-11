@@ -177,7 +177,7 @@ func parseHistArgs(args map[string]any) (histArgs, error) {
 	case len(a.match) > maxMatchBytes:
 		return a, fmt.Errorf("match is too long (max %d bytes)", maxMatchBytes)
 	}
-	a.matchLower = []rune(strings.ToLower(a.match))
+	a.match, a.matchLower = textutil.FoldQuery(a.match)
 	a.summary = a.view == "" && a.from < 0 && !a.beforeSet
 	return a, nil
 }

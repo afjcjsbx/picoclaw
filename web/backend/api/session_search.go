@@ -89,9 +89,10 @@ type sessionSearchScanner struct {
 }
 
 func newSessionSearchScanner(query string, maxArgs, perSessionLimit int) *sessionSearchScanner {
+	query, lower := textutil.FoldQuery(query)
 	return &sessionSearchScanner{
 		query:           query,
-		queryLowerRunes: []rune(strings.ToLower(query)),
+		queryLowerRunes: lower,
 		maxArgs:         maxArgs,
 		perSessionLimit: perSessionLimit,
 		hits:            make([]sessionSearchHit, 0, perSessionLimit),
@@ -123,7 +124,7 @@ func (s *sessionSearchScanner) feed(msg providers.Message) {
 		if entry.Kind != "" && entry.Kind != "normal" {
 			continue
 		}
-		content := entry.Content
+		content := textutil.Normalize(entry.Content)
 		if content == "" {
 			continue
 		}

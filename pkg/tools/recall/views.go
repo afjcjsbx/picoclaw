@@ -188,7 +188,7 @@ func (a histArgs) keep(w *row) bool {
 	if text == "" {
 		text = w.text
 	}
-	return textutil.IndexFold(text, a.match, a.matchLower) >= 0
+	return textutil.IndexFold(textutil.Normalize(text), a.match, a.matchLower) >= 0
 }
 
 func (w *row) format(exec bool) string {

@@ -1244,3 +1244,14 @@ func TestNullOptionalArgsAreAbsent(t *testing.T) {
 	mustContain(t, runErr(t, search, ctx, map[string]any{"query": 12345}), "query must be a string")
 	mustContain(t, runErr(t, search, ctx, map[string]any{"query": []any{"x"}}), "query must be a string")
 }
+
+func TestSearchNormalizesUnicode(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:nfd", "user", "the cafe\u0301 is open")
+	f.add("agent:main:sigma", "user", "ΟΔΥΣΣΕΥΣ")
+	search, _ := f.tools("agent")
+	ctx := callCtx("cli", "other")
+
+	mustContain(t, run(t, search, ctx, map[string]any{"query": "café"}), "cafe")
+	mustContain(t, run(t, search, ctx, map[string]any{"query": "οδυσσευς"}), "ΟΔΥΣΣΕΥΣ")
+}

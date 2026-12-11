@@ -85,6 +85,7 @@ Designed for small hardware: a session file is streamed one line at a time and o
 
 Known limits:
 
+- Matching normalizes NFC/NFD (macOS/iOS text) and maps the Greek final sigma. It uses simple, not full, case folding: ß/ss and ligature expansions are not equivalent.
 - `#index` is the position among the session's retained lines. It shifts after a compaction or `/clear`, so use it in the same turn.
 - A forked session repeats the messages it copied from its parent, so a search can show the same text twice.
 - `visibility: channel` compares the channel only, not the account or chat; it does not isolate users. Use `chat` (default) for multi-user deployments.

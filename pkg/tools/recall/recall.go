@@ -390,15 +390,17 @@ func parseTerms(query string) (*terms, error) {
 	if len(query) > maxQueryBytes {
 		return nil, fmt.Errorf("query is too long (max %d bytes)", maxQueryBytes)
 	}
-	t := &terms{raw: strings.Fields(query)}
-	if len(t.raw) > maxTerms {
+	words := strings.Fields(query)
+	if len(words) > maxTerms {
 		return nil, fmt.Errorf("too many keywords (max %d)", maxTerms)
 	}
-	for _, word := range t.raw {
-		lower := []rune(strings.ToLower(word))
+	t := &terms{}
+	for _, word := range words {
+		folded, lower := textutil.FoldQuery(word)
 		if len(lower) < minTermRunes && !(len(lower) == 1 && singleRuneKeyword(lower[0])) {
-			return nil, fmt.Errorf("keyword %q is too short (min %d characters)", word, minTermRunes)
+			return nil, fmt.Errorf("keyword %q is too short (min %d characters)", folded, minTermRunes)
 		}
+		t.raw = append(t.raw, folded)
 		t.lower = append(t.lower, lower)
 	}
 	return t, nil
@@ -407,6 +409,7 @@ func parseTerms(query string) (*terms, error) {
 // find returns the byte offset of the first term when every term occurs in
 // content, or -1.
 func (t *terms) find(content string) int {
+	content = textutil.Normalize(content)
 	first := -1
 	for i, word := range t.raw {
 		at := textutil.IndexFold(content, word, t.lower[i])
@@ -425,6 +428,7 @@ func (t *terms) find(content string) int {
 // from the redacted text, and a match that redaction removed is dropped, so a
 // secret split by the window edge is never shown.
 func (t *terms) snippet(content string) string {
+	content = textutil.Normalize(content)
 	if t.find(content) < 0 {
 		return ""
 	}
