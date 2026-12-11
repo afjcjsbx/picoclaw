@@ -9,6 +9,7 @@ Task-oriented guides for setup, configuration, and common PicoClaw workflows.
 - [Web UI & Launcher Guide](webui.md): use the browser dashboard for configuration and chat, first-run setup, remote access, tray, and logs.
 - [Configuration Guide](configuration.md): environment variables, workspace layout, routing, and sandbox settings.
 - [Plugin Installation](plugins.md): install and activate Agent Plugin packages with skills and MCP servers.
+- [External Memory Layers](memory-layers.md): configure Honcho, Hindsight and Supermemory with MCP hooks.
 - [Skills Authoring Guide](skills-authoring.md): write `SKILL.md` skills from scratch, bundle resources, and share them.
 - [Custom Prompt Commands](custom-commands.md): turn Markdown files into reusable slash commands with prompt arguments.
 - [Writing a Plugin](writing-a-plugin.md): scaffold, validate, test, and share an Agent Plugin package.

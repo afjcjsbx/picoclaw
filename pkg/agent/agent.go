@@ -448,6 +448,12 @@ func (al *AgentLoop) Stop() {
 func (al *AgentLoop) Close() {
 	al.tokenBudget.Flush()
 	al.clearSessionModelOverrides()
+	// Drain runtime-event observers before closing plugin/MCP servers. A
+	// turn_completed capture hook still needs its MCP connection; closing the
+	// servers first makes the final hook of a one-shot CLI turn fail.
+	if al.hooks != nil {
+		al.hooks.Close()
+	}
 	al.closePlugins(true)
 	mcpManager := al.mcp.takeManager()
 
@@ -470,9 +476,6 @@ func (al *AgentLoop) Close() {
 	}
 
 	al.GetRegistry().Close()
-	if al.hooks != nil {
-		al.hooks.Close()
-	}
 	al.closeRuntimeEventLogger()
 	if al.runtimeEvents != nil && al.ownsRuntimeEvents {
 		if err := al.runtimeEvents.Close(); err != nil {
