@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"strings"
 
@@ -14,6 +15,8 @@ import (
 	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
+
+var errSessionTooLarge = errors.New("session too large for the newest page")
 
 const (
 	defaultHistoryLimit = 12
@@ -347,6 +350,12 @@ func scanGuard(ctx context.Context, i, n int, budget *int64) error {
 
 func (s *store) readMessages(ctx context.Context, se session, a histArgs) readResult {
 	r := readResult{p: newPager(a.limit, a.from, a.row, a.before, a.beforeRow, a.beforeSet)}
+	if a.from < 0 && !a.beforeSet {
+		if info, err := os.Stat(s.path(se)); err == nil && info.Size() > maxScanBytes {
+			r.stop = errSessionTooLarge
+			return r
+		}
+	}
 	budget := int64(maxScanBytes)
 	_, err := memory.EachSessionLine(s.path(se), se.skip, func(i int, line []byte) bool {
 		r.lines = i + 1
@@ -426,6 +435,15 @@ func (t *HistoryTool) render(ctx context.Context, se session, a histArgs, r read
 	)
 	if summary != "" {
 		b.WriteString(summary + "\n")
+	}
+	if errors.Is(r.stop, errSessionTooLarge) {
+		b.WriteString("newest page unavailable: session is larger than the 64 MiB per-call read cap; " +
+			"use from=0 to page from the start, or read the session file directly.\n")
+		return b.String()
+	}
+	if a.from >= 0 && len(kept) == 0 && errors.Is(r.stop, errScanBudget) {
+		fmt.Fprintf(&b, "from=%d is beyond the 64 MiB reachable part of this session.\n", a.from)
+		return b.String()
 	}
 	if len(kept) == 0 {
 		b.WriteString("Nothing to show")

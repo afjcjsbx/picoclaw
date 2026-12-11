@@ -92,3 +92,5 @@ Known limits:
 - A search that matches nothing reads every session, which can take a few seconds on slow storage.
 - A session that cannot be read (permissions, a line beyond the 10 MiB store cap) is skipped; the header reports how many sessions were skipped.
 - Messages longer than 1 MiB are not decoded: `session_history` shows a placeholder and `session_search` reports them as skipped.
+- A single session larger than the 64 MiB per-call read cap cannot produce a newest page. `session_history` says `newest page unavailable` instead of showing an older page as if it were the newest; forward pages and keyword searches stop at the cap (`truncated`). This is a deliberate honesty limit, not a silent truncation.
+- Metadata reads are capped at 4 MiB per `.meta.json`, and a browse title stops after 64 KiB. A session whose first user message is later shows an empty title.

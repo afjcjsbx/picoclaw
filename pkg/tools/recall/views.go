@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -46,6 +47,12 @@ type callArgs struct {
 // failures_only needs the status of a row before the row is kept.
 func (s *store) readActivity(ctx context.Context, se session, a histArgs) readResult {
 	r := readResult{p: newPager(a.limit, a.from, a.row, a.before, a.beforeRow, a.beforeSet)}
+	if a.from < 0 && !a.beforeSet {
+		if info, err := os.Stat(s.path(se)); err == nil && info.Size() > maxScanBytes {
+			r.stop = errSessionTooLarge
+			return r
+		}
+	}
 	exec := a.view == "exec"
 	budget := int64(maxScanBytes)
 	var group []*row

@@ -1174,3 +1174,23 @@ func TestTitleScanIsBounded(t *testing.T) {
 	mustContain(t, got, `""`)
 	mustNotContain(t, got, `"title after the cap"`)
 }
+
+func TestTailTooLargeDoesNotShowOldPage(t *testing.T) {
+	f := newFixture(t)
+	blob := strings.Repeat("x", 9*1024*1024)
+	for i := 0; i < 8; i++ {
+		f.add("huge", "user", fmt.Sprintf("start-%d", i))
+		f.appendRaw("huge", fmt.Sprintf(`{"role":"tool","content":%q}`, blob))
+	}
+	f.add("huge", "user", "LAST-MESSAGE-MARKER")
+	_, history := f.tools("agent")
+	ctx := callCtx("cli", "other")
+	ref := f.ref("huge")
+
+	got := run(t, history, ctx, map[string]any{"session": ref})
+	mustContain(t, got, "newest page unavailable", "64 MiB")
+	mustNotContain(t, got, "start-0", "LAST-MESSAGE-MARKER")
+
+	activity := run(t, history, ctx, map[string]any{"session": ref, "view": "exec"})
+	mustContain(t, activity, "newest page unavailable")
+}
