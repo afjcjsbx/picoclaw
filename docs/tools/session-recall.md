@@ -62,7 +62,7 @@ By default a view shows the newest rows. Pass `from=0` to page forward from the 
   - `chat` (**default**): only sessions of the caller's account and chat, read from the structured session scope. This is the only mode that isolates users. A call without a structured scope is denied.
   - `channel`: every chat of the caller's channel, including other users' chats on that channel. Opt-in.
   - `agent`: every session of the agent, on every channel and for every user. Opt-in; only appropriate for a trusted single-user deployment.
-  - Any unknown value behaves like `chat`, so a typo narrows access instead of widening it.
+  - Any unknown value behaves like `chat`, so a typo narrows access instead of widening it. A legacy session without a structured `chat` value is not readable in `chat` mode; choose `channel` or `agent` explicitly if that is the intended deployment.
 - Switching to `channel` or `agent` exposes other users' private conversations. The web tools page and this document call that out; leave the default `chat` for multi-user deployments.
 - The `a2a` channel, which serves untrusted remote peers, cannot use these tools.
 - Output is redacted before it is clipped: credential-looking values are masked, and a hit whose match was inside a secret is dropped. Reasoning content, usage data and media bodies are never returned.
