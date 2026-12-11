@@ -1048,7 +1048,8 @@
           "requires_skills": "Enable `tools.skills` before this skill-registry tool can be used.",
           "requires_subagent": "Enable `tools.subagent` before the spawn tool can delegate work.",
           "requires_web_search_provider": "Configure at least one ready external web-search provider.",
-          "requires_spawn": "Enable `tools.spawn` or `tools.spawn_status` before the subagent tool can run."
+          "requires_spawn": "Enable `tools.spawn` or `tools.spawn_status` before the subagent tool can run.",
+          "requires_legacy_context_manager": "Past-session search needs the legacy context manager; seahorse provides `short_grep` instead."
         },
         "automatic": "Automatic",
         "self_write": {

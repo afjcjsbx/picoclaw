@@ -23,6 +23,7 @@ PicoClaw registers its tools dynamically at runtime. Each one can be enabled or 
 | Planning | `todo` | [Todo planning tool](todo.md) |
 | Introspection | `self` | [Self tool](self.md) |
 | Memory | `memory` | [Memory tool](memory.md) |
+| Session recall | `session_search`, `session_history` | [Session recall tools](session-recall.md); registered only when the legacy context manager is active |
 | Seahorse retrieval | `short_grep`, `short_expand` | [Seahorse memory](../architecture/seahorse-memory.md); registered automatically when Seahorse is the active context manager |
 
 ## Global settings

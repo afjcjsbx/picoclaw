@@ -4155,3 +4155,37 @@ func TestConfigExample_LoadVideoMatchesDefaults(t *testing.T) {
 		t.Fatalf("config.example.json tools.load_video = %+v, defaults = %+v", got, want)
 	}
 }
+
+func TestDefaultConfig_SessionSearchEnabled(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, name := range []string{"session_search", "session_history"} {
+		if !cfg.Tools.IsToolEnabled(name) {
+			t.Fatalf("%s must be on by default", name)
+		}
+	}
+	if got := cfg.Tools.SessionSearch.Visibility; got != SessionVisibilityAgent {
+		t.Fatalf("visibility = %q, want %q", got, SessionVisibilityAgent)
+	}
+
+	// One switch governs both tools: session_history must not fail open.
+	if err := cfg.Tools.SetToolEnabled("session_search", false); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools.IsToolEnabled("session_history") {
+		t.Fatal("session_history must follow tools.session_search.enabled")
+	}
+}
+
+func TestConfigExample_SessionSearchMatchesDefaults(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "config.example.json"))
+	if err != nil {
+		t.Fatalf("ReadFile(config.example.json) error: %v", err)
+	}
+	var example Config
+	if err := json.Unmarshal(data, &example); err != nil {
+		t.Fatalf("Unmarshal(config.example.json) error: %v", err)
+	}
+	if got, want := example.Tools.SessionSearch, DefaultConfig().Tools.SessionSearch; got != want {
+		t.Fatalf("config.example.json tools.session_search = %+v, defaults = %+v", got, want)
+	}
+}

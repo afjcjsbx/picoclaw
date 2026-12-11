@@ -2003,6 +2003,22 @@ type LoadVideoToolConfig struct {
 }
 
 const (
+	// SessionVisibilityAgent lets session_search and session_history read every
+	// session of the agent. It is the default.
+	SessionVisibilityAgent = "agent"
+	// SessionVisibilityChannel limits them to sessions of the calling channel.
+	// Any value other than "agent" behaves like it.
+	SessionVisibilityChannel = "channel"
+)
+
+// SessionSearchToolConfig configures session_search and session_history, which
+// share one switch. They exist only under the legacy context manager.
+type SessionSearchToolConfig struct {
+	ToolConfig `       yaml:"-" envPrefix:"PICOCLAW_TOOLS_SESSION_SEARCH_"`
+	Visibility string `                                                    json:"visibility,omitempty" env:"PICOCLAW_TOOLS_SESSION_SEARCH_VISIBILITY"`
+}
+
+const (
 	// ReadFileModeAuto returns line-numbered output for text files and falls
 	// back to raw byte output for binary files.
 	ReadFileModeAuto  = "auto"
@@ -2064,6 +2080,7 @@ type ToolsConfig struct {
 	Serial              ToolConfig              `json:"serial"                 yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SERIAL_"`
 	SendFile            ToolConfig              `json:"send_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SEND_FILE_"`
 	SendTTS             ToolConfig              `json:"send_tts"               yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SEND_TTS_"`
+	SessionSearch       SessionSearchToolConfig `json:"session_search"         yaml:"-"`
 	Spawn               ToolConfig              `json:"spawn"                  yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SPAWN_"`
 	SpawnStatus         ToolConfig              `json:"spawn_status"           yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SPAWN_STATUS_"`
 	SPI                 ToolConfig              `json:"spi"                    yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SPI_"`

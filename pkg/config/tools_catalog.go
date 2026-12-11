@@ -149,6 +149,12 @@ var toolCatalog = []ToolSpec{
 		Description: "Expand matches from compressed session history when the seahorse context manager is active.",
 		ReadOnly:    true,
 	},
+	{
+		Name:     "session_search",
+		Category: "memory",
+		Description: "Search and read past sessions (session_search, session_history) " +
+			"when the legacy context manager is active.",
+	},
 	{Name: "i2c", Category: "hardware", Description: "Interact with I2C hardware devices exposed on the host."},
 	{Name: "spi", Category: "hardware", Description: "Interact with SPI hardware devices exposed on the host."},
 	{Name: "serial", Category: "hardware", Description: "Interact with serial ports exposed on the host."},
@@ -268,6 +274,8 @@ func (t *ToolsConfig) toolEnabledFlag(name string) *bool {
 		return &t.SendFile.Enabled
 	case "send_tts":
 		return &t.SendTTS.Enabled
+	case "session_search", "session_history":
+		return &t.SessionSearch.Enabled
 	case "serial":
 		return &t.Serial.Enabled
 	case "skills":

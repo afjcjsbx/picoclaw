@@ -1,0 +1,629 @@
+package recalltools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/memory"
+	"github.com/sipeed/picoclaw/pkg/providers"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+)
+
+// fixture writes real sessions with the production store, so the tools are
+// tested against the exact on-disk format.
+type fixture struct {
+	t     *testing.T
+	dir   string
+	store *memory.JSONLStore
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := memory.NewJSONLStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return &fixture{t: t, dir: dir, store: store}
+}
+
+func (f *fixture) scope(key, channel string, aliases ...string) {
+	f.t.Helper()
+	raw, _ := json.Marshal(map[string]string{"channel": channel})
+	if err := f.store.UpsertSessionMeta(context.Background(), key, raw, aliases); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) add(key, role, content string) {
+	f.t.Helper()
+	f.full(key, providers.Message{Role: role, Content: content})
+}
+
+func (f *fixture) full(key string, msg providers.Message) {
+	f.t.Helper()
+	if err := f.store.AddFullMessage(context.Background(), key, msg); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) summary(key, text string) {
+	f.t.Helper()
+	if err := f.store.SetSummary(context.Background(), key, text); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// ref returns the session ref the tools print for key.
+func (f *fixture) ref(key string) string { return refOf(memory.SessionFileBase(key)) }
+
+// age rewrites the metadata timestamp of key.
+func (f *fixture) age(key string, updated time.Time) {
+	f.t.Helper()
+	path := filepath.Join(f.dir, memory.SessionFileBase(key)+".meta.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(data, &meta); err != nil {
+		f.t.Fatal(err)
+	}
+	meta["updated_at"] = updated.Format(time.RFC3339Nano)
+	data, _ = json.Marshal(meta)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// appendRaw appends a raw line, as a crash or a foreign writer would leave it.
+func (f *fixture) appendRaw(key, line string) {
+	f.t.Helper()
+	file, err := os.OpenFile(filepath.Join(f.dir, memory.SessionFileBase(key)+".jsonl"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.WriteString(line + "\n"); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) tools(visibility string) (*SearchTool, *HistoryTool) {
+	return NewSessionTools(f.dir, visibility)
+}
+
+func callCtx(channel, key string) context.Context {
+	ctx := toolshared.WithToolContext(context.Background(), channel, "chat")
+	return toolshared.WithToolSessionContext(ctx, "main", key, nil)
+}
+
+func run(t *testing.T, tool toolshared.Tool, ctx context.Context, args map[string]any) string {
+	t.Helper()
+	res := tool.Execute(ctx, args)
+	if res.IsError {
+		t.Fatalf("%s error: %s", tool.Name(), res.ForLLM)
+	}
+	return res.ForLLM
+}
+
+func runErr(t *testing.T, tool toolshared.Tool, ctx context.Context, args map[string]any) string {
+	t.Helper()
+	res := tool.Execute(ctx, args)
+	if !res.IsError {
+		t.Fatalf("%s: want an error, got %q", tool.Name(), res.ForLLM)
+	}
+	return res.ForLLM
+}
+
+func mustContain(t *testing.T, got string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(got, want) {
+			t.Fatalf("output lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+func mustNotContain(t *testing.T, got string, nots ...string) {
+	t.Helper()
+	for _, not := range nots {
+		if strings.Contains(got, not) {
+			t.Fatalf("output has %q:\n%s", not, got)
+		}
+	}
+}
+
+func TestSearchFindsOtherSessionsAndExcludesCurrent(t *testing.T) {
+	f := newFixture(t)
+	f.scope("agent:main:other", "telegram")
+	f.add("agent:main:other", "user", "What was the codeword?")
+	f.add("agent:main:other", "assistant", "The codeword is Zebra-42, remember it.")
+	f.scope("agent:main:cur", "telegram")
+	f.add("agent:main:cur", "user", "zebra again")
+	search, _ := f.tools("agent")
+
+	got := run(t, search, callCtx("telegram", "agent:main:cur"), map[string]any{"query": "zebra"})
+
+	mustContain(t, got, "["+f.ref("agent:main:other")+"]", "#1 assistant", "Zebra-42", "telegram", "scanned 1/1")
+	mustNotContain(t, got, f.ref("agent:main:cur"))
+}
+
+func TestSearchRequiresEveryTerm(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:a", "user", "deploy to paris tonight")
+	f.add("agent:main:a", "user", "deploy to berlin tonight")
+	search, _ := f.tools("agent")
+
+	got := run(t, search, callCtx("cli", "other"), map[string]any{"query": "DEPLOY paris"})
+
+	mustContain(t, got, "#0 user", "paris")
+	mustNotContain(t, got, "berlin")
+}
+
+func TestSearchMatchesSummary(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:a", "user", "hello")
+	f.summary("agent:main:a", "## Goal\nMigrate the zebra database")
+	search, _ := f.tools("agent")
+
+	got := run(t, search, callCtx("cli", "other"), map[string]any{"query": "zebra"})
+
+	mustContain(t, got, "summary: ", "Migrate the zebra database")
+}
+
+func TestSearchDaysSkipsOldSessionsAndMessages(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:old", "user", "zebra long ago")
+	f.age("agent:main:old", time.Now().AddDate(0, 0, -30))
+	old := time.Now().AddDate(0, 0, -30)
+	f.full("agent:main:new", providers.Message{Role: "user", Content: "hello there", CreatedAt: &old})
+	f.full("agent:main:new", providers.Message{Role: "user", Content: "zebra stale", CreatedAt: &old})
+	f.add("agent:main:new", "user", "zebra fresh")
+	search, _ := f.tools("agent")
+
+	got := run(t, search, callCtx("cli", "other"), map[string]any{"query": "zebra", "days": 7})
+
+	mustContain(t, got, "zebra fresh", "scanned 1/1")
+	mustNotContain(t, got, "long ago", "stale")
+}
+
+func TestSearchRedactsSecrets(t *testing.T) {
+	f := newFixture(t)
+	secret := "ghp_" + strings.Repeat("a1B2c3", 6)
+	f.add("agent:main:a", "user", "the zebra token is "+secret+" keep it")
+	// The match itself is part of the secret: it must not leak through a hit.
+	f.add("agent:main:b", "user", "token "+secret)
+	search, _ := f.tools("agent")
+
+	got := run(t, search, callCtx("cli", "other"), map[string]any{"query": "zebra"})
+	mustContain(t, got, "zebra token")
+	mustNotContain(t, got, secret)
+
+	got = run(t, search, callCtx("cli", "other"), map[string]any{"query": "a1B2c3"})
+	mustNotContain(t, got, secret)
+	mustContain(t, got, "No matches")
+}
+
+func TestSearchSkipsAliasShadows(t *testing.T) {
+	f := newFixture(t)
+	// A legacy-keyed file that promotion copied into the canonical session.
+	f.add("agent:main:legacy", "user", "zebra legacy copy")
+	f.scope("sk_v1_canonical", "telegram", "agent:main:legacy")
+	f.add("sk_v1_canonical", "user", "zebra canonical")
+	search, _ := f.tools("agent")
+
+	got := run(t, search, callCtx("cli", "other"), map[string]any{"query": "zebra"})
+
+	mustContain(t, got, f.ref("sk_v1_canonical"), "zebra canonical")
+	mustNotContain(t, got, f.ref("agent:main:legacy"), "legacy copy")
+}
+
+func TestSearchExcludesCurrentSessionByAlias(t *testing.T) {
+	f := newFixture(t)
+	f.scope("sk_v1_canonical", "telegram", "agent:main:explicit")
+	f.add("sk_v1_canonical", "user", "zebra here")
+	search, _ := f.tools("agent")
+
+	// The turn runs under the explicit key, not the canonical file's key.
+	got := run(t, search, callCtx("telegram", "agent:main:explicit"), map[string]any{"query": "zebra"})
+
+	mustNotContain(t, got, f.ref("sk_v1_canonical"))
+}
+
+func TestBrowseListsRecentSessionsNewestFirst(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:old", "user", "first old question")
+	f.age("agent:main:old", time.Now().AddDate(0, 0, -3))
+	f.add("agent:main:new", "user", "first new question")
+	f.add("agent:main:cur", "user", "current")
+	search, _ := f.tools("agent")
+
+	got := run(t, search, callCtx("cli", "agent:main:cur"), map[string]any{})
+
+	mustContain(t, got, "2 of 2 sessions", `"first new question"`, `"first old question"`)
+	if strings.Index(got, "first new") > strings.Index(got, "first old") {
+		t.Fatalf("not newest first:\n%s", got)
+	}
+	mustNotContain(t, got, "current\"")
+}
+
+func TestVisibility(t *testing.T) {
+	f := newFixture(t)
+	f.scope("agent:main:tg", "telegram")
+	f.add("agent:main:tg", "user", "zebra on telegram")
+	f.scope("agent:main:dc", "discord")
+	f.add("agent:main:dc", "user", "zebra on discord")
+	f.add("agent:main:noscope", "user", "zebra without scope")
+
+	tests := []struct {
+		name, visibility, channel string
+		want, notWant             []string
+	}{
+		{
+			"agent sees all", "agent", "telegram",
+			[]string{"on telegram", "on discord", "without scope"},
+			nil,
+		},
+		{
+			"empty means agent", "", "telegram",
+			[]string{"on telegram", "on discord"},
+			nil,
+		},
+		{
+			"channel sees own channel", "channel", "telegram",
+			[]string{"on telegram"},
+			[]string{"on discord", "without scope"},
+		},
+		{
+			"channel with no channel sees nothing", "channel", "",
+			[]string{"No matches"},
+			[]string{"on telegram", "on discord"},
+		},
+		{
+			"unknown value is channel", "everything", "discord",
+			[]string{"on discord"},
+			[]string{"on telegram"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			search, history := f.tools(tt.visibility)
+			ctx := callCtx(tt.channel, "agent:main:cur")
+			got := run(t, search, ctx, map[string]any{"query": "zebra"})
+			mustContain(t, got, tt.want...)
+			mustNotContain(t, got, tt.notWant...)
+
+			// History follows the same rule, and a hidden session looks missing.
+			msg := history.Execute(ctx, map[string]any{"session": f.ref("agent:main:dc")})
+			if tt.channel != "discord" && tt.visibility != "agent" && tt.visibility != "" && !msg.IsError {
+				t.Fatalf("hidden session was readable:\n%s", msg.ForLLM)
+			}
+		})
+	}
+}
+
+func TestA2AIsDenied(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:a", "user", "zebra")
+	search, history := f.tools("agent")
+	ctx := callCtx(config.ChannelA2A, "peer")
+
+	mustContain(t, runErr(t, search, ctx, map[string]any{"query": "zebra"}), "a2a")
+	mustContain(t, runErr(t, history, ctx, map[string]any{"session": f.ref("agent:main:a")}), "a2a")
+}
+
+func TestHistoryTailFromAndPaging(t *testing.T) {
+	f := newFixture(t)
+	for i := 0; i < 30; i++ {
+		f.add("agent:main:a", "user", fmt.Sprintf("message number %d", i))
+	}
+	f.summary("agent:main:a", "the summary text")
+	_, history := f.tools("agent")
+	ctx := callCtx("cli", "other")
+	ref := f.ref("agent:main:a")
+
+	tail := run(t, history, ctx, map[string]any{"session": ref, "limit": 5})
+	mustContain(
+		t,
+		tail,
+		"#25 user",
+		"#29 user",
+		"message number 29",
+		"older: repeat with from=20",
+		"summary: the summary text",
+	)
+	mustNotContain(t, tail, "#24 ", "next:")
+
+	page := run(t, history, ctx, map[string]any{"session": ref, "from": 10, "limit": 3})
+	mustContain(t, page, "#10 user", "#12 user", "next: repeat with from=13")
+	mustNotContain(t, page, "#9 ", "#13 ", "summary:")
+
+	end := run(t, history, ctx, map[string]any{"session": ref, "from": 28, "limit": 5})
+	mustContain(t, end, "#28 user", "#29 user")
+	mustNotContain(t, end, "next:")
+
+	past := run(t, history, ctx, map[string]any{"session": ref, "from": 99})
+	mustContain(t, past, "past the end")
+}
+
+func TestHistoryToolCallsAndResults(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:a", "user", "run it")
+	call := providers.ToolCall{ID: "c1", Type: "function", Function: &providers.FunctionCall{
+		Name: "exec", Arguments: `{"command":"make test"}`,
+	}}
+	f.full("agent:main:a", providers.Message{Role: "assistant", ToolCalls: []providers.ToolCall{call}})
+	f.full("agent:main:a", providers.Message{Role: "tool", ToolCallID: "c1", Content: "tool output text"})
+	f.add("agent:main:a", "assistant", "done")
+	_, history := f.tools("agent")
+	ctx := callCtx("cli", "other")
+	ref := f.ref("agent:main:a")
+
+	plain := run(t, history, ctx, map[string]any{"session": ref})
+	mustContain(t, plain, `-> exec({"command":"make test"})`, "#3 assistant")
+	mustNotContain(t, plain, "tool output text")
+
+	withTools := run(t, history, ctx, map[string]any{"session": ref, "include_tools": true})
+	mustContain(t, withTools, "#2 tool", "tool output text")
+}
+
+func TestSearchAndHistoryShareOrdinals(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:a", "user", "first")
+	f.full("agent:main:a", providers.Message{Role: "tool", ToolCallID: "x", Content: "zebra inside a tool result"})
+	f.appendRaw("agent:main:a", "{broken")
+	f.add("agent:main:a", "assistant", "the zebra is here")
+	search, history := f.tools("agent")
+	ctx := callCtx("cli", "other")
+
+	got := run(t, search, ctx, map[string]any{"query": "zebra"})
+	// A tool line and a corrupt line each take an ordinal and are never emitted.
+	mustContain(t, got, "#3 assistant")
+	mustNotContain(t, got, "inside a tool result")
+
+	read := run(t, history, ctx, map[string]any{"session": f.ref("agent:main:a"), "from": 3})
+	mustContain(t, read, "#3 assistant", "the zebra is here")
+}
+
+func TestHistoryErrors(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:a", "user", "hi")
+	_, history := f.tools("agent")
+	ctx := callCtx("cli", "other")
+	ref := f.ref("agent:main:a")
+
+	tests := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"missing session", map[string]any{}, "session is required"},
+		{"unknown ref", map[string]any{"session": "deadbeef"}, "unknown session"},
+		{"a path is not a ref", map[string]any{"session": "../../etc/passwd"}, "unknown session"},
+		{"bad view", map[string]any{"session": ref, "view": "x"}, "view must be"},
+		{"match needs view", map[string]any{"session": ref, "match": "x"}, "need a view"},
+		{
+			"failures needs exec",
+			map[string]any{"session": ref, "view": "files", "failures_only": true},
+			"needs view=exec",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mustContain(t, runErr(t, history, ctx, tt.args), tt.want)
+		})
+	}
+}
+
+func TestSearchErrors(t *testing.T) {
+	f := newFixture(t)
+	search, _ := f.tools("agent")
+	ctx := callCtx("cli", "other")
+
+	mustContain(t, runErr(t, search, ctx, map[string]any{"query": "a zebra"}), "too short")
+	mustContain(t, runErr(t, search, ctx, map[string]any{"query": "aa bb cc dd ee ff gg"}), "too many")
+	mustContain(t, runErr(t, search, ctx, map[string]any{"query": strings.Repeat("x", 300)}), "too long")
+}
+
+func execCall(id, command string) providers.ToolCall {
+	args, _ := json.Marshal(map[string]string{"command": command})
+	return providers.ToolCall{
+		ID:       id,
+		Type:     "function",
+		Function: &providers.FunctionCall{Name: "exec", Arguments: string(args)},
+	}
+}
+
+func TestViewExec(t *testing.T) {
+	f := newFixture(t)
+	key := "agent:main:a"
+	f.add(key, "user", "go")
+	f.full(key, providers.Message{Role: "assistant", ToolCalls: []providers.ToolCall{
+		execCall(
+			"1",
+			"make build",
+		),
+		execCall("2", "make test"),
+		execCall("3", "./slow.sh"),
+		execCall("4", "nohup srv &"),
+	}})
+	f.full(
+		key,
+		providers.Message{
+			Role:       "tool",
+			ToolCallID: "1",
+			Content:    "[exec] {\"exitCode\":0,\"timedOut\":false,\"durationMs\":5}\nbuilt",
+		},
+	)
+	f.full(
+		key,
+		providers.Message{
+			Role:       "tool",
+			ToolCallID: "2",
+			Content:    "[exec] {\"exitCode\":2,\"timedOut\":false,\"durationMs\":9}\nFAIL: boom",
+		},
+	)
+	f.full(
+		key,
+		providers.Message{
+			Role:       "tool",
+			ToolCallID: "3",
+			Content:    "[exec] {\"exitCode\":null,\"timedOut\":true,\"durationMs\":9}\npartial",
+		},
+	)
+	// A stubbed result has no header: the status stays unknown.
+	f.full(
+		key,
+		providers.Message{Role: "tool", ToolCallID: "4", Content: "[Old tool output cleared to save context space]"},
+	)
+	// poll is not a command, and read_file is not exec.
+	poll, _ := json.Marshal(map[string]string{"action": "poll", "sessionId": "s1"})
+	f.full(key, providers.Message{Role: "assistant", ToolCalls: []providers.ToolCall{
+		{ID: "5", Type: "function", Function: &providers.FunctionCall{Name: "exec", Arguments: string(poll)}},
+		{ID: "6", Type: "function", Function: &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"x"}`}},
+	}})
+	_, history := f.tools("agent")
+	ctx := callCtx("cli", "other")
+	args := func(extra map[string]any) map[string]any {
+		a := map[string]any{"session": f.ref(key), "view": "exec"}
+		for k, v := range extra {
+			a[k] = v
+		}
+		return a
+	}
+
+	all := run(t, history, ctx, args(nil))
+	mustContain(
+		t,
+		all,
+		"ok",
+		"make build",
+		"failed(exit 2)",
+		"make test",
+		"timeout",
+		"./slow.sh",
+		"unknown",
+		"nohup srv &",
+	)
+	mustNotContain(t, all, "poll", "read_file", "FAIL: boom")
+
+	failed := run(t, history, ctx, args(map[string]any{"failures_only": true}))
+	mustContain(t, failed, "make test", "./slow.sh")
+	mustNotContain(t, failed, "make build", "nohup")
+
+	match := run(t, history, ctx, args(map[string]any{"match": "MAKE"}))
+	mustContain(t, match, "make build", "make test")
+	mustNotContain(t, match, "slow.sh")
+
+	out := run(t, history, ctx, args(map[string]any{"include_tools": true, "failures_only": true}))
+	mustContain(t, out, "FAIL: boom", "partial")
+	mustNotContain(t, out, `"exitCode"`)
+
+	newest := run(t, history, ctx, args(map[string]any{"limit": 1}))
+	mustContain(t, newest, "nohup srv &", "older rows exist")
+	mustNotContain(t, newest, "make build")
+
+	forward := run(t, history, ctx, args(map[string]any{"limit": 1, "from": 0}))
+	mustContain(t, forward, "make build", "next: repeat with from=1")
+}
+
+func TestViewFiles(t *testing.T) {
+	f := newFixture(t)
+	key := "agent:main:a"
+	call := func(id, name, args string) providers.ToolCall {
+		return providers.ToolCall{
+			ID:       id,
+			Type:     "function",
+			Function: &providers.FunctionCall{Name: name, Arguments: args},
+		}
+	}
+	f.full(key, providers.Message{Role: "assistant", ToolCalls: []providers.ToolCall{
+		call("1", "read_file", `{"path":"a.go"}`),
+		call("2", "write_file", `{"path":"b.go","content":"SECRET BODY"}`),
+		call("3", "edit_file", `{"path":"c.go","old_text":"x","new_text":"y"}`),
+		call("4", "append_file", `{"path":"d.go","content":"tail"}`),
+		call("5", "exec", `{"command":"ls"}`),
+	}})
+	_, history := f.tools("agent")
+
+	got := run(
+		t,
+		history,
+		callCtx("cli", "other"),
+		map[string]any{"session": f.ref(key), "view": "files", "include_tools": true},
+	)
+
+	mustContain(t, got, "read ", "a.go", "write ", "b.go", "edit ", "c.go", "append ", "d.go")
+	mustNotContain(t, got, "SECRET BODY", "ls", "old_text")
+
+	match := run(
+		t,
+		history,
+		callCtx("cli", "other"),
+		map[string]any{"session": f.ref(key), "view": "files", "match": "C.GO"},
+	)
+	mustContain(t, match, "c.go")
+	mustNotContain(t, match, "a.go")
+}
+
+func TestResultsAreBoundedAndSelfPaged(t *testing.T) {
+	f := newFixture(t)
+	for i := 0; i < 40; i++ {
+		f.add("agent:main:a", "user", fmt.Sprintf("zebra %d %s", i, strings.Repeat("filler ", 400)))
+	}
+	search, history := f.tools("agent")
+	// A small model budget lowers the cap below the static one.
+	ctx := toolshared.WithToolResultBudget(callCtx("cli", "other"), 4096)
+
+	for _, res := range []*toolshared.ToolResult{
+		search.Execute(ctx, map[string]any{"query": "zebra", "limit": 20}),
+		history.Execute(ctx, map[string]any{"session": f.ref("agent:main:a"), "limit": 40, "max_chars": 4000}),
+	} {
+		if res.IsError || !res.SelfPaged {
+			t.Fatalf("error=%v selfPaged=%v: %s", res.IsError, res.SelfPaged, res.ForLLM)
+		}
+		if limit := int(toolshared.ReadPageBytes(4096, pageBytes)); len(res.ForLLM) > limit+512 {
+			t.Fatalf("result is %d bytes, budget allows about %d", len(res.ForLLM), limit)
+		}
+	}
+}
+
+func TestToolsAreSequentialBarriers(t *testing.T) {
+	search, history := newFixture(t).tools("agent")
+	for _, tool := range []toolshared.Tool{search, history} {
+		if _, ok := tool.(toolshared.ParallelAware); ok {
+			t.Fatalf("%s must stay a sequential barrier: one scan at a time on small hardware", tool.Name())
+		}
+	}
+}
+
+// A deadline that cut the enumeration short must not hide the summary matches
+// already collected: the result is partial, and says so.
+func TestSearchKeepsSummaryHitsWhenEnumerationWasCut(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:a", "user", "hello")
+	f.summary("agent:main:a", "the zebra plan")
+	search, _ := f.tools("agent")
+	match, err := parseTerms("zebra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := callCtx("cli", "other")
+	sessions, err := search.st.list(ctx, listOpts{match: match})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := search.search(ctx, sessions, match, defaultSearchLimit, time.Time{}, true).ForLLM
+
+	mustContain(t, got, "summary: ", "the zebra plan", "truncated")
+}

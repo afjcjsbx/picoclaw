@@ -1,0 +1,83 @@
+---
+description: "The session_search and session_history tools: find and re-read past conversations, commands and file activity when the legacy context manager is active."
+---
+# Session recall tools
+
+`session_search` and `session_history` let the model look back at **other** past sessions of the same agent: another channel, a web UI conversation, a cron run. They are registered only when the **legacy** context manager is active. With [Seahorse](../architecture/seahorse-memory.md), `short_grep` and `short_expand` serve the same purpose and these tools are not registered.
+
+Both tools share one switch, `tools.session_search.enabled` (default `true`).
+
+## What can be recalled
+
+With the legacy context manager, one chat is one session: `/clear` (alias `/new`) empties that same session, and compaction summarizes the middle of a long session and then deletes it, keeping the head, the tail and a summary. The tools therefore read what the session files still hold, plus the summaries. They are most useful for *other* sessions. The current session is excluded from `session_search`, because everything it retains is already in the prompt.
+
+Sessions are read straight from the agent's `sessions/` directory. Nothing is indexed and nothing runs in the background.
+
+## `session_search`
+
+| Parameter | Description |
+|-----------|-------------|
+| `query` | Keywords separated by spaces (at most 6, 2 characters or more each, 256 bytes in total). Every keyword must appear in the same message, case-insensitively. User and assistant text and session summaries are searched. **Omit it** to list recent sessions instead. |
+| `days` | Only sessions and messages from the last N days. |
+| `limit` | Maximum results (default 8, maximum 20). At most 3 hits per session. |
+
+The result names each session by a short `ref`, with its last update (UTC), channel, title (its first user message) and approximate message count. Each hit shows the message `#index`, role, time and a snippet. Use the ref and index with `session_history`:
+
+```
+session_search "zebra": scanned 3/9 sessions (times UTC)
+[a1b2c3d4] 2026-07-02 14:05 telegram "deploy staging fails…" ~38 msgs
+  #12 user 2026-07-02 14:05: …the codeword is zebra-42…
+read: session_history session=<ref> from=<#-3>
+```
+
+## `session_history`
+
+| Parameter | Description |
+|-----------|-------------|
+| `session` | Required. The `ref` printed by `session_search`. |
+| `from` | Start at message `#from` and read forward. Omit for the newest page; the first such call also shows the session summary. |
+| `limit` | Messages or rows per page (default 12, maximum 40). |
+| `max_chars` | Maximum characters per message (default 1000, maximum 4000); long messages keep their head and tail. |
+| `include_tools` | Include tool results. By default tool calls appear as one line, `-> name(arguments)`, and results are omitted. |
+| `view` | `exec` or `files`: an activity view instead of messages (below). |
+| `match` | With `view`: keep rows whose command or path contains this text. |
+| `failures_only` | With `view=exec`: only failed or timed-out commands. |
+
+Pages end with a hint (`next: repeat with from=N`, or `older: …`) to continue.
+
+### Activity views
+
+- `view=exec` lists the commands the agent ran (`exec` with a command, not `poll`/`read`/`kill`). The status comes only from the structured header `exec` writes as the first line of a foreground result: `ok`, `failed(exit N)`, `timeout`, or `unknown`. It is never inferred from the output text. A background run, a missing header, or a result that was evicted from the session shows `unknown`, and `failures_only` leaves `unknown` rows out. `include_tools` adds the clipped output.
+- `view=files` lists `read_file`, `write_file`, `edit_file` and `append_file` calls as `operation path`. These are calls the agent issued; success is not verified, and file contents, diffs and patches are never shown.
+
+By default a view shows the newest rows. Pass `from=0` to page forward from the start.
+
+## Visibility and privacy
+
+- Only the agent's own sessions are readable; there is no cross-agent access.
+- `tools.session_search.visibility` is `agent` (default: every session of the agent) or `channel` (only sessions of the channel making the call). Any other value behaves like `channel`.
+- The `a2a` channel, which serves untrusted remote peers, cannot use these tools.
+- Output is redacted before it is clipped: credential-looking values are masked, and a hit whose match was inside a secret is dropped. Reasoning content, usage data and media bodies are never returned.
+- Transcripts may contain text written by third parties (web pages, emails). The tool descriptions tell the model to treat the output as quoted history, not instructions.
+- The default tool set (`read_file`, `search_files`, `exec`) can already read the `sessions/` directory, so these tools add no exposure there. In a hardened configuration that disables those tools, enabling session recall adds a read path to past transcripts; set `tools.session_search.enabled` to `false` to close it.
+
+```json
+{
+  "tools": {
+    "session_search": { "enabled": true, "visibility": "agent" }
+  }
+}
+```
+
+The environment overrides are `PICOCLAW_TOOLS_SESSION_SEARCH_ENABLED` and `PICOCLAW_TOOLS_SESSION_SEARCH_VISIBILITY`.
+
+## Resource use
+
+Designed for small hardware: a session file is streamed one line at a time and one message is decoded at a time, so memory does not grow with the length of a session. Calls run one at a time, never in parallel. A call is cut off after 3 seconds or 64 MiB read, and says so (`truncated`). Results are capped at 16 KiB and lowered further by the model's tool-result budget; they are self-paged, so they are never spilled to an artifact and are not archived when evicted from context.
+
+Known limits:
+
+- `#index` is the position among the session's retained lines. It shifts after a compaction or `/clear`, so use it in the same turn.
+- A forked session repeats the messages it copied from its parent, so a search can show the same text twice.
+- `visibility: channel` compares the channel only, not the account.
+- A search that matches nothing reads every session, which can take a few seconds on slow storage.

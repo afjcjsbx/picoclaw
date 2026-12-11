@@ -1,0 +1,397 @@
+// Package recalltools implements session_search and session_history: read-only
+// recall over the past session transcripts of one agent. They exist for the
+// legacy context manager, whose compaction deletes the summarized part of a
+// session; seahorse has short_grep for the same purpose.
+//
+// Everything is streamed: a session file is read one line at a time, one
+// message is decoded at a time, and no index or background work exists.
+package recalltools
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/memory"
+	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/sipeed/picoclaw/pkg/textutil"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+)
+
+const (
+	// scanDeadline bounds one call, enumeration included. A search that matches
+	// nothing reads every session, so the worst case needs a ceiling.
+	scanDeadline = 3 * time.Second
+	// cancelEvery is how many metas or lines pass between context checks.
+	cancelEvery = 64
+	// maxScanBytes caps the bytes one call reads, so the cost does not depend
+	// on how fast the machine is.
+	maxScanBytes = 64 << 20
+	// maxDecodeBytes is the longest line that is decoded. A longer line still
+	// takes its ordinal but is never emitted.
+	maxDecodeBytes = 1 << 20
+	// pageBytes is the static cap of a result, lowered by the model's budget.
+	pageBytes = 16 << 10
+	// refLen is the length of a session ref in hex characters.
+	refLen = 8
+
+	snippetRadius = 80
+	titleRunes    = 80
+	timeLayout    = "2006-01-02 15:04"
+)
+
+// toolLinePrefix starts every persisted tool message: Role is the first
+// marshaled field of providers.Message. A line without it is decoded
+// normally, so a different layout can only make a scan slower, never wrong.
+var toolLinePrefix = []byte(`{"role":"tool"`)
+
+var errScanBudget = errors.New("scan budget exhausted")
+
+// store is the read side shared by both tools: one agent's sessions directory
+// plus the visibility rule.
+type store struct {
+	dir         string
+	channelOnly bool
+}
+
+// newStore builds a store over dir. visibility "agent" (or empty) lets every
+// session of the agent be read; any other value restricts a call to sessions
+// of its own channel, so a typo narrows access instead of widening it.
+func newStore(dir, visibility string) *store {
+	v := strings.ToLower(strings.TrimSpace(visibility))
+	return &store{dir: dir, channelOnly: v != "" && v != "agent"}
+}
+
+// check rejects callers that must not read transcripts. The a2a channel serves
+// untrusted remote peers; sub-turns inherit the channel of their parent turn.
+func (s *store) check(ctx context.Context) error {
+	if toolshared.ToolChannel(ctx) == config.ChannelA2A {
+		return errors.New("session recall is not available on the a2a channel")
+	}
+	return nil
+}
+
+func (s *store) allowed(ctx context.Context, meta memory.SessionMeta) bool {
+	if !s.channelOnly {
+		return true
+	}
+	channel := toolshared.ToolChannel(ctx)
+	return channel != "" && scopeChannel(meta.Scope) == channel
+}
+
+// scopeChannel reads the channel from a session scope without importing
+// pkg/session (SessionScope.Channel, json "channel").
+func scopeChannel(raw json.RawMessage) string {
+	var scope struct {
+		Channel string `json:"channel"`
+	}
+	_ = json.Unmarshal(raw, &scope)
+	return scope.Channel
+}
+
+// session is one readable session, small enough to keep thousands in memory.
+type session struct {
+	stem, key, ref, channel string
+	updated                 time.Time
+	skip, count             int
+	summary                 string // snippet of a summary match, search only
+}
+
+func (s *store) path(se session) string { return filepath.Join(s.dir, se.stem+".jsonl") }
+
+func refOf(stem string) string {
+	sum := sha256.Sum256([]byte(stem))
+	return hex.EncodeToString(sum[:refLen/2])
+}
+
+func newSession(dir, stem string, meta memory.SessionMeta) session {
+	updated := meta.UpdatedAt
+	if updated.IsZero() {
+		if info, err := os.Stat(filepath.Join(dir, stem+".jsonl")); err == nil {
+			updated = info.ModTime()
+		}
+	}
+	return session{
+		stem:    stem,
+		key:     meta.Key,
+		ref:     refOf(stem),
+		channel: scopeChannel(meta.Scope),
+		updated: updated,
+		skip:    meta.Skip,
+		count:   max(meta.Count-meta.Skip, 0),
+	}
+}
+
+type listOpts struct {
+	cutoff time.Time // zero = no age limit
+	cur    string    // current session key, excluded
+	match  *terms    // when set, the summary is matched while the meta is read
+}
+
+// list returns the sessions a search may read, newest first. The current
+// session is excluded (everything it retains is already in the prompt), and so
+// are alias shadows: a legacy-keyed file that promotion copied into its
+// canonical session and left behind.
+//
+// ponytail: every meta is read once per call (O(sessions)). Upgrade path: sort
+// by DirEntry.Info().ModTime() and read metas lazily.
+func (s *store) list(ctx context.Context, o listOpts) ([]session, error) {
+	var out []session
+	aliased := map[string]struct{}{}
+	n := 0
+	err := memory.EachSessionMeta(s.dir, func(stem string, meta memory.SessionMeta) bool {
+		if n++; n%cancelEvery == 0 && ctx.Err() != nil {
+			return false
+		}
+		for _, alias := range meta.Aliases {
+			aliased[alias] = struct{}{}
+		}
+		if !s.allowed(ctx, meta) {
+			return true
+		}
+		if o.cur != "" && (meta.Key == o.cur || slices.Contains(meta.Aliases, o.cur)) {
+			return true
+		}
+		se := newSession(s.dir, stem, meta)
+		if !o.cutoff.IsZero() && se.updated.Before(o.cutoff) {
+			return true
+		}
+		if o.match != nil {
+			se.summary = o.match.snippet(meta.Summary)
+		}
+		out = append(out, se)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	out = slices.DeleteFunc(out, func(se session) bool {
+		_, shadow := aliased[se.key]
+		return shadow
+	})
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].updated.Equal(out[j].updated) {
+			return out[i].stem < out[j].stem
+		}
+		return out[i].updated.After(out[j].updated)
+	})
+	return out, ctx.Err()
+}
+
+// resolve maps a ref to a readable session by hashing the directory listing:
+// no state is kept, and no path is ever built from model input.
+func (s *store) resolve(ctx context.Context, ref string) (session, memory.SessionMeta, error) {
+	ref = strings.ToLower(strings.TrimSpace(ref))
+	unknown := fmt.Errorf("unknown session %q: use a ref from session_search", ref)
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return session{}, memory.SessionMeta{}, unknown
+	}
+	var stems []string
+	for _, entry := range entries {
+		if stem, ok := strings.CutSuffix(entry.Name(), ".meta.json"); ok && refOf(stem) == ref {
+			stems = append(stems, stem)
+		}
+	}
+	if len(stems) > 1 {
+		return session{}, memory.SessionMeta{}, fmt.Errorf("session ref %q is ambiguous", ref)
+	}
+	if len(stems) == 0 {
+		return session{}, memory.SessionMeta{}, unknown
+	}
+	data, err := os.ReadFile(filepath.Join(s.dir, stems[0]+".meta.json"))
+	var meta memory.SessionMeta
+	if err != nil || json.Unmarshal(data, &meta) != nil || !s.allowed(ctx, meta) {
+		// A session hidden by visibility looks the same as a missing one.
+		return session{}, memory.SessionMeta{}, unknown
+	}
+	return newSession(s.dir, stems[0], meta), meta, nil
+}
+
+// message is the part of a persisted providers.Message that history renders.
+type message struct {
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	CreatedAt  *time.Time `json:"created_at"`
+	ToolCallID string     `json:"tool_call_id"`
+	Media      []string   `json:"media"`
+	ToolCalls  []struct {
+		ID       string `json:"id"`
+		Function struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	} `json:"tool_calls"`
+}
+
+// textMessage is all that search needs; skipping tool_calls keeps large
+// write_file arguments from being allocated.
+type textMessage struct {
+	Role      string     `json:"role"`
+	Content   string     `json:"content"`
+	CreatedAt *time.Time `json:"created_at"`
+}
+
+// title is the first user message of a session, read from the head of the file.
+func (s *store) title(se session) string {
+	title := ""
+	_, _ = memory.EachSessionLine(s.path(se), se.skip, func(_ int, line []byte) bool {
+		if bytes.HasPrefix(line, toolLinePrefix) || len(line) > maxDecodeBytes {
+			return true
+		}
+		var m textMessage
+		if json.Unmarshal(line, &m) != nil || m.Role != "user" || strings.TrimSpace(m.Content) == "" {
+			return true
+		}
+		title = flatten(textutil.TruncateRunes(strings.TrimSpace(redact.Content(m.Content)), titleRunes))
+		return false
+	})
+	return title
+}
+
+// sessionLine renders the one-line description of a session.
+func (s *store) sessionLine(se session) string {
+	channel := se.channel
+	if channel == "" {
+		channel = "-"
+	}
+	return fmt.Sprintf("[%s] %s %s %q ~%d msgs",
+		se.ref, se.updated.UTC().Format(timeLayout), channel, s.title(se), se.count)
+}
+
+// terms are the keywords of a query. Every term must occur in a message.
+type terms struct {
+	raw   []string
+	lower [][]rune
+}
+
+const (
+	maxQueryBytes = 256
+	maxTerms      = 6
+	minTermRunes  = 2
+)
+
+func parseTerms(query string) (*terms, error) {
+	if len(query) > maxQueryBytes {
+		return nil, fmt.Errorf("query is too long (max %d bytes)", maxQueryBytes)
+	}
+	t := &terms{raw: strings.Fields(query)}
+	if len(t.raw) > maxTerms {
+		return nil, fmt.Errorf("too many keywords (max %d)", maxTerms)
+	}
+	for _, word := range t.raw {
+		lower := []rune(strings.ToLower(word))
+		if len(lower) < minTermRunes {
+			return nil, fmt.Errorf("keyword %q is too short (min %d characters)", word, minTermRunes)
+		}
+		t.lower = append(t.lower, lower)
+	}
+	return t, nil
+}
+
+// find returns the byte offset of the first term when every term occurs in
+// content, or -1.
+func (t *terms) find(content string) int {
+	first := -1
+	for i, word := range t.raw {
+		at := textutil.IndexFold(content, word, t.lower[i])
+		if at < 0 {
+			return -1
+		}
+		if i == 0 {
+			first = at
+		}
+	}
+	return first
+}
+
+// snippet returns a redacted window around the first term when every term
+// occurs in content, else "". Matching runs on the raw text; the window is cut
+// from the redacted text, and a match that redaction removed is dropped, so a
+// secret split by the window edge is never shown.
+func (t *terms) snippet(content string) string {
+	if t.find(content) < 0 {
+		return ""
+	}
+	text := redact.Content(content)
+	at := t.find(text)
+	if at < 0 {
+		return ""
+	}
+	head := textutil.RuneSuffix(text[:at], snippetRadius)
+	rest := text[at:]
+	tail := textutil.RunePrefix(rest, len(t.lower[0])+snippetRadius)
+	var b strings.Builder
+	if len(head) < at {
+		b.WriteString("…")
+	}
+	b.WriteString(head)
+	b.WriteString(tail)
+	if len(tail) < len(rest) {
+		b.WriteString("…")
+	}
+	return flatten(b.String())
+}
+
+func flatten(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// clip redacts s and keeps its head and tail within maxChars runes. Redaction
+// comes first so a secret cut by the clip is still masked.
+func clip(s string, maxChars int) string {
+	out, _ := textutil.TruncateHeadTail(redact.Content(s), maxChars, " […] ")
+	return out
+}
+
+// stamp renders a message time; a missing one renders as "-".
+func stamp(t *time.Time) string {
+	if t == nil || t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format(timeLayout)
+}
+
+// pageLimit is the byte cap of one result: the static cap, lowered by the
+// model's per-result budget (the pattern search_files uses).
+func pageLimit(ctx context.Context) int {
+	limit := int64(pageBytes)
+	if budget, ok := toolshared.ToolResultBudgetFromContext(ctx); ok && budget > 0 {
+		limit = toolshared.ReadPageBytes(budget, limit)
+	}
+	return int(limit)
+}
+
+// done is the result of a recall tool: bounded by pageLimit, so it is
+// self-paged and never spilled to an artifact.
+func done(text string) *toolshared.ToolResult {
+	res := toolshared.NewToolResult(text)
+	res.SelfPaged = true
+	return res
+}
+
+// intArg reads an optional integer argument and clamps it to [lo, hi]; an
+// absent argument is def.
+func intArg(args map[string]any, key string, def, lo, hi int) (int, error) {
+	v, err := toolshared.Int64Arg(args, key, int64(def))
+	if err != nil {
+		return 0, err
+	}
+	return int(min(max(v, int64(lo)), int64(hi))), nil
+}

@@ -146,6 +146,15 @@ func buildToolSupport(cfg *config.Config) []toolSupportItem {
 			if cfg.Agents.Defaults.Memory.Enabled {
 				status = "enabled"
 			}
+		case "session_search":
+			if cfg.Tools.IsToolEnabled(entry.Key()) {
+				if isSeahorseContextManager(cfg) {
+					status = "blocked"
+					reasonCode = "requires_legacy_context_manager"
+				} else {
+					status = "enabled"
+				}
+			}
 		case "short_grep", "short_expand":
 			if isSeahorseContextManager(cfg) {
 				status = "enabled"

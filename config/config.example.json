@@ -622,6 +622,10 @@
     "send_tts": {
       "enabled": false
     },
+    "session_search": {
+      "enabled": true,
+      "visibility": "agent"
+    },
     "todo": {
       "enabled": false
     },
