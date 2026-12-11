@@ -45,7 +45,7 @@ type callArgs struct {
 // results that follow it can set its status before it is filtered and paged:
 // failures_only needs the status of a row before the row is kept.
 func (s *store) readActivity(ctx context.Context, se session, a histArgs) readResult {
-	r := readResult{p: newPager(a.limit, a.from, a.row)}
+	r := readResult{p: newPager(a.limit, a.from, a.row, a.before, a.beforeRow, a.beforeSet)}
 	exec := a.view == "exec"
 	budget := int64(maxScanBytes)
 	var group []*row
@@ -77,6 +77,9 @@ func (s *store) readActivity(ctx context.Context, se session, a histArgs) readRe
 		}
 		// Only exec results are read, and only while a call waits for one.
 		isTool := bytes.HasPrefix(line, toolLinePrefix)
+		if a.beforeSet && i > a.before {
+			return false
+		}
 		if (a.from >= 0 && i < a.from) || len(line) > maxDecodeBytes || (isTool && (!exec || len(byID) == 0)) {
 			return true
 		}

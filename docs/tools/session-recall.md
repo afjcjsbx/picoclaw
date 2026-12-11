@@ -36,6 +36,9 @@ read: session_history session=<ref> from=<#-3>
 |-----------|-------------|
 | `session` | Required. The `ref` printed by `session_search`. |
 | `from` | Start at message `#from` and read forward. Omit for the newest page; the first such call also shows the session summary. |
+| `row` | With `from`: 0-based activity row inside that message. Use the `row` from a `next` hint. |
+| `before` | Page backwards: keep entries strictly before message `#before`. Use `before` from an `older` hint. |
+| `before_row` | With `before`: 0-based activity row inside that message. Use `before_row` from an `older` hint. |
 | `limit` | Messages or rows per page (default 12, maximum 40). |
 | `max_chars` | Maximum characters per message (default 1000, maximum 4000); long messages keep their head and tail. |
 | `include_tools` | Include tool results. By default tool calls appear as one line, `-> name(arguments)`, and results are omitted. |
@@ -43,7 +46,7 @@ read: session_history session=<ref> from=<#-3>
 | `match` | With `view`: keep rows whose command or path contains this text. |
 | `failures_only` | With `view=exec`: only failed or timed-out commands. |
 
-Pages end with a hint (`next: repeat with from=N`, or `older: …`) to continue.
+Pages end with a concrete hint: `next: repeat with from=N` (plus `row=N` for activity rows) to continue forward, or `older: repeat with before=N` (plus `before_row=N`) to go back. Backward pages are strictly before the cursor, so they never repeat rows or messages; a page with nothing older prints no hint.
 
 ### Activity views
 

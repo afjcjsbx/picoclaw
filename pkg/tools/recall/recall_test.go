@@ -495,7 +495,7 @@ func TestHistoryTailFromAndPaging(t *testing.T) {
 		"#25 user",
 		"#29 user",
 		"message number 29",
-		"older: repeat with from=20",
+		"older: repeat with before=25",
 		"summary: the summary text",
 	)
 	mustNotContain(t, tail, "#24 ", "next:")
@@ -600,6 +600,10 @@ func TestHistoryErrors(t *testing.T) {
 			map[string]any{"session": ref, "view": "files", "failures_only": true},
 			"needs view=exec",
 		},
+		{"from and before", map[string]any{"session": ref, "from": 0, "before": 1}, "not both"},
+		{"before_row without before", map[string]any{"session": ref, "before_row": 1}, "before_row needs before"},
+		{"row without from", map[string]any{"session": ref, "row": 1}, "row needs from"},
+		{"row without view", map[string]any{"session": ref, "from": 0, "row": 1}, "row needs a view"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -736,7 +740,7 @@ func TestViewExec(t *testing.T) {
 	mustNotContain(t, out, `"exitCode"`)
 
 	newest := run(t, history, ctx, args(map[string]any{"limit": 1}))
-	mustContain(t, newest, "nohup srv &", "older rows exist")
+	mustContain(t, newest, "nohup srv &", "older: repeat with before=1")
 	mustNotContain(t, newest, "make build")
 
 	forward := run(t, history, ctx, args(map[string]any{"limit": 1, "from": 0}))
@@ -1009,6 +1013,100 @@ func parseNextHint(s string) (from, row int, ok bool) {
 		}
 		if _, err := fmt.Sscanf(line, "next: repeat with from=%d", &n); err == nil {
 			return n, 0, true
+		}
+	}
+	return 0, 0, false
+}
+
+func TestOlderPageDoesNotOverlapOrLie(t *testing.T) {
+	f := newFixture(t)
+	for i := 0; i < 20; i++ {
+		f.add("agent:main:a", "user", fmt.Sprintf("message %02d", i))
+	}
+	_, history := f.tools("agent")
+	ctx := callCtx("cli", "other")
+	ref := f.ref("agent:main:a")
+
+	tail := run(t, history, ctx, map[string]any{"session": ref, "limit": 12})
+	mustContain(t, tail, "#8 user", "#19 user", "older: repeat with before=8")
+	older := run(t, history, ctx, map[string]any{"session": ref, "before": 8, "limit": 12})
+	mustContain(t, older, "#0 user", "#7 user")
+	mustNotContain(t, older, "#8 user", "#19 user")
+
+	// A single user message preceded by a system line has nothing older.
+	f.full("short", providers.Message{Role: "system", Content: "hidden"})
+	f.add("short", "user", "only visible message")
+	got := run(t, history, ctx, map[string]any{"session": f.ref("short")})
+	mustContain(t, got, "#1 user")
+	mustNotContain(t, got, "older:")
+
+	// A complete activity view has nothing older either.
+	f.full("view", providers.Message{Role: "assistant", ToolCalls: []providers.ToolCall{
+		execCall("1", "one"),
+		execCall("2", "two"),
+	}})
+	got = run(t, history, ctx, map[string]any{"session": f.ref("view"), "view": "exec", "limit": 40})
+	mustContain(t, got, "one", "two")
+	mustNotContain(t, got, "older:")
+}
+
+func TestActivityOlderPagesRowsWithoutOverlap(t *testing.T) {
+	f := newFixture(t)
+	var calls []providers.ToolCall
+	for i := 0; i < 100; i++ {
+		calls = append(calls, execCall(fmt.Sprintf("%d", i), fmt.Sprintf("cmd-%03d", i)))
+	}
+	f.full("agent:main:a", providers.Message{Role: "assistant", ToolCalls: calls})
+	_, history := f.tools("agent")
+	ctx := callCtx("cli", "other")
+	ref := f.ref("agent:main:a")
+
+	seen := map[string]int{}
+	before, beforeRow := -1, 0
+	for page := 0; page < 50; page++ {
+		args := map[string]any{"session": ref, "view": "exec", "limit": 7}
+		if before >= 0 {
+			args["before"] = before
+			if beforeRow > 0 {
+				args["before_row"] = beforeRow
+			}
+		}
+		got := run(t, history, ctx, args)
+		for _, line := range strings.Split(got, "\n") {
+			for _, field := range strings.Fields(line) {
+				if strings.HasPrefix(field, "cmd-") {
+					seen[field]++
+					break
+				}
+			}
+		}
+		next, nextRow, ok := parseOlderHint(got)
+		if !ok {
+			break
+		}
+		before, beforeRow = next, nextRow
+	}
+	if len(seen) != 100 {
+		t.Fatalf("saw %d/100 rows", len(seen))
+	}
+	for name, n := range seen {
+		if n != 1 {
+			t.Fatalf("row %s seen %d times", name, n)
+		}
+	}
+}
+
+func parseOlderHint(s string) (before, beforeRow int, ok bool) {
+	for _, line := range strings.Split(s, "\n") {
+		if !strings.HasPrefix(line, "older: repeat with before=") {
+			continue
+		}
+		var b, r int
+		if _, err := fmt.Sscanf(line, "older: repeat with before=%d before_row=%d", &b, &r); err == nil {
+			return b, r, true
+		}
+		if _, err := fmt.Sscanf(line, "older: repeat with before=%d", &b); err == nil {
+			return b, 0, true
 		}
 	}
 	return 0, 0, false
