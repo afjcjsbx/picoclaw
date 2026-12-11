@@ -740,13 +740,13 @@ func TestViewExec(t *testing.T) {
 	mustNotContain(t, newest, "make build")
 
 	forward := run(t, history, ctx, args(map[string]any{"limit": 1, "from": 0}))
-	mustContain(t, forward, "make build", "make test", "./slow.sh", "nohup srv &")
-	mustNotContain(t, forward, "next:")
+	mustContain(t, forward, "make build", "next: repeat with from=1 row=1")
+	mustNotContain(t, forward, "make test", "./slow.sh", "nohup srv &")
 }
 
-// A message can issue several exec rows that all share its ordinal. A page
-// boundary inside the group must not make the next hint repeat the group.
-func TestActivityPagingKeepsMessageGroupTogether(t *testing.T) {
+// A message can issue several exec rows that all share its ordinal. The row
+// cursor must page through the group without repeating or losing rows.
+func TestActivityPagingUsesRowCursor(t *testing.T) {
 	f := newFixture(t)
 	key := "agent:main:a"
 	f.add(key, "user", "go")
@@ -767,19 +767,37 @@ func TestActivityPagingKeepsMessageGroupTogether(t *testing.T) {
 	first := run(t, history, ctx, map[string]any{
 		"session": ref, "view": "exec", "from": 0, "limit": 1,
 	})
-	mustContain(t, first, "first-a", "second-a", "third-a", "next: repeat with from=3")
-	mustNotContain(t, first, "first-b")
+	mustContain(t, first, "first-a", "next: repeat with from=1 row=1")
+	mustNotContain(t, first, "second-a", "third-a", "first-b")
 
 	second := run(t, history, ctx, map[string]any{
+		"session": ref, "view": "exec", "from": 1, "row": 1, "limit": 1,
+	})
+	mustContain(t, second, "second-a", "next: repeat with from=1 row=2")
+	mustNotContain(t, second, "first-a", "third-a", "first-b")
+
+	third := run(t, history, ctx, map[string]any{
+		"session": ref, "view": "exec", "from": 1, "row": 2, "limit": 1,
+	})
+	mustContain(t, third, "third-a", "next: repeat with from=3")
+	mustNotContain(t, third, "first-a", "second-a", "first-b")
+
+	fourth := run(t, history, ctx, map[string]any{
 		"session": ref, "view": "exec", "from": 3, "limit": 1,
 	})
-	mustContain(t, second, "first-b", "second-b")
-	mustNotContain(t, second, "first-a", "next:")
+	mustContain(t, fourth, "first-b", "next: repeat with from=3 row=1")
+	mustNotContain(t, fourth, "second-b", "first-a")
+
+	fifth := run(t, history, ctx, map[string]any{
+		"session": ref, "view": "exec", "from": 3, "row": 1, "limit": 1,
+	})
+	mustContain(t, fifth, "second-b")
+	mustNotContain(t, fifth, "first-b", "first-a", "next:")
 }
 
-// The same paging rule protects view=files: several file calls of one assistant
+// The same row cursor protects view=files: several file calls of one assistant
 // message share its ordinal too.
-func TestFilePathPagingKeepsMessageGroupTogether(t *testing.T) {
+func TestFilePathPagingUsesRowCursor(t *testing.T) {
 	f := newFixture(t)
 	key := "agent:main:a"
 	call := func(id, name, args string) providers.ToolCall {
@@ -795,11 +813,24 @@ func TestFilePathPagingKeepsMessageGroupTogether(t *testing.T) {
 		call("3", "edit_file", `{"path":"c.go","old_text":"x","new_text":"y"}`),
 	}})
 	_, history := f.tools("agent")
-	got := run(t, history, callCtx("cli", "other"), map[string]any{
+	ctx := callCtx("cli", "other")
+	first := run(t, history, ctx, map[string]any{
 		"session": f.ref(key), "view": "files", "from": 0, "limit": 1,
 	})
-	mustContain(t, got, "a.go", "b.go", "c.go")
-	mustNotContain(t, got, "next:")
+	mustContain(t, first, "a.go", "next: repeat with from=0 row=1")
+	mustNotContain(t, first, "b.go", "c.go")
+
+	second := run(t, history, ctx, map[string]any{
+		"session": f.ref(key), "view": "files", "from": 0, "row": 1, "limit": 1,
+	})
+	mustContain(t, second, "b.go", "next: repeat with from=0 row=2")
+	mustNotContain(t, second, "a.go", "c.go")
+
+	third := run(t, history, ctx, map[string]any{
+		"session": f.ref(key), "view": "files", "from": 0, "row": 2, "limit": 1,
+	})
+	mustContain(t, third, "c.go")
+	mustNotContain(t, third, "a.go", "b.go", "next:")
 }
 
 func TestActivityMatchUsesFullCommandAndPath(t *testing.T) {
@@ -918,4 +949,67 @@ func TestSearchKeepsSummaryHitsWhenEnumerationWasCut(t *testing.T) {
 	got := search.search(ctx, sessions, match, defaultSearchLimit, time.Time{}, true).ForLLM
 
 	mustContain(t, got, "summary: ", "the zebra plan", "truncated")
+}
+
+// TestActivityRowCursorCoversLargeGroup pages a single assistant message with
+// 100 exec calls at limit 7 and requires every row exactly once.
+func TestActivityRowCursorCoversLargeGroup(t *testing.T) {
+	f := newFixture(t)
+	key := "agent:main:a"
+	var calls []providers.ToolCall
+	for i := 0; i < 100; i++ {
+		calls = append(calls, execCall(fmt.Sprintf("%d", i), fmt.Sprintf("cmd-%03d", i)))
+	}
+	f.full(key, providers.Message{Role: "assistant", ToolCalls: calls})
+	_, history := f.tools("agent")
+	ctx := callCtx("cli", "other")
+	ref := f.ref(key)
+
+	from, row := 0, 0
+	seen := map[string]int{}
+	for page := 0; page < 50; page++ {
+		got := run(t, history, ctx, map[string]any{
+			"session": ref, "view": "exec", "from": from, "row": row, "limit": 7,
+		})
+		for _, line := range strings.Split(got, "\n") {
+			if !strings.HasPrefix(line, "#") {
+				continue
+			}
+			for _, field := range strings.Fields(line) {
+				if strings.HasPrefix(field, "cmd-") {
+					seen[field]++
+					break
+				}
+			}
+		}
+		next, nextRow, ok := parseNextHint(got)
+		if !ok {
+			break
+		}
+		from, row = next, nextRow
+	}
+	if len(seen) != 100 {
+		t.Fatalf("saw %d/100 rows: %v", len(seen), seen)
+	}
+	for name, n := range seen {
+		if n != 1 {
+			t.Fatalf("row %s seen %d times", name, n)
+		}
+	}
+}
+
+func parseNextHint(s string) (from, row int, ok bool) {
+	for _, line := range strings.Split(s, "\n") {
+		if !strings.HasPrefix(line, "next: repeat with from=") {
+			continue
+		}
+		var n, r int
+		if _, err := fmt.Sscanf(line, "next: repeat with from=%d row=%d", &n, &r); err == nil {
+			return n, r, true
+		}
+		if _, err := fmt.Sscanf(line, "next: repeat with from=%d", &n); err == nil {
+			return n, 0, true
+		}
+	}
+	return 0, 0, false
 }

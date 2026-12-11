@@ -49,6 +49,10 @@ func (t *HistoryTool) Parameters() map[string]any {
 				"type":        "integer",
 				"description": "Start at message #from and read forward. Omit for the newest page.",
 			},
+			"row": map[string]any{
+				"type":        "integer",
+				"description": "With from: 0-based activity row inside that message. Use the row from a next hint.",
+			},
 			"limit": map[string]any{
 				"type": "integer",
 				"description": fmt.Sprintf(
@@ -89,7 +93,8 @@ func (t *HistoryTool) Parameters() map[string]any {
 
 type histArgs struct {
 	ref          string
-	from, limit  int // from < 0 reads the newest page
+	from, row    int // from < 0 reads the newest page; row pages inside a group
+	limit        int
 	maxChars     int
 	includeTools bool
 	view, match  string
@@ -116,6 +121,11 @@ func parseHistArgs(args map[string]any) (histArgs, error) {
 			return a, err
 		}
 	}
+	if _, ok := args["row"]; ok {
+		if a.row, err = intArg(args, "row", 0, 0, math.MaxInt32); err != nil {
+			return a, err
+		}
+	}
 	a.includeTools, _ = args["include_tools"].(bool)
 	a.view, _ = args["view"].(string)
 	a.match, _ = args["match"].(string)
@@ -125,6 +135,8 @@ func parseHistArgs(args map[string]any) (histArgs, error) {
 		return a, errors.New(`view must be "exec" or "files"`)
 	case a.view == "" && (a.match != "" || a.failuresOnly):
 		return a, errors.New("match and failures_only need a view")
+	case a.view == "" && a.row != 0:
+		return a, errors.New("row needs a view")
 	case a.failuresOnly && a.view != "exec":
 		return a, errors.New("failures_only needs view=exec")
 	case len(a.match) > maxMatchBytes:
@@ -163,40 +175,40 @@ func (t *HistoryTool) Execute(ctx context.Context, args map[string]any) *toolsha
 	return done(t.render(ctx, se, a, r, summary))
 }
 
-// entry is one rendered message or row, addressed by its ordinal.
+// entry is one rendered message or activity row. row is the 0-based position
+// inside an assistant message; messages always use row 0. Several activity
+// rows can share ord, so a page cursor is the pair (ord, row).
 type entry struct {
-	ord  int
-	text string
+	ord, row int
+	text     string
 }
 
 // pager keeps one page of entries in constant memory: the newest limit when
-// from < 0 (a ring), else the first limit entries at or after from.
+// from < 0 (a ring), else the first limit entries at or after from/fromRow.
 type pager struct {
-	limit, from int
-	items       []entry
-	head        int // ring start, tail mode
-	total       int // entries offered, tail mode
-	next        int // ordinal of the first entry past a forward page, -1 if none
-	full        bool
+	limit, from, fromRow int
+	items                []entry
+	head                 int // ring start, tail mode
+	total                int // entries offered, tail mode
+	next, nextRow        int // first entry past a forward page, -1 if none
+	full                 bool
 }
 
-func newPager(limit, from int) *pager { return &pager{limit: limit, from: from, next: -1} }
+func newPager(limit, from, fromRow int) *pager {
+	return &pager{limit: limit, from: from, fromRow: fromRow, next: -1}
+}
 
 // add offers an entry and reports whether the caller can stop reading.
 func (p *pager) add(e entry) bool {
 	if p.from >= 0 {
-		if e.ord < p.from {
+		if e.ord < p.from || (e.ord == p.from && e.row < p.fromRow) {
 			return false
 		}
 		if p.full {
-			// A single assistant message can issue several activity rows that
-			// share its ordinal. Keep the whole group in the page so the next
-			// hint advances past it instead of repeating the same rows forever.
-			if e.ord == p.items[len(p.items)-1].ord {
-				p.items = append(p.items, e)
-				return false
-			}
-			p.next = e.ord
+			// Rows of one assistant message share ord. The row cursor lets the
+			// next page resume exactly where this one stopped instead of
+			// repeating or skipping the rest of the group.
+			p.next, p.nextRow = e.ord, e.row
 			return true
 		}
 		p.items = append(p.items, e)
@@ -245,7 +257,9 @@ func (p *pager) fit(maxBytes int) (kept []entry, dropped int) {
 		kept, dropped = es[n:], n
 	}
 	if len(kept) == 1 && len(kept[0].text) >= maxBytes {
-		kept = []entry{{kept[0].ord, textutil.TruncateBytes(kept[0].text, max(maxBytes-1, 0)) + "…"}}
+		kept = []entry{
+			{ord: kept[0].ord, row: kept[0].row, text: textutil.TruncateBytes(kept[0].text, max(maxBytes-1, 0)) + "…"},
+		}
 	}
 	return kept, dropped
 }
@@ -269,7 +283,7 @@ func scanGuard(ctx context.Context, i, n int, budget *int64) error {
 }
 
 func (s *store) readMessages(ctx context.Context, se session, a histArgs) readResult {
-	r := readResult{p: newPager(a.limit, a.from)}
+	r := readResult{p: newPager(a.limit, a.from, a.row)}
 	budget := int64(maxScanBytes)
 	_, err := memory.EachSessionLine(s.path(se), se.skip, func(i int, line []byte) bool {
 		r.lines = i + 1
@@ -286,14 +300,14 @@ func (s *store) readMessages(ctx context.Context, se session, a histArgs) readRe
 			// The line is too large to decode, but it still exists and takes an
 			// ordinal. Say so instead of silently dropping it.
 			text := fmt.Sprintf("#%d oversized message (%d bytes, not decoded)", i, len(line))
-			return !r.p.add(entry{i, text})
+			return !r.p.add(entry{ord: i, text: text})
 		}
 		var m message
 		if json.Unmarshal(line, &m) != nil {
 			return true
 		}
 		text, ok := formatMessage(i, m, a)
-		return !ok || !r.p.add(entry{i, text})
+		return !ok || !r.p.add(entry{ord: i, text: text})
 	})
 	if err != nil {
 		r.stop = err
@@ -358,24 +372,22 @@ func (t *HistoryTool) render(ctx context.Context, se session, a histArgs, r read
 		b.WriteString(e.text + "\n")
 	}
 
-	next := r.p.next
+	next, nextRow := r.p.next, r.p.nextRow
 	if a.from >= 0 && dropped > 0 {
-		next = r.p.list()[len(kept)].ord
-		// The first dropped row can belong to the same assistant message as the
-		// last kept row. Repeating that page would show the same rows again and
-		// could hand back the same from value forever, so skip the rest of the
-		// group instead.
-		if len(kept) > 0 && next == kept[len(kept)-1].ord {
-			next++
-		}
+		first := r.p.list()[len(kept)]
+		next, nextRow = first.ord, first.row
 	}
 	switch {
 	case next >= 0:
-		fmt.Fprintf(&b, "next: repeat with from=%d\n", next)
+		if nextRow > 0 {
+			fmt.Fprintf(&b, "next: repeat with from=%d row=%d\n", next, nextRow)
+		} else {
+			fmt.Fprintf(&b, "next: repeat with from=%d\n", next)
+		}
 	case a.from < 0 && a.view != "" && (r.p.total > len(kept) || dropped > 0):
 		b.WriteString("older rows exist: repeat with from=0 and page forward\n")
-	case a.from < 0 && len(kept) > 0 && (kept[0].ord > 0 || dropped > 0):
-		fmt.Fprintf(&b, "older: repeat with from=%d\n", max(kept[0].ord-a.limit, 0))
+	case a.from < 0 && len(kept) > 0 && (kept[0].ord > 0 || kept[0].row > 0 || dropped > 0):
+		fmt.Fprintf(&b, "older: repeat with from=%d row=0\n", max(kept[0].ord-a.limit, 0))
 	}
 	if r.stop != nil {
 		b.WriteString("truncated: scan stopped at the time or size limit\n")

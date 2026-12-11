@@ -26,6 +26,7 @@ var fileOps = map[string]string{
 // row is one tool call of an activity view.
 type row struct {
 	ord       int
+	row       int        // 0-based position among the kept rows of this message
 	at        *time.Time // when the assistant issued the call
 	label     string     // exec: status; files: operation
 	text      string     // exec: command; files: path (clipped for display)
@@ -44,7 +45,7 @@ type callArgs struct {
 // results that follow it can set its status before it is filtered and paged:
 // failures_only needs the status of a row before the row is kept.
 func (s *store) readActivity(ctx context.Context, se session, a histArgs) readResult {
-	r := readResult{p: newPager(a.limit, a.from)}
+	r := readResult{p: newPager(a.limit, a.from, a.row)}
 	exec := a.view == "exec"
 	budget := int64(maxScanBytes)
 	var group []*row
@@ -52,11 +53,17 @@ func (s *store) readActivity(ctx context.Context, se session, a histArgs) readRe
 	finished := false
 
 	flush := func() bool {
+		rowIdx := 0
 		for _, w := range group {
-			if a.keep(w) && r.p.add(entry{w.ord, w.format(exec)}) {
+			if !a.keep(w) {
+				continue
+			}
+			w.row = rowIdx
+			if r.p.add(entry{ord: w.ord, row: w.row, text: w.format(exec)}) {
 				finished = true
 				break
 			}
+			rowIdx++
 		}
 		group = group[:0]
 		clear(byID)
