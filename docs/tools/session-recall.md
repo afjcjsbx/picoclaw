@@ -27,7 +27,7 @@ The result names each session by a short `ref`, with its last update (UTC), chan
 session_search "zebra": scanned 3/9 sessions (times UTC)
 [a1b2c3d4] 2026-07-02 14:05 "telegram" "deploy staging fails…" ~38 msgs
   #12 user 2026-07-02 14:05: …the codeword is zebra-42…
-read: session_history session=<ref> from=<#-3>
+  read: session_history session=a1b2c3d4 from=9
 ```
 
 ## `session_history`
@@ -35,7 +35,7 @@ read: session_history session=<ref> from=<#-3>
 | Parameter | Description |
 |-----------|-------------|
 | `session` | Required. The `ref` printed by `session_search`. |
-| `from` | Start at message `#from` and read forward. Omit for the newest page; the first such call also shows the session summary. |
+| `from` | Start at message `#from` and read forward (non-negative). Omit for the newest page; the first such call also shows the session summary. For a negative offset use `before`. |
 | `row` | With `from`: 0-based activity row inside that message. Use the `row` from a `next` hint. |
 | `before` | Page backwards: keep entries strictly before message `#before`. Use `before` from an `older` hint. |
 | `before_row` | With `before`: 0-based activity row inside that message. Use `before_row` from an `older` hint. |

@@ -604,6 +604,9 @@ func TestHistoryErrors(t *testing.T) {
 		{"before_row without before", map[string]any{"session": ref, "before_row": 1}, "before_row needs before"},
 		{"row without from", map[string]any{"session": ref, "row": 1}, "row needs from"},
 		{"row without view", map[string]any{"session": ref, "from": 0, "row": 1}, "row needs a view"},
+		{"negative from", map[string]any{"session": ref, "from": -3}, "from must be >= 0"},
+		{"negative before", map[string]any{"session": ref, "before": -1}, "before must be >= 0"},
+		{"negative row", map[string]any{"session": ref, "view": "exec", "from": 0, "row": -1}, "row must be >= 0"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1110,4 +1113,19 @@ func parseOlderHint(s string) (before, beforeRow int, ok bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+func TestSearchPrintsConcreteCursors(t *testing.T) {
+	f := newFixture(t)
+	for i := 0; i < 15; i++ {
+		content := fmt.Sprintf("message %02d", i)
+		if i == 12 {
+			content += " needle"
+		}
+		f.add("agent:main:a", "user", content)
+	}
+	search, _ := f.tools("agent")
+	got := run(t, search, callCtx("cli", "other"), map[string]any{"query": "needle"})
+	mustContain(t, got, "#12 user", "session_history session=", "from=9")
+	mustNotContain(t, got, "<#-3>")
 }

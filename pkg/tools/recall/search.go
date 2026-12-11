@@ -175,6 +175,9 @@ func (t *SearchTool) search(
 		}
 		for _, h := range hits {
 			p.line(fmt.Sprintf("  #%d %s %s: %s", h.ord, h.role, stamp(h.at), h.snippet))
+			// Print the exact cursor instead of a placeholder: models copy it
+			// verbatim, and from=<#-3> is neither a number nor an instruction.
+			p.line(fmt.Sprintf("  read: session_history session=%s from=%d", se.ref, max(h.ord-3, 0)))
 		}
 	}
 	head := fmt.Sprintf("session_search %q: scanned %d/%d sessions (times UTC)",
@@ -199,7 +202,7 @@ func (t *SearchTool) search(
 	if p.Len() == 0 {
 		return done(head + "\nNo matches. Current session excluded; try fewer or different keywords.")
 	}
-	return done(head + "\n" + p.String() + "read: session_history session=<ref> from=<#-3>")
+	return done(head + "\n" + p.String() + "read: session_history session=<ref>")
 }
 
 // scan returns up to limit matching user/assistant messages of one session, in

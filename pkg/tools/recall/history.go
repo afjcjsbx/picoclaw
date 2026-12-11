@@ -127,26 +127,17 @@ func parseHistArgs(args map[string]any) (histArgs, error) {
 	if a.maxChars, err = intArg(args, "max_chars", defaultMaxChars, 100, maxMaxChars); err != nil {
 		return a, err
 	}
-	if _, ok := args["from"]; ok {
-		if a.from, err = intArg(args, "from", 0, 0, math.MaxInt32); err != nil {
-			return a, err
-		}
+	if a.from, _, err = optionalIntArg(args, "from", -1); err != nil {
+		return a, err
 	}
-	if _, ok := args["row"]; ok {
-		if a.row, err = intArg(args, "row", 0, 0, math.MaxInt32); err != nil {
-			return a, err
-		}
+	if a.row, _, err = optionalIntArg(args, "row", 0); err != nil {
+		return a, err
 	}
-	if _, ok := args["before"]; ok {
-		a.beforeSet = true
-		if a.before, err = intArg(args, "before", 0, 0, math.MaxInt32); err != nil {
-			return a, err
-		}
-		if _, ok := args["before_row"]; ok {
-			if a.beforeRow, err = intArg(args, "before_row", 0, 0, math.MaxInt32); err != nil {
-				return a, err
-			}
-		}
+	if a.before, a.beforeSet, err = optionalIntArg(args, "before", 0); err != nil {
+		return a, err
+	}
+	if a.beforeRow, _, err = optionalIntArg(args, "before_row", 0); err != nil {
+		return a, err
 	}
 	if _, ok := args["before_row"]; ok && !a.beforeSet {
 		return a, errors.New("before_row needs before")
@@ -176,6 +167,23 @@ func parseHistArgs(args map[string]any) (histArgs, error) {
 	a.matchLower = []rune(strings.ToLower(a.match))
 	a.summary = a.view == "" && a.from < 0 && !a.beforeSet
 	return a, nil
+}
+
+// optionalIntArg is intArg with an explicit presence flag and a strict
+// non-negative floor: a negative from/before/row is a caller mistake, not a
+// request for the oldest page.
+func optionalIntArg(args map[string]any, key string, def int) (int, bool, error) {
+	if _, ok := args[key]; !ok {
+		return def, false, nil
+	}
+	v, err := toolshared.Int64Arg(args, key, int64(def))
+	if err != nil {
+		return 0, true, err
+	}
+	if v < 0 {
+		return 0, true, fmt.Errorf("%s must be >= 0", key)
+	}
+	return int(min(v, int64(math.MaxInt32))), true, nil
 }
 
 func (t *HistoryTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
