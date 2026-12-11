@@ -13,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	sessionpkg "github.com/sipeed/picoclaw/pkg/session"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -37,7 +38,20 @@ func newFixture(t *testing.T) *fixture {
 
 func (f *fixture) scope(key, channel string, aliases ...string) {
 	f.t.Helper()
-	raw, _ := json.Marshal(map[string]string{"channel": channel})
+	// The default chat value is derived from the key so a caller using the
+	// same key lands in the same chat; visibility agent/channel ignore it.
+	f.scopeChat(key, channel, "default", "direct:"+key, aliases...)
+}
+
+func (f *fixture) scopeChat(key, channel, account, chat string, aliases ...string) {
+	f.t.Helper()
+	raw, _ := json.Marshal(map[string]any{
+		"version":  1,
+		"agent_id": "main",
+		"channel":  channel,
+		"account":  account,
+		"values":   map[string]string{"chat": chat},
+	})
 	if err := f.store.UpsertSessionMeta(context.Background(), key, raw, aliases); err != nil {
 		f.t.Fatal(err)
 	}
@@ -104,6 +118,19 @@ func (f *fixture) tools(visibility string) (*SearchTool, *HistoryTool) {
 func callCtx(channel, key string) context.Context {
 	ctx := toolshared.WithToolContext(context.Background(), channel, "chat")
 	return toolshared.WithToolSessionContext(ctx, "main", key, nil)
+}
+
+// callCtxChat carries the structured scope chat visibility needs.
+func callCtxChat(channel, key, account, chat string) context.Context {
+	ctx := toolshared.WithToolContext(context.Background(), channel, "chat")
+	scope := &sessionpkg.SessionScope{
+		Version: 1,
+		AgentID: "main",
+		Channel: channel,
+		Account: account,
+		Values:  map[string]string{"chat": chat},
+	}
+	return toolshared.WithToolSessionContext(ctx, "main", key, scope)
 }
 
 func run(t *testing.T, tool toolshared.Tool, ctx context.Context, args map[string]any) string {
@@ -300,57 +327,145 @@ func TestBrowseListsRecentSessionsNewestFirst(t *testing.T) {
 
 func TestVisibility(t *testing.T) {
 	f := newFixture(t)
-	f.scope("agent:main:tg", "telegram")
+	f.scopeChat("agent:main:tg", "telegram", "default", "direct:tg")
 	f.add("agent:main:tg", "user", "zebra on telegram")
-	f.scope("agent:main:dc", "discord")
+	f.scopeChat("agent:main:tg2", "telegram", "default", "direct:tg2")
+	f.add("agent:main:tg2", "user", "zebra on another telegram chat")
+	f.scopeChat("agent:main:dc", "discord", "default", "direct:dc")
 	f.add("agent:main:dc", "user", "zebra on discord")
+	f.scopeChat("agent:main:acct", "telegram", "other-account", "direct:tg")
+	f.add("agent:main:acct", "user", "zebra on another account")
 	f.add("agent:main:noscope", "user", "zebra without scope")
 
 	tests := []struct {
 		name, visibility, channel string
+		scoped                    bool
+		chat                      string
 		want, notWant             []string
+		visibleRefs               []string
+		hiddenRefs                []string
 	}{
 		{
-			"agent sees all", "agent", "telegram",
-			[]string{"on telegram", "on discord", "without scope"},
-			nil,
+			name: "agent sees all", visibility: "agent", channel: "telegram",
+			want: []string{
+				"on telegram",
+				"on another telegram chat",
+				"on discord",
+				"on another account",
+				"without scope",
+			},
+			visibleRefs: []string{
+				"agent:main:tg",
+				"agent:main:tg2",
+				"agent:main:dc",
+				"agent:main:acct",
+				"agent:main:noscope",
+			},
 		},
 		{
-			"empty means agent", "", "telegram",
-			[]string{"on telegram", "on discord"},
-			nil,
+			name: "channel sees every chat of its channel", visibility: "channel", channel: "telegram",
+			want:        []string{"on telegram", "on another telegram chat", "on another account"},
+			notWant:     []string{"on discord", "without scope"},
+			visibleRefs: []string{"agent:main:tg", "agent:main:tg2", "agent:main:acct"},
+			hiddenRefs:  []string{"agent:main:dc", "agent:main:noscope"},
 		},
 		{
-			"channel sees own channel", "channel", "telegram",
-			[]string{"on telegram"},
-			[]string{"on discord", "without scope"},
+			name: "chat sees only its own chat", visibility: "chat", channel: "telegram",
+			scoped: true, chat: "direct:tg",
+			want:        []string{"on telegram"},
+			notWant:     []string{"on another telegram chat", "on discord", "on another account", "without scope"},
+			visibleRefs: []string{"agent:main:tg"},
+			hiddenRefs:  []string{"agent:main:tg2", "agent:main:acct", "agent:main:dc", "agent:main:noscope"},
 		},
 		{
-			"channel with no channel sees nothing", "channel", "",
-			[]string{"No matches"},
-			[]string{"on telegram", "on discord"},
+			name: "chat does not match another channel", visibility: "chat", channel: "discord",
+			scoped: true, chat: "direct:tg",
+			want:       []string{"No matches"},
+			notWant:    []string{"on telegram", "on discord"},
+			hiddenRefs: []string{"agent:main:tg", "agent:main:dc"},
 		},
 		{
-			"unknown value is channel", "everything", "discord",
-			[]string{"on discord"},
-			[]string{"on telegram"},
+			name: "chat without a scope denies", visibility: "chat", channel: "telegram",
+			want:       []string{"No matches"},
+			notWant:    []string{"on telegram", "on another telegram chat", "on discord", "on another account"},
+			hiddenRefs: []string{"agent:main:tg", "agent:main:tg2", "agent:main:acct", "agent:main:dc"},
+		},
+		{
+			name: "channel with no channel sees nothing", visibility: "channel", channel: "",
+			want:       []string{"No matches"},
+			notWant:    []string{"on telegram", "on discord"},
+			hiddenRefs: []string{"agent:main:tg", "agent:main:dc"},
+		},
+		{
+			name: "empty value is chat", visibility: "", channel: "telegram",
+			scoped: true, chat: "direct:tg",
+			want:        []string{"on telegram"},
+			notWant:     []string{"on another telegram chat", "on discord", "on another account"},
+			visibleRefs: []string{"agent:main:tg"},
+			hiddenRefs:  []string{"agent:main:tg2", "agent:main:acct", "agent:main:dc"},
+		},
+		{
+			name: "unknown value is chat", visibility: "everything", channel: "telegram",
+			scoped: true, chat: "direct:tg",
+			want:        []string{"on telegram"},
+			notWant:     []string{"on another telegram chat", "on discord", "on another account"},
+			visibleRefs: []string{"agent:main:tg"},
+			hiddenRefs:  []string{"agent:main:tg2", "agent:main:acct", "agent:main:dc"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			search, history := f.tools(tt.visibility)
 			ctx := callCtx(tt.channel, "agent:main:cur")
+			if tt.scoped {
+				ctx = callCtxChat(tt.channel, "agent:main:cur", "default", tt.chat)
+			}
 			got := run(t, search, ctx, map[string]any{"query": "zebra"})
 			mustContain(t, got, tt.want...)
 			mustNotContain(t, got, tt.notWant...)
 
-			// History follows the same rule, and a hidden session looks missing.
-			msg := history.Execute(ctx, map[string]any{"session": f.ref("agent:main:dc")})
-			if tt.channel != "discord" && tt.visibility != "agent" && tt.visibility != "" && !msg.IsError {
-				t.Fatalf("hidden session was readable:\n%s", msg.ForLLM)
+			for _, key := range tt.visibleRefs {
+				run(t, history, ctx, map[string]any{"session": f.ref(key)})
+			}
+			for _, key := range tt.hiddenRefs {
+				msg := history.Execute(ctx, map[string]any{"session": f.ref(key)})
+				if !msg.IsError {
+					t.Fatalf("hidden session %s was readable:\n%s", key, msg.ForLLM)
+				}
 			}
 		})
 	}
+}
+
+// TestChatVisibilityIsolatesUsers is the regression test for the default
+// privacy boundary: user A in chat 9001 must not see user B's chat 8008 even
+// on the same channel, and the history ref of B must look missing.
+func TestChatVisibilityIsolatesUsers(t *testing.T) {
+	f := newFixture(t)
+	f.scopeChat("telegram:9001:old", "telegram", "default", "direct:9001")
+	f.add("telegram:9001:old", "user", "A private marker A-ONLY")
+	f.scopeChat("telegram:8008", "telegram", "default", "direct:8008")
+	f.add("telegram:8008", "user", "B private marker USERB-PRIVATE-99")
+	f.scopeChat("discord:7007", "discord", "default", "direct:7007")
+	f.add("discord:7007", "user", "D private marker DISCORD-PRIVATE-77")
+
+	search, history := f.tools("chat")
+	ctx := callCtxChat("telegram", "telegram:9001", "default", "direct:9001")
+	got := run(t, search, ctx, map[string]any{"query": "PRIVATE"})
+	mustContain(t, got, "A-ONLY")
+	mustNotContain(t, got, "USERB-PRIVATE-99", "DISCORD-PRIVATE-77")
+
+	if res := history.Execute(ctx, map[string]any{"session": f.ref("telegram:8008")}); !res.IsError {
+		t.Fatalf("B's history was readable from A's chat:\n%s", res.ForLLM)
+	}
+	if res := history.Execute(ctx, map[string]any{"session": f.ref("discord:7007")}); !res.IsError {
+		t.Fatalf("Discord history was readable from Telegram chat:\n%s", res.ForLLM)
+	}
+
+	// The same caller explicitly opting into agent visibility can read both.
+	agentSearch, _ := f.tools("agent")
+	got = run(t, agentSearch, ctx, map[string]any{"query": "PRIVATE"})
+	mustContain(t, got, "USERB-PRIVATE-99", "DISCORD-PRIVATE-77")
 }
 
 func TestA2AIsDenied(t *testing.T) {

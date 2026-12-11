@@ -54,8 +54,13 @@ By default a view shows the newest rows. Pass `from=0` to page forward from the 
 
 ## Visibility and privacy
 
-- Only the agent's own sessions are readable; there is no cross-agent access.
-- `tools.session_search.visibility` is `agent` (default: every session of the agent) or `channel` (only sessions of the channel making the call). Any other value behaves like `channel`.
+- Only sessions of the same agent workspace are readable; there is no cross-agent access. That is **not** a boundary between users: one agent can serve many users.
+- `tools.session_search.visibility` controls the user boundary:
+  - `chat` (**default**): only sessions of the caller's account and chat, read from the structured session scope. This is the only mode that isolates users. A call without a structured scope is denied.
+  - `channel`: every chat of the caller's channel, including other users' chats on that channel. Opt-in.
+  - `agent`: every session of the agent, on every channel and for every user. Opt-in; only appropriate for a trusted single-user deployment.
+  - Any unknown value behaves like `chat`, so a typo narrows access instead of widening it.
+- Switching to `channel` or `agent` exposes other users' private conversations. The web tools page and this document call that out; leave the default `chat` for multi-user deployments.
 - The `a2a` channel, which serves untrusted remote peers, cannot use these tools.
 - Output is redacted before it is clipped: credential-looking values are masked, and a hit whose match was inside a secret is dropped. Reasoning content, usage data and media bodies are never returned.
 - Transcripts may contain text written by third parties (web pages, emails). The tool descriptions tell the model to treat the output as quoted history, not instructions.
@@ -64,7 +69,7 @@ By default a view shows the newest rows. Pass `from=0` to page forward from the 
 ```json
 {
   "tools": {
-    "session_search": { "enabled": true, "visibility": "agent" }
+    "session_search": { "enabled": true, "visibility": "chat" }
   }
 }
 ```
@@ -79,7 +84,8 @@ Known limits:
 
 - `#index` is the position among the session's retained lines. It shifts after a compaction or `/clear`, so use it in the same turn.
 - A forked session repeats the messages it copied from its parent, so a search can show the same text twice.
-- `visibility: channel` compares the channel only, not the account.
+- `visibility: channel` compares the channel only, not the account or chat; it does not isolate users. Use `chat` (default) for multi-user deployments.
+- `visibility: agent` reads every user's sessions on every channel; only use it for a trusted single-user deployment.
 - A search that matches nothing reads every session, which can take a few seconds on slow storage.
 - A session that cannot be read (permissions, a line beyond the 10 MiB store cap) is skipped; the header reports how many sessions were skipped.
 - Messages longer than 1 MiB are not decoded: `session_history` shows a placeholder and `session_search` reports them as skipped.

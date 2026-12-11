@@ -2003,12 +2003,16 @@ type LoadVideoToolConfig struct {
 }
 
 const (
-	// SessionVisibilityAgent lets session_search and session_history read every
-	// session of the agent. It is the default.
-	SessionVisibilityAgent = "agent"
-	// SessionVisibilityChannel limits them to sessions of the calling channel.
-	// Any value other than "agent" behaves like it.
+	// SessionVisibilityChat isolates session_search and session_history to
+	// sessions of the caller's account and chat. It is the default.
+	SessionVisibilityChat = "chat"
+	// SessionVisibilityChannel limits them to sessions of the calling channel,
+	// including other users' chats on that channel. It is opt-in.
 	SessionVisibilityChannel = "channel"
+	// SessionVisibilityAgent lets session_search and session_history read every
+	// session of the agent. It is opt-in and only safe for a trusted
+	// single-user deployment.
+	SessionVisibilityAgent = "agent"
 )
 
 // SessionSearchToolConfig configures session_search and session_history, which

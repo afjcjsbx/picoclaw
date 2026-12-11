@@ -624,7 +624,7 @@
     },
     "session_search": {
       "enabled": true,
-      "visibility": "agent"
+      "visibility": "chat"
     },
     "todo": {
       "enabled": false

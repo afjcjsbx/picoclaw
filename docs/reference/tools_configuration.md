@@ -39,7 +39,7 @@ Every built-in tool is enabled or disabled individually through `tools.<key>.ena
 | MCP tools | `tools.mcp.enabled` | `false` | Servers under `tools.mcp.servers`; see [MCP tools](../tools/mcp.md) |
 | MCP discovery | `tools.mcp.discovery.enabled` | `false` | Registers `tool_search`; see [Tool discovery](../tools/mcp.md#tool-discovery-lazy-loading) |
 | `memory` | `agents.defaults.memory.memory_enabled` | `true` | Injects MEMORY.md into the system prompt and registers the `memory` tool; see [Memory tool](../tools/memory.md) and [Memory options](#memory) |
-| `session_search`, `session_history` | `tools.session_search.enabled` | `true` | One switch for both; registered only with the legacy context manager (seahorse has `short_grep`). `tools.session_search.visibility` is `agent` (default) or `channel`; see [Session recall tools](../tools/session-recall.md) |
+| `session_search`, `session_history` | `tools.session_search.enabled` | `true` | One switch for both; registered only with the legacy context manager (seahorse has `short_grep`). `tools.session_search.visibility` is `chat` (default, isolates users), `channel` (other chats of the same channel) or `agent` (all sessions; trusted single-user only); see [Session recall tools](../tools/session-recall.md) |
 
 Two related settings sit outside the pattern:
 

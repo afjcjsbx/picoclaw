@@ -275,7 +275,8 @@ func (p *page) Len() int       { return p.sb.Len() }
 func (p *page) String() string { return p.sb.String() }
 
 // NewSessionTools builds both tools over one agent's sessions directory.
-// visibility is "agent" (default) or "channel".
+// visibility is "chat" (default), "channel" or "agent"; an unknown value
+// behaves like "chat".
 func NewSessionTools(dir, visibility string) (*SearchTool, *HistoryTool) {
 	st := newStore(dir, visibility)
 	return &SearchTool{st: st}, &HistoryTool{st: st}

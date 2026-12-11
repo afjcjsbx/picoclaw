@@ -59,19 +59,43 @@ var toolLinePrefix = []byte(`{"role":"tool"`)
 
 var errScanBudget = errors.New("scan budget exhausted")
 
+// visibilityMode is how much of the agent's transcript history a caller may
+// read.
+type visibilityMode int
+
+const (
+	// visibilityChat is the default and the only mode that isolates users:
+	// a call sees only sessions of the caller's account and chat.
+	visibilityChat visibilityMode = iota
+	// visibilityChannel sees every chat of the caller's channel, including
+	// other users' chats. It is opt-in.
+	visibilityChannel
+	// visibilityAgent sees every session of the agent. It is opt-in and is
+	// only safe for a trusted single-user deployment.
+	visibilityAgent
+)
+
 // store is the read side shared by both tools: one agent's sessions directory
 // plus the visibility rule.
 type store struct {
-	dir         string
-	channelOnly bool
+	dir        string
+	visibility visibilityMode
 }
 
-// newStore builds a store over dir. visibility "agent" (or empty) lets every
-// session of the agent be read; any other value restricts a call to sessions
-// of its own channel, so a typo narrows access instead of widening it.
+// newStore builds a store over dir. "chat" (default and the safest fallback)
+// restricts a call to its own account and chat, "channel" to its own channel,
+// and "agent" to every session of the agent. An unknown value behaves like
+// "chat", so a typo narrows access instead of widening it.
 func newStore(dir, visibility string) *store {
 	v := strings.ToLower(strings.TrimSpace(visibility))
-	return &store{dir: dir, channelOnly: v != "" && v != "agent"}
+	mode := visibilityChat
+	switch v {
+	case "agent":
+		mode = visibilityAgent
+	case "channel":
+		mode = visibilityChannel
+	}
+	return &store{dir: dir, visibility: mode}
 }
 
 // check rejects callers that must not read transcripts. The a2a channel serves
@@ -84,26 +108,61 @@ func (s *store) check(ctx context.Context) error {
 }
 
 func (s *store) allowed(ctx context.Context, meta memory.SessionMeta) bool {
-	if !s.channelOnly {
+	scope := scopeInfoOf(meta.Scope)
+	switch s.visibility {
+	case visibilityAgent:
 		return true
+	case visibilityChannel:
+		channel := normalizeScopeValue(toolshared.ToolChannel(ctx))
+		return channel != "" && normalizeScopeValue(scope.Channel) == channel
+	default: // visibilityChat
+		// The caller's structured scope is the only trustworthy source of the
+		// account and chat. A direct call without one is denied rather than
+		// widened to another user's sessions.
+		caller := toolshared.ToolSessionScope(ctx)
+		if caller == nil {
+			return false
+		}
+		channel := normalizeScopeValue(caller.Channel)
+		chat := normalizeScopeValue(caller.Values["chat"])
+		if channel == "" || chat == "" {
+			return false
+		}
+		if caller.AgentID != "" && scope.AgentID != "" && caller.AgentID != scope.AgentID {
+			return false
+		}
+		return normalizeScopeValue(scope.Channel) == channel &&
+			scope.Account == caller.Account &&
+			normalizeScopeValue(scope.Values["chat"]) == chat
 	}
-	channel := toolshared.ToolChannel(ctx)
-	return channel != "" && scopeChannel(meta.Scope) == channel
 }
 
-// scopeChannel reads the channel from a session scope without importing
-// pkg/session (SessionScope.Channel, json "channel").
-func scopeChannel(raw json.RawMessage) string {
-	var scope struct {
-		Channel string `json:"channel"`
-	}
+// scopeInfo is the part of a persisted session scope the visibility rule
+// needs. It is decoded locally so pkg/tools/recall stays independent from
+// pkg/session.
+type scopeInfo struct {
+	AgentID string            `json:"agent_id"`
+	Channel string            `json:"channel"`
+	Account string            `json:"account"`
+	Values  map[string]string `json:"values"`
+}
+
+func scopeInfoOf(raw json.RawMessage) scopeInfo {
+	var scope scopeInfo
 	_ = json.Unmarshal(raw, &scope)
-	return scope.Channel
+	return scope
+}
+
+// normalizeScopeValue makes channel/chat comparisons tolerant of accidental
+// whitespace and case differences without widening the scope.
+func normalizeScopeValue(v string) string {
+	return strings.ToLower(strings.TrimSpace(v))
 }
 
 // session is one readable session, small enough to keep thousands in memory.
 type session struct {
 	stem, key, ref, channel string
+	account, chat           string
 	updated                 time.Time
 	skip, count             int
 	summary                 string // snippet of a summary match, search only
@@ -123,11 +182,14 @@ func newSession(dir, stem string, meta memory.SessionMeta) session {
 			updated = info.ModTime()
 		}
 	}
+	scope := scopeInfoOf(meta.Scope)
 	return session{
 		stem:    stem,
 		key:     meta.Key,
 		ref:     refOf(stem),
-		channel: scopeChannel(meta.Scope),
+		channel: scope.Channel,
+		account: scope.Account,
+		chat:    scope.Values["chat"],
 		updated: updated,
 		skip:    meta.Skip,
 		count:   max(meta.Count-meta.Skip, 0),

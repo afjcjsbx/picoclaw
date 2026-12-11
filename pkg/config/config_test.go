@@ -4163,8 +4163,8 @@ func TestDefaultConfig_SessionSearchEnabled(t *testing.T) {
 			t.Fatalf("%s must be on by default", name)
 		}
 	}
-	if got := cfg.Tools.SessionSearch.Visibility; got != SessionVisibilityAgent {
-		t.Fatalf("visibility = %q, want %q", got, SessionVisibilityAgent)
+	if got := cfg.Tools.SessionSearch.Visibility; got != SessionVisibilityChat {
+		t.Fatalf("visibility = %q, want %q", got, SessionVisibilityChat)
 	}
 
 	// One switch governs both tools: session_history must not fail open.

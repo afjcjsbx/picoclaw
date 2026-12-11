@@ -153,7 +153,8 @@ var toolCatalog = []ToolSpec{
 		Name:     "session_search",
 		Category: "memory",
 		Description: "Search and read past sessions (session_search, session_history) " +
-			"when the legacy context manager is active.",
+			"when the legacy context manager is active. Default visibility is chat; " +
+			"channel and agent expose other users' chats.",
 	},
 	{Name: "i2c", Category: "hardware", Description: "Interact with I2C hardware devices exposed on the host."},
 	{Name: "spi", Category: "hardware", Description: "Interact with SPI hardware devices exposed on the host."},
