@@ -276,9 +276,17 @@ func (s *store) readMessages(ctx context.Context, se session, a histArgs) readRe
 		if r.stop = scanGuard(ctx, i, len(line), &budget); r.stop != nil {
 			return false
 		}
-		if (a.from >= 0 && i < a.from) || len(line) > maxDecodeBytes ||
-			(!a.includeTools && bytes.HasPrefix(line, toolLinePrefix)) {
+		if a.from >= 0 && i < a.from {
 			return true
+		}
+		if !a.includeTools && bytes.HasPrefix(line, toolLinePrefix) {
+			return true
+		}
+		if len(line) > maxDecodeBytes {
+			// The line is too large to decode, but it still exists and takes an
+			// ordinal. Say so instead of silently dropping it.
+			text := fmt.Sprintf("#%d oversized message (%d bytes, not decoded)", i, len(line))
+			return !r.p.add(entry{i, text})
 		}
 		var m message
 		if json.Unmarshal(line, &m) != nil {

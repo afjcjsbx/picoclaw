@@ -82,3 +82,4 @@ Known limits:
 - `visibility: channel` compares the channel only, not the account.
 - A search that matches nothing reads every session, which can take a few seconds on slow storage.
 - A session that cannot be read (permissions, a line beyond the 10 MiB store cap) is skipped; the header reports how many sessions were skipped.
+- Messages longer than 1 MiB are not decoded: `session_history` shows a placeholder and `session_search` reports them as skipped.

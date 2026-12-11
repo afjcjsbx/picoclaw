@@ -216,6 +216,28 @@ func TestSearchSkipsUnreadableSession(t *testing.T) {
 	mustContain(t, got, "zebra healthy older", "skipped 1 unreadable session")
 }
 
+func TestSearchReportsOversizedMessages(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:healthy", "user", "zebra healthy")
+	f.add("agent:main:big", "user", "zebra "+strings.Repeat("x", 2<<20))
+
+	search, _ := f.tools("agent")
+	got := run(t, search, callCtx("cli", "other"), map[string]any{"query": "zebra"})
+
+	mustContain(t, got, "zebra healthy", "skipped 1 oversized message")
+}
+
+func TestHistoryShowsOversizedMessagePlaceholder(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:a", "user", "zebra "+strings.Repeat("x", 2<<20))
+	_, history := f.tools("agent")
+
+	got := run(t, history, callCtx("cli", "other"), map[string]any{"session": f.ref("agent:main:a")})
+
+	mustContain(t, got, "oversized message", "not decoded")
+	mustNotContain(t, got, "Nothing to show")
+}
+
 func TestSearchRedactsSecrets(t *testing.T) {
 	f := newFixture(t)
 	secret := "ghp_" + strings.Repeat("a1B2c3", 6)

@@ -130,6 +130,7 @@ func (t *SearchTool) search(
 	remaining := limit
 	scanned := 0
 	skipped := 0
+	oversized := 0
 	stopped := false // the deadline or the byte budget ended the scan
 	for _, se := range sessions {
 		if remaining == 0 || stopped {
@@ -143,7 +144,9 @@ func (t *SearchTool) search(
 		var hits []hit
 		if per > 0 {
 			var err error
-			hits, err = t.st.scan(ctx, se, match, cutoff, per, &budget)
+			var found int
+			hits, found, err = t.st.scan(ctx, se, match, cutoff, per, &budget)
+			oversized += found
 			if err != nil {
 				// A single unreadable or oversized file must not hide the
 				// remaining sessions. Only the scan budget and the deadline are
@@ -183,6 +186,13 @@ func (t *SearchTool) search(
 		}
 		head += fmt.Sprintf(", skipped %d unreadable %s", skipped, noun)
 	}
+	if oversized > 0 {
+		noun := "messages"
+		if oversized == 1 {
+			noun = "message"
+		}
+		head += fmt.Sprintf(", skipped %d oversized %s", oversized, noun)
+	}
 	if cut || stopped || p.cut {
 		head += ", truncated"
 	}
@@ -193,18 +203,24 @@ func (t *SearchTool) search(
 }
 
 // scan returns up to limit matching user/assistant messages of one session, in
-// chronological order. It stops with an error when the deadline or the byte
-// budget is exhausted; hits found so far are still returned.
+// chronological order, plus the number of messages too large to decode. It
+// stops with an error when the deadline or the byte budget is exhausted; hits
+// found so far are still returned.
 func (s *store) scan(
 	ctx context.Context, se session, match *terms, cutoff time.Time, limit int, budget *int64,
-) ([]hit, error) {
+) ([]hit, int, error) {
 	var hits []hit
+	oversized := 0
 	var stop error
 	_, err := memory.EachSessionLine(s.path(se), se.skip, func(i int, line []byte) bool {
 		if stop = scanGuard(ctx, i, len(line), budget); stop != nil {
 			return false
 		}
-		if bytes.HasPrefix(line, toolLinePrefix) || len(line) > maxDecodeBytes {
+		if bytes.HasPrefix(line, toolLinePrefix) {
+			return true
+		}
+		if len(line) > maxDecodeBytes {
+			oversized++
 			return true
 		}
 		var m textMessage
@@ -220,9 +236,9 @@ func (s *store) scan(
 		return len(hits) < limit
 	})
 	if err != nil {
-		return hits, err
+		return hits, oversized, err
 	}
-	return hits, stop
+	return hits, oversized, stop
 }
 
 // page accumulates result lines up to a byte cap.
