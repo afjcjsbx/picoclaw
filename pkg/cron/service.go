@@ -74,6 +74,9 @@ type JobHandler func(job *CronJob) (string, error)
 const (
 	// cronRunHistoryLimit caps how many past runs are retained per job.
 	cronRunHistoryLimit = 10
+	// defaultMaxConcurrent caps concurrent job execution by default so a
+	// burst of due jobs cannot spawn an unbounded number of agent turns.
+	defaultMaxConcurrent = 5
 	// maxCronErrorBytes caps the handler error kept in job state. Provider
 	// errors can embed whole response bodies, and the store is rewritten on
 	// every run, so one failure must not grow jobs.json without bound.
@@ -86,6 +89,7 @@ var (
 	ErrJobRunning        = errors.New("job is already running")
 	ErrJobNotFound       = errors.New("job not found")
 	ErrServiceNotRunning = errors.New("cron service is not running")
+	ErrServiceBusy       = errors.New("cron service is busy")
 )
 
 type CronService struct {
@@ -107,15 +111,21 @@ type CronService struct {
 	// A job is claimed under mu before its goroutine starts and released when
 	// executeJobByID returns, so a job never runs concurrently with itself.
 	inFlight map[string]struct{}
+	// maxConcurrent caps how many jobs execute at once; a non-positive value
+	// means unlimited. activeJobs counts claimed jobs holding a slot. Both are
+	// guarded by mu.
+	maxConcurrent int
+	activeJobs    int
 }
 
 func NewCronService(storePath string, onJob JobHandler) *CronService {
 	cs := &CronService{
-		storePath: storePath,
-		onJob:     onJob,
-		gronx:     gronx.New(),
-		wakeChan:  make(chan struct{}, 1),
-		inFlight:  make(map[string]struct{}),
+		storePath:     storePath,
+		onJob:         onJob,
+		gronx:         gronx.New(),
+		wakeChan:      make(chan struct{}, 1),
+		inFlight:      make(map[string]struct{}),
+		maxConcurrent: defaultMaxConcurrent,
 	}
 	// Initialize and load store on creation
 	cs.loadStore()
@@ -247,26 +257,71 @@ func (cs *CronService) checkJobs() {
 	for i := range cs.store.Jobs {
 		job := &cs.store.Jobs[i]
 		if job.Enabled && job.State.NextRunAtMS != nil && *job.State.NextRunAtMS <= now {
-			// Claim under the same lock RunJob uses: whoever claims first runs the
-			// job, the other side backs off. The skipped occurrence is covered by
-			// the run already in flight and the schedule is advanced below.
-			if !cs.claimJobUnsafe(job.ID) {
-				log.Printf("[cron] job '%s' (id: %s) is still running, skipping scheduled run", job.Name, job.ID)
-				continue
-			}
 			dueJobIDs = append(dueJobIDs, job.ID)
 		}
 	}
 
+	// Claim each due job and reserve an execution slot under the same lock.
+	// Whoever claims first runs the job, the other side backs off. A job that
+	// cannot get a slot is recorded as skipped and its occurrence is consumed
+	// instead of being queued: on small hosts, accumulating agent turns is
+	// worse than dropping one occurrence.
+	runnable := dueJobIDs[:0]
+	skippedBusy := make(map[string]struct{})
+	for _, jobID := range dueJobIDs {
+		if !cs.claimJobUnsafe(jobID) {
+			job, _ := cs.getJobUnsafe(jobID)
+			name := jobID
+			if job != nil {
+				name = job.Name
+			}
+			log.Printf("[cron] job '%s' (id: %s) is still running, skipping scheduled run", name, jobID)
+			continue
+		}
+		if !cs.tryAcquireSlotUnsafe() {
+			delete(cs.inFlight, jobID)
+			skippedBusy[jobID] = struct{}{}
+			continue
+		}
+		runnable = append(runnable, jobID)
+	}
+
 	// Advance the schedule for due jobs synchronously before unlocking. This
 	// keeps the scheduler loop's wake time valid while the handler runs in a
-	// goroutine, and prevents duplicate execution.
+	// goroutine, and prevents duplicate execution. Occurrences dropped for
+	// capacity are recorded as skipped; one-time jobs are finalized.
+	var drop map[string]struct{}
 	for i := range cs.store.Jobs {
 		job := &cs.store.Jobs[i]
 		if job.State.NextRunAtMS == nil || *job.State.NextRunAtMS > now {
 			continue
 		}
 		cs.advanceNextRun(job, now)
+		if _, busy := skippedBusy[job.ID]; !busy {
+			continue
+		}
+		if cs.markJobSkippedBusy(job, now) {
+			if drop == nil {
+				drop = make(map[string]struct{})
+			}
+			drop[job.ID] = struct{}{}
+		}
+	}
+	if len(drop) > 0 {
+		kept := cs.store.Jobs[:0]
+		for _, job := range cs.store.Jobs {
+			if _, ok := drop[job.ID]; ok {
+				continue
+			}
+			kept = append(kept, job)
+		}
+		cs.store.Jobs = kept
+	}
+	if len(skippedBusy) > 0 {
+		log.Printf(
+			"[cron] concurrency limit reached (%d), skipped %d due job(s)",
+			cs.maxConcurrent, len(skippedBusy),
+		)
 	}
 
 	if err := cs.saveStoreUnsafe(); err != nil {
@@ -277,14 +332,68 @@ func (cs *CronService) checkJobs() {
 
 	// Execute jobs outside the lock, each in its own goroutine so a slow
 	// handler does not block the scheduler loop or other due jobs.
-	for _, jobID := range dueJobIDs {
+	for _, jobID := range runnable {
 		go cs.executeClaimedJob(jobID)
 	}
 }
 
+// tryAcquireSlotUnsafe reserves an execution slot and reports whether one was
+// available. A non-positive maxConcurrent means unlimited. Callers hold cs.mu.
+func (cs *CronService) tryAcquireSlotUnsafe() bool {
+	if cs.maxConcurrent > 0 && cs.activeJobs >= cs.maxConcurrent {
+		return false
+	}
+	cs.activeJobs++
+	return true
+}
+
+// releaseSlotUnsafe frees an execution slot. Callers hold cs.mu.
+func (cs *CronService) releaseSlotUnsafe() {
+	if cs.activeJobs > 0 {
+		cs.activeJobs--
+	}
+}
+
+// markJobSkippedBusy records an occurrence dropped because every execution
+// slot was busy. It reports whether a one-time job must be removed from the
+// store, mirroring executeJobByID's finalization.
+func (cs *CronService) markJobSkippedBusy(job *CronJob, nowMS int64) (drop bool) {
+	reason := fmt.Sprintf("busy: concurrency limit %d reached", cs.maxConcurrent)
+	job.State.LastRunAtMS = &nowMS
+	job.State.LastStatus = "skipped"
+	job.State.LastError = reason
+	job.UpdatedAtMS = nowMS
+	appendCronRun(job, CronRunRecord{
+		RunAtMS: nowMS,
+		Status:  "skipped",
+		Error:   reason,
+	})
+
+	if job.Schedule.Kind != "at" {
+		return false
+	}
+	if job.DeleteAfterRun {
+		return true
+	}
+	job.Enabled = false
+	job.State.NextRunAtMS = nil
+	return false
+}
+
+// getJobUnsafe returns a copy of jobID. Callers hold cs.mu.
+func (cs *CronService) getJobUnsafe(jobID string) (*CronJob, bool) {
+	for i := range cs.store.Jobs {
+		if cs.store.Jobs[i].ID == jobID {
+			job := cloneCronJob(cs.store.Jobs[i])
+			return &job, true
+		}
+	}
+	return nil, false
+}
+
 // claimJobUnsafe marks jobID as executing and reports false if it already is.
-// The caller must hold cs.mu and must follow a successful claim with
-// executeJobByID, which releases it.
+// The caller must hold cs.mu and must pair a successful claim with an
+// execution slot and executeJobByID, which releases both.
 func (cs *CronService) claimJobUnsafe(jobID string) bool {
 	if _, busy := cs.inFlight[jobID]; busy {
 		return false
@@ -293,10 +402,13 @@ func (cs *CronService) claimJobUnsafe(jobID string) bool {
 	return true
 }
 
-func (cs *CronService) releaseJob(jobID string) {
+// releaseExecution clears the job's in-flight marker and frees its execution
+// slot. Called when executeJobByID returns.
+func (cs *CronService) releaseExecution(jobID string) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	delete(cs.inFlight, jobID)
+	cs.releaseSlotUnsafe()
 }
 
 // executeClaimedJob runs a job already claimed via claimJobUnsafe, containing
@@ -313,7 +425,8 @@ func (cs *CronService) executeClaimedJob(jobID string) {
 // RunJob starts a job immediately, regardless of its schedule or enabled state,
 // and returns without waiting for the handler. The schedule is left untouched,
 // except that one-time jobs are finalized as after any other run. It returns
-// ErrJobRunning if the job is already executing (scheduled or manual).
+// ErrJobRunning if the job is already executing (scheduled or manual) and
+// ErrServiceBusy when every execution slot is occupied.
 func (cs *CronService) RunJob(jobID string) error {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
@@ -334,13 +447,17 @@ func (cs *CronService) RunJob(jobID string) error {
 	if !cs.claimJobUnsafe(jobID) {
 		return ErrJobRunning
 	}
+	if !cs.tryAcquireSlotUnsafe() {
+		delete(cs.inFlight, jobID)
+		return fmt.Errorf("%w: concurrency limit %d reached", ErrServiceBusy, cs.maxConcurrent)
+	}
 
 	go cs.executeClaimedJob(jobID)
 	return nil
 }
 
 func (cs *CronService) executeJobByID(jobID string) {
-	defer cs.releaseJob(jobID)
+	defer cs.releaseExecution(jobID)
 
 	startTime := time.Now().UnixMilli()
 
@@ -652,6 +769,15 @@ func (cs *CronService) saveStoreUnsafe() error {
 	// Our own write must not look like an external edit.
 	cs.storeStat, _ = os.Stat(cs.storePath)
 	return nil
+}
+
+// SetMaxConcurrent caps how many jobs may execute at the same time. A
+// non-positive value removes the cap. It is safe to call while the service is
+// running; the new limit applies to jobs dispatched after the call.
+func (cs *CronService) SetMaxConcurrent(n int) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	cs.maxConcurrent = n
 }
 
 // SetReloadInterval sets how often the store file is polled for external edits

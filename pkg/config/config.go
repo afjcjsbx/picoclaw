@@ -1756,12 +1756,20 @@ type WebToolsConfig struct {
 	PrivateHostWhitelist FlexibleStringSlice `yaml:"-" json:"private_host_whitelist,omitempty" env:"PICOCLAW_TOOLS_WEB_PRIVATE_HOST_WHITELIST"`
 }
 
+// DefaultCronMaxConcurrent is the default number of cron jobs that may execute
+// at the same time.
+const DefaultCronMaxConcurrent = 5
+
 type CronToolsConfig struct {
 	ToolConfig `envPrefix:"PICOCLAW_TOOLS_CRON_"`
 	// 0 means no timeout.
 	ExecTimeoutMinutes    int      `json:"exec_timeout_minutes"    env:"PICOCLAW_TOOLS_CRON_EXEC_TIMEOUT_MINUTES"`
 	AllowCommand          bool     `json:"allow_command"           env:"PICOCLAW_TOOLS_CRON_ALLOW_COMMAND"`
 	CommandAllowedRemotes []string `json:"command_allowed_remotes" env:"PICOCLAW_TOOLS_CRON_COMMAND_ALLOWED_REMOTES"`
+	// MaxConcurrent caps how many jobs run at the same time. A due occurrence
+	// that finds every slot busy is skipped and recorded with lastStatus
+	// "skipped". 0 disables the cap.
+	MaxConcurrent int `json:"max_concurrent" env:"PICOCLAW_TOOLS_CRON_MAX_CONCURRENT"`
 }
 
 // ExecConfig configures shell command execution.

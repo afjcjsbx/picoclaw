@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1042,6 +1043,146 @@ func TestCronService_RunJobRejectedWhileScheduledRunInFlight(t *testing.T) {
 	}
 	release()
 	waitIdle(t, cs, job.ID)
+}
+
+// A burst of due jobs must not outrun the execution cap: the extra occurrence
+// is consumed and recorded as skipped: busy instead of being queued.
+func TestCronService_MaxConcurrentSkipsBusyScheduledRun(t *testing.T) {
+	cs, calls, started, release := newBlockingService(t)
+	cs.SetMaxConcurrent(1)
+
+	everyMS := time.Hour.Milliseconds()
+	first, err := cs.AddJob("First", CronSchedule{Kind: "every", EveryMS: &everyMS}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+	second, err := cs.AddJob("Second", CronSchedule{Kind: "every", EveryMS: &everyMS}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+
+	cs.mu.Lock()
+	past := time.Now().UnixMilli() - 1
+	for i := range cs.store.Jobs {
+		cs.store.Jobs[i].State.NextRunAtMS = &past
+	}
+	cs.mu.Unlock()
+	cs.checkJobs()
+	waitStarted(t, started)
+
+	got, ok := cs.GetJob(second.ID)
+	if !ok {
+		t.Fatalf("job %s disappeared", second.ID)
+	}
+	if got.State.LastStatus != "skipped" {
+		t.Fatalf("LastStatus = %q, want skipped", got.State.LastStatus)
+	}
+	if !strings.Contains(got.State.LastError, "busy") {
+		t.Fatalf("LastError = %q, want busy reason", got.State.LastError)
+	}
+	if len(got.State.RunHistory) == 0 || got.State.RunHistory[0].Status != "skipped" {
+		t.Fatalf("RunHistory = %+v, want a leading skipped record", got.State.RunHistory)
+	}
+	if got.State.NextRunAtMS == nil || *got.State.NextRunAtMS <= time.Now().UnixMilli() {
+		t.Fatalf("skipped occurrence did not advance schedule: %v", got.State.NextRunAtMS)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1 with a single slot", calls.Load())
+	}
+
+	release()
+	waitAllIdle(t, cs)
+
+	if _, ok := cs.GetJob(first.ID); !ok {
+		t.Fatalf("job %s disappeared", first.ID)
+	}
+}
+
+// A manual run must report busy immediately instead of waiting for a slot.
+func TestCronService_RunJobRejectsWhenAtCapacity(t *testing.T) {
+	cs, calls, started, release := newBlockingService(t)
+	cs.SetMaxConcurrent(1)
+
+	everyMS := time.Hour.Milliseconds()
+	first, err := cs.AddJob("First", CronSchedule{Kind: "every", EveryMS: &everyMS}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+	second, err := cs.AddJob("Second", CronSchedule{Kind: "every", EveryMS: &everyMS}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+
+	if err := cs.RunJob(first.ID); err != nil {
+		t.Fatalf("first RunJob failed: %v", err)
+	}
+	waitStarted(t, started)
+
+	if err := cs.RunJob(second.ID); !errors.Is(err, ErrServiceBusy) {
+		t.Fatalf("second RunJob error = %v, want ErrServiceBusy", err)
+	}
+	cs.mu.RLock()
+	_, claimed := cs.inFlight[second.ID]
+	cs.mu.RUnlock()
+	if claimed {
+		t.Fatal("rejected manual run left the job claimed")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", calls.Load())
+	}
+
+	release()
+	waitIdle(t, cs, first.ID)
+	if err := cs.RunJob(second.ID); err != nil {
+		t.Fatalf("RunJob after capacity freed failed: %v", err)
+	}
+	waitIdle(t, cs, second.ID)
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want 2", calls.Load())
+	}
+}
+
+// A one-time job whose only occurrence is dropped for capacity must be
+// finalized, not left enabled with no next run.
+func TestCronService_BusySkippedOneTimeJobIsFinalized(t *testing.T) {
+	cs, calls, started, release := newBlockingService(t)
+	cs.SetMaxConcurrent(1)
+
+	everyMS := time.Hour.Milliseconds()
+	blocker, err := cs.AddJob("Blocker", CronSchedule{Kind: "every", EveryMS: &everyMS}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+	if err = cs.RunJob(blocker.ID); err != nil {
+		t.Fatalf("RunJob failed: %v", err)
+	}
+	waitStarted(t, started)
+
+	at := time.Now().Add(time.Hour).UnixMilli()
+	oneTime, err := cs.AddJob("Reminder", CronSchedule{Kind: "at", AtMS: &at}, "msg", "cli", "direct")
+	if err != nil {
+		t.Fatalf("AddJob failed: %v", err)
+	}
+
+	cs.mu.Lock()
+	past := time.Now().UnixMilli() - 1
+	for i := range cs.store.Jobs {
+		if cs.store.Jobs[i].ID == oneTime.ID {
+			cs.store.Jobs[i].State.NextRunAtMS = &past
+		}
+	}
+	cs.mu.Unlock()
+	cs.checkJobs()
+
+	if _, ok := cs.GetJob(oneTime.ID); ok {
+		t.Fatal("one-time job skipped for capacity was not finalized")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", calls.Load())
+	}
+
+	release()
+	waitAllIdle(t, cs)
 }
 
 // Hammer RunJob and scheduler ticks together (run with -race): the handler must
