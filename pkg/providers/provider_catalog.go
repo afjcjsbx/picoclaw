@@ -7,8 +7,8 @@ import (
 
 // ModelProviderOptions returns the canonical provider catalog exposed to the Web UI.
 func ModelProviderOptions() []ModelProviderOption {
-	options := make([]ModelProviderOption, 0, len(modelProviderOptionsByName))
-	for _, option := range modelProviderOptionsByName {
+	options := make([]ModelProviderOption, 0, len(providerProfilesByName))
+	for _, option := range providerProfilesByName {
 		options = append(options, option)
 	}
 	sort.Slice(options, func(i, j int) bool {
@@ -20,14 +20,14 @@ func ModelProviderOptions() []ModelProviderOption {
 // IsSupportedModelProvider reports whether provider resolves to a provider ID
 // returned by ModelProviderOptions.
 func IsSupportedModelProvider(provider string) bool {
-	_, ok := modelProviderOptionForName(provider)
+	_, ok := providerProfileForName(provider)
 	return ok
 }
 
 // IsModelProviderFetchable reports whether provider supports upstream /models
 // listing through the launcher fetch endpoint.
 func IsModelProviderFetchable(provider string) bool {
-	option, ok := modelProviderOptionForName(provider)
+	option, ok := providerProfileForName(provider)
 	return ok && option.SupportsFetch
 }
 
@@ -42,7 +42,7 @@ func IsCreatableModelProvider(provider string) bool {
 // chat model. Some providers such as ASR-only entries are intentionally
 // exposed in model_list management but cannot drive the gateway default model.
 func IsDefaultModelProvider(provider string) bool {
-	option, ok := modelProviderOptionForName(provider)
+	option, ok := providerProfileForName(provider)
 	return ok && option.DefaultModelAllowed
 }
 

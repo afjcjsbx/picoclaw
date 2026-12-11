@@ -47,6 +47,9 @@ type Provider struct {
 	customHeaders  map[string]string
 	userAgent      string
 	session        common.SessionHeader
+	// stripModelPrefixes is the set of model-ID prefixes removed before the
+	// model is sent upstream. The provider-profile table owns this set.
+	stripModelPrefixes map[string]struct{}
 
 	// reasoningReplayModel is the upstream model ID this provider instance serves.
 	// It lets the DeepSeek reasoning contract follow the model family even when the
@@ -63,25 +66,6 @@ const (
 	defaultRequestTimeout           = common.DefaultRequestTimeout
 	defaultStreamingReadIdleTimeout = 5 * time.Minute
 )
-
-var stripModelPrefixProviders = map[string]struct{}{
-	"litellm":     {},
-	"nearai":      {},
-	"venice":      {},
-	"moonshot":    {},
-	"groq":        {},
-	"ollama":      {},
-	"deepseek":    {},
-	"google":      {},
-	"openrouter":  {},
-	"siliconflow": {},
-	"zhipu":       {},
-	"mistral":     {},
-	"vivgrid":     {},
-	"minimax":     {},
-	"novita":      {},
-	"lmstudio":    {},
-}
 
 func WithMaxTokensField(maxTokensField string) Option {
 	return func(p *Provider) {
@@ -120,6 +104,15 @@ func WithProviderSort(providerSort string) Option {
 func WithCustomHeaders(customHeaders map[string]string) Option {
 	return func(p *Provider) {
 		p.customHeaders = customHeaders
+	}
+}
+
+// WithModelPrefixStripping sets the model-ID prefixes this provider removes
+// before sending the model upstream. The caller owns the set; it must not be
+// mutated after construction.
+func WithModelPrefixStripping(prefixes map[string]struct{}) Option {
+	return func(p *Provider) {
+		p.stripModelPrefixes = prefixes
 	}
 }
 
@@ -176,7 +169,7 @@ func (p *Provider) buildRequestBody(
 func (p *Provider) buildRequestBodyWithReasoning(
 	messages []Message, tools []ToolDefinition, model string, options map[string]any, suppressReasoning bool,
 ) map[string]any {
-	model = normalizeModel(model, p.apiBase)
+	model = normalizeModel(model, p.apiBase, p.stripModelPrefixes)
 
 	var preparedMessages []Message
 	if suppressReasoning {
@@ -1325,7 +1318,7 @@ func parseStreamResponse(
 	}, nil
 }
 
-func normalizeModel(model, apiBase string) string {
+func normalizeModel(model, apiBase string, stripPrefixes map[string]struct{}) string {
 	before, after, ok := strings.Cut(model, "/")
 	if !ok {
 		return model
@@ -1336,7 +1329,7 @@ func normalizeModel(model, apiBase string) string {
 	}
 
 	prefix := strings.ToLower(before)
-	if _, ok := stripModelPrefixProviders[prefix]; ok {
+	if _, ok := stripPrefixes[prefix]; ok {
 		return after
 	}
 

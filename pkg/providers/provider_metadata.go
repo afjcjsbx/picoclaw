@@ -2,9 +2,9 @@ package providers
 
 import "strings"
 
-// ModelProviderOption describes a canonical provider entry exposed to the Web UI.
-// It also serves as the backend-owned source of truth for shared provider metadata.
-type ModelProviderOption struct {
+// ProviderProfile is the single source of truth for a provider: catalog
+// metadata exposed to the Web UI plus the transport used by the factory.
+type ProviderProfile struct {
 	ID                  string   `json:"id"`
 	DisplayName         string   `json:"display_name,omitempty"`
 	IconSlug            string   `json:"icon_slug,omitempty"`
@@ -26,10 +26,14 @@ type ModelProviderOption struct {
 	// init() derives DefaultModelAllowed = !NoDefaultModel for JSON output.
 	NoDefaultModel bool `json:"-"`
 
-	httpAPI bool `json:"-"`
+	transport        Transport `json:"-"`
+	stripModelPrefix bool      `json:"-"`
 }
 
-var modelProviderOptionsByName = map[string]ModelProviderOption{
+// ModelProviderOption is the web-facing projection of a ProviderProfile.
+type ModelProviderOption = ProviderProfile
+
+var providerProfilesByName = map[string]ProviderProfile{
 	"openai": {
 		DisplayName:    "OpenAI",
 		IconSlug:       "openai",
@@ -39,7 +43,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Priority:       100,
 		CommonModels:   []string{"gpt-5.4", "gpt-5.4-mini", "gpt-5.5"},
 		Aliases:        []string{"gpt"},
-		httpAPI:        true,
 	},
 	"anthropic": {
 		DisplayName:    "Anthropic",
@@ -49,7 +52,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Priority:       95,
 		CommonModels:   []string{"claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5"},
 		Aliases:        []string{"claude"},
-		httpAPI:        true,
 	},
 	"anthropic-messages": {
 		DisplayName:    "Anthropic Messages",
@@ -58,7 +60,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		DefaultAPIBase: "https://api.anthropic.com/v1",
 		Priority:       94,
 		CommonModels:   []string{"claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5"},
-		httpAPI:        true,
+		transport:      TransportAnthropicMessages,
 	},
 	"gemini": {
 		DisplayName:    "Google Gemini",
@@ -68,17 +70,17 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Priority:       90,
 		CommonModels:   []string{"gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-3.1-flash-lite"},
 		Aliases:        []string{"google"},
-		httpAPI:        true,
+		transport:      TransportGemini,
 	},
 	"deepseek": {
-		DisplayName:    "DeepSeek",
-		IconSlug:       "deepseek",
-		Domain:         "deepseek.com",
-		DefaultAPIBase: "https://api.deepseek.com/v1",
-		SupportsFetch:  true,
-		Priority:       85,
-		CommonModels:   []string{"deepseek-v4-flash", "deepseek-v4-pro"},
-		httpAPI:        true,
+		DisplayName:      "DeepSeek",
+		IconSlug:         "deepseek",
+		Domain:           "deepseek.com",
+		DefaultAPIBase:   "https://api.deepseek.com/v1",
+		SupportsFetch:    true,
+		Priority:         85,
+		CommonModels:     []string{"deepseek-v4-flash", "deepseek-v4-pro"},
+		stripModelPrefix: true,
 	},
 	"openrouter": {
 		DisplayName:    "OpenRouter",
@@ -93,7 +95,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 			"google/gemini-3.1-pro-preview",
 			"qwen/qwen3-coder-next",
 		},
-		httpAPI: true,
+		stripModelPrefix: true,
 	},
 	"qwen-portal": {
 		DisplayName:    "Qwen",
@@ -104,7 +106,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Priority:       75,
 		CommonModels:   []string{"qwen3.6-max-preview", "qwen3.6-plus", "qwen3.6-flash", "qwen3-coder-next"},
 		Aliases:        []string{"qwen"},
-		httpAPI:        true,
 	},
 	"qwen-intl": {
 		DisplayName:    "Qwen International",
@@ -115,7 +116,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Priority:       74,
 		CommonModels:   []string{"qwen3.6-max-preview", "qwen3.6-plus", "qwen3.6-flash", "qwen3-coder-next"},
 		Aliases:        []string{"qwen-international", "dashscope-intl"},
-		httpAPI:        true,
 	},
 	"moonshot": {
 		DisplayName:    "Moonshot",
@@ -129,7 +129,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 			"kimi-k2-thinking-turbo",
 			"kimi-k2-turbo-preview",
 		},
-		httpAPI: true,
+		stripModelPrefix: true,
 	},
 	"volcengine": {
 		DisplayName:    "Volcengine",
@@ -143,18 +143,17 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 			"doubao-seed-1-6-flash-250828",
 			"doubao-seed-1-6-thinking",
 		},
-		httpAPI: true,
 	},
 	"zhipu": {
-		DisplayName:    "Zhipu AI",
-		IconSlug:       "zhipu",
-		Domain:         "zhipuai.cn",
-		DefaultAPIBase: "https://open.bigmodel.cn/api/paas/v4",
-		SupportsFetch:  true,
-		Priority:       68,
-		CommonModels:   []string{"glm-5", "glm-4.7", "glm-4.5-air", "glm-4-flash-250414"},
-		Aliases:        []string{"glm"},
-		httpAPI:        true,
+		DisplayName:      "Zhipu AI",
+		IconSlug:         "zhipu",
+		Domain:           "zhipuai.cn",
+		DefaultAPIBase:   "https://open.bigmodel.cn/api/paas/v4",
+		SupportsFetch:    true,
+		Priority:         68,
+		CommonModels:     []string{"glm-5", "glm-4.7", "glm-4.5-air", "glm-4-flash-250414"},
+		Aliases:          []string{"glm"},
+		stripModelPrefix: true,
 	},
 	"groq": {
 		DisplayName:    "Groq",
@@ -169,7 +168,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 			"llama-3.3-70b-versatile",
 			"qwen/qwen3-32b",
 		},
-		httpAPI: true,
+		stripModelPrefix: true,
 	},
 	"mistral": {
 		DisplayName:    "Mistral AI",
@@ -184,7 +183,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 			"mistral-small-latest",
 			"devstral-latest",
 		},
-		httpAPI: true,
+		stripModelPrefix: true,
 	},
 	"nvidia": {
 		DisplayName:    "NVIDIA",
@@ -199,7 +198,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 			"qwen/qwen3-coder-480b-a35b-instruct",
 			"qwen/qwen3-next-80b-a3b-thinking",
 		},
-		httpAPI: true,
 	},
 	"cerebras": {
 		DisplayName:    "Cerebras",
@@ -209,7 +207,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		SupportsFetch:  true,
 		Priority:       62,
 		CommonModels:   []string{"gpt-oss-120b", "zai-glm-4.7"},
-		httpAPI:        true,
 	},
 	"azure": {
 		DisplayName: "Azure OpenAI",
@@ -217,7 +214,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Domain:      "azure.com",
 		Priority:    61,
 		Aliases:     []string{"azure-openai"},
-		httpAPI:     true,
+		transport:   TransportAzure,
 	},
 	"bedrock": {
 		DisplayName:        "AWS Bedrock",
@@ -225,6 +222,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Domain:             "aws.amazon.com",
 		EmptyAPIKeyAllowed: true,
 		Priority:           60,
+		transport:          TransportBedrock,
 	},
 	"github-copilot": {
 		DisplayName:        "GitHub Copilot",
@@ -235,6 +233,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Local:              true,
 		Priority:           55,
 		Aliases:            []string{"copilot"},
+		transport:          TransportGitHubCopilot,
 	},
 	"antigravity": {
 		DisplayName:        "Google Code Assist",
@@ -244,6 +243,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		AuthMethodLocked:   true,
 		Priority:           54,
 		Aliases:            []string{"google-antigravity"},
+		transport:          TransportAntigravity,
 	},
 	"claude-cli": {
 		DisplayName:        "Claude CLI",
@@ -253,6 +253,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Local:              true,
 		Priority:           53,
 		Aliases:            []string{"claudecli"},
+		transport:          TransportClaudeCLI,
 	},
 	"codex-cli": {
 		DisplayName:        "Codex CLI",
@@ -262,6 +263,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Local:              true,
 		Priority:           52,
 		Aliases:            []string{"codexcli"},
+		transport:          TransportCodexCLI,
 	},
 	"ollama": {
 		DisplayName:        "Ollama",
@@ -272,7 +274,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		SupportsFetch:      true,
 		Local:              true,
 		Priority:           50,
-		httpAPI:            true,
+		stripModelPrefix:   true,
 	},
 	"vllm": {
 		DisplayName:        "VLLM",
@@ -282,7 +284,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		SupportsFetch:      true,
 		Local:              true,
 		Priority:           49,
-		httpAPI:            true,
 	},
 	"lmstudio": {
 		DisplayName:        "LM Studio",
@@ -292,7 +293,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		SupportsFetch:      true,
 		Local:              true,
 		Priority:           48,
-		httpAPI:            true,
+		stripModelPrefix:   true,
 	},
 	"gpt4free": {
 		DisplayName:        "GPT4Free",
@@ -303,7 +304,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Local:              true,
 		Priority:           47.5,
 		Aliases:            []string{"g4f"},
-		httpAPI:            true,
 	},
 	"elevenlabs": {
 		DisplayName:    "ElevenLabs ASR",
@@ -312,16 +312,16 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		DefaultAPIBase: "https://api.elevenlabs.io",
 		NoDefaultModel: true,
 		Priority:       47,
-		httpAPI:        true,
+		transport:      TransportASR,
 	},
 	"venice": {
-		DisplayName:    "Venice AI",
-		IconSlug:       "venice",
-		Domain:         "venice.ai",
-		DefaultAPIBase: "https://api.venice.ai/api/v1",
-		SupportsFetch:  true,
-		Priority:       45,
-		httpAPI:        true,
+		DisplayName:      "Venice AI",
+		IconSlug:         "venice",
+		Domain:           "venice.ai",
+		DefaultAPIBase:   "https://api.venice.ai/api/v1",
+		SupportsFetch:    true,
+		Priority:         45,
+		stripModelPrefix: true,
 	},
 	"nearai": {
 		DisplayName:    "NEAR AI Cloud",
@@ -335,8 +335,8 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 			"Qwen/Qwen3-30B-A3B-Instruct-2507",
 			"Qwen/Qwen3.6-35B-A3B-FP8",
 		},
-		Aliases: []string{"near-ai", "near-ai-cloud"},
-		httpAPI: true,
+		Aliases:          []string{"near-ai", "near-ai-cloud"},
+		stripModelPrefix: true,
 	},
 	"shengsuanyun": {
 		DisplayName:    "ShengsuanYun",
@@ -344,31 +344,30 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		DefaultAPIBase: "https://router.shengsuanyun.com/api/v1",
 		SupportsFetch:  true,
 		Priority:       44,
-		httpAPI:        true,
 	},
 	"siliconflow": {
-		DisplayName:    "SiliconFlow",
-		Domain:         "siliconflow.cn",
-		DefaultAPIBase: "https://api.siliconflow.cn/v1",
-		SupportsFetch:  true,
-		Priority:       43.5,
-		httpAPI:        true,
+		DisplayName:      "SiliconFlow",
+		Domain:           "siliconflow.cn",
+		DefaultAPIBase:   "https://api.siliconflow.cn/v1",
+		SupportsFetch:    true,
+		Priority:         43.5,
+		stripModelPrefix: true,
 	},
 	"vivgrid": {
-		DisplayName:    "Vivgrid",
-		Domain:         "vivgrid.com",
-		DefaultAPIBase: "https://api.vivgrid.com/v1",
-		SupportsFetch:  true,
-		Priority:       43,
-		httpAPI:        true,
+		DisplayName:      "Vivgrid",
+		Domain:           "vivgrid.com",
+		DefaultAPIBase:   "https://api.vivgrid.com/v1",
+		SupportsFetch:    true,
+		Priority:         43,
+		stripModelPrefix: true,
 	},
 	"minimax": {
-		DisplayName:    "MiniMax",
-		Domain:         "minimaxi.com",
-		DefaultAPIBase: "https://api.minimaxi.com/v1",
-		SupportsFetch:  true,
-		Priority:       42,
-		httpAPI:        true,
+		DisplayName:      "MiniMax",
+		Domain:           "minimaxi.com",
+		DefaultAPIBase:   "https://api.minimaxi.com/v1",
+		SupportsFetch:    true,
+		Priority:         42,
+		stripModelPrefix: true,
 	},
 	"longcat": {
 		DisplayName:    "LongCat",
@@ -376,7 +375,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		DefaultAPIBase: "https://api.longcat.chat/openai",
 		SupportsFetch:  true,
 		Priority:       41,
-		httpAPI:        true,
 	},
 	"modelscope": {
 		DisplayName:    "ModelScope",
@@ -384,7 +382,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		DefaultAPIBase: "https://api-inference.modelscope.cn/v1",
 		SupportsFetch:  true,
 		Priority:       40,
-		httpAPI:        true,
 	},
 	"mimo": {
 		DisplayName:    "Xiaomi MiMo",
@@ -394,7 +391,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		SupportsFetch:  true,
 		Priority:       39,
 		CommonModels:   []string{"mimo-v2.5", "mimo-v2.5-pro"},
-		httpAPI:        true,
 	},
 	"avian": {
 		DisplayName:    "Avian",
@@ -402,7 +398,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		DefaultAPIBase: "https://api.avian.io/v1",
 		SupportsFetch:  true,
 		Priority:       38,
-		httpAPI:        true,
 	},
 	"zai": {
 		DisplayName:    "Z.ai",
@@ -412,7 +407,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Priority:       37,
 		CommonModels:   []string{"glm-5", "glm-4.7", "glm-4.5-air", "glm-4-flash-250414"},
 		Aliases:        []string{"z.ai", "z-ai"},
-		httpAPI:        true,
 	},
 	"alibaba-coding": {
 		DisplayName:    "Alibaba Coding Plan",
@@ -422,7 +416,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Priority:       36.5,
 		CommonModels:   []string{"qwen3.6-plus", "kimi-k2.5", "glm-5", "MiniMax-M2.5"},
 		Aliases:        []string{"coding-plan", "qwen-coding"},
-		httpAPI:        true,
 	},
 	"alibaba-coding-anthropic": {
 		DisplayName:    "Alibaba Coding Plan (Anthropic)",
@@ -432,7 +425,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Priority:       36.25,
 		CommonModels:   []string{"qwen3.6-plus", "kimi-k2.5", "glm-5", "MiniMax-M2.5"},
 		Aliases:        []string{"coding-plan-anthropic"},
-		httpAPI:        true,
+		transport:      TransportAnthropicMessages,
 	},
 	"opencode-go": {
 		DisplayName:    "OpenCode Go",
@@ -441,15 +434,15 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		SupportsFetch:  true,
 		Priority:       33,
 		CommonModels:   []string{"kimi-k3", "glm-5.3", "deepseek-v4-pro", "qwen3.8-max", "minimax-m3", "grok-4.7"},
-		httpAPI:        true,
+		transport:      TransportOpenCodeGo,
 	},
 	"novita": {
-		DisplayName:    "Novita AI",
-		Domain:         "novita.ai",
-		DefaultAPIBase: "https://api.novita.ai/openai",
-		SupportsFetch:  true,
-		Priority:       36,
-		httpAPI:        true,
+		DisplayName:      "Novita AI",
+		Domain:           "novita.ai",
+		DefaultAPIBase:   "https://api.novita.ai/openai",
+		SupportsFetch:    true,
+		Priority:         36,
+		stripModelPrefix: true,
 	},
 	// BytePlus ModelArk lists models through its signed control-plane API
 	// (ListFoundationModels), not an OpenAI-style GET {api_base}/models, so
@@ -459,15 +452,14 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Domain:         "byteplus.com",
 		DefaultAPIBase: "https://ark.ap-southeast.bytepluses.com/api/v3",
 		Priority:       35.5,
-		httpAPI:        true,
 	},
 	"litellm": {
-		DisplayName:    "LiteLLM",
-		Domain:         "litellm.ai",
-		DefaultAPIBase: "http://localhost:4000/v1",
-		SupportsFetch:  true,
-		Priority:       35,
-		httpAPI:        true,
+		DisplayName:      "LiteLLM",
+		Domain:           "litellm.ai",
+		DefaultAPIBase:   "http://localhost:4000/v1",
+		SupportsFetch:    true,
+		Priority:         35,
+		stripModelPrefix: true,
 	},
 	"qwen-us": {
 		DisplayName:    "Qwen US",
@@ -477,16 +469,15 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Priority:       34,
 		CommonModels:   []string{"qwen3.6-max-preview", "qwen3.6-plus", "qwen3.6-flash", "qwen3-coder-next"},
 		Aliases:        []string{"dashscope-us"},
-		httpAPI:        true,
 	},
 }
 
 func init() {
-	for k, v := range modelProviderOptionsByName {
+	for k, v := range providerProfilesByName {
 		v.ID = k
 		v.CreateAllowed = true
 		v.DefaultModelAllowed = !v.NoDefaultModel
-		modelProviderOptionsByName[k] = v
+		providerProfilesByName[k] = v
 	}
 }
 
@@ -494,12 +485,12 @@ var normalizedModelProviderAliasesByName = buildModelProviderAliasMap()
 
 func buildModelProviderAliasMap() map[string]string {
 	totalAliases := 0
-	for _, option := range modelProviderOptionsByName {
+	for _, option := range providerProfilesByName {
 		totalAliases += len(option.Aliases)
 	}
 
-	aliases := make(map[string]string, len(modelProviderOptionsByName)+totalAliases)
-	for provider, option := range modelProviderOptionsByName {
+	aliases := make(map[string]string, len(providerProfilesByName)+totalAliases)
+	for provider, option := range providerProfilesByName {
 		aliases[provider] = provider
 		for _, alias := range option.Aliases {
 			normalized := strings.ToLower(strings.TrimSpace(alias))
@@ -512,11 +503,11 @@ func buildModelProviderAliasMap() map[string]string {
 	return aliases
 }
 
-func modelProviderOptionForName(provider string) (ModelProviderOption, bool) {
+func providerProfileForName(provider string) (ProviderProfile, bool) {
 	normalized := NormalizeProvider(provider)
 	if normalized == "" {
-		return ModelProviderOption{}, false
+		return ProviderProfile{}, false
 	}
-	option, ok := modelProviderOptionsByName[normalized]
-	return option, ok
+	profile, ok := providerProfilesByName[normalized]
+	return profile, ok
 }
