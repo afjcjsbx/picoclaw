@@ -95,6 +95,7 @@ IMPORTANT: When user asks to be reminded or scheduled, you MUST call this tool.
 Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → at_seconds=600). 
 Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → every_seconds=7200). 
 Use 'cron_expr' for complex recurring schedules. 
+Use 'timezone' with 'cron_expr' to evaluate it in a specific IANA zone (e.g., 'Europe/Rome'); omit it to use the process time zone. 
 Use 'command' to execute shell commands directly.`
 }
 
@@ -135,6 +136,10 @@ func (t *CronTool) Parameters() map[string]any {
 			"cron_expr": map[string]any{
 				"type":        "string",
 				"description": "Cron expression for complex recurring schedules (e.g., '0 9 * * *' for daily at 9am). Use this for complex recurring schedules.",
+			},
+			"timezone": map[string]any{
+				"type":        "string",
+				"description": "Optional IANA time zone for cron_expr (e.g., 'Europe/Rome', 'America/New_York'). The expression is evaluated in this zone; omit it to use the process time zone. For update, pass an empty string to clear a previously set zone.",
 			},
 			"job_id": map[string]any{
 				"type":        "string",
@@ -224,6 +229,17 @@ func (t *CronTool) addJob(ctx context.Context, args map[string]any) *toolshared.
 		return toolshared.ErrorResult("one of at_seconds, every_seconds, or cron_expr is required")
 	}
 
+	timezone, _, timezoneErr := parseCronTimezone(args)
+	if timezoneErr != nil {
+		return timezoneErr
+	}
+	if timezone != "" {
+		if schedule.Kind != "cron" {
+			return toolshared.ErrorResult("timezone is only supported with cron_expr")
+		}
+		schedule.TZ = timezone
+	}
+
 	// GHSA-pv8c-p6jf-3fpp: command scheduling requires internal channel. When
 	// allow_command is disabled, explicit confirmation is required as an override.
 	// Non-command reminders remain open to all channels.
@@ -297,6 +313,9 @@ func (t *CronTool) listJobs(ctx context.Context) *toolshared.ToolResult {
 			scheduleInfo = fmt.Sprintf("every %ds", *j.Schedule.EveryMS/1000)
 		} else if j.Schedule.Kind == "cron" {
 			scheduleInfo = j.Schedule.Expr
+			if j.Schedule.TZ != "" {
+				scheduleInfo += " (" + j.Schedule.TZ + ")"
+			}
 		} else if j.Schedule.Kind == "at" {
 			scheduleInfo = "one-time"
 			if at := formatLocalTimeMS(j.Schedule.AtMS); at != "" {
@@ -373,13 +392,40 @@ func (t *CronTool) updateJob(ctx context.Context, args map[string]any) *toolshar
 		patches++
 	}
 
+	timezone, timezonePresent, timezoneErr := parseCronTimezone(args)
+	if timezoneErr != nil {
+		return timezoneErr
+	}
+
 	schedule, hasSchedule, errResult := schedulePatch(args)
 	if errResult != nil {
 		return errResult
 	}
 	if hasSchedule {
+		if timezone != "" && schedule.Kind != "cron" {
+			return toolshared.ErrorResult("timezone is only supported with cron_expr")
+		}
+		switch {
+		case schedule.Kind != "cron":
+			// A time zone is meaningless for an interval or one-time schedule.
+		case timezone != "":
+			schedule.TZ = timezone
+		case !timezonePresent:
+			// Preserve the zone of an existing cron job when only its
+			// expression changes; rescheduling to another kind clears it.
+			schedule.TZ = job.Schedule.TZ
+		}
 		job.Schedule = schedule
 		job.DeleteAfterRun = schedule.Kind == "at"
+		patches++
+	} else if timezonePresent {
+		// A time zone is meaningful only for cron expressions. Clearing it with
+		// an empty string is allowed; rescheduling to a non-cron kind while
+		// passing a zone is rejected above.
+		if job.Schedule.Kind != "cron" {
+			return toolshared.ErrorResult("timezone is only supported with cron_expr")
+		}
+		job.Schedule.TZ = timezone
 		patches++
 	}
 
@@ -461,6 +507,27 @@ func optionalString(args map[string]any, key string) (string, bool, *toolshared.
 		return "", false, toolshared.ErrorResult(fmt.Sprintf("%s must be a string", key))
 	}
 	return text, true, nil
+}
+
+// parseCronTimezone reads and validates the optional IANA time zone argument.
+// An absent or blank value yields "" (the process time zone); present reports
+// whether the caller supplied the argument at all, so update can distinguish
+// "preserve" from an explicit clear.
+func parseCronTimezone(args map[string]any) (timezone string, present bool, errResult *toolshared.ToolResult) {
+	value, present, errResult := optionalString(args, "timezone")
+	if errResult != nil {
+		return "", false, errResult
+	}
+	timezone = strings.TrimSpace(value)
+	if timezone == "" {
+		return "", present, nil
+	}
+	if _, err := time.LoadLocation(timezone); err != nil {
+		return "", false, toolshared.ErrorResult(
+			fmt.Sprintf("timezone %q is not a valid IANA location (for example 'Europe/Rome'): %v", timezone, err),
+		)
+	}
+	return timezone, true, nil
 }
 
 func schedulePatch(args map[string]any) (cron.CronSchedule, bool, *toolshared.ToolResult) {
@@ -628,12 +695,15 @@ func formatTimeMSInLocation(ms *int64, loc *time.Location) string {
 	return time.UnixMilli(*ms).In(loc).Format(cronLocalTimeLayout)
 }
 
-// localTimesForJob renders the last and next run of a job in the process time
-// zone. Missing or non-positive timestamps render as empty strings.
+// localTimesForJob renders the last and next run of a job in the time zone
+// used to evaluate its schedule: the job's own IANA zone for cron expressions,
+// otherwise the process zone. Missing or non-positive timestamps render as
+// empty strings.
 func localTimesForJob(job *cron.CronJob) cronJobLocalTimes {
+	loc := job.Schedule.Location()
 	return cronJobLocalTimes{
-		LastRun: formatLocalTimeMS(job.State.LastRunAtMS),
-		NextRun: formatLocalTimeMS(job.State.NextRunAtMS),
+		LastRun: formatTimeMSInLocation(job.State.LastRunAtMS, loc),
+		NextRun: formatTimeMSInLocation(job.State.NextRunAtMS, loc),
 	}
 }
 

@@ -28,6 +28,20 @@ type CronSchedule struct {
 	TZ      string `json:"tz,omitempty"`
 }
 
+// Location returns the time zone in which the schedule's cron expression is
+// evaluated. Only cron schedules can carry a per-job zone; every and at
+// schedules use the process time zone. An empty or invalid IANA name also falls
+// back to time.Local so rendering never fails, while the scheduler itself still
+// rejects invalid zones when a job is created or updated.
+func (schedule CronSchedule) Location() *time.Location {
+	if schedule.Kind == "cron" && schedule.TZ != "" {
+		if loc, err := time.LoadLocation(schedule.TZ); err == nil {
+			return loc
+		}
+	}
+	return time.Local
+}
+
 type CronPayload struct {
 	Message string `json:"message"`
 	Command string `json:"command,omitempty"`
