@@ -444,6 +444,29 @@ func TestHistoryErrors(t *testing.T) {
 	}
 }
 
+func TestSearchAllowsSingleRuneScriptKeywords(t *testing.T) {
+	f := newFixture(t)
+	f.add("agent:main:zh", "user", "今天想买猫粮")
+	f.add("agent:main:ja", "user", "あいうえお")
+	f.add("agent:main:ko", "user", "한국어")
+	f.add("agent:main:th", "user", "ภาษาไทย")
+	search, _ := f.tools("agent")
+	ctx := callCtx("cli", "other")
+
+	for query, want := range map[string]string{
+		"猫": "猫",
+		"あ": "あ",
+		"한": "한",
+		"ท": "ภาษาไทย",
+	} {
+		got := run(t, search, ctx, map[string]any{"query": query})
+		mustContain(t, got, want)
+	}
+
+	// A single Latin letter is still too noisy to be a keyword.
+	mustContain(t, runErr(t, search, ctx, map[string]any{"query": "a"}), "too short")
+}
+
 func TestSearchErrors(t *testing.T) {
 	f := newFixture(t)
 	search, _ := f.tools("agent")

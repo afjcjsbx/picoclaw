@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/memory"
@@ -282,6 +283,14 @@ const (
 	minTermRunes  = 2
 )
 
+// singleRuneKeyword reports whether a one-rune term is a meaningful keyword.
+// Scripts written without spaces between words use one character as a word;
+// requiring two of them would reject queries such as 猫 or あ.
+func singleRuneKeyword(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul,
+		unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
+}
+
 func parseTerms(query string) (*terms, error) {
 	if len(query) > maxQueryBytes {
 		return nil, fmt.Errorf("query is too long (max %d bytes)", maxQueryBytes)
@@ -292,7 +301,7 @@ func parseTerms(query string) (*terms, error) {
 	}
 	for _, word := range t.raw {
 		lower := []rune(strings.ToLower(word))
-		if len(lower) < minTermRunes {
+		if len(lower) < minTermRunes && !(len(lower) == 1 && singleRuneKeyword(lower[0])) {
 			return nil, fmt.Errorf("keyword %q is too short (min %d characters)", word, minTermRunes)
 		}
 		t.lower = append(t.lower, lower)

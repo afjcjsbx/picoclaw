@@ -17,7 +17,7 @@ Sessions are read straight from the agent's `sessions/` directory. Nothing is in
 
 | Parameter | Description |
 |-----------|-------------|
-| `query` | Keywords separated by spaces (at most 6, 2 characters or more each, 256 bytes in total). Every keyword must appear in the same message, case-insensitively. User and assistant text and session summaries are searched. **Omit it** to list recent sessions instead. |
+| `query` | Keywords separated by spaces (at most 6, 2 characters or more each, 256 bytes in total). A single Han, kana, Hangul, Thai, Lao, Khmer or Myanmar character is accepted. Every keyword must appear in the same message, case-insensitively. User and assistant text and session summaries are searched. **Omit it** to list recent sessions instead. |
 | `days` | Only sessions and messages from the last N days. |
 | `limit` | Maximum results (default 8, maximum 20). At most 3 hits per session. |
 
