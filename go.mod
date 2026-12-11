@@ -1,6 +1,6 @@
 module github.com/sipeed/picoclaw
 
-go 1.27.4
+go 1.27.5
 
 require (
 	fyne.io/systray v1.12.2
@@ -42,8 +42,8 @@ require (
 	github.com/tencent-connect/botgo v0.2.1
 	go.mau.fi/util v0.11.1
 	go.mau.fi/whatsmeow v0.0.0-20261209130540-c9d56b97bb4c
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
