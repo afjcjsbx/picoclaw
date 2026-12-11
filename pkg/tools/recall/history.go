@@ -177,6 +177,7 @@ type pager struct {
 	head        int // ring start, tail mode
 	total       int // entries offered, tail mode
 	next        int // ordinal of the first entry past a forward page, -1 if none
+	full        bool
 }
 
 func newPager(limit, from int) *pager { return &pager{limit: limit, from: from, next: -1} }
@@ -187,11 +188,21 @@ func (p *pager) add(e entry) bool {
 		if e.ord < p.from {
 			return false
 		}
-		if len(p.items) == p.limit {
+		if p.full {
+			// A single assistant message can issue several activity rows that
+			// share its ordinal. Keep the whole group in the page so the next
+			// hint advances past it instead of repeating the same rows forever.
+			if e.ord == p.items[len(p.items)-1].ord {
+				p.items = append(p.items, e)
+				return false
+			}
 			p.next = e.ord
 			return true
 		}
 		p.items = append(p.items, e)
+		if len(p.items) >= p.limit {
+			p.full = true
+		}
 		return false
 	}
 	p.total++
@@ -341,6 +352,13 @@ func (t *HistoryTool) render(ctx context.Context, se session, a histArgs, r read
 	next := r.p.next
 	if a.from >= 0 && dropped > 0 {
 		next = r.p.list()[len(kept)].ord
+		// The first dropped row can belong to the same assistant message as the
+		// last kept row. Repeating that page would show the same rows again and
+		// could hand back the same from value forever, so skip the rest of the
+		// group instead.
+		if len(kept) > 0 && next == kept[len(kept)-1].ord {
+			next++
+		}
 	}
 	switch {
 	case next >= 0:

@@ -533,7 +533,66 @@ func TestViewExec(t *testing.T) {
 	mustNotContain(t, newest, "make build")
 
 	forward := run(t, history, ctx, args(map[string]any{"limit": 1, "from": 0}))
-	mustContain(t, forward, "make build", "next: repeat with from=1")
+	mustContain(t, forward, "make build", "make test", "./slow.sh", "nohup srv &")
+	mustNotContain(t, forward, "next:")
+}
+
+// A message can issue several exec rows that all share its ordinal. A page
+// boundary inside the group must not make the next hint repeat the group.
+func TestActivityPagingKeepsMessageGroupTogether(t *testing.T) {
+	f := newFixture(t)
+	key := "agent:main:a"
+	f.add(key, "user", "go")
+	f.full(key, providers.Message{Role: "assistant", ToolCalls: []providers.ToolCall{
+		execCall("1", "first-a"),
+		execCall("2", "second-a"),
+		execCall("3", "third-a"),
+	}})
+	f.full(key, providers.Message{Role: "tool", ToolCallID: "1", Content: `[exec] {"exitCode":0}` + "\nok"})
+	f.full(key, providers.Message{Role: "assistant", ToolCalls: []providers.ToolCall{
+		execCall("4", "first-b"),
+		execCall("5", "second-b"),
+	}})
+	_, history := f.tools("agent")
+	ctx := callCtx("cli", "other")
+	ref := f.ref(key)
+
+	first := run(t, history, ctx, map[string]any{
+		"session": ref, "view": "exec", "from": 0, "limit": 1,
+	})
+	mustContain(t, first, "first-a", "second-a", "third-a", "next: repeat with from=3")
+	mustNotContain(t, first, "first-b")
+
+	second := run(t, history, ctx, map[string]any{
+		"session": ref, "view": "exec", "from": 3, "limit": 1,
+	})
+	mustContain(t, second, "first-b", "second-b")
+	mustNotContain(t, second, "first-a", "next:")
+}
+
+// The same paging rule protects view=files: several file calls of one assistant
+// message share its ordinal too.
+func TestFilePathPagingKeepsMessageGroupTogether(t *testing.T) {
+	f := newFixture(t)
+	key := "agent:main:a"
+	call := func(id, name, args string) providers.ToolCall {
+		return providers.ToolCall{
+			ID:       id,
+			Type:     "function",
+			Function: &providers.FunctionCall{Name: name, Arguments: args},
+		}
+	}
+	f.full(key, providers.Message{Role: "assistant", ToolCalls: []providers.ToolCall{
+		call("1", "read_file", `{"path":"a.go"}`),
+		call("2", "write_file", `{"path":"b.go","content":"x"}`),
+		call("3", "edit_file", `{"path":"c.go","old_text":"x","new_text":"y"}`),
+	}})
+	_, history := f.tools("agent")
+	got := run(t, history, callCtx("cli", "other"), map[string]any{
+		"session": f.ref(key), "view": "files", "from": 0, "limit": 1,
+	})
+	mustContain(t, got, "a.go", "b.go", "c.go")
+	mustNotContain(t, got, "next:")
 }
 
 func TestViewFiles(t *testing.T) {
