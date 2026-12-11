@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [External memory layers](docs/guides/memory-layers.md) documentation: verified Honcho, Hindsight and Supermemory MCP tool names, OAuth and bearer-token setup, ready-to-paste recall/capture hooks, and the operational limits of external memory (asynchronous retain, duplicate writes, bounded context).
 - `picoclaw backup` and `picoclaw restore` commands: a manifest-verified `.tar.gz` snapshot of `PICOCLAW_HOME`, the workspace, sessions, memory, skills, cron jobs, auth files, config/`.security.yml` outside the home, and the credential SSH key. Caches, logs, temporary files and sandbox runtime directories are skipped. Archives can be encrypted with `--encrypt` (AES-256-GCM with a scrypt-derived key), report and enforce the config schema version, and restore over an existing installation only with `--force`, which creates a pre-restore safety archive.
 - `picoclaw backup` reports scan and write progress on stderr: one updating line on a terminal, periodic log lines otherwise. The final summary stays on stdout.
 - Anti-abuse quotas: channels accept an opt-in `inbound_rate_limit` block (`enabled`, `messages_per_minute`, `burst`) that drops messages from a sender over the per-channel limit before they reach the agent, and `agents.defaults.daily_session_token_budget` / `daily_sender_token_budget` cap provider-reported tokens per local calendar day for a conversation and for a sender across a channel. Budgets are checked before every turn and LLM call, send a notice on every blocked message, persist their counters in `state/token_budget.json`, and reset at local midnight.
@@ -43,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plugin `turn_completed` hooks now run before plugin MCP servers close. A one-shot `picoclaw agent -m "..."` turn previously lost its final capture hook with `MCP tool returned an error`, so memory writes from Mem0, Honcho, Hindsight and Supermemory plugins could be missing after every CLI call.
 - The Web UI now opens assistant image attachments in an in-app viewer instead of navigating to the temporary `/pico/media/...` URL. The media file expires with `tools.media_cleanup` (30 minutes by default) and the in-memory mapping is recreated on a gateway reload or restart, so the cached thumbnail stayed visible while opening its URL in a new tab returned 404.
 - Telegram now applies the group trigger filter before downloading attachments, so media posted in a group without addressing the bot is never fetched. This avoids wasted bandwidth and disk, and prevents the bot from pulling attachments it was never meant to process.
 - `pico_client` no longer forwards the remote agent's tool cards (`tool_calls`, `tool_result`, `tool_feedback`) into the local agent loop as if they were user messages. This also prevents the live exec output updates from being replayed as inbound turns.

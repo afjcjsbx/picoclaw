@@ -11,10 +11,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/adhocore/gronx"
 
 	"github.com/sipeed/picoclaw/pkg/fileutil"
+	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 type CronSchedule struct {
@@ -74,6 +77,12 @@ const (
 	// defaultMaxConcurrent caps concurrent job execution by default so a
 	// burst of due jobs cannot spawn an unbounded number of agent turns.
 	defaultMaxConcurrent = 5
+	// maxCronErrorBytes caps the handler error kept in job state. Provider
+	// errors can embed whole response bodies, and the store is rewritten on
+	// every run, so one failure must not grow jobs.json without bound.
+	maxCronErrorBytes = 1024
+	// cronErrorTruncatedSuffix marks an error shortened to maxCronErrorBytes.
+	cronErrorTruncatedSuffix = "… [truncated]"
 )
 
 var (
@@ -519,8 +528,8 @@ func (cs *CronService) executeJobByID(jobID string) {
 	switch {
 	case err != nil:
 		job.State.LastStatus = "error"
-		job.State.LastError = err.Error()
-		log.Printf("[cron] ✗ job '%s' failed after %dms: %v", job.Name, execDuration, err)
+		job.State.LastError = sanitizeCronError(err)
+		log.Printf("[cron] ✗ job '%s' failed after %dms: %s", job.Name, execDuration, job.State.LastError)
 	case skipped:
 		job.State.LastStatus = "skipped"
 		job.State.LastError = "no job handler configured"
@@ -734,6 +743,7 @@ func (cs *CronService) loadStore() error {
 	store, err := readStoreFile(cs.storePath)
 	switch {
 	case err == nil:
+		sanitizeStoreErrors(store)
 		cs.store = store
 	case os.IsNotExist(err):
 		cs.store = newEmptyStore()
@@ -832,6 +842,7 @@ func (cs *CronService) replaceStoreUnsafe(next *CronStore) {
 		prev[job.ID] = job
 	}
 
+	sanitizeStoreErrors(next)
 	cs.store = next
 	cs.recomputeNextRuns()
 
@@ -1029,6 +1040,82 @@ func appendCronRun(job *CronJob, record CronRunRecord) {
 		history = append(history, previous)
 	}
 	job.State.RunHistory = history
+}
+
+// sanitizeCronError bounds and masks a handler error before it is persisted in
+// job state and logged. Errors are machine text and can echo request URLs,
+// headers, or provider response bodies containing credentials, so they go
+// through the shared redaction layer before jobs.json, the cron tool and the
+// Web UI read them back.
+func sanitizeCronError(err error) string {
+	if err == nil {
+		return ""
+	}
+	return sanitizeCronErrorText(err.Error())
+}
+
+// sanitizeCronErrorText is sanitizeCronError for text already extracted from
+// an error, such as the values loaded from an older store.
+func sanitizeCronErrorText(text string) string {
+	if text == "" {
+		return ""
+	}
+	truncated := len(text) > maxCronErrorBytes
+	if truncated {
+		text = truncateCronError(text)
+	}
+	text = redact.Text(text)
+	if truncated {
+		// Redaction can lengthen the text when it masks a short value.
+		text = textutil.TruncateBytes(text, maxCronErrorBytes-len(cronErrorTruncatedSuffix))
+		return text + cronErrorTruncatedSuffix
+	}
+	return text
+}
+
+// truncateCronError cuts text to the store budget without leaving a fragment
+// of the token that straddles the cut. Provider errors are often one long URL
+// or JSON value, and redacting only complete tokens would miss the fragment.
+func truncateCronError(text string) string {
+	cut := maxCronErrorBytes - len(cronErrorTruncatedSuffix)
+	for cut > 0 && isCronErrorTokenByte(text[cut-1]) {
+		cut--
+	}
+	// Token bytes are ASCII, so the scan can stop inside a multi-byte rune.
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
+}
+
+// isCronErrorTokenByte reports whether b can occur inside a credential or URL
+// value, so truncation backs off to a delimiter instead of cutting it.
+func isCronErrorTokenByte(b byte) bool {
+	switch {
+	case b >= '0' && b <= '9':
+		return true
+	case b >= 'a' && b <= 'z':
+		return true
+	case b >= 'A' && b <= 'Z':
+		return true
+	}
+	switch b {
+	case '-', '_', '.', '~', '+', '/', '=', '%':
+		return true
+	}
+	return false
+}
+
+// sanitizeStoreErrors cleans error text read from a store written before errors
+// were sanitized. It is idempotent, so hot reloads can run it on every read.
+func sanitizeStoreErrors(store *CronStore) {
+	for i := range store.Jobs {
+		state := &store.Jobs[i].State
+		state.LastError = sanitizeCronErrorText(state.LastError)
+		for j := range state.RunHistory {
+			state.RunHistory[j].Error = sanitizeCronErrorText(state.RunHistory[j].Error)
+		}
+	}
 }
 
 func sameSchedule(a, b CronSchedule) bool {

@@ -167,6 +167,10 @@ func registerSharedTools(
 			logger.WarnCF("voice-tts", "send_tts enabled but no TTS provider configured", nil)
 		}
 	}
+	if ttsProvider == nil && cfg.Voice.EffectiveMode() != "off" {
+		logger.WarnCF("voice-tts", "voice.mode is set but no TTS provider is configured; voice replies stay disabled",
+			map[string]any{"mode": cfg.Voice.EffectiveMode()})
+	}
 	al.mu.Lock()
 	al.ttsProvider = ttsProvider
 	al.mu.Unlock()

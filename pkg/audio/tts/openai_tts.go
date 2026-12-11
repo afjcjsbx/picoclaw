@@ -7,14 +7,39 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers/common"
 )
+
+const (
+	// Retries are bounded so a voice reply cannot hang a turn for minutes.
+	// The attempts include the one-shot response_format fallback.
+	ttsMaxAttempts     = 3
+	ttsRetryBaseDelay  = time.Second
+	ttsRetryMaxDelay   = 30 * time.Second
+	ttsRetryJitterFrac = 0.2
+)
+
+// ttsRetrySleep waits before a retry and reports whether the wait completed
+// before ctx was canceled. It is a variable so tests can replace the wait.
+var ttsRetrySleep = func(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
 
 type OpenAITTSProvider struct {
 	apiKey         string
@@ -43,10 +68,25 @@ func (s *openAITTSAudioStream) AudioFileMeta() (string, string) {
 type openAITTSAPIError struct {
 	statusCode int
 	body       string
+	retryAfter time.Duration
 }
 
 func (e *openAITTSAPIError) Error() string {
 	return fmt.Sprintf("API error (status %d): %s", e.statusCode, e.body)
+}
+
+// openAITTSTransportError wraps failures from the HTTP transport, such as
+// connection resets, DNS failures and client timeouts.
+type openAITTSTransportError struct {
+	err error
+}
+
+func (e *openAITTSTransportError) Error() string {
+	return "failed to send request: " + e.err.Error()
+}
+
+func (e *openAITTSTransportError) Unwrap() error {
+	return e.err
 }
 
 func NewOpenAITTSProvider(apiKey string, apiBase string, proxyURL string, model string) *OpenAITTSProvider {
@@ -139,27 +179,122 @@ func (t *OpenAITTSProvider) Synthesize(ctx context.Context, text string) (io.Rea
 	logger.DebugCF("voice-tts", "Starting TTS synthesis", map[string]any{"text_len": len(text)})
 
 	responseFormat := t.responseFormat
-	stream, err := t.doSpeechRequest(ctx, text, responseFormat)
-	if err != nil {
+	formatFallbackUsed := false
+
+	var lastErr error
+	for attempt := 1; attempt <= ttsMaxAttempts; attempt++ {
+		stream, err := t.doSpeechRequest(ctx, text, responseFormat)
+		if err == nil {
+			fileExt, contentType := audioFileMetaForResponseFormat(responseFormat)
+			return &openAITTSAudioStream{
+				ReadCloser:  stream,
+				fileExt:     fileExt,
+				contentType: contentType,
+			}, nil
+		}
+		lastErr = err
+
 		var apiErr *openAITTSAPIError
-		if errors.As(err, &apiErr) && shouldRetryWithoutResponseFormat(apiErr.body) {
+		isAPIError := errors.As(err, &apiErr)
+		if isAPIError && !formatFallbackUsed && shouldRetryWithoutResponseFormat(apiErr.body) {
 			logger.InfoCF("voice-tts", "Retrying TTS without response_format after provider rejection", map[string]any{
 				"model": t.model,
 			})
+			formatFallbackUsed = true
 			responseFormat = ""
-			stream, err = t.doSpeechRequest(ctx, text, responseFormat)
+			continue
 		}
-		if err != nil {
-			return nil, err
+
+		retryable := isAPIError && isRetryableTTSStatus(apiErr.statusCode)
+		if !retryable && isRetryableTTSTransportError(ctx, err) {
+			retryable = true
+		}
+		if !retryable || attempt == ttsMaxAttempts {
+			break
+		}
+
+		var retryAfter time.Duration
+		if isAPIError {
+			retryAfter = apiErr.retryAfter
+		}
+		delay := ttsRetryDelay(attempt, retryAfter)
+		logger.WarnCF("voice-tts", "Retrying TTS after transient error", map[string]any{
+			"model":        t.model,
+			"attempt":      attempt,
+			"max_attempts": ttsMaxAttempts,
+			"delay_ms":     delay.Milliseconds(),
+			"error":        err.Error(),
+		})
+		if !ttsRetrySleep(ctx, delay) {
+			break
 		}
 	}
 
-	fileExt, contentType := audioFileMetaForResponseFormat(responseFormat)
-	return &openAITTSAudioStream{
-		ReadCloser:  stream,
-		fileExt:     fileExt,
-		contentType: contentType,
-	}, nil
+	return nil, lastErr
+}
+
+func isRetryableTTSStatus(statusCode int) bool {
+	return statusCode == http.StatusTooManyRequests || statusCode >= http.StatusInternalServerError
+}
+
+// isRetryableTTSTransportError reports whether err came from the HTTP
+// transport (connection reset, DNS failure, client timeout) and the caller's
+// context is still alive. A canceled or expired context is not retried.
+func isRetryableTTSTransportError(ctx context.Context, err error) bool {
+	var transportErr *openAITTSTransportError
+	return errors.As(err, &transportErr) && ctx.Err() == nil
+}
+
+func ttsRetryDelay(failedAttempt int, retryAfter time.Duration) time.Duration {
+	if retryAfter > 0 {
+		return clampTTSRetryDelay(retryAfter)
+	}
+
+	delay := ttsRetryBaseDelay
+	for i := 1; i < failedAttempt && delay < ttsRetryMaxDelay; i++ {
+		delay *= 2
+	}
+	delay = clampTTSRetryDelay(delay)
+
+	jitter := time.Duration((rand.Float64()*2 - 1) * ttsRetryJitterFrac * float64(delay))
+	return clampTTSRetryDelay(delay + jitter)
+}
+
+func clampTTSRetryDelay(delay time.Duration) time.Duration {
+	if delay <= 0 {
+		return 0
+	}
+	if delay > ttsRetryMaxDelay {
+		return ttsRetryMaxDelay
+	}
+	return delay
+}
+
+func parseRetryAfter(raw string, now time.Time) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+
+	if seconds, err := strconv.Atoi(raw); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		if seconds > int(ttsRetryMaxDelay/time.Second) {
+			return ttsRetryMaxDelay
+		}
+		return time.Duration(seconds) * time.Second
+	} else if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(raw, "-") {
+		return ttsRetryMaxDelay
+	}
+
+	if when, err := http.ParseTime(raw); err == nil {
+		if delay := when.Sub(now); delay > 0 {
+			return clampTTSRetryDelay(delay)
+		}
+	}
+
+	return 0
 }
 
 func (t *OpenAITTSProvider) doSpeechRequest(
@@ -192,7 +327,7 @@ func (t *OpenAITTSProvider) doSpeechRequest(
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, &openAITTSTransportError{err: err}
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -204,6 +339,7 @@ func (t *OpenAITTSProvider) doSpeechRequest(
 		return nil, &openAITTSAPIError{
 			statusCode: resp.StatusCode,
 			body:       string(body),
+			retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
 		}
 	}
 
