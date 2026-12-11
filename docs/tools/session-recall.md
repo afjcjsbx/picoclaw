@@ -25,7 +25,7 @@ The result names each session by a short `ref`, with its last update (UTC), chan
 
 ```
 session_search "zebra": scanned 3/9 sessions (times UTC)
-[a1b2c3d4] 2026-07-02 14:05 telegram "deploy staging fails…" ~38 msgs
+[a1b2c3d4] 2026-07-02 14:05 "telegram" "deploy staging fails…" ~38 msgs
   #12 user 2026-07-02 14:05: …the codeword is zebra-42…
 read: session_history session=<ref> from=<#-3>
 ```

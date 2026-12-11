@@ -179,9 +179,9 @@ func (w *row) format(exec bool) string {
 	if exec {
 		width = 14
 	}
-	s := fmt.Sprintf("#%d %s %-*s %s", w.ord, stamp(w.at), width, w.label, w.text)
+	s := fmt.Sprintf("#%d %s %-*s %s", w.ord, stamp(w.at), width, w.label, indentContinuation(w.text))
 	if w.out != "" {
-		s += "\n    " + strings.ReplaceAll(w.out, "\n", "\n    ")
+		s += "\n    " + indentContinuation(w.out)
 	}
 	return s
 }

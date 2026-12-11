@@ -317,7 +317,8 @@ func formatMessage(ord int, m message, a histArgs) (string, bool) {
 		return "", false
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "#%d %s %s: %s", ord, m.Role, stamp(m.CreatedAt), clip(m.Content, a.maxChars))
+	content := indentContinuation(clip(m.Content, a.maxChars))
+	fmt.Fprintf(&b, "#%d %s %s: %s", ord, m.Role, stamp(m.CreatedAt), content)
 	if len(m.Media) > 0 {
 		fmt.Fprintf(&b, " [%d media]", len(m.Media))
 	}

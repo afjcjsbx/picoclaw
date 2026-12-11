@@ -267,7 +267,7 @@ func (s *store) sessionLine(se session) string {
 	if channel == "" {
 		channel = "-"
 	}
-	return fmt.Sprintf("[%s] %s %s %q ~%d msgs",
+	return fmt.Sprintf("[%s] %s %q %q ~%d msgs",
 		se.ref, se.updated.UTC().Format(timeLayout), channel, s.title(se), se.count)
 }
 
@@ -353,13 +353,24 @@ func (t *terms) snippet(content string) string {
 	return flatten(b.String())
 }
 
+// flatten returns s with line breaks replaced by spaces, for one-line fields.
 func flatten(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' || r == '\t' {
+		if r == '\n' || r == '\r' || r == '\t' || r == '\u2028' || r == '\u2029' {
 			return ' '
 		}
 		return r
 	}, s)
+}
+
+// indentContinuation keeps every continuation line inside the entry it belongs
+// to, so quoted content cannot forge a "#N role ..." row at the start of a line.
+func indentContinuation(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.ReplaceAll(s, "\u2028", "\n")
+	s = strings.ReplaceAll(s, "\u2029", "\n")
+	return strings.ReplaceAll(s, "\n", "\n    ")
 }
 
 // clip redacts s and keeps its head and tail within maxChars runes. Redaction
