@@ -30,6 +30,13 @@ type InboundContext struct {
 	MessageID string `json:"message_id,omitempty"`
 
 	Mentioned bool `json:"mentioned,omitempty"`
+	// Observe marks a group message that must not trigger a reply. The agent
+	// keeps it as background context for the next addressed turn.
+	Observe bool `json:"observe,omitempty"`
+	// AllowSilentReply marks conversations where a bare silence marker in the
+	// final response suppresses delivery. It is set for group chats on
+	// channels that support it (Telegram, Discord).
+	AllowSilentReply bool `json:"allow_silent_reply,omitempty"`
 
 	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
 	ReplyToSenderID  string `json:"reply_to_sender_id,omitempty"`

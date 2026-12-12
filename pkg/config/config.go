@@ -978,6 +978,10 @@ func (d *AgentDefaults) GetModelName() string {
 type GroupTriggerConfig struct {
 	MentionOnly bool     `json:"mention_only,omitempty"`
 	Prefixes    []string `json:"prefixes,omitempty"`
+	// ObserveUnmentionedGroupMessages feeds group messages that do not
+	// trigger a response to the agent as conversation context. The agent
+	// still answers only when the group trigger matches.
+	ObserveUnmentionedGroupMessages bool `json:"observe_unmentioned_group_messages,omitempty"`
 }
 
 // TypingConfig controls typing indicator behavior (Phase 10).

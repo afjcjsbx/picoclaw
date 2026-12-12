@@ -53,6 +53,12 @@ func WithReasoningChannelID(id string) BaseChannelOption {
 	return func(c *BaseChannel) { c.reasoningChannelID = id }
 }
 
+// WithSilentReply lets group conversations on this channel suppress delivery
+// when the agent answers with a bare silence marker (e.g. "[SILENT]").
+func WithSilentReply() BaseChannelOption {
+	return func(c *BaseChannel) { c.silentReplies = true }
+}
+
 // MessageLengthProvider is an opt-in interface that channels implement
 // to advertise their maximum message length. The Manager uses this via
 // type assertion to decide whether to split outbound messages.
@@ -72,6 +78,7 @@ type BaseChannel struct {
 	placeholderRecorder PlaceholderRecorder
 	owner               Channel // the concrete channel that embeds this BaseChannel
 	reasoningChannelID  string
+	silentReplies       bool
 
 	inboundRateLimiter       *inboundRateLimiter
 	inboundRateLimitObserver InboundRateLimitObserver
@@ -102,6 +109,18 @@ func NewBaseChannel(
 	}
 	for _, opt := range opts {
 		opt(bc)
+	}
+
+	if bc.groupTrigger.ObserveUnmentionedGroupMessages &&
+		!bc.groupTrigger.MentionOnly && len(bc.groupTrigger.Prefixes) == 0 {
+		logger.WarnCF(
+			"channels",
+			"observe_unmentioned_group_messages has no effect without mention_only or prefixes",
+			map[string]any{
+				"channel": bc.name,
+				"hint":    "Set group_trigger.mention_only or group_trigger.prefixes to keep unaddressed messages out of the reply path.",
+			},
+		)
 	}
 
 	// Security Audit: Check for open-by-default (unsecured) channels.
@@ -162,6 +181,24 @@ func (c *BaseChannel) ShouldRespondInGroup(isMentioned bool, content string) (bo
 
 	// No group_trigger configured → permissive (respond to all)
 	return true, strings.TrimSpace(content)
+}
+
+// ObserveUnmentionedGroupMessages reports whether group messages that do not
+// trigger a reply should still be forwarded to the agent as context.
+func (c *BaseChannel) ObserveUnmentionedGroupMessages() bool {
+	return c.groupTrigger.ObserveUnmentionedGroupMessages
+}
+
+// isGroupConversation reports whether chatType is a shared conversation where
+// the agent may choose to stay silent. Discord guild channels report "channel";
+// Telegram groups report "group".
+func isGroupConversation(chatType string) bool {
+	switch strings.ToLower(strings.TrimSpace(chatType)) {
+	case "group", "channel", "guild", "server":
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *BaseChannel) Name() string {
@@ -276,7 +313,7 @@ func (c *BaseChannel) HandleInboundContext(
 		resolvedSenderID = senderID
 	}
 
-	if c.inboundRateLimiter != nil && !inboundRateLimitExempt(content) {
+	if c.inboundRateLimiter != nil && !inboundCtx.Observe && !inboundRateLimitExempt(content) {
 		senderKey := sender.CanonicalID
 		if senderKey == "" {
 			senderKey = sender.PlatformID
@@ -304,6 +341,9 @@ func (c *BaseChannel) HandleInboundContext(
 	if inboundCtx.SenderID == "" {
 		inboundCtx.SenderID = resolvedSenderID
 	}
+	if c.silentReplies && isGroupConversation(inboundCtx.ChatType) {
+		inboundCtx.AllowSilentReply = true
+	}
 
 	scope := BuildMediaScope(c.name, deliveryChatID, inboundCtx.MessageID)
 
@@ -322,7 +362,10 @@ func (c *BaseChannel) HandleInboundContext(
 	// If streaming actually activates, preSend will skip the placeholder edit (streamActive map)
 	// and the typing stop will still be called. This avoids the problem of compile-time interface
 	// checks incorrectly skipping indicators when streaming may not work at runtime.
-	if c.owner != nil && c.placeholderRecorder != nil {
+	//
+	// Observed group messages are background context: they must not produce any
+	// visible activity in the chat.
+	if !inboundCtx.Observe && c.owner != nil && c.placeholderRecorder != nil {
 		// Typing
 		if tc, ok := c.owner.(TypingCapable); ok {
 			if stop, err := tc.StartTyping(ctx, deliveryChatID); err == nil {

@@ -195,6 +195,7 @@ func NewTelegramChannel(
 		channels.WithMaxMessageLength(4000),
 		channels.WithGroupTrigger(bc.GroupTrigger),
 		channels.WithReasoningChannelID(bc.ReasoningChannelID),
+		channels.WithSilentReply(),
 	)
 
 	ch := &TelegramChannel{
@@ -1650,6 +1651,7 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 				"message_id": message.MessageID,
 				"mentioned":  isMentioned,
 			})
+			c.observeUnmentionedGroupMessage(message, messages, sender)
 			return nil
 		}
 	}
@@ -1711,6 +1713,7 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 		}
 		respond, cleaned := c.ShouldRespondInGroup(isMentioned, content)
 		if !respond {
+			c.observeUnmentionedGroupMessage(message, messages, sender)
 			return nil
 		}
 		content = cleaned
@@ -1899,6 +1902,123 @@ func telegramMessageTextParts(msg *telego.Message) []string {
 		))
 	}
 	return parts
+}
+
+// observeUnmentionedGroupMessage forwards a group message that did not
+// trigger a reply to the agent as background context. Attachments are never
+// downloaded for observed messages: only text, captions and lightweight media
+// markers are relevant to the conversation.
+func (c *TelegramChannel) observeUnmentionedGroupMessage(
+	message *telego.Message,
+	messages []*telego.Message,
+	sender bus.SenderInfo,
+) {
+	if c == nil || message == nil || message.From == nil || message.Chat.Type == "private" {
+		return
+	}
+	if !c.ObserveUnmentionedGroupMessages() || message.From.IsBot {
+		return
+	}
+
+	content := telegramObservationContent(messages)
+	if content == "" || strings.HasPrefix(content, "/") {
+		return
+	}
+
+	chatIDStr := fmt.Sprintf("%d", message.Chat.ID)
+	compositeChatID := chatIDStr
+	threadID := message.MessageThreadID
+	if message.Chat.IsForum && threadID != 0 {
+		compositeChatID = fmt.Sprintf("%d/%d", message.Chat.ID, threadID)
+	}
+
+	metadata := map[string]string{
+		"user_id":    fmt.Sprintf("%d", message.From.ID),
+		"username":   message.From.Username,
+		"first_name": message.From.FirstName,
+		"is_group":   "true",
+		"observed":   "true",
+	}
+	inboundCtx := bus.InboundContext{
+		Channel:   c.Name(),
+		ChatID:    compositeChatID,
+		ChatType:  "group",
+		SenderID:  fmt.Sprintf("%d", message.From.ID),
+		MessageID: fmt.Sprintf("%d", message.MessageID),
+		Observe:   true,
+		Raw:       metadata,
+	}
+	if message.Chat.IsForum && threadID != 0 {
+		inboundCtx.TopicID = fmt.Sprintf("%d", threadID)
+	}
+	if message.ReplyToMessage != nil {
+		inboundCtx.ReplyToMessageID = fmt.Sprintf("%d", message.ReplyToMessage.MessageID)
+	}
+
+	if err := c.HandleInboundContext(
+		c.ctx,
+		compositeChatID,
+		content,
+		nil,
+		inboundCtx,
+		sender,
+	); err != nil {
+		logger.DebugCF("telegram", "Failed to record observed group message", map[string]any{
+			"chat_id":    compositeChatID,
+			"message_id": message.MessageID,
+			"error":      err.Error(),
+		})
+	}
+}
+
+// telegramObservationContent extracts the context worth keeping from an
+// unaddressed message or album. It falls back to a short media marker when the
+// message has no text.
+func telegramObservationContent(messages []*telego.Message) string {
+	content := strings.TrimSpace(telegramMessagesTextContent(messages))
+	if content != "" {
+		return content
+	}
+	for _, msg := range messages {
+		if marker := telegramObservationMediaMarker(msg); marker != "" {
+			return marker
+		}
+	}
+	return ""
+}
+
+func telegramObservationMediaMarker(msg *telego.Message) string {
+	if msg == nil {
+		return ""
+	}
+	switch {
+	case len(msg.Photo) > 0:
+		return "[photo]"
+	case msg.Voice != nil:
+		return "[voice message]"
+	case msg.Audio != nil:
+		return "[audio]"
+	case msg.Video != nil:
+		return "[video]"
+	case msg.VideoNote != nil:
+		return "[video note]"
+	case msg.Animation != nil:
+		return "[animation]"
+	case msg.Sticker != nil:
+		return "[sticker]"
+	case msg.Document != nil:
+		if name := strings.TrimSpace(msg.Document.FileName); name != "" {
+			return fmt.Sprintf("[document: %s]", name)
+		}
+		return "[document]"
+	case msg.Contact != nil:
+		return fmt.Sprintf("[contact: %s %s]", msg.Contact.FirstName, msg.Contact.PhoneNumber)
+	case msg.Venue != nil:
+		return fmt.Sprintf("[venue: %s]", msg.Venue.Title)
+	case msg.Poll != nil:
+		return fmt.Sprintf("[poll: %s]", msg.Poll.Question)
+	}
+	return ""
 }
 
 func (c *TelegramChannel) collectTelegramMessageParts(

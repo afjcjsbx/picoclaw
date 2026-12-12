@@ -70,6 +70,9 @@ type AgentLoop struct {
 	pendingSkills  sync.Map
 	voiceModes     sync.Map
 	pendingStops   sync.Map
+	// observedGroups buffers unaddressed group chatter so the next turn that
+	// addresses the bot can use it as context.
+	observedGroups *observedGroupBuffer
 
 	sessionModelsMu sync.Mutex
 	sessionModels   map[sessionModelKey]*sessionModelOverride
@@ -235,6 +238,15 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 			// Approval replies must be consumed before steering and routing:
 			// the turn that asked is still blocked inside the approval hook.
 			if al.tryHandleExecApproval(ctx, msg) {
+				continue
+			}
+
+			// Observed group messages are background context, not turns: keep
+			// them for the next message that addresses the bot.
+			if msg.Context.Observe {
+				if observedKey, _, routed := al.resolveSteeringTarget(msg); routed {
+					al.observedGroups.append(observedKey, msg)
+				}
 				continue
 			}
 
@@ -745,6 +757,10 @@ func (al *AgentLoop) runAgentLoop(
 		opts.Dispatch.SessionScope,
 		opts.Dispatch.SessionAliases,
 	)
+
+	if contextText := al.takeObservedGroupContext(opts.Dispatch.SessionKey); contextText != "" {
+		injectObservedGroupContext(&opts, contextText)
+	}
 
 	turnScope := al.newTurnEventScope(
 		agent.ID,

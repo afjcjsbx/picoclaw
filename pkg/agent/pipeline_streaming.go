@@ -10,6 +10,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
@@ -398,6 +399,11 @@ type streamingChunkPublisher struct {
 
 func (p *streamingChunkPublisher) Update(ctx context.Context, accumulated string) {
 	if p == nil || p.streamer == nil || strings.TrimSpace(accumulated) == "" {
+		return
+	}
+	// A group turn may be about to emit a silence marker. Hold the draft while
+	// the buffer could still become one, so the raw marker never flashes.
+	if p.ts != nil && p.ts.allowsSilentReply() && constants.IsPartialSilentReply(accumulated) {
 		return
 	}
 	if setter, ok := p.streamer.(interface{ SetModelName(modelName string) }); ok {

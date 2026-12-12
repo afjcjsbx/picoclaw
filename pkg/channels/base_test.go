@@ -3,6 +3,7 @@ package channels
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
@@ -260,6 +261,53 @@ func TestIsAllowedSender(t *testing.T) {
 			ch := NewBaseChannel("test", nil, nil, tt.allowList)
 			if got := ch.IsAllowedSender(tt.sender); got != tt.want {
 				t.Fatalf("IsAllowedSender(%+v) = %v, want %v", tt.sender, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHandleInboundContext_MarksSilentReplyConversations(t *testing.T) {
+	tests := []struct {
+		name       string
+		chatType   string
+		silentOpt  bool
+		wantSilent bool
+	}{
+		{name: "group with support", chatType: "group", silentOpt: true, wantSilent: true},
+		{name: "guild channel with support", chatType: "channel", silentOpt: true, wantSilent: true},
+		{name: "direct with support", chatType: "direct", silentOpt: true, wantSilent: false},
+		{name: "group without support", chatType: "group", silentOpt: false, wantSilent: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msgBus := bus.NewMessageBus()
+			defer msgBus.Close()
+
+			opts := []BaseChannelOption{}
+			if tt.silentOpt {
+				opts = append(opts, WithSilentReply())
+			}
+			ch := NewBaseChannel("test", nil, msgBus, nil, opts...)
+			ch.HandleInboundContext(context.Background(), "chat-1", "hello", nil, bus.InboundContext{
+				Channel:   "test",
+				ChatID:    "chat-1",
+				ChatType:  tt.chatType,
+				SenderID:  "user-1",
+				MessageID: "msg-1",
+			})
+
+			select {
+			case msg := <-msgBus.InboundChan():
+				if msg.Context.AllowSilentReply != tt.wantSilent {
+					t.Fatalf(
+						"AllowSilentReply = %v, want %v",
+						msg.Context.AllowSilentReply,
+						tt.wantSilent,
+					)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("expected inbound message")
 			}
 		})
 	}

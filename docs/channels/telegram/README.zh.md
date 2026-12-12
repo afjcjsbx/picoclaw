@@ -31,6 +31,7 @@ Telegram Channel 通过 Telegram 机器人 API 使用长轮询实现基于机器
 | token            | string | 是   | Telegram 机器人 API Token                                 |
 | allow_from       | array  | 否   | 用户ID白名单，空表示允许所有用户                          |
 | proxy            | string | 否   | 连接 Telegram API 的代理 URL (例如 http://127.0.0.1:7890) |
+| group_trigger    | object | 否   | 群组触发设置（例如 `{ "mention_only": true, "observe_unmentioned_group_messages": true }`） |
 | use_markdown_v2 | bool   | 否   | 启用 Telegram MarkdownV2 格式化                           |
 
 ## 设置流程
@@ -44,6 +45,29 @@ Telegram Channel 通过 Telegram 机器人 API 使用长轮询实现基于机器
 ## 消息表情回应
 
 Telegram 频道支持消息表情回应（reaction）。收到消息时，网关会自动添加 👀 表情，并在回复发送后移除；`reaction` 工具也可以按需添加该表情。
+
+## 观察群聊但只在被提及时回复
+
+将 `group_trigger.observe_unmentioned_group_messages` 设为 `true`，并配合 `mention_only: true`（或 `prefixes`），可以让 PicoClaw 读取群聊但只在被提及时回复：
+
+```json
+{
+  "group_trigger": {
+    "mention_only": true,
+    "observe_unmentioned_group_messages": true
+  }
+}
+```
+
+没有被提及的消息会作为临时上下文保留，并注入到下一次提及机器人的回合中。它们不会作为独立的历史记录写入会话；被观察的消息也不会触发输入状态、👀 回应、占位消息，或下载附件。只保留文本、caption 和简短的媒体标记。
+
+每个聊天最多保留最近 20 条消息，最长保留一小时；更早的内容会自动丢弃。
+
+## 群聊中的静默回复
+
+在群聊中，模型可以判断某条消息不需要自己回答。当最终回复恰好是 `[SILENT]`（或 `NO_REPLY`）时，PicoClaw 会取消发送：清理占位消息、👀 回应和输入状态，不在群里发送任何内容。
+
+静默只影响发送，不影响历史：该 Assistant 回合仍会写入会话历史，因此下一条消息可以正常继续。该标记只在群聊中生效；在私聊中会作为普通文本发送。匹配时会忽略首尾空白、大小写、不可见格式字符、代码格式以及方括号内的空格，因此 `[ SILENT ]` 和 `` `[SILENT]` `` 同样有效。仅在句子中提及该标记的文本会正常发送；如果真实回复以单独一行的标记结尾，则发送时会去掉标记。
 
 ## 命令审批
 

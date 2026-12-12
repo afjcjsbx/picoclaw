@@ -64,6 +64,7 @@ const (
 	PromptSourceSubTurnResult  PromptSourceID = "turn:subturn_result"
 	PromptSourceToolResult     PromptSourceID = "turn:tool_result"
 	PromptSourceInterrupt      PromptSourceID = "turn:interrupt"
+	PromptSourceGroupSilence   PromptSourceID = "runtime.group_silence"
 )
 
 type PromptCachePolicy string

@@ -3906,6 +3906,31 @@ func TestSendMessage_PreservesOrdering(t *testing.T) {
 	}
 }
 
+func TestManager_DismissPendingReply_DeletesPlaceholder(t *testing.T) {
+	mgr := &Manager{
+		channels:     make(map[string]Channel),
+		workers:      make(map[string]*channelWorker),
+		placeholders: sync.Map{},
+	}
+
+	mockCh := &mockDeletingMediaChannel{}
+	mgr.channels["mock"] = mockCh
+	mgr.RecordPlaceholder("mock", "chat-1", "ph-123")
+
+	mgr.DismissPendingReply(context.Background(), "mock", "chat-1", nil)
+
+	if mockCh.deleteCalls != 1 {
+		t.Fatalf("delete calls = %d, want 1", mockCh.deleteCalls)
+	}
+	if mockCh.lastDeleted.chatID != "chat-1" || mockCh.lastDeleted.messageID != "ph-123" {
+		t.Fatalf("deleted %q/%q, want chat-1/ph-123",
+			mockCh.lastDeleted.chatID, mockCh.lastDeleted.messageID)
+	}
+	if _, loaded := mgr.placeholders.Load("mock:chat-1"); loaded {
+		t.Fatal("placeholder entry still tracked after dismissal")
+	}
+}
+
 func TestManager_SendPlaceholder(t *testing.T) {
 	mgr := &Manager{
 		channels:     make(map[string]Channel),
