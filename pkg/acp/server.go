@@ -233,6 +233,7 @@ func (r *Runtime) handleCancel(ctx context.Context, params json.RawMessage) {
 	state.mu.Lock()
 	state.canceledTurnID = turn.id
 	state.mu.Unlock()
+	r.settleCancelledToolCalls(state.id, turn)
 	if err := r.agentLoop.CancelSession(state.key); err != nil {
 		logger.DebugCF("acp", "Hard abort was not immediate", map[string]any{
 			"session_id": state.id,
@@ -256,6 +257,24 @@ func (r *Runtime) handleCancel(ctx context.Context, params json.RawMessage) {
 		}
 	}
 	turn.finish(StopReasonCancelled, nil)
+}
+
+// settleCancelledToolCalls closes every tool card the client is still showing
+// as pending for a turn that the client canceled. ACP has no cancelled tool
+// status, so failed is the closest terminal state.
+func (r *Runtime) settleCancelledToolCalls(sessionID string, turn *acpTurn) {
+	for _, toolCallID := range turn.takePendingToolCalls() {
+		_ = r.peer.Notify("session/update", SessionNotification{
+			SessionID: sessionID,
+			Update: map[string]any{
+				"sessionUpdate": "tool_call_update",
+				"toolCallId":    toolCallID,
+				"status":        "failed",
+				"content":       []ToolCallContent{TextToolContent("Tool call cancelled by the client.")},
+				"rawOutput":     "Tool call cancelled by the client.",
+			},
+		})
+	}
 }
 
 func (r *Runtime) handleSetConfigOption(_ context.Context, params json.RawMessage) (any, error) {

@@ -73,7 +73,7 @@ func newACPTurn(id string, session *acpSession) *acpTurn {
 }
 
 func (t *acpTurn) rememberToolCall(id string, info *acpToolCallInfo) {
-	if t == nil || id == "" || info == nil {
+	if t == nil || id == "" {
 		return
 	}
 	t.mu.Lock()
@@ -93,6 +93,23 @@ func (t *acpTurn) takeToolCall(id string) *acpToolCallInfo {
 	info := t.toolCalls[id]
 	delete(t.toolCalls, id)
 	return info
+}
+
+// takePendingToolCalls returns and clears the tool calls announced in this turn
+// that have not produced a result yet. A canceled turn uses it to settle the
+// client's tool cards instead of leaving them pending forever.
+func (t *acpTurn) takePendingToolCalls() []string {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	ids := make([]string, 0, len(t.toolCalls))
+	for id := range t.toolCalls {
+		ids = append(ids, id)
+	}
+	t.toolCalls = nil
+	return ids
 }
 
 func (t *acpTurn) finish(stopReason string, err error) {
