@@ -104,6 +104,7 @@ func NewAgentLoop(
 		cmdRegistry:       commands.NewRegistry(commands.BuiltinDefinitions()),
 		evolution:         bridge,
 		steering:          newSteeringQueue(parseSteeringMode(cfg.Agents.Defaults.SteeringMode)),
+		observedGroups:    newObservedGroupBuffer(),
 		workerSem:         make(chan struct{}, workerPoolSize),
 		usageAnchors:      newUsageAnchorStore(),
 		tokenBudget:       newDailyTokenBudget(tokenBudgetPath),

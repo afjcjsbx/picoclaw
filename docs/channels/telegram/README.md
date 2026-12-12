@@ -39,7 +39,7 @@ The Telegram channel uses long polling via the Telegram Bot API for bot-based co
 | token            | string | Yes      | Telegram Bot API Token                                             |
 | allow_from       | array  | No       | Allowlist of user IDs; empty means all users are allowed           |
 | placeholder      | object | No       | Placeholder message config shown while the agent is working        |
-| group_trigger    | object | No       | Group trigger settings (e.g. `{ "mention_only": true }`)           |
+| group_trigger    | object | No       | Group trigger settings (e.g. `{ "mention_only": true, "observe_unmentioned_group_messages": true }`)           |
 | reasoning_channel_id | string | No   | Optional chat ID to route reasoning/thinking output to a separate chat |
 | base_url         | string | No       | Custom Telegram Bot API server URL (e.g. `https://my-bot-api.example.com/bot`). Leave empty to use the official `api.telegram.org` endpoint |
 | proxy            | string | No       | Proxy URL for connecting to the Telegram API (e.g. http://127.0.0.1:7890) |
@@ -60,6 +60,29 @@ The Telegram channel uses long polling via the Telegram Bot API for bot-based co
 ## Reactions
 
 The Telegram channel supports message reactions. The gateway acknowledges each inbound message with a 👀 reaction and removes it when the reply is sent, and the `reaction` tool can add the same reaction on demand.
+
+## Group context
+
+Set `group_trigger.observe_unmentioned_group_messages` to `true` together with `mention_only: true` (or `prefixes`) to let PicoClaw read group chatter without replying:
+
+```json
+{
+  "group_trigger": {
+    "mention_only": true,
+    "observe_unmentioned_group_messages": true
+  }
+}
+```
+
+Unmentioned messages are kept as ephemeral context and injected into the next turn that mentions the bot. They are not stored as separate history entries, and observed messages never produce typing indicators, 👀 reactions, placeholders, or download attachments. Only text, captions, and short media markers are kept.
+
+The buffer keeps the most recent 20 messages per chat for up to one hour; older chatter is dropped automatically.
+
+## Silent replies in group chats
+
+In group chats the model can decide that a message does not need an answer from it. When its final response is exactly `[SILENT]` (or `NO_REPLY`), PicoClaw suppresses the outbound message: the placeholder, acknowledgement reaction, and typing indicator are cleaned up, and nothing is posted.
+
+Silence is a delivery decision only: the assistant turn is still stored in the conversation history, so the next message continues normally. The marker is recognized only in group chats; in private chats it is delivered as ordinary text. Whitespace, case, invisible format characters, code formatting, and padding inside the brackets are ignored, so `[ SILENT ]` and `` `[SILENT]` `` work too. Prose that merely mentions the marker is delivered, and a real reply that ends with the marker on its own line is delivered without the marker.
 
 ## Command approvals
 

@@ -335,6 +335,45 @@ func (m *Manager) DismissToolFeedback(
 	dismissTrackedToolFeedbackMessage(ctx, ch, chatID, outboundCtx)
 }
 
+// DismissPendingReply removes the transient working state of a turn that
+// produced no visible reply: the typing indicator, the acknowledgement
+// reaction, tracked tool feedback, and the placeholder message. It is used
+// when the agent intentionally stays silent in a group chat.
+func (m *Manager) DismissPendingReply(
+	ctx context.Context, channelName, chatID string, outboundCtx *bus.InboundContext,
+) {
+	ch, ok := m.GetChannel(channelName)
+	if !ok {
+		return
+	}
+	m.InvokeTypingStop(channelName, chatID)
+
+	key := channelName + ":" + chatID
+	if v, loaded := m.reactionUndos.LoadAndDelete(key); loaded {
+		if entry, entryOK := v.(reactionEntry); entryOK {
+			entry.undo() // idempotent, safe
+		}
+	}
+
+	dismissTrackedToolFeedbackMessage(ctx, ch, chatID, outboundCtx)
+
+	v, loaded := m.placeholders.LoadAndDelete(key)
+	if !loaded {
+		return
+	}
+	entry, ok := v.(placeholderEntry)
+	if !ok || strings.TrimSpace(entry.id) == "" {
+		return
+	}
+	if deleter, ok := ch.(MessageDeleter); ok {
+		_ = deleter.DeleteMessage(ctx, chatID, entry.id)
+		return
+	}
+	if editor, ok := ch.(MessageEditor); ok {
+		_ = editor.EditMessage(ctx, chatID, entry.id, "")
+	}
+}
+
 func prepareToolFeedbackMessageContent(ch Channel, content string) string {
 	prepared := strings.TrimSpace(content)
 	if prepared == "" {

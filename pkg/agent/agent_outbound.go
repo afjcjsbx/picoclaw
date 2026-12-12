@@ -286,6 +286,16 @@ func (al *AgentLoop) deliverResponse(
 		return false, nil
 	}
 
+	response, silent := silentReplyState(inbound, response)
+	if silent {
+		al.dismissSilentTurn(ctx, inbound, channel, chatID)
+		logger.DebugCF("agent", "Suppressed silence marker reply", map[string]any{
+			"channel": channel,
+			"chat_id": chatID,
+		})
+		return false, nil
+	}
+
 	alreadySentToSameChat := false
 	if !opts.skipMessageToolSuppression {
 		defaultAgent := al.GetRegistry().GetDefaultAgent()
