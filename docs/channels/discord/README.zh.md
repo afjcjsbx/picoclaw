@@ -46,7 +46,7 @@ Discord 是一个专为社区设计的免费语音、视频和文本聊天应用
 | settings.token             | string | 是   | Discord 机器人 Token                                                                                       |
 | allow_from                 | array  | 否   | 用户 ID 白名单，空表示允许所有用户                                                                         |
 | commands_enabled           | bool   | 否   | 是否启用此频道的斜杠命令。设为 `false` 会清空 Discord 命令菜单，并由 Agent 拒绝所有斜杠命令，默认为 `true` |
-| group_trigger              | object | 否   | 群组触发设置（示例: { "mention_only": false }）                                                            |
+| group_trigger              | object | 否   | 群组触发设置（示例: { "mention_only": false, "observe_unmentioned_group_messages": false }）                |
 | settings.allow_dm          | bool   | 否   | 是否接受私信和 DM 中的斜杠命令，默认为 `true`。环境变量：`PICOCLAW_CHANNELS_DISCORD_ALLOW_DM`              |
 | settings.allow_attachments | bool   | 否   | 是否下载并处理入站附件，默认为 `true`。环境变量：`PICOCLAW_CHANNELS_DISCORD_ALLOW_ATTACHMENTS`             |
 | settings.channel_ids       | array  | 否   | PicoClaw 允许回复的 Discord 服务器频道 ID 白名单；留空表示所有服务器频道                                   |
@@ -100,7 +100,30 @@ Discord 会把 reply chain 的根消息 ID 作为 `conversation`。新的顶层 
 - `channel_ids` 不影响私信；是否接受私信由 `settings.allow_dm` 控制。
 - `channel_ids` 为空或省略时允许所有服务器频道；`group_trigger` 仍然生效。
 
+## 观察群聊但只在被提及时回复
+
+将 `group_trigger.observe_unmentioned_group_messages` 设为 `true`，并配合 `mention_only: true`（或 `prefixes`），可以让 PicoClaw 读取服务器频道中的聊天但只在被提及时回复：
+
+```json
+{
+  "group_trigger": {
+    "mention_only": true,
+    "observe_unmentioned_group_messages": true
+  }
+}
+```
+
+没有被提及的消息会作为临时上下文保留，并注入到下一次提及机器人的回合中。它们不会作为独立的历史记录写入会话；被观察的消息也不会触发输入状态、回应、占位消息，或下载附件。只保留文本和附件文件名。
+
+每个频道最多保留最近 20 条消息，最长保留一小时；更早的内容会自动丢弃。
+
 请填写 Discord 频道 ID，而不是频道名称。在 Discord 中启用开发者模式，然后右键频道并选择**复制频道 ID**。也可以通过 `PICOCLAW_CHANNELS_DISCORD_CHANNEL_IDS` 设置逗号分隔的 ID。
+
+## 服务器频道中的静默回复
+
+在 Discord 服务器频道中，模型可以判断某条消息不需要自己回答。当最终回复恰好是 `[SILENT]`（或 `NO_REPLY`）时，PicoClaw 会取消发送：清理占位消息、👀 回应和输入状态，不在频道中发送任何内容。
+
+静默只影响发送，不影响历史：该 Assistant 回合仍会写入会话历史，因此下一条消息可以正常继续。该标记只在服务器频道中生效；在私信中会作为普通文本发送。匹配时会忽略首尾空白、大小写、不可见格式字符、代码格式以及方括号内的空格，因此 `[ SILENT ]` 和 `` `[SILENT]` `` 同样有效。仅在句子中提及该标记的文本会正常发送；如果真实回复以单独一行的标记结尾，则发送时会去掉标记。
 
 ## 服务器事件通知
 

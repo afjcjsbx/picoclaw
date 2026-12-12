@@ -118,6 +118,7 @@ func NewDiscordChannel(
 		channels.WithMaxMessageLength(2000),
 		channels.WithGroupTrigger(bc.GroupTrigger),
 		channels.WithReasoningChannelID(bc.ReasoningChannelID),
+		channels.WithSilentReply(),
 	)
 
 	ch := &DiscordChannel{
@@ -542,6 +543,87 @@ func (c *DiscordChannel) shouldRespondInGuildChannel(
 	return c.ShouldRespondInGroup(isMentioned, content)
 }
 
+// observeUnmentionedGuildMessage forwards a guild message that did not
+// trigger a reply to the agent as background context. Attachments are not
+// downloaded; only their filenames are kept as light markers.
+func (c *DiscordChannel) observeUnmentionedGuildMessage(
+	s *discordgo.Session,
+	m *discordgo.Message,
+	content string,
+) {
+	if c == nil || m == nil || m.Author == nil || m.GuildID == "" {
+		return
+	}
+	if !c.ObserveUnmentionedGroupMessages() || m.Author.Bot || !c.channelAllowed(m.ChannelID) {
+		return
+	}
+
+	content = strings.TrimSpace(content)
+	if c.config == nil || c.config.AttachmentsAllowed() {
+		for _, attachment := range m.Attachments {
+			filename := strings.TrimSpace(attachment.Filename)
+			if filename == "" {
+				continue
+			}
+			content = appendContent(content, fmt.Sprintf("[attachment: %s]", filename))
+		}
+	}
+	if content == "" || strings.HasPrefix(content, "/") {
+		return
+	}
+
+	conversationID := c.conversationID(s, m)
+	metadata := map[string]string{
+		"user_id":      m.Author.ID,
+		"username":     m.Author.Username,
+		"display_name": discordUserDisplayName(m.Author),
+		"guild_id":     m.GuildID,
+		"channel_id":   m.ChannelID,
+		"is_dm":        "false",
+		"observed":     "true",
+	}
+	if conversationID != "" {
+		metadata["conversation_id"] = conversationID
+	}
+	inboundCtx := bus.InboundContext{
+		Channel:        c.Name(),
+		ChatID:         m.ChannelID,
+		ChatType:       "channel",
+		ConversationID: conversationID,
+		SpaceID:        m.GuildID,
+		SpaceType:      "guild",
+		SenderID:       m.Author.ID,
+		MessageID:      m.ID,
+		Observe:        true,
+		Raw:            metadata,
+	}
+	if m.MessageReference != nil {
+		inboundCtx.ReplyToMessageID = m.MessageReference.MessageID
+	}
+
+	sender := bus.SenderInfo{
+		Platform:    "discord",
+		PlatformID:  m.Author.ID,
+		CanonicalID: identity.BuildCanonicalID("discord", m.Author.ID),
+		Username:    m.Author.Username,
+		DisplayName: discordUserDisplayName(m.Author),
+	}
+	if err := c.HandleInboundContext(
+		c.ctx,
+		m.ChannelID,
+		content,
+		nil,
+		inboundCtx,
+		sender,
+	); err != nil {
+		logger.DebugCF("discord", "Failed to record observed guild message", map[string]any{
+			"channel_id": m.ChannelID,
+			"message_id": m.ID,
+			"error":      err.Error(),
+		})
+	}
+}
+
 func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 	if m == nil || m.Author == nil {
 		return
@@ -599,6 +681,7 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 				"channel_id": m.ChannelID,
 				"mentioned":  isMentioned,
 			})
+			c.observeUnmentionedGuildMessage(s, m.Message, content)
 			return
 		}
 		content = cleaned

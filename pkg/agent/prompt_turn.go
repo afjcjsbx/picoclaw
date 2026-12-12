@@ -53,6 +53,9 @@ func promptBuildRequestForTurn(
 	if ts.profile.Enabled && ts.profile.ToolsMode == config.TurnProfileModeCustom {
 		req.AllowedTools = append([]string(nil), ts.profile.AllowedTools...)
 	}
+	if ts.allowsSilentReply() {
+		req.Overlays = append(req.Overlays, groupSilentReplyPromptPart())
+	}
 	return req
 }
 

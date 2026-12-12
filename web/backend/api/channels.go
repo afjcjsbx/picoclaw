@@ -169,7 +169,8 @@ func addChannelCommonConfig(settings map[string]any, bc *config.Channel) {
 	if bc.ReasoningChannelID != "" {
 		settings["reasoning_channel_id"] = bc.ReasoningChannelID
 	}
-	if bc.GroupTrigger.MentionOnly || len(bc.GroupTrigger.Prefixes) > 0 {
+	if bc.GroupTrigger.MentionOnly || len(bc.GroupTrigger.Prefixes) > 0 ||
+		bc.GroupTrigger.ObserveUnmentionedGroupMessages {
 		settings["group_trigger"] = bc.GroupTrigger
 	}
 	if bc.Typing.Enabled {
