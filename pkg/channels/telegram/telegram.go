@@ -97,6 +97,13 @@ type TelegramChannel struct {
 	mediaGroupMu    sync.Mutex
 	mediaGroups     map[string]*telegramMediaGroup
 	mediaGroupDelay time.Duration
+
+	// typingChats counts active typing indicators per chat. Telegram clears
+	// the chat action when a bot message is delivered, so Send uses this to
+	// restore the indicator immediately instead of waiting for the next
+	// periodic refresh.
+	typingMu    sync.Mutex
+	typingChats map[int64]int
 }
 
 type telegramMediaGroup struct {
@@ -352,12 +359,14 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 			if err != nil {
 				return nil, err
 			}
+			c.refreshTypingAfterSend(ctx, chatID, threadID)
 			return []string{msgID}, nil
 		}
 	}
 	trackedMsgID, hasTrackedMsg := c.currentToolFeedbackMessage(trackedChatID)
 	if !isToolFeedback && actionMarkup == nil {
 		if msgIDs, handled := c.finalizeToolFeedbackMessageForChat(ctx, trackedChatID, msg); handled {
+			c.refreshTypingAfterSend(ctx, chatID, threadID)
 			return msgIDs, nil
 		}
 	}
@@ -468,6 +477,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		c.DismissTracked(ctx, trackedChatID, trackedMsgID)
 	}
 
+	c.refreshTypingAfterSend(ctx, chatID, threadID)
 	return messageIDs, nil
 }
 
@@ -558,24 +568,96 @@ func (c *TelegramChannel) sendChunk(
 // It sends ChatAction(typing) immediately and then repeats every 4 seconds
 // (Telegram's typing indicator expires after ~5s).
 // The returned stop function is idempotent.
-// The goroutine also exits automatically after 5 minutes if stop is never called.
+// The loop also exits automatically after 5 minutes if stop is never called.
 func (c *TelegramChannel) StartTyping(ctx context.Context, chatID string) (func(), error) {
 	cid, threadID, err := parseTelegramChatID(chatID)
 	if err != nil {
 		return func() {}, err
 	}
-	stop := channels.RunTyping(ctx, 4*time.Second, 5*time.Minute, func(sendCtx context.Context) {
-		a := tu.ChatAction(tu.ID(cid), telego.ChatActionTyping)
-		a.MessageThreadID = threadID
-		_ = c.bot.SendChatAction(sendCtx, a)
-	})
+
+	typingCtx, cancel := context.WithCancel(ctx)
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			c.untrackTyping(cid)
+		})
+	}
+
+	c.trackTyping(cid)
+	go func() {
+		defer stop()
+
+		sendTelegramChatAction(typingCtx, c.bot, cid, threadID)
+		ticker := time.NewTicker(4 * time.Second)
+		defer ticker.Stop()
+		maxTimer := time.NewTimer(5 * time.Minute)
+		defer maxTimer.Stop()
+
+		for {
+			select {
+			case <-typingCtx.Done():
+				return
+			case <-maxTimer.C:
+				return
+			case <-ticker.C:
+				sendTelegramChatAction(typingCtx, c.bot, cid, threadID)
+			}
+		}
+	}()
+
 	return stop, nil
+}
+
+func sendTelegramChatAction(ctx context.Context, bot *telego.Bot, chatID int64, threadID int) {
+	a := tu.ChatAction(tu.ID(chatID), telego.ChatActionTyping)
+	a.MessageThreadID = threadID
+	_ = bot.SendChatAction(ctx, a)
+}
+
+// trackTyping records another active typing indicator for the chat.
+func (c *TelegramChannel) trackTyping(chatID int64) {
+	c.typingMu.Lock()
+	if c.typingChats == nil {
+		c.typingChats = make(map[int64]int)
+	}
+	c.typingChats[chatID]++
+	c.typingMu.Unlock()
+}
+
+// untrackTyping releases one active typing indicator for the chat.
+func (c *TelegramChannel) untrackTyping(chatID int64) {
+	c.typingMu.Lock()
+	if count := c.typingChats[chatID]; count > 1 {
+		c.typingChats[chatID] = count - 1
+	} else {
+		delete(c.typingChats, chatID)
+	}
+	c.typingMu.Unlock()
+}
+
+func (c *TelegramChannel) typingActive(chatID int64) bool {
+	c.typingMu.Lock()
+	defer c.typingMu.Unlock()
+	return c.typingChats[chatID] > 0
+}
+
+// refreshTypingAfterSend restores the typing indicator right after a message
+// is delivered. Telegram clears the chat action whenever the bot sends a
+// message, so without this the indicator would only reappear on the next
+// periodic refresh, producing a visible gap (notably between a text reply and
+// a voice reply that is still being synthesized).
+func (c *TelegramChannel) refreshTypingAfterSend(ctx context.Context, chatID int64, threadID int) {
+	if !c.typingActive(chatID) {
+		return
+	}
+	sendTelegramChatAction(ctx, c.bot, chatID, threadID)
 }
 
 // EditMessage implements channels.MessageEditor.
 func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messageID string, content string) error {
 	useMarkdownV2 := c.tgCfg.UseMarkdownV2
-	cid, _, err := parseTelegramChatID(chatID)
+	cid, threadID, err := parseTelegramChatID(chatID)
 	if err != nil {
 		return err
 	}
@@ -601,6 +683,7 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 		// attempt that timed out on our end but landed on Telegram), we treat
 		// it as success to prevent the Manager from sending a duplicate message.
 		if strings.Contains(err.Error(), "message is not modified") {
+			c.refreshTypingAfterSend(ctx, cid, threadID)
 			return nil
 		}
 
@@ -616,6 +699,7 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 
 	if err != nil {
 		if strings.Contains(err.Error(), "message is not modified") {
+			c.refreshTypingAfterSend(ctx, cid, threadID)
 			return nil
 		}
 
@@ -629,16 +713,20 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 					"error":   err.Error(),
 				},
 			)
+			c.refreshTypingAfterSend(ctx, cid, threadID)
 			return nil // Swallow to prevent Manager fallback to a new SendMessage
 		}
 	}
 
+	if err == nil {
+		c.refreshTypingAfterSend(ctx, cid, threadID)
+	}
 	return err
 }
 
 // DeleteMessage implements channels.MessageDeleter.
 func (c *TelegramChannel) DeleteMessage(ctx context.Context, chatID string, messageID string) error {
-	cid, _, err := parseTelegramChatID(chatID)
+	cid, threadID, err := parseTelegramChatID(chatID)
 	if err != nil {
 		return err
 	}
@@ -646,10 +734,14 @@ func (c *TelegramChannel) DeleteMessage(ctx context.Context, chatID string, mess
 	if err != nil {
 		return err
 	}
-	return c.bot.DeleteMessage(ctx, &telego.DeleteMessageParams{
+	if err := c.bot.DeleteMessage(ctx, &telego.DeleteMessageParams{
 		ChatID:    tu.ID(cid),
 		MessageID: mid,
-	})
+	}); err != nil {
+		return err
+	}
+	c.refreshTypingAfterSend(ctx, cid, threadID)
+	return nil
 }
 
 // ReactToMessage implements channels.ReactionCapable.
