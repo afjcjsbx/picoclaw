@@ -42,9 +42,10 @@ type ExactNameExecutor interface {
 
 // ByteRangeReader is implemented by a read_file tool that can read a byte range
 // with offset and length. The spill guidance tells the model exact byte ranges
-// only when the registered read_file is one; the line-only mode rejects them.
+// only when the registered read_file is one; the line-only mode reports false
+// and rejects those arguments.
 type ByteRangeReader interface {
-	ReadsByteRange()
+	ReadsByteRange() bool
 }
 
 // --- Request-scoped tool context (channel / chatID) ---

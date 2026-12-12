@@ -19,7 +19,7 @@ import (
 // a byte range with offset and length.
 type byteRangeReadFile struct{ *mockRegistryTool }
 
-func (byteRangeReadFile) ReadsByteRange() {}
+func (byteRangeReadFile) ReadsByteRange() bool { return true }
 
 func registerByteRangeReadFile(reg *ToolRegistry) {
 	reg.Register(byteRangeReadFile{newMockTool("read_file", "reads files")})

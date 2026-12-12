@@ -40,15 +40,10 @@ func pathArg(args map[string]any) string {
 }
 
 func (t *ReadFileTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
-	return pathSafety(t.workspace, pathArg(args), false)
-}
-
-func (t *ReadFileLinesTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
-	return pathSafety(t.workspace, pathArg(args), false)
-}
-
-func (t *ReadFileAutoTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
-	return pathSafety(t.workspace, pathArg(args), false)
+	if t.limits == nil {
+		return toolshared.ParallelSafety{}
+	}
+	return pathSafety(t.limits.workspace, pathArg(args), false)
 }
 
 func (t *ListDirTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
