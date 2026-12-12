@@ -255,7 +255,11 @@ func (s *workspaceState) checkCall(
 		args[i] = s.expandWord(arg, false)
 	}
 
-	for _, arg := range args {
+	for i, arg := range args {
+		// A sed or awk program is not a path, even when it starts with '/'.
+		if scriptOperand(args, i) {
+			continue
+		}
 		if err := s.checkWord(arg, false); err != nil {
 			return err
 		}
