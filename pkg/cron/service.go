@@ -11,10 +11,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/adhocore/gronx"
 
 	"github.com/sipeed/picoclaw/pkg/fileutil"
+	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 type CronSchedule struct {
@@ -23,6 +26,20 @@ type CronSchedule struct {
 	EveryMS *int64 `json:"everyMs,omitempty"`
 	Expr    string `json:"expr,omitempty"`
 	TZ      string `json:"tz,omitempty"`
+}
+
+// Location returns the time zone in which the schedule's cron expression is
+// evaluated. Only cron schedules can carry a per-job zone; every and at
+// schedules use the process time zone. An empty or invalid IANA name also falls
+// back to time.Local so rendering never fails, while the scheduler itself still
+// rejects invalid zones when a job is created or updated.
+func (schedule CronSchedule) Location() *time.Location {
+	if schedule.Kind == "cron" && schedule.TZ != "" {
+		if loc, err := time.LoadLocation(schedule.TZ); err == nil {
+			return loc
+		}
+	}
+	return time.Local
 }
 
 type CronPayload struct {
@@ -68,13 +85,26 @@ type CronStore struct {
 
 type JobHandler func(job *CronJob) (string, error)
 
-// cronRunHistoryLimit caps how many past runs are retained per job.
-const cronRunHistoryLimit = 10
+const (
+	// cronRunHistoryLimit caps how many past runs are retained per job.
+	cronRunHistoryLimit = 10
+	// defaultMaxConcurrent caps concurrent job execution by default so a
+	// burst of due jobs cannot spawn an unbounded number of agent turns.
+	defaultMaxConcurrent = 5
+	// maxCronErrorBytes caps the handler error kept in job state. Provider
+	// errors can embed whole response bodies, and the store is rewritten on
+	// every run, so one failure must not grow jobs.json without bound.
+	maxCronErrorBytes = 1024
+	// cronErrorTruncatedSuffix marks an error shortened to maxCronErrorBytes.
+	cronErrorTruncatedSuffix = "… [truncated]"
+)
 
 var (
 	ErrJobRunning        = errors.New("job is already running")
 	ErrJobNotFound       = errors.New("job not found")
 	ErrServiceNotRunning = errors.New("cron service is not running")
+	ErrNoJobHandler      = errors.New("no job handler configured")
+	ErrServiceBusy       = errors.New("cron service is busy")
 )
 
 type CronService struct {
@@ -99,15 +129,21 @@ type CronService struct {
 	// A job is claimed under mu before its goroutine starts and released when
 	// executeJobByID returns, so a job never runs concurrently with itself.
 	inFlight map[string]struct{}
+	// maxConcurrent caps how many jobs execute at once; a non-positive value
+	// means unlimited. activeJobs counts claimed jobs holding a slot. Both are
+	// guarded by mu.
+	maxConcurrent int
+	activeJobs    int
 }
 
 func NewCronService(storePath string, onJob JobHandler) *CronService {
 	cs := &CronService{
-		storePath: storePath,
-		onJob:     onJob,
-		gronx:     gronx.New(),
-		wakeChan:  make(chan struct{}, 1),
-		inFlight:  make(map[string]struct{}),
+		storePath:     storePath,
+		onJob:         onJob,
+		gronx:         gronx.New(),
+		wakeChan:      make(chan struct{}, 1),
+		inFlight:      make(map[string]struct{}),
+		maxConcurrent: defaultMaxConcurrent,
 	}
 	// Initialize and load store on creation
 	cs.loadStore()
@@ -179,13 +215,17 @@ func (cs *CronService) runLoop(stopChan chan struct{}) {
 		// every loop, recalculate the next wake time
 		cs.mu.RLock()
 		nextWake := cs.getNextWakeMS()
+		handlerAvailable := cs.onJob != nil
 		cs.mu.RUnlock()
 
 		var delay time.Duration
 		now := time.Now().UnixMilli()
 
-		if nextWake == nil {
-			// no jobs, sleep for a long time (or until a new job is added)
+		if nextWake == nil || !handlerAvailable {
+			// No jobs, or no handler to run them: sleep for a long time (or
+			// until a job or handler is installed). Staying idle instead of
+			// waking on a due time that cannot be consumed also avoids a hot
+			// loop when occurrences pile up while the handler is missing.
 			delay = time.Hour
 		} else {
 			diff := *nextWake - now
@@ -230,6 +270,14 @@ func (cs *CronService) checkJobs() {
 		return
 	}
 
+	// Without a handler a due occurrence cannot be executed. Leave the
+	// schedule untouched instead of advancing it (and finalizing one-time
+	// jobs) so disabling the cron tool does not silently consume reminders.
+	if cs.onJob == nil {
+		cs.mu.Unlock()
+		return
+	}
+
 	cs.syncFromDiskUnsafe()
 
 	now := time.Now().UnixMilli()
@@ -239,26 +287,71 @@ func (cs *CronService) checkJobs() {
 	for i := range cs.store.Jobs {
 		job := &cs.store.Jobs[i]
 		if job.Enabled && job.State.NextRunAtMS != nil && *job.State.NextRunAtMS <= now {
-			// Claim under the same lock RunJob uses: whoever claims first runs the
-			// job, the other side backs off. The skipped occurrence is covered by
-			// the run already in flight and the schedule is advanced below.
-			if !cs.claimJobUnsafe(job.ID) {
-				log.Printf("[cron] job '%s' (id: %s) is still running, skipping scheduled run", job.Name, job.ID)
-				continue
-			}
 			dueJobIDs = append(dueJobIDs, job.ID)
 		}
 	}
 
+	// Claim each due job and reserve an execution slot under the same lock.
+	// Whoever claims first runs the job, the other side backs off. A job that
+	// cannot get a slot is recorded as skipped and its occurrence is consumed
+	// instead of being queued: on small hosts, accumulating agent turns is
+	// worse than dropping one occurrence.
+	runnable := dueJobIDs[:0]
+	skippedBusy := make(map[string]struct{})
+	for _, jobID := range dueJobIDs {
+		if !cs.claimJobUnsafe(jobID) {
+			job, _ := cs.getJobUnsafe(jobID)
+			name := jobID
+			if job != nil {
+				name = job.Name
+			}
+			log.Printf("[cron] job '%s' (id: %s) is still running, skipping scheduled run", name, jobID)
+			continue
+		}
+		if !cs.tryAcquireSlotUnsafe() {
+			delete(cs.inFlight, jobID)
+			skippedBusy[jobID] = struct{}{}
+			continue
+		}
+		runnable = append(runnable, jobID)
+	}
+
 	// Advance the schedule for due jobs synchronously before unlocking. This
 	// keeps the scheduler loop's wake time valid while the handler runs in a
-	// goroutine, and prevents duplicate execution.
+	// goroutine, and prevents duplicate execution. Occurrences dropped for
+	// capacity are recorded as skipped; one-time jobs are finalized.
+	var drop map[string]struct{}
 	for i := range cs.store.Jobs {
 		job := &cs.store.Jobs[i]
 		if job.State.NextRunAtMS == nil || *job.State.NextRunAtMS > now {
 			continue
 		}
 		cs.advanceNextRun(job, now)
+		if _, busy := skippedBusy[job.ID]; !busy {
+			continue
+		}
+		if cs.markJobSkippedBusy(job, now) {
+			if drop == nil {
+				drop = make(map[string]struct{})
+			}
+			drop[job.ID] = struct{}{}
+		}
+	}
+	if len(drop) > 0 {
+		kept := cs.store.Jobs[:0]
+		for _, job := range cs.store.Jobs {
+			if _, ok := drop[job.ID]; ok {
+				continue
+			}
+			kept = append(kept, job)
+		}
+		cs.store.Jobs = kept
+	}
+	if len(skippedBusy) > 0 {
+		log.Printf(
+			"[cron] concurrency limit reached (%d), skipped %d due job(s)",
+			cs.maxConcurrent, len(skippedBusy),
+		)
 	}
 
 	if err := cs.saveStoreUnsafe(); err != nil {
@@ -269,14 +362,68 @@ func (cs *CronService) checkJobs() {
 
 	// Execute jobs outside the lock, each in its own goroutine so a slow
 	// handler does not block the scheduler loop or other due jobs.
-	for _, jobID := range dueJobIDs {
+	for _, jobID := range runnable {
 		go cs.executeClaimedJob(jobID)
 	}
 }
 
+// tryAcquireSlotUnsafe reserves an execution slot and reports whether one was
+// available. A non-positive maxConcurrent means unlimited. Callers hold cs.mu.
+func (cs *CronService) tryAcquireSlotUnsafe() bool {
+	if cs.maxConcurrent > 0 && cs.activeJobs >= cs.maxConcurrent {
+		return false
+	}
+	cs.activeJobs++
+	return true
+}
+
+// releaseSlotUnsafe frees an execution slot. Callers hold cs.mu.
+func (cs *CronService) releaseSlotUnsafe() {
+	if cs.activeJobs > 0 {
+		cs.activeJobs--
+	}
+}
+
+// markJobSkippedBusy records an occurrence dropped because every execution
+// slot was busy. It reports whether a one-time job must be removed from the
+// store, mirroring executeJobByID's finalization.
+func (cs *CronService) markJobSkippedBusy(job *CronJob, nowMS int64) (drop bool) {
+	reason := fmt.Sprintf("busy: concurrency limit %d reached", cs.maxConcurrent)
+	job.State.LastRunAtMS = &nowMS
+	job.State.LastStatus = "skipped"
+	job.State.LastError = reason
+	job.UpdatedAtMS = nowMS
+	appendCronRun(job, CronRunRecord{
+		RunAtMS: nowMS,
+		Status:  "skipped",
+		Error:   reason,
+	})
+
+	if job.Schedule.Kind != "at" {
+		return false
+	}
+	if job.DeleteAfterRun {
+		return true
+	}
+	job.Enabled = false
+	job.State.NextRunAtMS = nil
+	return false
+}
+
+// getJobUnsafe returns a copy of jobID. Callers hold cs.mu.
+func (cs *CronService) getJobUnsafe(jobID string) (*CronJob, bool) {
+	for i := range cs.store.Jobs {
+		if cs.store.Jobs[i].ID == jobID {
+			job := cloneCronJob(cs.store.Jobs[i])
+			return &job, true
+		}
+	}
+	return nil, false
+}
+
 // claimJobUnsafe marks jobID as executing and reports false if it already is.
-// The caller must hold cs.mu and must follow a successful claim with
-// executeJobByID, which releases it.
+// The caller must hold cs.mu and must pair a successful claim with an
+// execution slot and executeJobByID, which releases both.
 func (cs *CronService) claimJobUnsafe(jobID string) bool {
 	if _, busy := cs.inFlight[jobID]; busy {
 		return false
@@ -285,10 +432,13 @@ func (cs *CronService) claimJobUnsafe(jobID string) bool {
 	return true
 }
 
-func (cs *CronService) releaseJob(jobID string) {
+// releaseExecution clears the job's in-flight marker and frees its execution
+// slot. Called when executeJobByID returns.
+func (cs *CronService) releaseExecution(jobID string) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	delete(cs.inFlight, jobID)
+	cs.releaseSlotUnsafe()
 }
 
 // executeClaimedJob runs a job already claimed via claimJobUnsafe, containing
@@ -305,13 +455,19 @@ func (cs *CronService) executeClaimedJob(jobID string) {
 // RunJob starts a job immediately, regardless of its schedule or enabled state,
 // and returns without waiting for the handler. The schedule is left untouched,
 // except that one-time jobs are finalized as after any other run. It returns
-// ErrJobRunning if the job is already executing (scheduled or manual).
+// ErrJobRunning if the job is already executing (scheduled or manual) and
+// ErrServiceBusy when every execution slot is occupied.
 func (cs *CronService) RunJob(jobID string) error {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 
 	if !cs.running {
 		return ErrServiceNotRunning
+	}
+	if cs.onJob == nil {
+		// Executing without a handler would consume a one-time job and record
+		// it as skipped. Reject it so the occurrence stays scheduled.
+		return ErrNoJobHandler
 	}
 	found := false
 	for i := range cs.store.Jobs {
@@ -326,13 +482,17 @@ func (cs *CronService) RunJob(jobID string) error {
 	if !cs.claimJobUnsafe(jobID) {
 		return ErrJobRunning
 	}
+	if !cs.tryAcquireSlotUnsafe() {
+		delete(cs.inFlight, jobID)
+		return fmt.Errorf("%w: concurrency limit %d reached", ErrServiceBusy, cs.maxConcurrent)
+	}
 
 	go cs.executeClaimedJob(jobID)
 	return nil
 }
 
 func (cs *CronService) executeJobByID(jobID string) {
-	defer cs.releaseJob(jobID)
+	defer cs.releaseExecution(jobID)
 
 	startTime := time.Now().UnixMilli()
 
@@ -403,8 +563,8 @@ func (cs *CronService) executeJobByID(jobID string) {
 	switch {
 	case err != nil:
 		job.State.LastStatus = "error"
-		job.State.LastError = err.Error()
-		log.Printf("[cron] ✗ job '%s' failed after %dms: %v", job.Name, execDuration, err)
+		job.State.LastError = sanitizeCronError(err)
+		log.Printf("[cron] ✗ job '%s' failed after %dms: %s", job.Name, execDuration, job.State.LastError)
 	case skipped:
 		job.State.LastStatus = "skipped"
 		job.State.LastError = "no job handler configured"
@@ -590,6 +750,9 @@ func (cs *CronService) SetOnJob(handler JobHandler) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	cs.onJob = handler
+	// Wake the scheduler: it idles while no handler is installed, so a job
+	// that became due in the meantime must be picked up immediately.
+	cs.notify()
 }
 
 func newEmptyStore() *CronStore {
@@ -627,6 +790,7 @@ func (cs *CronService) loadStore() error {
 	store, err := readStoreFile(cs.storePath)
 	switch {
 	case err == nil:
+		sanitizeStoreErrors(store)
 		cs.store = store
 	case os.IsNotExist(err):
 		// Start reloads right after construction: keep a store recovered in the
@@ -661,6 +825,7 @@ func (cs *CronService) recoverCorruptStore(cause error) {
 	backup, err := readStoreFile(backupPath)
 	switch {
 	case err == nil:
+		sanitizeStoreErrors(backup)
 		cs.store = backup
 		cs.recoveryNotice = fmt.Sprintf(
 			"cron store was invalid and %s; restored %d jobs from %s",
@@ -712,6 +877,15 @@ func (cs *CronService) saveStoreUnsafe() error {
 		log.Printf("[cron] failed to update store backup %s: %v", cs.storePath+storeBackupSuffix, err)
 	}
 	return nil
+}
+
+// SetMaxConcurrent caps how many jobs may execute at the same time. A
+// non-positive value removes the cap. It is safe to call while the service is
+// running; the new limit applies to jobs dispatched after the call.
+func (cs *CronService) SetMaxConcurrent(n int) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	cs.maxConcurrent = n
 }
 
 // SetReloadInterval sets how often the store file is polled for external edits
@@ -776,6 +950,7 @@ func (cs *CronService) replaceStoreUnsafe(next *CronStore) {
 		prev[job.ID] = job
 	}
 
+	sanitizeStoreErrors(next)
 	cs.store = next
 	cs.recomputeNextRuns()
 
@@ -820,13 +995,26 @@ func validateCronSchedule(schedule CronSchedule) error {
 	return nil
 }
 
+// validateFutureSchedule rejects schedules that cannot produce a next run now,
+// including one-time schedules whose instant already elapsed. Storing such a
+// job would leave it enabled with a nil next run, so it could never fire.
+func validateFutureSchedule(schedule CronSchedule, nowMS int64) error {
+	if err := validateCronSchedule(schedule); err != nil {
+		return err
+	}
+	if schedule.Kind == "at" && *schedule.AtMS <= nowMS {
+		return fmt.Errorf("at schedule %s is in the past", time.UnixMilli(*schedule.AtMS).Format(time.RFC3339))
+	}
+	return nil
+}
+
 func (cs *CronService) AddJob(
 	name string,
 	schedule CronSchedule,
 	message string,
 	channel, to string,
 ) (*CronJob, error) {
-	if err := validateCronSchedule(schedule); err != nil {
+	if err := validateFutureSchedule(schedule, time.Now().UnixMilli()); err != nil {
 		return nil, err
 	}
 
@@ -889,16 +1077,28 @@ func (cs *CronService) UpdateJob(job *CronJob) error {
 
 	for i := range cs.store.Jobs {
 		if cs.store.Jobs[i].ID == job.ID {
+			now := time.Now().UnixMilli()
+			if err := validateFutureSchedule(job.Schedule, now); err != nil {
+				return fmt.Errorf("invalid schedule: %w", err)
+			}
+
 			previous := cs.store.Jobs[i]
 			updated := cloneCronJob(*job)
 			if len(updated.State.RunHistory) == 0 && len(previous.State.RunHistory) > 0 {
 				updated.State.RunHistory = append([]CronRunRecord(nil), previous.State.RunHistory...)
 			}
-			now := time.Now().UnixMilli()
 			updated.UpdatedAtMS = now
 			if updated.Enabled {
-				if previous.Enabled != updated.Enabled || !sameSchedule(previous.Schedule, updated.Schedule) {
-					updated.State.NextRunAtMS = cs.computeNextRun(&updated.Schedule, now)
+				next := cs.computeNextRun(&updated.Schedule, now)
+				if next == nil {
+					return fmt.Errorf("schedule cannot produce a next run")
+				}
+				// Preserve the current next run on payload-only updates, but heal
+				// an enabled job that somehow has none.
+				if previous.Enabled != updated.Enabled ||
+					!sameSchedule(previous.Schedule, updated.Schedule) ||
+					updated.State.NextRunAtMS == nil {
+					updated.State.NextRunAtMS = next
 				}
 			} else {
 				updated.State.NextRunAtMS = nil
@@ -950,6 +1150,82 @@ func appendCronRun(job *CronJob, record CronRunRecord) {
 	job.State.RunHistory = history
 }
 
+// sanitizeCronError bounds and masks a handler error before it is persisted in
+// job state and logged. Errors are machine text and can echo request URLs,
+// headers, or provider response bodies containing credentials, so they go
+// through the shared redaction layer before jobs.json, the cron tool and the
+// Web UI read them back.
+func sanitizeCronError(err error) string {
+	if err == nil {
+		return ""
+	}
+	return sanitizeCronErrorText(err.Error())
+}
+
+// sanitizeCronErrorText is sanitizeCronError for text already extracted from
+// an error, such as the values loaded from an older store.
+func sanitizeCronErrorText(text string) string {
+	if text == "" {
+		return ""
+	}
+	truncated := len(text) > maxCronErrorBytes
+	if truncated {
+		text = truncateCronError(text)
+	}
+	text = redact.Text(text)
+	if truncated {
+		// Redaction can lengthen the text when it masks a short value.
+		text = textutil.TruncateBytes(text, maxCronErrorBytes-len(cronErrorTruncatedSuffix))
+		return text + cronErrorTruncatedSuffix
+	}
+	return text
+}
+
+// truncateCronError cuts text to the store budget without leaving a fragment
+// of the token that straddles the cut. Provider errors are often one long URL
+// or JSON value, and redacting only complete tokens would miss the fragment.
+func truncateCronError(text string) string {
+	cut := maxCronErrorBytes - len(cronErrorTruncatedSuffix)
+	for cut > 0 && isCronErrorTokenByte(text[cut-1]) {
+		cut--
+	}
+	// Token bytes are ASCII, so the scan can stop inside a multi-byte rune.
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
+}
+
+// isCronErrorTokenByte reports whether b can occur inside a credential or URL
+// value, so truncation backs off to a delimiter instead of cutting it.
+func isCronErrorTokenByte(b byte) bool {
+	switch {
+	case b >= '0' && b <= '9':
+		return true
+	case b >= 'a' && b <= 'z':
+		return true
+	case b >= 'A' && b <= 'Z':
+		return true
+	}
+	switch b {
+	case '-', '_', '.', '~', '+', '/', '=', '%':
+		return true
+	}
+	return false
+}
+
+// sanitizeStoreErrors cleans error text read from a store written before errors
+// were sanitized. It is idempotent, so hot reloads can run it on every read.
+func sanitizeStoreErrors(store *CronStore) {
+	for i := range store.Jobs {
+		state := &store.Jobs[i].State
+		state.LastError = sanitizeCronErrorText(state.LastError)
+		for j := range state.RunHistory {
+			state.RunHistory[j].Error = sanitizeCronErrorText(state.RunHistory[j].Error)
+		}
+	}
+}
+
 func sameSchedule(a, b CronSchedule) bool {
 	return a.Kind == b.Kind &&
 		sameInt64(a.AtMS, b.AtMS) &&
@@ -996,7 +1272,7 @@ func (cs *CronService) removeJobUnsafe(jobID string) bool {
 	return removed
 }
 
-func (cs *CronService) EnableJob(jobID string, enabled bool) *CronJob {
+func (cs *CronService) EnableJob(jobID string, enabled bool) (*CronJob, error) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 
@@ -1005,14 +1281,24 @@ func (cs *CronService) EnableJob(jobID string, enabled bool) *CronJob {
 	for i := range cs.store.Jobs {
 		job := &cs.store.Jobs[i]
 		if job.ID == jobID {
-			job.Enabled = enabled
-			job.UpdatedAtMS = time.Now().UnixMilli()
-
+			now := time.Now().UnixMilli()
 			if enabled {
-				job.State.NextRunAtMS = cs.computeNextRun(&job.Schedule, time.Now().UnixMilli())
+				// Disabling is always safe; enabling a job whose schedule
+				// cannot produce a next run would only create a zombie.
+				if err := validateCronSchedule(job.Schedule); err != nil {
+					return nil, fmt.Errorf("cannot enable job: %w", err)
+				}
+				next := cs.computeNextRun(&job.Schedule, now)
+				if next == nil {
+					return nil, fmt.Errorf("cannot enable job: schedule cannot produce a next run")
+				}
+				job.Enabled = true
+				job.State.NextRunAtMS = next
 			} else {
+				job.Enabled = false
 				job.State.NextRunAtMS = nil
 			}
+			job.UpdatedAtMS = now
 
 			if err := cs.saveStoreUnsafe(); err != nil {
 				log.Printf("[cron] failed to save store after enable: %v", err)
@@ -1021,11 +1307,11 @@ func (cs *CronService) EnableJob(jobID string, enabled bool) *CronJob {
 			cs.notify()
 
 			updated := cloneCronJob(*job)
-			return &updated
+			return &updated, nil
 		}
 	}
 
-	return nil
+	return nil, ErrJobNotFound
 }
 
 func (cs *CronService) ListJobs(includeDisabled bool) []CronJob {
@@ -1054,9 +1340,10 @@ func (cs *CronService) Status() map[string]any {
 	}
 
 	return map[string]any{
-		"enabled":      cs.running,
-		"jobs":         len(cs.store.Jobs),
-		"nextWakeAtMS": cs.getNextWakeMS(),
+		"enabled":          cs.running,
+		"handlerAvailable": cs.onJob != nil,
+		"jobs":             len(cs.store.Jobs),
+		"nextWakeAtMS":     cs.getNextWakeMS(),
 	}
 }
 

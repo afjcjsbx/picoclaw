@@ -1,6 +1,7 @@
 package cron
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -24,13 +25,16 @@ func cronListCmd(storePath string) {
 			schedule = fmt.Sprintf("every %ds", *job.Schedule.EveryMS/1000)
 		} else if job.Schedule.Kind == "cron" {
 			schedule = job.Schedule.Expr
+			if job.Schedule.TZ != "" {
+				schedule += " (" + job.Schedule.TZ + ")"
+			}
 		} else {
 			schedule = "one-time"
 		}
 
 		nextRun := "scheduled"
 		if job.State.NextRunAtMS != nil {
-			nextTime := time.UnixMilli(*job.State.NextRunAtMS)
+			nextTime := time.UnixMilli(*job.State.NextRunAtMS).In(job.Schedule.Location())
 			nextRun = nextTime.Format("2006-01-02 15:04")
 		}
 
@@ -57,14 +61,18 @@ func cronRemoveCmd(storePath, jobID string) {
 
 func cronSetJobEnabled(storePath, jobID string, enabled bool) {
 	cs := cron.NewCronService(storePath, nil)
-	job := cs.EnableJob(jobID, enabled)
-	if job != nil {
-		state := "enabled"
-		if !enabled {
-			state = "disabled"
+	job, err := cs.EnableJob(jobID, enabled)
+	if err != nil {
+		if errors.Is(err, cron.ErrJobNotFound) {
+			fmt.Printf("✗ Job %s not found\n", jobID)
+		} else {
+			fmt.Printf("✗ %v\n", err)
 		}
-		fmt.Printf("✓ Job '%s' %s\n", job.Name, state)
-	} else {
-		fmt.Printf("✗ Job %s not found\n", jobID)
+		return
 	}
+	state := "enabled"
+	if !enabled {
+		state = "disabled"
+	}
+	fmt.Printf("✓ Job '%s' %s\n", job.Name, state)
 }

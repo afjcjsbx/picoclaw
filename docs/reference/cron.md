@@ -15,21 +15,36 @@ PicoClaw currently uses three schedule forms in the cron tool:
 - `every_seconds`: recurring interval, in seconds.
 - `cron_expr`: recurring cron expression such as `0 9 * * *`.
 
-`cron_expr` is evaluated in the time zone of the PicoClaw process, which is set
-by the `TZ` environment variable (for example `TZ=Europe/Rome`). When `TZ` is
-unset, the system time zone is used, which is usually UTC in containers and on
-servers, so `0 9 * * *` would fire at 09:00 UTC. Set `TZ` before starting the
-gateway; changing it requires a restart. There is no per-job time zone in the
-agent tool or the CLI.
+By default, `cron_expr` is evaluated in the time zone of the PicoClaw process,
+which is set by the `TZ` environment variable (for example `TZ=Europe/Rome`).
+When `TZ` is unset, the system time zone is used, which is usually UTC in
+containers and on servers, so `0 9 * * *` would fire at 09:00 UTC. Set `TZ`
+before starting the gateway; changing it requires a restart.
 
-A per-job time zone can be set by editing `<workspace>/cron/jobs.json` directly.
-Add a `tz` field to the job's `schedule` object using an IANA location name
-(validated with `time.LoadLocation`):
+A cron job can carry its own time zone instead. Pass `timezone` to the agent
+tool or `--tz` to `picoclaw cron add`:
+
+```json
+{"action": "add", "message": "Morning summary", "cron_expr": "0 9 * * *", "timezone": "America/New_York"}
+```
+
+```bash
+picoclaw cron add --name "Morning summary" --message "Daily report" --cron "0 9 * * *" --tz America/New_York
+```
+
+The zone is an IANA location name validated with `time.LoadLocation`. `add`,
+`update`, and the CLI reject an unknown name; combine the zone only with
+`--cron`/`cron_expr`, because `every` and `at` schedules are absolute intervals
+and have no zone of their own. On `update`, pass `"timezone": ""` to clear a
+per-job zone and fall back to the process time zone.
+
+The same value can be set by editing `<workspace>/cron/jobs.json` directly. Add
+a `tz` field to the job's `schedule` object:
 
 ```json
 {
   "schedule": {
-    "kind": "cron_expr",
+    "kind": "cron",
     "expr": "0 9 * * *",
     "tz": "America/New_York"
   }
@@ -37,8 +52,9 @@ Add a `tz` field to the job's `schedule` object using an IANA location name
 ```
 
 When `tz` is set on a job, that job's expression is evaluated in the specified
-zone regardless of the process `TZ` setting. An invalid location name is logged
-and the job is skipped on its next tick.
+zone regardless of the process `TZ` setting, and the times rendered by the
+agent tool and `picoclaw cron list` use that zone. An invalid location name that
+is already stored in the file is logged and the job is skipped on its next tick.
 
 The agent sees the current date and the active zone in the `Current Date` line
 of its prompt, for example `Thursday, October 15, 2026 (Europe/Rome, CEST,
@@ -52,6 +68,7 @@ The CLI command `picoclaw cron add` currently supports recurring jobs only:
 
 - `--every <seconds>`
 - `--cron '<expr>'`
+- `--tz <IANA zone>`: evaluate `--cron` in this zone (`--cron` only)
 
 There is no CLI flag for a one-time `at` job today.
 
@@ -59,6 +76,7 @@ Examples:
 
 ```bash
 picoclaw cron add --name "Daily summary" --message "Summarize today's logs" --cron "0 18 * * *"
+picoclaw cron add --name "New York open" --message "Market opens" --cron "0 9 * * *" --tz America/New_York
 picoclaw cron add --name "Ping" --message "heartbeat" --every 300
 ```
 
@@ -73,9 +91,10 @@ The agent-facing `cron` tool supports these actions:
 - `run`: execute one accessible job right now by `job_id`, without waiting for its schedule.
 - `remove`, `enable`, `disable`: existing management actions.
 
-`list` renders run times as ISO 8601 (RFC 3339) timestamps with the process
-time zone's UTC offset (the same zone used to evaluate cron expressions), for
-example `2026-10-19T09:00:00+02:00`; `get` and `update` return the raw job JSON —
+`list` renders run times as ISO 8601 (RFC 3339) timestamps with the UTC offset
+of the zone used to evaluate the job (its own `timezone` when set, otherwise the
+process time zone), for example `2026-10-19T09:00:00+02:00`; `get` and `update`
+return the raw job JSON —
 epoch fields `state.nextRunAtMs` and `state.lastRunAtMs` included — together
 with a derived `localTimes` object (`lastRun`, `nextRun`) in that same format.
 Rendered times are informational; scheduling and storage always use the raw
@@ -108,12 +127,19 @@ Example tool calls:
 {"action":"update","job_id":"79095b2f5685a0f2","cron_expr":"30 10 * * *"}
 ```
 
-`update` accepts `name`, `message`, `command`, and exactly one schedule field
-(`at_seconds`, `every_seconds`, or `cron_expr`).
+`update` accepts `name`, `message`, `command`, `timezone`, and at most one
+schedule field (`at_seconds`, `every_seconds`, or `cron_expr`).
 Omit `command` to preserve it, set `command` to a non-empty string to replace
 it, or set `command` to `""` to clear it. Setting or replacing a command
 requires the same channel allowlist and confirmation gates as command
-creation; clearing it does not.
+creation; clearing it does not. `timezone` follows the same pattern for cron
+jobs: omit it to preserve the current zone, pass an IANA name to change it, or
+pass `""` to clear it. A time zone on a non-cron schedule is rejected.
+Updates are validated before they are stored: an invalid cron expression, an
+unknown time zone, a one-time instant in the past, or a schedule that cannot
+produce a next run is rejected and leaves the existing job unchanged. Enabling
+a job with such a schedule fails the same way instead of leaving it enabled
+with no next run.
 
 ### Running a job on demand
 
@@ -152,15 +178,26 @@ Without a `command`, PicoClaw sends the saved message through the agent loop as 
 
 A turn started by a cron job receives a tool registry without `cron`, so the agent cannot call it to manage jobs. This also applies to subagents spawned by that turn.
 
+### Silent runs
+
+A run that found nothing to report can suppress delivery:
+
+- an agent turn is silent when its final reply is empty/whitespace-only or contains the `[SILENT]` marker;
+- a command job is silent when it produces no output or its output is the `[SILENT]` marker.
+
+The marker is case-insensitive and is recognized when it is the whole response, opens the response (`[SILENT] no changes`), or sits on its own first or last line; a marker inside a sentence is normal content and is delivered. A silent run records `state.lastStatus: "ok"` and `state.lastRunAtMs` like any successful run, but no message is sent to the job's channel. Every agent-turn cron run is told about `[SILENT]` automatically, so a monitor's message only needs to define what counts as nothing to report; quiet intervals then produce no chat noise.
+
 ## Config and Security Gates
 
 ### `tools.cron`
 
 `tools.cron.enabled` controls whether the agent-facing `cron` tool is registered. Default: `true`.
 
-If you disable `tools.cron`, users can no longer create or manage jobs through the agent tool. The gateway still starts `CronService`, but it does not install the job execution callback. As a result, due jobs do not actually run; one-time jobs may be deleted and recurring jobs may be rescheduled without executing their payload. Jobs that fire without a callback are recorded with `state.lastStatus: "skipped"`. The CLI still uses the same job store.
+If you disable `tools.cron`, users can no longer create or manage jobs through the agent tool. The gateway keeps the `CronService` available to the status and management endpoints, but does not start its scheduler and does not install the job execution callback. Pending jobs keep their stored `state.nextRunAtMs`: due occurrences are not advanced, one-time jobs are not deleted, and nothing is recorded as `skipped` while the tool is disabled. Re-enabling the tool (or restarting the gateway with it enabled) starts the scheduler, which recomputes next runs and finalizes one-time jobs whose scheduled time already elapsed. The CLI still uses the same job store, and job changes made through the status endpoints are persisted even while the scheduler is stopped.
 
 `tools.cron.exec_timeout_minutes` sets the timeout used for scheduled command execution. Default: `5`. Set `0` for no timeout.
+
+`tools.cron.max_concurrent` caps how many jobs execute at the same time. Default: `5`; `0` removes the cap. When a scheduler tick finds more due jobs than free slots, the extra occurrences are consumed and recorded with `state.lastStatus: "skipped"` and a `busy: concurrency limit N reached` reason. They are not queued, so the next occurrence follows the job's normal schedule. A one-time job skipped this way is finalized like a completed run: removed when `deleteAfterRun` is set, disabled otherwise. A manual `run` returns a busy error immediately when every slot is occupied. Keep this cap low on memory-constrained hosts: every non-command job is a full agent turn.
 
 ### `tools.exec`
 
@@ -268,4 +305,5 @@ Notes:
 - one-time jobs whose scheduled time elapsed while the gateway was down are dropped on the next startup (or disabled when they are not marked for deletion), instead of lingering as enabled jobs that never fire
 - recurring jobs stay in the store until removed
 - disabled jobs stay in the store and still appear in `picoclaw cron list`
-- each run records its outcome in the job state: `state.lastStatus` is `"ok"` on success, `"error"` with the reason in `state.lastError` when the agent turn failed, a scheduled command was disabled or failed, or the result could not be delivered to the job's channel, and `"skipped"` when no execution callback is installed (see `tools.cron`)
+- each run records its outcome in the job state: `state.lastStatus` is `"ok"` on success, `"error"` with the reason in `state.lastError` when the agent turn failed, a scheduled command was disabled or failed, or the result could not be delivered to the job's channel, and `"skipped"` when a due occurrence is dropped because `tools.cron.max_concurrent` is saturated, or defensively if the handler disappears mid-run
+- failure text is capped at 1 KiB and passed through the shared credential redactor before it is written to `jobs.json`, so a provider error that echoes a request URL, header, or token cannot grow the store or persist the credential; the same bounded text appears in `runHistory` and the cron tool's `get` output

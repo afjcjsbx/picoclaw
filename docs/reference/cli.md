@@ -240,12 +240,14 @@ Manages scheduled tasks that deliver agent-generated messages to a channel. Alia
 | `-n, --name` | Job name |
 | `-m, --message` | Message for the agent |
 | `-c, --cron` | Cron expression (e.g. `'0 9 * * *'`) |
+| `--tz` | IANA time zone for `--cron` (e.g. `Europe/Rome`); defaults to the process time zone |
 | `-e, --every` | Run every N seconds |
 | `--channel` | Channel for delivery |
 | `--to` | Recipient for delivery |
 
 ```bash
 picoclaw cron add --name "Morning brief" --message "Summarize my calendar" --cron "0 9 * * *" --channel telegram --to 123456789
+picoclaw cron add --name "NY open" --message "Market opens" --cron "0 9 * * *" --tz America/New_York
 picoclaw cron list
 picoclaw cron disable 1
 ```

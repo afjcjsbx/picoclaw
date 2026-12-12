@@ -415,6 +415,7 @@ func DefaultConfig() *Config {
 				},
 				ExecTimeoutMinutes: 5,
 				AllowCommand:       true,
+				MaxConcurrent:      DefaultCronMaxConcurrent,
 			},
 			Exec: ExecConfig{
 				ToolConfig: ToolConfig{
