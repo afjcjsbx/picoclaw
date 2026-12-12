@@ -1891,8 +1891,16 @@ func (c ExecConfig) GetApprovalTimeoutSeconds() int {
 
 // GetApprovalRiskThreshold returns the normalized risk level at or above which
 // a known command asks an interactive approval broker. Empty disables the gate.
+// An unrecognized value fails closed to medium instead of silently disabling
+// the gate.
 func (c ExecConfig) GetApprovalRiskThreshold() string {
-	return strings.ToLower(strings.TrimSpace(c.ApprovalRiskThreshold))
+	value := strings.ToLower(strings.TrimSpace(c.ApprovalRiskThreshold))
+	switch value {
+	case "", "low", "medium", "high", "critical":
+		return value
+	default:
+		return "medium"
+	}
 }
 
 func (c ExecConfig) GetMaxOutputChars() int {
