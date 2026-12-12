@@ -122,6 +122,9 @@ type CronService struct {
 	// storeStat is the state of the store file as last read or written by this
 	// service; any difference means someone else changed it.
 	storeStat os.FileInfo
+	// recoveryNotice describes the last automatic recovery from an invalid
+	// store file, or is empty when no recovery happened.
+	recoveryNotice string
 	// inFlight holds the IDs of jobs whose handler is executing, guarded by mu.
 	// A job is claimed under mu before its goroutine starts and released when
 	// executeJobByID returns, so a job never runs concurrently with itself.
@@ -756,6 +759,14 @@ func newEmptyStore() *CronStore {
 	return &CronStore{Version: 1, Jobs: []CronJob{}}
 }
 
+// storeBackupSuffix names the copy of the last good store next to the primary
+// file, used to recover when the primary file was corrupted.
+const storeBackupSuffix = ".bak"
+
+// errStoreParse marks a store file that was read but is not valid JSON. Read
+// errors keep their original identity and are not treated as corruption.
+var errStoreParse = errors.New("cron store is not valid JSON")
+
 func readStoreFile(path string) (*CronStore, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -763,14 +774,15 @@ func readStoreFile(path string) (*CronStore, error) {
 	}
 	store := newEmptyStore()
 	if err := json.Unmarshal(data, store); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errStoreParse, err)
 	}
 	return store, nil
 }
 
-// loadStore replaces the in-memory store with the file content. A missing file
-// yields an empty store; an unreadable or invalid file leaves the current store
-// untouched (empty on first load) and returns the error.
+// loadStore replaces the in-memory store with the file content. On first load a
+// missing file yields an empty store; afterwards a missing file keeps the
+// current store. A corrupt file is moved aside and the last good backup is
+// loaded instead, so a bad jobs.json cannot keep the gateway from starting.
 func (cs *CronService) loadStore() error {
 	// Stat before reading: a write landing in between is then seen as a change.
 	cs.storeStat, _ = os.Stat(cs.storePath)
@@ -781,7 +793,13 @@ func (cs *CronService) loadStore() error {
 		sanitizeStoreErrors(store)
 		cs.store = store
 	case os.IsNotExist(err):
-		cs.store = newEmptyStore()
+		// Start reloads right after construction: keep a store recovered in the
+		// meantime instead of wiping it because the corrupt file is gone.
+		if cs.store == nil {
+			cs.store = newEmptyStore()
+		}
+	case errors.Is(err, errStoreParse):
+		cs.recoverCorruptStore(err)
 	default:
 		if cs.store == nil {
 			cs.store = newEmptyStore()
@@ -789,6 +807,54 @@ func (cs *CronService) loadStore() error {
 		return err
 	}
 	return nil
+}
+
+// recoverCorruptStore preserves an unreadable store for inspection and loads
+// the last good backup, or an empty store when no usable backup exists.
+func (cs *CronService) recoverCorruptStore(cause error) {
+	quarantine := fmt.Sprintf("%s.corrupt-%s", cs.storePath, time.Now().Format("20060102-150405.000000000"))
+	location := fmt.Sprintf("moved to %s", quarantine)
+	if err := os.Rename(cs.storePath, quarantine); err != nil {
+		location = fmt.Sprintf("left in place (%v)", err)
+		log.Printf("[cron] store %s is invalid (%v) and could not be moved aside: %v", cs.storePath, cause, err)
+	} else {
+		log.Printf("[cron] store %s is invalid (%v); moved it to %s", cs.storePath, cause, quarantine)
+	}
+
+	backupPath := cs.storePath + storeBackupSuffix
+	backup, err := readStoreFile(backupPath)
+	switch {
+	case err == nil:
+		sanitizeStoreErrors(backup)
+		cs.store = backup
+		cs.recoveryNotice = fmt.Sprintf(
+			"cron store was invalid and %s; restored %d jobs from %s",
+			location, len(backup.Jobs), backupPath,
+		)
+		log.Printf("[cron] restored %d jobs from %s", len(backup.Jobs), backupPath)
+	case os.IsNotExist(err):
+		cs.store = newEmptyStore()
+		cs.recoveryNotice = fmt.Sprintf(
+			"cron store was invalid and %s; no backup found, starting with no jobs",
+			location,
+		)
+		log.Printf("[cron] no backup at %s; starting with an empty store", backupPath)
+	default:
+		cs.store = newEmptyStore()
+		cs.recoveryNotice = fmt.Sprintf(
+			"cron store was invalid and %s; backup %s is unusable (%v), starting with no jobs",
+			location, backupPath, err,
+		)
+		log.Printf("[cron] backup %s is unusable (%v); starting with an empty store", backupPath, err)
+	}
+}
+
+// StoreRecoveryNotice describes the last automatic recovery from an invalid
+// store file, or returns an empty string when no recovery happened.
+func (cs *CronService) StoreRecoveryNotice() string {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	return cs.recoveryNotice
 }
 
 func (cs *CronService) saveStoreUnsafe() error {
@@ -803,6 +869,13 @@ func (cs *CronService) saveStoreUnsafe() error {
 	}
 	// Our own write must not look like an external edit.
 	cs.storeStat, _ = os.Stat(cs.storePath)
+
+	// Keep a copy of the last good store so a corrupted primary file can be
+	// recovered on the next start. The primary write already succeeded, so a
+	// backup failure only weakens recovery and must not fail the save.
+	if err := fileutil.WriteFileAtomic(cs.storePath+storeBackupSuffix, data, 0o600); err != nil {
+		log.Printf("[cron] failed to update store backup %s: %v", cs.storePath+storeBackupSuffix, err)
+	}
 	return nil
 }
 

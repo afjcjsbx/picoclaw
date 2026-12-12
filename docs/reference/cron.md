@@ -289,6 +289,8 @@ $PICOCLAW_HOME/workspace
 
 Both the gateway and `picoclaw cron` CLI subcommands use the same `cron/jobs.json` file.
 
+The last successfully saved store is also kept in `cron/jobs.json.bak`. If the primary file is corrupt at startup (for example after a power loss or a bad manual edit), it is moved to `cron/jobs.json.corrupt-<timestamp>`, the backup is restored when usable, and the gateway otherwise starts with an empty job store instead of failing to start. The recovery is logged and reported as a startup warning.
+
 The running gateway watches this file (a `stat` every 2 seconds, scaled up in low-power mode). Hand edits and `picoclaw cron add/remove/enable/disable` take effect without a restart:
 
 - the file replaces the in-memory job list; jobs whose schedule and enabled flag are unchanged keep their next run time, all others are rescheduled

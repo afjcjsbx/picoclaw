@@ -507,7 +507,7 @@ func setupAndStartServices(
 	}
 	runningServices.setCronService(cronService)
 	if cronEnabled {
-		if err = cronService.Start(); err != nil {
+		if err = startCronService(cronService); err != nil {
 			return nil, fmt.Errorf("error starting cron service: %w", err)
 		}
 		fmt.Println("✓ Cron service started")
@@ -781,7 +781,7 @@ func restartServices(
 	}
 	runningServices.setCronService(cronService)
 	if cronEnabled {
-		if err = cronService.Start(); err != nil {
+		if err = startCronService(cronService); err != nil {
 			return fmt.Errorf("error restarting cron service: %w", err)
 		}
 		fmt.Println("  ✓ Cron service restarted")
@@ -969,6 +969,19 @@ func getFileSize(path string) int64 {
 		return 0
 	}
 	return info.Size()
+}
+
+// startCronService starts the scheduler and surfaces any automatic recovery
+// from a corrupt jobs.json, which otherwise would only appear in cron logs.
+func startCronService(cronService *cron.CronService) error {
+	if err := cronService.Start(); err != nil {
+		return err
+	}
+	if notice := cronService.StoreRecoveryNotice(); notice != "" {
+		fmt.Printf("⚠ Warning: %s\n", notice)
+		logger.WarnCF("cron", "Cron store recovered", map[string]any{"detail": notice})
+	}
+	return nil
 }
 
 func setupCronTool(

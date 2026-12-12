@@ -1,6 +1,7 @@
 package cron
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -483,12 +484,110 @@ func TestCronService_PersistenceIntegrity(t *testing.T) {
 		t.Errorf("Data corruption after reload. Got: %+v", jobs)
 	}
 
-	// test loading invalid JSON
-	os.WriteFile(tmpFile, []byte("{invalid json}"), 0o644)
+	// A corrupt store is quarantined and the last good backup is restored
+	// instead of blocking startup.
+	if err := os.WriteFile(tmpFile, []byte("{invalid json}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cs3 := NewCronService(tmpFile, nil)
-	err := cs3.loadStore()
-	if err == nil {
-		t.Error("Should return error when loading invalid JSON")
+	if err := cs3.Start(); err != nil {
+		t.Fatalf("Start() with corrupt store: %v", err)
+	}
+	defer cs3.Stop()
+
+	jobs = cs3.ListJobs(true)
+	if len(jobs) != 1 || jobs[0].Name != "PersistMe" {
+		t.Fatalf("backup not restored after corrupt store: %+v", jobs)
+	}
+	if cs3.StoreRecoveryNotice() == "" {
+		t.Error("recovery was not reported")
+	}
+	quarantined, err := filepath.Glob(tmpFile + ".corrupt-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(quarantined) != 1 {
+		t.Fatalf("expected one quarantined store, got %v", quarantined)
+	}
+}
+
+func TestCronService_CorruptStoreWithoutBackupStartsEmpty(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "cron", "jobs.json")
+	if err := os.MkdirAll(filepath.Dir(storePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const corrupt = `{"jobs": [`
+	if err := os.WriteFile(storePath, []byte(corrupt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cs := NewCronService(storePath, nil)
+	if err := cs.Start(); err != nil {
+		t.Fatalf("Start() with corrupt store and no backup: %v", err)
+	}
+	defer cs.Stop()
+
+	if jobs := cs.ListJobs(true); len(jobs) != 0 {
+		t.Fatalf("expected an empty store, got %+v", jobs)
+	}
+	quarantined, err := filepath.Glob(storePath + ".corrupt-*")
+	if err != nil || len(quarantined) != 1 {
+		t.Fatalf("corrupt store not quarantined: matches=%v err=%v", quarantined, err)
+	}
+	if data, err := os.ReadFile(quarantined[0]); err != nil || string(data) != corrupt {
+		t.Fatalf("quarantined content not preserved: %q err=%v", data, err)
+	}
+	// The store was rewritten, so the next start is clean and notices nothing.
+	if err := cs.Load(); err != nil {
+		t.Fatalf("reload after recovery: %v", err)
+	}
+}
+
+func TestCronService_CorruptStoreRestoresBackup(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "cron", "jobs.json")
+	cs := NewCronService(storePath, nil)
+	job, err := cs.AddJob(
+		"keep",
+		CronSchedule{Kind: "every", EveryMS: int64Ptr(60_000)},
+		"m",
+		"cli",
+		"direct",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	backupData, err := os.ReadFile(storePath + storeBackupSuffix)
+	if err != nil {
+		t.Fatalf("backup not written: %v", err)
+	}
+	var backupStore CronStore
+	if err := json.Unmarshal(backupData, &backupStore); err != nil || len(backupStore.Jobs) != 1 {
+		t.Fatalf("backup content invalid: err=%v jobs=%d", err, len(backupStore.Jobs))
+	}
+
+	if err := os.WriteFile(storePath, []byte("{oops"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewCronService(storePath, nil)
+	defer restarted.Stop()
+	if _, ok := restarted.GetJob(job.ID); !ok {
+		t.Fatal("job not restored from backup")
+	}
+	if err := restarted.Start(); err != nil {
+		t.Fatalf("Start() after restoring backup: %v", err)
+	}
+}
+
+func TestCronService_UnreadableStoreStillFails(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "jobs.json")
+	if err := os.Mkdir(storePath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cs := NewCronService(storePath, nil)
+	if err := cs.Start(); err == nil {
+		t.Fatal("Start() succeeded with an unreadable store")
 	}
 }
 
