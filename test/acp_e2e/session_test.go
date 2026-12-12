@@ -330,3 +330,16 @@ func TestSessionLoadDoesNotLeakOtherWorkspaceHistory(t *testing.T) {
 	})
 	assertErrorCode(t, resp, -32002)
 }
+
+func TestSessionLoadRequiresAbsoluteCWD(t *testing.T) {
+	_, ws := newBasicWorkspace(t)
+	client := startAgent(t, ws, agentOptions{})
+	client.initialize()
+
+	for _, cwd := range []string{"", "."} {
+		resp := client.request("session/load", map[string]any{
+			"sessionId": "whatever", "cwd": cwd, "mcpServers": []any{},
+		})
+		assertErrorCode(t, resp, -32602)
+	}
+}

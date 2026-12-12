@@ -68,6 +68,9 @@ func (r *Runtime) handleNewSession(_ context.Context, params json.RawMessage) (a
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(request.CWD) == "" || !filepath.IsAbs(request.CWD) {
+		return nil, invalidParams("cwd must be an absolute path")
+	}
 	cwd, err := filepath.Abs(request.CWD)
 	if err != nil {
 		return nil, invalidParams("cwd must be an absolute path")
@@ -135,6 +138,9 @@ func (r *Runtime) handleLoadSession(ctx context.Context, params json.RawMessage)
 	var request LoadSessionRequest
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(request.CWD) == "" || !filepath.IsAbs(request.CWD) {
+		return nil, invalidParams("cwd must be an absolute path")
 	}
 	cwd, err := filepath.Abs(request.CWD)
 	if err != nil {
