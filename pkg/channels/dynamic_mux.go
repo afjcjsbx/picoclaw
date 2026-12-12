@@ -11,11 +11,13 @@ import (
 type dynamicServeMux struct {
 	mu       sync.RWMutex
 	handlers map[string]http.Handler
+	owners   map[string]string
 }
 
 func newDynamicServeMux() *dynamicServeMux {
 	return &dynamicServeMux{
 		handlers: make(map[string]http.Handler),
+		owners:   make(map[string]string),
 	}
 }
 
@@ -38,19 +40,44 @@ func (dm *dynamicServeMux) Unhandle(pattern string) {
 	delete(dm.handlers, pattern)
 }
 
+func (dm *dynamicServeMux) handleChannel(pattern, owner string, handler http.Handler) bool {
+	dm.mu.Lock()
+	defer dm.mu.Unlock()
+	if _, exists := dm.handlers[pattern]; exists {
+		return false
+	}
+	dm.handlers[pattern] = handler
+	dm.owners[pattern] = owner
+	return true
+}
+
+func (dm *dynamicServeMux) unhandleChannel(pattern, owner string) {
+	dm.mu.Lock()
+	defer dm.mu.Unlock()
+	if previous, exists := dm.owners[pattern]; exists && previous == owner {
+		delete(dm.owners, pattern)
+		delete(dm.handlers, pattern)
+	}
+}
+
 // ServeHTTP dispatches the request to the handler whose pattern best matches
 // the request URL path. It supports both exact path matches and subtree
 // (trailing-slash) prefix matches, choosing the longest prefix on collision.
 func (dm *dynamicServeMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if handler := dm.match(r.URL.Path); handler != nil {
+		handler.ServeHTTP(w, r)
+		return
+	}
+	http.NotFound(w, r)
+}
+
+func (dm *dynamicServeMux) match(path string) http.Handler {
 	dm.mu.RLock()
 	defer dm.mu.RUnlock()
 
-	path := r.URL.Path
-
 	// Exact match first.
 	if h, ok := dm.handlers[path]; ok {
-		h.ServeHTTP(w, r)
-		return
+		return h
 	}
 
 	// Longest subtree prefix match (patterns ending with "/").
@@ -65,10 +92,5 @@ func (dm *dynamicServeMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if bestHandler != nil {
-		bestHandler.ServeHTTP(w, r)
-		return
-	}
-
-	http.NotFound(w, r)
+	return bestHandler
 }

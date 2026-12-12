@@ -349,7 +349,7 @@ func TestExecuteReload_RejectsInvalidConfigAndResetsFlag(t *testing.T) {
 	badCfg := config.DefaultConfig()
 	badCfg.Gateway.Port = 0
 
-	err := executeReload(context.Background(), al, badCfg, nil, runningServices, msgBus, false, false)
+	err := executeReload(context.Background(), al, badCfg, "", nil, runningServices, msgBus, false, false)
 	if err == nil {
 		t.Fatal("executeReload() with an invalid config = nil, want error")
 	}

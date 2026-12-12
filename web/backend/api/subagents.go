@@ -86,8 +86,6 @@ type subagentActiveResponse struct {
 
 const gatewaySubagentsStatusPath = "/internal/subagents/status"
 
-var gatewaySubagentsDo = (&http.Client{Timeout: 3 * time.Second}).Do
-
 func (h *Handler) registerSubagentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/agents/subagents", h.handleGetSubagents)
 	mux.HandleFunc("GET /api/agents/subagents/active", h.handleGetActiveSubagents)
@@ -112,26 +110,20 @@ func (h *Handler) handleGetActiveSubagents(w http.ResponseWriter, r *http.Reques
 
 func (h *Handler) fetchGatewaySubagentStatus(r *http.Request) subagentActiveResponse {
 	result := subagentActiveResponse{Active: make([]subagentActiveTask, 0)}
-	if !h.gatewayAvailableForProxy() {
-		return result
-	}
-
-	gateway.mu.Lock()
-	pidData := gateway.pidData
-	gateway.mu.Unlock()
+	pidData := h.gatewayPIDForProxy()
 	if pidData == nil || pidData.Token == "" {
 		return result
 	}
 
-	target := h.gatewayProxyURL()
-	target.Path = gatewaySubagentsStatusPath
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target.String(), nil)
+	endpoint := h.gatewayProxyEndpoint(pidData)
+	endpoint.url.Path = gatewaySubagentsStatusPath
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint.url.String(), nil)
 	if err != nil {
 		return result
 	}
 	req.Header.Set("Authorization", "Bearer "+pidData.Token)
 
-	resp, err := gatewaySubagentsDo(req)
+	resp, err := endpoint.client(3 * time.Second).Do(req)
 	if err != nil {
 		return result
 	}

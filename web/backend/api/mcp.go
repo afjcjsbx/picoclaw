@@ -19,11 +19,6 @@ const (
 	gatewayMCPReconnectPath = "/internal/mcp/reconnect"
 )
 
-var (
-	gatewayMCPDo          = (&http.Client{Timeout: 3 * time.Second}).Do
-	gatewayMCPReconnectDo = (&http.Client{Timeout: 60 * time.Second}).Do
-)
-
 func (h *Handler) registerMCPRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/agents/mcp", h.handleGetMCPStatus)
 	mux.HandleFunc("POST /api/agents/mcp/reconnect", h.handleReconnectMCPServer)
@@ -62,16 +57,16 @@ func (h *Handler) handleReconnectMCPServer(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	baseURL, token, ok := gatewayReloadTarget()
+	endpoint, token, ok := h.gatewayReloadTarget()
 	if !ok {
 		http.Error(w, "gateway runtime unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	target := strings.TrimRight(baseURL, "/") + gatewayMCPReconnectPath
+	endpoint.url.Path = gatewayMCPReconnectPath
 	upstreamRequest, err := http.NewRequestWithContext(
 		r.Context(),
 		http.MethodPost,
-		target,
+		endpoint.url.String(),
 		bytes.NewReader(body),
 	)
 	if err != nil {
@@ -83,7 +78,7 @@ func (h *Handler) handleReconnectMCPServer(w http.ResponseWriter, r *http.Reques
 		upstreamRequest.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	response, err := gatewayMCPReconnectDo(upstreamRequest)
+	response, err := endpoint.client(60 * time.Second).Do(upstreamRequest)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("gateway reconnect failed: %v", err), http.StatusBadGateway)
 		return
@@ -138,23 +133,18 @@ func (h *Handler) fetchGatewayMCPStatus(
 	ctxRequest *http.Request,
 	cfg *config.Config,
 ) (picomcp.DashboardResponse, bool) {
-	if !h.gatewayAvailableForProxy() {
-		return picomcp.DashboardResponse{}, false
-	}
-	gateway.mu.Lock()
-	pidData := gateway.pidData
-	gateway.mu.Unlock()
+	pidData := h.gatewayPIDForProxy()
 	if pidData == nil || pidData.Token == "" {
 		return picomcp.DashboardResponse{}, false
 	}
-	target := h.gatewayProxyURL()
-	target.Path = gatewayMCPStatusPath
-	req, err := http.NewRequestWithContext(ctxRequest.Context(), http.MethodGet, target.String(), nil)
+	endpoint := h.gatewayProxyEndpoint(pidData)
+	endpoint.url.Path = gatewayMCPStatusPath
+	req, err := http.NewRequestWithContext(ctxRequest.Context(), http.MethodGet, endpoint.url.String(), nil)
 	if err != nil {
 		return picomcp.DashboardResponse{}, false
 	}
 	req.Header.Set("Authorization", "Bearer "+pidData.Token)
-	resp, err := gatewayMCPDo(req)
+	resp, err := endpoint.client(3 * time.Second).Do(req)
 	if err != nil {
 		return picomcp.DashboardResponse{}, false
 	}

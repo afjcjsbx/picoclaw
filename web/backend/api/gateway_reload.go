@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -23,23 +24,25 @@ var (
 
 const gatewayReloadMaxAttempts = 3
 
-// gatewayReloadTarget returns the base URL and bearer token of the running
-// gateway. The second return value is false when the gateway is not running.
-func gatewayReloadTarget() (string, string, bool) {
+// gatewayReloadTarget returns the endpoint and bearer token of the running gateway.
+func (h *Handler) gatewayReloadTarget() (gatewayEndpoint, string, bool) {
 	gateway.mu.Lock()
 	defer gateway.mu.Unlock()
 
 	if gatewayStatusWithoutHealthLocked() != "running" {
-		return "", "", false
+		return gatewayEndpoint{}, "", false
 	}
 	pidData := gateway.pidData
+	if gatewayUsesIPC(pidData) {
+		return h.gatewayIPCEndpoint(), pidData.Token, true
+	}
 	if pidData == nil || pidData.Port <= 0 {
-		return "", "", false
+		return gatewayEndpoint{}, "", false
 	}
 
 	host := gatewayProbeHost(pidData.Host)
-	baseURL := "http://" + net.JoinHostPort(host, strconv.Itoa(pidData.Port))
-	return baseURL, pidData.Token, true
+	target := &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(pidData.Port))}
+	return gatewayEndpoint{url: target}, pidData.Token, true
 }
 
 // reloadGatewayAfterModelSave applies a saved model configuration to a running
@@ -58,35 +61,35 @@ func (h *Handler) reloadGatewayAfterModelSave(cfg *config.Config) {
 //
 // A stopped gateway is a no-op: the next start reads the saved config anyway.
 func (h *Handler) reloadGatewayAfterConfigSave(appliedCfg *config.Config) error {
-	baseURL, token, ok := gatewayReloadTarget()
+	endpoint, token, ok := h.gatewayReloadTarget()
 	if !ok {
 		return nil
 	}
 
 	deadline := time.Now().Add(gatewayReloadWaitTimeout)
 	for attempt := 0; attempt < gatewayReloadMaxAttempts; attempt++ {
-		before, err := fetchGatewayReloadStatus(baseURL, token)
+		before, err := fetchGatewayReloadStatus(endpoint, token)
 		if err != nil {
 			// Older gateways expose /reload but not /reload/status. Trigger the
 			// reload anyway; the banner stays visible until the next restart.
-			_, _, _ = postGatewayReload(baseURL, token)
+			_, _, _ = postGatewayReload(endpoint, token)
 			return fmt.Errorf("read gateway reload status: %w", err)
 		}
 		if before.InProgress {
-			if err = waitForGatewayReloadIdle(baseURL, token, deadline); err != nil {
+			if err = waitForGatewayReloadIdle(endpoint, token, deadline); err != nil {
 				return err
 			}
 			continue
 		}
 
 		postAt := time.Now()
-		statusCode, body, err := postGatewayReload(baseURL, token)
+		statusCode, body, err := postGatewayReload(endpoint, token)
 		if err != nil {
 			return fmt.Errorf("trigger gateway reload: %w", err)
 		}
 		if statusCode == http.StatusAccepted || statusCode == http.StatusOK {
 			status, waitErr := waitForGatewayReloadAfter(
-				baseURL,
+				endpoint,
 				token,
 				before.Generation,
 				postAt,
@@ -102,7 +105,7 @@ func (h *Handler) reloadGatewayAfterConfigSave(appliedCfg *config.Config) error 
 			return nil
 		}
 		if statusCode == http.StatusInternalServerError && strings.Contains(body, "reload already in progress") {
-			if err = waitForGatewayReloadIdle(baseURL, token, deadline); err != nil {
+			if err = waitForGatewayReloadIdle(endpoint, token, deadline); err != nil {
 				return err
 			}
 			continue
@@ -129,15 +132,14 @@ func (h *Handler) markGatewayConfigApplied(cfg *config.Config) {
 	gateway.bootConfigSignature = computeConfigSignature(cfg)
 }
 
-func fetchGatewayReloadStatus(baseURL, token string) (*health.ReloadStatus, error) {
-	req, err := http.NewRequest(http.MethodGet, baseURL+"/reload/status", nil)
+func fetchGatewayReloadStatus(endpoint gatewayEndpoint, token string) (*health.ReloadStatus, error) {
+	req, err := http.NewRequest(http.MethodGet, endpoint.url.String()+"/reload/status", nil)
 	if err != nil {
 		return nil, err
 	}
 	setGatewayReloadAuth(req, token)
 
-	client := &http.Client{Timeout: gatewayReloadRequestTimeout}
-	resp, err := client.Do(req)
+	resp, err := endpoint.client(gatewayReloadRequestTimeout).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -155,15 +157,14 @@ func fetchGatewayReloadStatus(baseURL, token string) (*health.ReloadStatus, erro
 	return &status, nil
 }
 
-func postGatewayReload(baseURL, token string) (int, string, error) {
-	req, err := http.NewRequest(http.MethodPost, baseURL+"/reload", nil)
+func postGatewayReload(endpoint gatewayEndpoint, token string) (int, string, error) {
+	req, err := http.NewRequest(http.MethodPost, endpoint.url.String()+"/reload", nil)
 	if err != nil {
 		return 0, "", err
 	}
 	setGatewayReloadAuth(req, token)
 
-	client := &http.Client{Timeout: gatewayReloadRequestTimeout}
-	resp, err := client.Do(req)
+	resp, err := endpoint.client(gatewayReloadRequestTimeout).Do(req)
 	if err != nil {
 		return 0, "", err
 	}
@@ -179,9 +180,9 @@ func setGatewayReloadAuth(req *http.Request, token string) {
 	}
 }
 
-func waitForGatewayReloadIdle(baseURL, token string, deadline time.Time) error {
+func waitForGatewayReloadIdle(endpoint gatewayEndpoint, token string, deadline time.Time) error {
 	for {
-		status, err := fetchGatewayReloadStatus(baseURL, token)
+		status, err := fetchGatewayReloadStatus(endpoint, token)
 		if err == nil && !status.InProgress {
 			return nil
 		}
@@ -196,14 +197,15 @@ func waitForGatewayReloadIdle(baseURL, token string, deadline time.Time) error {
 }
 
 func waitForGatewayReloadAfter(
-	baseURL, token string,
+	endpoint gatewayEndpoint,
+	token string,
 	generation uint64,
 	startedAfter time.Time,
 	deadline time.Time,
 ) (*health.ReloadStatus, error) {
 	var lastErr error
 	for {
-		status, err := fetchGatewayReloadStatus(baseURL, token)
+		status, err := fetchGatewayReloadStatus(endpoint, token)
 		if err == nil &&
 			status.Generation > generation &&
 			!status.InProgress &&

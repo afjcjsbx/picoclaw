@@ -42,6 +42,20 @@ func (c *Channel) routes() http.Handler {
 	return mux
 }
 
+func (c *Channel) GatewayIPCRoutes() map[string]http.Handler {
+	routes := c.routes()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !c.IsRunning() {
+			http.Error(w, "A2A channel not running", http.StatusServiceUnavailable)
+			return
+		}
+		// As on the standalone listener, tasks and SSE own their deadline.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		routes.ServeHTTP(w, r)
+	})
+	return map[string]http.Handler{proto.WellKnownPath: handler, proto.RPCPath: handler}
+}
+
 // handleCard is public by design (discovery); it is rebuilt per request, never cached.
 func (c *Channel) handleCard(w http.ResponseWriter, r *http.Request) {
 	base := strings.TrimRight(c.cfg.URL, "/")
