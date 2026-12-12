@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -152,6 +153,39 @@ func TestPeerRejectsOversizedLine(t *testing.T) {
 	err := peer.Serve(t.Context())
 	if err == nil {
 		t.Fatal("Serve() error = nil, want oversized-line error")
+	}
+}
+
+// blockingReadCloser simulates os.Stdin: Close does not interrupt a read
+// already blocked on a pipe, so only context cancellation can stop Serve.
+type blockingReadCloser struct {
+	release chan struct{}
+}
+
+func (r *blockingReadCloser) Read([]byte) (int, error) {
+	<-r.release
+	return 0, io.EOF
+}
+
+func (r *blockingReadCloser) Close() error { return nil }
+
+func TestPeerServeReturnsOnContextCancellation(t *testing.T) {
+	reader := &blockingReadCloser{release: make(chan struct{})}
+	defer close(reader.release)
+	peer := NewPeer(reader, &bytes.Buffer{}, defaultMaxMessageBytes)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- peer.Serve(ctx) }()
+
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve() error = %v, want nil on cancellation", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve() did not return after context cancellation")
 	}
 }
 

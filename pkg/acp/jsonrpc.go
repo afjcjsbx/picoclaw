@@ -128,8 +128,31 @@ func (p *Peer) Serve(ctx context.Context) error {
 		}
 	}()
 
-	defer p.Close()
+	scanDone := make(chan error, 1)
+	go func() {
+		scanDone <- p.scan(ctx)
+	}()
 
+	select {
+	case err := <-scanDone:
+		canceled := ctx.Err() != nil
+		peerClosed := p.isClosed()
+		p.Close()
+		if canceled || peerClosed || err == nil || errors.Is(err, ErrPeerClosed) {
+			return nil
+		}
+		return fmt.Errorf("read acp stream: %w", err)
+	case <-ctx.Done():
+		// Closing os.Stdin does not interrupt a blocking read on a pipe on
+		// Unix. Return without waiting so the runtime can shut down and the
+		// process can exit; the scan goroutine is left blocked and dies with
+		// the process.
+		p.Close()
+		return nil
+	}
+}
+
+func (p *Peer) scan(ctx context.Context) error {
 	scanner := bufio.NewScanner(p.reader)
 	bufferSize := initialScannerBuffer
 	if p.maxMessageBytes < int64(bufferSize) {
@@ -137,6 +160,9 @@ func (p *Peer) Serve(ctx context.Context) error {
 	}
 	scanner.Buffer(make([]byte, bufferSize), int(p.maxMessageBytes))
 	for scanner.Scan() {
+		if p.isClosed() {
+			return nil
+		}
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
 			continue
@@ -155,18 +181,24 @@ func (p *Peer) Serve(ctx context.Context) error {
 			_ = p.writeError(msg.ID, err)
 			continue
 		}
+		if p.isClosed() {
+			return nil
+		}
 		p.dispatch(ctx, msg)
 	}
-
 	if err := scanner.Err(); err != nil && !errors.Is(err, ErrPeerClosed) {
-		select {
-		case <-p.done:
-			return nil
-		default:
-			return fmt.Errorf("read acp stream: %w", err)
-		}
+		return err
 	}
 	return nil
+}
+
+func (p *Peer) isClosed() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
 }
 
 // Wait blocks until all dispatched request handlers have returned.

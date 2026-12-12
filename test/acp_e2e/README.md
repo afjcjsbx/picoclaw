@@ -20,7 +20,7 @@ To run only the green regression set:
 
 ```bash
 GOTOOLCHAIN=auto go test -tags acp -count=1 -timeout 15m ./test/acp_e2e \
-  -run 'TestInitialize|TestJSONRPCFraming|TestStdout|TestSessionNewValidation|TestSessionConfig|TestSessionLimit|TestSessionLoad(Replays|Unknown|WhileActive|DoesNotLeak)|TestPermission|TestCancelActive|TestCancelIdle|TestCancelUnknown|TestCancelAfter|TestCancelWhile(Tool|Permission)|TestDoubleCancel|TestCancelDoesNotLeak|TestPromptText|TestPromptContent|TestSlash|TestSecondPrompt|TestConcurrent|TestProviderFailure|TestReasoning|TestEmptyPrompt|TestTool(Result|Call|Failure|Kind)|TestFileWrite|TestWrite|TestDiff|TestPlanMode|TestMissingFile|TestEOF|TestPermissionPending|TestModel(Selection|Switch|Flag)|TestSetSessionModel|TestSetConfig|TestSetMode|TestMessageUnderLimit'
+  -run 'TestInitialize|TestJSONRPCFraming|TestStdout|TestSessionNewValidation|TestSessionConfig|TestSessionLimit|TestSessionLoad(Replays|Unknown|WhileActive|DoesNotLeak)|TestPermission|TestCancelActive|TestCancelIdle|TestCancelUnknown|TestCancelAfter|TestCancelWhile(Tool|Permission)|TestDoubleCancel|TestCancelDoesNotLeak|TestPromptText|TestPromptContent|TestSlash|TestSecondPrompt|TestConcurrent|TestProviderFailure|TestReasoning|TestEmptyPrompt|TestTool(Result|Call|Failure|Kind)|TestFileWrite|TestWrite|TestDiff|TestPlanMode|TestMissingFile|TestEOF|TestSIGTERM|TestSIGINT|TestSignalDuringTurn|TestPermissionPending|TestModel(Selection|Switch|Flag)|TestSetSessionModel|TestSetConfig|TestSetMode|TestMessageUnderLimit'
 ```
 
 ## Coverage
@@ -45,7 +45,6 @@ These tests fail on the reviewed revision and document defects:
 
 | Test | Finding |
 |---|---|
-| `TestSIGTERMExitsCleanly`, `TestSIGINTExitsCleanly`, `TestSignalDuringTurnDoesNotHang` | Signals do not terminate the process while stdin is open; `Peer.Serve` blocks in `bufio.Scanner.Scan` and closing `os.Stdin` does not interrupt a blocking read. |
 | `TestOversizedMessageDoesNotKillTheProcess`, `TestCustomMessageLimitRejectsOversize` | A single line above `--max-message-bytes` exits the whole process with code 3 and no JSON-RPC error, dropping every live session. |
 | `TestSessionNewRequiresCWD`, `TestSessionNewRequiresAbsoluteCWD` | `session/new` accepts a missing or relative `cwd` when it resolves to the process working directory; ACP requires an absolute path. |
 | `TestModelFallbacksSurviveSessionPolicy` | The per-session model policy always rewrites the model and collapses the configured fallback chain to one candidate. |

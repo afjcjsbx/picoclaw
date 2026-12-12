@@ -90,7 +90,7 @@ func TestSIGINTExitsCleanly(t *testing.T) {
 
 func TestSignalDuringTurnDoesNotHang(t *testing.T) {
 	llm := newFakeLLM(t, func(req llmRequest) llmReply {
-		time.Sleep(30 * time.Second)
+		time.Sleep(10 * time.Second)
 		return llmReply{Content: "never", Finish: "stop"}
 	})
 	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
