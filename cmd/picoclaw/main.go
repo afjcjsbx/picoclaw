@@ -7,7 +7,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,7 +17,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/acp"
 	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/agent"
 	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/auth"
 	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/backupcmd"
@@ -134,8 +132,11 @@ picoclaw --no-color status`,
 		fmt.Fprint(c.OutOrStdout(), cliui.RenderCommandHelp(c))
 	})
 
-	cmd.AddCommand(
-		acp.NewACPCommand(),
+	commands := make([]*cobra.Command, 0, 17)
+	if acpCmd := acpCommand(); acpCmd != nil {
+		commands = append(commands, acpCmd)
+	}
+	commands = append(commands,
 		configcmd.NewConfigCommand(),
 		onboard.NewOnboardCommand(),
 		agent.NewAgentCommand(),
@@ -153,6 +154,7 @@ picoclaw --no-color status`,
 		updater.NewUpdateCommand("picoclaw"),
 		version.NewVersionCommand(),
 	)
+	cmd.AddCommand(commands...)
 
 	return cmd
 }
@@ -244,9 +246,8 @@ func main() {
 	if err != nil {
 		syncCliUIColor(cmd)
 		fmt.Fprint(os.Stderr, cliui.FormatCLIError(err.Error(), last))
-		var exitErr *acp.ExitError
-		if errors.As(err, &exitErr) {
-			os.Exit(exitErr.Code)
+		if code, ok := acpExitCode(err); ok {
+			os.Exit(code)
 		}
 		os.Exit(1)
 	}

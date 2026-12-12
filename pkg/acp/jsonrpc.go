@@ -1,3 +1,5 @@
+//go:build acp
+
 package acp
 
 import (

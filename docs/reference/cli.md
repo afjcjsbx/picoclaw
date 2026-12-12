@@ -123,6 +123,9 @@ picoclaw agent -s my-project -m "What changed in the workspace?"
 
 Runs PicoClaw as a standalone [Agent Client Protocol](https://agentclientprotocol.com/protocol/overview) agent. The command speaks newline-delimited JSON-RPC 2.0 over stdin/stdout and is intended for clients such as Paseo and Zed. stdout contains only ACP messages; logs and errors go to stderr.
 
+> This command is only available in builds compiled with the `acp` build tag.
+> Default builds do not include it. See [Enable ACP](../guides/custom-builds.md#enable-acp).
+
 | Flag | Description |
 | --- | --- |
 | `--cwd` | Workspace root; defaults to the current directory |
@@ -135,7 +138,7 @@ Runs PicoClaw as a standalone [Agent Client Protocol](https://agentclientprotoco
 picoclaw acp --cwd /path/to/workspace
 ```
 
-The current implementation supports initialization, session creation and loading with history replay, prompt turns, message/thought/tool updates, cancellation, permission requests, slash-command advertisement, and per-session model/mode selection. Session-scoped MCP servers, additional workspace roots, and client-provided system prompts are not advertised yet.
+The current implementation supports initialization, session creation and loading with history replay, prompt turns, message/thought/tool updates, cancellation, permission requests, slash-command advertisement, and per-session model/mode selection. Session-scoped MCP servers are accepted and ignored; additional workspace roots and client-provided system prompts are not supported yet.
 
 Exit codes are `0` for a clean client disconnect, `2` for configuration/startup failures, and `3` for unrecoverable runtime failures.
 

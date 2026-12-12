@@ -5,6 +5,7 @@ description: "Agent Client Protocol integration design and implementation status
 # ACP Integration Design
 
 > Status: Core implemented; session-scoped MCP is accepted but ignored; advanced lifecycle methods remain open
+> Build: compiled only with the `acp` build tag; default builds omit the command
 > Target: `picoclaw acp` as a standalone stdio agent for Paseo, Zed, and other ACP clients
 
 ## 1. Decision

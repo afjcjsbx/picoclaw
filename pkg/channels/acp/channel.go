@@ -1,3 +1,5 @@
+//go:build acp
+
 // Package acp provides the internal channel adapter used by the standalone
 // Agent Client Protocol runtime.
 package acp

@@ -1,3 +1,5 @@
+//go:build acp
+
 // Package acp implements the Agent Client Protocol surface used by PicoClaw.
 package acp
 
