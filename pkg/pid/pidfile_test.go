@@ -489,3 +489,21 @@ func TestPIDSidecarContention(t *testing.T) {
 		t.Fatalf("child: %v\n%s", err, out)
 	}
 }
+
+func TestReadLegacyTCPRecordDefersIdentityToLauncher(t *testing.T) {
+	parent := os.Getppid()
+	if parent <= 1 || !isProcessRunning(parent) {
+		t.Skip("no live parent process")
+	}
+	dir := t.TempDir()
+	raw, err := json.Marshal(PidFileData{PID: parent, Port: 18790})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(pidFilePath(dir), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadPidFileWithCheck(dir); got == nil || got.PID != parent {
+		t.Fatal("legacy TCP record discarded before launcher verification")
+	}
+}

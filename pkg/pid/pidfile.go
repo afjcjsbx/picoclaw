@@ -154,13 +154,23 @@ func ReadPidFileWithCheck(homePath string) *PidFileData {
 	// Writers replace the record atomically, so a live record can be read
 	// even while a writer holds the sidecar or locking is unavailable.
 	data, err := readPidFileUnlocked(pidPath)
-	if err == nil && isLiveGatewayPID(data) {
+	if err == nil && readableGatewayPID(data) {
 		return data
 	}
 	if err == nil || errors.Is(err, errInvalidPidFile) {
 		cleanStalePIDFile(homePath, pidPath)
 	}
 	return nil
+}
+
+func readableGatewayPID(data *PidFileData) bool {
+	// For legacy TCP records the launcher verifies the gateway command
+	// line and health response. A process name alone can reject wrappers.
+	// Writers still require the stricter singleton check before replacing it.
+	if data.ProcessStart == "" && data.Transport != TransportIPC && data.PID != 1 {
+		return isProcessRunning(data.PID)
+	}
+	return isLiveGatewayPID(data)
 }
 
 func cleanStalePIDFile(homePath, pidPath string) {
@@ -174,7 +184,7 @@ func cleanStalePIDFile(homePath, pidPath string) {
 	defer release()
 	// A gateway may have replaced the record since the read above.
 	data, err := readPidFileUnlocked(pidPath)
-	if errors.Is(err, errInvalidPidFile) || (err == nil && !isLiveGatewayPID(data)) {
+	if errors.Is(err, errInvalidPidFile) || (err == nil && !readableGatewayPID(data)) {
 		_ = os.Remove(pidPath)
 	}
 }
