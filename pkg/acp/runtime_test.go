@@ -3,7 +3,6 @@ package acp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -82,9 +81,11 @@ func TestRuntimeLoadSessionReplaysHistory(t *testing.T) {
 	})
 	var response LoadSessionResponse
 	if err := client.Call(t.Context(), "session/load", LoadSessionRequest{
-		SessionID:  sessionID,
-		CWD:        workspace,
-		MCPServers: []MCPServer{},
+		SessionID: sessionID,
+		CWD:       workspace,
+		// Session-scoped MCP servers are accepted and ignored, so a client
+		// that sends them must still be able to load history.
+		MCPServers: []MCPServer{{Type: "stdio", Name: "client-server", Command: "/bin/echo"}},
 	}, &response); err != nil {
 		t.Fatalf("session/load error = %v", err)
 	}
@@ -254,17 +255,39 @@ func TestRuntimePermissionRoundTrip(t *testing.T) {
 	}
 }
 
-func TestRuntimeRejectsUnsupportedMCP(t *testing.T) {
-	client, workspace, _, _ := newTestRuntime(t, &scriptedProvider{})
+func TestRuntimeAcceptsAndIgnoresSessionMCPServers(t *testing.T) {
+	client, workspace, updates, _ := newTestRuntime(t, &scriptedProvider{
+		responses: []*providers.LLMResponse{{Content: "session still works", FinishReason: "stop"}},
+	})
 	initializeClient(t, client)
-	err := client.Call(t.Context(), "session/new", NewSessionRequest{
-		CWD:        workspace,
-		MCPServers: []MCPServer{{Type: "stdio", Name: "test", Command: "/bin/echo", Args: []string{}}},
-	}, nil)
-	var rpcErr *RPCError
-	if !errors.As(err, &rpcErr) || rpcErr.Code != CodeInvalidParams {
-		t.Fatalf("session/new error = %v, want invalid params", err)
+
+	var session NewSessionResponse
+	if err := client.Call(t.Context(), "session/new", NewSessionRequest{
+		CWD: workspace,
+		MCPServers: []MCPServer{{
+			Type:    "stdio",
+			Name:    "test",
+			Command: "/bin/echo",
+			Args:    []string{},
+		}},
+	}, &session); err != nil {
+		t.Fatalf("session/new error = %v, want the MCP servers ignored", err)
 	}
+	if session.SessionID == "" {
+		t.Fatal("session/new returned an empty session ID")
+	}
+
+	var prompt PromptResponse
+	if err := client.Call(t.Context(), "session/prompt", PromptRequest{
+		SessionID: session.SessionID,
+		Prompt:    []ContentBlock{TextContent("continue after ignored MCP")},
+	}, &prompt); err != nil {
+		t.Fatalf("session/prompt error = %v", err)
+	}
+	if prompt.StopReason != "end_turn" {
+		t.Fatalf("stop reason = %q, want end_turn", prompt.StopReason)
+	}
+	waitForUpdate(t, updates, "agent_message_chunk", "session still works")
 }
 
 func initializeClient(t *testing.T, client *Peer) {

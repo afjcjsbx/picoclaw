@@ -4,7 +4,7 @@ description: "Agent Client Protocol integration design and implementation status
 
 # ACP Integration Design
 
-> Status: Core implemented; session-scoped MCP and advanced lifecycle methods remain open
+> Status: Core implemented; session-scoped MCP is accepted but ignored; advanced lifecycle methods remain open
 > Target: `picoclaw acp` as a standalone stdio agent for Paseo, Zed, and other ACP clients
 
 ## 1. Decision
@@ -42,7 +42,7 @@ No Paseo-specific code will be added to PicoClaw. A Paseo provider can launch
 | Slash-command advertisement | Implemented |
 | Clean stdout and stable exit codes | Implemented |
 | Session history persistence and `session/load` replay | Implemented; selected model/mode are not persisted yet |
-| Session-scoped MCP servers | Open; rejected explicitly for now |
+| Session-scoped MCP servers | Accepted and ignored with a warning; not mounted yet |
 | `session/resume`, `session/list`, `session/delete`, `session/close` | Open |
 | Client-provided system prompts and additional roots | Open |
 | Subagent, plan, and advanced compaction updates | Open |
@@ -129,8 +129,8 @@ models or modes. ACP provides those semantics directly.
 | `session/set_config_option` | Required for model, mode, and supported reasoning levels |
 | `session/set_mode` | Compatibility alias for the mode config option |
 | `available_commands_update` | Advertise built-in and custom slash commands |
-| MCP stdio servers | Required by ACP; merge client-supplied servers into the session |
-| MCP HTTP servers | Supported when the client advertises `mcpCapabilities.http` |
+| MCP stdio servers | Accepted and ignored in the MVP; mounting is follow-up work |
+| MCP HTTP servers | Accepted and ignored in the MVP; mounting is follow-up work |
 
 ### 6.2 Follow-Up
 
@@ -331,8 +331,8 @@ requests, elicitations, and live-only notices are never replayed.
 | ACP method | PicoClaw implementation |
 |---|---|
 | `initialize` | Return protocol version, `agentInfo`, capabilities, and available auth methods |
-| `session/new` | Validate `cwd`, create metadata and runtime state, connect session MCP servers |
-| `session/load` | Resolve the ACP alias, restore runtime state, connect MCP servers, replay history |
+| `session/new` | Validate `cwd`, create metadata and runtime state, accept and ignore session MCP servers |
+| `session/load` | Resolve the ACP alias, restore runtime state, accept and ignore MCP servers, replay history |
 | `session/prompt` | Convert content blocks, publish an `acp` inbound message, await turn completion |
 | `session/cancel` | Cancel pending permissions and call `CancelSession`, which handles active and queued turns |
 | `session/request_permission` | Agent-to-client request emitted by the ACP approval broker |
@@ -540,7 +540,13 @@ the redacted-safe canonical operation, not by display text.
 ACP clients may provide MCP servers in `session/new` and `session/load`.
 PicoClaw must support stdio and may advertise HTTP support.
 
-Requirements:
+**Current MVP behavior:** `session/new` and `session/load` accept the
+`mcpServers` field for client compatibility (Paseo always sends it, including
+when it is empty) and log a warning with the server count and names. The
+servers are not launched, merged, or exposed as tools. Mounting them remains
+the follow-up work described below.
+
+Requirements for actually mounting them:
 
 1. Launch stdio commands with separate `command` and `args`; never through a
    shell.

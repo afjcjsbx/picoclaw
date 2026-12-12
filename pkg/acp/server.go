@@ -86,9 +86,6 @@ func (r *Runtime) handleNewSession(_ context.Context, params json.RawMessage) (a
 	if request.SystemPrompt != nil {
 		return nil, invalidParams("systemPrompt is not supported yet")
 	}
-	if len(request.MCPServers) > 0 {
-		return nil, invalidParams("session-scoped MCP servers are not supported yet")
-	}
 
 	id := r.newSessionID()
 	state := &acpSession{
@@ -100,6 +97,7 @@ func (r *Runtime) handleNewSession(_ context.Context, params json.RawMessage) (a
 	if err := r.addSession(state); err != nil {
 		return nil, &RPCError{Code: CodeAgentError, Message: err.Error()}
 	}
+	logIgnoredMCPServers(id, request.MCPServers)
 	if err := r.notifyCommands(state); err != nil {
 		r.removeSession(state)
 		return nil, err
@@ -140,9 +138,6 @@ func (r *Runtime) handleLoadSession(ctx context.Context, params json.RawMessage)
 	if request.SystemPrompt != nil {
 		return nil, invalidParams("systemPrompt is not supported yet")
 	}
-	if len(request.MCPServers) > 0 {
-		return nil, invalidParams("session-scoped MCP servers are not supported yet")
-	}
 	if existing := r.sessionByID(request.SessionID); existing != nil && existing.activeTurn() != nil {
 		return nil, &RPCError{Code: CodeAgentError, Message: "session has an active turn"}
 	}
@@ -168,6 +163,7 @@ func (r *Runtime) handleLoadSession(ctx context.Context, params json.RawMessage)
 	if err := r.addSession(state); err != nil {
 		return nil, &RPCError{Code: CodeAgentError, Message: err.Error()}
 	}
+	logIgnoredMCPServers(request.SessionID, request.MCPServers)
 	if err := r.replaySession(ctx, state, history); err != nil {
 		r.removeSession(state)
 		return nil, err
@@ -288,6 +284,28 @@ func (r *Runtime) handleSetMode(_ context.Context, params json.RawMessage) (any,
 		return nil, invalidParams(err.Error())
 	}
 	return SetSessionModeResponse{}, nil
+}
+
+// logIgnoredMCPServers records that a client supplied session-scoped MCP
+// servers. ACP requires agents to accept the field, but PicoClaw does not mount
+// per-session servers yet, so the request is accepted and the servers are
+// ignored. Log names and count only: server commands, environment values, and
+// headers may contain credentials.
+func logIgnoredMCPServers(sessionID string, servers []MCPServer) {
+	if len(servers) == 0 {
+		return
+	}
+	names := make([]string, 0, len(servers))
+	for _, server := range servers {
+		if name := strings.TrimSpace(server.Name); name != "" {
+			names = append(names, name)
+		}
+	}
+	logger.WarnCF("acp", "Ignoring client-supplied MCP servers: session-scoped MCP is not supported", map[string]any{
+		"session_id": sessionID,
+		"count":      len(servers),
+		"names":      names,
+	})
 }
 
 func (r *Runtime) requireInitialized() error {
