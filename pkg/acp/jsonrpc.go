@@ -23,6 +23,10 @@ const (
 // ErrPeerClosed indicates that an ACP connection has been closed.
 var ErrPeerClosed = errors.New("acp: peer closed")
 
+// errMessageTooLarge marks a line above the configured message limit. The line
+// is drained and the connection keeps serving.
+var errMessageTooLarge = errors.New("acp: message too large")
+
 // JSON-RPC error codes used by ACP and PicoClaw.
 const (
 	CodeParseError      = -32700
@@ -153,17 +157,24 @@ func (p *Peer) Serve(ctx context.Context) error {
 }
 
 func (p *Peer) scan(ctx context.Context) error {
-	scanner := bufio.NewScanner(p.reader)
-	bufferSize := initialScannerBuffer
-	if p.maxMessageBytes < int64(bufferSize) {
-		bufferSize = int(p.maxMessageBytes)
-	}
-	scanner.Buffer(make([]byte, bufferSize), int(p.maxMessageBytes))
-	for scanner.Scan() {
+	reader := bufio.NewReaderSize(p.reader, initialScannerBuffer)
+	for {
 		if p.isClosed() {
 			return nil
 		}
-		line := bytes.TrimSpace(scanner.Bytes())
+		line, err := p.readMessage(reader)
+		if errors.Is(err, errMessageTooLarge) {
+			_ = p.writeError(nil, &RPCError{Code: CodeInvalidRequest, Message: "message too large"})
+			continue
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+
+		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
 			continue
 		}
@@ -186,10 +197,41 @@ func (p *Peer) scan(ctx context.Context) error {
 		}
 		p.dispatch(ctx, msg)
 	}
-	if err := scanner.Err(); err != nil && !errors.Is(err, ErrPeerClosed) {
-		return err
+}
+
+// readMessage reads one newline-delimited message, enforcing the configured
+// maximum. A line above the limit is drained and reported as a message error so
+// the connection keeps serving the remaining sessions.
+func (p *Peer) readMessage(reader *bufio.Reader) ([]byte, error) {
+	limit := int(p.maxMessageBytes)
+	if limit <= 0 {
+		limit = defaultMaxMessageBytes
 	}
-	return nil
+	var line []byte
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		if len(line)+len(fragment) > limit {
+			// Discard the rest of this line so the next message can be read.
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = reader.ReadSlice('\n')
+			}
+			return nil, errMessageTooLarge
+		}
+		line = append(line, fragment...)
+		switch {
+		case err == nil:
+			return line, nil
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		case errors.Is(err, io.EOF):
+			if len(line) == 0 {
+				return nil, io.EOF
+			}
+			return line, nil
+		default:
+			return nil, err
+		}
+	}
 }
 
 func (p *Peer) isClosed() bool {

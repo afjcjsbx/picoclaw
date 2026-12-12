@@ -240,6 +240,8 @@ Transport rules:
 - Requests may run concurrently, but a session has at most one active prompt
   turn.
 - JSON-RPC batch arrays are rejected in the MVP.
+- A line above `--max-message-bytes` is drained, rejected with a JSON-RPC error,
+  and does not close the connection or the other live sessions.
 - Unknown request methods return `-32601`; unknown notifications are ignored.
 - EOF on stdin, SIGINT, and SIGTERM begin graceful shutdown.
 

@@ -20,7 +20,7 @@ To run only the green regression set:
 
 ```bash
 GOTOOLCHAIN=auto go test -tags acp -count=1 -timeout 15m ./test/acp_e2e \
-  -run 'TestInitialize|TestJSONRPCFraming|TestStdout|TestSessionNewValidation|TestSessionConfig|TestSessionLimit|TestSessionLoad(Replays|Unknown|WhileActive|DoesNotLeak)|TestPermission|TestCancelActive|TestCancelIdle|TestCancelUnknown|TestCancelAfter|TestCancelWhile(Tool|Permission)|TestDoubleCancel|TestCancelDoesNotLeak|TestPromptText|TestPromptContent|TestSlash|TestSecondPrompt|TestConcurrent|TestProviderFailure|TestReasoning|TestEmptyPrompt|TestTool(Result|Call|Failure|Kind)|TestFileWrite|TestWrite|TestDiff|TestPlanMode|TestMissingFile|TestEOF|TestSIGTERM|TestSIGINT|TestSignalDuringTurn|TestPermissionPending|TestModel(Selection|Switch|Flag|Fallbacks)|TestSetSessionModel|TestSetConfig|TestSetMode|TestMessageUnderLimit'
+  -run 'TestInitialize|TestJSONRPCFraming|TestStdout|TestSessionNewValidation|TestSessionConfig|TestSessionLimit|TestSessionLoad(Replays|Unknown|WhileActive|DoesNotLeak)|TestPermission|TestCancelActive|TestCancelIdle|TestCancelUnknown|TestCancelAfter|TestCancelWhile(Tool|Permission)|TestDoubleCancel|TestCancelDoesNotLeak|TestPromptText|TestPromptContent|TestSlash|TestSecondPrompt|TestConcurrent|TestProviderFailure|TestReasoning|TestEmptyPrompt|TestTool(Result|Call|Failure|Kind)|TestFileWrite|TestWrite|TestDiff|TestPlanMode|TestMissingFile|TestEOF|TestSIGTERM|TestSIGINT|TestSignalDuringTurn|TestPermissionPending|TestModel(Selection|Switch|Flag|Fallbacks)|TestSetSessionModel|TestSetConfig|TestSetMode|TestMessageUnderLimit|TestOversizedMessage|TestCustomMessageLimit'
 ```
 
 ## Coverage
@@ -45,7 +45,6 @@ These tests fail on the reviewed revision and document defects:
 
 | Test | Finding |
 |---|---|
-| `TestOversizedMessageDoesNotKillTheProcess`, `TestCustomMessageLimitRejectsOversize` | A single line above `--max-message-bytes` exits the whole process with code 3 and no JSON-RPC error, dropping every live session. |
 | `TestSessionNewRequiresCWD`, `TestSessionNewRequiresAbsoluteCWD` | `session/new` accepts a missing or relative `cwd` when it resolves to the process working directory; ACP requires an absolute path. |
 | `TestCancelImmediatelyAfterPrompt` | A `session/cancel` that arrives before the prompt handler registers its turn is a no-op; the turn runs to `end_turn`. |
 | `TestCancelResolvesPendingToolCall` | Canceling a turn drops the final tool updates, leaving the client with a tool call stuck in `pending`. |

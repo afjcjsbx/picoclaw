@@ -148,11 +148,28 @@ func TestPeerMalformedLineReturnsParseError(t *testing.T) {
 	}
 }
 
-func TestPeerRejectsOversizedLine(t *testing.T) {
-	peer := NewPeer(strings.NewReader(strings.Repeat("x", 64)), &bytes.Buffer{}, 32)
-	err := peer.Serve(t.Context())
-	if err == nil {
-		t.Fatal("Serve() error = nil, want oversized-line error")
+func TestPeerRejectsOversizedLineAndContinues(t *testing.T) {
+	input := strings.Repeat("x", 256) + "\n" +
+		`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n"
+	var output bytes.Buffer
+	peer := NewPeer(strings.NewReader(input), &output, 128)
+	peer.Register("ping", func(context.Context, json.RawMessage) (any, error) {
+		return map[string]string{"ok": "true"}, nil
+	})
+	if err := peer.Serve(t.Context()); err != nil {
+		t.Fatalf("Serve() error = %v", err)
+	}
+	peer.Wait()
+
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("responses = %q, want a message-too-large error and a ping result", output.String())
+	}
+	if !strings.Contains(lines[0], "message too large") {
+		t.Fatalf("first response = %q, want message-too-large", lines[0])
+	}
+	if !strings.Contains(lines[1], `"result"`) {
+		t.Fatalf("second response = %q, want the ping result", lines[1])
 	}
 }
 
