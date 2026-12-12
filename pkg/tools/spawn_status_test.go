@@ -2,29 +2,53 @@ package tools
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/sipeed/picoclaw/pkg/providers"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
-func TestSpawnStatusTool_Name(t *testing.T) {
-	workspace := t.TempDir()
-	manager := NewSubagentManager("test-model", workspace)
-	tool := NewSpawnStatusTool(manager)
+type fakeSubagentStatusProvider struct {
+	sessionKey string
+	items      []SubagentStatus
+	takenID    string
+	restored   *SubagentStatus
+}
 
+func (f *fakeSubagentStatusProvider) ListSubagents(sessionKey string) []SubagentStatus {
+	f.sessionKey = sessionKey
+	return f.items
+}
+
+func (f *fakeSubagentStatusProvider) TakeSubagent(_ string, childID string) (SubagentStatus, bool) {
+	for i, item := range f.items {
+		if item.ID != childID {
+			continue
+		}
+		f.takenID = childID
+		f.items = append(f.items[:i], f.items[i+1:]...)
+		return item, true
+	}
+	return SubagentStatus{}, false
+}
+
+func (f *fakeSubagentStatusProvider) RestoreSubagent(_ string, status SubagentStatus) {
+	f.restored = &status
+}
+
+func TestSpawnStatusTool_Name(t *testing.T) {
+	tool := NewSpawnStatusTool()
 	if tool.Name() != "spawn_status" {
 		t.Errorf("Expected name 'spawn_status', got '%s'", tool.Name())
 	}
 }
 
 func TestSpawnStatusTool_Description(t *testing.T) {
-	workspace := t.TempDir()
-	manager := NewSubagentManager("test-model", workspace)
-	tool := NewSpawnStatusTool(manager)
+	tool := NewSpawnStatusTool()
 
 	desc := tool.Description()
 	if desc == "" {
@@ -33,12 +57,13 @@ func TestSpawnStatusTool_Description(t *testing.T) {
 	if !strings.Contains(strings.ToLower(desc), "subagent") {
 		t.Errorf("Description should mention 'subagent', got: %s", desc)
 	}
+	if !strings.Contains(strings.ToLower(desc), "running") {
+		t.Errorf("Description should mention live/running subagents, got: %s", desc)
+	}
 }
 
 func TestSpawnStatusTool_Parameters(t *testing.T) {
-	workspace := t.TempDir()
-	manager := NewSubagentManager("test-model", workspace)
-	tool := NewSpawnStatusTool(manager)
+	tool := NewSpawnStatusTool()
 
 	params := tool.Parameters()
 	if params["type"] != "object" {
@@ -53,139 +78,122 @@ func TestSpawnStatusTool_Parameters(t *testing.T) {
 	}
 }
 
-func TestSpawnStatusTool_NilManager(t *testing.T) {
-	tool := &SpawnStatusTool{manager: nil}
+func TestSpawnStatusTool_NilProvider(t *testing.T) {
+	tool := NewSpawnStatusTool()
 	result := tool.Execute(context.Background(), map[string]any{})
 	if !result.IsError {
-		t.Error("Expected error result when manager is nil")
+		t.Error("Expected error result when provider is nil")
 	}
 }
 
 func TestSpawnStatusTool_Empty(t *testing.T) {
-	workspace := t.TempDir()
-	manager := NewSubagentManager("test-model", workspace)
-	tool := NewSpawnStatusTool(manager)
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(&fakeSubagentStatusProvider{})
 
 	result := tool.Execute(context.Background(), map[string]any{})
 	if result.IsError {
 		t.Fatalf("Expected success, got error: %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "No subagents") {
-		t.Errorf("Expected 'No subagents' message, got: %s", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "No subagents are running") {
+		t.Errorf("Expected empty message, got: %s", result.ForLLM)
 	}
 }
 
-func TestSpawnStatusTool_ListAll(t *testing.T) {
-	workspace := t.TempDir()
-	manager := NewSubagentManager("test-model", workspace)
+func TestSpawnStatusTool_ScopesToCallerSession(t *testing.T) {
+	provider := &fakeSubagentStatusProvider{}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(provider)
 
-	now := time.Now().UnixMilli()
-	manager.mu.Lock()
-	manager.tasks["subagent-1"] = &SubagentTask{
-		ID:      "subagent-1",
-		Task:    "Do task A",
-		Label:   "task-a",
-		Status:  "running",
-		Created: now,
-	}
-	manager.tasks["subagent-2"] = &SubagentTask{
-		ID:      "subagent-2",
-		Task:    "Do task B",
-		Label:   "task-b",
-		Status:  "completed",
-		Result:  "Done successfully",
-		Created: now,
-	}
-	manager.tasks["subagent-3"] = &SubagentTask{
-		ID:     "subagent-3",
-		Task:   "Do task C",
-		Status: "failed",
-		Result: "Error: something went wrong",
-	}
-	manager.mu.Unlock()
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-A")
+	ctx = toolshared.WithToolSessionContext(ctx, "main", "agent:main:telegram:chat-A", nil)
+	_ = tool.Execute(ctx, map[string]any{})
 
-	tool := NewSpawnStatusTool(manager)
+	if provider.sessionKey == "" {
+		t.Fatal("provider did not receive the caller session key")
+	}
+	if !strings.Contains(provider.sessionKey, "chat-A") {
+		t.Errorf("session key %q should identify the caller chat", provider.sessionKey)
+	}
+}
+
+func TestSpawnStatusTool_ListRunning(t *testing.T) {
+	now := time.Now()
+	provider := &fakeSubagentStatusProvider{items: []SubagentStatus{
+		{
+			ID:        "subturn-7",
+			Label:     "report",
+			ParentID:  "subturn-root",
+			AgentID:   "researcher",
+			Task:      "Do task B",
+			Phase:     "tools",
+			Depth:     1,
+			StartedAt: now.Add(time.Second),
+		},
+		{
+			ID:        "subturn-5",
+			ParentID:  "subturn-root",
+			AgentID:   "main",
+			Task:      "Do task A",
+			Phase:     "running",
+			Depth:     1,
+			StartedAt: now,
+		},
+	}}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(provider)
+
 	result := tool.Execute(context.Background(), map[string]any{})
-
 	if result.IsError {
 		t.Fatalf("Expected success, got error: %s", result.ForLLM)
 	}
 
-	// Summary header
-	if !strings.Contains(result.ForLLM, "3 total") {
-		t.Errorf("Expected total count in header, got: %s", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "2 running") {
+		t.Errorf("Expected running count in header, got: %s", result.ForLLM)
 	}
-
-	// Individual task IDs
-	for _, id := range []string{"subagent-1", "subagent-2", "subagent-3"} {
-		if !strings.Contains(result.ForLLM, id) {
-			t.Errorf("Expected task %s in output, got:\n%s", id, result.ForLLM)
+	for _, want := range []string{"subturn-5", "subturn-7", "Do task A", "Do task B", "researcher", "phase=tools", `label="report"`} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Errorf("Expected %q in output, got:\n%s", want, result.ForLLM)
 		}
 	}
-
-	// Status values
-	for _, status := range []string{"running", "completed", "failed"} {
-		if !strings.Contains(result.ForLLM, status) {
-			t.Errorf("Expected status '%s' in output, got:\n%s", status, result.ForLLM)
-		}
-	}
-
-	// Result content
-	if !strings.Contains(result.ForLLM, "Done successfully") {
-		t.Errorf("Expected result text in output, got:\n%s", result.ForLLM)
+	if strings.Index(result.ForLLM, "subturn-5") > strings.Index(result.ForLLM, "subturn-7") {
+		t.Errorf("tasks should be ordered by start time, got:\n%s", result.ForLLM)
 	}
 }
 
 func TestSpawnStatusTool_GetByID(t *testing.T) {
-	manager := NewSubagentManager("test-model", "/tmp/test")
+	provider := &fakeSubagentStatusProvider{items: []SubagentStatus{
+		{ID: "subturn-42", AgentID: "main", Task: "Specific task", Phase: "finalizing"},
+	}}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(provider)
 
-	manager.mu.Lock()
-	manager.tasks["subagent-42"] = &SubagentTask{
-		ID:      "subagent-42",
-		Task:    "Specific task",
-		Label:   "my-task",
-		Status:  "failed",
-		Result:  "Something went wrong",
-		Created: time.Now().UnixMilli(),
-	}
-	manager.mu.Unlock()
-
-	tool := NewSpawnStatusTool(manager)
-	result := tool.Execute(context.Background(), map[string]any{"task_id": "subagent-42"})
-
+	result := tool.Execute(context.Background(), map[string]any{"task_id": "subturn-42"})
 	if result.IsError {
 		t.Fatalf("Expected success, got error: %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "subagent-42") {
-		t.Errorf("Expected task ID in output, got: %s", result.ForLLM)
-	}
-	if !strings.Contains(result.ForLLM, "failed") {
-		t.Errorf("Expected status 'failed' in output, got: %s", result.ForLLM)
-	}
-	if !strings.Contains(result.ForLLM, "Something went wrong") {
-		t.Errorf("Expected result text in output, got: %s", result.ForLLM)
-	}
-	if !strings.Contains(result.ForLLM, "my-task") {
-		t.Errorf("Expected label in output, got: %s", result.ForLLM)
+	for _, want := range []string{"subturn-42", "phase=finalizing", "Specific task"} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Errorf("Expected %q in output, got: %s", want, result.ForLLM)
+		}
 	}
 }
 
 func TestSpawnStatusTool_GetByID_NotFound(t *testing.T) {
-	manager := NewSubagentManager("test-model", "/tmp/test")
-	tool := NewSpawnStatusTool(manager)
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(&fakeSubagentStatusProvider{})
 
 	result := tool.Execute(context.Background(), map[string]any{"task_id": "nonexistent-999"})
 	if !result.IsError {
 		t.Errorf("Expected error for nonexistent task, got: %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "nonexistent-999") {
-		t.Errorf("Expected task ID in error message, got: %s", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "No subagent found with ID: nonexistent-999") {
+		t.Errorf("Expected actionable not-found error, got: %s", result.ForLLM)
 	}
 }
 
 func TestSpawnStatusTool_TaskID_NonString(t *testing.T) {
-	manager := NewSubagentManager("test-model", "/tmp/test")
-	tool := NewSpawnStatusTool(manager)
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(&fakeSubagentStatusProvider{})
 
 	for _, badVal := range []any{42, 3.14, true, map[string]any{"x": 1}, []string{"a"}} {
 		result := tool.Execute(context.Background(), map[string]any{"task_id": badVal})
@@ -198,228 +206,430 @@ func TestSpawnStatusTool_TaskID_NonString(t *testing.T) {
 	}
 }
 
-func TestSpawnStatusTool_ResultTruncation(t *testing.T) {
-	manager := NewSubagentManager("test-model", "/tmp/test")
-
-	longResult := strings.Repeat("X", 500)
-	manager.mu.Lock()
-	manager.tasks["subagent-1"] = &SubagentTask{
-		ID:     "subagent-1",
-		Task:   "Long task",
-		Status: "completed",
-		Result: longResult,
+func TestSpawnStatusFormatTask_TruncatesLongTask(t *testing.T) {
+	short := "short task"
+	rendered := spawnStatusFormatTask(&SubagentStatus{ID: "subturn-1", Task: short})
+	if !strings.Contains(rendered, "task: "+short) {
+		t.Errorf("short task should be kept verbatim, got %q", rendered)
 	}
-	manager.mu.Unlock()
 
-	tool := NewSpawnStatusTool(manager)
-	result := tool.Execute(context.Background(), map[string]any{"task_id": "subagent-1"})
+	got := spawnStatusFormatTask(&SubagentStatus{
+		ID:   "subturn-2",
+		Task: strings.Repeat("\u6f22", 400),
+	})
 
-	if result.IsError {
-		t.Fatalf("Unexpected error: %s", result.ForLLM)
+	idx := strings.Index(got, "task: ")
+	if idx < 0 {
+		t.Fatalf("rendered task has no task line: %q", got)
 	}
-	// Output should be shorter than the raw result due to truncation
-	if len(result.ForLLM) >= len(longResult) {
-		t.Errorf("Expected result to be truncated, but ForLLM is %d chars", len(result.ForLLM))
-	}
-	if !strings.Contains(result.ForLLM, "…") {
-		t.Errorf("Expected truncation indicator '…' in output, got: %s", result.ForLLM)
-	}
-}
+	task := got[idx+len("task: "):]
 
-func TestSpawnStatusTool_ResultTruncation_Unicode(t *testing.T) {
-	manager := NewSubagentManager("test-model", "/tmp/test")
-
-	// Each CJK rune is 3 bytes; 400 runes = 1200 bytes — well over the 300-rune limit.
-	cjkChar := string(rune(0x5b57))
-	longResult := strings.Repeat(cjkChar, 400)
-	manager.mu.Lock()
-	manager.tasks["subagent-1"] = &SubagentTask{
-		ID:     "subagent-1",
-		Task:   "Unicode task",
-		Status: "completed",
-		Result: longResult,
+	if !strings.HasSuffix(task, "\u2026") {
+		t.Errorf("expected ellipsis on truncated task, got %q", task)
 	}
-	manager.mu.Unlock()
-
-	tool := NewSpawnStatusTool(manager)
-	result := tool.Execute(context.Background(), map[string]any{"task_id": "subagent-1"})
-
-	if result.IsError {
-		t.Fatalf("Unexpected error: %s", result.ForLLM)
+	// 300 kept runes plus the ellipsis; a byte-oriented cut would keep ~100.
+	if n := utf8.RuneCountInString(task); n != 301 {
+		t.Errorf("truncated task has %d runes, want 301", n)
 	}
-	if !strings.Contains(result.ForLLM, "…") {
-		t.Errorf("Expected truncation indicator in output")
-	}
-	// The truncated result must be valid UTF-8 (no split rune boundaries).
-	if !strings.Contains(result.ForLLM, cjkChar) {
-		t.Errorf("Expected CJK runes to appear intact in output")
+	if !utf8.ValidString(task) {
+		t.Errorf("truncated task is not valid UTF-8: %q", task)
 	}
 }
 
-func TestSpawnStatusTool_StatusCounts(t *testing.T) {
-	manager := NewSubagentManager("test-model", "/tmp/test")
+type fakeSubagentController struct {
+	stopped  string
+	steered  string
+	message  string
+	stopErr  error
+	steerErr error
+}
 
-	manager.mu.Lock()
-	for i, status := range []string{"running", "running", "completed", "failed", "canceled"} {
-		id := fmt.Sprintf("subagent-%d", i+1)
-		manager.tasks[id] = &SubagentTask{ID: id, Task: "t", Status: status}
-	}
-	manager.mu.Unlock()
+func (f *fakeSubagentController) StopSubagent(sessionKey, childID string) error {
+	f.stopped = childID
+	return f.stopErr
+}
 
-	tool := NewSpawnStatusTool(manager)
-	result := tool.Execute(context.Background(), map[string]any{})
+func (f *fakeSubagentController) SteerSubagent(sessionKey, childID, message string) error {
+	f.steered = childID
+	f.message = message
+	return f.steerErr
+}
 
+func TestSpawnStatusTool_StopAction(t *testing.T) {
+	controller := &fakeSubagentController{}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(&fakeSubagentStatusProvider{})
+	tool.SetController(controller)
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"action":  "stop",
+		"task_id": "subturn-3",
+	})
 	if result.IsError {
-		t.Fatalf("Unexpected error: %s", result.ForLLM)
+		t.Fatalf("unexpected error: %s", result.ForLLM)
 	}
-	// The summary line should mention all statuses that have counts
-	for _, want := range []string{"Running:", "Completed:", "Failed:", "Canceled:"} {
+	if controller.stopped != "subturn-3" {
+		t.Errorf("Stopped = %q, want subturn-3", controller.stopped)
+	}
+	if !strings.Contains(result.ForLLM, "Stopped subagent child_id=subturn-3") {
+		t.Errorf("unexpected output: %s", result.ForLLM)
+	}
+}
+
+func TestSpawnStatusTool_SteerAction(t *testing.T) {
+	controller := &fakeSubagentController{}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(&fakeSubagentStatusProvider{})
+	tool.SetController(controller)
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"action":  "steer",
+		"task_id": "subturn-4",
+		"message": "focus on the pricing section",
+	})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if controller.steered != "subturn-4" {
+		t.Errorf("Steered = %q, want subturn-4", controller.steered)
+	}
+	if controller.message != "focus on the pricing section" {
+		t.Errorf("message = %q", controller.message)
+	}
+}
+
+func TestSpawnStatusTool_UnknownActionMentionsContinue(t *testing.T) {
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(&fakeSubagentStatusProvider{})
+
+	result := tool.Execute(context.Background(), map[string]any{"action": "pause"})
+	if !result.IsError {
+		t.Fatal("expected error for unknown action")
+	}
+	for _, want := range []string{"list", "continue", "stop", "steer"} {
 		if !strings.Contains(result.ForLLM, want) {
-			t.Errorf("Expected %q in summary, got:\n%s", want, result.ForLLM)
+			t.Errorf("unknown-action error should mention %q: %s", want, result.ForLLM)
 		}
 	}
 }
 
-func TestSpawnStatusTool_SortByCreatedTimestamp(t *testing.T) {
-	manager := NewSubagentManager("test-model", "/tmp/test")
-
-	now := time.Now().UnixMilli()
-	manager.mu.Lock()
-	// Intentionally insert with out-of-order IDs and timestamps that reflect
-	// true spawn order: subagent-2 was spawned first, subagent-10 second.
-	manager.tasks["subagent-10"] = &SubagentTask{
-		ID: "subagent-10", Task: "second", Status: "running",
-		Created: now + 1,
+func TestSpawnStatusTool_ControlValidation(t *testing.T) {
+	tests := []struct {
+		name       string
+		controller SubagentController
+		args       map[string]any
+		wantErr    string
+	}{
+		{
+			name:    "stop requires task id",
+			args:    map[string]any{"action": "stop"},
+			wantErr: "task_id is required",
+		},
+		{
+			name:    "steer requires task id",
+			args:    map[string]any{"action": "steer", "message": "go"},
+			wantErr: "task_id is required",
+		},
+		{
+			name:    "steer requires message",
+			args:    map[string]any{"action": "steer", "task_id": "subturn-1"},
+			wantErr: "message is required",
+		},
+		{
+			name:    "unknown action",
+			args:    map[string]any{"action": "pause"},
+			wantErr: "unknown action",
+		},
+		{
+			name:       "stop requires controller",
+			controller: nil,
+			args:       map[string]any{"action": "stop", "task_id": "subturn-1"},
+			wantErr:    "controller not configured",
+		},
 	}
-	manager.tasks["subagent-2"] = &SubagentTask{
-		ID: "subagent-2", Task: "first", Status: "running",
-		Created: now,
-	}
-	manager.mu.Unlock()
 
-	tool := NewSpawnStatusTool(manager)
-	result := tool.Execute(context.Background(), map[string]any{})
-
-	if result.IsError {
-		t.Fatalf("Unexpected error: %s", result.ForLLM)
-	}
-
-	pos2 := strings.Index(result.ForLLM, "subagent-2")
-	pos10 := strings.Index(result.ForLLM, "subagent-10")
-	if pos2 < 0 || pos10 < 0 {
-		t.Fatalf("Both task IDs should appear in output:\n%s", result.ForLLM)
-	}
-	if pos2 > pos10 {
-		t.Errorf("Expected subagent-2 (created first) to appear before subagent-10, but got:\n%s", result.ForLLM)
-	}
-}
-
-func TestSpawnStatusTool_ChannelFiltering_ListAll(t *testing.T) {
-	manager := NewSubagentManager("test-model", "/tmp/test")
-
-	manager.mu.Lock()
-	manager.tasks["subagent-1"] = &SubagentTask{
-		ID: "subagent-1", Task: "mine", Status: "running",
-		OriginChannel: "telegram", OriginChatID: "chat-A",
-	}
-	manager.tasks["subagent-2"] = &SubagentTask{
-		ID: "subagent-2", Task: "other user", Status: "running",
-		OriginChannel: "telegram", OriginChatID: "chat-B",
-	}
-	manager.mu.Unlock()
-
-	tool := NewSpawnStatusTool(manager)
-
-	// Caller is chat-A — should only see subagent-1.
-	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-A")
-	result := tool.Execute(ctx, map[string]any{})
-
-	if result.IsError {
-		t.Fatalf("Unexpected error: %s", result.ForLLM)
-	}
-	if !strings.Contains(result.ForLLM, "subagent-1") {
-		t.Errorf("Expected own task in output, got:\n%s", result.ForLLM)
-	}
-	if strings.Contains(result.ForLLM, "subagent-2") {
-		t.Errorf("Should NOT see other chat's task, got:\n%s", result.ForLLM)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tool := NewSpawnStatusTool()
+			tool.SetStatusProvider(&fakeSubagentStatusProvider{})
+			tool.SetController(tt.controller)
+			result := tool.Execute(context.Background(), tt.args)
+			if !result.IsError {
+				t.Fatalf("expected error %q, got: %s", tt.wantErr, result.ForLLM)
+			}
+			if !strings.Contains(result.ForLLM, tt.wantErr) {
+				t.Errorf("error = %q, want %q", result.ForLLM, tt.wantErr)
+			}
+		})
 	}
 }
 
-func TestSpawnStatusTool_ChannelFiltering_GetByID(t *testing.T) {
-	manager := NewSubagentManager("test-model", "/tmp/test")
+func TestSpawnStatusTool_StopControllerError(t *testing.T) {
+	controller := &fakeSubagentController{stopErr: errors.New("no such child")}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(&fakeSubagentStatusProvider{})
+	tool.SetController(controller)
 
-	manager.mu.Lock()
-	manager.tasks["subagent-99"] = &SubagentTask{
-		ID: "subagent-99", Task: "secret", Status: "completed", Result: "private data",
-		OriginChannel: "slack", OriginChatID: "room-Z",
-	}
-	manager.mu.Unlock()
-
-	tool := NewSpawnStatusTool(manager)
-
-	// Different chat trying to look up subagent-99 by ID.
-	ctx := toolshared.WithToolContext(context.Background(), "slack", "room-OTHER")
-	result := tool.Execute(ctx, map[string]any{"task_id": "subagent-99"})
-
-	if !result.IsError {
-		t.Errorf("Expected error (cross-chat lookup blocked), got: %s", result.ForLLM)
-	}
-}
-
-func TestSpawnStatusTool_ChannelFiltering_NoContext(t *testing.T) {
-	manager := NewSubagentManager("test-model", "/tmp/test")
-
-	manager.mu.Lock()
-	manager.tasks["subagent-1"] = &SubagentTask{
-		ID: "subagent-1", Task: "t", Status: "completed",
-		OriginChannel: "telegram", OriginChatID: "chat-A",
-	}
-	manager.mu.Unlock()
-
-	tool := NewSpawnStatusTool(manager)
-
-	// No ToolContext injected (e.g. a direct programmatic call that bypasses
-	// WithToolContext entirely) — callerChannel and callerChatID are both "".
-	// Note: the normal CLI path uses ProcessDirectWithChannel("cli", "direct"),
-	// which *does* inject a non-empty context; this test covers the case where
-	// no context injection happens at all.
-	// The filter conditions require a non-empty caller value, so all tasks pass through.
-	result := tool.Execute(context.Background(), map[string]any{})
-	if result.IsError {
-		t.Fatalf("Unexpected error: %s", result.ForLLM)
-	}
-	if !strings.Contains(result.ForLLM, "subagent-1") {
-		t.Errorf("Expected task visible from no-context caller, got:\n%s", result.ForLLM)
-	}
-}
-
-func TestSpawnStatusFormatTask_TruncatesLongResult(t *testing.T) {
-	short := strings.Repeat("ok ", 10)
-	rendered := spawnStatusFormatTask(&SubagentTask{ID: "task-1", Status: "completed", Result: short})
-	if !strings.Contains(rendered, "result: "+short) {
-		t.Errorf("short result should be kept verbatim, got %q", rendered)
-	}
-
-	got := spawnStatusFormatTask(&SubagentTask{
-		ID:     "task-2",
-		Status: "completed",
-		Result: strings.Repeat("\u6f22", 400),
+	result := tool.Execute(context.Background(), map[string]any{
+		"action":  "stop",
+		"task_id": "subturn-404",
 	})
+	if !result.IsError {
+		t.Fatal("expected stop error")
+	}
+	if result.Err == nil || !strings.Contains(result.ForLLM, "no such child") {
+		t.Errorf("error not propagated: %v / %s", result.Err, result.ForLLM)
+	}
+}
 
-	idx := strings.Index(got, "result: ")
-	if idx < 0 {
-		t.Fatalf("rendered task has no result line: %q", got)
-	}
-	result := got[idx+len("result: "):]
+func TestSpawnStatusTool_ListsRecentCompleted(t *testing.T) {
+	now := time.Now()
+	provider := &fakeSubagentStatusProvider{items: []SubagentStatus{
+		{
+			ID: "subturn-1", Label: "running", Task: "live task",
+			Status: "running", Phase: "tools", StartedAt: now.Add(-5 * time.Second),
+		},
+		{
+			ID: "subturn-2", Label: "finished", Task: "finished task",
+			Status: "completed", Duration: 2 * time.Second,
+			FinishedAt: now.Add(-time.Minute), ResultSummary: "the full result",
+		},
+	}}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(provider)
 
-	if !strings.HasSuffix(result, "\u2026") {
-		t.Errorf("expected ellipsis on truncated result, got %q", result)
+	result := tool.Execute(context.Background(), map[string]any{})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
 	}
-	// 300 kept runes plus the ellipsis; a byte-oriented cut would keep ~100.
-	if n := utf8.RuneCountInString(result); n != 301 {
-		t.Errorf("truncated result has %d runes, want 301", n)
+	for _, want := range []string{
+		"2 total, 1 running",
+		"[subturn-1] status=running",
+		"[subturn-2] status=completed",
+		"duration=2s",
+		"result: the full result",
+	} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Errorf("output missing %q:\n%s", want, result.ForLLM)
+		}
 	}
-	if !utf8.ValidString(result) {
-		t.Errorf("truncated result is not valid UTF-8: %q", result)
+	if strings.Index(result.ForLLM, "subturn-1") > strings.Index(result.ForLLM, "subturn-2") {
+		t.Errorf("running child should sort first:\n%s", result.ForLLM)
+	}
+}
+
+type fakeSessionStore struct{ history []providers.Message }
+
+func (f *fakeSessionStore) GetHistory(context.Context, string) ([]providers.Message, error) {
+	return append([]providers.Message(nil), f.history...), nil
+}
+func (f *fakeSessionStore) GetSummary(context.Context, string) (string, error) { return "", nil }
+func (f *fakeSessionStore) AddMessage(_ context.Context, _, role, content string) error {
+	f.history = append(f.history, providers.Message{Role: role, Content: content})
+	return nil
+}
+
+func (f *fakeSessionStore) AddFullMessage(_ context.Context, _ string, msg providers.Message) error {
+	f.history = append(f.history, msg)
+	return nil
+}
+func (f *fakeSessionStore) SetSummary(context.Context, string, string) error { return nil }
+func (f *fakeSessionStore) SetHistory(_ context.Context, _ string, history []providers.Message) error {
+	f.history = append([]providers.Message(nil), history...)
+	return nil
+}
+
+func (f *fakeSessionStore) TruncateHistory(_ context.Context, _ string, keepLast int) error {
+	if keepLast <= 0 {
+		f.history = nil
+		return nil
+	}
+	if keepLast < len(f.history) {
+		f.history = f.history[len(f.history)-keepLast:]
+	}
+	return nil
+}
+func (f *fakeSessionStore) Save(context.Context, string) error { return nil }
+func (f *fakeSessionStore) ListSessions() []string             { return nil }
+func (f *fakeSessionStore) Close() error                       { return nil }
+
+type fakeContinueSpawner struct {
+	cfg      SubTurnConfig
+	calls    int
+	err      error
+	suppress bool
+}
+
+func (f *fakeContinueSpawner) SpawnSubTurn(_ context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error) {
+	f.cfg = cfg
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &toolshared.ToolResult{
+		ForLLM:           "follow-up done",
+		ForUser:          "follow-up done",
+		SuppressDelivery: f.suppress,
+	}, nil
+}
+
+func TestSpawnStatusTool_ContinueWait(t *testing.T) {
+	session := &fakeSessionStore{history: []providers.Message{{Role: "assistant", Content: "first round"}}}
+	provider := &fakeSubagentStatusProvider{items: []SubagentStatus{{
+		ID: "subturn-1", Label: "worker", AgentID: "helper", Task: "first task",
+		Status: "completed", Session: session,
+	}}}
+	spawner := &fakeContinueSpawner{}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(provider)
+	tool.SetSpawner(spawner)
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"action":  "continue",
+		"task_id": "subturn-1",
+		"message": "follow up please",
+		"wait":    true,
+	})
+	if result == nil || result.IsError {
+		t.Fatalf("continue failed: %+v", result)
+	}
+	if spawner.calls != 1 {
+		t.Fatalf("spawner calls = %d, want 1", spawner.calls)
+	}
+	if spawner.cfg.Session != session {
+		t.Fatal("continuation did not reuse the child session")
+	}
+	if spawner.cfg.Goal != "follow up please" || spawner.cfg.ChildID != "subturn-1" {
+		t.Fatalf("config = %+v", spawner.cfg)
+	}
+	if spawner.cfg.TargetAgentID != "helper" || spawner.cfg.Label != "worker" {
+		t.Fatalf("config target/label = %+v", spawner.cfg)
+	}
+	if provider.takenID != "subturn-1" {
+		t.Fatalf("provider TakeSubagent = %q", provider.takenID)
+	}
+	for _, want := range []string{"[Subagent result]", "child_id=subturn-1", "Goal:\nfollow up please", "follow-up done"} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Errorf("result missing %q:\n%s", want, result.ForLLM)
+		}
+	}
+}
+
+func TestSpawnStatusTool_ContinueAsync(t *testing.T) {
+	session := &fakeSessionStore{}
+	provider := &fakeSubagentStatusProvider{items: []SubagentStatus{{
+		ID: "subturn-1", Status: "completed", Session: session,
+	}}}
+	spawner := &fakeContinueSpawner{}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(provider)
+	tool.SetSpawner(spawner)
+
+	results := make(chan *toolshared.ToolResult, 1)
+	ack := tool.ExecuteAsync(context.Background(), map[string]any{
+		"action":  "continue",
+		"task_id": "subturn-1",
+		"message": "continue async",
+	}, func(_ context.Context, result *toolshared.ToolResult) { results <- result })
+	if ack == nil || ack.IsError || !ack.Async {
+		t.Fatalf("ack = %+v, want async success", ack)
+	}
+	select {
+	case result := <-results:
+		if !strings.Contains(result.ForLLM, "follow-up done") {
+			t.Fatalf("callback result = %s", result.ForLLM)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("callback never ran")
+	}
+}
+
+func TestSpawnStatusTool_ContinueSuppressedResultIsNotDelivered(t *testing.T) {
+	session := &fakeSessionStore{}
+	provider := &fakeSubagentStatusProvider{items: []SubagentStatus{{
+		ID: "subturn-1", Status: "completed", Session: session,
+	}}}
+	spawner := &fakeContinueSpawner{suppress: true}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(provider)
+	tool.SetSpawner(spawner)
+
+	results := make(chan *toolshared.ToolResult, 1)
+	ack := tool.ExecuteAsync(context.Background(), map[string]any{
+		"action":  "continue",
+		"task_id": "subturn-1",
+		"message": "stop this continuation",
+	}, func(_ context.Context, result *toolshared.ToolResult) { results <- result })
+	if ack == nil || ack.IsError || !ack.Async {
+		t.Fatalf("ack = %+v, want async success", ack)
+	}
+
+	select {
+	case result := <-results:
+		t.Fatalf("suppressed continuation was delivered: %+v", result)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestSpawnStatusTool_ContinueValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  SubagentStatus
+		args    map[string]any
+		wantErr string
+	}{
+		{
+			name:    "missing message",
+			status:  SubagentStatus{ID: "subturn-1", Status: "completed", Session: &fakeSessionStore{}},
+			args:    map[string]any{"action": "continue", "task_id": "subturn-1"},
+			wantErr: "message is required",
+		},
+		{
+			name:    "running child",
+			status:  SubagentStatus{ID: "subturn-1", Status: "running"},
+			args:    map[string]any{"action": "continue", "task_id": "subturn-1", "message": "go"},
+			wantErr: "still running",
+		},
+		{
+			name:    "missing session",
+			status:  SubagentStatus{ID: "subturn-1", Status: "completed"},
+			args:    map[string]any{"action": "continue", "task_id": "subturn-1", "message": "go"},
+			wantErr: "no retained session",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := &fakeSubagentStatusProvider{items: []SubagentStatus{tt.status}}
+			tool := NewSpawnStatusTool()
+			tool.SetStatusProvider(provider)
+			tool.SetSpawner(&fakeContinueSpawner{})
+			result := tool.Execute(context.Background(), tt.args)
+			if !result.IsError || !strings.Contains(result.ForLLM, tt.wantErr) {
+				t.Fatalf("result = %+v, want error %q", result, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestSpawnStatusTool_ContinueFailureRestoresRoster(t *testing.T) {
+	session := &fakeSessionStore{}
+	provider := &fakeSubagentStatusProvider{items: []SubagentStatus{{
+		ID: "subturn-1", Status: "completed", Session: session,
+	}}}
+	tool := NewSpawnStatusTool()
+	tool.SetStatusProvider(provider)
+	tool.SetSpawner(&fakeContinueSpawner{err: errors.New("engine failed")})
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"action":  "continue",
+		"task_id": "subturn-1",
+		"message": "retry",
+		"wait":    true,
+	})
+	if !result.IsError || !strings.Contains(result.ForLLM, "engine failed") {
+		t.Fatalf("result = %+v", result)
+	}
+	if provider.restored == nil || provider.restored.ID != "subturn-1" {
+		t.Fatalf("restored = %+v, want subturn-1", provider.restored)
 	}
 }

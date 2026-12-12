@@ -356,7 +356,7 @@ none. Agent `tools` allowlists still apply. Agent `mcpServers` declarations use
 
 Plugin MCP activation is controlled by `plugins`, independently of the native
 `tools.mcp.enabled` server list. Existing MCP discovery settings are reused when
-a search method is enabled. Runtime tool names have an `mcp_plugin_` prefix and
+discovery is enabled. Runtime tool names have an `mcp_plugin_` prefix and
 a stable hash suffix to fit provider limits and avoid ambiguous normalization.
 Use the emitted tool definitions to obtain exact names for a tool allowlist.
 Plugin tools never overwrite built-ins or existing tools.
@@ -591,9 +591,7 @@ exposes Mem0's tools directly on every model call:
     "mcp": {
       "enabled": true,
       "discovery": {
-        "enabled": true,
-        "use_bm25": true,
-        "use_regex": false
+        "enabled": true
       }
     }
   },
@@ -666,16 +664,24 @@ to prefer recent memories.
 
 The same hook declarations work with other MCP providers by changing the
 server, tool names and arguments. Supermemory, for example, uses
-`search_memory(query, containerTag)` and
-`add_memory(content, action, containerTag)`. Its hosted endpoint supports
-OAuth with `picoclaw mcp login <plugin-id>:<server-name>`; API-key bearer
-authentication also works. A real API test confirmed recall and capture with
-Supermemory on 5 October 2026.
+`search_memory(query, namespace)` and `add_memory(content, namespace)`; the
+older `containerTag` input is deprecated but still accepted. Its hosted
+endpoint supports OAuth with `picoclaw mcp login <plugin-id>:<server-name>`;
+API-key bearer authentication also works. A real API test confirmed recall and
+capture with Supermemory on 5 October 2026.
 
 MCP arguments are filtered for configured secrets and the target server's
 authentication values. The `${user_message}` and `${assistant_message}` shortcuts
 are bounded to 6,000 bytes each; context added to the prompt is bounded to
 12,000 bytes. Each agent's MCP server allowlist still applies.
+
+### Other memory layers
+
+Honcho, Hindsight and Supermemory are not built-in providers; PicoClaw supports
+them through the same generic MCP client and hook pattern. See
+[External memory layers](memory-layers.md) for the verified tool names, OAuth
+and bearer-token setup, ready-to-paste `hooks.json` files, and the edge cases of
+asynchronous capture, duplicate writes and bounded context injection.
 
 ### Process hooks
 

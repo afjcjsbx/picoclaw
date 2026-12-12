@@ -233,7 +233,7 @@ func (r *ToolRegistry) artifactPaging() artifactPaging {
 	if !ok {
 		return pagingNone
 	}
-	if _, ok := tool.(toolshared.ByteRangeReader); ok {
+	if reader, ok := tool.(toolshared.ByteRangeReader); ok && reader.ReadsByteRange() {
 		return pagingBytes
 	}
 	return pagingTool

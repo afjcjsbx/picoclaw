@@ -505,3 +505,17 @@ func TestSearchMatcherFindIndexMatchesRegexp(t *testing.T) {
 		}
 	}
 }
+
+func TestIntArgInRangeRejectsValuesThatWrapOn32Bit(t *testing.T) {
+	// 2^32+1 is exactly representable as a float64; converting it to a 32-bit
+	// int before the bounds check would turn it into 1 and accept it.
+	args := map[string]any{"limit": float64(1<<32 + 1)}
+	if _, ok := intArgInRange(args, "limit", 50, 1, maxSearchResults); ok {
+		t.Fatal("a value that wraps to 1 on 32-bit must be rejected")
+	}
+
+	args = map[string]any{"limit": "25"}
+	if got, ok := intArgInRange(args, "limit", 50, 1, maxSearchResults); !ok || got != 25 {
+		t.Fatalf("string integer = %d, ok = %v, want 25, true", got, ok)
+	}
+}

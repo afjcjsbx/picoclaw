@@ -16,14 +16,14 @@ If you prefer not to edit JSON manually, PicoClaw also provides an MCP configura
 
 These commands manage the same `tools.mcp.servers` section documented below. See [MCP Server CLI](../reference/mcp-cli.md) for command syntax, examples, and behavior details.
 
-The web dashboard also provides an MCP page with a **Servers** tab for adding, editing, and monitoring configured stdio/SSE/HTTP servers, a **Catalog** tab with one-click presets for popular servers, and a **Settings** tab for the global MCP integration and tool discovery options. Presets that require credentials prompt for them during installation.
+The web dashboard also provides an MCP page with a **Servers** tab for adding, editing, monitoring, and reconnecting configured stdio/SSE/HTTP servers, a **Catalog** tab with one-click presets for popular servers, and a **Settings** tab for the global MCP integration and tool discovery options. The **Reconnect** and **Reconnect all** actions run inside the gateway and re-dial the live connection; they do not start a second server process from the launcher. Presets that require credentials prompt for them during installation.
 
 ## Tool Discovery (Lazy Loading)
 
 When connecting to multiple MCP servers, exposing hundreds of tools simultaneously can exhaust the LLM's context window
 and increase API costs. The **Discovery** feature solves this by keeping MCP tools *hidden* by default.
 
-Instead of loading all tools, the LLM is provided with a lightweight search tool (using BM25 keyword matching or Regex).
+Instead of loading all tools, the LLM is provided with a lightweight BM25 search tool (`tool_search`).
 When the LLM needs a specific capability, it searches the hidden library. Matching tools are then temporarily "unlocked"
 and injected into the context for a configured number of turns (`ttl`).
 
@@ -50,11 +50,6 @@ Oversized MCP text results are bounded, not dropped: the model keeps the first 4
 | `enabled`            | bool | false   | Global default: if `true`, all MCP tools are hidden and loaded on-demand via search; if `false`, all tools are loaded into context and discovery is off. Individual servers can only opt *out* with `deferred: false` while this is `true`; a per-server `deferred: true` has no effect when this is `false`. |
 | `ttl`                | int  | 5       | Number of conversational turns a discovered tool remains unlocked                                                                 |
 | `max_search_results` | int  | 5       | Maximum number of tools returned per search query                                                                                 |
-| `use_bm25`           | bool | true    | Enable the natural language/keyword search tool (`tool_search_tool_bm25`). **Warning**: consumes more resources than regex search |
-| `use_regex`          | bool | false   | Enable the regex pattern search tool (`tool_search_tool_regex`)                                                                   |
-
-> **Note:** If `discovery.enabled` is `true`, you MUST enable at least one search engine (`use_bm25` or `use_regex`),
-> otherwise the application will fail to start.
 
 Deferred MCP tools stay out of model tool definitions until discovery promotes them. An authorized agent may still execute a registered deferred MCP tool when the model supplies its exact name; this does not promote the tool or expose its schema. Agent allowlists, turn profiles, approval hooks, and argument validation still apply.
 
@@ -63,13 +58,15 @@ Deferred MCP tools stay out of model tool definitions until discovery promotes t
 | Config     | Type    | Required | Description                                                                                                                                                     |
 |------------|---------|----------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `enabled`  | bool    | yes      | Enable this MCP server                                                                                                                                          |
-| `deferred` | bool    | no       | Per-server override, effective only when `discovery.enabled` is `true`. `true` = tools are hidden and discoverable via search; `false` = tools are always visible in context. When omitted, the global `discovery.enabled` value applies. Ignored (tools always visible) when `discovery.enabled` is `false`, because the discovery search tools are not registered in that case. |
+| `deferred` | bool    | no       | Per-server override, effective only when `discovery.enabled` is `true`. `true` = tools are hidden and discoverable via search; `false` = tools are always visible in context. When omitted, the global `discovery.enabled` value applies. Ignored (tools always visible) when `discovery.enabled` is `false`, because the discovery search tool is not registered in that case. |
 | `type`     | string  | no       | Transport type: `stdio`, `sse`, `http` (alias: `streamable-http`)                                                                                               |
 | `command`  | string  | stdio    | Executable command for stdio transport                                                                                                                          |
 | `args`     | array   | no       | Command arguments for stdio transport                                                                                                                           |
 | `env`      | object  | no       | Environment variables for stdio process                                                                                                                         |
 | `env_file` | string  | no       | Path to environment file for stdio process                                                                                                                      |
 | `inherit_env` | bool | no | Pass the full PicoClaw process environment to this stdio server. Defaults to `false`. |
+| `lazy` | bool | no | stdio only. Do not start the server process until its first tool call; tool schemas come from an on-disk cache. Defaults to `false`. See [Lazy start and idle shutdown](#lazy-start-and-idle-shutdown). |
+| `idle_timeout_seconds` | int | no | With `lazy`, stop the process after this many seconds without a tool call; the next call starts it again. `0` (default) never stops it. Server state held in memory is lost when it stops. |
 | `supports_parallel_tool_calls` | bool | no | Allow this server's tool calls to run concurrently when the model emits several in one response (up to `agents.defaults.max_parallel_tool_calls`). Defaults to `false`: calls run one by one. Per server, not global. |
 | `allow_tools` | array | no | If non-empty, only register the listed raw MCP tool names for this server (case-insensitive); every other tool the server exposes is ignored. Empty/unset means "allow all". |
 | `exclude_tools` | array | no | Do not register the listed raw MCP tool names for this server (case-insensitive). Applied after `allow_tools`, so an exclude always wins over an allow on the same name. |
@@ -107,7 +104,9 @@ The CLI supports the same filters: `picoclaw mcp add github --allow-tools search
 - If `type` is omitted, transport is auto-detected:
     - `url` is set → `sse`
     - `command` is set → `stdio`
-- `http` and `sse` both use `url` + optional `headers`. `streamable-http` is accepted as an alias for `http`.
+- `http` and `sse` both use `url` + optional `headers`, and both speak Streamable HTTP; the client negotiates the newest MCP protocol version the server supports and falls back to older ones. `streamable-http` is accepted as an alias for `http`.
+    - `http` is request/response only. Use it for hosted servers that reject the optional GET listener.
+    - `sse` also keeps the standalone GET stream open for server-initiated notifications (one extra socket per server).
 - Remote requests are bound to the configured origin. A redirect must keep the same host and port; an `http` to `https` upgrade on the same host is allowed, and anything else fails the connection instead of being followed. Configured headers are never replayed to another origin.
 - Headers generated by the client for the protocol (`Accept`, `Content-Type`, `Mcp-Session-Id`, and the OAuth authorization) take precedence over entries of the same name in `headers`. Every other configured header is applied to each request.
 - `env`, `env_file`, and `inherit_env` are only applied to `stdio` servers.
@@ -115,6 +114,27 @@ The CLI supports the same filters: `picoclaw mcp add github --allow-tools search
 - `oauth: {}` enables browser login with dynamic client registration. Optional
   fields are `client_id`, `issuer`, `scopes`, and `callback_port`. See
   [MCP Server CLI](../reference/mcp-cli.md#picoclaw-mcp-login-and-logout).
+
+## Lazy start and idle shutdown
+
+By default every enabled stdio server is spawned when PicoClaw starts, even if the conversation never uses it. On small devices each Node or Python server costs tens of MB of RAM. With `"lazy": true` a stdio server is only started by its first tool call:
+
+```json
+"filesystem": {
+  "enabled": true,
+  "command": "npx",
+  "args": ["-y", "@modelcontextprotocol/server-filesystem", "/data"],
+  "lazy": true,
+  "idle_timeout_seconds": 300
+}
+```
+
+- The model still sees the server's tools from the first turn. The first start of a lazy server (or any change to its `command`, `args`, `env`, `env_file` or `inherit_env`) runs it once to discover the tools, saves them under `<picoclaw home>/cache/mcp/`, and stops it. Later starts read that file and spawn nothing.
+- The cache is refreshed whenever the server really starts. If its tool list changed, the new list is saved and takes effect for the model after a restart.
+- The first call to a cold server is slower: it includes the spawn, the MCP handshake and, for `npx -y`, any package download, all counted against that tool call. Cancelling the turn during the start kills the process; the next call retries.
+- With `idle_timeout_seconds`, the process is stopped after that long without a call and restarted by the next one. In-memory state (an open browser page, a scratch database) is lost, so leave it at `0` for stateful servers.
+- The dashboard shows a not-running lazy server as `idle`. **Reconnect** on it starts the process.
+- `lazy` is ignored for `sse`/`http` servers (there is no process to save) and by the `picoclaw mcp test/show/list` commands, which always start the server.
 
 ## Configuration Examples
 
@@ -165,7 +185,7 @@ The CLI supports the same filters: `picoclaw mcp add github --allow-tools search
 
 ### 3) Massive MCP setup with Tool Discovery enabled
 
-*In this example, the LLM will only see the `tool_search_tool_bm25`. It will search and unlock Github or Postgres tools
+*In this example, the LLM will only see the `tool_search` tool. It will search and unlock Github or Postgres tools
 dynamically only when requested by the user.*
 
 ```json
@@ -176,9 +196,7 @@ dynamically only when requested by the user.*
       "discovery": {
         "enabled": true,
         "ttl": 5,
-        "max_search_results": 5,
-        "use_bm25": true,
-        "use_regex": false
+        "max_search_results": 5
       },
       "servers": {
         "github": {
@@ -203,7 +221,6 @@ dynamically only when requested by the user.*
         },
         "slack": {
           "enabled": true,
-          "type": "slack",
           "command": "npx",
           "args": [
             "-y",
@@ -233,8 +250,7 @@ default (deferred). `aws` explicitly opts in to deferred mode even though it is 
       "discovery": {
         "enabled": true,
         "ttl": 5,
-        "max_search_results": 5,
-        "use_bm25": true
+        "max_search_results": 5
       },
       "servers": {
         "filesystem": {
@@ -262,7 +278,7 @@ default (deferred). `aws` explicitly opts in to deferred mode even though it is 
 
 > **Note:** A per-server `deferred` value only takes effect when `discovery.enabled` is `true`.
 > It can pin a server's tools as always-visible (`"deferred": false`) or hidden (`"deferred": true`),
-> but it cannot enable discovery on its own: with `discovery.enabled: false` the search tools are
+> but it cannot enable discovery on its own: with `discovery.enabled: false` the search tool is
 > not registered, so `"deferred": true` is ignored and the server's tools stay visible.
 
 ### 5) Browser automation with Playwright

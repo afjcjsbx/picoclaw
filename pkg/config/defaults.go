@@ -415,6 +415,7 @@ func DefaultConfig() *Config {
 				},
 				ExecTimeoutMinutes: 5,
 				AllowCommand:       true,
+				MaxConcurrent:      DefaultCronMaxConcurrent,
 			},
 			Exec: ExecConfig{
 				ToolConfig: ToolConfig{
@@ -456,7 +457,6 @@ func DefaultConfig() *Config {
 				Discovery: ToolDiscoveryConfig{
 					TTL:              5,
 					MaxSearchResults: 5,
-					UseBM25:          true,
 				},
 				MaxInlineTextChars: DefaultMCPMaxInlineTextChars,
 				Servers:            map[string]MCPServerConfig{},

@@ -11,16 +11,6 @@ import (
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
 )
 
-type toolCatalogEntry struct {
-	Name        string
-	Description string
-	Category    string
-	ConfigKey   string
-	// ReadOnly marks tools that follow runtime state instead of a config
-	// switch, so the UI must not offer a toggle for them.
-	ReadOnly bool
-}
-
 type toolSupportItem struct {
 	Name         string `json:"name"`
 	Description  string `json:"description"`
@@ -49,15 +39,7 @@ type webSearchProviderOption struct {
 	RequiresAuth bool   `json:"requires_auth"`
 }
 
-type webSearchProviderConfig struct {
-	Enabled    bool     `json:"enabled"`
-	MaxResults int      `json:"max_results"`
-	BaseURL    string   `json:"base_url,omitempty"`
-	APIKey     string   `json:"api_key,omitempty"`
-	APIKeys    []string `json:"api_keys,omitempty"`
-	Model      string   `json:"model,omitempty"`
-	APIKeySet  bool     `json:"api_key_set,omitempty"`
-}
+type webSearchProviderConfig = config.WebSearchProviderSettings
 
 type webSearchConfigResponse struct {
 	Provider         string                             `json:"provider"`
@@ -75,214 +57,6 @@ type webSearchConfigRequest struct {
 	PreferNative     bool                               `json:"prefer_native"`
 	Proxy            string                             `json:"proxy"`
 	Settings         map[string]webSearchProviderConfig `json:"settings"`
-}
-
-// toolCatalog mirrors the built-in tool families documented in
-// docs/tools/README.md. Keep it in sync when tools are added or removed.
-// Runtime-only tools (mcp_*, plugin_*) are discovered dynamically and are not
-// part of this static catalog.
-var toolCatalog = []toolCatalogEntry{
-	{
-		Name:        "read_file",
-		Description: "Read file content from the workspace or explicitly allowed paths.",
-		Category:    "filesystem",
-		ConfigKey:   "read_file",
-	},
-	{
-		Name:        "write_file",
-		Description: "Create or overwrite files within the writable workspace scope.",
-		Category:    "filesystem",
-		ConfigKey:   "write_file",
-	},
-	{
-		Name:        "list_dir",
-		Description: "Inspect directories and enumerate files available to the agent.",
-		Category:    "filesystem",
-		ConfigKey:   "list_dir",
-	},
-	{
-		Name:        "search_files",
-		Description: "Find files and content matches inside the workspace.",
-		Category:    "filesystem",
-		ConfigKey:   "search_files",
-	},
-	{
-		Name:        "edit_file",
-		Description: "Apply targeted edits to existing files without rewriting everything.",
-		Category:    "filesystem",
-		ConfigKey:   "edit_file",
-	},
-	{
-		Name:        "append_file",
-		Description: "Append content to the end of an existing file.",
-		Category:    "filesystem",
-		ConfigKey:   "append_file",
-	},
-	{
-		Name:        "exec",
-		Description: "Run shell commands inside the configured workspace sandbox.",
-		Category:    "filesystem",
-		ConfigKey:   "exec",
-	},
-	{
-		Name:        "cron",
-		Description: "Schedule one-time or recurring reminders, jobs, and shell commands.",
-		Category:    "automation",
-		ConfigKey:   "cron",
-	},
-	{
-		Name:        "web_search",
-		Description: "Search the web using the configured providers.",
-		Category:    "web",
-		ConfigKey:   "web",
-	},
-	{
-		Name:        "web_fetch",
-		Description: "Fetch and summarize the contents of a webpage.",
-		Category:    "web",
-		ConfigKey:   "web_fetch",
-	},
-	{
-		Name:        "message",
-		Description: "Send a follow-up message back to the active user or chat.",
-		Category:    "communication",
-		ConfigKey:   "message",
-	},
-	{
-		Name:        "reaction",
-		Description: "React to a message on channels that support reactions.",
-		Category:    "communication",
-		ConfigKey:   "reaction",
-	},
-	{
-		Name:        "send_file",
-		Description: "Send an outbound file or media attachment to the active chat.",
-		Category:    "communication",
-		ConfigKey:   "send_file",
-	},
-	{
-		Name:        "load_image",
-		Description: "Load a local image so the model can inspect its contents.",
-		Category:    "media",
-		ConfigKey:   "load_image",
-	},
-	{
-		Name:        "load_video",
-		Description: "Analyze a video from a URL or local file with a video-capable model.",
-		Category:    "media",
-		ConfigKey:   "load_video",
-	},
-	{
-		Name:        "send_tts",
-		Description: "Synthesize a spoken audio reply and send it to the active chat.",
-		Category:    "media",
-		ConfigKey:   "send_tts",
-	},
-	{
-		Name:        "image_generate",
-		Description: "Generate an image from a text prompt and send it to the chat.",
-		Category:    "media",
-		ConfigKey:   "image_generate",
-	},
-	{
-		Name:        "find_skills",
-		Description: "Search external skill registries for installable skills.",
-		Category:    "skills",
-		ConfigKey:   "find_skills",
-	},
-	{
-		Name:        "install_skill",
-		Description: "Install a skill into the current workspace from a registry.",
-		Category:    "skills",
-		ConfigKey:   "install_skill",
-	},
-	{
-		Name:        "spawn",
-		Description: "Launch a background subagent for long-running or delegated work.",
-		Category:    "agents",
-		ConfigKey:   "spawn",
-	},
-	{
-		Name:        "subagent",
-		Description: "Run a subagent task synchronously and return its result.",
-		Category:    "agents",
-		ConfigKey:   "subagent",
-	},
-	{
-		Name:        "todo",
-		Description: "Track a session-local plan for multi-step work.",
-		Category:    "agents",
-		ConfigKey:   "todo",
-	},
-	{
-		Name:        "spawn_status",
-		Description: "Query the status of spawned subagents.",
-		Category:    "agents",
-		ConfigKey:   "spawn_status",
-	},
-	{
-		Name:        "self",
-		Description: "Read the effective configuration and let the model switch this session's model.",
-		Category:    "introspection",
-		ConfigKey:   "self",
-	},
-	{
-		Name:        "delegate",
-		Description: "Hand a task to another configured agent and wait for its result. Registered automatically when more than one agent exists.",
-		Category:    "agents",
-		ConfigKey:   "delegate",
-		ReadOnly:    true,
-	},
-	{
-		Name:        "memory",
-		Description: "Read and update long-term memory and user profile files.",
-		Category:    "memory",
-		ConfigKey:   "memory",
-	},
-	{
-		Name:        "short_grep",
-		Description: "Search compressed session history when the seahorse context manager is active.",
-		Category:    "memory",
-		ConfigKey:   "context_manager",
-		ReadOnly:    true,
-	},
-	{
-		Name:        "short_expand",
-		Description: "Expand matches from compressed session history when the seahorse context manager is active.",
-		Category:    "memory",
-		ConfigKey:   "context_manager",
-		ReadOnly:    true,
-	},
-	{
-		Name:        "i2c",
-		Description: "Interact with I2C hardware devices exposed on the host.",
-		Category:    "hardware",
-		ConfigKey:   "i2c",
-	},
-	{
-		Name:        "spi",
-		Description: "Interact with SPI hardware devices exposed on the host.",
-		Category:    "hardware",
-		ConfigKey:   "spi",
-	},
-	{
-		Name:        "serial",
-		Description: "Interact with serial ports exposed on the host.",
-		Category:    "hardware",
-		ConfigKey:   "serial",
-	},
-	{
-		Name:        "tool_search_tool_regex",
-		Description: "Discover hidden MCP tools by regex search when tool discovery is enabled.",
-		Category:    "discovery",
-		ConfigKey:   "mcp.discovery.use_regex",
-	},
-	{
-		Name:        "tool_search_tool_bm25",
-		Description: "Discover hidden MCP tools by semantic ranking when tool discovery is enabled.",
-		Category:    "discovery",
-		ConfigKey:   "mcp.discovery.use_bm25",
-	},
 }
 
 func (h *Handler) registerToolRoutes(mux *http.ServeMux) {
@@ -323,7 +97,7 @@ func (h *Handler) handleUpdateToolState(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "write is only supported for the self tool", http.StatusBadRequest)
 		return
 	}
-	if err := applyToolState(cfg, toolName, req.Enabled); err != nil {
+	if err := cfg.SetToolEnabled(toolName, req.Enabled); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -341,14 +115,15 @@ func (h *Handler) handleUpdateToolState(w http.ResponseWriter, r *http.Request) 
 }
 
 func buildToolSupport(cfg *config.Config) []toolSupportItem {
-	items := make([]toolSupportItem, 0, len(toolCatalog))
-	for _, entry := range toolCatalog {
+	catalog := config.ToolCatalog()
+	items := make([]toolSupportItem, 0, len(catalog))
+	for _, entry := range catalog {
 		status := "disabled"
 		reasonCode := ""
 
 		switch entry.Name {
 		case "find_skills", "install_skill":
-			if cfg.Tools.IsToolEnabled(entry.ConfigKey) {
+			if cfg.Tools.IsToolEnabled(entry.Key()) {
 				if cfg.Tools.IsToolEnabled("skills") {
 					status = "enabled"
 				} else {
@@ -357,7 +132,7 @@ func buildToolSupport(cfg *config.Config) []toolSupportItem {
 				}
 			}
 		case "spawn", "spawn_status":
-			if cfg.Tools.IsToolEnabled(entry.ConfigKey) {
+			if cfg.Tools.IsToolEnabled(entry.Key()) {
 				if cfg.Tools.IsToolEnabled("subagent") {
 					status = "enabled"
 				} else {
@@ -371,26 +146,20 @@ func buildToolSupport(cfg *config.Config) []toolSupportItem {
 			if cfg.Agents.Defaults.Memory.Enabled {
 				status = "enabled"
 			}
-		case "delegate":
-			if len(cfg.Agents.List) > 1 {
-				status = "enabled"
-			}
 		case "short_grep", "short_expand":
 			if isSeahorseContextManager(cfg) {
 				status = "enabled"
 			}
-		case "tool_search_tool_regex":
-			status, reasonCode = resolveDiscoveryToolSupport(cfg, cfg.Tools.MCP.Discovery.UseRegex)
-		case "tool_search_tool_bm25":
-			status, reasonCode = resolveDiscoveryToolSupport(cfg, cfg.Tools.MCP.Discovery.UseBM25)
+		case "tool_search":
+			status, reasonCode = resolveDiscoveryToolSupport(cfg)
 		case "web_search":
 			status, reasonCode = resolveWebSearchToolSupport(cfg)
 		case "i2c", "spi":
-			status, reasonCode = resolveHardwareToolSupport(cfg.Tools.IsToolEnabled(entry.ConfigKey))
+			status, reasonCode = resolveHardwareToolSupport(cfg.Tools.IsToolEnabled(entry.Key()))
 		case "serial":
-			status, reasonCode = resolveSerialToolSupport(cfg.Tools.IsToolEnabled(entry.ConfigKey))
+			status, reasonCode = resolveSerialToolSupport(cfg.Tools.IsToolEnabled(entry.Key()))
 		default:
-			if cfg.Tools.IsToolEnabled(entry.ConfigKey) {
+			if cfg.Tools.IsToolEnabled(entry.Key()) {
 				status = "enabled"
 			}
 		}
@@ -399,7 +168,7 @@ func buildToolSupport(cfg *config.Config) []toolSupportItem {
 			Name:        entry.Name,
 			Description: entry.Description,
 			Category:    entry.Category,
-			ConfigKey:   entry.ConfigKey,
+			ConfigKey:   entry.Key(),
 			Status:      status,
 			ReasonCode:  reasonCode,
 			ReadOnly:    entry.ReadOnly,
@@ -449,14 +218,8 @@ func resolveSerialToolSupport(enabled bool) (string, string) {
 	}
 }
 
-func resolveDiscoveryToolSupport(cfg *config.Config, methodEnabled bool) (string, string) {
-	if !cfg.Tools.IsToolEnabled("mcp") {
-		return "disabled", ""
-	}
-	if !cfg.Tools.MCP.Discovery.Enabled {
-		return "blocked", "requires_mcp_discovery"
-	}
-	if !methodEnabled {
+func resolveDiscoveryToolSupport(cfg *config.Config) (string, string) {
+	if !cfg.Tools.MCP.Enabled || !cfg.Tools.MCP.Discovery.Enabled {
 		return "disabled", ""
 	}
 	return "enabled", ""
@@ -467,98 +230,6 @@ func resolveWebSearchToolSupport(cfg *config.Config) (string, string) {
 		return "disabled", ""
 	}
 	return "enabled", ""
-}
-
-func applyToolState(cfg *config.Config, toolName string, enabled bool) error {
-	switch toolName {
-	case "read_file":
-		cfg.Tools.ReadFile.Enabled = enabled
-	case "write_file":
-		cfg.Tools.WriteFile.Enabled = enabled
-	case "list_dir":
-		cfg.Tools.ListDir.Enabled = enabled
-	case "search_files":
-		cfg.Tools.SearchFiles.Enabled = enabled
-	case "edit_file":
-		cfg.Tools.EditFile.Enabled = enabled
-	case "append_file":
-		cfg.Tools.AppendFile.Enabled = enabled
-	case "exec":
-		cfg.Tools.Exec.Enabled = enabled
-	case "cron":
-		cfg.Tools.Cron.Enabled = enabled
-	case "web_search":
-		cfg.Tools.Web.Enabled = enabled
-	case "web_fetch":
-		cfg.Tools.WebFetch.Enabled = enabled
-	case "message":
-		cfg.Tools.Message.Enabled = enabled
-	case "reaction":
-		cfg.Tools.Reaction.Enabled = enabled
-	case "send_file":
-		cfg.Tools.SendFile.Enabled = enabled
-	case "load_image":
-		cfg.Tools.LoadImage.Enabled = enabled
-	case "load_video":
-		cfg.Tools.LoadVideo.Enabled = enabled
-	case "send_tts":
-		cfg.Tools.SendTTS.Enabled = enabled
-	case "image_generate":
-		cfg.Tools.ImageGenerate.Enabled = enabled
-	case "find_skills":
-		cfg.Tools.FindSkills.Enabled = enabled
-		if enabled {
-			cfg.Tools.Skills.Enabled = true
-		}
-	case "install_skill":
-		cfg.Tools.InstallSkill.Enabled = enabled
-		if enabled {
-			cfg.Tools.Skills.Enabled = true
-		}
-	case "spawn":
-		cfg.Tools.Spawn.Enabled = enabled
-		if enabled {
-			cfg.Tools.Subagent.Enabled = true
-		}
-	case "subagent":
-		cfg.Tools.Subagent.Enabled = enabled
-		if enabled && !cfg.Tools.Spawn.Enabled && !cfg.Tools.SpawnStatus.Enabled {
-			cfg.Tools.Spawn.Enabled = true
-		}
-	case "todo":
-		cfg.Tools.Todo.Enabled = enabled
-	case "memory":
-		cfg.Agents.Defaults.Memory.Enabled = enabled
-	case "spawn_status":
-		cfg.Tools.SpawnStatus.Enabled = enabled
-		if enabled {
-			cfg.Tools.Spawn.Enabled = true
-			cfg.Tools.Subagent.Enabled = true
-		}
-	case "self":
-		cfg.Tools.Self.Enabled = enabled
-	case "i2c":
-		cfg.Tools.I2C.Enabled = enabled
-	case "spi":
-		cfg.Tools.SPI.Enabled = enabled
-	case "serial":
-		cfg.Tools.Serial.Enabled = enabled
-	case "tool_search_tool_regex":
-		cfg.Tools.MCP.Discovery.UseRegex = enabled
-		if enabled {
-			cfg.Tools.MCP.Enabled = true
-			cfg.Tools.MCP.Discovery.Enabled = true
-		}
-	case "tool_search_tool_bm25":
-		cfg.Tools.MCP.Discovery.UseBM25 = enabled
-		if enabled {
-			cfg.Tools.MCP.Enabled = true
-			cfg.Tools.MCP.Discovery.Enabled = true
-		}
-	default:
-		return fmt.Errorf("tool %q cannot be updated", toolName)
-	}
-	return nil
 }
 
 func (h *Handler) handleGetWebSearchConfig(w http.ResponseWriter, r *http.Request) {
@@ -587,8 +258,8 @@ func (h *Handler) handleUpdateWebSearchConfig(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	provider := normalizeWebSearchProvider(req.Provider)
-	if provider == "" {
+	provider, ok := config.NormalizeWebSearchProviderName(req.Provider)
+	if !ok {
 		http.Error(w, "invalid web search provider", http.StatusBadRequest)
 		return
 	}
@@ -599,81 +270,8 @@ func (h *Handler) handleUpdateWebSearchConfig(w http.ResponseWriter, r *http.Req
 	}
 	cfg.Tools.Web.PreferNative = req.PreferNative
 	cfg.Tools.Web.Proxy = strings.TrimSpace(req.Proxy)
-
-	if settings, ok := req.Settings["sogou"]; ok {
-		cfg.Tools.Web.Sogou.Enabled = settings.Enabled
-		cfg.Tools.Web.Sogou.MaxResults = settings.MaxResults
-	}
-	if settings, ok := req.Settings["duckduckgo"]; ok {
-		cfg.Tools.Web.DuckDuckGo.Enabled = settings.Enabled
-		cfg.Tools.Web.DuckDuckGo.MaxResults = settings.MaxResults
-	}
-	if settings, ok := req.Settings["gemini"]; ok {
-		cfg.Tools.Web.Gemini.Enabled = settings.Enabled
-		cfg.Tools.Web.Gemini.MaxResults = settings.MaxResults
-		cfg.Tools.Web.Gemini.Model = strings.TrimSpace(settings.Model)
-		if key := strings.TrimSpace(settings.APIKey); key != "" {
-			cfg.Tools.Web.Gemini.APIKey = *config.NewSecureString(key)
-		}
-	}
-	if settings, ok := req.Settings["brave"]; ok {
-		cfg.Tools.Web.Brave.Enabled = settings.Enabled
-		cfg.Tools.Web.Brave.MaxResults = settings.MaxResults
-		if keys, ok := normalizeWebSearchAPIKeys(settings.APIKeys, settings.APIKey); ok {
-			cfg.Tools.Web.Brave.SetAPIKeys(keys)
-		}
-	}
-	if settings, ok := req.Settings["tavily"]; ok {
-		cfg.Tools.Web.Tavily.Enabled = settings.Enabled
-		cfg.Tools.Web.Tavily.MaxResults = settings.MaxResults
-		cfg.Tools.Web.Tavily.BaseURL = strings.TrimSpace(settings.BaseURL)
-		if keys, ok := normalizeWebSearchAPIKeys(settings.APIKeys, settings.APIKey); ok {
-			cfg.Tools.Web.Tavily.SetAPIKeys(keys)
-		}
-	}
-	if settings, ok := req.Settings["kagi"]; ok {
-		cfg.Tools.Web.Kagi.Enabled = settings.Enabled
-		cfg.Tools.Web.Kagi.MaxResults = settings.MaxResults
-		cfg.Tools.Web.Kagi.BaseURL = strings.TrimSpace(settings.BaseURL)
-		if keys, ok := normalizeWebSearchAPIKeys(settings.APIKeys, settings.APIKey); ok {
-			cfg.Tools.Web.Kagi.SetAPIKeys(keys)
-		}
-	}
-	if settings, ok := req.Settings["keenable"]; ok {
-		cfg.Tools.Web.Keenable.Enabled = settings.Enabled
-		cfg.Tools.Web.Keenable.MaxResults = settings.MaxResults
-		cfg.Tools.Web.Keenable.BaseURL = strings.TrimSpace(settings.BaseURL)
-		if keys, ok := normalizeWebSearchAPIKeys(settings.APIKeys, settings.APIKey); ok {
-			cfg.Tools.Web.Keenable.SetAPIKeys(keys)
-		}
-	}
-	if settings, ok := req.Settings["perplexity"]; ok {
-		cfg.Tools.Web.Perplexity.Enabled = settings.Enabled
-		cfg.Tools.Web.Perplexity.MaxResults = settings.MaxResults
-		if keys, ok := normalizeWebSearchAPIKeys(settings.APIKeys, settings.APIKey); ok {
-			cfg.Tools.Web.Perplexity.APIKeys = config.SimpleSecureStrings(keys...)
-		}
-	}
-	if settings, ok := req.Settings["searxng"]; ok {
-		cfg.Tools.Web.SearXNG.Enabled = settings.Enabled
-		cfg.Tools.Web.SearXNG.MaxResults = settings.MaxResults
-		cfg.Tools.Web.SearXNG.BaseURL = strings.TrimSpace(settings.BaseURL)
-	}
-	if settings, ok := req.Settings["glm_search"]; ok {
-		cfg.Tools.Web.GLMSearch.Enabled = settings.Enabled
-		cfg.Tools.Web.GLMSearch.MaxResults = settings.MaxResults
-		cfg.Tools.Web.GLMSearch.BaseURL = strings.TrimSpace(settings.BaseURL)
-		if key := strings.TrimSpace(settings.APIKey); key != "" {
-			cfg.Tools.Web.GLMSearch.APIKey = *config.NewSecureString(key)
-		}
-	}
-	if settings, ok := req.Settings["baidu_search"]; ok {
-		cfg.Tools.Web.BaiduSearch.Enabled = settings.Enabled
-		cfg.Tools.Web.BaiduSearch.MaxResults = settings.MaxResults
-		cfg.Tools.Web.BaiduSearch.BaseURL = strings.TrimSpace(settings.BaseURL)
-		if key := strings.TrimSpace(settings.APIKey); key != "" {
-			cfg.Tools.Web.BaiduSearch.APIKey = *config.NewSecureString(key)
-		}
+	for name, settings := range req.Settings {
+		cfg.Tools.Web.SetSearchProviderSettings(name, settings)
 	}
 
 	if err := config.SaveConfig(h.configPath, cfg); err != nil {
@@ -687,206 +285,61 @@ func (h *Handler) handleUpdateWebSearchConfig(w http.ResponseWriter, r *http.Req
 	}
 }
 
-func normalizeWebSearchProvider(provider string) string {
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "", "auto":
-		return "auto"
-	case "multi":
-		return "multi"
-	case "sogou",
-		"brave",
-		"tavily",
-		"kagi",
-		"keenable",
-		"duckduckgo",
-		"gemini",
-		"perplexity",
-		"searxng",
-		"glm_search",
-		"baidu_search":
-		return strings.ToLower(strings.TrimSpace(provider))
-	default:
-		return ""
-	}
+type webSearchProviderMeta struct {
+	ID           string
+	Label        string
+	RequiresAuth bool
 }
 
-func normalizeWebSearchAPIKeys(apiKeys []string, apiKey string) ([]string, bool) {
-	if apiKeys != nil {
-		keys := make([]string, 0, len(apiKeys))
-		seen := make(map[string]struct{}, len(apiKeys))
-		for _, key := range apiKeys {
-			trimmed := strings.TrimSpace(key)
-			if trimmed == "" {
-				continue
-			}
-			if _, ok := seen[trimmed]; ok {
-				continue
-			}
-			seen[trimmed] = struct{}{}
-			keys = append(keys, trimmed)
-		}
-		return keys, true
-	}
-
-	if trimmed := strings.TrimSpace(apiKey); trimmed != "" {
-		return []string{trimmed}, true
-	}
-
-	return nil, false
+// webSearchProviderCatalog holds the presentation order and labels of the
+// providers exposed by the Web UI. Provider IDs themselves come from config.
+var webSearchProviderCatalog = []webSearchProviderMeta{
+	{ID: "auto", Label: "Auto"},
+	{ID: "multi", Label: "Multi (random parallel)"},
+	{ID: "sogou", Label: "Sogou"},
+	{ID: "duckduckgo", Label: "DuckDuckGo"},
+	{ID: "gemini", Label: "Gemini (Google Search)", RequiresAuth: true},
+	{ID: "brave", Label: "Brave Search", RequiresAuth: true},
+	{ID: "tavily", Label: "Tavily", RequiresAuth: true},
+	{ID: "kagi", Label: "Kagi Search", RequiresAuth: true},
+	{ID: "keenable", Label: "Keenable"},
+	{ID: "perplexity", Label: "Perplexity", RequiresAuth: true},
+	{ID: "searxng", Label: "SearXNG"},
+	{ID: "glm_search", Label: "GLM Search", RequiresAuth: true},
+	{ID: "baidu_search", Label: "Baidu Search", RequiresAuth: true},
 }
 
 func buildWebSearchConfigResponse(cfg *config.Config) webSearchConfigResponse {
 	opts := integrationtools.WebSearchToolOptionsFromConfig(cfg)
 	current := resolveCurrentWebSearchProvider(cfg)
-	settings := map[string]webSearchProviderConfig{
-		"sogou": {
-			Enabled:    cfg.Tools.Web.Sogou.Enabled,
-			MaxResults: cfg.Tools.Web.Sogou.MaxResults,
-		},
-		"duckduckgo": {
-			Enabled:    cfg.Tools.Web.DuckDuckGo.Enabled,
-			MaxResults: cfg.Tools.Web.DuckDuckGo.MaxResults,
-		},
-		"gemini": {
-			Enabled:    cfg.Tools.Web.Gemini.Enabled,
-			MaxResults: cfg.Tools.Web.Gemini.MaxResults,
-			Model:      cfg.Tools.Web.Gemini.Model,
-			APIKeySet:  cfg.Tools.Web.Gemini.APIKey.String() != "",
-		},
-		"brave": {
-			Enabled:    cfg.Tools.Web.Brave.Enabled,
-			MaxResults: cfg.Tools.Web.Brave.MaxResults,
-			APIKeySet:  len(cfg.Tools.Web.Brave.APIKeys.Values()) > 0,
-		},
-		"tavily": {
-			Enabled:    cfg.Tools.Web.Tavily.Enabled,
-			MaxResults: cfg.Tools.Web.Tavily.MaxResults,
-			BaseURL:    cfg.Tools.Web.Tavily.BaseURL,
-			APIKeySet:  len(cfg.Tools.Web.Tavily.APIKeys.Values()) > 0,
-		},
-		"kagi": {
-			Enabled:    cfg.Tools.Web.Kagi.Enabled,
-			MaxResults: cfg.Tools.Web.Kagi.MaxResults,
-			BaseURL:    cfg.Tools.Web.Kagi.BaseURL,
-			APIKeySet:  len(cfg.Tools.Web.Kagi.APIKeys.Values()) > 0,
-		},
-		"keenable": {
-			Enabled:    cfg.Tools.Web.Keenable.Enabled,
-			MaxResults: cfg.Tools.Web.Keenable.MaxResults,
-			BaseURL:    cfg.Tools.Web.Keenable.BaseURL,
-			APIKeySet:  len(cfg.Tools.Web.Keenable.APIKeys.Values()) > 0,
-		},
-		"perplexity": {
-			Enabled:    cfg.Tools.Web.Perplexity.Enabled,
-			MaxResults: cfg.Tools.Web.Perplexity.MaxResults,
-			APIKeySet:  len(cfg.Tools.Web.Perplexity.APIKeys.Values()) > 0,
-		},
-		"searxng": {
-			Enabled:    cfg.Tools.Web.SearXNG.Enabled,
-			MaxResults: cfg.Tools.Web.SearXNG.MaxResults,
-			BaseURL:    cfg.Tools.Web.SearXNG.BaseURL,
-		},
-		"glm_search": {
-			Enabled:    cfg.Tools.Web.GLMSearch.Enabled,
-			MaxResults: cfg.Tools.Web.GLMSearch.MaxResults,
-			BaseURL:    cfg.Tools.Web.GLMSearch.BaseURL,
-			APIKeySet:  cfg.Tools.Web.GLMSearch.APIKey.String() != "",
-		},
-		"baidu_search": {
-			Enabled:    cfg.Tools.Web.BaiduSearch.Enabled,
-			MaxResults: cfg.Tools.Web.BaiduSearch.MaxResults,
-			BaseURL:    cfg.Tools.Web.BaiduSearch.BaseURL,
-			APIKeySet:  cfg.Tools.Web.BaiduSearch.APIKey.String() != "",
-		},
+
+	names := config.WebSearchProviderNames()
+	settings := make(map[string]webSearchProviderConfig, len(names))
+	for _, name := range names {
+		if providerSettings, ok := cfg.Tools.Web.SearchProviderSettings(name); ok {
+			settings[name] = providerSettings
+		}
 	}
 
-	providers := []webSearchProviderOption{
-		{
-			ID:         "auto",
-			Label:      "Auto",
-			Configured: current != "",
-			Current: cfg.Tools.Web.Provider == "" ||
-				cfg.Tools.Web.Provider == "auto",
-		},
-		{
-			ID:         "multi",
-			Label:      "Multi (random parallel)",
-			Configured: integrationtools.WebSearchProviderReady(opts, "multi"),
-			Current:    cfg.Tools.Web.Provider == "multi",
-		},
-		{
-			ID:         "sogou",
-			Label:      "Sogou",
-			Configured: integrationtools.WebSearchProviderReady(opts, "sogou"),
-			Current:    current == "sogou",
-		},
-		{
-			ID:         "duckduckgo",
-			Label:      "DuckDuckGo",
-			Configured: integrationtools.WebSearchProviderReady(opts, "duckduckgo"),
-			Current:    current == "duckduckgo",
-		},
-		{
-			ID:           "gemini",
-			Label:        "Gemini (Google Search)",
-			Configured:   integrationtools.WebSearchProviderReady(opts, "gemini"),
-			Current:      current == "gemini",
-			RequiresAuth: true,
-		},
-		{
-			ID:           "brave",
-			Label:        "Brave Search",
-			Configured:   integrationtools.WebSearchProviderReady(opts, "brave"),
-			Current:      current == "brave",
-			RequiresAuth: true,
-		},
-		{
-			ID:           "tavily",
-			Label:        "Tavily",
-			Configured:   integrationtools.WebSearchProviderReady(opts, "tavily"),
-			Current:      current == "tavily",
-			RequiresAuth: true,
-		},
-		{
-			ID:           "kagi",
-			Label:        "Kagi Search",
-			Configured:   integrationtools.WebSearchProviderReady(opts, "kagi"),
-			Current:      current == "kagi",
-			RequiresAuth: true,
-		},
-		{
-			ID:         "keenable",
-			Label:      "Keenable",
-			Configured: integrationtools.WebSearchProviderReady(opts, "keenable"),
-			Current:    current == "keenable",
-		},
-		{
-			ID:           "perplexity",
-			Label:        "Perplexity",
-			Configured:   integrationtools.WebSearchProviderReady(opts, "perplexity"),
-			Current:      current == "perplexity",
-			RequiresAuth: true,
-		},
-		{
-			ID:         "searxng",
-			Label:      "SearXNG",
-			Configured: integrationtools.WebSearchProviderReady(opts, "searxng"),
-			Current:    current == "searxng",
-		},
-		{
-			ID:           "glm_search",
-			Label:        "GLM Search",
-			Configured:   integrationtools.WebSearchProviderReady(opts, "glm_search"),
-			Current:      current == "glm_search",
-			RequiresAuth: true,
-		},
-		{
-			ID:           "baidu_search",
-			Label:        "Baidu Search",
-			Configured:   integrationtools.WebSearchProviderReady(opts, "baidu_search"),
-			Current:      current == "baidu_search",
-			RequiresAuth: true,
-		},
+	providers := make([]webSearchProviderOption, 0, len(webSearchProviderCatalog))
+	for _, meta := range webSearchProviderCatalog {
+		option := webSearchProviderOption{
+			ID:           meta.ID,
+			Label:        meta.Label,
+			RequiresAuth: meta.RequiresAuth,
+		}
+		switch meta.ID {
+		case "auto":
+			option.Configured = current != ""
+			option.Current = cfg.Tools.Web.Provider == "" || cfg.Tools.Web.Provider == "auto"
+		case "multi":
+			option.Configured = integrationtools.WebSearchProviderReady(opts, meta.ID)
+			option.Current = cfg.Tools.Web.Provider == "multi"
+		default:
+			option.Configured = integrationtools.WebSearchProviderReady(opts, meta.ID)
+			option.Current = current == meta.ID
+		}
+		providers = append(providers, option)
 	}
 
 	provider := cfg.Tools.Web.Provider

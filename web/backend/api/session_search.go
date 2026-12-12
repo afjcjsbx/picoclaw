@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
@@ -315,28 +316,18 @@ func (h *Handler) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) sessionSearchCandidates(dir string) []sessionSearchCandidate {
 	candidates := make([]sessionSearchCandidate, 0)
-	seen := make(map[string]struct{})
 
 	if refs, err := h.findPicoJSONLSessions(dir); err == nil {
 		for _, ref := range refs {
-			base := filepath.Join(dir, sanitizeSessionKey(ref.Key))
-			path := base + ".jsonl"
-			meta, _ := h.readSessionMeta(base+".meta.json", ref.Key)
+			path := filepath.Join(dir, memory.SessionFileBase(ref.Key)) + ".jsonl"
+			meta, _, _ := memory.ReadSessionMeta(dir, ref.Key)
 
-			updated := meta.UpdatedAt
-			if updated.IsZero() {
-				if info, statErr := os.Stat(path); statErr == nil {
-					updated = info.ModTime()
-				}
-			}
-
-			seen[ref.ID] = struct{}{}
 			candidates = append(candidates, sessionSearchCandidate{
 				id:      ref.ID,
 				key:     ref.Key,
 				path:    path,
 				skip:    meta.Skip,
-				updated: updated,
+				updated: meta.UpdatedAt,
 			})
 		}
 	}
@@ -365,7 +356,7 @@ func (h *Handler) scanSessionFileJSONL(
 	defer file.Close()
 
 	lineScanner := bufio.NewScanner(file)
-	lineScanner.Buffer(make([]byte, 0, 64*1024), maxSessionJSONLLineSize)
+	lineScanner.Buffer(make([]byte, 0, 64*1024), memory.MaxSessionJSONLLineSize)
 
 	seen := 0
 	processed := 0

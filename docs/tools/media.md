@@ -64,7 +64,7 @@ The file is copied into the shared media store and delivered by the channel. If 
 
 ## `send_tts`
 
-Synthesizes speech from text and sends it as an audio file to the user.
+Synthesizes speech from text and sends it as an audio reply. On channels that support native voice notes (for example Telegram), TTS audio is delivered as a voice message when the provider returns OGG/OPUS, MP3, or M4A; other formats are sent as regular audio files.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
@@ -76,6 +76,7 @@ Configuration:
 | Config | Type | Default | Description |
 |--------|------|---------|-------------|
 | `tools.send_tts.enabled` | bool | `false` | Register the tool |
+| `voice.mode` | string | `off` | Default automatic TTS mode: `off`, `on` (only after inbound audio), or `tts` (every reply) |
 
 Even when enabled, the tool is only registered when PicoClaw detects a TTS provider: set `voice.tts_model_name` to a TTS-capable entry in `model_list` (see [Configuration](../guides/configuration.md) and [Providers](../guides/providers.md)). If the tool is enabled but no provider is found, PicoClaw logs a warning at startup and the tool stays unavailable.
 
@@ -84,6 +85,10 @@ Even when enabled, the tool is only registered when PicoClaw detects a TTS provi
 Generates an image from a prompt with an image-capable OpenAI, Gemini, or OpenRouter model and sends it to the current chat. Generation downloads are limited by `agents.defaults.max_media_size`.
 
 Configuration summary: `tools.image_generate.enabled` (default `false`) and `tools.image_generate.model_name` (alias of the `model_list` entry to use; `PICOCLAW_TOOLS_IMAGE_GENERATE_MODEL_NAME`). Full setup and supported arguments are documented in the [image generation guide](image-generation.md).
+
+## Images in conversation history
+
+A user image is sent inline on the turn that carries it. In later turns the image is represented by an `[image:/path]` tag in the session history, and the model can call `load_image` to load the file again. Inbound files stay in the media store until the cleanup window below expires them, so a follow-up question about a recent image can still reopen it.
 
 ## Media cleanup
 

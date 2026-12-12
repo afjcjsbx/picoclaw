@@ -314,10 +314,22 @@ func appendRuntimeEventPayloadSummary(fields map[string]any, payload any) {
 		fields["hint_len"] = payload.HintLen
 	case SubTurnSpawnPayload:
 		fields["child_agent_id"] = payload.AgentID
+		fields["child_turn_id"] = payload.ChildID
 		fields["label"] = payload.Label
+		fields["goal_len"] = len(payload.Goal)
+		fields["context_len"] = payload.ContextLen
+		fields["model"] = payload.Model
+		fields["depth"] = payload.Depth
 	case SubTurnEndPayload:
 		fields["child_agent_id"] = payload.AgentID
+		fields["child_turn_id"] = payload.ChildID
 		fields["status"] = payload.Status
+		fields["reason"] = payload.Reason
+		fields["duration_ms"] = payload.DurationMS
+		fields["result_len"] = payload.ResultLen
+		fields["truncated"] = payload.Truncated
+		fields["timeout_phase"] = payload.TimeoutPhase
+		fields["last_event_age_ms"] = payload.LastEventAgeMS
 	case SubTurnResultDeliveredPayload:
 		fields["target_channel"] = payload.TargetChannel
 		fields["target_chat_id"] = payload.TargetChatID

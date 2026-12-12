@@ -253,6 +253,32 @@ func TestListSkillsEmptyAndNonexistentDirs(t *testing.T) {
 	assert.Empty(t, skills)
 }
 
+func TestListSkillsFollowsSymlinkedSkillDir(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "workspace")
+	external := filepath.Join(tmp, "external")
+	createSkillDir(t, external, "linked-skill", "linked-skill", "via symlink")
+
+	wsSkills := filepath.Join(ws, "skills")
+	require.NoError(t, os.MkdirAll(wsSkills, 0o755))
+	if err := os.Symlink(filepath.Join(external, "linked-skill"), filepath.Join(wsSkills, "linked-skill")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// A plain file and a dangling link must stay ignored.
+	require.NoError(t, os.WriteFile(filepath.Join(wsSkills, "stray-file"), []byte("x"), 0o644))
+	require.NoError(t, os.Symlink(filepath.Join(tmp, "missing"), filepath.Join(wsSkills, "dangling")))
+
+	skills := NewSkillsLoader(ws, "", "").ListSkills()
+
+	require.Len(t, skills, 1)
+	assert.Equal(t, "linked-skill", skills[0].Name)
+	assert.Equal(t, "via symlink", skills[0].Description)
+
+	body, ok := NewSkillsLoader(ws, "", "").LoadSkill("linked-skill")
+	assert.True(t, ok)
+	assert.NotEmpty(t, body)
+}
+
 func TestListSkillsDirWithoutSkillMD(t *testing.T) {
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspace")

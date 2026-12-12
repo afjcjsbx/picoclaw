@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -117,6 +118,15 @@ type ServerConnection struct {
 	Session     *mcp.ClientSession
 	Tools       []*mcp.Tool
 	reconnectMu sync.Mutex
+
+	// Lazy stdio servers only (see lazy.go). A nil Session marks a placeholder
+	// whose process is not running.
+	inflight atomic.Int32 // calls using this connection; park never swaps it while > 0
+	idle     *time.Timer  // stops the process after idleFor without a call
+	idleFor  time.Duration
+
+	idleMu      sync.Mutex // guards re-arming idle against stopIdle
+	idleStopped bool       // set once the connection was replaced or closed
 }
 
 // Manager manages multiple MCP server connections
@@ -127,7 +137,13 @@ type Manager struct {
 	mu            sync.RWMutex
 	closed        atomic.Bool    // set once by Close; read without the mutex to fail closed
 	wg            sync.WaitGroup // tracks in-flight CallTool calls
-	watchWG       sync.WaitGroup // tracks session disconnect observers
+	watchWG       sync.WaitGroup // tracks session disconnect observers and cache writes
+	// reconnectMu serializes manual reconnects so two dashboard clicks cannot
+	// dial the same server at once. It is separate from mu because dialing can
+	// block for a long time and must not hold the registry lock.
+	reconnectMu sync.Mutex
+	// lazyDir is the tool-schema cache directory; empty keeps every server eager.
+	lazyDir string
 }
 
 var connectServerFunc = connectServer
@@ -192,6 +208,8 @@ func (m *Manager) LoadFromMCPConfig(
 			"count": len(mcpCfg.Servers),
 		})
 
+	m.pruneToolCache(mcpCfg.Servers, workspacePath)
+
 	var (
 		wg      sync.WaitGroup
 		success atomic.Int64
@@ -244,7 +262,13 @@ func (m *Manager) LoadFromMCPConfig(
 					errs <- err
 					return
 				}
-				serverCfg.EnvFile = filepath.Join(workspace, serverCfg.EnvFile)
+				serverCfg.EnvFile = absEnvFile(serverCfg.EnvFile, workspace)
+			}
+
+			lazy := m.lazyEnabled(serverCfg)
+			if lazy && m.installFromCache(name, serverCfg) {
+				success.Add(1)
+				return
 			}
 
 			if err := m.ConnectServer(ctx, name, serverCfg); err != nil {
@@ -255,6 +279,20 @@ func (m *Manager) LoadFromMCPConfig(
 					})
 				errs <- fmt.Errorf("failed to connect to server %s: %w", name, err)
 				return
+			}
+			if lazy {
+				// Cache miss: this dial only discovered the tools. Release the
+				// process until the first call, but only once the cache holds them:
+				// otherwise every start would spawn and stop it again, worse than
+				// eager. The idle timer still stops it after idle_timeout_seconds.
+				if conn, ok := m.GetServer(name); ok {
+					if len(m.loadToolCache(name, serverCfg)) > 0 {
+						m.park(name, conn)
+					} else {
+						logger.WarnCF("mcp", "MCP tool cache is unavailable; keeping the lazy server running",
+							map[string]any{"server": name})
+					}
+				}
 			}
 			success.Add(1)
 		}(name, serverCfg, workspacePath)
@@ -336,6 +374,7 @@ func (m *Manager) ConnectServer(
 	// Closing the replaced session can block on the network (a streamable
 	// session sends a DELETE on close), so it must never run under m.mu.
 	closeReplacedConnection(replaced)
+	m.saveToolCache(name, conn)
 
 	// Publish observations after releasing the manager lock: the event bus must
 	// never run while the connection registry is locked.
@@ -357,6 +396,10 @@ func (m *Manager) ConnectServer(
 func (m *Manager) replaceConnection(name string, conn *ServerConnection) *ServerConnection {
 	previous := m.servers[name]
 	m.servers[name] = conn
+	if conn.Session != nil && conn.Config.IdleTimeoutSeconds > 0 && m.lazyEnabled(conn.Config) {
+		conn.idleFor = idleDuration(conn.Config.IdleTimeoutSeconds)
+		conn.idle = time.AfterFunc(conn.idleFor, func() { m.park(name, conn) })
+	}
 	return previous
 }
 
@@ -368,6 +411,7 @@ func closeReplacedConnection(conn *ServerConnection) {
 	if conn == nil {
 		return
 	}
+	conn.stopIdle()
 	if conn.cancel != nil {
 		conn.cancel()
 	}
@@ -386,6 +430,23 @@ func (m *Manager) watchServerConnection(name string, conn *ServerConnection) {
 	current, ok := m.servers[name]
 	if !ok || current != conn {
 		m.mu.Unlock()
+		return
+	}
+	if m.lazyEnabled(conn.Config) && !m.closed.Load() {
+		// The process ended on its own (a crash or OOM kill; park swaps conn out
+		// before closing it, so it never lands here). Leave a placeholder so the
+		// next call starts the server cleanly instead of failing on a dead
+		// session and reporting the call's outcome as uncertain.
+		replaced := m.setIdleLocked(name, conn.Config, conn.Tools)
+		m.setServerStatusLocked(name, conn.Config, ConnectionIdle, err, conn.Tools)
+		m.mu.Unlock()
+		closeReplacedConnection(replaced)
+		logger.WarnCF("mcp", "Lazy MCP server process ended; it restarts on the next call",
+			map[string]any{"server": name})
+		if err != nil {
+			m.publishServerEvent(runtimeevents.KindMCPServerFailed, name, conn.Config, len(conn.Tools), err)
+		}
+		m.publishServerEvent(runtimeevents.KindMCPServerIdle, name, conn.Config, len(conn.Tools), nil)
 		return
 	}
 	state := ConnectionDisconnected
@@ -527,6 +588,9 @@ func (m *Manager) CallTool(
 	conn, ok := m.servers[serverName]
 	if ok {
 		m.wg.Add(1) // Add to WaitGroup while holding the lock
+		// Pin under the same lock park uses to swap, so a call can never lose
+		// its connection to an idle stop between lookup and use.
+		conn.inflight.Add(1)
 	}
 	m.mu.RUnlock()
 
@@ -534,19 +598,30 @@ func (m *Manager) CallTool(
 		return nil, fmt.Errorf("server %s not found", serverName)
 	}
 	defer m.wg.Done()
+	// conn is reassigned on lazy start or reconnect; the call always holds
+	// exactly one pin, on the current conn.
+	defer func() { conn.release() }()
+
+	// A nil Session is a lazy placeholder: start the server on first use.
+	var err error
+	if conn, err = m.ensureStarted(ctx, serverName, conn); err != nil {
+		return nil, err
+	}
 
 	params := &mcp.CallToolParams{
 		Name:      toolName,
 		Arguments: arguments,
 	}
+	replaySafe := mcpToolIsReadOnly(conn, toolName)
 
 	result, err := conn.Session.CallTool(ctx, params)
 	if err != nil {
-		if !conn.plugin && shouldReconnectCallError(err) {
+		if !conn.plugin && shouldReconnectCallError(err, conn.Config) {
 			logger.WarnCF("mcp", "MCP server session was lost during tool call, reconnecting",
 				map[string]any{
 					"server": serverName,
 					"tool":   toolName,
+					"replay": replaySafe,
 					"error":  err.Error(),
 				})
 
@@ -554,8 +629,21 @@ func (m *Manager) CallTool(
 			if reconnectErr != nil {
 				return nil, fmt.Errorf("failed to recover lost MCP session: %w", reconnectErr)
 			}
+			if !replaySafe {
+				reconnectedConn.release()
+				return nil, fmt.Errorf(
+					"%w: server %s reconnected; check whether the previous call took effect before retrying",
+					errCallOutcomeUncertain,
+					serverName,
+				)
+			}
 
-			result, err = reconnectedConn.Session.CallTool(ctx, params)
+			conn.release()
+			var startErr error
+			if conn, startErr = m.ensureStarted(ctx, serverName, reconnectedConn); startErr != nil {
+				return nil, fmt.Errorf("failed to call tool: %w", startErr)
+			}
+			result, err = conn.Session.CallTool(ctx, params)
 			if err == nil {
 				return result, nil
 			}
@@ -616,7 +704,17 @@ func listServerTools(
 	return tools, nil
 }
 
-func shouldReconnectCallError(err error) bool {
+// errCallOutcomeUncertain reports that a tool call lost its session and the
+// manager reconnected without replaying the call. The tool may or may not have
+// completed on the server before the session was lost.
+var errCallOutcomeUncertain = errors.New("MCP tool call outcome uncertain after session loss")
+
+// mcpSessionGateCode is the JSON-RPC code used by the TypeScript MCP SDK
+// streamable-HTTP example when a request carries a session ID the server no
+// longer knows.
+const mcpSessionGateCode = -32000
+
+func shouldReconnectCallError(err error, cfg config.MCPServerConfig) bool {
 	if err == nil {
 		return false
 	}
@@ -630,25 +728,108 @@ func shouldReconnectCallError(err error) bool {
 	if errors.Is(err, mcp.ErrSessionMissing) || strings.Contains(msg, mcp.ErrSessionMissing.Error()) {
 		return true
 	}
-	// Servers answering a stale Mcp-Session-Id with HTTP 404 plus a JSON-RPC error
-	// body make the SDK return "<rpc error>: rejected by transport: Not Found"
-	// instead of ErrSessionMissing, and keep the dead session bound to the connection.
-	if strings.HasSuffix(msg, "rejected by transport: "+strings.ToLower(http.StatusText(http.StatusNotFound))) {
-		return true
+
+	// The remaining cases are HTTP status heuristics: a stdio server cannot
+	// answer with an HTTP 400/404.
+	switch config.EffectiveMCPTransportType(cfg) {
+	case "http", "sse":
+	default:
+		return false
 	}
+
+	var rpcErr *jsonrpc.Error
+	hasRPCError := errors.As(err, &rpcErr) && rpcErr != nil
+
 	// GitHub answers an expired Mcp-Session-Id with HTTP 400 and the plain-text
 	// body "invalid session". The SDK cannot decode that body, so it surfaces only
 	// "Bad Request" and marks the connection terminal. Reconnect so the next
-	// attempt negotiates a fresh session.
+	// attempt negotiates a fresh session. A JSON-RPC 400 is usually a per-call
+	// rejection and must not trigger a reconnect unless it is the session gate.
 	if strings.HasSuffix(msg, ": "+strings.ToLower(http.StatusText(http.StatusBadRequest))) {
-		// A plain non-JSON 400 is terminal at the transport layer, so a fresh
-		// session is the only recovery. A JSON-RPC 400 is usually a per-call
-		// rejection; reconnect only when it is session-related.
-		return !strings.Contains(msg, "rejected by transport:") || strings.Contains(msg, "session")
+		if !hasRPCError {
+			// No structured error survived: this is either the plain-text body
+			// GitHub sends for an expired session, or a JSON-RPC rejection whose
+			// type was lost in wrapping. Only the latter mentions a transport
+			// rejection, and then only a session-related one is recoverable.
+			if strings.Contains(msg, "rejected by transport:") {
+				return strings.Contains(msg, "session")
+			}
+			return true
+		}
+		return rpcErr.Code == mcpSessionGateCode && isMCPSessionGateMessage(rpcErr.Message)
+	}
+
+	// Servers answering a stale Mcp-Session-Id with HTTP 404 plus a JSON-RPC error
+	// body make the SDK return "<rpc error>: rejected by transport: Not Found"
+	// instead of ErrSessionMissing, and keep the dead session bound to the connection.
+	return strings.HasSuffix(msg, "rejected by transport: "+strings.ToLower(http.StatusText(http.StatusNotFound)))
+}
+
+// isMCPSessionGateMessage matches the two lost-session answers produced by the
+// TypeScript MCP SDK's streamable-HTTP example. The match is intentionally
+// exact: a per-call error that merely quotes these words must not reconnect.
+func isMCPSessionGateMessage(message string) bool {
+	message = strings.TrimSpace(message)
+	return strings.EqualFold(message, "Bad Request: No valid session ID provided") ||
+		strings.EqualFold(message, "Bad Request: Server not initialized")
+}
+
+// mcpToolIsReadOnly reports whether the server advertised the tool as
+// read-only. Tools without annotations are treated as write-capable: replaying
+// them after a lost session could execute the action twice.
+func mcpToolIsReadOnly(conn *ServerConnection, toolName string) bool {
+	if conn == nil {
+		return false
+	}
+	for _, tool := range conn.Tools {
+		if tool != nil && tool.Name == toolName {
+			return tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+		}
 	}
 	return false
 }
 
+// detachedDialContext returns a context canceled with ctx that carries none of
+// ctx's values. The SDK keeps the dial context for the life of the session, so
+// dialing with a tool call's context would pin that turn's values (tool context,
+// channel, session) for as long as the process runs. Call the returned func once
+// the dial returns to drop the link to ctx.
+func detachedDialContext(ctx context.Context) (context.Context, func()) {
+	dial, cancel := context.WithCancel(context.Background())
+	stop := context.AfterFunc(ctx, cancel)
+	return dial, func() { stop() }
+}
+
+// ensureStarted turns conn into a live connection, starting a lazy server when
+// conn is its placeholder. The caller holds one pin and always keeps exactly one:
+// the returned connection carries it, also on error, so the caller releases it
+// once. The bound covers another caller's start being idle-stopped before we see
+// it.
+func (m *Manager) ensureStarted(
+	ctx context.Context,
+	serverName string,
+	conn *ServerConnection,
+) (*ServerConnection, error) {
+	for i := 0; conn.Session == nil; i++ {
+		if i == 2 {
+			return conn, fmt.Errorf("MCP server %s did not start", serverName)
+		}
+		next, err := m.reconnectServer(ctx, serverName, conn)
+		if err != nil {
+			return conn, fmt.Errorf("failed to start MCP server %s: %w", serverName, err)
+		}
+		conn.release()
+		conn = next
+	}
+	return conn, nil
+}
+
+// reconnectServer redials serverName and returns the connection that replaced
+// staleConn. The caller must hold a pin on staleConn, which keeps an idle stop
+// from swapping it out mid-dial (the status would stay "connecting" for a
+// connection nobody owns). The returned connection is pinned for the caller too,
+// under m.mu, so an idle stop cannot close it before the caller uses it; the
+// caller drops that pin with release.
 func (m *Manager) reconnectServer(
 	ctx context.Context,
 	serverName string,
@@ -667,6 +848,9 @@ func (m *Manager) reconnectServer(
 
 	m.mu.RLock()
 	currentConn, ok := m.servers[serverName]
+	if ok && currentConn != staleConn {
+		currentConn.inflight.Add(1)
+	}
 	m.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("server %s not found", serverName)
@@ -677,7 +861,9 @@ func (m *Manager) reconnectServer(
 
 	m.setServerStatus(serverName, staleConn.Config, ConnectionConnecting, nil, staleConn.Tools)
 	m.publishServerEvent(runtimeevents.KindMCPServerConnecting, serverName, staleConn.Config, len(staleConn.Tools), nil)
-	freshConn, err := connectServerFunc(ctx, serverName, staleConn.Config)
+	dialCtx, linked := detachedDialContext(ctx)
+	freshConn, err := connectServerFunc(dialCtx, serverName, staleConn.Config)
+	linked()
 	if err != nil {
 		m.setServerStatus(serverName, staleConn.Config, ConnectionError, err, staleConn.Tools)
 		m.publishServerEvent(runtimeevents.KindMCPServerFailed, serverName, staleConn.Config, len(staleConn.Tools), err)
@@ -699,9 +885,14 @@ func (m *Manager) reconnectServer(
 	}
 
 	if currentConn == staleConn {
+		freshConn.inflight.Add(1) // before replaceConnection arms the idle timer
 		replaced := m.replaceConnection(serverName, freshConn)
 		m.setServerStatusLocked(serverName, freshConn.Config, ConnectionConnected, nil, freshConn.Tools)
 		m.watchWG.Add(1)
+		saveCache := m.lazyEnabled(freshConn.Config)
+		if saveCache {
+			m.watchWG.Add(1)
+		}
 		m.mu.Unlock()
 		m.publishServerEvent(
 			runtimeevents.KindMCPServerConnected,
@@ -712,9 +903,18 @@ func (m *Manager) reconnectServer(
 		)
 		go m.watchServerConnection(serverName, freshConn)
 		closeReplacedConnection(replaced)
+		if saveCache {
+			// The caller is waiting to use freshConn; the cache file is not needed
+			// until the next start.
+			go func() {
+				defer m.watchWG.Done()
+				m.saveToolCache(serverName, freshConn)
+			}()
+		}
 		return freshConn, nil
 	}
 
+	currentConn.inflight.Add(1)
 	m.mu.Unlock()
 	_ = freshConn.Session.Close()
 	return currentConn, nil
@@ -795,6 +995,7 @@ func (m *Manager) close(parent context.Context, timeout time.Duration) error {
 		if conn == nil {
 			continue
 		}
+		conn.stopIdle()
 		if conn.cancel != nil {
 			conn.cancel()
 		}

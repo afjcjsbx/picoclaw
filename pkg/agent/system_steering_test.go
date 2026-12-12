@@ -40,8 +40,35 @@ func startSystemSteeringLoop(t *testing.T) (*AgentLoop, *bus.MessageBus, *lateSt
 		case <-time.After(2 * time.Second):
 			t.Error("timeout waiting for Run to stop")
 		}
+		// Run stops accepting messages when its context is canceled but does
+		// not wait for workers already publishing or persisting a reply.
+		// Drain them before t.TempDir removes the session directory they may
+		// still be writing to.
+		waitForAgentWorkers(t, al)
+		al.Stop()
+		al.Close()
 	})
 	return al, msgBus, provider
+}
+
+func waitForAgentWorkers(t *testing.T, al *AgentLoop) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	acquired := 0
+	defer func() {
+		for i := 0; i < acquired; i++ {
+			<-al.workerSem
+		}
+	}()
+	for acquired < cap(al.workerSem) {
+		select {
+		case al.workerSem <- struct{}{}:
+			acquired++
+		case <-time.After(time.Until(deadline)):
+			t.Errorf("timeout waiting for %d agent workers to finish", cap(al.workerSem)-acquired)
+			return
+		}
+	}
 }
 
 func systemSteeringUserMessage(content string) bus.InboundMessage {

@@ -440,6 +440,12 @@ func finalizeProviderFromConfig(
 			})
 		}
 	}
+	// Some gateways multiplex model families under one provider name. Record
+	// the upstream model so provider-level reasoning decisions can follow the
+	// model family (DeepSeek V4 on OpenCode Go) instead of the gateway name.
+	if setter, ok := provider.(interface{ SetReasoningReplayModel(model string) }); ok {
+		setter.SetReasoningReplayModel(modelID)
+	}
 	// OpenRouter supports provider routing preferences on OpenAI-compatible
 	// chat completions. Providers without this setter ignore the setting.
 	if cfg != nil && strings.TrimSpace(cfg.ProviderSort) != "" {

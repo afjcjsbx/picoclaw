@@ -17,6 +17,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/identity"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
 // PicoClientChannel connects to a remote Pico Protocol WebSocket server.
@@ -86,13 +87,11 @@ func (c *PicoClientChannel) dial() error {
 		header.Set("Authorization", "Bearer "+c.config.Token.String())
 	}
 
-	ws, resp, err := websocket.DefaultDialer.DialContext(c.ctx, c.config.URL, header)
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
+	ws, err := wsutil.Dial(c.ctx, c.config.URL, header, 0)
 	if err != nil {
 		return err
 	}
+	ws.SetWriteTimeout(0)
 
 	connCtx, connCancel := context.WithCancel(c.ctx)
 
@@ -214,9 +213,7 @@ func (c *PicoClientChannel) pingLoop(connCtx context.Context, pc *picoConn, inte
 			if pc.closed.Load() {
 				return
 			}
-			pc.writeMu.Lock()
 			err := pc.conn.WriteMessage(websocket.PingMessage, nil)
-			pc.writeMu.Unlock()
 			if err != nil {
 				return
 			}

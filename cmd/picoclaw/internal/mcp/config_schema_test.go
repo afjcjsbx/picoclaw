@@ -27,6 +27,9 @@ func TestMCPConfigValidationAcceptsFullServerStruct(t *testing.T) {
 			Type:       "http",
 			URL:        "https://example.org/mcp",
 			Headers:    map[string]string{"X-Trace": "1"},
+
+			Lazy:               true,
+			IdleTimeoutSeconds: 60,
 			OAuth: &config.MCPOAuthConfig{
 				ClientID:     "client",
 				Issuer:       "https://example.org",

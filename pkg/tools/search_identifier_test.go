@@ -459,20 +459,6 @@ func TestBM25SearchTool_IdentifierResultLimit(t *testing.T) {
 	}
 }
 
-func TestRegexSearchTool_IdentifierNamesStillMatch(t *testing.T) {
-	reg, _ := setupIdentifierRegistry()
-	tool := NewRegexSearchTool(reg, 5, 10)
-
-	res := tool.Execute(context.Background(), map[string]any{"pattern": "^mcp_acme_search_tools_"})
-	results := discoveryResults(t, res)
-	if len(results) != 1 {
-		t.Fatalf("got %d results, want 1 (results: %v)", len(results), resultNames(results))
-	}
-	if results[0].Name != "mcp_acme_search_tools_ba2b8b72" {
-		t.Errorf("got %q, want %q", results[0].Name, "mcp_acme_search_tools_ba2b8b72")
-	}
-}
-
 func TestBM25SearchTool_DescriptionOnlyToolIsFound(t *testing.T) {
 	reg := NewToolRegistry()
 	name := "mcp_acme_notes_c0ffee00"

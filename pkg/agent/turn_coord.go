@@ -12,7 +12,11 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
-func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipeline) (turnResult, error) {
+func (al *AgentLoop) runTurn(
+	ctx context.Context,
+	ts *turnState,
+	pipeline *Pipeline,
+) (result turnResult, err error) {
 	if ts != nil && ts.agent != nil {
 		modelMu := ts.agent.modelStateMutex()
 		modelMu.RLock()
@@ -38,6 +42,16 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 	if al.takePendingStop(ts.sessionKey) {
 		_ = ts.requestHardAbort()
 	}
+
+	var exec *turnExecution
+	defer func() {
+		// Only child turns need their final conversation retained for a later
+		// continuation; root turns must not pay the extra slice.
+		if exec == nil || ts.parentTurnState == nil {
+			return
+		}
+		result.messages = turnHistoryMessages(exec.messages, result.finalContent)
+	}()
 
 	turnStatus := TurnEndStatusCompleted
 	defer func() {
@@ -115,7 +129,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 	}
 
 	// SetupTurn extracts the one-time initialization phase.
-	exec, err := pipeline.SetupTurn(turnCtx, ts)
+	exec, err = pipeline.SetupTurn(turnCtx, ts)
 	if err != nil {
 		return turnResult{}, err
 	}
@@ -272,7 +286,8 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 			if finalContent == "" {
 				finalContent = emptyResponseFallback(ts)
 			}
-			result, finalizeErr := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
+			var finalizeErr error
+			result, finalizeErr = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 			if finalizeErr != nil {
 				turnStatus = TurnEndStatusError
 			}
@@ -308,7 +323,8 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 				if exec.allResponsesHandled {
 					finalContent = ""
 				}
-				result, finalizeErr := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
+				var finalizeErr error
+				result, finalizeErr = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 				if finalizeErr != nil {
 					turnStatus = TurnEndStatusError
 				}
@@ -344,7 +360,11 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 	// The hard cap can end the turn with steering already pulled off the
 	// queue. Hand it back so the post-turn continuation still delivers it.
 	if ts.parentTurnState == nil {
-		al.requeueSteeringMessagesForScope(ts.sessionKey, exec.pendingMessages)
+		al.requeueSteeringMessagesForScopeFrom(
+			ts.sessionKey,
+			exec.pendingMessages,
+			ts.opts.Dispatch.SenderID(),
+		)
 		exec.pendingMessages = nil
 	}
 
@@ -367,7 +387,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 		return al.abortTurn(ts)
 	}
 
-	result, err := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
+	result, err = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 	if err != nil {
 		turnStatus = TurnEndStatusError
 	}
@@ -468,4 +488,20 @@ func steeringIterationHardCap(maxIterations int) int {
 		hardCap = floor
 	}
 	return hardCap
+}
+
+// turnHistoryMessages copies the child conversation and makes sure the final
+// assistant answer is included even when NoHistory skipped session persistence.
+func turnHistoryMessages(messages []providers.Message, finalContent string) []providers.Message {
+	out := append([]providers.Message(nil), messages...)
+	if finalContent == "" {
+		return out
+	}
+	if len(out) > 0 {
+		last := out[len(out)-1]
+		if last.Role == "assistant" && last.Content == finalContent {
+			return out
+		}
+	}
+	return append(out, providers.Message{Role: "assistant", Content: finalContent})
 }

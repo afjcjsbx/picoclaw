@@ -18,7 +18,22 @@ func (al *AgentLoop) voiceMode(sessionKey string) string {
 			return mode
 		}
 	}
-	return "off"
+	return al.defaultVoiceMode()
+}
+
+// defaultVoiceMode returns the configured default voice mode. The mode stays
+// off when no TTS provider is ready, so a stale config does not warn on every
+// reply.
+func (al *AgentLoop) defaultVoiceMode() string {
+	cfg := al.GetConfig()
+	if cfg == nil {
+		return "off"
+	}
+	mode := cfg.Voice.EffectiveMode()
+	if mode == "off" || al.currentTTSProvider() == nil {
+		return "off"
+	}
+	return mode
 }
 
 func (al *AgentLoop) currentTTSProvider() tts.TTSProvider {

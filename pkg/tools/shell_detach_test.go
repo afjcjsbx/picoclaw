@@ -119,6 +119,19 @@ func TestShellTool_MovedForegroundPersistsOutput(t *testing.T) {
 	require.NoError(t, err, "the moved session must have a durable log")
 	require.Contains(t, string(data), "before")
 	require.Contains(t, string(data), "after")
+
+	// The completion callback fires when the session is marked done, while the
+	// final record is persisted immediately after. Wait for the terminal record
+	// so the TempDir cleanup cannot race the writer.
+	recordPath := filepath.Join(storeDir, moved.SessionID+".json")
+	require.Eventually(t, func() bool {
+		raw, err := os.ReadFile(recordPath)
+		if err != nil {
+			return false
+		}
+		var rec sessionRecord
+		return json.Unmarshal(raw, &rec) == nil && rec.Status == "done"
+	}, 5*time.Second, 10*time.Millisecond)
 }
 
 func TestShellTool_MovedForegroundCanBeKilled(t *testing.T) {

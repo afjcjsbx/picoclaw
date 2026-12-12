@@ -5,18 +5,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
-
-	copilot "github.com/github/copilot-sdk/go"
 )
 
 type GitHubCopilotProvider struct {
 	uri         string
 	connectMode string // "stdio" or "grpc"
 
-	client  *copilot.Client
-	session *copilot.Session
+	client    *copilotRPCClient
+	sessionID string
 
-	mu sync.Mutex
+	chatMu sync.Mutex
+	mu     sync.Mutex
 }
 
 func NewGitHubCopilotProvider(uri string, connectMode string, model string) (*GitHubCopilotProvider, error) {
@@ -30,23 +29,20 @@ func NewGitHubCopilotProvider(uri string, connectMode string, model string) (*Gi
 		// See https://github.com/github/copilot-sdk/blob/main/docs/getting-started.md for details
 		return nil, fmt.Errorf("stdio mode not implemented for GitHub Copilot provider; please use 'grpc' mode instead")
 	case "grpc":
-		client := copilot.NewClient(&copilot.ClientOptions{
-			Connection: copilot.URIConnection{URL: uri},
-		})
-		if err := client.Start(context.Background()); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), copilotStartupTimeout)
+		defer cancel()
+
+		client, err := dialCopilotRPC(ctx, uri)
+		if err != nil {
 			return nil, fmt.Errorf(
-				"can't connect to Github Copilot: %w; `https://github.com/github/copilot-sdk/blob/main/docs/getting-started.md#connecting-to-an-external-cli-server` for details",
+				"can't connect to Github Copilot: %w; see https://github.com/github/copilot-sdk/blob/main/docs/getting-started.md#connecting-to-an-external-cli-server for details",
 				err,
 			)
 		}
 
-		session, err := client.CreateSession(context.Background(), &copilot.SessionConfig{
-			Model:               model,
-			OnPermissionRequest: copilot.PermissionHandler.ApproveAll,
-			Hooks:               &copilot.SessionHooks{},
-		})
+		sessionID, err := client.createSession(ctx, model)
 		if err != nil {
-			client.Stop()
+			client.close()
 			return nil, fmt.Errorf("create session failed: %w", err)
 		}
 
@@ -54,7 +50,7 @@ func NewGitHubCopilotProvider(uri string, connectMode string, model string) (*Gi
 			uri:         uri,
 			connectMode: connectMode,
 			client:      client,
-			session:     session,
+			sessionID:   sessionID,
 		}, nil
 	default:
 		return nil, fmt.Errorf("unknown connect mode: %s", connectMode)
@@ -63,12 +59,18 @@ func NewGitHubCopilotProvider(uri string, connectMode string, model string) (*Gi
 
 func (p *GitHubCopilotProvider) Close() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.client != nil {
-		p.client.Stop()
-		p.client = nil
-		p.session = nil
+	client := p.client
+	sessionID := p.sessionID
+	p.client = nil
+	p.sessionID = ""
+	p.mu.Unlock()
+
+	if client == nil {
+		return
 	}
+
+	client.detach(sessionID)
+	client.close()
 }
 
 func (p *GitHubCopilotProvider) Chat(
@@ -94,32 +96,27 @@ func (p *GitHubCopilotProvider) Chat(
 	if err != nil {
 		return nil, fmt.Errorf("marshal messages: %w", err)
 	}
+
+	p.chatMu.Lock()
+	defer p.chatMu.Unlock()
+
 	p.mu.Lock()
-	session := p.session
+	client := p.client
+	sessionID := p.sessionID
 	p.mu.Unlock()
 
-	if session == nil {
+	if client == nil || sessionID == "" {
 		return nil, fmt.Errorf("provider closed")
 	}
 
-	resp, err := session.SendAndWait(ctx, copilot.MessageOptions{
-		Prompt: string(fullcontent),
-	})
+	content, err := client.sendAndWait(ctx, sessionID, string(fullcontent))
 	if err != nil {
 		return nil, fmt.Errorf("failed to send message to copilot: %w", err)
 	}
 
-	if resp == nil {
-		return nil, fmt.Errorf("empty response from copilot")
-	}
-	message, ok := resp.Data.(*copilot.AssistantMessageData)
-	if !ok {
-		return nil, fmt.Errorf("no content in copilot response")
-	}
-
 	return &LLMResponse{
 		FinishReason: "stop",
-		Content:      message.Content,
+		Content:      content,
 	}, nil
 }
 

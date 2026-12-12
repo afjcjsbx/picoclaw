@@ -13,6 +13,7 @@ const statusClasses: Record<MCPConnectionStatus, string> = {
     "border-border bg-muted/60 text-muted-foreground dark:bg-muted/40",
   connecting:
     "border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  idle: "border-sky-500/20 bg-sky-500/10 text-sky-700 dark:text-sky-300",
   disabled: "border-border bg-muted/40 text-muted-foreground",
 }
 

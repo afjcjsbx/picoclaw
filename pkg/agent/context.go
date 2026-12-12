@@ -15,10 +15,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/constants"
 	"github.com/sipeed/picoclaw/pkg/isolation"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/skills"
+	"github.com/sipeed/picoclaw/pkg/tools"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -65,12 +67,9 @@ type ContextBuilder struct {
 	memorySnapshots map[string]string
 }
 
-func (cb *ContextBuilder) WithToolDiscovery(useBM25, useRegex bool) *ContextBuilder {
-	if useBM25 || useRegex {
-		if err := cb.RegisterPromptContributor(toolDiscoveryPromptContributor{
-			useBM25:  useBM25,
-			useRegex: useRegex,
-		}); err != nil {
+func (cb *ContextBuilder) WithToolDiscovery(enabled bool) *ContextBuilder {
+	if enabled {
+		if err := cb.RegisterPromptContributor(toolDiscoveryPromptContributor{enabled: true}); err != nil {
 			logger.WarnCF(
 				"agent",
 				"Failed to register tool discovery prompt contributor",
@@ -119,6 +118,20 @@ func (cb *ContextBuilder) WithIsolation(
 
 func (cb *ContextBuilder) WithSplitOnMarker(enabled bool) *ContextBuilder {
 	cb.splitOnMarker = enabled
+	return cb
+}
+
+// WithSubagentGuidance adds the concise "when to delegate" policy for agents
+// that expose the spawn tool. Turn profiles that hide spawn automatically omit
+// the block at build time.
+func (cb *ContextBuilder) WithSubagentGuidance() *ContextBuilder {
+	if err := cb.RegisterPromptContributor(subagentGuidancePromptContributor{}); err != nil {
+		logger.WarnCF(
+			"agent",
+			"Failed to register subagent guidance prompt contributor",
+			map[string]any{"error": err.Error()},
+		)
+	}
 	return cb
 }
 
@@ -352,22 +365,10 @@ func formatBoundaryPathList(paths []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-func formatToolDiscoveryRule(useBM25, useRegex bool) string {
-	if !useBM25 && !useRegex {
-		return ""
-	}
-
-	var toolNames []string
-	if useBM25 {
-		toolNames = append(toolNames, `"tool_search_tool_bm25"`)
-	}
-	if useRegex {
-		toolNames = append(toolNames, `"tool_search_tool_regex"`)
-	}
-
+func formatToolDiscoveryRule() string {
 	return fmt.Sprintf(
-		`5. **Tool Discovery** - Some MCP tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search using the %s tool before giving up. Found tools will temporarily unlock for your next turn.`,
-		strings.Join(toolNames, " or "),
+		`5. **Tool Discovery** - Some MCP tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search using the "%s" tool before giving up. Found tools will temporarily unlock for your next turn.`,
+		tools.ToolSearchName,
 	)
 }
 
@@ -1003,7 +1004,7 @@ func formatSystemMemory(ram uint64) string {
 }
 
 func (cb *ContextBuilder) buildDynamicContext(
-	channel, chatID, senderID, senderDisplayName string,
+	channel, chatID, senderID, senderDisplayName, sessionKey string,
 ) string {
 	rt := fmt.Sprintf(
 		"%s %s, Go %s, %d logical CPUs",
@@ -1021,6 +1022,19 @@ func (cb *ContextBuilder) buildDynamicContext(
 	}
 	if senderLine := formatCurrentSenderLine(senderID, senderDisplayName); senderLine != "" {
 		fmt.Fprintf(&sb, "\n\n## Current Sender\n%s", senderLine)
+	}
+
+	// A scheduled run is the only turn that may suppress its own delivery, so
+	// the rule is injected here instead of in the cron tool schema, which every
+	// interactive LLM call would pay for. Subagents of a cron turn keep the
+	// cron sender but have their own session key; only the root run gets it.
+	if senderID == "cron" && strings.HasPrefix(sessionKey, cronSessionKeyPrefix) {
+		fmt.Fprintf(
+			&sb,
+			"\n\n## Scheduled Run\nThis turn is a scheduled cron run. If there is nothing to report, "+
+				"respond with exactly %s and nothing else to suppress delivery.",
+			constants.CronSilentMarker,
+		)
 	}
 
 	return sb.String()
@@ -1101,6 +1115,7 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			req.ChatID,
 			req.SenderID,
 			req.SenderDisplayName,
+			req.SessionKey,
 		)
 		dynamicChars = len(dynamicCtx)
 		runtimePart := PromptPart{

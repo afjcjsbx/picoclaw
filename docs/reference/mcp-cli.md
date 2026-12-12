@@ -375,7 +375,7 @@ picoclaw mcp edit
 
 This opens the config file in the editor pointed to by `$EDITOR`.
 
-Use it when you need to configure MCP fields that are not exposed directly by `picoclaw mcp add`.
+Use it when you need to configure MCP fields that are not exposed directly by `picoclaw mcp add`, such as `lazy` and `idle_timeout_seconds` (see [MCP tools](../tools/mcp.md#lazy-start-and-idle-shutdown)). `picoclaw mcp add --force` replaces the whole entry, so it drops fields that `add` has no flag for.
 
 If `$EDITOR` is not set, the command fails with an explicit error.
 

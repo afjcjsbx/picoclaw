@@ -25,12 +25,34 @@ func TestReplaysReasoningContent(t *testing.T) {
 		name         string
 		providerName string
 		apiBase      string
+		model        string
 		want         bool
 	}{
 		{
-			name:         "opencode-go strips",
+			name:         "opencode-go strips without a model",
 			providerName: "opencode-go",
 			apiBase:      "https://opencode.ai/inference/go/openai/v1",
+			want:         false,
+		},
+		{
+			name:         "opencode-go deepseek replays",
+			providerName: "opencode-go",
+			apiBase:      "https://opencode.ai/inference/go/openai/v1",
+			model:        "deepseek-v4.1-flash",
+			want:         true,
+		},
+		{
+			name:         "opencode-go vendor-prefixed deepseek replays",
+			providerName: "opencode-go",
+			apiBase:      "https://opencode.ai/inference/go/openai/v1",
+			model:        "deepseek/deepseek-v4.1-flash-1017",
+			want:         true,
+		},
+		{
+			name:         "opencode-go non-deepseek strips",
+			providerName: "opencode-go",
+			apiBase:      "https://opencode.ai/inference/go/openai/v1",
+			model:        "glm-5.3-flash",
 			want:         false,
 		},
 		{name: "openai strips", providerName: "openai", apiBase: "https://api.openai.com/v1", want: false},
@@ -43,8 +65,228 @@ func TestReplaysReasoningContent(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := NewProvider("key", tt.apiBase, "")
 			p.SetProviderName(tt.providerName)
+			p.SetReasoningReplayModel(tt.model)
 			if got := p.ReplaysReasoningContent(); got != tt.want {
 				t.Fatalf("ReplaysReasoningContent() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBuildRequestBody_OpenCodeGoDeepSeekReplaysReasoning(t *testing.T) {
+	p := NewProvider("key", "https://opencode.ai/inference/go/openai/v1", "")
+	p.SetProviderName("opencode-go")
+	p.SetReasoningReplayModel("deepseek-v4.1-flash")
+
+	messages := []Message{
+		{Role: "user", Content: "hi"},
+		{
+			Role:             "assistant",
+			ReasoningContent: "I should check flights",
+			ToolCalls: []ToolCall{{
+				ID:       "call_1",
+				Type:     "function",
+				Function: &FunctionCall{Name: "search", Arguments: "{}"},
+			}},
+		},
+		{Role: "tool", ToolCallID: "call_1", Content: "result"},
+	}
+
+	body := p.buildRequestBody(messages, nil, "deepseek-v4.1-flash", nil)
+
+	thinking, ok := body["thinking"].(map[string]any)
+	if !ok {
+		t.Fatalf("thinking = %#v, want map", body["thinking"])
+	}
+	if got := thinking["type"]; got != "enabled" {
+		t.Fatalf("thinking.type = %#v, want enabled", got)
+	}
+
+	raw, err := json.Marshal(body["messages"])
+	if err != nil {
+		t.Fatalf("marshal messages: %v", err)
+	}
+	var serialized []map[string]any
+	if err := json.Unmarshal(raw, &serialized); err != nil {
+		t.Fatalf("unmarshal messages: %v", err)
+	}
+	if len(serialized) != 3 {
+		t.Fatalf("serialized messages = %d, want 3", len(serialized))
+	}
+	if got := serialized[1]["reasoning_content"]; got != "I should check flights" {
+		t.Fatalf("assistant reasoning_content = %#v, want the stored reasoning", got)
+	}
+}
+
+func TestBuildRequestBody_OpenCodeGoNonDeepSeekKeepsStrippingReasoning(t *testing.T) {
+	p := NewProvider("key", "https://opencode.ai/inference/go/openai/v1", "")
+	p.SetProviderName("opencode-go")
+	p.SetReasoningReplayModel("glm-5.3-flash")
+
+	messages := []Message{
+		{Role: "user", Content: "hi"},
+		{
+			Role:             "assistant",
+			ReasoningContent: "private thoughts",
+			ToolCalls: []ToolCall{{
+				ID:       "call_1",
+				Type:     "function",
+				Function: &FunctionCall{Name: "search", Arguments: "{}"},
+			}},
+		},
+		{Role: "tool", ToolCallID: "call_1", Content: "result"},
+	}
+
+	body := p.buildRequestBody(messages, nil, "glm-5.3-flash", nil)
+	if _, ok := body["thinking"]; ok {
+		t.Fatalf("thinking should be omitted for non-DeepSeek OpenCode Go models, got %#v", body["thinking"])
+	}
+
+	raw, _ := json.Marshal(body["messages"])
+	var serialized []map[string]any
+	_ = json.Unmarshal(raw, &serialized)
+	if _, ok := serialized[1]["reasoning_content"]; ok {
+		t.Fatal("reasoning_content should be stripped for non-DeepSeek OpenCode Go models")
+	}
+}
+
+func TestBuildRequestBody_OpenCodeGoDeepSeekThinkingLevels(t *testing.T) {
+	p := NewProvider("key", "https://opencode.ai/inference/go/openai/v1", "")
+	p.SetProviderName("opencode-go")
+	p.SetReasoningReplayModel("deepseek-v4.1-flash")
+
+	tests := []struct {
+		name       string
+		level      string
+		wantType   string
+		wantEffort any
+	}{
+		{name: "default", wantType: "enabled"},
+		{name: "off", level: "off", wantType: "disabled"},
+		{name: "low", level: "low", wantType: "enabled", wantEffort: "high"},
+		{name: "high", level: "high", wantType: "enabled", wantEffort: "high"},
+		{name: "xhigh", level: "xhigh", wantType: "enabled", wantEffort: "max"},
+		{name: "adaptive", level: "adaptive", wantType: "enabled"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			options := map[string]any{}
+			if tt.level != "" {
+				options["thinking_level"] = tt.level
+			}
+			body := p.buildRequestBody(
+				[]Message{{Role: "user", Content: "hi"}},
+				nil,
+				"deepseek-v4.1-flash",
+				options,
+			)
+
+			thinking, ok := body["thinking"].(map[string]any)
+			if !ok {
+				t.Fatalf("thinking = %#v, want map", body["thinking"])
+			}
+			if got := thinking["type"]; got != tt.wantType {
+				t.Fatalf("thinking.type = %#v, want %q", got, tt.wantType)
+			}
+			if tt.wantEffort == nil {
+				if _, ok := body["reasoning_effort"]; ok {
+					t.Fatalf("reasoning_effort should be omitted for %q, got %#v", tt.level, body["reasoning_effort"])
+				}
+			} else if got := body["reasoning_effort"]; got != tt.wantEffort {
+				t.Fatalf("reasoning_effort = %#v, want %#v", got, tt.wantEffort)
+			}
+		})
+	}
+}
+
+func TestBuildRequestBody_OpenCodeGoDeepSeekV3ReplaysWithoutThinkingToggle(t *testing.T) {
+	p := NewProvider("key", "https://opencode.ai/inference/go/openai/v1", "")
+	p.SetProviderName("opencode-go")
+	p.SetReasoningReplayModel("deepseek-v3.2")
+
+	messages := []Message{
+		{Role: "user", Content: "hi"},
+		{
+			Role:             "assistant",
+			ReasoningContent: "stored reasoning",
+			ToolCalls: []ToolCall{{
+				ID:       "call_1",
+				Type:     "function",
+				Function: &FunctionCall{Name: "search", Arguments: "{}"},
+			}},
+		},
+		{Role: "tool", ToolCallID: "call_1", Content: "result"},
+	}
+
+	body := p.buildRequestBody(messages, nil, "deepseek-v3.2", nil)
+	if _, ok := body["thinking"]; ok {
+		t.Fatalf("thinking should be omitted for DeepSeek V3, got %#v", body["thinking"])
+	}
+	raw, _ := json.Marshal(body["messages"])
+	var serialized []map[string]any
+	_ = json.Unmarshal(raw, &serialized)
+	if got := serialized[1]["reasoning_content"]; got != "stored reasoning" {
+		t.Fatalf("reasoning_content = %#v, want the stored reasoning", got)
+	}
+}
+
+func TestIsReasoningFieldRejection(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{
+			name:   "reasoning content is an extra input",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"message":"Extra inputs are not permitted: reasoning_content"}}`,
+			want:   true,
+		},
+		{
+			name:   "thinking is an unknown field",
+			status: http.StatusUnprocessableEntity,
+			body:   `{"error":"unknown field: thinking"}`,
+			want:   true,
+		},
+		{
+			name:   "reasoning effort is not supported",
+			status: http.StatusBadRequest,
+			body:   `{"error":"reasoning_effort is not supported by this model"}`,
+			want:   true,
+		},
+		{
+			name:   "reasoning content must be passed back",
+			status: http.StatusBadRequest,
+			body:   `{"error":"The reasoning_content in the thinking mode must be passed back to the API."}`,
+			want:   false,
+		},
+		{
+			name:   "reasoning content is required",
+			status: http.StatusBadRequest,
+			body:   `{"error":"reasoning_content is required"}`,
+			want:   false,
+		},
+		{
+			name:   "unrelated bad request",
+			status: http.StatusBadRequest,
+			body:   `{"error":"invalid model"}`,
+			want:   false,
+		},
+		{
+			name:   "server error mentioning the field",
+			status: http.StatusInternalServerError,
+			body:   `{"error":"unknown field: thinking"}`,
+			want:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := &common.HTTPError{StatusCode: tt.status, BodyPreview: tt.body}
+			if got := isReasoningFieldRejection(err); got != tt.want {
+				t.Fatalf("isReasoningFieldRejection() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -2834,5 +3076,140 @@ func TestBuildRequestBody_GeminiInjectsThoughtSignatureSentinel(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "extra_content") {
 		t.Fatalf("did not expect extra_content for non-Gemini endpoint, got %s", string(raw))
+	}
+}
+
+func decodedRequestMessages(t *testing.T, body map[string]any) []map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(body["messages"])
+	if err != nil {
+		t.Fatalf("marshal messages: %v", err)
+	}
+	var messages []map[string]any
+	if err := json.Unmarshal(raw, &messages); err != nil {
+		t.Fatalf("unmarshal messages: %v", err)
+	}
+	return messages
+}
+
+func reasoningReplayMessages() []Message {
+	return []Message{
+		{Role: "user", Content: "find flights"},
+		{
+			Role:             "assistant",
+			ReasoningContent: "I should check the flights",
+			ToolCalls: []ToolCall{{
+				ID:       "call_1",
+				Type:     "function",
+				Function: &FunctionCall{Name: "search", Arguments: "{}"},
+			}},
+		},
+		{Role: "tool", ToolCallID: "call_1", Content: "result"},
+	}
+}
+
+func TestProviderChat_RetriesWithoutReasoningFields(t *testing.T) {
+	var requests []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		requests = append(requests, body)
+		if len(requests) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"Extra inputs are not permitted: reasoning_content"}}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", server.URL, "", WithExtraBody(map[string]any{
+		"thinking":         map[string]any{"type": "disabled"},
+		"reasoning_effort": "max",
+	}))
+	p.SetProviderName("opencode-go")
+	p.SetReasoningReplayModel("deepseek-v4.1-flash")
+
+	resp, err := p.Chat(t.Context(), reasoningReplayMessages(), nil, "deepseek-v4.1-flash", nil)
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if resp.Content != "ok" {
+		t.Fatalf("content = %q, want ok", resp.Content)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2 (initial + reasoning-stripped retry)", len(requests))
+	}
+
+	firstMessages := decodedRequestMessages(t, requests[0])
+	if got := firstMessages[1]["reasoning_content"]; got != "I should check the flights" {
+		t.Fatalf("initial reasoning_content = %#v, want the stored reasoning", got)
+	}
+	thinking, ok := requests[0]["thinking"].(map[string]any)
+	if !ok || thinking["type"] != "disabled" {
+		t.Fatalf("initial thinking = %#v, want extra_body override disabled", requests[0]["thinking"])
+	}
+
+	if _, ok := requests[1]["thinking"]; ok {
+		t.Fatalf("retry thinking = %#v, want omitted", requests[1]["thinking"])
+	}
+	if _, ok := requests[1]["reasoning_effort"]; ok {
+		t.Fatalf("retry reasoning_effort = %#v, want omitted", requests[1]["reasoning_effort"])
+	}
+	retryMessages := decodedRequestMessages(t, requests[1])
+	if _, ok := retryMessages[1]["reasoning_content"]; ok {
+		t.Fatalf("retry reasoning_content = %#v, want stripped", retryMessages[1]["reasoning_content"])
+	}
+	if p.ReplaysReasoningContent() {
+		t.Fatal("ReplaysReasoningContent() = true after a field rejection, want false")
+	}
+}
+
+func TestProviderChatStream_RetriesWithoutReasoningFields(t *testing.T) {
+	var requests []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		requests = append(requests, body)
+		if len(requests) == 1 {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = fmt.Fprint(w, `{"error":"unknown field: thinking"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", server.URL, "")
+	p.SetProviderName("opencode-go")
+	p.SetReasoningReplayModel("deepseek-v4.1-flash")
+
+	out, err := p.ChatStream(t.Context(), reasoningReplayMessages(), nil, "deepseek-v4.1-flash", nil, nil)
+	if err != nil {
+		t.Fatalf("ChatStream() error = %v", err)
+	}
+	if out.Content != "ok" {
+		t.Fatalf("content = %q, want ok", out.Content)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2 (initial + reasoning-stripped retry)", len(requests))
+	}
+	if _, ok := requests[1]["thinking"]; ok {
+		t.Fatalf("retry thinking = %#v, want omitted", requests[1]["thinking"])
+	}
+	if _, ok := requests[1]["reasoning_effort"]; ok {
+		t.Fatalf("retry reasoning_effort = %#v, want omitted", requests[1]["reasoning_effort"])
+	}
+	retryMessages := decodedRequestMessages(t, requests[1])
+	if _, ok := retryMessages[1]["reasoning_content"]; ok {
+		t.Fatalf("retry reasoning_content = %#v, want stripped", retryMessages[1]["reasoning_content"])
 	}
 }

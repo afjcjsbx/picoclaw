@@ -279,6 +279,7 @@ Cron 工具用于调度周期性任务。
 |------------------------|------|--------|-------------------------------------|
 | `exec_timeout_minutes` | int  | 5      | 执行超时时间（分钟），0 表示无限制  |
 | `allow_command`        | bool | false  | 允许 cron 任务执行 shell 命令       |
+| `max_concurrent`       | int  | 5      | 同时执行的任务数上限；0 表示无限制。超出上限的到期任务会被跳过并记录为 `skipped` |
 
 <a id="mcp-tool"></a>
 ## MCP 工具
@@ -289,7 +290,7 @@ MCP 工具支持与外部 Model Context Protocol 服务器集成。
 
 当连接多个 MCP 服务器时，同时暴露数百个工具可能会耗尽 LLM 的上下文窗口并增加 API 成本。**Discovery** 功能通过默认*隐藏* MCP 工具来解决此问题。
 
-LLM 不会加载所有工具，而是获得一个轻量级搜索工具（使用 BM25 关键词匹配或正则表达式）。当 LLM 需要特定功能时，它会搜索隐藏的工具库。匹配的工具随后被临时"解锁"并注入上下文中，持续配置的轮数（`ttl`）。
+LLM 不会加载所有工具，而是获得一个轻量级 BM25 搜索工具（`tool_search`）。当 LLM 需要特定功能时，它会搜索隐藏的工具库。匹配的工具随后被临时"解锁"并注入上下文中，持续配置的轮数（`ttl`）。
 
 ### 全局配置
 
@@ -309,11 +310,6 @@ LLM 不会加载所有工具，而是获得一个轻量级搜索工具（使用 
 | `enabled`            | bool | false  | 如果为 true，MCP 工具将被隐藏并按需通过搜索加载。如果为 false，所有工具都会被加载                             |
 | `ttl`                | int  | 5      | 已发现工具保持解锁状态的对话轮数                                                                              |
 | `max_search_results` | int  | 5      | 每次搜索查询返回的最大工具数                                                                                  |
-| `use_bm25`           | bool | true   | 启用自然语言/关键词搜索工具（`tool_search_tool_bm25`）。**警告**：比正则搜索消耗更多资源                       |
-| `use_regex`          | bool | false  | 启用正则模式搜索工具（`tool_search_tool_regex`）                                                              |
-
-> **注意：** 如果 `discovery.enabled` 为 `true`，你**必须**启用至少一个搜索引擎（`use_bm25` 或 `use_regex`），
-> 否则应用程序将无法启动。
 
 ### 单服务器配置
 
@@ -325,6 +321,8 @@ LLM 不会加载所有工具，而是获得一个轻量级搜索工具（使用 
 | `args`     | array  | 否       | stdio 传输的命令参数               |
 | `env`      | object | 否       | stdio 进程的环境变量               |
 | `env_file` | string | 否       | stdio 进程的环境文件路径           |
+| `lazy` | bool | 否 | 仅 stdio：首次调用工具时才启动进程，工具列表来自磁盘缓存。默认 `false`。 |
+| `idle_timeout_seconds` | int | 否 | 配合 `lazy`：空闲这么多秒后停止进程，下次调用时重新启动。`0`（默认）表示不停止。进程内存中的状态会丢失。 |
 | `url`      | string | sse/http | `sse`/`http` 传输的端点 URL        |
 | `headers`  | object | 否       | `sse`/`http` 传输的 HTTP 头        |
 | `allow_tools` | array | 否 | 非空时，仅注册此服务器列出的原始工具名（不区分大小写）；其余工具一律忽略。为空表示允许全部。 |
@@ -387,7 +385,7 @@ LLM 不会加载所有工具，而是获得一个轻量级搜索工具（使用 
 
 #### 3) 启用工具发现的大规模 MCP 设置
 
-*在此示例中，LLM 只会看到 `tool_search_tool_bm25`。它将仅在用户请求时动态搜索并解锁 Github 或 Postgres 工具。*
+*在此示例中，LLM 只会看到 `tool_search`。它将仅在用户请求时动态搜索并解锁 Github 或 Postgres 工具。*
 
 ```json
 {
@@ -397,9 +395,7 @@ LLM 不会加载所有工具，而是获得一个轻量级搜索工具（使用 
       "discovery": {
         "enabled": true,
         "ttl": 5,
-        "max_search_results": 5,
-        "use_bm25": true,
-        "use_regex": false
+        "max_search_results": 5
       },
       "servers": {
         "github": {
@@ -424,7 +420,6 @@ LLM 不会加载所有工具，而是获得一个轻量级搜索工具（使用 
         },
         "slack": {
           "enabled": true,
-          "type": "slack",
           "command": "npx",
           "args": [
             "-y",

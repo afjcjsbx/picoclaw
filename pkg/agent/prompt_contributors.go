@@ -9,8 +9,7 @@ import (
 )
 
 type toolDiscoveryPromptContributor struct {
-	useBM25  bool
-	useRegex bool
+	enabled bool
 }
 
 func (c toolDiscoveryPromptContributor) ContributePrompt(
@@ -20,12 +19,10 @@ func (c toolDiscoveryPromptContributor) ContributePrompt(
 	if req.SuppressToolUseRule {
 		return nil, nil
 	}
-	useBM25 := c.useBM25 && promptAllowsTool(req, tools.BM25SearchToolName)
-	useRegex := c.useRegex && promptAllowsTool(req, tools.RegexSearchToolName)
-	if !useBM25 && !useRegex {
+	if !c.enabled || !promptAllowsTool(req, tools.ToolSearchName) {
 		return nil, nil
 	}
-	content := formatToolDiscoveryRule(useBM25, useRegex)
+	content := formatToolDiscoveryRule()
 	if strings.TrimSpace(content) == "" {
 		return nil, nil
 	}
@@ -82,6 +79,35 @@ func (c mcpServerPromptContributor) ContributePrompt(
 				availability,
 			),
 			Cache: PromptCacheEphemeral,
+		},
+	}, nil
+}
+
+// subagentGuidancePromptContributor teaches when to delegate. Keep it short:
+// every spawn-capable prompt carries it on every request.
+type subagentGuidancePromptContributor struct{}
+
+const subagentGuidanceText = "## Subagent orchestration\n\n" +
+	"Whenever a request has 2+ independent parts, split it and call `spawn` with `tasks[]` (or one call per part) " +
+	"instead of doing those parts sequentially yourself. Delegate reasoning-heavy work that would flood this context " +
+	"with intermediate results; keep one- or two-step mechanical work local. Children start fresh: put everything they " +
+	"need in `task`/`context`. Use `spawn_status` only to inspect or control live children, never to poll."
+
+func (c subagentGuidancePromptContributor) ContributePrompt(
+	_ context.Context,
+	req PromptBuildRequest,
+) ([]PromptPart, error) {
+	if req.SuppressToolUseRule || req.SuppressSubagentGuidance || !promptAllowsTool(req, "spawn") {
+		return nil, nil
+	}
+	return []PromptPart{
+		{
+			ID:      "capability.subagent_guidance",
+			Layer:   PromptLayerCapability,
+			Slot:    PromptSlotTooling,
+			Source:  PromptSource{ID: PromptSourceSubagent},
+			Content: subagentGuidanceText,
+			Cache:   PromptCacheEphemeral,
 		},
 	}, nil
 }
