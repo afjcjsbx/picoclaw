@@ -4,6 +4,8 @@ package pid
 
 import (
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -52,18 +54,15 @@ func isProcessRunning(pid int) bool {
 	return exitCode == stillActive
 }
 
-// isPicoclawProcess uses QueryFullProcessImageNameW to confirm the
-// process image name contains "picoclaw". Returns false when the name
-// clearly does not match. Returns true if the query fails, falling
-// back to trusting the liveness check alone.
-func isPicoclawProcess(pid int) bool {
+// picoclawProcess reports whether the executable name matches and can be verified.
+func picoclawProcess(pid int) (matches, verified bool) {
 	handle, _, _ := procOpenProcess.Call(
 		uintptr(processQueryLimitedInformation),
 		0,
 		uintptr(pid),
 	)
 	if handle == 0 {
-		return true // cannot open — trust liveness check
+		return false, false
 	}
 	defer procCloseHandle.Call(handle)
 
@@ -76,8 +75,21 @@ func isPicoclawProcess(pid int) bool {
 		uintptr(unsafe.Pointer(&size)),
 	)
 	if ret == 0 {
-		return true // cannot verify — trust liveness check
+		return false, false
 	}
-	name := strings.ToLower(syscall.UTF16ToString(buf[:size]))
-	return strings.Contains(name, "picoclaw")
+	name := filepath.Base(syscall.UTF16ToString(buf[:size]))
+	return strings.Contains(strings.ToLower(name), "picoclaw"), true
+}
+
+func processStart(pid int) string {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+	var created, exited, kernel, user windows.Filetime
+	if windows.GetProcessTimes(h, &created, &exited, &kernel, &user) != nil {
+		return ""
+	}
+	return strconv.FormatInt(created.Nanoseconds(), 10)
 }
