@@ -83,6 +83,11 @@ type Peer struct {
 	handlers      map[string]Handler
 	notifications map[string]NotificationHandler
 
+	// preDispatch runs synchronously in the read loop before a request handler
+	// is started. The runtime uses it to mark a prompt as in flight so a
+	// session/cancel read immediately after the prompt request is not lost.
+	preDispatch func(method string, params json.RawMessage)
+
 	requestMu sync.Mutex
 	nextID    atomic.Uint64
 	pending   map[string]chan rpcMessage
@@ -120,6 +125,12 @@ func (p *Peer) OnNotification(method string, handler NotificationHandler) {
 	p.handlersMu.Lock()
 	defer p.handlersMu.Unlock()
 	p.notifications[method] = handler
+}
+
+// SetPreDispatch installs a callback that runs synchronously in the read loop
+// before a request handler starts. It must be called before Serve.
+func (p *Peer) SetPreDispatch(callback func(method string, params json.RawMessage)) {
+	p.preDispatch = callback
 }
 
 // Serve reads ACP messages until EOF, an error, or context cancellation.
@@ -348,6 +359,9 @@ func (p *Peer) dispatch(ctx context.Context, msg rpcMessage) {
 		if len(msg.ID) == 0 {
 			p.handleNotification(ctx, msg)
 			return
+		}
+		if p.preDispatch != nil {
+			p.preDispatch(msg.Method, msg.Params)
 		}
 		p.wg.Add(1)
 		go func() {

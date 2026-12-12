@@ -14,6 +14,7 @@ import (
 )
 
 func (r *Runtime) registerHandlers() {
+	r.peer.SetPreDispatch(r.preDispatch)
 	r.peer.Register("initialize", r.handleInitialize)
 	r.peer.Register("session/new", r.handleNewSession)
 	r.peer.Register("session/load", r.handleLoadSession)
@@ -111,6 +112,22 @@ func (r *Runtime) handleNewSession(_ context.Context, params json.RawMessage) (a
 	}, nil
 }
 
+// preDispatch marks a prompt as in flight before its handler goroutine starts,
+// so a session/cancel read immediately afterwards is honored instead of being
+// treated as an idle no-op.
+func (r *Runtime) preDispatch(method string, params json.RawMessage) {
+	if method != "session/prompt" || r.requireInitialized() != nil {
+		return
+	}
+	var request PromptRequest
+	if decodeParams(params, &request) != nil {
+		return
+	}
+	if state := r.sessionByID(request.SessionID); state != nil {
+		state.markPromptPending()
+	}
+}
+
 func (r *Runtime) handleLoadSession(ctx context.Context, params json.RawMessage) (any, error) {
 	if err := r.requireInitialized(); err != nil {
 		return nil, err
@@ -192,14 +209,25 @@ func (r *Runtime) handlePrompt(ctx context.Context, params json.RawMessage) (any
 	if state == nil {
 		return nil, &RPCError{Code: CodeSessionNotFound, Message: "unknown session"}
 	}
+	defer state.finishPromptPending()
 	content, err := promptText(request.Prompt)
 	if err != nil {
+		state.clearCancelRequest()
 		return nil, invalidParams(err.Error())
 	}
 
 	turn := newACPTurn(r.newSessionID(), state)
 	if err := state.setActive(turn); err != nil {
+		state.clearCancelRequest()
 		return nil, &RPCError{Code: CodeAgentError, Message: err.Error()}
+	}
+	if state.consumeCancelRequest() {
+		turn.canceled.Store(true)
+		state.mu.Lock()
+		state.canceledTurnID = turn.id
+		state.mu.Unlock()
+		turn.finish(StopReasonCancelled, nil)
+		return PromptResponse{StopReason: StopReasonCancelled}, nil
 	}
 	r.channel.SetActiveTurn(state.id, turn.id)
 	defer r.channel.ClearActiveTurn(state.id, turn.id)
@@ -226,6 +254,7 @@ func (r *Runtime) handleCancel(ctx context.Context, params json.RawMessage) {
 	}
 	turn := state.activeTurn()
 	if turn == nil {
+		state.requestCancelForPendingPrompt()
 		return
 	}
 	turn.canceled.Store(true)

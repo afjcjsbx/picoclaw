@@ -657,12 +657,27 @@ func (c *acpClient) requestTimeout(method string, params any, timeout time.Durat
 
 // tryRequestTimeout is safe to call from a goroutine: it never calls FailNow.
 func (c *acpClient) tryRequestTimeout(method string, params any, timeout time.Duration) (rpcMessage, error) {
+	return c.tryRequestTimeoutStarted(method, params, timeout, nil)
+}
+
+// tryRequestTimeoutStarted closes started after the request bytes are written,
+// so a caller can send a notification strictly after the request without
+// racing the writer goroutine.
+func (c *acpClient) tryRequestTimeoutStarted(
+	method string,
+	params any,
+	timeout time.Duration,
+	started chan<- struct{},
+) (rpcMessage, error) {
 	c.mu.Lock()
 	c.nextID++
 	id := c.nextID
 	key := fmt.Sprintf("%d", id)
 	c.mu.Unlock()
 	c.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	if started != nil {
+		close(started)
+	}
 	return c.waitResponseErr(key, timeout)
 }
 
@@ -925,16 +940,20 @@ type promptResult struct {
 	Err      error
 }
 
-// asyncPrompt runs a prompt without t.FailNow, for use from a goroutine.
+// asyncPrompt runs a prompt without t.FailNow, for use from a goroutine. It
+// returns only after the request has been written, so a following notification
+// is ordered after it on the wire.
 func (c *acpClient) asyncPrompt(sessionID, text string) <-chan promptResult {
 	out := make(chan promptResult, 1)
+	started := make(chan struct{})
 	go func() {
-		resp, err := c.tryRequestTimeout("session/prompt", map[string]any{
+		resp, err := c.tryRequestTimeoutStarted("session/prompt", map[string]any{
 			"sessionId": sessionID,
 			"prompt":    []any{map[string]any{"type": "text", "text": text}},
-		}, 60*time.Second)
+		}, 60*time.Second, started)
 		out <- promptResult{Response: resp, Err: err}
 	}()
+	<-started
 	return out
 }
 

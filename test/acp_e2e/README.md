@@ -20,7 +20,7 @@ To run only the green regression set:
 
 ```bash
 GOTOOLCHAIN=auto go test -tags acp -count=1 -timeout 15m ./test/acp_e2e \
-  -run 'TestInitialize|TestJSONRPCFraming|TestStdout|TestSessionNewValidation|TestSessionConfig|TestSessionLimit|TestSessionLoad(Replays|Unknown|WhileActive|DoesNotLeak)|TestPermission|TestCancelActive|TestCancelIdle|TestCancelUnknown|TestCancelAfter|TestCancelWhile(Tool|Permission)|TestCancelResolvesPending|TestDoubleCancel|TestCancelDoesNotLeak|TestPromptText|TestPromptContent|TestSlash|TestSecondPrompt|TestConcurrent|TestProviderFailure|TestReasoning|TestEmptyPrompt|TestTool(Result|Call|Failure|Kind)|TestFileWrite|TestWrite|TestDiff|TestPlanMode|TestMissingFile|TestToolTurnInterim|TestStreaming|TestEOF|TestSIGTERM|TestSIGINT|TestSignalDuringTurn|TestPermissionPending|TestModel(Selection|Switch|Flag|Fallbacks)|TestSetSessionModel|TestSetConfig|TestSetMode|TestMessageUnderLimit|TestOversizedMessage|TestCustomMessageLimit'
+  -run 'TestInitialize|TestJSONRPCFraming|TestStdout|TestSessionNewValidation|TestSessionConfig|TestSessionLimit|TestSessionLoad(Replays|Unknown|WhileActive|DoesNotLeak)|TestPermission|TestCancelActive|TestCancelIdle|TestCancelUnknown|TestCancelAfter|TestCancelWhile(Tool|Permission)|TestCancelResolvesPending|TestCancelImmediately|TestDoubleCancel|TestCancelDoesNotLeak|TestPromptText|TestPromptContent|TestSlash|TestSecondPrompt|TestConcurrent|TestProviderFailure|TestReasoning|TestEmptyPrompt|TestTool(Result|Call|Failure|Kind)|TestFileWrite|TestWrite|TestDiff|TestPlanMode|TestMissingFile|TestToolTurnInterim|TestStreaming|TestEOF|TestSIGTERM|TestSIGINT|TestSignalDuringTurn|TestPermissionPending|TestModel(Selection|Switch|Flag|Fallbacks)|TestSetSessionModel|TestSetConfig|TestSetMode|TestMessageUnderLimit|TestOversizedMessage|TestCustomMessageLimit'
 ```
 
 ## Coverage
@@ -46,5 +46,4 @@ These tests fail on the reviewed revision and document defects:
 | Test | Finding |
 |---|---|
 | `TestSessionNewRequiresCWD`, `TestSessionNewRequiresAbsoluteCWD` | `session/new` accepts a missing or relative `cwd` when it resolves to the process working directory; ACP requires an absolute path. |
-| `TestCancelImmediatelyAfterPrompt` | A `session/cancel` that arrives before the prompt handler registers its turn is a no-op; the turn runs to `end_turn`. |
 | `TestMaxToolIterationsStopReason` | Hitting `max_tool_iterations` returns `end_turn` instead of ACP `max_turn_requests`. |

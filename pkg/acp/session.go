@@ -33,6 +33,12 @@ type acpSession struct {
 	permissions    map[string]bool
 	canceledTurnID string
 	cumulativeCost float64
+
+	// pendingPrompts counts session/prompt requests that were read but have not
+	// registered their turn yet. A cancel that arrives in that window sets
+	// cancelRequested instead of becoming a no-op.
+	pendingPrompts  int
+	cancelRequested bool
 }
 
 // acpToolCallInfo remembers the file snapshot needed to turn a tool result
@@ -203,6 +209,46 @@ func (s *acpSession) isCancelledTurn(turnID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return turnID != "" && s.canceledTurnID == turnID
+}
+
+func (s *acpSession) markPromptPending() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pendingPrompts++
+}
+
+func (s *acpSession) finishPromptPending() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pendingPrompts > 0 {
+		s.pendingPrompts--
+	}
+}
+
+// requestCancelForPendingPrompt records a cancel when a prompt has been read but
+// not yet registered. It reports whether a prompt was in flight.
+func (s *acpSession) requestCancelForPendingPrompt() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pendingPrompts == 0 {
+		return false
+	}
+	s.cancelRequested = true
+	return true
+}
+
+func (s *acpSession) consumeCancelRequest() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	requested := s.cancelRequested
+	s.cancelRequested = false
+	return requested
+}
+
+func (s *acpSession) clearCancelRequest() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelRequested = false
 }
 
 func (s *acpSession) rememberedPermission(key string) (bool, bool) {
