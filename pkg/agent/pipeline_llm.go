@@ -872,6 +872,10 @@ func (p *Pipeline) CallLLM(
 			})
 		return ControlBreak, nil
 	}
+	// Remember what the streamer already showed before canceling it: the
+	// interim publisher below must not repeat that text.
+	streamedReasoning := exec.streamingPublisher != nil && exec.streamingPublisher.ReasoningPublished()
+	streamedContent := exec.streamingPublisher != nil && exec.streamingPublisher.Published()
 	cancelConfiguredStreamingLLM(turnCtx, exec)
 
 	// Tool-call path: normalize and prepare for tool execution
@@ -952,6 +956,8 @@ func (p *Pipeline) CallLLM(
 			reasoningContent,
 			exec.response.Content,
 			assistantMsg.ToolCalls,
+			streamedReasoning,
+			streamedContent,
 		)
 	}
 

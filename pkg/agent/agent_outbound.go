@@ -457,12 +457,13 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 	reasoningContent string,
 	content string,
 	toolCalls []providers.ToolCall,
+	reasoningStreamed, contentStreamed bool,
 ) {
 	if ts == nil || ts.chatID == "" || al == nil || al.bus == nil {
 		return
 	}
 
-	if strings.TrimSpace(reasoningContent) != "" {
+	if !reasoningStreamed && strings.TrimSpace(reasoningContent) != "" {
 		pubCtx, pubCancel := context.WithTimeout(ctx, 3*time.Second)
 		err := al.bus.PublishOutbound(
 			pubCtx,
@@ -495,10 +496,16 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 		toolCalls,
 		al.cfg.Agents.Defaults.GetToolFeedbackMaxArgsLength(),
 	)
-	duplicateToolCallContent := len(visibleToolCalls) > 0 &&
+	// Pico repeats the explanation inside the tool-feedback card, so publishing
+	// the same text again would duplicate it. Other structured channels (ACP)
+	// have no such card and must receive the text.
+	dedupeAgainstToolCard := len(visibleToolCalls) > 0 &&
+		strings.EqualFold(strings.TrimSpace(ts.channel), "pico") &&
+		shouldPublishToolFeedback(al.cfg, ts)
+	duplicateToolCallContent := dedupeAgainstToolCard &&
 		utils.ToolCallExplanationDuplicatesContent(content, toolCalls)
 
-	if strings.TrimSpace(content) != "" && !duplicateToolCallContent {
+	if !contentStreamed && strings.TrimSpace(content) != "" && !duplicateToolCallContent {
 		pubCtx, pubCancel := context.WithTimeout(ctx, 3*time.Second)
 		err := al.bus.PublishOutbound(
 			pubCtx,
