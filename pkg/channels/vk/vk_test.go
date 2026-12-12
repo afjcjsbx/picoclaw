@@ -230,23 +230,3 @@ func TestVKChannel_ProcessAttachments(t *testing.T) {
 		})
 	}
 }
-
-func TestVKChannel_VoiceCapabilities(t *testing.T) {
-	msgBus := bus.NewMessageBus()
-	bc := makeVKTestBaseChannel(config.VKSettings{
-		Token:   *config.NewSecureString("test_token"),
-		GroupID: 123456789,
-	})
-	ch, err := NewVKChannel("vk", bc, msgBus)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	caps := ch.VoiceCapabilities()
-	if !caps.ASR {
-		t.Error("VoiceCapabilities().ASR should be true")
-	}
-	if !caps.TTS {
-		t.Error("VoiceCapabilities().TTS should be true")
-	}
-}

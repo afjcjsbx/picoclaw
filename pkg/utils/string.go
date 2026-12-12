@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"unicode"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 // Global variable to disable truncation
@@ -36,46 +38,15 @@ func SanitizeMessageContent(input string) string {
 	return sb.String()
 }
 
-// Truncate returns a truncated version of s with at most maxLen runes.
-// Handles multi-byte Unicode characters properly.
-// If the string is truncated, "..." is appended to indicate truncation.
+// Truncate returns a truncated version of s with at most maxLen runes,
+// including the "..." suffix when one is added. It handles multi-byte Unicode
+// characters properly.
 func Truncate(s string, maxLen int) string {
 	// If the no-truncate flag is active, it returns the full string
 	if disableTruncation.Load() {
 		return s
 	}
-	if maxLen <= 0 {
-		return ""
-	}
-	// Fast path: the rune count never exceeds the byte count, so a string
-	// that fits in maxLen bytes cannot need truncation.
-	if len(s) <= maxLen {
-		return s
-	}
-
-	// Reserve 3 chars for "..."
-	keep, suffix := maxLen, ""
-	if maxLen > 3 {
-		keep, suffix = maxLen-3, "..."
-	}
-
-	// Walk rune boundaries directly instead of converting the whole string to
-	// []rune: the byte offset of the cut point is only needed once, and long
-	// inputs (tool results, message contents) would otherwise pay a 4x-bytes
-	// conversion just to count runes.
-	count := 0
-	cut := len(s)
-	for i := range s {
-		if count == keep {
-			cut = i
-		}
-		if count == maxLen {
-			return s[:cut] + suffix
-		}
-		count++
-	}
-	// The string has fewer runes than keep after all: nothing to cut.
-	return s
+	return textutil.TruncateRunesTotal(s, maxLen)
 }
 
 // DerefStr dereferences a pointer to a string and

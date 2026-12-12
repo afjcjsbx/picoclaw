@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func newSecurityExecTool(t *testing.T, allowRemote bool) (*ExecTool, *SessionManager) {
@@ -35,17 +36,17 @@ func startSecuritySession(t *testing.T, tool *ExecTool, ctx context.Context, com
 	})
 	require.False(t, result.IsError, result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &resp))
 	require.NotEmpty(t, resp.SessionID)
 	return resp.SessionID
 }
 
-func execSessionIDs(t *testing.T, result *ToolResult) []string {
+func execSessionIDs(t *testing.T, result *toolshared.ToolResult) []string {
 	t.Helper()
 	require.False(t, result.IsError, result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &resp))
 	ids := make([]string, 0, len(resp.Sessions))
 	for _, session := range resp.Sessions {
@@ -58,13 +59,13 @@ func execSessionIDs(t *testing.T, result *ToolResult) []string {
 // applies before dispatch, not only to action=run.
 func TestExecTool_RemoteChannelBlockedForAllActions(t *testing.T) {
 	tool, _ := newSecurityExecTool(t, false)
-	internal := WithToolContext(context.Background(), "cli", "direct")
+	internal := toolshared.WithToolContext(context.Background(), "cli", "direct")
 	id := startSecuritySession(t, tool, internal, "sleep 30")
 	t.Cleanup(func() {
 		tool.Execute(internal, map[string]any{"action": "kill", "sessionId": id})
 	})
 
-	remote := WithToolContext(context.Background(), "telegram", "attacker")
+	remote := toolshared.WithToolContext(context.Background(), "telegram", "attacker")
 	cases := []struct {
 		name string
 		args map[string]any
@@ -100,7 +101,7 @@ func TestExecTool_ChannelArgumentCannotBypassRemoteGuard(t *testing.T) {
 
 	for _, ctx := range []context.Context{
 		context.Background(),
-		WithToolContext(context.Background(), "telegram", "attacker"),
+		toolshared.WithToolContext(context.Background(), "telegram", "attacker"),
 	} {
 		result := tool.Execute(ctx, map[string]any{
 			"action":    "run",
@@ -134,23 +135,23 @@ func TestExecTool_ChannelArgumentCannotBypassRemoteGuard(t *testing.T) {
 func TestExecTool_SessionOwnershipIsolation(t *testing.T) {
 	tool, _ := newSecurityExecTool(t, true)
 
-	ownerA := WithToolSessionContext(
-		WithToolContext(context.Background(), "telegram", "chat-a"),
+	ownerA := toolshared.WithToolSessionContext(
+		toolshared.WithToolContext(context.Background(), "telegram", "chat-a"),
 		"agent-a", "session-a", nil,
 	)
-	ownerB := WithToolSessionContext(
-		WithToolContext(context.Background(), "telegram", "chat-b"),
+	ownerB := toolshared.WithToolSessionContext(
+		toolshared.WithToolContext(context.Background(), "telegram", "chat-b"),
 		"agent-b", "session-b", nil,
 	)
-	sameChatOtherAgent := WithToolSessionContext(
-		WithToolContext(context.Background(), "telegram", "chat-a"),
+	sameChatOtherAgent := toolshared.WithToolSessionContext(
+		toolshared.WithToolContext(context.Background(), "telegram", "chat-a"),
 		"agent-b", "session-b", nil,
 	)
-	otherChatSameAgent := WithToolSessionContext(
-		WithToolContext(context.Background(), "telegram", "chat-b"),
+	otherChatSameAgent := toolshared.WithToolSessionContext(
+		toolshared.WithToolContext(context.Background(), "telegram", "chat-b"),
 		"agent-a", "session-a", nil,
 	)
-	internal := WithToolContext(context.Background(), "cli", "direct")
+	internal := toolshared.WithToolContext(context.Background(), "cli", "direct")
 
 	idA := startSecuritySession(t, tool, ownerA, "sh -c 'echo SESSION-A; sleep 30'")
 	idB := startSecuritySession(t, tool, ownerB, "sh -c 'echo SESSION-B; sleep 30'")

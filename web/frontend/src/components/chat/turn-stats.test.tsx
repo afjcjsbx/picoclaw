@@ -26,6 +26,7 @@ const USAGE: TokenUsage = {
   duration_ms: 48_300,
   elapsed_ms: 85_000,
   tool_duration_ms: 36_000,
+  tool_calls: 9,
   average_ttft_ms: 2000,
 }
 
@@ -53,6 +54,7 @@ describe("TurnStats", () => {
     expect(tooltip).toHaveTextContent("1m 25s")
     expect(tooltip).toHaveTextContent("48.3s")
     expect(tooltip).toHaveTextContent("36.0s")
+    expect(tooltip).toHaveTextContent("chat.turnStats.toolCalls9")
     expect(tooltip).toHaveTextContent("2.0s")
     expect(tooltip).toHaveTextContent("14")
     expect(tooltip).toHaveTextContent("47.5K ↑ · 3.5K ↓")

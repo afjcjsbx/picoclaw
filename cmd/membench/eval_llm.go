@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/sipeed/picoclaw/pkg/seahorse"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const answerSystemPrompt = `You are a helpful assistant. Given conversation context, answer the question concisely and accurately. If the answer is not in the context, say "I don't know". Answer in 1-3 sentences maximum.`
@@ -338,9 +339,5 @@ func countTotalQA(samples []LocomoSample) int {
 
 func truncateStr(s string, maxLen int) string {
 	s = strings.ReplaceAll(s, "\n", " ")
-	runes := []rune(s)
-	if len(runes) > maxLen {
-		return string(runes[:maxLen]) + "..."
-	}
-	return s
+	return textutil.TruncateRunes(s, maxLen)
 }

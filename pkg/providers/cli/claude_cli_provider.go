@@ -148,15 +148,7 @@ func (p *ClaudeCliProvider) parseClaudeCliResponse(output string) (*LLMResponse,
 		content = p.stripToolCallsJSON(resp.Result)
 	}
 
-	var usage *UsageInfo
-	if resp.Usage.InputTokens > 0 || resp.Usage.OutputTokens > 0 || resp.TotalCostUSD > 0 {
-		usage = &UsageInfo{
-			PromptTokens:     resp.Usage.InputTokens + resp.Usage.CacheCreationInputTokens + resp.Usage.CacheReadInputTokens,
-			CompletionTokens: resp.Usage.OutputTokens,
-			TotalTokens:      resp.Usage.InputTokens + resp.Usage.CacheCreationInputTokens + resp.Usage.CacheReadInputTokens + resp.Usage.OutputTokens,
-			CostUSD:          resp.TotalCostUSD,
-		}
-	}
+	usage := resp.Usage.Info(resp.TotalCostUSD)
 
 	return &LLMResponse{
 		Content:      strings.TrimSpace(content),
@@ -213,4 +205,22 @@ type claudeCliUsageInfo struct {
 	OutputTokens             int `json:"output_tokens"`
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+}
+
+// Info converts the CLI report to the canonical shape. The Claude CLI follows
+// Anthropic semantics: input_tokens excludes cache reads and writes, so both
+// are folded into the prompt count and kept as a breakdown.
+func (u claudeCliUsageInfo) Info(costUSD float64) *UsageInfo {
+	promptTokens := u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens
+	if promptTokens <= 0 && u.OutputTokens <= 0 && costUSD <= 0 {
+		return nil
+	}
+	return &UsageInfo{
+		PromptTokens:        promptTokens,
+		CompletionTokens:    u.OutputTokens,
+		TotalTokens:         promptTokens + u.OutputTokens,
+		CacheReadTokens:     u.CacheReadInputTokens,
+		CacheCreationTokens: u.CacheCreationInputTokens,
+		CostUSD:             costUSD,
+	}
 }

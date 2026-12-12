@@ -19,8 +19,42 @@ func skillDraftPromptInstructions() []string {
 	}
 }
 
+// skillDoNotCaptureInstructions lists the lessons that must not become
+// persistent skill content. Capturing them creates self-imposed constraints
+// that outlive the environment problem that produced them.
+func skillDoNotCaptureInstructions() []string {
+	return []string{
+		"Do NOT capture as a skill:",
+		"- Environment-dependent failures: missing binaries, fresh-install errors, post-migration path mismatches, 'command not found', unconfigured credentials, and uninstalled packages. Capture the FIX (install command, config step, environment variable) under an existing setup or troubleshooting skill, never as a standalone 'tool is broken' constraint.",
+		"- Negative claims about tools or features ('browser tools do not work', 'X is broken', 'cannot use Y from execute_code'). These harden into refusals that are still repeated long after the actual problem is fixed.",
+		"- Session-specific transient errors that resolved before the conversation ended. If retrying worked, capture the retry pattern, not the original failure.",
+		"- One-off task narratives: 'summarize today's market', 'analyze this PR', or 'fix issue #123' is not a class of work that warrants a skill.",
+		"- Unresolved failures: if the session ended without a working method, do not present the attempts as a reliable workflow or recommended approach. Say nothing, or capture only an independently verified alternative.",
+	}
+}
+
+// skillLessonLayerInstructions shapes the draft as reusable procedural memory,
+// not as a transcript of the session that produced it. The failure modes this
+// prevents are incident narration, PR/date references, duplicate rules, and
+// narrow one-session skills that pollute the catalog.
+func skillLessonLayerInstructions() []string {
+	return []string{
+		"What a skill IS: the instructions for doing a class of task the most efficient and correct way for this user. A future session must be able to follow it and produce the expected result on the first try.",
+		"Prefer a class-level umbrella skill with labeled subsections over a narrow skill that only fits this one session.",
+		"Procedure first: write the steps in the order they are executed, with the concrete commands, tool calls, inputs, outputs, and decision points. Attach each pitfall to the step it affects.",
+		"A pitfall must be a generalizable imperative rule plus one clause explaining WHY (the mechanism). Do not narrate what happened in this session.",
+		"No PR or issue numbers, ticket IDs, dates, commit hashes, or quoted user text as skill content. The rule must stand without the incident behind it; keep a short quote only when the quote itself is the clearest statement of the rule.",
+		"The same lesson learned twice is ONE rule. Before adding a rule, search the existing skill and its references for the same rule and strengthen or clarify it instead of appending a duplicate.",
+		"Do not restate what the environment already teaches (AGENTS.md, tool descriptions, always-loaded context). A skill carries the workflow and the pitfalls, not a codebase map or a parameter list.",
+		"Always-on rules belong in SKILL.md. references/ is only for depth needed sometimes, named by topic; never create one reference file per session or per incident.",
+		"Fix a wrong skill in place: edit the sentence that misled. Do not append 'UPDATE: actually ...' below it.",
+	}
+}
+
 func skillDraftPromptText() string {
-	return strings.Join(skillDraftPromptInstructions(), "\n")
+	instructions := append(skillDraftPromptInstructions(), skillLessonLayerInstructions()...)
+	instructions = append(instructions, skillDoNotCaptureInstructions()...)
+	return strings.Join(instructions, "\n")
 }
 
 func learningTraceReplacer() *strings.Replacer {

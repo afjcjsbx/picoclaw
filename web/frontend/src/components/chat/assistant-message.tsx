@@ -1,4 +1,5 @@
 import {
+  IconAlertTriangle,
   IconBrain,
   IconCheck,
   IconChevronDown,
@@ -21,7 +22,7 @@ import {
   IconVolume,
   IconWorld,
 } from "@tabler/icons-react"
-import { type ReactNode, memo } from "react"
+import { type ReactNode, memo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import ReactMarkdown from "react-markdown"
 import rehypeHighlight from "rehype-highlight"
@@ -29,6 +30,10 @@ import rehypeRaw from "rehype-raw"
 import rehypeSanitize from "rehype-sanitize"
 import remarkGfm from "remark-gfm"
 
+import {
+  ImageLightbox,
+  type LightboxImage,
+} from "@/components/chat/image-lightbox"
 import { MarkdownCodeBlock } from "@/components/chat/message-code-block"
 import { TurnStats } from "@/components/chat/turn-stats"
 import { Button } from "@/components/ui/button"
@@ -43,6 +48,8 @@ import { cn } from "@/lib/utils"
 import {
   type AssistantMessageKind,
   type ChatAttachment,
+  type ChatModelFailover,
+  type ChatModelFailoverFailure,
   type ChatToolCall,
   type TokenUsage,
 } from "@/store/chat"
@@ -57,6 +64,7 @@ interface AssistantMessageProps {
   onOpenFile?: (path: string) => void
   filePathAliases?: Record<string, string>
   toolCalls?: ChatToolCall[]
+  failover?: ChatModelFailover
   timestamp?: string | number
   usage?: TokenUsage
 }
@@ -568,6 +576,117 @@ function ToolCallItem({
   )
 }
 
+function modelFailoverFailureLabel(failure: ChatModelFailoverFailure): string {
+  const display = failure.display_name?.trim()
+  if (display) {
+    return display
+  }
+  if (failure.provider && failure.model) {
+    return `${failure.provider}/${failure.model}`
+  }
+  return failure.model?.trim() || failure.provider?.trim() || "—"
+}
+
+function modelFailoverFallbackLabel(failover: ChatModelFailover): string {
+  const display = failover.fallback_display_name?.trim()
+  if (display) {
+    return display
+  }
+  if (failover.fallback_provider && failover.fallback_model) {
+    return `${failover.fallback_provider}/${failover.fallback_model}`
+  }
+  return (
+    failover.fallback_model?.trim() || failover.fallback_provider?.trim() || ""
+  )
+}
+
+function ModelFailoverItem({
+  failover,
+  fallbackContent,
+}: {
+  failover?: ChatModelFailover
+  fallbackContent: string
+}) {
+  const { t } = useTranslation()
+
+  if (!failover) {
+    const text = fallbackContent.trim()
+    if (!text) {
+      return null
+    }
+    return (
+      <div className="text-muted-foreground my-1 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[13px] leading-5">
+        <IconAlertTriangle
+          aria-hidden="true"
+          className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+        />
+        <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+      </div>
+    )
+  }
+
+  const fallbackModel = modelFailoverFallbackLabel(failover)
+
+  return (
+    <div className="my-1 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2.5 text-[13px] leading-5">
+      <div className="flex items-center gap-1.5 font-medium text-amber-700 dark:text-amber-400">
+        <IconAlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
+        <span>{t("chat.modelFailover.title")}</span>
+      </div>
+      <div className="mt-1.5 space-y-1">
+        {failover.failures.map((failure, index) => {
+          const reason = failure.reason
+            ? t(`chat.modelFailover.reasons.${failure.reason}`, {
+                defaultValue: failure.reason,
+              })
+            : ""
+          const detail = failure.message?.trim() ?? ""
+          return (
+            <div
+              key={`${failure.provider ?? ""}-${failure.model ?? ""}-${index}`}
+              className="text-muted-foreground [overflow-wrap:anywhere]"
+            >
+              <span className="text-foreground/85 font-medium">
+                {modelFailoverFailureLabel(failure)}
+              </span>
+              {failure.skipped ? (
+                <span>
+                  {" — "}
+                  {t("chat.modelFailover.skipped", {
+                    detail: detail || t("chat.modelFailover.cooldown"),
+                  })}
+                </span>
+              ) : (
+                <span>
+                  {" — "}
+                  {reason && (
+                    <span className="text-foreground/70">{reason}</span>
+                  )}
+                  {reason && detail ? ": " : ""}
+                  {detail}
+                  {failure.status !== undefined && (
+                    <span className="text-muted-foreground/70">
+                      {" "}
+                      ({failure.status})
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      <div className="text-muted-foreground mt-1.5">
+        {failover.exhausted
+          ? t("chat.modelFailover.exhausted")
+          : t("chat.modelFailover.fallbackTo", {
+              model: fallbackModel || t("chat.modelFailover.unknownModel"),
+            })}
+      </div>
+    </div>
+  )
+}
+
 export const AssistantMessage = memo(function AssistantMessage({
   content,
   attachments = [],
@@ -578,14 +697,17 @@ export const AssistantMessage = memo(function AssistantMessage({
   onOpenFile,
   filePathAliases,
   toolCalls = [],
+  failover,
   timestamp = "",
   usage,
 }: AssistantMessageProps) {
   const { t } = useTranslation()
   const { copy, isCopied } = useCopyToClipboard()
+  const [previewImage, setPreviewImage] = useState<LightboxImage | null>(null)
   const isThought = kind === "thought"
   const isToolCalls = kind === "tool_calls"
   const isToolFeedback = kind === "tool_feedback"
+  const isModelFailover = kind === "model_failover"
   const hasText = content.trim().length > 0
   const hasToolCalls = toolCalls.length > 0
   const imageAttachments = attachments.filter(
@@ -608,10 +730,13 @@ export const AssistantMessage = memo(function AssistantMessage({
     <div
       className={cn(
         "group flex w-full flex-col",
-        isThought || isToolCalls || isToolFeedback ? "gap-0" : "gap-1.5",
+        isThought || isToolCalls || isToolFeedback || isModelFailover
+          ? "gap-0"
+          : "gap-1.5",
       )}
     >
-      {((hasText && !isThought && !isToolFeedback) || hasToolCalls) && (
+      {((hasText && !isThought && !isToolFeedback && !isModelFailover) ||
+        hasToolCalls) && (
         <div
           className={cn(
             !isToolCalls && "relative overflow-hidden rounded-xl border",
@@ -687,24 +812,37 @@ export const AssistantMessage = memo(function AssistantMessage({
         </div>
       )}
 
+      {isModelFailover && (
+        <ModelFailoverItem failover={failover} fallbackContent={content} />
+      )}
+
       {imageAttachments.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-2">
-          {imageAttachments.map((attachment, index) => (
-            <a
-              key={`${attachment.url}-${index}`}
-              href={attachment.url}
-              target="_blank"
-              rel="noreferrer"
-              className="group/img border-border/50 bg-muted/30 hover:border-border/80 relative overflow-hidden rounded-xl border shadow-sm transition-colors"
-            >
-              <img
-                src={attachment.url}
-                alt={attachment.filename || "Attached image"}
-                className="max-h-80 max-w-[280px] object-contain transition-transform duration-300 group-hover/img:scale-[1.02]"
-              />
-              <div className="absolute inset-0 bg-black/0 transition-colors group-hover/img:bg-black/10 dark:group-hover/img:bg-black/20" />
-            </a>
-          ))}
+          {imageAttachments.map((attachment, index) => {
+            const label = attachment.filename || t("chat.uploadedImage")
+            return (
+              <button
+                key={`${attachment.url}-${index}`}
+                type="button"
+                onClick={() =>
+                  setPreviewImage({
+                    url: attachment.url,
+                    filename: attachment.filename,
+                  })
+                }
+                aria-label={label}
+                title={label}
+                className="group/img border-border/50 bg-muted/30 hover:border-border/80 relative cursor-zoom-in overflow-hidden rounded-xl border shadow-sm transition-colors"
+              >
+                <img
+                  src={attachment.url}
+                  alt={label}
+                  className="max-h-80 max-w-[280px] object-contain transition-transform duration-300 group-hover/img:scale-[1.02]"
+                />
+                <div className="absolute inset-0 bg-black/0 transition-colors group-hover/img:bg-black/10 dark:group-hover/img:bg-black/20" />
+              </button>
+            )
+          })}
         </div>
       )}
 
@@ -740,6 +878,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       {!isThought &&
         !isToolFeedback &&
         !isToolCalls &&
+        !isModelFailover &&
         (formattedTimestamp || hasText || hasUsage) && (
           <div className="text-muted-foreground/60 flex flex-wrap items-center gap-1 px-1 text-xs">
             {formattedTimestamp && <span>{formattedTimestamp}</span>}
@@ -782,6 +921,11 @@ export const AssistantMessage = memo(function AssistantMessage({
             )}
           </div>
         )}
+
+      <ImageLightbox
+        image={previewImage}
+        onClose={() => setPreviewImage(null)}
+      />
     </div>
   )
 })

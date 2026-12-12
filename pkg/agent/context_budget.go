@@ -126,18 +126,6 @@ func EstimateToolDefsTokens(defs []providers.ToolDefinition) int {
 	return tokenizer.EstimateToolDefsTokens(defs)
 }
 
-// isOverContextBudget checks whether the assembled messages plus tool definitions
-// and output reserve would exceed the model's context window. This enables
-// proactive compression before calling the LLM, rather than reacting to 400 errors.
-func isOverContextBudget(
-	contextWindow int,
-	messages []providers.Message,
-	toolDefs []providers.ToolDefinition,
-	maxTokens int,
-) bool {
-	return isOverContextBudgetForProvider(nil, contextWindow, messages, toolDefs, maxTokens)
-}
-
 // isOverContextBudgetForProvider is the provider-aware variant used by the
 // turn pipeline. It excludes content the provider strips before sending.
 func isOverContextBudgetForProvider(
@@ -148,26 +136,6 @@ func isOverContextBudgetForProvider(
 	maxTokens int,
 ) bool {
 	return estimatePromptTokens(provider, messages, toolDefs)+maxTokens > contextWindow
-}
-
-// trimHistoryToFitContextWindow rebuilds the prompt from progressively newer
-// history slices until it fits within the context window. Oldest complete turns
-// are dropped first so tool-call sequences remain intact.
-func trimHistoryToFitContextWindow(
-	history []providers.Message,
-	build func([]providers.Message) []providers.Message,
-	contextWindow int,
-	toolDefs []providers.ToolDefinition,
-	maxTokens int,
-) ([]providers.Message, []providers.Message, bool) {
-	return trimHistoryToFitContextWindowForProvider(
-		nil,
-		history,
-		build,
-		contextWindow,
-		toolDefs,
-		maxTokens,
-	)
 }
 
 // trimHistoryToFitContextWindowForProvider is the provider-aware variant used

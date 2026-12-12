@@ -6,28 +6,20 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
-	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
+	wecomqr "github.com/sipeed/picoclaw/pkg/channels/wecom"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
 const (
-	wecomFlowTTL             = 5 * time.Minute
-	wecomFlowGCAge           = 30 * time.Minute
-	wecomQRSourceID          = "picoclaw"
-	wecomQRGenerateEndpoint  = "https://work.weixin.qq.com/ai/qc/generate"
-	wecomQRQueryEndpoint     = "https://work.weixin.qq.com/ai/qc/query_result"
-	wecomQRHTTPTimeout       = 15 * time.Second
-	wecomDefaultWebSocketURL = "wss://openws.work.weixin.qq.com"
-	wecomPollStartTimeout    = 15 * time.Second
-	wecomPollStatusTimeout   = 10 * time.Second
+	wecomFlowTTL           = 5 * time.Minute
+	wecomFlowGCAge         = 30 * time.Minute
+	wecomPollStartTimeout  = 15 * time.Second
+	wecomPollStatusTimeout = 10 * time.Second
 )
 
 const (
@@ -58,27 +50,6 @@ type wecomFlowResponse struct {
 	Error     string `json:"error,omitempty"`
 }
 
-type wecomQRGenerateResponse struct {
-	ErrCode int    `json:"errcode,omitempty"`
-	ErrMsg  string `json:"errmsg,omitempty"`
-	Data    struct {
-		SCode   string `json:"scode"`
-		AuthURL string `json:"auth_url"`
-	} `json:"data"`
-}
-
-type wecomQRQueryResponse struct {
-	ErrCode int    `json:"errcode,omitempty"`
-	ErrMsg  string `json:"errmsg,omitempty"`
-	Data    struct {
-		Status  string `json:"status"`
-		BotInfo struct {
-			BotID  string `json:"botid"`
-			Secret string `json:"secret"`
-		} `json:"bot_info"`
-	} `json:"data"`
-}
-
 // registerWecomRoutes binds WeCom QR login endpoints to the ServeMux.
 func (h *Handler) registerWecomRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/wecom/flows", h.handleStartWecomFlow)
@@ -98,7 +69,7 @@ func (h *Handler) handleStartWecomFlow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dataURI, err := generateQRDataURI(session.Data.AuthURL)
+	dataURI, err := generateQRDataURI(session.AuthURL)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("failed to generate QR image: %v", err), http.StatusInternalServerError)
 		return
@@ -107,7 +78,7 @@ func (h *Handler) handleStartWecomFlow(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	flow := &wecomFlow{
 		ID:        newWecomFlowID(),
-		SCode:     session.Data.SCode,
+		SCode:     session.SCode,
 		QRDataURI: dataURI,
 		Status:    wecomStatusWait,
 		CreatedAt: now,
@@ -228,7 +199,7 @@ func (h *Handler) saveWecomBinding(botID, secret string) error {
 	wecomCfg.BotID = botID
 	wecomCfg.Secret = *config.NewSecureString(secret)
 	if strings.TrimSpace(wecomCfg.WebSocketURL) == "" {
-		wecomCfg.WebSocketURL = wecomDefaultWebSocketURL
+		wecomCfg.WebSocketURL = wecomqr.DefaultWebSocketURL
 	}
 	if err := config.SaveConfig(h.configPath, cfg); err != nil {
 		return err
@@ -248,115 +219,23 @@ func (h *Handler) saveWecomBinding(botID, secret string) error {
 	return nil
 }
 
-func fetchWecomQRCode(ctx context.Context) (wecomQRGenerateResponse, error) {
-	targetURL, err := buildWecomQRGenerateURL(wecomQRGenerateEndpoint, wecomQRSourceID, wecomPlatformCode())
-	if err != nil {
-		return wecomQRGenerateResponse{}, err
-	}
-
-	var resp wecomQRGenerateResponse
-	if err := doWecomJSONGet(ctx, targetURL, &resp); err != nil {
-		return wecomQRGenerateResponse{}, err
-	}
-	if resp.ErrCode != 0 {
-		return wecomQRGenerateResponse{}, fmt.Errorf(
-			"errcode=%d errmsg=%s",
-			resp.ErrCode,
-			resp.ErrMsg,
-		)
-	}
-	if resp.Data.SCode == "" || resp.Data.AuthURL == "" {
-		return wecomQRGenerateResponse{}, fmt.Errorf("response missing scode or auth_url")
-	}
-	return resp, nil
+func fetchWecomQRCode(ctx context.Context) (wecomqr.QRSession, error) {
+	return wecomqr.FetchQRCode(
+		ctx,
+		&http.Client{Timeout: wecomqr.QRHTTPTimeout},
+		wecomqr.QRGenerateEndpoint,
+		wecomqr.QRSourceID,
+		wecomqr.PlatformCode(),
+	)
 }
 
-func queryWecomQRCodeStatus(ctx context.Context, scode string) (wecomQRQueryResponse, error) {
-	targetURL, err := buildWecomQRQueryURL(wecomQRQueryEndpoint, scode)
-	if err != nil {
-		return wecomQRQueryResponse{}, err
-	}
-
-	var resp wecomQRQueryResponse
-	if err := doWecomJSONGet(ctx, targetURL, &resp); err != nil {
-		return wecomQRQueryResponse{}, err
-	}
-	if resp.ErrCode != 0 {
-		return wecomQRQueryResponse{}, fmt.Errorf(
-			"errcode=%d errmsg=%s",
-			resp.ErrCode,
-			resp.ErrMsg,
-		)
-	}
-	return resp, nil
-}
-
-func buildWecomQRGenerateURL(baseURL, sourceID string, platformCode int) (string, error) {
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		return "", fmt.Errorf("invalid WeCom QR generate URL: %w", err)
-	}
-
-	query := u.Query()
-	query.Set("source", sourceID)
-	query.Set("sourceID", sourceID)
-	query.Set("plat", strconv.Itoa(platformCode))
-	u.RawQuery = query.Encode()
-
-	return u.String(), nil
-}
-
-func buildWecomQRQueryURL(baseURL, scode string) (string, error) {
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		return "", fmt.Errorf("invalid WeCom QR query URL: %w", err)
-	}
-
-	query := u.Query()
-	query.Set("scode", scode)
-	u.RawQuery = query.Encode()
-
-	return u.String(), nil
-}
-
-func doWecomJSONGet(ctx context.Context, targetURL string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return err
-	}
-
-	client := &http.Client{Timeout: wecomQRHTTPTimeout}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
-		if readErr != nil {
-			return fmt.Errorf("unexpected status %s", resp.Status)
-		}
-		return fmt.Errorf("unexpected status %s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("decode JSON response: %w", err)
-	}
-	return nil
-}
-
-func wecomPlatformCode() int {
-	switch runtime.GOOS {
-	case "darwin":
-		return 1
-	case "windows":
-		return 2
-	case "linux":
-		return 3
-	default:
-		return 0
-	}
+func queryWecomQRCodeStatus(ctx context.Context, scode string) (wecomqr.QRQueryResponse, error) {
+	return wecomqr.QueryQRCodeStatus(
+		ctx,
+		&http.Client{Timeout: wecomqr.QRHTTPTimeout},
+		wecomqr.QRQueryEndpoint,
+		scode,
+	)
 }
 
 func newWecomFlowID() string {

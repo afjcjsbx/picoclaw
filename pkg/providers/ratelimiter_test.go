@@ -51,27 +51,6 @@ func TestRateLimiter_ContextCancellation(t *testing.T) {
 	}
 }
 
-// TestRateLimiter_TokenRefill verifies that tokens refill over time.
-func TestRateLimiter_TokenRefill(t *testing.T) {
-	rpm := 60 // 1 token per second
-	rl := newRateLimiter(rpm)
-
-	// Drain all tokens.
-	for i := 0; i < rpm; i++ {
-		rl.Wait(context.Background()) //nolint:errcheck
-	}
-
-	// Advance time via nowFunc: simulate 2 seconds passing (should give 2 tokens).
-	start := time.Now()
-	rl.nowFunc = func() time.Time { return start.Add(2 * time.Second) }
-
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	if err := rl.Wait(ctx); err != nil {
-		t.Fatalf("expected refilled token to be available: %v", err)
-	}
-}
-
 // TestRateLimiterRegistry_NoLimiter verifies that keys without a registered limiter pass freely.
 func TestRateLimiterRegistry_NoLimiter(t *testing.T) {
 	r := NewRateLimiterRegistry()

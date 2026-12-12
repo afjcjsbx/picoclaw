@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
@@ -72,7 +73,6 @@ type sessionSearchCandidate struct {
 	id      string
 	key     string
 	path    string
-	legacy  bool
 	skip    int
 	updated time.Time
 }
@@ -261,12 +261,7 @@ func (h *Handler) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 				candidate := chunk[i]
 				scanner := newSessionSearchScanner(query, maxArgs, maxSessionSearchPerSession)
 
-				var scanErr error
-				if candidate.legacy {
-					scanErr = h.scanSessionFileLegacy(ctx, candidate.path, scanner)
-				} else {
-					scanErr = h.scanSessionFileJSONL(ctx, candidate.path, candidate.skip, scanner)
-				}
+				scanErr := h.scanSessionFileJSONL(ctx, candidate.path, candidate.skip, scanner)
 				if scanErr != nil {
 					return
 				}
@@ -321,47 +316,18 @@ func (h *Handler) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) sessionSearchCandidates(dir string) []sessionSearchCandidate {
 	candidates := make([]sessionSearchCandidate, 0)
-	seen := make(map[string]struct{})
 
 	if refs, err := h.findPicoJSONLSessions(dir); err == nil {
 		for _, ref := range refs {
-			base := filepath.Join(dir, sanitizeSessionKey(ref.Key))
-			path := base + ".jsonl"
-			meta, _ := h.readSessionMeta(base+".meta.json", ref.Key)
+			path := filepath.Join(dir, memory.SessionFileBase(ref.Key)) + ".jsonl"
+			meta, _, _ := memory.ReadSessionMeta(dir, ref.Key)
 
-			updated := meta.UpdatedAt
-			if updated.IsZero() {
-				if info, statErr := os.Stat(path); statErr == nil {
-					updated = info.ModTime()
-				}
-			}
-
-			seen[ref.ID] = struct{}{}
 			candidates = append(candidates, sessionSearchCandidate{
 				id:      ref.ID,
 				key:     ref.Key,
 				path:    path,
 				skip:    meta.Skip,
-				updated: updated,
-			})
-		}
-	}
-
-	if legacyRefs, err := h.findLegacyPicoSessions(dir); err == nil {
-		for _, ref := range legacyRefs {
-			if _, exists := seen[ref.ID]; exists {
-				continue
-			}
-			updated := time.Time{}
-			if info, statErr := os.Stat(ref.Path); statErr == nil {
-				updated = info.ModTime()
-			}
-			seen[ref.ID] = struct{}{}
-			candidates = append(candidates, sessionSearchCandidate{
-				id:      ref.ID,
-				path:    ref.Path,
-				legacy:  true,
-				updated: updated,
+				updated: meta.UpdatedAt,
 			})
 		}
 	}
@@ -390,7 +356,7 @@ func (h *Handler) scanSessionFileJSONL(
 	defer file.Close()
 
 	lineScanner := bufio.NewScanner(file)
-	lineScanner.Buffer(make([]byte, 0, 64*1024), maxSessionJSONLLineSize)
+	lineScanner.Buffer(make([]byte, 0, 64*1024), memory.MaxSessionJSONLLineSize)
 
 	seen := 0
 	processed := 0
@@ -418,27 +384,6 @@ func (h *Handler) scanSessionFileJSONL(
 		}
 	}
 	return lineScanner.Err()
-}
-
-func (h *Handler) scanSessionFileLegacy(
-	ctx context.Context,
-	path string,
-	scanner *sessionSearchScanner,
-) error {
-	sess, err := h.readLegacySession(path)
-	if err != nil {
-		return err
-	}
-	for _, msg := range sess.Messages {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		scanner.feed(msg)
-		if scanner.full() {
-			return nil
-		}
-	}
-	return nil
 }
 
 // indexFold finds query inside content case-insensitively, returning the byte

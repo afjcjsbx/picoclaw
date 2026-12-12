@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,12 +14,15 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // ====================== Config & Constants ======================
 const (
-	// Default values for SubTurn configuration (used when config is not set or is zero)
-	defaultMaxSubTurnDepth = 3
+	// defaultMaxSubTurnDepth is the default nesting limit. One level allows a
+	// root turn to spawn direct children while preventing grandchildren; raise
+	// it via agents.defaults.subturn.max_depth when deeper nesting is needed.
+	defaultMaxSubTurnDepth = 1
 	// defaultMaxConcurrentSubTurns is the default number of SubTurns a single
 	// parent turn may run at once. It is intentionally small: each concurrent
 	// SubTurn runs an in-process agent loop with its own context and history, so
@@ -39,12 +43,22 @@ const (
 	// subTurnPendingResultsBuffer is the buffer size of the per-turn SubTurn
 	// result channel used to deliver async SubTurn results back to their parent.
 	subTurnPendingResultsBuffer = 16
+	// subTurnInlineResultRunes bounds one child result inline. Larger output is
+	// written to a workspace artifact and summarized, so a single subagent cannot
+	// flood the parent context.
+	subTurnInlineResultRunes = 12000
+	// subTurnArtifactMaxRunes caps the spill artifact itself; a runaway child
+	// cannot fill the workspace with an unbounded file.
+	subTurnArtifactMaxRunes = 250_000
+	// seedHistoryMaxMessages bounds the history replayed into a continuation.
+	// The ephemeral store keeps 50 messages for retention; only the recent tail
+	// is needed to resume and keeps the prompt small on low-RAM devices.
+	seedHistoryMaxMessages = 20
 )
 
 var (
-	ErrDepthLimitExceeded   = errors.New("sub-turn depth limit exceeded")
-	ErrInvalidSubTurnConfig = errors.New("invalid sub-turn config")
-	ErrConcurrencyTimeout   = errors.New("timeout waiting for concurrency slot")
+	ErrDepthLimitExceeded = errors.New("sub-turn depth limit exceeded")
+	ErrConcurrencyTimeout = errors.New("timeout waiting for concurrency slot")
 )
 
 // getSubTurnConfig returns the effective SubTurn configuration with defaults applied.
@@ -94,113 +108,10 @@ type subTurnRuntimeConfig struct {
 
 // ====================== SubTurn Config ======================
 
-// SubTurnConfig configures the execution of a child sub-turn.
-//
-// Usage Examples:
-//
-// Synchronous sub-turn (Async=false):
-//
-//	cfg := SubTurnConfig{
-//	    Model: "gpt-4o-mini",
-//	    SystemPrompt: "Analyze this code",
-//	    Async: false,  // Result returned immediately
-//	}
-//	result, err := SpawnSubTurn(ctx, cfg)
-//	// Use result directly here
-//	processResult(result)
-//
-// Asynchronous sub-turn (Async=true):
-//
-//	cfg := SubTurnConfig{
-//	    Model: "gpt-4o-mini",
-//	    SystemPrompt: "Background analysis",
-//	    Async: true,  // Result delivered to channel
-//	}
-//	result, err := SpawnSubTurn(ctx, cfg)
-//	// Result also available in parent's pendingResults channel
-//	// Parent turn will poll and process it in a later iteration
-type SubTurnConfig struct {
-	Model        string
-	Tools        []tools.Tool
-	SystemPrompt string
-	MaxTokens    int
-
-	// Async controls the result delivery mechanism:
-	//
-	// When Async = false (synchronous sub-turn):
-	//   - The caller blocks until the sub-turn completes
-	//   - The result is ONLY returned via the function return value
-	//   - The result is NOT delivered to the parent's pendingResults channel
-	//   - This prevents double delivery: caller gets result immediately, no need for channel
-	//   - Use case: When the caller needs the result immediately to continue execution
-	//   - Example: A tool that needs to process the sub-turn result before returning
-	//
-	// When Async = true (asynchronous sub-turn):
-	//   - The sub-turn runs in the background (still blocks the caller, but semantically async)
-	//   - The result is delivered to the parent's pendingResults channel
-	//   - The result is ALSO returned via the function return value (for consistency)
-	//   - The parent turn can poll pendingResults in later iterations to process results
-	//   - Use case: Fire-and-forget operations, or when results are processed in batches
-	//   - Example: Spawning multiple sub-turns in parallel and collecting results later
-	//
-	// IMPORTANT: The Async flag does NOT make the call non-blocking. It only controls
-	// whether the result is delivered via the channel. For true non-blocking execution,
-	// the caller must spawn the sub-turn in a separate goroutine.
-	Async bool
-
-	// Critical indicates this SubTurn's result is important and should continue
-	// running even after the parent turn finishes gracefully.
-	//
-	// When parent finishes gracefully (Finish(false)):
-	//   - Critical=true: SubTurn continues running, delivers result as orphan
-	//   - Critical=false: SubTurn exits gracefully without error
-	//
-	// When parent finishes with hard abort (Finish(true)):
-	//   - All SubTurns are canceled regardless of Critical flag
-	Critical bool
-
-	// Timeout is the maximum duration for this SubTurn.
-	// If the SubTurn runs longer than this, it will be canceled.
-	// Default is 5 minutes (defaultSubTurnTimeout) if not specified.
-	Timeout time.Duration
-
-	// MaxContextRunes limits the context size (in runes) passed to the SubTurn.
-	// This prevents context window overflow by truncating message history before LLM calls.
-	//
-	// Values:
-	//   0  = Auto-calculate based on model's ContextWindow * 0.75 (default, recommended)
-	//   -1 = No limit (disable soft truncation, rely only on hard context errors)
-	//   >0 = Use specified rune limit
-	//
-	// The soft limit acts as a first line of defense before hitting the provider's
-	// hard context window limit. When exceeded, older messages are intelligently
-	// truncated while preserving system messages and recent context.
-	MaxContextRunes int
-
-	// ActualSystemPrompt is injected as the true 'system' role message for the childAgent.
-	// The legacy SystemPrompt field is actually used as the first 'user' message (task description).
-	ActualSystemPrompt string
-
-	// InitialMessages preloads the ephemeral session history before the agent loop starts.
-	// Used by evaluator-optimizer patterns to pass the full worker context across multiple iterations.
-	InitialMessages []providers.Message
-
-	// InitialTokenBudget is a shared atomic counter for tracking remaining tokens.
-	// If set, the SubTurn will inherit this budget and deduct tokens after each LLM call.
-	// If nil, the SubTurn will inherit the parent's tokenBudget (if any).
-	// Used by team tool to enforce token limits across all team members.
-	InitialTokenBudget *atomic.Int64
-
-	// TargetAgentID, when set, runs the sub-turn as the specified agent.
-	// The target agent's workspace, model, tools, and system prompt are used
-	// instead of the caller's. If empty, the sub-turn runs as the parent agent.
-	TargetAgentID string
-
-	// SlotHeld means the caller already reserved a concurrency slot through
-	// WaitForSubTurnSlot. SlotRelease releases it exactly once.
-	SlotHeld    bool
-	SlotRelease func()
-}
+// SubTurnConfig is an alias for tools.SubTurnConfig.
+// Using an alias removes the field-by-field copy that was needed when both
+// packages defined the struct independently.
+type SubTurnConfig = tools.SubTurnConfig
 
 // ====================== Context Keys ======================
 type agentLoopKeyType struct{}
@@ -236,7 +147,7 @@ type AgentLoopSpawner struct {
 func (s *AgentLoopSpawner) SpawnSubTurn(
 	ctx context.Context,
 	cfg tools.SubTurnConfig,
-) (*tools.ToolResult, error) {
+) (*toolshared.ToolResult, error) {
 	parentTS := turnStateFromContext(ctx)
 	if parentTS == nil {
 		return nil, errors.New(
@@ -244,25 +155,19 @@ func (s *AgentLoopSpawner) SpawnSubTurn(
 		)
 	}
 
-	// Convert tools.SubTurnConfig to agent.SubTurnConfig
-	agentCfg := SubTurnConfig{
-		Model:              cfg.Model,
-		Tools:              cfg.Tools,
-		SystemPrompt:       cfg.SystemPrompt,
-		ActualSystemPrompt: cfg.ActualSystemPrompt,
-		InitialMessages:    cfg.InitialMessages,
-		InitialTokenBudget: cfg.InitialTokenBudget,
-		MaxTokens:          cfg.MaxTokens,
-		Async:              cfg.Async,
-		Critical:           cfg.Critical,
-		Timeout:            cfg.Timeout,
-		MaxContextRunes:    cfg.MaxContextRunes,
-		TargetAgentID:      cfg.TargetAgentID,
-		SlotHeld:           cfg.SlotHeld,
-		SlotRelease:        cfg.SlotRelease,
-	}
+	return spawnSubTurn(ctx, s.al, parentTS, cfg)
+}
 
-	return spawnSubTurn(ctx, s.al, parentTS, agentCfg)
+// NextSubTurnID implements tools.SubTurnIDAllocator. Async spawn tools call it
+// before acknowledging so the tool result can carry the child handle.
+func (s *AgentLoopSpawner) NextSubTurnID() string {
+	return s.al.generateSubTurnID()
+}
+
+// MaxSubTurnsPerCall implements tools.SubTurnConcurrencyLimiter. spawn caps a
+// batch tasks[] at the configured per-parent max_concurrent.
+func (s *AgentLoopSpawner) MaxSubTurnsPerCall() int {
+	return s.al.getSubTurnConfig().maxConcurrent
 }
 
 // WaitForSubTurnSlot implements tools.SubTurnSlotWaiter. It reserves one
@@ -309,7 +214,7 @@ func NewSubTurnSpawner(al *AgentLoop) *AgentLoopSpawner {
 
 // SpawnSubTurn is the exported entry point for tools to spawn sub-turns.
 // It retrieves AgentLoop and parent turnState from context and delegates to spawnSubTurn.
-func SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*tools.ToolResult, error) {
+func SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error) {
 	al := AgentLoopFromContext(ctx)
 	if al == nil {
 		return nil, errors.New(
@@ -332,7 +237,15 @@ func spawnSubTurn(
 	al *AgentLoop,
 	parentTS *turnState,
 	cfg SubTurnConfig,
-) (result *tools.ToolResult, err error) {
+) (result *toolshared.ToolResult, err error) {
+	start := time.Now()
+	childID := cfg.ChildID
+	var childTS *turnState
+	var finalStatus TurnEndStatus
+	defer func() {
+		finalizeSubTurnOutcome(cfg.Outcome, start, childID, err, finalStatus, childTS)
+	}()
+
 	// Get effective SubTurn configuration
 	rtCfg := al.getSubTurnConfig()
 
@@ -400,25 +313,21 @@ func spawnSubTurn(
 		return nil, ErrDepthLimitExceeded
 	}
 
-	// 2. Config validation: Model is required unless TargetAgentID is set
-	//    (the target agent provides its own model).
-	if cfg.Model == "" && cfg.TargetAgentID == "" {
-		return nil, ErrInvalidSubTurnConfig
-	}
-
-	// 3. Determine timeout for child SubTurn
+	// 2. Determine timeout for child SubTurn
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = rtCfg.defaultTimeout
 	}
 
-	// 4. Create INDEPENDENT child context (not derived from parent ctx).
+	// 3. Create INDEPENDENT child context (not derived from parent ctx).
 	// This allows the child to continue running after parent finishes gracefully.
 	// The child has its own timeout for self-protection.
 	childCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	childID := al.generateSubTurnID()
+	if childID == "" {
+		childID = al.generateSubTurnID()
+	}
 
 	// Resolve the agent instance for the child turn.
 	// When TargetAgentID is set, look up that agent from the registry so the
@@ -440,7 +349,10 @@ func spawnSubTurn(
 	if baseAgent == nil {
 		return nil, errors.New("parent turnState has no agent instance")
 	}
-	ephemeralStore := newEphemeralSession(nil)
+	ephemeralStore := cfg.Session
+	if ephemeralStore == nil {
+		ephemeralStore = newEphemeralSession()
+	}
 	agent := *baseAgent // shallow copy
 	agent.Sessions = ephemeralStore
 	// Clone the tool registry so child turn's tool registrations
@@ -454,29 +366,50 @@ func spawnSubTurn(
 		}
 	}
 
+	// A child at the depth limit is a leaf: it cannot call spawn, so the
+	// "when to delegate" prompt block would only advertise a dead tool.
+	childCanSpawn := parentTS.depth+1 < rtCfg.maxDepth && agent.Tools != nil
+	if childCanSpawn {
+		_, childCanSpawn = agent.Tools.Get("spawn")
+	}
+
 	// Create processOptions for the child turn
+	userMessage := cfg.SystemPrompt
+	if strings.TrimSpace(cfg.Goal) != "" {
+		userMessage = tools.SubagentGoalMessage(cfg.Context, cfg.Goal)
+	}
 	dispatch := DispatchRequest{
 		SessionKey:     childID,
-		UserMessage:    cfg.SystemPrompt,
+		UserMessage:    userMessage,
 		Media:          nil,
 		InboundContext: cloneInboundContext(parentTS.opts.Dispatch.InboundContext),
 	}
 	opts := processOptions{
-		Dispatch:                dispatch,
-		SenderID:                parentTS.opts.Dispatch.SenderID(),
-		SenderDisplayName:       parentTS.opts.SenderDisplayName,
-		TurnProfile:             parentTS.profile,
-		SystemPromptOverride:    cfg.ActualSystemPrompt,
-		InitialSteeringMessages: cfg.InitialMessages,
-		DefaultResponse:         "",
-		EnableSummary:           false,
-		SendResponse:            false,
-		SuppressToolFeedback:    true, // child inherits the parent's chat context; don't leak its tool calls there
-		NoHistory:               true, // SubTurns don't use session history
-		SkipInitialSteeringPoll: true,
+		Dispatch:                 dispatch,
+		SenderDisplayName:        parentTS.opts.SenderDisplayName,
+		TurnProfile:              parentTS.profile,
+		SystemPromptOverride:     cfg.ActualSystemPrompt,
+		DefaultResponse:          "",
+		EnableSummary:            false,
+		SendResponse:             false,
+		SuppressToolFeedback:     true, // child inherits the parent's chat context; don't leak its tool calls there
+		SuppressSubagentGuidance: !childCanSpawn,
+		NoHistory:                true, // SubTurns don't use session history
+		SkipInitialSteeringPoll:  true,
 	}
 	if !opts.TurnProfile.Enabled {
 		opts.TurnProfile = parentTS.opts.TurnProfile
+	}
+	if cfg.Session != nil {
+		if history, historyErr := cfg.Session.GetHistory(ctx, childID); historyErr == nil {
+			if len(history) > seedHistoryMaxMessages {
+				history = history[len(history)-seedHistoryMaxMessages:]
+			}
+			opts.SeedHistory = messageutil.FilterInvalidHistoryMessages(history)
+		} else {
+			logger.WarnCF("subturn", "Failed to load continuation history",
+				map[string]any{"child_id": childID, "error": historyErr.Error()})
+		}
 	}
 
 	// Create event scope for the child turn
@@ -487,25 +420,24 @@ func spawnSubTurn(
 	)
 
 	// Create child turnState using the new API
-	childTS := newTurnState(&agent, opts, scope)
+	childTS = newTurnState(&agent, opts, scope)
 
 	// Set SubTurn-specific fields
+	childTS.childID = childID
+	childTS.label = cfg.Label
+	childTS.goal = cfg.Goal
 	childTS.cancelFunc = cancel
 	childTS.critical = cfg.Critical
 	childTS.depth = parentTS.depth + 1
 	childTS.parentTurnID = parentTS.turnID
 	childTS.parentTurnState = parentTS
-	childTS.pendingResults = make(chan *tools.ToolResult, subTurnPendingResultsBuffer)
+	childTS.pendingResults = make(chan *toolshared.ToolResult, subTurnPendingResultsBuffer)
 	childTS.concurrencySem = make(chan struct{}, rtCfg.maxConcurrent)
 	childTS.al = al                  // back-ref for hard abort cascade
 	childTS.session = ephemeralStore // same store as agent.Sessions
 
 	// Token budget initialization/inheritance
-	// If InitialTokenBudget is explicitly provided (e.g., by team tool), use it.
-	// Otherwise, inherit from parent's tokenBudget (for nested SubTurns).
-	if cfg.InitialTokenBudget != nil {
-		childTS.tokenBudget = cfg.InitialTokenBudget
-	} else if parentTS.tokenBudget != nil {
+	if parentTS.tokenBudget != nil {
 		childTS.tokenBudget = parentTS.tokenBudget
 	} else if rtCfg.defaultTokenBudget > 0 {
 		// Apply default token budget from config if no budget is set
@@ -520,26 +452,44 @@ func spawnSubTurn(
 
 	childTS.ctx = childCtx
 
+	// Capture wall-clock deadline metadata before error finalization updates the
+	// phase or the last-activity timestamp.
+	go func() {
+		<-childCtx.Done()
+		if errors.Is(childCtx.Err(), context.DeadlineExceeded) {
+			childTS.markTimedOut("deadline_exceeded")
+		}
+	}()
+
+	if cfg.InactivityTimeout > 0 {
+		startSubTurnInactivityWatchdog(childCtx, childTS, cfg.InactivityTimeout, cancel)
+	}
+
 	// Register child turn state so GetAllActiveTurns/Subagents can find it
 	al.activeTurnStates.Store(childID, childTS)
 	defer al.activeTurnStates.Delete(childID)
 
-	// 5. Establish parent-child relationship (thread-safe)
+	// 4. Establish parent-child relationship (thread-safe)
 	parentTS.mu.Lock()
 	parentTS.childTurnIDs = append(parentTS.childTurnIDs, childID)
 	parentTS.mu.Unlock()
 
-	// 6. Emit Spawn event
+	// 5. Emit Spawn event
 	al.emitEvent(runtimeevents.KindAgentSubTurnSpawn,
 		childTS.eventMeta("spawnSubTurn", "subturn.spawn"),
 		SubTurnSpawnPayload{
 			AgentID:      childTS.agentID,
-			Label:        childID,
+			ChildID:      childID,
+			Label:        cfg.Label,
 			ParentTurnID: parentTS.turnID,
+			Goal:         previewSubTurnText(cfg.Goal, 600),
+			ContextLen:   len([]rune(cfg.Context)),
+			Model:        childTS.agent.Model,
+			Depth:        childTS.depth,
 		},
 	)
 
-	// 7. Defer cleanup: deliver result (for async), emit End event, and recover from panics
+	// 6. Defer cleanup: deliver result (for async), emit End event, and recover from panics
 	defer func() {
 		if r := recover(); r != nil {
 			logger.RecoverPanicNoExit(r)
@@ -552,27 +502,66 @@ func spawnSubTurn(
 			})
 		}
 
+		finalizeSubTurnOutcome(cfg.Outcome, start, childID, err, finalStatus, childTS)
+
+		// An explicitly stopped child must not queue a second "canceled"
+		// follow-up after the stop acknowledgement. The canceled outcome is
+		// still recorded in the recent roster.
+		if suppressSubTurnDelivery(childTS) {
+			if result == nil {
+				result = &toolshared.ToolResult{}
+			}
+			result.SuppressDelivery = true
+		}
+
 		// Result Delivery Strategy (Async vs Sync)
-		if cfg.Async {
+		if cfg.Async && !suppressSubTurnDelivery(childTS) {
 			deliverSubTurnResult(al, parentTS, childID, result)
 		}
 
-		status := "completed"
-		if err != nil {
-			status = "error"
+		status := tools.SubTurnStatusCompleted
+		reason := ""
+		resultLen := 0
+		truncated := false
+		timeoutPhase := ""
+		lastEventAgeMS := int64(0)
+		durationMS := time.Since(start).Milliseconds()
+		if cfg.Outcome != nil {
+			status = cfg.Outcome.Status
+			reason = cfg.Outcome.Reason
+			resultLen = cfg.Outcome.ResultLen
+			truncated = cfg.Outcome.Truncated
+			timeoutPhase = cfg.Outcome.TimeoutPhase
+			lastEventAgeMS = cfg.Outcome.LastEventAge.Milliseconds()
+			durationMS = cfg.Outcome.Duration.Milliseconds()
+		} else if err != nil {
+			status = tools.SubTurnStatusFailed
+			reason = err.Error()
+		}
+		if result != nil && resultLen == 0 {
+			resultLen = len(result.ForLLM)
 		}
 		al.emitEvent(runtimeevents.KindAgentSubTurnEnd,
 			childTS.eventMeta("spawnSubTurn", "subturn.end"),
 			SubTurnEndPayload{
-				AgentID: childTS.agentID,
-				Status:  status,
+				AgentID:        childTS.agentID,
+				ChildID:        childID,
+				Label:          cfg.Label,
+				Status:         status,
+				Reason:         reason,
+				DurationMS:     durationMS,
+				ResultLen:      resultLen,
+				Truncated:      truncated,
+				TimeoutPhase:   timeoutPhase,
+				LastEventAgeMS: lastEventAgeMS,
 			},
 		)
 	}()
 
-	// 8. Execute sub-turn via the real agent loop.
+	// 7. Execute sub-turn via the real agent loop.
 	pipeline := NewPipeline(al)
 	turnRes, turnErr := al.runTurn(childCtx, childTS, pipeline)
+	finalStatus = turnRes.status
 
 	// Release the concurrency semaphore immediately after runTurn completes,
 	// before the cleanup defer runs. This prevents a deadlock where:
@@ -585,20 +574,48 @@ func spawnSubTurn(
 		semAcquired = false // prevent the defer from double-releasing
 	}
 
-	// Convert turnResult to tools.ToolResult
+	if cfg.Outcome != nil {
+		// Finalize before the recent roster snapshot: a canceled or timed-out
+		// child must not be remembered as "completed" just because the cleanup
+		// defer runs after rememberRecentSubTurn.
+		finalizeSubTurnOutcome(cfg.Outcome, start, childID, turnErr, finalStatus, childTS)
+		cfg.Outcome.Outstanding = al.collectOutstandingWork(childID)
+	}
+
+	// Convert turnResult to a tool result, keeping partial output on failure so
+	// a timeout or cancel still returns the work the child completed.
 	if turnErr != nil {
 		err = turnErr
-		result = &tools.ToolResult{
-			Err:    turnErr,
-			ForLLM: fmt.Sprintf("SubTurn failed: %v", turnErr),
+		result = &toolshared.ToolResult{
+			Err:     turnErr,
+			IsError: true,
+		}
+		partial := strings.TrimSpace(turnRes.finalContent)
+		if partial != "" {
+			result.ForLLM = fmt.Sprintf("SubTurn failed: %v\n\nPartial output:\n%s", turnErr, partial)
+			result.ForUser = partial
+		} else {
+			result.ForLLM = fmt.Sprintf("SubTurn failed: %v", turnErr)
 		}
 	} else {
-		result = &tools.ToolResult{
+		result = &toolshared.ToolResult{
 			ForLLM:  turnRes.finalContent,
 			ForUser: turnRes.finalContent,
 		}
 	}
 
+	spillSubTurnResult(childTS.workspace, childID, result, cfg.Outcome)
+	if childTS.session != nil && len(turnRes.messages) > 0 {
+		if storeErr := childTS.session.SetHistory(
+			context.Background(),
+			childID,
+			nonSystemMessages(turnRes.messages),
+		); storeErr != nil {
+			logger.WarnCF("subturn", "Failed to retain continuation history",
+				map[string]any{"child_id": childID, "error": storeErr.Error()})
+		}
+	}
+	al.rememberRecentSubTurn(parentTS, childTS, cfg.Outcome, result)
 	return result, err
 }
 
@@ -621,9 +638,9 @@ func (ts *turnState) releaseSubTurnSlotOnce() func() {
 // Begin implements tools.ChildTracker. The returned func delivers the child's
 // result to this turn and releases the join, so a result is never lost between
 // "child done" and "parent finished".
-func (ts *turnState) Begin() func(*tools.ToolResult) {
+func (ts *turnState) Begin() func(*toolshared.ToolResult) {
 	ts.children.Add(1)
-	return func(result *tools.ToolResult) {
+	return func(result *toolshared.ToolResult) {
 		defer ts.children.Done()
 		deliverSubTurnResult(ts.al, ts, "", result)
 	}
@@ -641,7 +658,7 @@ func (ts *turnState) joinChildren(ctx context.Context, filter func(string) strin
 	}()
 
 	var msgs []providers.Message
-	collect := func(r *tools.ToolResult) {
+	collect := func(r *toolshared.ToolResult) {
 		if r != nil && r.ForLLM != "" {
 			msgs = append(msgs, subTurnResultPromptMessage(filter(r.ForLLM)))
 		}
@@ -687,7 +704,11 @@ func (ts *turnState) joinChildren(ctx context.Context, filter func(string) strin
 //   - agent.subturn.result_delivered: successful delivery to channel
 //   - agent.subturn.orphan: delivery failed (parent finished or delivery raced
 //     with the parent finishing)
-func deliverSubTurnResult(al *AgentLoop, parentTS *turnState, childID string, result *tools.ToolResult) {
+func deliverSubTurnResult(al *AgentLoop, parentTS *turnState, childID string, result *toolshared.ToolResult) {
+	if result != nil && result.SuppressDelivery {
+		return
+	}
+
 	// pendingResults is never closed (Finish only closes finishedChan), so
 	// send-on-closed-channel panics should not happen. The recover remains as
 	// a safety net for unexpected nil/closed channel states.
@@ -788,27 +809,8 @@ type ephemeralSessionStore struct {
 	summary string
 }
 
-func newEphemeralSession(initial []providers.Message) ephemeralSessionStoreIface {
-	s := &ephemeralSessionStore{}
-	if len(initial) > 0 {
-		s.history = append(s.history, initial...)
-	}
-	return s
-}
-
-// ephemeralSessionStoreIface is satisfied by *ephemeralSessionStore.
-// Declared so newEphemeralSession can return a typed interface.
-type ephemeralSessionStoreIface interface {
-	AddMessage(ctx context.Context, sessionKey, role, content string) error
-	AddFullMessage(ctx context.Context, sessionKey string, msg providers.Message) error
-	GetHistory(ctx context.Context, key string) ([]providers.Message, error)
-	GetSummary(ctx context.Context, key string) (string, error)
-	SetSummary(ctx context.Context, key, summary string) error
-	SetHistory(ctx context.Context, key string, history []providers.Message) error
-	TruncateHistory(ctx context.Context, key string, keepLast int) error
-	Save(ctx context.Context, key string) error
-	ListSessions() []string
-	Close() error
+func newEphemeralSession() *ephemeralSessionStore {
+	return &ephemeralSessionStore{}
 }
 
 func (e *ephemeralSessionStore) AddMessage(_ context.Context, _, role, content string) error {

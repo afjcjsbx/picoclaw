@@ -10,6 +10,7 @@ import (
 	"github.com/mymmrac/telego"
 
 	"github.com/sipeed/picoclaw/pkg/commands"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
@@ -285,7 +286,7 @@ func telegramModelMenuMarkup(models []telegramModelOption, page int) *telego.Inl
 
 	labels := make([]string, len(models))
 	for i, model := range models {
-		labels[i] = fmt.Sprintf("%d. %s", model.Index, telegramTruncateButtonText(model.Name, 40))
+		labels[i] = fmt.Sprintf("%d. %s", model.Index, textutil.TruncateRunesTotal(model.Name, 40))
 	}
 	return telegramPaginatedMenu(
 		labels,
@@ -369,17 +370,6 @@ func telegramPaginatedMenu(
 	}
 
 	return &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
-}
-
-func telegramTruncateButtonText(text string, maxRunes int) string {
-	runes := []rune(text)
-	if len(runes) <= maxRunes {
-		return text
-	}
-	if maxRunes <= 3 {
-		return string(runes[:maxRunes])
-	}
-	return string(runes[:maxRunes-3]) + "..."
 }
 
 func chunkInlineButtons(

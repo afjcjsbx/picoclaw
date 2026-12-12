@@ -291,18 +291,3 @@ func stripLeadingH1(body string) string {
 	}
 	return strings.Join(lines, "\n")
 }
-
-func errorsJoin(errs ...error) error {
-	var first error
-	for _, err := range errs {
-		if err == nil {
-			continue
-		}
-		if first == nil {
-			first = err
-			continue
-		}
-		first = fmt.Errorf("%w; %v", first, err)
-	}
-	return first
-}

@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +23,7 @@ type evolutionBridge struct {
 	registry       *AgentRegistry
 	runtime        *evolution.Runtime
 	coldPathRunner *evolution.ColdPathRunner
+	cadence        *evolutionCadence
 	runtimeSub     runtimeevents.Subscription
 	bgCtx          context.Context
 	cancel         context.CancelFunc
@@ -44,6 +48,7 @@ func newEvolutionBridge(
 	}
 
 	modelID := resolvedEvolutionModelID(cfg, provider)
+	provider = evolution.NewBoundedProvider(provider, cfg.Evolution)
 	runtime, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: cfg.Evolution,
 		PatternClusterer: evolution.NewLLMPatternClusterer(
@@ -62,6 +67,7 @@ func newEvolutionBridge(
 		ApplierFactory: func(workspace string) *evolution.Applier {
 			return evolution.NewApplier(evolution.NewPaths(workspace, cfg.Evolution.StateDir), nil)
 		},
+		MaxLLMCallsPerRun: cfg.Evolution.EffectiveMaxCallsPerRun(),
 	})
 	if err != nil {
 		return nil, err
@@ -82,6 +88,11 @@ func newEvolutionBridge(
 			})
 		})
 	}
+	if bridge.coldPathRunner != nil && cfg.Evolution.RunsColdPathAfterTurn() {
+		bridge.cadence = newEvolutionCadence(cfg.Evolution, func(workspace string) {
+			bridge.coldPathRunner.Trigger(workspace)
+		}, nil)
+	}
 	if cfg.Evolution.RunsColdPathScheduled() {
 		bridge.startScheduledColdPath(cfg.Agents.Defaults.Workspace, cfg.Evolution.EffectiveColdPathTimes())
 		bridge.rememberScheduledColdPathWorkspaces(registryWorkspaces(registry))
@@ -92,6 +103,9 @@ func newEvolutionBridge(
 
 func resolvedEvolutionModelID(cfg *config.Config, provider providers.LLMProvider) string {
 	if cfg != nil {
+		if modelID := strings.TrimSpace(cfg.Evolution.Model); modelID != "" {
+			return modelID
+		}
 		if modelID := cfg.Agents.Defaults.GetModelName(); modelID != "" {
 			return modelID
 		}
@@ -127,29 +141,12 @@ func (b *evolutionBridge) Close() error {
 		b.cancel()
 	}
 	var closeErr error
+	b.cadence.Close()
 	if b.coldPathRunner != nil {
 		closeErr = b.coldPathRunner.Close()
 	}
 	b.wg.Wait()
 	return closeErr
-}
-
-func (b *evolutionBridge) OnEvent(_ context.Context, evt Event) error {
-	if b == nil || !b.cfg.Enabled || b.runtime == nil {
-		return nil
-	}
-
-	switch evt.Kind {
-	case EventKindTurnEnd:
-		payload, ok := evt.Payload.(TurnEndPayload)
-		if !ok {
-			return nil
-		}
-		b.handleTurnEndAsync(evt.Meta, payload)
-		return nil
-	}
-
-	return nil
 }
 
 func (b *evolutionBridge) OnRuntimeEvent(_ context.Context, evt runtimeevents.Event) error {
@@ -181,7 +178,7 @@ func (b *evolutionBridge) handleRuntimeTurnEnd(evt runtimeevents.Event) bool {
 	return b.handleTurnEndAsync(hookMetaFromRuntimeEvent(evt), payload)
 }
 
-func (b *evolutionBridge) handleTurnEndAsync(meta EventMeta, payload TurnEndPayload) bool {
+func (b *evolutionBridge) handleTurnEndAsync(meta HookMeta, payload TurnEndPayload) bool {
 	if b == nil || b.runtime == nil {
 		return false
 	}
@@ -224,10 +221,59 @@ func (b *evolutionBridge) handleTurnEndAsync(meta EventMeta, payload TurnEndPayl
 			return
 		}
 		if b.coldPathRunner != nil && b.cfg.RunsColdPathAfterTurn() {
-			b.coldPathRunner.Trigger(input.Workspace)
+			if b.cadence != nil {
+				b.cadence.RecordTurn(input.Workspace, len(input.ToolExecutions))
+			} else {
+				b.coldPathRunner.Trigger(input.Workspace)
+			}
 		}
 	}()
 	return true
+}
+
+// TriggerLearn starts an explicit evolution review for one workspace. It is
+// user-initiated, so it bypasses the after-turn cadence and runs immediately;
+// it still respects evolution.enabled and the configured mode.
+func (b *evolutionBridge) TriggerLearn(workspace, focus string) error {
+	if b == nil || b.runtime == nil {
+		return fmt.Errorf("evolution is not initialized")
+	}
+	if !b.cfg.Enabled {
+		return fmt.Errorf("evolution is disabled")
+	}
+	mode := b.cfg.EffectiveMode()
+	if mode != "draft" && mode != "apply" {
+		return fmt.Errorf("evolution is in %s mode; set evolution.mode to draft or apply", mode)
+	}
+	workspace = strings.TrimSpace(workspace)
+	if workspace == "" {
+		return fmt.Errorf("workspace is required")
+	}
+	focus = strings.TrimSpace(focus)
+	if runes := []rune(focus); len(runes) > 2000 {
+		focus = string(runes[:2000])
+	}
+
+	b.closeMu.Lock()
+	if b.closed {
+		b.closeMu.Unlock()
+		return fmt.Errorf("evolution bridge is closed")
+	}
+	b.wg.Add(1)
+	b.closeMu.Unlock()
+
+	go func() {
+		defer b.wg.Done()
+		runCtx, cancel := context.WithTimeout(b.bgCtx, 3*time.Minute)
+		defer cancel()
+		if err := b.runtime.RunColdPathOnceWithFocus(runCtx, workspace, focus); err != nil {
+			logger.WarnCF("agent", "Evolution learn run failed", map[string]any{
+				"error":     err.Error(),
+				"workspace": workspace,
+			})
+		}
+	}()
+	return nil
 }
 
 func isEvolutionHeartbeatInput(input evolution.TurnCaseInput) bool {
@@ -332,12 +378,7 @@ func (b *evolutionBridge) scheduledColdPathWorkspaces() []string {
 	}
 	b.scheduledMu.Lock()
 	defer b.scheduledMu.Unlock()
-	out := make([]string, 0, len(b.scheduledWorkspaces))
-	for workspace := range b.scheduledWorkspaces {
-		out = append(out, workspace)
-	}
-	sort.Strings(out)
-	return out
+	return slices.Sorted(maps.Keys(b.scheduledWorkspaces))
 }
 
 func registryWorkspaces(registry *AgentRegistry) []string {

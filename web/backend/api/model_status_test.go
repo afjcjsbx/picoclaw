@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -294,7 +292,7 @@ func TestModelProbeCacheKey_IgnoresDisplayAndConnectionFields(t *testing.T) {
 	}
 }
 
-func TestProbeLocalModelAvailability_SuccessBackoff(t *testing.T) {
+func TestProbeLocalModelAvailability_CachesTTL(t *testing.T) {
 	resetModelProbeHooks(t)
 
 	now := time.Unix(1700000000, 0)
@@ -312,6 +310,7 @@ func TestProbeLocalModelAvailability_SuccessBackoff(t *testing.T) {
 		APIBase:   "http://127.0.0.1:8000/v1",
 	}
 
+	// First call fires the probe.
 	if !probeLocalModelAvailability(model) {
 		t.Fatal("first probe result = false, want true")
 	}
@@ -319,39 +318,34 @@ func TestProbeLocalModelAvailability_SuccessBackoff(t *testing.T) {
 		t.Fatalf("probe calls after first probe = %d, want 1", calls)
 	}
 
+	// Immediate re-check uses cache.
 	if !probeLocalModelAvailability(model) {
 		t.Fatal("cached probe result = false, want true")
 	}
 	if calls != 1 {
-		t.Fatalf("probe calls after immediate re-check = %d, want 1", calls)
+		t.Fatalf("probe calls after immediate re-check = %d, want 1 (should be cached)", calls)
 	}
 
-	now = now.Add(modelProbeSuccessBaseInterval)
+	// Just before TTL expiry still cached.
+	now = now.Add(modelProbeCacheTTL - time.Millisecond)
 	if !probeLocalModelAvailability(model) {
-		t.Fatal("second probe result = false, want true")
+		t.Fatal("probe result just before TTL = false, want true")
+	}
+	if calls != 1 {
+		t.Fatalf("probe calls before TTL expiry = %d, want 1", calls)
+	}
+
+	// At or after TTL expiry, probe fires again.
+	now = now.Add(time.Millisecond)
+	if !probeLocalModelAvailability(model) {
+		t.Fatal("probe result after TTL expiry = false, want true")
 	}
 	if calls != 2 {
-		t.Fatalf("probe calls after success backoff window = %d, want 2", calls)
-	}
-
-	now = now.Add(modelProbeSuccessBaseInterval)
-	if !probeLocalModelAvailability(model) {
-		t.Fatal("cached result after doubled backoff = false, want true")
-	}
-	if calls != 2 {
-		t.Fatalf("probe calls before doubled backoff expires = %d, want 2", calls)
-	}
-
-	now = now.Add(modelProbeSuccessBaseInterval)
-	if !probeLocalModelAvailability(model) {
-		t.Fatal("third probe result = false, want true")
-	}
-	if calls != 3 {
-		t.Fatalf("probe calls after doubled backoff expires = %d, want 3", calls)
+		t.Fatalf("probe calls after TTL expiry = %d, want 2", calls)
 	}
 }
 
-func TestProbeLocalModelAvailability_FailureBackoff(t *testing.T) {
+func TestProbeLocalModelAvailability_CachesFailure(t *testing.T) {
 	resetModelProbeHooks(t)
 
 	now := time.Unix(1700000100, 0)
@@ -376,144 +370,21 @@ func TestProbeLocalModelAvailability_FailureBackoff(t *testing.T) {
 		t.Fatalf("probe calls after first failure = %d, want 1", calls)
 	}
 
+	// Immediate re-check uses cache.
 	if probeLocalModelAvailability(model) {
 		t.Fatal("cached failed probe result = true, want false")
 	}
 	if calls != 1 {
-		t.Fatalf("probe calls after immediate failed re-check = %d, want 1", calls)
+		t.Fatalf("probe calls after immediate re-check = %d, want 1 (should be cached)", calls)
 	}
 
-	now = now.Add(modelProbeFailureBaseInterval)
+	// After TTL, failure re-probes.
+	now = now.Add(modelProbeCacheTTL)
 	if probeLocalModelAvailability(model) {
-		t.Fatal("second failed probe result = true, want false")
+		t.Fatal("re-probe after TTL = true, want false")
 	}
 	if calls != 2 {
-		t.Fatalf("probe calls after failure backoff window = %d, want 2", calls)
-	}
-
-	now = now.Add(modelProbeFailureBaseInterval)
-	if probeLocalModelAvailability(model) {
-		t.Fatal("cached failure after doubled backoff = true, want false")
-	}
-	if calls != 2 {
-		t.Fatalf("probe calls before doubled failure backoff expires = %d, want 2", calls)
-	}
-
-	now = now.Add(modelProbeFailureBaseInterval)
-	if probeLocalModelAvailability(model) {
-		t.Fatal("third failed probe result = true, want false")
-	}
-	if calls != 3 {
-		t.Fatalf("probe calls after doubled failure backoff expires = %d, want 3", calls)
-	}
-}
-
-func TestProbeLocalModelAvailability_ResultFlipResetsBackoff(t *testing.T) {
-	resetModelProbeHooks(t)
-
-	now := time.Unix(1700000200, 0)
-	modelProbeNowFunc = func() time.Time { return now }
-
-	results := []bool{true, false, false}
-	index := 0
-	probeOpenAICompatibleModelFunc = func(apiBase, modelID, apiKey string) bool {
-		if index >= len(results) {
-			return false
-		}
-		result := results[index]
-		index++
-		return result
-	}
-
-	model := &config.ModelConfig{
-		ModelName: "local-vllm",
-		Model:     "vllm/custom-model",
-		APIBase:   "http://127.0.0.1:8000/v1",
-	}
-
-	if !probeLocalModelAvailability(model) {
-		t.Fatal("first probe result = false, want true")
-	}
-
-	now = now.Add(modelProbeSuccessBaseInterval)
-	if probeLocalModelAvailability(model) {
-		t.Fatal("second probe result = true, want false")
-	}
-
-	now = now.Add(modelProbeFailureBaseInterval)
-	if probeLocalModelAvailability(model) {
-		t.Fatal("third probe result = true, want false")
-	}
-
-	if index != 3 {
-		t.Fatalf("probe invocations = %d, want 3", index)
-	}
-}
-
-func TestProbeLocalModelAvailability_DeduplicatesInflightProbe(t *testing.T) {
-	resetModelProbeHooks(t)
-
-	now := time.Unix(1700000300, 0)
-	modelProbeNowFunc = func() time.Time { return now }
-
-	var calls int32
-	probeStarted := make(chan struct{})
-	releaseProbe := make(chan struct{})
-
-	probeOpenAICompatibleModelFunc = func(apiBase, modelID, apiKey string) bool {
-		if atomic.AddInt32(&calls, 1) == 1 {
-			close(probeStarted)
-		}
-		<-releaseProbe
-		return true
-	}
-
-	model := &config.ModelConfig{
-		ModelName: "local-vllm",
-		Model:     "vllm/custom-model",
-		APIBase:   "http://127.0.0.1:8000/v1",
-	}
-
-	const workers = 8
-	var wg sync.WaitGroup
-	results := make(chan bool, workers)
-	workerStarted := make(chan struct{}, workers)
-
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			workerStarted <- struct{}{}
-			results <- probeLocalModelAvailability(model)
-		}()
-	}
-
-	for range workers {
-		<-workerStarted
-	}
-
-	select {
-	case <-probeStarted:
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("probe did not start in time")
-	}
-
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("concurrent probe calls = %d, want 1", got)
-	}
-
-	close(releaseProbe)
-	wg.Wait()
-	close(results)
-
-	for result := range results {
-		if !result {
-			t.Fatal("deduplicated probe result = false, want true")
-		}
-	}
-
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("final probe calls = %d, want 1", got)
+		t.Fatalf("probe calls after TTL expiry = %d, want 2", calls)
 	}
 }
 

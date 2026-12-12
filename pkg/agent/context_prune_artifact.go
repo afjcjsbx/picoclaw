@@ -29,21 +29,25 @@ func archiveToolResult(workspace, toolName, toolArgs, content string) (string, s
 	if workspace == "" {
 		return prunedToolResult, ""
 	}
-	path, err := toolshared.PersistTextArtifact(
-		filepath.Join(workspace, ".artifacts", "evicted"), "tool_result_*.txt", content)
+	dir := filepath.Join(workspace, ".artifacts", "evicted")
+	const pattern = "tool_result_*.txt"
+	// Artifact names are content-addressed, so the stub is sized with the path
+	// before anything is written. Writing first and deleting a stub that does
+	// not pay off could remove a file an earlier identical result already points
+	// at, leaving that stub dangling.
+	predicted, digest := toolshared.ArtifactPathFor(dir, pattern, content)
+	if len(archivedToolResultStub(predicted, toolName, toolArgs, content)) >= len(content) {
+		return prunedToolResult, ""
+	}
+	path, err := toolshared.PersistTextArtifactDigest(dir, pattern, digest, content)
 	if err != nil {
 		return prunedToolResult, ""
 	}
-	stub := archivedToolResultStub(path, toolName, toolArgs, content)
-	if len(stub) >= len(content) {
-		_ = os.Remove(path)
-		return prunedToolResult, ""
-	}
-	return stub, path
+	return archivedToolResultStub(path, toolName, toolArgs, content), path
 }
 
-// artifactNoteMarker starts the note ToolResult.ContentForLLM appends to a
-// result with spilled artifacts.
+// artifactNoteMarker starts the note toolshared.ToolResult.ContentForLLM
+// appends to a result with spilled artifacts.
 const artifactNoteMarker = "Local artifact paths: "
 
 // existingArtifactPath returns a readable file the tool already spilled. The

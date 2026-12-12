@@ -7,7 +7,7 @@ description: "Let other agents discover and call PicoClaw over the A2A protocol 
 [A2A](https://a2a-protocol.org/latest/specification/) lets agents discover each other and exchange tasks. PicoClaw speaks **A2A 1.0, JSON-RPC binding**, in both directions:
 
 - **Inbound** — the `a2a` channel serves an Agent Card and accepts tasks from other agents.
-- **Outbound** — eight tools (`a2a_discover`, `a2a_call`, `a2a_poll`, `a2a_stream`, `a2a_cancel`, `a2a_list`, `a2a_history`, `a2a_orchestrate`) call agents you list in `a2a_agents`.
+- **Outbound** — four tools (`a2a_discover`, `a2a_call`, `a2a_poll`, `a2a_cancel`) call agents you list in `a2a_agents`.
 
 > Only the **1.0.0** wire format is supported (PascalCase methods such as `SendMessage`, parts without `kind`, `TASK_STATE_*` states). Slash-style method names such as `message/send` get error `-32009`, and so does an `A2A-Version` header other than `1.0` (or `1.0.x`).
 
@@ -131,11 +131,7 @@ The tools appear only when `a2a_agents` has at least one valid entry.
 | `a2a_discover` | Fetch the Agent Card (skills, modes) of one or all agents |
 | `a2a_call` | Send a task and wait; pass `context_id` to continue a conversation. With `async: true` it returns a `task_id` at once and the answer arrives later as a new message |
 | `a2a_poll` | One `GetTask` on a `task_id`: current state and answer so far, no waiting |
-| `a2a_stream` | `SendStreamingMessage` (`message`) or `SubscribeToTask` (`task_id`) over SSE: waits without polling and reports the remote's progress notes. Needs a peer with `streaming=true` |
 | `a2a_cancel` | `CancelTask` on a `task_id` |
-| `a2a_list` | Configured agents and the last 32 conversations (no network) |
-| `a2a_history` | Remote message history of a `task_id` |
-| `a2a_orchestrate` | Up to 8 independent tasks, 4 in flight at a time |
 
 ### a2a_call
 
@@ -151,7 +147,7 @@ The tools appear only when `a2a_agents` has at least one valid entry.
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
 | `agent` | string | yes | Name of a configured remote agent |
-| `task_id` | string | yes | Task id from `a2a_call`, `a2a_stream`, or `a2a_list` |
+| `task_id` | string | yes | Task id from `a2a_call` |
 
 Returns the task's current state and the answer accumulated so far, then returns immediately without waiting for completion. If the task is still running, the response includes `(still running)`.
 
@@ -163,35 +159,6 @@ Returns the task's current state and the answer accumulated so far, then returns
 | `task_id` | string | yes | Task id to cancel |
 
 Sends `CancelTask` to the remote agent. Fails if the task has already finished.
-
-### a2a_stream
-
-| Argument | Type | Required | Description |
-|----------|------|----------|-------------|
-| `agent` | string | yes | Name of a configured remote agent |
-| `message` | string | one of `message` / `task_id` | Start a new streaming task with this text |
-| `context_id` | string | no | Continue an earlier conversation (only valid with `message`) |
-| `task_id` | string | one of `message` / `task_id` | Attach to an already-running task and wait for it to finish |
-
-Exactly one of `message` (start a task) or `task_id` (attach to a task) must be provided. When used with `message`, `context_id` resumes the conversation identified by that id. Needs a peer that advertises `streaming=true` in `a2a_discover`; if the stream drops, the tool retries with `GetTask` polling and completes the wait without returning an error.
-
-### a2a_history
-
-| Argument | Type | Required | Description |
-|----------|------|----------|-------------|
-| `agent` | string | yes | Name of a configured remote agent |
-| `task_id` | string | yes | Task id to fetch history for |
-| `limit` | integer | no | Most recent messages to return (default `10`, max `50`) |
-
-### a2a_orchestrate
-
-| Argument | Type | Required | Description |
-|----------|------|----------|-------------|
-| `tasks` | array | yes | List of independent tasks to run in parallel, up to 8 items |
-| `tasks[].agent` | string | yes | Name of a configured remote agent for this task |
-| `tasks[].message` | string | yes | The task or question to send to that agent |
-
-Runs up to 8 independent tasks on separate remote agents (or the same agent) in parallel, with at most 4 in flight at a time. Each task starts a fresh conversation (no `context_id`). All answers are collected and returned together. If every task fails the tool call itself is an error; partial failures are reported inline per task.
 
 **Async tasks.** `a2a_call async=true` submits with `returnImmediately` and starts one watcher per pending task (max 8): it subscribes with `SubscribeToTask` (the socket is idle until the remote has news) and falls back to `GetTask` polling (1 s → 5 s) for peers that cannot stream. When the task settles, the result is delivered to the conversation that started it, like a finished `spawn`. If the peer deadline (`timeout`, default 120 s) passes first the watcher reports that the task may still be running and does **not** cancel it: use `a2a_poll` / `a2a_cancel`. Blocking `a2a_call` benefits too: when a peer answers `SendMessage` before the task is done, it now waits over SSE and fetches the result once, instead of running a poll loop.
 

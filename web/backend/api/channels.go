@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
-	"slices"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 )
@@ -93,27 +92,6 @@ func findChannelCatalogItem(name string) (channelCatalogItem, bool) {
 	return channelCatalogItem{}, false
 }
 
-var channelSecretFieldMap = map[string][]string{
-	"weixin":          {"token"},
-	"telegram":        {"token"},
-	"discord":         {"token"},
-	"slack":           {"bot_token", "app_token"},
-	"feishu":          {"app_secret", "encrypt_key", "verification_token"},
-	"dingtalk":        {"client_secret"},
-	"line":            {"channel_secret", "channel_access_token"},
-	"qq":              {"app_secret"},
-	"onebot":          {"access_token"},
-	"wecom":           {"secret"},
-	"pico":            {"token"},
-	"matrix":          {"access_token"},
-	"irc":             {"password", "nickserv_password", "sasl_password"},
-	"whatsapp":        {},
-	"whatsapp_native": {},
-	"maixcam":         {},
-	"mqtt":            {"username", "password"},
-	"a2a":             {"tokens"},
-}
-
 func buildChannelConfigResponse(cfg *config.Config, item channelCatalogItem) channelConfigResponse {
 	resp := channelConfigResponse{
 		ConfiguredSecrets: []string{},
@@ -130,8 +108,10 @@ func buildChannelConfigResponse(cfg *config.Config, item channelCatalogItem) cha
 		}
 	}
 
-	// Detect configured secrets by checking the raw Settings JSON
-	secrets := detectConfiguredSecrets(bc.Settings, item.Name)
+	// Detect configured secrets from the typed settings, so the field list
+	// follows the SecureString/SecureStrings declarations instead of a
+	// channel-by-channel map that can drift.
+	secrets := detectConfiguredSecrets(bc.Settings, bc.SecureFieldNames())
 	resp.ConfiguredSecrets = secrets
 
 	// Parse settings into a generic map for JSON response
@@ -198,6 +178,9 @@ func addChannelCommonConfig(settings map[string]any, bc *config.Channel) {
 	if bc.Placeholder.Enabled || len(bc.Placeholder.Text) > 0 {
 		settings["placeholder"] = bc.Placeholder
 	}
+	if !bc.InboundRateLimit.IsZero() {
+		settings["inbound_rate_limit"] = bc.InboundRateLimit
+	}
 	if _, exists := settings["streaming"]; !exists {
 		if streaming, ok := channelStreamingConfig(bc); ok {
 			if !streaming.IsZero() {
@@ -236,50 +219,38 @@ func channelStreamingConfig(bc *config.Channel) (config.StreamingConfig, bool) {
 	return streaming, ok
 }
 
-func detectConfiguredSecrets(settings config.RawNode, channelName string) []string {
+func detectConfiguredSecrets(settings config.RawNode, fields []string) []string {
+	found := []string{}
+	if len(settings) == 0 || len(fields) == 0 {
+		return found
+	}
+
 	var m map[string]any
 	if err := json.Unmarshal(settings, &m); err != nil {
-		return nil
+		return found
 	}
 
-	fields, ok := channelSecretFieldMap[channelName]
-	if !ok {
-		return nil
-	}
-
-	var found []string
 	for _, key := range fields {
-		if val, exists := m[key]; exists {
-			switch v := val.(type) {
-			case string:
-				if v != "" {
-					found = append(found, key)
-				}
-			case map[string]any:
-				if s, ok := v["s"].(string); ok && s != "" {
-					found = append(found, key)
-				}
-			case []any:
-				for _, item := range v {
-					switch secret := item.(type) {
-					case string:
-						if secret != "" {
-							found = append(found, key)
-						}
-					case map[string]any:
-						if s, ok := secret["s"].(string); ok && s != "" {
-							found = append(found, key)
-						}
-					}
-					if slices.Contains(found, key) {
-						break
-					}
-				}
+		if secretValuePresent(m[key]) {
+			found = append(found, key)
+		}
+	}
+	return found
+}
+
+func secretValuePresent(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return v != ""
+	case map[string]any:
+		s, ok := v["s"].(string)
+		return ok && s != ""
+	case []any:
+		for _, item := range v {
+			if secretValuePresent(item) {
+				return true
 			}
 		}
 	}
-	if found == nil {
-		return []string{}
-	}
-	return found
+	return false
 }

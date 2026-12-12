@@ -35,6 +35,12 @@ type ContextProtection struct {
 	ProtectLastN        int
 	MinTailUserMessages int
 	TailTokenBudget     int
+	// SummarizeThreshold is the prompt size at which the model this policy was
+	// resolved for starts summarizing. Only a per-request override carries it:
+	// summarizing the active turn's middle is gated on a share of it, so a
+	// smaller serving model than the agent's primary does not wait for a middle
+	// the primary's threshold would call big enough. Zero means the agent's own.
+	SummarizeThreshold int
 }
 
 // historyProtection describes where the protected head and tail start in a
@@ -116,6 +122,17 @@ func computeHistoryProtection(
 	compactableEnd int,
 	agent *AgentInstance,
 ) historyProtection {
+	return computeHistoryProtectionWith(history, compactableEnd, agent, nil)
+}
+
+// computeHistoryProtectionWith applies an optional active-model protection
+// override. A nil override keeps the agent's resolved primary-model policy.
+func computeHistoryProtectionWith(
+	history []providers.Message,
+	compactableEnd int,
+	agent *AgentInstance,
+	override *ContextProtection,
+) historyProtection {
 	if compactableEnd < 0 {
 		compactableEnd = 0
 	}
@@ -123,6 +140,9 @@ func computeHistoryProtection(
 		compactableEnd = len(history)
 	}
 	cfg := agent.Protection
+	if override != nil {
+		cfg = *override
+	}
 	headEnd := alignHeadEnd(history, min(cfg.ProtectFirstN, compactableEnd), compactableEnd)
 
 	// Resolve the tail against the full history. The active turn

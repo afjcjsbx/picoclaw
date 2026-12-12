@@ -1131,16 +1131,6 @@ func TestDeltaChatViewtype(t *testing.T) {
 	}
 }
 
-// TestVoiceCapabilities checks that Delta Chat advertises ASR and TTS so the
-// gateway's startup capability log is accurate.
-func TestVoiceCapabilities(t *testing.T) {
-	ch := newTestChannel(t)
-	caps := ch.VoiceCapabilities()
-	if !caps.ASR || !caps.TTS {
-		t.Errorf("VoiceCapabilities() = %+v, want both ASR and TTS true", caps)
-	}
-}
-
 func rpcMethods(requests []rpcRequest) []string {
 	methods := make([]string, len(requests))
 	for i, req := range requests {

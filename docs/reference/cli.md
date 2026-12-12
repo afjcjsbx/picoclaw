@@ -17,6 +17,7 @@ Every command accepts the global `--no-color` flag, which disables ANSI colors i
 | [`config reset`](#config-reset) | Reset configuration to factory defaults |
 | [`status`](#status--version--update) / [`version`](#status--version--update) / [`update`](#status--version--update) | Inspect and update the installation |
 | [`usage`](#usage) | Show token usage and cost per session |
+| [`backup`](#backup) / [`restore`](#restore) | Create and restore portable snapshots |
 | [`agent`](#agent) | Interact with the agent directly |
 | [`acp`](#acp) | Run PicoClaw as an Agent Client Protocol stdio agent |
 | [`gateway`](#gateway) | Start the Gateway service |
@@ -26,7 +27,8 @@ Every command accepts the global `--no-color` flag, which disables ANSI colors i
 | [`cron`](#cron) | Manage scheduled tasks |
 | [`plugin`](#plugin) | Manage agent plugins |
 | [`mcp`](#mcp) | Manage MCP servers |
-| [`migrate`](#migrate) | Migrate from OpenClaw |
+
+PicoClaw does not include a configuration migration command. Moving from OpenClaw, Hermes, or another agent is a guided process run by a coding agent with access to both repositories; see [Migrating from OpenClaw, Hermes, or another agent](../migration/from-other-agents.md).
 
 ## Onboard
 
@@ -233,8 +235,6 @@ Manages installed skills, builtin skills, and registry installs. See the [Skills
 | `skills show <name>` | Show skill details |
 | `skills search [query]` | Search available skills |
 | `skills install <owner>/<repo>/<path>` | Install a skill from GitHub, or `--registry <name> <slug>` from a configured registry |
-| `skills install-builtin` | Install all builtin skills to the workspace |
-| `skills list-builtin` | List available builtin skills |
 | `skills remove <name>` | Remove an installed skill (aliases: `rm`, `uninstall`) |
 
 ```bash
@@ -261,12 +261,14 @@ Manages scheduled tasks that deliver agent-generated messages to a channel. Alia
 | `-n, --name` | Job name |
 | `-m, --message` | Message for the agent |
 | `-c, --cron` | Cron expression (e.g. `'0 9 * * *'`) |
+| `--tz` | IANA time zone for `--cron` (e.g. `Europe/Rome`); defaults to the process time zone |
 | `-e, --every` | Run every N seconds |
 | `--channel` | Channel for delivery |
 | `--to` | Recipient for delivery |
 
 ```bash
 picoclaw cron add --name "Morning brief" --message "Summarize my calendar" --cron "0 9 * * *" --channel telegram --to 123456789
+picoclaw cron add --name "NY open" --message "Market opens" --cron "0 9 * * *" --tz America/New_York
 picoclaw cron list
 picoclaw cron disable 1
 ```
@@ -309,21 +311,52 @@ picoclaw mcp add remote https://example.com/mcp --transport http
 picoclaw mcp list --status
 ```
 
-## Migrate
+## Backup
 
-Migrates configuration and workspace files from OpenClaw into PicoClaw.
+Creates a portable snapshot of the migratable PicoClaw state: home, workspace, sessions, memory, skills, cron jobs, auth files, config/`.security.yml` outside the home, and the credential SSH key. Caches, logs, temporary files, and sandbox runtime directories are skipped. A `MANIFEST.json` with per-file SHA-256 hashes and the config schema version is stored inside the archive. Scan and write progress is printed to stderr; the final summary goes to stdout. See [Backup and restore](../operations/backup-restore.md).
 
 | Flag | Description |
 | --- | --- |
-| `--from` | Source to migrate from (default `openclaw`) |
-| `--source-home` | Override source home directory (default: `~/.openclaw`) |
-| `--target-home` | Override target home directory (default: `~/.picoclaw`) |
-| `--dry-run` | Show what would be migrated without making changes |
-| `--config-only` / `--workspace-only` | Migrate only config or only workspace files |
-| `--refresh` | Re-sync workspace files from OpenClaw (repeatable) |
-| `--force` | Skip confirmation prompts |
+| `-o, --output` | Output archive (default: `picoclaw-backup-<timestamp>.tar.gz` in the current directory) |
+| `--home` | PicoClaw home to archive (default: `PICOCLAW_HOME` or `~/.picoclaw`) |
+| `--config` | Config file path (default: `<home>/config.json` or `PICOCLAW_CONFIG`) |
+| `--ssh-key` | Credential SSH key path (default: `PICOCLAW_SSH_KEY_PATH` or `~/.ssh/picoclaw_ed25519.key`) |
+| `--encrypt` | Encrypt with a passphrase (AES-256-GCM + scrypt) |
+| `--passphrase-file` | Read the passphrase from a file instead of the terminal |
+| `--allow-running` | Best-effort backup while the gateway runs (not recommended) |
+| `-f, --force` | Overwrite an existing output archive |
+| `--dry-run` | Show what would be archived without writing |
+
+The passphrase can also come from `PICOCLAW_BACKUP_PASSPHRASE`. It is never accepted as a command-line flag and never stored in the archive.
 
 ```bash
-picoclaw migrate --dry-run
-picoclaw migrate --from openclaw
+picoclaw backup
+picoclaw backup --encrypt -o /media/usb/picoclaw.tar.gz
+PICOCLAW_BACKUP_PASSPHRASE='a-long-enough-passphrase' picoclaw backup --encrypt
+picoclaw backup --dry-run
 ```
+
+## Restore
+
+Restores a snapshot created by `picoclaw backup`. The archive is verified against its manifest before anything is written to the target.
+
+| Flag | Description |
+| --- | --- |
+| `--home` | Target PicoClaw home (default: `PICOCLAW_HOME` or `~/.picoclaw`) |
+| `--config` | Target config file path |
+| `--ssh-key` | Target credential SSH key path |
+| `--passphrase-file` | Read the archive passphrase from a file |
+| `-f, --force` | Restore over an existing installation; creates a pre-restore safety archive |
+| `--allow-running` | Best-effort restore while the gateway runs (not recommended) |
+| `--no-ssh-key` | Keep the target SSH key instead of restoring the archived one |
+| `--no-safety-backup` | Do not create the automatic pre-restore archive |
+| `--dry-run` | Read the manifest and check the target without writing |
+
+```bash
+picoclaw restore picoclaw-backup.tar.gz
+picoclaw restore backup.tar.gz.enc
+picoclaw restore backup.tar.gz --force
+picoclaw restore backup.tar.gz --dry-run
+```
+
+A newer config schema is refused unless `--force` is given. An older schema is restored and migrated on the next start. Absolute JSON config paths under the source home are rewritten to the target home. Files already present in the target are preserved unless the archive contains the same path.

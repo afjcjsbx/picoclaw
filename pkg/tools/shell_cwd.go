@@ -8,6 +8,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
 )
 
@@ -19,7 +20,7 @@ func (t *ExecTool) admitRun(
 	req runRequest,
 	plan runPlan,
 	analysis shellguard.Analysis,
-) (string, *ToolResult) {
+) (string, *toolshared.ToolResult) {
 	cwd, remembered := t.initialCwd(ctx, req.cwd)
 
 	if req.cwd != "" && t.restrictToWorkspace && t.workingDir != "" {

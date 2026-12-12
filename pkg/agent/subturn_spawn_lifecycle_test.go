@@ -34,7 +34,9 @@ func (m *spawnOverflowProvider) Chat(
 		joined.WriteString(msg.Content)
 		joined.WriteString("\n")
 	}
-	if strings.Contains(joined.String(), "You are a spawned subagent") {
+	if strings.Contains(joined.String(), "Goal:\ntask-") &&
+		!strings.Contains(joined.String(), "[Subagent result]") &&
+		!strings.Contains(joined.String(), "Result:") {
 		m.childCalls.Add(1)
 		select {
 		case <-time.After(m.childDelay):

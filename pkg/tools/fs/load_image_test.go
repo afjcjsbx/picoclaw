@@ -1,9 +1,13 @@
 package fstools
 
 import (
+	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -161,5 +165,115 @@ func TestLoadImage_Directory(t *testing.T) {
 	result := tool.Execute(ctx, map[string]any{"path": dir})
 	if !result.IsError || !strings.Contains(result.ForLLM, "path is a directory, expected an image file") {
 		t.Fatalf("expected directory error, got: %s", result.ForLLM)
+	}
+}
+
+// urlTestTool returns a tool with the SSRF guard off (httptest binds to
+// loopback) and a private TMPDIR so media leftovers can be inspected.
+func urlTestTool(t *testing.T, maxSize int) (*LoadImageTool, *media.FileMediaStore, string) {
+	t.Helper()
+	tmp := t.TempDir()
+	for _, k := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(k, tmp)
+	}
+	store := media.NewFileMediaStore()
+	tool := NewLoadImageTool(t.TempDir(), false, maxSize, store)
+	tool.allowPrivateHosts = func() bool { return true }
+	return tool, store, tmp
+}
+
+func TestLoadImage_URL_Success(t *testing.T) {
+	png := append([]byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, make([]byte, 64)...)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain") // header must be ignored; bytes are sniffed
+		w.Write(png)
+	}))
+	defer srv.Close()
+
+	tool, store, tmp := urlTestTool(t, 0)
+	result := tool.Execute(WithToolContext(context.Background(), "test", "chat1"), map[string]any{"path": srv.URL})
+	if result.IsError || len(result.Media) != 1 {
+		t.Fatalf("expected 1 media ref, got err=%v: %s", result.IsError, result.ForLLM)
+	}
+	path, meta, err := store.ResolveWithMeta(result.Media[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, png) {
+		t.Fatal("stored bytes differ from served bytes")
+	}
+	if meta.ContentType != "image/png" || filepath.Ext(path) != ".png" {
+		t.Errorf("unexpected type/ext: %q %q", meta.ContentType, path)
+	}
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("expected mode 0600, got %v", info.Mode().Perm())
+	}
+	if left, _ := filepath.Glob(filepath.Join(tmp, "picoclaw-img-*")); len(left) != 0 {
+		t.Errorf("unexpected staging file: %v", left)
+	}
+	// Store-owned file: released with its scope.
+	if err := store.ReleaseAll("tool:load_image:test:chat1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Error("expected media file removed on release")
+	}
+}
+
+func TestLoadImage_URL_Rejected(t *testing.T) {
+	png := append([]byte{0x89, 0x50, 0x4E, 0x47}, make([]byte, 600)...)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/loop":
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		case "/missing":
+			http.NotFound(w, r)
+		case "/text":
+			w.Write([]byte("<html>not an image</html>"))
+		case "/chunked": // no Content-Length: exercises the streaming cap + partial-file removal
+			w.(http.Flusher).Flush()
+			w.Write(png)
+		default:
+			w.Write(png) // Content-Length known: rejected before touching disk
+		}
+	}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		name, url string
+		guardOn   bool
+	}{
+		{"too large (content-length)", srv.URL + "/big", false},
+		{"too large (chunked)", srv.URL + "/chunked", false},
+		{"not an image", srv.URL + "/text", false},
+		{"http error", srv.URL + "/missing", false},
+		{"redirect loop", srv.URL + "/loop", false},
+		{"loopback blocked", srv.URL, true},
+		{"cloud metadata blocked", "http://169.254.169.254/latest/meta-data", true},
+		{"localhost blocked", "http://localhost/x.png", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tool, _, tmp := urlTestTool(t, 512)
+			if tc.guardOn {
+				tool.allowPrivateHosts = nil
+			}
+			result := tool.Execute(
+				WithToolContext(context.Background(), "test", "chat1"), map[string]any{"path": tc.url},
+			)
+			if !result.IsError {
+				t.Fatalf("expected error, got: %s", result.ForLLM)
+			}
+			t.Log(result.ForLLM)
+			var left []string
+			filepath.WalkDir(tmp, func(p string, d os.DirEntry, _ error) error {
+				if d != nil && !d.IsDir() {
+					left = append(left, p)
+				}
+				return nil
+			})
+			if len(left) != 0 {
+				t.Errorf("files left behind: %v", left)
+			}
+		})
 	}
 }

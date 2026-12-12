@@ -124,19 +124,6 @@ func openLauncherListeners(hostInput string, public bool, port string) (netbind.
 	return netbind.OpenPlan(plan, port)
 }
 
-func appendUniqueHost(hosts []string, seen map[string]struct{}, host string) []string {
-	host = strings.TrimSpace(host)
-	if host == "" {
-		return hosts
-	}
-	key := strings.ToLower(host)
-	if _, ok := seen[key]; ok {
-		return hosts
-	}
-	seen[key] = struct{}{}
-	return append(hosts, host)
-}
-
 func hasWildcardBindHosts(bindHosts []string) bool {
 	for _, bindHost := range bindHosts {
 		if netbind.IsUnspecifiedHost(bindHost) {
@@ -193,140 +180,6 @@ func wildcardAdvertiseIP(bindHosts []string, ipv4, ipv6 string) string {
 
 func advertiseIPForWildcardBindHosts(bindHosts []string) string {
 	return wildcardAdvertiseIP(bindHosts, utils.GetLocalIPv4(), utils.GetLocalIPv6())
-}
-
-func appendLauncherConsoleHostList(hosts []string, seen map[string]struct{}, values []string) []string {
-	for _, value := range values {
-		hosts = appendUniqueHost(hosts, seen, value)
-	}
-	return hosts
-}
-
-func shouldShowLocalhostConsoleEntry(hostInput string) bool {
-	normalizedHostInput := strings.TrimSpace(hostInput)
-	if normalizedHostInput == "" {
-		return true
-	}
-
-	for token := range strings.SplitSeq(normalizedHostInput, ",") {
-		token = strings.TrimSpace(token)
-		if token == "" {
-			continue
-		}
-		if token == "*" || strings.EqualFold(token, "localhost") {
-			return true
-		}
-
-		ip := net.ParseIP(strings.Trim(token, "[]"))
-		if ip == nil {
-			continue
-		}
-		if ip4 := ip.To4(); ip4 != nil {
-			if ip4.String() == "127.0.0.1" || ip4.String() == "0.0.0.0" {
-				return true
-			}
-			continue
-		}
-		if ip.String() == "::1" || ip.String() == "::" {
-			return true
-		}
-	}
-
-	return false
-}
-
-func isConsoleDisplayGlobalIPv6(ip net.IP) bool {
-	if ip == nil || ip.IsLoopback() || ip.To4() != nil {
-		return false
-	}
-	ip = ip.To16()
-	if ip == nil {
-		return false
-	}
-	return ip[0]&0xe0 == 0x20
-}
-
-func launcherConsoleHostsWithLocalAddrs(
-	hostInput string,
-	public bool,
-	ipv4s []string,
-	globalIPv6s []string,
-) []string {
-	hosts := make([]string, 0, 8)
-	seen := make(map[string]struct{}, 8)
-
-	if shouldShowLocalhostConsoleEntry(hostInput) {
-		hosts = appendUniqueHost(hosts, seen, "localhost")
-	}
-
-	normalizedHostInput := strings.TrimSpace(hostInput)
-	if normalizedHostInput == "" {
-		if public {
-			hosts = appendLauncherConsoleHostList(hosts, seen, globalIPv6s)
-			hosts = appendLauncherConsoleHostList(hosts, seen, ipv4s)
-		}
-		return hosts
-	}
-
-	hasStar := false
-	hasIPv4Any := false
-	hasIPv6Any := false
-	for _, token := range strings.Split(normalizedHostInput, ",") {
-		switch strings.TrimSpace(token) {
-		case "*":
-			hasStar = true
-		case "0.0.0.0":
-			hasIPv4Any = true
-		case "::":
-			hasIPv6Any = true
-		}
-	}
-
-	if hasStar {
-		hosts = appendLauncherConsoleHostList(hosts, seen, globalIPv6s)
-		hosts = appendLauncherConsoleHostList(hosts, seen, ipv4s)
-		return hosts
-	}
-
-	for _, token := range strings.Split(normalizedHostInput, ",") {
-		token = strings.TrimSpace(token)
-		if token == "" || strings.EqualFold(token, "localhost") || netbind.IsLoopbackHost(token) {
-			continue
-		}
-
-		ip := net.ParseIP(strings.Trim(token, "[]"))
-		switch {
-		case token == "::":
-			hosts = appendLauncherConsoleHostList(hosts, seen, globalIPv6s)
-		case token == "0.0.0.0":
-			hosts = appendLauncherConsoleHostList(hosts, seen, ipv4s)
-		case ip != nil && ip.To4() != nil:
-			if hasIPv4Any {
-				continue
-			}
-			hosts = appendUniqueHost(hosts, seen, ip.String())
-		case ip != nil:
-			if hasIPv6Any {
-				continue
-			}
-			if isConsoleDisplayGlobalIPv6(ip) {
-				hosts = appendUniqueHost(hosts, seen, ip.String())
-			}
-		default:
-			hosts = appendUniqueHost(hosts, seen, token)
-		}
-	}
-
-	return hosts
-}
-
-func launcherConsoleHosts(hostInput string, public bool) []string {
-	return launcherConsoleHostsWithLocalAddrs(
-		hostInput,
-		public,
-		utils.GetLocalIPv4s(),
-		utils.GetGlobalIPv6s(),
-	)
 }
 
 func firstNonEmpty(values ...string) string {
@@ -697,8 +550,6 @@ func main() {
 
 	// Print startup banner (console mode only).
 	if enableConsole || debug {
-		consoleHosts := launcherConsoleHosts(hostInput, effectivePublic)
-
 		fmt.Print(utils.Banner)
 		fmt.Println()
 		if needsInitialSetup {
@@ -711,7 +562,16 @@ func main() {
 		}
 		fmt.Println("  Dashboard address:")
 		fmt.Println()
-		for _, host := range consoleHosts {
+		if hasWildcardBindHosts(openResult.BindHosts) {
+			fmt.Printf("    >> http://%s <<\n", net.JoinHostPort("localhost", effectivePort))
+			if ip := utils.GetLocalIPv4(); ip != "" {
+				fmt.Printf("    >> http://%s <<\n", net.JoinHostPort(ip, effectivePort))
+			}
+		} else {
+			host := openResult.ProbeHost
+			if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil && ip.IsLoopback() {
+				host = "localhost"
+			}
 			fmt.Printf("    >> http://%s <<\n", net.JoinHostPort(host, effectivePort))
 		}
 		fmt.Println()

@@ -143,3 +143,7 @@ picoclaw gateway
 ```
 
 `pico_client` reconnects automatically when the connection is lost.
+
+Thought, tool-call, tool-result and tool-feedback cards are UI activity of the
+remote agent, not messages from the remote user, so they are not relayed into
+the local agent loop.

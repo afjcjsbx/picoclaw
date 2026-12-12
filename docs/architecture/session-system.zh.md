@@ -47,11 +47,12 @@ Session 系统承担四件事：
 | `Dimensions` | 当前启用的隔离维度顺序，例如 `chat` 或 `sender`。 |
 | `Values` | 每个维度对应的具体归一化值。 |
 
-Allocator 当前只识别四个维度：
+Allocator 当前识别五个维度：
 
 - `space`
 - `chat`
 - `topic`
+- `conversation`
 - `sender`
 
 默认配置是：
@@ -133,6 +134,7 @@ InboundMessage
 - `space` 变成 `<space_type>:<space_id>`
 - `chat` 变成 `<chat_type>:<chat_id>`
 - `topic` 变成 `topic:<topic_id>`
+- `conversation` 保存 channel 特定的会话根节点，例如 Discord reply chain 的根消息 ID
 - `sender` 会先经过 `session.identity_links` 归一化再写入
 
 其中有两个需要单独记住的特殊规则。

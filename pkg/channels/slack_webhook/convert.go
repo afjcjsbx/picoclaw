@@ -1,29 +1,24 @@
 package slackwebhook
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/channels/tablemd"
 )
 
 const maxTableRowWidth = 60
 
 var (
-	boldRe          = regexp.MustCompile(`\*\*([^*]+)\*\*`)
-	strikeRe        = regexp.MustCompile(`~~([^~]+)~~`)
-	linkRe          = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
-	headerRe        = regexp.MustCompile(`(?m)^#{1,6}\s+(.+)$`)
-	bulletRe        = regexp.MustCompile(`(?m)^- (.+)$`)
-	markdownTableRe = regexp.MustCompile(`(?m)^(\|[^\n]+\|)\n(\|[-:\|\s]+\|)\n((?:\|[^\n]+\|\n?)+)`)
-	codeBlockRe     = regexp.MustCompile("(?s)```.*?```")
-	inlineCodeRe    = regexp.MustCompile("`[^`]+`")
-	italicRe        = regexp.MustCompile(`(?:^|[^*])\*([^*]+)\*(?:[^*]|$)`)
+	boldRe       = regexp.MustCompile(`\*\*([^*]+)\*\*`)
+	strikeRe     = regexp.MustCompile(`~~([^~]+)~~`)
+	linkRe       = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
+	headerRe     = regexp.MustCompile(`(?m)^#{1,6}\s+(.+)$`)
+	bulletRe     = regexp.MustCompile(`(?m)^- (.+)$`)
+	codeBlockRe  = regexp.MustCompile("(?s)```.*?```")
+	inlineCodeRe = regexp.MustCompile("`[^`]+`")
+	italicRe     = regexp.MustCompile(`(?:^|[^*])\*([^*]+)\*(?:[^*]|$)`)
 )
-
-type contentSegment struct {
-	content string
-	isTable bool
-}
 
 func convertMarkdownToMrkdwn(text string) string {
 	// Protect code blocks from conversion
@@ -84,59 +79,6 @@ func convertMarkdownToMrkdwn(text string) string {
 	return text
 }
 
-func splitContentWithTables(content string) []contentSegment {
-	var segments []contentSegment
-
-	// Protect code blocks from table detection using unique placeholders
-	var codeBlocks []string
-	blockIdx := 0
-	protected := codeBlockRe.ReplaceAllStringFunc(content, func(match string) string {
-		codeBlocks = append(codeBlocks, match)
-		placeholder := fmt.Sprintf("\x00CODEBLOCK_%d\x00", blockIdx)
-		blockIdx++
-		return placeholder
-	})
-
-	matches := markdownTableRe.FindAllStringSubmatchIndex(protected, -1)
-	if len(matches) == 0 {
-		return []contentSegment{{content: content, isTable: false}}
-	}
-
-	// Restore code blocks using indexed placeholders
-	restoreCodeBlocks := func(s string) string {
-		result := s
-		for i, block := range codeBlocks {
-			placeholder := fmt.Sprintf("\x00CODEBLOCK_%d\x00", i)
-			result = strings.Replace(result, placeholder, block, 1)
-		}
-		return result
-	}
-
-	lastEnd := 0
-	for _, match := range matches {
-		if match[0] > lastEnd {
-			segments = append(segments, contentSegment{
-				content: restoreCodeBlocks(protected[lastEnd:match[0]]),
-				isTable: false,
-			})
-		}
-		segments = append(segments, contentSegment{
-			content: restoreCodeBlocks(protected[match[0]:match[1]]),
-			isTable: true,
-		})
-		lastEnd = match[1]
-	}
-
-	if lastEnd < len(protected) {
-		segments = append(segments, contentSegment{
-			content: restoreCodeBlocks(protected[lastEnd:]),
-			isTable: false,
-		})
-	}
-
-	return segments
-}
-
 func renderTable(tableStr string) string {
 	lines := strings.Split(strings.TrimSpace(tableStr), "\n")
 	if len(lines) < 2 {
@@ -147,10 +89,10 @@ func renderTable(tableStr string) string {
 	var allRows [][]string
 	maxCols := 0
 	for i, line := range lines {
-		if i == 1 && isSeparatorRow(line) {
+		if i == 1 && tablemd.IsSeparatorRow(line) {
 			continue
 		}
-		cells := parseTableRow(line)
+		cells := tablemd.ParseTableRow(line)
 		if len(cells) > 0 {
 			allRows = append(allRows, cells)
 			if len(cells) > maxCols {
@@ -237,27 +179,4 @@ func padRight(s string, width int) string {
 		return s
 	}
 	return s + strings.Repeat(" ", width-runeLen)
-}
-
-func isSeparatorRow(line string) bool {
-	cleaned := strings.ReplaceAll(line, "|", "")
-	cleaned = strings.ReplaceAll(cleaned, " ", "")
-	cleaned = strings.ReplaceAll(cleaned, "-", "")
-	cleaned = strings.ReplaceAll(cleaned, ":", "")
-	return cleaned == ""
-}
-
-func parseTableRow(line string) []string {
-	line = strings.TrimSpace(line)
-	line = strings.TrimPrefix(line, "|")
-	line = strings.TrimSuffix(line, "|")
-	if line == "" {
-		return nil
-	}
-	parts := strings.Split(line, "|")
-	var cells []string
-	for _, p := range parts {
-		cells = append(cells, strings.TrimSpace(p))
-	}
-	return cells
 }

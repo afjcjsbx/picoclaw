@@ -29,6 +29,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/health"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/sipeed/picoclaw/pkg/redact"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -110,12 +111,12 @@ type Manager struct {
 	httpServer                *http.Server
 	httpListeners             []net.Listener
 	mu                        sync.RWMutex
-	placeholders              sync.Map          // "channel:chatID" → placeholderID (string)
-	typingStops               sync.Map          // "channel:chatID" → func()
-	reactionUndos             sync.Map          // "channel:chatID" → reactionEntry
-	streamActive              sync.Map          // streamSuppressionKey → true (set when streamer.Finalize sent the message)
-	streamAuxiliaryTombstones sync.Map          // streamSuppressionKey → time.Time (drops late auxiliary messages after stream final)
-	channelHashes             map[string]string // channel name → config hash
+	placeholders              sync.Map              // "channel:chatID" → placeholderID (string)
+	typingStops               sync.Map              // "channel:chatID" → func()
+	reactionUndos             sync.Map              // "channel:chatID" → reactionEntry
+	streamActive              sync.Map              // streamSuppressionKey → true (set when streamer.Finalize sent the message)
+	streamAuxiliaryTombstones sync.Map              // streamSuppressionKey → time.Time (drops late auxiliary messages after stream final)
+	channelConfigs            config.ChannelsConfig // channel name → last-seen config
 }
 
 type mediaStoreSetter interface {
@@ -148,6 +149,14 @@ type ChannelOutboundPayload struct {
 	Retries          int      `json:"retries,omitempty"`
 }
 
+// ChannelInboundRateLimitPayload describes a message dropped by the per-sender
+// inbound rate limiter.
+type ChannelInboundRateLimitPayload struct {
+	SenderID          string `json:"sender_id,omitempty"`
+	MessagesPerMinute int    `json:"messages_per_minute,omitempty"`
+	Burst             int    `json:"burst,omitempty"`
+}
+
 type toolFeedbackMessageTracker interface {
 	RecordToolFeedbackMessage(chatID, messageID, content string)
 	ClearToolFeedbackMessage(chatID string)
@@ -175,13 +184,6 @@ func outboundMessageChannel(msg bus.OutboundMessage) string {
 
 func outboundMessageChatID(msg bus.OutboundMessage) string {
 	return msg.ChatID
-}
-
-func outboundMessageIsToolFeedback(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_feedback")
 }
 
 // ToolFeedbackTerminalKey marks a tool-feedback message as a one-shot notice
@@ -423,11 +425,27 @@ func (m *Manager) preSend(ctx context.Context, name string, msg bus.OutboundMess
 	key := name + ":" + chatID
 	streamKey := streamSuppressionKey(name, chatID, msg.SessionKey)
 
-	isToolFeedback := outboundMessageIsToolFeedback(msg)
+	isToolFeedback := bus.OutboundMessageIsToolFeedback(msg)
 	isToolCalls := outboundMessageIsToolCalls(msg)
 	isAuxiliaryMessage := outboundMessageHasAuxiliaryKind(msg)
 	isFinalMessage := outboundMessageIsFinal(msg)
 	separateToolFeedbackMessages := m.toolFeedbackSeparateMessagesEnabled()
+
+	// 0. Refresh the typing indicator's TTL on any non-final activity. The
+	// janitor evicts typing stops after typingStopTTL to avoid leaking an
+	// indicator when a turn dies without delivering a final response, but a
+	// turn that keeps producing output (thoughts, tool calls, progress) is
+	// still alive and must keep showing "Working for…". Without this, a turn
+	// longer than typingStopTTL is force-stopped mid-turn and the Web UI flips
+	// to "Worked" while tools are still running.
+	if !isFinalMessage {
+		if v, loaded := m.typingStops.Load(key); loaded {
+			if entry, ok := v.(typingEntry); ok {
+				entry.createdAt = time.Now()
+				m.typingStops.Store(key, entry)
+			}
+		}
+	}
 
 	// 1. Stop typing only when the final response is delivered. Auxiliary
 	// messages (thoughts, tool calls, progress) keep the indicator alive for
@@ -621,11 +639,11 @@ func NewManager(
 	opts ...ManagerOption,
 ) (*Manager, error) {
 	m := &Manager{
-		channels:      make(map[string]Channel),
-		workers:       make(map[string]*channelWorker),
-		bus:           messageBus,
-		mediaStore:    store,
-		channelHashes: make(map[string]string),
+		channels:       make(map[string]Channel),
+		workers:        make(map[string]*channelWorker),
+		bus:            messageBus,
+		mediaStore:     store,
+		channelConfigs: make(config.ChannelsConfig),
 	}
 	m.config.Store(cfg)
 	for _, opt := range opts {
@@ -641,8 +659,8 @@ func NewManager(
 		return nil, err
 	}
 
-	// Store initial config hashes for all channels
-	m.channelHashes = toChannelHashes(cfg)
+	// Snapshot initial channel configs for change detection on Reload.
+	m.channelConfigs = cfg.Channels
 
 	return m, nil
 }
@@ -797,7 +815,7 @@ type splitMarkerStreamer struct {
 func (s *splitMarkerStreamer) Update(ctx context.Context, content string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.updateLocked(ctx, content)
+	return s.updateLocked(ctx, redact.Content(content))
 }
 
 func (s *splitMarkerStreamer) Finalize(ctx context.Context, content string) error {
@@ -807,6 +825,7 @@ func (s *splitMarkerStreamer) Finalize(ctx context.Context, content string) erro
 func (s *splitMarkerStreamer) FinalizeWithContext(ctx context.Context, content string, usage *bus.ContextUsage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	content = redact.Content(content)
 	if err := s.finalizeLocked(ctx, content, usage); err != nil {
 		return err
 	}
@@ -821,7 +840,7 @@ func (s *splitMarkerStreamer) UpdateReasoning(ctx context.Context, content strin
 		return nil
 	}
 	setStreamerModelName(s.reasoning, s.modelName)
-	return s.reasoning.UpdateReasoning(ctx, content)
+	return s.reasoning.UpdateReasoning(ctx, redact.Content(content))
 }
 
 func (s *splitMarkerStreamer) FinalizeReasoning(ctx context.Context, content string) error {
@@ -831,7 +850,7 @@ func (s *splitMarkerStreamer) FinalizeReasoning(ctx context.Context, content str
 		return nil
 	}
 	setStreamerModelName(s.reasoning, s.modelName)
-	return s.reasoning.FinalizeReasoning(ctx, content)
+	return s.reasoning.FinalizeReasoning(ctx, redact.Content(content))
 }
 
 func (s *splitMarkerStreamer) SetModelName(modelName string) {
@@ -979,7 +998,12 @@ type finalizeHookStreamer struct {
 	clearMarker func()
 }
 
+func (s *finalizeHookStreamer) Update(ctx context.Context, content string) error {
+	return s.Streamer.Update(ctx, redact.Content(content))
+}
+
 func (s *finalizeHookStreamer) Finalize(ctx context.Context, content string) error {
+	content = redact.Content(content)
 	if err := s.Streamer.Finalize(ctx, content); err != nil {
 		return err
 	}
@@ -988,6 +1012,7 @@ func (s *finalizeHookStreamer) Finalize(ctx context.Context, content string) err
 }
 
 func (s *finalizeHookStreamer) FinalizeWithContext(ctx context.Context, content string, usage *bus.ContextUsage) error {
+	content = redact.Content(content)
 	if streamer, ok := s.Streamer.(bus.ContextUsageStreamer); ok {
 		if err := streamer.FinalizeWithContext(ctx, content, usage); err != nil {
 			return err
@@ -1001,14 +1026,14 @@ func (s *finalizeHookStreamer) FinalizeWithContext(ctx context.Context, content 
 
 func (s *finalizeHookStreamer) UpdateReasoning(ctx context.Context, content string) error {
 	if streamer, ok := s.Streamer.(bus.ReasoningStreamer); ok {
-		return streamer.UpdateReasoning(ctx, content)
+		return streamer.UpdateReasoning(ctx, redact.Content(content))
 	}
 	return nil
 }
 
 func (s *finalizeHookStreamer) FinalizeReasoning(ctx context.Context, content string) error {
 	if streamer, ok := s.Streamer.(bus.ReasoningStreamer); ok {
-		return streamer.FinalizeReasoning(ctx, content)
+		return streamer.FinalizeReasoning(ctx, redact.Content(content))
 	}
 	return nil
 }
@@ -1070,6 +1095,37 @@ func (m *Manager) initChannel(typeName, channelName string) {
 		// Inject owner reference so BaseChannel.HandleMessage can auto-trigger typing/reaction
 		if setter, ok := ch.(interface{ SetOwner(ch Channel) }); ok {
 			setter.SetOwner(ch)
+		}
+		// Inject config-key name so runtime Name() matches the config entry.
+		if setter, ok := ch.(interface{ SetName(name string) }); ok {
+			setter.SetName(channelName)
+		}
+		if cfg := m.config.Load(); cfg != nil {
+			if bc := cfg.Channels[channelName]; bc != nil && bc.InboundRateLimit.Enabled {
+				if setter, ok := ch.(interface {
+					SetInboundRateLimit(cfg config.InboundRateLimitConfig)
+				}); ok {
+					setter.SetInboundRateLimit(bc.InboundRateLimit)
+				}
+				if setter, ok := ch.(interface {
+					SetInboundRateLimitObserver(observer InboundRateLimitObserver)
+				}); ok {
+					perMinute, burst := bc.InboundRateLimit.Effective()
+					setter.SetInboundRateLimitObserver(func(senderID string) {
+						m.publishChannelEvent(
+							runtimeevents.KindChannelInboundRateLimited,
+							channelName,
+							runtimeevents.Scope{Channel: channelName, SenderID: senderID},
+							runtimeevents.SeverityWarn,
+							ChannelInboundRateLimitPayload{
+								SenderID:          senderID,
+								MessagesPerMinute: perMinute,
+								Burst:             burst,
+							},
+						)
+					})
+				}
+			}
 		}
 		m.channels[channelName] = ch
 		m.publishChannelEvent(
@@ -1189,13 +1245,6 @@ func (m *Manager) initChannels(channels *config.ChannelsConfig) error {
 	return nil
 }
 
-// SetupHTTPServer creates a shared HTTP server with the given listen address.
-// It registers health endpoints from the health server and discovers channels
-// that implement WebhookHandler and/or HealthChecker to register their handlers.
-func (m *Manager) SetupHTTPServer(addr string, healthServer *health.Server) {
-	m.SetupHTTPServerListeners(nil, addr, healthServer)
-}
-
 // SetupHTTPServerListeners creates a shared HTTP server on pre-opened listeners.
 // When listeners is empty it falls back to Addr-based ListenAndServe behavior.
 func (m *Manager) SetupHTTPServerListeners(listeners []net.Listener, addr string, healthServer *health.Server) {
@@ -1244,13 +1293,6 @@ func (m *Manager) registerChannelHTTPHandler(name string, ch Channel) {
 			"path":    wh.WebhookPath(),
 		})
 	}
-	if hc, ok := ch.(HealthChecker); ok {
-		m.mux.HandleFunc(hc.HealthPath(), hc.HealthHandler)
-		logger.InfoCF("channels", "Health endpoint registered", map[string]any{
-			"channel": name,
-			"path":    hc.HealthPath(),
-		})
-	}
 }
 
 // unregisterChannelHTTPHandler removes the webhook/health handlers for a
@@ -1268,13 +1310,6 @@ func (m *Manager) unregisterChannelHTTPHandler(name string, ch Channel) {
 		logger.InfoCF("channels", "Webhook handler unregistered", map[string]any{
 			"channel": name,
 			"path":    wh.WebhookPath(),
-		})
-	}
-	if hc, ok := ch.(HealthChecker); ok {
-		m.mux.Unhandle(hc.HealthPath())
-		logger.InfoCF("channels", "Health endpoint unregistered", map[string]any{
-			"channel": name,
-			"path":    hc.HealthPath(),
 		})
 	}
 }
@@ -1543,7 +1578,7 @@ func (m *Manager) runWorker(ctx context.Context, name string, w *channelWorker) 
 			// consume the whole final message before any marker chunk leaks.
 			if m.finalizedStreamActiveForMessage(name, msg) {
 				chunks = []string{msg.Content}
-			} else if currentCfg := m.config.Load(); currentCfg != nil && currentCfg.Agents.Defaults.SplitOnMarker && !outboundMessageIsToolFeedback(msg) {
+			} else if currentCfg := m.config.Load(); currentCfg != nil && currentCfg.Agents.Defaults.SplitOnMarker && !bus.OutboundMessageIsToolFeedback(msg) {
 				if markerChunks := SplitByMarker(msg.Content); len(markerChunks) > 1 {
 					for _, chunk := range markerChunks {
 						chunkMsg := msg
@@ -1567,7 +1602,7 @@ func (m *Manager) runWorker(ctx context.Context, name string, w *channelWorker) 
 				}
 				chunkMsg := msg
 				chunkMsg.Content = chunk
-				m.sendWithRetry(ctx, name, w, chunkMsg)
+				_, _ = m.sendWithRetry(ctx, name, w, chunkMsg)
 			}
 		case <-w.stop:
 			if len(w.queue) == 0 {
@@ -1595,7 +1630,7 @@ func (m *Manager) finalizedStreamActiveForMessage(channelName string, msg bus.Ou
 // keeps tool feedback in a single message by truncating the explanation body.
 func splitOutboundMessageContent(msg bus.OutboundMessage, maxLen int) []string {
 	if maxLen > 0 {
-		if outboundMessageIsToolFeedback(msg) {
+		if bus.OutboundMessageIsToolFeedback(msg) {
 			animationSafeLen := maxLen - MaxToolFeedbackAnimationFrameLength()
 			if animationSafeLen <= 0 {
 				animationSafeLen = maxLen
@@ -1644,7 +1679,7 @@ func (m *Manager) sendWithRetry(
 	name string,
 	w *channelWorker,
 	msg bus.OutboundMessage,
-) ([]string, bool) {
+) ([]string, error) {
 	// Rate limit: wait for token
 	if err := w.limiter.Wait(ctx); err != nil {
 		// ctx canceled, shutting down
@@ -1659,13 +1694,13 @@ func (m *Manager) sendWithRetry(
 				Error:            err.Error(),
 			},
 		)
-		return nil, false
+		return nil, err
 	}
 
 	// Pre-send: stop typing and try to edit placeholder
 	if msgIDs, handled := m.preSend(ctx, name, msg, w.ch); handled {
 		m.publishOutboundSent(name, msg, msgIDs)
-		return msgIDs, true
+		return msgIDs, nil
 	}
 
 	var lastErr error
@@ -1674,7 +1709,7 @@ func (m *Manager) sendWithRetry(
 		msgIDs, lastErr = w.ch.Send(ctx, msg)
 		if lastErr == nil {
 			m.publishOutboundSent(name, msg, msgIDs)
-			return msgIDs, true
+			return msgIDs, nil
 		}
 
 		// Permanent failures — don't retry
@@ -1693,7 +1728,7 @@ func (m *Manager) sendWithRetry(
 			case <-time.After(rateLimitBackoff(lastErr)):
 				continue
 			case <-ctx.Done():
-				return nil, false
+				return nil, ctx.Err()
 			}
 		}
 
@@ -1702,7 +1737,7 @@ func (m *Manager) sendWithRetry(
 		select {
 		case <-time.After(backoff):
 		case <-ctx.Done():
-			return nil, false
+			return nil, ctx.Err()
 		}
 	}
 
@@ -1715,7 +1750,7 @@ func (m *Manager) sendWithRetry(
 	})
 	m.publishOutboundFailed(name, msg, lastErr, false)
 
-	return nil, false
+	return nil, lastErr
 }
 
 func dispatchLoop[M any](
@@ -1978,20 +2013,6 @@ func (m *Manager) GetChannel(name string) (Channel, bool) {
 	return channel, ok
 }
 
-func (m *Manager) GetStatus() map[string]any {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	status := make(map[string]any)
-	for name, channel := range m.channels {
-		status[name] = map[string]any{
-			"enabled": true,
-			"running": channel.IsRunning(),
-		}
-	}
-	return status
-}
-
 func (m *Manager) GetEnabledChannels() []string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -2015,8 +2036,7 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 	// Update config early: initChannel uses m.config via factory(m.config, m.bus).
 	m.config.Store(cfg)
 
-	list := toChannelHashes(cfg)
-	added, removed := compareChannels(m.channelHashes, list)
+	added, removed := compareChannelConfigs(m.channelConfigs, cfg.Channels)
 
 	// Build the config for the added channels before stopping anything: a
 	// failure here must leave the running channels untouched, because the
@@ -2126,8 +2146,8 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 		})
 	}
 
-	// Commit hashes only on full success.
-	m.channelHashes = list
+	// Commit config snapshot only on full success.
+	m.channelConfigs = cfg.Channels
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -2152,21 +2172,6 @@ func (m *Manager) RegisterChannel(name string, channel Channel) {
 	if m.mux != nil {
 		m.registerChannelHTTPHandler(name, channel)
 	}
-}
-
-func (m *Manager) UnregisterChannel(name string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if ch, ok := m.channels[name]; ok && m.mux != nil {
-		m.unregisterChannelHTTPHandler(name, ch)
-	}
-	if w, ok := m.workers[name]; ok && w != nil {
-		w.shutdown()
-		<-w.done
-		<-w.mediaDone
-	}
-	delete(m.workers, name)
-	delete(m.channels, name)
 }
 
 // retireChannelInstance releases the resources of a channel instance that was
@@ -2223,20 +2228,26 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 	if mlp, ok := w.ch.(MessageLengthProvider); ok {
 		maxLen = mlp.MaxMessageLength()
 	}
-	if chunks := splitOutboundMessageContent(msg, maxLen); len(chunks) > 1 {
+	chunks := splitOutboundMessageContent(msg, maxLen)
+	if len(chunks) > 1 {
 		for i, chunk := range chunks {
 			if i > 0 && !waitChunkSpacing(ctx) {
 				return ctx.Err()
 			}
 			chunkMsg := msg
 			chunkMsg.Content = chunk
-			m.sendWithRetry(ctx, channelName, w, chunkMsg)
+			if _, err := m.sendWithRetry(ctx, channelName, w, chunkMsg); err != nil {
+				return fmt.Errorf("send chunk %d/%d to %s:%s: %w",
+					i+1, len(chunks), channelName, outboundMessageChatID(msg), err)
+			}
 		}
-	} else {
-		if len(chunks) == 1 {
-			msg.Content = chunks[0]
-		}
-		m.sendWithRetry(ctx, channelName, w, msg)
+		return nil
+	}
+	if len(chunks) == 1 {
+		msg.Content = chunks[0]
+	}
+	if _, err := m.sendWithRetry(ctx, channelName, w, msg); err != nil {
+		return fmt.Errorf("send to %s:%s: %w", channelName, outboundMessageChatID(msg), err)
 	}
 	return nil
 }
@@ -2262,39 +2273,5 @@ func (m *Manager) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) e
 	}
 
 	_, err := m.sendMediaWithRetry(ctx, channelName, w, msg)
-	return err
-}
-
-func (m *Manager) SendToChannel(ctx context.Context, channelName, chatID, content string) error {
-	m.mu.RLock()
-	_, exists := m.channels[channelName]
-	w, wExists := m.workers[channelName]
-	m.mu.RUnlock()
-
-	if !exists {
-		return fmt.Errorf("channel %s not found", channelName)
-	}
-
-	msg := bus.OutboundMessage{
-		Context: bus.NewOutboundContext(channelName, chatID, ""),
-		Content: content,
-	}
-	msg = bus.NormalizeOutboundMessage(msg)
-
-	if wExists && w != nil {
-		select {
-		case w.queue <- msg:
-			m.publishOutboundQueued(channelName, msg)
-			return nil
-		case <-w.stop:
-			return fmt.Errorf("channel %s is shutting down", channelName)
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-
-	// Fallback: direct send (should not happen)
-	channel, _ := m.channels[channelName]
-	_, err := channel.Send(ctx, msg)
 	return err
 }

@@ -38,7 +38,8 @@ func TestSessionUsageSummaryFallsBackToHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sessionUsageSummary: %v", err)
 	}
-	if summary == nil || summary.Turns != 1 || summary.InputTokens != 100 || summary.OutputTokens != 20 {
+	if summary == nil || summary.Turns != 1 || summary.InputTokens != 100 ||
+		summary.OutputTokens != 20 {
 		t.Fatalf("summary = %+v", summary)
 	}
 }
@@ -117,13 +118,14 @@ func TestHandleCommandUsageReportsSessionUsage(t *testing.T) {
 	}
 
 	opts := processOptions{
-		SessionKey: sessionKey,
-		Channel:    "cli",
-		ChatID:     "direct",
-		SenderID:   "tester",
 		Dispatch: DispatchRequest{
 			SessionKey:  sessionKey,
 			UserMessage: "/usage",
+			InboundContext: &bus.InboundContext{
+				Channel:  "cli",
+				ChatID:   "direct",
+				SenderID: "tester",
+			},
 		},
 	}
 	reply, handled := al.handleCommand(context.Background(), bus.InboundMessage{

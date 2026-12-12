@@ -8,7 +8,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/routing"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // AgentRegistry manages multiple agent instances and routes messages to them.
@@ -148,7 +148,7 @@ func agentHasSpawnTool(agent *AgentInstance) bool {
 // ForEachTool calls fn for every tool registered under the given name
 // across all agents. This is useful for propagating dependencies (e.g.
 // MediaStore) to tools after registry construction.
-func (r *AgentRegistry) ForEachTool(name string, fn func(tools.Tool)) {
+func (r *AgentRegistry) ForEachTool(name string, fn func(toolshared.Tool)) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, agent := range r.agents {

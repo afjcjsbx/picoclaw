@@ -3,84 +3,12 @@ package providers
 import (
 	"context"
 	"sync"
-	"time"
+
+	"golang.org/x/time/rate"
 )
 
-// RateLimiter implements a token-bucket rate limiter for a single key.
-// Allows up to RPM requests per minute with a burst equal to RPM.
-// Thread-safe.
-type RateLimiter struct {
-	mu       sync.Mutex
-	rpm      int
-	tokens   float64
-	maxBurst float64
-	lastTick time.Time
-	nowFunc  func() time.Time // for testing
-}
-
-func (rl *RateLimiter) refillLocked(now time.Time) {
-	elapsed := now.Sub(rl.lastTick).Seconds()
-	rl.lastTick = now
-
-	// Refill tokens proportional to elapsed time.
-	refill := elapsed * float64(rl.rpm) / 60.0
-	rl.tokens = min(rl.maxBurst, rl.tokens+refill)
-}
-
-// newRateLimiter creates a RateLimiter that allows rpm requests/minute.
-func newRateLimiter(rpm int) *RateLimiter {
-	return &RateLimiter{
-		rpm:      rpm,
-		tokens:   float64(rpm), // start full
-		maxBurst: float64(rpm),
-		lastTick: time.Now(),
-		nowFunc:  time.Now,
-	}
-}
-
-// Wait blocks until a token is available or ctx is canceled.
-// Returns ctx.Err() if canceled while waiting.
-func (rl *RateLimiter) Wait(ctx context.Context) error {
-	for {
-		rl.mu.Lock()
-		now := rl.nowFunc()
-		rl.refillLocked(now)
-
-		if rl.tokens >= 1.0 {
-			rl.tokens--
-			rl.mu.Unlock()
-			return nil
-		}
-
-		// Calculate how long until a token is available.
-		deficit := 1.0 - rl.tokens
-		waitSec := deficit / (float64(rl.rpm) / 60.0)
-		rl.mu.Unlock()
-
-		timer := time.NewTimer(time.Duration(waitSec * float64(time.Second)))
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return ctx.Err()
-		case <-timer.C:
-			// Loop to re-check (another goroutine may have consumed the token).
-		}
-	}
-}
-
-// TryAcquire attempts to consume a token without blocking.
-func (rl *RateLimiter) TryAcquire() bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	rl.refillLocked(rl.nowFunc())
-	if rl.tokens < 1.0 {
-		return false
-	}
-	rl.tokens--
-	return true
+func newRateLimiter(rpm int) *rate.Limiter {
+	return rate.NewLimiter(rate.Limit(rpm)/60, rpm)
 }
 
 // RateLimiterRegistry holds per-candidate rate limiters.
@@ -88,13 +16,13 @@ func (rl *RateLimiter) TryAcquire() bool {
 // Thread-safe for concurrent reads/writes.
 type RateLimiterRegistry struct {
 	mu       sync.RWMutex
-	limiters map[string]*RateLimiter
+	limiters map[string]*rate.Limiter
 }
 
 // NewRateLimiterRegistry creates an empty registry.
 func NewRateLimiterRegistry() *RateLimiterRegistry {
 	return &RateLimiterRegistry{
-		limiters: make(map[string]*RateLimiter),
+		limiters: make(map[string]*rate.Limiter),
 	}
 }
 
@@ -130,7 +58,7 @@ func (r *RateLimiterRegistry) TryAcquire(key string) bool {
 	if rl == nil {
 		return true
 	}
-	return rl.TryAcquire()
+	return rl.Allow()
 }
 
 // RegisterCandidates registers rate limiters for all candidates that have RPM > 0.

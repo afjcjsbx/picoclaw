@@ -185,7 +185,6 @@ func (r *Runtime) Serve(ctx context.Context) error {
 		runtimeevents.SubscribeOptions{
 			Name:         "acp-turn-completion",
 			Buffer:       64,
-			Concurrency:  runtimeevents.Concurrent,
 			Backpressure: runtimeevents.DropNewest,
 		},
 		r.handleTurnEnd,

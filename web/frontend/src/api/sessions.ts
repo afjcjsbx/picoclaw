@@ -32,6 +32,7 @@ export interface SessionDetail {
       duration_ms?: number
       elapsed_ms?: number
       tool_duration_ms?: number
+      tool_calls?: number
       average_ttft_ms?: number
       cost_usd?: number
     }

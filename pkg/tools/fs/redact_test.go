@@ -53,6 +53,8 @@ func TestRedactSecretsBearerIsCaseInsensitive(t *testing.T) {
 }
 
 func TestRedactSearchSecretsMasksHighEntropyTokens(t *testing.T) {
+	slashToken := fakeToken("8fJd92kL", "mQ73xPqR", "5tNvBw6Y", "cAeZ1sUo", "2dF5gH7j", "K9lM")
+	slashToken = slashToken[:10] + "/" + slashToken[10:]
 	cases := []struct {
 		name string
 		line string
@@ -61,6 +63,7 @@ func TestRedactSearchSecretsMasksHighEntropyTokens(t *testing.T) {
 		{"unhinted random token", "value " + fakeToken(
 			"8fJd92kL", "mQ73xPqR", "5tNvBw6Y", "cAeZ1sUo", "2dF5gH7j", "K9lM",
 		)},
+		{"base64 token with slash", "value " + slashToken},
 	}
 	for _, tc := range cases {
 		got := redactSecrets(tc.line)
@@ -77,6 +80,9 @@ func TestRedactSearchSecretsKeepsOrdinaryText(t *testing.T) {
 		`commit e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`,
 		`// lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod`,
 		`https://github.com/sipeed/picoclaw/blob/main/README.md`,
+		`https://www.cnbc.com/2026/12/03/private-sector-jobs-adp-november-2026.html`,
+		`https://www.cnbc.com/2026/12/03/adp-private-payrolls-november-2026.html`,
+		`[76,000 new private-sector jobs](https://www.cnbc.com/2026/12/03/private-sector-jobs-adp-november-2026.html)`,
 		`const maxSearchHunkLines = 50`,
 		`retry_policy: exponential-backoff-with-jitter-enabled-by-default`,
 	}

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -128,17 +130,18 @@ func (t *SearchFilesTool) Parameters() map[string]any {
 }
 
 type searchFilesOptions struct {
-	pattern     string
-	target      string
-	path        string
-	fileGlob    string
-	namePattern searchPattern
-	filePattern searchPattern
-	limit       int
-	offset      int
-	order       string
-	outputMode  string
-	context     int
+	pattern        string
+	target         string
+	path           string
+	fileGlob       string
+	namePattern    searchPattern
+	filePattern    searchPattern
+	limit          int
+	offset         int
+	order          string
+	outputMode     string
+	context        int
+	maxOutputBytes int
 }
 
 type searchFileEntry struct {
@@ -150,6 +153,12 @@ func (t *SearchFilesTool) Execute(ctx context.Context, args map[string]any) *Too
 	opts, err := parseSearchFilesOptions(args)
 	if err != nil {
 		return ErrorResult(err.Error())
+	}
+	// Content results are self-paged: they are bounded to the model's inline
+	// budget here instead of being written to a numbered artifact.
+	opts.maxOutputBytes = maxSearchOutputBytes
+	if budget, ok := toolshared.ToolResultBudgetFromContext(ctx); ok && budget > 0 {
+		opts.maxOutputBytes = int(toolshared.ReadPageBytes(budget, maxSearchOutputBytes))
 	}
 	if opts.target == "files" {
 		return t.searchNames(ctx, opts)
@@ -212,33 +221,27 @@ func parseSearchFilesOptions(args map[string]any) (searchFilesOptions, error) {
 		}
 		opts.namePattern = matcher
 	}
-	if opts.limit, ok = intArg(args, "limit", opts.limit); !ok || opts.limit < 1 || opts.limit > maxSearchResults {
+	if opts.limit, ok = intArgInRange(args, "limit", opts.limit, 1, maxSearchResults); !ok {
 		return searchFilesOptions{}, fmt.Errorf("limit must be between 1 and %d", maxSearchResults)
 	}
-	if opts.offset, ok = intArg(args, "offset", 0); !ok || opts.offset < 0 || opts.offset > maxSearchOffset {
+	if opts.offset, ok = intArgInRange(args, "offset", 0, 0, maxSearchOffset); !ok {
 		return searchFilesOptions{}, fmt.Errorf("offset must be between 0 and %d", maxSearchOffset)
 	}
-	if opts.context, ok = intArg(args, "context", 0); !ok || opts.context < 0 || opts.context > maxSearchContext {
+	if opts.context, ok = intArgInRange(args, "context", 0, 0, maxSearchContext); !ok {
 		return searchFilesOptions{}, fmt.Errorf("context must be between 0 and %d", maxSearchContext)
 	}
 	return opts, nil
 }
 
-func intArg(args map[string]any, key string, fallback int) (int, bool) {
-	value, exists := args[key]
-	if !exists {
-		return fallback, true
-	}
-	switch n := value.(type) {
-	case int:
-		return n, true
-	case int64:
-		return int(n), int64(int(n)) == n
-	case float64:
-		return int(n), n == float64(int(n))
-	default:
+// intArgInRange parses one bounded integer argument. The bounds are checked in
+// int64 before the conversion to int, so a value that does not fit a 32-bit int
+// on ARM cannot wrap into the accepted range.
+func intArgInRange(args map[string]any, key string, fallback, minValue, maxValue int) (int, bool) {
+	value, err := toolshared.Int64Arg(args, key, int64(fallback))
+	if err != nil || value < int64(minValue) || value > int64(maxValue) {
 		return 0, false
 	}
+	return int(value), true
 }
 
 func (t *SearchFilesTool) searchNames(ctx context.Context, opts searchFilesOptions) *ToolResult {
@@ -300,7 +303,7 @@ func (t *SearchFilesTool) searchNames(ctx context.Context, opts searchFilesOptio
 	if len(paths) == 0 {
 		return NewToolResult(fmt.Sprintf("No matching files (%d files scanned).", filesScanned))
 	}
-	result, shown, outputCapped := capSearchRows(paths)
+	result, shown, outputCapped := capSearchRows(paths, opts.maxOutputBytes)
 	if shown == 0 {
 		return ErrorResult("a single result exceeds the search output limit; search a narrower path")
 	}
@@ -352,19 +355,24 @@ func (t *SearchFilesTool) searchContents(ctx context.Context, opts searchFilesOp
 		}
 		return NewToolResult(fmt.Sprintf("No matches found (%d files scanned).", filesScanned))
 	}
-	result, shown, outputCapped := capSearchRows(rows)
+	result, shown, outputCapped := capSearchRows(rows, opts.maxOutputBytes)
 	if shown == 0 {
 		return ErrorResult("a single result exceeds the search output limit; reduce context")
 	}
 	if outputCapped {
-		result += fmt.Sprintf("\n[Output capped at 64 KiB; use offset=%d to continue.]", opts.offset+shown)
+		result += fmt.Sprintf(
+			"\n[Output capped at %d KiB; use offset=%d to continue.]",
+			opts.maxOutputBytes/1024, opts.offset+shown,
+		)
 	} else if truncated {
 		result += "\n[Search stopped at a safety limit. Use offset to continue when the result limit was reached.]"
 	}
-	return NewToolResult(fmt.Sprintf("%s\n\n%d result(s), %d files scanned.", result, shown, filesScanned))
+	toolResult := NewToolResult(fmt.Sprintf("%s\n\n%d result(s), %d files scanned.", result, shown, filesScanned))
+	toolResult.SelfPaged = true
+	return toolResult
 }
 
-func capSearchRows(rows []string) (string, int, bool) {
+func capSearchRows(rows []string, maxBytes int) (string, int, bool) {
 	const footerBytes = 256
 	var result strings.Builder
 	shown := 0
@@ -373,7 +381,7 @@ func capSearchRows(rows []string) (string, int, bool) {
 		if shown > 0 {
 			separator = 1
 		}
-		if result.Len()+separator+len(row) > maxSearchOutputBytes-footerBytes {
+		if result.Len()+separator+len(row) > maxBytes-footerBytes {
 			return result.String(), shown, true
 		}
 		if separator > 0 {

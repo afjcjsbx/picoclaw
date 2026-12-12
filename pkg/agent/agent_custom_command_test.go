@@ -88,8 +88,8 @@ func TestHandleCommand_CustomCommandFallsThroughToAgent(t *testing.T) {
 		t.Fatalf("custom command was handled as a direct reply: %q", reply)
 	}
 	want := "Explain this code clearly.\n\nsrc/cache.ts"
-	if opts.UserMessage != want {
-		t.Fatalf("opts.UserMessage = %q, want %q", opts.UserMessage, want)
+	if opts.Dispatch.UserMessage != want {
+		t.Fatalf("opts.Dispatch.UserMessage = %q, want %q", opts.Dispatch.UserMessage, want)
 	}
 	if opts.Dispatch.UserMessage != want {
 		t.Fatalf("opts.Dispatch.UserMessage = %q, want %q", opts.Dispatch.UserMessage, want)
@@ -139,8 +139,8 @@ func TestHandleCommand_BuiltinCommandWinsOverCustomFile(t *testing.T) {
 	if !strings.Contains(reply, "/help - Show this help message") {
 		t.Fatalf("reply = %q, want built-in help output", reply)
 	}
-	if opts.UserMessage != "" {
-		t.Fatalf("opts.UserMessage = %q, want unchanged", opts.UserMessage)
+	if opts.Dispatch.UserMessage != "" {
+		t.Fatalf("opts.Dispatch.UserMessage = %q, want unchanged", opts.Dispatch.UserMessage)
 	}
 }
 
@@ -177,7 +177,11 @@ func TestExpandCustomCommandContent(t *testing.T) {
 
 	got, reply := al.expandCustomCommandContent("/review src/auth.ts", agent.ID)
 	if got != "Review src/auth.ts." || reply != "" {
-		t.Fatalf("expandCustomCommandContent() = %q, %q; want expanded prompt and no reply", got, reply)
+		t.Fatalf(
+			"expandCustomCommandContent() = %q, %q; want expanded prompt and no reply",
+			got,
+			reply,
+		)
 	}
 
 	helpContent, helpReply := al.expandCustomCommandContent("/help", agent.ID)

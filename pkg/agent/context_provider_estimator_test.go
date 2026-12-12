@@ -116,6 +116,8 @@ func TestCompactBeforeLLMUsesActiveTurnBoundaryAndProviderEstimate(t *testing.T)
 			ReasoningContent: strings.Repeat("reasoning ", 10_000),
 		}},
 		activeProvider: agent.Provider,
+		contextWindow:  agent.ContextWindow,
+		maxTokens:      agent.MaxTokens,
 	}
 	cm := &recordingContextManager{}
 	pipeline := &Pipeline{ContextManager: cm}

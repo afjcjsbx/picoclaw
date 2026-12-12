@@ -12,6 +12,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/session"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestMessageTool_Execute_Success(t *testing.T) {
@@ -29,14 +30,15 @@ func TestMessageTool_Execute_Success(t *testing.T) {
 		if len(mediaParts) != 0 {
 			t.Fatalf("expected no media parts, got %d", len(mediaParts))
 		}
-		if ToolAgentID(ctx) != "" || ToolSessionKey(ctx) != "" || ToolSessionScope(ctx) != nil {
+		if toolshared.ToolAgentID(ctx) != "" || toolshared.ToolSessionKey(ctx) != "" ||
+			toolshared.ToolSessionScope(ctx) != nil {
 			t.Fatalf("expected empty turn metadata in basic context, got agent=%q session=%q scope=%+v",
-				ToolAgentID(ctx), ToolSessionKey(ctx), ToolSessionScope(ctx))
+				toolshared.ToolAgentID(ctx), toolshared.ToolSessionKey(ctx), toolshared.ToolSessionScope(ctx))
 		}
 		return nil
 	})
 
-	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
+	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
 	args := map[string]any{
 		"content": "Hello, world!",
 	}
@@ -90,7 +92,7 @@ func TestMessageTool_Execute_WithCustomChannel(t *testing.T) {
 		return nil
 	})
 
-	ctx := WithToolContext(context.Background(), "default-channel", "default-chat-id")
+	ctx := toolshared.WithToolContext(context.Background(), "default-channel", "default-chat-id")
 	args := map[string]any{
 		"content": "Test message",
 		"channel": "custom-channel",
@@ -127,7 +129,7 @@ func TestMessageTool_Execute_SendFailure(t *testing.T) {
 		return sendErr
 	})
 
-	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
+	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
 	args := map[string]any{
 		"content": "Test message",
 	}
@@ -158,7 +160,7 @@ func TestMessageTool_Execute_SendFailure(t *testing.T) {
 func TestMessageTool_Execute_MissingContent(t *testing.T) {
 	tool := NewMessageTool()
 
-	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
+	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
 	args := map[string]any{} // content missing
 
 	result := tool.Execute(ctx, args)
@@ -204,7 +206,7 @@ func TestMessageTool_Execute_NotConfigured(t *testing.T) {
 	tool := NewMessageTool()
 	// No SetSendCallback called
 
-	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
+	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
 	args := map[string]any{
 		"content": "Test message",
 	}
@@ -333,7 +335,7 @@ func TestMessageTool_Execute_WithMediaDisabled(t *testing.T) {
 		return nil
 	})
 
-	ctx := WithToolContext(context.Background(), "telegram", "-1001")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "-1001")
 	result := tool.Execute(ctx, map[string]any{
 		"media": []any{
 			map[string]any{"path": "photo.jpg"},
@@ -360,7 +362,7 @@ func TestMessageTool_Execute_WithReplyToMessageID(t *testing.T) {
 		return nil
 	})
 
-	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
+	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
 	args := map[string]any{
 		"content":             "Reply test",
 		"reply_to_message_id": "msg-123",
@@ -385,14 +387,14 @@ func TestMessageTool_Execute_PropagatesTurnSessionMetadata(t *testing.T) {
 		channel, chatID, content, replyToMessageID string,
 		mediaParts []bus.MediaPart,
 	) error {
-		gotAgentID = ToolAgentID(ctx)
-		gotSessionKey = ToolSessionKey(ctx)
-		gotScope = ToolSessionScope(ctx)
+		gotAgentID = toolshared.ToolAgentID(ctx)
+		gotSessionKey = toolshared.ToolSessionKey(ctx)
+		gotScope = toolshared.ToolSessionScope(ctx)
 		return nil
 	})
 
-	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
-	ctx = WithToolSessionContext(ctx, "main", "sk_v1_tool", &session.SessionScope{
+	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
+	ctx = toolshared.WithToolSessionContext(ctx, "main", "sk_v1_tool", &session.SessionScope{
 		Version:    session.ScopeVersionV1,
 		AgentID:    "main",
 		Channel:    "telegram",
@@ -440,7 +442,7 @@ func TestMessageTool_Execute_WithMedia(t *testing.T) {
 		return nil
 	})
 
-	ctx := WithToolContext(context.Background(), "telegram", "-1001")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "-1001")
 	result := tool.Execute(ctx, map[string]any{
 		"content": "Caption text",
 		"media": []any{
@@ -482,7 +484,7 @@ func TestMessageTool_Execute_RejectsProtectedMedia(t *testing.T) {
 		called = true
 		return nil
 	})
-	ctx := WithToolContext(context.Background(), "telegram", "chat")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat")
 	result := tool.Execute(ctx, map[string]any{"media": []any{map[string]any{"path": ".env"}}})
 	if !result.IsError || !strings.Contains(result.ForLLM, "access denied") || called {
 		t.Fatalf("protected media was sent: %+v, callback called: %v", result, called)

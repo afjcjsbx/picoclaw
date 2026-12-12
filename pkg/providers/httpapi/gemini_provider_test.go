@@ -421,8 +421,8 @@ func TestGeminiStreamingReadIdleTimeoutClosesStalledBody(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected stalled stream read to return an error")
 	}
-	if !strings.Contains(err.Error(), "gemini stream idle timeout") {
-		t.Fatalf("error = %v, want gemini stream idle timeout", err)
+	if !strings.Contains(err.Error(), "stream idle timeout") {
+		t.Fatalf("error = %v, want stream idle timeout", err)
 	}
 }
 

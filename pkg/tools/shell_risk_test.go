@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func riskTestTool(t *testing.T, exec config.ExecConfig) *ExecTool {
@@ -117,7 +118,7 @@ func TestShellTool_RiskClassifierExecute(t *testing.T) {
 
 	dir := t.TempDir()
 	tool := riskTestTool(t, config.ExecConfig{})
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	result := tool.Execute(ctx, map[string]any{
 		"action":  "run",
@@ -161,7 +162,7 @@ func TestShellTool_DynamicDestructiveOperandNotExecuted(t *testing.T) {
 	}
 
 	tool := riskTestTool(t, config.ExecConfig{})
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 	for _, command := range []string{
 		`P=` + canary + `; rm -f "$P"`,
 		`P=` + canary + `; r\m -rf "$P"`,

@@ -15,7 +15,7 @@ import (
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/isolation"
 	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -99,8 +99,8 @@ type processHookAfterLLMResponse struct {
 
 type processHookBeforeToolResponse struct {
 	processHookDecisionResponse
-	Call   *ToolCallHookRequest `json:"call,omitempty"`
-	Result *tools.ToolResult    `json:"result,omitempty"` // Result returned directly by hook (for respond action)
+	Call   *ToolCallHookRequest   `json:"call,omitempty"`
+	Result *toolshared.ToolResult `json:"result,omitempty"` // Result returned directly by hook (for respond action)
 }
 
 type processHookAfterToolResponse struct {
@@ -508,25 +508,6 @@ func (ph *ProcessHook) removePending(id uint64) {
 		delete(ph.pending, id)
 		close(ch)
 	}
-}
-
-func (al *AgentLoop) MountProcessHook(ctx context.Context, name string, opts ProcessHookOptions) error {
-	if al == nil {
-		return fmt.Errorf("agent loop is nil")
-	}
-	processHook, err := NewProcessHook(ctx, name, opts)
-	if err != nil {
-		return err
-	}
-	if err := al.MountHook(HookRegistration{
-		Name:   name,
-		Source: HookSourceProcess,
-		Hook:   processHook,
-	}); err != nil {
-		_ = processHook.Close()
-		return err
-	}
-	return nil
 }
 
 func newProcessHookObserveKinds(kinds []string) map[string]struct{} {

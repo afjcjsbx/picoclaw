@@ -14,17 +14,20 @@ import (
 	"testing"
 	"time"
 
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/mcp"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	agenttools "github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestMCPRuntimeResetClearsState(t *testing.T) {
 	var rt mcpRuntime
 	manager := mcp.NewManager()
-	rt.setManager(manager)
+	rt.setManager(manager, "stale-signature")
 	rt.setInitErr(errors.New("stale init error"))
 	rt.initOnce.Do(func() {})
 
@@ -32,11 +35,14 @@ func TestMCPRuntimeResetClearsState(t *testing.T) {
 	if got != manager {
 		t.Fatalf("reset() manager = %p, want %p", got, manager)
 	}
-	if rt.hasManager() {
+	if rt.manager != nil {
 		t.Fatal("expected manager to be cleared after reset")
 	}
 	if err := rt.getInitErr(); err != nil {
 		t.Fatalf("getInitErr() = %v, want nil", err)
+	}
+	if rt.matchesSignature("stale-signature") {
+		t.Fatal("expected signature to be cleared after reset")
 	}
 
 	reran := false
@@ -52,11 +58,11 @@ func TestReloadProviderAndConfig_ResetsMCPRuntime(t *testing.T) {
 	defer al.Close()
 
 	manager := mcp.NewManager()
-	al.mcp.setManager(manager)
+	al.mcp.setManager(manager, "stale-signature")
 	al.mcp.setInitErr(errors.New("stale init error"))
 	al.mcp.initOnce.Do(func() {})
 
-	if !al.mcp.hasManager() {
+	if al.mcp.manager == nil {
 		t.Fatal("expected MCP manager to exist before reload")
 	}
 
@@ -64,7 +70,7 @@ func TestReloadProviderAndConfig_ResetsMCPRuntime(t *testing.T) {
 		t.Fatalf("ReloadProviderAndConfig() error = %v", err)
 	}
 
-	if al.mcp.hasManager() {
+	if al.mcp.manager != nil {
 		t.Fatal("expected MCP manager to be cleared when reloaded config has MCP disabled")
 	}
 	if err := al.mcp.getInitErr(); err != nil {
@@ -75,6 +81,104 @@ func TestReloadProviderAndConfig_ResetsMCPRuntime(t *testing.T) {
 	al.mcp.initOnce.Do(func() { reran = true })
 	if !reran {
 		t.Fatal("expected MCP initOnce to be reset after reload")
+	}
+}
+
+func TestReloadProviderAndConfig_ReusesMCPManagerWhenConnectionsUnchanged(t *testing.T) {
+	al, cfg, _, provider, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+	defer al.Close()
+
+	cfg.Tools.MCP = config.MCPConfig{
+		ToolConfig: config.ToolConfig{Enabled: true},
+		Servers: map[string]config.MCPServerConfig{
+			"remote": {
+				Enabled: true,
+				Type:    "http",
+				URL:     "https://example.invalid/mcp",
+			},
+		},
+	}
+
+	mcpCfg := filterMCPConfigServers(cfg.Tools.MCP, al.registry.allowedMCPServers())
+	signature := mcpConnectionSignature(cfg, mcpCfg, cfg.WorkspacePath())
+	manager := mcp.NewManager()
+	al.mcp.setManager(manager, signature)
+
+	if err := al.ReloadProviderAndConfig(context.Background(), provider, cfg); err != nil {
+		t.Fatalf("ReloadProviderAndConfig() error = %v", err)
+	}
+
+	if got := al.mcp.getManager(); got != manager {
+		t.Fatalf("MCP manager = %p, want the existing manager %p", got, manager)
+	}
+	if manager.IsClosed() {
+		t.Fatal("reused MCP manager was closed")
+	}
+}
+
+func TestMCPConnectionSignatureIgnoresRegistrationOnlyChanges(t *testing.T) {
+	cfg := &config.Config{}
+	workspace := "/tmp/workspace"
+	newMCPConfig := func() config.MCPConfig {
+		return config.MCPConfig{
+			ToolConfig: config.ToolConfig{Enabled: true},
+			Servers: map[string]config.MCPServerConfig{
+				"github": {
+					Enabled: true,
+					Type:    "stdio",
+					Command: "/opt/github-mcp-server",
+					Args:    []string{"stdio"},
+					Env:     map[string]string{"TOKEN": "one"},
+				},
+			},
+		}
+	}
+
+	base := mcpConnectionSignature(cfg, newMCPConfig(), workspace)
+	if base == "" {
+		t.Fatal("expected a non-empty signature")
+	}
+
+	deferred := true
+	registrationOnly := newMCPConfig()
+	registrationOnly.Discovery = config.ToolDiscoveryConfig{Enabled: true}
+	registrationOnly.MaxInlineTextChars = 4096
+	server := registrationOnly.Servers["github"]
+	server.Deferred = &deferred
+	server.AllowTools = []string{"search"}
+	server.ExcludeTools = []string{"delete"}
+	server.SupportsParallelToolCalls = true
+	registrationOnly.Servers["github"] = server
+	if got := mcpConnectionSignature(cfg, registrationOnly, workspace); got != base {
+		t.Fatal("registration-only changes must not require reconnecting MCP servers")
+	}
+
+	connectionChanged := newMCPConfig()
+	server = connectionChanged.Servers["github"]
+	server.Command = "/opt/other-mcp-server"
+	connectionChanged.Servers["github"] = server
+	if got := mcpConnectionSignature(cfg, connectionChanged, workspace); got == base {
+		t.Fatal("command change must invalidate the MCP connection signature")
+	}
+
+	for name, mutate := range map[string]func(*config.MCPServerConfig){
+		"lazy":                 func(s *config.MCPServerConfig) { s.Lazy = true },
+		"idle_timeout_seconds": func(s *config.MCPServerConfig) { s.IdleTimeoutSeconds = 60 },
+	} {
+		lazyChanged := newMCPConfig()
+		server = lazyChanged.Servers["github"]
+		mutate(&server)
+		lazyChanged.Servers["github"] = server
+		if got := mcpConnectionSignature(cfg, lazyChanged, workspace); got == base {
+			t.Fatalf("%s change must invalidate the MCP connection signature", name)
+		}
+	}
+
+	isolationChanged := *cfg
+	isolationChanged.Isolation.Enabled = true
+	if got := mcpConnectionSignature(&isolationChanged, newMCPConfig(), workspace); got == base {
+		t.Fatal("isolation change must invalidate the MCP connection signature")
 	}
 }
 
@@ -153,9 +257,7 @@ func TestAgentHasDiscoverableMCPServers(t *testing.T) {
 			MCP: config.MCPConfig{
 				ToolConfig: config.ToolConfig{Enabled: true},
 				Discovery: config.ToolDiscoveryConfig{
-					Enabled:  true,
-					UseBM25:  true,
-					UseRegex: false,
+					Enabled: true,
 				},
 				Servers: map[string]config.MCPServerConfig{
 					"github":     {Enabled: true},
@@ -271,9 +373,9 @@ func (t *discoveryProbeTool) Parameters() map[string]any {
 func (t *discoveryProbeTool) Execute(
 	_ context.Context,
 	_ map[string]any,
-) *agenttools.ToolResult {
+) *toolshared.ToolResult {
 	atomic.AddInt32(&t.calls, 1)
-	return agenttools.NewToolResult("probe executed")
+	return toolshared.NewToolResult("probe executed")
 }
 
 // discoveryScriptProvider scripts one turn: search for a hidden tool, call it,
@@ -295,8 +397,8 @@ func (p *discoveryScriptProvider) Chat(
 		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
 			ID:        "call_search",
 			Type:      "function",
-			Name:      agenttools.RegexSearchToolName,
-			Arguments: map[string]any{"pattern": "discovery_probe"},
+			Name:      agenttools.ToolSearchName,
+			Arguments: map[string]any{"query": "discovery_probe"},
 		}}}, nil
 	case 2:
 		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
@@ -328,7 +430,7 @@ func TestDiscoveryToolTTLOneUsableWithinDiscoveryTurn(t *testing.T) {
 		t.Fatal("expected default agent")
 	}
 	agent.Tools.RegisterHidden(probe)
-	agent.Tools.Register(agenttools.NewRegexSearchTool(agent.Tools, 1, 5))
+	agent.Tools.Register(agenttools.NewBM25SearchTool(agent.Tools, 1, 5))
 
 	if _, err := al.ProcessDirect(t.Context(), "find and run the hidden tool", "session-ttl-one"); err != nil {
 		t.Fatalf("ProcessDirect error = %v", err)
@@ -410,5 +512,70 @@ func TestAgentLoopRun_DoesNotExitOnMCPInitFailure(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for Run() to return after cancel")
+	}
+}
+
+func TestFilterMCPToolsByConfig(t *testing.T) {
+	tools := []*sdkmcp.Tool{
+		{Name: "search"},
+		{Name: "fetch"},
+		{Name: "create_issue"},
+		nil,
+	}
+
+	tests := []struct {
+		name string
+		cfg  config.MCPServerConfig
+		want []string
+	}{
+		{
+			name: "no filters keeps all non-nil tools",
+			cfg:  config.MCPServerConfig{},
+			want: []string{"search", "fetch", "create_issue"},
+		},
+		{
+			name: "allow_tools keeps only listed, case-insensitive",
+			cfg:  config.MCPServerConfig{AllowTools: []string{"SEARCH"}},
+			want: []string{"search"},
+		},
+		{
+			name: "exclude_tools removes listed tools",
+			cfg:  config.MCPServerConfig{ExcludeTools: []string{"fetch", "create_issue"}},
+			want: []string{"search"},
+		},
+		{
+			name: "exclude wins over allow on the same name",
+			cfg: config.MCPServerConfig{
+				AllowTools:   []string{"search", "fetch"},
+				ExcludeTools: []string{"fetch"},
+			},
+			want: []string{"search"},
+		},
+		{
+			name: "allow list matching nothing yields empty",
+			cfg:  config.MCPServerConfig{AllowTools: []string{"missing"}},
+			want: []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := filterMCPToolsByConfig(tools, tt.cfg)
+			names := make([]string, 0, len(got))
+			for _, tool := range got {
+				if tool == nil {
+					continue
+				}
+				names = append(names, tool.Name)
+			}
+			if len(names) != len(tt.want) {
+				t.Fatalf("filterMCPToolsByConfig() names = %v, want %v", names, tt.want)
+			}
+			for i := range names {
+				if names[i] != tt.want[i] {
+					t.Fatalf("filterMCPToolsByConfig() names = %v, want %v", names, tt.want)
+				}
+			}
+		})
 	}
 }

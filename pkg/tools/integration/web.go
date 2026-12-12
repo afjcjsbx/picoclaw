@@ -21,9 +21,9 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
-	"github.com/sipeed/picoclaw/pkg/x402"
 )
 
 const (
@@ -38,8 +38,8 @@ const (
 
 	// defaultMaxChars is a flood-guard fallback used only when the caller does
 	// not supply a preview budget (for example when large-result spilling is
-	// disabled). Normal runtime constructs the tool with
-	// tools.max_inline_result_chars, so maxChars defaults to the same threshold
+	// disabled). Normal runtime constructs the tool with the agent's effective,
+	// model-aware tool-result budget, so maxChars defaults to the same threshold
 	// as the spill layer. A per-call maxChars may only lower that budget; the
 	// full page is still persisted up to maxArtifactChars, so an explicit small
 	// preview remains recoverable from the artifact.
@@ -1285,57 +1285,60 @@ func (p *DuckDuckGoSearchProvider) extractResults(
 	count int,
 	query string,
 ) (string, error) {
-	// Simple regex based extraction for DDG HTML
-	// Strategy: Find all result containers or key anchors directly
-
-	// Try finding the result links directly first, as they are the most critical
-	// Pattern: <a class="result__a" href="...">Title</a>
-	// The previous regex was a bit strict. Let's make it more flexible for attributes order/content
-	matches := reDDGLink.FindAllStringSubmatch(html, count+5)
-
-	if len(matches) == 0 {
+	// Read one extra link to delimit the last requested result's snippet.
+	links := reDDGLink.FindAllStringSubmatchIndex(html, count+1)
+	if len(links) == 0 {
 		return fmt.Sprintf("No results found or extraction failed. Query: %s", query), nil
 	}
 
-	var lines []string
-	lines = append(lines, fmt.Sprintf("Results for: %s (via DuckDuckGo)", query))
+	lines := []string{fmt.Sprintf("Results for: %s (via DuckDuckGo)", query)}
+	for i := range min(len(links), count) {
+		link := links[i]
+		urlStr := cleanDuckDuckGoURL(html[link[2]:link[3]])
+		title := strings.TrimSpace(stripTags(html[link[4]:link[5]]))
 
-	// Pre-compile snippet regex to run inside the loop
-	// We'll search for snippets relative to the link position or just globally if needed
-	// But simple global search for snippets might mismatch order.
-	// Since we only have the raw HTML string, let's just extract snippets globally and assume order matches (risky but simple for regex)
-	// Or better: Let's assume the snippet follows the link in the HTML
-
-	// A better regex approach: iterate through text and find matches in order
-	// But for now, let's grab all snippets too
-	snippetMatches := reDDGSnippet.FindAllStringSubmatch(html, count+5)
-
-	maxItems := min(len(matches), count)
-
-	for i := range maxItems {
-		urlStr := matches[i][1]
-		title := stripTags(matches[i][2])
-		title = strings.TrimSpace(title)
-
-		// URL decoding if needed
-		if strings.Contains(urlStr, "uddg=") {
-			if u, err := url.QueryUnescape(urlStr); err == nil {
-				_, after, ok := strings.Cut(u, "uddg=")
-				if ok {
-					urlStr = after
-				}
-			}
+		// Attach the snippet that sits between this result's link and the next
+		// one, so a result without a snippet cannot borrow its neighbour's text.
+		end := len(html)
+		if i+1 < len(links) {
+			end = links[i+1][0]
 		}
-
 		snippet := ""
-		// Attempt to attach snippet if available and index aligns
-		if i < len(snippetMatches) {
-			snippet = stripTags(snippetMatches[i][1])
+		if match := reDDGSnippet.FindStringSubmatch(html[link[1]:end]); match != nil {
+			snippet = stripTags(match[1])
 		}
 		lines = appendSearchResult(lines, i+1, title, urlStr, snippet)
 	}
 
 	return strings.Join(lines, "\n"), nil
+}
+
+// cleanDuckDuckGoURL unwraps DuckDuckGo's /l/?uddg= result redirect and drops
+// its tracking parameters. DDG HTML escapes the separators as &amp;, so the
+// href is unescaped before parsing; otherwise the target keeps "&rut=..." (or
+// "&amp;rut=...") and the model receives a broken URL. Direct result URLs keep
+// their own query string, minus DDG's rut token.
+func cleanDuckDuckGoURL(raw string) string {
+	raw = strings.TrimSpace(html.UnescapeString(raw))
+	if raw == "" {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	if u.Host == "duckduckgo.com" || strings.HasSuffix(u.Host, ".duckduckgo.com") {
+		if target := u.Query().Get("uddg"); target != "" {
+			return target
+		}
+	}
+	q := u.Query()
+	if !q.Has("rut") {
+		return raw
+	}
+	q.Del("rut")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func stripTags(content string) string {
@@ -1819,19 +1822,7 @@ func ResolveWebSearchProviderName(opts WebSearchToolOptions, query string) (stri
 }
 
 var (
-	knownWebSearchProviders = []string{
-		"sogou",
-		"duckduckgo",
-		"gemini",
-		"brave",
-		"tavily",
-		"kagi",
-		"keenable",
-		"perplexity",
-		"searxng",
-		"glm_search",
-		"baidu_search",
-	}
+	knownWebSearchProviders        = config.WebSearchProviderNames()
 	autoPrimaryWebSearchProviders  = []string{"perplexity", "brave", "kagi", "searxng", "tavily", "gemini", "keenable"}
 	autoFallbackWebSearchProviders = []string{"baidu_search", "glm_search"}
 )
@@ -2278,32 +2269,32 @@ func (t *WebSearchTool) Parameters() map[string]any {
 	}
 }
 
-func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	query, ok := args["query"].(string)
 	if !ok || strings.TrimSpace(query) == "" {
-		return ErrorResult("query is required")
+		return toolshared.ErrorResult("query is required")
 	}
 	query = strings.TrimSpace(query)
 
 	rangeCode, err := normalizeSearchRange("")
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	if rawRange, exists := args["range"]; exists {
 		rangeStr, ok := rawRange.(string)
 		if !ok {
-			return ErrorResult("range must be a string")
+			return toolshared.ErrorResult("range must be a string")
 		}
 		rangeCode, err = normalizeSearchRange(rangeStr)
 		if err != nil {
-			return ErrorResult(err.Error())
+			return toolshared.ErrorResult(err.Error())
 		}
 	}
 
 	if len(t.multiProviders) > 0 {
 		count64, countErr := toolshared.Int64Arg(args, "count", 10)
 		if countErr != nil {
-			return ErrorResult(countErr.Error())
+			return toolshared.ErrorResult(countErr.Error())
 		}
 		count := 10
 		if count64 > 0 && count64 <= 10 {
@@ -2311,9 +2302,9 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		}
 		result, searchErr := t.searchMulti(ctx, query, count, rangeCode)
 		if searchErr != nil {
-			return ErrorResult(fmt.Sprintf("search failed: %v", searchErr))
+			return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", searchErr))
 		}
-		return &ToolResult{
+		return &toolshared.ToolResult{
 			ForLLM:  result,
 			ForUser: result,
 		}
@@ -2325,12 +2316,12 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		provider, maxResults = t.providerResolver(query)
 	}
 	if provider == nil {
-		return ErrorResult("search provider is not configured")
+		return toolshared.ErrorResult("search provider is not configured")
 	}
 
 	count64, err := toolshared.Int64Arg(args, "count", int64(maxResults))
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	count := maxResults
 	if count64 > 0 && count64 <= 10 {
@@ -2339,10 +2330,10 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *ToolR
 
 	result, err := provider.Search(ctx, query, count, rangeCode)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("search failed: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", err))
 	}
 
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:  result,
 		ForUser: result,
 	}
@@ -2441,23 +2432,23 @@ func (t *WebFetchTool) Parameters() map[string]any {
 	}
 }
 
-func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	urlStr, ok := args["url"].(string)
 	if !ok {
-		return ErrorResult("url is required")
+		return toolshared.ErrorResult("url is required")
 	}
 
 	parsedURL, err := url.Parse(urlStr)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("invalid URL: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("invalid URL: %v", err))
 	}
 
 	if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
-		return ErrorResult("only http/https URLs are allowed")
+		return toolshared.ErrorResult("only http/https URLs are allowed")
 	}
 
 	if parsedURL.Host == "" {
-		return ErrorResult("missing domain in URL")
+		return toolshared.ErrorResult("missing domain in URL")
 	}
 
 	// Lightweight pre-flight: block obvious localhost/literal-IP without DNS resolution.
@@ -2466,7 +2457,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	if utils.IsObviousPrivateHost(hostname, t.whitelist, func() bool {
 		return allowPrivateWebFetchHosts.Load()
 	}) {
-		return ErrorResult("fetching private or local network hosts is not allowed")
+		return toolshared.ErrorResult("fetching private or local network hosts is not allowed")
 	}
 
 	// A per-call maxChars may only lower the configured flood guard: the value
@@ -2474,6 +2465,9 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	// disable truncation entirely. Requests below the advertised floor are
 	// raised to it, but never above the configured budget.
 	maxChars := t.maxChars
+	if limit, ok := toolshared.ToolResultBudgetFromContext(ctx); ok && limit > 0 && limit < maxChars {
+		maxChars = limit
+	}
 	if mc, ok := args["maxChars"].(float64); ok {
 		if mc < minMaxChars {
 			mc = minMaxChars
@@ -2499,7 +2493,9 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		if resp.StatusCode == http.StatusPaymentRequired {
 			// Payment details live in headers, so a huge 402 body must not
 			// prevent parsing them or force buffering the whole error page.
-			readLimit = int64(x402.MaxChallengeBytes)
+			// Use the same limit the old x402 package used for challenge parsing.
+			const maxChallengeBytes = 64 << 10
+			readLimit = int64(maxChallengeBytes)
 		}
 		resp.Body = http.MaxBytesReader(nil, resp.Body, readLimit)
 
@@ -2514,22 +2510,21 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 
 	if resp != nil && resp.StatusCode == http.StatusPaymentRequired {
 		// A 402 is not a generic fetch failure: the server has told us the
-		// resource is paid. Parse the challenge even when the bounded body read
-		// was truncated, because the canonical details are in the headers.
+		// resource is paid. Signal payment required without parsing x402 details.
 		return paymentRequiredResult(urlStr, resp, body)
 	}
 
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			return ErrorResult(
+			return toolshared.ErrorResult(
 				fmt.Sprintf(
 					"failed to read response: size exceeded %d bytes limit",
 					t.fetchLimitBytes,
 				),
 			)
 		}
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 
 	// Cloudflare (and similar WAFs) signal bot challenges with 403 + cf-mitigated: challenge.
@@ -2554,18 +2549,17 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		default:
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(err2, &maxBytesErr) {
-				return ErrorResult(
+				return toolshared.ErrorResult(
 					fmt.Sprintf("failed to read response: size exceeded %d bytes limit", t.fetchLimitBytes),
 				)
 			}
-			return ErrorResult(err2.Error())
+			return toolshared.ErrorResult(err2.Error())
 		}
 	}
 
 	if resp.StatusCode == http.StatusPaymentRequired {
 		// A 402 is not a generic fetch failure: the server has told us the
-		// resource is paid. Parse the challenge so the agent can explain the
-		// terms instead of reporting an opaque "request failed".
+		// resource is paid. Signal payment required without parsing x402 details.
 		return paymentRequiredResult(urlStr, resp, body)
 	}
 
@@ -2644,7 +2638,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		}
 
 		if strings.TrimSpace(text) == "" {
-			return ErrorResult(noReadableContentMessage)
+			return toolshared.ErrorResult(noReadableContentMessage)
 		}
 
 	default:
@@ -2653,24 +2647,19 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	}
 
 	fullText := text
-	text, truncated := toolshared.TruncateHeadTail(text, maxChars, "CONTENT")
+	text, headEnd, tailStart, truncated := textutil.TruncateHeadTailLabelWithBounds(text, maxChars, "CONTENT")
 
-	result := map[string]any{
-		"url":       urlStr,
-		"status":    resp.StatusCode,
-		"extractor": extractor,
-		"truncated": truncated,
-		"length":    len(text),
-		"text":      text,
+	truncatedStr := "false"
+	if truncated {
+		truncatedStr = "true"
 	}
+	header := fmt.Sprintf(
+		"URL: %s\nStatus: %d\nExtractor: %s\nTruncated: %s\nLength: %d\n\n",
+		urlStr, resp.StatusCode, extractor, truncatedStr, len(text),
+	)
 
-	resultJSON, marshalErr := json.MarshalIndent(result, "", "  ")
-	if marshalErr != nil {
-		return ErrorResult(fmt.Sprintf("failed to marshal result: %v", marshalErr))
-	}
-
-	toolResult := &ToolResult{
-		ForLLM: string(resultJSON),
+	toolResult := &toolshared.ToolResult{
+		ForLLM: header + text,
 		ForUser: fmt.Sprintf(
 			"Fetched %d bytes from %s (extractor: %s, truncated: %v)",
 			len(text),
@@ -2690,6 +2679,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		// budget; ForceArtifact persists the full text even when it would
 		// otherwise fit under that budget.
 		toolResult.FullText = fullText
+		toolResult.FullTextHeadEnd, toolResult.FullTextTailStart = headEnd, tailStart
 		toolResult.ForceArtifact = true
 	}
 	return toolResult

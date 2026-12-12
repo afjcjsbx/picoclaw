@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
+	wecomqr "github.com/sipeed/picoclaw/pkg/channels/wecom"
 	"github.com/sipeed/picoclaw/pkg/config"
 )
 
@@ -43,35 +44,35 @@ func TestNewWeComCommand(t *testing.T) {
 }
 
 func TestBuildWeComQRGenerateURL(t *testing.T) {
-	rawURL, err := buildWeComQRGenerateURL("https://example.com/ai/qc/generate", wecomQRSourceID, 3)
+	rawURL, err := wecomqr.BuildQRGenerateURL("https://example.com/ai/qc/generate", wecomqr.QRSourceID, 3)
 	require.NoError(t, err)
 
 	parsed, err := url.Parse(rawURL)
 	require.NoError(t, err)
 
-	assert.Equal(t, wecomQRSourceID, parsed.Query().Get("source"))
-	assert.Equal(t, wecomQRSourceID, parsed.Query().Get("sourceID"))
+	assert.Equal(t, wecomqr.QRSourceID, parsed.Query().Get("source"))
+	assert.Equal(t, wecomqr.QRSourceID, parsed.Query().Get("sourceID"))
 	assert.Equal(t, "3", parsed.Query().Get("plat"))
 }
 
 func TestBuildWeComQRCodePageURL(t *testing.T) {
-	rawURL, err := buildWeComQRCodePageURL("https://example.com/ai/qc/gen", wecomQRSourceID, "scode-1")
+	rawURL, err := wecomqr.BuildQRCodePageURL("https://example.com/ai/qc/gen", wecomqr.QRSourceID, "scode-1")
 	require.NoError(t, err)
 
 	parsed, err := url.Parse(rawURL)
 	require.NoError(t, err)
 
-	assert.Equal(t, wecomQRSourceID, parsed.Query().Get("source"))
-	assert.Equal(t, wecomQRSourceID, parsed.Query().Get("sourceID"))
+	assert.Equal(t, wecomqr.QRSourceID, parsed.Query().Get("source"))
+	assert.Equal(t, wecomqr.QRSourceID, parsed.Query().Get("sourceID"))
 	assert.Equal(t, "scode-1", parsed.Query().Get("scode"))
 }
 
 func TestFetchWeComQRCode(t *testing.T) {
 	server := newIPv4TestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/generate", r.URL.Path)
-		assert.Equal(t, wecomQRSourceID, r.URL.Query().Get("source"))
-		assert.Equal(t, wecomQRSourceID, r.URL.Query().Get("sourceID"))
-		assert.Equal(t, strconv.Itoa(wecomPlatformCode()), r.URL.Query().Get("plat"))
+		assert.Equal(t, wecomqr.QRSourceID, r.URL.Query().Get("source"))
+		assert.Equal(t, wecomqr.QRSourceID, r.URL.Query().Get("sourceID"))
+		assert.Equal(t, strconv.Itoa(wecomqr.PlatformCode()), r.URL.Query().Get("plat"))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":{"scode":"scode-1","auth_url":"https://example.com/qr"}}`))
 	}))
@@ -132,7 +133,7 @@ func TestApplyWeComAuthResult(t *testing.T) {
 	weCfg := decoded.(*config.WeComSettings)
 	weCfg.WebSocketURL = ""
 
-	applyWeComAuthResult(cfg, wecomQRBotInfo{
+	applyWeComAuthResult(cfg, wecomqr.QRBotInfo{
 		BotID:  "bot-1",
 		Secret: "secret-1",
 	})
@@ -140,7 +141,7 @@ func TestApplyWeComAuthResult(t *testing.T) {
 	assert.True(t, wecom.Enabled)
 	assert.Equal(t, "bot-1", weCfg.BotID)
 	assert.Equal(t, "secret-1", weCfg.Secret.String())
-	assert.Equal(t, wecomDefaultWebSocketURL, weCfg.WebSocketURL)
+	assert.Equal(t, wecomqr.DefaultWebSocketURL, weCfg.WebSocketURL)
 }
 
 func TestAuthWeComCmdWithScanner(t *testing.T) {
@@ -155,9 +156,9 @@ func TestAuthWeComCmdWithScanner(t *testing.T) {
 		context.Background(),
 		&output,
 		time.Second,
-		func(_ context.Context, opts wecomQRFlowOptions) (wecomQRBotInfo, error) {
-			assert.Equal(t, wecomQRSourceID, opts.SourceID)
-			return wecomQRBotInfo{
+		func(_ context.Context, opts wecomQRFlowOptions) (wecomqr.QRBotInfo, error) {
+			assert.Equal(t, wecomqr.QRSourceID, opts.SourceID)
+			return wecomqr.QRBotInfo{
 				BotID:  "bot-1",
 				Secret: "secret-1",
 			}, nil
@@ -174,6 +175,6 @@ func TestAuthWeComCmdWithScanner(t *testing.T) {
 	assert.True(t, wecom.Enabled)
 	assert.Equal(t, "bot-1", weCfg.BotID)
 	assert.Equal(t, "secret-1", weCfg.Secret.String())
-	assert.Equal(t, wecomDefaultWebSocketURL, weCfg.WebSocketURL)
+	assert.Equal(t, wecomqr.DefaultWebSocketURL, weCfg.WebSocketURL)
 	assert.Contains(t, output.String(), "WeCom connected.")
 }

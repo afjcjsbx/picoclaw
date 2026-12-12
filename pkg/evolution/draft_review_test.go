@@ -65,3 +65,129 @@ func TestReviewDraft_QuarantinesInvalidTargetSkillName(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewDraft_QuarantinesCapturePolicyViolations(t *testing.T) {
+	failed := false
+	cases := []struct {
+		name    string
+		draft   evolution.SkillDraft
+		ctx     evolution.DraftReviewContext
+		finding string
+	}{
+		{
+			name: "negative tool claim",
+			draft: evolution.SkillDraft{
+				TargetSkillName: "browser-tools", DraftType: evolution.DraftTypeShortcut,
+				ChangeKind: evolution.ChangeKindCreate, HumanSummary: "browser notes",
+				BodyOrPatch: "# Browser\nBrowser tools do not work in this environment.\n",
+			},
+			finding: "negative claim",
+		},
+		{
+			name: "environment failure without fix",
+			draft: evolution.SkillDraft{
+				TargetSkillName: "jq-setup", DraftType: evolution.DraftTypeShortcut,
+				ChangeKind: evolution.ChangeKindCreate, HumanSummary: "jq notes",
+				BodyOrPatch: "# JQ\nRunning jq returned command not found.\n",
+			},
+			finding: "without its fix",
+		},
+		{
+			name: "one-off target name",
+			draft: evolution.SkillDraft{
+				TargetSkillName: "fix-pr-123", DraftType: evolution.DraftTypeShortcut,
+				ChangeKind: evolution.ChangeKindCreate, HumanSummary: "fix the PR",
+				BodyOrPatch: "# Fix\nRewrite the parser.\n",
+			},
+			finding: "one-off task artifact",
+		},
+		{
+			name: "incident log body",
+			draft: evolution.SkillDraft{
+				TargetSkillName: "release-notes", DraftType: evolution.DraftTypeShortcut,
+				ChangeKind: evolution.ChangeKindCreate, HumanSummary: "release notes",
+				BodyOrPatch: "# Release\nSee PR #1, issue #2, PR #3, issue #4, PR #5, and bug #6.\n",
+			},
+			finding: "incident log",
+		},
+		{
+			name: "unresolved failure",
+			draft: evolution.SkillDraft{
+				TargetSkillName: "deployment", DraftType: evolution.DraftTypeShortcut,
+				ChangeKind: evolution.ChangeKindCreate, HumanSummary: "deployment notes",
+				BodyOrPatch: "# Deployment\nNone of the approaches worked; nothing worked in the end.\n",
+			},
+			finding: "unresolved failure",
+		},
+		{
+			name: "transient failure without retry",
+			draft: evolution.SkillDraft{
+				TargetSkillName: "api-calls", DraftType: evolution.DraftTypeShortcut,
+				ChangeKind: evolution.ChangeKindCreate, HumanSummary: "api notes",
+				BodyOrPatch: "# API\nThe request failed with a transient error.\n",
+			},
+			finding: "without the retry pattern",
+		},
+		{
+			name: "pattern without successful evidence",
+			draft: evolution.SkillDraft{
+				TargetSkillName: "workflow", DraftType: evolution.DraftTypeShortcut,
+				ChangeKind: evolution.ChangeKindCreate, HumanSummary: "workflow notes",
+				BodyOrPatch: "# Workflow\nFollow the steps.\n",
+			},
+			ctx: evolution.DraftReviewContext{
+				Evidence: evolution.DraftEvidence{
+					TaskRecords: []evolution.LearningRecord{{Success: &failed}},
+				},
+			},
+			finding: "no successful evidence",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := evolution.ReviewDraftWithContext(tc.draft, tc.ctx)
+			if result.Status != evolution.DraftStatusQuarantined {
+				t.Fatalf("status = %q, findings = %v", result.Status, result.Findings)
+			}
+			if !strings.Contains(strings.Join(result.Findings, "\n"), tc.finding) {
+				t.Fatalf("findings = %v, want %q", result.Findings, tc.finding)
+			}
+		})
+	}
+}
+
+func TestReviewDraft_AllowsEnvironmentFailureWithFix(t *testing.T) {
+	result := evolution.ReviewDraft(evolution.SkillDraft{
+		TargetSkillName: "jq-setup", DraftType: evolution.DraftTypeShortcut,
+		ChangeKind: evolution.ChangeKindCreate, HumanSummary: "jq setup",
+		BodyOrPatch: "# JQ\nIf jq returns command not found, install it with `brew install jq`.\n",
+	})
+	if result.Status != evolution.DraftStatusCandidate {
+		t.Fatalf("status = %q, findings = %v", result.Status, result.Findings)
+	}
+}
+
+func TestReviewDraft_AllowsTransientFailureWithRetryPattern(t *testing.T) {
+	result := evolution.ReviewDraft(evolution.SkillDraft{
+		TargetSkillName: "api-calls", DraftType: evolution.DraftTypeShortcut,
+		ChangeKind: evolution.ChangeKindCreate, HumanSummary: "api retry",
+		BodyOrPatch: "# API\nA transient error is expected: retry with exponential backoff.\n",
+	})
+	if result.Status != evolution.DraftStatusCandidate {
+		t.Fatalf("status = %q, findings = %v", result.Status, result.Findings)
+	}
+}
+
+func TestReviewDraft_IgnoresNegativeClaimsInsideCodeBlocks(t *testing.T) {
+	result := evolution.ReviewDraft(evolution.SkillDraft{
+		TargetSkillName: "browser-tools",
+		DraftType:       evolution.DraftTypeShortcut,
+		ChangeKind:      evolution.ChangeKindCreate,
+		HumanSummary:    "browser notes",
+		BodyOrPatch:     "# Browser\n```text\nBrowser tools do not work in this environment.\n```\nUse the browser tool directly.\n",
+	})
+	if result.Status != evolution.DraftStatusCandidate {
+		t.Fatalf("status = %q, findings = %v", result.Status, result.Findings)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/plugins"
 	"github.com/sipeed/picoclaw/pkg/skills"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type pluginRuntime struct {
@@ -23,7 +24,7 @@ type pluginRuntime struct {
 
 type pluginRegistration struct {
 	registry *tools.ToolRegistry
-	tool     tools.Tool
+	tool     toolshared.Tool
 }
 type pluginSkillRegistration struct {
 	builder *ContextBuilder
@@ -54,7 +55,7 @@ func pluginRelativePath(root, path string) string {
 }
 
 func pluginToolDeferred(discovery config.ToolDiscoveryConfig, override *bool) bool {
-	if !discovery.Enabled || (!discovery.UseBM25 && !discovery.UseRegex) {
+	if !discovery.Enabled {
 		return false
 	}
 	if override != nil {
@@ -134,7 +135,7 @@ func (al *AgentLoop) publishPlugin(
 		if !ok {
 			continue
 		}
-		register := func(tool tools.Tool, hidden bool) bool {
+		register := func(tool toolshared.Tool, hidden bool) bool {
 			added, err := agent.Tools.RegisterUnique(tool, hidden)
 			if err != nil {
 				report("tool:"+tool.Name(), err)
@@ -179,7 +180,7 @@ func (al *AgentLoop) publishPlugin(
 		}
 		mcpToolsByAgent[id] = mcpTools
 		if registeredMCP && cfg.Tools.MCP.Discovery.Enabled {
-			agent.ContextBuilder.WithToolDiscovery(cfg.Tools.MCP.Discovery.UseBM25, cfg.Tools.MCP.Discovery.UseRegex)
+			agent.ContextBuilder.WithToolDiscovery(true)
 			d := cfg.Tools.MCP.Discovery
 			ttl, limit := d.TTL, d.MaxSearchResults
 			if ttl <= 0 {
@@ -188,13 +189,8 @@ func (al *AgentLoop) publishPlugin(
 			if limit <= 0 {
 				limit = 5
 			}
-			// Search tools are shared agent infrastructure; existing ones win.
-			if d.UseRegex {
-				_, _ = agent.Tools.RegisterUnique(tools.NewRegexSearchTool(agent.Tools, ttl, limit), false)
-			}
-			if d.UseBM25 {
-				_, _ = agent.Tools.RegisterUnique(tools.NewBM25SearchTool(agent.Tools, ttl, limit), false)
-			}
+			// Search is shared agent infrastructure; an existing tool wins.
+			_, _ = agent.Tools.RegisterUnique(tools.NewBM25SearchTool(agent.Tools, ttl, limit), false)
 		}
 	}
 	for _, hook := range capabilities.Hooks {

@@ -8,65 +8,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 )
 
-func TestAgentRegistry_ListAgentsBuildsStructuredDescriptors(t *testing.T) {
-	mainWorkspace := setupWorkspace(t, map[string]string{
-		"AGENT.md": `---
-name: Main Frontmatter Name
-description: Structured main agent
----
-# Agent
-
-Handle general requests.
-`,
-	})
-	defer cleanupWorkspace(t, mainWorkspace)
-
-	supportWorkspace := setupWorkspace(t, map[string]string{
-		"AGENT.md": `---
-name: Support Frontmatter Name
-description: Support frontmatter description
----
-# Agent
-
-Handle support tickets carefully.
-`,
-	})
-	defer cleanupWorkspace(t, supportWorkspace)
-
-	cfg := testCfg([]config.AgentConfig{
-		{ID: "main", Default: true, Name: "Configured Main", Workspace: mainWorkspace},
-		{ID: "support", Workspace: supportWorkspace},
-	})
-
-	registry := NewAgentRegistry(cfg, &mockRegistryProvider{})
-
-	descriptors := registry.ListAgents(mainWorkspace)
-	if len(descriptors) != 2 {
-		t.Fatalf("expected 2 descriptors, got %d", len(descriptors))
-	}
-
-	if descriptors[0].ID != "main" {
-		t.Fatalf("expected current workspace agent first, got %q", descriptors[0].ID)
-	}
-	if descriptors[0].Name != "Main Frontmatter Name" {
-		t.Fatalf("expected frontmatter name to drive discovery, got %q", descriptors[0].Name)
-	}
-	if descriptors[0].Description != "Structured main agent" {
-		t.Fatalf("expected frontmatter description, got %q", descriptors[0].Description)
-	}
-
-	support, ok := registry.GetAgentDescriptor("support")
-	if !ok || support == nil {
-		t.Fatal("expected support descriptor lookup to succeed")
-	}
-	if support.Name != "Support Frontmatter Name" {
-		t.Fatalf("expected support frontmatter name, got %q", support.Name)
-	}
-	if support.Description != "Support frontmatter description" {
-		t.Fatalf("expected support frontmatter description, got %q", support.Description)
-	}
-}
-
 func TestAgentRegistry_ListSpawnableAgentsRespectsPermissions(t *testing.T) {
 	cfg := testCfg([]config.AgentConfig{
 		{
@@ -177,15 +118,8 @@ Handle restricted work.
 		t.Fatal("expected main agent")
 	}
 
-	messages := mainAgent.ContextBuilder.BuildMessages(
-		nil,
-		"",
-		"delegate wisely",
-		nil,
-		"telegram",
-		"chat-1",
-		"",
-		"",
+	messages := mainAgent.ContextBuilder.BuildMessagesFromPrompt(
+		PromptBuildRequest{CurrentMessage: "delegate wisely", Channel: "telegram", ChatID: "chat-1"},
 	)
 	if len(messages) == 0 {
 		t.Fatal("expected messages")
@@ -252,15 +186,8 @@ Investigate deeply.
 		t.Fatal("expected main agent")
 	}
 
-	messages := mainAgent.ContextBuilder.BuildMessages(
-		nil,
-		"",
-		"handle locally",
-		nil,
-		"telegram",
-		"chat-1",
-		"",
-		"",
+	messages := mainAgent.ContextBuilder.BuildMessagesFromPrompt(
+		PromptBuildRequest{CurrentMessage: "handle locally", Channel: "telegram", ChatID: "chat-1"},
 	)
 	if len(messages) == 0 {
 		t.Fatal("expected messages")
@@ -322,15 +249,8 @@ Investigate deeply.
 		t.Fatal("expected main agent")
 	}
 
-	messages := mainAgent.ContextBuilder.BuildMessages(
-		nil,
-		"",
-		"handle locally",
-		nil,
-		"telegram",
-		"chat-1",
-		"",
-		"",
+	messages := mainAgent.ContextBuilder.BuildMessagesFromPrompt(
+		PromptBuildRequest{CurrentMessage: "handle locally", Channel: "telegram", ChatID: "chat-1"},
 	)
 	if len(messages) == 0 {
 		t.Fatal("expected messages")
@@ -372,15 +292,8 @@ Generalist.
 		t.Fatal("expected main agent")
 	}
 
-	messages := mainAgent.ContextBuilder.BuildMessages(
-		nil,
-		"",
-		"handle locally",
-		nil,
-		"telegram",
-		"chat-1",
-		"",
-		"",
+	messages := mainAgent.ContextBuilder.BuildMessagesFromPrompt(
+		PromptBuildRequest{CurrentMessage: "handle locally", Channel: "telegram", ChatID: "chat-1"},
 	)
 	if len(messages) == 0 {
 		t.Fatal("expected messages")

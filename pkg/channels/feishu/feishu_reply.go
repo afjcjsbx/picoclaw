@@ -1,5 +1,3 @@
-//go:build amd64 || arm64 || riscv64 || mips64 || ppc64
-
 package feishu
 
 import (
@@ -7,8 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
-	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/utils"
@@ -22,7 +18,7 @@ const (
 
 func (c *FeishuChannel) prependReplyContext(
 	ctx context.Context,
-	message *larkim.EventMessage,
+	message *EventMessage,
 	chatID string,
 	content string,
 	mediaRefs []string,
@@ -63,7 +59,7 @@ func (c *FeishuChannel) prependReplyContext(
 	var repliedMediaRefs []string
 	if store := c.GetMediaStore(); store != nil {
 		repliedMediaRefs = c.downloadInboundMedia(lookupCtx, chatID, targetMessageID, messageType, rawContent, store)
-		if messageType == larkim.MsgTypeInteractive {
+		if messageType == msgTypeInteractive {
 			_, externalURLs := extractCardImageKeys(rawContent)
 			if len(externalURLs) > 0 {
 				repliedMediaRefs = append(repliedMediaRefs, externalURLs...)
@@ -79,7 +75,7 @@ func (c *FeishuChannel) prependReplyContext(
 	return formatReplyContext(targetMessageID, repliedContent, content), mediaRefs
 }
 
-func (c *FeishuChannel) resolveReplyTargetMessageID(ctx context.Context, message *larkim.EventMessage) string {
+func (c *FeishuChannel) resolveReplyTargetMessageID(ctx context.Context, message *EventMessage) string {
 	if targetID := replyTargetID(message); targetID != "" {
 		logger.DebugCF("feishu", "Resolved reply target from event payload", map[string]any{
 			"message_id": stringValue(message.MessageId),
@@ -123,7 +119,7 @@ func (c *FeishuChannel) resolveReplyTargetMessageID(ctx context.Context, message
 	return targetID
 }
 
-func (c *FeishuChannel) fetchMessageByID(ctx context.Context, messageID string) (*larkim.Message, error) {
+func (c *FeishuChannel) fetchMessageByID(ctx context.Context, messageID string) (*Message, error) {
 	if cached, ok := c.messageCache.Load(messageID); ok {
 		cm := cached.(*cachedMessage)
 		if time.Now().Before(cm.expiry) {
@@ -132,29 +128,15 @@ func (c *FeishuChannel) fetchMessageByID(ctx context.Context, messageID string) 
 		c.messageCache.Delete(messageID)
 	}
 
-	req := larkim.NewGetMessageReqBuilder().
-		MessageId(messageID).
-		Build()
-
-	resp, err := c.client.Im.V1.Message.Get(ctx, req)
+	msg, err := c.client.getMessage(ctx, messageID)
 	if err != nil {
 		return nil, fmt.Errorf("feishu get message: %w", err)
 	}
-	if !resp.Success() {
-		c.invalidateTokenOnAuthError(resp.Code)
-		return nil, fmt.Errorf("feishu get message api error (code=%d msg=%s)", resp.Code, resp.Msg)
-	}
-	if resp.Data == nil || len(resp.Data.Items) == 0 || resp.Data.Items[0] == nil {
-		return nil, fmt.Errorf("feishu get message: empty response")
-	}
-	// Items[0] contains the target message - the Feishu API returns a list
-	// but we request a single message by ID, so the list always has at most one item.
-	msg := resp.Data.Items[0]
 	c.messageCache.Store(messageID, &cachedMessage{msg: msg, expiry: time.Now().Add(messageCacheTTL)})
 	return msg, nil
 }
 
-func replyTargetID(message *larkim.EventMessage) string {
+func replyTargetID(message *EventMessage) string {
 	if message == nil {
 		return ""
 	}
@@ -164,7 +146,7 @@ func replyTargetID(message *larkim.EventMessage) string {
 	return stringValue(message.RootId)
 }
 
-func replyTargetIDFromMessage(message *larkim.Message) string {
+func replyTargetIDFromMessage(message *Message) string {
 	if message == nil {
 		return ""
 	}
@@ -174,7 +156,7 @@ func replyTargetIDFromMessage(message *larkim.Message) string {
 	return stringValue(message.RootId)
 }
 
-func buildInboundMetadata(message *larkim.EventMessage, sender *larkim.EventSender) map[string]string {
+func buildInboundMetadata(message *EventMessage, sender *EventSender) map[string]string {
 	metadata := map[string]string{}
 	if message == nil {
 		return metadata
@@ -234,15 +216,15 @@ func normalizeRepliedContent(messageType, rawContent string, mediaRefs []string)
 	}
 
 	switch messageType {
-	case larkim.MsgTypeImage:
+	case msgTypeImage:
 		return "[replied image]"
-	case larkim.MsgTypeFile:
+	case msgTypeFile:
 		return "[replied file]"
-	case larkim.MsgTypeAudio:
+	case msgTypeAudio:
 		return "[replied audio]"
-	case larkim.MsgTypeMedia:
+	case msgTypeMedia:
 		return "[replied video]"
-	case larkim.MsgTypeInteractive:
+	case msgTypeInteractive:
 		return "[replied interactive card]"
 	default:
 		return "[replied message content unavailable]"

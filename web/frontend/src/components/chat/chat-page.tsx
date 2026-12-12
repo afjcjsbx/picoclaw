@@ -1,5 +1,6 @@
 import {
   IconActivity,
+  IconAlertTriangle,
   IconArrowBackUp,
   IconChevronDown,
   IconGitFork,
@@ -60,6 +61,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import {
+  type ChatRenderItem,
+  buildChatRenderItems,
+} from "@/features/chat/activity-groups"
 import { isExecApprovalReply } from "@/features/chat/approval"
 import {
   type PendingFollowUp,
@@ -143,11 +148,13 @@ function AssistantActivityGroup({
   status,
   children,
   isActive,
+  hasModelFailover = false,
 }: {
   label: string
   status?: ReactNode
   children: ReactNode
   isActive: boolean
+  hasModelFailover?: boolean
 }) {
   const [open, setOpen] = useState(false)
   useEffect(() => {
@@ -165,7 +172,17 @@ function AssistantActivityGroup({
         <CollapsibleTrigger className="text-muted-foreground hover:text-foreground focus-visible:ring-ring flex w-full min-w-0 items-center gap-2 rounded-xl px-3 py-2.5 text-left text-[13px] focus-visible:ring-2 focus-visible:outline-none">
           {status ?? (
             <span className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-[12px] leading-4">
-              <IconActivity aria-hidden="true" className="size-3.5 shrink-0" />
+              {hasModelFailover ? (
+                <IconAlertTriangle
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                />
+              ) : (
+                <IconActivity
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0"
+                />
+              )}
               <span className="truncate">{label}</span>
             </span>
           )}
@@ -1177,47 +1194,16 @@ export function ChatPage() {
     const visibleMessages = messagesToRender
     const lastUserIndex = visibleMessages.reduce(
       (lastIndex, { message }, index) =>
-        message.role === "user" ? index : lastIndex,
+        message.role === "user" && message.control !== "approval_reply"
+          ? index
+          : lastIndex,
       -1,
     )
     const turnKey =
       visibleMessages[lastUserIndex]?.message.id ?? `session-${sessionId}`
-    const renderItems: Array<
-      | {
-          type: "message"
-          item: (typeof visibleMessages)[number]
-        }
-      | {
-          type: "activity"
-          items: Array<(typeof visibleMessages)[number]>
-          label: string
-          startIndex: number
-        }
-      | {
-          type: "compaction"
-        }
-    > = []
+    const renderItems: Array<ChatRenderItem | { type: "compaction" }> =
+      buildChatRenderItems(visibleMessages)
 
-    visibleMessages.forEach((item, index) => {
-      const kind = item.message.kind
-      const isActivity =
-        item.message.role === "assistant" &&
-        ["thought", "tool_calls", "tool_feedback"].includes(kind ?? "")
-      const previous = renderItems.at(-1)
-
-      if (isActivity && previous?.type === "activity") {
-        previous.items.push(item)
-      } else if (isActivity) {
-        renderItems.push({
-          type: "activity",
-          items: [item],
-          label: "",
-          startIndex: index,
-        })
-      } else {
-        renderItems.push({ type: "message", item })
-      }
-    })
     renderItems.forEach((item) => {
       if (item.type !== "activity") return
       const kinds = new Set(item.items.map(({ message }) => message.kind))
@@ -1226,6 +1212,7 @@ export function ChatPage() {
         kinds.has("tool_calls") || kinds.has("tool_feedback")
           ? t("chat.toolCallsLabel")
           : "",
+        kinds.has("model_failover") ? t("chat.modelFailoverLabel") : "",
       ]
         .filter(Boolean)
         .join(" · ")
@@ -1309,6 +1296,7 @@ export function ChatPage() {
                       : undefined
                   }
                   toolCalls={msg.toolCalls}
+                  failover={msg.failover}
                   timestamp={msg.timestamp}
                   usage={msg.usage}
                 />
@@ -1384,12 +1372,16 @@ export function ChatPage() {
             : 0),
         0,
       )
+      const hasModelFailover = item.items.some(
+        ({ message }) => message.kind === "model_failover",
+      )
       renderedNodes.push(
         <AssistantActivityGroup
           key={
             isStatusGroup ? `activity-${turnKey}` : `activity-${firstMessageId}`
           }
           label={item.label}
+          hasModelFailover={hasModelFailover}
           isActive={isStatusGroup && isTyping}
           status={
             isStatusGroup && !isCompacting ? (

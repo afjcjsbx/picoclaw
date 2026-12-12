@@ -34,6 +34,7 @@ const sidebars = {
       d('guides/routing-guide', 'Routing'),
       d('guides/spawn-tasks', 'Spawn & Async Tasks'),
       d('guides/plugins', 'Installing Plugins'),
+      d('guides/memory-layers', 'External Memory Layers'),
       d('guides/writing-a-plugin', 'Writing a Plugin'),
       d('guides/skills-authoring', 'Authoring Skills'),
       d('guides/custom-commands', 'Custom Commands'),
@@ -130,6 +131,7 @@ const sidebars = {
       d('design/provider-refactoring-tests', 'Provider Refactoring Tests'),
     ]),
     cat('Migration', 'migration/README', [
+      d('migration/from-other-agents', 'From OpenClaw, Hermes & others'),
       d('migration/from-sipeed-picoclaw', 'From sipeed/picoclaw'),
       d('migration/model-list-migration', 'providers → model_list'),
     ]),

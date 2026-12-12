@@ -3,11 +3,13 @@ package bus
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
+	"github.com/sipeed/picoclaw/pkg/redact"
 )
 
 func TestPublishConsume(t *testing.T) {
@@ -284,6 +286,53 @@ func TestPublishOutboundSubscribe(t *testing.T) {
 	}
 }
 
+func TestPublishOutboundRedactsCredentials(t *testing.T) {
+	const key = "oc_sk_test_key_1234567890"
+	redact.SetSecrets([]string{key})
+	t.Cleanup(func() { redact.SetSecrets(nil) })
+
+	mb := NewMessageBus()
+	defer mb.Close()
+
+	msg := OutboundMessage{
+		Context: InboundContext{Channel: "telegram", ChatID: "123"},
+		Content: "provider error: Incorrect API key provided: " + key,
+	}
+	if err := mb.PublishOutbound(context.Background(), msg); err != nil {
+		t.Fatalf("PublishOutbound failed: %v", err)
+	}
+
+	got := <-mb.OutboundChan()
+	if strings.Contains(got.Content, key) {
+		t.Fatalf("credential was published to the chat: %q", got.Content)
+	}
+	if !strings.Contains(got.Content, redact.Marker) {
+		t.Fatalf("expected %s in outbound content: %q", redact.Marker, got.Content)
+	}
+}
+
+// TestPublishOutboundLeavesCodeBlocksAlone covers model-written replies: the
+// assignment rules of redact.Text would turn the code below into
+// `password = [FILTERED]`, so chat only gets exact values and known formats.
+func TestPublishOutboundLeavesCodeBlocksAlone(t *testing.T) {
+	mb := NewMessageBus()
+	defer mb.Close()
+
+	const code = "```go\npassword = getPassword()\ntoken = loadToken()\n```"
+	msg := OutboundMessage{
+		Context: InboundContext{Channel: "telegram", ChatID: "123"},
+		Content: code + "\nkey: ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+	}
+	if err := mb.PublishOutbound(context.Background(), msg); err != nil {
+		t.Fatalf("PublishOutbound failed: %v", err)
+	}
+
+	want := code + "\nkey: " + redact.Marker
+	if got := (<-mb.OutboundChan()).Content; got != want {
+		t.Fatalf("outbound content = %q, want %q", got, want)
+	}
+}
+
 func TestPublishOutbound_MirrorsContextToLegacyFields(t *testing.T) {
 	mb := NewMessageBus()
 	defer mb.Close()
@@ -385,6 +434,42 @@ func TestPublishOutbound_PreservesExplicitReplyToMessageIDWhenContextReplyIsBlan
 	}
 	if got.Context.ReplyToMessageID != "msg-9" {
 		t.Fatalf("expected context reply_to_message_id msg-9, got %q", got.Context.ReplyToMessageID)
+	}
+}
+
+// TestPublishOutboundMediaRedactsCaptionWithoutMutatingCaller checks both sides
+// of the contract: the published parts carry masked captions, and the slice the
+// caller still holds is left untouched (no shared-array writes, no data race
+// with other readers of the same parts).
+func TestPublishOutboundMediaRedactsCaptionWithoutMutatingCaller(t *testing.T) {
+	const key = "oc_sk_test_key_1234567890"
+	redact.SetSecrets([]string{key})
+	t.Cleanup(func() { redact.SetSecrets(nil) })
+
+	mb := NewMessageBus()
+	defer mb.Close()
+
+	parts := []MediaPart{
+		{Type: "image", Ref: "media://a", Caption: "leaked " + key},
+		{Type: "image", Ref: "media://b", Caption: "plain caption"},
+	}
+	msg := OutboundMediaMessage{
+		Context: InboundContext{Channel: "telegram", ChatID: "123"},
+		Parts:   parts,
+	}
+	if err := mb.PublishOutboundMedia(context.Background(), msg); err != nil {
+		t.Fatalf("PublishOutboundMedia failed: %v", err)
+	}
+
+	got := <-mb.OutboundMediaChan()
+	if strings.Contains(got.Parts[0].Caption, key) || !strings.Contains(got.Parts[0].Caption, redact.Marker) {
+		t.Fatalf("published caption must be masked: %q", got.Parts[0].Caption)
+	}
+	if got.Parts[1].Caption != "plain caption" {
+		t.Fatalf("untouched caption changed: %q", got.Parts[1].Caption)
+	}
+	if want := "leaked " + key; parts[0].Caption != want {
+		t.Fatalf("caller's parts were mutated: got %q, want %q", parts[0].Caption, want)
 	}
 }
 
@@ -520,57 +605,8 @@ func TestPublishAudioChunk_BackpressureDropPublishesRuntimeEvent(t *testing.T) {
 		evt.Attrs["reason"] != "queue_full_timeout" ||
 		evt.Attrs["wait_ms"] != defaultAudioPublishTimeout.Milliseconds() ||
 		evt.Attrs["queue_depth"] != defaultBusBufferSize*4 ||
-		evt.Attrs["queue_capacity"] != defaultBusBufferSize*4 ||
-		evt.Attrs["dropped_total"] != uint64(1) {
+		evt.Attrs["queue_capacity"] != defaultBusBufferSize*4 {
 		t.Fatalf("drop event attrs = %#v", evt.Attrs)
-	}
-
-	stats := mb.Stats()
-	if stats.AudioChunks.DroppedTotal != 1 {
-		t.Fatalf("AudioChunks dropped = %d, want 1", stats.AudioChunks.DroppedTotal)
-	}
-	if stats.AudioChunks.Depth != defaultBusBufferSize*4 {
-		t.Fatalf("AudioChunks depth = %d, want %d", stats.AudioChunks.Depth, defaultBusBufferSize*4)
-	}
-	wantWaitMS := defaultAudioPublishTimeout.Milliseconds()
-	if stats.AudioChunks.LastDropWaitMillis != wantWaitMS {
-		t.Fatalf("AudioChunks last wait ms = %d, want %d", stats.AudioChunks.LastDropWaitMillis, wantWaitMS)
-	}
-}
-
-func TestSetBackpressureTimeoutOverridesAudioDefault(t *testing.T) {
-	mb := NewMessageBus()
-	defer mb.Close()
-
-	mb.SetBackpressureTimeout(StreamAudioChunk, 5*time.Millisecond)
-
-	for i := range cap(mb.audioChunks) {
-		if err := mb.PublishAudioChunk(context.Background(), AudioChunk{
-			Channel:  "discord",
-			ChatID:   "voice-room",
-			Sequence: uint64(i),
-			Data:     []byte("fill"),
-		}); err != nil {
-			t.Fatalf("fill audio buffer at %d: %v", i, err)
-		}
-	}
-
-	err := mb.PublishAudioChunk(context.Background(), AudioChunk{
-		Channel:  "discord",
-		ChatID:   "voice-room",
-		Sequence: 999,
-		Data:     []byte("overflow"),
-	})
-	if !errors.Is(err, ErrBusBackpressure) {
-		t.Fatalf("PublishAudioChunk() error = %v, want %v", err, ErrBusBackpressure)
-	}
-
-	stats := mb.Stats()
-	if stats.AudioChunks.DroppedTotal != 1 {
-		t.Fatalf("AudioChunks dropped = %d, want 1", stats.AudioChunks.DroppedTotal)
-	}
-	if stats.AudioChunks.LastDropWaitMillis != 5 {
-		t.Fatalf("AudioChunks last wait ms = %d, want 5", stats.AudioChunks.LastDropWaitMillis)
 	}
 }
 
@@ -840,147 +876,6 @@ func TestPublishInbound_FullBuffer(t *testing.T) {
 	}
 	if err != context.DeadlineExceeded {
 		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
-	}
-}
-
-// TestPublishInbound_FullBufferUsesBusBackpressureBudget exercises the generic
-// publish() backpressure path directly (with a short 20ms timeout) rather than
-// going through PublishInbound(). This avoids waiting for a long context timeout
-// and keeps the test fast. Context validation and public-API wiring are covered
-// by TestPublishInbound_FullBuffer and TestPublishInbound_ContextCancel.
-func TestPublishInbound_FullBufferUsesBusBackpressureBudget(t *testing.T) {
-	mb := NewMessageBus()
-	defer mb.Close()
-
-	ch := make(chan InboundMessage, 1)
-	ch <- InboundMessage{Content: "fill"}
-
-	scope := runtimeevents.Scope{Channel: "test", ChatID: "chat-overflow"}
-	err := publish(context.Background(), mb, ch, InboundMessage{Content: "overflow"}, publishPolicy{
-		stream:  "inbound",
-		timeout: 20 * time.Millisecond,
-	}, &mb.inboundStats, scope)
-	if !errors.Is(err, ErrBusBackpressure) {
-		t.Fatalf("publish() error = %v, want %v", err, ErrBusBackpressure)
-	}
-
-	stats := mb.Stats()
-	if stats.Inbound.DroppedTotal != 1 {
-		t.Fatalf("Inbound dropped = %d, want 1", stats.Inbound.DroppedTotal)
-	}
-	if stats.Inbound.LastDropWaitMillis != 20 {
-		t.Fatalf("Inbound last wait ms = %d, want 20", stats.Inbound.LastDropWaitMillis)
-	}
-}
-
-func TestSetBackpressureTimeoutDropsFullCriticalStream(t *testing.T) {
-	mb := NewMessageBus()
-	defer mb.Close()
-
-	mb.SetBackpressureTimeout(StreamInbound, 20*time.Millisecond)
-
-	for i := range defaultBusBufferSize {
-		if err := mb.PublishInbound(context.Background(), InboundMessage{
-			Context: InboundContext{Channel: "test", ChatID: "chat-fill", SenderID: "user-fill"},
-			Content: "fill",
-		}); err != nil {
-			t.Fatalf("fill failed at %d: %v", i, err)
-		}
-	}
-
-	err := mb.PublishInbound(context.Background(), InboundMessage{
-		Context: InboundContext{Channel: "test", ChatID: "chat-overflow", SenderID: "user-overflow"},
-		Content: "overflow",
-	})
-	if !errors.Is(err, ErrBusBackpressure) {
-		t.Fatalf("PublishInbound() error = %v, want %v", err, ErrBusBackpressure)
-	}
-
-	stats := mb.Stats()
-	if stats.Inbound.DroppedTotal != 1 {
-		t.Fatalf("Inbound dropped = %d, want 1", stats.Inbound.DroppedTotal)
-	}
-	if stats.Inbound.LastDropWaitMillis != 20 {
-		t.Fatalf("Inbound last wait ms = %d, want 20", stats.Inbound.LastDropWaitMillis)
-	}
-}
-
-func TestMessageBusHealthCheckIncludesQueueDepthAndDrops(t *testing.T) {
-	mb := NewMessageBus()
-	defer mb.Close()
-
-	ok, msg := mb.HealthCheck()
-	if !ok {
-		t.Fatal("HealthCheck should remain ok for backpressure telemetry")
-	}
-	if msg == "" {
-		t.Fatal("HealthCheck message should not be empty")
-	}
-
-	for i := range cap(mb.audioChunks) {
-		if err := mb.PublishAudioChunk(context.Background(), AudioChunk{
-			Channel:  "discord",
-			ChatID:   "voice-room",
-			Sequence: uint64(i),
-			Data:     []byte("fill"),
-		}); err != nil {
-			t.Fatalf("fill audio buffer at %d: %v", i, err)
-		}
-	}
-	_ = mb.PublishAudioChunk(context.Background(), AudioChunk{
-		Channel:  "discord",
-		ChatID:   "voice-room",
-		Sequence: 999,
-		Data:     []byte("overflow"),
-	})
-
-	stats := mb.Stats()
-	if stats.AudioChunks.Depth != cap(mb.audioChunks) {
-		t.Fatalf("audio depth = %d, want %d", stats.AudioChunks.Depth, cap(mb.audioChunks))
-	}
-	if stats.AudioChunks.DroppedTotal != 1 {
-		t.Fatalf("audio dropped = %d, want 1", stats.AudioChunks.DroppedTotal)
-	}
-}
-
-func TestMessageBusHealthCheckWithThreshold(t *testing.T) {
-	mb := NewMessageBus()
-	defer mb.Close()
-
-	ok, msg := mb.HealthCheckWithThreshold(0)
-	if !ok {
-		t.Fatal("HealthCheckWithThreshold should be ok with no drops")
-	}
-	if msg == "" {
-		t.Fatal("HealthCheckWithThreshold message should not be empty")
-	}
-
-	for i := range cap(mb.audioChunks) {
-		if err := mb.PublishAudioChunk(context.Background(), AudioChunk{
-			Channel:  "discord",
-			ChatID:   "voice-room",
-			Sequence: uint64(i),
-			Data:     []byte("fill"),
-		}); err != nil {
-			t.Fatalf("fill audio buffer at %d: %v", i, err)
-		}
-	}
-	if err := mb.PublishAudioChunk(context.Background(), AudioChunk{
-		Channel:  "discord",
-		ChatID:   "voice-room",
-		Sequence: 999,
-		Data:     []byte("overflow"),
-	}); !errors.Is(err, ErrBusBackpressure) {
-		t.Fatalf("expected backpressure drop, got %v", err)
-	}
-	if ok, _ := mb.HealthCheckWithThreshold(0); ok {
-		t.Fatal("HealthCheckWithThreshold(0) should not be ok after a drop")
-	}
-	if ok, _ := mb.HealthCheckWithThreshold(1); !ok {
-		t.Fatal("HealthCheckWithThreshold(1) should be ok with a single drop")
-	}
-	if ok, _ := mb.HealthCheck(); !ok {
-		t.Fatal("HealthCheck should remain ok for backpressure telemetry")
 	}
 }
 

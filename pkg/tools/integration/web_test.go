@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,51 @@ const (
 	testFetchLimit = int64(10 * 1024 * 1024)
 	format         = "plaintext"
 )
+
+// webFetchResult holds the parsed fields from the web_fetch plain-text header format.
+type webFetchResult struct {
+	URL       string
+	Status    int
+	Extractor string
+	Truncated bool
+	Length    int
+	Text      string
+}
+
+// parseWebFetchResult parses the new web_fetch ForLLM format:
+//
+//	URL: <url>
+//	Status: <status>
+//	Extractor: <extractor>
+//	Truncated: true|false
+//	Length: <length>
+//
+//	<content>
+func parseWebFetchResult(t *testing.T, forLLM string) webFetchResult {
+	t.Helper()
+	idx := strings.Index(forLLM, "\n\n")
+	if idx < 0 {
+		t.Fatalf("web_fetch result missing header/body separator: %q", forLLM)
+	}
+	headers, text := forLLM[:idx], forLLM[idx+2:]
+	r := webFetchResult{Text: text}
+	for _, line := range strings.Split(headers, "\n") {
+		k, v, _ := strings.Cut(line, ": ")
+		switch k {
+		case "URL":
+			r.URL = v
+		case "Status":
+			r.Status, _ = strconv.Atoi(v)
+		case "Extractor":
+			r.Extractor = v
+		case "Truncated":
+			r.Truncated = v == "true"
+		case "Length":
+			r.Length, _ = strconv.Atoi(v)
+		}
+	}
+	return r
+}
 
 // TestWebTool_WebFetch_Success verifies successful URL fetching
 func TestWebTool_WebFetch_Success(t *testing.T) {
@@ -60,10 +106,9 @@ func TestWebTool_WebFetch_Success(t *testing.T) {
 	}
 }
 
-// TestWebTool_WebFetch_ResultEnvelopeKeys pins the web_fetch result shape.
-// Recognition in pkg/tools/normalization.go keys off this exact set, so a new
-// producer field must be accompanied by a normalizer update.
-func TestWebTool_WebFetch_ResultEnvelopeKeys(t *testing.T) {
+// TestWebTool_WebFetch_ResultHeaderFields pins the web_fetch result header format:
+// a plain-text header block followed by a blank line and the page content.
+func TestWebTool_WebFetch_ResultHeaderFields(t *testing.T) {
 	withPrivateWebFetchHostsAllowed(t)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,17 +128,24 @@ func TestWebTool_WebFetch_ResultEnvelopeKeys(t *testing.T) {
 		t.Fatalf("expected success, got %q", result.ForLLM)
 	}
 
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(result.ForLLM), &envelope); err != nil {
-		t.Fatalf("expected a JSON envelope, got %q: %v", result.ForLLM, err)
+	r := parseWebFetchResult(t, result.ForLLM)
+	if r.URL == "" {
+		t.Fatal("missing URL header field")
 	}
-	for _, key := range []string{"url", "status", "extractor", "truncated", "length", "text"} {
-		if _, ok := envelope[key]; !ok {
-			t.Fatalf("missing envelope key %q in %v", key, envelope)
-		}
+	if r.Status != http.StatusOK {
+		t.Fatalf("Status = %d, want %d", r.Status, http.StatusOK)
 	}
-	if len(envelope) != 6 {
-		t.Fatalf("unexpected envelope keys: %v", envelope)
+	if r.Extractor == "" {
+		t.Fatal("missing Extractor header field")
+	}
+	if !strings.Contains(result.ForLLM, "Truncated: ") {
+		t.Fatal("missing Truncated header field")
+	}
+	if !strings.Contains(result.ForLLM, "Length: ") {
+		t.Fatal("missing Length header field")
+	}
+	if !strings.Contains(r.Text, "page body") {
+		t.Fatalf("expected page body in text, got %q", r.Text)
 	}
 }
 
@@ -238,24 +290,18 @@ func TestWebTool_WebFetch_Truncation(t *testing.T) {
 	}
 
 	// ForLLM should contain truncated content (not the full 20000 chars)
-	resultMap := make(map[string]any)
-	json.Unmarshal([]byte(result.ForLLM), &resultMap)
-	if text, ok := resultMap["text"].(string); ok {
-		if len(text) > 1100 { // Allow some margin
-			t.Errorf("Expected content to be truncated to ~1000 chars, got: %d", len(text))
-		}
+	r := parseWebFetchResult(t, result.ForLLM)
+	if len(r.Text) > 1100 { // Allow some margin
+		t.Errorf("Expected content to be truncated to ~1000 chars, got: %d", len(r.Text))
 	}
 
 	// Should be marked as truncated
-	if truncated, ok := resultMap["truncated"].(bool); !ok || !truncated {
-		t.Errorf("Expected 'truncated' to be true in result")
+	if !r.Truncated {
+		t.Errorf("Expected Truncated: true in result")
 	}
 
 	// Text should keep the first 40% and the last 60% around the omission notice.
-	text, ok := resultMap["text"].(string)
-	if !ok {
-		t.Fatal("missing 'text' field in result")
-	}
+	text := r.Text
 	if !strings.HasPrefix(text, strings.Repeat("x", 400)) {
 		t.Errorf("expected the first 40%% of the content to be kept, got: %q", text[:60])
 	}
@@ -276,7 +322,7 @@ func TestWebTool_WebFetch_Truncation(t *testing.T) {
 		)
 	}
 	// ...and it forces persistence even when the full page would fit under
-	// max_inline_result_chars, because the preview was explicitly cut.
+	// the per-result budget, because the preview was explicitly cut.
 	if !result.ForceArtifact {
 		t.Fatal("expected ForceArtifact for a truncated preview")
 	}
@@ -310,19 +356,12 @@ func TestWebTool_WebFetch_DefaultKeepsLargeContentIntact(t *testing.T) {
 		t.Fatalf("unexpected error: %s", result.ForLLM)
 	}
 
-	var resultMap map[string]any
-	if err := json.Unmarshal([]byte(result.ForLLM), &resultMap); err != nil {
-		t.Fatalf("failed to unmarshal result JSON: %v", err)
-	}
-	if truncated, _ := resultMap["truncated"].(bool); truncated {
+	r := parseWebFetchResult(t, result.ForLLM)
+	if r.Truncated {
 		t.Fatal("expected large-but-not-flood content to stay untruncated")
 	}
-	text, ok := resultMap["text"].(string)
-	if !ok {
-		t.Fatal("missing 'text' field in result")
-	}
-	if len(text) != len(longContent) {
-		t.Fatalf("expected the full %d chars, got %d", len(longContent), len(text))
+	if len(r.Text) != len(longContent) {
+		t.Fatalf("expected the full %d chars, got %d", len(longContent), len(r.Text))
 	}
 	if result.FullText != "" {
 		t.Fatalf("expected no FullText for untruncated content, got %d chars", len(result.FullText))
@@ -427,15 +466,8 @@ func TestWebTool_WebFetch_TruncationNotice(t *testing.T) {
 				t.Fatalf("unexpected error: %s", result.ForLLM)
 			}
 
-			var resultMap map[string]any
-			if err := json.Unmarshal([]byte(result.ForLLM), &resultMap); err != nil {
-				t.Fatalf("failed to unmarshal result JSON: %v", err)
-			}
-
-			text, ok := resultMap["text"].(string)
-			if !ok {
-				t.Fatal("missing 'text' field in result")
-			}
+			r := parseWebFetchResult(t, result.ForLLM)
+			text := r.Text
 
 			if !strings.Contains(text, "[CONTENT TRUNCATED - ") {
 				t.Errorf("expected an omission notice, got: %q", text)
@@ -447,8 +479,8 @@ func TestWebTool_WebFetch_TruncationNotice(t *testing.T) {
 				t.Errorf("expected ~%d chars plus the notice, got: %d", maxChars, len(text))
 			}
 
-			if truncated, ok := resultMap["truncated"].(bool); !ok || !truncated {
-				t.Errorf("expected truncated=true in result")
+			if !r.Truncated {
+				t.Errorf("expected Truncated: true in result")
 			}
 		})
 	}
@@ -478,18 +510,13 @@ func TestWebTool_WebFetch_NoTruncationNoticeWhenFitsInLimit(t *testing.T) {
 		t.Fatalf("unexpected error: %s", result.ForLLM)
 	}
 
-	var resultMap map[string]any
-	if err := json.Unmarshal([]byte(result.ForLLM), &resultMap); err != nil {
-		t.Fatalf("failed to unmarshal result JSON: %v", err)
+	r := parseWebFetchResult(t, result.ForLLM)
+	if strings.Contains(r.Text, truncationNotice) {
+		t.Errorf("expected no truncation notice for content within limit, got: %q", r.Text)
 	}
 
-	text, _ := resultMap["text"].(string)
-	if strings.Contains(text, truncationNotice) {
-		t.Errorf("expected no truncation notice for content within limit, got: %q", text)
-	}
-
-	if truncated, _ := resultMap["truncated"].(bool); truncated {
-		t.Errorf("expected truncated=false for content within limit")
+	if r.Truncated {
+		t.Errorf("expected Truncated: false for content within limit")
 	}
 }
 
@@ -789,25 +816,18 @@ func TestWebTool_WebFetch_LocalExtraction(t *testing.T) {
 				t.Fatalf("expected success, got %q", result.ForLLM)
 			}
 
-			var envelope struct {
-				Status    int    `json:"status"`
-				Extractor string `json:"extractor"`
-				Text      string `json:"text"`
+			r := parseWebFetchResult(t, result.ForLLM)
+			if r.Status != http.StatusOK {
+				t.Errorf("status = %d, want %d", r.Status, http.StatusOK)
 			}
-			if err := json.Unmarshal([]byte(result.ForLLM), &envelope); err != nil {
-				t.Fatalf("failed to decode result: %v", err)
+			if r.Extractor != tt.wantExtractor {
+				t.Errorf("extractor = %q, want %q", r.Extractor, tt.wantExtractor)
 			}
-			if envelope.Status != http.StatusOK {
-				t.Errorf("status = %d, want %d", envelope.Status, http.StatusOK)
+			if !strings.Contains(r.Text, tt.wantText) {
+				t.Errorf("text = %q, want it to contain %q", r.Text, tt.wantText)
 			}
-			if envelope.Extractor != tt.wantExtractor {
-				t.Errorf("extractor = %q, want %q", envelope.Extractor, tt.wantExtractor)
-			}
-			if !strings.Contains(envelope.Text, tt.wantText) {
-				t.Errorf("text = %q, want it to contain %q", envelope.Text, tt.wantText)
-			}
-			if tt.wantAbsent != "" && strings.Contains(envelope.Text, tt.wantAbsent) {
-				t.Errorf("text = %q, want it not to contain %q", envelope.Text, tt.wantAbsent)
+			if tt.wantAbsent != "" && strings.Contains(r.Text, tt.wantAbsent) {
+				t.Errorf("text = %q, want it not to contain %q", r.Text, tt.wantAbsent)
 			}
 		})
 	}
@@ -863,19 +883,13 @@ func TestWebTool_WebFetch_XHTMLContentType(t *testing.T) {
 		t.Fatalf("expected success, got %q", result.ForLLM)
 	}
 
-	var envelope struct {
-		Extractor string `json:"extractor"`
-		Text      string `json:"text"`
+	r := parseWebFetchResult(t, result.ForLLM)
+	if r.Extractor != "markdown" {
+		t.Errorf("extractor = %q, want markdown", r.Extractor)
 	}
-	if err := json.Unmarshal([]byte(result.ForLLM), &envelope); err != nil {
-		t.Fatalf("failed to decode result: %v", err)
-	}
-	if envelope.Extractor != "markdown" {
-		t.Errorf("extractor = %q, want markdown", envelope.Extractor)
-	}
-	if !strings.Contains(envelope.Text, "XHTML article title") ||
-		!strings.Contains(envelope.Text, "XHTML article content") {
-		t.Errorf("text = %q, want it to contain the XHTML article", envelope.Text)
+	if !strings.Contains(r.Text, "XHTML article title") ||
+		!strings.Contains(r.Text, "XHTML article content") {
+		t.Errorf("text = %q, want it to contain the XHTML article", r.Text)
 	}
 }
 
@@ -2416,6 +2430,63 @@ func TestApplySogouRangeHint(t *testing.T) {
 	}
 }
 
+func TestCleanDuckDuckGoURL(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "protocol-relative redirect",
+			in:   "//duckduckgo.com/l/?uddg=https%3A%2F%2Fcryptoticker.io%2Fen%2Fbitcoin-crash-reasons-nsa-quantum-52000%2F&rut=abc",
+			want: "https://cryptoticker.io/en/bitcoin-crash-reasons-nsa-quantum-52000/",
+		},
+		{
+			name: "html escaped separators and target query",
+			in:   "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage%3Fid%3D7%26name%3Dtest&amp;rut=abc",
+			want: "https://example.com/page?id=7&name=test",
+		},
+		{
+			name: "absolute redirect",
+			in:   "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage&rut=abc",
+			want: "https://example.com/page",
+		},
+		{
+			name: "direct url keeps own query and drops rut",
+			in:   "https://example.com/page?x=1&amp;rut=abc",
+			want: "https://example.com/page?x=1",
+		},
+		{
+			name: "plain url unchanged",
+			in:   "https://example.com/page?x=1",
+			want: "https://example.com/page?x=1",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := cleanDuckDuckGoURL(tt.in); got != tt.want {
+				t.Fatalf("cleanDuckDuckGoURL(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDuckDuckGoExtractResultsCleansURLs(t *testing.T) {
+	page := `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage%3Fid%3D7%26name%3Dtest&amp;rut=abc">Example title</a>` +
+		`<a class="result__snippet" href="#">Example snippet</a>`
+	provider := &DuckDuckGoSearchProvider{}
+	got, err := provider.extractResults(page, 1, "query")
+	if err != nil {
+		t.Fatalf("extractResults: %v", err)
+	}
+	if strings.Contains(got, "rut=") || strings.Contains(got, "&amp;") {
+		t.Fatalf("result URL kept DuckDuckGo tracking data:\n%s", got)
+	}
+	if !strings.Contains(got, "https://example.com/page?id=7&name=test") {
+		t.Fatalf("result URL not unwrapped:\n%s", got)
+	}
+}
+
 func TestPrefersDuckDuckGoQuery(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -3177,16 +3248,12 @@ func TestWebTool_WebFetch_PerCallMaxCharsCannotDisableFloodGuard(t *testing.T) {
 		t.Fatalf("unexpected error: %s", result.ForLLM)
 	}
 
-	var resultMap map[string]any
-	if err := json.Unmarshal([]byte(result.ForLLM), &resultMap); err != nil {
-		t.Fatalf("failed to unmarshal result JSON: %v", err)
+	r := parseWebFetchResult(t, result.ForLLM)
+	if !strings.Contains(r.Text, "[CONTENT TRUNCATED - ") {
+		t.Errorf("expected the configured cap to still truncate, got: %q", r.Text)
 	}
-	text, _ := resultMap["text"].(string)
-	if !strings.Contains(text, "[CONTENT TRUNCATED - ") {
-		t.Errorf("expected the configured cap to still truncate, got: %q", text)
-	}
-	if truncated, ok := resultMap["truncated"].(bool); !ok || !truncated {
-		t.Error("expected truncated=true in result")
+	if !r.Truncated {
+		t.Error("expected Truncated: true in result")
 	}
 
 	// A per-call value is still capped by the configured budget.
@@ -3226,12 +3293,7 @@ func TestWebTool_WebFetch_PerCallMaxCharsFloor(t *testing.T) {
 		if result.IsError {
 			t.Fatalf("unexpected error: %s", result.ForLLM)
 		}
-		var resultMap map[string]any
-		if err := json.Unmarshal([]byte(result.ForLLM), &resultMap); err != nil {
-			t.Fatalf("failed to unmarshal result JSON: %v", err)
-		}
-		text, _ := resultMap["text"].(string)
-		return text
+		return parseWebFetchResult(t, result.ForLLM).Text
 	}
 
 	// A request below the floor is raised to the floor.
@@ -3585,19 +3647,12 @@ func TestWebTool_WebFetch_JSONPreservesDocument(t *testing.T) {
 				t.Fatalf("unexpected error: %s", result.ForLLM)
 			}
 
-			var envelope map[string]any
-			if err := json.Unmarshal([]byte(result.ForLLM), &envelope); err != nil {
-				t.Fatalf("failed to unmarshal result JSON: %v", err)
+			r := parseWebFetchResult(t, result.ForLLM)
+			if r.Extractor != tt.wantExtractor {
+				t.Errorf("extractor = %q, want %q", r.Extractor, tt.wantExtractor)
 			}
-			if got := envelope["extractor"]; got != tt.wantExtractor {
-				t.Errorf("extractor = %v, want %q", got, tt.wantExtractor)
-			}
-			text, ok := envelope["text"].(string)
-			if !ok {
-				t.Fatal("missing 'text' field in result")
-			}
-			if text != tt.wantText {
-				t.Errorf("text = %q, want %q", text, tt.wantText)
+			if r.Text != tt.wantText {
+				t.Errorf("text = %q, want %q", r.Text, tt.wantText)
 			}
 		})
 	}

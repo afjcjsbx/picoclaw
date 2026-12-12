@@ -24,6 +24,9 @@ type spillFile struct {
 	dir string
 	// pattern is the os.CreateTemp pattern of the artifact name.
 	pattern string
+	// fixedPath opens this path instead of creating a temp artifact. It is
+	// used by the durable session journal, which needs a stable file name.
+	fixedPath string
 	// limit caps the artifact size in bytes; zero means maxOutputSpillBytes.
 	limit int64
 
@@ -56,6 +59,18 @@ func (f *spillFile) start(seen []byte) {
 }
 
 func (f *spillFile) create() (*os.File, string, error) {
+	if f.fixedPath != "" {
+		dir := filepath.Dir(f.fixedPath)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, "", err
+		}
+		file, err := os.OpenFile(f.fixedPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return nil, "", err
+		}
+		return file, dir, nil
+	}
+
 	pattern := f.pattern
 	if pattern == "" {
 		pattern = "exec_*.log"

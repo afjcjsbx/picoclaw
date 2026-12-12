@@ -7,11 +7,10 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 )
 
-// TestMCPConfigSchemaMatchesServerStruct pins the embedded MCP config schema to
-// config.MCPServerConfig: every field of a fully populated server must pass
-// document validation, and unknown fields must still be rejected. Without this
-// test the schema silently drifts from the Go struct used for serialization.
-func TestMCPConfigSchemaMatchesServerStruct(t *testing.T) {
+// TestMCPConfigValidationAcceptsFullServerStruct verifies that a fully
+// populated MCPServerConfig round-trips through validateConfigDocument without
+// error, and that obviously invalid values are rejected.
+func TestMCPConfigValidationAcceptsFullServerStruct(t *testing.T) {
 	deferred := true
 	cfg := &config.Config{}
 	cfg.Tools.MCP.Enabled = true
@@ -28,6 +27,9 @@ func TestMCPConfigSchemaMatchesServerStruct(t *testing.T) {
 			Type:       "http",
 			URL:        "https://example.org/mcp",
 			Headers:    map[string]string{"X-Trace": "1"},
+
+			Lazy:               true,
+			IdleTimeoutSeconds: 60,
 			OAuth: &config.MCPOAuthConfig{
 				ClientID:     "client",
 				Issuer:       "https://example.org",
@@ -42,11 +44,11 @@ func TestMCPConfigSchemaMatchesServerStruct(t *testing.T) {
 		t.Fatalf("marshal config: %v", err)
 	}
 	if err := validateConfigDocument(data); err != nil {
-		t.Fatalf("fully populated MCPServerConfig must satisfy the schema: %v", err)
+		t.Fatalf("fully populated MCPServerConfig must pass validation: %v", err)
 	}
 
-	const unknownField = `{"tools":{"mcp":{"enabled":true,"servers":{"x":{"enabled":true,"command":"npx","bogus":1}}}}}`
-	if err := validateConfigDocument([]byte(unknownField)); err == nil {
-		t.Fatal("schema must reject unknown server fields; the positive test above proves nothing otherwise")
+	const badType = `{"tools":{"mcp":{"enabled":true,"servers":{"x":{"enabled":true,"command":"npx","type":"websocket"}}}}}`
+	if err := validateConfigDocument([]byte(badType)); err == nil {
+		t.Fatal("validation must reject invalid type value")
 	}
 }

@@ -348,6 +348,8 @@ func newCompactBeforeLLMHealthTest(
 	exec := &turnExecution{
 		messages:       []providers.Message{longMessage},
 		activeProvider: agent.Provider,
+		contextWindow:  agent.ContextWindow,
+		maxTokens:      agent.MaxTokens,
 	}
 	return &Pipeline{ContextManager: cm, Cfg: al.cfg}, ts, exec
 }

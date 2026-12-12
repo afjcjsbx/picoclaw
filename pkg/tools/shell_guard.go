@@ -15,6 +15,13 @@ func (t *ExecTool) commandMatchesCustomAllowPattern(lower string) bool {
 	return patternsMatchAny(t.customAllowPatterns, []string{lower})
 }
 
+// commandMatchesCommandAllowPattern reports whether a command_rules allow
+// entry matches the whole command. It exempts the default deny set and the risk
+// classifier.
+func (t *ExecTool) commandMatchesCommandAllowPattern(lower string) bool {
+	return patternsMatchAny(t.commandAllowPatterns, []string{lower})
+}
+
 func patternsMatchAny(patterns []*regexp.Regexp, forms []string) bool {
 	for _, pattern := range patterns {
 		for _, form := range forms {
@@ -109,7 +116,8 @@ func (t *ExecTool) guardHardline(in *guardInput) error {
 // custom allow patterns (#3079). Matching the canonical AST words also catches
 // quote-spliced forms such as r”m.
 func (t *ExecTool) guardCustomDeny(in *guardInput) error {
-	if patternsMatchAny(t.customDenyPatterns, in.denyForms) {
+	if patternsMatchAny(t.customDenyPatterns, in.denyForms) ||
+		patternsMatchAny(t.commandDenyPatterns, in.denyForms) {
 		return blockedBySafetyGuard("dangerous pattern detected")
 	}
 	return nil
@@ -118,7 +126,9 @@ func (t *ExecTool) guardCustomDeny(in *guardInput) error {
 // guardDefaultDeny can be exempted by custom allow patterns, so operators can
 // selectively permit normally-blocked commands. A hit is final.
 func (t *ExecTool) guardDefaultDeny(in *guardInput) error {
-	if !t.commandMatchesCustomAllowPattern(in.lower) && t.matchesDefaultDeny(in.analysis, in.denyForms) {
+	exempt := t.commandMatchesCustomAllowPattern(in.lower) ||
+		t.commandMatchesCommandAllowPattern(in.lower)
+	if !exempt && t.matchesDefaultDeny(in.analysis, in.denyForms) {
 		return blockedBySafetyGuard("dangerous pattern detected")
 	}
 	return nil
@@ -156,6 +166,9 @@ func (t *ExecTool) guardWorkspace(in *guardInput) error {
 // not bypass it. RiskFile equals the written parse unless a fixed rewrite
 // changed word boundaries.
 func (t *ExecTool) guardRisk(in *guardInput) error {
+	if t.commandMatchesCommandAllowPattern(in.lower) {
+		return nil
+	}
 	if blocked := t.riskGuard.Check(in.command, in.analysis.RiskFile); blocked != nil {
 		return blocked
 	}

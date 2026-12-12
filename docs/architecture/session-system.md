@@ -52,11 +52,12 @@ The structured session identity is represented by `session.SessionScope`:
 | `Dimensions` | Ordered list of active partition dimensions such as `chat` or `sender`. |
 | `Values` | Concrete normalized values for each selected dimension. |
 
-Only four dimensions are currently recognized by the allocator:
+Five dimensions are currently recognized by the allocator:
 
 - `space`
 - `chat`
 - `topic`
+- `conversation`
 - `sender`
 
 The default config uses:
@@ -137,6 +138,7 @@ Important rules:
 - `space` becomes `<space_type>:<space_id>`
 - `chat` becomes `<chat_type>:<chat_id>`
 - `topic` becomes `topic:<topic_id>`
+- `conversation` stores the channel-specific conversation root, such as a Discord reply-chain root message ID
 - `sender` is canonicalized through `session.identity_links` before being stored
 
 There are two special cases worth calling out.

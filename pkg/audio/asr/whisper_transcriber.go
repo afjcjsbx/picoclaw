@@ -57,10 +57,6 @@ func NewWhisperTranscriber(modelCfg *config.ModelConfig) *WhisperTranscriber {
 	return tr
 }
 
-func NewGroqTranscriber(apiKey, modelID string) *WhisperTranscriber {
-	return newWhisperTranscriber(apiKey, "https://api.groq.com/openai/v1", modelID, "groq")
-}
-
 func newWhisperTranscriber(apiKey, apiBase, modelID, providerName string) *WhisperTranscriber {
 	if modelID == "" {
 		return nil
@@ -85,50 +81,6 @@ func (t *WhisperTranscriber) transcriptionURL() string {
 		return base
 	}
 	return base + "/audio/transcriptions"
-}
-
-func (t *WhisperTranscriber) TranscribeData(
-	ctx context.Context,
-	data []byte,
-	filename string,
-) (*TranscriptionResponse, error) {
-	logger.InfoCF("voice", "Starting whisper transcription from memory", map[string]any{
-		"bytes":    len(data),
-		"filename": filename,
-		"model":    t.modelID,
-		"provider": t.providerName,
-	})
-
-	var requestBody bytes.Buffer
-	writer := multipart.NewWriter(&requestBody)
-
-	part, err := writer.CreateFormFile("file", filename)
-	if err != nil {
-		logger.ErrorCF("voice", "Failed to create whisper form file", map[string]any{"error": err})
-		return nil, fmt.Errorf("failed to create form file: %w", err)
-	}
-
-	if _, copyErr := io.Copy(part, bytes.NewReader(data)); copyErr != nil {
-		logger.ErrorCF("voice", "Failed to copy whisper file content", map[string]any{"error": copyErr})
-		return nil, fmt.Errorf("failed to copy file content: %w", copyErr)
-	}
-
-	if err = writer.WriteField("model", t.modelID); err != nil {
-		logger.ErrorCF("voice", "Failed to write whisper model field", map[string]any{"error": err})
-		return nil, fmt.Errorf("failed to write model field: %w", err)
-	}
-
-	if err = writer.WriteField("response_format", "json"); err != nil {
-		logger.ErrorCF("voice", "Failed to write whisper response_format field", map[string]any{"error": err})
-		return nil, fmt.Errorf("failed to write response_format field: %w", err)
-	}
-
-	if err = writer.Close(); err != nil {
-		logger.ErrorCF("voice", "Failed to close whisper multipart writer", map[string]any{"error": err})
-		return nil, fmt.Errorf("failed to close multipart writer: %w", err)
-	}
-
-	return t.doRequest(ctx, &requestBody, writer.FormDataContentType(), int64(len(data)))
 }
 
 func (t *WhisperTranscriber) Transcribe(ctx context.Context, audioFilePath string) (*TranscriptionResponse, error) {

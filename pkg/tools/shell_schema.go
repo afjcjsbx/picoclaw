@@ -53,15 +53,16 @@ func execDescriptionFor(goos string) string {
 		"Truncated output is saved as an artifact; use `read_file` on its path.",
 		"",
 		fmt.Sprintf(
-			"`run` requires `command`. Timeout is in seconds; foreground max is %ds. "+
+			"`command` alone runs it: `action` defaults to `run`. Timeout is in seconds; foreground max is %ds. "+
 				"`timeout=0` or above %ds starts a tracked background session. "+
 				"`timeout` and `background=true` are incompatible.",
 			capSeconds, capSeconds,
 		),
 		"",
 		fmt.Sprintf(
-			"Use background only when needed; it returns `sessionId`. "+
-				"Use `list`, `poll`, `wait` (preferred; `notify=true` alerts on completion), "+
+			"Use background only when needed; it returns `sessionId` and notifies you with the output when the process exits "+
+				"(`notify=false` opts out), so keep working or end your turn instead of polling. "+
+				"Use `list`, `poll`, `wait` (blocks until exit; only when you need the result now), "+
 				"`read` (byte offset/limit), `write` (stdin), `send-keys` or `kill`. %s",
 			sessionGuidance,
 		),
@@ -79,7 +80,7 @@ func (t *ExecTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        execActions,
-				"description": "Action: run (execute command), list (show sessions), poll (check status, returns immediately), wait (block until a session exits or timeout), read (get output), write (send input), kill (terminate), send-keys (send keys to PTY)",
+				"description": "Action: run (execute command), list (show sessions), poll (check status, returns immediately), wait (block until a session exits or timeout), read (get output), write (send input), kill (terminate), send-keys (send keys to PTY). Defaults to run when command is set.",
 			},
 			"command": map[string]any{
 				"type":        "string",
@@ -118,7 +119,7 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"notify": map[string]any{
 				"type":        "boolean",
-				"description": "With background=true or a run promoted to background, send a completion message when the process exits. Use it for jobs with a defined end; do not poll or wait in a loop.",
+				"description": "With background=true or a run promoted to background, a completion message with the output resumes you when the process exits. On by default except with pty; set false for a job that never ends, such as a server. Do not poll or wait for it.",
 			},
 			"offset": map[string]any{
 				"type":        "integer",
@@ -129,7 +130,6 @@ func (t *ExecTool) Parameters() map[string]any {
 				"description": "With read: maximum bytes to return. Defaults to the configured foreground output cap.",
 			},
 		},
-		"required": []string{"action"},
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // execBlockHardStopThreshold is the number of consecutive identical guard
@@ -70,10 +72,10 @@ func execBlockHardStopMessage(count int) string {
 
 // blockedResult returns the guard reason, escalating to a hard stop when the
 // same command and reason have been rejected repeatedly in this conversation.
-func (t *ExecTool) blockedResult(ctx context.Context, command, reason string) *ToolResult {
+func (t *ExecTool) blockedResult(ctx context.Context, command, reason string) *toolshared.ToolResult {
 	count, tracked := t.state.recordBlock(ctx, command, reason)
 	if !tracked || count < execBlockHardStopThreshold {
-		return ErrorResult(reason)
+		return toolshared.ErrorResult(reason)
 	}
-	return ErrorResult(reason + "\n\n" + execBlockHardStopMessage(count))
+	return toolshared.ErrorResult(reason + "\n\n" + execBlockHardStopMessage(count))
 }

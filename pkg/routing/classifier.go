@@ -1,17 +1,6 @@
 package routing
 
-// Classifier evaluates a feature set and returns a complexity score in [0, 1].
-// A higher score indicates a more complex task that benefits from a heavy model.
-// The score is compared against the configured threshold: score >= threshold selects
-// the primary (heavy) model; score < threshold selects the light model.
-//
-// Classifier is an interface so that future implementations (ML-based, embedding-based,
-// or any other approach) can be swapped in without changing routing infrastructure.
-type Classifier interface {
-	Score(f Features) float64
-}
-
-// RuleClassifier is the v1 implementation.
+// RuleClassifier is the v1 complexity scorer.
 // It uses a weighted sum of structural signals with no external dependencies,
 // no API calls, and sub-microsecond latency. The raw sum is capped at 1.0 so
 // that the returned score always falls within the [0, 1] contract.

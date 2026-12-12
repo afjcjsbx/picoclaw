@@ -20,7 +20,8 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/plugins"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	"github.com/sipeed/picoclaw/pkg/textutil"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -127,7 +128,7 @@ func (h *pluginMCPHook) call(
 	ctx context.Context,
 	variables map[string]any,
 	event *runtimeevents.Event,
-) (*tools.ToolResult, error) {
+) (*toolshared.ToolResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, pluginMCPHookTimeout)
 	defer cancel()
 	args := expandHookArguments(h.spec.MCP.Arguments, variables)
@@ -639,7 +640,7 @@ func (h *pluginMCPHook) clean(content string) string {
 func boundedHookText(content string, limit int) string {
 	content = strings.TrimSpace(content)
 	if len(content) > limit {
-		content = strings.ToValidUTF8(content[:limit], "")
+		content = textutil.TruncateBytes(content, limit)
 	}
 	return content
 }

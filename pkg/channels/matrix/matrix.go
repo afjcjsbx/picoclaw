@@ -46,13 +46,6 @@ const (
 
 var matrixMentionHrefRegexp = regexp.MustCompile(`(?i)<a[^>]+href=["']([^"']+)["']`)
 
-func outboundMessageIsToolFeedback(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_feedback")
-}
-
 type roomKindCacheEntry struct {
 	isGroup   bool
 	expiresAt time.Time
@@ -161,26 +154,10 @@ func (c *roomKindCache) evictOldestLocked() bool {
 	return true
 }
 
-type typingSession struct {
-	stopCh chan struct{}
-	once   sync.Once
-}
-
-func newTypingSession() *typingSession {
-	return &typingSession{
-		stopCh: make(chan struct{}),
-	}
-}
-
-func (s *typingSession) stop() {
-	s.once.Do(func() {
-		close(s.stopCh)
-	})
-}
-
 // MatrixChannel implements the Channel interface for Matrix.
 type MatrixChannel struct {
 	*channels.BaseChannel
+	channels.ToolFeedbackTracker
 	bc *config.Channel
 
 	client *mautrix.Client
@@ -192,14 +169,13 @@ type MatrixChannel struct {
 	startTime time.Time
 
 	typingMu       sync.Mutex
-	typingSessions map[string]*typingSession // roomID -> session
+	typingSessions map[string]func() // roomID -> stop func
 
 	roomKindCache     *roomKindCache
 	localpartMentionR *regexp.Regexp
 
 	cryptoHelper *cryptohelper.CryptoHelper
 	cryptoDbPath string
-	progress     *channels.ToolFeedbackAnimator
 }
 
 func NewMatrixChannel(
@@ -250,14 +226,16 @@ func NewMatrixChannel(
 		client:            client,
 		config:            cfg,
 		syncer:            syncer,
-		typingSessions:    make(map[string]*typingSession),
+		typingSessions:    make(map[string]func()),
 		startTime:         time.Now(),
 		roomKindCache:     newRoomKindCache(roomKindCacheMaxEntries, roomKindCacheTTL),
 		localpartMentionR: localpartMentionRegexp(matrixLocalpart(client.UserID)),
-		typingMu:          sync.Mutex{},
 		cryptoDbPath:      cryptoDatabasePath,
 	}
-	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
+	ch.ToolFeedbackTracker = channels.NewToolFeedbackTracker(
+		channels.NewToolFeedbackAnimator(ch.EditMessage),
+		ch.DeleteMessage,
+	)
 	return ch, nil
 }
 
@@ -307,8 +285,8 @@ func (c *MatrixChannel) Stop(ctx context.Context) error {
 		c.cancel()
 	}
 	c.stopTypingSessions(ctx)
-	if c.progress != nil {
-		c.progress.StopAll()
+	if c.Progress != nil {
+		c.Progress.StopAll()
 	}
 
 	// Close crypto helper if initialized
@@ -411,9 +389,9 @@ func (c *MatrixChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]st
 		return nil, nil
 	}
 
-	isToolFeedback := outboundMessageIsToolFeedback(msg)
+	isToolFeedback := bus.OutboundMessageIsToolFeedback(msg)
 	if isToolFeedback {
-		if msgID, handled, err := c.progress.Update(ctx, msg.ChatID, content); handled {
+		if msgID, handled, err := c.Progress.Update(ctx, msg.ChatID, content); handled {
 			if err != nil {
 				return nil, err
 			}
@@ -438,7 +416,7 @@ func (c *MatrixChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]st
 	if isToolFeedback {
 		c.RecordToolFeedbackMessage(msg.ChatID, msgID, msg.Content)
 	} else if hasTrackedMsg {
-		c.dismissTrackedToolFeedbackMessage(ctx, msg.ChatID, trackedMsgID)
+		c.DismissTracked(ctx, msg.ChatID, trackedMsgID)
 	}
 	return []string{msgID}, nil
 }
@@ -570,14 +548,14 @@ func (c *MatrixChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMess
 	}
 
 	if hasTrackedMsg {
-		c.dismissTrackedToolFeedbackMessage(ctx, msg.ChatID, trackedMsgID)
+		c.DismissTracked(ctx, msg.ChatID, trackedMsgID)
 	}
 
 	return eventIDs, nil
 }
 
 // StartTyping implements channels.TypingCapable.
-func (c *MatrixChannel) StartTyping(ctx context.Context, chatID string) (func(), error) {
+func (c *MatrixChannel) StartTyping(_ context.Context, chatID string) (func(), error) {
 	if !c.IsRunning() {
 		return func() {}, nil
 	}
@@ -587,30 +565,34 @@ func (c *MatrixChannel) StartTyping(ctx context.Context, chatID string) (func(),
 		return func() {}, fmt.Errorf("matrix room ID is empty")
 	}
 
-	session := newTypingSession()
-
-	c.typingMu.Lock()
-	if prev := c.typingSessions[chatID]; prev != nil {
-		prev.stop()
-	}
-	c.typingSessions[chatID] = session
-	c.typingMu.Unlock()
-
 	parent := c.baseContext()
-	go c.typingLoop(parent, roomID, session)
+	rawStop := channels.RunTyping(parent, typingRefreshInterval, 0, func(sendCtx context.Context) {
+		_, err := c.client.UserTyping(sendCtx, roomID, true, typingServerTTL)
+		if err != nil {
+			logger.DebugCF("matrix", "Failed to send typing status", map[string]any{
+				"room_id": roomID.String(),
+				"error":   err.Error(),
+			})
+		}
+	})
 
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			session.stop()
+			rawStop()
 			c.typingMu.Lock()
-			if current := c.typingSessions[chatID]; current == session {
-				delete(c.typingSessions, chatID)
-			}
+			delete(c.typingSessions, chatID)
 			c.typingMu.Unlock()
 			_, _ = c.client.UserTyping(context.Background(), roomID, false, 0)
 		})
 	}
+
+	c.typingMu.Lock()
+	if prev := c.typingSessions[chatID]; prev != nil {
+		prev()
+	}
+	c.typingSessions[chatID] = stop
+	c.typingMu.Unlock()
 
 	return stop, nil
 }
@@ -672,47 +654,7 @@ func (c *MatrixChannel) DeleteMessage(ctx context.Context, chatID string, messag
 }
 
 func (c *MatrixChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
-	if c.progress == nil {
-		return "", false
-	}
-	return c.progress.Current(chatID)
-}
-
-func (c *MatrixChannel) takeToolFeedbackMessage(chatID string) (string, string, bool) {
-	if c.progress == nil {
-		return "", "", false
-	}
-	return c.progress.Take(chatID)
-}
-
-func (c *MatrixChannel) RecordToolFeedbackMessage(chatID, messageID, content string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Record(chatID, messageID, content)
-}
-
-func (c *MatrixChannel) ClearToolFeedbackMessage(chatID string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Clear(chatID)
-}
-
-func (c *MatrixChannel) DismissToolFeedbackMessage(ctx context.Context, chatID string) {
-	msgID, ok := c.currentToolFeedbackMessage(chatID)
-	if !ok {
-		return
-	}
-	c.dismissTrackedToolFeedbackMessage(ctx, chatID, msgID)
-}
-
-func (c *MatrixChannel) dismissTrackedToolFeedbackMessage(ctx context.Context, chatID, messageID string) {
-	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(messageID) == "" {
-		return
-	}
-	c.ClearToolFeedbackMessage(chatID)
-	_ = c.DeleteMessage(ctx, chatID, messageID)
+	return c.CurrentToolFeedbackMessage(chatID)
 }
 
 func (c *MatrixChannel) finalizeTrackedToolFeedbackMessage(
@@ -721,19 +663,11 @@ func (c *MatrixChannel) finalizeTrackedToolFeedbackMessage(
 	content string,
 	editFn func(context.Context, string, string, string) error,
 ) ([]string, bool) {
-	msgID, baseContent, ok := c.takeToolFeedbackMessage(chatID)
-	if !ok || editFn == nil {
-		return nil, false
-	}
-	if err := editFn(ctx, chatID, msgID, content); err != nil {
-		c.RecordToolFeedbackMessage(chatID, msgID, baseContent)
-		return nil, false
-	}
-	return []string{msgID}, true
+	return c.FinalizeTracked(ctx, chatID, content, editFn)
 }
 
 func (c *MatrixChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, bool) {
-	if outboundMessageIsToolFeedback(msg) {
+	if bus.OutboundMessageIsToolFeedback(msg) {
 		return nil, false
 	}
 	return c.finalizeTrackedToolFeedbackMessage(ctx, msg.ChatID, msg.Content, c.EditMessage)
@@ -1320,46 +1254,14 @@ func decodeMatrixMentionHref(v string) string {
 	return decoded
 }
 
-func (c *MatrixChannel) typingLoop(ctx context.Context, roomID id.RoomID, session *typingSession) {
-	sendTyping := func() {
-		_, err := c.client.UserTyping(ctx, roomID, true, typingServerTTL)
-		if err != nil {
-			logger.DebugCF("matrix", "Failed to send typing status", map[string]any{
-				"room_id": roomID.String(),
-				"error":   err.Error(),
-			})
-		}
-	}
-
-	sendTyping()
-	ticker := time.NewTicker(typingRefreshInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-session.stopCh:
-			return
-		case <-ticker.C:
-			sendTyping()
-		}
-	}
-}
-
-func (c *MatrixChannel) stopTypingSessions(ctx context.Context) {
+func (c *MatrixChannel) stopTypingSessions(_ context.Context) {
 	c.typingMu.Lock()
 	sessions := c.typingSessions
-	c.typingSessions = make(map[string]*typingSession)
+	c.typingSessions = make(map[string]func())
 	c.typingMu.Unlock()
 
-	stopCtx := ctx
-	if stopCtx == nil {
-		stopCtx = context.Background()
-	}
-	for roomID, session := range sessions {
-		session.stop()
-		_, _ = c.client.UserTyping(stopCtx, id.RoomID(roomID), false, 0)
+	for _, stop := range sessions {
+		stop()
 	}
 }
 
@@ -1429,9 +1331,4 @@ func stripUserMentionWithRegexp(text string, userID id.UserID, mentionR *regexp.
 	cleaned = strings.TrimSpace(cleaned)
 	cleaned = strings.TrimLeft(cleaned, ",:; ")
 	return strings.TrimSpace(cleaned)
-}
-
-// VoiceCapabilities returns the voice capabilities of the channel.
-func (c *MatrixChannel) VoiceCapabilities() channels.VoiceCapabilities {
-	return channels.VoiceCapabilities{ASR: true, TTS: true}
 }

@@ -1,27 +1,71 @@
 package tools
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
 )
 
-// newRiskGuard builds the AST-based command classifier. It is part of the
-// optional built-in guard set, so enable_deny_patterns=false disables it just
-// like the regex deny list. Hardline and custom deny patterns still apply
+// newRiskGuard builds the AST-based command classifier. It is controlled by
+// risk_classifier_enabled (falling back to the deprecated
+// enable_deny_patterns). Hardline and custom deny patterns still apply
 // independently.
 //
 // An empty threshold means medium. Windows is skipped because the exec tool
 // runs PowerShell there and the classifier's command table describes POSIX
 // tools.
-func newRiskGuard(threshold string, enabled bool) (*shellguard.Guard, error) {
+func newRiskGuard(
+	threshold string,
+	enabled bool,
+	overrides []config.ExecRiskOverride,
+) (*shellguard.Guard, error) {
 	if !enabled || !posixShell {
 		return nil, nil
 	}
 
-	return shellguard.NewGuard(threshold)
+	compiled, err := compileRiskOverrides(overrides)
+	if err != nil {
+		return nil, err
+	}
+	return shellguard.NewGuardWithOverrides(threshold, compiled)
+}
+
+// compileRiskOverrides converts configuration entries into shellguard overrides,
+// naming the failing entry in the error. The level accepts a risk level or the
+// special actions "allow" and "block".
+func compileRiskOverrides(overrides []config.ExecRiskOverride) ([]shellguard.RiskOverride, error) {
+	if len(overrides) == 0 {
+		return nil, nil
+	}
+	compiled := make([]shellguard.RiskOverride, 0, len(overrides))
+	for _, override := range overrides {
+		action := shellguard.OverrideLevel
+		level := shellguard.RiskMedium
+		switch strings.ToLower(strings.TrimSpace(override.Level)) {
+		case "allow":
+			action = shellguard.OverrideAllow
+		case "block":
+			action = shellguard.OverrideBlock
+		default:
+			parsed, err := shellguard.ParseRiskLevel(override.Level)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"tools.exec.risk_overrides level for %q: %w", override.Pattern, err,
+				)
+			}
+			level = parsed
+		}
+		compiled = append(compiled, shellguard.RiskOverride{
+			Pattern: override.Pattern,
+			Level:   level,
+			Action:  action,
+		})
+	}
+	return compiled, nil
 }
 
 // ExecRiskAssessment is the subset of the AST risk evaluation that the
@@ -50,13 +94,29 @@ type ExecRiskAssessment struct {
 // layer again before execution and remains authoritative; the workspace
 // boundary is not assessed here.
 func AssessExecCommand(command string, cfg *config.Config) (ExecRiskAssessment, bool) {
-	if cfg == nil || !cfg.Tools.Exec.EnableDenyPatterns || !posixShell {
+	if cfg == nil || !cfg.Tools.Exec.IsRiskClassifierEnabled() || !posixShell {
 		return ExecRiskAssessment{}, false
 	}
 
-	guard, err := newRiskGuard(cfg.Tools.Exec.RiskThreshold, true)
+	guard, err := newRiskGuard(cfg.Tools.Exec.RiskThreshold, true, cfg.Tools.Exec.RiskOverrides)
 	if err != nil {
 		return ExecRiskAssessment{}, false
+	}
+
+	commandAllow, commandDeny, err := compileCommandRules(cfg.Tools.Exec.CommandRules)
+	if err != nil {
+		return ExecRiskAssessment{}, false
+	}
+	lower := strings.ToLower(strings.TrimSpace(command))
+	if patternsMatchAny(commandDeny, []string{lower}) {
+		return ExecRiskAssessment{
+			Reject: true,
+			Denied: true,
+			Reason: "command is denied by tools.exec.command_rules",
+		}, true
+	}
+	if patternsMatchAny(commandAllow, []string{lower}) {
+		return ExecRiskAssessment{}, true
 	}
 
 	analysis := shellguard.Analyze(command)
@@ -86,13 +146,19 @@ func execDenyPatternsBlock(command string, cfg *config.Config, analysis shellgua
 	if err != nil {
 		return false
 	}
+	commandAllow, commandDeny, err := compileCommandRules(execConfig.CommandRules)
+	if err != nil {
+		return false
+	}
 	t := &ExecTool{
 		blockOpaque: true,
 		hardlineDenyPatterns: append(
 			slices.Clone(hardlineDenyPatterns), selfProtectionHardlinePatterns()...,
 		),
-		customDenyPatterns:  customDeny,
-		customAllowPatterns: customAllow,
+		customDenyPatterns:   customDeny,
+		customAllowPatterns:  customAllow,
+		commandAllowPatterns: commandAllow,
+		commandDenyPatterns:  commandDeny,
 	}
 	return t.guardCommandWithAnalysis(command, "", analysis) != nil
 }

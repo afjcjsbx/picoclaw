@@ -48,6 +48,16 @@ func resolveContextWindow(defaults *config.AgentDefaults, mc *config.ModelConfig
 	return maxTokens * 4
 }
 
+// resolveContextWindowKnown reports whether resolveContextWindow returned a
+// declared window instead of the maxTokens*4 fallback. The fallback is a guess,
+// so budgets that must not overflow a small model treat it as unknown.
+func resolveContextWindowKnown(defaults *config.AgentDefaults, mc *config.ModelConfig) bool {
+	if mc != nil && mc.ContextWindow > 0 {
+		return true
+	}
+	return defaults != nil && defaults.ContextWindow > 0
+}
+
 // llmSampling returns the max_tokens and temperature for a request to the model
 // described by mc. Without a model config (injected providers) the agent's own
 // values apply.

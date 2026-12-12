@@ -18,7 +18,6 @@ type Server struct {
 	mux          *http.ServeMux
 	mu           sync.RWMutex
 	ready        bool
-	checks       map[string]Check
 	startTime    time.Time
 	reloadFunc   func() error
 	authToken    string // optional bearer token for protected endpoints
@@ -28,8 +27,7 @@ type Server struct {
 }
 
 // ReloadStatus describes the most recent configuration reload handled by the
-// gateway loop. Generation increases when a reload starts, so callers can wait
-// for a reload they triggered instead of matching timestamps.
+// gateway loop.
 type ReloadStatus struct {
 	Generation uint64     `json:"generation"`
 	InProgress bool       `json:"in_progress"`
@@ -38,25 +36,16 @@ type ReloadStatus struct {
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
-type Check struct {
-	Name      string    `json:"name"`
-	Status    string    `json:"status"`
-	Message   string    `json:"message,omitempty"`
-	Timestamp time.Time `json:"timestamp"`
-}
-
 type StatusResponse struct {
-	Status string           `json:"status"`
-	Uptime string           `json:"uptime"`
-	PID    int              `json:"pid,omitempty"`
-	Checks map[string]Check `json:"checks,omitempty"`
+	Status string `json:"status"`
+	Uptime string `json:"uptime,omitempty"`
+	PID    int    `json:"pid,omitempty"`
 }
 
 func NewServer(host string, port int, token string) *Server {
 	mux := http.NewServeMux()
 	s := &Server{
 		ready:     false,
-		checks:    make(map[string]Check),
 		startTime: time.Now(),
 		authToken: token,
 		mux:       mux,
@@ -124,24 +113,6 @@ func (s *Server) Start() error {
 	return s.server.ListenAndServe()
 }
 
-func (s *Server) StartContext(ctx context.Context) error {
-	s.mu.Lock()
-	s.ready = true
-	s.mu.Unlock()
-
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- s.server.ListenAndServe()
-	}()
-
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-		return s.server.Shutdown(context.Background())
-	}
-}
-
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	s.ready = false
@@ -153,19 +124,6 @@ func (s *Server) SetReady(ready bool) {
 	s.mu.Lock()
 	s.ready = ready
 	s.mu.Unlock()
-}
-
-func (s *Server) RegisterCheck(name string, checkFn func() (bool, string)) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	status, msg := checkFn()
-	s.checks[name] = Check{
-		Name:      name,
-		Status:    statusString(status),
-		Message:   msg,
-		Timestamp: time.Now(),
-	}
 }
 
 // SetReloadFunc sets the callback function for config reload.
@@ -318,28 +276,12 @@ func (s *Server) readyHandler(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.RLock()
 	ready := s.ready
-	checks := make(map[string]Check)
-	maps.Copy(checks, s.checks)
 	s.mu.RUnlock()
 
 	if !ready {
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(StatusResponse{
-			Status: "not ready",
-			Checks: checks,
-		})
+		_ = json.NewEncoder(w).Encode(StatusResponse{Status: "not ready"})
 		return
-	}
-
-	for _, check := range checks {
-		if check.Status == "fail" {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(StatusResponse{
-				Status: "not ready",
-				Checks: checks,
-			})
-			return
-		}
 	}
 
 	w.WriteHeader(http.StatusOK)
@@ -347,7 +289,6 @@ func (s *Server) readyHandler(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(StatusResponse{
 		Status: "ready",
 		Uptime: uptime.String(),
-		Checks: checks,
 	})
 }
 
@@ -373,13 +314,6 @@ func (s *Server) RegisterOnMux(mux HandlerMux) {
 	for pattern, handler := range protected {
 		mux.Handle(pattern, handler)
 	}
-}
-
-func statusString(ok bool) string {
-	if ok {
-		return "ok"
-	}
-	return "fail"
 }
 
 // extractBearerToken returns the token from an "Authorization: Bearer <t>" header,

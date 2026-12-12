@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func execEnvMap(env []string) map[string]string {
@@ -113,7 +114,7 @@ func TestExecTool_EnvSanitizationReachesChild(t *testing.T) {
 	tool, err := NewExecToolWithConfig(workspace, false, cfg)
 	require.NoError(t, err)
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 	result := tool.Execute(ctx, map[string]any{
 		"action":  "run",
 		"command": "env",
@@ -137,7 +138,7 @@ func TestExecTool_PerCallEnvIgnored(t *testing.T) {
 	tool, err := NewExecToolWithConfig("", false, nil)
 	require.NoError(t, err)
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 	result := tool.Execute(ctx, map[string]any{
 		"action":  "run",
 		"command": "env",
@@ -169,7 +170,7 @@ func TestExecTool_EnvSanitizationInBackground(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "run",
 		"command":    "env",
@@ -177,7 +178,7 @@ func TestExecTool_EnvSanitizationInBackground(t *testing.T) {
 	})
 	require.False(t, result.IsError, result.ForLLM)
 
-	var started ExecResponse
+	var started toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &started))
 	require.NotEmpty(t, started.SessionID)
 

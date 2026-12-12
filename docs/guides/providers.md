@@ -285,6 +285,19 @@ You can configure a dedicated text-to-speech model with `voice.tts_model_name`.
 When the provider needs model-specific TTS request fields, put them in
 `model_list[].extra_body`.
 
+Set `voice.mode` to choose the default automatic TTS behavior:
+
+| Value | Behavior |
+| ----- | -------- |
+| `off` (default) | Text replies only |
+| `on` | Synthesize audio only when the incoming message contains audio |
+| `tts` | Synthesize audio for every reply |
+
+The in-chat `/voice off|on|tts` command overrides `voice.mode` for the current
+session only; after a restart the configured default applies again. Voice
+replies require `tools.send_tts.enabled` and a resolvable TTS model; otherwise
+PicoClaw keeps the mode off and logs a startup warning.
+
 Example with OpenRouter `microsoft/mai-voice-2`:
 
 ```json
@@ -450,6 +463,13 @@ picks the endpoint from the model ID prefix, so just name the model:
 > PicoClaw always sends it: the conversation session key during a chat turn, or
 > `picoclaw-<model_name>` for background calls such as summarization. An
 > explicit `custom_headers` entry for that header takes precedence.
+>
+> DeepSeek models (`deepseek-*`) on the chat route follow DeepSeek's native
+> thinking contract: PicoClaw sets `thinking` explicitly (including when
+> `thinking_level` is unset), replays `reasoning_content` on tool rounds, and,
+> if the endpoint rejects those fields, retries once without them and remembers
+> the rejection for that model. Other OpenCode Go models keep the previous
+> behavior of stripping assistant reasoning.
 >
 > The Responses endpoint is called without `temperature` (reasoning models
 > reject it). For a model PicoClaw routes wrongly, use `provider: "openai"` or
@@ -649,8 +669,8 @@ process-wide, so selection is shared across all agents:
 #### Automatic Model Failover (Cascade)
 
 PicoClaw already supports automatic failover when you configure `primary` + `fallbacks` in the agent model settings.
-The runtime fallback chain retries the next candidate for retriable failures such as HTTP `429`, quota/rate-limit errors, and timeout errors.
-It also applies cooldown tracking per candidate to avoid immediately retrying a recently failed target.
+For each candidate, transient failures such as HTTP `429`, 5xx, network, and timeout errors are retried with increasing backoff (`max_llm_retries`, default `2`, plus `llm_retry_backoff_secs`, default `2` seconds).
+Only after those retries are exhausted does the runtime move to the next candidate and put the failed candidate in cooldown. Authentication, billing, and other non-transient failures skip the retries and fail over immediately.
 
 ```json
 {

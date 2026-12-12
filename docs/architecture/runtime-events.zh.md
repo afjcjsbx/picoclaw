@@ -109,6 +109,7 @@ PICOCLAW_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `agent.subturn.result_delivered` | 子 turn 结果成功投递到目标 channel/chat 时 | `target_channel`, `target_chat_id`, `content_len` |
 | `agent.subturn.orphan` | 子 turn 结果无法投递或无法关联回父 turn 时 | `parent_turn_id`, `child_turn_id`, `reason` |
 | `agent.error` | agent 执行流程报告错误时 | `stage`, `error` |
+| `agent.token_budget_exceeded` | 每日 token 预算阻止新 turn 或 LLM 调用时 | `scope`（`session` 或 `sender`）, `used_tokens`, `limit_tokens`, `channel`, `sender_id`; severity 为 `warn` |
 
 `agent.llm.response` 的 token 数量来自 provider 返回的 usage 信息；如果 provider 未返回 usage，这些字段保持为 `0`。
 
@@ -126,13 +127,14 @@ PICOCLAW_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `channel.message.outbound_sent` | outbound 文本或媒体消息成功发送，或 placeholder edit 已处理响应时 | `media`, `content_len`, `message_ids`, `reply_to_message_id` |
 | `channel.message.outbound_failed` | outbound 文本或媒体消息重试耗尽或遇到永久失败时 | `media`, `content_len`, `retries`, `error`, `reply_to_message_id`; severity 为 `error` |
 | `channel.rate_limited` | channel worker 等待 rate limiter token 时被 context 取消，导致本次发送被限流/中断 | `media`, `content_len`, `error`, `reply_to_message_id`; severity 为 `warn` |
+| `channel.inbound_rate_limited` | 每发送者入站限流在消息到达 agent 前丢弃消息时 | `sender_id`, `messages_per_minute`, `burst`; severity 为 `warn`; scope 包含 `channel` 和 `sender_id` |
 
 ### Message Bus
 
 | 事件名 | 触发时机 | 主要详情 |
 | ------ | -------- | -------- |
 | `bus.publish.failed` | inbound、outbound、media、audio 或 voice control 发布失败，或缺少必要 context 时 | `stream`, `error`; scope 尽量来自消息 context |
-| `bus.message.dropped` | publish 在队列已满时超过背压等待预算，消息被丢弃。audio chunk 默认预算为 150 ms（可通过 `SetBackpressureTimeout` 覆盖） | `stream`, `reason`, `wait_ms`, `queue_depth`, `queue_capacity`, `dropped_total`; severity 为 `warn`; scope 尽量来自消息 context |
+| `bus.message.dropped` | publish 在队列已满时超过背压等待预算，消息被丢弃。audio chunk 使用固定 150 ms 预算 | `stream`, `reason`, `wait_ms`, `queue_depth`, `queue_capacity`; severity 为 `warn`; scope 尽量来自消息 context |
 | `bus.close.started` | message bus 开始关闭时 | `drained` 通常为 `0` |
 | `bus.close.drained` | close 期间等待队列 drain，并且 drain 到至少一条 buffered message 时 | `drained` |
 | `bus.close.completed` | message bus 完成关闭时 | `drained` |
@@ -155,6 +157,7 @@ PICOCLAW_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `mcp.server.connecting` | MCP manager 准备连接某个 server 前 | `server`, `type`, `url`, `command` |
 | `mcp.server.connected` | MCP server 连接成功并完成工具列表初始化后 | `server`, `type`, `url`, `command`, `tool_count` |
 | `mcp.server.failed` | MCP server 连接失败，或 manager 已关闭导致无法连接时 | `server`, `type`, `url`, `command`, `error`; severity 为 `error` |
+| `mcp.server.idle` | lazy MCP server 的进程被停止时（空闲超时、仅用于发现工具、或进程自行退出）；下一次工具调用会重新启动它 | `server`, `type`, `url`, `command`, `tool_count` |
 | `mcp.tool.discovered` | MCP server 的某个工具被发现并注册时 | `server`, `type`, `url`, `command`, `tool` |
 | `mcp.tool.call.start` | MCP tool wrapper 开始执行一次远端工具调用前 | `server`, `tool`; 如果在 agent turn 内触发，scope 会带上对应 turn/chat 信息 |
 | `mcp.tool.call.end` | MCP tool wrapper 完成一次远端工具调用后，包括失败结果 | `server`, `tool`, `duration_ms`, `is_error`, `error` |

@@ -100,6 +100,7 @@ const CHANNEL_COMMON_CONFIG_KEYS = new Set([
   "allow_from",
   "commands_enabled",
   "group_trigger",
+  "inbound_rate_limit",
   "placeholder",
   "reasoning_channel_id",
   "typing",

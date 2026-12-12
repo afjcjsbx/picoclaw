@@ -371,8 +371,8 @@ PicoClaw 按下面的规则解析 `provider` 和最终发给上游的模型 ID�
 #### 自动模型失败切换（Cascade）
 
 当你在 Agent 的模型设置里配置 `primary` + `fallbacks` 时，PicoClaw 已经支持自动失败切换。
-运行时 fallback 链会在可重试错误时切到下一个候选（例如 HTTP `429`、配额/限流错误、超时错误）。
-同时会对每个候选应用 cooldown，避免对刚失败的目标立即重试。
+每个候选会先对瞬时错误（例如 HTTP `429`、5xx、网络错误、超时）按递增退避重试（`max_llm_retries`，默认 `2`；`llm_retry_backoff_secs`，默认 `2` 秒）。
+只有这些重试全部失败后，运行时才会切到下一个候选，并把失败的候选放入 cooldown。认证、计费等非瞬时错误会跳过重试并立即切换。
 
 ```json
 {

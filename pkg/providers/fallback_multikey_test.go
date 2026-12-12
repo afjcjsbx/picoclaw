@@ -10,17 +10,12 @@ import (
 // This simulates the config expansion scenario where api_keys: ["key1", "key2", "key3"]
 // is expanded into primary + fallbacks.
 func TestMultiKeyFailover(t *testing.T) {
-	// Simulate expanded config: primary with 2 fallbacks
+	// Simulate expanded config: primary with 2 fallbacks.
 	// This is what ExpandMultiKeyModels would produce for api_keys: ["key1", "key2", "key3"]
-	cfg := ModelConfig{
-		Primary:   "glm-4.7",
-		Fallbacks: []string{"glm-4.7__key_1", "glm-4.7__key_2"},
-	}
-
-	candidates := ResolveCandidates(cfg, "zhipu")
-
-	if len(candidates) != 3 {
-		t.Fatalf("expected 3 candidates, got %d: %v", len(candidates), candidates)
+	candidates := []FallbackCandidate{
+		{Provider: "zhipu", Model: "glm-4.7"},
+		{Provider: "zhipu", Model: "glm-4.7__key_1"},
+		{Provider: "zhipu", Model: "glm-4.7__key_2"},
 	}
 
 	// Create fallback chain
@@ -42,7 +37,7 @@ func TestMultiKeyFailover(t *testing.T) {
 	}
 
 	// Execute fallback chain
-	result, err := chain.Execute(context.Background(), candidates, mockRun)
+	result, err := chain.ExecuteCandidate(context.Background(), candidates, runWrap(mockRun))
 	if err != nil {
 		t.Fatalf("expected success after failover, got error: %v", err)
 	}
@@ -74,12 +69,11 @@ func TestMultiKeyFailover(t *testing.T) {
 
 // TestMultiKeyFailoverAllFail tests when all keys hit rate limit
 func TestMultiKeyFailoverAllFail(t *testing.T) {
-	cfg := ModelConfig{
-		Primary:   "glm-4.7",
-		Fallbacks: []string{"glm-4.7__key_1", "glm-4.7__key_2"},
+	candidates := []FallbackCandidate{
+		{Provider: "zhipu", Model: "glm-4.7"},
+		{Provider: "zhipu", Model: "glm-4.7__key_1"},
+		{Provider: "zhipu", Model: "glm-4.7__key_2"},
 	}
-
-	candidates := ResolveCandidates(cfg, "zhipu")
 
 	cooldown := NewCooldownTracker()
 	chain := NewFallbackChain(cooldown, nil)
@@ -92,7 +86,7 @@ func TestMultiKeyFailoverAllFail(t *testing.T) {
 	}
 
 	// Execute fallback chain
-	result, err := chain.Execute(context.Background(), candidates, mockRun)
+	result, err := chain.ExecuteCandidate(context.Background(), candidates, runWrap(mockRun))
 
 	if err == nil {
 		t.Fatal("expected error when all keys fail, got nil")
@@ -119,12 +113,10 @@ func TestMultiKeyFailoverAllFail(t *testing.T) {
 
 // TestMultiKeyFailoverCooldown tests that a key in cooldown is skipped
 func TestMultiKeyFailoverCooldown(t *testing.T) {
-	cfg := ModelConfig{
-		Primary:   "glm-4.7",
-		Fallbacks: []string{"glm-4.7__key_1"},
+	candidates := []FallbackCandidate{
+		{Provider: "zhipu", Model: "glm-4.7"},
+		{Provider: "zhipu", Model: "glm-4.7__key_1"},
 	}
-
-	candidates := ResolveCandidates(cfg, "zhipu")
 
 	cooldown := NewCooldownTracker()
 	chain := NewFallbackChain(cooldown, nil)
@@ -147,7 +139,7 @@ func TestMultiKeyFailoverCooldown(t *testing.T) {
 		return &LLMResponse{Content: "success"}, nil
 	}
 
-	result, err := chain.Execute(context.Background(), candidates, mockRun)
+	result, err := chain.ExecuteCandidate(context.Background(), candidates, runWrap(mockRun))
 	if err != nil {
 		t.Fatalf("expected success, got error: %v", err)
 	}
@@ -175,12 +167,10 @@ func TestMultiKeyFailoverCooldown(t *testing.T) {
 
 // TestMultiKeyFailoverWithFormatError tests that format errors are non-retriable
 func TestMultiKeyFailoverWithFormatError(t *testing.T) {
-	cfg := ModelConfig{
-		Primary:   "glm-4.7",
-		Fallbacks: []string{"glm-4.7__key_1"},
+	candidates := []FallbackCandidate{
+		{Provider: "zhipu", Model: "glm-4.7"},
+		{Provider: "zhipu", Model: "glm-4.7__key_1"},
 	}
-
-	candidates := ResolveCandidates(cfg, "zhipu")
 
 	cooldown := NewCooldownTracker()
 	chain := NewFallbackChain(cooldown, nil)
@@ -193,7 +183,7 @@ func TestMultiKeyFailoverWithFormatError(t *testing.T) {
 	}
 
 	// Execute fallback chain
-	result, err := chain.Execute(context.Background(), candidates, mockRun)
+	result, err := chain.ExecuteCandidate(context.Background(), candidates, runWrap(mockRun))
 
 	if err == nil {
 		t.Fatal("expected error for format failure, got nil")
@@ -227,39 +217,10 @@ func TestMultiKeyWithModelFallback(t *testing.T) {
 	// After ExpandMultiKeyModels, primaryEntry.Fallbacks = ["glm-4.7__key_1", "minimax"]
 	// Note: In production, "minimax" would be resolved via model lookup to "minimax/minimax"
 	// In this test, we use the full format to avoid needing a lookup function.
-	cfg := ModelConfig{
-		Primary:   "glm-4.7",
-		Fallbacks: []string{"glm-4.7__key_1", "minimax/minimax"},
-	}
-
-	candidates := ResolveCandidates(cfg, "zhipu")
-
-	// Should have 3 candidates: glm-4.7 (zhipu), glm-4.7__key_1 (zhipu), minimax (minimax)
-	if len(candidates) != 3 {
-		t.Fatalf("expected 3 candidates, got %d: %v", len(candidates), candidates)
-	}
-
-	// Verify candidate order
-	if candidates[0].Model != "glm-4.7" || candidates[0].Provider != "zhipu" {
-		t.Errorf(
-			"expected first candidate to be zhipu/glm-4.7, got: %s/%s",
-			candidates[0].Provider,
-			candidates[0].Model,
-		)
-	}
-	if candidates[1].Model != "glm-4.7__key_1" || candidates[1].Provider != "zhipu" {
-		t.Errorf(
-			"expected second candidate to be zhipu/glm-4.7__key_1, got: %s/%s",
-			candidates[1].Provider,
-			candidates[1].Model,
-		)
-	}
-	if candidates[2].Model != "minimax" || candidates[2].Provider != "minimax" {
-		t.Errorf(
-			"expected third candidate to be minimax/minimax, got: %s/%s",
-			candidates[2].Provider,
-			candidates[2].Model,
-		)
+	candidates := []FallbackCandidate{
+		{Provider: "zhipu", Model: "glm-4.7"},
+		{Provider: "zhipu", Model: "glm-4.7__key_1"},
+		{Provider: "minimax", Model: "minimax"},
 	}
 
 	cooldown := NewCooldownTracker()
@@ -287,7 +248,7 @@ func TestMultiKeyWithModelFallback(t *testing.T) {
 		}
 	}
 
-	result, err := chain.Execute(context.Background(), candidates, mockRun)
+	result, err := chain.ExecuteCandidate(context.Background(), candidates, runWrap(mockRun))
 	if err != nil {
 		t.Fatalf("expected success after failover to model fallback, got error: %v", err)
 	}
@@ -329,12 +290,11 @@ func TestMultiKeyWithModelFallback(t *testing.T) {
 
 // TestMultiKeyFailoverMixedErrors tests failover with different error types
 func TestMultiKeyFailoverMixedErrors(t *testing.T) {
-	cfg := ModelConfig{
-		Primary:   "glm-4.7",
-		Fallbacks: []string{"glm-4.7__key_1", "glm-4.7__key_2"},
+	candidates := []FallbackCandidate{
+		{Provider: "zhipu", Model: "glm-4.7"},
+		{Provider: "zhipu", Model: "glm-4.7__key_1"},
+		{Provider: "zhipu", Model: "glm-4.7__key_2"},
 	}
-
-	candidates := ResolveCandidates(cfg, "zhipu")
 
 	cooldown := NewCooldownTracker()
 	chain := NewFallbackChain(cooldown, nil)
@@ -358,7 +318,7 @@ func TestMultiKeyFailoverMixedErrors(t *testing.T) {
 		}
 	}
 
-	result, err := chain.Execute(context.Background(), candidates, mockRun)
+	result, err := chain.ExecuteCandidate(context.Background(), candidates, runWrap(mockRun))
 	if err != nil {
 		t.Fatalf("expected success after 2 failovers, got error: %v", err)
 	}

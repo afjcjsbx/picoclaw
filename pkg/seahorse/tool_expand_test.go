@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestExpandToolByMessageIDs(t *testing.T) {
@@ -148,7 +148,7 @@ func TestExpandToolScopesToCurrentSession(t *testing.T) {
 	otherMsg, _ := s.AddMessage(ctx, other.ConversationID, "user", "other message", 5)
 
 	tool := NewExpandTool(&RetrievalEngine{store: s})
-	toolCtx := tools.WithToolSessionContext(ctx, "agent", "session:current", nil)
+	toolCtx := toolshared.WithToolSessionContext(ctx, "agent", "session:current", nil)
 	result := tool.Execute(toolCtx, map[string]any{
 		"message_ids": []any{
 			float64(currentMsg.ID),
@@ -188,7 +188,7 @@ func TestExpandToolCanExpandAllConversations(t *testing.T) {
 	otherMsg, _ := s.AddMessage(ctx, other.ConversationID, "user", "other message", 5)
 
 	tool := NewExpandTool(&RetrievalEngine{store: s})
-	toolCtx := tools.WithToolSessionContext(ctx, "agent", "session:current", nil)
+	toolCtx := toolshared.WithToolSessionContext(ctx, "agent", "session:current", nil)
 	result := tool.Execute(toolCtx, map[string]any{
 		"message_ids": []any{
 			float64(currentMsg.ID),
@@ -222,7 +222,7 @@ func TestExpandToolUnknownSessionErrors(t *testing.T) {
 	msg, _ := s.AddMessage(ctx, conv.ConversationID, "user", "current message", 5)
 
 	tool := NewExpandTool(&RetrievalEngine{store: s})
-	toolCtx := tools.WithToolSessionContext(ctx, "agent", "session:missing", nil)
+	toolCtx := toolshared.WithToolSessionContext(ctx, "agent", "session:missing", nil)
 	result := tool.Execute(toolCtx, map[string]any{
 		"message_ids": []any{float64(msg.ID)},
 	})

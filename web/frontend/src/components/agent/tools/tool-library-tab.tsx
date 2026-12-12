@@ -27,10 +27,12 @@ interface ToolLibraryTabProps {
   statusFilter: ToolStatusFilter
   isLoading: boolean
   hasError: boolean
+  pendingSelfWriteName: string | null
   pendingToolName: string | null
   onSearchQueryChange: (value: string) => void
   onStatusFilterChange: (value: ToolStatusFilter) => void
   onOpenWebSearchSettings: () => void
+  onToggleSelfWrite: (name: string, write: boolean) => void
   onToggleTool: (name: string, enabled: boolean) => void
 }
 
@@ -42,10 +44,12 @@ export function ToolLibraryTab({
   statusFilter,
   isLoading,
   hasError,
+  pendingSelfWriteName,
   pendingToolName,
   onSearchQueryChange,
   onStatusFilterChange,
   onOpenWebSearchSettings,
+  onToggleSelfWrite,
   onToggleTool,
 }: ToolLibraryTabProps) {
   const { t } = useTranslation()
@@ -134,7 +138,9 @@ export function ToolLibraryTab({
                     key={tool.name}
                     tool={tool}
                     isPending={pendingToolName === tool.name}
+                    isSelfWritePending={pendingSelfWriteName === tool.name}
                     onOpenWebSearchSettings={onOpenWebSearchSettings}
+                    onToggleSelfWrite={onToggleSelfWrite}
                     onToggleTool={onToggleTool}
                   />
                 ))}
@@ -150,12 +156,16 @@ export function ToolLibraryTab({
 function ToolCard({
   tool,
   isPending,
+  isSelfWritePending,
   onOpenWebSearchSettings,
+  onToggleSelfWrite,
   onToggleTool,
 }: {
   tool: ToolSupportItem
   isPending: boolean
+  isSelfWritePending: boolean
   onOpenWebSearchSettings: () => void
+  onToggleSelfWrite: (name: string, write: boolean) => void
   onToggleTool: (name: string, enabled: boolean) => void
 }) {
   const { t } = useTranslation()
@@ -209,7 +219,7 @@ function ToolCard({
             ) : (
               <Switch
                 checked={isToggledOn}
-                disabled={isPending}
+                disabled={isPending || isSelfWritePending}
                 onCheckedChange={(checked) => onToggleTool(tool.name, checked)}
                 className={cn(
                   "shrink-0",
@@ -223,6 +233,33 @@ function ToolCard({
         <p className="text-muted-foreground/80 flex-1 text-[14px] leading-relaxed">
           {tool.description}
         </p>
+
+        {tool.name === "self" && (
+          <div className="border-border/40 mt-4 flex items-start justify-between gap-4 border-t pt-4">
+            <div className="min-w-0 space-y-1">
+              <p className="text-foreground/90 text-sm font-medium">
+                {t("pages.agent.tools.self_write.label", "Allow model changes")}
+              </p>
+              <p className="text-muted-foreground/80 text-[13px] leading-relaxed">
+                {t(
+                  "pages.agent.tools.self_write.hint",
+                  "Let the model switch this session to another configured model.",
+                )}
+              </p>
+            </div>
+            <Switch
+              checked={tool.write_enabled === true}
+              disabled={isPending || isSelfWritePending}
+              onCheckedChange={(checked) =>
+                onToggleSelfWrite(tool.name, checked)
+              }
+              aria-label={t(
+                "pages.agent.tools.self_write.label",
+                "Allow model changes",
+              )}
+            />
+          </div>
+        )}
 
         {reasonText && (
           <div className="border-border/40 mt-4 border-t pt-4">

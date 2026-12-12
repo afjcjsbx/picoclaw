@@ -8,9 +8,14 @@ package anthropicmessages
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 )
 
 func TestBuildRequestBody_OmitsTemperatureForTemperatureDeprecatedModels(t *testing.T) {
@@ -461,7 +466,11 @@ func TestParseResponseBody(t *testing.T) {
 				}
 			}
 			if len(got.ToolCalls) != len(tt.want.ToolCalls) {
-				t.Errorf("ToolCalls length = %d, want %d", len(got.ToolCalls), len(tt.want.ToolCalls))
+				t.Errorf(
+					"ToolCalls length = %d, want %d",
+					len(got.ToolCalls),
+					len(tt.want.ToolCalls),
+				)
 			} else {
 				for i := range got.ToolCalls {
 					if got.ToolCalls[i].ID != tt.want.ToolCalls[i].ID {
@@ -522,7 +531,10 @@ func TestBuildRequestBodyEdgeCases(t *testing.T) {
 		{
 			name: "very long system message",
 			messages: []Message{
-				{Role: "system", Content: strings.Repeat("This is a very long system prompt. ", 1000)},
+				{
+					Role:    "system",
+					Content: strings.Repeat("This is a very long system prompt. ", 1000),
+				},
 				{Role: "user", Content: "Hello"},
 			},
 			model: "test-model",
@@ -565,7 +577,11 @@ func TestBuildRequestBodyEdgeCases(t *testing.T) {
 			messages: []Message{
 				{Role: "assistant", Content: "Calling tool", ToolCalls: []ToolCall{
 					{ID: "tool-empty", Name: "", Arguments: map[string]any{"ignored": true}},
-					{ID: "tool-valid", Name: "test_tool", Arguments: map[string]any{"arg": "value"}},
+					{
+						ID:        "tool-valid",
+						Name:      "test_tool",
+						Arguments: map[string]any{"arg": "value"},
+					},
 				}},
 			},
 			model: "test-model",
@@ -775,7 +791,12 @@ func TestBuildRequestBody_ToolCallFunctionFallback(t *testing.T) {
 				{Role: "tool", ToolCallID: tt.toolCall.ID, Content: "result"},
 			}
 
-			got, err := buildRequestBody(messages, nil, "test-model", map[string]any{"max_tokens": 8192})
+			got, err := buildRequestBody(
+				messages,
+				nil,
+				"test-model",
+				map[string]any{"max_tokens": 8192},
+			)
 			if err != nil {
 				t.Fatalf("buildRequestBody() error: %v", err)
 			}
@@ -952,5 +973,585 @@ func TestSetSessionHeader(t *testing.T) {
 	}
 	if p.session.Fallback != "picoclaw-zen" {
 		t.Fatalf("session.Fallback = %q, want picoclaw-zen", p.session.Fallback)
+	}
+}
+
+func TestBuildRequestBody_SystemPartsCacheControl(t *testing.T) {
+	eph := &protocoltypes.CacheControl{Type: "ephemeral"}
+	tools := []ToolDefinition{
+		{
+			Type:     "function",
+			Function: ToolFunctionDefinition{Name: "a", Parameters: map[string]any{}},
+		},
+		{
+			Type:     "function",
+			Function: ToolFunctionDefinition{Name: "b", Parameters: map[string]any{}},
+		},
+	}
+
+	for _, tc := range []struct {
+		name              string
+		systemBreakpoints int
+		wantLastToolCache bool
+	}{
+		{name: "no explicit system breakpoints still caches tools", systemBreakpoints: 0, wantLastToolCache: true},
+		{name: "one system breakpoint", systemBreakpoints: 1, wantLastToolCache: true},
+		{name: "three system breakpoints", systemBreakpoints: 3, wantLastToolCache: true},
+		{name: "four system breakpoints leave no room for tools", systemBreakpoints: 4, wantLastToolCache: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parts := make([]protocoltypes.ContentBlock, 0, max(tc.systemBreakpoints, 1))
+			for i := 0; i < tc.systemBreakpoints; i++ {
+				parts = append(
+					parts,
+					protocoltypes.ContentBlock{Type: "text", Text: "s", CacheControl: eph},
+				)
+			}
+			if tc.systemBreakpoints == 0 {
+				parts = append(parts, protocoltypes.ContentBlock{Type: "text", Text: "s"})
+			}
+
+			body, err := buildRequestBody(
+				[]Message{{Role: "system", SystemParts: parts}, {Role: "user", Content: "Hi"}},
+				tools,
+				"claude-sonnet-4-6",
+				map[string]any{"max_tokens": 1024},
+			)
+			if err != nil {
+				t.Fatalf("buildRequestBody() error = %v", err)
+			}
+			if _, ok := body["cache_control"]; ok {
+				t.Fatal(
+					"top-level automatic cache_control must be omitted with explicit system parts",
+				)
+			}
+
+			system, ok := body["system"].([]any)
+			if !ok {
+				t.Fatalf("system = %T, want []any", body["system"])
+			}
+			if len(system) != max(tc.systemBreakpoints, 1) {
+				t.Fatalf("len(system) = %d, want %d", len(system), max(tc.systemBreakpoints, 1))
+			}
+			for i, block := range system {
+				blockMap, isBlock := block.(map[string]any)
+				if !isBlock {
+					t.Fatalf("system[%d] = %T, want map[string]any", i, block)
+				}
+				_, hasCache := blockMap["cache_control"]
+				if want := i < tc.systemBreakpoints; hasCache != want {
+					t.Errorf("system[%d] cache_control = %v, want %v", i, hasCache, want)
+				}
+			}
+
+			toolList, ok := body["tools"].([]any)
+			if !ok || len(toolList) != 2 {
+				t.Fatalf("tools = %#v, want two entries", body["tools"])
+			}
+			first := toolList[0].(map[string]any)
+			last := toolList[1].(map[string]any)
+			if _, ok := first["cache_control"]; ok {
+				t.Error("first tool must not carry cache_control")
+			}
+			if _, ok := last["cache_control"]; ok != tc.wantLastToolCache {
+				t.Errorf("last tool cache_control = %v, want %v", ok, tc.wantLastToolCache)
+			}
+		})
+	}
+}
+
+func TestBuildRequestBody_NonClaudeIgnoresCacheControl(t *testing.T) {
+	eph := &protocoltypes.CacheControl{Type: "ephemeral"}
+	body, err := buildRequestBody(
+		[]Message{{
+			Role: "system",
+			SystemParts: []protocoltypes.ContentBlock{
+				{Type: "text", Text: "stable", CacheControl: eph},
+				{Type: "text", Text: "dynamic"},
+			},
+		}, {Role: "user", Content: "Hi"}},
+		[]ToolDefinition{
+			{
+				Type:     "function",
+				Function: ToolFunctionDefinition{Name: "a", Parameters: map[string]any{}},
+			},
+		},
+		"qwen3-coder-plus",
+		map[string]any{"max_tokens": 1024},
+	)
+	if err != nil {
+		t.Fatalf("buildRequestBody() error = %v", err)
+	}
+	if _, ok := body["cache_control"]; ok {
+		t.Fatal("non-Claude endpoints must not receive top-level cache_control")
+	}
+	if _, ok := body["system"].(string); !ok {
+		t.Fatalf("system = %T, want string", body["system"])
+	}
+	tools := body["tools"].([]any)
+	if _, ok := tools[0].(map[string]any)["cache_control"]; ok {
+		t.Fatal("non-Claude endpoints must not receive tool cache_control")
+	}
+}
+
+func TestBuildRequestBody_NormalizesClaudeModelID(t *testing.T) {
+	for _, tc := range []struct {
+		model string
+		want  string
+	}{
+		{model: "claude-sonnet-4.6", want: "claude-sonnet-4-6"},
+		{model: "anthropic/claude-opus-4.6", want: "anthropic/claude-opus-4-6"},
+		{model: "qwen3.5-coder", want: "qwen3.5-coder"},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			body, err := buildRequestBody(
+				[]Message{{Role: "user", Content: "hello"}},
+				nil,
+				tc.model,
+				map[string]any{"max_tokens": 1024},
+			)
+			if err != nil {
+				t.Fatalf("buildRequestBody() error = %v", err)
+			}
+			if got := body["model"]; got != tc.want {
+				t.Fatalf("model = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildRequestBody_ThinkingAdaptive(t *testing.T) {
+	body, err := buildRequestBody(
+		[]Message{{Role: "user", Content: "hello"}},
+		nil,
+		"claude-sonnet-4.6",
+		map[string]any{
+			"max_tokens":     16000,
+			"temperature":    0.7,
+			"thinking_level": "adaptive",
+		},
+	)
+	if err != nil {
+		t.Fatalf("buildRequestBody() error = %v", err)
+	}
+	if _, ok := body["temperature"]; ok {
+		t.Error("temperature must be cleared when thinking is enabled")
+	}
+	thinking, ok := body["thinking"].(map[string]any)
+	if !ok {
+		t.Fatalf("thinking = %T, want map[string]any", body["thinking"])
+	}
+	if thinking["type"] != "adaptive" || thinking["display"] != "summarized" {
+		t.Errorf("thinking = %#v, want adaptive/summarized", thinking)
+	}
+	outputConfig, ok := body["output_config"].(map[string]any)
+	if !ok || outputConfig["effort"] != "high" {
+		t.Errorf("output_config = %#v, want effort=high", body["output_config"])
+	}
+}
+
+func TestBuildRequestBody_ThinkingBudgetLevels(t *testing.T) {
+	for level, wantBudget := range map[string]int64{
+		"low":    4096,
+		"medium": 16384,
+		"high":   32000,
+		"xhigh":  64000,
+	} {
+		t.Run(level, func(t *testing.T) {
+			body, err := buildRequestBody(
+				[]Message{{Role: "user", Content: "hello"}},
+				nil,
+				"claude-sonnet-4.6",
+				map[string]any{
+					"max_tokens":     200000,
+					"temperature":    0.5,
+					"thinking_level": level,
+				},
+			)
+			if err != nil {
+				t.Fatalf("buildRequestBody() error = %v", err)
+			}
+			if _, ok := body["temperature"]; ok {
+				t.Error("temperature must be cleared when thinking is enabled")
+			}
+			thinking, ok := body["thinking"].(map[string]any)
+			if !ok {
+				t.Fatalf("thinking = %T, want map[string]any", body["thinking"])
+			}
+			if thinking["type"] != "enabled" || thinking["budget_tokens"] != wantBudget {
+				t.Errorf("thinking = %#v, want enabled/%d", thinking, wantBudget)
+			}
+			if _, ok := body["output_config"]; ok {
+				t.Error("output_config must only be set for adaptive thinking")
+			}
+		})
+	}
+}
+
+func TestBuildRequestBody_ThinkingBudgetClamp(t *testing.T) {
+	body, err := buildRequestBody(
+		[]Message{{Role: "user", Content: "hello"}},
+		nil,
+		"claude-sonnet-4.6",
+		map[string]any{
+			"max_tokens":     4096,
+			"thinking_level": "high",
+		},
+	)
+	if err != nil {
+		t.Fatalf("buildRequestBody() error = %v", err)
+	}
+	thinking := body["thinking"].(map[string]any)
+	if thinking["budget_tokens"] != int64(4095) {
+		t.Errorf("budget_tokens = %v, want 4095", thinking["budget_tokens"])
+	}
+	if body["max_tokens"] != int64(4096) {
+		t.Errorf("max_tokens = %v, want 4096", body["max_tokens"])
+	}
+}
+
+func TestBuildRequestBody_ThinkingUnknownLevel(t *testing.T) {
+	body, err := buildRequestBody(
+		[]Message{{Role: "user", Content: "hello"}},
+		nil,
+		"claude-sonnet-4.6",
+		map[string]any{
+			"max_tokens":     16000,
+			"thinking_level": "unknown",
+		},
+	)
+	if err != nil {
+		t.Fatalf("buildRequestBody() error = %v", err)
+	}
+	if _, ok := body["thinking"]; ok {
+		t.Error("unknown thinking level must not set thinking")
+	}
+}
+
+func TestBuildRequestBody_NoThinkingKeepsTemperature(t *testing.T) {
+	body, err := buildRequestBody(
+		[]Message{{Role: "user", Content: "hello"}},
+		nil,
+		"claude-sonnet-4-6",
+		map[string]any{"max_tokens": 1024, "temperature": 0.8},
+	)
+	if err != nil {
+		t.Fatalf("buildRequestBody() error = %v", err)
+	}
+	if got := body["temperature"]; got != 0.8 {
+		t.Fatalf("temperature = %v, want 0.8", got)
+	}
+}
+
+func TestLevelToBudget(t *testing.T) {
+	for level, want := range map[string]int{
+		"low":    4096,
+		"medium": 16384,
+		"high":   32000,
+		"xhigh":  64000,
+		"off":    0,
+		"":       0,
+	} {
+		if got := levelToBudget(level); got != want {
+			t.Errorf("levelToBudget(%q) = %d, want %d", level, got, want)
+		}
+	}
+}
+
+func TestParseResponseBody_ThinkingBlock(t *testing.T) {
+	got, err := parseResponseBody([]byte(`{
+		"content": [
+			{"type": "thinking", "thinking": "Let me reason step by step..."},
+			{"type": "text", "text": "The answer is 42."}
+		],
+		"stop_reason": "end_turn",
+		"usage": {"input_tokens": 10, "output_tokens": 5}
+	}`))
+	if err != nil {
+		t.Fatalf("parseResponseBody() error = %v", err)
+	}
+	if got.Reasoning != "Let me reason step by step..." {
+		t.Errorf("Reasoning = %q, want thinking content", got.Reasoning)
+	}
+	if got.Content != "The answer is 42." {
+		t.Errorf("Content = %q, want text content", got.Content)
+	}
+}
+
+func TestProvider_ChatUsesAPIKeyHeader(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("X-Api-Key"); got != "test-key" {
+			t.Errorf("X-API-Key = %q, want test-key", got)
+		}
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("Authorization = %q, want empty", got)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decoding request: %v", err)
+		}
+		if _, ok := body["stream"]; ok {
+			t.Error("API-key requests must not force streaming")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"content":     []map[string]any{{"type": "text", "text": "ok"}},
+			"stop_reason": "end_turn",
+			"usage":       map[string]any{"input_tokens": 1, "output_tokens": 1},
+		})
+	}))
+	defer server.Close()
+
+	p := NewProvider("test-key", server.URL, "")
+	resp, err := p.Chat(
+		t.Context(),
+		[]Message{{Role: "user", Content: "hello"}},
+		nil,
+		"claude-sonnet-4-6",
+		map[string]any{"max_tokens": 1024},
+	)
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if resp.Content != "ok" {
+		t.Errorf("Content = %q, want ok", resp.Content)
+	}
+}
+
+func TestProvider_ChatUsesTokenSource(t *testing.T) {
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Path != "/v1/messages" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer refreshed-token" {
+			t.Errorf("Authorization = %q, want Bearer refreshed-token", got)
+		}
+		if got := r.Header.Get("Anthropic-Beta"); got != anthropicOAuthBetaHeader {
+			t.Errorf("Anthropic-Beta = %q, want %q", got, anthropicOAuthBetaHeader)
+		}
+		if got := r.Header.Get("X-Api-Key"); got != "" {
+			t.Errorf("X-API-Key = %q, want empty", got)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decoding request: %v", err)
+		}
+		if body["stream"] != true {
+			t.Errorf("stream = %v, want true", body["stream"])
+		}
+		writeSSE(
+			w,
+			`{"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":0}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`,
+			`{"type":"message_stop"}`,
+		)
+	}))
+	defer server.Close()
+
+	p := NewProviderWithOptions("", server.URL, "", 0, WithTokenSource(func() (string, error) {
+		return "refreshed-token", nil
+	}))
+	resp, err := p.Chat(
+		t.Context(),
+		[]Message{{Role: "user", Content: "hello"}},
+		nil,
+		"claude-sonnet-4.6",
+		map[string]any{"max_tokens": 1024},
+	)
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if resp.Content != "ok" {
+		t.Errorf("Content = %q, want ok", resp.Content)
+	}
+	if requests != 1 {
+		t.Fatalf("requests = %d, want 1", requests)
+	}
+}
+
+func TestProvider_ChatStreamingWithThinkingAndTools(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decoding request: %v", err)
+		}
+		if got := body["model"]; got != "claude-sonnet-4-6" {
+			t.Errorf("model = %v, want claude-sonnet-4-6", got)
+		}
+		writeSSE(
+			w,
+			`{"type":"message_start","message":{"usage":{"input_tokens":12,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"output_tokens":0}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me think"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hello"}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" world"}}`,
+			`{"type":"content_block_stop","index":1}`,
+			`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"get_weather","input":{}}}`,
+			`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"city\":"}}`,
+			`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"SF\"}"}}`,
+			`{"type":"content_block_stop","index":2}`,
+			`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":15}}`,
+			`{"type":"message_stop"}`,
+		)
+	}))
+	defer server.Close()
+
+	p := NewProviderWithOptions("", server.URL, "", 0, WithTokenSource(func() (string, error) {
+		return "token", nil
+	}))
+	resp, err := p.Chat(
+		t.Context(),
+		[]Message{{Role: "user", Content: "hello"}},
+		nil,
+		"claude-sonnet-4.6",
+		map[string]any{"max_tokens": 1024},
+	)
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if resp.Content != "Hello world" {
+		t.Errorf("Content = %q, want Hello world", resp.Content)
+	}
+	if resp.Reasoning != "Let me think" {
+		t.Errorf("Reasoning = %q, want Let me think", resp.Reasoning)
+	}
+	if resp.FinishReason != "tool_calls" {
+		t.Errorf("FinishReason = %q, want tool_calls", resp.FinishReason)
+	}
+	if resp.Usage.PromptTokens != 17 || resp.Usage.CompletionTokens != 15 ||
+		resp.Usage.TotalTokens != 32 {
+		t.Errorf("usage = %+v, want prompt 17 completion 15 total 32", resp.Usage)
+	}
+	if resp.Usage.CacheReadTokens != 3 || resp.Usage.CacheCreationTokens != 2 {
+		t.Errorf("cache usage = %+v, want read 3 creation 2", resp.Usage)
+	}
+	if len(resp.ToolCalls) != 1 {
+		t.Fatalf("ToolCalls = %d, want 1", len(resp.ToolCalls))
+	}
+	call := resp.ToolCalls[0]
+	if call.ID != "toolu_1" || call.Name != "get_weather" {
+		t.Errorf("tool call = %+v, want toolu_1/get_weather", call)
+	}
+	if !reflect.DeepEqual(call.Arguments, map[string]any{"city": "SF"}) {
+		t.Errorf("Arguments = %#v, want city=SF", call.Arguments)
+	}
+	if call.Function == nil || call.Function.Arguments != `{"city":"SF"}` {
+		t.Errorf("Function = %+v, want serialized arguments", call.Function)
+	}
+}
+
+func TestProvider_ChatStreamingHTTPError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "nope", http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	p := NewProviderWithOptions("", server.URL, "", 0, WithTokenSource(func() (string, error) {
+		return "token", nil
+	}))
+	_, err := p.Chat(
+		t.Context(),
+		[]Message{{Role: "user", Content: "hello"}},
+		nil,
+		"claude-sonnet-4-6",
+		map[string]any{"max_tokens": 1024},
+	)
+	if err == nil || !strings.Contains(err.Error(), "authentication failed (401)") {
+		t.Fatalf("Chat() error = %v, want authentication failed", err)
+	}
+}
+
+func TestProvider_TokenSourceError(t *testing.T) {
+	p := NewProviderWithOptions(
+		"",
+		"http://example.invalid",
+		"",
+		0,
+		WithTokenSource(func() (string, error) {
+			return "", errors.New("token expired")
+		}),
+	)
+	_, err := p.Chat(
+		context.Background(),
+		[]Message{{Role: "user", Content: "hello"}},
+		nil,
+		"claude-sonnet-4-6",
+		map[string]any{"max_tokens": 1024},
+	)
+	if err == nil || !strings.Contains(err.Error(), "refreshing token") {
+		t.Fatalf("Chat() error = %v, want refreshing token", err)
+	}
+}
+
+func TestParseStreamResponse_APIErrorEvent(t *testing.T) {
+	_, err := parseStreamResponse(context.Background(), strings.NewReader(
+		"data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n",
+	))
+	if err == nil || !strings.Contains(err.Error(), "busy") {
+		t.Fatalf("parseStreamResponse() error = %v, want busy", err)
+	}
+}
+
+func TestParseStreamResponse_InvalidToolJSON(t *testing.T) {
+	resp, err := parseStreamResponse(context.Background(), strings.NewReader(
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"broken"}}`+"\n\n"+
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"not-json"}}`+"\n\n"+
+			`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":1}}`+"\n\n"+
+			`data: {"type":"message_stop"}`+"\n\n",
+	))
+	if err != nil {
+		t.Fatalf("parseStreamResponse() error = %v", err)
+	}
+	if len(resp.ToolCalls) != 1 {
+		t.Fatalf("ToolCalls = %d, want 1", len(resp.ToolCalls))
+	}
+	if got := resp.ToolCalls[0].Arguments["raw"]; got != "not-json" {
+		t.Errorf("Arguments[raw] = %v, want not-json", got)
+	}
+}
+
+func TestParseStreamResponse_EmptyStream(t *testing.T) {
+	if _, err := parseStreamResponse(context.Background(), strings.NewReader("")); err == nil {
+		t.Fatal("parseStreamResponse() error = nil, want empty-stream error")
+	}
+}
+
+func TestParseStreamResponse_EventLinesAndCRLF(t *testing.T) {
+	stream := "event: message_start\r\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":2}}}\r\n\r\n" +
+		"event: content_block_delta\r\n" +
+		"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\r\n\r\n" +
+		"event: message_delta\r\n" +
+		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\r\n\r\n" +
+		"event: message_stop\r\n" +
+		"data: {\"type\":\"message_stop\"}\r\n\r\n"
+	resp, err := parseStreamResponse(context.Background(), strings.NewReader(stream))
+	if err != nil {
+		t.Fatalf("parseStreamResponse() error = %v", err)
+	}
+	if resp.Content != "ok" {
+		t.Fatalf("Content = %q, want ok", resp.Content)
+	}
+	if resp.Usage.PromptTokens != 2 || resp.Usage.CompletionTokens != 1 {
+		t.Fatalf("usage = %+v, want prompt 2 completion 1", resp.Usage)
+	}
+}
+
+func writeSSE(w http.ResponseWriter, payloads ...string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	flusher, _ := w.(http.Flusher)
+	for _, payload := range payloads {
+		_, _ = w.Write([]byte("data: " + payload + "\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
 	}
 }

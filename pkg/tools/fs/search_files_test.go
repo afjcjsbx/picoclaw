@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestReadSearchLineCapsLineLength(t *testing.T) {
@@ -358,6 +360,30 @@ func (f *searchStatCounterFile) Stat() (fs.FileInfo, error) {
 	return f.File.Stat()
 }
 
+func TestSearchFilesContentIsSelfPagedAndBudgetCapped(t *testing.T) {
+	root := t.TempDir()
+	content := strings.Repeat("needle line with some padding to grow the result\n", 500)
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewSearchFilesTool(root, true)
+	budget := 4 * 1024
+	result := tool.Execute(
+		toolshared.WithToolResultBudget(context.Background(), budget),
+		map[string]any{"pattern": "needle", "limit": 200},
+	)
+	if result.IsError {
+		t.Fatalf("search failed: %s", result.ForLLM)
+	}
+	if !result.SelfPaged {
+		t.Fatal("search content results must be self-paged so they are never spilled to an artifact")
+	}
+	maxBytes := int(toolshared.ReadPageBytes(budget, maxSearchOutputBytes))
+	if len(result.ForLLM) > maxBytes+256 {
+		t.Fatalf("output has %d bytes, want at most %d for budget %d", len(result.ForLLM), maxBytes+256, budget)
+	}
+}
+
 func TestSearchFilesStatsEachFileOnceForContent(t *testing.T) {
 	root := t.TempDir()
 	files := []string{"a.txt", "b.txt", "c.txt"}
@@ -477,5 +503,19 @@ func TestSearchMatcherFindIndexMatchesRegexp(t *testing.T) {
 				t.Errorf("pattern %q line %q: findIndex = %v, want %v", expr, line, got, want)
 			}
 		}
+	}
+}
+
+func TestIntArgInRangeRejectsValuesThatWrapOn32Bit(t *testing.T) {
+	// 2^32+1 is exactly representable as a float64; converting it to a 32-bit
+	// int before the bounds check would turn it into 1 and accept it.
+	args := map[string]any{"limit": float64(1<<32 + 1)}
+	if _, ok := intArgInRange(args, "limit", 50, 1, maxSearchResults); ok {
+		t.Fatal("a value that wraps to 1 on 32-bit must be rejected")
+	}
+
+	args = map[string]any{"limit": "25"}
+	if got, ok := intArgInRange(args, "limit", 50, 1, maxSearchResults); !ok || got != 25 {
+		t.Fatalf("string integer = %d, ok = %v, want 25, true", got, ok)
 	}
 }

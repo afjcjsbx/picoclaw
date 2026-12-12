@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/channels"
+	"github.com/sipeed/picoclaw/pkg/commands"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -354,7 +355,7 @@ func (m *legacyContextManager) Compact(ctx context.Context, req *CompactRequest)
 	case ContextCompressReasonProactive, ContextCompressReasonRetry:
 		// Sync emergency compression — budget exceeded. Hard-budget paths bypass
 		// the threshold throttle so a provider overflow can still recover.
-		if result, ok := m.forceCompression(ctx, req.SessionKey); ok {
+		if result, ok := m.forceCompression(ctx, req.SessionKey, req.Protection); ok {
 			completed = true
 			m.recordCompactionSuccess(agent, req.SessionKey)
 			m.al.emitEvent(
@@ -413,9 +414,9 @@ func (m *legacyContextManager) Compact(ctx context.Context, req *CompactRequest)
 			switch {
 			case err == nil:
 				req.Outcome.Compacted = true
-				req.Outcome.Reason = CompactReasonCompacted
+				req.Outcome.Reason = commands.CompactReasonCompacted
 			case errors.Is(err, ErrNothingToCompact):
-				req.Outcome.Reason = CompactReasonNoCandidates
+				req.Outcome.Reason = commands.CompactReasonNoCandidates
 			}
 		}
 		return err
@@ -462,15 +463,15 @@ func (m *legacyContextManager) compactSessionLocked(
 	if req.Reason == ContextCompressReasonThreshold {
 		ts = m.turnForSession(ctx, req.SessionKey)
 	}
-	if m.summarizeSession(ctx, agent, req.SessionKey, ts, req.Instructions) {
+	if m.summarizeSession(ctx, agent, req.SessionKey, ts, req.Instructions, req.Protection) {
 		return nil
 	}
 	if req.Reason == ContextCompressReasonThreshold {
 		// Nothing older than the turn left: summarize the turn's own middle.
-		if ts != nil && m.summarizeActiveTurn(ctx, agent, req.SessionKey, ts) {
+		if ts != nil && m.summarizeActiveTurn(ctx, agent, req.SessionKey, ts, req.Protection) {
 			return nil
 		}
-		if remaining, ok := m.pruneSessionToolResults(ctx, agent, req.SessionKey, ts); ok {
+		if remaining, ok := m.pruneSessionToolResults(ctx, agent, req.SessionKey, ts, req.Protection); ok {
 			m.al.emitEvent(
 				runtimeevents.KindAgentContextCompress,
 				m.al.newTurnEventScope(agent.ID, req.SessionKey, nil).
@@ -552,6 +553,7 @@ func (m *legacyContextManager) pruneSessionToolResults(
 	agent *AgentInstance,
 	sessionKey string,
 	ts *turnState,
+	protectionOverride *ContextProtection,
 ) (remaining int, ok bool) {
 	history, err := agent.Sessions.GetHistory(ctx, sessionKey)
 	if err != nil {
@@ -567,7 +569,7 @@ func (m *legacyContextManager) pruneSessionToolResults(
 		activeEnd = activeTurnPruneEnd(history, ts.persistedMessagesSnapshot())
 	}
 
-	protection := computeHistoryProtection(history, compactableEnd, agent)
+	protection := computeHistoryProtectionWith(history, compactableEnd, agent, protectionOverride)
 	pruned := pruneProtectedHistory(history, protection, agent)
 	if activeEnd > compactableEnd {
 		if pruneToolResultsInRange(history, compactableEnd, activeEnd, agent.Workspace) {
@@ -621,7 +623,11 @@ func storedHistoryLen(agent *AgentInstance, sessionKey string, fallback int) int
 // a complete user→LLM→response cycle, as defined in #1316), keeping the
 // protected head and active turn where possible, so tool-call sequences are
 // never split and the dropped content stays recoverable.
-func (m *legacyContextManager) forceCompression(ctx context.Context, sessionKey string) (compressionResult, bool) {
+func (m *legacyContextManager) forceCompression(
+	ctx context.Context,
+	sessionKey string,
+	protection *ContextProtection,
+) (compressionResult, bool) {
 	agent := m.al.agentForSession(sessionKey)
 	if agent == nil || agent.Sessions == nil {
 		return compressionResult{}, false
@@ -636,7 +642,7 @@ func (m *legacyContextManager) forceCompression(ctx context.Context, sessionKey 
 	var result compressionResult
 	var ok bool
 	if err := m.withSummarizeLock(agent, sessionKey, func() error {
-		result, ok = m.forceCompressionLocked(ctx, agent, sessionKey)
+		result, ok = m.forceCompressionLocked(ctx, agent, sessionKey, protection)
 		return nil
 	}); err != nil {
 		logger.WarnCF("agent", "Overflow compression skipped; another summarization is in progress", map[string]any{
@@ -652,6 +658,7 @@ func (m *legacyContextManager) forceCompressionLocked(
 	ctx context.Context,
 	agent *AgentInstance,
 	sessionKey string,
+	protection *ContextProtection,
 ) (compressionResult, bool) {
 	history, err := agent.Sessions.GetHistory(ctx, sessionKey)
 	if err != nil {
@@ -670,7 +677,7 @@ func (m *legacyContextManager) forceCompressionLocked(
 	ts := m.turnForSession(ctx, sessionKey)
 
 	// 1. Lossless tool-output pruning: no LLM call, no message loss.
-	if remaining, pruned := m.pruneSessionToolResults(ctx, agent, sessionKey, ts); pruned {
+	if remaining, pruned := m.pruneSessionToolResults(ctx, agent, sessionKey, ts, protection); pruned {
 		result.RemainingMessages = remaining
 		logger.InfoCF("agent", "Overflow compression pruned old tool outputs", map[string]any{
 			"session_key": sessionKey,
@@ -683,7 +690,7 @@ func (m *legacyContextManager) forceCompressionLocked(
 	// 2. Summarize earlier Turns, then the active Turn's middle. This mirrors
 	// threshold compaction and never splits a tool-call sequence.
 	result.Attempts = 2
-	if m.summarizeSession(ctx, agent, sessionKey, ts, "") {
+	if m.summarizeSession(ctx, agent, sessionKey, ts, "", protection) {
 		remaining := storedHistoryLen(agent, sessionKey, len(originalHistory))
 		result.RemainingMessages = remaining
 		if remaining < len(originalHistory) {
@@ -699,7 +706,7 @@ func (m *legacyContextManager) forceCompressionLocked(
 	}
 	if ts != nil {
 		result.Attempts = 3
-		if m.summarizeActiveTurn(ctx, agent, sessionKey, ts) {
+		if m.summarizeActiveTurn(ctx, agent, sessionKey, ts, protection) {
 			remaining := storedHistoryLen(agent, sessionKey, len(originalHistory))
 			result.RemainingMessages = remaining
 			if remaining < len(originalHistory) {
@@ -740,7 +747,7 @@ func (m *legacyContextManager) forceCompressionLocked(
 	}
 
 	compactableEnd, _ := historyLimitForTurn(history, ts)
-	protection := computeHistoryProtection(history, compactableEnd, agent)
+	historyProtection := computeHistoryProtectionWith(history, compactableEnd, agent, protection)
 	turns := parseTurnBoundaries(history)
 	var mid int
 	if len(turns) >= 2 {
@@ -763,12 +770,12 @@ func (m *legacyContextManager) forceCompressionLocked(
 				break
 			}
 		}
-	} else if mid > protection.headEnd {
+	} else if mid > historyProtection.headEnd {
 		// Keep the protected opening and the newest half: drop the middle,
 		// not the first instruction. The fallback below still drops the head
 		// when there is no room for a middle.
-		keptHistory = keepHeadAndTail(history, protection.headEnd, mid)
-		keptHead = protection.headEnd > 0
+		keptHistory = keepHeadAndTail(history, historyProtection.headEnd, mid)
+		keptHead = historyProtection.headEnd > 0
 	} else {
 		keptHistory = history[mid:]
 	}
@@ -859,6 +866,7 @@ func (m *legacyContextManager) summarizeSession(
 	sessionKey string,
 	ts *turnState,
 	focus string,
+	protectionOverride *ContextProtection,
 ) bool {
 	ctx, cancel := context.WithTimeout(parent, 120*time.Second)
 	defer cancel()
@@ -877,7 +885,7 @@ func (m *legacyContextManager) summarizeSession(
 	// The turn in progress is never cut: a steering message inside it is a user
 	// message too, and would otherwise look like a Turn boundary.
 	compactableEnd, _ := historyLimitForTurn(history, ts)
-	protection := computeHistoryProtection(history, compactableEnd, agent)
+	protection := computeHistoryProtectionWith(history, compactableEnd, agent, protectionOverride)
 	if !protection.ok {
 		return false
 	}
@@ -888,60 +896,17 @@ func (m *legacyContextManager) summarizeSession(
 	toSummarize := history[protection.headEnd:safeCut]
 	keptHistory := keepHeadAndTail(history, protection.headEnd, safeCut)
 
-	maxMessageTokens := agent.ContextWindow / 2
-	validMessages := make([]providers.Message, 0)
-	omitted := false
-
-	for _, msg := range toSummarize {
-		if msg.Role != "user" && msg.Role != "assistant" {
-			continue
-		}
-		msgTokens := len(msg.Content) / 2
-		if msgTokens > maxMessageTokens {
-			omitted = true
-			continue
-		}
-		validMessages = append(validMessages, msg)
-	}
-
-	if len(validMessages) == 0 {
+	// Completed turns include tool calls and tool results: files read or
+	// modified, commands run, and errors encountered are often the only record
+	// of what happened. turnTranscript renders them, labels tool results by
+	// name, and clips one oversized payload so the summarizer prompt stays
+	// bounded.
+	transcript := m.turnTranscript(toSummarize)
+	if len(transcript) == 0 {
 		return false
 	}
 
-	const (
-		maxSummarizationMessages = 10
-		llmMaxRetries            = 3
-	)
-
-	var finalSummary string
-	if len(validMessages) > maxSummarizationMessages {
-		mid := len(validMessages) / 2
-		mid = m.findNearestUserMessage(validMessages, mid)
-
-		part1 := validMessages[:mid]
-		part2 := validMessages[mid:]
-
-		s1, _ := m.summarizeBatch(ctx, agent, part1, "", focus)
-		s2, _ := m.summarizeBatch(ctx, agent, part2, "", focus)
-
-		mergePrompt := fmt.Sprintf(
-			"Merge these two conversation summaries into one cohesive summary:%s\n\n1: %s\n\n2: %s",
-			focusInstruction(focus), s1, s2,
-		)
-
-		resp, err := m.retryLLMCall(ctx, agent, mergePrompt, llmMaxRetries)
-		if err == nil && resp.Content != "" {
-			finalSummary = resp.Content
-		} else {
-			finalSummary = s1 + " " + s2
-		}
-	} else {
-		finalSummary, _ = m.summarizeBatch(ctx, agent, validMessages, summary, focus)
-	}
-
-	if omitted && finalSummary != "" {
-		finalSummary += "\n[Note: Some oversized messages were omitted from this summary for efficiency.]"
-	}
+	finalSummary := m.summarizeTranscript(ctx, agent, transcript, summary, focus)
 
 	// A canceled caller (hard abort) must not turn a half-finished summarization
 	// into a degraded summary that replaces the real history.
@@ -977,42 +942,18 @@ func (m *legacyContextManager) summarizeSession(
 			runtimeevents.KindAgentSessionSummarize,
 			m.al.newTurnEventScope(agent.ID, sessionKey, nil).meta(0, "summarizeSession", "turn.session.summarize"),
 			SessionSummarizePayload{
-				SummarizedMessages: len(validMessages),
+				SummarizedMessages: len(toSummarize),
 				KeptMessages:       keepCount,
 				SummaryLen:         len(finalSummary),
-				OmittedOversized:   omitted,
 			},
 		)
 		m.al.notifyContextFeedback(
 			ts,
-			formatContextSummarizeFeedback(len(validMessages), keepCount),
+			formatContextSummarizeFeedback(len(toSummarize), keepCount),
 		)
 		return true
 	}
 	return false
-}
-
-func (m *legacyContextManager) findNearestUserMessage(messages []providers.Message, mid int) int {
-	originalMid := mid
-
-	for mid > 0 && messages[mid].Role != "user" {
-		mid--
-	}
-
-	if messages[mid].Role == "user" {
-		return mid
-	}
-
-	mid = originalMid
-	for mid < len(messages) && messages[mid].Role != "user" {
-		mid++
-	}
-
-	if mid < len(messages) {
-		return mid
-	}
-
-	return originalMid
 }
 
 func (m *legacyContextManager) retryLLMCall(
@@ -1020,16 +961,26 @@ func (m *legacyContextManager) retryLLMCall(
 	agent *AgentInstance,
 	prompt string,
 	maxRetries int,
+	maxTokens int,
 ) (*providers.LLMResponse, error) {
 	const llmTemperature = 0.3
+
+	if maxTokens <= 0 {
+		maxTokens = agent.MaxTokens
+	}
 
 	var resp *providers.LLMResponse
 	var err error
 	// The provider wants the model ID, not the model_list alias agent.Model holds.
 	target := agent.compactionTarget(m.al.cfg)
-	maxTokens := agent.MaxTokens
+	// The caller's cap bounds the stored checkpoint. An auxiliary compaction
+	// model can impose a stricter output limit, but must not raise that cap.
+	targetMaxTokens := maxTokens
 	if m.al.cfg != nil {
-		maxTokens = target.maxTokens(&m.al.cfg.Agents.Defaults, maxTokens)
+		targetMaxTokens = target.maxTokens(&m.al.cfg.Agents.Defaults, maxTokens)
+	}
+	if targetMaxTokens > 0 && (maxTokens <= 0 || targetMaxTokens < maxTokens) {
+		maxTokens = targetMaxTokens
 	}
 	opts := map[string]any{
 		"max_tokens":       maxTokens,
@@ -1068,6 +1019,7 @@ func (m *legacyContextManager) retryLLMCall(
 	return resp, err
 }
 
+// summarizeBatch summarizes a batch of messages.
 func (m *legacyContextManager) summarizeBatch(
 	ctx context.Context,
 	agent *AgentInstance,
@@ -1075,71 +1027,33 @@ func (m *legacyContextManager) summarizeBatch(
 	existingSummary string,
 	focus string,
 ) (string, error) {
-	const (
-		llmMaxRetries             = 3
-		fallbackMinContentLength  = 200
-		fallbackMaxContentPercent = 10
-	)
+	const llmMaxRetries = 3
 
-	var sb strings.Builder
-	sb.WriteString("Provide a concise summary of this conversation segment, preserving core context and key points.")
-	sb.WriteString(focusInstruction(focus))
-	sb.WriteString("\n")
-	if existingSummary != "" {
-		sb.WriteString("Existing context: ")
-		sb.WriteString(existingSummary)
-		sb.WriteString("\n")
-	}
-	sb.WriteString("\nCONVERSATION:\n")
+	existingSummary = strings.TrimSpace(m.redactSummaryText(existingSummary))
+	existingSummary = clipSummaryText(existingSummary, summaryMaxRunes(agent))
+	focus = strings.TrimSpace(m.redactSummaryText(focus))
+
+	var conversation strings.Builder
 	for _, msg := range batch {
-		fmt.Fprintf(&sb, "%s: %s\n", msg.Role, msg.Content)
-	}
-	prompt := sb.String()
-
-	response, err := m.retryLLMCall(ctx, agent, prompt, llmMaxRetries)
-	if err == nil && response.Content != "" {
-		return strings.TrimSpace(response.Content), nil
-	}
-
-	var fallback strings.Builder
-	if existingSummary != "" {
-		fallback.WriteString(existingSummary)
-		fallback.WriteString("\n\n")
-	}
-	fallback.WriteString("Conversation summary: ")
-	for i, msg := range batch {
-		if i > 0 {
-			fallback.WriteString(" | ")
-		}
-		content := strings.TrimSpace(msg.Content)
-		runes := []rune(content)
-		if len(runes) == 0 {
-			fallback.WriteString(fmt.Sprintf("%s: ", msg.Role))
+		content := strings.TrimSpace(m.redactSummaryText(msg.Content))
+		if content == "" {
 			continue
 		}
-
-		keepLength := len(runes) * fallbackMaxContentPercent / 100
-		if keepLength < fallbackMinContentLength {
-			keepLength = fallbackMinContentLength
-		}
-		if keepLength > len(runes) {
-			keepLength = len(runes)
-		}
-
-		content = string(runes[:keepLength])
-		if keepLength < len(runes) {
-			content += "..."
-		}
-		fallback.WriteString(fmt.Sprintf("%s: %s", msg.Role, content))
+		fmt.Fprintf(&conversation, "%s: %s\n", msg.Role, content)
 	}
-	return fallback.String(), nil
-}
 
-// focusInstruction renders the user's /compact focus as a prompt sentence
-// (empty when no focus was given).
-func focusInstruction(focus string) string {
-	if focus == "" {
-		return ""
+	prompt := buildSummaryPrompt(existingSummary, conversation.String(), focus)
+
+	response, err := m.retryLLMCall(ctx, agent, prompt, llmMaxRetries, summaryMaxTokens(agent))
+	if err == nil && response != nil && strings.TrimSpace(response.Content) != "" {
+		summary := strings.TrimSpace(m.redactSummaryText(response.Content))
+		summary = clipSummaryText(summary, summaryMaxRunes(agent))
+		if summary != "" {
+			return summary, nil
+		}
 	}
-	return " Pay particular attention to preserving details about: " + focus + "."
+
+	fallback := m.fallbackSummary(batch, existingSummary)
+	fallback = clipSummaryText(fallback, summaryMaxRunes(agent))
+	return fallback, nil
 }

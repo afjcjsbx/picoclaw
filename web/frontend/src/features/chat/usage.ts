@@ -91,6 +91,7 @@ export function parseTokenUsage(
   const durationMs = toTokenCount(usage.duration_ms)
   const elapsedMs = toTokenCount(usage.elapsed_ms)
   const toolDurationMs = toTokenCount(usage.tool_duration_ms)
+  const toolCalls = toTokenCount(usage.tool_calls)
   const averageTtftMs = toTokenCount(usage.average_ttft_ms)
 
   return {
@@ -104,6 +105,7 @@ export function parseTokenUsage(
     ...(durationMs ? { duration_ms: durationMs } : {}),
     ...(elapsedMs ? { elapsed_ms: elapsedMs } : {}),
     ...(toolDurationMs ? { tool_duration_ms: toolDurationMs } : {}),
+    ...(toolCalls ? { tool_calls: toolCalls } : {}),
     ...(averageTtftMs ? { average_ttft_ms: averageTtftMs } : {}),
     ...(cost !== undefined ? { cost_usd: cost } : {}),
   }
@@ -268,7 +270,9 @@ export function lastReplyCacheHitRate(
 export function lastTurnWorkedMs(messages: ChatMessage[]): number | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
-    if (message.role === "user") return undefined
+    if (message.role === "user" && message.control !== "approval_reply") {
+      return undefined
+    }
     const elapsed = message.usage?.elapsed_ms
     if (elapsed !== undefined && elapsed > 0) return elapsed
   }

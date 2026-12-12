@@ -8,25 +8,30 @@ import (
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
-func TestToolRegistry_ExecuteWithContext_Base64GuardExemptsOnlyReadFile(t *testing.T) {
+func TestToolRegistry_ExecuteWithContext_Base64GuardExemptsOnlySelfPagedReads(t *testing.T) {
 	payload := strings.Repeat("A", 2048)
 	tests := []struct {
-		toolName string
-		want     string
+		name      string
+		toolName  string
+		selfPaged bool
+		want      string
 	}{
-		{"read_file", payload},
-		{"exec", toolshared.LargeBase64OmittedMessage},
-		{"mcp_files_read_file", toolshared.LargeBase64OmittedMessage},
+		{"read tool page", "read_file", true, payload},
+		{"read_file name without the tool's mark", "read_file", false, toolshared.LargeBase64OmittedMessage},
+		{"exec", "exec", false, toolshared.LargeBase64OmittedMessage},
+		{"mcp_files_read_file", "mcp_files_read_file", false, toolshared.LargeBase64OmittedMessage},
 	}
 	for _, tt := range tests {
-		t.Run(tt.toolName, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			r := NewToolRegistry()
 			r.SetMaxInlineResultRunes(1 << 20)
+			result := toolshared.SilentResult(payload)
+			result.SelfPaged = tt.selfPaged
 			r.Register(&mockRegistryTool{
 				name:   tt.toolName,
 				desc:   "returns a long base64-like run",
 				params: map[string]any{},
-				result: SilentResult(payload),
+				result: result,
 			})
 
 			got := r.ExecuteWithContext(context.Background(), tt.toolName, nil, "telegram", "chat-1", nil)

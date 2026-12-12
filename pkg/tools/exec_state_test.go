@@ -10,10 +10,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func execStateContext(agentID, sessionKey string) context.Context {
-	return WithToolSessionContext(context.Background(), agentID, sessionKey, nil)
+	return toolshared.WithToolSessionContext(context.Background(), agentID, sessionKey, nil)
 }
 
 func TestExecTool_StateRemembersCwd(t *testing.T) {

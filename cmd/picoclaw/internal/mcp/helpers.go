@@ -13,9 +13,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
-
-	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -35,83 +32,7 @@ var (
 			return len(conn.Tools)
 		})
 	}
-
-	mcpConfigSchemaOnce sync.Once
-	mcpConfigSchema     *jsonschema.Resolved
-	errMcpConfigSchema  error
 )
-
-const mcpConfigSchemaJSON = `{
-  "type": "object",
-  "properties": {
-    "tools": {
-      "type": "object",
-      "properties": {
-        "mcp": {
-          "type": "object",
-          "properties": {
-            "enabled": { "type": "boolean" },
-            "discovery": { "type": "object", "additionalProperties": true },
-            "max_inline_text_chars": { "type": "integer" },
-            "servers": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "object",
-                "properties": {
-                  "enabled": { "type": "boolean" },
-                  "deferred": { "type": "boolean" },
-                  "command": { "type": "string" },
-                  "args": {
-                    "type": "array",
-                    "items": { "type": "string" }
-                  },
-                  "env": {
-                    "type": "object",
-                    "additionalProperties": { "type": "string" }
-                  },
-                  "env_file": { "type": "string" },
-                  "inherit_env": { "type": "boolean" },
-                  "supports_parallel_tool_calls": { "type": "boolean" },
-                  "type": {
-                    "type": "string",
-                    "enum": ["stdio", "http", "sse"]
-                  },
-                  "url": { "type": "string" },
-                  "oauth": {
-                    "type": "object",
-                    "properties": {
-                      "client_id": { "type": "string" },
-                      "issuer": { "type": "string" },
-                      "scopes": { "type": "array", "items": { "type": "string" } },
-                      "callback_port": { "type": "integer", "minimum": 0, "maximum": 65535 }
-                    },
-                    "additionalProperties": false
-                  },
-                  "headers": {
-                    "type": "object",
-                    "additionalProperties": { "type": "string" }
-                  }
-                },
-                "required": ["enabled"],
-                "anyOf": [
-                  { "required": ["command"] },
-                  { "required": ["url"] }
-                ],
-                "additionalProperties": false
-              }
-            }
-          },
-          "required": ["enabled"],
-          "additionalProperties": true
-        }
-      },
-      "required": ["mcp"],
-      "additionalProperties": true
-    }
-  },
-  "required": ["tools"],
-  "additionalProperties": true
-}`
 
 func loadConfig() (*config.Config, error) {
 	cfg, err := config.LoadConfig(internal.GetConfigPath())
@@ -162,34 +83,45 @@ func normalizedConfigForSave(cfg *config.Config) *config.Config {
 }
 
 func validateConfigDocument(data []byte) error {
-	var instance map[string]any
-	if err := json.Unmarshal(data, &instance); err != nil {
+	var doc struct {
+		Tools struct {
+			MCP struct {
+				Servers map[string]struct {
+					Type    string `json:"type"`
+					Command string `json:"command"`
+					URL     string `json:"url"`
+					OAuth   *struct {
+						CallbackPort int `json:"callback_port"`
+					} `json:"oauth"`
+				} `json:"servers"`
+			} `json:"mcp"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
 		return fmt.Errorf("failed to decode serialized config: %w", err)
 	}
-
-	schema, err := loadMCPConfigSchema()
-	if err != nil {
-		return fmt.Errorf("failed to load MCP config schema: %w", err)
-	}
-
-	if err := schema.Validate(instance); err != nil {
-		return fmt.Errorf("config validation failed: %w", err)
-	}
-
-	return nil
-}
-
-func loadMCPConfigSchema() (*jsonschema.Resolved, error) {
-	mcpConfigSchemaOnce.Do(func() {
-		var schema jsonschema.Schema
-		if err := json.Unmarshal([]byte(mcpConfigSchemaJSON), &schema); err != nil {
-			errMcpConfigSchema = err
-			return
+	for name, srv := range doc.Tools.MCP.Servers {
+		switch srv.Type {
+		case "", "stdio", "http", "sse":
+		default:
+			return fmt.Errorf(
+				"config validation failed: server %q: invalid type %q: must be stdio, http, or sse",
+				name,
+				srv.Type,
+			)
 		}
-		mcpConfigSchema, errMcpConfigSchema = schema.Resolve(nil)
-	})
-
-	return mcpConfigSchema, errMcpConfigSchema
+		if srv.Command == "" && srv.URL == "" {
+			return fmt.Errorf("config validation failed: server %q: requires command (stdio) or url (http/sse)", name)
+		}
+		if srv.OAuth != nil && (srv.OAuth.CallbackPort < 0 || srv.OAuth.CallbackPort > 65535) {
+			return fmt.Errorf(
+				"config validation failed: server %q: oauth.callback_port %d out of range 0..65535",
+				name,
+				srv.OAuth.CallbackPort,
+			)
+		}
+	}
+	return nil
 }
 
 // displayTransportType returns the transport name for CLI output. A config

@@ -82,7 +82,15 @@ func TestSingleSystemMessage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			msgs := cb.BuildMessages(tt.history, tt.summary, tt.message, nil, "test", "chat1", "", "")
+			msgs := cb.BuildMessagesFromPrompt(
+				PromptBuildRequest{
+					History:        tt.history,
+					Summary:        tt.summary,
+					CurrentMessage: tt.message,
+					Channel:        "test",
+					ChatID:         "chat1",
+				},
+			)
 
 			systemCount := 0
 			for _, m := range msgs {
@@ -168,7 +176,15 @@ func TestBuildMessages_CurrentSenderDynamicContext(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			msgs := cb.BuildMessages(nil, "", "hello", nil, "discord", "chat1", tt.senderID, tt.senderDisplayName)
+			msgs := cb.BuildMessagesFromPrompt(
+				PromptBuildRequest{
+					CurrentMessage:    "hello",
+					Channel:           "discord",
+					ChatID:            "chat1",
+					SenderID:          tt.senderID,
+					SenderDisplayName: tt.senderDisplayName,
+				},
+			)
 			sys := msgs[0].Content
 
 			if tt.wantSection {
@@ -625,7 +641,9 @@ func TestConcurrentBuildSystemPromptWithCache(t *testing.T) {
 				}
 
 				// Also exercise BuildMessages concurrently
-				msgs := cb.BuildMessages(nil, "", "hello", nil, "test", "chat", "", "")
+				msgs := cb.BuildMessagesFromPrompt(
+					PromptBuildRequest{CurrentMessage: "hello", Channel: "test", ChatID: "chat"},
+				)
 				if len(msgs) < 2 {
 					errs <- "BuildMessages returned fewer than 2 messages"
 					return
@@ -699,16 +717,11 @@ func TestBuildMessages_IncludesMediaOnlyCurrentMessage(t *testing.T) {
 	defer os.RemoveAll(tmpDir)
 
 	cb := NewContextBuilder(tmpDir)
-	msgs := cb.BuildMessages(
-		nil,
-		"",
-		"",
-		[]string{"data:image/png;base64,abc123"},
-		"pico",
-		"chat-1",
-		"",
-		"",
-	)
+	msgs := cb.BuildMessagesFromPrompt(PromptBuildRequest{
+		Media:   []string{"data:image/png;base64,abc123"},
+		Channel: "pico",
+		ChatID:  "chat-1",
+	})
 
 	if len(msgs) != 2 {
 		t.Fatalf("len(msgs) = %d, want 2", len(msgs))
@@ -745,7 +758,15 @@ func BenchmarkBuildMessagesWithCache(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = cb.BuildMessages(history, "summary", "new message", nil, "cli", "test", "", "")
+		_ = cb.BuildMessagesFromPrompt(
+			PromptBuildRequest{
+				History:        history,
+				Summary:        "summary",
+				CurrentMessage: "new message",
+				Channel:        "cli",
+				ChatID:         "test",
+			},
+		)
 	}
 }
 

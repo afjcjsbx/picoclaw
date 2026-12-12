@@ -230,6 +230,18 @@ func TestExecUnknownApprovalPromptCarriesInteractiveMetadata(t *testing.T) {
 	if decision := <-done; !decision.Approved {
 		t.Fatalf("approved command was denied: %s", decision.Reason)
 	}
+
+	select {
+	case notice := <-mgr.sent:
+		if notice.Content != "Approval response received." {
+			t.Fatalf("approval notice content = %q", notice.Content)
+		}
+		if got := notice.Context.Raw[metadataKeyMessageKind]; got != messageKindApprovalNotice {
+			t.Fatalf("approval notice message_kind = %q, want %q", got, messageKindApprovalNotice)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("approval notice was not sent")
+	}
 }
 
 func TestExecUnknownApprovalPolicyModes(t *testing.T) {

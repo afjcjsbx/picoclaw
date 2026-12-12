@@ -49,8 +49,10 @@ func currentTurnMessages(messages []providers.Message, currentTurnStart int) []p
 }
 
 // resolveMediaRefs resolves media:// refs in messages.
-// For user messages: images get path tags only ([image:/path]) so the LLM
-// can decide whether to view them via load_image or operate on the file.
+// Current-turn user images are base64-encoded and delivered inline so a vision
+// model sees the image on the turn that carries it. Historical user images and
+// non-image files get path tags only ([image:/path]) so the LLM can decide
+// whether to view them via load_image or operate on the file.
 // For tool messages: images are base64-encoded and appended as a synthetic
 // user message only after the contiguous tool-message block ends, so we don't
 // break the tool-results-must-immediately-follow-assistant constraint that
@@ -62,15 +64,6 @@ func currentTurnMessages(messages []providers.Message, currentTurnStart int) []p
 // carries media; with a nil store or no media at all there is nothing to
 // resolve and the input slice itself is returned, so callers must not assume
 // the result is an independent copy.
-func resolveMediaRefs(
-	messages []providers.Message,
-	store media.MediaStore,
-	maxSize int,
-	currentTurnStart int,
-) []providers.Message {
-	return resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: maxSize}, currentTurnStart)
-}
-
 // mediaResolveOptionsFor builds media resolution options from configuration.
 func mediaResolveOptionsFor(cfg *config.Config) mediaResolveOptions {
 	d := cfg.Agents.Defaults
@@ -180,16 +173,28 @@ func resolveMediaRefsWithOptions(
 			mime := detectMIME(localPath, meta)
 			pathTags = append(pathTags, buildPathTag(mime, localPath))
 
-			if m.Role == "tool" && idx >= currentTurnStart && strings.HasPrefix(mime, "image/") {
-				dataURL, ok := encoded[localPath]
-				if !ok {
-					dataURL = encodeImageToDataURL(localPath, mime, info, opts)
-					encoded[localPath] = dataURL
-				}
-				if dataURL != "" {
-					pendingToolImages = append(pendingToolImages, dataURL)
-				}
+			if m.Role != "user" && m.Role != "tool" {
+				continue
 			}
+			if idx < currentTurnStart || !strings.HasPrefix(mime, "image/") {
+				continue
+			}
+
+			dataURL, ok := encoded[localPath]
+			if !ok {
+				dataURL = encodeImageToDataURL(localPath, mime, info, opts)
+				encoded[localPath] = dataURL
+			}
+			if dataURL == "" {
+				continue
+			}
+			if m.Role == "tool" {
+				pendingToolImages = append(pendingToolImages, dataURL)
+				continue
+			}
+			// Current-turn user image: keep it in Media so providers serialize
+			// it as an image part. The path tag above remains for tools.
+			resolved = append(resolved, dataURL)
 		}
 
 		msg.Media = resolved

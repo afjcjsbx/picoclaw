@@ -4,13 +4,13 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/channels"
+	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -37,7 +37,7 @@ type seahorseContextManager struct {
 }
 
 // newSeahorseContextManager creates a seahorse-backed ContextManager.
-func newSeahorseContextManager(_ json.RawMessage, al *AgentLoop) (ContextManager, error) {
+func newSeahorseContextManager(al *AgentLoop) (ContextManager, error) {
 	if al == nil {
 		return nil, fmt.Errorf("seahorse: AgentLoop is required")
 	}
@@ -213,13 +213,6 @@ func (m *seahorseContextManager) Close() error {
 		}
 	})
 	return m.closeErr
-}
-
-// providerToCompleteFn wraps providers.LLMProvider as a seahorse.CompleteFn. A
-// transient upstream failure is retried with backoff, since seahorse does not
-// retry a failed summarization itself.
-func providerToCompleteFn(provider providers.LLMProvider, model string, retry llmRetry) seahorse.CompleteFn {
-	return providerToCompleteFnWithOptions(provider, model, retry, nil)
 }
 
 // providerToCompleteFnWithOptions is providerToCompleteFn with extra request
@@ -404,21 +397,21 @@ func (m *seahorseContextManager) manualCompactNoopReason(
 	req *CompactRequest,
 	result *seahorse.CompactResult,
 	budget int,
-) CompactReason {
+) commands.CompactReason {
 	if result != nil && result.CondensedInProgress {
-		return CompactReasonInProgress
+		return commands.CompactReasonInProgress
 	}
 	tokens, err := m.engine.ContextTokens(ctx, req.SessionKey)
 	if err != nil {
-		return CompactReasonNoCandidates
+		return commands.CompactReasonNoCandidates
 	}
 	if tokens == 0 {
-		return CompactReasonTooShort
+		return commands.CompactReasonTooShort
 	}
 	if budget > 0 && tokens <= budget {
-		return CompactReasonBelowTarget
+		return commands.CompactReasonBelowTarget
 	}
-	return CompactReasonNoCandidates
+	return commands.CompactReasonNoCandidates
 }
 
 // Compact compresses conversation history via seahorse summarization.
@@ -473,7 +466,7 @@ func (m *seahorseContextManager) Compact(ctx context.Context, req *CompactReques
 			req.Outcome.CondensedSummaries = result.CondensedSummaries
 			if created > 0 {
 				req.Outcome.Compacted = true
-				req.Outcome.Reason = CompactReasonCompacted
+				req.Outcome.Reason = commands.CompactReasonCompacted
 			} else {
 				req.Outcome.Reason = m.manualCompactNoopReason(ctx, req, result, budget)
 			}
@@ -616,11 +609,6 @@ func (m *seahorseContextManager) bootstrapSession(ctx context.Context, sessionKe
 	}
 }
 
-// providerToSeahorseMessage converts a providers.Message to a seahorse.Message.
-func providerToSeahorseMessage(msg protocoltypes.Message) seahorse.Message {
-	return providerToSeahorseMessageWithProvider(nil, msg)
-}
-
 // providerToSeahorseMessageWithProvider counts only what the provider will
 // send, so reasoning that is stripped on replay does not inflate seahorse's
 // budgets or make compaction run earlier than necessary. ReasoningContent is
@@ -719,10 +707,4 @@ func seahorseToProviderMessages(result *seahorse.AssembleResult) []protocoltypes
 	}
 
 	return messages
-}
-
-func init() {
-	if err := RegisterContextManager("seahorse", newSeahorseContextManager); err != nil {
-		panic(fmt.Sprintf("register seahorse context manager: %v", err))
-	}
 }

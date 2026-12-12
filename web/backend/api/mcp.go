@@ -1,23 +1,32 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	picomcp "github.com/sipeed/picoclaw/pkg/mcp"
 )
 
-const gatewayMCPStatusPath = "/internal/mcp/status"
+const (
+	gatewayMCPStatusPath    = "/internal/mcp/status"
+	gatewayMCPReconnectPath = "/internal/mcp/reconnect"
+)
 
-var gatewayMCPDo = (&http.Client{Timeout: 3 * time.Second}).Do
+var (
+	gatewayMCPDo          = (&http.Client{Timeout: 3 * time.Second}).Do
+	gatewayMCPReconnectDo = (&http.Client{Timeout: 60 * time.Second}).Do
+)
 
 func (h *Handler) registerMCPRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/agents/mcp", h.handleGetMCPStatus)
+	mux.HandleFunc("POST /api/agents/mcp/reconnect", h.handleReconnectMCPServer)
 }
 
 func (h *Handler) handleGetMCPStatus(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +42,68 @@ func (h *Handler) handleGetMCPStatus(w http.ResponseWriter, r *http.Request) {
 	picomcp.SanitizeDashboardResponseWithServers(&response, cfg.Tools.MCP.Servers)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
+}
+
+func (h *Handler) handleReconnectMCPServer(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 8<<10))
+	if err != nil {
+		http.Error(w, "failed to read request body", http.StatusBadRequest)
+		return
+	}
+	var request struct {
+		Server string `json:"server"`
+	}
+	if err = json.Unmarshal(body, &request); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(request.Server) == "" {
+		http.Error(w, "server is required", http.StatusBadRequest)
+		return
+	}
+
+	baseURL, token, ok := gatewayReloadTarget()
+	if !ok {
+		http.Error(w, "gateway runtime unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	target := strings.TrimRight(baseURL, "/") + gatewayMCPReconnectPath
+	upstreamRequest, err := http.NewRequestWithContext(
+		r.Context(),
+		http.MethodPost,
+		target,
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		http.Error(w, "failed to create gateway request", http.StatusInternalServerError)
+		return
+	}
+	upstreamRequest.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		upstreamRequest.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	response, err := gatewayMCPReconnectDo(upstreamRequest)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("gateway reconnect failed: %v", err), http.StatusBadGateway)
+		return
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode >= 200 && response.StatusCode < 300 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	detail, _ := io.ReadAll(io.LimitReader(response.Body, 8<<10))
+	status := response.StatusCode
+	if status < 400 || status >= 500 {
+		status = http.StatusBadGateway
+	}
+	message := strings.TrimSpace(string(detail))
+	if message == "" {
+		message = http.StatusText(status)
+	}
+	http.Error(w, message, status)
 }
 
 // reconcileMCPDashboardResponse overlays the current persisted configuration

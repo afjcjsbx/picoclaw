@@ -8,8 +8,8 @@ import (
 
 func TestDefaultConfigLoopDetection(t *testing.T) {
 	got := DefaultConfig().Agents.Defaults.LoopDetection
-	if got.Enabled {
-		t.Fatal("loop detection must remain opt-in")
+	if !got.Enabled {
+		t.Fatal("loop detection must be enabled by default")
 	}
 	if got.RepeatThreshold != DefaultLoopDetectionRepeatThreshold {
 		t.Fatalf("repeat threshold = %d, want %d", got.RepeatThreshold, DefaultLoopDetectionRepeatThreshold)
@@ -20,6 +20,14 @@ func TestDefaultConfigLoopDetection(t *testing.T) {
 	if got.WindowSize != DefaultLoopDetectionWindowSize {
 		t.Fatalf("window size = %d, want %d", got.WindowSize, DefaultLoopDetectionWindowSize)
 	}
+	if got.FailureRepeatThreshold != DefaultLoopDetectionFailureRepeatThreshold ||
+		got.FailureCriticalThreshold != DefaultLoopDetectionFailureCriticalThreshold {
+		t.Fatalf("failure thresholds = %d/%d", got.FailureRepeatThreshold, got.FailureCriticalThreshold)
+	}
+	if got.MaxWebSearches != DefaultLoopDetectionMaxWebSearches ||
+		got.MaxSubagents != DefaultLoopDetectionMaxSubagents {
+		t.Fatalf("caps = %d/%d", got.MaxWebSearches, got.MaxSubagents)
+	}
 }
 
 func TestLoopDetectionConfigNormalized(t *testing.T) {
@@ -28,6 +36,9 @@ func TestLoopDetectionConfigNormalized(t *testing.T) {
 		RepeatThreshold:   10,
 		CriticalThreshold: 4,
 		WindowSize:        2,
+
+		FailureRepeatThreshold:   12,
+		FailureCriticalThreshold: 5,
 	}).Normalized()
 
 	if !got.Enabled {
@@ -38,6 +49,12 @@ func TestLoopDetectionConfigNormalized(t *testing.T) {
 	}
 	if got.WindowSize < got.CriticalThreshold {
 		t.Fatalf("window size %d must cover critical threshold %d", got.WindowSize, got.CriticalThreshold)
+	}
+	if got.FailureCriticalThreshold <= got.FailureRepeatThreshold {
+		t.Fatalf(
+			"failure critical threshold %d must exceed failure repeat threshold %d",
+			got.FailureCriticalThreshold, got.FailureRepeatThreshold,
+		)
 	}
 }
 

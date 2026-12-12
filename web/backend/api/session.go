@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bufio"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +18,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
 	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 	"github.com/sipeed/picoclaw/pkg/usage"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
@@ -33,17 +33,10 @@ func (h *Handler) registerSessionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/sessions/{id}", h.handleDeleteSession)
 }
 
-// sessionFile mirrors the legacy on-disk session JSON structure (sessions/*.json).
+// sessionFile is a stored session with its retained message history.
 type sessionFile struct {
-	Key        string              `json:"key"`
-	Messages   []providers.Message `json:"messages"`
-	Summary    string              `json:"summary,omitempty"`
-	ForkedFrom string              `json:"forked_from,omitempty"`
-	ForkIndex  int                 `json:"fork_index,omitempty"`
-	ForkTitle  string              `json:"fork_title,omitempty"`
-	ForkDepth  int                 `json:"fork_depth,omitempty"`
-	Created    time.Time           `json:"created"`
-	Updated    time.Time           `json:"updated"`
+	memory.SessionMeta
+	Messages []providers.Message
 
 	// hasMetadata reports whether the session has persisted metadata on disk.
 	// A session cleared with /clear keeps its metadata while its message
@@ -77,57 +70,28 @@ type sessionChatMessage struct {
 	Usage       *sessionUsage           `json:"usage,omitempty"`
 }
 
+// sessionUsage is the usage block exposed by the session API. The counters
+// come from the shared transport shape; the session API adds the cumulative
+// number of turns on top.
 type sessionUsage struct {
-	InputTokens         int     `json:"input_tokens"`
-	OutputTokens        int     `json:"output_tokens"`
-	TotalTokens         int     `json:"total_tokens"`
-	CacheReadTokens     int     `json:"cache_read_tokens,omitempty"`
-	CacheCreationTokens int     `json:"cache_creation_tokens,omitempty"`
-	CostUSD             float64 `json:"cost_usd,omitempty"`
-	Requests            int     `json:"requests,omitempty"`
-	Turns               int     `json:"turns,omitempty"`
-	ContextTokens       int     `json:"context_tokens,omitempty"`
-	DurationMS          int64   `json:"duration_ms,omitempty"`
-	ElapsedMS           int64   `json:"elapsed_ms,omitempty"`
-	ToolDurationMS      int64   `json:"tool_duration_ms,omitempty"`
-	AverageTTFTMS       int64   `json:"average_ttft_ms,omitempty"`
+	providers.TokenUsage
+	Turns int `json:"turns,omitempty"`
 }
 
 func sessionMessageUsage(usage *providers.UsageInfo) *sessionUsage {
-	if usage == nil {
+	tokens := usage.TokenUsage()
+	if tokens == nil {
 		return nil
 	}
-	if usage.PromptTokens <= 0 && usage.CompletionTokens <= 0 && usage.TotalTokens <= 0 && usage.CostUSD <= 0 {
-		return nil
-	}
-	return &sessionUsage{
-		InputTokens:         usage.PromptTokens,
-		OutputTokens:        usage.CompletionTokens,
-		TotalTokens:         usage.TotalTokens,
-		CacheReadTokens:     usage.CacheReadTokens,
-		CacheCreationTokens: usage.CacheCreationTokens,
-		CostUSD:             usage.CostUSD,
-		Requests:            usage.Requests,
-		ContextTokens:       usage.ContextTokens,
-		DurationMS:          usage.DurationMS,
-		ElapsedMS:           usage.ElapsedMS,
-		ToolDurationMS:      usage.ToolDurationMS,
-		AverageTTFTMS:       usage.AverageTTFTMS,
-	}
+	return &sessionUsage{TokenUsage: *tokens}
 }
 
 // sessionUsageTotals converts a cumulative usage summary into the shape the
 // session API exposes. Cache counters are a subset of the input tokens.
 func sessionUsageTotals(summary usage.Summary) sessionUsage {
 	return sessionUsage{
-		InputTokens:         summary.InputTokens,
-		OutputTokens:        summary.OutputTokens,
-		TotalTokens:         summary.TotalTokens,
-		CacheReadTokens:     summary.CacheReadTokens,
-		CacheCreationTokens: summary.CacheCreationTokens,
-		CostUSD:             summary.CostUSD,
-		Requests:            summary.Requests,
-		Turns:               summary.Turns,
+		TokenUsage: summary.Totals.TokenUsage(),
+		Turns:      summary.Turns,
 	}
 }
 
@@ -212,64 +176,22 @@ func sessionContextLimits(cfg *config.Config, modelCfg *config.ModelConfig) (con
 	return maxTokens * 4, maxTokens
 }
 
-// usageSummaryFromMessages sums the provider-reported usage persisted on each
-// turn's terminal assistant message. It is the fallback for sessions whose
-// metadata predates the cumulative usage counters.
-func usageSummaryFromMessages(messages []providers.Message) usage.Summary {
-	var summary usage.Summary
-	for _, msg := range messages {
-		if msg.Usage == nil {
-			continue
-		}
-		summary.AddMessage(msg.ModelName, *msg.Usage)
-	}
-	summary.SortModels()
-	return summary
-}
-
 // sessionUsageSummary returns the cumulative usage of a stored session. The
 // metadata counters are authoritative because they also cover turns truncated
 // or cleared from the transcript. Sessions written before counters existed are
-// summed from their messages.
+// summed from their messages by the memory store.
 func (h *Handler) sessionUsageSummary(dir, sessionID string) (usage.Summary, error) {
 	ref, err := h.findPicoJSONLSession(dir, sessionID)
-	if err == nil {
-		metaPath := filepath.Join(dir, sanitizeSessionKey(ref.Key)+".meta.json")
-		meta, metaErr := h.readSessionMeta(metaPath, ref.Key)
-		if metaErr != nil {
-			return usage.Summary{}, metaErr
-		}
-		if meta.UsageTracked {
-			var summary usage.Summary
-			if meta.Usage != nil {
-				summary = *meta.Usage
-			}
-			summary.SortModels()
-			return summary, nil
-		}
-
-		messages, readErr := h.readSessionMessages(
-			filepath.Join(dir, sanitizeSessionKey(ref.Key)+".jsonl"),
-			0,
-		)
-		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-			return usage.Summary{}, readErr
-		}
-		return usageSummaryFromMessages(messages), nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		return usage.Summary{}, err
 	}
 
-	legacyRef, legacyErr := h.findLegacyPicoSession(dir, sessionID)
-	if legacyErr != nil {
-		return usage.Summary{}, legacyErr
+	summary, err := memory.SessionUsageFor(dir, ref.Key)
+	if err != nil {
+		return usage.Summary{}, err
 	}
-	sess, legacyErr := h.readLegacySession(legacyRef.Path)
-	if legacyErr != nil {
-		return usage.Summary{}, legacyErr
-	}
-	return usageSummaryFromMessages(sess.Messages), nil
+	summary.SortModels()
+	return summary, nil
 }
 
 type sessionChatAttachment struct {
@@ -289,9 +211,6 @@ const (
 	cronSessionKeyPrefix   = "agent:cron-"
 	cronSessionTitlePrefix = "[cron] "
 
-	// Keep the session API aligned with the shared JSONL store reader limit in
-	// pkg/memory/jsonl.go so oversized lines fail consistently everywhere.
-	maxSessionJSONLLineSize   = 10 * 1024 * 1024
 	maxSessionTitleRunes      = 60
 	sessionHistoryPageSize    = 50
 	maxSessionHistoryPageSize = 200
@@ -313,139 +232,38 @@ func extractLegacyPicoSessionID(key string) (string, bool) {
 	return "", false
 }
 
-func sanitizeSessionKey(key string) string {
-	key = strings.ReplaceAll(key, ":", "_")
-	key = strings.ReplaceAll(key, "/", "_")
-	key = strings.ReplaceAll(key, "\\", "_")
-	return key
-}
-
-func (h *Handler) readLegacySession(path string) (sessionFile, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return sessionFile{}, err
-	}
-
-	var sess sessionFile
-	if err := json.Unmarshal(data, &sess); err != nil {
-		return sessionFile{}, err
-	}
-	sess.hasMetadata = true
-	return sess, nil
-}
-
-func (h *Handler) readSessionMeta(path, sessionKey string) (memory.SessionMeta, error) {
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return memory.SessionMeta{Key: sessionKey}, nil
-	}
-	if err != nil {
-		return memory.SessionMeta{}, err
-	}
-
-	var meta memory.SessionMeta
-	if err := json.Unmarshal(data, &meta); err != nil {
-		return memory.SessionMeta{}, err
-	}
-	if meta.Key == "" {
-		meta.Key = sessionKey
-	}
-	return meta, nil
-}
-
-func (h *Handler) readSessionMessages(path string, skip int) ([]providers.Message, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	msgs := make([]providers.Message, 0)
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxSessionJSONLLineSize)
-
-	seen := 0
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-
-		seen++
-		if seen <= skip {
-			continue
-		}
-
-		var msg providers.Message
-		if err := json.Unmarshal(line, &msg); err != nil {
-			continue
-		}
-		if messageutil.IsTransientAssistantThoughtMessage(msg) {
-			continue
-		}
-		msgs = append(msgs, msg)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	return msgs, nil
-}
-
 func (h *Handler) readJSONLSession(dir, sessionKey string) (sessionFile, error) {
-	base := filepath.Join(dir, sanitizeSessionKey(sessionKey))
-	jsonlPath := base + ".jsonl"
-	metaPath := base + ".meta.json"
-
-	_, metaErr := os.Stat(metaPath)
-	hasMetadata := metaErr == nil
-
-	meta, err := h.readSessionMeta(metaPath, sessionKey)
+	meta, hasMetadata, err := memory.ReadSessionMeta(dir, sessionKey)
 	if err != nil {
 		return sessionFile{}, err
 	}
 	if meta.ForkedFrom == "" {
 		for _, alias := range meta.Aliases {
-			aliasPath := filepath.Join(dir, sanitizeSessionKey(alias)+".meta.json")
-			aliasMeta, aliasErr := h.readSessionMeta(aliasPath, alias)
-			if aliasErr == nil && aliasMeta.ForkedFrom != "" {
-				meta.ForkedFrom = aliasMeta.ForkedFrom
-				meta.ForkIndex = aliasMeta.ForkIndex
-				meta.ForkTitle = aliasMeta.ForkTitle
-				meta.ForkDepth = aliasMeta.ForkDepth
-				break
+			aliasMeta, _, aliasErr := memory.ReadSessionMeta(dir, alias)
+			if aliasErr != nil || aliasMeta.ForkedFrom == "" {
+				continue
 			}
+			meta.ForkedFrom = aliasMeta.ForkedFrom
+			meta.ForkIndex = aliasMeta.ForkIndex
+			meta.ForkTitle = aliasMeta.ForkTitle
+			meta.ForkDepth = aliasMeta.ForkDepth
+			break
 		}
 	}
 
-	messages, err := h.readSessionMessages(jsonlPath, meta.Skip)
+	messages, found, err := memory.ReadSessionMessages(dir, sessionKey, meta.Skip)
 	if err != nil {
 		return sessionFile{}, err
 	}
-
-	updated := meta.UpdatedAt
-	created := meta.CreatedAt
-	if created.IsZero() || updated.IsZero() {
-		if info, statErr := os.Stat(jsonlPath); statErr == nil {
-			if created.IsZero() {
-				created = info.ModTime()
-			}
-			if updated.IsZero() {
-				updated = info.ModTime()
-			}
-		}
+	if !found {
+		// A metadata-only session is not a conversation: the JSONL history is
+		// the source of truth, and cleared sessions keep an empty file.
+		return sessionFile{}, os.ErrNotExist
 	}
 
 	return sessionFile{
-		Key:        meta.Key,
-		Messages:   messages,
-		Summary:    meta.Summary,
-		ForkedFrom: meta.ForkedFrom,
-		ForkIndex:  meta.ForkIndex,
-		ForkTitle:  meta.ForkTitle,
-		ForkDepth:  meta.ForkDepth,
-		Created:    created,
-		Updated:    updated,
-
+		SessionMeta: meta,
+		Messages:    messages,
 		hasMetadata: hasMetadata,
 	}, nil
 }
@@ -453,11 +271,6 @@ func (h *Handler) readJSONLSession(dir, sessionKey string) (sessionFile, error) 
 type picoJSONLSessionRef struct {
 	ID  string
 	Key string
-}
-
-type picoLegacySessionRef struct {
-	ID   string
-	Path string
 }
 
 func extractPicoSessionIDFromScope(scope session.SessionScope) (string, bool) {
@@ -487,7 +300,7 @@ func sessionRefFromMeta(meta memory.SessionMeta) (picoJSONLSessionRef, bool) {
 	// Cron runs persist the target chat's scope, so their pico ID would equal the
 	// real conversation's and shadow it. Use the sanitized key as ID instead.
 	if strings.HasPrefix(meta.Key, cronSessionKeyPrefix) {
-		return picoJSONLSessionRef{ID: sanitizeSessionKey(meta.Key), Key: meta.Key}, true
+		return picoJSONLSessionRef{ID: memory.SessionFileBase(meta.Key), Key: meta.Key}, true
 	}
 	if len(meta.Scope) == 0 {
 		if sessionID, ok := extractLegacyPicoSessionID(meta.Key); ok {
@@ -533,17 +346,16 @@ func (h *Handler) findPicoJSONLSessions(dir string) ([]picoJSONLSessionRef, erro
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".meta.json") {
 			continue
 		}
-		name := entry.Name()
-		metaPath := filepath.Join(dir, name)
-		meta, err := h.readSessionMeta(metaPath, "")
-		if err != nil {
+		base := strings.TrimSuffix(entry.Name(), ".meta.json")
+		meta, _, metaErr := memory.ReadSessionMeta(dir, base)
+		if metaErr != nil {
 			continue
 		}
 		ref, ok := sessionRefFromMeta(meta)
 		if !ok || ref.Key == "" || ref.ID == "" {
 			continue
 		}
-		metaBackedBases[strings.TrimSuffix(name, ".meta.json")] = struct{}{}
+		metaBackedBases[base] = struct{}{}
 		index, exists := refIndexes[ref.ID]
 		if exists {
 			// Alias metadata can remain beside a canonical session after promotion.
@@ -594,39 +406,6 @@ func (h *Handler) findPicoJSONLSession(dir, sessionID string) (picoJSONLSessionR
 	return picoJSONLSessionRef{}, os.ErrNotExist
 }
 
-func (h *Handler) findLegacyPicoSessions(dir string) ([]picoLegacySessionRef, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-
-	refs := make([]picoLegacySessionRef, 0)
-	seen := make(map[string]struct{})
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || filepath.Ext(name) != ".json" || strings.HasSuffix(name, ".meta.json") {
-			continue
-		}
-
-		path := filepath.Join(dir, entry.Name())
-		sess, err := h.readLegacySession(path)
-		if err != nil {
-			continue
-		}
-
-		sessionID, ok := extractLegacyPicoSessionID(sess.Key)
-		if !ok || sessionID == "" {
-			continue
-		}
-		if _, exists := seen[sessionID]; exists {
-			continue
-		}
-		seen[sessionID] = struct{}{}
-		refs = append(refs, picoLegacySessionRef{ID: sessionID, Path: path})
-	}
-	return refs, nil
-}
-
 func jsonlSessionRefFromFilename(name string) (picoJSONLSessionRef, bool) {
 	if !strings.HasSuffix(name, ".jsonl") {
 		return picoJSONLSessionRef{}, false
@@ -636,7 +415,7 @@ func jsonlSessionRefFromFilename(name string) (picoJSONLSessionRef, bool) {
 		return picoJSONLSessionRef{}, false
 	}
 
-	legacyPrefix := sanitizeSessionKey(legacyPicoSessionPrefix)
+	legacyPrefix := memory.SessionFileBase(legacyPicoSessionPrefix)
 	if strings.HasPrefix(base, legacyPrefix) {
 		sessionID := strings.TrimPrefix(base, legacyPrefix)
 		if sessionID == "" {
@@ -658,28 +437,12 @@ func jsonlSessionRefFromFilename(name string) (picoJSONLSessionRef, bool) {
 	return picoJSONLSessionRef{}, false
 }
 
-func (h *Handler) findLegacyPicoSession(dir, sessionID string) (picoLegacySessionRef, error) {
-	refs, err := h.findLegacyPicoSessions(dir)
-	if err != nil {
-		return picoLegacySessionRef{}, err
-	}
-	for _, ref := range refs {
-		if ref.ID == sessionID {
-			return ref, nil
-		}
-	}
-	return picoLegacySessionRef{}, os.ErrNotExist
-}
-
 func (h *Handler) readPicoSession(dir, sessionID string) (sessionFile, error) {
-	if ref, err := h.findPicoJSONLSession(dir, sessionID); err == nil {
-		return h.readJSONLSession(dir, ref.Key)
-	}
-	ref, err := h.findLegacyPicoSession(dir, sessionID)
+	ref, err := h.findPicoJSONLSession(dir, sessionID)
 	if err != nil {
 		return sessionFile{}, err
 	}
-	return h.readLegacySession(ref.Path)
+	return h.readJSONLSession(dir, ref.Key)
 }
 
 func (h *Handler) hydrateForkDisplay(dir string, sess *sessionFile, toolFeedbackMaxArgsLength int) {
@@ -742,8 +505,8 @@ func buildSessionListItem(sessionID string, sess sessionFile, toolFeedbackMaxArg
 		Title:        title,
 		Preview:      preview,
 		MessageCount: len(transcript),
-		Created:      sess.Created.Format(time.RFC3339),
-		Updated:      sess.Updated.Format(time.RFC3339),
+		Created:      sess.CreatedAt.Format(time.RFC3339),
+		Updated:      sess.UpdatedAt.Format(time.RFC3339),
 		ForkedFrom:   sess.ForkedFrom,
 		ForkIndex:    sess.ForkIndex,
 		ForkDepth:    sess.ForkDepth,
@@ -755,14 +518,11 @@ func isEmptySession(sess sessionFile) bool {
 }
 
 func truncateRunes(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
 	if maxLen <= 0 {
 		return ""
 	}
-	runes := []rune(strings.TrimSpace(s))
-	if len(runes) <= maxLen {
-		return string(runes)
-	}
-	return string(runes[:maxLen]) + "..."
+	return textutil.TruncateRunes(s, maxLen)
 }
 
 func sessionChatMessageVisible(msg sessionChatMessage) bool {
@@ -1183,21 +943,6 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if legacyRefs, findErr := h.findLegacyPicoSessions(dir); findErr == nil {
-		for _, ref := range legacyRefs {
-			if _, exists := seen[ref.ID]; exists {
-				continue
-			}
-			sess, loadErr := h.readLegacySession(ref.Path)
-			if loadErr != nil || (isEmptySession(sess) && !sess.hasMetadata) {
-				continue
-			}
-			h.hydrateForkDisplay(dir, &sess, toolFeedbackMaxArgsLength)
-			seen[ref.ID] = struct{}{}
-			items = append(items, buildSessionListItem(ref.ID, sess, toolFeedbackMaxArgsLength))
-		}
-	}
-
 	// Sort by updated descending (most recent first)
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].Updated > items[j].Updated
@@ -1279,26 +1024,16 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			if legacyRef, legacyErr := h.findLegacyPicoSession(dir, sessionID); legacyErr == nil {
-				sess, err = h.readLegacySession(legacyRef.Path)
-			}
-			if err == nil && isEmptySession(sess) && !sess.hasMetadata {
-				err = os.ErrNotExist
-			}
+			http.Error(w, "session not found", http.StatusNotFound)
+		} else {
+			http.Error(w, "failed to parse session", http.StatusInternalServerError)
 		}
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				http.Error(w, "session not found", http.StatusNotFound)
-			} else {
-				http.Error(w, "failed to parse session", http.StatusInternalServerError)
-			}
-			return
-		}
+		return
 	}
 
 	for i := range sess.Messages {
 		if sess.Messages[i].CreatedAt == nil {
-			sess.Messages[i].CreatedAt = &sess.Updated
+			sess.Messages[i].CreatedAt = &sess.UpdatedAt
 		}
 	}
 	messages := detailSessionMessages(sess.Messages, toolFeedbackMaxArgsLength)
@@ -1317,8 +1052,8 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		"start":       start,
 		"total":       total,
 		"summary":     sess.Summary,
-		"created":     sess.Created.Format(time.RFC3339),
-		"updated":     sess.Updated.Format(time.RFC3339),
+		"created":     sess.CreatedAt.Format(time.RFC3339),
+		"updated":     sess.UpdatedAt.Format(time.RFC3339),
 		"forked_from": sess.ForkedFrom,
 		"fork_index":  sess.ForkIndex,
 	}
@@ -1418,7 +1153,7 @@ func (h *Handler) handleForkSession(w http.ResponseWriter, r *http.Request) {
 	id := hex.EncodeToString(idBytes[:])
 	id = id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
 	key := legacyPicoSessionPrefix + id
-	base := filepath.Join(dir, sanitizeSessionKey(key))
+	base := filepath.Join(dir, memory.SessionFileBase(key))
 	created := time.Now().UTC()
 	messages := parent.Messages[:cut+1]
 
@@ -1477,7 +1212,7 @@ func (h *Handler) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 
 	removed := false
 	if ref, err := h.findPicoJSONLSession(dir, sessionID); err == nil {
-		base := filepath.Join(dir, sanitizeSessionKey(ref.Key))
+		base := filepath.Join(dir, memory.SessionFileBase(ref.Key))
 		for _, path := range []string{base + ".jsonl", base + ".meta.json"} {
 			if err := os.Remove(path); err != nil {
 				if os.IsNotExist(err) {
@@ -1486,17 +1221,6 @@ func (h *Handler) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "failed to delete session", http.StatusInternalServerError)
 				return
 			}
-			removed = true
-		}
-	}
-
-	if legacyRef, err := h.findLegacyPicoSession(dir, sessionID); err == nil {
-		if err := os.Remove(legacyRef.Path); err != nil {
-			if !os.IsNotExist(err) {
-				http.Error(w, "failed to delete session", http.StatusInternalServerError)
-				return
-			}
-		} else {
 			removed = true
 		}
 	}

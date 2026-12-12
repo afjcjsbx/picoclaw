@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -26,6 +27,51 @@ func TestPersistTextArtifact_WritesAndReadsBack(t *testing.T) {
 	}
 	if string(data) != "hello artifact" {
 		t.Fatalf("artifact contents = %q", string(data))
+	}
+}
+
+func TestPersistTextArtifact_ContentAddressed(t *testing.T) {
+	dir := t.TempDir()
+
+	first, err := PersistTextArtifact(dir, "sample_*.txt", "same content")
+	if err != nil {
+		t.Fatalf("PersistTextArtifact: %v", err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err = os.Chtimes(first, old, old); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+	second, err := PersistTextArtifact(dir, "sample_*.txt", "same content")
+	if err != nil {
+		t.Fatalf("PersistTextArtifact again: %v", err)
+	}
+	if first != second {
+		t.Fatalf("same content produced different paths: %q and %q", first, second)
+	}
+	info, err := os.Stat(second)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if !info.ModTime().After(old.Add(time.Minute)) {
+		t.Fatalf("deduplicated artifact mtime was not refreshed: %v", info.ModTime())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("artifact directory has %d entries, want 1: %v", len(entries), entries)
+	}
+	if name := filepath.Base(first); len(name) != len("sample_")+16+len(".txt") {
+		t.Fatalf("artifact name %q does not look content-addressed", name)
+	}
+
+	different, err := PersistTextArtifact(dir, "sample_*.txt", "other content")
+	if err != nil {
+		t.Fatalf("PersistTextArtifact different: %v", err)
+	}
+	if different == first {
+		t.Fatal("different content reused the same artifact path")
 	}
 }
 
@@ -197,9 +243,12 @@ func forgetArtifactPruneState(t *testing.T, dir string) {
 	t.Cleanup(func() { artifactPruneStates.Delete(dir) })
 }
 
+var artifactTestContent atomic.Uint64
+
 func persistArtifact(t *testing.T, dir string) {
 	t.Helper()
-	if _, err := PersistTextArtifact(dir, "artifact_*.txt", "payload"); err != nil {
+	content := fmt.Sprintf("payload-%d", artifactTestContent.Add(1))
+	if _, err := PersistTextArtifact(dir, "artifact_*.txt", content); err != nil {
 		t.Fatalf("PersistTextArtifact: %v", err)
 	}
 }
@@ -277,5 +326,26 @@ func TestPersistTextArtifact_PrunesAfterInterval(t *testing.T) {
 	persistArtifact(t, dir)
 	if got := countArtifacts(t, dir); got != DefaultArtifactMaxFiles {
 		t.Fatalf("after interval: %d artifacts, want %d", got, DefaultArtifactMaxFiles)
+	}
+}
+
+func TestArtifactPathFor_MatchesPersistedPathWithoutWriting(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "artifacts")
+
+	predicted, digest := ArtifactPathFor(dir, "sample_*.txt", "hello artifact")
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("ArtifactPathFor must not create %q (stat err = %v)", dir, err)
+	}
+
+	path, err := PersistTextArtifactDigest(dir, "sample_*.txt", digest, "hello artifact")
+	if err != nil {
+		t.Fatalf("PersistTextArtifactDigest: %v", err)
+	}
+	if path != predicted {
+		t.Fatalf("persisted path = %q, predicted %q", path, predicted)
+	}
+	other, _ := ArtifactPathFor(dir, "sample_*.txt", "other content")
+	if other == predicted {
+		t.Fatal("different content must map to a different path")
 	}
 }

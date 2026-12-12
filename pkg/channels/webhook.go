@@ -11,10 +11,3 @@ type WebhookHandler interface {
 	WebhookPath() string
 	http.Handler // ServeHTTP(w http.ResponseWriter, r *http.Request)
 }
-
-// HealthChecker is an optional interface for channels that expose
-// a health check endpoint on the shared HTTP server.
-type HealthChecker interface {
-	HealthPath() string
-	HealthHandler(w http.ResponseWriter, r *http.Request)
-}

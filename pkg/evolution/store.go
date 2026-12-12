@@ -28,42 +28,12 @@ func NewStore(paths Paths) *Store {
 
 var storeFileLocks sync.Map
 
-func (s *Store) AppendLearningRecord(ctx context.Context, record LearningRecord) error {
-	switch record.Kind {
-	case RecordKindPattern, legacyRecordKindRule:
-		return s.AppendPatternRecords([]LearningRecord{record})
-	default:
-		return s.AppendTaskRecord(ctx, record)
-	}
-}
-
-func (s *Store) AppendLearningRecords(records []LearningRecord) error {
-	taskRecords := make([]LearningRecord, 0, len(records))
-	patternRecords := make([]LearningRecord, 0, len(records))
-	for _, record := range records {
-		switch record.Kind {
-		case RecordKindPattern, legacyRecordKindRule:
-			patternRecords = append(patternRecords, record)
-		default:
-			taskRecords = append(taskRecords, record)
-		}
-	}
-	if err := s.AppendTaskRecords(context.Background(), taskRecords); err != nil {
-		return err
-	}
-	return s.AppendPatternRecords(patternRecords)
-}
-
 func (s *Store) AppendTaskRecord(ctx context.Context, record LearningRecord) error {
 	return s.AppendTaskRecords(ctx, []LearningRecord{record})
 }
 
 func (s *Store) AppendTaskRecords(ctx context.Context, records []LearningRecord) error {
 	return s.appendJSONLRecords(ctx, s.paths.TaskRecords, records)
-}
-
-func (s *Store) AppendPatternRecords(records []LearningRecord) error {
-	return s.appendJSONLRecords(context.Background(), s.paths.PatternRecords, records)
 }
 
 func (s *Store) appendJSONLRecords(ctx context.Context, path string, records []LearningRecord) error {
@@ -106,18 +76,6 @@ func (s *Store) appendJSONLRecords(ctx context.Context, path string, records []L
 		}
 	}
 	return nil
-}
-
-func (s *Store) LoadLearningRecords() ([]LearningRecord, error) {
-	taskRecords, err := s.LoadTaskRecords()
-	if err != nil {
-		return nil, err
-	}
-	patternRecords, err := s.LoadPatternRecords()
-	if err != nil {
-		return nil, err
-	}
-	return append(taskRecords, patternRecords...), nil
 }
 
 func (s *Store) LoadTaskRecords() ([]LearningRecord, error) {
@@ -187,10 +145,6 @@ func (s *Store) loadLegacyPatternRecords() ([]LearningRecord, error) {
 	return out, nil
 }
 
-func (s *Store) SaveTaskRecords(records []LearningRecord) error {
-	return s.saveJSONLRecords(s.paths.TaskRecords, records)
-}
-
 func (s *Store) MarkTaskRecordsClustered(ids []string) error {
 	if len(ids) == 0 {
 		return nil
@@ -249,10 +203,6 @@ func (s *Store) MarkTaskRecordsClustered(ids []string) error {
 	return s.saveJSONLRecordsLocked(s.paths.TaskRecords, records)
 }
 
-func (s *Store) SavePatternRecords(records []LearningRecord) error {
-	return s.saveJSONLRecords(s.paths.PatternRecords, records)
-}
-
 func (s *Store) MergePatternRecords(records []LearningRecord) error {
 	if len(records) == 0 {
 		return nil
@@ -271,13 +221,6 @@ func (s *Store) MergePatternRecords(records []LearningRecord) error {
 	}
 	merged := mergeLearningRecordsByID(mergeLearningRecordsByID(legacy, current), records)
 	return s.saveJSONLRecordsLocked(s.paths.PatternRecords, merged)
-}
-
-func (s *Store) saveJSONLRecords(path string, records []LearningRecord) error {
-	unlock := lockStoreFile(path)
-	defer unlock()
-
-	return s.saveJSONLRecordsLocked(path, records)
 }
 
 func (s *Store) saveJSONLRecordsLocked(path string, records []LearningRecord) error {
@@ -396,10 +339,6 @@ func (s *Store) SaveProfile(profile SkillProfile) error {
 		return err
 	}
 	return fileutil.WriteFileAtomic(path, data, 0o644)
-}
-
-func (s *Store) LoadProfile(skillName string) (SkillProfile, error) {
-	return s.loadProfileForWorkspace(strings.TrimSpace(s.paths.Workspace), skillName)
 }
 
 func (s *Store) UpdateProfile(

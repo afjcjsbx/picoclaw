@@ -365,3 +365,29 @@ func TestLLMDraftGenerator_GenerateDraft_FallsBackOnNumericOnlyTargetSkillName(t
 		t.Fatalf("TargetSkillName = %q, want learned-100", draft.TargetSkillName)
 	}
 }
+
+func TestLLMDraftGenerator_PromptIncludesUserFocus(t *testing.T) {
+	provider := &llmDraftTestProvider{
+		defaultModel: "test-model",
+		response: &providers.LLMResponse{
+			Content: `{"target_skill_name":"weather","draft_type":"shortcut","change_kind":"append","human_summary":"Prefer native-name lookup first","body_or_patch":"## Start Here\nUse native-name first."}`,
+		},
+	}
+	generator := evolution.NewLLMDraftGenerator(provider, "", &recordingDraftGenerator{})
+
+	_, err := generator.GenerateDraft(
+		evolution.WithFocus(context.Background(), "release tag missing"),
+		testLearningRule(),
+		testSkillMatches(),
+	)
+	if err != nil {
+		t.Fatalf("GenerateDraft: %v", err)
+	}
+	if len(provider.lastMessages) < 2 {
+		t.Fatal("expected prompt messages")
+	}
+	prompt := provider.lastMessages[1].Content
+	if !strings.Contains(prompt, "User focus for this review: release tag missing") {
+		t.Fatalf("prompt missing focus:\n%s", prompt)
+	}
+}

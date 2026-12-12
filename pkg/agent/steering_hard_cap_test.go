@@ -27,7 +27,7 @@ func (p *issue3445SteeringProvider) Chat(
 	n := p.got
 	p.mu.Unlock()
 
-	if err := p.al.Steer(providers.Message{
+	if err := steerForTest(p.al, providers.Message{
 		Role:    "user",
 		Content: fmt.Sprintf("keep going %d", n),
 	}); err != nil {
@@ -130,7 +130,6 @@ func TestRunTurn_HardCapKeepsConsumedSteeringQueued(t *testing.T) {
 // tool-less graceful iteration.
 type issue3445GracefulProvider struct {
 	al       *AgentLoop
-	ts       *turnState
 	capCalls int
 	mu       sync.Mutex
 	calls    int
@@ -156,9 +155,9 @@ func (p *issue3445GracefulProvider) Chat(
 		return &providers.LLMResponse{Content: "wrapped up", FinishReason: "stop"}, nil
 	}
 	if n == p.capCalls {
-		p.ts.requestGracefulInterrupt("wrap up")
+		_ = interruptGracefulForTest(p.al, "wrap up")
 	}
-	if err := p.al.Steer(providers.Message{Role: "user", Content: "keep going"}); err != nil {
+	if err := steerForTest(p.al, providers.Message{Role: "user", Content: "keep going"}); err != nil {
 		return nil, err
 	}
 	return &providers.LLMResponse{
@@ -185,7 +184,6 @@ func TestRunTurn_GracefulInterruptAtHardCapStillGetsFinalIteration(t *testing.T)
 		turnID:  "turn-graceful-at-cap",
 		context: newTurnContext(nil, nil, nil),
 	})
-	provider.ts = ts
 	result, err := al.runTurn(context.Background(), ts, NewPipeline(al))
 	if err != nil {
 		t.Fatalf("runTurn failed: %v", err)

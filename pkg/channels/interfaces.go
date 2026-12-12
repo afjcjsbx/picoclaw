@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/commands"
 )
 
 // TypingCapable — channels that can show a typing/thinking indicator.
@@ -35,6 +34,13 @@ const (
 // unaffected and never receive the state update as a chat message.
 type CompactionStateCapable interface {
 	SetCompactionState(ctx context.Context, chatID string, state CompactionState) error
+}
+
+// ContextUsageCapable — channels that can render live context-window usage.
+// The agent forwards these snapshots only to channels implementing this
+// interface; they are UI state updates and never become chat messages.
+type ContextUsageCapable interface {
+	SetContextUsage(ctx context.Context, chatID string, usage *bus.ContextUsage) error
 }
 
 // MessageEditor — channels that can edit an existing message.
@@ -100,11 +106,4 @@ type PlaceholderRecorder interface {
 	RecordPlaceholder(channel, chatID, placeholderID string)
 	RecordTypingStop(channel, chatID string, stop func())
 	RecordReactionUndo(channel, chatID string, undo func())
-}
-
-// CommandRegistrarCapable is implemented by channels that can register
-// command menus with their upstream platform (e.g. Telegram BotCommand).
-// Channels that do not support platform-level command menus can ignore it.
-type CommandRegistrarCapable interface {
-	RegisterCommands(ctx context.Context, defs []commands.Definition) error
 }

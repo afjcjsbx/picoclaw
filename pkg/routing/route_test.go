@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
@@ -43,6 +44,25 @@ func TestResolveRoute_DefaultAgent_NoBindings(t *testing.T) {
 	}
 	if route.SessionPolicy.IdentityLinks != nil {
 		t.Errorf("SessionPolicy.IdentityLinks = %v, want nil", route.SessionPolicy.IdentityLinks)
+	}
+}
+
+func TestResolveRoute_ConversationDimension(t *testing.T) {
+	cfg := testConfig(nil)
+	cfg.Session.Dimensions = []string{"chat", "conversation", "sender", "invalid"}
+	r := NewRouteResolver(cfg)
+
+	route := r.ResolveRoute(bus.InboundContext{
+		Channel:        "discord",
+		ChatID:         "channel-1",
+		ChatType:       "channel",
+		ConversationID: "tag-1",
+		SenderID:       "user-1",
+	})
+
+	want := []string{"chat", "conversation", "sender"}
+	if !reflect.DeepEqual(route.SessionPolicy.Dimensions, want) {
+		t.Fatalf("SessionPolicy.Dimensions = %v, want %v", route.SessionPolicy.Dimensions, want)
 	}
 }
 

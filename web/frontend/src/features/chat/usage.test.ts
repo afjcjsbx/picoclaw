@@ -91,6 +91,7 @@ describe("parseTokenUsage", () => {
           duration_ms: 48_300,
           elapsed_ms: 85_000,
           tool_duration_ms: 36_000,
+          tool_calls: 9,
           average_ttft_ms: 2000,
         },
       }),
@@ -101,6 +102,7 @@ describe("parseTokenUsage", () => {
       duration_ms: 48_300,
       elapsed_ms: 85_000,
       tool_duration_ms: 36_000,
+      tool_calls: 9,
       average_ttft_ms: 2000,
     })
   })
@@ -394,5 +396,23 @@ describe("conversation usage helpers", () => {
         { id: "user-2", role: "user", content: "next", timestamp: 3 },
       ]),
     ).toBeUndefined()
+    expect(
+      lastTurnWorkedMs([
+        ...withElapsed,
+        {
+          id: "reply-1",
+          role: "user",
+          content: "approve 0123456789abcdef0123456789abcdef",
+          timestamp: 3,
+          control: "approval_reply",
+        },
+        {
+          id: "assistant-2",
+          role: "assistant",
+          content: "still working",
+          timestamp: 4,
+        },
+      ]),
+    ).toBe(12_300)
   })
 })

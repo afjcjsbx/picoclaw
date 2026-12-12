@@ -28,18 +28,16 @@ func RegisterFactory(name string, f ChannelFactory) {
 
 // RegisterSafeFactory is a convenience wrapper that handles GetDecoded() error checking
 // and type assertion, reducing boilerplate in channel init() functions.
+// Manager.initChannel injects SetName after construction; the ctor need not call it.
 //
 // Usage:
 //
 //	func init() {
-//	    channels.RegisterSafeFactory(config.ChannelTelegram,
-//	        func(bc *config.Channel, c *config.TelegramSettings, b *bus.MessageBus) (channels.Channel, error) {
-//	            return NewTelegramChannel(bc, c, b)
-//	        })
+//	    channels.RegisterSafeFactory(config.ChannelTelegram, NewTelegramChannel)
 //	}
-func RegisterSafeFactory[S any](
+func RegisterSafeFactory[S any, C Channel](
 	channelType string,
-	ctor func(bc *config.Channel, settings *S, bus *bus.MessageBus) (Channel, error),
+	ctor func(bc *config.Channel, settings *S, bus *bus.MessageBus) (C, error),
 ) {
 	RegisterFactory(channelType, func(channelName, _ string, cfg *config.Config, b *bus.MessageBus) (Channel, error) {
 		bc := cfg.Channels[channelName]
@@ -58,21 +56,34 @@ func RegisterSafeFactory[S any](
 	})
 }
 
+// RegisterSafeFactoryFull is like RegisterSafeFactory but also passes the full
+// *config.Config to the constructor, for channels that need workspace path or
+// other global settings (e.g. matrix crypto DB path, telegram command provider).
+func RegisterSafeFactoryFull[S any, C Channel](
+	channelType string,
+	ctor func(cfg *config.Config, bc *config.Channel, settings *S, bus *bus.MessageBus) (C, error),
+) {
+	RegisterFactory(channelType, func(channelName, _ string, cfg *config.Config, b *bus.MessageBus) (Channel, error) {
+		bc := cfg.Channels[channelName]
+		if bc == nil {
+			return nil, fmt.Errorf("channel %q: config not found", channelName)
+		}
+		decoded, err := bc.GetDecoded()
+		if err != nil {
+			return nil, fmt.Errorf("channel %q: failed to decode settings: %w", channelName, err)
+		}
+		settings, ok := decoded.(*S)
+		if !ok {
+			return nil, fmt.Errorf("channel %q: expected %T settings, got %T", channelName, (*S)(nil), decoded)
+		}
+		return ctor(cfg, bc, settings, b)
+	})
+}
+
 // getFactory looks up a channel factory by name.
 func getFactory(name string) (ChannelFactory, bool) {
 	factoriesMu.RLock()
 	defer factoriesMu.RUnlock()
 	f, ok := factories[name]
 	return f, ok
-}
-
-// GetRegisteredFactoryNames returns a slice of all registered channel factory names.
-func GetRegisteredFactoryNames() []string {
-	factoriesMu.RLock()
-	defer factoriesMu.RUnlock()
-	names := make([]string, 0, len(factories))
-	for name := range factories {
-		names = append(names, name)
-	}
-	return names
 }

@@ -32,7 +32,13 @@ export interface ChatToolCall {
 }
 
 export type AssistantMessageKind =
-  "normal" | "thought" | "tool_calls" | "tool_feedback" | "approval"
+  | "normal"
+  | "thought"
+  | "tool_calls"
+  | "tool_feedback"
+  | "approval"
+  | "approval_notice"
+  | "model_failover"
 
 export interface ChatApproval {
   token: string
@@ -41,17 +47,42 @@ export interface ChatApproval {
   expiresAt?: number
 }
 
+export interface ChatModelFailoverFailure {
+  provider?: string
+  model?: string
+  display_name?: string
+  reason?: string
+  status?: number
+  message?: string
+  skipped?: boolean
+  duration_ms?: number
+}
+
+export interface ChatModelFailover {
+  failures: ChatModelFailoverFailure[]
+  fallback_provider?: string
+  fallback_model?: string
+  fallback_display_name?: string
+  exhausted?: boolean
+}
+
 export interface ChatMessage {
   id: string
   role: "user" | "assistant"
   content: string
   timestamp: number | string
   kind?: AssistantMessageKind
+  /**
+   * Marks a control reply emitted by the UI (currently an exec approval
+   * answer). It belongs to the interrupted turn instead of starting a new one.
+   */
+  control?: "approval_reply"
   modelName?: string
   attachments?: ChatAttachment[]
   toolCalls?: ChatToolCall[]
   usage?: TokenUsage
   approval?: ChatApproval
+  failover?: ChatModelFailover
 }
 
 export interface TokenUsage {
@@ -70,6 +101,8 @@ export interface TokenUsage {
   elapsed_ms?: number
   /** Wall-clock time spent executing tools during the turn. */
   tool_duration_ms?: number
+  /** Number of tool calls executed during the turn. */
+  tool_calls?: number
   /** Average time to first token across successful streaming model calls. */
   average_ttft_ms?: number
   /** Absolute turn cost in USD when the backend reports it. */

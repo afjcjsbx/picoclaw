@@ -90,6 +90,11 @@ func buildSessionScope(input AllocationInput) SessionScope {
 				dimensions = append(dimensions, "topic")
 				values["topic"] = "topic:" + strings.ToLower(topicID)
 			}
+		case "conversation":
+			if conversationID := strings.TrimSpace(inbound.ConversationID); conversationID != "" {
+				dimensions = append(dimensions, "conversation")
+				values["conversation"] = strings.ToLower(conversationID)
+			}
 		case "sender":
 			senderID := CanonicalSessionIdentityID(
 				inbound.Channel,

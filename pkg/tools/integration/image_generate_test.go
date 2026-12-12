@@ -22,7 +22,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -56,7 +56,10 @@ func TestImageGenerateUsesModelProxy(t *testing.T) {
 	store := media.NewFileMediaStore()
 	defer store.ReleaseAll("tool:image_generate:test:chat")
 	tool := NewImageGenerateTool(cfg, config.DefaultMaxMediaSize, store)
-	result := tool.Execute(tools.WithToolContext(context.Background(), "test", "chat"), map[string]any{"prompt": "cat"})
+	result := tool.Execute(
+		toolshared.WithToolContext(context.Background(), "test", "chat"),
+		map[string]any{"prompt": "cat"},
+	)
 	if result.IsError {
 		t.Fatalf("image generation failed: %s", result.ForLLM)
 	}
@@ -279,7 +282,10 @@ func TestImageGenerateStoresFileWithDetectedExtension(t *testing.T) {
 	image := []byte("\x89PNG\r\n\x1a\npayload")
 	tool, store := newProxiedImageTool(t, "openai/gpt-image-1", config.DefaultMaxMediaSize, imageResponse(image))
 
-	result := tool.Execute(tools.WithToolContext(context.Background(), "test", "chat"), map[string]any{"prompt": "cat"})
+	result := tool.Execute(
+		toolshared.WithToolContext(context.Background(), "test", "chat"),
+		map[string]any{"prompt": "cat"},
+	)
 	if result.IsError || len(result.Media) != 1 {
 		t.Fatalf("result error = %t, media refs = %d, output = %s", result.IsError, len(result.Media), result.ForLLM)
 	}
@@ -342,7 +348,7 @@ func TestImageGenerateLeavesNoTempFileOnFailure(t *testing.T) {
 			tool, _ := newProxiedImageTool(t, tt.model, tt.maxSize, tt.handler)
 
 			result := tool.Execute(
-				tools.WithToolContext(context.Background(), "test", "chat"),
+				toolshared.WithToolContext(context.Background(), "test", "chat"),
 				map[string]any{"prompt": "cat"},
 			)
 			if !result.IsError || !strings.Contains(result.ForLLM, tt.wantErr) {

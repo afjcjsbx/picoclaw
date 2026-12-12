@@ -56,7 +56,7 @@ Seahorse indexes session transcripts only: it does not index `MEMORY.md`,
 | Canonical history | Session JSONL store, written by the agent runtime |
 | SQLite role | Derived full-text index plus compacted context view |
 | Indexing | FTS5 with the `trigram` tokenizer |
-| Prompt budget | `context_window - max_tokens`, with a fallback |
+| Prompt budget | Serving model's `context_window - max_tokens`, with a fallback |
 | Fresh tail | Last 32 context items are protected from automatic leaf compaction |
 | Retrieval tools | `short_grep`, `short_expand` |
 | Pruning | Opt-in, through `session.prune`, only active with Seahorse |
@@ -820,22 +820,26 @@ sources. It never deletes raw messages or summary rows.
 | Post-turn | `summarize` | `pipeline_finalize.go`, `pipeline_execute.go` | `Engine.Compact`, leaf sync, condensed async only if over budget |
 | Pre-LLM threshold | `threshold` | `pipeline_compact.go` via `CompactBeforeLLM` | `Engine.Compact`, blocking; returns `ErrNothingToCompact` if no summary |
 | Proactive budget | `proactive_budget` | `pipeline_setup.go` | `Engine.Compact` before the first LLM call if the hard budget is exceeded |
-| Overflow retry | `llm_retry` | `pipeline_llm.go` | `CompactUntilUnder(usableContextTokens)`, up to 20 iterations |
+| Overflow retry | `llm_retry` | `pipeline_llm.go` | `CompactUntilUnder(exec.activePromptBudget())`, up to 20 iterations |
 | Manual | `manual` | `/compact [--force]` command | `CompactNowWithBudget`, leaf and condensed synchronously; `--force` ignores the target |
 
-The agent passes `Budget = ContextWindow - MaxTokens` (the usable prompt
-budget) on every automatic path. Therefore the internal 75 percent threshold is
-not the normal trigger: the agent's own `summarize_token_percent` threshold
-(default 75 percent of the usable window) decides when to call
-`CompactBeforeLLM`, and `Engine.Compact` always attempts a leaf pass when called.
+The agent passes the serving model's usable prompt budget
+(`exec.activePromptBudget()`) on the mid-turn automatic paths; the pre-turn
+proactive check and the post-turn compaction pass `usableContextTokens(agent)`
+because they run before routing or after the turn. Therefore the internal 75
+percent threshold is not the normal trigger: the agent's own
+`summarize_token_percent` threshold (default 75 percent of the serving model's
+usable window) decides when to call `CompactBeforeLLM`, and `Engine.Compact`
+always attempts a leaf pass when called.
 
 `CompactBeforeLLM` runs before every LLM call, including inside a tool loop, and
 chains up to three passes per call. It estimates the prompt from `exec.messages`
 plus tool definitions and also reads the stored context token count. It
 compacts when either the prompt or the stored context reaches
-`(ContextWindow - MaxTokens) * summarize_token_percent / 100`. Reading stored
-tokens matters because assembly may already have evicted history from the
-prompt.
+`(exec.contextWindow - exec.maxTokens) * summarize_token_percent / 100`. The
+separate pre-turn proactive check uses the agent's configured window instead.
+Reading stored tokens matters because assembly may already have evicted history
+from the prompt.
 
 The post-turn call happens after the final assistant message is persisted. It is
 best effort: the return value is discarded, so errors are not logged at this
@@ -1116,10 +1120,10 @@ It loops up to 20 times:
 3. If no leaf summary, try condensed compaction.
 4. If neither made progress, stop.
 
-It never sets `TokensSaved`. The adapter passes `ContextWindow - MaxTokens`
-minus the static system/tool prompt reserve, matching the assembly budget. The
-agent then trims history with `trimHistoryToFitContextWindow` around the
-compacted context if needed.
+It never sets `TokensSaved`. The adapter passes the serving model's usable
+prompt budget (`exec.activePromptBudget()`) minus the static system/tool prompt
+reserve, matching the assembly budget. The agent then trims history with
+`trimHistoryToFitContextWindow` around the compacted context if needed.
 
 ### What compaction preserves and removes
 

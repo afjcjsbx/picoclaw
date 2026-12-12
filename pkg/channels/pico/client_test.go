@@ -596,6 +596,40 @@ func TestPicoClientChannel_HandleServerMessage_IgnoresThought(t *testing.T) {
 	}
 }
 
+func TestPicoClientChannel_HandleServerMessage_IgnoresToolCards(t *testing.T) {
+	mb := bus.NewMessageBus()
+	bc := &config.Channel{Type: config.ChannelPicoClient, Enabled: true}
+	ch, err := NewPicoClientChannel(bc, &config.PicoClientSettings{
+		URL: "ws://localhost:8080/ws",
+	}, mb)
+	if err != nil {
+		t.Fatalf("NewPicoClientChannel() error = %v", err)
+	}
+
+	ch.ctx = context.Background()
+	pc := &picoConn{sessionID: "sess-tools"}
+
+	for _, kind := range []string{
+		MessageKindToolCalls,
+		MessageKindToolResult,
+		MessageKindToolFeedback,
+	} {
+		ch.handleServerMessage(pc, PicoMessage{
+			Type: TypeMessageCreate,
+			Payload: map[string]any{
+				PayloadKeyContent: "tool card content",
+				PayloadKeyKind:    kind,
+			},
+		})
+	}
+
+	select {
+	case msg := <-mb.InboundChan():
+		t.Fatalf("expected no inbound publish for tool card payload, got %+v", msg)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
 func TestPicoClientChannel_HandleServerMessage_IgnoresLegacyThoughtBool(t *testing.T) {
 	mb := bus.NewMessageBus()
 	bc := &config.Channel{Type: config.ChannelPicoClient, Enabled: true}

@@ -200,6 +200,7 @@ For `stdio`:
 - `--env` is supported
 - `--env-file` is supported and stored in `env_file`
 - `--inherit-env` is supported and stored as `inherit_env: true`
+- `--allow-tools` / `--exclude-tools` are supported (repeatable) and stored in `allow_tools` / `exclude_tools`; they apply to every transport
 - `--header` is rejected
 - `-- <command> [args...]` is supported and recommended for unambiguous parsing
 
@@ -374,7 +375,7 @@ picoclaw mcp edit
 
 This opens the config file in the editor pointed to by `$EDITOR`.
 
-Use it when you need to configure MCP fields that are not exposed directly by `picoclaw mcp add`.
+Use it when you need to configure MCP fields that are not exposed directly by `picoclaw mcp add`, such as `lazy` and `idle_timeout_seconds` (see [MCP tools](../tools/mcp.md#lazy-start-and-idle-shutdown)). `picoclaw mcp add --force` replaces the whole entry, so it drops fields that `add` has no flag for.
 
 If `$EDITOR` is not set, the command fails with an explicit error.
 

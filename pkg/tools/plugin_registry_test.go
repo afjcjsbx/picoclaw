@@ -5,6 +5,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type pluginRegistryTool struct{ value string }
@@ -12,8 +14,8 @@ type pluginRegistryTool struct{ value string }
 func (*pluginRegistryTool) Name() string               { return "plugin_collision" }
 func (*pluginRegistryTool) Description() string        { return "test" }
 func (*pluginRegistryTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
-func (t *pluginRegistryTool) Execute(context.Context, map[string]any) *ToolResult {
-	return NewToolResult(t.value)
+func (t *pluginRegistryTool) Execute(context.Context, map[string]any) *toolshared.ToolResult {
+	return toolshared.NewToolResult(t.value)
 }
 
 func TestPluginRegistrationOwnershipAndConcurrency(t *testing.T) {

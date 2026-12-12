@@ -169,19 +169,28 @@ declares SQLite because the default build and other repository targets need it.
 
 ## Measured Binary Sizes
 
-These reference measurements use Go 1.27.3 on macOS ARM64, with
-`CGO_ENABLED=0` and linker flags `-s -w` to strip symbols and DWARF debug data.
-All builds used the same target and linker settings:
+These reference measurements use Go 1.27.4 on macOS ARM64, with
+`CGO_ENABLED=0`, `-trimpath`, and linker flags `-s -w` to strip symbols and
+DWARF debug data. All builds used the same target and linker settings:
 
 | Profile | Build tags | Size |
 | --- | --- | ---: |
-| Full default channels and Seahorse | `goolm,stdjson` | 50,442,210 bytes (48.11 MiB) |
-| Telegram only, with Seahorse | `goolm,stdjson,custom_channels,channel_telegram` | 41,954,818 bytes (40.01 MiB) |
-| Telegram only, without Seahorse | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse` | 37,757,298 bytes (36.01 MiB) |
+| Full default channels and Seahorse | `goolm,stdjson` | 33,553,042 bytes (32.00 MiB) |
+| Telegram only, with Seahorse | `goolm,stdjson,custom_channels,channel_telegram` | 24,720,194 bytes (23.58 MiB) |
+| Telegram only, without Seahorse | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse` | 20,498,594 bytes (19.55 MiB) |
 
-In this measurement, selecting Telegram alone reduced the binary by 8.09 MiB
-(16.8%). Omitting Seahorse from that profile saved a further 4.00 MiB (10.0%).
-The final profile was 12.10 MiB (25.1%) smaller than the full default build.
+In this measurement, selecting Telegram alone reduced the binary by 8.42 MiB
+(26.3%). Omitting Seahorse from that profile saved a further 4.03 MiB (17.1%).
+The final profile was 12.45 MiB (38.9%) smaller than the full default build.
+
+The full profile is about 2.0 MiB smaller than the same revision built with
+`github.com/github/copilot-sdk/go`, because the GitHub Copilot provider now
+uses a built-in JSON-RPC client.
+
+`-trimpath` keeps local filesystem paths out of the binary and is a prerequisite
+for reproducible builds. On the full profile it saves about 0.20 MiB compared
+with the same build without it. The release builds in `.goreleaser.yaml` pass
+the same flag.
 
 Sizes vary with Go version, operating system, architecture, linker settings,
 and selected features. Use these figures as a reproducible reference, not as a
@@ -191,14 +200,14 @@ The profiles can be reproduced with these commands:
 
 ```bash
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
-  -tags 'goolm,stdjson' -ldflags '-s -w' \
+  -trimpath -tags 'goolm,stdjson' -ldflags '-s -w' \
   -o /tmp/picoclaw-full ./cmd/picoclaw
 
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
-  -tags 'goolm,stdjson,custom_channels,channel_telegram' -ldflags '-s -w' \
+  -trimpath -tags 'goolm,stdjson,custom_channels,channel_telegram' -ldflags '-s -w' \
   -o /tmp/picoclaw-telegram ./cmd/picoclaw
 
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
-  -tags 'goolm,stdjson,custom_channels,channel_telegram,no_seahorse' -ldflags '-s -w' \
+  -trimpath -tags 'goolm,stdjson,custom_channels,channel_telegram,no_seahorse' -ldflags '-s -w' \
   -o /tmp/picoclaw-telegram-no-seahorse ./cmd/picoclaw
 ```

@@ -136,18 +136,20 @@ func TestSessionTranscriptMessagesPreservesUsage(t *testing.T) {
 		t.Fatal("Usage = nil, want session usage")
 	}
 	want := sessionUsage{
-		InputTokens:         1234,
-		OutputTokens:        567,
-		TotalTokens:         1801,
-		CacheReadTokens:     120,
-		CacheCreationTokens: 80,
-		CostUSD:             0.0123,
-		Requests:            3,
-		ContextTokens:       900,
-		DurationMS:          4200,
-		ElapsedMS:           8500,
-		ToolDurationMS:      3600,
-		AverageTTFTMS:       700,
+		TokenUsage: providers.TokenUsage{
+			InputTokens:         1234,
+			OutputTokens:        567,
+			TotalTokens:         1801,
+			CacheReadTokens:     120,
+			CacheCreationTokens: 80,
+			CostUSD:             0.0123,
+			Requests:            3,
+			ContextTokens:       900,
+			DurationMS:          4200,
+			ElapsedMS:           8500,
+			ToolDurationMS:      3600,
+			AverageTTFTMS:       700,
+		},
 	}
 	if *usage != want {
 		t.Fatalf("Usage = %+v, want %+v", *usage, want)
@@ -245,7 +247,7 @@ func TestHandleListSessions_TransientThoughtDoesNotInflateMessageCount(t *testin
 
 	dir := sessionsTestDir(t, configPath)
 	sessionKey := legacyPicoSessionPrefix + "history-jsonl-transient"
-	base := filepath.Join(dir, sanitizeSessionKey(sessionKey))
+	base := filepath.Join(dir, memory.SessionFileBase(sessionKey))
 	now := time.Now().UTC()
 
 	rawJSONL := strings.Join([]string{
@@ -560,62 +562,6 @@ func TestHandleGetSessionUsage_JSONLStorage(t *testing.T) {
 	}
 	if resp.Requests != 3 || resp.Turns != 2 {
 		t.Fatalf("Requests/Turns = %d/%d, want 3/2", resp.Requests, resp.Turns)
-	}
-}
-
-func TestHandleGetSessionUsage_LegacyJSON(t *testing.T) {
-	configPath, cleanup := setupOAuthTestEnv(t)
-	defer cleanup()
-
-	dir := sessionsTestDir(t, configPath)
-	now := time.Now()
-	legacy := sessionFile{
-		Key: legacyPicoSessionPrefix + "legacy-usage",
-		Messages: []providers.Message{
-			{Role: "user", Content: "legacy user"},
-			{
-				Role:    "assistant",
-				Content: "legacy assistant",
-				Usage: &providers.UsageInfo{
-					PromptTokens:     1_000,
-					CompletionTokens: 500,
-					TotalTokens:      1_500,
-					CostUSD:          0.02,
-				},
-			},
-		},
-		Created: now,
-		Updated: now,
-	}
-	data, err := json.Marshal(legacy)
-	if err != nil {
-		t.Fatalf("Marshal() error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "legacy-usage.json"), data, 0o644); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	mux := http.NewServeMux()
-	h.RegisterRoutes(mux)
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/sessions/legacy-usage/usage", nil)
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
-	}
-
-	var resp sessionUsage
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("Unmarshal() error = %v", err)
-	}
-	if resp.InputTokens != 1_000 || resp.OutputTokens != 500 || resp.TotalTokens != 1_500 {
-		t.Fatalf("summary = %+v, want legacy message usage", resp)
-	}
-	if resp.CostUSD != 0.02 {
-		t.Fatalf("CostUSD = %v, want 0.02", resp.CostUSD)
 	}
 }
 
@@ -2016,47 +1962,11 @@ func TestHandleDeleteSession_JSONLStorage(t *testing.T) {
 		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusNoContent, rec.Body.String())
 	}
 
-	base := filepath.Join(dir, sanitizeSessionKey(sessionKey))
+	base := filepath.Join(dir, memory.SessionFileBase(sessionKey))
 	for _, path := range []string{base + ".jsonl", base + ".meta.json"} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("expected %s to be removed, stat err = %v", path, err)
 		}
-	}
-}
-
-func TestHandleGetSession_LegacyJSONFallback(t *testing.T) {
-	configPath, cleanup := setupOAuthTestEnv(t)
-	defer cleanup()
-
-	dir := sessionsTestDir(t, configPath)
-	now := time.Now()
-	legacy := sessionFile{
-		Key: legacyPicoSessionPrefix + "legacy-json",
-		Messages: []providers.Message{
-			{Role: "user", Content: "legacy user"},
-			{Role: "assistant", Content: "legacy assistant"},
-		},
-		Created: now,
-		Updated: now,
-	}
-	data, err := json.Marshal(legacy)
-	if err != nil {
-		t.Fatalf("Marshal() error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "legacy-json.json"), data, 0o644); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	mux := http.NewServeMux()
-	h.RegisterRoutes(mux)
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/sessions/legacy-json", nil)
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
 }
 
@@ -2065,7 +1975,7 @@ func TestHandleSessions_FiltersEmptyJSONLFiles(t *testing.T) {
 	defer cleanup()
 
 	dir := sessionsTestDir(t, configPath)
-	base := filepath.Join(dir, sanitizeSessionKey(legacyPicoSessionPrefix+"empty-jsonl"))
+	base := filepath.Join(dir, memory.SessionFileBase(legacyPicoSessionPrefix+"empty-jsonl"))
 	if err := os.WriteFile(base+".jsonl", []byte{}, 0o644); err != nil {
 		t.Fatalf("WriteFile(jsonl) error = %v", err)
 	}
@@ -2105,7 +2015,7 @@ func TestHandleSessions_ListsClearedSession(t *testing.T) {
 
 	dir := sessionsTestDir(t, configPath)
 	sessionKey := "sk_v1_cleared_session"
-	base := filepath.Join(dir, sanitizeSessionKey(sessionKey))
+	base := filepath.Join(dir, memory.SessionFileBase(sessionKey))
 	if err := os.WriteFile(base+".jsonl", []byte{}, 0o644); err != nil {
 		t.Fatalf("WriteFile(jsonl) error = %v", err)
 	}
@@ -2185,7 +2095,7 @@ func TestHandleSessions_ListsLegacyJSONLWithoutMeta(t *testing.T) {
 
 	dir := sessionsTestDir(t, configPath)
 	sessionKey := legacyPicoSessionPrefix + "missing-meta"
-	base := filepath.Join(dir, sanitizeSessionKey(sessionKey))
+	base := filepath.Join(dir, memory.SessionFileBase(sessionKey))
 	line, err := json.Marshal(providers.Message{Role: "user", Content: "recover me"})
 	if err != nil {
 		t.Fatalf("Marshal(message) error = %v", err)

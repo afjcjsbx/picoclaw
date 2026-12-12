@@ -24,8 +24,12 @@ const (
 	// payload carries PayloadKeyCompactionPhase as a channels.CompactionState
 	// value ("running", "completed", or "idle").
 	TypeSessionCompaction = "session.compaction"
-	TypeError             = "error"
-	TypePong              = "pong"
+	// TypeContextUsage is an ephemeral per-session UI state update carrying a
+	// "context_usage" snapshot so clients can refresh the context ring while a
+	// turn is still running.
+	TypeContextUsage = "context.usage"
+	TypeError        = "error"
+	TypePong         = "pong"
 
 	PayloadKeyContent     = "content"
 	PayloadKeyThought     = "thought"
@@ -38,6 +42,9 @@ const (
 	PayloadKeyEvent       = "event"
 	PayloadKeyFinal       = "final"
 	PayloadKeyApproval    = "approval"
+	// PayloadKeyModelFailover carries the structured model failover details
+	// (failed candidates, reasons, and the fallback that answered).
+	PayloadKeyModelFailover = "model_failover"
 	// PayloadKeyStartedAt is the epoch-millisecond start time of an active
 	// typing/turn, replayed to clients that connect mid-turn.
 	PayloadKeyStartedAt = "started_at"
@@ -45,10 +52,21 @@ const (
 	// TypeSessionCompaction.
 	PayloadKeyCompactionPhase = "phase"
 
-	MessageKindThought    = "thought"
-	MessageKindToolCalls  = "tool_calls"
-	MessageKindToolResult = "tool_result"
-	MessageKindApproval   = "approval"
+	MessageKindThought   = "thought"
+	MessageKindToolCalls = "tool_calls"
+	// MessageKindToolResult is the final result of a tool call. A running
+	// foreground exec may also send throttled snapshots with the same
+	// tool_call_id; clients replace the call output in place.
+	MessageKindToolResult   = "tool_result"
+	MessageKindToolFeedback = "tool_feedback"
+	MessageKindApproval     = "approval"
+	// MessageKindApprovalNotice reports the outcome of an approval reply. It is
+	// UI-only: the notice belongs to the interrupted turn's activity and must
+	// not be treated as a final assistant reply.
+	MessageKindApprovalNotice = "approval_notice"
+	// MessageKindModelFailover reports a model candidate that failed and the
+	// fallback that answered instead. It is a UI-only activity card.
+	MessageKindModelFailover = "model_failover"
 
 	ApprovalKeyToken     = "token"
 	ApprovalKeyCommand   = "command"
@@ -84,6 +102,20 @@ func isThoughtPayload(payload map[string]any) bool {
 	// the pre-kind boolean thought marker.
 	thought, _ := payload[PayloadKeyThought].(bool)
 	return thought
+}
+
+// isToolCardPayload reports whether payload is a UI-only tool activity card
+// rather than a message from the remote user.
+func isToolCardPayload(payload map[string]any) bool {
+	kind, _ := payload[PayloadKeyKind].(string)
+	switch {
+	case strings.EqualFold(strings.TrimSpace(kind), MessageKindToolCalls),
+		strings.EqualFold(strings.TrimSpace(kind), MessageKindToolResult),
+		strings.EqualFold(strings.TrimSpace(kind), MessageKindToolFeedback):
+		return true
+	default:
+		return false
+	}
 }
 
 func newErrorWithPayload(code, message string, extra map[string]any) PicoMessage {

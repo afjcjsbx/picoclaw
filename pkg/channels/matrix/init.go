@@ -9,30 +9,14 @@ import (
 )
 
 func init() {
-	channels.RegisterFactory(
+	channels.RegisterSafeFactoryFull(
 		config.ChannelMatrix,
-		func(channelName, channelType string, cfg *config.Config, b *bus.MessageBus) (channels.Channel, error) {
-			bc := cfg.Channels[channelName]
-			decoded, err := bc.GetDecoded()
-			if err != nil {
-				return nil, err
+		func(cfg *config.Config, bc *config.Channel, c *config.MatrixSettings, b *bus.MessageBus) (*MatrixChannel, error) {
+			cryptoPath := c.CryptoDatabasePath
+			if cryptoPath == "" {
+				cryptoPath = filepath.Join(cfg.WorkspacePath(), "matrix")
 			}
-			c, ok := decoded.(*config.MatrixSettings)
-			if !ok {
-				return nil, channels.ErrSendFailed
-			}
-			cryptoDatabasePath := c.CryptoDatabasePath
-			if cryptoDatabasePath == "" {
-				cryptoDatabasePath = filepath.Join(cfg.WorkspacePath(), "matrix")
-			}
-			ch, err := NewMatrixChannel(bc, c, b, cryptoDatabasePath)
-			if err != nil {
-				return nil, err
-			}
-			if channelName != config.ChannelMatrix {
-				ch.SetName(channelName)
-			}
-			return ch, nil
+			return NewMatrixChannel(bc, c, b, cryptoPath)
 		},
 	)
 }

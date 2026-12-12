@@ -21,6 +21,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
 func newTestPicoChannel(t *testing.T) *PicoChannel {
@@ -161,7 +162,7 @@ func TestPicoAudioFilename(t *testing.T) {
 
 func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T) {
 	ch := &PicoChannel{
-		progress: channels.NewToolFeedbackAnimator(nil),
+		ToolFeedbackTracker: channels.NewToolFeedbackTracker(channels.NewToolFeedbackAnimator(nil), nil),
 	}
 	ch.RecordToolFeedbackMessage("pico:chat-1", "msg-1", "🔧 `read_file`")
 
@@ -170,7 +171,7 @@ func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T
 		"pico:chat-1",
 		"final reply",
 		func(_ context.Context, chatID, messageID string, payload map[string]any, contextUsage *bus.ContextUsage) error {
-			if _, ok := ch.currentToolFeedbackMessage(chatID); ok {
+			if _, ok := ch.CurrentToolFeedbackMessage(chatID); ok {
 				t.Fatal("expected tracked tool feedback to be stopped before edit")
 			}
 			if chatID != "pico:chat-1" || messageID != "msg-1" {
@@ -197,7 +198,7 @@ func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T
 
 func TestDismissTrackedToolFeedbackMessage_DeletesProgressMessage(t *testing.T) {
 	ch := &PicoChannel{
-		progress: channels.NewToolFeedbackAnimator(nil),
+		ToolFeedbackTracker: channels.NewToolFeedbackTracker(channels.NewToolFeedbackAnimator(nil), nil),
 	}
 	ch.RecordToolFeedbackMessage("pico:chat-1", "msg-1", "🔧 `read_file`")
 
@@ -216,7 +217,7 @@ func TestDismissTrackedToolFeedbackMessage_DeletesProgressMessage(t *testing.T) 
 	if deleted.chatID != "pico:chat-1" || deleted.messageID != "msg-1" {
 		t.Fatalf("unexpected delete target: %+v", deleted)
 	}
-	if _, ok := ch.currentToolFeedbackMessage("pico:chat-1"); ok {
+	if _, ok := ch.CurrentToolFeedbackMessage("pico:chat-1"); ok {
 		t.Fatal("expected tracked tool feedback to be cleared after dismissal")
 	}
 }
@@ -275,7 +276,7 @@ func TestSend_ThoughtMessageDoesNotFinalizeTrackedToolFeedback(t *testing.T) {
 		t.Fatal("expected thought message to be delivered")
 	}
 
-	if msgID, ok := ch.currentToolFeedbackMessage("pico:sess-1"); !ok || msgID != "msg-progress" {
+	if msgID, ok := ch.CurrentToolFeedbackMessage("pico:sess-1"); !ok || msgID != "msg-progress" {
 		t.Fatalf("tracked tool feedback = (%q, %v), want (msg-progress, true)", msgID, ok)
 	}
 
@@ -332,7 +333,7 @@ func TestSend_ThoughtMessageDoesNotFinalizeTrackedToolFeedback(t *testing.T) {
 		t.Fatal("expected final reply to finalize tracked tool feedback")
 	}
 
-	if _, ok := ch.currentToolFeedbackMessage("pico:sess-1"); ok {
+	if _, ok := ch.CurrentToolFeedbackMessage("pico:sess-1"); ok {
 		t.Fatal("expected tracked tool feedback to be cleared after final reply")
 	}
 }
@@ -401,7 +402,54 @@ func TestSend_ApprovalMessageCarriesInteractivePrompt(t *testing.T) {
 		t.Fatal("expected approval message to be delivered")
 	}
 
-	if msgID, ok := ch.currentToolFeedbackMessage("pico:sess-1"); !ok || msgID != "msg-progress" {
+	if msgID, ok := ch.CurrentToolFeedbackMessage("pico:sess-1"); !ok || msgID != "msg-progress" {
+		t.Fatalf("tracked tool feedback = (%q, %v), want (msg-progress, true)", msgID, ok)
+	}
+}
+
+func TestSend_ApprovalNoticeKeepsTrackedToolFeedback(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+	ch.RecordToolFeedbackMessage("pico:sess-1", "msg-progress", "🔧 `exec`\nRunning")
+
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: "Approval response received.",
+		Context: bus.InboundContext{
+			Channel: "pico",
+			ChatID:  "pico:sess-1",
+			Raw: map[string]string{
+				"message_kind": MessageKindApprovalNotice,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send(approval notice) error = %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		if msg.Type != TypeMessageCreate {
+			t.Fatalf("approval notice type = %q, want %q", msg.Type, TypeMessageCreate)
+		}
+		if got := msg.Payload[PayloadKeyKind]; got != MessageKindApprovalNotice {
+			t.Fatalf("approval notice kind = %#v, want %q", got, MessageKindApprovalNotice)
+		}
+		if _, ok := msg.Payload[PayloadKeyFinal]; ok {
+			t.Fatal("approval notice must not be marked final")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected approval notice to be delivered")
+	}
+
+	if msgID, ok := ch.CurrentToolFeedbackMessage("pico:sess-1"); !ok || msgID != "msg-progress" {
 		t.Fatalf("tracked tool feedback = (%q, %v), want (msg-progress, true)", msgID, ok)
 	}
 }
@@ -451,6 +499,59 @@ func TestSend_ToolCallsMessageIncludesModelName(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected tool_calls message to be delivered")
+	}
+}
+
+func TestSend_ModelFailoverCarriesStructuredDetails(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: "Model fallback: deepseek failed",
+		Context: bus.InboundContext{
+			Channel: "pico",
+			ChatID:  "pico:sess-1",
+			Raw: map[string]string{
+				"message_kind": MessageKindModelFailover,
+				PayloadKeyModelFailover: `{"failures":[{"provider":"opencode-go",` +
+					`"model":"deepseek-v4.1-flash","reason":"auth","status":401,` +
+					`"message":"Invalid credential"}],` +
+					`"fallback_provider":"openrouter",` +
+					`"fallback_model":"nvidia/nemotron-3-ultra-550b-a55b:free"}`,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send(model_failover) error = %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		payload := msg.Payload
+		if got := payload[PayloadKeyKind]; got != MessageKindModelFailover {
+			t.Fatalf("model_failover kind = %#v, want %q", got, MessageKindModelFailover)
+		}
+		failover, ok := payload[PayloadKeyModelFailover].(map[string]any)
+		if !ok {
+			t.Fatalf("model_failover payload = %#v, want parsed object", payload[PayloadKeyModelFailover])
+		}
+		failures, ok := failover["failures"].([]any)
+		if !ok || len(failures) != 1 {
+			t.Fatalf("failures = %#v, want one", failover["failures"])
+		}
+		if _, ok := payload[PayloadKeyFinal]; ok {
+			t.Fatal("model_failover message must not be marked final")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected model_failover message to be delivered")
 	}
 }
 
@@ -1092,6 +1193,67 @@ func TestSetCompactionState_BroadcastsSessionCompaction(t *testing.T) {
 	}
 }
 
+func TestSetContextUsage_BroadcastsContextUsage(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	var (
+		gotChatID string
+		gotMsg    PicoMessage
+	)
+	ch.broadcastFn = func(chatID string, msg PicoMessage) error {
+		gotChatID = chatID
+		gotMsg = msg
+		return nil
+	}
+
+	usage := &bus.ContextUsage{
+		UsedTokens:        1200,
+		TotalTokens:       8000,
+		HistoryTokens:     900,
+		CompressAtTokens:  6000,
+		SummarizeAtTokens: 4500,
+		UsedPercent:       20,
+	}
+	if err := ch.SetContextUsage(context.Background(), "pico:sess-usage", usage); err != nil {
+		t.Fatalf("SetContextUsage() error = %v", err)
+	}
+
+	if gotChatID != "pico:sess-usage" {
+		t.Fatalf("chatID = %q, want pico:sess-usage", gotChatID)
+	}
+	if gotMsg.Type != TypeContextUsage {
+		t.Fatalf("type = %q, want %q", gotMsg.Type, TypeContextUsage)
+	}
+	rawUsage, ok := gotMsg.Payload["context_usage"].(map[string]any)
+	if !ok {
+		t.Fatalf("context_usage = %#v, want map payload", gotMsg.Payload["context_usage"])
+	}
+	if rawUsage["used_tokens"] != 1200 || rawUsage["total_tokens"] != 8000 {
+		t.Fatalf("context_usage = %#v, want 1200/8000 tokens", rawUsage)
+	}
+}
+
+func TestSetContextUsage_DoesNotEmitSessionActivity(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	observerConn, observerMessages, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{
+		id:        "observer",
+		conn:      observerConn,
+		sessionID: allSessionsSessionID,
+	})
+
+	_ = ch.broadcastToSession("pico:s-target", newMessage(TypeContextUsage, map[string]any{
+		"context_usage": map[string]any{"used_tokens": 1, "total_tokens": 2},
+	}))
+
+	select {
+	case activity := <-observerMessages:
+		t.Fatalf("context usage emitted session activity: %+v", activity)
+	default:
+	}
+}
+
 func TestStartTyping_EmitsActivityWithoutSessionClient(t *testing.T) {
 	ch := newTestPicoChannel(t)
 	observerConn, observerMessages, cleanup := newTestPicoWebSocket(t)
@@ -1434,7 +1596,7 @@ func TestSendMedia_DismissesTrackedToolFeedbackMessage(t *testing.T) {
 	if deleted.chatID != "pico:sess-1" || deleted.messageID != "msg-progress" {
 		t.Fatalf("unexpected delete target: %+v", deleted)
 	}
-	if _, ok := ch.currentToolFeedbackMessage("pico:sess-1"); ok {
+	if _, ok := ch.CurrentToolFeedbackMessage("pico:sess-1"); ok {
 		t.Fatal("expected tracked tool feedback to be cleared after media delivery")
 	}
 }
@@ -1600,7 +1762,7 @@ func (c *PicoChannel) addConnForTest(pc *picoConn) {
 	bySession[pc.id] = pc
 }
 
-func newTestPicoWebSocket(t *testing.T) (*websocket.Conn, <-chan PicoMessage, func()) {
+func newTestPicoWebSocket(t *testing.T) (*wsutil.Conn, <-chan PicoMessage, func()) {
 	t.Helper()
 
 	received := make(chan PicoMessage, 4)
@@ -1622,16 +1784,15 @@ func newTestPicoWebSocket(t *testing.T) (*websocket.Conn, <-chan PicoMessage, fu
 	}))
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	clientConn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	clientConn, err := wsutil.Dial(context.Background(), wsURL, nil, 0)
 	if err != nil {
 		server.Close()
 		t.Fatalf("Dial() error = %v", err)
 	}
 
 	cleanup := func() {
-		clientConn.Close()
+		_ = clientConn.Close()
 		server.Close()
 	}
-	defer resp.Body.Close()
 	return clientConn, received, cleanup
 }

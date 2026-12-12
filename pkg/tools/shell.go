@@ -11,6 +11,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/constants"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
 )
 
@@ -48,6 +49,11 @@ type ExecTool struct {
 	hardlineDenyPatterns []*regexp.Regexp
 	customDenyPatterns   []*regexp.Regexp
 	customAllowPatterns  []*regexp.Regexp
+	// commandAllowPatterns and commandDenyPatterns come from command_rules.
+	// An allow rule exempts the default deny set and the risk classifier; a
+	// deny rule is enforced by the custom-deny layer.
+	commandAllowPatterns []*regexp.Regexp
+	commandDenyPatterns  []*regexp.Regexp
 	// allowedPathPatterns are paths exec may read or modify. exec can mutate
 	// any path it receives, so callers must pass write grants, not a read-only
 	// allowlist.
@@ -66,7 +72,7 @@ type ExecTool struct {
 	riskGuard      *shellguard.Guard
 }
 
-var _ AsyncExecutor = (*ExecTool)(nil)
+var _ toolshared.AsyncExecutor = (*ExecTool)(nil)
 
 // NewExecToolWithConfig builds an exec tool. allowPaths optionally grants
 // access to paths outside the workspace; exec can mutate those paths, so
@@ -81,12 +87,10 @@ func NewExecToolWithConfig(
 	// remote exec is off. Callers that need remote exec must opt in explicitly
 	// through cfg.Tools.Exec.AllowRemote.
 	execConfig := config.ExecConfig{EnableDenyPatterns: true}
-	maxInlineResultChars := 0
 	if cfg != nil {
 		execConfig = cfg.Tools.Exec
-		maxInlineResultChars = cfg.Tools.GetMaxInlineResultChars()
 	}
-	enableDefaultGuard := execConfig.EnableDenyPatterns
+	enableDefaultGuard := execConfig.IsDefaultDenyEnabled()
 
 	var allowedPathPatterns []*regexp.Regexp
 	if len(allowPaths) > 0 {
@@ -119,13 +123,19 @@ func NewExecToolWithConfig(
 	if err != nil {
 		return nil, err
 	}
+	commandAllowPatterns, commandDenyPatterns, err := compileCommandRules(execConfig.CommandRules)
+	if err != nil {
+		return nil, err
+	}
 
 	var denyPatterns []*regexp.Regexp
 	if enableDefaultGuard {
 		denyPatterns = platformDenyPatterns()
 	}
 
-	riskGuard, err := newRiskGuard(execConfig.RiskThreshold, enableDefaultGuard)
+	riskGuard, err := newRiskGuard(
+		execConfig.RiskThreshold, execConfig.IsRiskClassifierEnabled(), execConfig.RiskOverrides,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -149,11 +159,12 @@ func NewExecToolWithConfig(
 		hardlineDenyPatterns: hardlinePatterns,
 		customDenyPatterns:   customDenyPatterns,
 		customAllowPatterns:  customAllowPatterns,
+		commandAllowPatterns: commandAllowPatterns,
+		commandDenyPatterns:  commandDenyPatterns,
 		allowedPathPatterns:  allowedPathPatterns,
 		restrictToWorkspace:  restrict,
 		allowRemote:          execConfig.AllowRemote,
 		maxOutputChars:       execConfig.GetMaxOutputChars(),
-		maxInlineResultChars: maxInlineResultChars,
 		baseEnv:              baseEnv,
 		baseEnvList:          buildEnvList(baseEnv),
 		state:                newExecStateStore(),
@@ -162,7 +173,7 @@ func NewExecToolWithConfig(
 	}, nil
 }
 
-func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	return t.execute(ctx, args, false, nil)
 }
 
@@ -171,14 +182,37 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *ToolResult
 // the interactive remote-channel gate for a run action. Every command guard
 // (deny patterns, hardline rules, risk checks, and allow patterns) still
 // applies.
-func (t *ExecTool) executeScheduled(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executeScheduled(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	return t.execute(ctx, args, true, nil)
 }
 
-func (t *ExecTool) execute(ctx context.Context, args map[string]any, scheduled bool, cb AsyncCallback) *ToolResult {
+// execAction resolves the requested action. A call that supplies only a
+// command is treated as run: some models follow the single-argument shape used
+// by other shell tools and omit action, which is unambiguous when command is
+// set. Session actions still require an explicit action.
+func execAction(args map[string]any) string {
 	action, _ := args["action"].(string)
+	if action != "" {
+		return action
+	}
+	command, _ := args["command"].(string)
+	if strings.TrimSpace(command) != "" {
+		return "run"
+	}
+	return ""
+}
+
+func (t *ExecTool) execute(
+	ctx context.Context,
+	args map[string]any,
+	scheduled bool,
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
+	action := execAction(args)
 	if action == "" {
-		return ErrorResult("action is required")
+		return toolshared.ErrorResult(
+			"action is required when command is not set (one of: run, list, poll, wait, read, write, kill, send-keys)",
+		)
 	}
 
 	// GHSA-pv8c-p6jf-3fpp: block the whole exec tool from remote channels
@@ -190,8 +224,8 @@ func (t *ExecTool) execute(ctx context.Context, args map[string]any, scheduled b
 	// cron command jobs are authorized by their own allowlist and reach this
 	// tool through executeScheduled; only their run action skips this gate.
 	scheduledRun := scheduled && action == "run"
-	if !t.allowRemote && !scheduledRun && !constants.IsInternalChannel(strings.TrimSpace(ToolChannel(ctx))) {
-		return ErrorResult("exec is restricted to internal channels")
+	if !t.allowRemote && !scheduledRun && !constants.IsInternalChannel(strings.TrimSpace(toolshared.ToolChannel(ctx))) {
+		return toolshared.ErrorResult("exec is restricted to internal channels")
 	}
 
 	switch action {
@@ -212,7 +246,7 @@ func (t *ExecTool) execute(ctx context.Context, args map[string]any, scheduled b
 	case "send-keys":
 		return t.executeSendKeys(ctx, args)
 	default:
-		return ErrorResult(fmt.Sprintf("unknown action: %s", action))
+		return toolshared.ErrorResult(fmt.Sprintf("unknown action: %s", action))
 	}
 }
 
@@ -224,12 +258,12 @@ func (t *ExecTool) execute(ctx context.Context, args map[string]any, scheduled b
 func (t *ExecTool) ExecuteAsync(
 	ctx context.Context,
 	args map[string]any,
-	cb AsyncCallback,
-) *ToolResult {
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	return t.execute(ctx, args, false, cb)
 }
 
-func (t *ExecTool) completionResult(session *ProcessSession) *ToolResult {
+func (t *ExecTool) completionResult(session *ProcessSession) *toolshared.ToolResult {
 	status := session.GetStatus()
 	output := session.Tail(sessionOutputChars)
 	msg := fmt.Sprintf(
@@ -239,11 +273,18 @@ func (t *ExecTool) completionResult(session *ProcessSession) *ToolResult {
 	if output != "" {
 		msg += "\n\nOutput tail:\n" + output
 	}
-	return NewToolResult(msg)
+	return toolshared.NewToolResult(msg)
 }
 
 func (t *ExecTool) SetTimeout(timeout time.Duration) {
 	t.timeout = timeout
+}
+
+// SetMaxInlineResultChars sets the model-aware inline cap used by foreground
+// output. The agent applies it after construction, once it has resolved the
+// context window of the model serving the turn.
+func (t *ExecTool) SetMaxInlineResultChars(limit int) {
+	t.maxInlineResultChars = limit
 }
 
 // DisableBackgroundPromotion makes foreground runs keep their configured
@@ -251,4 +292,14 @@ func (t *ExecTool) SetTimeout(timeout time.Duration) {
 // foreground cap. Callers that consume the output in the same call need it.
 func (t *ExecTool) DisableBackgroundPromotion() {
 	t.foregroundCap = 0
+}
+
+// KillMovedSessionsForSession stops foreground commands that were moved to a
+// background session for the conversation. /stop uses it so a moved command
+// still obeys the user's stop request.
+func (t *ExecTool) KillMovedSessionsForSession(sessionKey string) int {
+	if t == nil || t.sessionManager == nil {
+		return 0
+	}
+	return t.sessionManager.KillMovedForSession(sessionKey)
 }

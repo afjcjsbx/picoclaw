@@ -84,13 +84,11 @@ func (al *AgentLoop) runActiveTurnCommand(
 			UserMessage:    msg.Content,
 			Media:          append([]string(nil), msg.Media...),
 		},
-		SenderID:                msg.SenderID,
 		SenderDisplayName:       msg.Sender.DisplayName,
 		EnableSummary:           false,
 		SendResponse:            false,
 		AllowInterimPicoPublish: false,
 	}
-	normalizeProcessOptionsInPlace(&opts)
 
 	cmdCtx, cancel := context.WithTimeout(ctx, activeTurnCommandTimeout)
 	defer cancel()
