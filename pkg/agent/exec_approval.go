@@ -81,13 +81,8 @@ func (h *execUnknownCommandApprovalHook) ApproveTool(
 	if cfg == nil {
 		return ApprovalDecision{Reason: "configuration is unavailable"}, nil
 	}
-	policy := cfg.Tools.Exec.GetUnknownCommandPolicy()
-	if policy == config.ExecUnknownCommandAllow {
-		return ApprovalDecision{Approved: true}, nil
-	}
-
 	assessment, active := tools.AssessExecCommand(command, cfg)
-	if !active || !assessment.Unknown {
+	if !active {
 		return ApprovalDecision{Approved: true}, nil
 	}
 	// A rejected or pattern-denied command is blocked by the exec guard itself,
@@ -96,12 +91,34 @@ func (h *execUnknownCommandApprovalHook) ApproveTool(
 	if assessment.Reject || assessment.Denied {
 		return ApprovalDecision{Approved: true}, nil
 	}
-	if policy == config.ExecUnknownCommandBlock {
-		return ApprovalDecision{
-			Reason: "unknown commands are blocked by tools.exec.unknown_command_policy",
-		}, nil
+
+	if assessment.Unknown {
+		policy := cfg.Tools.Exec.GetUnknownCommandPolicy()
+		switch policy {
+		case config.ExecUnknownCommandAllow:
+			return ApprovalDecision{Approved: true}, nil
+		case config.ExecUnknownCommandBlock:
+			return ApprovalDecision{
+				Reason: "unknown commands are blocked by tools.exec.unknown_command_policy",
+			}, nil
+		}
+		return h.ask(ctx, req, command, assessment.Reason)
 	}
 
+	// Known commands at or above the configured threshold are reviewed by an
+	// interactive broker (for example ACP). Channels without a broker keep the
+	// operator's risk policy: the exec guard still blocks above risk_threshold.
+	threshold := cfg.Tools.Exec.GetApprovalRiskThreshold()
+	if threshold == "" || !assessment.RiskAtLeast(threshold) {
+		return ApprovalDecision{Approved: true}, nil
+	}
+	channel := ""
+	if req.Context != nil && req.Context.Inbound != nil {
+		channel = req.Context.Inbound.Channel
+	}
+	if h.agent.approvalBroker(channel) == nil {
+		return ApprovalDecision{Approved: true}, nil
+	}
 	return h.ask(ctx, req, command, assessment.Reason)
 }
 

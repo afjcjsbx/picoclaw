@@ -1766,6 +1766,12 @@ type ExecConfig struct {
 	// "allow" runs them without approval, and "block" rejects them. The
 	// classifier must be active (enable_deny_patterns=true, non-Windows).
 	UnknownCommandPolicy string `json:"unknown_command_policy,omitempty" env:"PICOCLAW_TOOLS_EXEC_UNKNOWN_COMMAND_POLICY"`
+	// ApprovalRiskThreshold is the risk level at or above which a *known*
+	// command asks the interactive approval broker before running. Empty
+	// disables the gate (only unknown commands are reviewed). It is meant for
+	// brokers such as ACP, where the client can render an approval prompt; a
+	// channel without a broker keeps its configured risk policy.
+	ApprovalRiskThreshold string `json:"approval_risk_threshold,omitempty" env:"PICOCLAW_TOOLS_EXEC_APPROVAL_RISK_THRESHOLD"`
 	// ApprovalTimeoutSeconds is how long an unknown-command approval prompt
 	// waits for the user before the command is denied. It overrides
 	// hooks.defaults.approval_timeout_ms for this prompt. 0 means 300s.
@@ -1881,6 +1887,12 @@ func (c ExecConfig) GetApprovalTimeoutSeconds() int {
 		return c.ApprovalTimeoutSeconds
 	}
 	return DefaultExecApprovalTimeoutSeconds
+}
+
+// GetApprovalRiskThreshold returns the normalized risk level at or above which
+// a known command asks an interactive approval broker. Empty disables the gate.
+func (c ExecConfig) GetApprovalRiskThreshold() string {
+	return strings.ToLower(strings.TrimSpace(c.ApprovalRiskThreshold))
 }
 
 func (c ExecConfig) GetMaxOutputChars() int {

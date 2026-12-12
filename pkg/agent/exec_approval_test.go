@@ -617,3 +617,64 @@ func TestExecUnknownApprovalRunsOnlyAfterConfirmation(t *testing.T) {
 		}
 	}
 }
+
+type recordingApprovalBroker struct {
+	requests []ApprovalRequest
+	decision ApprovalDecision
+}
+
+func (b *recordingApprovalBroker) RequestApproval(
+	_ context.Context,
+	req ApprovalRequest,
+) (ApprovalDecision, error) {
+	b.requests = append(b.requests, req)
+	return b.decision, nil
+}
+
+func TestExecKnownRiskApprovalUsesBroker(t *testing.T) {
+	t.Parallel()
+	requireUnixRiskClassifier(t)
+
+	al, mgr, origin, cleanup := newExecApprovalTestLoop(t)
+	defer cleanup()
+	al.cfg.Tools.Exec.ApprovalRiskThreshold = "medium"
+
+	broker := &recordingApprovalBroker{decision: ApprovalDecision{Approved: true}}
+	al.RegisterApprovalBroker(origin.Channel, broker)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// A known medium-risk interpreter must reach the broker.
+	if decision := al.hooks.ApproveTool(ctx, execApprovalRequest(origin, `python3 -c "print(1)"`)); !decision.Approved {
+		t.Fatalf("known-risk command was denied: %s", decision.Reason)
+	}
+	if len(broker.requests) != 1 {
+		t.Fatalf("broker requests = %d, want 1", len(broker.requests))
+	}
+	if broker.requests[0].Command == "" {
+		t.Fatal("broker request has no command")
+	}
+
+	// Low-risk commands stay prompt-free.
+	if decision := al.hooks.ApproveTool(ctx, execApprovalRequest(origin, "ls -la")); !decision.Approved {
+		t.Fatalf("low-risk command was denied: %s", decision.Reason)
+	}
+	if len(broker.requests) != 1 {
+		t.Fatalf("low-risk command asked the broker: %d requests", len(broker.requests))
+	}
+
+	// A broker rejection is honored.
+	broker.decision = ApprovalDecision{Reason: "user rejected the operation"}
+	if decision := al.hooks.ApproveTool(ctx, execApprovalRequest(origin, `node -e "1+1"`)); decision.Approved {
+		t.Fatal("broker rejection was ignored")
+	}
+
+	// Clearing the threshold restores the previous behavior.
+	al.cfg.Tools.Exec.ApprovalRiskThreshold = ""
+	broker.requests = nil
+	al.hooks.ApproveTool(ctx, execApprovalRequest(origin, `python3 -c "print(2)"`))
+	if len(broker.requests) != 0 {
+		t.Fatalf("disabled threshold still asked the broker: %d requests", len(broker.requests))
+	}
+	noExecApprovalPrompt(t, mgr)
+}

@@ -464,7 +464,11 @@ well for older clients, and keep both representations synchronized.
 
 - `plan` allows read/search/think operations and denies edits, deletion, moves,
   command execution, and external side effects.
-- `build` uses the configured tool policy and asks for sensitive operations.
+- `build` uses the configured tool policy and asks for sensitive operations. The
+  runtime sets `tools.exec.approval_risk_threshold` to `medium`, so known
+  commands at or above medium risk (interpreters, network tools) go through
+  `session/request_permission`; operator `command_rules` allow rules still
+  bypass the gate and commands above `risk_threshold` stay blocked.
 - Model and mode changes apply to the next prompt turn. An active turn keeps the
   configuration snapshot it started with.
 - Model switching must not mutate global `config.json` or affect other

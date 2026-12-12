@@ -80,8 +80,21 @@ type ExecRiskAssessment struct {
 	// Denied marks an unknown command that the hardline, custom deny or default
 	// deny patterns block. It is only evaluated for unknown commands.
 	Denied bool
+	// Level is the classifier risk level. It is only meaningful when Unknown
+	// and Reject are false.
+	Level shellguard.RiskLevel
 	// Reason explains why the classifier returned an unknown verdict.
 	Reason string
+}
+
+// RiskAtLeast reports whether the classified command is at or above level.
+// Unknown levels and invalid level names report false.
+func (a ExecRiskAssessment) RiskAtLeast(level string) bool {
+	threshold, err := shellguard.ParseRiskLevel(level)
+	if err != nil {
+		return false
+	}
+	return a.Level >= threshold
 }
 
 // AssessExecCommand classifies command with the same AST risk guard the exec
@@ -124,6 +137,7 @@ func AssessExecCommand(command string, cfg *config.Config) (ExecRiskAssessment, 
 	result := ExecRiskAssessment{
 		Unknown: assessment.Verdict == shellguard.VerdictUnknown,
 		Reject:  assessment.Verdict == shellguard.VerdictReject,
+		Level:   assessment.Level,
 		Reason:  assessment.Reason,
 	}
 	if result.Unknown && !result.Reject {

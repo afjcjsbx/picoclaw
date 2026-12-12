@@ -95,6 +95,12 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 
 	cfg := *opts.Config
 	cfg.Channels = config.ChannelsConfig{}
+	// The ACP client is the interactive approver: review known commands at or
+	// above medium risk instead of only unclassified ones. An operator setting
+	// wins, so a deployment can tighten or relax it.
+	if strings.TrimSpace(cfg.Tools.Exec.ApprovalRiskThreshold) == "" {
+		cfg.Tools.Exec.ApprovalRiskThreshold = "medium"
+	}
 	cfg.Session.Dimensions = []string{"chat"}
 	cfg.Session.DmScope = "per-channel"
 	cfg.Agents.Defaults.Workspace = opts.Workspace

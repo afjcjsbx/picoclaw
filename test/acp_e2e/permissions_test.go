@@ -254,3 +254,26 @@ func TestBuildModeSafeCommandDoesNotAsk(t *testing.T) {
 		t.Fatalf("ls did not run: %s", toolOutputFor(client, sessionID, "call-exec-1"))
 	}
 }
+
+// TestKnownRiskCommandRequiresApproval pins that a known but risky command
+// (an interpreter that can run arbitrary code) reaches the ACP permission
+// round-trip instead of running silently.
+func TestKnownRiskCommandRequiresApproval(t *testing.T) {
+	ws := newPermissionWorkspace(t, execToolResponder(`python3 -c "print(1)"`, "done"))
+	client := startAgent(t, ws, agentOptions{})
+	client.initialize()
+	sessionID := client.newSession()
+
+	assertNoError(t, client.prompt(sessionID, "run python"))
+	requests := client.waitPermissionRequests(1, 10*time.Second)
+	if !strings.Contains(requests[0].ToolCall.Title, "python3") {
+		t.Fatalf("permission title = %q, want the command", requests[0].ToolCall.Title)
+	}
+	output := toolOutputFor(client, sessionID, "call-exec-1")
+	if strings.Contains(strings.ToLower(output), "denied") {
+		t.Fatalf("allow-once was not honored: %s", output)
+	}
+	if !strings.Contains(output, `"exitCode":0`) {
+		t.Fatalf("python command did not run: %s", output)
+	}
+}
