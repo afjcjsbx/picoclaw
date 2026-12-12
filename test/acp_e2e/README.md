@@ -39,9 +39,10 @@ GOTOOLCHAIN=auto go test -tags acp -count=1 -timeout 15m ./test/acp_e2e \
 | `stream_test.go` | token streaming, reasoning chunks, tool-turn text, fallback to non-streaming |
 | `limits_test.go` | `--max-message-bytes`, oversized messages, just-under-limit messages |
 
-## Known failing expectations (review findings)
+## Known remaining expectation
 
-These tests fail on the reviewed revision and document defects:
+The nine review findings targeted by this branch are fixed. One ACP mapping is
+still open and remains red:
 
 | Test | Finding |
 |---|---|
