@@ -1,10 +1,14 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -15,7 +19,12 @@ import (
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
-const maxToolPayloadBytes = 64 << 10
+const (
+	maxToolPayloadBytes = 64 << 10
+	// maxDiffSnapshotBytes bounds the before/after file reads used to build an
+	// ACP diff. Files above it fall back to a plain text tool result.
+	maxDiffSnapshotBytes = 64 << 10
+)
 
 func (r *Runtime) OnText(ctx context.Context, sessionID, turnID, content string) error {
 	state := r.sessionByID(sessionID)
@@ -67,7 +76,8 @@ func (r *Runtime) OnToolCalls(ctx context.Context, sessionID, turnID, rawCalls s
 	if state == nil {
 		return nil
 	}
-	if _, emit := r.outputTurn(state, turnID); !emit {
+	turn, emit := r.outputTurn(state, turnID)
+	if !emit {
 		return nil
 	}
 	var calls []utils.VisibleToolCall
@@ -90,6 +100,7 @@ func (r *Runtime) OnToolCalls(ctx context.Context, sessionID, turnID, rawCalls s
 		if toolCallID == "" {
 			toolCallID = uuid.NewString()
 		}
+		turn.rememberToolCall(toolCallID, r.newToolCallInfo(name, argsJSON))
 		update := ToolCallUpdate{
 			ToolCallID: toolCallID,
 			Title:      toolTitle(name, argsJSON),
@@ -121,7 +132,8 @@ func (r *Runtime) OnToolResult(ctx context.Context, sessionID, turnID, toolCallI
 	if state == nil || strings.TrimSpace(toolCallID) == "" {
 		return nil
 	}
-	if _, emit := r.outputTurn(state, turnID); !emit {
+	turn, emit := r.outputTurn(state, turnID)
+	if !emit {
 		return nil
 	}
 	content := boundedRedactedText(output, maxToolPayloadBytes)
@@ -129,16 +141,178 @@ func (r *Runtime) OnToolResult(ctx context.Context, sessionID, turnID, toolCallI
 	if isError {
 		status = "failed"
 	}
+	update := map[string]any{
+		"sessionUpdate": "tool_call_update",
+		"toolCallId":    toolCallID,
+		"status":        status,
+		"rawOutput":     content,
+	}
+	if diff := r.toolResultDiff(turn, toolCallID, output, isError); diff != nil {
+		update["content"] = []ToolCallContent{*diff}
+	} else {
+		update["content"] = []ToolCallContent{TextToolContent(content)}
+	}
 	return r.peer.Notify("session/update", SessionNotification{
 		SessionID: sessionID,
-		Update: map[string]any{
-			"sessionUpdate": "tool_call_update",
-			"toolCallId":    toolCallID,
-			"status":        status,
-			"content":       []ToolCallContent{TextToolContent(content)},
-			"rawOutput":     content,
-		},
+		Update:    update,
 	})
+}
+
+// newToolCallInfo snapshots the target file of a write/edit tool before the
+// tool runs, so the result can be sent as an ACP diff content block. It returns
+// nil for tools that do not modify a file or when the path cannot be inspected
+// safely.
+func (r *Runtime) newToolCallInfo(name, argsJSON string) *acpToolCallInfo {
+	if !isDiffableFileTool(name) {
+		return nil
+	}
+	var args map[string]any
+	if json.Unmarshal([]byte(argsJSON), &args) != nil {
+		return nil
+	}
+	path, _ := args["path"].(string)
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	info := &acpToolCallInfo{name: name, path: filepath.ToSlash(path)}
+	abs, ok := r.workspaceFilePath(path)
+	if !ok {
+		return info
+	}
+	before, ok := readTextFileSnapshot(abs)
+	if !ok {
+		return info
+	}
+	info.before = before
+	info.diffable = true
+	return info
+}
+
+// toolResultDiff turns a completed file write/edit into the ACP diff content
+// block Paseo and other clients render as a file diff. It reads the file after
+// the tool ran; the before snapshot was taken when the tool call was issued.
+func (r *Runtime) toolResultDiff(
+	turn *acpTurn,
+	toolCallID, output string,
+	isError bool,
+) *ToolCallContent {
+	if turn == nil {
+		return nil
+	}
+	info := turn.takeToolCall(toolCallID)
+	if info == nil || isError || !info.diffable {
+		return nil
+	}
+	abs, ok := r.workspaceFilePath(info.path)
+	if !ok {
+		return nil
+	}
+	after, ok := readTextFileSnapshot(abs)
+	if !ok {
+		return nil
+	}
+	before := info.before
+	if before == after && createdByWriteResult(info.name, output) {
+		// The before snapshot can race with a fast write. For a successful
+		// create the correct baseline is empty, even if both reads already see
+		// the new content.
+		before = ""
+	}
+	if before == after {
+		return nil
+	}
+	return &ToolCallContent{
+		Type:    "diff",
+		Path:    info.path,
+		OldText: fstools.RedactSecrets(before),
+		NewText: fstools.RedactSecrets(after),
+	}
+}
+
+// createdByWriteResult reports whether output is a successful write_file result
+// whose action was "created". It lets the diff use an empty baseline when the
+// before snapshot raced with the write.
+func createdByWriteResult(name, output string) bool {
+	if strings.ToLower(strings.TrimSpace(name)) != "write_file" {
+		return false
+	}
+	var result struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(output)), &result) != nil {
+		return false
+	}
+	return strings.EqualFold(result.Action, "created")
+}
+
+func isDiffableFileTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "write_file", "edit_file", "append_file":
+		return true
+	default:
+		return false
+	}
+}
+
+// workspaceFilePath resolves a tool path and rejects anything outside the ACP
+// workspace, including paths reached through a symlink. A missing final path is
+// allowed when its parent resolves inside the workspace, which covers new files.
+func (r *Runtime) workspaceFilePath(path string) (string, bool) {
+	if r == nil || strings.TrimSpace(path) == "" {
+		return "", false
+	}
+	workspace, err := filepath.EvalSymlinks(r.workspace)
+	if err != nil {
+		return "", false
+	}
+	abs := path
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(workspace, abs)
+	}
+	abs = filepath.Clean(abs)
+
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return "", false
+		}
+		parent, parentErr := filepath.EvalSymlinks(filepath.Dir(abs))
+		if parentErr != nil {
+			return "", false
+		}
+		resolved = filepath.Join(parent, filepath.Base(abs))
+	}
+
+	rel, err := filepath.Rel(workspace, resolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return resolved, true
+}
+
+// readTextFileSnapshot reads a bounded text file for a diff. A missing file is
+// a valid empty snapshot; directories, oversized files, binaries, and read
+// failures are not.
+func readTextFileSnapshot(path string) (string, bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", true
+		}
+		return "", false
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxDiffSnapshotBytes {
+		return "", false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return "", false
+	}
+	return string(data), true
 }
 
 func (r *Runtime) OnFinal(ctx context.Context, sessionID, turnID, content string, msg bus.OutboundMessage) error {

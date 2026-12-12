@@ -126,6 +126,131 @@ func TestRuntimeToolCallUpdates(t *testing.T) {
 	waitForUpdate(t, updates, "tool_call_update", "call-read-1")
 }
 
+func TestRuntimeFileToolResultIncludesDiff(t *testing.T) {
+	tests := []struct {
+		name      string
+		initial   string
+		tool      string
+		arguments map[string]any
+		wantOld   string
+		wantNew   string
+	}{
+		{
+			name:      "write creates",
+			tool:      "write_file",
+			arguments: map[string]any{"path": "note.txt", "content": "hello\n"},
+			wantOld:   "",
+			wantNew:   "hello\n",
+		},
+		{
+			name:      "write overwrites",
+			initial:   "old\n",
+			tool:      "write_file",
+			arguments: map[string]any{"path": "note.txt", "content": "new\n", "overwrite": true},
+			wantOld:   "old\n",
+			wantNew:   "new\n",
+		},
+		{
+			name:      "edit replaces",
+			initial:   "alpha\nbeta\n",
+			tool:      "edit_file",
+			arguments: map[string]any{"path": "note.txt", "old_text": "beta", "new_text": "gamma"},
+			wantOld:   "alpha\nbeta\n",
+			wantNew:   "alpha\ngamma\n",
+		},
+		{
+			name:    "edit applies patch",
+			initial: "one\ntwo\n",
+			tool:    "edit_file",
+			arguments: map[string]any{
+				"path":  "note.txt",
+				"patch": "*** Begin Patch\n*** Update File: note.txt\n@@\n one\n-two\n+three\n*** End Patch",
+			},
+			wantOld: "one\ntwo\n",
+			wantNew: "one\nthree\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			toolCallID := "call-" + strings.ReplaceAll(tt.name, " ", "-")
+			client, workspace, updates, _ := newTestRuntime(t, &scriptedProvider{
+				responses: []*providers.LLMResponse{
+					{
+						FinishReason: "tool_calls",
+						ToolCalls: []providers.ToolCall{{
+							ID:        toolCallID,
+							Type:      "function",
+							Name:      tt.tool,
+							Arguments: tt.arguments,
+						}},
+					},
+					{Content: "done", FinishReason: "stop"},
+				},
+			})
+			if tt.initial != "" {
+				writeWorkspaceFile(t, workspace, "note.txt", tt.initial)
+			}
+			initializeClient(t, client)
+			sessionID := newSession(t, client, workspace)
+
+			var response PromptResponse
+			if err := client.Call(t.Context(), "session/prompt", PromptRequest{
+				SessionID: sessionID,
+				Prompt:    []ContentBlock{TextContent("modify the file")},
+			}, &response); err != nil {
+				t.Fatalf("session/prompt error = %v", err)
+			}
+			if response.StopReason != "end_turn" {
+				t.Fatalf("stop reason = %q, want end_turn", response.StopReason)
+			}
+
+			diff := waitForToolDiff(t, updates, toolCallID)
+			if diff.Path != "note.txt" {
+				t.Fatalf("diff path = %q, want note.txt", diff.Path)
+			}
+			if diff.OldText != tt.wantOld {
+				t.Fatalf("diff oldText = %q, want %q", diff.OldText, tt.wantOld)
+			}
+			if diff.NewText != tt.wantNew {
+				t.Fatalf("diff newText = %q, want %q", diff.NewText, tt.wantNew)
+			}
+		})
+	}
+}
+
+func waitForToolDiff(
+	t *testing.T,
+	updates <-chan map[string]any,
+	toolCallID string,
+) ToolCallContent {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case update := <-updates:
+			if update["sessionUpdate"] != "tool_call_update" || update["toolCallId"] != toolCallID {
+				continue
+			}
+			raw, err := json.Marshal(update["content"])
+			if err != nil {
+				continue
+			}
+			var contents []ToolCallContent
+			if json.Unmarshal(raw, &contents) != nil {
+				continue
+			}
+			for _, content := range contents {
+				if content.Type == "diff" {
+					return content
+				}
+			}
+		case <-timer.C:
+			t.Fatalf("did not receive diff content for %s", toolCallID)
+		}
+	}
+}
+
 func TestRuntimePlanModeDeniesMutation(t *testing.T) {
 	provider := &scriptedProvider{
 		responses: []*providers.LLMResponse{

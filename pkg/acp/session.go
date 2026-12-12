@@ -28,6 +28,16 @@ type acpSession struct {
 	cumulativeCost float64
 }
 
+// acpToolCallInfo remembers the file snapshot needed to turn a tool result
+// into an ACP diff content block. before is the file content captured when the
+// tool call was issued, before the tool ran.
+type acpToolCallInfo struct {
+	name     string
+	path     string
+	before   string
+	diffable bool
+}
+
 type acpTurn struct {
 	id       string
 	session  *acpSession
@@ -44,14 +54,39 @@ type acpTurn struct {
 	thoughtID     string
 	finishReason  string
 	streamed      bool
+	toolCalls     map[string]*acpToolCallInfo
 }
 
 func newACPTurn(id string, session *acpSession) *acpTurn {
 	return &acpTurn{
-		id:      id,
-		session: session,
-		done:    make(chan struct{}),
+		id:        id,
+		session:   session,
+		done:      make(chan struct{}),
+		toolCalls: make(map[string]*acpToolCallInfo),
 	}
+}
+
+func (t *acpTurn) rememberToolCall(id string, info *acpToolCallInfo) {
+	if t == nil || id == "" || info == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.toolCalls == nil {
+		t.toolCalls = make(map[string]*acpToolCallInfo)
+	}
+	t.toolCalls[id] = info
+}
+
+func (t *acpTurn) takeToolCall(id string) *acpToolCallInfo {
+	if t == nil || id == "" {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	info := t.toolCalls[id]
+	delete(t.toolCalls, id)
+	return info
 }
 
 func (t *acpTurn) finish(stopReason string, err error) {

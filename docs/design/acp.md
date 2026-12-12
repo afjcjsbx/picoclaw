@@ -408,7 +408,7 @@ Cancellation errors from contexts or provider SDKs must be converted to the
 | Thought/reasoning chunk | `agent_thought_chunk` |
 | Tool call created | `tool_call` with stable `toolCallId`, title, name, kind, and status |
 | Tool call started | `tool_call_update` with `status: "in_progress"` |
-| Tool result | `tool_call_update` with `completed` or `failed` and bounded content |
+| Tool result | `tool_call_update` with `completed` or `failed` and bounded content; file writes/edits carry an ACP `diff` block with `path`, `oldText`, and `newText` |
 | Slash command registry | `available_commands_update` |
 | Config change | `config_option_update` with the complete config list |
 | Mode change | `current_mode_update` for legacy clients |
@@ -422,7 +422,10 @@ generates a stable ID from the turn ID and tool-call index.
 
 Tool `rawInput` and `rawOutput` are optional. When emitted, they are bounded and
 redacted. User-visible content uses normal ACP content blocks rather than raw
-JSON whenever possible.
+JSON whenever possible. For file writes and edits, the adapter snapshots the
+target file before execution and reads it after execution, then emits a bounded,
+redacted ACP `diff` block. Files that are too large, binary, or outside the ACP
+workspace fall back to the text tool result.
 
 ### 11.1 Compaction
 
