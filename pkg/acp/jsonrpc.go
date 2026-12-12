@@ -154,7 +154,7 @@ func (p *Peer) Serve(ctx context.Context) error {
 		peerClosed := p.isClosed()
 		p.Close()
 		if canceled || peerClosed || err == nil || errors.Is(err, ErrPeerClosed) {
-			return nil
+			return nil //nolint:nilerr // cancellation and a closed peer are not read failures.
 		}
 		return fmt.Errorf("read acp stream: %w", err)
 	case <-ctx.Done():

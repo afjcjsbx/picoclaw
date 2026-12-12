@@ -15,7 +15,11 @@ func TestPromptTextAndUsage(t *testing.T) {
 	llm := newFakeLLM(t, func(req llmRequest) llmReply {
 		return llmReply{Content: "reply: " + req.lastUserText(), Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase(), Context: 131072}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase(), Context: 131072}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -62,7 +66,11 @@ func TestPromptTextAndUsage(t *testing.T) {
 
 func TestPromptContentBlocks(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -123,7 +131,10 @@ func TestPromptContentBlocks(t *testing.T) {
 	}{
 		{"image", map[string]any{"type": "image", "data": "aGk=", "mimeType": "image/png"}},
 		{"audio", map[string]any{"type": "audio", "data": "aGk=", "mimeType": "audio/wav"}},
-		{"binary resource", map[string]any{"type": "resource", "resource": map[string]any{"uri": "file:///x", "blob": "aGk="}}},
+		{
+			"binary resource",
+			map[string]any{"type": "resource", "resource": map[string]any{"uri": "file:///x", "blob": "aGk="}},
+		},
 		{"resource without content", map[string]any{"type": "resource"}},
 		{"resource link without uri", map[string]any{"type": "resource_link"}},
 		{"unknown block", map[string]any{"type": "hologram"}},
@@ -154,7 +165,11 @@ func TestEmptyPromptIsAccepted(t *testing.T) {
 		calls.Add(1)
 		return llmReply{Content: "ok", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -172,13 +187,16 @@ func TestEmptyPromptIsAccepted(t *testing.T) {
 
 func TestSlashCommandsCompleteTurns(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
 
 	for _, command := range []string{"/help", "/show", "/context", "/usage", "/subagents", "/clear", "/stop"} {
-		command := command
 		t.Run(command, func(t *testing.T) {
 			before := client.notificationCount()
 			resp := client.requestTimeout("session/prompt", map[string]any{
@@ -219,7 +237,11 @@ func TestSecondPromptWhileActiveRejected(t *testing.T) {
 		time.Sleep(2 * time.Second)
 		return llmReply{Content: "slow answer", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -255,7 +277,11 @@ func TestConcurrentSessions(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		return llmReply{Content: "session answer", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	first := client.newSession()
@@ -288,7 +314,11 @@ func TestProviderFailureReturnsErrorAndSessionRecovers(t *testing.T) {
 		}
 		return llmReply{Content: "recovered", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -319,7 +349,11 @@ func TestReasoningIsStreamedAsThought(t *testing.T) {
 	llm := newFakeLLM(t, func(req llmRequest) llmReply {
 		return llmReply{Content: "final answer", Reasoning: "internal reasoning", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -346,7 +380,11 @@ func TestMaxToolIterationsStopReason(t *testing.T) {
 			ID: "call-loop", Name: "read_file", Arguments: map[string]any{"path": "note.txt"},
 		}}}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{MaxToolIters: 2})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{MaxToolIters: 2},
+	)
 	writeFile(t, filepath.Join(ws.Dir, "note.txt"), "loop\n")
 	client := startAgent(t, ws, agentOptions{MaxToolIters: 2})
 	client.initialize()

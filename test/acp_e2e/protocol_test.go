@@ -11,7 +11,11 @@ import (
 
 func TestInitializeCapabilities(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 
 	resp := client.request("initialize", map[string]any{"protocolVersion": 1})
@@ -74,7 +78,11 @@ func TestInitializeCapabilities(t *testing.T) {
 
 func TestInitializeValidation(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 
 	assertErrorCode(t, client.request("initialize", map[string]any{}), -32602)
@@ -94,7 +102,11 @@ func TestInitializeValidation(t *testing.T) {
 
 func TestRequestsBeforeInitializeRejected(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 
 	assertErrorCode(t, client.request("session/new", map[string]any{"cwd": ws.Dir, "mcpServers": []any{}}), -32000)
@@ -108,7 +120,11 @@ func TestRequestsBeforeInitializeRejected(t *testing.T) {
 
 func TestUnknownMethods(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 
@@ -138,7 +154,11 @@ func mustJSON(t *testing.T, value any) []byte {
 
 func TestJSONRPCFraming(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 
 	t.Run("blank lines and garbage", func(t *testing.T) {

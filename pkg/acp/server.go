@@ -295,7 +295,7 @@ func (r *Runtime) handleCancel(ctx context.Context, params json.RawMessage) {
 }
 
 // settleCancelledToolCalls closes every tool card the client is still showing
-// as pending for a turn that the client canceled. ACP has no cancelled tool
+// as pending for a turn that the client canceled. ACP has no canceled tool
 // status, so failed is the closest terminal state.
 func (r *Runtime) settleCancelledToolCalls(sessionID string, turn *acpTurn) {
 	for _, toolCallID := range turn.takePendingToolCalls() {
@@ -305,8 +305,8 @@ func (r *Runtime) settleCancelledToolCalls(sessionID string, turn *acpTurn) {
 				"sessionUpdate": "tool_call_update",
 				"toolCallId":    toolCallID,
 				"status":        "failed",
-				"content":       []ToolCallContent{TextToolContent("Tool call cancelled by the client.")},
-				"rawOutput":     "Tool call cancelled by the client.",
+				"content":       []ToolCallContent{TextToolContent("Tool call canceled by the client.")},
+				"rawOutput":     "Tool call canceled by the client.",
 			},
 		})
 	}

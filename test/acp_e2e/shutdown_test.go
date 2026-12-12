@@ -11,7 +11,11 @@ import (
 
 func TestEOFExitsCleanly(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 
@@ -30,7 +34,11 @@ func TestEOFDuringTurnCancels(t *testing.T) {
 		time.Sleep(10 * time.Second)
 		return llmReply{Content: "late", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -53,7 +61,7 @@ func TestEOFDuringTurnCancels(t *testing.T) {
 		if result.Err != nil {
 			t.Fatalf("prompt during shutdown failed: %v", result.Err)
 		}
-		if reason := client.stopReason(t, result.Response); reason != "cancelled" && reason != "" {
+		if reason := client.stopReason(t, result.Response); reason != stopReasonCancelled && reason != "" {
 			t.Logf("stopReason during EOF shutdown = %q", reason)
 		}
 	case <-time.After(15 * time.Second):
@@ -63,7 +71,11 @@ func TestEOFDuringTurnCancels(t *testing.T) {
 
 func TestSIGTERMExitsCleanly(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	client.newSession()
@@ -77,7 +89,11 @@ func TestSIGTERMExitsCleanly(t *testing.T) {
 
 func TestSIGINTExitsCleanly(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 
@@ -93,7 +109,11 @@ func TestSignalDuringTurnDoesNotHang(t *testing.T) {
 		time.Sleep(10 * time.Second)
 		return llmReply{Content: "never", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()

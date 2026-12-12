@@ -16,7 +16,11 @@ func newBasicWorkspace(t *testing.T) (*fakeLLM, *workspace) {
 	llm := newFakeLLM(t, func(req llmRequest) llmReply {
 		return llmReply{Content: "echo: " + req.lastUserText(), Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	return llm, ws
 }
 
@@ -31,7 +35,10 @@ func TestSessionNewValidation(t *testing.T) {
 	})
 
 	t.Run("cwd does not exist", func(t *testing.T) {
-		resp := client.request("session/new", map[string]any{"cwd": filepath.Join(ws.Dir, "missing"), "mcpServers": []any{}})
+		resp := client.request(
+			"session/new",
+			map[string]any{"cwd": filepath.Join(ws.Dir, "missing"), "mcpServers": []any{}},
+		)
 		assertErrorCode(t, resp, -32602)
 	})
 
@@ -45,7 +52,10 @@ func TestSessionNewValidation(t *testing.T) {
 	t.Run("systemPrompt unsupported", func(t *testing.T) {
 		resp := client.request("session/new", map[string]any{
 			"cwd": ws.Dir, "mcpServers": []any{},
-			"systemPrompt": map[string]any{"mode": "append", "content": []any{map[string]any{"type": "text", "text": "x"}}},
+			"systemPrompt": map[string]any{
+				"mode":    "append",
+				"content": []any{map[string]any{"type": "text", "text": "x"}},
+			},
 		})
 		assertErrorCode(t, resp, -32602)
 	})
@@ -192,7 +202,11 @@ func TestSessionLoadReplaysHistory(t *testing.T) {
 		}
 		return llmReply{Content: "persisted answer", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	writeFile(t, filepath.Join(ws.Dir, "note.txt"), "hello diff\n")
 
 	client := startAgent(t, ws, agentOptions{})
@@ -259,7 +273,11 @@ func TestSessionLoadWhileActiveRejected(t *testing.T) {
 		time.Sleep(3 * time.Second)
 		return llmReply{Content: "late", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -315,14 +333,22 @@ func TestSessionLoadAfterNewWithoutPrompt(t *testing.T) {
 // that exists in another workspace cannot be loaded here.
 func TestSessionLoadDoesNotLeakOtherWorkspaceHistory(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	other := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	other := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	otherClient := startAgent(t, other, agentOptions{})
 	otherClient.initialize()
 	otherSession := otherClient.newSession()
 	assertNoError(t, otherClient.prompt(otherSession, "other workspace"))
 	otherClient.stop()
 
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	resp := client.request("session/load", map[string]any{

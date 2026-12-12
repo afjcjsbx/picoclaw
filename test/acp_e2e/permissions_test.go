@@ -24,7 +24,11 @@ func execToolResponder(command, final string) func(llmRequest) llmReply {
 func newPermissionWorkspace(t *testing.T, respond func(llmRequest) llmReply) *workspace {
 	t.Helper()
 	llm := newFakeLLM(t, respond)
-	return newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	return newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 }
 
 func TestPermissionAllowOnce(t *testing.T) {
@@ -174,14 +178,14 @@ func TestPermissionMalformedResponseDenies(t *testing.T) {
 func TestPermissionCancelledOutcomeDenies(t *testing.T) {
 	ws := newPermissionWorkspace(t, execToolResponder(unknownCommand, "done"))
 	client := startAgent(t, ws, agentOptions{})
-	client.setPolicy(answerWith(map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}))
+	client.setPolicy(answerWith(map[string]any{"outcome": map[string]any{"outcome": permissionOutcomeCancelled}}))
 	client.initialize()
 	sessionID := client.newSession()
 
 	assertNoError(t, client.prompt(sessionID, "run"))
 	output := strings.ToLower(toolOutputFor(client, sessionID, "call-exec-1"))
 	if !strings.Contains(output, "denied") {
-		t.Fatalf("cancelled permission did not deny: %s", output)
+		t.Fatalf("canceled permission did not deny: %s", output)
 	}
 }
 
@@ -202,11 +206,11 @@ func TestCancelWhilePermissionPending(t *testing.T) {
 		if result.Err != nil {
 			t.Fatalf("prompt failed: %v", result.Err)
 		}
-		if reason := client.stopReason(t, result.Response); reason != "cancelled" {
-			t.Fatalf("stopReason = %q, want cancelled", reason)
+		if reason := client.stopReason(t, result.Response); reason != stopReasonCancelled {
+			t.Fatalf("stopReason = %q, want canceled", reason)
 		}
 	case <-time.After(15 * time.Second):
-		t.Fatal("prompt did not return after cancelling a pending permission")
+		t.Fatal("prompt did not return after canceling a pending permission")
 	}
 
 	// A late permission response must be ignored without breaking the runtime.

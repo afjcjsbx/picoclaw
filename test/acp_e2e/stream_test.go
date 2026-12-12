@@ -84,7 +84,11 @@ func TestToolTurnInterimTextIsDelivered(t *testing.T) {
 			ToolCalls: []toolCall{{ID: "call-read", Name: "read_file", Arguments: map[string]any{"path": "note.txt"}}},
 		}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	writeFile(t, ws.Dir+"/note.txt", "content\n")
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()

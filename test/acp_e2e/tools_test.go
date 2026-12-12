@@ -35,7 +35,11 @@ func TestToolCallLifecycle(t *testing.T) {
 	llm := newFakeLLM(t, toolResponder(toolCall{
 		ID: "call-read-1", Name: "read_file", Arguments: map[string]any{"path": "note.txt"},
 	}, "file received"))
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	writeFile(t, filepath.Join(ws.Dir, "note.txt"), "ACP file contents\n")
 
 	client, sessionID := runToolPrompt(t, ws, "read the note")
@@ -97,7 +101,11 @@ func TestToolFailureStatus(t *testing.T) {
 	llm := newFakeLLM(t, toolResponder(toolCall{
 		ID: "call-read-missing", Name: "read_file", Arguments: map[string]any{"path": "missing.txt"},
 	}, "done"))
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client, sessionID := runToolPrompt(t, ws, "read the missing file")
 
 	var failed map[string]any
@@ -130,16 +138,24 @@ type diffCase struct {
 func TestFileWriteAndEditDiffs(t *testing.T) {
 	cases := []diffCase{
 		{
-			name:     "write creates",
-			call:     toolCall{ID: "call-write", Name: "write_file", Arguments: map[string]any{"path": "new.txt", "content": "created\n"}},
+			name: "write creates",
+			call: toolCall{
+				ID:        "call-write",
+				Name:      "write_file",
+				Arguments: map[string]any{"path": "new.txt", "content": "created\n"},
+			},
 			wantPath: "new.txt",
 			wantOld:  "",
 			wantNew:  "created\n",
 		},
 		{
-			name:     "write overwrites",
-			initial:  "old\n",
-			call:     toolCall{ID: "call-write", Name: "write_file", Arguments: map[string]any{"path": "file.txt", "content": "new\n", "overwrite": true}},
+			name:    "write overwrites",
+			initial: "old\n",
+			call: toolCall{
+				ID:        "call-write",
+				Name:      "write_file",
+				Arguments: map[string]any{"path": "file.txt", "content": "new\n", "overwrite": true},
+			},
 			wantPath: "file.txt",
 			wantOld:  "old\n",
 			wantNew:  "new\n",
@@ -168,7 +184,11 @@ func TestFileWriteAndEditDiffs(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			llm := newFakeLLM(t, toolResponder(tc.call, "done"))
-			ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+			ws := newWorkspace(
+				t,
+				[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+				agentOptions{},
+			)
 			if tc.initial != "" {
 				writeFile(t, filepath.Join(ws.Dir, "file.txt"), tc.initial)
 			}
@@ -195,7 +215,11 @@ func TestWriteDiffRedactsSecrets(t *testing.T) {
 			"path": "config.env", "content": "API_KEY=sk-live-abcdef1234567890\n",
 		},
 	}, "done"))
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client, sessionID := runToolPrompt(t, ws, "write secrets")
 
 	diff := waitForDiff(t, client, sessionID)
@@ -221,7 +245,11 @@ func TestDiffSkippedForLargeAndBinaryFiles(t *testing.T) {
 					"path": "file.bin", "content": "after\n", "overwrite": true,
 				},
 			}, "done"))
-			ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+			ws := newWorkspace(
+				t,
+				[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+				agentOptions{},
+			)
 			writeFile(t, filepath.Join(ws.Dir, "file.bin"), tc.initial)
 			client, sessionID := runToolPrompt(t, ws, "overwrite the file")
 
@@ -242,7 +270,11 @@ func TestWriteOutsideWorkspaceHasNoDiff(t *testing.T) {
 	llm := newFakeLLM(t, toolResponder(toolCall{
 		ID: "call-write", Name: "write_file", Arguments: map[string]any{"path": outside, "content": "escaped"},
 	}, "done"))
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client, sessionID := runToolPrompt(t, ws, "escape the workspace")
 
 	if fileExists(t, outside) {
@@ -263,20 +295,39 @@ func TestPlanModeAllowsReadsAndDeniesMutations(t *testing.T) {
 		text := req.lastUserText()
 		switch {
 		case strings.Contains(text, "write"):
-			return llmReply{Finish: "tool_calls", ToolCalls: []toolCall{{
-				ID: "call-write", Name: "write_file", Arguments: map[string]any{"path": "blocked.txt", "content": "no"},
-			}}}
+			return llmReply{
+				Finish: "tool_calls",
+				ToolCalls: []toolCall{{
+					ID:        "call-write",
+					Name:      "write_file",
+					Arguments: map[string]any{"path": "blocked.txt", "content": "no"},
+				}},
+			}
 		case strings.Contains(text, "exec"):
-			return llmReply{Finish: "tool_calls", ToolCalls: []toolCall{{
-				ID: "call-exec", Name: "exec", Arguments: map[string]any{"action": "run", "command": "touch blocked-exec"},
-			}}}
+			return llmReply{
+				Finish: "tool_calls",
+				ToolCalls: []toolCall{{
+					ID:        "call-exec",
+					Name:      "exec",
+					Arguments: map[string]any{"action": "run", "command": "touch blocked-exec"},
+				}},
+			}
 		default:
-			return llmReply{Finish: "tool_calls", ToolCalls: []toolCall{{
-				ID: "call-read", Name: "read_file", Arguments: map[string]any{"path": "readable.txt"},
-			}}}
+			return llmReply{
+				Finish: "tool_calls",
+				ToolCalls: []toolCall{{
+					ID:        "call-read",
+					Name:      "read_file",
+					Arguments: map[string]any{"path": "readable.txt"},
+				}},
+			}
 		}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	writeFile(t, filepath.Join(ws.Dir, "readable.txt"), "read me\n")
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
@@ -318,7 +369,8 @@ func assertToolStatus(t *testing.T, client *acpClient, sessionID, toolCallID, st
 		if update["status"] != status {
 			continue
 		}
-		if contains != "" && !strings.Contains(strings.ToLower(string(mustJSON(t, update))), strings.ToLower(contains)) {
+		if contains != "" &&
+			!strings.Contains(strings.ToLower(string(mustJSON(t, update))), strings.ToLower(contains)) {
 			t.Fatalf("tool update for %s does not contain %q: %s", toolCallID, contains, mustJSON(t, update))
 		}
 		return
@@ -357,10 +409,15 @@ func waitForDiff(t *testing.T, client *acpClient, sessionID string) map[string]a
 func TestToolResultPayloadIsBounded(t *testing.T) {
 	llm := newFakeLLM(t, toolResponder(toolCall{
 		ID: "call-exec-big", Name: "exec", Arguments: map[string]any{
-			"action": "run", "command": "python3 -c \"[print('line %d of the build report with some words' % i) for i in range(3000)]\"",
+			"action":  "run",
+			"command": "seq 1 3000 | sed 's/^/line /'",
 		},
 	}, "done"))
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client, sessionID := runToolPrompt(t, ws, "produce a lot of output")
 
 	var update map[string]any
@@ -404,7 +461,11 @@ func TestToolKindMapping(t *testing.T) {
 				}
 				return llmReply{Finish: "tool_calls", ToolCalls: []toolCall{tc.call}}
 			})
-			ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+			ws := newWorkspace(
+				t,
+				[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+				agentOptions{},
+			)
 			writeFile(t, filepath.Join(ws.Dir, "a.txt"), "x")
 			client, sessionID := runToolPrompt(t, ws, "run the tool")
 			var kind string
@@ -425,10 +486,14 @@ func TestToolResultJSONStaysValidForUnicode(t *testing.T) {
 		ID: "call-unicode", Name: "exec", Arguments: map[string]any{
 			"action": "run",
 			// 70,000 bytes of a 3-byte rune force a mid-rune truncation.
-			"command": "python3 -c \"import sys; sys.stdout.write(chr(8364)*23333)\"",
+			"command": "yes '€' | head -c 70000",
 		},
 	}, "done"))
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client, _ := runToolPrompt(t, ws, "unicode output")
 
 	if bad := client.unparsableLines(); len(bad) > 0 {
@@ -442,7 +507,11 @@ func TestMissingFileSnapshotDoesNotBreakCreatedDiff(t *testing.T) {
 	llm := newFakeLLM(t, toolResponder(toolCall{
 		ID: "call-create", Name: "write_file", Arguments: map[string]any{"path": "created.txt", "content": "body\n"},
 	}, "done"))
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client, sessionID := runToolPrompt(t, ws, "create the file")
 	if _, err := os.Stat(filepath.Join(ws.Dir, "created.txt")); err != nil {
 		t.Fatalf("file was not created: %v", err)

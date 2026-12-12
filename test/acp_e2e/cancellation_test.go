@@ -15,7 +15,11 @@ func TestCancelActiveTurn(t *testing.T) {
 		time.Sleep(10 * time.Second)
 		return llmReply{Content: "too late", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -36,8 +40,8 @@ func TestCancelActiveTurn(t *testing.T) {
 		if result.Err != nil {
 			t.Fatalf("canceled prompt failed: %v", result.Err)
 		}
-		if reason := client.stopReason(t, result.Response); reason != "cancelled" {
-			t.Fatalf("stopReason = %q, want cancelled", reason)
+		if reason := client.stopReason(t, result.Response); reason != stopReasonCancelled {
+			t.Fatalf("stopReason = %q, want canceled", reason)
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("canceled prompt did not return")
@@ -53,7 +57,11 @@ func TestCancelActiveTurn(t *testing.T) {
 
 func TestCancelIdleSessionIsNoop(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -65,7 +73,11 @@ func TestCancelIdleSessionIsNoop(t *testing.T) {
 
 func TestCancelUnknownSessionIsNoop(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	client.notify("session/cancel", map[string]any{"sessionId": "does-not-exist"})
@@ -75,7 +87,11 @@ func TestCancelUnknownSessionIsNoop(t *testing.T) {
 
 func TestCancelAfterCompletionIsNoop(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -99,7 +115,11 @@ func TestCancelWhileToolIsRunning(t *testing.T) {
 			ID: "call-sleep", Name: "exec", Arguments: map[string]any{"action": "run", "command": "sleep 30"},
 		}}}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -128,8 +148,8 @@ func TestCancelWhileToolIsRunning(t *testing.T) {
 		if result.Err != nil {
 			t.Fatalf("canceled tool turn failed: %v", result.Err)
 		}
-		if reason := client.stopReason(t, result.Response); reason != "cancelled" {
-			t.Fatalf("stopReason = %q, want cancelled", reason)
+		if reason := client.stopReason(t, result.Response); reason != stopReasonCancelled {
+			t.Fatalf("stopReason = %q, want canceled", reason)
 		}
 	case <-time.After(25 * time.Second):
 		t.Fatal("cancel while a tool was running did not return")
@@ -151,7 +171,11 @@ func TestCancelDoesNotLeakOutputIntoNextTurn(t *testing.T) {
 		}
 		return llmReply{Content: "fresh answer", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -198,13 +222,17 @@ func TestCancelDoesNotLeakOutputIntoNextTurn(t *testing.T) {
 }
 
 // TestCancelImmediatelyAfterPrompt covers the window before the agent has
-// registered the turn. The prompt must still resolve as cancelled.
+// registered the turn. The prompt must still resolve as canceled.
 func TestCancelImmediatelyAfterPrompt(t *testing.T) {
 	llm := newFakeLLM(t, func(req llmRequest) llmReply {
 		time.Sleep(2 * time.Second)
 		return llmReply{Content: "late", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -216,8 +244,8 @@ func TestCancelImmediatelyAfterPrompt(t *testing.T) {
 		if result.Err != nil {
 			t.Fatalf("prompt failed: %v", result.Err)
 		}
-		if reason := client.stopReason(t, result.Response); reason != "cancelled" {
-			t.Fatalf("stopReason = %q, want cancelled", reason)
+		if reason := client.stopReason(t, result.Response); reason != stopReasonCancelled {
+			t.Fatalf("stopReason = %q, want canceled", reason)
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("prompt did not return after an immediate cancel")
@@ -233,7 +261,11 @@ func TestDoubleCancelWhileActive(t *testing.T) {
 		time.Sleep(5 * time.Second)
 		return llmReply{Content: "late", Finish: "stop"}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -253,8 +285,8 @@ func TestDoubleCancelWhileActive(t *testing.T) {
 		if result.Err != nil {
 			t.Fatalf("prompt failed: %v", result.Err)
 		}
-		if reason := client.stopReason(t, result.Response); reason != "cancelled" {
-			t.Fatalf("stopReason = %q, want cancelled", reason)
+		if reason := client.stopReason(t, result.Response); reason != stopReasonCancelled {
+			t.Fatalf("stopReason = %q, want canceled", reason)
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("prompt did not return after a double cancel")
@@ -277,7 +309,11 @@ func TestCancelResolvesPendingToolCall(t *testing.T) {
 			ID: "call-sleep", Name: "exec", Arguments: map[string]any{"action": "run", "command": "sleep 5"},
 		}}}
 	})
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()

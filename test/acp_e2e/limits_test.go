@@ -15,7 +15,11 @@ import (
 // session.
 func TestOversizedMessageDoesNotKillTheProcess(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
@@ -40,7 +44,11 @@ func TestOversizedMessageDoesNotKillTheProcess(t *testing.T) {
 
 func TestMessageUnderLimitIsAccepted(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{MaxMessageBytes: 4096})
 	client.initialize()
 	sessionID := client.newSession()
@@ -51,7 +59,11 @@ func TestMessageUnderLimitIsAccepted(t *testing.T) {
 
 func TestCustomMessageLimitRejectsOversize(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{MaxMessageBytes: 1024})
 	client.initialize()
 	sessionID := client.newSession()

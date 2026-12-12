@@ -8,8 +8,6 @@ package acpe2e
 
 import (
 	"bufio"
-	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,8 +27,15 @@ import (
 var (
 	buildOnce sync.Once
 	binPath   string
-	buildErr  error
+	errBuild  error
 	repoRoot  string
+)
+
+const (
+	// stopReasonCancelled is the ACP wire value for a canceled turn.
+	stopReasonCancelled = "cancelled" //nolint:misspell // ACP wire value.
+	// permissionOutcomeCancelled is the ACP wire value for a canceled permission.
+	permissionOutcomeCancelled = "cancelled" //nolint:misspell // ACP wire value.
 )
 
 func TestMain(m *testing.M) {
@@ -50,7 +55,7 @@ func picoclawBinary(t *testing.T) string {
 	buildOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "picoclaw-acp-e2e-")
 		if err != nil {
-			buildErr = err
+			errBuild = err
 			return
 		}
 		binPath = filepath.Join(dir, "picoclaw")
@@ -58,11 +63,11 @@ func picoclawBinary(t *testing.T) string {
 		cmd.Dir = repoRoot
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			buildErr = fmt.Errorf("build picoclaw acp: %w\n%s", err, out)
+			errBuild = fmt.Errorf("build picoclaw acp: %w\n%s", err, out)
 		}
 	})
-	if buildErr != nil {
-		t.Fatalf("%v", buildErr)
+	if errBuild != nil {
+		t.Fatalf("%v", errBuild)
 	}
 	return binPath
 }
@@ -471,7 +476,7 @@ type acpClient struct {
 }
 
 type permissionRequest struct {
-	SessionID string
+	SessionID string `json:"sessionId"`
 	ToolCall  struct {
 		ToolCallID string         `json:"toolCallId"`
 		Title      string         `json:"title"`
@@ -595,12 +600,12 @@ func (c *acpClient) handleServerRequest(msg rpcMessage) {
 		if result == nil {
 			result = permissionOutcome("allow-once")
 		}
-		c.write(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(msg.ID), "result": result})
+		c.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": result})
 		return
 	}
 	c.write(map[string]any{
 		"jsonrpc": "2.0",
-		"id":      json.RawMessage(msg.ID),
+		"id":      msg.ID,
 		"error":   map[string]any{"code": -32601, "message": "method not found"},
 	})
 }
@@ -1020,15 +1025,6 @@ func updateText(update map[string]any) string {
 }
 
 // toolNames extracts tool names from tool_call updates.
-func toolCallNames(c *acpClient, sessionID string) []string {
-	var out []string
-	for _, update := range c.updatesOfKind(sessionID, "tool_call") {
-		if name, ok := update["name"].(string); ok {
-			out = append(out, name)
-		}
-	}
-	return out
-}
 
 func decodeResult[T any](t *testing.T, resp rpcMessage) T {
 	t.Helper()
@@ -1074,11 +1070,3 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
-
-func contextWithTimeout(t *testing.T, d time.Duration) context.Context {
-	ctx, cancel := context.WithTimeout(context.Background(), d)
-	t.Cleanup(cancel)
-	return ctx
-}
-
-var _ = bytes.MinRead

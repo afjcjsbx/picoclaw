@@ -127,15 +127,27 @@ func TestSetConfigOptionValidation(t *testing.T) {
 
 func TestSetMode(t *testing.T) {
 	llm := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{})
 	client.initialize()
 	sessionID := client.newSession()
 
 	before := client.notificationCount()
 	assertNoError(t, client.request("session/set_mode", map[string]any{"sessionId": sessionID, "modeId": "plan"}))
-	assertErrorCode(t, client.request("session/set_mode", map[string]any{"sessionId": sessionID, "modeId": "chaos"}), -32602)
-	assertErrorCode(t, client.request("session/set_mode", map[string]any{"sessionId": "nope", "modeId": "plan"}), -32002)
+	assertErrorCode(
+		t,
+		client.request("session/set_mode", map[string]any{"sessionId": sessionID, "modeId": "chaos"}),
+		-32602,
+	)
+	assertErrorCode(
+		t,
+		client.request("session/set_mode", map[string]any{"sessionId": "nope", "modeId": "plan"}),
+		-32002,
+	)
 
 	var sawConfig, sawMode bool
 	for _, note := range client.notificationsSince(before) {
@@ -242,7 +254,11 @@ func TestModelFlagSelectsInitialModel(t *testing.T) {
 // is not in model_list silently falls back to the first configured model.
 func TestModelFlagUnknownAliasFallsBack(t *testing.T) {
 	alpha := newFakeLLM(t, nil)
-	ws := newWorkspace(t, []modelSpec{{Name: "alpha", Model: "openai/alpha-model", APIBase: alpha.apiBase()}}, agentOptions{})
+	ws := newWorkspace(
+		t,
+		[]modelSpec{{Name: "alpha", Model: "openai/alpha-model", APIBase: alpha.apiBase()}},
+		agentOptions{},
+	)
 	client := startAgent(t, ws, agentOptions{DefaultModel: "does-not-exist"})
 	client.initialize()
 	sessionID := client.newSession()
