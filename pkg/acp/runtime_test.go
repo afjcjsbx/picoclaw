@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/agent"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
@@ -576,5 +577,36 @@ func writeWorkspaceFile(t *testing.T, workspace, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(workspace, name), []byte(content), 0o600); err != nil {
 		t.Fatalf("write workspace file: %v", err)
+	}
+}
+
+func TestSessionPolicyOnlyOverridesExplicitModel(t *testing.T) {
+	state := &acpSession{id: "session-1", key: "sk_test", model: "alpha", mode: "build"}
+	runtime := &Runtime{
+		sessions: map[string]*acpSession{state.id: state},
+		byKey:    map[string]*acpSession{state.key: state},
+	}
+	hook := &sessionPolicyHook{runtime: runtime}
+	req := &agent.LLMHookRequest{
+		Meta:  agent.HookMeta{SessionKey: state.key},
+		Model: "alpha-model",
+	}
+
+	// The default selection follows the agent candidates, including fallbacks.
+	next, decision, err := hook.BeforeLLM(t.Context(), req)
+	if err != nil {
+		t.Fatalf("BeforeLLM() error = %v", err)
+	}
+	if decision.Action != agent.HookActionContinue || next.Model != "alpha-model" {
+		t.Fatalf("default selection was rewritten: model=%q action=%v", next.Model, decision.Action)
+	}
+
+	state.setModel("beta")
+	next, decision, err = hook.BeforeLLM(t.Context(), req)
+	if err != nil {
+		t.Fatalf("BeforeLLM() error = %v", err)
+	}
+	if decision.Action != agent.HookActionModify || next.Model != "beta" {
+		t.Fatalf("explicit selection was not applied: model=%q action=%v", next.Model, decision.Action)
 	}
 }

@@ -21,7 +21,12 @@ type acpSession struct {
 	id    string
 	key   string
 	model string
-	mode  string
+	// modelCustom is set only when the client chose a model through
+	// session/set_config_option. Without it the session follows the agent
+	// default model and its configured fallback chain; rewriting the model on
+	// every turn would collapse that chain to a single candidate.
+	modelCustom bool
+	mode        string
 
 	mu             sync.RWMutex
 	active         *acpTurn
@@ -133,6 +138,13 @@ func (s *acpSession) setModel(model string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.model = model
+	s.modelCustom = true
+}
+
+func (s *acpSession) modelIsCustom() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.modelCustom
 }
 
 func (s *acpSession) modeName() string {
@@ -357,7 +369,7 @@ func (h *sessionPolicyHook) BeforeLLM(
 	if state != nil {
 		model = state.modelName()
 	}
-	if state == nil || model == "" || model == req.Model {
+	if state == nil || model == "" || !state.modelIsCustom() || model == req.Model {
 		return req, agent.HookDecision{Action: agent.HookActionContinue}, nil
 	}
 	next := req.Clone()
