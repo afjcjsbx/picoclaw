@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -344,7 +345,17 @@ func (p *Pipeline) configuredStreamingEligible(ts *turnState, exec *turnExecutio
 }
 
 func (p *Pipeline) channelStreamingConfig(channelName string) (config.StreamingConfig, bool) {
-	if p == nil || p.Cfg == nil || p.Cfg.Channels == nil {
+	if p == nil {
+		return config.StreamingConfig{}, false
+	}
+	if p.ChannelManager != nil {
+		if channel, ok := p.ChannelManager.GetChannel(channelName); ok {
+			if enabled, ok := channel.(channels.StreamingAlwaysEnabled); ok && enabled.StreamingEnabled() {
+				return config.StreamingConfig{Enabled: true}, true
+			}
+		}
+	}
+	if p.Cfg == nil || p.Cfg.Channels == nil {
 		return config.StreamingConfig{}, false
 	}
 	ch := p.Cfg.Channels[channelName]

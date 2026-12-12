@@ -214,6 +214,10 @@ same execution path as Pico, A2A, and messaging channels:
    `stopReason: "cancelled"`.
 
 The channel does not send network messages. It is a protocol adapter only.
+It is inherently streaming-capable: when the selected model enables
+`streaming.enabled`, assistant text and reasoning are delivered as incremental
+`agent_message_chunk` and `agent_thought_chunk` updates instead of one final
+chunk.
 
 ## 8. CLI And Transport Contract
 

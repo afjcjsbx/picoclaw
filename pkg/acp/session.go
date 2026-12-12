@@ -60,7 +60,6 @@ type acpTurn struct {
 	thought       string
 	thoughtID     string
 	finishReason  string
-	streamed      bool
 	toolCalls     map[string]*acpToolCallInfo
 }
 

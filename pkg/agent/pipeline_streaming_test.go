@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
@@ -1381,4 +1382,27 @@ func runConfiguredStreamingTurnWithHistory(
 	}
 	t.Fatal("persisted history has no assistant message")
 	return "", nil
+}
+
+type inherentStreamingChannel struct{ fakeChannel }
+
+func (c *inherentStreamingChannel) StreamingEnabled() bool { return true }
+
+type inherentStreamingManager struct {
+	recordingChannelManager
+	channel channels.Channel
+}
+
+func (m *inherentStreamingManager) GetChannel(string) (channels.Channel, bool) {
+	return m.channel, true
+}
+
+func TestChannelStreamingConfigHonorsInherentChannel(t *testing.T) {
+	p := &Pipeline{ChannelManager: &inherentStreamingManager{
+		channel: &inherentStreamingChannel{},
+	}}
+	cfg, ok := p.channelStreamingConfig("acp")
+	if !ok || !cfg.Enabled {
+		t.Fatalf("channelStreamingConfig() = %+v, %v, want enabled", cfg, ok)
+	}
 }

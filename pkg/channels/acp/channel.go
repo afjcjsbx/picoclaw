@@ -114,6 +114,12 @@ func (c *Channel) SupportsStructuredTurnOutput() bool {
 	return true
 }
 
+// StreamingEnabled marks ACP streaming as inherent: there is no per-channel
+// settings entry because the runtime clears network channel configuration.
+func (c *Channel) StreamingEnabled() bool {
+	return true
+}
+
 type streamer struct {
 	observer  Observer
 	sessionID string

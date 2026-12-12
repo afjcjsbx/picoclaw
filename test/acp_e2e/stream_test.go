@@ -71,9 +71,46 @@ func TestStreamingReasoning(t *testing.T) {
 }
 
 // TestToolTurnInterimTextIsDelivered pins that assistant text that accompanies a
-// tool call reaches the ACP client. Pico suppresses it because its tool card
-// repeats the explanation, but ACP tool calls have no such text.
+// tool call reaches the ACP client without streaming. Pico suppresses it because
+// its tool card repeats the explanation, but ACP tool calls have no such text.
 func TestToolTurnInterimTextIsDelivered(t *testing.T) {
+	llm := newFakeLLM(t, func(req llmRequest) llmReply {
+		if req.toolRepliesSeen() {
+			return llmReply{Content: "final answer", Finish: "stop"}
+		}
+		return llmReply{
+			Content:   "let me read that file",
+			Finish:    "tool_calls",
+			ToolCalls: []toolCall{{ID: "call-read", Name: "read_file", Arguments: map[string]any{"path": "note.txt"}}},
+		}
+	})
+	ws := newWorkspace(t, []modelSpec{{Name: "fake", Model: "openai/fake-model", APIBase: llm.apiBase()}}, agentOptions{})
+	writeFile(t, ws.Dir+"/note.txt", "content\n")
+	client := startAgent(t, ws, agentOptions{})
+	client.initialize()
+	sessionID := client.newSession()
+
+	assertNoError(t, client.prompt(sessionID, "read then answer"))
+	time.Sleep(300 * time.Millisecond)
+
+	var text strings.Builder
+	for _, chunk := range client.updatesOfKind(sessionID, "agent_message_chunk") {
+		text.WriteString(updateText(chunk))
+	}
+	got := text.String()
+	if strings.Count(got, "final answer") != 1 {
+		t.Fatalf("final answer appeared %d times in the text: %q",
+			strings.Count(got, "final answer"), got)
+	}
+	if strings.Count(got, "let me read that file") != 1 {
+		t.Fatalf("interim text appeared %d times: %q", strings.Count(got, "let me read that file"), got)
+	}
+}
+
+// TestStreamingToolTurnEmitsTextOnce covers the same turn with token streaming:
+// the streamer emits the interim text and the final answer once, and OnFinal
+// must not repeat the final content.
+func TestStreamingToolTurnEmitsTextOnce(t *testing.T) {
 	ws, _ := newStreamingWorkspace(t, func(req llmRequest) llmReply {
 		if req.toolRepliesSeen() {
 			return llmReply{Content: "final answer", Finish: "stop"}

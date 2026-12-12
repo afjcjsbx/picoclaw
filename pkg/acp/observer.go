@@ -45,7 +45,6 @@ func (r *Runtime) OnText(ctx context.Context, sessionID, turnID, content string)
 		}
 		messageID = turn.textMessageID
 		turn.text += content
-		turn.streamed = true
 		turn.mu.Unlock()
 	}
 	return r.emitMessageChunk(ctx, sessionID, "agent_message_chunk", messageID, content)
@@ -329,18 +328,18 @@ func (r *Runtime) OnFinal(ctx context.Context, sessionID, turnID, content string
 
 	if turn != nil {
 		turn.mu.Lock()
-		streamed := turn.streamed
-		streamedText := turn.text
+		emittedText := turn.text
 		messageID := turn.textMessageID
 		turn.mu.Unlock()
-		if !streamed || streamedText != content {
+		// The streamer emits its final delta before OnFinal, so the accumulated
+		// text already ends with the final content in streaming mode. Clients
+		// append chunks, so re-emitting the whole answer would duplicate it.
+		if content != "" && !strings.HasSuffix(emittedText, content) {
 			if messageID == "" {
 				messageID = uuid.NewString()
 			}
-			if content != "" {
-				if err := r.emitMessageChunk(ctx, sessionID, "agent_message_chunk", messageID, content); err != nil {
-					return err
-				}
+			if err := r.emitMessageChunk(ctx, sessionID, "agent_message_chunk", messageID, content); err != nil {
+				return err
 			}
 		}
 		if err := r.emitUsage(ctx, state, msg); err != nil {
