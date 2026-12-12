@@ -104,6 +104,12 @@ func (m *recordingChannelManager) DismissToolFeedback(
 	m.dismissed = append(m.dismissed, fmt.Sprintf("%s:%s", channel, chatID))
 }
 
+func (m *recordingChannelManager) DismissPendingReply(
+	ctx context.Context, channel, chatID string, outboundCtx *bus.InboundContext,
+) {
+	m.dismissed = append(m.dismissed, fmt.Sprintf("%s:%s", channel, chatID))
+}
+
 func newStartedTestChannelManager(
 	t *testing.T,
 	msgBus *bus.MessageBus,

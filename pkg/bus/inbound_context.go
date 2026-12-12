@@ -45,6 +45,8 @@ func (ctx InboundContext) isZero() bool {
 		ctx.SenderID == "" &&
 		ctx.MessageID == "" &&
 		!ctx.Mentioned &&
+		!ctx.Observe &&
+		!ctx.AllowSilentReply &&
 		ctx.ReplyToMessageID == "" &&
 		ctx.ReplyToSenderID == "" &&
 		len(ctx.ReplyHandles) == 0 &&
