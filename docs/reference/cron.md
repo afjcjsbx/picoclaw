@@ -104,6 +104,27 @@ When rescheduling an existing task, use `list -> get -> update`. Do not use
 `remove -> add` just to change the schedule, because recreating a job can drop
 the original prompt, delivery target, or command payload.
 
+### Keeping a job in the current conversation
+
+Agent jobs normally run in a fresh per-run `[cron]` session. That keeps their
+context isolated, but in the Web UI each run also appears as a separate `[cron]`
+conversation. For recurring messages that belong in the chat where they were
+created — for example "tell me the time every two minutes in this conversation"
+— the `add` and `update` actions accept `in_current_conversation`:
+
+```json
+{"action": "add", "message": "Tell me the current time", "every_seconds": 120, "in_current_conversation": true}
+```
+
+A bound job runs with the conversation's recent context, but the cron prompt is
+not written into that conversation; only the delivered reply is appended. On the
+Pico WebUI this is the default for agent jobs when `in_current_conversation` is
+omitted. Pass `false` on `add` or `update` to keep the job in its own `[cron]`
+conversation. Jobs created before this option existed keep their separate
+`[cron]` sessions until they are updated with `in_current_conversation: true`.
+Command jobs are unaffected: their output is always posted to the stored
+channel and chat.
+
 Remote channel access is scoped to the current `channel/chat_id`: remote callers
 can only act on jobs whose saved `payload.channel` and `payload.to` match the
 current conversation. This applies to `list`, `get`, `update`, `run`, `remove`,

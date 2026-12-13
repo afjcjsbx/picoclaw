@@ -116,6 +116,7 @@ type processOptions struct {
 	SuppressToolFeedback     bool                // Whether to suppress inline tool feedback messages
 	SuppressSubagentGuidance bool                // Whether to omit the "when to delegate" prompt block (leaf sub-turns)
 	NoHistory                bool                // If true, don't load session history (for heartbeat)
+	Scheduled                bool                // If true, this is a scheduled root run (silent marker, no cron tool)
 	TokenBudgetExempt        bool                // If true, neither charge nor block daily token budgets (heartbeat)
 	SeedHistory              []providers.Message // Optional history used when NoHistory is set (SubTurn continuation)
 	SkipInitialSteeringPoll  bool                // If true, skip the steering poll at loop start (used by Continue)

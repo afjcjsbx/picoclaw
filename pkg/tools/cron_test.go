@@ -33,6 +33,8 @@ type stubJobExecutor struct {
 	deliveredChan   string
 	deliveredChatID string
 	deliveredText   string
+	scheduled       bool
+	scheduledTarget string
 }
 
 func (s *stubJobExecutor) ProcessDirectWithChannel(
@@ -44,6 +46,15 @@ func (s *stubJobExecutor) ProcessDirectWithChannel(
 	s.lastChan = channel
 	s.lastChatID = chatID
 	return s.response, s.err
+}
+
+func (s *stubJobExecutor) ProcessScheduledWithChannel(
+	ctx context.Context,
+	content, sessionKey, channel, chatID string,
+) (string, error) {
+	s.scheduled = true
+	s.scheduledTarget = sessionKey
+	return s.ProcessDirectWithChannel(ctx, content, sessionKey, channel, chatID)
 }
 
 func (s *stubJobExecutor) DeliverResponse(
@@ -58,6 +69,14 @@ func (s *stubJobExecutor) DeliverResponse(
 	s.publishedChatID = chatID
 	s.publishedKey = sessionKey
 	return s.deliverErr
+}
+
+func (s *stubJobExecutor) DeliverScheduledResponse(
+	ctx context.Context,
+	channel, chatID, targetSessionKey, producerKey, response string,
+) error {
+	s.scheduledTarget = targetSessionKey
+	return s.DeliverResponse(ctx, channel, chatID, producerKey, response)
 }
 
 func (s *stubJobExecutor) DeliverMessage(
@@ -1628,6 +1647,113 @@ func TestCronTool_ExecuteJobPublishesAgentResponse(t *testing.T) {
 	}
 	if executor.publishedChan != "telegram" || executor.publishedChatID != "chat-1" {
 		t.Fatalf("published target = %s/%s, want telegram/chat-1", executor.publishedChan, executor.publishedChatID)
+	}
+}
+
+func TestCronTool_AddJobBindsPicoConversationByDefault(t *testing.T) {
+	tool := newTestCronTool(t)
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	ctx = toolshared.WithToolSessionContext(ctx, "main", "sk_v1_current_chat", nil)
+
+	result := tool.Execute(ctx, map[string]any{
+		"action":        "add",
+		"message":       "tell me the time",
+		"every_seconds": float64(120),
+	})
+	if result.IsError {
+		t.Fatalf("add failed: %s", result.ForLLM)
+	}
+
+	jobs := tool.cronService.ListJobs(false)
+	if len(jobs) != 1 || jobs[0].Payload.TargetSessionKey != "sk_v1_current_chat" {
+		t.Fatalf("jobs = %+v, want one job bound to the current chat", jobs)
+	}
+}
+
+func TestCronTool_AddJobCanKeepSeparateCronConversation(t *testing.T) {
+	tool := newTestCronTool(t)
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	ctx = toolshared.WithToolSessionContext(ctx, "main", "sk_v1_current_chat", nil)
+
+	result := tool.Execute(ctx, map[string]any{
+		"action":                  "add",
+		"message":                 "tell me the time",
+		"every_seconds":           float64(120),
+		"in_current_conversation": false,
+	})
+	if result.IsError {
+		t.Fatalf("add failed: %s", result.ForLLM)
+	}
+
+	jobs := tool.cronService.ListJobs(false)
+	if len(jobs) != 1 || jobs[0].Payload.TargetSessionKey != "" {
+		t.Fatalf("jobs = %+v, want one job with a separate cron session", jobs)
+	}
+}
+
+func TestCronTool_UpdateJobBindsAndUnbindsConversation(t *testing.T) {
+	tool := newTestCronTool(t)
+	everyMS := int64(120_000)
+	job, err := tool.cronService.AddJob(
+		"time", cron.CronSchedule{Kind: "every", EveryMS: &everyMS}, "tell me the time", "pico", "pico:session-1",
+	)
+	if err != nil {
+		t.Fatalf("AddJob() error: %v", err)
+	}
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	ctx = toolshared.WithToolSessionContext(ctx, "main", "sk_v1_current_chat", nil)
+
+	result := tool.Execute(ctx, map[string]any{
+		"action":                  "update",
+		"job_id":                  job.ID,
+		"in_current_conversation": true,
+	})
+	if result.IsError {
+		t.Fatalf("bind update failed: %s", result.ForLLM)
+	}
+	updated, ok := tool.cronService.GetJob(job.ID)
+	if !ok || updated.Payload.TargetSessionKey != "sk_v1_current_chat" {
+		t.Fatalf("bound job = %+v, want TargetSessionKey %q", updated, "sk_v1_current_chat")
+	}
+
+	result = tool.Execute(ctx, map[string]any{
+		"action":                  "update",
+		"job_id":                  job.ID,
+		"in_current_conversation": false,
+	})
+	if result.IsError {
+		t.Fatalf("unbind update failed: %s", result.ForLLM)
+	}
+	updated, ok = tool.cronService.GetJob(job.ID)
+	if !ok || updated.Payload.TargetSessionKey != "" {
+		t.Fatalf("unbound job = %+v, want empty TargetSessionKey", updated)
+	}
+}
+
+func TestCronTool_ExecuteJobUsesBoundConversation(t *testing.T) {
+	executor := &stubJobExecutor{response: "generated reply"}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+
+	job := &cron.CronJob{ID: "job-bound"}
+	job.Payload.Channel = "pico"
+	job.Payload.To = "pico:session-1"
+	job.Payload.Message = "tell me the time"
+	job.Payload.TargetSessionKey = "sk_v1_current_chat"
+
+	mustExecuteJobOK(t, tool, job)
+
+	if !executor.scheduled {
+		t.Fatal("ExecuteJob() used the isolated cron path, want scheduled conversation path")
+	}
+	if executor.lastKey != "sk_v1_current_chat" {
+		t.Fatalf("run sessionKey = %q, want target conversation", executor.lastKey)
+	}
+	if executor.publishedKey == executor.lastKey {
+		t.Fatalf("producer key = %q, want a distinct key for delivery bookkeeping", executor.publishedKey)
+	}
+	if executor.publishedResp != "generated reply" {
+		t.Fatalf("published response = %q, want generated reply", executor.publishedResp)
 	}
 }
 

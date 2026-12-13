@@ -102,6 +102,9 @@ type PromptBuildRequest struct {
 	SenderID          string
 	SenderDisplayName string
 
+	// Scheduled marks a scheduled root turn (cron/heartbeat) for the silent rule.
+	Scheduled bool
+
 	// SessionKey scopes the frozen memory snapshot; empty reads memory live.
 	SessionKey string
 

@@ -11,6 +11,8 @@ import (
 	"github.com/sipeed/picoclaw/pkg/constants"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
 	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/utils"
@@ -41,9 +43,54 @@ func (al *AgentLoop) ProcessDirect(
 	return al.ProcessDirectWithChannel(ctx, content, sessionKey, "cli", "direct")
 }
 
+type processMessageOverrides struct {
+	scheduled            bool
+	noHistory            bool
+	seedHistory          []providers.Message
+	suppressToolFeedback bool
+}
+
 func (al *AgentLoop) ProcessDirectWithChannel(
 	ctx context.Context,
 	content, sessionKey, channel, chatID string,
+) (string, error) {
+	return al.processDirectWithChannel(ctx, content, sessionKey, channel, chatID, processMessageOverrides{})
+}
+
+// ProcessScheduledWithChannel runs one scheduled turn in an existing
+// conversation without persisting the cron prompt or tool traces there. Only
+// the final reply is recorded, when the caller delivers it. This is what lets a
+// WebUI cron job created "in this conversation" keep its pings in place instead
+// of creating a new [cron] conversation for every run.
+func (al *AgentLoop) ProcessScheduledWithChannel(
+	ctx context.Context,
+	content, sessionKey, channel, chatID string,
+) (string, error) {
+	overrides := processMessageOverrides{
+		scheduled:            true,
+		noHistory:            true,
+		suppressToolFeedback: true,
+	}
+	if agent := al.agentForSession(sessionKey); agent != nil && agent.Sessions != nil {
+		if history, err := agent.Sessions.GetHistory(ctx, sessionKey); err == nil {
+			if len(history) > seedHistoryMaxMessages {
+				history = history[len(history)-seedHistoryMaxMessages:]
+			}
+			overrides.seedHistory = messageutil.FilterInvalidHistoryMessages(history)
+		} else {
+			logger.WarnCF("agent", "Failed to load scheduled conversation history", map[string]any{
+				"session_key": sessionKey,
+				"error":       err.Error(),
+			})
+		}
+	}
+	return al.processDirectWithChannel(ctx, content, sessionKey, channel, chatID, overrides)
+}
+
+func (al *AgentLoop) processDirectWithChannel(
+	ctx context.Context,
+	content, sessionKey, channel, chatID string,
+	overrides processMessageOverrides,
 ) (string, error) {
 	al.waitPlugins(ctx)
 	if err := al.ensureHooksInitialized(ctx); err != nil {
@@ -54,7 +101,7 @@ func (al *AgentLoop) ProcessDirectWithChannel(
 	}
 
 	senderID := "direct"
-	if strings.HasPrefix(sessionKey, cronSessionKeyPrefix) {
+	if overrides.scheduled || strings.HasPrefix(sessionKey, cronSessionKeyPrefix) {
 		senderID = "cron"
 	}
 
@@ -69,7 +116,7 @@ func (al *AgentLoop) ProcessDirectWithChannel(
 		SessionKey: sessionKey,
 	}
 
-	return al.processMessage(ctx, msg)
+	return al.processMessageWithOverrides(ctx, msg, overrides)
 }
 
 func (al *AgentLoop) ProcessHeartbeat(
@@ -141,6 +188,14 @@ func (al *AgentLoop) prepareInboundMessageForAgent(
 }
 
 func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage) (string, error) {
+	return al.processMessageWithOverrides(ctx, msg, processMessageOverrides{})
+}
+
+func (al *AgentLoop) processMessageWithOverrides(
+	ctx context.Context,
+	msg bus.InboundMessage,
+	overrides processMessageOverrides,
+) (string, error) {
 	msg = al.prepareInboundMessageForAgent(ctx, msg)
 	msg.SessionKey = effectiveSessionKey(msg)
 
@@ -218,6 +273,24 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)
 	if err != nil {
 		return "", err
+	}
+
+	if overrides.scheduled {
+		opts.Scheduled = true
+		opts.AllowInterimPicoPublish = false
+	} else if opts.Dispatch.SenderID() == "cron" {
+		// Scheduled construction still marks cron root runs when a caller uses
+		// ProcessDirectWithChannel directly.
+		opts.Scheduled = true
+	}
+	if overrides.noHistory {
+		opts.NoHistory = true
+	}
+	if len(overrides.seedHistory) > 0 {
+		opts.SeedHistory = append([]providers.Message(nil), overrides.seedHistory...)
+	}
+	if overrides.suppressToolFeedback {
+		opts.SuppressToolFeedback = true
 	}
 
 	// context-dependent commands check their own Runtime fields and report
