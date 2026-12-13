@@ -109,47 +109,27 @@ func TestSpawnSubTurn(t *testing.T) {
 		{
 			name:        "Basic success path - Single layer sub-turn",
 			parentDepth: 0,
-			config: SubTurnConfig{
-				Model: "gpt-4o-mini",
-				Tools: []toolshared.Tool{},
-			},
-			wantErr:   nil,
-			wantSpawn: true,
-			wantEnd:   true,
+			config:      SubTurnConfig{},
+			wantErr:     nil,
+			wantSpawn:   true,
+			wantEnd:     true,
 		},
 		{
 			name:        "Nested 2 layers - Normal",
 			parentDepth: 1,
-			config: SubTurnConfig{
-				Model: "gpt-4o-mini",
-				Tools: []toolshared.Tool{},
-			},
-			wantErr:   nil,
-			wantSpawn: true,
-			wantEnd:   true,
+			config:      SubTurnConfig{},
+			wantErr:     nil,
+			wantSpawn:   true,
+			wantEnd:     true,
 		},
 		{
-			name:        "Depth limit triggered - 4th layer fails",
-			parentDepth: 3,
-			config: SubTurnConfig{
-				Model: "gpt-4o-mini",
-				Tools: []toolshared.Tool{},
-			},
+			name:          "Depth limit triggered - 4th layer fails",
+			parentDepth:   3,
+			config:        SubTurnConfig{},
 			wantErr:       ErrDepthLimitExceeded,
 			wantSpawn:     false,
 			wantEnd:       false,
 			wantDepthFail: true,
-		},
-		{
-			name:        "Invalid config - Empty Model",
-			parentDepth: 0,
-			config: SubTurnConfig{
-				Model: "",
-				Tools: []toolshared.Tool{},
-			},
-			wantErr:   ErrInvalidSubTurnConfig,
-			wantSpawn: false,
-			wantEnd:   false,
 		},
 	}
 
@@ -239,7 +219,7 @@ func TestSpawnSubTurn_EphemeralSessionIsolation(t *testing.T) {
 		session:        parentSession,
 	}
 
-	cfg := SubTurnConfig{Model: "gpt-4o-mini", Tools: []toolshared.Tool{}}
+	cfg := SubTurnConfig{}
 
 	originalParentHistory, err := parentSession.GetHistory(context.Background(), "")
 	if err != nil {
@@ -287,7 +267,7 @@ func TestSpawnSubTurn_ResultDelivery(t *testing.T) {
 	}
 
 	// Set Async=true to test async result delivery via pendingResults channel
-	cfg := SubTurnConfig{Model: "gpt-4o-mini", Tools: []toolshared.Tool{}, Async: true}
+	cfg := SubTurnConfig{Async: true}
 
 	_, _ = spawnSubTurn(context.Background(), al, parent, cfg)
 
@@ -317,7 +297,7 @@ func TestSpawnSubTurn_ResultDeliverySync(t *testing.T) {
 	}
 
 	// Sync call (Async=false, the default) - result should be returned directly
-	cfg := SubTurnConfig{Model: "gpt-4o-mini", Tools: []toolshared.Tool{}, Async: false}
+	cfg := SubTurnConfig{Async: false}
 
 	result, err := spawnSubTurn(context.Background(), al, parent, cfg)
 	if err != nil {
@@ -393,7 +373,7 @@ func TestSubTurnResultChannelRegistration(t *testing.T) {
 		session:        &ephemeralSessionStore{},
 	}
 
-	cfg := SubTurnConfig{Model: "gpt-4o-mini", Tools: []toolshared.Tool{}}
+	cfg := SubTurnConfig{}
 
 	// Before spawn: channel should not be registered
 	if results := dequeuePendingSubTurnResultsForTest(al, parent.turnID); results != nil {
@@ -467,7 +447,7 @@ func TestSubTurnConcurrencySemaphore(t *testing.T) {
 		concurrencySem: make(chan struct{}, 2), // Only allow 2 concurrent children
 	}
 
-	cfg := SubTurnConfig{Model: "gpt-4o-mini", Tools: []toolshared.Tool{}}
+	cfg := SubTurnConfig{}
 
 	// Spawn 2 children — should succeed immediately
 	done := make(chan bool, 3)
@@ -765,6 +745,7 @@ func TestNestedSubTurnHierarchy(t *testing.T) {
 	type turnInfo struct {
 		parentID string
 		childID  string
+		label    string
 	}
 	var spawnedTurns []turnInfo
 	var mu sync.Mutex
@@ -783,7 +764,8 @@ func TestNestedSubTurnHierarchy(t *testing.T) {
 				mu.Lock()
 				spawnedTurns = append(spawnedTurns, turnInfo{
 					parentID: p.ParentTurnID,
-					childID:  p.Label,
+					childID:  p.ChildID,
+					label:    p.Label,
 				})
 				mu.Unlock()
 			}
@@ -802,7 +784,7 @@ func TestNestedSubTurnHierarchy(t *testing.T) {
 	}
 
 	// Spawn a child (depth 1)
-	childCfg := SubTurnConfig{Model: "gpt-4o-mini"}
+	childCfg := SubTurnConfig{ChildID: "subturn-custom", Label: "report"}
 	_, err := spawnSubTurn(context.Background(), al, rootTS, childCfg)
 	if err != nil {
 		t.Fatalf("failed to spawn child: %v", err)
@@ -817,6 +799,12 @@ func TestNestedSubTurnHierarchy(t *testing.T) {
 	}
 	if spawnedTurns[0].parentID != "root-turn" {
 		t.Errorf("expected parent ID 'root-turn', got %s", spawnedTurns[0].parentID)
+	}
+	if spawnedTurns[0].childID != "subturn-custom" {
+		t.Errorf("expected child ID 'subturn-custom', got %q", spawnedTurns[0].childID)
+	}
+	if spawnedTurns[0].label != "report" {
+		t.Errorf("expected label 'report', got %q", spawnedTurns[0].label)
 	}
 	mu.Unlock()
 
@@ -1049,7 +1037,7 @@ func TestSpawnSubTurn_PanicRecovery(t *testing.T) {
 	defer collectCleanup()
 
 	// Test async call - result should still be delivered via channel
-	asyncCfg := SubTurnConfig{Model: "gpt-4o-mini", Tools: []toolshared.Tool{}, Async: true}
+	asyncCfg := SubTurnConfig{Async: true}
 	result, err := spawnSubTurn(context.Background(), al, parent, asyncCfg)
 
 	// Should return error from panic recovery
@@ -1504,7 +1492,6 @@ func TestConcurrencySemaphore_Timeout(t *testing.T) {
 
 	// Now try to spawn a sub-turn with the short timeout context
 	subTurnCfg := SubTurnConfig{
-		Model: "gpt-4o-mini",
 		Async: false,
 	}
 
@@ -1559,7 +1546,7 @@ func TestSubTurnCanceledParentStillUsesFreeSlot(t *testing.T) {
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
 
-	result, err := spawnSubTurn(parentCtx, al, parent, SubTurnConfig{Model: "gpt-4o-mini"})
+	result, err := spawnSubTurn(parentCtx, al, parent, SubTurnConfig{})
 	if errors.Is(err, context.Canceled) {
 		t.Fatalf("free slot rejected because parent context was canceled: %v", err)
 	}
@@ -1635,7 +1622,6 @@ func TestContextWrapping_SingleLayer(t *testing.T) {
 
 	// Spawn a sub-turn
 	subTurnCfg := SubTurnConfig{
-		Model: "gpt-4o-mini",
 		Async: false,
 	}
 
@@ -1681,7 +1667,6 @@ func TestSyncSubTurn_NoChannelDelivery(t *testing.T) {
 
 	// Spawn a SYNCHRONOUS sub-turn (Async=false)
 	subTurnCfg := SubTurnConfig{
-		Model: "gpt-4o-mini",
 		Async: false, // Synchronous - should NOT deliver to channel
 	}
 
@@ -1738,7 +1723,6 @@ func TestAsyncSubTurn_ChannelDelivery(t *testing.T) {
 
 	// Spawn an ASYNCHRONOUS sub-turn (Async=true)
 	subTurnCfg := SubTurnConfig{
-		Model: "gpt-4o-mini",
 		Async: true, // Asynchronous - SHOULD deliver to channel
 	}
 
@@ -1908,7 +1892,6 @@ func TestSpawnDuringAbort_RaceCondition(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		subTurnCfg := SubTurnConfig{
-			Model: "gpt-4o-mini",
 			Async: false,
 		}
 		_, err := spawnSubTurn(parentTS.ctx, al, parentTS, subTurnCfg)
@@ -2027,7 +2010,6 @@ func TestAsyncSubTurn_ParentFinishesEarly(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		subTurnCfg := SubTurnConfig{
-			Model: "slow-model",
 			Async: true, // Asynchronous SubTurn
 		}
 		subTurnResult, subTurnErr = spawnSubTurn(parentTS.ctx, al, parentTS, subTurnCfg)
@@ -2100,7 +2082,6 @@ func TestAsyncSubTurn_ParentWaitsForChild(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		subTurnCfg := SubTurnConfig{
-			Model: "slow-model",
 			Async: true,
 		}
 		subTurnResult, subTurnErr = spawnSubTurn(parentTS.ctx, al, parentTS, subTurnCfg)
@@ -2266,7 +2247,6 @@ func TestSubTurn_IndependentContext(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		subTurnCfg := SubTurnConfig{
-			Model:    "slow-model",
 			Async:    true,
 			Critical: true, // Critical SubTurn should continue
 		}
@@ -2457,7 +2437,6 @@ func TestSpawnSubTurn_TargetAgentID_EmptyModelAccepted(t *testing.T) {
 
 	// Model is empty but TargetAgentID is set — should NOT fail validation
 	result, err := spawnSubTurn(context.Background(), al, parent, SubTurnConfig{
-		Model:         "", // intentionally empty
 		TargetAgentID: "beta",
 		SystemPrompt:  "task for beta",
 	})
@@ -2469,33 +2448,19 @@ func TestSpawnSubTurn_TargetAgentID_EmptyModelAccepted(t *testing.T) {
 	}
 }
 
-func TestDelegateToolNotRegistered_SingleAgent(t *testing.T) {
-	// Single-agent setup: delegate should not be registered
-	al, _, _, provider, cleanup := newTestAgentLoop(t)
-	_ = provider
-	defer cleanup()
-
-	agent := al.registry.GetDefaultAgent()
-	if agent == nil {
-		t.Fatal("default agent should exist")
-	}
-	if _, has := agent.Tools.Get("delegate"); has {
-		t.Error("delegate tool should not be registered in single-agent setup")
-	}
-}
-
-func TestDelegateToolRegistered_MultiAgent(t *testing.T) {
+func TestLegacySubagentAndDelegateToolsNotRegistered(t *testing.T) {
 	al, cleanup := newMultiAgentLoop(t, &mockProvider{})
 	defer cleanup()
 
-	// Both agents should have the delegate tool
 	for _, id := range []string{"alpha", "beta"} {
 		agent, ok := al.registry.GetAgent(id)
 		if !ok {
 			t.Fatalf("agent %q not found", id)
 		}
-		if _, has := agent.Tools.Get("delegate"); !has {
-			t.Errorf("agent %q should have delegate tool in multi-agent setup", id)
+		for _, legacy := range []string{"subagent", "delegate"} {
+			if _, has := agent.Tools.Get(legacy); has {
+				t.Errorf("agent %q should not register legacy tool %q; use spawn(wait=true)", id, legacy)
+			}
 		}
 	}
 }
@@ -2522,6 +2487,31 @@ func TestGetSubTurnConfig_MaxConcurrent(t *testing.T) {
 
 			if got := al.getSubTurnConfig().maxConcurrent; got != tt.want {
 				t.Fatalf("maxConcurrent = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGetSubTurnConfig_MaxDepth(t *testing.T) {
+	tests := []struct {
+		name       string
+		configured int
+		want       int
+	}{
+		{"unset uses one-level default", 0, 1},
+		{"negative uses one-level default", -1, 1},
+		{"explicit one level is kept", 1, 1},
+		{"explicit deeper nesting is kept", 3, 3},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Agents.Defaults.SubTurn.MaxDepth = tt.configured
+			al := &AgentLoop{cfg: cfg}
+
+			if got := al.getSubTurnConfig().maxDepth; got != tt.want {
+				t.Fatalf("maxDepth = %d, want %d", got, tt.want)
 			}
 		})
 	}
@@ -2554,7 +2544,7 @@ func TestSpawnSubTurn_SuppressesToolFeedback(t *testing.T) {
 		}},
 	}
 
-	if _, err := spawnSubTurn(context.Background(), al, parent, SubTurnConfig{Model: "gpt-4o-mini"}); err != nil {
+	if _, err := spawnSubTurn(context.Background(), al, parent, SubTurnConfig{}); err != nil {
 		t.Fatalf("spawnSubTurn() error = %v", err)
 	}
 

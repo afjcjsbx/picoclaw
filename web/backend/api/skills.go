@@ -506,7 +506,13 @@ func (h *Handler) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 		}
 		dirPath := filepath.Clean(filepath.Dir(skill.Path))
 		workspaceDir := filepath.Clean(cfg.WorkspacePath())
-		if !isWithinDir(dirPath, workspaceDir) {
+		// A symlinked skill dir is unlinked, never followed: RemoveAll leaves the
+		// target alone, so only its parent needs to stay inside the workspace.
+		guardPath := dirPath
+		if fi, lerr := os.Lstat(dirPath); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			guardPath = filepath.Dir(dirPath)
+		}
+		if !isWithinDir(guardPath, workspaceDir) {
 			http.Error(w, "path escapes workspace directory", http.StatusBadRequest)
 			return
 		}

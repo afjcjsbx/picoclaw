@@ -546,7 +546,7 @@ func setupAndStartServices(
 
 	execTimeout := time.Duration(cfg.Tools.Cron.ExecTimeoutMinutes) * time.Minute
 	var err error
-	cronService, err := setupCronTool(
+	cronService, cronEnabled, err := setupCronTool(
 		agentLoop,
 		msgBus,
 		cfg.WorkspacePath(),
@@ -558,10 +558,14 @@ func setupAndStartServices(
 		return nil, fmt.Errorf("error setting up cron service: %w", err)
 	}
 	runningServices.setCronService(cronService)
-	if err = cronService.Start(); err != nil {
-		return nil, fmt.Errorf("error starting cron service: %w", err)
+	if cronEnabled {
+		if err = startCronService(cronService); err != nil {
+			return nil, fmt.Errorf("error starting cron service: %w", err)
+		}
+		fmt.Println("✓ Cron service started")
+	} else {
+		fmt.Println("⚠ Cron tool disabled; scheduler left stopped so pending jobs are not consumed")
 	}
-	fmt.Println("✓ Cron service started")
 
 	runningServices.HeartbeatService = heartbeat.NewHeartbeatService(
 		cfg.WorkspacePath(),
@@ -621,6 +625,7 @@ func setupAndStartServices(
 		runningServices.HealthServer = health.NewServer(listenResult.ProbeHost, cfg.Gateway.Port, authToken)
 	}
 	runningServices.HealthServer.RegisterProtectedHandler(mcpStatusPath, mcpStatusHandler(agentLoop))
+	runningServices.HealthServer.RegisterProtectedHandler(mcpReconnectPath, mcpReconnectHandler(agentLoop))
 	runningServices.HealthServer.RegisterProtectedHandler(subagentsStatusPath, subagentsStatusHandler(agentLoop))
 	registerCronHandlers(runningServices.HealthServer, runningServices.getCronService)
 
@@ -830,7 +835,7 @@ func restartServices(
 
 	execTimeout := time.Duration(cfg.Tools.Cron.ExecTimeoutMinutes) * time.Minute
 	var err error
-	cronService, err := setupCronTool(
+	cronService, cronEnabled, err := setupCronTool(
 		al,
 		msgBus,
 		cfg.WorkspacePath(),
@@ -842,10 +847,14 @@ func restartServices(
 		return fmt.Errorf("error restarting cron service: %w", err)
 	}
 	runningServices.setCronService(cronService)
-	if err = cronService.Start(); err != nil {
-		return fmt.Errorf("error restarting cron service: %w", err)
+	if cronEnabled {
+		if err = startCronService(cronService); err != nil {
+			return fmt.Errorf("error restarting cron service: %w", err)
+		}
+		fmt.Println("  ✓ Cron service restarted")
+	} else {
+		fmt.Println("  ⚠ Cron tool disabled; scheduler left stopped so pending jobs are not consumed")
 	}
-	fmt.Println("  ✓ Cron service restarted")
 
 	runningServices.HeartbeatService = heartbeat.NewHeartbeatService(
 		cfg.WorkspacePath(),
@@ -1029,6 +1038,19 @@ func getFileSize(path string) int64 {
 	return info.Size()
 }
 
+// startCronService starts the scheduler and surfaces any automatic recovery
+// from a corrupt jobs.json, which otherwise would only appear in cron logs.
+func startCronService(cronService *cron.CronService) error {
+	if err := cronService.Start(); err != nil {
+		return err
+	}
+	if notice := cronService.StoreRecoveryNotice(); notice != "" {
+		fmt.Printf("⚠ Warning: %s\n", notice)
+		logger.WarnCF("cron", "Cron store recovered", map[string]any{"detail": notice})
+	}
+	return nil
+}
+
 func setupCronTool(
 	agentLoop *agent.AgentLoop,
 	msgBus *bus.MessageBus,
@@ -1036,19 +1058,20 @@ func setupCronTool(
 	restrict bool,
 	execTimeout time.Duration,
 	cfg *config.Config,
-) (*cron.CronService, error) {
+) (*cron.CronService, bool, error) {
 	cronStorePath := filepath.Join(workspace, "cron", "jobs.json")
 
 	cronService := cron.NewCronService(cronStorePath, nil)
 	// Pick up hand edits and `picoclaw cron` CLI changes to jobs.json without a restart.
 	cronService.SetReloadInterval(cfg.Power.ScalePollInterval(2 * time.Second))
+	cronService.SetMaxConcurrent(cfg.Tools.Cron.MaxConcurrent)
 
 	var cronTool *tools.CronTool
 	if cfg.Tools.IsToolEnabled("cron") {
 		var err error
 		cronTool, err = tools.NewCronTool(cronService, agentLoop, msgBus, workspace, restrict, execTimeout, cfg)
 		if err != nil {
-			return nil, fmt.Errorf("critical error during CronTool initialization: %w", err)
+			return nil, false, fmt.Errorf("critical error during CronTool initialization: %w", err)
 		}
 
 		agentLoop.RegisterTool(cronTool)
@@ -1062,7 +1085,9 @@ func setupCronTool(
 		})
 	}
 
-	return cronService, nil
+	// Without the tool there is no handler: starting the scheduler would only
+	// advance schedules and finalize one-time jobs it cannot execute.
+	return cronService, cronTool != nil, nil
 }
 
 func createHeartbeatHandler(agentLoop *agent.AgentLoop) func(prompt, channel, chatID string) *toolshared.ToolResult {

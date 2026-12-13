@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -226,15 +227,16 @@ func (r *RawNode) IsEmpty() bool {
 //nolint:recvcheck
 type Channel struct {
 	name               string
-	Enabled            bool                `json:"enabled"                    yaml:"-"`
-	Type               string              `json:"type"                       yaml:"-"`
-	AllowFrom          FlexibleStringSlice `json:"allow_from,omitempty"       yaml:"-"`
-	CommandsEnabled    *bool               `json:"commands_enabled,omitempty" yaml:"-"`
-	ReasoningChannelID string              `json:"reasoning_channel_id"       yaml:"-"`
-	GroupTrigger       GroupTriggerConfig  `json:"group_trigger,omitempty"    yaml:"-"`
-	Typing             TypingConfig        `json:"typing,omitempty"           yaml:"-"`
-	Placeholder        PlaceholderConfig   `json:"placeholder,omitempty"      yaml:"-"`
-	Settings           RawNode             `json:"settings,omitzero"          yaml:"settings,omitempty"`
+	Enabled            bool                   `json:"enabled"                     yaml:"-"`
+	Type               string                 `json:"type"                        yaml:"-"`
+	AllowFrom          FlexibleStringSlice    `json:"allow_from,omitempty"        yaml:"-"`
+	CommandsEnabled    *bool                  `json:"commands_enabled,omitempty"  yaml:"-"`
+	ReasoningChannelID string                 `json:"reasoning_channel_id"        yaml:"-"`
+	GroupTrigger       GroupTriggerConfig     `json:"group_trigger,omitempty"     yaml:"-"`
+	Typing             TypingConfig           `json:"typing,omitempty"            yaml:"-"`
+	Placeholder        PlaceholderConfig      `json:"placeholder,omitempty"       yaml:"-"`
+	InboundRateLimit   InboundRateLimitConfig `json:"inbound_rate_limit,omitzero" yaml:"-"`
+	Settings           RawNode                `json:"settings,omitzero"           yaml:"settings,omitempty"`
 	extend             any
 }
 
@@ -407,6 +409,29 @@ func (b Channel) CollectSensitiveValues() []string {
 	var values []string
 	collectSensitive(reflect.ValueOf(b.extend), &values)
 	return values
+}
+
+// SecureFieldNames returns the JSON names of secure settings fields for this
+// channel, derived from the decoded settings struct. The Web UI uses it to
+// redact secrets without keeping a second channel-by-channel field list.
+func (b *Channel) SecureFieldNames() []string {
+	if b == nil {
+		return nil
+	}
+	decoded, err := b.GetDecoded()
+	if err != nil || decoded == nil {
+		return nil
+	}
+	fields := extractSecureFieldNames(decoded)
+	if len(fields) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // ChannelsConfig maps channel name to its Channel configuration.
@@ -589,6 +614,7 @@ var BaseFieldNames = map[string]struct{}{
 	"group_trigger":        {},
 	"typing":               {},
 	"placeholder":          {},
+	"inbound_rate_limit":   {},
 }
 
 // ─── Internal helpers ───
@@ -611,8 +637,8 @@ func extractSecureFieldNames(target any) map[string]struct{} {
 			continue
 		}
 		ft := f.Type
-		if ft == reflect.TypeOf(SecureString{}) || ft == reflect.TypeOf(&SecureString{}) ||
-			ft == reflect.TypeOf(SecureStrings{}) || ft == reflect.TypeOf(&SecureStrings{}) {
+		if ft == secureStringType || ft == secureStringPtrType ||
+			ft == secureStringsType || ft == secureStringsPtrType {
 			jsonTag := f.Tag.Get("json")
 			name := strings.Split(jsonTag, ",")[0]
 			if name == "" || name == "-" {
@@ -622,79 +648,6 @@ func extractSecureFieldNames(target any) map[string]struct{} {
 		}
 	}
 	return names
-}
-
-// mergeRawJSON merges two JSON objects (flat key-value) at the raw byte level.
-// Overlay values override base values.
-func mergeRawJSON(base, overlay RawNode) (RawNode, error) {
-	var baseMap, overlayMap map[string]any
-	if len(base) > 0 {
-		if err := json.Unmarshal(base, &baseMap); err != nil {
-			return base, err
-		}
-	}
-	if len(overlay) > 0 {
-		if err := json.Unmarshal(overlay, &overlayMap); err != nil {
-			return base, err
-		}
-	}
-	if baseMap == nil {
-		baseMap = make(map[string]any)
-	}
-	for k, v := range overlayMap {
-		baseMap[k] = v
-	}
-	data, err := json.Marshal(baseMap)
-	if err != nil {
-		return base, err
-	}
-	return RawNode(data), nil
-}
-
-// removeSecureFields removes secure fields from the raw JSON.
-// If secureFields is nil or empty, returns the raw node as-is.
-func removeSecureFields(r RawNode, secureFields map[string]struct{}) RawNode {
-	if len(r) == 0 || len(secureFields) == 0 {
-		return r
-	}
-	var m map[string]any
-	if err := json.Unmarshal(r, &m); err != nil {
-		return r
-	}
-	for name := range secureFields {
-		delete(m, name)
-	}
-	data, err := json.Marshal(m)
-	if err != nil {
-		return r
-	}
-	return RawNode(data)
-}
-
-// filterSecureFields keeps only secure fields in the raw JSON.
-// If secureFields is nil or empty, returns nil (so omitzero/omitempty can omit it).
-func filterSecureFields(r RawNode, secureFields map[string]struct{}) RawNode {
-	if len(r) == 0 || len(secureFields) == 0 {
-		return nil
-	}
-	var m map[string]any
-	if err := json.Unmarshal(r, &m); err != nil {
-		return nil
-	}
-	secureMap := make(map[string]any)
-	for name := range secureFields {
-		if val, ok := m[name]; ok {
-			secureMap[name] = val
-		}
-	}
-	if len(secureMap) == 0 {
-		return nil
-	}
-	data, err := json.Marshal(secureMap)
-	if err != nil {
-		return nil
-	}
-	return data
 }
 
 // channelSettingsFactory maps channel type to a zero-value prototype of the
@@ -784,6 +737,9 @@ func InitChannelList(channels ChannelsConfig) error {
 		}
 		if !isValidChannelType(bc.Type) {
 			return fmt.Errorf("channel %q has unknown type %q", name, bc.Type)
+		}
+		if err := bc.InboundRateLimit.Validate(); err != nil {
+			return fmt.Errorf("channel %q inbound_rate_limit: %w", name, err)
 		}
 		// Decode into the correct typed settings
 		if target := newChannelSettings(bc.Type); target != nil {

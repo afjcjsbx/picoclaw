@@ -2,13 +2,16 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
 )
@@ -98,6 +101,143 @@ func TestVoiceModeSendsAudioForFinalChatResponse(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type voiceTypingChannel struct {
+	fakeChannel
+	mu     sync.Mutex
+	starts int
+	stops  int
+}
+
+func (c *voiceTypingChannel) StartTyping(_ context.Context, _ string) (func(), error) {
+	c.mu.Lock()
+	c.starts++
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		c.stops++
+		c.mu.Unlock()
+	}, nil
+}
+
+func (c *voiceTypingChannel) counts() (starts, stops int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.starts, c.stops
+}
+
+type voiceTypingChannelManager struct {
+	recordingChannelManager
+	channel       channels.Channel
+	typingChannel *voiceTypingChannel
+	media         []bus.OutboundMediaMessage
+	stopsAtSend   int
+}
+
+func (m *voiceTypingChannelManager) GetChannel(_ string) (channels.Channel, bool) {
+	if m.channel != nil {
+		return m.channel, true
+	}
+	return nil, false
+}
+
+func (m *voiceTypingChannelManager) SendMedia(_ context.Context, msg bus.OutboundMediaMessage) error {
+	if m.typingChannel != nil {
+		_, m.stopsAtSend = m.typingChannel.counts()
+	}
+	m.media = append(m.media, msg)
+	return nil
+}
+
+type voiceTypingProbeProvider struct {
+	channel               *voiceTypingChannel
+	startsDuringSynthesis int
+	stopsDuringSynthesis  int
+	synthesizeErr         error
+}
+
+func (p *voiceTypingProbeProvider) Name() string { return "probe-tts" }
+
+func (p *voiceTypingProbeProvider) Synthesize(_ context.Context, text string) (io.ReadCloser, error) {
+	p.startsDuringSynthesis, p.stopsDuringSynthesis = p.channel.counts()
+	if p.synthesizeErr != nil {
+		return nil, p.synthesizeErr
+	}
+	return io.NopCloser(strings.NewReader(text)), nil
+}
+
+func newVoiceTypingTestLoop(
+	t *testing.T,
+	manager *voiceTypingChannelManager,
+	provider *voiceTypingProbeProvider,
+) *AgentLoop {
+	t.Helper()
+
+	cfg := &config.Config{Agents: config.AgentsConfig{Defaults: config.AgentDefaults{
+		Workspace: t.TempDir(), ModelName: "test-model", MaxTokens: 4096, MaxToolIterations: 10,
+	}}}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "spoken reply"})
+	al.SetMediaStore(media.NewFileMediaStore())
+	al.mu.Lock()
+	al.ttsProvider = provider
+	al.mu.Unlock()
+	al.channelManager = manager
+	if err := al.setVoiceMode("session", "tts"); err != nil {
+		t.Fatalf("setVoiceMode: %v", err)
+	}
+	return al
+}
+
+func TestVoiceResponseKeepsTypingIndicatorUntilAudioSent(t *testing.T) {
+	ch := &voiceTypingChannel{}
+	mgr := &voiceTypingChannelManager{channel: ch, typingChannel: ch}
+	provider := &voiceTypingProbeProvider{channel: ch}
+	al := newVoiceTypingTestLoop(t, mgr, provider)
+
+	al.sendVoiceResponseIfEnabled(context.Background(), al.GetRegistry().GetDefaultAgent(), processOptions{
+		Dispatch: DispatchRequest{
+			SessionKey:     "session",
+			InboundContext: &bus.InboundContext{Channel: "telegram", ChatID: "chat-1"},
+		},
+	}, "spoken reply")
+
+	if provider.startsDuringSynthesis != 1 || provider.stopsDuringSynthesis != 0 {
+		t.Fatalf("typing during synthesis = starts %d, stops %d; want starts 1, stops 0",
+			provider.startsDuringSynthesis, provider.stopsDuringSynthesis)
+	}
+	if len(mgr.media) != 1 {
+		t.Fatalf("media sent = %d, want 1", len(mgr.media))
+	}
+	if mgr.stopsAtSend != 0 {
+		t.Fatalf("typing stopped (%d) before the voice note was sent", mgr.stopsAtSend)
+	}
+	starts, stops := ch.counts()
+	if starts != 1 || stops != 1 {
+		t.Fatalf("typing starts/stops = %d/%d, want 1/1", starts, stops)
+	}
+}
+
+func TestVoiceResponseStopsTypingIndicatorWhenSynthesisFails(t *testing.T) {
+	ch := &voiceTypingChannel{}
+	mgr := &voiceTypingChannelManager{channel: ch, typingChannel: ch}
+	provider := &voiceTypingProbeProvider{channel: ch, synthesizeErr: errors.New("tts failed")}
+	al := newVoiceTypingTestLoop(t, mgr, provider)
+
+	al.sendVoiceResponseIfEnabled(context.Background(), al.GetRegistry().GetDefaultAgent(), processOptions{
+		Dispatch: DispatchRequest{
+			SessionKey:     "session",
+			InboundContext: &bus.InboundContext{Channel: "telegram", ChatID: "chat-1"},
+		},
+	}, "spoken reply")
+
+	if len(mgr.media) != 0 {
+		t.Fatalf("media sent = %d, want 0", len(mgr.media))
+	}
+	starts, stops := ch.counts()
+	if starts != 1 || stops != 1 {
+		t.Fatalf("typing starts/stops = %d/%d, want 1/1", starts, stops)
 	}
 }
 

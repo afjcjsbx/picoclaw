@@ -2,6 +2,7 @@ package cron
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -10,12 +11,13 @@ import (
 
 func newAddCommand(storePath func() string) *cobra.Command {
 	var (
-		name    string
-		message string
-		every   int64
-		cronExp string
-		channel string
-		to      string
+		name     string
+		message  string
+		every    int64
+		cronExp  string
+		timezone string
+		channel  string
+		to       string
 	)
 
 	cmd := &cobra.Command{
@@ -27,12 +29,17 @@ func newAddCommand(storePath func() string) *cobra.Command {
 				return fmt.Errorf("either --every or --cron must be specified")
 			}
 
+			timezone = strings.TrimSpace(timezone)
+			if timezone != "" && every > 0 {
+				return fmt.Errorf("--tz can only be used with --cron")
+			}
+
 			var schedule cron.CronSchedule
 			if every > 0 {
 				everyMS := every * 1000
 				schedule = cron.CronSchedule{Kind: "every", EveryMS: &everyMS}
 			} else {
-				schedule = cron.CronSchedule{Kind: "cron", Expr: cronExp}
+				schedule = cron.CronSchedule{Kind: "cron", Expr: cronExp, TZ: timezone}
 			}
 
 			cs := cron.NewCronService(storePath(), nil)
@@ -51,6 +58,12 @@ func newAddCommand(storePath func() string) *cobra.Command {
 	cmd.Flags().StringVarP(&message, "message", "m", "", "Message for agent")
 	cmd.Flags().Int64VarP(&every, "every", "e", 0, "Run every N seconds")
 	cmd.Flags().StringVarP(&cronExp, "cron", "c", "", "Cron expression (e.g. '0 9 * * *')")
+	cmd.Flags().StringVar(
+		&timezone,
+		"tz",
+		"",
+		"IANA time zone for --cron (e.g. Europe/Rome); defaults to the process time zone",
+	)
 	cmd.Flags().StringVar(&to, "to", "", "Recipient for delivery")
 	cmd.Flags().StringVar(&channel, "channel", "", "Channel for delivery")
 

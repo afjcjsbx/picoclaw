@@ -70,6 +70,16 @@ func TestLauncherUsesGatewayIPC(t *testing.T) {
 				_, _ = io.WriteString(w, `{"jobs":[{"id":"ipc-job"}]}`)
 			case gatewayMCPStatusPath:
 				_, _ = io.WriteString(w, `{"runtime_available":true}`)
+			case gatewayMCPReconnectPath:
+				var request struct {
+					Server string `json:"server"`
+				}
+				if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&request) != nil ||
+					request.Server != "ipc-server" {
+					http.Error(w, "invalid reconnect request", http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
 			case gatewaySubagentsStatusPath:
 				_, _ = io.WriteString(w, `{"active":[{"turn_id":"ipc-task"}]}`)
 			case "/reload/status":
@@ -121,6 +131,13 @@ func TestLauncherUsesGatewayIPC(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), expected) {
 			t.Errorf("%s = %d %s, want %q", path, rec.Code, rec.Body.String(), expected)
 		}
+	}
+	reconnect := httptest.NewRecorder()
+	mux.ServeHTTP(reconnect, httptest.NewRequest(
+		http.MethodPost, "/api/agents/mcp/reconnect", strings.NewReader(`{"server":"ipc-server"}`),
+	))
+	if reconnect.Code != http.StatusNoContent {
+		t.Fatalf("MCP reconnect over IPC = %d %s", reconnect.Code, reconnect.Body.String())
 	}
 	if reloadErr := h.reloadGatewayAfterConfigSave(config.DefaultConfig()); reloadErr != nil {
 		t.Fatalf("gateway reload over IPC: %v", reloadErr)

@@ -135,11 +135,11 @@ func TestBuildMessagesFromPrompt_AttachesInternalPromptMetadata(t *testing.T) {
 
 func TestContextBuilder_CollectsToolDiscoveryContributor(t *testing.T) {
 	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
-	cb := NewContextBuilder(t.TempDir()).WithToolDiscovery(true, false)
+	cb := NewContextBuilder(t.TempDir()).WithToolDiscovery(true)
 
 	messages := cb.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
 	system := messages[0]
-	if !strings.Contains(system.Content, "tool_search_tool_bm25") {
+	if !strings.Contains(system.Content, "tool_search") {
 		t.Fatalf("system prompt missing tool discovery rule: %q", system.Content)
 	}
 
@@ -162,14 +162,14 @@ func TestContextBuilder_CollectsToolDiscoveryContributor(t *testing.T) {
 
 func TestContextBuilder_SuppressesToolDiscoveryContributorWhenToolsUnavailable(t *testing.T) {
 	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
-	cb := NewContextBuilder(t.TempDir()).WithToolDiscovery(true, false)
+	cb := NewContextBuilder(t.TempDir()).WithToolDiscovery(true)
 
 	messages := cb.BuildMessagesFromPrompt(PromptBuildRequest{
 		CurrentMessage:      "hello",
 		SuppressToolUseRule: true,
 	})
 	system := messages[0]
-	if strings.Contains(system.Content, "tool_search_tool_bm25") {
+	if strings.Contains(system.Content, "tool_search") {
 		t.Fatalf("system prompt includes tool discovery despite tools being unavailable: %q", system.Content)
 	}
 	for _, part := range system.SystemParts {
@@ -321,10 +321,64 @@ func TestContextBuilder_SuppressesAgentDiscoveryContributorWhenToolsUnavailable(
 	}
 }
 
+func TestContextBuilder_CollectsSubagentGuidance(t *testing.T) {
+	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
+	cb := NewContextBuilder(t.TempDir()).WithSubagentGuidance()
+
+	messages := cb.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
+	system := messages[0]
+	if !strings.Contains(system.Content, "## Subagent orchestration") {
+		t.Fatalf("system prompt missing subagent guidance: %q", system.Content)
+	}
+	if !strings.Contains(system.Content, "2+ independent parts") ||
+		!strings.Contains(system.Content, "instead of doing those parts sequentially yourself") ||
+		!strings.Contains(system.Content, "one- or two-step mechanical work") {
+		t.Fatalf("subagent guidance is missing its use/skip rule: %q", system.Content)
+	}
+
+	var found bool
+	for _, part := range system.SystemParts {
+		if part.PromptSource == string(PromptSourceSubagent) {
+			found = true
+			if part.PromptLayer != string(PromptLayerCapability) || part.PromptSlot != string(PromptSlotTooling) {
+				t.Fatalf("subagent guidance metadata = %#v, want capability/tooling", part)
+			}
+			if part.CacheControl == nil || part.CacheControl.Type != "ephemeral" {
+				t.Fatalf("subagent guidance cache control = %#v, want ephemeral", part.CacheControl)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("system parts missing subagent guidance metadata")
+	}
+}
+
+func TestContextBuilder_SuppressesSubagentGuidance(t *testing.T) {
+	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
+	cb := NewContextBuilder(t.TempDir()).WithSubagentGuidance()
+
+	for _, req := range []PromptBuildRequest{
+		{CurrentMessage: "hello", SuppressToolUseRule: true},
+		{CurrentMessage: "hello", SuppressSubagentGuidance: true},
+		{CurrentMessage: "hello", AllowedTools: []string{"echo_text"}},
+	} {
+		messages := cb.BuildMessagesFromPrompt(req)
+		system := messages[0]
+		if strings.Contains(system.Content, "## Subagent orchestration") {
+			t.Fatalf("system prompt includes subagent guidance when spawn is unavailable: %q", system.Content)
+		}
+		for _, part := range system.SystemParts {
+			if part.PromptSource == string(PromptSourceSubagent) {
+				t.Fatalf("system parts include subagent guidance when spawn is unavailable: %#v", part)
+			}
+		}
+	}
+}
+
 func TestContextBuilder_CustomToolAllowListSuppressesUnallowedToolContributors(t *testing.T) {
 	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
 	cb := NewContextBuilder(t.TempDir()).
-		WithToolDiscovery(true, true).
+		WithToolDiscovery(true).
 		WithAgentDiscovery(
 			"main",
 			func(agentID string) []AgentDescriptor {
@@ -350,8 +404,7 @@ func TestContextBuilder_CustomToolAllowListSuppressesUnallowedToolContributors(t
 	})
 	system := messages[0]
 	blockedSnippets := []string{
-		"tool_search_tool_bm25",
-		"tool_search_tool_regex",
+		"tool_search",
 		"MCP server `GitHub Server` is connected",
 		"Agent Discovery",
 		"calling spawn",

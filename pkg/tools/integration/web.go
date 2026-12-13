@@ -1822,19 +1822,7 @@ func ResolveWebSearchProviderName(opts WebSearchToolOptions, query string) (stri
 }
 
 var (
-	knownWebSearchProviders = []string{
-		"sogou",
-		"duckduckgo",
-		"gemini",
-		"brave",
-		"tavily",
-		"kagi",
-		"keenable",
-		"perplexity",
-		"searxng",
-		"glm_search",
-		"baidu_search",
-	}
+	knownWebSearchProviders        = config.WebSearchProviderNames()
 	autoPrimaryWebSearchProviders  = []string{"perplexity", "brave", "kagi", "searxng", "tavily", "gemini", "keenable"}
 	autoFallbackWebSearchProviders = []string{"baidu_search", "glm_search"}
 )

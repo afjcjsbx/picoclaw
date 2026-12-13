@@ -1,5 +1,3 @@
-//go:build amd64 || arm64 || riscv64 || mips64 || ppc64
-
 package feishu
 
 import (
@@ -8,19 +6,12 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	lark "github.com/larksuite/oapi-sdk-go/v3"
-	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
-	larkdispatcher "github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
-	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
-	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
@@ -31,22 +22,16 @@ import (
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
-// errCodeTenantTokenInvalid is the Feishu API error code for an expired/revoked
-// tenant_access_token. The Lark SDK's built-in retry does not clear its cache
-// on this error, so we do it ourselves.
-const errCodeTenantTokenInvalid = 99991663
-
 type FeishuChannel struct {
 	*channels.BaseChannel
 	channels.ToolFeedbackTracker
-	bc         *config.Channel
-	config     *config.FeishuSettings
-	client     *lark.Client
-	wsClient   *larkws.Client
-	tokenCache *tokenCache // custom cache that supports invalidation
+	bc       *config.Channel
+	config   *config.FeishuSettings
+	client   *larkClient
+	wsClient *feishuWSClient
 
 	botOpenID    atomic.Value // stores string; populated lazily for @mention detection
-	messageCache sync.Map     // caches fetched messages (messageID -> *larkim.Message)
+	messageCache sync.Map     // caches fetched messages (messageID -> *Message)
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -57,7 +42,7 @@ type FeishuChannel struct {
 }
 
 type cachedMessage struct {
-	msg    *larkim.Message
+	msg    *Message
 	expiry time.Time
 }
 
@@ -67,17 +52,11 @@ func NewFeishuChannel(bc *config.Channel, cfg *config.FeishuSettings, bus *bus.M
 		channels.WithReasoningChannelID(bc.ReasoningChannelID),
 	)
 
-	tc := newTokenCache()
-	opts := []lark.ClientOptionFunc{lark.WithTokenCache(tc)}
-	if cfg.IsLark {
-		opts = append(opts, lark.WithOpenBaseUrl(lark.LarkBaseUrl))
-	}
 	ch := &FeishuChannel{
 		BaseChannel: base,
 		bc:          bc,
 		config:      cfg,
-		tokenCache:  tc,
-		client:      lark.NewClient(cfg.AppID, cfg.AppSecret.String(), opts...),
+		client:      newLarkClient(cfg.AppID, cfg.AppSecret.String(), cfg.IsLark),
 	}
 	ch.deleteMessageFn = ch.deleteMessageAPI
 	ch.sendMediaPartFn = ch.sendMediaPart
@@ -102,24 +81,23 @@ func (c *FeishuChannel) Start(ctx context.Context) error {
 		})
 	}
 
-	dispatcher := larkdispatcher.NewEventDispatcher(c.config.VerificationToken.String(), c.config.EncryptKey.String()).
-		OnP2MessageReceiveV1(c.handleMessageReceive)
-
 	runCtx, cancel := context.WithCancel(ctx)
+
+	baseURL := feishuBaseURL
+	if c.config.IsLark {
+		baseURL = larkBaseURL
+	}
+	wsClient := newFeishuWSClient(
+		c.config.AppID,
+		c.config.AppSecret.String(),
+		baseURL,
+		c.config.EncryptKey.String(),
+		c.handleMessageReceive,
+	)
 
 	c.mu.Lock()
 	c.cancel = cancel
-	domain := lark.FeishuBaseUrl
-	if c.config.IsLark {
-		domain = lark.LarkBaseUrl
-	}
-	c.wsClient = larkws.NewClient(
-		c.config.AppID,
-		c.config.AppSecret.String(),
-		larkws.WithEventHandler(dispatcher),
-		larkws.WithDomain(domain),
-	)
-	wsClient := c.wsClient
+	c.wsClient = wsClient
 	c.mu.Unlock()
 
 	c.SetRunning(true)
@@ -253,18 +231,8 @@ func (c *FeishuChannel) EditMessage(ctx context.Context, chatID, messageID, cont
 		return fmt.Errorf("feishu edit: card build failed: %w", err)
 	}
 
-	req := larkim.NewPatchMessageReqBuilder().
-		MessageId(messageID).
-		Body(larkim.NewPatchMessageReqBodyBuilder().Content(cardContent).Build()).
-		Build()
-
-	resp, err := c.client.Im.V1.Message.Patch(ctx, req)
-	if err != nil {
+	if err := c.client.patchMessage(ctx, messageID, cardContent); err != nil {
 		return fmt.Errorf("feishu edit: %w", err)
-	}
-	if !resp.Success() {
-		c.invalidateTokenOnAuthError(resp.Code)
-		return fmt.Errorf("feishu edit api error (code=%d msg=%s)", resp.Code, resp.Msg)
 	}
 	return nil
 }
@@ -279,17 +247,8 @@ func (c *FeishuChannel) DeleteMessage(ctx context.Context, chatID, messageID str
 }
 
 func (c *FeishuChannel) deleteMessageAPI(ctx context.Context, chatID, messageID string) error {
-	req := larkim.NewDeleteMessageReqBuilder().
-		MessageId(messageID).
-		Build()
-
-	resp, err := c.client.Im.V1.Message.Delete(ctx, req)
-	if err != nil {
+	if err := c.client.deleteMessage(ctx, messageID); err != nil {
 		return fmt.Errorf("feishu delete: %w", err)
-	}
-	if !resp.Success() {
-		c.invalidateTokenOnAuthError(resp.Code)
-		return fmt.Errorf("feishu delete api error (code=%d msg=%s)", resp.Code, resp.Msg)
 	}
 	return nil
 }
@@ -311,28 +270,11 @@ func (c *FeishuChannel) SendPlaceholder(ctx context.Context, chatID string) (str
 		return "", fmt.Errorf("feishu placeholder: card build failed: %w", err)
 	}
 
-	req := larkim.NewCreateMessageReqBuilder().
-		ReceiveIdType(larkim.CreateMessageV1ReceiveIDTypeChatId).
-		Body(larkim.NewCreateMessageReqBodyBuilder().
-			ReceiveId(chatID).
-			MsgType(larkim.MsgTypeInteractive).
-			Content(cardContent).
-			Build()).
-		Build()
-
-	resp, err := c.client.Im.V1.Message.Create(ctx, req)
+	msgID, err := c.client.createMessage(ctx, chatID, msgTypeInteractive, cardContent)
 	if err != nil {
 		return "", fmt.Errorf("feishu placeholder send: %w", err)
 	}
-	if !resp.Success() {
-		c.invalidateTokenOnAuthError(resp.Code)
-		return "", fmt.Errorf("feishu placeholder api error (code=%d msg=%s)", resp.Code, resp.Msg)
-	}
-
-	if resp.Data != nil && resp.Data.MessageId != nil {
-		return *resp.Data.MessageId, nil
-	}
-	return "", nil
+	return msgID, nil
 }
 
 func (c *FeishuChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
@@ -409,14 +351,7 @@ func (c *FeishuChannel) ReactToMessage(ctx context.Context, chatID, messageID st
 		chosenEmoji = candidates[rand.Intn(len(candidates))]
 	}
 
-	req := larkim.NewCreateMessageReactionReqBuilder().
-		MessageId(messageID).
-		Body(larkim.NewCreateMessageReactionReqBodyBuilder().
-			ReactionType(larkim.NewEmojiBuilder().EmojiType(chosenEmoji).Build()).
-			Build()).
-		Build()
-
-	resp, err := c.client.Im.V1.MessageReaction.Create(ctx, req)
+	reactionID, err := c.client.createReaction(ctx, messageID, chosenEmoji)
 	if err != nil {
 		logger.ErrorCF("feishu", "Failed to add reaction", map[string]any{
 			"emoji":      chosenEmoji,
@@ -424,21 +359,6 @@ func (c *FeishuChannel) ReactToMessage(ctx context.Context, chatID, messageID st
 			"error":      err.Error(),
 		})
 		return func() {}, fmt.Errorf("feishu react: %w", err)
-	}
-	if !resp.Success() {
-		c.invalidateTokenOnAuthError(resp.Code)
-		logger.ErrorCF("feishu", "Reaction API error", map[string]any{
-			"emoji":      chosenEmoji,
-			"message_id": messageID,
-			"code":       resp.Code,
-			"msg":        resp.Msg,
-		})
-		return func() {}, fmt.Errorf("feishu react api error (code=%d msg=%s)", resp.Code, resp.Msg)
-	}
-
-	var reactionID string
-	if resp.Data != nil && resp.Data.ReactionId != nil {
-		reactionID = *resp.Data.ReactionId
 	}
 	if reactionID == "" {
 		return func() {}, nil
@@ -449,11 +369,7 @@ func (c *FeishuChannel) ReactToMessage(ctx context.Context, chatID, messageID st
 		if !undone.CompareAndSwap(false, true) {
 			return
 		}
-		delReq := larkim.NewDeleteMessageReactionReqBuilder().
-			MessageId(messageID).
-			ReactionId(reactionID).
-			Build()
-		_, _ = c.client.Im.V1.MessageReaction.Delete(context.Background(), delReq)
+		_ = c.client.deleteReaction(context.Background(), messageID, reactionID)
 	}
 	return undo, nil
 }
@@ -554,7 +470,7 @@ func firstMediaCaption(parts []bus.MediaPart) string {
 
 // --- Inbound message handling ---
 
-func (c *FeishuChannel) handleMessageReceive(ctx context.Context, event *larkim.P2MessageReceiveV1) error {
+func (c *FeishuChannel) handleMessageReceive(ctx context.Context, event *P2MessageReceiveV1) error {
 	if event == nil || event.Event == nil || event.Event.Message == nil {
 		return nil
 	}
@@ -598,7 +514,7 @@ func (c *FeishuChannel) handleMessageReceive(ctx context.Context, event *larkim.
 
 	// For interactive cards, pass external image URLs via media refs.
 	// Keep content as valid raw JSON for downstream parsing.
-	if messageType == larkim.MsgTypeInteractive {
+	if messageType == msgTypeInteractive {
 		_, externalURLs := extractCardImageKeys(rawContent)
 		if len(externalURLs) > 0 {
 			mediaRefs = append(mediaRefs, externalURLs...)
@@ -681,41 +597,23 @@ func (c *FeishuChannel) handleMessageReceive(ctx context.Context, event *larkim.
 
 // fetchBotOpenID calls the Feishu bot info API to retrieve and store the bot's open_id.
 func (c *FeishuChannel) fetchBotOpenID(ctx context.Context) error {
-	resp, err := c.client.Do(ctx, &larkcore.ApiReq{
-		HttpMethod:                http.MethodGet,
-		ApiPath:                   "/open-apis/bot/v3/info",
-		SupportedAccessTokenTypes: []larkcore.AccessTokenType{larkcore.AccessTokenTypeTenant},
-	})
+	openID, err := c.client.botOpenID(ctx)
 	if err != nil {
 		return fmt.Errorf("bot info request: %w", err)
 	}
-
-	var result struct {
-		Code int `json:"code"`
-		Bot  struct {
-			OpenID string `json:"open_id"`
-		} `json:"bot"`
-	}
-	if err := json.Unmarshal(resp.RawBody, &result); err != nil {
-		return fmt.Errorf("bot info parse: %w", err)
-	}
-	if result.Code != 0 {
-		c.invalidateTokenOnAuthError(result.Code)
-		return fmt.Errorf("bot info api error (code=%d)", result.Code)
-	}
-	if result.Bot.OpenID == "" {
+	if openID == "" {
 		return fmt.Errorf("bot info: empty open_id")
 	}
 
-	c.botOpenID.Store(result.Bot.OpenID)
+	c.botOpenID.Store(openID)
 	logger.InfoCF("feishu", "Fetched bot open_id from API", map[string]any{
-		"open_id": result.Bot.OpenID,
+		"open_id": openID,
 	})
 	return nil
 }
 
 // isBotMentioned checks if the bot was @mentioned in the message.
-func (c *FeishuChannel) isBotMentioned(message *larkim.EventMessage) bool {
+func (c *FeishuChannel) isBotMentioned(message *EventMessage) bool {
 	if message.Mentions == nil {
 		return false
 	}
@@ -744,7 +642,7 @@ func extractContent(messageType, rawContent string) string {
 	}
 
 	switch messageType {
-	case larkim.MsgTypeText:
+	case msgTypeText:
 		var textPayload struct {
 			Text string `json:"text"`
 		}
@@ -753,19 +651,19 @@ func extractContent(messageType, rawContent string) string {
 		}
 		return rawContent
 
-	case larkim.MsgTypePost:
+	case msgTypePost:
 		// Pass raw JSON to LLM — structured rich text is more informative than flattened plain text
 		return rawContent
 
-	case larkim.MsgTypeInteractive:
+	case msgTypeInteractive:
 		// Pass raw JSON to LLM — structured card is more informative than flattened text
 		return rawContent
 
-	case larkim.MsgTypeImage:
+	case msgTypeImage:
 		// Image messages don't have text content
 		return ""
 
-	case larkim.MsgTypeFile, larkim.MsgTypeAudio, larkim.MsgTypeMedia:
+	case msgTypeFile, msgTypeAudio, msgTypeMedia:
 		// File/audio/video messages may have a filename
 		name := extractFileName(rawContent)
 		if name != "" {
@@ -788,7 +686,7 @@ func (c *FeishuChannel) downloadInboundMedia(
 	scope := channels.BuildMediaScope("feishu", chatID, messageID)
 
 	switch messageType {
-	case larkim.MsgTypeImage:
+	case msgTypeImage:
 		imageKey := extractImageKey(rawContent)
 		if imageKey == "" {
 			return nil
@@ -798,7 +696,7 @@ func (c *FeishuChannel) downloadInboundMedia(
 			refs = append(refs, ref)
 		}
 
-	case larkim.MsgTypePost:
+	case msgTypePost:
 		for _, imageKey := range extractPostImageKeys(rawContent) {
 			ref := c.downloadResource(ctx, messageID, imageKey, "image", ".jpg", store, scope)
 			if ref != "" {
@@ -806,7 +704,7 @@ func (c *FeishuChannel) downloadInboundMedia(
 			}
 		}
 
-	case larkim.MsgTypeInteractive:
+	case msgTypeInteractive:
 		// Extract and download images embedded in interactive cards
 		feishuKeys, _ := extractCardImageKeys(rawContent)
 		// Download Feishu-hosted images via API
@@ -818,7 +716,7 @@ func (c *FeishuChannel) downloadInboundMedia(
 		}
 		// External URLs are passed directly to LLM, not downloaded
 
-	case larkim.MsgTypeFile, larkim.MsgTypeAudio, larkim.MsgTypeMedia:
+	case msgTypeFile, msgTypeAudio, msgTypeMedia:
 		fileKey := extractFileKey(rawContent)
 		if fileKey == "" {
 			return nil
@@ -826,12 +724,12 @@ func (c *FeishuChannel) downloadInboundMedia(
 		// Derive a fallback extension from the message type.
 		var ext string
 		switch messageType {
-		case larkim.MsgTypeAudio:
+		case msgTypeAudio:
 			ext = ".ogg"
-		case larkim.MsgTypeMedia:
+		case msgTypeMedia:
 			ext = ".mp4"
 		default:
-			ext = "" // generic file — rely on resp.FileName
+			ext = "" // generic file — rely on the server-provided filename
 		}
 		ref := c.downloadResource(ctx, messageID, fileKey, "file", ext, store, scope)
 		if ref != "" {
@@ -880,30 +778,15 @@ func (c *FeishuChannel) fetchResourceData(
 	ctx context.Context,
 	messageID, fileKey, resourceType string,
 ) (io.Reader, string) {
-	req := larkim.NewGetMessageResourceReqBuilder().
-		MessageId(messageID).
-		FileKey(fileKey).
-		Type(resourceType).
-		Build()
-
-	resp, err := c.client.Im.V1.MessageResource.Get(ctx, req)
-	if err == nil && resp.Success() && resp.File != nil {
-		return resp.File, resp.FileName
+	file, filename, err := c.client.getMessageResource(ctx, messageID, fileKey, resourceType)
+	if err == nil && file != nil {
+		return file, filename
 	}
-
 	if err != nil {
 		logger.WarnCF("feishu", "MessageResource.Get failed", map[string]any{
 			"message_id": messageID,
 			"file_key":   fileKey,
 			"error":      err.Error(),
-		})
-	} else if !resp.Success() {
-		c.invalidateTokenOnAuthError(resp.Code)
-		logger.WarnCF("feishu", "MessageResource.Get api error", map[string]any{
-			"message_id": messageID,
-			"file_key":   fileKey,
-			"code":       resp.Code,
-			"msg":        resp.Msg,
 		})
 	} else {
 		logger.WarnCF("feishu", "MessageResource.Get returned empty file body", map[string]any{
@@ -922,11 +805,7 @@ func (c *FeishuChannel) fetchResourceData(
 // fetchImageDirect downloads an image using the Image.Get API
 // (/open-apis/im/v1/images/:image_key), which requires the im:resource scope.
 func (c *FeishuChannel) fetchImageDirect(ctx context.Context, imageKey string) (io.Reader, string) {
-	req := larkim.NewGetImageReqBuilder().
-		ImageKey(imageKey).
-		Build()
-
-	resp, err := c.client.Im.V1.Image.Get(ctx, req)
+	file, filename, err := c.client.getImage(ctx, imageKey)
 	if err != nil {
 		logger.ErrorCF("feishu", "Image.Get fallback failed", map[string]any{
 			"image_key": imageKey,
@@ -934,23 +813,14 @@ func (c *FeishuChannel) fetchImageDirect(ctx context.Context, imageKey string) (
 		})
 		return nil, ""
 	}
-	if !resp.Success() {
-		c.invalidateTokenOnAuthError(resp.Code)
-		logger.ErrorCF("feishu", "Image.Get fallback api error", map[string]any{
-			"image_key": imageKey,
-			"code":      resp.Code,
-			"msg":       resp.Msg,
-		})
-		return nil, ""
-	}
-	if resp.File == nil {
+	if file == nil {
 		return nil, ""
 	}
 
 	logger.DebugCF("feishu", "Image downloaded via Image.Get fallback", map[string]any{
 		"image_key": imageKey,
 	})
-	return resp.File, resp.FileName
+	return file, filename
 }
 
 // storeResourceFile writes downloaded resource data to disk and registers it in the MediaStore.
@@ -1021,19 +891,19 @@ func appendMediaTags(content, messageType string, mediaRefs []string) string {
 	}
 
 	// Don't append tags to JSON content - would produce invalid JSON
-	if messageType == larkim.MsgTypeInteractive || messageType == larkim.MsgTypePost {
+	if messageType == msgTypeInteractive || messageType == msgTypePost {
 		return content
 	}
 
 	var tag string
 	switch messageType {
-	case larkim.MsgTypeImage:
+	case msgTypeImage:
 		tag = "[image: photo]"
-	case larkim.MsgTypeAudio:
+	case msgTypeAudio:
 		tag = "[audio]"
-	case larkim.MsgTypeMedia:
+	case msgTypeMedia:
 		tag = "[video]"
-	case larkim.MsgTypeFile:
+	case msgTypeFile:
 		tag = "[file]"
 	default:
 		tag = "[attachment]"
@@ -1047,109 +917,44 @@ func appendMediaTags(content, messageType string, mediaRefs []string) string {
 
 // sendCard sends an interactive card message to a chat.
 func (c *FeishuChannel) sendCard(ctx context.Context, chatID, cardContent string) (string, error) {
-	req := larkim.NewCreateMessageReqBuilder().
-		ReceiveIdType(larkim.CreateMessageV1ReceiveIDTypeChatId).
-		Body(larkim.NewCreateMessageReqBodyBuilder().
-			ReceiveId(chatID).
-			MsgType(larkim.MsgTypeInteractive).
-			Content(cardContent).
-			Build()).
-		Build()
-
-	resp, err := c.client.Im.V1.Message.Create(ctx, req)
+	msgID, err := c.client.createMessage(ctx, chatID, msgTypeInteractive, cardContent)
 	if err != nil {
-		return "", fmt.Errorf("feishu send card: %w", channels.ErrTemporary)
-	}
-
-	if !resp.Success() {
-		c.invalidateTokenOnAuthError(resp.Code)
-		return "", fmt.Errorf("feishu api error (code=%d msg=%s): %w", resp.Code, resp.Msg, channels.ErrTemporary)
+		return "", fmt.Errorf("feishu send card: %w: %w", err, channels.ErrTemporary)
 	}
 
 	logger.DebugCF("feishu", "Feishu card message sent", map[string]any{
 		"chat_id": chatID,
 	})
-
-	if resp.Data != nil && resp.Data.MessageId != nil {
-		return *resp.Data.MessageId, nil
-	}
-	return "", nil
+	return msgID, nil
 }
 
 // sendText sends a plain text message to a chat (fallback when card fails).
 func (c *FeishuChannel) sendText(ctx context.Context, chatID, text string) (string, error) {
 	content, _ := json.Marshal(map[string]string{"text": text})
 
-	req := larkim.NewCreateMessageReqBuilder().
-		ReceiveIdType(larkim.CreateMessageV1ReceiveIDTypeChatId).
-		Body(larkim.NewCreateMessageReqBodyBuilder().
-			ReceiveId(chatID).
-			MsgType(larkim.MsgTypeText).
-			Content(string(content)).
-			Build()).
-		Build()
-
-	resp, err := c.client.Im.V1.Message.Create(ctx, req)
+	msgID, err := c.client.createMessage(ctx, chatID, msgTypeText, string(content))
 	if err != nil {
-		return "", fmt.Errorf("feishu send text: %w", channels.ErrTemporary)
-	}
-
-	if !resp.Success() {
-		return "", fmt.Errorf("feishu text api error (code=%d msg=%s): %w", resp.Code, resp.Msg, channels.ErrTemporary)
+		return "", fmt.Errorf("feishu send text: %w: %w", err, channels.ErrTemporary)
 	}
 
 	logger.DebugCF("feishu", "Feishu text message sent (fallback)", map[string]any{
 		"chat_id": chatID,
 	})
-
-	if resp.Data != nil && resp.Data.MessageId != nil {
-		return *resp.Data.MessageId, nil
-	}
-	return "", nil
+	return msgID, nil
 }
 
 // sendImage uploads an image and sends it as a message.
 func (c *FeishuChannel) sendImage(ctx context.Context, chatID string, file *os.File) error {
 	// Upload image to get image_key
-	uploadReq := larkim.NewCreateImageReqBuilder().
-		Body(larkim.NewCreateImageReqBodyBuilder().
-			ImageType("message").
-			Image(file).
-			Build()).
-		Build()
-
-	uploadResp, err := c.client.Im.V1.Image.Create(ctx, uploadReq)
+	imageKey, err := c.client.uploadImage(ctx, file, filepath.Base(file.Name()))
 	if err != nil {
 		return fmt.Errorf("feishu image upload: %w", err)
 	}
-	if !uploadResp.Success() {
-		c.invalidateTokenOnAuthError(uploadResp.Code)
-		return fmt.Errorf("feishu image upload api error (code=%d msg=%s)", uploadResp.Code, uploadResp.Msg)
-	}
-	if uploadResp.Data == nil || uploadResp.Data.ImageKey == nil {
-		return fmt.Errorf("feishu image upload: no image_key returned")
-	}
-
-	imageKey := *uploadResp.Data.ImageKey
 
 	// Send image message
 	content, _ := json.Marshal(map[string]string{"image_key": imageKey})
-	req := larkim.NewCreateMessageReqBuilder().
-		ReceiveIdType(larkim.CreateMessageV1ReceiveIDTypeChatId).
-		Body(larkim.NewCreateMessageReqBodyBuilder().
-			ReceiveId(chatID).
-			MsgType(larkim.MsgTypeImage).
-			Content(string(content)).
-			Build()).
-		Build()
-
-	resp, err := c.client.Im.V1.Message.Create(ctx, req)
-	if err != nil {
+	if _, err := c.client.createMessage(ctx, chatID, msgTypeImage, string(content)); err != nil {
 		return fmt.Errorf("feishu image send: %w", err)
-	}
-	if !resp.Success() {
-		c.invalidateTokenOnAuthError(resp.Code)
-		return fmt.Errorf("feishu image send api error (code=%d msg=%s)", resp.Code, resp.Msg)
 	}
 	return nil
 }
@@ -1166,51 +971,20 @@ func (c *FeishuChannel) sendFile(ctx context.Context, chatID string, file *os.Fi
 	}
 
 	// Upload file to get file_key
-	uploadReq := larkim.NewCreateFileReqBuilder().
-		Body(larkim.NewCreateFileReqBodyBuilder().
-			FileType(feishuFileType).
-			FileName(filename).
-			File(file).
-			Build()).
-		Build()
-
-	uploadResp, err := c.client.Im.V1.File.Create(ctx, uploadReq)
+	fileKey, err := c.client.uploadFile(ctx, file, filename, feishuFileType)
 	if err != nil {
 		return fmt.Errorf("feishu file upload: %w", err)
 	}
-	if !uploadResp.Success() {
-		c.invalidateTokenOnAuthError(uploadResp.Code)
-		return fmt.Errorf("feishu file upload api error (code=%d msg=%s)", uploadResp.Code, uploadResp.Msg)
-	}
-	if uploadResp.Data == nil || uploadResp.Data.FileKey == nil {
-		return fmt.Errorf("feishu file upload: no file_key returned")
-	}
-
-	fileKey := *uploadResp.Data.FileKey
 
 	// Send file message
 	content, _ := json.Marshal(map[string]string{"file_key": fileKey})
-	req := larkim.NewCreateMessageReqBuilder().
-		ReceiveIdType(larkim.CreateMessageV1ReceiveIDTypeChatId).
-		Body(larkim.NewCreateMessageReqBodyBuilder().
-			ReceiveId(chatID).
-			MsgType(larkim.MsgTypeFile).
-			Content(string(content)).
-			Build()).
-		Build()
-
-	resp, err := c.client.Im.V1.Message.Create(ctx, req)
-	if err != nil {
+	if _, err := c.client.createMessage(ctx, chatID, msgTypeFile, string(content)); err != nil {
 		return fmt.Errorf("feishu file send: %w", err)
-	}
-	if !resp.Success() {
-		c.invalidateTokenOnAuthError(resp.Code)
-		return fmt.Errorf("feishu file send api error (code=%d msg=%s)", resp.Code, resp.Msg)
 	}
 	return nil
 }
 
-func extractFeishuSenderID(sender *larkim.EventSender) string {
+func extractFeishuSenderID(sender *EventSender) string {
 	if sender == nil || sender.SenderId == nil {
 		return ""
 	}
@@ -1226,15 +1000,4 @@ func extractFeishuSenderID(sender *larkim.EventSender) string {
 	}
 
 	return ""
-}
-
-// invalidateTokenOnAuthError clears the cached tenant_access_token when the
-// Feishu API reports it as invalid (99991663), so the next request fetches a
-// fresh one. The Lark SDK's built-in retry does not clear the cache, causing
-// all API calls to fail until the token naturally expires (~2 hours).
-func (c *FeishuChannel) invalidateTokenOnAuthError(code int) {
-	if code == errCodeTenantTokenInvalid {
-		c.tokenCache.InvalidateAll()
-		logger.WarnCF("feishu", "Invalidated cached token due to auth error", nil)
-	}
 }

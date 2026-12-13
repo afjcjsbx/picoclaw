@@ -75,57 +75,6 @@ func discoveryResults(t *testing.T, res *toolshared.ToolResult) []ToolSearchResu
 	return results
 }
 
-func TestRegexSearchTool_Execute(t *testing.T) {
-	reg := setupPopulatedRegistry()
-	tool := NewRegexSearchTool(reg, 5, 10)
-	ctx := context.Background()
-
-	t.Run("Empty Pattern Error", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{})
-		if !res.IsError || !strings.Contains(res.ForLLM, "Missing or invalid 'pattern'") {
-			t.Errorf("Expected missing pattern error, got: %v", res.ForLLM)
-		}
-	})
-
-	t.Run("Invalid Regex Syntax", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{"pattern": "[unclosed"})
-		if !res.IsError || !strings.Contains(res.ForLLM, "Invalid regex pattern syntax") {
-			t.Errorf("Expected regex syntax error, got: %v", res.ForLLM)
-		}
-	})
-
-	t.Run("No Match Found", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{"pattern": "alien"})
-		if res.IsError || !strings.Contains(res.ForLLM, "No tools found matching") {
-			t.Errorf("Expected 'no tools found' message, got: %v", res.ForLLM)
-		}
-	})
-
-	t.Run("Successful Match & Promotion", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{"pattern": "system"})
-
-		if res.IsError {
-			t.Fatalf("Unexpected error: %v", res.ForLLM)
-		}
-		if !strings.Contains(res.ForLLM, "SUCCESS: These tools have been temporarily UNLOCKED") {
-			t.Errorf("Expected success string, got: %v", res.ForLLM)
-		}
-		if !strings.Contains(res.ForLLM, "mcp_read_file") {
-			t.Errorf("Expected 'mcp_read_file' in results")
-		}
-
-		// Verify that the TTL has been updated for the tools found
-		reg.mu.RLock()
-		defer reg.mu.RUnlock()
-		if reg.tools["mcp_read_file"].TTL != 5 {
-			t.Errorf("Expected TTL of 'mcp_read_file' to be promoted to 5, got %d", reg.tools["mcp_read_file"].TTL)
-		}
-		if reg.tools["mcp_fetch_net"].TTL != 0 {
-			t.Errorf("Expected 'mcp_fetch_net' to NOT be promoted (TTL=0)")
-		}
-	})
-}
-
 func TestBM25SearchTool_Execute(t *testing.T) {
 	reg := setupPopulatedRegistry()
 	tool := NewBM25SearchTool(reg, 3, 10)
@@ -250,30 +199,6 @@ func TestBM25SearchTool_ConcurrentExecute(t *testing.T) {
 	wg.Wait()
 }
 
-func TestRegexSearchTool_PatternTooLong(t *testing.T) {
-	reg := setupPopulatedRegistry()
-	tool := NewRegexSearchTool(reg, 5, 10)
-	ctx := context.Background()
-
-	longPattern := strings.Repeat("a", MaxRegexPatternLength+1)
-	res := tool.Execute(ctx, map[string]any{"pattern": longPattern})
-	if !res.IsError || !strings.Contains(res.ForLLM, "Pattern too long") {
-		t.Errorf("Expected pattern too long error, got: %v", res.ForLLM)
-	}
-}
-
-func TestSearchRegex_ZeroMaxResults(t *testing.T) {
-	reg := setupPopulatedRegistry()
-
-	res, err := reg.SearchRegex("mcp", 0)
-	if err != nil {
-		t.Fatalf("SearchRegex failed: %v", err)
-	}
-	if len(res) != 0 {
-		t.Errorf("Expected 0 results with maxSearchResults=0, got %d", len(res))
-	}
-}
-
 func TestBM25SearchTool_ZeroMaxResults(t *testing.T) {
 	reg := setupPopulatedRegistry()
 	tool := NewBM25SearchTool(reg, 5, 0)
@@ -284,41 +209,6 @@ func TestBM25SearchTool_ZeroMaxResults(t *testing.T) {
 	}
 	if !strings.Contains(res.ForLLM, "No tools found") {
 		t.Errorf("Expected 0 results with maxSearchResults=0, got: %s", res.ForLLM)
-	}
-}
-
-func TestSearchRegex_DeterministicOrder(t *testing.T) {
-	reg := NewToolRegistry()
-	for i := 0; i < 20; i++ {
-		reg.RegisterHidden(&mockSearchableTool{
-			name: fmt.Sprintf("tool_%02d", i),
-			desc: "searchable tool",
-		})
-	}
-
-	// Run the same search multiple times and verify order is stable
-	var firstRun []string
-	for attempt := 0; attempt < 10; attempt++ {
-		res, err := reg.SearchRegex("searchable", 20)
-		if err != nil {
-			t.Fatalf("SearchRegex failed: %v", err)
-		}
-
-		names := make([]string, len(res))
-		for i, r := range res {
-			names[i] = r.Name
-		}
-
-		if attempt == 0 {
-			firstRun = names
-		} else {
-			for i, name := range names {
-				if name != firstRun[i] {
-					t.Fatalf("Non-deterministic order at attempt %d, index %d: got %q, want %q",
-						attempt, i, name, firstRun[i])
-				}
-			}
-		}
 	}
 }
 
@@ -333,24 +223,6 @@ func TestToolRegistry_SearchLimitsAndCoreFiltering(t *testing.T) {
 			desc: "this has a match",
 		})
 	}
-
-	t.Run("Regex limits and core filtering", func(t *testing.T) {
-		// Search with Regex and a limit of maxSearchResults = 4
-		res, err := reg.SearchRegex("match", 4)
-		if err != nil {
-			t.Fatalf("SearchRegex failed: %v", err)
-		}
-
-		if len(res) != 4 {
-			t.Errorf("Expected exactly 4 results due to limit, got %d", len(res))
-		}
-
-		for _, r := range res {
-			if r.Name == "core_match" {
-				t.Errorf("SearchRegex returned a Core tool, which should be excluded")
-			}
-		}
-	})
 
 	t.Run("BM25 limits and core filtering", func(t *testing.T) {
 		// Search with BM25 and a limit of maxSearchResults = 3

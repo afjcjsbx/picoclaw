@@ -96,6 +96,20 @@ func NewDiscordChannel(
 	if err := applyDiscordProxy(session, cfg.Proxy); err != nil {
 		return nil, err
 	}
+	if cfg.Events.MemberEventsEnabled() {
+		// Guild members is a privileged intent: it must also be enabled in the
+		// Discord Developer Portal for the bot application.
+		session.Identify.Intents |= discordgo.IntentsGuildMembers
+	}
+	if cfg.Events.MessageEventsEnabled() && session.State != nil {
+		// Message content is a privileged intent needed to read edited and
+		// deleted bodies in guild channels. It must also be enabled in the
+		// Discord Developer Portal.
+		session.Identify.Intents |= discordgo.IntentsMessageContent
+		// Keep a bounded per-channel message cache so gateway updates expose
+		// the previous revision and deleted content to the event handlers.
+		session.State.MaxMessageCount = discordEventMessageCacheSize
+	}
 	channelName := bc.Name()
 	if channelName == "" {
 		channelName = "discord"
@@ -143,10 +157,30 @@ func (c *DiscordChannel) Start(ctx context.Context) error {
 
 	c.session.AddHandler(c.handleMessage)
 	c.session.AddHandler(c.handleInteractionCreate)
+	c.session.AddHandler(c.handleGuildMemberAdd)
+	c.session.AddHandler(c.handleGuildMemberRemove)
+	c.session.AddHandler(c.handleMessageUpdate)
+	c.session.AddHandler(c.handleMessageDelete)
 
 	go c.listenVoiceControl(c.ctx)
 
 	if err := c.session.Open(); err != nil {
+		if c.config != nil {
+			var privilegedIntents []string
+			if c.config.Events.MemberEventsEnabled() {
+				privilegedIntents = append(privilegedIntents, "Server Members Intent")
+			}
+			if c.config.Events.MessageEventsEnabled() {
+				privilegedIntents = append(privilegedIntents, "Message Content Intent")
+			}
+			if len(privilegedIntents) > 0 {
+				return fmt.Errorf(
+					"failed to open discord session (enabled event notifications require the %s in the Discord Developer Portal): %w",
+					strings.Join(privilegedIntents, " and "),
+					err,
+				)
+			}
+		}
 		return fmt.Errorf("failed to open discord session: %w", err)
 	}
 
@@ -485,22 +519,25 @@ func appendContent(content, suffix string) string {
 	return content + "\n" + suffix
 }
 
+func (c *DiscordChannel) channelAllowed(channelID string) bool {
+	if c.config == nil || len(c.config.ChannelIDs) == 0 {
+		return true
+	}
+	for _, id := range c.config.ChannelIDs {
+		if strings.TrimSpace(id) == channelID {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *DiscordChannel) shouldRespondInGuildChannel(
 	channelID string,
 	isMentioned bool,
 	content string,
 ) (bool, string) {
-	if c.config != nil && len(c.config.ChannelIDs) > 0 {
-		allowed := false
-		for _, id := range c.config.ChannelIDs {
-			if strings.TrimSpace(id) == channelID {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return false, content
-		}
+	if !c.channelAllowed(channelID) {
+		return false, content
 	}
 	return c.ShouldRespondInGroup(isMentioned, content)
 }

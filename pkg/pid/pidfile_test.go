@@ -3,6 +3,7 @@ package pid
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -173,6 +174,46 @@ func TestWritePidFileStalePID(t *testing.T) {
 	}
 }
 
+func TestWritePidFileReplacesReusedPIDAcrossTransports(t *testing.T) {
+	reusedPID := os.Getppid()
+	matches, verified := picoclawProcess(reusedPID)
+	if !isProcessRunning(reusedPID) || !verified || matches {
+		t.Skip("test parent is not an identifiable unrelated live process")
+	}
+
+	for _, tc := range []struct {
+		name     string
+		previous string
+		next     string
+	}{
+		{name: "IPC to TCP", previous: TransportIPC},
+		{name: "IPC to IPC", previous: TransportIPC, next: TransportIPC},
+		{name: "TCP to IPC", next: TransportIPC},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			raw, err := json.Marshal(PidFileData{PID: reusedPID, Transport: tc.previous})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(pidFilePath(dir), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			record := PidFileData{Transport: tc.next}
+			if tc.next != TransportIPC {
+				record.Host, record.Port = "127.0.0.1", 18790
+			}
+			data, err := writePidFile(dir, record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data.PID != os.Getpid() || data.Transport != tc.next {
+				t.Fatalf("record has PID %d and transport %q", data.PID, data.Transport)
+			}
+		})
+	}
+}
+
 // TestReadPidFileWithCheck verifies reading a valid PID file for the current process.
 func TestReadPidFileWithCheck(t *testing.T) {
 	dir := tmpDir(t)
@@ -203,6 +244,25 @@ func TestReadPidFileWithCheckNonexistent(t *testing.T) {
 	data := ReadPidFileWithCheck(dir)
 	if data != nil {
 		t.Error("expected nil for nonexistent PID file")
+	}
+}
+
+func TestReadPidFileWithCheckDoesNotNeedLock(t *testing.T) {
+	dir := t.TempDir()
+	written, err := WriteIPCPidFile(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := pidFilePath(dir) + ".lock"
+	if err = os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Mkdir(lockPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := ReadPidFileWithCheck(dir); got == nil || got.PID != written.PID || got.Token != written.Token {
+		t.Fatal("the PID record must remain readable when its sidecar cannot be locked")
 	}
 }
 
@@ -373,5 +433,77 @@ func TestReadPidFileUnlockedInvalidPID(t *testing.T) {
 	_, err := readPidFileUnlocked(path)
 	if err == nil {
 		t.Error("expected error for invalid PID")
+	}
+}
+
+func TestRecycledGatewayProcessStart(t *testing.T) {
+	if processStart(os.Getpid()) == "" {
+		t.Skip("process start unavailable")
+	}
+	dir := t.TempDir()
+	stale := PidFileData{PID: os.Getpid(), ProcessStart: "previous-lifetime", Transport: TransportIPC}
+	raw, err := json.Marshal(stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(pidFilePath(dir), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	current, err := WriteIPCPidFile(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.ProcessStart == "" || !isLiveGatewayPID(current) {
+		t.Fatal("missing live process identity")
+	}
+	if _, err = WritePidFile(dir, "127.0.0.1", 18790); err == nil {
+		t.Fatal("live IPC gateway replaced")
+	}
+}
+
+func TestPIDSidecarContention(t *testing.T) {
+	const key = "PICOCLAW_TEST_LOCKED_PID_HOME"
+	if dir := os.Getenv(key); dir != "" {
+		if release, err := lockPidFile(dir); err == nil {
+			release()
+			t.Fatal("second process acquired the writer lock")
+		}
+		got := ReadPidFileWithCheck(dir)
+		if got == nil || got.PID != os.Getppid() || got.Transport != TransportIPC {
+			t.Fatal("reader failed to identify the running gateway under contention")
+		}
+		return
+	}
+	dir := t.TempDir()
+	if _, err := WriteIPCPidFile(dir); err != nil {
+		t.Fatal(err)
+	}
+	release, err := lockPidFile(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPIDSidecarContention$")
+	cmd.Env = append(os.Environ(), key+"="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+}
+
+func TestReadLegacyTCPRecordDefersIdentityToLauncher(t *testing.T) {
+	parent := os.Getppid()
+	if parent <= 1 || !isProcessRunning(parent) {
+		t.Skip("no live parent process")
+	}
+	dir := t.TempDir()
+	raw, err := json.Marshal(PidFileData{PID: parent, Port: 18790})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(pidFilePath(dir), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadPidFileWithCheck(dir); got == nil || got.PID != parent {
+		t.Fatal("legacy TCP record discarded before launcher verification")
 	}
 }

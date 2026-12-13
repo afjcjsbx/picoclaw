@@ -90,6 +90,9 @@ type turnResult struct {
 	modelName    string
 	status       TurnEndStatus
 	followUps    []bus.InboundMessage
+	// messages is the final model-visible conversation for a SubTurn. It is
+	// captured only for child turns so a finished child can be continued.
+	messages []providers.Message
 }
 
 // =============================================================================
@@ -98,6 +101,10 @@ type turnResult struct {
 
 type ActiveTurnInfo struct {
 	TurnID       string
+	ChildID      string
+	Label        string
+	Goal         string
+	Model        string
 	AgentID      string
 	SessionKey   string
 	Channel      string
@@ -155,6 +162,8 @@ type turnExecution struct {
 	// imageRouteDisabled is set once the image model failed and the turn fell
 	// back to the base model, so later iterations do not route to it again.
 	imageRouteDisabled bool
+	// textToolCallRetries counts correction retries after a tool call written as text.
+	textToolCallRetries int
 
 	// LLM call per-iteration state
 	response            *providers.LLMResponse
@@ -239,6 +248,9 @@ type turnState struct {
 	scope   turnEventScope
 
 	turnID            string
+	childID           string // registry handle for sub-turns; empty for root turns
+	label             string // display label supplied by the spawning tool
+	goal              string // goal supplied by the spawning tool
 	agentID           string
 	sessionKey        string
 	activeSkills      []string
@@ -257,7 +269,16 @@ type turnState struct {
 	phase        TurnPhase
 	iteration    int
 	startedAt    time.Time
+	lastActivity time.Time
 	finalContent string
+
+	// Timeout metadata. timedOut is set by the inactivity watchdog or when the
+	// wall-clock deadline fires during finalization, so the outcome can report
+	// the phase and how long the child had been idle.
+	timedOut            bool
+	timeoutReason       string
+	timeoutPhase        string
+	timeoutLastEventAge time.Duration
 
 	followUps []bus.InboundMessage
 
@@ -289,13 +310,17 @@ type turnState struct {
 	initialHistoryLength int                         // Snapshot of history length at turn start
 
 	// Additional SubTurn fields
-	ctx             context.Context    // Context for this turn
-	cancelFunc      context.CancelFunc // Cancel function for this turn's context
-	critical        bool               // Whether this SubTurn should continue after parent ends
-	parentTurnState *turnState         // Reference to parent turnState
-	parentEnded     atomic.Bool        // Whether parent has ended
-	closeOnce       sync.Once          // Ensures pendingResults channel is closed once
-	finishedChan    chan struct{}      // Closed when turn finishes
+	ctx        context.Context    // Context for this turn
+	cancelFunc context.CancelFunc // Cancel function for this turn's context
+	critical   bool               // Whether this SubTurn should continue after parent ends
+	// suppressResultDelivery is set when the parent explicitly stops this
+	// child. The stop acknowledgement is the only result the parent needs; the
+	// canceled child remains visible in spawn_status.
+	suppressResultDelivery atomic.Bool
+	parentTurnState        *turnState    // Reference to parent turnState
+	parentEnded            atomic.Bool   // Whether parent has ended
+	closeOnce              sync.Once     // Ensures pendingResults channel is closed once
+	finishedChan           chan struct{} // Closed when turn finishes
 
 	// Token budget tracking
 	tokenBudget      *atomic.Int64        // Shared token budget counter
@@ -312,8 +337,9 @@ type turnState struct {
 	loopDetectionConfig  config.LoopDetectionConfig
 	loopFailureTool      string // tool of the current run of failed calls
 	loopFailureCount     int
-	loopWebSearches      int // web_search calls let through this turn
-	loopSubagents        int // spawn, subagent and delegate calls let through this turn
+	deniedToolCounts     map[string]int // denied calls per tool this turn
+	loopWebSearches      int            // web_search calls let through this turn
+	loopSubagents        int            // spawn, subagent and delegate calls let through this turn
 
 	// Latest explanation shown in compact tool feedback (channels that cannot
 	// edit messages), used to avoid repeating it on every tool call.
@@ -358,6 +384,7 @@ func newTurnState(agent *AgentInstance, opts processOptions, scope turnEventScop
 		media:               append([]string(nil), opts.Dispatch.Media...),
 		phase:               TurnPhaseSetup,
 		startedAt:           time.Now(),
+		lastActivity:        time.Now(),
 		loopDetectionConfig: agent.LoopDetection.Normalized(),
 	}
 
@@ -527,8 +554,17 @@ func (ts *turnState) snapshot() ActiveTurnInfo {
 	ts.mu.RLock()
 	defer ts.mu.RUnlock()
 
+	model := ""
+	if ts.agent != nil {
+		model = ts.agent.Model
+	}
+
 	return ActiveTurnInfo{
 		TurnID:       ts.turnID,
+		ChildID:      ts.childID,
+		Label:        ts.label,
+		Goal:         ts.goal,
+		Model:        model,
 		AgentID:      ts.agentID,
 		SessionKey:   ts.sessionKey,
 		Channel:      ts.channel,
@@ -547,12 +583,43 @@ func (ts *turnState) setPhase(phase TurnPhase) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	ts.phase = phase
+	ts.lastActivity = time.Now()
 }
 
 func (ts *turnState) setIteration(iteration int) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	ts.iteration = iteration
+	ts.lastActivity = time.Now()
+}
+
+func (ts *turnState) lastActivityAge() time.Duration {
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+	if ts.lastActivity.IsZero() {
+		return 0
+	}
+	return time.Since(ts.lastActivity)
+}
+
+func (ts *turnState) markTimedOut(reason string) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.timedOut {
+		return
+	}
+	ts.timedOut = true
+	ts.timeoutReason = reason
+	ts.timeoutPhase = string(ts.phase)
+	if !ts.lastActivity.IsZero() {
+		ts.timeoutLastEventAge = time.Since(ts.lastActivity)
+	}
+}
+
+func (ts *turnState) timeoutDetails() (phase string, lastEventAge time.Duration, reason string, ok bool) {
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+	return ts.timeoutPhase, ts.timeoutLastEventAge, ts.timeoutReason, ts.timedOut
 }
 
 func (ts *turnState) currentIteration() int {
@@ -904,7 +971,7 @@ func (ts *turnState) ingestMessage(ctx context.Context, al *AgentLoop, msg provi
 func (ts *turnState) restoreSession(agent *AgentInstance) error {
 	ts.mu.RLock()
 	history := append([]providers.Message(nil), ts.restorePointHistory...)
-	summary := ts.restorePointSummary
+	summary := stripSubagentRoster(ts.restorePointSummary)
 	ts.mu.RUnlock()
 
 	// restoreSession has no context of its own; restoring only touches the

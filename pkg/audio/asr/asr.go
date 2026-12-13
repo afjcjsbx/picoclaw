@@ -8,10 +8,10 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
-const elevenLabsSupportedModelID = "scribe_v1"
-
+// ElevenLabsSupportedModelID is kept as an audio-facing alias for the
+// provider-owned model ID.
 func ElevenLabsSupportedModelID() string {
-	return elevenLabsSupportedModelID
+	return providers.ElevenLabsTranscriptionModelID
 }
 
 type Transcriber interface {

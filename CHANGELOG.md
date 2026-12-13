@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [External memory layers](docs/guides/memory-layers.md) documentation: verified Honcho, Hindsight and Supermemory MCP tool names, OAuth and bearer-token setup, ready-to-paste recall/capture hooks, and the operational limits of external memory (asynchronous retain, duplicate writes, bounded context).
+- `picoclaw backup` and `picoclaw restore` commands: a manifest-verified `.tar.gz` snapshot of `PICOCLAW_HOME`, the workspace, sessions, memory, skills, cron jobs, auth files, config/`.security.yml` outside the home, and the credential SSH key. Caches, logs, temporary files and sandbox runtime directories are skipped. Archives can be encrypted with `--encrypt` (AES-256-GCM with a scrypt-derived key), report and enforce the config schema version, and restore over an existing installation only with `--force`, which creates a pre-restore safety archive.
+- `picoclaw backup` reports scan and write progress on stderr: one updating line on a terminal, periodic log lines otherwise. The final summary stays on stdout.
+- Anti-abuse quotas: channels accept an opt-in `inbound_rate_limit` block (`enabled`, `messages_per_minute`, `burst`) that drops messages from a sender over the per-channel limit before they reach the agent, and `agents.defaults.daily_session_token_budget` / `daily_sender_token_budget` cap provider-reported tokens per local calendar day for a conversation and for a sender across a channel. Budgets are checked before every turn and LLM call, send a notice on every blocked message, persist their counters in `state/token_budget.json`, and reset at local midnight.
 - The Web UI activity panel now shows a model failover card when a candidate fails: which provider/model failed, why (auth, rate limit, timeout, context overflow, …) and the HTTP status, whether it was skipped because of a cooldown, and which fallback model answered instead. The agent sends the structured `model_failover` card only to the Pico channel and deduplicates identical failures per turn, so a broken primary is reported once per turn instead of once per LLM call.
 - The Web UI Tools page now lists the `self` tool, with the main switch for `tools.self.enabled` and an **Allow model changes** switch for `tools.self.write`.
 - The Web UI context popover now updates while a turn runs. Before each LLM call the agent pushes the prompt's context-window usage to the Pico channel as an ephemeral `context.usage` event, so the composer ring and its token breakdown grow with tool calls and reflect a mid-turn compaction without waiting for the turn to finish.
@@ -35,11 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The separate MCP tool-discovery engines are gone: `tool_search_tool_regex` and the `tools.mcp.discovery.use_bm25` / `use_regex` switches are removed. Discovery now always exposes the BM25 search tool as `tool_search` whenever `tools.mcp.discovery.enabled` is true; existing `use_bm25` / `use_regex` config keys and their `PICOCLAW_TOOLS_DISCOVERY_USE_*` environment variables are ignored.
 - `tools.max_inline_result_chars` and `PICOCLAW_TOOLS_MAX_INLINE_RESULT_CHARS` are gone. The per-result budget now always follows the model's declared context window (4–64 KiB, with the historical 16 KiB fallback when it is undeclared), so a result no longer spills early because of a lower configured ceiling. Existing config keys are ignored, and artifact persistence can no longer be disabled from the config.
 
 ### Fixed
 
+- Plugin `turn_completed` hooks now run before plugin MCP servers close. A one-shot `picoclaw agent -m "..."` turn previously lost its final capture hook with `MCP tool returned an error`, so memory writes from Mem0, Honcho, Hindsight and Supermemory plugins could be missing after every CLI call.
+- The Web UI now opens assistant image attachments in an in-app viewer instead of navigating to the temporary `/pico/media/...` URL. The media file expires with `tools.media_cleanup` (30 minutes by default) and the in-memory mapping is recreated on a gateway reload or restart, so the cached thumbnail stayed visible while opening its URL in a new tab returned 404.
+- Telegram now applies the group trigger filter before downloading attachments, so media posted in a group without addressing the bot is never fetched. This avoids wasted bandwidth and disk, and prevents the bot from pulling attachments it was never meant to process.
 - `pico_client` no longer forwards the remote agent's tool cards (`tool_calls`, `tool_result`, `tool_feedback`) into the local agent loop as if they were user messages. This also prevents the live exec output updates from being replayed as inbound turns.
+- A tool call denied by the turn profile, a hook, an approval request or a per-turn cap now goes through loop detection. The first denial tells the model the action will not succeed if retried and what would unblock it; a second denial of the same tool stops the turn with the last denial reason and the unblock step in the final response. A successful call of the same tool clears the count, and denied calls do not use the failure thresholds.
+- Configs written before the MCP discovery consolidation now load again: `tools.mcp.discovery.use_bm25` and `use_regex` are accepted as removed keys instead of failing the unknown-field check.
 
 ### Security
 

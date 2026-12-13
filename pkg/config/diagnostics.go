@@ -36,6 +36,11 @@ func decodeJSONWithDiagnostics(data []byte, target any, label string) error {
 // list small and remove an entry once configs that used it are unsupported.
 var removedJSONFields = map[string]struct{}{
 	"tools.max_inline_result_chars": {},
+	// MCP discovery now always exposes the BM25-backed tool_search tool, so the
+	// per-engine switches are gone. Configs written before the consolidation
+	// still carry them and must keep loading.
+	"tools.mcp.discovery.use_bm25":  {},
+	"tools.mcp.discovery.use_regex": {},
 }
 
 func wrapJSONError(data []byte, err error, label string) error {

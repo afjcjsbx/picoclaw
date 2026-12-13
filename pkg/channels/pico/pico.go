@@ -28,6 +28,7 @@ import (
 	mediastore "github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
 // allSessionsSessionID identifies observer connections that receive
@@ -38,9 +39,8 @@ const allSessionsSessionID = "*"
 type picoConn struct {
 	localWorkbench bool
 	id             string
-	conn           *websocket.Conn
+	conn           *wsutil.Conn
 	sessionID      string
-	writeMu        sync.Mutex
 	closed         atomic.Bool
 	cancel         context.CancelFunc // cancels per-connection goroutines (e.g. pingLoop)
 }
@@ -201,18 +201,22 @@ func (pc *picoConn) writeJSON(v any) error {
 	if pc.closed.Load() {
 		return fmt.Errorf("connection closed")
 	}
-	pc.writeMu.Lock()
-	defer pc.writeMu.Unlock()
+	if pc.conn == nil {
+		return fmt.Errorf("connection not established")
+	}
 	return pc.conn.WriteJSON(v)
 }
 
 // close closes the connection.
 func (pc *picoConn) close() {
-	if pc.closed.CompareAndSwap(false, true) {
-		if pc.cancel != nil {
-			pc.cancel()
-		}
-		pc.conn.Close()
+	if !pc.closed.CompareAndSwap(false, true) {
+		return
+	}
+	if pc.cancel != nil {
+		pc.cancel()
+	}
+	if pc.conn != nil {
+		_ = pc.conn.Close()
 	}
 }
 
@@ -304,10 +308,16 @@ func (c *PicoChannel) createAndAddConnection(
 		}
 	}
 
+	var wrapped *wsutil.Conn
+	if conn != nil {
+		wrapped = wsutil.New(conn)
+		// Large inline media payloads can take longer than the shared default.
+		wrapped.SetWriteTimeout(0)
+	}
 	pc := &picoConn{
 		localWorkbench: localWorkbench,
 		id:             connID,
-		conn:           conn,
+		conn:           wrapped,
 		sessionID:      sessionID,
 	}
 
@@ -1491,9 +1501,7 @@ func (c *PicoChannel) pingLoop(pc *picoConn, interval time.Duration) {
 			if pc.closed.Load() {
 				return
 			}
-			pc.writeMu.Lock()
 			err := pc.conn.WriteMessage(websocket.PingMessage, nil)
-			pc.writeMu.Unlock()
 			if err != nil {
 				return
 			}

@@ -654,6 +654,51 @@ func TestImageFallback_LocalRateLimitSkipsToHealthyFallback(t *testing.T) {
 	)
 }
 
+func TestImageFallback_IgnoresCooldown(t *testing.T) {
+	ct := NewCooldownTracker()
+	fc := NewFallbackChain(ct, nil)
+
+	candidate := makeCandidate("openai", "gpt-4o")
+	ct.MarkFailure(candidate.StableKey(), FailoverBilling)
+
+	result, err := fc.ExecuteImageCandidate(
+		context.Background(),
+		[]FallbackCandidate{candidate},
+		successRun("image result"),
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Provider != candidate.Provider || result.Model != candidate.Model {
+		t.Fatalf("result = %s/%s, want the cooled-down candidate to run", result.Provider, result.Model)
+	}
+}
+
+func TestImageFallback_DoesNotCoolDownCandidate(t *testing.T) {
+	ct := NewCooldownTracker()
+	fc := NewFallbackChain(ct, nil)
+
+	candidates := []FallbackCandidate{
+		makeCandidate("openai", "gpt-4o"),
+		makeCandidate("anthropic", "claude-sonnet"),
+	}
+	attempt := 0
+	run := func(ctx context.Context, provider, model string) (*LLMResponse, error) {
+		attempt++
+		if attempt == 1 {
+			return nil, errors.New("rate limit exceeded")
+		}
+		return &LLMResponse{Content: "image ok", FinishReason: "stop"}, nil
+	}
+
+	if _, err := fc.ExecuteImageCandidate(context.Background(), candidates, runWrap(run)); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !ct.IsAvailable(candidates[0].StableKey()) {
+		t.Fatal("image failures must not put a candidate into cooldown")
+	}
+}
+
 func TestImageFallback_NoCandidates(t *testing.T) {
 	ct := NewCooldownTracker()
 	fc := NewFallbackChain(ct, nil)

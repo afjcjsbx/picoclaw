@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -45,6 +47,14 @@ type Provider struct {
 	customHeaders  map[string]string
 	userAgent      string
 	session        common.SessionHeader
+
+	// reasoningReplayModel is the upstream model ID this provider instance serves.
+	// It lets the DeepSeek reasoning contract follow the model family even when the
+	// provider name does not say "deepseek" (OpenCode Go multiplexes many models).
+	reasoningReplayModel string
+	// reasoningRejected records models whose endpoint rejected the reasoning fields
+	// we sent. The next request strips them so a strict gateway is not probed twice.
+	reasoningRejected sync.Map // normalized model ID -> struct{}
 }
 
 type Option func(*Provider)
@@ -155,12 +165,30 @@ func (p *Provider) nativeSearchEnabled(options map[string]any) bool {
 func (p *Provider) buildRequestBody(
 	messages []Message, tools []ToolDefinition, model string, options map[string]any,
 ) map[string]any {
+	return p.buildRequestBodyWithReasoning(messages, tools, model, options, false)
+}
+
+// buildRequestBodyWithReasoning is buildRequestBody plus a strict-gateway fallback:
+// when suppressReasoning is true the assistant reasoning traces are stripped from
+// the wire messages and every reasoning request field (thinking, reasoning_effort,
+// and extra_body overrides) is removed from the body. This is used once after a
+// provider rejects those fields, then the rejection is remembered for the model.
+func (p *Provider) buildRequestBodyWithReasoning(
+	messages []Message, tools []ToolDefinition, model string, options map[string]any, suppressReasoning bool,
+) map[string]any {
 	model = normalizeModel(model, p.apiBase)
+
+	var preparedMessages []Message
+	if suppressReasoning {
+		preparedMessages = stripReasoningMessages(messages)
+	} else {
+		preparedMessages = p.prepareMessagesForRequest(messages, model)
+	}
 
 	requestBody := map[string]any{
 		"model": model,
 		"messages": common.SerializeMessagesWithOptions(
-			p.prepareMessagesForRequest(messages),
+			preparedMessages,
 			common.SerializeOptions{
 				GeminiThoughtSignatureFallback: isGeminiHost(p.apiBase),
 			},
@@ -213,15 +241,31 @@ func (p *Provider) buildRequestBody(
 		requestBody["cache_control"] = map[string]any{"type": "ephemeral"}
 	}
 
-	p.applyThinkingControl(requestBody, model, options)
+	if !suppressReasoning {
+		p.applyThinkingControl(requestBody, model, options)
+	}
 
 	// Merge extra body fields configured per-provider/model.
 	// These are injected last so they take precedence over defaults.
 	maps.Copy(requestBody, p.extraBody)
 
+	if suppressReasoning {
+		deleteReasoningRequestFields(requestBody)
+	}
+
 	p.applyProviderSort(requestBody)
 
 	return requestBody
+}
+
+// deleteReasoningRequestFields removes every request-level reasoning control a
+// strict gateway may reject. Message-level reasoning_content is stripped by
+// stripReasoningMessages; extra_body can reintroduce these keys, so the cleanup
+// runs after the merge.
+func deleteReasoningRequestFields(body map[string]any) {
+	for _, key := range []string{"thinking", "reasoning_effort", "reasoning", "enable_thinking"} {
+		delete(body, key)
+	}
 }
 
 // applyProviderSort injects OpenRouter's provider routing preference. It is
@@ -263,12 +307,26 @@ func (p *Provider) supportsProviderSort() bool {
 
 func (p *Provider) applyThinkingControl(requestBody map[string]any, model string, options map[string]any) {
 	level, ok := normalizedThinkingLevel(options)
+
+	// OpenCode Go serves DeepSeek models over the generic chat route, so the
+	// provider name alone cannot identify DeepSeek's thinking contract. Send
+	// the toggle explicitly on every request: DeepSeek V4 defaults thinking ON
+	// when it is omitted and then requires reasoning_content echoes, which is
+	// the trap this branch avoids.
+	if p.isOpenCodeGoDeepSeekModel(model) && isDeepSeekThinkingModel(model) {
+		if !ok {
+			level = "enabled"
+		}
+		p.applyDeepSeekThinkingControl(requestBody, level, true)
+		return
+	}
+
 	if !ok {
 		return
 	}
 
 	if p.SupportsThinking() {
-		p.applyDeepSeekThinkingControl(requestBody, level)
+		p.applyDeepSeekThinkingControl(requestBody, level, false)
 		return
 	}
 
@@ -284,10 +342,12 @@ func (p *Provider) applyThinkingControl(requestBody map[string]any, model string
 	}
 }
 
-func (p *Provider) applyDeepSeekThinkingControl(requestBody map[string]any, level string) {
+func (p *Provider) applyDeepSeekThinkingControl(requestBody map[string]any, level string, alwaysEmit bool) {
 	switch level {
 	case "off":
 		requestBody["thinking"] = map[string]any{"type": "disabled"}
+	case "enabled":
+		requestBody["thinking"] = map[string]any{"type": "enabled"}
 	case "low", "medium", "high":
 		requestBody["thinking"] = map[string]any{"type": "enabled"}
 		requestBody["reasoning_effort"] = "high"
@@ -295,6 +355,10 @@ func (p *Provider) applyDeepSeekThinkingControl(requestBody map[string]any, leve
 		requestBody["thinking"] = map[string]any{"type": "enabled"}
 		requestBody["reasoning_effort"] = "max"
 	case "adaptive":
+		if alwaysEmit {
+			requestBody["thinking"] = map[string]any{"type": "enabled"}
+			return
+		}
 		logger.WarnCF("provider.openai_compat",
 			`DeepSeek does not support thinking_level="adaptive"; using provider default thinking behavior`,
 			map[string]any{
@@ -408,6 +472,14 @@ func (p *Provider) SetProviderName(providerName string) {
 	p.providerName = strings.ToLower(strings.TrimSpace(providerName))
 }
 
+// SetReasoningReplayModel records the upstream model ID this provider serves.
+// Some gateways (notably OpenCode Go) multiplex several model families under one
+// provider name, so the model ID is the only reliable signal that DeepSeek's
+// reasoning replay contract applies to the request.
+func (p *Provider) SetReasoningReplayModel(model string) {
+	p.reasoningReplayModel = strings.TrimSpace(model)
+}
+
 // SetProviderSort sets the OpenRouter provider routing sort order.
 func (p *Provider) SetProviderSort(providerSort string) {
 	p.providerSort = strings.TrimSpace(providerSort)
@@ -420,25 +492,34 @@ func (p *Provider) SetSessionHeader(name, fallback string) {
 }
 
 func (p *Provider) SupportsThinking() bool {
-	return strings.EqualFold(strings.TrimSpace(p.providerName), "deepseek") || isDeepSeekHost(p.apiBase)
+	if p == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(p.providerName), "deepseek") || isDeepSeekHost(p.apiBase) {
+		return true
+	}
+	return p.isOpenCodeGoDeepSeekModel(p.reasoningReplayModel) &&
+		isDeepSeekThinkingModel(p.reasoningReplayModel)
 }
 
 // ReplaysReasoningContent reports whether assistant reasoning_content is sent
 // back in later requests. DeepSeek and MiMo keep it for tool rounds; every
 // other OpenAI-compatible provider gets it stripped by prepareMessagesForRequest.
+// OpenCode Go's DeepSeek models are included because the gateway multiplexes
+// model families under a provider name that is not "deepseek".
 func (p *Provider) ReplaysReasoningContent() bool {
 	if p == nil {
 		return true
 	}
-	return p.requiresToolRoundReasoningReplay()
+	return p.requiresToolRoundReasoningReplayFor(p.reasoningReplayModel)
 }
 
-func (p *Provider) prepareMessagesForRequest(messages []Message) []Message {
+func (p *Provider) prepareMessagesForRequest(messages []Message, model string) []Message {
 	if len(messages) == 0 {
 		return nil
 	}
 
-	if p.requiresToolRoundReasoningReplay() {
+	if p.requiresToolRoundReasoningReplayFor(model) {
 		return filterReasoningReplayMessages(messages)
 	}
 	return stripReasoningMessages(messages)
@@ -449,6 +530,61 @@ func (p *Provider) requiresToolRoundReasoningReplay() bool {
 		p.providerName == "mimo" ||
 		isDeepSeekHost(p.apiBase) ||
 		isMiMoHost(p.apiBase)
+}
+
+// requiresToolRoundReasoningReplayFor extends the provider/host rule with the
+// model family. OpenCode Go routes DeepSeek V4 chat models through the same
+// generic provider as Kimi/GLM, so without the model check PicoClaw strips the
+// reasoning that DeepSeek's tool-call contract requires to be replayed.
+func (p *Provider) requiresToolRoundReasoningReplayFor(model string) bool {
+	if p == nil || p.reasoningRejectedFor(model) {
+		return false
+	}
+	return p.requiresToolRoundReasoningReplay() || p.isOpenCodeGoDeepSeekModel(model)
+}
+
+func (p *Provider) isOpenCodeGoDeepSeekModel(model string) bool {
+	if p == nil || !strings.EqualFold(strings.TrimSpace(p.providerName), "opencode-go") {
+		return false
+	}
+	return isDeepSeekModel(model)
+}
+
+// isDeepSeekModel matches the DeepSeek family, including vendor-prefixed IDs
+// such as deepseek/deepseek-v4.1-flash-1017. The version check is deliberately
+// loose for replay: a V3 model simply has no reasoning content to replay.
+func isDeepSeekModel(model string) bool {
+	return strings.HasPrefix(deepSeekModelBase(model), "deepseek")
+}
+
+// isDeepSeekThinkingModel matches the DeepSeek models that expose the thinking
+// toggle. V3 has no thinking mode; the versionless 2026-09 aliases do.
+func isDeepSeekThinkingModel(model string) bool {
+	m := deepSeekModelBase(model)
+	if m == "" || strings.HasPrefix(m, "deepseek-v3") {
+		return false
+	}
+	return strings.HasPrefix(m, "deepseek-v") || m == "deepseek-flash" || m == "deepseek-reasoner"
+}
+
+func deepSeekModelBase(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndex(m, "/"); i >= 0 {
+		m = m[i+1:]
+	}
+	return m
+}
+
+func (p *Provider) reasoningRejectedFor(model string) bool {
+	if p == nil {
+		return false
+	}
+	_, ok := p.reasoningRejected.Load(deepSeekModelBase(model))
+	return ok
+}
+
+func (p *Provider) markReasoningRejected(model string) {
+	p.reasoningRejected.Store(deepSeekModelBase(model), struct{}{})
 }
 
 func isDeepSeekHost(apiBase string) bool {
@@ -550,6 +686,126 @@ func assistantMessageEmpty(msg Message) bool {
 		strings.TrimSpace(msg.ToolCallID) == ""
 }
 
+// sentReasoningFields reports whether the request body carries reasoning state
+// that a strict gateway could reject. Only such a request gets the one-shot
+// fallback; a body with no reasoning fields would be identical after the retry.
+func sentReasoningFields(body map[string]any) bool {
+	for _, key := range []string{"thinking", "reasoning_effort", "reasoning", "enable_thinking"} {
+		if _, ok := body[key]; ok {
+			return true
+		}
+	}
+	raw, err := json.Marshal(body["messages"])
+	if err != nil {
+		return false
+	}
+	var messages []map[string]any
+	if err := json.Unmarshal(raw, &messages); err != nil {
+		return false
+	}
+	for _, msg := range messages {
+		if msg["role"] != "assistant" {
+			continue
+		}
+		if reasoning, ok := msg["reasoning_content"].(string); ok && strings.TrimSpace(reasoning) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// isReasoningFieldRejection classifies a 400/422 that names one of the reasoning
+// fields. A "reasoning_content must be passed back" error is the opposite of a
+// rejection and must never trigger the strip-and-retry path.
+func isReasoningFieldRejection(err error) bool {
+	var httpErr *common.HTTPError
+	if !errors.As(err, &httpErr) || httpErr == nil {
+		return false
+	}
+	if httpErr.StatusCode != http.StatusBadRequest && httpErr.StatusCode != http.StatusUnprocessableEntity {
+		return false
+	}
+	body := strings.ToLower(httpErr.BodyPreview)
+	if body == "" {
+		return false
+	}
+	fieldHit := strings.Contains(body, "reasoning_content") ||
+		strings.Contains(body, "reasoning_effort") ||
+		strings.Contains(body, "thinking") ||
+		strings.Contains(body, "enable_thinking")
+	if !fieldHit {
+		return false
+	}
+	for _, phrase := range []string{
+		"must be passed back", "must be provided", "must be present",
+		"is required", "required field", "missing required",
+	} {
+		if strings.Contains(body, phrase) {
+			return false
+		}
+	}
+	for _, phrase := range []string{
+		"extra inputs are not permitted", "unknown field", "no such field",
+		"unsupported", "not supported", "does not support", "unexpected", "not allowed",
+		"unrecognized", "additional properties", "invalid field", "invalid parameter",
+		"invalid request", "not permitted", "not available",
+	} {
+		if strings.Contains(body, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// shouldRetryWithoutReasoning records a reasoning-field rejection and reports
+// whether the next request should be rebuilt without those fields. The record
+// is per model, so later turns do not pay a failed request before succeeding.
+func (p *Provider) shouldRetryWithoutReasoning(body map[string]any, model string, err error) bool {
+	if !sentReasoningFields(body) || !isReasoningFieldRejection(err) {
+		return false
+	}
+	var httpErr *common.HTTPError
+	_ = errors.As(err, &httpErr)
+	fields := map[string]any{"provider": p.providerName, "model": model}
+	if httpErr != nil {
+		fields["status"] = httpErr.StatusCode
+		fields["body"] = httpErr.BodyPreview
+	}
+	logger.WarnCF("provider.openai_compat",
+		"Provider rejected reasoning fields; retrying without them", fields)
+	p.markReasoningRejected(model)
+	return true
+}
+
+// sendChatRequest builds and sends one Chat Completions request. The streaming
+// path uses a client without a whole-request timeout, as before; context
+// cancellation still bounds it.
+func (p *Provider) sendChatRequest(
+	ctx context.Context, body map[string]any, stream bool, options map[string]any,
+) (*http.Response, error) {
+	req, err := common.NewJSONRequest(ctx, http.MethodPost, p.apiBase+"/chat/completions", body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if stream {
+		req.Header.Set("Accept", "text/event-stream")
+	}
+	if p.userAgent != "" {
+		req.Header.Set("User-Agent", p.userAgent)
+	}
+	if p.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+p.apiKey)
+	}
+	p.applyCustomHeaders(req, options)
+
+	if stream {
+		streamClient := &http.Client{Transport: p.httpClient.Transport}
+		return streamClient.Do(req)
+	}
+	return p.httpClient.Do(req)
+}
+
 func (p *Provider) Chat(
 	ctx context.Context,
 	messages []Message,
@@ -566,29 +822,29 @@ func (p *Provider) Chat(
 
 	requestBody := p.buildRequestBody(messages, tools, model, options)
 
-	req, err := common.NewJSONRequest(ctx, "POST", p.apiBase+"/chat/completions", requestBody)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	if p.userAgent != "" {
-		req.Header.Set("User-Agent", p.userAgent)
-	}
-	if p.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+p.apiKey)
-	}
-	p.applyCustomHeaders(req, options)
-
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.sendChatRequest(ctx, requestBody, false, options)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
-	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		return nil, common.HandleErrorResponse(resp, p.apiBase)
+		apiErr := common.HandleErrorResponse(resp, p.apiBase)
+		_ = resp.Body.Close()
+		if !p.shouldRetryWithoutReasoning(requestBody, model, apiErr) {
+			return nil, apiErr
+		}
+		// Strict gateway: rebuild once without reasoning traces and controls.
+		requestBody = p.buildRequestBodyWithReasoning(messages, tools, model, options, true)
+		resp, err = p.sendChatRequest(ctx, requestBody, false, options)
+		if err != nil {
+			return nil, fmt.Errorf("failed to send request after reasoning-field rejection: %w", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			retryErr := common.HandleErrorResponse(resp, p.apiBase)
+			_ = resp.Body.Close()
+			return nil, retryErr
+		}
 	}
+	defer resp.Body.Close()
 
 	return common.ReadAndParseResponse(resp, p.apiBase)
 }
@@ -815,34 +1071,29 @@ func (p *Provider) ChatStreamEvents(
 	requestBody := p.buildRequestBody(messages, tools, model, options)
 	requestBody["stream"] = true
 
-	req, err := common.NewJSONRequest(ctx, "POST", p.apiBase+"/chat/completions", requestBody)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	if p.userAgent != "" {
-		req.Header.Set("User-Agent", p.userAgent)
-	}
-	if p.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+p.apiKey)
-	}
-	p.applyCustomHeaders(req, options)
-
-	// Use a client without Timeout for streaming — the http.Client.Timeout covers
-	// the entire request lifecycle including body reads, which would kill long streams.
-	// Context cancellation still provides the safety net.
-	streamClient := &http.Client{Transport: p.httpClient.Transport}
-	resp, err := streamClient.Do(req)
+	resp, err := p.sendChatRequest(ctx, requestBody, true, options)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
-	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		return nil, common.HandleErrorResponse(resp, p.apiBase)
+		apiErr := common.HandleErrorResponse(resp, p.apiBase)
+		_ = resp.Body.Close()
+		if !p.shouldRetryWithoutReasoning(requestBody, model, apiErr) {
+			return nil, apiErr
+		}
+		requestBody = p.buildRequestBodyWithReasoning(messages, tools, model, options, true)
+		requestBody["stream"] = true
+		resp, err = p.sendChatRequest(ctx, requestBody, true, options)
+		if err != nil {
+			return nil, fmt.Errorf("failed to send request after reasoning-field rejection: %w", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			retryErr := common.HandleErrorResponse(resp, p.apiBase)
+			_ = resp.Body.Close()
+			return nil, retryErr
+		}
 	}
+	defer resp.Body.Close()
 
 	return parseStreamResponse(ctx, withStreamingReadIdleTimeout(resp.Body, defaultStreamingReadIdleTimeout), onChunk)
 }

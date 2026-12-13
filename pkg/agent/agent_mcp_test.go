@@ -142,7 +142,7 @@ func TestMCPConnectionSignatureIgnoresRegistrationOnlyChanges(t *testing.T) {
 
 	deferred := true
 	registrationOnly := newMCPConfig()
-	registrationOnly.Discovery = config.ToolDiscoveryConfig{Enabled: true, UseBM25: true}
+	registrationOnly.Discovery = config.ToolDiscoveryConfig{Enabled: true}
 	registrationOnly.MaxInlineTextChars = 4096
 	server := registrationOnly.Servers["github"]
 	server.Deferred = &deferred
@@ -160,6 +160,19 @@ func TestMCPConnectionSignatureIgnoresRegistrationOnlyChanges(t *testing.T) {
 	connectionChanged.Servers["github"] = server
 	if got := mcpConnectionSignature(cfg, connectionChanged, workspace); got == base {
 		t.Fatal("command change must invalidate the MCP connection signature")
+	}
+
+	for name, mutate := range map[string]func(*config.MCPServerConfig){
+		"lazy":                 func(s *config.MCPServerConfig) { s.Lazy = true },
+		"idle_timeout_seconds": func(s *config.MCPServerConfig) { s.IdleTimeoutSeconds = 60 },
+	} {
+		lazyChanged := newMCPConfig()
+		server = lazyChanged.Servers["github"]
+		mutate(&server)
+		lazyChanged.Servers["github"] = server
+		if got := mcpConnectionSignature(cfg, lazyChanged, workspace); got == base {
+			t.Fatalf("%s change must invalidate the MCP connection signature", name)
+		}
 	}
 
 	isolationChanged := *cfg
@@ -244,9 +257,7 @@ func TestAgentHasDiscoverableMCPServers(t *testing.T) {
 			MCP: config.MCPConfig{
 				ToolConfig: config.ToolConfig{Enabled: true},
 				Discovery: config.ToolDiscoveryConfig{
-					Enabled:  true,
-					UseBM25:  true,
-					UseRegex: false,
+					Enabled: true,
 				},
 				Servers: map[string]config.MCPServerConfig{
 					"github":     {Enabled: true},
@@ -386,8 +397,8 @@ func (p *discoveryScriptProvider) Chat(
 		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
 			ID:        "call_search",
 			Type:      "function",
-			Name:      agenttools.RegexSearchToolName,
-			Arguments: map[string]any{"pattern": "discovery_probe"},
+			Name:      agenttools.ToolSearchName,
+			Arguments: map[string]any{"query": "discovery_probe"},
 		}}}, nil
 	case 2:
 		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
@@ -419,7 +430,7 @@ func TestDiscoveryToolTTLOneUsableWithinDiscoveryTurn(t *testing.T) {
 		t.Fatal("expected default agent")
 	}
 	agent.Tools.RegisterHidden(probe)
-	agent.Tools.Register(agenttools.NewRegexSearchTool(agent.Tools, 1, 5))
+	agent.Tools.Register(agenttools.NewBM25SearchTool(agent.Tools, 1, 5))
 
 	if _, err := al.ProcessDirect(t.Context(), "find and run the hidden tool", "session-ttl-one"); err != nil {
 		t.Fatalf("ProcessDirect error = %v", err)

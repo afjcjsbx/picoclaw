@@ -237,3 +237,104 @@ func TestOpenCodeGoFallbackSession(t *testing.T) {
 		t.Fatalf("x-opencode-session = %q, want picoclaw-go-kimi", got)
 	}
 }
+
+func TestOpenCodeGoDeepSeekSendsThinkingAndReplaysReasoning(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	cfg := &config.ModelConfig{
+		ModelName: "go",
+		Model:     "opencode-go/deepseek-v4.1-flash",
+		APIBase:   srv.URL,
+	}
+	cfg.SetAPIKey("k")
+	provider, modelID, err := CreateProviderFromConfig(cfg)
+	if err != nil {
+		t.Fatalf("CreateProviderFromConfig: %v", err)
+	}
+	if modelID != "deepseek-v4.1-flash" {
+		t.Fatalf("modelID = %q, want deepseek-v4.1-flash", modelID)
+	}
+
+	messages := []Message{
+		{Role: "user", Content: "find flights"},
+		{
+			Role:             "assistant",
+			ReasoningContent: "I should check the flights",
+			ToolCalls: []ToolCall{{
+				ID:       "call_1",
+				Type:     "function",
+				Function: &FunctionCall{Name: "search", Arguments: "{}"},
+			}},
+		},
+		{Role: "tool", ToolCallID: "call_1", Content: "result"},
+	}
+	if _, err := provider.Chat(t.Context(), messages, nil, modelID, nil); err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+
+	thinking, ok := gotBody["thinking"].(map[string]any)
+	if !ok {
+		t.Fatalf("thinking = %#v, want map", gotBody["thinking"])
+	}
+	if got := thinking["type"]; got != "enabled" {
+		t.Fatalf("thinking.type = %#v, want enabled", got)
+	}
+
+	raw, _ := json.Marshal(gotBody["messages"])
+	var serialized []map[string]any
+	_ = json.Unmarshal(raw, &serialized)
+	if len(serialized) != 3 {
+		t.Fatalf("serialized messages = %d, want 3", len(serialized))
+	}
+	if got := serialized[1]["reasoning_content"]; got != "I should check the flights" {
+		t.Fatalf("reasoning_content = %#v, want the stored reasoning", got)
+	}
+
+	replay, ok := provider.(interface{ ReplaysReasoningContent() bool })
+	if !ok {
+		t.Fatal("provider does not expose ReplaysReasoningContent()")
+	}
+	if !replay.ReplaysReasoningContent() {
+		t.Fatal("ReplaysReasoningContent() = false for opencode-go deepseek, want true")
+	}
+}
+
+func TestOpenCodeGoSupportsThinking(t *testing.T) {
+	tests := []struct {
+		model string
+		want  bool
+	}{
+		{"deepseek-v4.1-flash", true},
+		{"deepseek-v4-pro", true},
+		{"deepseek-v3.2", false},
+		{"glm-5.3-flash", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.model, func(t *testing.T) {
+			cfg := &config.ModelConfig{
+				ModelName: "go",
+				Model:     "opencode-go/" + tt.model,
+				APIBase:   "https://opencode.ai/inference/go",
+			}
+			cfg.SetAPIKey("k")
+			provider, _, err := CreateProviderFromConfig(cfg)
+			if err != nil {
+				t.Fatalf("CreateProviderFromConfig: %v", err)
+			}
+			tc, ok := provider.(interface{ SupportsThinking() bool })
+			if !ok {
+				t.Fatal("provider does not expose SupportsThinking()")
+			}
+			if got := tc.SupportsThinking(); got != tt.want {
+				t.Fatalf("SupportsThinking() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

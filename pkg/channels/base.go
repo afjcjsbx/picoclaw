@@ -72,6 +72,9 @@ type BaseChannel struct {
 	placeholderRecorder PlaceholderRecorder
 	owner               Channel // the concrete channel that embeds this BaseChannel
 	reasoningChannelID  string
+
+	inboundRateLimiter       *inboundRateLimiter
+	inboundRateLimitObserver InboundRateLimitObserver
 }
 
 func NewBaseChannel(
@@ -273,6 +276,27 @@ func (c *BaseChannel) HandleInboundContext(
 		resolvedSenderID = senderID
 	}
 
+	if c.inboundRateLimiter != nil && !inboundRateLimitExempt(content) {
+		senderKey := sender.CanonicalID
+		if senderKey == "" {
+			senderKey = sender.PlatformID
+		}
+		if senderKey == "" {
+			senderKey = resolvedSenderID
+		}
+		if !c.inboundRateLimiter.allow(senderKey) {
+			if c.inboundRateLimitObserver != nil {
+				c.inboundRateLimitObserver(senderKey)
+			}
+			logger.DebugCF("channels", "Inbound message dropped by per-sender rate limit", map[string]any{
+				"channel":   c.name,
+				"chat_id":   deliveryChatID,
+				"sender_id": senderKey,
+			})
+			return nil
+		}
+	}
+
 	inboundCtx.Channel = c.name
 	if inboundCtx.ChatID == "" {
 		inboundCtx.ChatID = deliveryChatID
@@ -341,6 +365,23 @@ func (c *BaseChannel) SetRunning(running bool) {
 
 // SetMediaStore injects a MediaStore into the channel.
 func (c *BaseChannel) SetMediaStore(s media.MediaStore) { c.mediaStore = s }
+
+// SetInboundRateLimit configures the per-sender inbound rate limit. Disabled
+// configurations clear any existing limiter.
+func (c *BaseChannel) SetInboundRateLimit(cfg config.InboundRateLimitConfig) {
+	if !cfg.Enabled {
+		c.inboundRateLimiter = nil
+		return
+	}
+	perMinute, burst := cfg.Effective()
+	c.inboundRateLimiter = newInboundRateLimiter(perMinute, burst)
+}
+
+// SetInboundRateLimitObserver configures the callback invoked when a sender is
+// dropped by the inbound rate limiter.
+func (c *BaseChannel) SetInboundRateLimitObserver(observer InboundRateLimitObserver) {
+	c.inboundRateLimitObserver = observer
+}
 
 // GetMediaStore returns the injected MediaStore (may be nil).
 func (c *BaseChannel) GetMediaStore() media.MediaStore { return c.mediaStore }

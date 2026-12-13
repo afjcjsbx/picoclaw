@@ -159,31 +159,18 @@ func NewAgentInstance(
 	}
 
 	if cfg.Tools.IsToolEnabled("read_file") {
-		maxReadFileSize := cfg.Tools.ReadFile.MaxReadFileSize
-		switch cfg.Tools.ReadFile.EffectiveMode() {
-		case config.ReadFileModeLines:
-			readTool := fstools.NewReadFileLinesTool(
-				workspace, readRestrict, maxReadFileSize,
-				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
-				allowReadPaths,
-			)
-			readTool.SetMaxInlineResultChars(limits.inlineBudget)
-			toolsRegistry.Register(readTool)
-		case config.ReadFileModeBytes:
-			readTool := fstools.NewReadFileTool(
-				workspace, readRestrict, maxReadFileSize, allowReadPaths,
-			)
-			readTool.SetMaxInlineResultChars(limits.inlineBudget)
-			toolsRegistry.Register(readTool)
-		default:
-			readTool := fstools.NewReadFileAutoTool(
-				workspace, readRestrict, maxReadFileSize,
-				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
-				allowReadPaths,
-			)
-			readTool.SetMaxInlineResultChars(limits.inlineBudget)
-			toolsRegistry.Register(readTool)
-		}
+		readTool := fstools.NewReadFileToolWithOptions(
+			workspace, readRestrict,
+			fstools.ReadFileOptions{
+				Mode:          readFileMode(cfg.Tools.ReadFile.EffectiveMode()),
+				MaxSize:       cfg.Tools.ReadFile.MaxReadFileSize,
+				MaxLines:      cfg.Tools.ReadFile.GetMaxLines(),
+				MaxLineLength: cfg.Tools.ReadFile.GetMaxLineLength(),
+			},
+			allowReadPaths,
+		)
+		readTool.SetMaxInlineResultChars(limits.inlineBudget)
+		toolsRegistry.Register(readTool)
 	}
 	// MEMORY.md and USER.md belong to the memory tool, which enforces their
 	// limits; the file tools must not be a way around it.
@@ -249,10 +236,7 @@ func NewAgentInstance(
 
 	mcpDiscoveryActive := agentHasDiscoverableMCPServers(cfg, agentMCPServerAllowlist)
 	contextBuilder := NewContextBuilder(workspace).
-		WithToolDiscovery(
-			mcpDiscoveryActive && cfg.Tools.MCP.Discovery.UseBM25,
-			mcpDiscoveryActive && cfg.Tools.MCP.Discovery.UseRegex,
-		).
+		WithToolDiscovery(mcpDiscoveryActive).
 		WithSplitOnMarker(cfg.Agents.Defaults.SplitOnMarker).
 		WithMemoryConfig(defaults.Memory).
 		WithBootstrapLimits(defaults.GetMaxBootstrapChars(), defaults.GetMaxBootstrapTotalChars()).
@@ -261,6 +245,16 @@ func NewAgentInstance(
 			defaults.RestrictToWorkspace,
 			defaults.AllowReadOutsideWorkspace,
 		)
+	spawnAllowedByDefinition := agentToolAllowlist == nil
+	for _, name := range agentToolAllowlist {
+		if strings.EqualFold(strings.TrimSpace(name), "spawn") {
+			spawnAllowedByDefinition = true
+			break
+		}
+	}
+	if cfg.Tools.IsToolEnabled("spawn") && cfg.Tools.IsToolEnabled("subagent") && spawnAllowedByDefinition {
+		contextBuilder = contextBuilder.WithSubagentGuidance()
+	}
 	if defaults.Memory.Enabled {
 		toolsRegistry.Register(tools.NewMemoryTool(
 			workspace, defaults.Memory.GetMemoryCharLimit(), defaults.Memory.GetUserCharLimit(),
@@ -699,6 +693,17 @@ func compilePatterns(patterns []string) []*regexp.Regexp {
 		compiled = append(compiled, re)
 	}
 	return compiled
+}
+
+func readFileMode(mode string) fstools.ReadMode {
+	switch mode {
+	case config.ReadFileModeLines:
+		return fstools.ReadModeLines
+	case config.ReadFileModeBytes:
+		return fstools.ReadModeBytes
+	default:
+		return fstools.ReadModeAuto
+	}
 }
 
 func buildAllowReadPatterns(cfg *config.Config) []*regexp.Regexp {

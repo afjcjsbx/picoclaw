@@ -487,42 +487,6 @@ func TestExtractSecureFieldNames(t *testing.T) {
 }
 
 // ═══════════════════════════════════════════════════
-//  mergeRawJSON
-// ═══════════════════════════════════════════════════
-
-func TestMergeRawJSON(t *testing.T) {
-	t.Run("overlay overrides base", func(t *testing.T) {
-		base := RawNode(`{"base_url": "old", "token": "[NOT_HERE]"}`)
-		overlay := RawNode(`{"token": "REAL_TOKEN"}`)
-		merged, err := mergeRawJSON(base, overlay)
-		require.NoError(t, err)
-
-		var m map[string]any
-		json.Unmarshal(merged, &m)
-		assert.Equal(t, "old", m["base_url"])
-		assert.Equal(t, "REAL_TOKEN", m["token"])
-	})
-
-	t.Run("empty overlay", func(t *testing.T) {
-		base := RawNode(`{"base_url": "https://api.telegram.org"}`)
-		merged, err := mergeRawJSON(base, nil)
-		require.NoError(t, err)
-		// mergeRawJSON normalizes JSON through unmarshal→marshal, so compare parsed values
-		var orig, result map[string]any
-		json.Unmarshal(base, &orig)
-		json.Unmarshal(merged, &result)
-		assert.Equal(t, orig, result)
-	})
-
-	t.Run("empty base", func(t *testing.T) {
-		overlay := RawNode(`{"token": "NEW"}`)
-		merged, err := mergeRawJSON(nil, overlay)
-		require.NoError(t, err)
-		assert.Contains(t, string(merged), `"token":"NEW"`)
-	})
-}
-
-// ═══════════════════════════════════════════════════
 //  Full flow: extend.json + security.yml merge
 // ═══════════════════════════════════════════════════
 
@@ -924,56 +888,54 @@ func TestChannel_DiscordAllowDMDecode(t *testing.T) {
 	assert.False(t, settings.DMAllowed())
 }
 
-// ═══════════════════════════════════════════════════
-//  removeSecureFields / filterSecureFields unit tests
-// ═══════════════════════════════════════════════════
+func TestChannel_DiscordEventsDecode(t *testing.T) {
+	var channel Channel
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"enabled": true,
+		"type": "discord",
+		"settings": {
+			"events": {
+				"member_join": true,
+				"member_leave": true,
+				"message_update": true,
+				"message_delete": true,
+				"member_channel_id": "welcome-1"
+			}
+		}
+	}`), &channel))
 
-func TestRemoveSecureFields(t *testing.T) {
-	t.Run("removes known secure fields", func(t *testing.T) {
-		r := RawNode(`{"base_url": "https://api.telegram.org", "token": "SECRET"}`)
-		names := map[string]struct{}{"token": {}}
-		cleaned := removeSecureFields(r, names)
-
-		var m map[string]any
-		json.Unmarshal(cleaned, &m)
-		assert.Equal(t, "https://api.telegram.org", m["base_url"])
-		assert.NotContains(t, m, "token")
-	})
-
-	t.Run("nil secureFields returns as-is", func(t *testing.T) {
-		r := RawNode(`{"token": "SECRET"}`)
-		cleaned := removeSecureFields(r, nil)
-		assert.Equal(t, string(r), string(cleaned))
-	})
-
-	t.Run("empty raw returns as-is", func(t *testing.T) {
-		cleaned := removeSecureFields(nil, map[string]struct{}{"token": {}})
-		assert.Nil(t, cleaned)
-	})
+	var settings DiscordSettings
+	require.NoError(t, channel.Decode(&settings))
+	assert.True(t, settings.Events.MemberJoin)
+	assert.True(t, settings.Events.MemberLeave)
+	assert.True(t, settings.Events.MessageUpdate)
+	assert.True(t, settings.Events.MessageDelete)
+	assert.Equal(t, "welcome-1", settings.Events.MemberChannelID)
+	assert.True(t, settings.Events.MemberEventsEnabled())
+	assert.True(t, settings.Events.MessageEventsEnabled())
 }
 
-func TestFilterSecureFields(t *testing.T) {
-	t.Run("keeps only secure fields", func(t *testing.T) {
-		r := RawNode(`{"base_url": "https://api.telegram.org", "token": "SECRET"}`)
-		names := map[string]struct{}{"token": {}}
-		filtered := filterSecureFields(r, names)
+func TestInitChannelList_DiscordEventsEnvCompat(t *testing.T) {
+	t.Setenv("PICOCLAW_CHANNELS_DISCORD_EVENTS_JOIN", "true")
+	t.Setenv("PICOCLAW_CHANNELS_DISCORD_EVENTS_DELETE", "true")
+	t.Setenv("PICOCLAW_CHANNELS_DISCORD_EVENTS_MEMBER_CHANNEL_ID", "welcome-1")
 
-		var m map[string]any
-		json.Unmarshal(filtered, &m)
-		assert.NotContains(t, m, "base_url")
-		assert.Equal(t, "SECRET", m["token"])
-	})
+	channels := ChannelsConfig{
+		"discord": {
+			Type:     ChannelDiscord,
+			Enabled:  true,
+			Settings: RawNode(`{}`),
+		},
+	}
+	require.NoError(t, InitChannelList(channels))
 
-	t.Run("nil secureFields returns nil", func(t *testing.T) {
-		r := RawNode(`{"token": "SECRET"}`)
-		filtered := filterSecureFields(r, nil)
-		assert.Nil(t, filtered)
-	})
-
-	t.Run("empty raw returns nil", func(t *testing.T) {
-		filtered := filterSecureFields(nil, map[string]struct{}{"token": {}})
-		assert.Nil(t, filtered)
-	})
+	decoded, err := channels["discord"].GetDecoded()
+	require.NoError(t, err)
+	discordCfg := decoded.(*DiscordSettings)
+	assert.True(t, discordCfg.Events.MemberJoin)
+	assert.True(t, discordCfg.Events.MessageDelete)
+	assert.False(t, discordCfg.Events.MemberLeave)
+	assert.Equal(t, "welcome-1", discordCfg.Events.MemberChannelID)
 }
 
 // ═══════════════════════════════════════════════════

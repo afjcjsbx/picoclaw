@@ -21,6 +21,7 @@ import { getAppConfig } from "@/api/channels"
 import type { MCPConnectionStatus, MCPServer, MCPTool } from "@/api/mcp"
 import {
   getMCPDashboard,
+  reconnectMCPServer,
   removeMCPServer,
   updateMCPServer,
   updateMCPServerSettings,
@@ -78,6 +79,7 @@ export function MCPPage() {
   const [editingServer, setEditingServer] = useState<MCPServer | null>(null)
   const [deletingServer, setDeletingServer] = useState<MCPServer | null>(null)
   const [addingServer, setAddingServer] = useState(false)
+  const [reconnectingAll, setReconnectingAll] = useState(false)
   const [activeTab, setActiveTab] = useState<MCPPageTab>("servers")
   const query = useQuery({
     queryKey: ["agents", "mcp"],
@@ -152,6 +154,24 @@ export function MCPPage() {
     },
     onError: () => toast.error(t("pages.agent.mcp.mutation_error")),
   })
+  const reconnectMutation = useMutation({
+    mutationFn: (name: string) => reconnectMCPServer(name),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["agents", "mcp"] })
+      toast.success(
+        t("pages.agent.mcp.reconnect_success", "MCP server reconnected."),
+      )
+    },
+    onError: (error) =>
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : t(
+              "pages.agent.mcp.reconnect_error",
+              "Could not reconnect the MCP server.",
+            ),
+      ),
+  })
 
   const servers = useMemo(() => {
     const needle = deferredSearch.trim().toLowerCase()
@@ -167,9 +187,12 @@ export function MCPPage() {
     })
   }, [deferredSearch, query.data?.servers, statusFilter])
 
+  // An idle lazy server has its tools registered and starts on the next call,
+  // so it counts as available, like the tools it contributes below.
   const connectedCount =
-    query.data?.servers.filter((server) => server.status === "connected")
-      .length ?? 0
+    query.data?.servers.filter(
+      (server) => server.status === "connected" || server.status === "idle",
+    ).length ?? 0
   const toolCount =
     query.data?.servers.reduce(
       (total, server) => total + server.tool_count,
@@ -180,6 +203,52 @@ export function MCPPage() {
     () => new Set((query.data?.servers ?? []).map((server) => server.name)),
     [query.data?.servers],
   )
+
+  const reconnectAll = async () => {
+    const enabled = (query.data?.servers ?? []).filter(
+      (server) => server.configured_enabled,
+    )
+    // An idle lazy server would be started just to be "reconnected".
+    const names = enabled
+      .filter((server) => server.status !== "idle")
+      .map((server) => server.name)
+    if (names.length === 0) {
+      if (enabled.length > 0) {
+        toast.info(
+          t(
+            "pages.agent.mcp.reconnect_all_idle",
+            "All enabled MCP servers are idle; they start on the next tool call.",
+          ),
+        )
+      }
+      return
+    }
+
+    setReconnectingAll(true)
+    try {
+      for (const name of names) {
+        await reconnectMCPServer(name)
+      }
+      void queryClient.invalidateQueries({ queryKey: ["agents", "mcp"] })
+      toast.success(
+        t(
+          "pages.agent.mcp.reconnect_all_success",
+          "MCP servers reconnected.",
+        ),
+      )
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : t(
+              "pages.agent.mcp.reconnect_error",
+              "Could not reconnect the MCP server.",
+            ),
+      )
+    } finally {
+      setReconnectingAll(false)
+    }
+  }
 
   return (
     <div className="bg-background flex h-full flex-col">
@@ -199,7 +268,27 @@ export function MCPPage() {
               type="button"
               variant="outline"
               size="sm"
-              disabled={query.isFetching}
+              disabled={
+                reconnectingAll ||
+                reconnectMutation.isPending ||
+                query.isFetching ||
+                query.data?.enabled === false ||
+                query.data?.runtime_available !== true
+              }
+              onClick={() => void reconnectAll()}
+            >
+              {reconnectingAll ? (
+                <IconLoader2 className="size-4 animate-spin" />
+              ) : (
+                <IconPlugConnected className="size-4" />
+              )}
+              {t("pages.agent.mcp.reconnect_all", "Reconnect all")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={query.isFetching || reconnectingAll}
               onClick={() => void query.refetch()}
             >
               <IconRefresh
@@ -263,6 +352,7 @@ export function MCPPage() {
                         "all",
                         "connected",
                         "connecting",
+                        "idle",
                         "error",
                         "disconnected",
                         "disabled",
@@ -346,7 +436,20 @@ export function MCPPage() {
                         !configReady ||
                         saveServerMutation.isPending ||
                         removeMutation.isPending ||
-                        settingsMutation.isPending
+                        settingsMutation.isPending ||
+                        reconnectMutation.isPending ||
+                        reconnectingAll
+                      }
+                      reconnectDisabled={
+                        query.data?.enabled === false ||
+                        query.data?.runtime_available !== true
+                      }
+                      reconnecting={
+                        reconnectMutation.isPending &&
+                        reconnectMutation.variables === server.name
+                      }
+                      onReconnect={(target) =>
+                        reconnectMutation.mutate(target.name)
                       }
                       onEdit={setEditingServer}
                       onRemove={setDeletingServer}
@@ -493,6 +596,9 @@ function ServerCard({
   server,
   deferredMode,
   actionsDisabled,
+  reconnecting,
+  reconnectDisabled,
+  onReconnect,
   onEdit,
   onRemove,
   onUpdateSettings,
@@ -500,6 +606,9 @@ function ServerCard({
   server: MCPServer
   deferredMode: "inherit" | "deferred" | "eager"
   actionsDisabled: boolean
+  reconnecting: boolean
+  reconnectDisabled: boolean
+  onReconnect: (server: MCPServer) => void
   onEdit: (server: MCPServer) => void
   onRemove: (server: MCPServer) => void
   onUpdateSettings: (settings: {
@@ -542,7 +651,23 @@ function ServerCard({
             })}
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={
+              actionsDisabled || reconnectDisabled || reconnecting
+            }
+            onClick={() => onReconnect(server)}
+          >
+            {reconnecting ? (
+              <IconLoader2 className="size-4 animate-spin" />
+            ) : (
+              <IconRefresh className="size-4" />
+            )}
+            {t("pages.agent.mcp.reconnect", "Reconnect")}
+          </Button>
           <Button
             type="button"
             variant="outline"

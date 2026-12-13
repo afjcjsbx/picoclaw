@@ -31,6 +31,15 @@ func (p *Pipeline) CallLLM(
 	al := p.al
 	mediaOpts := mediaResolveOptionsFor(p.Cfg)
 
+	if notice, exceeded := al.tokenBudgetBlockedNoticeForTurn(ts); notice != "" {
+		meta := ts.eventMeta("runTurn", "token_budget.blocked")
+		for _, payload := range exceeded {
+			al.emitEvent(runtimeevents.KindAgentTokenBudgetExceeded, meta, payload)
+		}
+		exec.finalContent = notice
+		return ControlBreak, nil
+	}
+
 	// PreLLM: resolve media refs (except on iteration 1 where user media is already resolved)
 	if iteration > 1 {
 		exec.messages = resolveMediaRefsWithOptions(exec.messages, p.MediaStore, mediaOpts, exec.currentTurnStart)
@@ -718,6 +727,7 @@ func (p *Pipeline) CallLLM(
 	if ts != nil {
 		ts.SetLastFinishReason(exec.response.FinishReason)
 		ts.AddUsage(exec.llmModelName, exec.response.Usage)
+		al.recordTokenBudgetUsage(ts, exec.response.Usage)
 	}
 	// Remember the real prompt size so the next compaction decision extends it
 	// with only the appended messages instead of re-estimating all history.
@@ -794,6 +804,28 @@ func (p *Pipeline) CallLLM(
 		llmResponseFields["cache_creation_tokens"] = exec.response.Usage.CacheCreationTokens
 	}
 	logger.DebugCF("agent", "LLM response", llmResponseFields)
+
+	// A tool call written as text is not executed: ask the model once to
+	// invoke it natively instead of ending the turn on half-done work. Skipped
+	// once the stream already showed the text to the user (a retry would
+	// duplicate it). The correction is turn-local like a loop warning.
+	if len(exec.response.ToolCalls) == 0 && !exec.gracefulTerminal &&
+		exec.textToolCallRetries < maxTextToolCallRetries && !streamPublishedVisible(exec) &&
+		looksLikeTextToolCall(exec.response.Content, exec.providerToolDefs) {
+		exec.textToolCallRetries++
+		cancelConfiguredStreamingLLM(turnCtx, exec)
+		logger.WarnCF("agent", "Tool call written as text; asking the model to retry natively",
+			map[string]any{
+				"agent_id":  ts.agent.ID,
+				"iteration": iteration,
+				"model":     exec.llmModelName,
+			})
+		corrected := providers.Message{Role: "assistant", Content: exec.response.Content}
+		correction := providers.Message{Role: "system", Content: textToolCallCorrection}
+		exec.messages = append(exec.messages, corrected, correction)
+		exec.loopWarnings = append(exec.loopWarnings, corrected, correction)
+		return ControlContinue, nil
+	}
 
 	// No-tool-call path: steering check and direct response
 	if len(exec.response.ToolCalls) == 0 || exec.gracefulTerminal {
@@ -1168,11 +1200,11 @@ func (p *Pipeline) callCandidateWithRetry(
 		if err == nil {
 			return resp, nil
 		}
-		if attempt >= retry.max || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return nil, err
 		}
-		reason, transient := transientLLMRetryReason(err)
-		if !transient {
+		reason, retryable := retry.shouldRetry(err, attempt)
+		if !retryable {
 			return nil, err
 		}
 		backoff := retry.wait(attempt)

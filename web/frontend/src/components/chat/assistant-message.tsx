@@ -22,7 +22,7 @@ import {
   IconVolume,
   IconWorld,
 } from "@tabler/icons-react"
-import { type ReactNode, memo } from "react"
+import { type ReactNode, memo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import ReactMarkdown from "react-markdown"
 import rehypeHighlight from "rehype-highlight"
@@ -30,6 +30,10 @@ import rehypeRaw from "rehype-raw"
 import rehypeSanitize from "rehype-sanitize"
 import remarkGfm from "remark-gfm"
 
+import {
+  ImageLightbox,
+  type LightboxImage,
+} from "@/components/chat/image-lightbox"
 import { MarkdownCodeBlock } from "@/components/chat/message-code-block"
 import { TurnStats } from "@/components/chat/turn-stats"
 import { Button } from "@/components/ui/button"
@@ -699,6 +703,7 @@ export const AssistantMessage = memo(function AssistantMessage({
 }: AssistantMessageProps) {
   const { t } = useTranslation()
   const { copy, isCopied } = useCopyToClipboard()
+  const [previewImage, setPreviewImage] = useState<LightboxImage | null>(null)
   const isThought = kind === "thought"
   const isToolCalls = kind === "tool_calls"
   const isToolFeedback = kind === "tool_feedback"
@@ -813,22 +818,31 @@ export const AssistantMessage = memo(function AssistantMessage({
 
       {imageAttachments.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-2">
-          {imageAttachments.map((attachment, index) => (
-            <a
-              key={`${attachment.url}-${index}`}
-              href={attachment.url}
-              target="_blank"
-              rel="noreferrer"
-              className="group/img border-border/50 bg-muted/30 hover:border-border/80 relative overflow-hidden rounded-xl border shadow-sm transition-colors"
-            >
-              <img
-                src={attachment.url}
-                alt={attachment.filename || "Attached image"}
-                className="max-h-80 max-w-[280px] object-contain transition-transform duration-300 group-hover/img:scale-[1.02]"
-              />
-              <div className="absolute inset-0 bg-black/0 transition-colors group-hover/img:bg-black/10 dark:group-hover/img:bg-black/20" />
-            </a>
-          ))}
+          {imageAttachments.map((attachment, index) => {
+            const label = attachment.filename || t("chat.uploadedImage")
+            return (
+              <button
+                key={`${attachment.url}-${index}`}
+                type="button"
+                onClick={() =>
+                  setPreviewImage({
+                    url: attachment.url,
+                    filename: attachment.filename,
+                  })
+                }
+                aria-label={label}
+                title={label}
+                className="group/img border-border/50 bg-muted/30 hover:border-border/80 relative cursor-zoom-in overflow-hidden rounded-xl border shadow-sm transition-colors"
+              >
+                <img
+                  src={attachment.url}
+                  alt={label}
+                  className="max-h-80 max-w-[280px] object-contain transition-transform duration-300 group-hover/img:scale-[1.02]"
+                />
+                <div className="absolute inset-0 bg-black/0 transition-colors group-hover/img:bg-black/10 dark:group-hover/img:bg-black/20" />
+              </button>
+            )
+          })}
         </div>
       )}
 
@@ -907,6 +921,11 @@ export const AssistantMessage = memo(function AssistantMessage({
             )}
           </div>
         )}
+
+      <ImageLightbox
+        image={previewImage}
+        onClose={() => setPreviewImage(null)}
+      />
     </div>
   )
 })

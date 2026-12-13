@@ -174,9 +174,18 @@ toolLoop:
 				"repeats":  loopDetectionCount,
 			})
 		exec.allResponsesHandled = false
-		exec.finalContent = loopDetectionResponse
-		if batch.loopFailure {
+		switch {
+		case batch.loopDenied:
+			exec.finalContent = deniedToolStopMessage(
+				loopDetectionTool,
+				loopDetectionCount,
+				batch.loopDenyReason,
+				batch.loopDenyHint,
+			)
+		case batch.loopFailure:
 			exec.finalContent = loopFailureResponse
+		default:
+			exec.finalContent = loopDetectionResponse
 		}
 		return ToolControlBreak
 	}

@@ -15,9 +15,9 @@ PicoClaw registers its tools dynamically at runtime. Each one can be enabled or 
 | Scheduling | `cron` | [Cron tool](cron.md), [Scheduled tasks and cron jobs](../reference/cron.md) |
 | Messaging | `message`, `reaction` | [Messaging tools](messaging.md) |
 | Media | `load_image`, `load_video`, `send_file`, `send_tts`, `image_generate` | [Media tools](media.md), [Image generation](image-generation.md) |
-| Subagents | `spawn`, `subagent`, `spawn_status`, `delegate` | [Subagent tools](subagents.md) |
+| Subagents | `spawn`, `spawn_status` | [Subagent tools](subagents.md) |
 | Skills registry | `find_skills`, `install_skill` | [Skills tools](skills.md) |
-| MCP | `mcp_<server>_<tool>`, `tool_search_tool_bm25`, `tool_search_tool_regex` | [MCP tools](mcp.md) |
+| MCP | `mcp_<server>_<tool>`, `tool_search` | [MCP tools](mcp.md) |
 | Browser automation (MCP) | `mcp_playwright_browser_*` (navigate, snapshot, click, type, screenshot, …) | [Browser automation](browser-automation.md) |
 | Hardware | `i2c`, `spi`, `serial` | [Hardware tools](hardware.md) |
 | Planning | `todo` | [Todo planning tool](todo.md) |
