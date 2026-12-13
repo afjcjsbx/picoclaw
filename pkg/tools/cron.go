@@ -106,7 +106,7 @@ Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → at_
 Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → every_seconds=7200). 
 Use 'cron_expr' for complex recurring schedules. 
 Use 'timezone' with 'cron_expr' to evaluate it in a specific IANA zone (e.g., 'Europe/Rome'); omit it to use the process time zone. 
-Use 'in_current_conversation' when the user wants the scheduled messages to appear in this conversation (e.g., 'in questa conversazione', 'in this chat', 'here'); on the Pico WebUI it defaults to true.
+Use 'in_current_conversation' when the user wants the scheduled messages to appear in this conversation.
 Use 'command' to execute shell commands directly.`
 }
 
@@ -153,10 +153,8 @@ func (t *CronTool) Parameters() map[string]any {
 				"description": "Optional IANA time zone for cron_expr (e.g., 'Europe/Rome', 'America/New_York'). The expression is evaluated in this zone; omit it to use the process time zone. For update, pass an empty string to clear a previously set zone.",
 			},
 			"in_current_conversation": map[string]any{
-				"type": "boolean",
-				"description": "Keep the scheduled messages in the conversation where the job is created instead of a separate [cron] conversation. " +
-					"Use when the user asks for recurring messages in the current chat (e.g. 'in questa conversazione', 'in this chat', 'here'). " +
-					"On the Pico WebUI this defaults to true when omitted. For update, omit to keep the current setting, pass true to bind the job to this conversation, or false to move it back to a separate [cron] conversation.",
+				"type":        "boolean",
+				"description": "Keep the scheduled messages in the conversation where the job is created instead of a separate [cron] conversation.",
 			},
 			"job_id": map[string]any{
 				"type":        "string",
