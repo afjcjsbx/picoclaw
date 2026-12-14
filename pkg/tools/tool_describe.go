@@ -96,11 +96,6 @@ func (t *ToolDescribeTool) Execute(_ context.Context, args map[string]any) *tool
 			Parameters:  compactToolSchema(tool.Parameters()),
 		}
 	}
-	if len(resp.Tools) == 0 && len(resp.NotFound) == 0 && len(resp.Errors) == 0 {
-		return toolshared.ErrorResult(
-			"tool_describe: none of the requested names is a registered deferred tool. Use tool_search to find the exact name.",
-		)
-	}
 	if len(resp.NotFound) > 0 {
 		resp.Hint = "Names in not_found are not registered deferred tools. Re-run tool_search to refresh."
 	}
