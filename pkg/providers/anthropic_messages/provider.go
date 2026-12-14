@@ -917,21 +917,17 @@ type anthropicToolAccum struct {
 // conversation endpoints. The provider receives tool results as user messages
 // containing tool_result blocks, so endpoint detection works on content blocks
 // rather than on the OpenAI-style role:tool wire shape.
-func markMessageCacheBreakpoints(messages []any, marker map[string]any, maxMarkers int) int {
+func markMessageCacheBreakpoints(messages []any, marker map[string]any, maxMarkers int) {
 	if maxMarkers <= 0 || len(messages) == 0 {
-		return 0
+		return
 	}
 	endpoints := completedMessageEndpoints(messages)
 	if len(endpoints) > maxMarkers {
 		endpoints = endpoints[len(endpoints)-maxMarkers:]
 	}
-	marked := 0
 	for _, index := range endpoints {
-		if markMessageCacheBreakpoint(messages[index], marker) {
-			marked++
-		}
+		markMessageCacheBreakpoint(messages[index], marker)
 	}
-	return marked
 }
 
 // completedMessageEndpoints returns, in ascending order, the indexes of
@@ -982,22 +978,32 @@ func messageHasToolResult(message any) bool {
 	return ok && contentHasBlockType(msg["content"], "tool_result")
 }
 
-func contentHasBlockType(content any, blockType string) bool {
-	var blocks []any
+// messageContentBlocks normalizes the two content shapes this adapter builds:
+// []any from decoded JSON and []map[string]any from the internal request. The
+// returned maps are the originals, so callers may add cache_control to them.
+func messageContentBlocks(content any) ([]map[string]any, bool) {
 	switch typed := content.(type) {
 	case []any:
-		blocks = typed
-	case []map[string]any:
-		blocks = make([]any, len(typed))
-		for i := range typed {
-			blocks[i] = typed[i]
+		blocks := make([]map[string]any, len(typed))
+		for i, raw := range typed {
+			block, _ := raw.(map[string]any)
+			blocks[i] = block
 		}
+		return blocks, true
+	case []map[string]any:
+		return typed, true
 	default:
+		return nil, false
+	}
+}
+
+func contentHasBlockType(content any, blockType string) bool {
+	blocks, ok := messageContentBlocks(content)
+	if !ok {
 		return false
 	}
 	for _, block := range blocks {
-		blockMap, ok := block.(map[string]any)
-		if ok && blockMap["type"] == blockType {
+		if block != nil && block["type"] == blockType {
 			return true
 		}
 	}
@@ -1005,25 +1011,20 @@ func contentHasBlockType(content any, blockType string) bool {
 }
 
 func contentHasNonEmptyText(content any) bool {
-	switch typed := content.(type) {
-	case string:
-		return strings.TrimSpace(typed) != ""
-	case []any:
-		for _, block := range typed {
-			blockMap, ok := block.(map[string]any)
-			if ok && blockMap["type"] == "text" {
-				if text, _ := blockMap["text"].(string); strings.TrimSpace(text) != "" {
-					return true
-				}
-			}
+	if text, ok := content.(string); ok {
+		return strings.TrimSpace(text) != ""
+	}
+	blocks, ok := messageContentBlocks(content)
+	if !ok {
+		return false
+	}
+	for _, block := range blocks {
+		if block == nil || block["type"] != "text" {
+			continue
 		}
-	case []map[string]any:
-		for _, block := range typed {
-			if block["type"] == "text" {
-				if text, _ := block["text"].(string); strings.TrimSpace(text) != "" {
-					return true
-				}
-			}
+		text, _ := block["text"].(string)
+		if strings.TrimSpace(text) != "" {
+			return true
 		}
 	}
 	return false
@@ -1034,8 +1035,7 @@ func markMessageCacheBreakpoint(message any, marker map[string]any) bool {
 	if !ok {
 		return false
 	}
-	switch content := msg["content"].(type) {
-	case string:
+	if content, isString := msg["content"].(string); isString {
 		if strings.TrimSpace(content) == "" {
 			return false
 		}
@@ -1043,30 +1043,18 @@ func markMessageCacheBreakpoint(message any, marker map[string]any) bool {
 			"type": "text", "text": content, "cache_control": marker,
 		}}
 		return true
-	case []any:
-		if len(content) == 0 {
-			return false
-		}
-		last, ok := content[len(content)-1].(map[string]any)
-		if !ok {
-			return false
-		}
-		if _, exists := last["cache_control"]; exists {
-			return false
-		}
-		last["cache_control"] = marker
-		return true
-	case []map[string]any:
-		if len(content) == 0 {
-			return false
-		}
-		last := content[len(content)-1]
-		if _, exists := last["cache_control"]; exists {
-			return false
-		}
-		last["cache_control"] = marker
-		return true
-	default:
+	}
+	blocks, ok := messageContentBlocks(msg["content"])
+	if !ok || len(blocks) == 0 {
 		return false
 	}
+	last := blocks[len(blocks)-1]
+	if last == nil {
+		return false
+	}
+	if _, exists := last["cache_control"]; exists {
+		return false
+	}
+	last["cache_control"] = marker
+	return true
 }
