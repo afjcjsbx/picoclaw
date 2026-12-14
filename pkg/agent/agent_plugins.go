@@ -181,17 +181,9 @@ func (al *AgentLoop) publishPlugin(
 		mcpToolsByAgent[id] = mcpTools
 		if registeredMCP && cfg.Tools.MCP.Discovery.Enabled {
 			agent.ContextBuilder.WithToolDiscovery(true)
-			d := cfg.Tools.MCP.Discovery
-			ttl, limit := d.TTL, d.MaxSearchResults
-			if ttl <= 0 {
-				ttl = 5
-			}
-			if limit <= 0 {
-				limit = 5
-			}
+			ttl, limit := discoveryBridgeLimits(cfg.Tools.MCP.Discovery)
 			// Search and call are shared agent infrastructure; an existing tool wins.
-			_, _ = agent.Tools.RegisterUnique(tools.NewBM25SearchTool(agent.Tools, ttl, limit), false)
-			_, _ = agent.Tools.RegisterUnique(tools.NewToolCallTool(agent.Tools), false)
+			installDiscoveryBridges(agent, ttl, limit, false)
 		}
 	}
 	for _, hook := range capabilities.Hooks {
