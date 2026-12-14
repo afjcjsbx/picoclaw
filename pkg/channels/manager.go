@@ -84,6 +84,11 @@ var channelRateConfig = map[string]float64{
 	"irc":      2,
 }
 
+// channelDrainTimeout bounds how long a removed or replaced channel's
+// outbound workers may keep draining their queues. Without a deadline a
+// single stuck Send can keep the retirement goroutine alive forever.
+var channelDrainTimeout = 10 * time.Second
+
 type channelWorker struct {
 	ch         Channel
 	queue      chan bus.OutboundMessage
@@ -92,11 +97,21 @@ type channelWorker struct {
 	mediaDone  chan struct{}
 	stop       chan struct{} // closed by shutdown; queues are never closed so senders cannot panic
 	stopOnce   sync.Once
+	ctx        context.Context
+	cancel     context.CancelFunc // cancels in-flight sends once a drain exceeds its deadline
 	limiter    *rate.Limiter
 }
 
 // shutdown signals senders and workers to stop. Workers drain what is already queued.
 func (w *channelWorker) shutdown() { w.stopOnce.Do(func() { close(w.stop) }) }
+
+// forceStop cancels the worker's context, aborting in-flight sends and retry
+// waits. Unlike shutdown it does not guarantee that queued messages are sent.
+func (w *channelWorker) forceStop() {
+	if w.cancel != nil {
+		w.cancel()
+	}
+}
 
 type Manager struct {
 	channels                  map[string]Channel
@@ -1415,10 +1430,10 @@ func (m *Manager) StartAll(ctx context.Context) error {
 				channelType = bc.Type
 			}
 		}
-		w := newChannelWorker(name, channel, channelType)
+		w := newChannelWorker(dispatchCtx, name, channel, channelType)
 		m.workers[name] = w
-		go m.runWorker(dispatchCtx, name, w)
-		go m.runMediaWorker(dispatchCtx, name, w)
+		go m.runWorker(w.ctx, name, w)
+		go m.runMediaWorker(w.ctx, name, w)
 		m.publishChannelEvent(
 			runtimeevents.KindChannelLifecycleStarted,
 			name,
@@ -1611,12 +1626,13 @@ func (m *Manager) StopAll(ctx context.Context) error {
 
 // newChannelWorker creates a channelWorker with a rate limiter configured
 // for the given channel type. channelType is used for rate limit lookup.
-func newChannelWorker(name string, ch Channel, channelType string) *channelWorker {
+func newChannelWorker(ctx context.Context, name string, ch Channel, channelType string) *channelWorker {
 	rateVal := float64(defaultRateLimit)
 	if r, ok := channelRateConfig[channelType]; ok {
 		rateVal = r
 	}
 	burst := int(math.Max(1, math.Ceil(rateVal/2)))
+	workerCtx, cancel := context.WithCancel(ctx)
 
 	return &channelWorker{
 		ch:         ch,
@@ -1625,6 +1641,8 @@ func newChannelWorker(name string, ch Channel, channelType string) *channelWorke
 		done:       make(chan struct{}),
 		mediaDone:  make(chan struct{}),
 		stop:       make(chan struct{}),
+		ctx:        workerCtx,
+		cancel:     cancel,
 		limiter:    rate.NewLimiter(rate.Limit(rateVal), burst),
 	}
 }
@@ -2207,10 +2225,10 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 				channelType = bc.Type
 			}
 		}
-		w := newChannelWorker(name, channel, channelType)
+		w := newChannelWorker(dispatchCtx, name, channel, channelType)
 		m.workers[name] = w
-		go m.runWorker(dispatchCtx, name, w)
-		go m.runMediaWorker(dispatchCtx, name, w)
+		go m.runWorker(w.ctx, name, w)
+		go m.runMediaWorker(w.ctx, name, w)
 		m.publishChannelEvent(
 			runtimeevents.KindChannelLifecycleStarted,
 			name,
@@ -2253,6 +2271,43 @@ func (m *Manager) RegisterChannel(name string, channel Channel) {
 	}
 }
 
+// drainWorker gracefully stops a worker and waits, bounded by ctx, for both
+// its outbound and media goroutines to finish. If the deadline is reached the
+// worker's context is canceled so retries and rate-limit waits stop promptly;
+// a Send that ignores its context can still outlive this call, but the caller
+// is no longer blocked indefinitely.
+func (m *Manager) drainWorker(ctx context.Context, name string, w *channelWorker) bool {
+	if w == nil {
+		return true
+	}
+	w.shutdown()
+	drained := true
+	if !waitWorkerDone(ctx, w.done) {
+		drained = false
+	} else if !waitWorkerDone(ctx, w.mediaDone) {
+		drained = false
+	}
+	if !drained {
+		logger.WarnCF("channels", "Worker drain exceeded deadline; cancelling", map[string]any{
+			"channel": name,
+			"timeout": channelDrainTimeout.String(),
+		})
+		w.forceStop()
+		return false
+	}
+	w.forceStop() // release the per-worker context now that both loops exited
+	return true
+}
+
+func waitWorkerDone(ctx context.Context, done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // retireChannelInstance releases the resources of a channel instance that was
 // removed or replaced during a reload. Unlike UnregisterChannel it only clears
 // the manager maps when they still reference the retired instances, so a
@@ -2264,9 +2319,9 @@ func (m *Manager) RegisterChannel(name string, channel Channel) {
 // so only the map mutations below take the lock.
 func (m *Manager) retireChannelInstance(name string, channel Channel, worker *channelWorker) {
 	if worker != nil {
-		worker.shutdown()
-		<-worker.done
-		<-worker.mediaDone
+		drainCtx, cancel := context.WithTimeout(context.Background(), channelDrainTimeout)
+		m.drainWorker(drainCtx, name, worker)
+		cancel()
 	}
 
 	m.mu.Lock()

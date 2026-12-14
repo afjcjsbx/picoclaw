@@ -202,6 +202,44 @@ func TestRetireChannelInstance_DoesNotHoldLockWhileDraining(t *testing.T) {
 	}
 }
 
+// A worker whose Send never returns must not keep retirement blocked forever:
+// the drain deadline cancels the worker and releases the cleanup goroutine.
+func TestRetireChannelInstance_BoundsDrainWait(t *testing.T) {
+	previous := channelDrainTimeout
+	channelDrainTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { channelDrainTimeout = previous })
+
+	m := newTestManager()
+	cancelled := make(chan struct{})
+	slow := &channelWorker{
+		done:      make(chan struct{}),
+		mediaDone: make(chan struct{}),
+		stop:      make(chan struct{}),
+		cancel:    func() { close(cancelled) },
+	}
+	m.workers["slow_channel"] = slow
+
+	retired := make(chan struct{})
+	go func() {
+		defer close(retired)
+		m.retireChannelInstance("slow_channel", nil, slow)
+	}()
+
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retirement did not cancel a worker that exceeded the drain deadline")
+	}
+	select {
+	case <-retired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retirement did not return after the drain deadline")
+	}
+	if workerFor(t, m, "slow_channel") != nil {
+		t.Fatal("retired worker was not removed from the manager")
+	}
+}
+
 // When the manager has no lifecycle context (never started, or after StopAll),
 // a reload creates one. It must not be derived from the caller's context: for a
 // reload triggered over HTTP that context ends with the request and would take
