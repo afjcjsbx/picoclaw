@@ -145,6 +145,27 @@ func (m *Manager) publishOutboundFailed(
 	)
 }
 
+func (m *Manager) publishOutboundDropped(
+	channelName string,
+	msg bus.OutboundMessage,
+	err error,
+) {
+	payload := ChannelOutboundPayload{
+		ContentLen:       len([]rune(msg.Content)),
+		ReplyToMessageID: msg.ReplyToMessageID,
+	}
+	if err != nil {
+		payload.Error = err.Error()
+	}
+	m.publishChannelEvent(
+		runtimeevents.KindChannelMessageOutboundFailed,
+		channelName,
+		scopeFromOutboundContext(msg.Context),
+		runtimeevents.SeverityError,
+		payload,
+	)
+}
+
 func (m *Manager) publishOutboundMediaSent(
 	channelName string,
 	msg bus.OutboundMediaMessage,
@@ -184,6 +205,24 @@ func (m *Manager) publishOutboundMediaFailed(
 		Media:   true,
 		Retries: maxRetries,
 	}
+	if err != nil {
+		payload.Error = err.Error()
+	}
+	m.publishChannelEvent(
+		runtimeevents.KindChannelMessageOutboundFailed,
+		channelName,
+		scopeFromOutboundContext(msg.Context),
+		runtimeevents.SeverityError,
+		payload,
+	)
+}
+
+func (m *Manager) publishOutboundMediaDropped(
+	channelName string,
+	msg bus.OutboundMediaMessage,
+	err error,
+) {
+	payload := ChannelOutboundPayload{Media: true}
 	if err != nil {
 		payload.Error = err.Error()
 	}

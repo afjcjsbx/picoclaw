@@ -35,12 +35,16 @@ import (
 
 const (
 	defaultChannelQueueSize = 16
-	defaultRateLimit        = 10 // default 10 msg/s
-	maxRetries              = 3
-	rateLimitDelay          = 1 * time.Second
-	maxRateLimitDelay       = 1 * time.Minute
-	baseBackoff             = 500 * time.Millisecond
-	maxBackoff              = 8 * time.Second
+	// defaultChannelPendingSize bounds the per-channel buffer between the shared
+	// dispatcher and the worker queue. When a destination saturates, excess
+	// messages are dropped instead of blocking dispatch for other channels.
+	defaultChannelPendingSize = 256
+	defaultRateLimit          = 10 // default 10 msg/s
+	maxRetries                = 3
+	rateLimitDelay            = 1 * time.Second
+	maxRateLimitDelay         = 1 * time.Minute
+	baseBackoff               = 500 * time.Millisecond
+	maxBackoff                = 8 * time.Second
 
 	// chunkSpacing is the minimum pause between chunks of the same logical
 	// message. Without it, a long reply split by the Manager is sent back to
@@ -85,18 +89,79 @@ var channelRateConfig = map[string]float64{
 }
 
 type channelWorker struct {
-	ch         Channel
-	queue      chan bus.OutboundMessage
-	mediaQueue chan bus.OutboundMediaMessage
-	done       chan struct{}
-	mediaDone  chan struct{}
-	stop       chan struct{} // closed by shutdown; queues are never closed so senders cannot panic
-	stopOnce   sync.Once
-	limiter    *rate.Limiter
+	ch              Channel
+	queue           chan bus.OutboundMessage
+	mediaQueue      chan bus.OutboundMediaMessage
+	pendingOutbound *pendingQueue[bus.OutboundMessage]
+	pendingMedia    *pendingQueue[bus.OutboundMediaMessage]
+	done            chan struct{}
+	mediaDone       chan struct{}
+	stop            chan struct{} // closed by shutdown; queues are never closed so senders cannot panic
+	stopOnce        sync.Once
+	limiter         *rate.Limiter
+	pumpWG          sync.WaitGroup
 }
 
-// shutdown signals senders and workers to stop. Workers drain what is already queued.
-func (w *channelWorker) shutdown() { w.stopOnce.Do(func() { close(w.stop) }) }
+// shutdown signals senders and workers to stop. Workers drain what is already
+// queued; pending per-channel buffers are discarded.
+func (w *channelWorker) shutdown() {
+	w.stopOnce.Do(func() {
+		close(w.stop)
+		if w.pendingOutbound != nil {
+			w.pendingOutbound.close()
+		}
+		if w.pendingMedia != nil {
+			w.pendingMedia.close()
+		}
+	})
+}
+
+func (w *channelWorker) startPumps(ctx context.Context) {
+	if w.pendingOutbound != nil {
+		w.pumpWG.Add(1)
+		go func() {
+			defer w.pumpWG.Done()
+			pumpPendingQueue(ctx, w.pendingOutbound, w.queue, w.stop)
+		}()
+	}
+	if w.pendingMedia != nil {
+		w.pumpWG.Add(1)
+		go func() {
+			defer w.pumpWG.Done()
+			pumpPendingQueue(ctx, w.pendingMedia, w.mediaQueue, w.stop)
+		}()
+	}
+}
+
+func (w *channelWorker) enqueueOutbound(msg bus.OutboundMessage) error {
+	if w.pendingOutbound != nil {
+		return w.pendingOutbound.push(msg)
+	}
+	// Compatibility for workers constructed directly without the dispatcher
+	// buffer: keep the handoff non-blocking.
+	select {
+	case <-w.stop:
+		return errPendingQueueClosed
+	case w.queue <- msg:
+		return nil
+	default:
+		return errPendingQueueFull
+	}
+}
+
+func (w *channelWorker) enqueueMedia(msg bus.OutboundMediaMessage) error {
+	if w.pendingMedia != nil {
+		return w.pendingMedia.push(msg)
+	}
+	select {
+	case <-w.stop:
+		return errPendingQueueClosed
+	case w.mediaQueue <- msg:
+		return nil
+	default:
+		return errPendingQueueFull
+	}
+}
 
 type Manager struct {
 	channels                  map[string]Channel
@@ -1417,8 +1482,7 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		}
 		w := newChannelWorker(name, channel, channelType)
 		m.workers[name] = w
-		go m.runWorker(dispatchCtx, name, w)
-		go m.runMediaWorker(dispatchCtx, name, w)
+		m.startWorker(dispatchCtx, name, w)
 		m.publishChannelEvent(
 			runtimeevents.KindChannelLifecycleStarted,
 			name,
@@ -1575,6 +1639,11 @@ func (m *Manager) StopAll(ctx context.Context) error {
 	}
 	for _, w := range m.workers {
 		if w != nil {
+			w.pumpWG.Wait()
+		}
+	}
+	for _, w := range m.workers {
+		if w != nil {
 			<-w.done
 		}
 	}
@@ -1619,14 +1688,24 @@ func newChannelWorker(name string, ch Channel, channelType string) *channelWorke
 	burst := int(math.Max(1, math.Ceil(rateVal/2)))
 
 	return &channelWorker{
-		ch:         ch,
-		queue:      make(chan bus.OutboundMessage, defaultChannelQueueSize),
-		mediaQueue: make(chan bus.OutboundMediaMessage, defaultChannelQueueSize),
-		done:       make(chan struct{}),
-		mediaDone:  make(chan struct{}),
-		stop:       make(chan struct{}),
-		limiter:    rate.NewLimiter(rate.Limit(rateVal), burst),
+		ch:              ch,
+		queue:           make(chan bus.OutboundMessage, defaultChannelQueueSize),
+		mediaQueue:      make(chan bus.OutboundMediaMessage, defaultChannelQueueSize),
+		pendingOutbound: newPendingQueue[bus.OutboundMessage](defaultChannelPendingSize),
+		pendingMedia:    newPendingQueue[bus.OutboundMediaMessage](defaultChannelPendingSize),
+		done:            make(chan struct{}),
+		mediaDone:       make(chan struct{}),
+		stop:            make(chan struct{}),
+		limiter:         rate.NewLimiter(rate.Limit(rateVal), burst),
 	}
+}
+
+// startWorker launches the per-channel workers and the pumps that move queued
+// messages from the non-blocking pending buffers into them.
+func (m *Manager) startWorker(ctx context.Context, name string, w *channelWorker) {
+	go m.runWorker(ctx, name, w)
+	go m.runMediaWorker(ctx, name, w)
+	w.startPumps(ctx)
 }
 
 // runWorker processes outbound messages for a single channel.
@@ -1883,15 +1962,18 @@ func (m *Manager) dispatchOutbound(ctx context.Context) {
 		m.bus.OutboundChan(),
 		func(msg bus.OutboundMessage) string { return outboundMessageChannel(msg) },
 		func(ctx context.Context, w *channelWorker, msg bus.OutboundMessage) bool {
-			select {
-			case w.queue <- msg:
-				m.publishOutboundQueued(outboundMessageChannel(msg), msg)
-				return true
-			case <-w.stop:
-				return true // worker shutting down: drop message, keep dispatcher alive
-			case <-ctx.Done():
+			if ctx.Err() != nil {
 				return false
 			}
+			channel := outboundMessageChannel(msg)
+			if err := w.enqueueOutbound(msg); err != nil {
+				if errors.Is(err, errPendingQueueFull) {
+					m.reportOutboundDispatchDrop(channel, msg, err)
+				}
+				return true
+			}
+			m.publishOutboundQueued(channel, msg)
+			return true
 		},
 		"Outbound dispatcher started",
 		"Outbound dispatcher stopped",
@@ -1906,21 +1988,50 @@ func (m *Manager) dispatchOutboundMedia(ctx context.Context) {
 		m.bus.OutboundMediaChan(),
 		func(msg bus.OutboundMediaMessage) string { return outboundMediaChannel(msg) },
 		func(ctx context.Context, w *channelWorker, msg bus.OutboundMediaMessage) bool {
-			select {
-			case w.mediaQueue <- msg:
-				m.publishOutboundMediaQueued(outboundMediaChannel(msg), msg)
-				return true
-			case <-w.stop:
-				return true
-			case <-ctx.Done():
+			if ctx.Err() != nil {
 				return false
 			}
+			channel := outboundMediaChannel(msg)
+			if err := w.enqueueMedia(msg); err != nil {
+				if errors.Is(err, errPendingQueueFull) {
+					m.reportOutboundMediaDispatchDrop(channel, msg, err)
+				}
+				return true
+			}
+			m.publishOutboundMediaQueued(channel, msg)
+			return true
 		},
 		"Outbound media dispatcher started",
 		"Outbound media dispatcher stopped",
 		"Unknown channel for outbound media message",
 		"Channel has no active worker, skipping media message",
 	)
+}
+
+func (m *Manager) reportOutboundDispatchDrop(
+	channelName string,
+	msg bus.OutboundMessage,
+	err error,
+) {
+	logger.WarnCF("channels", "Dropping outbound message for saturated channel", map[string]any{
+		"channel": channelName,
+		"chat_id": outboundMessageChatID(msg),
+		"error":   err.Error(),
+	})
+	m.publishOutboundDropped(channelName, msg, err)
+}
+
+func (m *Manager) reportOutboundMediaDispatchDrop(
+	channelName string,
+	msg bus.OutboundMediaMessage,
+	err error,
+) {
+	logger.WarnCF("channels", "Dropping outbound media message for saturated channel", map[string]any{
+		"channel": channelName,
+		"chat_id": outboundMediaChatID(msg),
+		"error":   err.Error(),
+	})
+	m.publishOutboundMediaDropped(channelName, msg, err)
 }
 
 // runMediaWorker processes outbound media messages for a single channel.
@@ -2209,8 +2320,7 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 		}
 		w := newChannelWorker(name, channel, channelType)
 		m.workers[name] = w
-		go m.runWorker(dispatchCtx, name, w)
-		go m.runMediaWorker(dispatchCtx, name, w)
+		m.startWorker(dispatchCtx, name, w)
 		m.publishChannelEvent(
 			runtimeevents.KindChannelLifecycleStarted,
 			name,
@@ -2265,6 +2375,7 @@ func (m *Manager) RegisterChannel(name string, channel Channel) {
 func (m *Manager) retireChannelInstance(name string, channel Channel, worker *channelWorker) {
 	if worker != nil {
 		worker.shutdown()
+		worker.pumpWG.Wait()
 		<-worker.done
 		<-worker.mediaDone
 	}
