@@ -332,6 +332,63 @@ func TestStartAll_PartialFailure_StartsSuccessfulWorkers(t *testing.T) {
 	}
 }
 
+func TestStartAll_DoesNotHoldLockWhileStarting(t *testing.T) {
+	m := newTestManager()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	m.channels["slow"] = &mockChannel{
+		startFn: func(ctx context.Context) error {
+			close(started)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+
+	startedAll := make(chan error, 1)
+	go func() { startedAll <- m.StartAll(context.Background()) }()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartAll did not start the channel")
+	}
+
+	// Channel.Start is still running: outbound routing must not be blocked by
+	// the manager lock.
+	locked := make(chan struct{})
+	go func() {
+		m.mu.RLock()
+		m.mu.RUnlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("StartAll holds m.mu while starting a channel")
+	}
+
+	close(release)
+	select {
+	case err := <-startedAll:
+		if err != nil {
+			t.Fatalf("StartAll() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartAll did not return after the channel started")
+	}
+
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stopCancel()
+	if err := m.StopAll(stopCtx); err != nil {
+		t.Fatalf("StopAll() error = %v", err)
+	}
+}
+
 func TestStopAll_DoesNotHoldLockWhileDraining(t *testing.T) {
 	m := newTestManager()
 	slow := &channelWorker{

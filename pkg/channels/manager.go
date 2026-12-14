@@ -1392,28 +1392,38 @@ func (m *Manager) StartAll(ctx context.Context) error {
 	defer m.lifecycleMu.Unlock()
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	if m.ipcOnly && (len(m.httpListeners) != 1 || m.httpListeners[0] == nil ||
 		strings.HasPrefix(m.httpListeners[0].Addr().Network(), "tcp")) {
+		m.mu.Unlock()
 		return errors.New("IPC channel manager requires a private local listener")
 	}
 	if len(m.channels) == 0 {
 		logger.WarnC("channels", "No channels enabled")
 	}
+	channels := make(map[string]Channel, len(m.channels))
+	for name, channel := range m.channels {
+		channels[name] = channel
+	}
+	server := m.httpServer
+	listeners := append([]net.Listener(nil), m.httpListeners...)
 
 	logger.InfoC("channels", "Starting all channels")
 
 	dispatchCtx, cancel := context.WithCancel(ctx)
 	m.dispatchTask = &asyncTask{cancel: cancel}
 	m.dispatchCtx = dispatchCtx
-	failedStarts := make([]error, 0, len(m.channels))
-	failedNames := make([]string, 0, len(m.channels))
+	m.mu.Unlock()
 
-	for name, channel := range m.channels {
+	failedStarts := make([]error, 0, len(channels))
+	failedNames := make([]string, 0, len(channels))
+	started := 0
+
+	for name, channel := range channels {
 		logger.InfoCF("channels", "Starting channel", map[string]any{
 			"channel": name,
 		})
+		// Start outside m.mu: a slow channel handshake must not block outbound
+		// routing for the channels that are already running.
 		if err := m.startChannel(ctx, dispatchCtx, name, channel); err != nil {
 			logger.ErrorCF("channels", "Failed to start channel", map[string]any{
 				"channel": name,
@@ -1438,9 +1448,12 @@ func (m *Manager) StartAll(ctx context.Context) error {
 			}
 		}
 		w := newChannelWorker(dispatchCtx, name, channel, channelType)
+		m.mu.Lock()
 		m.workers[name] = w
+		m.mu.Unlock()
 		go m.runWorker(w.ctx, name, w)
 		go m.runMediaWorker(w.ctx, name, w)
+		started++
 		m.publishChannelEvent(
 			runtimeevents.KindChannelLifecycleStarted,
 			name,
@@ -1450,12 +1463,14 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		)
 	}
 
-	if len(m.channels) > 0 && len(m.workers) == 0 {
+	if len(channels) > 0 && started == 0 {
+		m.mu.Lock()
 		if m.dispatchTask != nil {
 			m.dispatchTask.cancel()
 			m.dispatchTask = nil
 		}
 		m.dispatchCtx = nil
+		m.mu.Unlock()
 
 		sort.Strings(failedNames)
 		if len(failedStarts) == 0 {
@@ -1464,7 +1479,7 @@ func (m *Manager) StartAll(ctx context.Context) error {
 
 		logger.ErrorCF("channels", "All enabled channels failed to start", map[string]any{
 			"failed":          len(failedNames),
-			"total":           len(m.channels),
+			"total":           len(channels),
 			"failed_channels": failedNames,
 		})
 
@@ -1475,8 +1490,8 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		sort.Strings(failedNames)
 		logger.WarnCF("channels", "Some channels failed to start", map[string]any{
 			"failed":          len(failedNames),
-			"started":         len(m.workers),
-			"total":           len(m.channels),
+			"started":         started,
+			"total":           len(channels),
 			"failed_channels": failedNames,
 		})
 	}
@@ -1489,9 +1504,9 @@ func (m *Manager) StartAll(ctx context.Context) error {
 	go m.runTTLJanitor(dispatchCtx)
 
 	// Start shared HTTP server if configured
-	if server := m.httpServer; server != nil {
-		if len(m.httpListeners) > 0 {
-			for _, listener := range m.httpListeners {
+	if server != nil {
+		if len(listeners) > 0 {
+			for _, listener := range listeners {
 				ln := listener
 				go func() {
 					defer func() {
@@ -1543,9 +1558,9 @@ func (m *Manager) StartAll(ctx context.Context) error {
 	}
 
 	logger.InfoCF("channels", "Channel startup completed", map[string]any{
-		"started": len(m.workers),
+		"started": started,
 		"failed":  len(failedNames),
-		"total":   len(m.channels),
+		"total":   len(channels),
 	})
 	return nil
 }
