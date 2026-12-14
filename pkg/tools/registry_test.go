@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -137,10 +138,14 @@ func TestToolRegistry_AllowlistStillAllowsDiscoveryTools(t *testing.T) {
 	r.SetAllowlist([]string{"mcp_github_search"})
 
 	r.Register(newMockTool(ToolSearchName, "discover hidden tools"))
+	r.Register(newMockTool(ToolCallName, "invoke hidden tools"))
 	r.Register(newMockTool("blocked_tool", "blocked"))
 
 	if _, ok := r.Get(ToolSearchName); !ok {
 		t.Fatal("expected tool_search to bypass allowlist filtering")
+	}
+	if _, ok := r.Get(ToolCallName); !ok {
+		t.Fatal("expected tool_call to bypass allowlist filtering")
 	}
 	if _, ok := r.Get("blocked_tool"); ok {
 		t.Fatal("blocked_tool should not be registered")
@@ -1055,5 +1060,99 @@ func TestToolRegistry_ExecuteWithContext_DoesNotMutateToolResult(t *testing.T) {
 	}
 	if second == shared {
 		t.Fatal("normalized result must not be the tool-owned pointer")
+	}
+}
+
+func TestDeferredToolsDoNotInflateProviderDefs(t *testing.T) {
+	r := NewToolRegistry()
+	for i := 0; i < 20; i++ {
+		r.Register(newMockTool(fmt.Sprintf("core_%02d", i), "core tool"))
+	}
+
+	props := map[string]any{}
+	for i := 0; i < 12; i++ {
+		props[fmt.Sprintf("field_%02d", i)] = map[string]any{
+			"type":        "string",
+			"description": strings.Repeat("schema detail ", 12),
+		}
+	}
+	hiddenSchema := map[string]any{
+		"type":       "object",
+		"properties": props,
+		"required":   []string{"field_00", "field_01"},
+	}
+	for i := 0; i < 50; i++ {
+		r.RegisterHidden(&mockRegistryTool{
+			name:   fmt.Sprintf("mcp_hidden_%02d", i),
+			desc:   "deferred tool with a realistic schema",
+			params: hiddenSchema,
+			result: toolshared.NewToolResult("ok"),
+		})
+	}
+
+	visible, err := json.Marshal(r.ToProviderDefs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := make([]providers.ToolDefinition, 0, 70)
+	all = append(all, r.ToProviderDefs()...)
+	for i := 0; i < 50; i++ {
+		name := fmt.Sprintf("mcp_hidden_%02d", i)
+		params, ok := r.DeferredToolSchema(name)
+		if !ok {
+			t.Fatalf("missing deferred schema for %s", name)
+		}
+		all = append(all, providers.ToolDefinition{
+			Type: "function",
+			Function: providers.ToolFunctionDefinition{
+				Name:        name,
+				Description: "deferred tool with a realistic schema",
+				Parameters:  params,
+			},
+		})
+	}
+	promoted, err := json.Marshal(all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("provider defs bytes: visible=%d promoted=%d saved=%d (%.1f%%)",
+		len(visible), len(promoted), len(promoted)-len(visible),
+		100*float64(len(promoted)-len(visible))/float64(len(promoted)))
+	if len(visible) >= len(promoted) {
+		t.Fatalf("visible defs (%d) must be smaller than promoted defs (%d)", len(visible), len(promoted))
+	}
+	if strings.Contains(string(visible), "mcp_hidden_") {
+		t.Fatal("deferred tool name leaked into provider definitions")
+	}
+}
+
+func TestToolRegistry_ProviderDefsStableAcrossDeferredCatalogChanges(t *testing.T) {
+	r := NewToolRegistry()
+	r.Register(newMockTool("core_a", "core a"))
+	r.Register(newMockTool(ToolSearchName, "search"))
+	r.Register(newMockTool(ToolCallName, "call"))
+
+	before, err := json.Marshal(r.ToProviderDefs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hiddenA := newMockTool("mcp_catalog_a", "first deferred tool")
+	r.RegisterHidden(hiddenA)
+	afterAdd, err := json.Marshal(r.ToProviderDefs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(afterAdd) {
+		t.Fatalf("adding a deferred tool changed provider defs:\nbefore=%s\nafter=%s", before, afterAdd)
+	}
+
+	r.UnregisterOwned(hiddenA)
+	afterRemove, err := json.Marshal(r.ToProviderDefs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(afterRemove) {
+		t.Fatalf("removing a deferred tool changed provider defs:\nbefore=%s\nafter=%s", before, afterRemove)
 	}
 }

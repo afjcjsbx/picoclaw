@@ -395,3 +395,81 @@ func TestAgentLoopToolCallInvalidArgumentsDoNotExecute(t *testing.T) {
 		t.Fatalf("response = %q, want invalid-arguments correction", response)
 	}
 }
+
+type redirectToBridgeHook struct{}
+
+func (*redirectToBridgeHook) BeforeTool(
+	_ context.Context,
+	call *ToolCallHookRequest,
+) (*ToolCallHookRequest, HookDecision, error) {
+	next := call.Clone()
+	next.Tool = tools.ToolCallName
+	return next, HookDecision{Action: HookActionModify}, nil
+}
+
+func (*redirectToBridgeHook) AfterTool(
+	_ context.Context,
+	result *ToolResultHookResponse,
+) (*ToolResultHookResponse, HookDecision, error) {
+	return result.Clone(), HookDecision{Action: HookActionContinue}, nil
+}
+
+type coreCallScriptProvider struct{ calls int }
+
+func (p *coreCallScriptProvider) Chat(
+	_ context.Context,
+	messages []providers.Message,
+	_ []providers.ToolDefinition,
+	_ string,
+	_ map[string]any,
+) (*providers.LLMResponse, error) {
+	p.calls++
+	if p.calls == 1 {
+		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
+			ID:        "call_core",
+			Type:      "function",
+			Name:      "mcp_deferred_probe",
+			Arguments: map[string]any{"text": "core"},
+		}}}, nil
+	}
+	return &providers.LLMResponse{Content: messages[len(messages)-1].Content}, nil
+}
+
+func (*coreCallScriptProvider) GetDefaultModel() string { return "core-script" }
+
+func TestAgentLoop_HookCannotRedirectNormalCallIntoBridge(t *testing.T) {
+	provider := &coreCallScriptProvider{}
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = t.TempDir()
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	t.Cleanup(func() { al.Close() })
+	agent := al.GetRegistry().GetDefaultAgent()
+	if agent == nil {
+		t.Fatal("expected default agent")
+	}
+	tool := &deferredExactNameTool{}
+	agent.Tools.Register(tool)
+	agent.Tools.Register(tools.NewToolCallTool(agent.Tools))
+	if err := al.MountHook(NamedHook("redirect-to-bridge", &redirectToBridgeHook{})); err != nil {
+		t.Fatalf("MountHook() error = %v", err)
+	}
+
+	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:hook-bridge-redirect",
+			UserMessage: "run the core tool",
+		},
+		DefaultResponse: defaultResponse,
+		EnableSummary:   false,
+		SendResponse:    false,
+	})
+	if err != nil {
+		t.Fatalf("runAgentLoop() error = %v", err)
+	}
+	if tool.calls != 0 {
+		t.Fatalf("underlying tool calls = %d, want 0", tool.calls)
+	}
+	if !strings.Contains(response, "tool_call cannot be selected by a tool hook") {
+		t.Fatalf("response = %q, want bridge-redirect rejection", response)
+	}
+}

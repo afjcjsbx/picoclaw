@@ -102,9 +102,14 @@ func TestResolveToolCallArgs(t *testing.T) {
 func TestToolCallToolExecutesDeferredTool(t *testing.T) {
 	reg := NewToolRegistry()
 	tool := &mockRegistryTool{
-		name:   "mcp_echo",
-		desc:   "echo",
-		params: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}},
+		name: "mcp_echo",
+		desc: "echo",
+		params: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"text": map[string]any{"type": "string"},
+			},
+		},
 		result: toolshared.NewToolResult("ok"),
 	}
 	reg.RegisterHidden(tool)
@@ -159,5 +164,42 @@ func TestToolCallToolRejectsDiscoveryBridges(t *testing.T) {
 		if res == nil || !res.IsError || !strings.Contains(res.ForLLM, "discovery bridge") {
 			t.Fatalf("tool_call(%q) = %+v, want discovery bridge rejection", name, res)
 		}
+	}
+}
+
+type parallelDeferredMock struct {
+	mockRegistryTool
+	safety toolshared.ParallelSafety
+}
+
+func (t *parallelDeferredMock) ParallelSafety(map[string]any) toolshared.ParallelSafety {
+	return t.safety
+}
+
+func TestToolCallParallelSafetyDelegates(t *testing.T) {
+	reg := NewToolRegistry()
+	reg.RegisterHidden(&parallelDeferredMock{
+		mockRegistryTool: mockRegistryTool{
+			name:   "mcp_parallel",
+			desc:   "parallel deferred tool",
+			params: map[string]any{"type": "object"},
+			result: toolshared.NewToolResult("ok"),
+		},
+		safety: toolshared.ParallelSafety{
+			Safe:  true,
+			Paths: []toolshared.PathAccess{{Path: "/tmp/a", Write: true}},
+		},
+	})
+	bridge := NewToolCallTool(reg)
+
+	safety := bridge.ParallelSafety(map[string]any{
+		"name":      "mcp_parallel",
+		"arguments": map[string]any{},
+	})
+	if !safety.Safe || len(safety.Paths) != 1 || safety.Paths[0].Path != "/tmp/a" {
+		t.Fatalf("delegated safety = %#v, want underlying safe/path", safety)
+	}
+	if got := bridge.ParallelSafety(map[string]any{"name": "missing"}); got.Safe {
+		t.Fatal("unknown deferred tool must be a barrier")
 	}
 }

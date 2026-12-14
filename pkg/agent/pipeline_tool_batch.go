@@ -223,6 +223,29 @@ func (b *toolBatch) runBudgetNotice() string {
 }
 
 // denyByProfile marks pc denied when the active turn profile forbids the tool.
+// refreshDeferredTarget reclassifies a call after a BeforeTool hook rewrote its
+// name. A hook may legitimately redirect a tool_call to another deferred tool
+// or to a core tool; redirecting a normal call into the tool_call bridge would
+// bypass the per-underlying approval pipeline, so it is rejected.
+func (b *toolBatch) refreshDeferredTarget(pc *preparedCall) bool {
+	if tools.IsToolCallName(pc.name) {
+		pc.kind = preparedFail
+		pc.failContent = "tool_call cannot be selected by a tool hook; call a concrete tool instead"
+		return false
+	}
+	if _, ok := b.ts.agent.Tools.Get(pc.name); ok {
+		pc.deferred = false
+		return true
+	}
+	if _, ok := b.ts.agent.Tools.GetDeferred(pc.name); ok {
+		pc.deferred = true
+		return true
+	}
+	// Unknown names keep the normal not-found execution path.
+	pc.deferred = false
+	return true
+}
+
 func (b *toolBatch) denyByProfile(pc *preparedCall) bool {
 	if turnProfileToolAllowed(b.ts.profile, pc.name) {
 		return false
@@ -294,6 +317,9 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 			if toolReq != nil {
 				pc.name = toolReq.Tool
 				pc.args = toolReq.Arguments
+				if !b.refreshDeferredTarget(pc) {
+					return pc, toolStepContinue
+				}
 			}
 		case HookActionRespond:
 			if toolReq != nil && toolReq.HookResult != nil {

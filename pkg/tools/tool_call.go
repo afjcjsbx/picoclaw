@@ -59,6 +59,25 @@ func (*ToolCallTool) PromptMetadata() toolshared.PromptMetadata {
 	}
 }
 
+// ParallelSafety delegates to the underlying deferred tool, so a tool_call
+// batch keeps the same concurrency and filesystem-conflict policy as direct
+// calls. Unknown or malformed bridge payloads are barriers.
+func (t *ToolCallTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
+	name, callArgs, err := ResolveToolCallArgs(args)
+	if err != nil || t.registry == nil {
+		return toolshared.ParallelSafety{}
+	}
+	tool, ok := t.registry.GetDeferred(name)
+	if !ok {
+		return toolshared.ParallelSafety{}
+	}
+	aware, ok := tool.(toolshared.ParallelAware)
+	if !ok {
+		return toolshared.ParallelSafety{}
+	}
+	return aware.ParallelSafety(callArgs)
+}
+
 func (t *ToolCallTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	name, callArgs, err := ResolveToolCallArgs(args)
 	if err != nil {
