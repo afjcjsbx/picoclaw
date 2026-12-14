@@ -223,6 +223,7 @@ type ChannelOutboundPayload struct {
 	ReplyToMessageID string   `json:"reply_to_message_id,omitempty"`
 	Error            string   `json:"error,omitempty"`
 	Retries          int      `json:"retries,omitempty"`
+	Reason           string   `json:"reason,omitempty"`
 }
 
 // ChannelInboundRateLimitPayload describes a message dropped by the per-sender

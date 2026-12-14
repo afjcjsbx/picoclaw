@@ -192,13 +192,36 @@ func TestDispatchOutbound_IsolatesSaturatedChannel(t *testing.T) {
 		if !strings.Contains(errText, errPendingQueueFull.Error()) {
 			t.Fatalf("drop event error = %q, want queue full", errText)
 		}
+		if evt.Attrs["reason"] != "queue_full" {
+			t.Fatalf("drop event reason = %v, want queue_full", evt.Attrs["reason"])
+		}
+		if _, ok := evt.Attrs["retries"]; ok {
+			t.Fatalf("drop event should not include retries: %#v", evt.Attrs)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected a dropped-message runtime event")
 	}
 }
 
 func TestDispatchOutboundMedia_IsolatesSaturatedChannel(t *testing.T) {
+	eventBus := runtimeevents.NewBus()
+	defer func() {
+		if err := eventBus.Close(); err != nil {
+			t.Errorf("eventBus.Close() error = %v", err)
+		}
+	}()
+	_, failedEvents, err := eventBus.Channel().OfKind(
+		runtimeevents.KindChannelMessageOutboundFailed,
+	).SubscribeChan(t.Context(), runtimeevents.SubscribeOptions{
+		Name:   "dispatch-media-drop-test",
+		Buffer: 32,
+	})
+	if err != nil {
+		t.Fatalf("SubscribeChan() error = %v", err)
+	}
+
 	m := newTestManager()
+	m.runtimeEvents = eventBus
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -270,6 +293,25 @@ func TestDispatchOutboundMedia_IsolatesSaturatedChannel(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("healthy media channel was delayed behind saturated channel")
+	}
+
+	select {
+	case evt := <-failedEvents:
+		errText, _ := evt.Attrs["error"].(string)
+		if !strings.Contains(errText, errPendingQueueFull.Error()) {
+			t.Fatalf("media drop event error = %q, want queue full", errText)
+		}
+		if evt.Attrs["reason"] != "queue_full" {
+			t.Fatalf("media drop event reason = %v, want queue_full", evt.Attrs["reason"])
+		}
+		if media, _ := evt.Attrs["media"].(bool); !media {
+			t.Fatalf("media drop event media attr = %v, want true", evt.Attrs["media"])
+		}
+		if _, ok := evt.Attrs["retries"]; ok {
+			t.Fatalf("media drop event should not include retries: %#v", evt.Attrs)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected a dropped media runtime event")
 	}
 }
 
@@ -462,6 +504,9 @@ func TestShutdownReportsDroppedPendingMessages(t *testing.T) {
 			errText, _ := evt.Attrs["error"].(string)
 			if !strings.Contains(errText, errPendingQueueClosed.Error()) {
 				t.Fatalf("drop event error = %q, want worker stopping", errText)
+			}
+			if evt.Attrs["reason"] != "worker_stopping" {
+				t.Fatalf("drop event reason = %v, want worker_stopping", evt.Attrs["reason"])
 			}
 			if media, _ := evt.Attrs["media"].(bool); media {
 				gotMedia++
