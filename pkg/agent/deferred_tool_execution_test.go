@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -537,5 +538,129 @@ func TestAgentLoopMultipleToolCallsInOneResponse(t *testing.T) {
 	}
 	if tool.calls != 2 {
 		t.Fatalf("tool calls = %d, want 2; response = %q", tool.calls, response)
+	}
+}
+
+type deferredSearchCandidate struct {
+	name string
+	desc string
+}
+
+func (t *deferredSearchCandidate) Name() string        { return t.name }
+func (t *deferredSearchCandidate) Description() string { return t.desc }
+
+func (*deferredSearchCandidate) Parameters() map[string]any {
+	return map[string]any{"type": "object", "properties": map[string]any{}}
+}
+
+func (t *deferredSearchCandidate) Execute(context.Context, map[string]any) *toolshared.ToolResult {
+	return toolshared.NewToolResult(t.name)
+}
+
+type multiSearchScriptProvider struct {
+	calls       int
+	messages    [][]providers.Message
+	definitions [][]providers.ToolDefinition
+}
+
+func (p *multiSearchScriptProvider) Chat(
+	_ context.Context,
+	messages []providers.Message,
+	definitions []providers.ToolDefinition,
+	_ string,
+	_ map[string]any,
+) (*providers.LLMResponse, error) {
+	p.calls++
+	p.messages = append(p.messages, append([]providers.Message(nil), messages...))
+	p.definitions = append(p.definitions, append([]providers.ToolDefinition(nil), definitions...))
+	if p.calls == 1 {
+		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{
+			{
+				ID:        "search_alpha",
+				Type:      "function",
+				Name:      tools.ToolSearchName,
+				Arguments: map[string]any{"query": "alpha"},
+			},
+			{
+				ID:        "search_beta",
+				Type:      "function",
+				Name:      tools.ToolSearchName,
+				Arguments: map[string]any{"query": "beta"},
+			},
+		}}, nil
+	}
+	return &providers.LLMResponse{Content: "done"}, nil
+}
+
+func (*multiSearchScriptProvider) GetDefaultModel() string { return "multi-search-script" }
+
+func TestAgentLoopMultipleToolSearchesInOneResponse(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = t.TempDir()
+	provider := &multiSearchScriptProvider{}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	t.Cleanup(func() { al.Close() })
+	agent := al.GetRegistry().GetDefaultAgent()
+	if agent == nil {
+		t.Fatal("expected default agent")
+	}
+	agent.Tools.RegisterHidden(&deferredSearchCandidate{
+		name: "mcp_alpha_report",
+		desc: "alpha report generator",
+	})
+	agent.Tools.RegisterHidden(&deferredSearchCandidate{
+		name: "mcp_beta_report",
+		desc: "beta report generator",
+	})
+	agent.Tools.Register(tools.NewBM25SearchTool(agent.Tools, 5, 5))
+	agent.Tools.Register(tools.NewToolCallTool(agent.Tools))
+
+	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:multi-search",
+			UserMessage: "search for alpha and beta",
+		},
+		DefaultResponse: defaultResponse,
+		EnableSummary:   false,
+		SendResponse:    false,
+	})
+	if err != nil {
+		t.Fatalf("runAgentLoop() error = %v", err)
+	}
+	if response != "done" {
+		t.Fatalf("response = %q, want done", response)
+	}
+	if provider.calls != 2 {
+		t.Fatalf("provider calls = %d, want 2", provider.calls)
+	}
+	if len(provider.definitions) != 2 ||
+		!reflect.DeepEqual(provider.definitions[0], provider.definitions[1]) {
+		t.Fatal("discovery changed the provider tool definitions")
+	}
+	if len(provider.messages) != 2 {
+		t.Fatalf("captured message sets = %d, want 2", len(provider.messages))
+	}
+	var results []string
+	for _, msg := range provider.messages[1] {
+		if msg.Role == "tool" {
+			results = append(results, msg.Content)
+		}
+	}
+	if len(results) != 2 {
+		t.Fatalf("tool results = %d, want 2: %v", len(results), results)
+	}
+	joined := strings.Join(results, "\n")
+	for _, want := range []string{"mcp_alpha_report", "mcp_beta_report", `"parameters"`} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("search results missing %q: %s", want, joined)
+		}
+	}
+	for _, defs := range provider.definitions {
+		for _, def := range defs {
+			if strings.HasPrefix(def.Function.Name, "mcp_alpha_") ||
+				strings.HasPrefix(def.Function.Name, "mcp_beta_") {
+				t.Fatalf("provider definitions exposed deferred tool %q", def.Function.Name)
+			}
+		}
 	}
 }
