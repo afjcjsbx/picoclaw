@@ -1,6 +1,7 @@
 package onboard
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -72,13 +73,17 @@ func onboard(encrypt bool) {
 	} else {
 		cfg = config.DefaultConfig()
 	}
+	if err := createWorkspaceTemplates(cfg.WorkspacePath()); err != nil {
+		fmt.Printf("Error copying workspace templates: %v\n", err)
+		os.Exit(1)
+	}
+
+	// SaveConfig runs last: the config file is how the web backend detects a
+	// completed onboarding, so a failed template copy must leave it absent.
 	if err := config.SaveConfig(configPath, cfg); err != nil {
 		fmt.Printf("Error saving config: %v\n", err)
 		os.Exit(1)
 	}
-
-	workspace := cfg.WorkspacePath()
-	createWorkspaceTemplates(workspace)
 
 	cliui.PrintOnboardComplete(internal.Logo, encrypt, configPath)
 }
@@ -138,11 +143,8 @@ func setupSSHKey() error {
 	return nil
 }
 
-func createWorkspaceTemplates(workspace string) {
-	err := copyEmbeddedToTarget(workspace)
-	if err != nil {
-		fmt.Printf("Error copying workspace templates: %v\n", err)
-	}
+func createWorkspaceTemplates(workspace string) error {
+	return copyEmbeddedToTarget(workspace)
 }
 
 func copyEmbeddedToTarget(targetDir string) error {
@@ -168,29 +170,49 @@ func copyEmbeddedToTarget(targetDir string) error {
 			return fmt.Errorf("Failed to read embedded file %s: %w", path, err)
 		}
 
-		new_path, err := filepath.Rel("workspace", path)
+		relPath, err := filepath.Rel("workspace", path)
 		if err != nil {
-			return fmt.Errorf("Failed to get relative path for %s: %v\n", path, err)
-		}
-		if new_path == "AGENTS.md" || new_path == "IDENTITY.md" {
-			return nil
+			return fmt.Errorf("Failed to get relative path for %s: %w", path, err)
 		}
 
 		// Build target file path
-		targetPath := filepath.Join(targetDir, new_path)
+		targetPath := filepath.Join(targetDir, relPath)
 
 		// Ensure target file's directory exists
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 			return fmt.Errorf("Failed to create directory %s: %w", filepath.Dir(targetPath), err)
 		}
 
-		// Write file
-		if err := os.WriteFile(targetPath, data, 0o644); err != nil {
-			return fmt.Errorf("Failed to write file %s: %w", targetPath, err)
+		// Preserve existing files so re-onboarding does not overwrite user edits.
+		if err := writeFileIfMissing(targetPath, data); err != nil {
+			return err
 		}
 
 		return nil
 	})
 
 	return err
+}
+
+// writeFileIfMissing creates path with data and leaves it untouched if it
+// already exists. O_EXCL also refuses to follow an existing symlink.
+func writeFileIfMissing(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("Failed to create file %s: %w", path, err)
+	}
+
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("Failed to write file %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("Failed to close file %s: %w", path, err)
+	}
+	return nil
 }
