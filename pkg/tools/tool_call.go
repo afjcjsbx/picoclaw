@@ -63,12 +63,8 @@ func (*ToolCallTool) PromptMetadata() toolshared.PromptMetadata {
 // batch keeps the same concurrency and filesystem-conflict policy as direct
 // calls. Unknown or malformed bridge payloads are barriers.
 func (t *ToolCallTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
-	name, callArgs, err := ResolveToolCallArgs(args)
-	if err != nil || t.registry == nil {
-		return toolshared.ParallelSafety{}
-	}
-	tool, ok := t.registry.GetDeferred(name)
-	if !ok {
+	_, callArgs, tool, err := t.registry.ResolveDeferredToolCall(args)
+	if err != nil {
 		return toolshared.ParallelSafety{}
 	}
 	aware, ok := tool.(toolshared.ParallelAware)
@@ -79,18 +75,9 @@ func (t *ToolCallTool) ParallelSafety(args map[string]any) toolshared.ParallelSa
 }
 
 func (t *ToolCallTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
-	name, callArgs, err := ResolveToolCallArgs(args)
+	name, callArgs, _, err := t.registry.ResolveDeferredToolCall(args)
 	if err != nil {
 		return toolshared.ErrorResult(err.Error())
-	}
-	if t.registry == nil {
-		return toolshared.ErrorResult("tool_call is unavailable: no tool registry")
-	}
-	if _, ok := t.registry.GetDeferred(name); !ok {
-		return toolshared.ErrorResult(fmt.Sprintf(
-			"tool_call: %q is not a registered deferred tool. Use tool_search to find a valid name.",
-			name,
-		))
 	}
 	return t.registry.ExecuteDeferredWithContext(
 		ctx,
@@ -100,6 +87,27 @@ func (t *ToolCallTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		toolshared.ToolChatID(ctx),
 		nil,
 	)
+}
+
+// ResolveDeferredToolCall parses a tool_call payload and resolves its target to
+// a registered deferred tool. The pipeline and direct execution share this path
+// so both reject the same names with the same messages.
+func (r *ToolRegistry) ResolveDeferredToolCall(args map[string]any) (string, map[string]any, toolshared.Tool, error) {
+	name, callArgs, err := ResolveToolCallArgs(args)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if r == nil {
+		return "", nil, nil, errors.New("tool_call is unavailable: no tool registry")
+	}
+	tool, ok := r.GetDeferred(name)
+	if !ok {
+		return "", nil, nil, fmt.Errorf(
+			"tool_call: %q is not a registered deferred tool. Use tool_search to find a valid name.",
+			name,
+		)
+	}
+	return name, callArgs, tool, nil
 }
 
 // ResolveToolCallArgs parses the tool_call payload into the underlying tool

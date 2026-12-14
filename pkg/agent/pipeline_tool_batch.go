@@ -282,18 +282,10 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 	// The provider tool list stays unchanged; this is the read path that makes
 	// discovery cache-neutral.
 	if tools.IsToolCallName(pc.name) {
-		name, callArgs, err := tools.ResolveToolCallArgs(pc.args)
+		name, callArgs, _, err := ts.agent.Tools.ResolveDeferredToolCall(pc.args)
 		if err != nil {
 			pc.kind = preparedFail
 			pc.failContent = err.Error()
-			return pc, toolStepContinue
-		}
-		if _, ok := ts.agent.Tools.GetDeferred(name); !ok {
-			pc.kind = preparedFail
-			pc.failContent = fmt.Sprintf(
-				"tool_call: %q is not a registered deferred tool. Use tool_search to find a valid name.",
-				name,
-			)
 			return pc, toolStepContinue
 		}
 		pc.deferred = true
