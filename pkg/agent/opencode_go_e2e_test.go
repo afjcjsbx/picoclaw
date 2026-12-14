@@ -160,3 +160,97 @@ func TestOpenCodeGoGLM53FlashDeferredToolE2E(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenRouterGLMLatestFreeDeferredToolE2E is the OpenRouter live
+// counterpart. Set PICOCLAW_E2E_OPENROUTER_KEY to run it; it is skipped in
+// normal CI. It uses only the ~z-ai/glm-latest:free model.
+func TestOpenRouterGLMLatestFreeDeferredToolE2E(t *testing.T) {
+	apiKey := strings.TrimSpace(os.Getenv("PICOCLAW_E2E_OPENROUTER_KEY"))
+	if apiKey == "" {
+		t.Skip("set PICOCLAW_E2E_OPENROUTER_KEY to run the live OpenRouter e2e test")
+	}
+
+	modelCfg := &config.ModelConfig{
+		ModelName: "e2e-openrouter",
+		Provider:  "openrouter",
+		Model:     "~z-ai/glm-latest:free",
+	}
+	modelCfg.SetAPIKey(apiKey)
+	liveProvider, modelID, err := providers.CreateProviderFromConfig(modelCfg)
+	if err != nil {
+		t.Fatalf("CreateProviderFromConfig() error = %v", err)
+	}
+	defer func() {
+		if closer, ok := liveProvider.(interface{ Close() }); ok {
+			closer.Close()
+		}
+	}()
+	if modelID != "~z-ai/glm-latest:free" {
+		t.Fatalf("resolved model = %q, want ~z-ai/glm-latest:free", modelID)
+	}
+
+	recorder := &cacheRecordingProvider{inner: liveProvider}
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = t.TempDir()
+	cfg.Agents.Defaults.ModelName = "~z-ai/glm-latest:free"
+	cfg.Agents.Defaults.Provider = "openrouter"
+	cfg.Agents.Defaults.MaxToolIterations = 8
+	// The shared free pool is frequently rate-limited; retry longer than the
+	// production default so the live test can still exercise the full turn.
+	cfg.Agents.Defaults.MaxLLMRetries = 8
+	cfg.Agents.Defaults.LLMRetryBackoffSecs = 5
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), recorder)
+	defer al.Close()
+
+	agent := al.GetRegistry().GetDefaultAgent()
+	if agent == nil {
+		t.Fatal("default agent is nil")
+	}
+	agent.ContextBuilder.WithToolDiscovery(true)
+	echo := &openCodeGoEchoTool{}
+	agent.Tools.RegisterHidden(echo)
+	agent.Tools.Register(tools.NewBM25SearchTool(agent.Tools, 5, 5))
+	agent.Tools.Register(tools.NewToolCallTool(agent.Tools))
+
+	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
+		Dispatch: DispatchRequest{
+			SessionKey: "agent:default:openrouter-e2e",
+			UserMessage: "Use tool_search with the query 'echo text'. Then invoke the discovered mcp_echo tool through tool_call " +
+				"with arguments {\"text\":\"hello from openrouter e2e\"}. Finally reply with the echoed text.",
+		},
+		DefaultResponse: defaultResponse,
+		EnableSummary:   false,
+		SendResponse:    false,
+	})
+	if err != nil {
+		t.Fatalf("runAgentLoop() error = %v", err)
+	}
+	if echo.calls != 1 {
+		t.Fatalf("echo calls = %d, want 1; response = %q", echo.calls, response)
+	}
+	if !strings.Contains(response, "hello from openrouter e2e") {
+		t.Fatalf("response = %q, want echoed text", response)
+	}
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	if len(recorder.toolBytes) < 2 {
+		t.Fatalf("provider calls = %d, want at least 2", len(recorder.toolBytes))
+	}
+	for i, encoded := range recorder.toolBytes {
+		if strings.Contains(encoded, `"mcp_echo"`) {
+			t.Fatalf("provider call %d exposed the deferred tool schema", i+1)
+		}
+		if !strings.Contains(encoded, `"tool_search"`) || !strings.Contains(encoded, `"tool_call"`) {
+			t.Fatalf("provider call %d missing the stable discovery bridge", i+1)
+		}
+		if i > 0 && encoded != recorder.toolBytes[0] {
+			t.Fatalf("provider call %d changed the tools array", i+1)
+		}
+	}
+	for i, model := range recorder.models {
+		if model != "~z-ai/glm-latest:free" {
+			t.Fatalf("provider call %d used model %q, want ~z-ai/glm-latest:free", i+1, model)
+		}
+	}
+}
