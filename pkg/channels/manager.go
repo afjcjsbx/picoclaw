@@ -2158,16 +2158,31 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	type retiredInstance struct {
+		name    string
+		channel Channel
+		worker  *channelWorker
+	}
 
-	// Save old config so we can revert on error.
+	// Snapshot the instances being retired before initChannels replaces them
+	// under the same name. A channel whose settings changed appears in both
+	// `removed` and `added`, so cleanup must release exactly these instances
+	// and leave the replacement channel and worker untouched.
+	m.mu.Lock()
 	oldConfig := m.config.Load()
+	added, removed := compareChannelConfigs(m.channelConfigs, cfg.Channels)
+	retired := make([]retiredInstance, 0, len(removed))
+	for _, name := range removed {
+		retired = append(retired, retiredInstance{
+			name:    name,
+			channel: m.channels[name],
+			worker:  m.workers[name],
+		})
+	}
+	m.mu.Unlock()
 
 	// Update config early: initChannel uses m.config via factory(m.config, m.bus).
 	m.config.Store(cfg)
-
-	added, removed := compareChannelConfigs(m.channelConfigs, cfg.Channels)
 
 	// Build the config for the added channels before stopping anything: a
 	// failure here must leave the running channels untouched, because the
@@ -2179,14 +2194,11 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 		return err
 	}
 
-	deferFuncs := make([]func(), 0, len(removed)+len(added))
-	for _, name := range removed {
-		// Capture the instances being retired before initChannels replaces them
-		// under the same name. A channel whose settings changed appears in both
-		// `removed` and `added`, so the cleanup must release exactly these
-		// instances and leave the replacement channel and its worker untouched.
-		channel := m.channels[name]
-		worker := m.workers[name]
+	deferFuncs := make([]func(), 0, len(retired)+len(added))
+	for _, instance := range retired {
+		name := instance.name
+		channel := instance.channel
+		worker := instance.worker
 		logger.InfoCF("channels", "Stopping channel", map[string]any{
 			"channel": name,
 		})
@@ -2194,6 +2206,8 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 			if m.ipcOnly && m.mux != nil {
 				m.unregisterChannelHTTPHandler(name, channel)
 			}
+			// Stop outside m.mu: a slow shutdown must not block outbound
+			// routing for the channels that remain active.
 			if stopErr := channel.Stop(ctx); stopErr != nil {
 				logger.ErrorCF("channels", "Error stopping channel", map[string]any{
 					"channel": name,
@@ -2205,12 +2219,14 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 			m.retireChannelInstance(name, channel, worker)
 		})
 	}
+
 	// Reuse the manager lifecycle context so workers added during a reload are
 	// canceled by StopAll together with the startup dispatchers. Allocating a
 	// fresh context here would orphan the previous cancel func on every reload.
 	// When none exists yet, detach it from ctx: that is the caller's (possibly
 	// request-scoped) context, and the workers must outlive it. StopAll cancels
 	// the lifecycle context through dispatchTask.
+	m.mu.Lock()
 	dispatchCtx := m.dispatchCtx
 	var cancelCreated context.CancelFunc
 	if dispatchCtx == nil {
@@ -2219,13 +2235,16 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 		m.dispatchTask = &asyncTask{cancel: cancelCreated}
 	}
 	err = m.initChannels(cc)
+	m.mu.Unlock()
 	if err != nil {
 		logger.ErrorC("channels", fmt.Sprintf("initChannels error: %v", err))
 		m.config.Store(oldConfig)
 		if cancelCreated != nil {
 			cancelCreated()
+			m.mu.Lock()
 			m.dispatchCtx = nil
 			m.dispatchTask = nil
+			m.mu.Unlock()
 		}
 		return err
 	}
@@ -2233,7 +2252,9 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 		// An enabled channel can have a config hash without an instance when it
 		// failed its readiness check or its factory: initChannels skips it. A
 		// config-changing reload must not dereference that missing instance.
+		m.mu.RLock()
 		channel, ok := m.channels[name]
+		m.mu.RUnlock()
 		if !ok || channel == nil {
 			logger.WarnCF("channels", "Channel not initialized, skipping start", map[string]any{
 				"channel": name,
@@ -2243,6 +2264,7 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 		logger.InfoCF("channels", "Starting channel", map[string]any{
 			"channel": name,
 		})
+		// Start outside m.mu for the same reason as Stop above.
 		if err := m.startChannel(ctx, dispatchCtx, name, channel); err != nil {
 			logger.ErrorCF("channels", "Failed to start channel", map[string]any{
 				"channel": name,
@@ -2265,7 +2287,9 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 			}
 		}
 		w := newChannelWorker(dispatchCtx, name, channel, channelType)
+		m.mu.Lock()
 		m.workers[name] = w
+		m.mu.Unlock()
 		go m.runWorker(w.ctx, name, w)
 		go m.runMediaWorker(w.ctx, name, w)
 		m.publishChannelEvent(
@@ -2276,14 +2300,18 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 			ChannelLifecyclePayload{Type: channelType},
 		)
 		if !m.ipcOnly {
+			channelName := name
+			startedChannel := channel
 			deferFuncs = append(deferFuncs, func() {
-				m.RegisterChannel(name, channel)
+				m.RegisterChannel(channelName, startedChannel)
 			})
 		}
 	}
 
 	// Commit config snapshot only on full success.
+	m.mu.Lock()
 	m.channelConfigs = cfg.Channels
+	m.mu.Unlock()
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {

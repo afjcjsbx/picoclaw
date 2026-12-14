@@ -13,8 +13,13 @@ const reloadTestChannel = "reload_unit_channel"
 
 func newReloadTestConfig(t *testing.T, settings string, enabled bool) *config.Config {
 	t.Helper()
+	return newReloadTestConfigForType(t, reloadTestChannel, settings, enabled)
+}
+
+func newReloadTestConfigForType(t *testing.T, typeName, settings string, enabled bool) *config.Config {
+	t.Helper()
 	cfg := config.DefaultConfig()
-	bc := &config.Channel{Enabled: enabled, Type: reloadTestChannel}
+	bc := &config.Channel{Enabled: enabled, Type: typeName}
 	bc.SetName(reloadTestChannel)
 	if settings != "" {
 		bc.Settings = config.RawNode(settings)
@@ -347,4 +352,152 @@ func TestReload_ReusesLifecycleContext(t *testing.T) {
 	if afterTask != beforeTask {
 		t.Fatal("reload replaced the lifecycle dispatch task")
 	}
+}
+
+// A reload that removes a channel must call Stop without holding m.mu, or a
+// slow channel shutdown stalls outbound routing for every other channel.
+func TestReload_DoesNotHoldLockWhileStoppingRemovedChannel(t *testing.T) {
+	const typeName = "reload_blocking_stop"
+
+	stopStarted := make(chan struct{}, 1)
+	releaseStop := make(chan struct{})
+	RegisterFactory(typeName, func(
+		_ string, _ string, _ *config.Config, _ *bus.MessageBus,
+	) (Channel, error) {
+		return &mockChannel{
+			stopFn: func(ctx context.Context) error {
+				select {
+				case stopStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseStop:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+		}, nil
+	})
+
+	cfg := newReloadTestConfigForType(t, typeName, "", true)
+	m, err := NewManager(cfg, bus.NewMessageBus(), nil)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	m.mux = newDynamicServeMux()
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = m.StopAll(stopCtx)
+	})
+
+	disabled := newReloadTestConfigForType(t, typeName, "", false)
+	reloaded := make(chan error, 1)
+	go func() { reloaded <- m.Reload(context.Background(), disabled) }()
+
+	select {
+	case <-stopStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Reload did not stop the removed channel")
+	}
+
+	locked := make(chan struct{})
+	go func() {
+		m.mu.RLock()
+		m.mu.RUnlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		close(releaseStop)
+		t.Fatal("Reload holds m.mu while stopping a removed channel")
+	}
+
+	close(releaseStop)
+	select {
+	case err := <-reloaded:
+		if err != nil {
+			t.Fatalf("Reload() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Reload did not return after the channel stopped")
+	}
+}
+
+// A reload that adds a channel must call Start without holding m.mu, for the
+// same reason as Stop: a slow handshake must not freeze the other channels.
+func TestReload_DoesNotHoldLockWhileStartingAddedChannel(t *testing.T) {
+	const typeName = "reload_blocking_start"
+
+	startStarted := make(chan struct{}, 1)
+	releaseStart := make(chan struct{})
+	RegisterFactory(typeName, func(
+		_ string, _ string, _ *config.Config, _ *bus.MessageBus,
+	) (Channel, error) {
+		return &mockChannel{
+			startFn: func(ctx context.Context) error {
+				select {
+				case startStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseStart:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+		}, nil
+	})
+
+	disabled := newReloadTestConfigForType(t, typeName, "", false)
+	m, err := NewManager(disabled, bus.NewMessageBus(), nil)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	m.mux = newDynamicServeMux()
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = m.StopAll(stopCtx)
+	})
+
+	enabled := newReloadTestConfigForType(t, typeName, "", true)
+	reloaded := make(chan error, 1)
+	go func() { reloaded <- m.Reload(context.Background(), enabled) }()
+
+	select {
+	case <-startStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Reload did not start the added channel")
+	}
+
+	locked := make(chan struct{})
+	go func() {
+		m.mu.RLock()
+		m.mu.RUnlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		close(releaseStart)
+		t.Fatal("Reload holds m.mu while starting an added channel")
+	}
+
+	close(releaseStart)
+	select {
+	case err := <-reloaded:
+		if err != nil {
+			t.Fatalf("Reload() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Reload did not return after the channel started")
+	}
+
+	eventually(t, "worker for the added channel", func() bool {
+		return workerFor(t, m, reloadTestChannel) != nil
+	})
 }
