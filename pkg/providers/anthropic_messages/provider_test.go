@@ -1628,8 +1628,17 @@ func TestBuildRequestBody_ReservesToolCacheBreakpoint(t *testing.T) {
 		if _, ok := last["cache_control"]; !ok {
 			t.Fatal("last tool must carry the reserved tool-array breakpoint")
 		}
-		if _, ok := body["cache_control"]; !ok {
-			t.Fatal("plain system string may still use automatic caching alongside the tool marker")
+		if _, ok := body["cache_control"]; ok {
+			t.Fatal("explicit tool/message markers must not mix top-level automatic caching")
+		}
+		messages := body["messages"].([]any)
+		if len(messages) != 1 {
+			t.Fatalf("messages = %d, want 1", len(messages))
+		}
+		user := messages[0].(map[string]any)
+		blocks := user["content"].([]any)
+		if _, ok := blocks[len(blocks)-1].(map[string]any)["cache_control"]; !ok {
+			t.Fatal("last completed user endpoint must carry a rolling message marker")
 		}
 	})
 
@@ -1690,4 +1699,169 @@ func TestBuildRequestBody_ReservesToolCacheBreakpoint(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestBuildRequestBody_RollingMessageBreakpoints(t *testing.T) {
+	body, err := buildRequestBody(
+		[]Message{
+			{Role: "system", SystemParts: []protocoltypes.ContentBlock{
+				{Type: "text", Text: "stable", CacheControl: &protocoltypes.CacheControl{Type: "ephemeral"}},
+			}},
+			{Role: "user", Content: "first"},
+			{Role: "assistant", Content: "answer one"},
+			{Role: "user", Content: "second"},
+			{Role: "assistant", ToolCalls: []ToolCall{{
+				ID: "call_1", Type: "function", Name: "read_file",
+				Arguments: map[string]any{"path": "a"},
+			}}},
+			{Role: "tool", ToolCallID: "call_1", Content: "file contents"},
+			{Role: "assistant", Content: "answer two"},
+			{Role: "user", Content: "third"},
+		},
+		[]ToolDefinition{
+			{Type: "function", Function: ToolFunctionDefinition{Name: "read_file", Parameters: map[string]any{}}},
+			{Type: "function", Function: ToolFunctionDefinition{Name: "tool_search", Parameters: map[string]any{}}},
+		},
+		"claude-sonnet-4-6",
+		map[string]any{"max_tokens": 1024},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	system := body["system"].([]any)
+	systemMarkers := 0
+	for _, block := range system {
+		if _, ok := block.(map[string]any)["cache_control"]; ok {
+			systemMarkers++
+		}
+	}
+	tools := body["tools"].([]any)
+	toolMarkers := 0
+	for _, tool := range tools {
+		if _, ok := tool.(map[string]any)["cache_control"]; ok {
+			toolMarkers++
+		}
+	}
+	if systemMarkers != 1 || toolMarkers != 1 {
+		t.Fatalf("system/tool markers = %d/%d, want 1/1", systemMarkers, toolMarkers)
+	}
+
+	messages := body["messages"].([]any)
+	if len(messages) != 7 {
+		t.Fatalf("messages = %d, want 7", len(messages))
+	}
+	marked := 0
+	for i, raw := range messages {
+		msg := raw.(map[string]any)
+		switch content := msg["content"].(type) {
+		case []any:
+			for _, block := range content {
+				if _, ok := block.(map[string]any)["cache_control"]; ok {
+					marked++
+				}
+			}
+		}
+		// The last two completed endpoints are assistant "answer two" (index 5)
+		// and the final user "third" (index 6).
+		has := messageMarked(raw)
+		want := i == len(messages)-2 || i == len(messages)-1
+		if has != want {
+			t.Fatalf("message[%d] marked = %v, want %v (%#v)", i, has, want, msg)
+		}
+	}
+	if marked != 2 {
+		t.Fatalf("message markers = %d, want 2", marked)
+	}
+	if total := systemMarkers + toolMarkers + marked; total != maxCacheBreakpoints {
+		t.Fatalf("total markers = %d, want %d", total, maxCacheBreakpoints)
+	}
+	if _, ok := body["cache_control"]; ok {
+		t.Fatal("explicit layout must not mix top-level automatic caching")
+	}
+}
+
+func messageMarked(message any) bool {
+	msg, ok := message.(map[string]any)
+	if !ok {
+		return false
+	}
+	switch content := msg["content"].(type) {
+	case []any:
+		for _, block := range content {
+			if _, ok := block.(map[string]any)["cache_control"]; ok {
+				return true
+			}
+		}
+	case []map[string]any:
+		for _, block := range content {
+			if _, ok := block["cache_control"]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestBuildRequestBody_MarksToolResultEndpoint(t *testing.T) {
+	body, err := buildRequestBody(
+		[]Message{
+			{Role: "system", SystemParts: []protocoltypes.ContentBlock{
+				{Type: "text", Text: "stable", CacheControl: &protocoltypes.CacheControl{Type: "ephemeral"}},
+			}},
+			{Role: "user", Content: "read it"},
+			{Role: "assistant", ToolCalls: []ToolCall{{
+				ID: "call_1", Type: "function", Name: "read_file",
+				Arguments: map[string]any{"path": "a"},
+			}}},
+			{Role: "tool", ToolCallID: "call_1", Content: "file contents"},
+		},
+		nil,
+		"claude-sonnet-4-6",
+		map[string]any{"max_tokens": 1024},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := body["messages"].([]any)
+	if len(messages) != 3 {
+		t.Fatalf("messages = %d, want 3", len(messages))
+	}
+	toolResult := messages[2].(map[string]any)
+	blocks, ok := toolResult["content"].([]map[string]any)
+	if !ok || len(blocks) == 0 {
+		t.Fatalf("tool result content = %#v, want blocks", toolResult["content"])
+	}
+	if _, ok := blocks[len(blocks)-1]["cache_control"]; !ok {
+		t.Fatal("last tool_result block must carry the rolling marker")
+	}
+	for i := 0; i < 2; i++ {
+		if messageMarked(messages[i]) {
+			t.Fatalf("message[%d] must not be marked", i)
+		}
+	}
+}
+
+func TestBuildRequestBody_DoesNotMarkIncompleteAssistant(t *testing.T) {
+	body, err := buildRequestBody(
+		[]Message{
+			{Role: "system", SystemParts: []protocoltypes.ContentBlock{
+				{Type: "text", Text: "stable", CacheControl: &protocoltypes.CacheControl{Type: "ephemeral"}},
+			}},
+			{Role: "user", Content: "question"},
+			{Role: "assistant", Content: ""},
+		},
+		nil,
+		"claude-sonnet-4-6",
+		map[string]any{"max_tokens": 1024},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := body["messages"].([]any)
+	for i, message := range messages {
+		if messageMarked(message) {
+			t.Fatalf("message[%d] must not be marked when the assistant turn is incomplete", i)
+		}
+	}
 }

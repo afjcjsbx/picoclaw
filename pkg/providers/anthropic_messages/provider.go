@@ -470,15 +470,6 @@ func buildRequestBody(
 		result["system"] = systemPrompt
 	}
 
-	// Automatic prompt caching: Anthropic places one breakpoint on the last
-	// cacheable block and moves it forward as the conversation grows. This
-	// covers tool definitions and the system prompt on every turn without
-	// tracking individual block breakpoints. Skip it when explicit system
-	// breakpoints are present: mixing both can exceed the API's limit of 4.
-	if !explicitSystem && cachingSupported {
-		result["cache_control"] = map[string]any{"type": "ephemeral"}
-	}
-
 	// Add tools if present. The stable tool array gets a reserved breakpoint:
 	// tools precede the system prompt in Anthropic's cache hierarchy, so
 	// marking the last one keeps the whole array cached even when the volatile
@@ -489,6 +480,25 @@ func buildRequestBody(
 		if cacheLast {
 			breakpoints++
 		}
+	}
+
+	// Explicit layout: the static system prefix and/or the stable tool array
+	// already carry markers, so the remaining slots go to the newest completed
+	// conversation endpoints. This gives the native Anthropic path a moving
+	// cache tail even when SystemParts suppress top-level automatic caching.
+	useExplicitLayout := cachingSupported && (explicitSystem || len(tools) > 0)
+	if useExplicitLayout {
+		if remaining := maxCacheBreakpoints - breakpoints; remaining > 0 {
+			breakpoints += markMessageCacheBreakpoints(
+				apiMessages,
+				map[string]any{"type": "ephemeral"},
+				remaining,
+			)
+		}
+	} else if cachingSupported {
+		// No explicit sections: let Anthropic place and advance one automatic
+		// breakpoint on the last cacheable block.
+		result["cache_control"] = map[string]any{"type": "ephemeral"}
 	}
 
 	// Extended Thinking / Adaptive Thinking.
@@ -901,4 +911,162 @@ type anthropicToolAccum struct {
 	id       string
 	name     string
 	argsJSON strings.Builder
+}
+
+// markMessageCacheBreakpoints places cache_control on the newest completed
+// conversation endpoints. The provider receives tool results as user messages
+// containing tool_result blocks, so endpoint detection works on content blocks
+// rather than on the OpenAI-style role:tool wire shape.
+func markMessageCacheBreakpoints(messages []any, marker map[string]any, maxMarkers int) int {
+	if maxMarkers <= 0 || len(messages) == 0 {
+		return 0
+	}
+	endpoints := completedMessageEndpoints(messages)
+	if len(endpoints) > maxMarkers {
+		endpoints = endpoints[len(endpoints)-maxMarkers:]
+	}
+	marked := 0
+	for _, index := range endpoints {
+		if markMessageCacheBreakpoint(messages[index], marker) {
+			marked++
+		}
+	}
+	return marked
+}
+
+// completedMessageEndpoints returns, in ascending order, the indexes of
+// messages that close a complete turn or tool run. A user message followed by
+// more history is the start of a turn, not its end; incomplete assistant turns
+// (empty content with no tool results) are skipped so the marker never lands on
+// a block Anthropic considers open.
+func completedMessageEndpoints(messages []any) []int {
+	endpoints := make([]int, 0, len(messages))
+	for i := 0; i < len(messages); i++ {
+		msg, ok := messages[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := msg["role"].(string)
+		switch role {
+		case "assistant":
+			if messageHasToolUse(msg) {
+				if i+1 < len(messages) && messageHasToolResult(messages[i+1]) {
+					endpoints = append(endpoints, i+1)
+					i++
+				}
+				continue
+			}
+			if contentHasNonEmptyText(msg["content"]) {
+				endpoints = append(endpoints, i)
+			}
+		case "user":
+			if messageHasToolResult(msg) {
+				// Normally consumed by the preceding assistant tool_use
+				// branch. An orphan tool result is not a safe breakpoint.
+				continue
+			}
+			if i == len(messages)-1 && contentHasNonEmptyText(msg["content"]) {
+				endpoints = append(endpoints, i)
+			}
+		}
+	}
+	return endpoints
+}
+
+func messageHasToolUse(msg map[string]any) bool {
+	return contentHasBlockType(msg["content"], "tool_use")
+}
+
+func messageHasToolResult(message any) bool {
+	msg, ok := message.(map[string]any)
+	return ok && contentHasBlockType(msg["content"], "tool_result")
+}
+
+func contentHasBlockType(content any, blockType string) bool {
+	var blocks []any
+	switch typed := content.(type) {
+	case []any:
+		blocks = typed
+	case []map[string]any:
+		blocks = make([]any, len(typed))
+		for i := range typed {
+			blocks[i] = typed[i]
+		}
+	default:
+		return false
+	}
+	for _, block := range blocks {
+		blockMap, ok := block.(map[string]any)
+		if ok && blockMap["type"] == blockType {
+			return true
+		}
+	}
+	return false
+}
+
+func contentHasNonEmptyText(content any) bool {
+	switch typed := content.(type) {
+	case string:
+		return strings.TrimSpace(typed) != ""
+	case []any:
+		for _, block := range typed {
+			blockMap, ok := block.(map[string]any)
+			if ok && blockMap["type"] == "text" {
+				if text, _ := blockMap["text"].(string); strings.TrimSpace(text) != "" {
+					return true
+				}
+			}
+		}
+	case []map[string]any:
+		for _, block := range typed {
+			if block["type"] == "text" {
+				if text, _ := block["text"].(string); strings.TrimSpace(text) != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func markMessageCacheBreakpoint(message any, marker map[string]any) bool {
+	msg, ok := message.(map[string]any)
+	if !ok {
+		return false
+	}
+	switch content := msg["content"].(type) {
+	case string:
+		if strings.TrimSpace(content) == "" {
+			return false
+		}
+		msg["content"] = []any{map[string]any{
+			"type": "text", "text": content, "cache_control": marker,
+		}}
+		return true
+	case []any:
+		if len(content) == 0 {
+			return false
+		}
+		last, ok := content[len(content)-1].(map[string]any)
+		if !ok {
+			return false
+		}
+		if _, exists := last["cache_control"]; exists {
+			return false
+		}
+		last["cache_control"] = marker
+		return true
+	case []map[string]any:
+		if len(content) == 0 {
+			return false
+		}
+		last := content[len(content)-1]
+		if _, exists := last["cache_control"]; exists {
+			return false
+		}
+		last["cache_control"] = marker
+		return true
+	default:
+		return false
+	}
 }
