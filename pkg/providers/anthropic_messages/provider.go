@@ -44,6 +44,12 @@ const (
 	// accepts per request.
 	maxCacheBreakpoints = 4
 
+	// maxSystemCacheBreakpoints reserves the other slots for the stable tool
+	// array and the rolling conversation tail. The context builder normally
+	// emits a single static-prefix marker; the cap protects against future
+	// callers adding one marker per volatile system block.
+	maxSystemCacheBreakpoints = 2
+
 	streamingReadIdleTimeout = 5 * time.Minute
 )
 
@@ -317,7 +323,8 @@ func buildRequestBody(
 				}
 				for _, part := range msg.SystemParts {
 					block := map[string]any{"type": "text", "text": part.Text}
-					if part.CacheControl != nil && part.CacheControl.Type == "ephemeral" {
+					if part.CacheControl != nil && part.CacheControl.Type == "ephemeral" &&
+						breakpoints < maxSystemCacheBreakpoints {
 						block["cache_control"] = map[string]any{"type": "ephemeral"}
 						breakpoints++
 					}

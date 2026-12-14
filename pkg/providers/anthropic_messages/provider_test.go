@@ -992,12 +992,13 @@ func TestBuildRequestBody_SystemPartsCacheControl(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
 		systemBreakpoints int
+		wantSystemMarkers int
 		wantLastToolCache bool
 	}{
-		{name: "no explicit system breakpoints still caches tools", systemBreakpoints: 0, wantLastToolCache: true},
-		{name: "one system breakpoint", systemBreakpoints: 1, wantLastToolCache: true},
-		{name: "three system breakpoints", systemBreakpoints: 3, wantLastToolCache: true},
-		{name: "four system breakpoints leave no room for tools", systemBreakpoints: 4, wantLastToolCache: false},
+		{name: "no system breakpoints", systemBreakpoints: 0, wantSystemMarkers: 0, wantLastToolCache: true},
+		{name: "one system breakpoint", systemBreakpoints: 1, wantSystemMarkers: 1, wantLastToolCache: true},
+		{name: "three system breakpoints capped", systemBreakpoints: 3, wantSystemMarkers: 2, wantLastToolCache: true},
+		{name: "five system breakpoints capped", systemBreakpoints: 5, wantSystemMarkers: 2, wantLastToolCache: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parts := make([]protocoltypes.ContentBlock, 0, max(tc.systemBreakpoints, 1))
@@ -1039,7 +1040,7 @@ func TestBuildRequestBody_SystemPartsCacheControl(t *testing.T) {
 					t.Fatalf("system[%d] = %T, want map[string]any", i, block)
 				}
 				_, hasCache := blockMap["cache_control"]
-				if want := i < tc.systemBreakpoints; hasCache != want {
+				if want := i < tc.wantSystemMarkers; hasCache != want {
 					t.Errorf("system[%d] cache_control = %v, want %v", i, hasCache, want)
 				}
 			}
@@ -1553,5 +1554,55 @@ func writeSSE(w http.ResponseWriter, payloads ...string) {
 		if flusher != nil {
 			flusher.Flush()
 		}
+	}
+}
+
+func TestBuildRequestBody_SystemBreakpointCapReservesSlots(t *testing.T) {
+	eph := &protocoltypes.CacheControl{Type: "ephemeral"}
+	parts := make([]protocoltypes.ContentBlock, 0, 5)
+	for i := 0; i < 5; i++ {
+		parts = append(parts, protocoltypes.ContentBlock{
+			Type: "text", Text: "system part", CacheControl: eph,
+		})
+	}
+	body, err := buildRequestBody(
+		[]Message{{Role: "system", SystemParts: parts}, {Role: "user", Content: "Hi"}},
+		[]ToolDefinition{
+			{Type: "function", Function: ToolFunctionDefinition{Name: "a", Parameters: map[string]any{}}},
+			{Type: "function", Function: ToolFunctionDefinition{Name: "b", Parameters: map[string]any{}}},
+		},
+		"claude-sonnet-4-6",
+		map[string]any{"max_tokens": 1024},
+	)
+	if err != nil {
+		t.Fatalf("buildRequestBody() error = %v", err)
+	}
+
+	system := body["system"].([]any)
+	systemMarkers := 0
+	for i, block := range system {
+		_, has := block.(map[string]any)["cache_control"]
+		if has {
+			systemMarkers++
+		}
+		if i >= maxSystemCacheBreakpoints && has {
+			t.Fatalf("system[%d] carries a marker beyond the cap", i)
+		}
+	}
+	if systemMarkers != maxSystemCacheBreakpoints {
+		t.Fatalf("system markers = %d, want %d", systemMarkers, maxSystemCacheBreakpoints)
+	}
+	tools := body["tools"].([]any)
+	toolMarkers := 0
+	for _, tool := range tools {
+		if _, has := tool.(map[string]any)["cache_control"]; has {
+			toolMarkers++
+		}
+	}
+	if toolMarkers != 1 {
+		t.Fatalf("tool markers = %d, want 1", toolMarkers)
+	}
+	if total := systemMarkers + toolMarkers; total > maxCacheBreakpoints {
+		t.Fatalf("total markers = %d, want <= %d", total, maxCacheBreakpoints)
 	}
 }
