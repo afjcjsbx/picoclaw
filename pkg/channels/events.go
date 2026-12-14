@@ -1,9 +1,27 @@
 package channels
 
 import (
+	"errors"
+
 	"github.com/sipeed/picoclaw/pkg/bus"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 )
+
+const (
+	outboundDropReasonQueueFull      = "queue_full"
+	outboundDropReasonWorkerStopping = "worker_stopping"
+)
+
+func outboundDropReason(err error) string {
+	switch {
+	case errors.Is(err, errPendingQueueFull):
+		return outboundDropReasonQueueFull
+	case errors.Is(err, errPendingQueueClosed):
+		return outboundDropReasonWorkerStopping
+	default:
+		return "unknown"
+	}
+}
 
 func channelTypeForEvent(m *Manager, channelName string) string {
 	if m == nil {
@@ -62,6 +80,7 @@ func channelEventAttrs(payload any) map[string]any {
 		}
 		setAttrString(attrs, "reply_to_message_id", payload.ReplyToMessageID)
 		setAttrString(attrs, "error", payload.Error)
+		setAttrString(attrs, "reason", payload.Reason)
 		if payload.Retries > 0 {
 			attrs["retries"] = payload.Retries
 		}
@@ -145,6 +164,28 @@ func (m *Manager) publishOutboundFailed(
 	)
 }
 
+func (m *Manager) publishOutboundDropped(
+	channelName string,
+	msg bus.OutboundMessage,
+	err error,
+) {
+	payload := ChannelOutboundPayload{
+		ContentLen:       len([]rune(msg.Content)),
+		ReplyToMessageID: msg.ReplyToMessageID,
+		Reason:           outboundDropReason(err),
+	}
+	if err != nil {
+		payload.Error = err.Error()
+	}
+	m.publishChannelEvent(
+		runtimeevents.KindChannelMessageOutboundFailed,
+		channelName,
+		scopeFromOutboundContext(msg.Context),
+		runtimeevents.SeverityError,
+		payload,
+	)
+}
+
 func (m *Manager) publishOutboundMediaSent(
 	channelName string,
 	msg bus.OutboundMediaMessage,
@@ -183,6 +224,27 @@ func (m *Manager) publishOutboundMediaFailed(
 	payload := ChannelOutboundPayload{
 		Media:   true,
 		Retries: maxRetries,
+	}
+	if err != nil {
+		payload.Error = err.Error()
+	}
+	m.publishChannelEvent(
+		runtimeevents.KindChannelMessageOutboundFailed,
+		channelName,
+		scopeFromOutboundContext(msg.Context),
+		runtimeevents.SeverityError,
+		payload,
+	)
+}
+
+func (m *Manager) publishOutboundMediaDropped(
+	channelName string,
+	msg bus.OutboundMediaMessage,
+	err error,
+) {
+	payload := ChannelOutboundPayload{
+		Media:  true,
+		Reason: outboundDropReason(err),
 	}
 	if err != nil {
 		payload.Error = err.Error()
