@@ -114,18 +114,22 @@ func (w *channelWorker) forceStop() {
 }
 
 type Manager struct {
-	channels                  map[string]Channel
-	workers                   map[string]*channelWorker
-	bus                       *bus.MessageBus
-	runtimeEvents             runtimeevents.Bus
-	config                    atomic.Pointer[config.Config]
-	mediaStore                media.MediaStore
-	dispatchTask              *asyncTask
-	dispatchCtx               context.Context
-	mux                       *dynamicServeMux
-	httpServer                *http.Server
-	httpListeners             []net.Listener
-	ipcOnly                   bool
+	channels      map[string]Channel
+	workers       map[string]*channelWorker
+	bus           *bus.MessageBus
+	runtimeEvents runtimeevents.Bus
+	config        atomic.Pointer[config.Config]
+	mediaStore    media.MediaStore
+	dispatchTask  *asyncTask
+	dispatchCtx   context.Context
+	mux           *dynamicServeMux
+	httpServer    *http.Server
+	httpListeners []net.Listener
+	ipcOnly       bool
+	// lifecycleMu serializes start/stop/reload transitions. Those calls run
+	// blocking channel lifecycle methods outside mu, so the manager lock stays
+	// available to the outbound dispatchers while they execute.
+	lifecycleMu               sync.Mutex
 	mu                        sync.RWMutex
 	placeholders              sync.Map              // "channel:chatID" → placeholderID (string)
 	typingStops               sync.Map              // "channel:chatID" → func()
@@ -1384,6 +1388,9 @@ func (m *Manager) unregisterChannelHTTPHandler(name string, ch Channel) {
 }
 
 func (m *Manager) StartAll(ctx context.Context) error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -1544,26 +1551,47 @@ func (m *Manager) StartAll(ctx context.Context) error {
 }
 
 func (m *Manager) StopAll(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 
 	logger.InfoC("channels", "Stopping all channels")
 
+	// Detach the lifecycle state under the manager lock, then run every
+	// blocking operation below with the lock released. Outbound routing takes
+	// m.mu.RLock, so it must not wait for a slow worker drain or channel Stop.
+	m.mu.Lock()
+	httpServer := m.httpServer
+	httpListeners := m.httpListeners
+	m.httpServer = nil
+	m.httpListeners = nil
+	dispatchTask := m.dispatchTask
+	m.dispatchTask = nil
+	m.dispatchCtx = nil
+	workers := make(map[string]*channelWorker, len(m.workers))
+	for name, w := range m.workers {
+		workers[name] = w
+	}
+	channels := make(map[string]Channel, len(m.channels))
+	for name, channel := range m.channels {
+		channels[name] = channel
+	}
+	m.mu.Unlock()
+
 	// Shutdown shared HTTP server first.
-	if m.httpServer != nil {
+	if httpServer != nil {
 		var err error
 		if m.ipcOnly {
 			// A2A streams may otherwise hold shutdown open until Stop is
 			// called on the channel. Hijacked connections belong to channels.
-			err = m.httpServer.Close()
-			for _, listener := range m.httpListeners {
+			err = httpServer.Close()
+			for _, listener := range httpListeners {
 				if listener != nil {
 					_ = listener.Close()
 				}
 			}
 		} else {
 			shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err = m.httpServer.Shutdown(shutdownCtx)
+			err = httpServer.Shutdown(shutdownCtx)
 			cancel()
 		}
 		if err != nil && !errors.Is(err, net.ErrClosed) {
@@ -1571,36 +1599,29 @@ func (m *Manager) StopAll(ctx context.Context) error {
 				"error": err.Error(),
 			})
 		}
-		m.httpServer = nil
-		m.httpListeners = nil
 	}
 
 	// Cancel dispatcher
-	if m.dispatchTask != nil {
-		m.dispatchTask.cancel()
-		m.dispatchTask = nil
+	if dispatchTask != nil {
+		dispatchTask.cancel()
 	}
-	m.dispatchCtx = nil
 
-	// Signal all workers to stop and wait for them to drain
-	for _, w := range m.workers {
+	// Signal all workers before waiting for any of them, so they stop
+	// accepting new messages in parallel. The drain itself is bounded by the
+	// caller's shutdown context and by channelDrainTimeout.
+	for _, w := range workers {
 		if w != nil {
 			w.shutdown()
 		}
 	}
-	for _, w := range m.workers {
-		if w != nil {
-			<-w.done
-		}
+	drainCtx, cancelDrain := context.WithTimeout(ctx, channelDrainTimeout)
+	for name, w := range workers {
+		m.drainWorker(drainCtx, name, w)
 	}
-	for _, w := range m.workers {
-		if w != nil {
-			<-w.mediaDone
-		}
-	}
+	cancelDrain()
 
 	// Stop all channels
-	for name, channel := range m.channels {
+	for name, channel := range channels {
 		logger.InfoCF("channels", "Stopping channel", map[string]any{
 			"channel": name,
 		})
@@ -2119,6 +2140,9 @@ func (m *Manager) GetEnabledChannels() []string {
 // Reload updates the config reference without restarting channels.
 // This is used when channel config hasn't changed but other parts of the config have.
 func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

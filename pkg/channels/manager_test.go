@@ -332,6 +332,92 @@ func TestStartAll_PartialFailure_StartsSuccessfulWorkers(t *testing.T) {
 	}
 }
 
+func TestStopAll_DoesNotHoldLockWhileDraining(t *testing.T) {
+	m := newTestManager()
+	slow := &channelWorker{
+		done:      make(chan struct{}),
+		mediaDone: make(chan struct{}),
+		stop:      make(chan struct{}),
+	}
+	m.workers["slow"] = slow
+	m.channels["slow"] = &mockChannel{}
+
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() {
+			close(slow.done)
+			close(slow.mediaDone)
+		})
+	}
+	defer release()
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.StopAll(context.Background()) }()
+
+	select {
+	case <-slow.stop:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll did not start shutting down the worker")
+	}
+
+	// The worker is still draining: routing must not be blocked by the
+	// manager lock.
+	locked := make(chan struct{})
+	go func() {
+		m.mu.RLock()
+		m.mu.RUnlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll holds m.mu while waiting for the worker to drain")
+	}
+
+	release()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("StopAll() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll did not return after the worker drained")
+	}
+}
+
+func TestStopAll_BoundsWorkerDrainByContext(t *testing.T) {
+	m := newTestManager()
+	cancelled := make(chan struct{})
+	slow := &channelWorker{
+		done:      make(chan struct{}),
+		mediaDone: make(chan struct{}),
+		stop:      make(chan struct{}),
+		cancel:    func() { close(cancelled) },
+	}
+	m.workers["slow"] = slow
+	m.channels["slow"] = &mockChannel{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.StopAll(ctx) }()
+
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll did not cancel a worker that exceeded the drain deadline")
+	}
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("StopAll() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll did not return after the drain deadline")
+	}
+}
+
 func TestStartAllPublishesLifecycleRuntimeEvents(t *testing.T) {
 	eventBus := runtimeevents.NewBus()
 	defer func() {
