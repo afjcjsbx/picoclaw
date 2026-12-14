@@ -223,6 +223,13 @@ func TestOpenRouterGLMLatestFreeDeferredToolE2E(t *testing.T) {
 		SendResponse:    false,
 	})
 	if err != nil {
+		// The shared free pool is external and can be unavailable for the whole
+		// retry budget. That is not a code failure; report it as a skip with the
+		// upstream reason so the live test is not a permanent red build.
+		if strings.Contains(err.Error(), "upstream_provider_shared_pool") ||
+			strings.Contains(err.Error(), "temporarily rate-limited upstream") {
+			t.Skipf("OpenRouter free pool unavailable for ~z-ai/glm-latest:free: %v", err)
+		}
 		t.Fatalf("runAgentLoop() error = %v", err)
 	}
 	if echo.calls != 1 {
