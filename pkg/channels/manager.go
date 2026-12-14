@@ -2355,7 +2355,7 @@ func (m *Manager) drainWorker(ctx context.Context, name string, w *channelWorker
 		drained = false
 	}
 	if !drained {
-		logger.WarnCF("channels", "Worker drain exceeded deadline; cancelling", map[string]any{
+		logger.WarnCF("channels", "Worker drain exceeded deadline; canceling", map[string]any{
 			"channel": name,
 			"timeout": channelDrainTimeout.String(),
 		})

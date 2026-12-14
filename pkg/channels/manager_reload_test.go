@@ -215,12 +215,12 @@ func TestRetireChannelInstance_BoundsDrainWait(t *testing.T) {
 	t.Cleanup(func() { channelDrainTimeout = previous })
 
 	m := newTestManager()
-	cancelled := make(chan struct{})
+	canceled := make(chan struct{})
 	slow := &channelWorker{
 		done:      make(chan struct{}),
 		mediaDone: make(chan struct{}),
 		stop:      make(chan struct{}),
-		cancel:    func() { close(cancelled) },
+		cancel:    func() { close(canceled) },
 	}
 	m.workers["slow_channel"] = slow
 
@@ -231,7 +231,7 @@ func TestRetireChannelInstance_BoundsDrainWait(t *testing.T) {
 	}()
 
 	select {
-	case <-cancelled:
+	case <-canceled:
 	case <-time.After(2 * time.Second):
 		t.Fatal("retirement did not cancel a worker that exceeded the drain deadline")
 	}

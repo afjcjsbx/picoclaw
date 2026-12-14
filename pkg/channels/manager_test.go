@@ -444,12 +444,12 @@ func TestStopAll_DoesNotHoldLockWhileDraining(t *testing.T) {
 
 func TestStopAll_BoundsWorkerDrainByContext(t *testing.T) {
 	m := newTestManager()
-	cancelled := make(chan struct{})
+	canceled := make(chan struct{})
 	slow := &channelWorker{
 		done:      make(chan struct{}),
 		mediaDone: make(chan struct{}),
 		stop:      make(chan struct{}),
-		cancel:    func() { close(cancelled) },
+		cancel:    func() { close(canceled) },
 	}
 	m.workers["slow"] = slow
 	m.channels["slow"] = &mockChannel{}
@@ -461,7 +461,7 @@ func TestStopAll_BoundsWorkerDrainByContext(t *testing.T) {
 	go func() { stopped <- m.StopAll(ctx) }()
 
 	select {
-	case <-cancelled:
+	case <-canceled:
 	case <-time.After(2 * time.Second):
 		t.Fatal("StopAll did not cancel a worker that exceeded the drain deadline")
 	}
