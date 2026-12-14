@@ -34,7 +34,7 @@ func (c toolDiscoveryPromptContributor) ContributePrompt(
 			Slot:    PromptSlotTooling,
 			Source:  PromptSource{ID: PromptSourceToolDiscovery},
 			Content: content,
-			Cache:   PromptCacheEphemeral,
+			Cache:   PromptCacheNone,
 		},
 	}, nil
 }
@@ -78,7 +78,7 @@ func (c mcpServerPromptContributor) ContributePrompt(
 				c.toolCount,
 				availability,
 			),
-			Cache: PromptCacheEphemeral,
+			Cache: PromptCacheNone,
 		},
 	}, nil
 }
@@ -107,7 +107,7 @@ func (c subagentGuidancePromptContributor) ContributePrompt(
 			Slot:    PromptSlotTooling,
 			Source:  PromptSource{ID: PromptSourceSubagent},
 			Content: subagentGuidanceText,
-			Cache:   PromptCacheEphemeral,
+			Cache:   PromptCacheNone,
 		},
 	}, nil
 }
