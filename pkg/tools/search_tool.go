@@ -140,6 +140,8 @@ func formatDiscoveryResponse(results []ToolSearchResult) *toolshared.ToolResult 
 	)
 
 	result := toolshared.SilentResult(msg)
+	// The schema is the payload: never replace it with a preview + artifact.
+	result.NoSpill = true
 	return result
 }
 

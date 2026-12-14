@@ -344,7 +344,7 @@ func TestPromoteTools_ConcurrentWithTickTTL(t *testing.T) {
 	<-done
 }
 
-func TestToolSearchLargeSchemaSpillsAtInlineBudget(t *testing.T) {
+func TestToolSearchLargeSchemaIsExemptFromSpill(t *testing.T) {
 	reg := NewToolRegistry()
 	reg.SetWorkspace(t.TempDir())
 	reg.SetMaxInlineResultRunes(512)
@@ -379,10 +379,19 @@ func TestToolSearchLargeSchemaSpillsAtInlineBudget(t *testing.T) {
 	if res == nil || res.IsError {
 		t.Fatalf("tool_search result = %+v", res)
 	}
-	if !res.LargeResultSpilled {
-		t.Fatalf("large tool_search result was not spilled; inline len=%d", len(res.ForLLM))
+	if res.LargeResultSpilled {
+		t.Fatal("tool_search discovery payload must not be spilled")
 	}
-	if !strings.Contains(res.ForLLM, "artifact") && !strings.Contains(res.ContentForLLM(), "artifact") {
-		t.Fatalf("spilled tool_search result has no artifact pointer: %q", res.ContentForLLM())
+	if !strings.Contains(res.ForLLM, "field_000") {
+		t.Fatalf("tool_search schema lost the required field inline: len=%d", len(res.ForLLM))
+	}
+	if !strings.Contains(res.ForLLM, `"schema_limited":true`) {
+		t.Fatalf("huge schema should be summarized with schema_limited: len=%d", len(res.ForLLM))
+	}
+	if len(res.ForLLM) > 8*1024 {
+		t.Fatalf("tool_search schema payload = %d bytes, want bounded", len(res.ForLLM))
+	}
+	if len(res.ArtifactTags) != 0 {
+		t.Fatalf("tool_search unexpectedly produced artifacts: %v", res.ArtifactTags)
 	}
 }
