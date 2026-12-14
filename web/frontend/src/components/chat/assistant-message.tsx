@@ -168,6 +168,8 @@ const TOOL_DISPLAYS: Record<string, ToolDisplay> = {
   i2c: { label: "Use I²C", icon: IconCode, fields: ["action"] },
   spi: { label: "Use SPI", icon: IconCode, fields: ["action"] },
   serial: { label: "Use serial port", icon: IconCode, fields: ["action"] },
+  tool_search: { label: "Search tools", icon: IconSearch, fields: ["query"] },
+  tool_describe: { label: "Load tool schema", icon: IconTool },
 }
 
 function getToolDisplay(

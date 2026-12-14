@@ -433,6 +433,7 @@ func TestDiscoveryToolStableBridgeWithinDiscoveryTurn(t *testing.T) {
 	}
 	agent.Tools.RegisterHidden(probe)
 	agent.Tools.Register(agenttools.NewBM25SearchTool(agent.Tools, 1, 5))
+	agent.Tools.Register(agenttools.NewToolDescribeTool(agent.Tools))
 	agent.Tools.Register(agenttools.NewToolCallTool(agent.Tools))
 
 	if _, err := al.ProcessDirect(t.Context(), "find and run the hidden tool", "session-ttl-one"); err != nil {

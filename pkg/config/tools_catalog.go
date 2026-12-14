@@ -160,6 +160,13 @@ var toolCatalog = []ToolSpec{
 		Description: "Discover hidden MCP tools by natural-language search when tool discovery is enabled.",
 	},
 	{
+		Name:        "tool_describe",
+		ConfigKey:   "mcp.discovery.enabled",
+		Category:    "discovery",
+		Description: "Load the parameter schema of a deferred MCP tool before invoking it.",
+		ReadOnly:    true,
+	},
+	{
 		Name:        "tool_call",
 		ConfigKey:   "mcp.discovery.enabled",
 		Category:    "discovery",

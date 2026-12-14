@@ -51,6 +51,9 @@ func TestRegisterMCPToolsForServerRegistersMissingToolsOnce(t *testing.T) {
 	if _, ok := agent.Tools.Get(tools.ToolSearchName); !ok {
 		t.Fatal("expected tool_search to be installed for a late deferred server")
 	}
+	if _, ok := agent.Tools.Get(tools.ToolDescribeName); !ok {
+		t.Fatal("expected tool_describe to be installed for a late deferred server")
+	}
 	if _, ok := agent.Tools.Get(tools.ToolCallName); !ok {
 		t.Fatal("expected tool_call to be installed for a late deferred server")
 	}

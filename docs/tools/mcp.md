@@ -23,11 +23,13 @@ The web dashboard also provides an MCP page with a **Servers** tab for adding, e
 When connecting to multiple MCP servers, exposing hundreds of tools simultaneously can exhaust the LLM's context window
 and increase API costs. The **Discovery** feature solves this by keeping MCP tools *hidden* by default.
 
-Instead of loading all tools, the LLM is provided with two lightweight bridge tools: `tool_search` and `tool_call`.
-When the LLM needs a specific capability, it searches the hidden library. The search result contains the matching tool
-names, descriptions, and JSON parameter schemas. The model then invokes a match with `tool_call`, passing the exact name
-and arguments. Deferred schemas never enter the provider tool list, so discovery does not change `tools=` and does not
-invalidate the provider prompt cache.
+Instead of loading all tools, the LLM is provided with three lightweight bridge tools: `tool_search`,
+`tool_describe`, and `tool_call`. When the LLM needs a specific capability, it searches the hidden library. The search
+result contains the matching tool names, descriptions, and JSON parameter schemas. If a schema is missing from the
+model's context (for example after history compaction) or a call fails argument validation, `tool_describe` reloads the
+exact schema by name. The model then invokes a match with `tool_call`, passing the exact name and arguments. Deferred
+schemas never enter the provider tool list, so discovery does not change `tools=` and does not invalidate the provider
+prompt cache.
 
 BM25 matching normalizes common English inflections (plurals, `-ing`, `-ed`) so a query such as
 `searching repositories` matches `search repositories`. Tokens containing digits or non-ASCII characters are left unchanged.
@@ -53,15 +55,17 @@ Oversized MCP text results are bounded, not dropped: the model keeps the first 4
 | `ttl`                | int  | 5       | Deprecated and ignored. Deferred tools stay callable through `tool_call` for the whole session.                  |
 | `max_search_results` | int  | 5       | Maximum number of tools returned per search query                                                                                 |
 
-Deferred MCP tools never enter model tool definitions. The model discovers them through `tool_search`, receives their
-JSON schemas in the tool result, and invokes them through `tool_call`. A provider that emits a tool call by exact name can
-still execute a registered deferred tool directly; this does not promote the tool or expose its schema. Agent allowlists,
-turn profiles, approval hooks, and argument validation still apply to the underlying tool name.
+Deferred MCP tools never enter model tool definitions. The model discovers them through `tool_search`, reloads their
+JSON schemas with `tool_describe` when they are no longer in context, and invokes them through `tool_call`. A provider
+that emits a tool call by exact name can still execute a registered deferred tool directly; this does not promote the
+tool or expose its schema. Agent allowlists, turn profiles, approval hooks, and argument validation still apply to the
+underlying tool name.
 
-`tool_search` compacts every matched schema before sending it: vendor annotations (descriptions, examples, defaults) are
-dropped, tool descriptions are capped, and very large schemas are reduced to a structural summary marked
-`schema_limited: true`. Discovery results are exempt from the large-result artifact spill so the compact schema stays
-inline; the compactor bounds the payload.
+`tool_search` and `tool_describe` compact every matched schema before sending it: vendor annotations (descriptions,
+examples, defaults) are dropped, tool descriptions are capped, and very large schemas are reduced to a structural
+summary marked `schema_limited: true`. Discovery results are exempt from the large-result artifact spill so the compact
+schema stays inline; the compactor bounds the payload. `tool_describe` accepts one or more exact names per call and
+bounds both the batch size and each schema, so a recovery call cannot flood the context.
 
 Because the model-facing `tools=` array contains only the stable bridge tools plus the eager core tools, adding,
 removing, or discovering deferred tools does not change the provider tool prefix. The `tool_search` result is an ordinary
@@ -200,8 +204,9 @@ By default every enabled stdio server is spawned when PicoClaw starts, even if t
 
 ### 3) Massive MCP setup with Tool Discovery enabled
 
-*In this example, the LLM sees the stable `tool_search` and `tool_call` bridge tools. It discovers GitHub or Postgres
-tools and their schemas dynamically, then invokes them through `tool_call` only when requested by the user.*
+*In this example, the LLM sees the stable `tool_search`, `tool_describe`, and `tool_call` bridge tools. It discovers
+GitHub or Postgres tools and their schemas dynamically, reloads a schema with `tool_describe` when needed, then invokes
+them through `tool_call` only when requested by the user.*
 
 ```json
 {

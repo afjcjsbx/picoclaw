@@ -18,16 +18,22 @@ import (
 // with BM25 over their names and descriptions, then returns the matching JSON
 // parameter schemas inside the tool result. It never mutates the provider tool
 // list: the model invokes a match through ToolCallName (or by exact name).
+// ToolDescribeName reloads a schema by exact name when the model no longer has
+// it in context.
 const (
-	ToolSearchName = "tool_search"
-	ToolCallName   = "tool_call"
+	ToolSearchName   = "tool_search"
+	ToolDescribeName = "tool_describe"
+	ToolCallName     = "tool_call"
 )
 
 // IsDiscoveryToolName reports whether name belongs to the stable discovery
 // control plane. These tools stay available even when an agent allowlist or a
 // turn profile restricts the ordinary tool surface.
 func IsDiscoveryToolName(name string) bool {
-	return isToolDiscoveryToolName(name) || strings.EqualFold(strings.TrimSpace(name), ToolCallName)
+	name = strings.TrimSpace(name)
+	return isToolDiscoveryToolName(name) ||
+		strings.EqualFold(name, ToolDescribeName) ||
+		strings.EqualFold(name, ToolCallName)
 }
 
 type BM25SearchTool struct {
@@ -54,7 +60,7 @@ func (t *BM25SearchTool) Name() string {
 }
 
 func (t *BM25SearchTool) Description() string {
-	return "Search available hidden tools on-demand using a natural language query describing the action you need to perform. Returns matching tool names, descriptions, and JSON parameter schemas. Invoke a match with tool_call using its exact name and arguments."
+	return "Search available hidden tools on-demand using a natural language query describing the action you need to perform. Returns matching tool names, descriptions, and JSON parameter schemas. Use tool_describe to reload a schema, then invoke with tool_call using the exact name and arguments."
 }
 
 func (t *BM25SearchTool) PromptMetadata() toolshared.PromptMetadata {
@@ -134,7 +140,7 @@ func formatDiscoveryResponse(results []ToolSearchResult) *toolshared.ToolResult 
 	}
 
 	msg := fmt.Sprintf(
-		"Found %d tools:\n%s\n\nInvoke with tool_call using the exact name and arguments.",
+		"Found %d tools:\n%s\n\nInvoke with tool_call using the exact name and arguments. Call tool_describe to reload a parameter schema.",
 		len(results),
 		string(b),
 	)

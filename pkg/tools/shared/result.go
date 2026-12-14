@@ -89,10 +89,11 @@ type ToolResult struct {
 	SelfPaged bool `json:"-"`
 
 	// NoSpill exempts a result from the large-result artifact spill. It is for
-	// machine-consumed discovery payloads (tool_search) whose schema must stay
-	// inline to be usable; a preview plus an artifact path would force an extra
-	// read and can hide the exact parameters the model needs to call the tool.
-	// The producing tool is responsible for bounding the payload itself.
+	// machine-consumed discovery payloads (tool_search/tool_describe) whose
+	// schema must stay inline to be usable; a preview plus an artifact path
+	// would force an extra read and can hide the exact parameters the model
+	// needs to call the tool. The producing tool is responsible for bounding
+	// the payload itself.
 	NoSpill bool `json:"-"`
 
 	// FullTextHeadEnd and FullTextTailStart are byte offsets into FullText: the

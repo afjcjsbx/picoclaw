@@ -63,7 +63,7 @@ func (c mcpServerPromptContributor) ContributePrompt(
 
 	availability := "available as native tools"
 	if c.deferred {
-		availability = "discoverable through tool_search and callable with tool_call"
+		availability = "discoverable through tool_search and tool_describe, callable with tool_call"
 	}
 
 	return []PromptPart{

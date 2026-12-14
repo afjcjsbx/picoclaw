@@ -182,7 +182,7 @@ func (al *AgentLoop) publishPlugin(
 		if registeredMCP && cfg.Tools.MCP.Discovery.Enabled {
 			agent.ContextBuilder.WithToolDiscovery(true)
 			ttl, limit := discoveryBridgeLimits(cfg.Tools.MCP.Discovery)
-			// Search and call are shared agent infrastructure; an existing tool wins.
+			// Search, describe and call are shared agent infrastructure; an existing tool wins.
 			installDiscoveryBridges(agent, ttl, limit, false)
 		}
 	}

@@ -70,6 +70,11 @@ func TestResolveToolCallArgs(t *testing.T) {
 			args:    map[string]any{"name": ToolSearchName},
 			wantErr: "discovery bridge",
 		},
+		{
+			name:    "cannot invoke describe bridge",
+			args:    map[string]any{"name": ToolDescribeName},
+			wantErr: "discovery bridge",
+		},
 	}
 
 	for _, tc := range tests {
@@ -159,7 +164,7 @@ func TestToolCallToolRejectsDiscoveryBridges(t *testing.T) {
 		params: map[string]any{"type": "object"},
 		result: toolshared.NewToolResult("ok"),
 	})
-	for _, name := range []string{ToolCallName, ToolSearchName} {
+	for _, name := range []string{ToolCallName, ToolSearchName, ToolDescribeName} {
 		res := NewToolCallTool(reg).Execute(context.Background(), map[string]any{"name": name})
 		if res == nil || !res.IsError || !strings.Contains(res.ForLLM, "discovery bridge") {
 			t.Fatalf("tool_call(%q) = %+v, want discovery bridge rejection", name, res)

@@ -241,10 +241,11 @@ func (r *ToolRegistry) artifactPaging() artifactPaging {
 
 // PromoteTools is retained for API compatibility with the old TTL-based
 // discovery model. Deferred tools are no longer promoted into provider
-// definitions: they stay behind the stable tool_search/tool_call bridge and
-// are executed by exact name. Promoting now only records the legacy TTL value.
+// definitions: they stay behind the stable tool_search/tool_describe/tool_call
+// bridge and are executed by exact name. Promoting now only records the legacy
+// TTL value.
 //
-// Deprecated: use tool_search + tool_call instead.
+// Deprecated: use tool_search + tool_describe + tool_call instead.
 func (r *ToolRegistry) PromoteTools(names []string, ttl int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -265,7 +266,7 @@ func (r *ToolRegistry) PromoteTools(names []string, ttl int) {
 // TickTTL is retained for API compatibility. The deferred tool set is now
 // stable across turns, so ticking it never changes provider definitions.
 //
-// Deprecated: use tool_search + tool_call instead.
+// Deprecated: use tool_search + tool_describe + tool_call instead.
 func (r *ToolRegistry) TickTTL() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -393,8 +394,8 @@ func (r *ToolRegistry) GetDeferred(name string) (toolshared.Tool, bool) {
 
 // DeferredToolSchema returns the JSON parameter schema of a registered deferred
 // tool, or false when the name is not a deferred tool in this registry. This is
-// what tool_search returns to the model as a tool result instead of mutating
-// provider tool definitions.
+// what tool_search and tool_describe return to the model as a tool result
+// instead of mutating provider tool definitions.
 func (r *ToolRegistry) DeferredToolSchema(name string) (map[string]any, bool) {
 	r.mu.RLock()
 	entry, ok := r.tools[name]
@@ -452,9 +453,10 @@ func (r *ToolRegistry) ExecuteAuthorizedWithContext(
 
 // ExecuteDeferredWithContext executes a deferred (non-core) tool by exact name.
 // It is the execution path behind the stable tool_call bridge: the model has
-// already seen the tool's schema in a tool_search result, but the schema was
-// never added to the provider tool list. Authorization and argument validation
-// happen before this call, exactly as for a directly listed tool.
+// already seen the tool's schema in a tool_search or tool_describe result, but
+// the schema was never added to the provider tool list. Authorization and
+// argument validation happen before this call, exactly as for a directly
+// listed tool.
 func (r *ToolRegistry) ExecuteDeferredWithContext(
 	ctx context.Context,
 	name string,
@@ -492,10 +494,18 @@ func (r *ToolRegistry) executeWithContext(
 	}
 
 	// Validate arguments against the tool's declared schema.
-	if err := validateToolArgs(tool.Parameters(), args); err != nil {
+	schema := tool.Parameters()
+	if err := validateToolArgs(schema, args); err != nil {
 		logger.WarnCF("tool", "Tool argument validation failed",
 			map[string]any{"tool": name, "error": err.Error()})
-		return toolshared.ErrorResult(fmt.Sprintf("invalid arguments for tool %q: %s", name, err)).
+		msg := fmt.Sprintf("invalid arguments for tool %q: %s", name, err)
+		if accepted := acceptedArgNames(schema); len(accepted) > 0 {
+			msg += fmt.Sprintf(" (accepted: %s)", strings.Join(accepted, ", "))
+		}
+		if _, deferred := r.GetDeferred(name); deferred {
+			msg += "; call tool_describe to load the full parameter schema"
+		}
+		return toolshared.ErrorResult(msg).
 			WithError(fmt.Errorf("argument validation failed: %w", err))
 	}
 
@@ -659,9 +669,10 @@ func (r *ToolRegistry) buildProviderDefsLocked() []providers.ToolDefinition {
 		entry := r.tools[name]
 
 		// Deferred tools never enter the provider tool list. They are discovered
-		// through tool_search and executed through tool_call (or by exact name
-		// when a provider supports undeclared calls). Keeping them out of this
-		// array makes the model-facing tools prefix stable across discovery.
+		// through tool_search/tool_describe and executed through tool_call (or by
+		// exact name when a provider supports undeclared calls). Keeping them out
+		// of this array makes the model-facing tools prefix stable across
+		// discovery.
 		if !entry.IsCore {
 			continue
 		}
