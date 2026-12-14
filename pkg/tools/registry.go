@@ -503,7 +503,7 @@ func (r *ToolRegistry) executeWithContext(
 			msg += fmt.Sprintf(" (accepted: %s)", strings.Join(accepted, ", "))
 		}
 		if _, deferred := r.GetDeferred(name); deferred {
-			msg += "; call tool_describe to load the full parameter schema"
+			msg += fmt.Sprintf("; call %s to load the full parameter schema", ToolDescribeName)
 		}
 		return toolshared.ErrorResult(msg).
 			WithError(fmt.Errorf("argument validation failed: %w", err))

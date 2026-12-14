@@ -26,7 +26,11 @@ func NewToolDescribeTool(registry *ToolRegistry) *ToolDescribeTool {
 func (*ToolDescribeTool) Name() string { return ToolDescribeName }
 
 func (*ToolDescribeTool) Description() string {
-	return "Load the full JSON parameter schema for one or more deferred tools returned by tool_search. Use this before tool_call when the schema is not in the current context or a call failed argument validation. Pass exact tool names."
+	return fmt.Sprintf(
+		"Load the full JSON parameter schema for one or more deferred tools returned by %s. Use this before %s when the schema is not in the current context or a call failed argument validation. Pass exact tool names.",
+		ToolSearchName,
+		ToolCallName,
+	)
 }
 
 func (*ToolDescribeTool) PromptMetadata() toolshared.PromptMetadata {
@@ -42,9 +46,12 @@ func (*ToolDescribeTool) Parameters() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"names": map[string]any{
-				"type":        []any{"array", "string"},
-				"items":       map[string]any{"type": "string"},
-				"description": "Exact deferred tool names returned by tool_search. One or more names; a single string is accepted.",
+				"type":  []any{"array", "string"},
+				"items": map[string]any{"type": "string"},
+				"description": fmt.Sprintf(
+					"Exact deferred tool names returned by %s. One or more names; a single string is accepted.",
+					ToolSearchName,
+				),
 			},
 		},
 		"required": []string{"names"},
@@ -69,7 +76,7 @@ func (t *ToolDescribeTool) Execute(_ context.Context, args map[string]any) *tool
 		return toolshared.ErrorResult(err.Error())
 	}
 	if t.registry == nil {
-		return toolshared.ErrorResult("tool_describe is unavailable: no tool registry")
+		return toolshared.ErrorResult(ToolDescribeName + " is unavailable: no tool registry")
 	}
 
 	resp := toolDescribeResponse{}
@@ -81,7 +88,7 @@ func (t *ToolDescribeTool) Execute(_ context.Context, args map[string]any) *tool
 					resp.Errors = make(map[string]string, 1)
 				}
 				resp.Errors[name] = fmt.Sprintf(
-					"%q is directly listed; call it directly instead of tool_describe.", name,
+					"%q is directly listed; call it directly instead of %s.", name, ToolDescribeName,
 				)
 				continue
 			}
@@ -97,12 +104,12 @@ func (t *ToolDescribeTool) Execute(_ context.Context, args map[string]any) *tool
 		}
 	}
 	if len(resp.NotFound) > 0 {
-		resp.Hint = "Names in not_found are not registered deferred tools. Re-run tool_search to refresh."
+		resp.Hint = "Names in not_found are not registered deferred tools. Re-run " + ToolSearchName + " to refresh."
 	}
 
 	payload, err := json.Marshal(resp)
 	if err != nil {
-		return toolshared.ErrorResult("tool_describe: failed to encode schemas: " + err.Error())
+		return toolshared.ErrorResult(ToolDescribeName + ": failed to encode schemas: " + err.Error())
 	}
 	result := toolshared.SilentResult(string(payload))
 	// The schema is the payload: keep it inline instead of spilling it to an artifact.
@@ -118,7 +125,7 @@ func (t *ToolDescribeTool) Execute(_ context.Context, args map[string]any) *tool
 func describeToolNames(args map[string]any) ([]string, error) {
 	raw, ok := args["names"]
 	if !ok || raw == nil {
-		return nil, errors.New("tool_describe requires a 'names' array of tool names")
+		return nil, errors.New(ToolDescribeName + " requires a 'names' array of tool names")
 	}
 	var candidates []string
 	switch typed := raw.(type) {
@@ -134,7 +141,7 @@ func describeToolNames(args map[string]any) ([]string, error) {
 			}
 		}
 	default:
-		return nil, fmt.Errorf("tool_describe 'names' must be an array of strings, got %T", raw)
+		return nil, fmt.Errorf("%s 'names' must be an array of strings, got %T", ToolDescribeName, raw)
 	}
 
 	names := make([]string, 0, len(candidates))
@@ -156,12 +163,12 @@ func describeToolNames(args map[string]any) ([]string, error) {
 		names = append(names, name)
 		if len(names) > maxDescribeNames {
 			return nil, fmt.Errorf(
-				"tool_describe accepts at most %d names per call; retry with fewer", maxDescribeNames,
+				"%s accepts at most %d names per call; retry with fewer", ToolDescribeName, maxDescribeNames,
 			)
 		}
 	}
 	if len(names) == 0 {
-		return nil, errors.New("tool_describe requires at least one non-empty tool name")
+		return nil, errors.New(ToolDescribeName + " requires at least one non-empty tool name")
 	}
 	return names, nil
 }
