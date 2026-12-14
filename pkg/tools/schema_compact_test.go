@@ -133,6 +133,34 @@ func TestCompactToolSchemaReducesPayload(t *testing.T) {
 	}
 }
 
+func TestCompactToolSchemaBoundsAllRequiredSchema(t *testing.T) {
+	props := map[string]any{}
+	required := make([]string, 0, 500)
+	for i := 0; i < 500; i++ {
+		name := fmt.Sprintf("required_property_with_a_long_name_%03d", i)
+		required = append(required, name)
+		props[name] = map[string]any{"type": "string"}
+	}
+	schema := map[string]any{
+		"type":       "object",
+		"properties": props,
+		"required":   required,
+	}
+	encoded, err := json.Marshal(compactToolSchema(schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > compactSchemaMaxBytes {
+		t.Fatalf("compact schema = %d bytes, want <= %d", len(encoded), compactSchemaMaxBytes)
+	}
+	if !strings.Contains(string(encoded), "schema_limited") {
+		t.Fatalf("compact schema missing schema_limited: %s", encoded)
+	}
+	if !strings.Contains(string(encoded), "required_omitted") {
+		t.Fatalf("compact schema missing required_omitted: %s", encoded)
+	}
+}
+
 func TestCompactToolSchemaKeepsAllRequiredFields(t *testing.T) {
 	props := map[string]any{}
 	required := make([]string, 0, 20)

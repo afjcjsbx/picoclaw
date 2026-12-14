@@ -17,7 +17,12 @@ const (
 	// carrying a vendor's full marketing copy in every search result.
 	compactDescriptionMaxRunes = 240
 	compactSchemaMaxDepth      = 6
-	compactSchemaMaxSummary    = 64
+	// compactSchemaMaxCandidates bounds how many properties the summary tries
+	// to include, keeping the size checks bounded even for a hostile schema.
+	compactSchemaMaxCandidates = 256
+	// compactSchemaMarkerReserve leaves room for schema_limited and the
+	// truncation markers added after the property selection.
+	compactSchemaMarkerReserve = 128
 )
 
 // compactSchemaDrop lists JSON-Schema annotation keys that do not change how a
@@ -50,7 +55,8 @@ func compactToolDescription(description string) string {
 // compactToolSchema returns a bounded structural view of a JSON schema. It
 // keeps the keywords needed to build arguments (types, properties, required,
 // items, enums and simple constraints) and drops annotations. If the result is
-// still over budget, it degrades to a per-property type summary.
+// still over budget, it degrades to a summary that is guaranteed to serialize
+// within compactSchemaMaxBytes.
 func compactToolSchema(schema map[string]any) map[string]any {
 	if len(schema) == 0 {
 		return toolshared.EmptyObjectSchema()
@@ -62,14 +68,7 @@ func compactToolSchema(schema map[string]any) map[string]any {
 	if schemaJSONBytes(compact) <= compactSchemaMaxBytes {
 		return compact
 	}
-	summary := summarizeToolSchema(schema, compactSchemaMaxSummary)
-	summary["schema_limited"] = true
-	if schemaJSONBytes(summary) <= compactSchemaMaxBytes {
-		return summary
-	}
-	minimal := summarizeToolSchema(schema, 16)
-	minimal["schema_limited"] = true
-	return minimal
+	return boundedToolSchemaSummary(schema)
 }
 
 func compactSchemaValue(node any, depth int) any {
@@ -147,67 +146,146 @@ func compactSchemaList(value any, depth int) any {
 	}
 }
 
-// summarizeToolSchema keeps every required property and the first
-// maxProperties others, with only their type/enum/items shape. Property names
-// are deterministic so the payload is byte-stable across calls.
-func summarizeToolSchema(schema map[string]any, maxProperties int) map[string]any {
-	out := map[string]any{}
-	if typ, ok := schema["type"]; ok {
-		out["type"] = typ
-	} else {
-		out["type"] = "object"
-	}
-	if required, ok := schema["required"]; ok {
-		out["required"] = required
+// boundedToolSchemaSummary returns a deterministic structural summary that is
+// guaranteed to serialize within compactSchemaMaxBytes. Required properties are
+// considered first; each one is added only while the encoded summary fits the
+// budget. Omitted properties are reported with truncation markers instead of
+// silently growing the payload past the cap.
+func boundedToolSchemaSummary(schema map[string]any) map[string]any {
+	summary := map[string]any{
+		"type":           schemaType(schema),
+		"schema_limited": true,
 	}
 	props, _ := schema["properties"].(map[string]any)
-	if len(props) > 0 {
-		requiredSet := requiredPropertySet(schema["required"])
-		names := make([]string, 0, len(props))
-		for name := range props {
-			names = append(names, name)
+	requiredSet := requiredPropertySet(schema["required"])
+	names := sortedPropertyNames(props, requiredSet)
+	totalNames := len(names)
+	totalRequired := 0
+	for _, name := range names {
+		if requiredSet[name] {
+			totalRequired++
 		}
-		sort.Strings(names)
-		ordered := make([]string, 0, len(names))
-		for _, name := range names {
-			if requiredSet[name] {
-				ordered = append(ordered, name)
-			}
-		}
-		for _, name := range names {
-			if !requiredSet[name] {
-				ordered = append(ordered, name)
-			}
-		}
-		if maxProperties > 0 && len(ordered) > maxProperties {
-			// Required fields are not optional: never drop one to satisfy the
-			// summary budget. The compactor still bounds the overall payload by
-			// reducing each property to its structural shape.
-			if requiredCount := len(requiredSet); requiredCount > maxProperties {
-				maxProperties = requiredCount
-			}
-			ordered = ordered[:maxProperties]
-		}
-		summary := make(map[string]any, len(ordered))
-		for _, name := range ordered {
-			prop, _ := props[name].(map[string]any)
-			entry := map[string]any{}
-			if typ, ok := prop["type"]; ok {
-				entry["type"] = typ
-			}
-			if enum, ok := prop["enum"]; ok && enumSize(enum) <= 16 {
-				entry["enum"] = enum
-			}
-			if items, ok := prop["items"].(map[string]any); ok {
-				if typ, ok := items["type"]; ok {
-					entry["items"] = map[string]any{"type": typ}
-				}
-			}
-			summary[name] = entry
-		}
-		out["properties"] = summary
 	}
-	return out
+	if len(names) > compactSchemaMaxCandidates {
+		names = names[:compactSchemaMaxCandidates]
+	}
+
+	// Reserve room for the truncation markers added after property selection.
+	budget := compactSchemaMaxBytes - compactSchemaMarkerReserve
+	included := make(map[string]any, len(names))
+	includedOrder := make([]string, 0, len(names))
+	includedRequired := make([]string, 0, len(requiredSet))
+	for _, name := range names {
+		prop, _ := props[name].(map[string]any)
+		included[name] = compactSchemaSummaryEntry(prop)
+		if requiredSet[name] {
+			includedRequired = append(includedRequired, name)
+		}
+		summary["properties"] = included
+		if len(includedRequired) > 0 {
+			summary["required"] = includedRequired
+		}
+		if schemaJSONBytes(summary) <= budget {
+			includedOrder = append(includedOrder, name)
+			continue
+		}
+		delete(included, name)
+		if requiredSet[name] {
+			includedRequired = includedRequired[:len(includedRequired)-1]
+		}
+	}
+
+	if len(included) == 0 {
+		delete(summary, "properties")
+	} else {
+		summary["properties"] = included
+	}
+	if len(includedRequired) == 0 {
+		delete(summary, "required")
+	} else {
+		summary["required"] = includedRequired
+	}
+	omittedRequired := totalRequired - len(includedRequired)
+	if len(included) < totalNames {
+		summary["properties_truncated"] = true
+	}
+	if omittedRequired > 0 {
+		summary["required_omitted"] = omittedRequired
+	}
+
+	// The reserve covers the markers above; this loop is the final hard guard.
+	for schemaJSONBytes(summary) > compactSchemaMaxBytes && len(includedOrder) > 0 {
+		last := includedOrder[len(includedOrder)-1]
+		includedOrder = includedOrder[:len(includedOrder)-1]
+		delete(included, last)
+		includedRequired = removeString(includedRequired, last)
+		if len(included) == 0 {
+			delete(summary, "properties")
+		}
+		if len(includedRequired) == 0 {
+			delete(summary, "required")
+		}
+		if requiredSet[last] {
+			omittedRequired++
+			summary["required_omitted"] = omittedRequired
+		}
+		summary["properties_truncated"] = true
+	}
+	return summary
+}
+
+func schemaType(schema map[string]any) any {
+	if typ, ok := schema["type"]; ok {
+		return typ
+	}
+	return "object"
+}
+
+// sortedPropertyNames orders required properties first, then optional ones,
+// alphabetically within each group so the payload is byte-stable across calls.
+func sortedPropertyNames(props map[string]any, required map[string]bool) []string {
+	names := make([]string, 0, len(props))
+	for name := range props {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	ordered := make([]string, 0, len(names))
+	for _, name := range names {
+		if required[name] {
+			ordered = append(ordered, name)
+		}
+	}
+	for _, name := range names {
+		if !required[name] {
+			ordered = append(ordered, name)
+		}
+	}
+	return ordered
+}
+
+func compactSchemaSummaryEntry(prop map[string]any) map[string]any {
+	entry := map[string]any{}
+	if typ, ok := prop["type"]; ok {
+		entry["type"] = typ
+	}
+	if enum, ok := prop["enum"]; ok && enumSize(enum) <= 16 {
+		entry["enum"] = enum
+	}
+	if items, ok := prop["items"].(map[string]any); ok {
+		if typ, ok := items["type"]; ok {
+			entry["items"] = map[string]any{"type": typ}
+		}
+	}
+	return entry
+}
+
+func removeString(values []string, target string) []string {
+	for i, value := range values {
+		if value == target {
+			return append(values[:i], values[i+1:]...)
+		}
+	}
+	return values
 }
 
 func requiredPropertySet(value any) map[string]bool {
