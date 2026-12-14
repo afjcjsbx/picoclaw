@@ -143,7 +143,8 @@ func TestContextBuilder_CollectsToolDiscoveryContributor(t *testing.T) {
 
 	messages := cb.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
 	system := messages[0]
-	if !strings.Contains(system.Content, "tool_search") {
+	if !strings.Contains(system.Content, "tool_search") ||
+		!strings.Contains(system.Content, "tool_describe") {
 		t.Fatalf("system prompt missing tool discovery rule: %q", system.Content)
 	}
 
@@ -411,6 +412,7 @@ func TestContextBuilder_CustomToolAllowListSuppressesUnallowedToolContributors(t
 	// profile allowlist names only ordinary tools. The underlying deferred
 	// tool is still checked against the profile when tool_call is resolved.
 	if !strings.Contains(system.Content, "tool_search") ||
+		!strings.Contains(system.Content, "tool_describe") ||
 		!strings.Contains(system.Content, "tool_call") {
 		t.Fatalf("system prompt missing stable discovery bridge: %q", system.Content)
 	}

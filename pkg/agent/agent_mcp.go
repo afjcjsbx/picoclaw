@@ -294,19 +294,25 @@ func discoveryBridgeLimits(discovery config.ToolDiscoveryConfig) (ttl, limit int
 	return ttl, limit
 }
 
-// installDiscoveryBridges registers the stable tool_search/tool_call bridge on
-// an agent. Startup replaces same-named MCP tools so the bridge always wins;
-// late registration keeps an existing bridge and only fills the missing half.
+// installDiscoveryBridges registers the stable tool_search/tool_describe/
+// tool_call bridge on an agent. Startup replaces same-named MCP tools so the
+// bridge always wins; late registration keeps an existing bridge and only
+// fills the missing parts.
 func installDiscoveryBridges(agent *AgentInstance, ttl, limit int, replace bool) {
 	search := tools.NewBM25SearchTool(agent.Tools, ttl, limit)
+	describe := tools.NewToolDescribeTool(agent.Tools)
 	call := tools.NewToolCallTool(agent.Tools)
 	if replace {
 		agent.Tools.Register(search)
+		agent.Tools.Register(describe)
 		agent.Tools.Register(call)
 		return
 	}
 	if _, ok := agent.Tools.Get(tools.ToolSearchName); !ok {
 		_, _ = agent.Tools.RegisterUnique(search, false)
+	}
+	if _, ok := agent.Tools.Get(tools.ToolDescribeName); !ok {
+		_, _ = agent.Tools.RegisterUnique(describe, false)
 	}
 	if _, ok := agent.Tools.Get(tools.ToolCallName); !ok {
 		_, _ = agent.Tools.RegisterUnique(call, false)
@@ -531,7 +537,7 @@ func (al *AgentLoop) registerMCPToolsForServer(
 			// A server can appear after startup (lazy start, dashboard reconnect,
 			// plugin load). In that case the discovery bridge may not have been
 			// registered yet; install it now so the newly hidden tools are
-			// reachable through tool_search/tool_call.
+			// reachable through tool_search/tool_describe/tool_call.
 			if agent.ContextBuilder != nil {
 				if _, ok := agent.Tools.Get(tools.ToolSearchName); !ok {
 					agent.ContextBuilder.WithToolDiscovery(true)

@@ -290,7 +290,7 @@ MCP 工具支持与外部 Model Context Protocol 服务器集成。
 
 当连接多个 MCP 服务器时，同时暴露数百个工具可能会耗尽 LLM 的上下文窗口并增加 API 成本。**Discovery** 功能通过默认*隐藏* MCP 工具来解决此问题。
 
-LLM 不会加载所有工具，而是获得稳定的 `tool_search`/`tool_call` 桥接工具。当 LLM 需要特定功能时，它会搜索隐藏的工具库；搜索结果包含匹配工具的名称、描述和 JSON 参数模式。随后模型通过 `tool_call` 使用精确名称和参数调用匹配工具。延迟工具的模式不会进入提供方工具列表，因此发现过程不会改变 `tools=`，也不会使提示缓存失效。
+LLM 不会加载所有工具，而是获得稳定的 `tool_search`/`tool_describe`/`tool_call` 桥接工具。当 LLM 需要特定功能时，它会搜索隐藏的工具库；搜索结果包含匹配工具的名称、描述和 JSON 参数模式。如果模式已不在上下文中（例如历史被压缩后），模型可用 `tool_describe` 按精确名称重新加载。随后模型通过 `tool_call` 使用精确名称和参数调用匹配工具。延迟工具的模式不会进入提供方工具列表，因此发现过程不会改变 `tools=`，也不会使提示缓存失效。
 
 ### 全局配置
 
@@ -385,7 +385,7 @@ LLM 不会加载所有工具，而是获得稳定的 `tool_search`/`tool_call` �
 
 #### 3) 启用工具发现的大规模 MCP 设置
 
-*在此示例中，LLM 会看到稳定的 `tool_search` 和 `tool_call` 桥接工具。它会在用户请求时动态发现 GitHub 或 Postgres 工具及其参数模式，然后通过 `tool_call` 调用它们。*
+*在此示例中，LLM 会看到稳定的 `tool_search`、`tool_describe` 和 `tool_call` 桥接工具。它会在用户请求时动态发现 GitHub 或 Postgres 工具及其参数模式，需要时用 `tool_describe` 重新加载模式，然后通过 `tool_call` 调用它们。*
 
 ```json
 {

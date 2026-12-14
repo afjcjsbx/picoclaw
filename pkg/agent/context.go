@@ -367,8 +367,9 @@ func formatBoundaryPathList(paths []string) string {
 
 func formatToolDiscoveryRule() string {
 	return fmt.Sprintf(
-		`5. **Tool Discovery** - Some tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search using the "%s" tool; its result includes the tool's parameter schema. Invoke a match with "%s" using the exact name and arguments.`,
+		`5. **Tool Discovery** - Some tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search with "%s"; use "%s" to load a missing schema, then invoke with "%s".`,
 		tools.ToolSearchName,
+		tools.ToolDescribeName,
 		tools.ToolCallName,
 	)
 }

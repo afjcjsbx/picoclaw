@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	// compactSchemaMaxBytes bounds one tool's schema inside a tool_search
-	// result. Discovery results are exempt from the artifact spill, so the
-	// producer must keep the inline payload bounded.
+	// compactSchemaMaxBytes bounds one tool's schema inside a discovery result.
+	// Discovery results are exempt from the artifact spill, so the producer
+	// must keep the inline payload bounded.
 	compactSchemaMaxBytes = 4096
 	// compactDescriptionMaxRunes keeps tool descriptions useful without
 	// carrying a vendor's full marketing copy in every search result.
