@@ -79,6 +79,12 @@ func TestHandleListTools(t *testing.T) {
 			gotTools["tool_search"].ConfigKey,
 		)
 	}
+	if gotTools["tool_call"].Status != "enabled" {
+		t.Fatalf("tool_call status = %q, want enabled", gotTools["tool_call"].Status)
+	}
+	if !gotTools["tool_call"].ReadOnly {
+		t.Fatal("tool_call should be read-only")
+	}
 	if gotTools["self"].Status != "enabled" {
 		t.Fatalf("self status = %q, want enabled", gotTools["self"].Status)
 	}
@@ -773,7 +779,7 @@ func TestToolCatalogIncludesRuntimeTools(t *testing.T) {
 		"cron", "web_search", "web_fetch", "message", "reaction", "send_file", "load_image",
 		"send_tts", "image_generate", "find_skills", "install_skill", "spawn", "subagent",
 		"spawn_status", "self", "todo", "memory", "short_grep", "short_expand",
-		"i2c", "spi", "serial", "tool_search",
+		"i2c", "spi", "serial", "tool_search", "tool_call",
 	} {
 		if _, ok := items[name]; !ok {
 			t.Errorf("tool %q missing from catalog", name)

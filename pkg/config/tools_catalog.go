@@ -12,8 +12,9 @@ type ToolSpec struct {
 	Category    string
 	// ConfigKey is the key used by ToolsConfig. Empty means Name.
 	ConfigKey string
-	// ReadOnly marks tools that follow runtime state instead of a config
-	// switch, so the UI must not offer a toggle for them.
+	// ReadOnly marks tools that have no independent config switch, either
+	// because they follow runtime state or because another switch owns them.
+	// The UI must not offer a toggle for them.
 	ReadOnly bool
 }
 
@@ -157,6 +158,13 @@ var toolCatalog = []ToolSpec{
 		ConfigKey:   "mcp.discovery.enabled",
 		Category:    "discovery",
 		Description: "Discover hidden MCP tools by natural-language search when tool discovery is enabled.",
+	},
+	{
+		Name:        "tool_call",
+		ConfigKey:   "mcp.discovery.enabled",
+		Category:    "discovery",
+		Description: "Invoke a deferred MCP tool discovered with tool_search when tool discovery is enabled.",
+		ReadOnly:    true,
 	},
 }
 

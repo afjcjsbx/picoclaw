@@ -385,7 +385,7 @@ LLM 不会加载所有工具，而是获得稳定的 `tool_search`/`tool_call` �
 
 #### 3) 启用工具发现的大规模 MCP 设置
 
-*在此示例中，LLM 只会看到 `tool_search`。它将仅在用户请求时动态搜索并解锁 Github 或 Postgres 工具。*
+*在此示例中，LLM 会看到稳定的 `tool_search` 和 `tool_call` 桥接工具。它会在用户请求时动态发现 GitHub 或 Postgres 工具及其参数模式，然后通过 `tool_call` 调用它们。*
 
 ```json
 {

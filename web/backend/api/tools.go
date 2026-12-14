@@ -150,7 +150,7 @@ func buildToolSupport(cfg *config.Config) []toolSupportItem {
 			if isSeahorseContextManager(cfg) {
 				status = "enabled"
 			}
-		case "tool_search":
+		case "tool_search", "tool_call":
 			status, reasonCode = resolveDiscoveryToolSupport(cfg)
 		case "web_search":
 			status, reasonCode = resolveWebSearchToolSupport(cfg)
