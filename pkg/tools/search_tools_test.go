@@ -94,7 +94,7 @@ func TestBM25SearchTool_Execute(t *testing.T) {
 		}
 	})
 
-	t.Run("Successful Match & Promotion", func(t *testing.T) {
+	t.Run("Successful Match Returns Schema", func(t *testing.T) {
 		res := tool.Execute(ctx, map[string]any{"query": "read files"})
 
 		if res.IsError {
@@ -104,10 +104,26 @@ func TestBM25SearchTool_Execute(t *testing.T) {
 			t.Errorf("Expected 'mcp_read_file' in BM25 results")
 		}
 
+		results := discoveryResults(t, res)
+		found := false
+		for _, result := range results {
+			if result.Name != "mcp_read_file" {
+				continue
+			}
+			found = true
+			if result.Parameters == nil || result.Parameters["type"] != "object" {
+				t.Fatalf("result schema = %#v, want object schema", result.Parameters)
+			}
+		}
+		if !found {
+			t.Fatalf("mcp_read_file missing from results: %v", resultNames(results))
+		}
+
+		// Discovery must not change provider-visible tools or the legacy TTL.
 		reg.mu.RLock()
 		defer reg.mu.RUnlock()
-		if reg.tools["mcp_read_file"].TTL != 3 {
-			t.Errorf("Expected TTL of 'mcp_read_file' to be promoted to 3")
+		if reg.tools["mcp_read_file"].TTL != 0 {
+			t.Errorf("Expected TTL of 'mcp_read_file' to stay 0, got %d", reg.tools["mcp_read_file"].TTL)
 		}
 	})
 }

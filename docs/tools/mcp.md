@@ -23,9 +23,11 @@ The web dashboard also provides an MCP page with a **Servers** tab for adding, e
 When connecting to multiple MCP servers, exposing hundreds of tools simultaneously can exhaust the LLM's context window
 and increase API costs. The **Discovery** feature solves this by keeping MCP tools *hidden* by default.
 
-Instead of loading all tools, the LLM is provided with a lightweight BM25 search tool (`tool_search`).
-When the LLM needs a specific capability, it searches the hidden library. Matching tools are then temporarily "unlocked"
-and injected into the context for a configured number of turns (`ttl`).
+Instead of loading all tools, the LLM is provided with two lightweight bridge tools: `tool_search` and `tool_call`.
+When the LLM needs a specific capability, it searches the hidden library. The search result contains the matching tool
+names, descriptions, and JSON parameter schemas. The model then invokes a match with `tool_call`, passing the exact name
+and arguments. Deferred schemas never enter the provider tool list, so discovery does not change `tools=` and does not
+invalidate the provider prompt cache.
 
 BM25 matching normalizes common English inflections (plurals, `-ing`, `-ed`) so a query such as
 `searching repositories` matches `search repositories`. Tokens containing digits or non-ASCII characters are left unchanged.
@@ -48,10 +50,13 @@ Oversized MCP text results are bounded, not dropped: the model keeps the first 4
 | Config               | Type | Default | Description                                                                                                                       |
 |----------------------|------|---------|-----------------------------------------------------------------------------------------------------------------------------------|
 | `enabled`            | bool | false   | Global default: if `true`, all MCP tools are hidden and loaded on-demand via search; if `false`, all tools are loaded into context and discovery is off. Individual servers can only opt *out* with `deferred: false` while this is `true`; a per-server `deferred: true` has no effect when this is `false`. |
-| `ttl`                | int  | 5       | Number of conversational turns a discovered tool remains unlocked                                                                 |
+| `ttl`                | int  | 5       | Deprecated and ignored. Deferred tools stay callable through `tool_call` for the whole session.                  |
 | `max_search_results` | int  | 5       | Maximum number of tools returned per search query                                                                                 |
 
-Deferred MCP tools stay out of model tool definitions until discovery promotes them. An authorized agent may still execute a registered deferred MCP tool when the model supplies its exact name; this does not promote the tool or expose its schema. Agent allowlists, turn profiles, approval hooks, and argument validation still apply.
+Deferred MCP tools never enter model tool definitions. The model discovers them through `tool_search`, receives their
+JSON schemas in the tool result, and invokes them through `tool_call`. A provider that emits a tool call by exact name can
+still execute a registered deferred tool directly; this does not promote the tool or expose its schema. Agent allowlists,
+turn profiles, approval hooks, and argument validation still apply to the underlying tool name.
 
 ## Per-Server Config
 
@@ -185,8 +190,8 @@ By default every enabled stdio server is spawned when PicoClaw starts, even if t
 
 ### 3) Massive MCP setup with Tool Discovery enabled
 
-*In this example, the LLM will only see the `tool_search` tool. It will search and unlock Github or Postgres tools
-dynamically only when requested by the user.*
+*In this example, the LLM sees the stable `tool_search` and `tool_call` bridge tools. It discovers GitHub or Postgres
+tools and their schemas dynamically, then invokes them through `tool_call` only when requested by the user.*
 
 ```json
 {

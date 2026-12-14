@@ -8,6 +8,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/tools"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -38,6 +39,9 @@ func (*deferredExactNameTool) AllowExactNameExecution() bool { return true }
 
 type deferredToolScriptProvider struct {
 	calls       int
+	useToolCall bool
+	callName    string
+	callArgs    map[string]any
 	definitions [][]providers.ToolDefinition
 }
 
@@ -51,12 +55,24 @@ func (p *deferredToolScriptProvider) Chat(
 	p.calls++
 	p.definitions = append(p.definitions, append([]providers.ToolDefinition(nil), definitions...))
 	if p.calls == 1 {
+		name := "mcp_deferred_probe"
+		args := map[string]any{"text": "deferred executed"}
+		if p.callName != "" {
+			name = p.callName
+		}
+		if p.callArgs != nil {
+			args = p.callArgs
+		}
+		if p.useToolCall {
+			args = map[string]any{"name": name, "arguments": args}
+			name = tools.ToolCallName
+		}
 		return &providers.LLMResponse{
 			ToolCalls: []providers.ToolCall{{
 				ID:        "call_deferred",
 				Type:      "function",
-				Name:      "mcp_deferred_probe",
-				Arguments: map[string]any{"text": "deferred executed"},
+				Name:      name,
+				Arguments: args,
 			}},
 			FinishReason: "tool_calls",
 		}, nil
@@ -196,5 +212,186 @@ func TestAgentLoopDeferredExactNameExecutionHonorsApprovalHook(t *testing.T) {
 	}
 	if !strings.Contains(response, "denied by approval hook") {
 		t.Fatalf("response = %q, want approval denial", response)
+	}
+}
+
+type capturingApprovalHook struct {
+	approved bool
+	tools    []string
+}
+
+func (h *capturingApprovalHook) ApproveTool(
+	_ context.Context,
+	req *ToolApprovalRequest,
+) (ApprovalDecision, error) {
+	h.tools = append(h.tools, req.Tool)
+	return ApprovalDecision{Approved: h.approved}, nil
+}
+
+func TestAgentLoopToolCallExecutesDeferredTool(t *testing.T) {
+	provider := &deferredToolScriptProvider{useToolCall: true}
+	al, agent := newDeferredToolTestLoop(t, nil, provider)
+	tool := &deferredExactNameTool{}
+	agent.Tools.RegisterHidden(tool)
+	agent.Tools.Register(tools.NewToolCallTool(agent.Tools))
+	agent.Tools.Register(tools.NewBM25SearchTool(agent.Tools, 5, 5))
+
+	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:tool-call",
+			UserMessage: "run the deferred tool through the bridge",
+		},
+		DefaultResponse: defaultResponse,
+		EnableSummary:   false,
+		SendResponse:    false,
+	})
+	if err != nil {
+		t.Fatalf("runAgentLoop() error = %v", err)
+	}
+	if response != "deferred executed" {
+		t.Fatalf("response = %q, want deferred executed", response)
+	}
+	if tool.calls != 1 {
+		t.Fatalf("tool calls = %d, want 1", tool.calls)
+	}
+	if _, ok := agent.Tools.Get(tool.Name()); ok {
+		t.Fatal("tool_call must not promote the deferred tool")
+	}
+	for i, definitions := range provider.definitions {
+		for _, def := range definitions {
+			if def.Function.Name == tool.Name() {
+				t.Fatalf("provider call %d exposed deferred tool schema %q", i+1, tool.Name())
+			}
+		}
+	}
+}
+
+func TestAgentLoopToolCallHonorsApprovalHookWithUnderlyingName(t *testing.T) {
+	provider := &deferredToolScriptProvider{useToolCall: true}
+	al, agent := newDeferredToolTestLoop(t, nil, provider)
+	tool := &deferredExactNameTool{}
+	agent.Tools.RegisterHidden(tool)
+	agent.Tools.Register(tools.NewToolCallTool(agent.Tools))
+	hook := &capturingApprovalHook{approved: false}
+	if err := al.MountHook(NamedHook("deny-tool-call", hook)); err != nil {
+		t.Fatalf("MountHook() error = %v", err)
+	}
+
+	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:tool-call-approval",
+			UserMessage: "run the deferred tool through the bridge",
+		},
+		DefaultResponse: defaultResponse,
+		EnableSummary:   false,
+		SendResponse:    false,
+	})
+	if err != nil {
+		t.Fatalf("runAgentLoop() error = %v", err)
+	}
+	if len(hook.tools) != 1 || hook.tools[0] != tool.Name() {
+		t.Fatalf("approval saw tools %v, want [%s]", hook.tools, tool.Name())
+	}
+	if tool.calls != 0 {
+		t.Fatalf("denied tool calls = %d, want 0", tool.calls)
+	}
+	if !strings.Contains(response, "denied by approval hook") {
+		t.Fatalf("response = %q, want approval denial", response)
+	}
+}
+
+func TestAgentLoopToolCallHonorsTurnProfileUnderlyingName(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.TurnProfile = config.TurnProfileConfig{
+		Enabled: true,
+		Tools: config.TurnProfileBlock{
+			Mode:  config.TurnProfileModeCustom,
+			Allow: []string{"another_tool"},
+		},
+	}
+	provider := &deferredToolScriptProvider{useToolCall: true}
+	al, agent := newDeferredToolTestLoop(t, cfg, provider)
+	tool := &deferredExactNameTool{}
+	agent.Tools.RegisterHidden(tool)
+	agent.Tools.Register(tools.NewToolCallTool(agent.Tools))
+
+	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:tool-call-profile",
+			UserMessage: "run the deferred tool through the bridge",
+		},
+		DefaultResponse: defaultResponse,
+		EnableSummary:   false,
+		SendResponse:    false,
+	})
+	if err != nil {
+		t.Fatalf("runAgentLoop() error = %v", err)
+	}
+	if tool.calls != 0 {
+		t.Fatalf("disallowed tool calls = %d, want 0", tool.calls)
+	}
+	if !strings.Contains(response, "not allowed by the active turn profile") {
+		t.Fatalf("response = %q, want turn profile denial", response)
+	}
+}
+
+func TestAgentLoopToolCallInvalidNameDoesNotExecute(t *testing.T) {
+	provider := &deferredToolScriptProvider{
+		useToolCall: true,
+		callName:    "missing_deferred_tool",
+		callArgs:    map[string]any{},
+	}
+	al, agent := newDeferredToolTestLoop(t, nil, provider)
+	tool := &deferredExactNameTool{}
+	agent.Tools.RegisterHidden(tool)
+	agent.Tools.Register(tools.NewToolCallTool(agent.Tools))
+
+	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:tool-call-invalid-name",
+			UserMessage: "run a missing deferred tool",
+		},
+		DefaultResponse: defaultResponse,
+		EnableSummary:   false,
+		SendResponse:    false,
+	})
+	if err != nil {
+		t.Fatalf("runAgentLoop() error = %v", err)
+	}
+	if tool.calls != 0 {
+		t.Fatalf("tool calls = %d, want 0", tool.calls)
+	}
+	if !strings.Contains(response, "not a registered deferred tool") {
+		t.Fatalf("response = %q, want invalid-name correction", response)
+	}
+}
+
+func TestAgentLoopToolCallInvalidArgumentsDoNotExecute(t *testing.T) {
+	provider := &deferredToolScriptProvider{
+		useToolCall: true,
+		callArgs:    map[string]any{"text": 123},
+	}
+	al, agent := newDeferredToolTestLoop(t, nil, provider)
+	tool := &deferredExactNameTool{}
+	agent.Tools.RegisterHidden(tool)
+	agent.Tools.Register(tools.NewToolCallTool(agent.Tools))
+
+	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:tool-call-invalid-args",
+			UserMessage: "run the deferred tool with bad arguments",
+		},
+		DefaultResponse: defaultResponse,
+		EnableSummary:   false,
+		SendResponse:    false,
+	})
+	if err != nil {
+		t.Fatalf("runAgentLoop() error = %v", err)
+	}
+	if tool.calls != 0 {
+		t.Fatalf("tool calls = %d, want 0", tool.calls)
+	}
+	if !strings.Contains(response, "invalid arguments") {
+		t.Fatalf("response = %q, want invalid-arguments correction", response)
 	}
 }

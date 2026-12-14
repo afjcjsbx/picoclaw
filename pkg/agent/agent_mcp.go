@@ -392,6 +392,7 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 			}
 
 			agent.Tools.Register(tools.NewBM25SearchTool(agent.Tools, ttl, maxSearchResults))
+			agent.Tools.Register(tools.NewToolCallTool(agent.Tools))
 		}
 	}
 

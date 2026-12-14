@@ -40,6 +40,7 @@ const (
 	preparedRun     preparedKind = iota // execute the tool
 	preparedRespond                     // a BeforeTool hook answered instead of the tool
 	preparedDenied                      // the turn profile, a hook or an approval refused the call
+	preparedFail                        // the tool_call bridge payload could not be resolved
 )
 
 // preparedCall is one tool call after the prepare phase. Only run touches the
@@ -56,8 +57,14 @@ type preparedCall struct {
 	args     map[string]any
 	loopArgs map[string]any
 
+	// deferred marks a tool_call bridge call rewritten to its underlying
+	// deferred tool. The execution path then bypasses the provider-visible
+	// tool list but keeps the normal approval and validation pipeline.
+	deferred bool
+
 	denyContent   string                 // preparedDenied
 	denyHint      string                 // preparedDenied: what would unblock the action
+	failContent   string                 // preparedFail: tool_call resolution error
 	hookResult    *toolshared.ToolResult // preparedRespond
 	execCtx       context.Context        // preparedRun
 	outputRelay   *toolOutputStreamRelay // preparedRun, pico only
@@ -246,6 +253,30 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 
 	tc := b.calls[i]
 	pc := &preparedCall{index: i, tc: tc, name: tc.Name, args: cloneStringAnyMap(tc.Arguments)}
+
+	// The tool_call bridge is resolved before the profile/approval/hook phases,
+	// so every downstream check sees the real deferred tool name and arguments.
+	// The provider tool list stays unchanged; this is the read path that makes
+	// discovery cache-neutral.
+	if tools.IsToolCallName(pc.name) {
+		name, callArgs, err := tools.ResolveToolCallArgs(pc.args)
+		if err != nil {
+			pc.kind = preparedFail
+			pc.failContent = err.Error()
+			return pc, toolStepContinue
+		}
+		if _, ok := ts.agent.Tools.GetDeferred(name); !ok {
+			pc.kind = preparedFail
+			pc.failContent = fmt.Sprintf(
+				"tool_call: %q is not a registered deferred tool. Use tool_search to find a valid name.",
+				name,
+			)
+			return pc, toolStepContinue
+		}
+		pc.deferred = true
+		pc.name = name
+		pc.args = callArgs
+	}
 
 	if b.denyByProfile(pc) {
 		return pc, toolStepContinue
@@ -471,14 +502,25 @@ func (b *toolBatch) run(pc *preparedCall) {
 		// late snapshot can never overwrite it.
 		defer pc.outputRelay.close()
 	}
-	pc.result = b.ts.agent.Tools.ExecuteAuthorizedWithContext(
-		pc.execCtx,
-		pc.name,
-		pc.args,
-		b.ts.channel,
-		b.ts.chatID,
-		pc.asyncCallback,
-	)
+	if pc.deferred {
+		pc.result = b.ts.agent.Tools.ExecuteDeferredWithContext(
+			pc.execCtx,
+			pc.name,
+			pc.args,
+			b.ts.channel,
+			b.ts.chatID,
+			pc.asyncCallback,
+		)
+	} else {
+		pc.result = b.ts.agent.Tools.ExecuteAuthorizedWithContext(
+			pc.execCtx,
+			pc.name,
+			pc.args,
+			b.ts.channel,
+			b.ts.chatID,
+			pc.asyncCallback,
+		)
+	}
 	pc.duration = time.Since(start)
 }
 
@@ -750,9 +792,36 @@ func (b *toolBatch) finish(pc *preparedCall) (toolStep, bool) {
 		return toolStepContinue, b.finishDenied(pc)
 	case preparedRespond:
 		return toolStepContinue, b.finishRespond(pc)
+	case preparedFail:
+		return toolStepContinue, b.finishFail(pc)
 	default:
 		return b.finishRun(pc)
 	}
+}
+
+// finishFail records a tool_call bridge payload that could not be resolved.
+// It is a normal failed tool result, not a policy denial: the model gets the
+// correction and can retry with a valid name from tool_search.
+func (b *toolBatch) finishFail(pc *preparedCall) bool {
+	b.exec.allResponsesHandled = false
+	content := pc.failContent
+	if strings.TrimSpace(content) == "" {
+		content = "tool_call could not be resolved"
+	}
+	b.al.emitEvent(
+		runtimeevents.KindAgentToolExecSkipped,
+		b.ts.eventMeta("runTurn", "turn.tool.skipped"),
+		ToolExecSkippedPayload{
+			Tool:   pc.tc.Name,
+			Reason: content,
+		},
+	)
+	b.appendToolMessage(providers.Message{
+		Role:       "tool",
+		Content:    content,
+		ToolCallID: pc.tc.ID,
+	}, false)
+	return b.recordLoopCall(pc.tc.Name, cloneStringAnyMap(pc.tc.Arguments), content, true)
 }
 
 func (b *toolBatch) finishDenied(pc *preparedCall) bool {

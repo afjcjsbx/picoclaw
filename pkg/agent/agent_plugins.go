@@ -189,8 +189,9 @@ func (al *AgentLoop) publishPlugin(
 			if limit <= 0 {
 				limit = 5
 			}
-			// Search is shared agent infrastructure; an existing tool wins.
+			// Search and call are shared agent infrastructure; an existing tool wins.
 			_, _ = agent.Tools.RegisterUnique(tools.NewBM25SearchTool(agent.Tools, ttl, limit), false)
+			_, _ = agent.Tools.RegisterUnique(tools.NewToolCallTool(agent.Tools), false)
 		}
 	}
 	for _, hook := range capabilities.Hooks {

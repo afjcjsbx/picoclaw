@@ -403,29 +403,53 @@ func TestToolRegistry_ToProviderDefsCacheInvalidatesOnChange(t *testing.T) {
 	}
 }
 
-// TestToolRegistry_ToProviderDefsCacheFollowsTTL verifies the memo follows
-// promotions and TTL expiry, which change visibility without a registration.
-func TestToolRegistry_ToProviderDefsCacheFollowsTTL(t *testing.T) {
+// TestToolRegistry_DeferredToolsNeverEnterProviderDefs verifies that the
+// legacy promote/tick path cannot change the model-facing tool list.
+func TestToolRegistry_DeferredToolsNeverEnterProviderDefs(t *testing.T) {
 	r := NewToolRegistry()
 	r.RegisterHidden(newMockTool("deferred", "deferred tool"))
 
 	if defs := r.ToProviderDefs(); len(defs) != 0 {
-		t.Fatalf("hidden tool must stay invisible before promotion, got %d defs", len(defs))
+		t.Fatalf("hidden tool must stay invisible before discovery, got %d defs", len(defs))
 	}
 
 	r.PromoteTools([]string{"deferred"}, 2)
-	promoted := r.ToProviderDefs()
-	if len(promoted) != 1 || promoted[0].Function.Name != "deferred" {
-		t.Fatalf("expected the promoted tool in the defs, got %+v", promoted)
+	if defs := r.ToProviderDefs(); len(defs) != 0 {
+		t.Fatalf("deferred tool must never enter provider defs, got %+v", defs)
 	}
 
-	r.TickTTL() // 2 -> 1: still visible
-	if defs := r.ToProviderDefs(); len(defs) != 1 {
-		t.Fatalf("expected the tool to remain visible after one tick, got %d defs", len(defs))
-	}
-	r.TickTTL() // 1 -> 0: hidden again
+	r.TickTTL()
+	r.TickTTL()
 	if defs := r.ToProviderDefs(); len(defs) != 0 {
-		t.Fatalf("expected the tool to be hidden after its TTL expired, got %d defs", len(defs))
+		t.Fatalf("deferred tool must remain out of provider defs after ticking, got %+v", defs)
+	}
+
+	params, ok := r.DeferredToolSchema("deferred")
+	if !ok {
+		t.Fatal("deferred tool schema must be available to tool_search")
+	}
+	if params["type"] != "object" {
+		t.Fatalf("deferred schema = %#v, want object schema", params)
+	}
+}
+
+// TestToolRegistry_DeferredExecutionIgnoresLegacyTTL verifies the tool_call
+// bridge path reaches a deferred tool without promotion.
+func TestToolRegistry_DeferredExecutionIgnoresLegacyTTL(t *testing.T) {
+	r := NewToolRegistry()
+	tool := newMockTool("deferred", "deferred tool")
+	r.RegisterHidden(tool)
+
+	if _, ok := r.Get("deferred"); ok {
+		t.Fatal("deferred tool must not be visible through Get")
+	}
+	if _, ok := r.GetDeferred("deferred"); !ok {
+		t.Fatal("deferred tool must be reachable through GetDeferred")
+	}
+
+	result := r.ExecuteDeferredWithContext(context.Background(), "deferred", nil, "", "", nil)
+	if result == nil || result.IsError {
+		t.Fatalf("deferred execution = %+v, want success", result)
 	}
 }
 

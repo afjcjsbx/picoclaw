@@ -403,8 +403,14 @@ func TestContextBuilder_CustomToolAllowListSuppressesUnallowedToolContributors(t
 		AllowedTools:   []string{"echo_text"},
 	})
 	system := messages[0]
+	// The discovery bridge is control-plane: it stays visible even when the
+	// profile allowlist names only ordinary tools. The underlying deferred
+	// tool is still checked against the profile when tool_call is resolved.
+	if !strings.Contains(system.Content, "tool_search") ||
+		!strings.Contains(system.Content, "tool_call") {
+		t.Fatalf("system prompt missing stable discovery bridge: %q", system.Content)
+	}
 	blockedSnippets := []string{
-		"tool_search",
 		"MCP server `GitHub Server` is connected",
 		"Agent Discovery",
 		"calling spawn",
@@ -416,7 +422,7 @@ func TestContextBuilder_CustomToolAllowListSuppressesUnallowedToolContributors(t
 	}
 	for _, part := range system.SystemParts {
 		switch part.PromptSource {
-		case string(PromptSourceToolDiscovery), string(PromptSourceAgentDiscovery), "mcp:github_server":
+		case string(PromptSourceAgentDiscovery), "mcp:github_server":
 			t.Fatalf("system parts include unallowed tool contributor: %#v", part)
 		}
 	}

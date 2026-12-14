@@ -367,8 +367,9 @@ func formatBoundaryPathList(paths []string) string {
 
 func formatToolDiscoveryRule() string {
 	return fmt.Sprintf(
-		`5. **Tool Discovery** - Some MCP tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search using the "%s" tool before giving up. Found tools will temporarily unlock for your next turn.`,
+		`5. **Tool Discovery** - Some tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search using the "%s" tool; its result includes the tool's parameter schema. Invoke a match with "%s" using the exact name and arguments.`,
 		tools.ToolSearchName,
+		tools.ToolCallName,
 	)
 }
 
