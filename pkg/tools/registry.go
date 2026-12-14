@@ -350,11 +350,12 @@ func (r *ToolRegistry) get(name string, allowExactName, allowDeferred bool) (too
 		if allowDeferred {
 			return entry.Tool, true
 		}
-		if entry.TTL <= 0 {
-			executor, ok := entry.Tool.(toolshared.ExactNameExecutor)
-			if !allowExactName || !ok || !executor.AllowExactNameExecution() {
-				return nil, false
-			}
+		if !allowExactName {
+			return nil, false
+		}
+		executor, ok := entry.Tool.(toolshared.ExactNameExecutor)
+		if !ok || !executor.AllowExactNameExecution() {
+			return nil, false
 		}
 	}
 	return entry.Tool, true

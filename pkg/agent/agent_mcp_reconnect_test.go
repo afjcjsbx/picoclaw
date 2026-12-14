@@ -9,6 +9,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/mcp"
+	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
 func TestRegisterMCPToolsForServerRegistersMissingToolsOnce(t *testing.T) {
@@ -18,6 +19,7 @@ func TestRegisterMCPToolsForServerRegistersMissingToolsOnce(t *testing.T) {
 
 	cfg.Tools.MCP = config.MCPConfig{
 		ToolConfig: config.ToolConfig{Enabled: true},
+		Discovery:  config.ToolDiscoveryConfig{Enabled: true},
 		Servers: map[string]config.MCPServerConfig{
 			"github": {
 				Enabled: true,
@@ -45,6 +47,12 @@ func TestRegisterMCPToolsForServerRegistersMissingToolsOnce(t *testing.T) {
 	al.registerMCPToolsForServer(manager, "github", conn)
 	if !agent.Tools.HasRegistered("mcp_github_read_issue") {
 		t.Fatal("expected mcp_github_read_issue to be registered")
+	}
+	if _, ok := agent.Tools.Get(tools.ToolSearchName); !ok {
+		t.Fatal("expected tool_search to be installed for a late deferred server")
+	}
+	if _, ok := agent.Tools.Get(tools.ToolCallName); !ok {
+		t.Fatal("expected tool_call to be installed for a late deferred server")
 	}
 	if got := countMCPPromptContributors(agent.ContextBuilder, "github"); got != 1 {
 		t.Fatalf("prompt contributors = %d, want 1", got)

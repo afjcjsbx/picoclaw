@@ -503,6 +503,28 @@ func (al *AgentLoop) registerMCPToolsForServer(
 				registerAsHidden,
 			)
 		}
+		if registerAsHidden && mcpCfg.Discovery.Enabled {
+			// A server can appear after startup (lazy start, dashboard reconnect,
+			// plugin load). In that case the discovery bridge may not have been
+			// registered yet; install it now so the newly hidden tools are
+			// reachable through tool_search/tool_call.
+			if agent.ContextBuilder != nil {
+				if _, ok := agent.Tools.Get(tools.ToolSearchName); !ok {
+					agent.ContextBuilder.WithToolDiscovery(true)
+					ttl, limit := mcpCfg.Discovery.TTL, mcpCfg.Discovery.MaxSearchResults
+					if ttl <= 0 {
+						ttl = 5
+					}
+					if limit <= 0 {
+						limit = 5
+					}
+					_, _ = agent.Tools.RegisterUnique(tools.NewBM25SearchTool(agent.Tools, ttl, limit), false)
+				}
+				if _, ok := agent.Tools.Get(tools.ToolCallName); !ok {
+					_, _ = agent.Tools.RegisterUnique(tools.NewToolCallTool(agent.Tools), false)
+				}
+			}
+		}
 		logger.InfoCF("agent", "Registered MCP tools after reconnect",
 			map[string]any{
 				"agent_id": agentID,
