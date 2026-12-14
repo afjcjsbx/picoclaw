@@ -61,7 +61,8 @@ turn profiles, approval hooks, and argument validation still apply to the underl
 Because the model-facing `tools=` array contains only the stable bridge tools plus the eager core tools, adding,
 removing, or discovering deferred tools does not change the provider tool prefix. The `tool_search` result is an ordinary
 tool result in conversation history; on Anthropic it is covered by the rolling message breakpoints instead of forcing a
-new tool-definition cache entry.
+new tool-definition cache entry. Very large matched schemas are still subject to the normal large-result spill: the full
+JSON is saved as a workspace artifact and the model keeps a bounded preview plus the artifact path.
 
 ## Per-Server Config
 

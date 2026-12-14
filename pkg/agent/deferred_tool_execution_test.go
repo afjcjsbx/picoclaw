@@ -473,3 +473,69 @@ func TestAgentLoop_HookCannotRedirectNormalCallIntoBridge(t *testing.T) {
 		t.Fatalf("response = %q, want bridge-redirect rejection", response)
 	}
 }
+
+type multiToolCallScriptProvider struct{ calls int }
+
+func (p *multiToolCallScriptProvider) Chat(
+	_ context.Context,
+	messages []providers.Message,
+	_ []providers.ToolDefinition,
+	_ string,
+	_ map[string]any,
+) (*providers.LLMResponse, error) {
+	p.calls++
+	if p.calls == 1 {
+		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{
+			{
+				ID:   "call_one",
+				Type: "function",
+				Name: tools.ToolCallName,
+				Arguments: map[string]any{
+					"name": "mcp_deferred_probe", "arguments": map[string]any{"text": "one"},
+				},
+			},
+			{
+				ID:   "call_two",
+				Type: "function",
+				Name: tools.ToolCallName,
+				Arguments: map[string]any{
+					"name": "mcp_deferred_probe", "arguments": map[string]any{"text": "two"},
+				},
+			},
+		}}, nil
+	}
+	return &providers.LLMResponse{Content: messages[len(messages)-1].Content}, nil
+}
+
+func (*multiToolCallScriptProvider) GetDefaultModel() string { return "multi-tool-script" }
+
+func TestAgentLoopMultipleToolCallsInOneResponse(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = t.TempDir()
+	provider := &multiToolCallScriptProvider{}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	t.Cleanup(func() { al.Close() })
+	agent := al.GetRegistry().GetDefaultAgent()
+	if agent == nil {
+		t.Fatal("expected default agent")
+	}
+	tool := &deferredExactNameTool{}
+	agent.Tools.RegisterHidden(tool)
+	agent.Tools.Register(tools.NewToolCallTool(agent.Tools))
+
+	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
+		Dispatch: DispatchRequest{
+			SessionKey:  "agent:default:multi-tool-call",
+			UserMessage: "run two deferred tools",
+		},
+		DefaultResponse: defaultResponse,
+		EnableSummary:   false,
+		SendResponse:    false,
+	})
+	if err != nil {
+		t.Fatalf("runAgentLoop() error = %v", err)
+	}
+	if tool.calls != 2 {
+		t.Fatalf("tool calls = %d, want 2; response = %q", tool.calls, response)
+	}
+}
