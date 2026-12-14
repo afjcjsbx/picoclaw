@@ -4,8 +4,9 @@ description: "Build PicoClaw yourself: channel selection tags, the seahorse and 
 # Custom Builds
 
 PicoClaw's standard builds keep the full built-in channel set and Seahorse
-support. Go build tags let you produce a smaller `picoclaw` executable when
-you know at build time which channels and context manager you will use.
+support, and omit the optional ACP server. Go build tags let you produce a
+smaller `picoclaw` executable when you know at build time which channels and
+context manager you will use.
 
 These tags affect the executable being built. They do not remove packages from
 the source tree or from `go.mod`, and they do not change other binaries such as
@@ -42,6 +43,16 @@ For the ordinary build, leave `GO_BUILD_TAGS` at its default:
 
 ```bash
 make build
+```
+
+## Enable ACP
+
+The `picoclaw acp` command is compiled only with the `acp` build tag. Default
+builds do not include the command, its runtime, or its channel adapter. Add the
+tag explicitly when you need the standalone Agent Client Protocol server:
+
+```bash
+make build GO_BUILD_TAGS='goolm,stdjson,acp'
 ```
 
 ## Select Channels

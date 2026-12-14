@@ -27,7 +27,7 @@ jobs:
           # tarball from GitHub, which intermittently returns 504 and fails the
           # linter job before it runs.
           install-mode: goinstall
-          args: --build-tags=goolm,stdjson
+          args: --build-tags=goolm,stdjson,acp
 
   vuln_check:
     name: Security Check
@@ -68,6 +68,35 @@ jobs:
 
       - name: Run go test
         run: go test -tags goolm,stdjson ./...
+
+  acp:
+    name: ACP
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run go generate
+        run: go generate ./...
+
+      - name: Run ACP tests
+        run: go test -race -tags goolm,stdjson,acp ./pkg/acp ./pkg/channels/acp ./cmd/picoclaw/internal/acp ./cmd/picoclaw
+
+      - name: Build ACP binary
+        run: go build -tags goolm,stdjson,acp ./cmd/picoclaw
+
+      - name: Verify default build excludes ACP
+        run: |
+          go build -tags goolm,stdjson -o /tmp/picoclaw-default ./cmd/picoclaw
+          if /tmp/picoclaw-default acp --help >/dev/null 2>&1; then
+            echo "acp command is present in a default build" >&2
+            exit 1
+          fi
 
   cross_build:
     name: Cross-Platform Build (${{ matrix.target }})

@@ -55,6 +55,10 @@ func TestNewPicoclawCommand(t *testing.T) {
 		"version",
 	}
 
+	if acpCommand() != nil {
+		allowedCommands = append(allowedCommands, "acp")
+	}
+
 	subcommands := cmd.Commands()
 	assert.Len(t, subcommands, len(allowedCommands))
 

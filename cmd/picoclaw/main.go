@@ -132,7 +132,11 @@ picoclaw --no-color status`,
 		fmt.Fprint(c.OutOrStdout(), cliui.RenderCommandHelp(c))
 	})
 
-	cmd.AddCommand(
+	commands := make([]*cobra.Command, 0, 17)
+	if acpCmd := acpCommand(); acpCmd != nil {
+		commands = append(commands, acpCmd)
+	}
+	commands = append(commands,
 		configcmd.NewConfigCommand(),
 		onboard.NewOnboardCommand(),
 		agent.NewAgentCommand(),
@@ -150,6 +154,7 @@ picoclaw --no-color status`,
 		updater.NewUpdateCommand("picoclaw"),
 		version.NewVersionCommand(),
 	)
+	cmd.AddCommand(commands...)
 
 	return cmd
 }
@@ -185,7 +190,13 @@ const machineOutputFlag = "json"
 // tree, so the command that runs keeps unparsed flags.
 func machineOutputRequested(args []string) bool {
 	cmd, rest, err := NewPicoclawCommand().Find(args)
-	if err != nil || cmd.Flags().Lookup(machineOutputFlag) == nil {
+	if err != nil {
+		return false
+	}
+	if cmd.Annotations[internal.StdioProtocolAnnotation] == "true" {
+		return true
+	}
+	if cmd.Flags().Lookup(machineOutputFlag) == nil {
 		return false
 	}
 	if cmd.ParseFlags(rest) != nil {
@@ -235,6 +246,9 @@ func main() {
 	if err != nil {
 		syncCliUIColor(cmd)
 		fmt.Fprint(os.Stderr, cliui.FormatCLIError(err.Error(), last))
+		if code, ok := acpExitCode(err); ok {
+			os.Exit(code)
+		}
 		os.Exit(1)
 	}
 }
