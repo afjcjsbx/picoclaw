@@ -180,6 +180,12 @@ func summarizeToolSchema(schema map[string]any, maxProperties int) map[string]an
 			}
 		}
 		if maxProperties > 0 && len(ordered) > maxProperties {
+			// Required fields are not optional: never drop one to satisfy the
+			// summary budget. The compactor still bounds the overall payload by
+			// reducing each property to its structural shape.
+			if requiredCount := len(requiredSet); requiredCount > maxProperties {
+				maxProperties = requiredCount
+			}
 			ordered = ordered[:maxProperties]
 		}
 		summary := make(map[string]any, len(ordered))
