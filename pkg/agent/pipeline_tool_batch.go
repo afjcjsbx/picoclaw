@@ -222,7 +222,6 @@ func (b *toolBatch) runBudgetNotice() string {
 	return "\n\n" + runBudgetNotice
 }
 
-// denyByProfile marks pc denied when the active turn profile forbids the tool.
 // refreshDeferredTarget reclassifies a call after a BeforeTool hook rewrote its
 // name. A hook may legitimately redirect a tool_call to another deferred tool
 // or to a core tool; redirecting a normal call into the tool_call bridge would
@@ -246,6 +245,7 @@ func (b *toolBatch) refreshDeferredTarget(pc *preparedCall) bool {
 	return true
 }
 
+// denyByProfile marks pc denied when the active turn profile forbids the tool.
 func (b *toolBatch) denyByProfile(pc *preparedCall) bool {
 	if turnProfileToolAllowed(b.ts.profile, pc.name) {
 		return false
