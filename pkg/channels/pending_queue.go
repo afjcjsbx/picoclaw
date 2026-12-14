@@ -100,14 +100,20 @@ func (q *pendingQueue[T]) popWait(stop <-chan struct{}, done <-chan struct{}) (T
 	}
 }
 
-func (q *pendingQueue[T]) close() {
+// close marks the queue closed, removes any pending items, and returns them so
+// the caller can report every discarded message.
+func (q *pendingQueue[T]) close() []T {
 	q.mu.Lock()
-	if !q.closed {
-		q.closed = true
-		q.items = nil
+	if q.closed {
+		q.mu.Unlock()
+		return nil
 	}
+	q.closed = true
+	discarded := q.items
+	q.items = nil
 	q.mu.Unlock()
 	q.signal()
+	return discarded
 }
 
 func (q *pendingQueue[T]) signal() {
@@ -118,12 +124,15 @@ func (q *pendingQueue[T]) signal() {
 }
 
 // pumpPendingQueue moves messages from a per-channel pending queue into the
-// worker's send queue. It may block on out, but only for its own channel.
+// worker's send queue. It may block on out, but only for its own channel. Any
+// message already popped from the queue when the pump stops is passed to
+// onDrop so the caller can report the discard.
 func pumpPendingQueue[M any](
 	ctx context.Context,
 	q *pendingQueue[M],
 	out chan<- M,
 	stop <-chan struct{},
+	onDrop func(M, error),
 ) {
 	for {
 		msg, ok := q.popWait(stop, ctx.Done())
@@ -134,8 +143,14 @@ func pumpPendingQueue[M any](
 		select {
 		case out <- msg:
 		case <-stop:
+			if onDrop != nil {
+				onDrop(msg, errPendingQueueClosed)
+			}
 			return
 		case <-ctx.Done():
+			if onDrop != nil {
+				onDrop(msg, errPendingQueueClosed)
+			}
 			return
 		}
 	}

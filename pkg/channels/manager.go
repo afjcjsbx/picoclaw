@@ -100,18 +100,28 @@ type channelWorker struct {
 	stopOnce        sync.Once
 	limiter         *rate.Limiter
 	pumpWG          sync.WaitGroup
+	onOutboundDrop  func(bus.OutboundMessage, error)
+	onMediaDrop     func(bus.OutboundMediaMessage, error)
 }
 
 // shutdown signals senders and workers to stop. Workers drain what is already
-// queued; pending per-channel buffers are discarded.
+// queued; pending per-channel buffers are discarded and reported per message.
 func (w *channelWorker) shutdown() {
 	w.stopOnce.Do(func() {
 		close(w.stop)
 		if w.pendingOutbound != nil {
-			w.pendingOutbound.close()
+			for _, msg := range w.pendingOutbound.close() {
+				if w.onOutboundDrop != nil {
+					w.onOutboundDrop(msg, errPendingQueueClosed)
+				}
+			}
 		}
 		if w.pendingMedia != nil {
-			w.pendingMedia.close()
+			for _, msg := range w.pendingMedia.close() {
+				if w.onMediaDrop != nil {
+					w.onMediaDrop(msg, errPendingQueueClosed)
+				}
+			}
 		}
 	})
 }
@@ -121,14 +131,14 @@ func (w *channelWorker) startPumps(ctx context.Context) {
 		w.pumpWG.Add(1)
 		go func() {
 			defer w.pumpWG.Done()
-			pumpPendingQueue(ctx, w.pendingOutbound, w.queue, w.stop)
+			pumpPendingQueue(ctx, w.pendingOutbound, w.queue, w.stop, w.onOutboundDrop)
 		}()
 	}
 	if w.pendingMedia != nil {
 		w.pumpWG.Add(1)
 		go func() {
 			defer w.pumpWG.Done()
-			pumpPendingQueue(ctx, w.pendingMedia, w.mediaQueue, w.stop)
+			pumpPendingQueue(ctx, w.pendingMedia, w.mediaQueue, w.stop, w.onMediaDrop)
 		}()
 	}
 }
@@ -1703,6 +1713,12 @@ func newChannelWorker(name string, ch Channel, channelType string) *channelWorke
 // startWorker launches the per-channel workers and the pumps that move queued
 // messages from the non-blocking pending buffers into them.
 func (m *Manager) startWorker(ctx context.Context, name string, w *channelWorker) {
+	w.onOutboundDrop = func(msg bus.OutboundMessage, err error) {
+		m.reportOutboundDrop(name, msg, err)
+	}
+	w.onMediaDrop = func(msg bus.OutboundMediaMessage, err error) {
+		m.reportOutboundMediaDrop(name, msg, err)
+	}
 	go m.runWorker(ctx, name, w)
 	go m.runMediaWorker(ctx, name, w)
 	w.startPumps(ctx)
@@ -1967,9 +1983,7 @@ func (m *Manager) dispatchOutbound(ctx context.Context) {
 			}
 			channel := outboundMessageChannel(msg)
 			if err := w.enqueueOutbound(msg); err != nil {
-				if errors.Is(err, errPendingQueueFull) {
-					m.reportOutboundDispatchDrop(channel, msg, err)
-				}
+				m.reportOutboundDrop(channel, msg, err)
 				return true
 			}
 			m.publishOutboundQueued(channel, msg)
@@ -1993,9 +2007,7 @@ func (m *Manager) dispatchOutboundMedia(ctx context.Context) {
 			}
 			channel := outboundMediaChannel(msg)
 			if err := w.enqueueMedia(msg); err != nil {
-				if errors.Is(err, errPendingQueueFull) {
-					m.reportOutboundMediaDispatchDrop(channel, msg, err)
-				}
+				m.reportOutboundMediaDrop(channel, msg, err)
 				return true
 			}
 			m.publishOutboundMediaQueued(channel, msg)
@@ -2008,12 +2020,12 @@ func (m *Manager) dispatchOutboundMedia(ctx context.Context) {
 	)
 }
 
-func (m *Manager) reportOutboundDispatchDrop(
+func (m *Manager) reportOutboundDrop(
 	channelName string,
 	msg bus.OutboundMessage,
 	err error,
 ) {
-	logger.WarnCF("channels", "Dropping outbound message for saturated channel", map[string]any{
+	logger.WarnCF("channels", "Dropping outbound message", map[string]any{
 		"channel": channelName,
 		"chat_id": outboundMessageChatID(msg),
 		"error":   err.Error(),
@@ -2021,12 +2033,12 @@ func (m *Manager) reportOutboundDispatchDrop(
 	m.publishOutboundDropped(channelName, msg, err)
 }
 
-func (m *Manager) reportOutboundMediaDispatchDrop(
+func (m *Manager) reportOutboundMediaDrop(
 	channelName string,
 	msg bus.OutboundMediaMessage,
 	err error,
 ) {
-	logger.WarnCF("channels", "Dropping outbound media message for saturated channel", map[string]any{
+	logger.WarnCF("channels", "Dropping outbound media message", map[string]any{
 		"channel": channelName,
 		"chat_id": outboundMediaChatID(msg),
 		"error":   err.Error(),
@@ -2370,8 +2382,9 @@ func (m *Manager) RegisterChannel(name string, channel Channel) {
 // channel and worker. It must run without holding m.mu: draining the retired
 // worker can take as long as its in-flight send retries, and the outbound
 // dispatchers need m.mu.RLock to route messages for every other channel. The
-// dispatchers tolerate a worker that is shutting down (they select on w.stop),
-// so only the map mutations below take the lock.
+// dispatchers tolerate a worker that is shutting down: enqueue rejects messages
+// for a closed pending queue and the dispatcher reports the drop, so only the
+// map mutations below take the lock.
 func (m *Manager) retireChannelInstance(name string, channel Channel, worker *channelWorker) {
 	if worker != nil {
 		worker.shutdown()

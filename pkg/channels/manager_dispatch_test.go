@@ -342,6 +342,141 @@ func TestDispatchOutbound_PreservesPerChannelOrderWithPendingQueue(t *testing.T)
 	}
 }
 
+func TestShutdownReportsDroppedPendingMessages(t *testing.T) {
+	eventBus := runtimeevents.NewBus()
+	defer func() {
+		if err := eventBus.Close(); err != nil {
+			t.Errorf("eventBus.Close() error = %v", err)
+		}
+	}()
+	_, failedEvents, err := eventBus.Channel().OfKind(
+		runtimeevents.KindChannelMessageOutboundFailed,
+	).SubscribeChan(t.Context(), runtimeevents.SubscribeOptions{
+		Name:   "shutdown-drop-test",
+		Buffer: 8,
+	})
+	if err != nil {
+		t.Fatalf("SubscribeChan() error = %v", err)
+	}
+
+	m := newTestManager()
+	m.runtimeEvents = eventBus
+	ctx, cancel := context.WithCancel(context.Background())
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseWorker := func() {
+		releaseOnce.Do(func() { close(release) })
+	}
+
+	messageStarted := make(chan struct{}, 1)
+	mediaStarted := make(chan struct{}, 1)
+	ch := &dispatchTestChannel{
+		sendMessageFn: func(context.Context, bus.OutboundMessage) ([]string, error) {
+			select {
+			case messageStarted <- struct{}{}:
+			default:
+			}
+			<-release
+			return nil, nil
+		},
+		sendMediaFn: func(context.Context, bus.OutboundMediaMessage) ([]string, error) {
+			select {
+			case mediaStarted <- struct{}{}:
+			default:
+			}
+			<-release
+			return nil, nil
+		},
+	}
+
+	w := addStartedDispatchTestWorker(t, m, ctx, "closing", ch, 4)
+	defer func() {
+		cancel()
+		releaseWorker()
+		stopDispatchTestWorker(t, w)
+	}()
+
+	if err := w.pendingOutbound.push(testOutboundMessage(bus.OutboundMessage{
+		Channel: "closing",
+		ChatID:  "1",
+		Content: "blocker",
+	})); err != nil {
+		t.Fatalf("pending outbound push() error = %v", err)
+	}
+	select {
+	case <-messageStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("outbound worker did not start sending")
+	}
+	if err := w.pendingMedia.push(testOutboundMediaMessage(bus.OutboundMediaMessage{
+		Channel: "closing",
+		ChatID:  "1",
+		Parts:   []bus.MediaPart{{Ref: "media://blocker"}},
+	})); err != nil {
+		t.Fatalf("pending media push() error = %v", err)
+	}
+	select {
+	case <-mediaStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("media worker did not start sending")
+	}
+
+	// Fill both worker queues so the pumps stay blocked on handoff.
+	for range defaultChannelQueueSize {
+		w.queue <- testOutboundMessage(bus.OutboundMessage{
+			Channel: "closing",
+			ChatID:  "1",
+			Content: "queued",
+		})
+		w.mediaQueue <- testOutboundMediaMessage(bus.OutboundMediaMessage{
+			Channel: "closing",
+			ChatID:  "1",
+			Parts:   []bus.MediaPart{{Ref: "media://queued"}},
+		})
+	}
+	for _, content := range []string{"pending-1", "pending-2"} {
+		if err := w.pendingOutbound.push(testOutboundMessage(bus.OutboundMessage{
+			Channel: "closing",
+			ChatID:  "1",
+			Content: content,
+		})); err != nil {
+			t.Fatalf("pending outbound push() error = %v", err)
+		}
+	}
+	if err := w.pendingMedia.push(testOutboundMediaMessage(bus.OutboundMediaMessage{
+		Channel: "closing",
+		ChatID:  "1",
+		Parts:   []bus.MediaPart{{Ref: "media://pending"}},
+	})); err != nil {
+		t.Fatalf("pending media push() error = %v", err)
+	}
+
+	w.shutdown()
+	w.pumpWG.Wait()
+
+	gotOutbound := 0
+	gotMedia := 0
+	for range 3 {
+		select {
+		case evt := <-failedEvents:
+			errText, _ := evt.Attrs["error"].(string)
+			if !strings.Contains(errText, errPendingQueueClosed.Error()) {
+				t.Fatalf("drop event error = %q, want worker stopping", errText)
+			}
+			if media, _ := evt.Attrs["media"].(bool); media {
+				gotMedia++
+			} else {
+				gotOutbound++
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for discarded-message runtime events")
+		}
+	}
+	if gotOutbound != 2 || gotMedia != 1 {
+		t.Fatalf("discard events = (outbound=%d, media=%d), want (2, 1)", gotOutbound, gotMedia)
+	}
+}
+
 func TestWorkerPumpsExitOnShutdown(t *testing.T) {
 	ch := &dispatchTestChannel{}
 	w := newChannelWorker("pump-test", ch, "pump-test")

@@ -7,6 +7,7 @@
 package channels
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -68,5 +69,74 @@ func TestPendingQueuePopWaitExitsOnStop(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("popWait did not exit after stop closed")
+	}
+}
+
+func TestPendingQueueCloseReturnsDiscardedItems(t *testing.T) {
+	q := newPendingQueue[int](4)
+	if err := q.push(1); err != nil {
+		t.Fatalf("push(1) error = %v", err)
+	}
+	if err := q.push(2); err != nil {
+		t.Fatalf("push(2) error = %v", err)
+	}
+
+	discarded := q.close()
+	if len(discarded) != 2 || discarded[0] != 1 || discarded[1] != 2 {
+		t.Fatalf("close() discarded = %v, want [1 2]", discarded)
+	}
+	if again := q.close(); len(again) != 0 {
+		t.Fatalf("second close() discarded = %v, want empty", again)
+	}
+}
+
+func TestPumpPendingQueueReportsDropOnStop(t *testing.T) {
+	q := newPendingQueue[int](1)
+	if err := q.push(42); err != nil {
+		t.Fatalf("push(42) error = %v", err)
+	}
+
+	out := make(chan int)
+	stop := make(chan struct{})
+	type droppedMessage struct {
+		msg int
+		err error
+	}
+	dropped := make(chan droppedMessage, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pumpPendingQueue(context.Background(), q, out, stop, func(msg int, err error) {
+			dropped <- droppedMessage{msg: msg, err: err}
+		})
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		q.mu.Lock()
+		empty := len(q.items) == 0
+		q.mu.Unlock()
+		if empty {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pump did not pop the queued message")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	close(stop)
+	select {
+	case got := <-dropped:
+		if got.msg != 42 || !errors.Is(got.err, errPendingQueueClosed) {
+			t.Fatalf("dropped = (%d, %v), want (42, errPendingQueueClosed)", got.msg, got.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pump did not report the in-flight message drop")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pump did not exit after stop closed")
 	}
 }
