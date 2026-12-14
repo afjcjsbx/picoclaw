@@ -35,3 +35,41 @@ func TestCopyEmbeddedToTargetUsesStructuredAgentFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestCopyEmbeddedToTargetPreservesExistingFiles(t *testing.T) {
+	targetDir := t.TempDir()
+
+	agentPath := filepath.Join(targetDir, "AGENT.md")
+	const customAgent = "custom agent instructions\n"
+	if err := os.WriteFile(agentPath, []byte(customAgent), 0o600); err != nil {
+		t.Fatalf("write existing AGENT.md: %v", err)
+	}
+
+	if err := copyEmbeddedToTarget(targetDir); err != nil {
+		t.Fatalf("copyEmbeddedToTarget() error = %v", err)
+	}
+
+	got, err := os.ReadFile(agentPath)
+	if err != nil {
+		t.Fatalf("read AGENT.md: %v", err)
+	}
+	if string(got) != customAgent {
+		t.Fatalf("AGENT.md = %q, want preserved content %q", got, customAgent)
+	}
+
+	soulPath := filepath.Join(targetDir, "SOUL.md")
+	if _, err := os.Stat(soulPath); err != nil {
+		t.Fatalf("expected missing template %s to be created: %v", soulPath, err)
+	}
+}
+
+func TestCreateWorkspaceTemplatesReturnsError(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o644); err != nil {
+		t.Fatalf("create blocker file: %v", err)
+	}
+
+	if err := createWorkspaceTemplates(filepath.Join(blocker, "workspace")); err == nil {
+		t.Fatal("createWorkspaceTemplates() error = nil, want error")
+	}
+}
