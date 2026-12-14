@@ -339,7 +339,18 @@ func (r *ToolRegistry) SnapshotHiddenTools() HiddenToolSnapshot {
 	}
 }
 
-func (r *ToolRegistry) get(name string, allowExactName, allowDeferred bool) (toolshared.Tool, bool) {
+// toolAccessMode selects which registered tools a lookup may return. Deferred
+// tools are invisible by default; exact-name access requires the tool's opt-in,
+// while the tool_call bridge uses deferred access.
+type toolAccessMode uint8
+
+const (
+	toolAccessDefault toolAccessMode = iota
+	toolAccessExactName
+	toolAccessDeferred
+)
+
+func (r *ToolRegistry) get(name string, access toolAccessMode) (toolshared.Tool, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	entry, ok := r.tools[name]
@@ -347,14 +358,15 @@ func (r *ToolRegistry) get(name string, allowExactName, allowDeferred bool) (too
 		return nil, false
 	}
 	if !entry.IsCore {
-		if allowDeferred {
+		switch access {
+		case toolAccessDeferred:
 			return entry.Tool, true
-		}
-		if !allowExactName {
-			return nil, false
-		}
-		executor, ok := entry.Tool.(toolshared.ExactNameExecutor)
-		if !ok || !executor.AllowExactNameExecution() {
+		case toolAccessExactName:
+			executor, ok := entry.Tool.(toolshared.ExactNameExecutor)
+			if !ok || !executor.AllowExactNameExecution() {
+				return nil, false
+			}
+		default:
 			return nil, false
 		}
 	}
@@ -362,7 +374,7 @@ func (r *ToolRegistry) get(name string, allowExactName, allowDeferred bool) (too
 }
 
 func (r *ToolRegistry) Get(name string) (toolshared.Tool, bool) {
-	return r.get(name, false, false)
+	return r.get(name, toolAccessDefault)
 }
 
 // GetDeferred returns a registered non-core tool by exact name. It deliberately
@@ -421,7 +433,7 @@ func (r *ToolRegistry) ExecuteWithContext(
 	channel, chatID string,
 	asyncCallback toolshared.AsyncCallback,
 ) *toolshared.ToolResult {
-	return r.executeWithContext(ctx, name, args, channel, chatID, asyncCallback, false, false)
+	return r.executeWithContext(ctx, name, args, channel, chatID, asyncCallback, toolAccessDefault)
 }
 
 // ExecuteAuthorizedWithContext executes a tool after the caller has applied
@@ -435,7 +447,7 @@ func (r *ToolRegistry) ExecuteAuthorizedWithContext(
 	channel, chatID string,
 	asyncCallback toolshared.AsyncCallback,
 ) *toolshared.ToolResult {
-	return r.executeWithContext(ctx, name, args, channel, chatID, asyncCallback, true, false)
+	return r.executeWithContext(ctx, name, args, channel, chatID, asyncCallback, toolAccessExactName)
 }
 
 // ExecuteDeferredWithContext executes a deferred (non-core) tool by exact name.
@@ -450,7 +462,7 @@ func (r *ToolRegistry) ExecuteDeferredWithContext(
 	channel, chatID string,
 	asyncCallback toolshared.AsyncCallback,
 ) *toolshared.ToolResult {
-	return r.executeWithContext(ctx, name, args, channel, chatID, asyncCallback, false, true)
+	return r.executeWithContext(ctx, name, args, channel, chatID, asyncCallback, toolAccessDeferred)
 }
 
 func (r *ToolRegistry) executeWithContext(
@@ -459,7 +471,7 @@ func (r *ToolRegistry) executeWithContext(
 	args map[string]any,
 	channel, chatID string,
 	asyncCallback toolshared.AsyncCallback,
-	allowExactName, allowDeferred bool,
+	access toolAccessMode,
 ) *toolshared.ToolResult {
 	logger.InfoCF("tool", "Tool execution started",
 		map[string]any{
@@ -468,7 +480,7 @@ func (r *ToolRegistry) executeWithContext(
 			"arg_count": len(args),
 		})
 
-	tool, ok := r.get(name, allowExactName, allowDeferred)
+	tool, ok := r.get(name, access)
 	if !ok {
 		logger.ErrorCF("tool", "Tool not found",
 			map[string]any{
