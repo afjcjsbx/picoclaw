@@ -63,7 +63,7 @@ func discoveryResults(t *testing.T, res *toolshared.ToolResult) []ToolSearchResu
 	}
 
 	start := strings.Index(res.ForLLM, "\n")
-	end := strings.Index(res.ForLLM, "\n\nSUCCESS")
+	end := strings.LastIndex(res.ForLLM, "\n\nInvoke with tool_call")
 	if start < 0 || end <= start {
 		t.Fatalf("unexpected discovery payload: %s", res.ForLLM)
 	}
@@ -94,7 +94,7 @@ func TestBM25SearchTool_Execute(t *testing.T) {
 		}
 	})
 
-	t.Run("Successful Match & Promotion", func(t *testing.T) {
+	t.Run("Successful Match Returns Schema", func(t *testing.T) {
 		res := tool.Execute(ctx, map[string]any{"query": "read files"})
 
 		if res.IsError {
@@ -104,10 +104,26 @@ func TestBM25SearchTool_Execute(t *testing.T) {
 			t.Errorf("Expected 'mcp_read_file' in BM25 results")
 		}
 
+		results := discoveryResults(t, res)
+		found := false
+		for _, result := range results {
+			if result.Name != "mcp_read_file" {
+				continue
+			}
+			found = true
+			if result.Parameters == nil || result.Parameters["type"] != "object" {
+				t.Fatalf("result schema = %#v, want object schema", result.Parameters)
+			}
+		}
+		if !found {
+			t.Fatalf("mcp_read_file missing from results: %v", resultNames(results))
+		}
+
+		// Discovery must not change provider-visible tools or the legacy TTL.
 		reg.mu.RLock()
 		defer reg.mu.RUnlock()
-		if reg.tools["mcp_read_file"].TTL != 3 {
-			t.Errorf("Expected TTL of 'mcp_read_file' to be promoted to 3")
+		if reg.tools["mcp_read_file"].TTL != 0 {
+			t.Errorf("Expected TTL of 'mcp_read_file' to stay 0, got %d", reg.tools["mcp_read_file"].TTL)
 		}
 	})
 }
@@ -242,37 +258,37 @@ func TestToolRegistry_SearchLimitsAndCoreFiltering(t *testing.T) {
 	})
 }
 
-func TestGet_HiddenToolTTLLifecycle(t *testing.T) {
+func TestGet_HiddenToolNeverVisible(t *testing.T) {
 	reg := NewToolRegistry()
 	reg.RegisterHidden(&mockSearchableTool{name: "hidden_tool", desc: "test"})
 
-	// TTL=0 at registration → not gettable
-	_, ok := reg.Get("hidden_tool")
-	if ok {
-		t.Error("Expected hidden tool with TTL=0 to NOT be gettable")
+	// Hidden tools are never visible through Get, regardless of the legacy TTL.
+	if _, ok := reg.Get("hidden_tool"); ok {
+		t.Error("hidden tool must not be gettable")
 	}
 
-	// Promote → gettable
 	reg.PromoteTools([]string{"hidden_tool"}, 3)
-	_, ok = reg.Get("hidden_tool")
-	if !ok {
-		t.Error("Expected promoted hidden tool to be gettable")
+	if _, ok := reg.Get("hidden_tool"); ok {
+		t.Error("legacy promotion must not make the hidden tool gettable")
+	}
+	if _, ok := reg.GetDeferred("hidden_tool"); !ok {
+		t.Error("hidden tool must be reachable through the deferred path")
+	}
+	if res := reg.ExecuteDeferredWithContext(context.Background(), "hidden_tool", nil, "", "", nil); res.IsError {
+		t.Fatalf("deferred execution failed: %s", res.ForLLM)
 	}
 
-	// Tick down to 0 → not gettable again
-	reg.TickTTL() // 3→2
-	reg.TickTTL() // 2→1
-	reg.TickTTL() // 1→0
-	_, ok = reg.Get("hidden_tool")
-	if ok {
-		t.Error("Expected hidden tool with TTL ticked to 0 to NOT be gettable")
+	reg.TickTTL()
+	reg.TickTTL()
+	reg.TickTTL()
+	if _, ok := reg.Get("hidden_tool"); ok {
+		t.Error("hidden tool must remain out of Get after the legacy TTL reaches zero")
 	}
 
-	// Core tools remain always gettable
+	// Core tools remain always gettable.
 	reg.Register(&mockSearchableTool{name: "core_tool", desc: "core"})
-	_, ok = reg.Get("core_tool")
-	if !ok {
-		t.Error("Expected core tool to always be gettable")
+	if _, ok := reg.Get("core_tool"); !ok {
+		t.Error("expected core tool to always be gettable")
 	}
 }
 
@@ -326,4 +342,56 @@ func TestPromoteTools_ConcurrentWithTickTTL(t *testing.T) {
 		reg.TickTTL()
 	}
 	<-done
+}
+
+func TestToolSearchLargeSchemaIsExemptFromSpill(t *testing.T) {
+	reg := NewToolRegistry()
+	reg.SetWorkspace(t.TempDir())
+	reg.SetMaxInlineResultRunes(512)
+
+	props := map[string]any{}
+	for i := 0; i < 200; i++ {
+		props[fmt.Sprintf("field_%03d", i)] = map[string]any{
+			"type":        "string",
+			"description": strings.Repeat("x", 80),
+		}
+	}
+	reg.RegisterHidden(&mockRegistryTool{
+		name: "mcp_huge_schema",
+		desc: "A deferred tool with a schema larger than the inline budget",
+		params: map[string]any{
+			"type":       "object",
+			"properties": props,
+			"required":   []string{"field_000"},
+		},
+		result: toolshared.NewToolResult("ok"),
+	})
+	reg.Register(NewBM25SearchTool(reg, 5, 5))
+
+	res := reg.ExecuteWithContext(
+		context.Background(),
+		ToolSearchName,
+		map[string]any{"query": "huge schema"},
+		"",
+		"",
+		nil,
+	)
+	if res == nil || res.IsError {
+		t.Fatalf("tool_search result = %+v", res)
+	}
+	if res.LargeResultSpilled {
+		t.Fatal("tool_search discovery payload must not be spilled")
+	}
+	if !strings.Contains(res.ForLLM, "field_000") {
+		t.Fatalf("tool_search schema lost the required field inline: len=%d", len(res.ForLLM))
+	}
+	if !strings.Contains(res.ForLLM, `"schema_limited":true`) {
+		t.Fatalf("huge schema should be summarized with schema_limited: len=%d", len(res.ForLLM))
+	}
+	if len(res.ForLLM) > 8*1024 {
+		t.Fatalf("tool_search schema payload = %d bytes, want bounded", len(res.ForLLM))
+	}
+	if len(res.ArtifactTags) != 0 {
+		t.Fatalf("tool_search unexpectedly produced artifacts: %v", res.ArtifactTags)
+	}
 }

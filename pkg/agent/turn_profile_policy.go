@@ -5,6 +5,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
 func resolveTurnProfileOptions(cfg *config.Config, opts processOptions) (processOptions, error) {
@@ -56,6 +57,12 @@ func turnProfileToolAllowed(profile config.EffectiveTurnProfile, name string) bo
 	case config.TurnProfileModeOff:
 		return false
 	case config.TurnProfileModeCustom:
+		// Discovery bridge tools stay callable so a profile that allows a
+		// deferred tool can still discover and invoke it. The underlying name
+		// is checked against the profile again after tool_call is resolved.
+		if tools.IsDiscoveryToolName(name) {
+			return true
+		}
 		allowed := cleanAllowedSet(profile.AllowedTools)
 		if len(allowed) == 0 {
 			return false
@@ -105,7 +112,12 @@ func filterToolsByTurnProfile(
 		}
 		filtered := make([]providers.ToolDefinition, 0, len(defs))
 		for _, def := range defs {
-			if _, ok := allowed[strings.ToLower(strings.TrimSpace(def.Function.Name))]; ok {
+			name := strings.ToLower(strings.TrimSpace(def.Function.Name))
+			if tools.IsDiscoveryToolName(name) {
+				filtered = append(filtered, def)
+				continue
+			}
+			if _, ok := allowed[name]; ok {
 				filtered = append(filtered, def)
 			}
 		}

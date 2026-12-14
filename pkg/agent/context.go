@@ -367,8 +367,9 @@ func formatBoundaryPathList(paths []string) string {
 
 func formatToolDiscoveryRule() string {
 	return fmt.Sprintf(
-		`5. **Tool Discovery** - Some MCP tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search using the "%s" tool before giving up. Found tools will temporarily unlock for your next turn.`,
+		`5. **Tool Discovery** - Some tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search using the "%s" tool; its result includes the tool's parameter schema. Invoke a match with "%s" using the exact name and arguments.`,
 		tools.ToolSearchName,
+		tools.ToolCallName,
 	)
 }
 
@@ -527,7 +528,7 @@ func (cb *ContextBuilder) memoryPromptPart(sessionKey string) (PromptPart, bool)
 		Slot:    PromptSlotMemory,
 		Source:  PromptSource{ID: PromptSourceMemory},
 		Content: "# Memory\n\n" + snapshot,
-		Cache:   PromptCacheEphemeral,
+		Cache:   PromptCacheNone,
 	}, true
 }
 
@@ -614,11 +615,21 @@ func (cb *ContextBuilder) buildSystemPromptForRequest(
 	})
 	staticPrompt := renderPromptPartsLegacy(parts)
 	blocks := make([]providers.ContentBlock, 0, len(parts))
-	for _, part := range parts {
+	for i, part := range parts {
 		if strings.TrimSpace(part.Content) == "" {
 			continue
 		}
-		blocks = append(blocks, promptContentBlock(part, cacheControlForPromptPart(part)))
+		// Only the first (most stable) part carries the system-prefix
+		// breakpoint. Later parts belong to the volatile suffix; the provider
+		// adapter covers them through the rolling message breakpoints instead
+		// of spending one slot per block.
+		var cacheControl *providers.CacheControl
+		if i == 0 {
+			cacheControl = &providers.CacheControl{Type: "ephemeral"}
+		} else {
+			part.Cache = PromptCacheNone
+		}
+		blocks = append(blocks, promptContentBlock(part, cacheControl))
 	}
 	return staticPrompt, blocks
 }
@@ -1102,6 +1113,11 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			if strings.TrimSpace(overlay.Content) == "" {
 				continue
 			}
+			// The static block above owns the only system-prefix breakpoint.
+			// Memory, skills, discovery notices, MCP notices and overlays are
+			// part of the volatile suffix; they are covered by the rolling
+			// message breakpoints, not by one cache_control per block.
+			overlay.Cache = PromptCacheNone
 			stringParts = append(stringParts, overlay.Content)
 			contentBlocks = append(contentBlocks, promptContentBlock(overlay, nil))
 		}

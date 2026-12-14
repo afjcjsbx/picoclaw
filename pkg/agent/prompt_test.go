@@ -3,8 +3,12 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
 func TestRenderPromptPartsLegacy_UsesLayerAndSlotOrder(t *testing.T) {
@@ -150,8 +154,8 @@ func TestContextBuilder_CollectsToolDiscoveryContributor(t *testing.T) {
 			if part.PromptLayer != string(PromptLayerCapability) || part.PromptSlot != string(PromptSlotTooling) {
 				t.Fatalf("tool discovery metadata = %#v, want capability/tooling", part)
 			}
-			if part.CacheControl == nil || part.CacheControl.Type != "ephemeral" {
-				t.Fatalf("tool discovery cache control = %#v, want ephemeral", part.CacheControl)
+			if part.CacheControl != nil {
+				t.Fatalf("tool discovery cache control = %#v, want nil (static prefix only)", part.CacheControl)
 			}
 		}
 	}
@@ -254,8 +258,8 @@ func TestContextBuilder_CollectsMCPServerContributor(t *testing.T) {
 			if part.PromptLayer != string(PromptLayerCapability) || part.PromptSlot != string(PromptSlotMCP) {
 				t.Fatalf("mcp metadata = %#v, want capability/mcp", part)
 			}
-			if part.CacheControl == nil || part.CacheControl.Type != "ephemeral" {
-				t.Fatalf("mcp cache control = %#v, want ephemeral", part.CacheControl)
+			if part.CacheControl != nil {
+				t.Fatalf("mcp cache control = %#v, want nil (static prefix only)", part.CacheControl)
 			}
 		}
 	}
@@ -343,8 +347,8 @@ func TestContextBuilder_CollectsSubagentGuidance(t *testing.T) {
 			if part.PromptLayer != string(PromptLayerCapability) || part.PromptSlot != string(PromptSlotTooling) {
 				t.Fatalf("subagent guidance metadata = %#v, want capability/tooling", part)
 			}
-			if part.CacheControl == nil || part.CacheControl.Type != "ephemeral" {
-				t.Fatalf("subagent guidance cache control = %#v, want ephemeral", part.CacheControl)
+			if part.CacheControl != nil {
+				t.Fatalf("subagent guidance cache control = %#v, want nil (static prefix only)", part.CacheControl)
 			}
 		}
 	}
@@ -403,8 +407,14 @@ func TestContextBuilder_CustomToolAllowListSuppressesUnallowedToolContributors(t
 		AllowedTools:   []string{"echo_text"},
 	})
 	system := messages[0]
+	// The discovery bridge is control-plane: it stays visible even when the
+	// profile allowlist names only ordinary tools. The underlying deferred
+	// tool is still checked against the profile when tool_call is resolved.
+	if !strings.Contains(system.Content, "tool_search") ||
+		!strings.Contains(system.Content, "tool_call") {
+		t.Fatalf("system prompt missing stable discovery bridge: %q", system.Content)
+	}
 	blockedSnippets := []string{
-		"tool_search",
 		"MCP server `GitHub Server` is connected",
 		"Agent Discovery",
 		"calling spawn",
@@ -416,7 +426,7 @@ func TestContextBuilder_CustomToolAllowListSuppressesUnallowedToolContributors(t
 	}
 	for _, part := range system.SystemParts {
 		switch part.PromptSource {
-		case string(PromptSourceToolDiscovery), string(PromptSourceAgentDiscovery), "mcp:github_server":
+		case string(PromptSourceAgentDiscovery), "mcp:github_server":
 			t.Fatalf("system parts include unallowed tool contributor: %#v", part)
 		}
 	}
@@ -451,5 +461,82 @@ func TestContextBuilder_CollectsRegisteredPromptContributors(t *testing.T) {
 	messages := cb.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
 	if !strings.Contains(messages[0].Content, "registered contributor prompt") {
 		t.Fatalf("system prompt missing contributor content: %q", messages[0].Content)
+	}
+}
+
+func TestBuildMessagesFromPrompt_OnlyStaticSystemPrefixHasCacheControl(t *testing.T) {
+	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "memory"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(workspace, "memory", "MEMORY.md"),
+		[]byte("remember this"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	cb := NewContextBuilder(workspace).
+		WithToolDiscovery(true).
+		WithSubagentGuidance()
+	if err := cb.RegisterPromptContributor(mcpServerPromptContributor{
+		serverName: "fs",
+		toolCount:  3,
+		deferred:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	messages := cb.BuildMessagesFromPrompt(PromptBuildRequest{
+		CurrentMessage: "hello",
+		SessionKey:     "session-a",
+	})
+	if len(messages) == 0 {
+		t.Fatal("no messages")
+	}
+	var marked []providers.ContentBlock
+	for _, part := range messages[0].SystemParts {
+		if part.CacheControl != nil {
+			marked = append(marked, part)
+		}
+	}
+	if len(marked) != 1 {
+		t.Fatalf("marked system parts = %d, want 1: %#v", len(marked), marked)
+	}
+	if marked[0].PromptSource != string(PromptSourceKernel) {
+		t.Fatalf("marked system part source = %q, want %q", marked[0].PromptSource, PromptSourceKernel)
+	}
+	if marked[0].CacheControl.Type != "ephemeral" {
+		t.Fatalf("marked system part cache = %#v, want ephemeral", marked[0].CacheControl)
+	}
+}
+
+func TestBuildSystemPromptForRequest_ProfileMarksOnlyFirstPart(t *testing.T) {
+	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
+	workspace := t.TempDir()
+	writeTurnProfileSkill(
+		t,
+		workspace,
+		"research",
+		"---\ndescription: research skill\n---\n# research\n\nResearch carefully.",
+	)
+	cb := NewContextBuilder(workspace)
+	_, blocks := cb.buildSystemPromptForRequest(PromptBuildRequest{
+		AllowedTools: []string{"read_file"},
+	})
+	if len(blocks) < 2 {
+		t.Fatalf("blocks = %d, want at least 2", len(blocks))
+	}
+	for i, block := range blocks {
+		if i == 0 {
+			if block.CacheControl == nil || block.CacheControl.Type != "ephemeral" {
+				t.Fatalf("first block cache = %#v, want ephemeral", block.CacheControl)
+			}
+			continue
+		}
+		if block.CacheControl != nil {
+			t.Fatalf("block %d cache = %#v, want nil", i, block.CacheControl)
+		}
 	}
 }

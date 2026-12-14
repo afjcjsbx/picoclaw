@@ -216,6 +216,13 @@ func persistLargeResultArtifactMode(
 		return
 	}
 
+	// Discovery payloads (tool_search) are machine-consumed and already bounded
+	// by the tool. A preview would hide the exact schema the model needs, and
+	// the artifact round trip defeats the point of the discovery call.
+	if result.NoSpill {
+		return
+	}
+
 	if result.ResponseHandled {
 		// The tool already delivered its payload to the user; the model only
 		// needs the short confirmation.

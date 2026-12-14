@@ -290,8 +290,7 @@ toolLoop:
 	// makes another LLM call. The tool result is in messages and the LLM will
 	// return it as finalContent in the next iteration.
 	//
-	// Discovery TTL is intentionally NOT ticked here: it advances once per
-	// conversational turn in runTurn, so a tool discovered in this turn stays
-	// callable across the remaining tool-loop iterations of the same turn.
+	// Deferred discovery is stable across the turn: deferred tools are invoked
+	// through the tool_call bridge and never promoted into the provider list.
 	return ToolControlContinue
 }

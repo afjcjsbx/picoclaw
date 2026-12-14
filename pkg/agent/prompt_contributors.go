@@ -34,7 +34,7 @@ func (c toolDiscoveryPromptContributor) ContributePrompt(
 			Slot:    PromptSlotTooling,
 			Source:  PromptSource{ID: PromptSourceToolDiscovery},
 			Content: content,
-			Cache:   PromptCacheEphemeral,
+			Cache:   PromptCacheNone,
 		},
 	}, nil
 }
@@ -63,7 +63,7 @@ func (c mcpServerPromptContributor) ContributePrompt(
 
 	availability := "available as native tools"
 	if c.deferred {
-		availability = "hidden behind tool discovery until unlocked"
+		availability = "discoverable through tool_search and callable with tool_call"
 	}
 
 	return []PromptPart{
@@ -78,7 +78,7 @@ func (c mcpServerPromptContributor) ContributePrompt(
 				c.toolCount,
 				availability,
 			),
-			Cache: PromptCacheEphemeral,
+			Cache: PromptCacheNone,
 		},
 	}, nil
 }
@@ -107,7 +107,7 @@ func (c subagentGuidancePromptContributor) ContributePrompt(
 			Slot:    PromptSlotTooling,
 			Source:  PromptSource{ID: PromptSourceSubagent},
 			Content: subagentGuidanceText,
-			Cache:   PromptCacheEphemeral,
+			Cache:   PromptCacheNone,
 		},
 	}, nil
 }
@@ -194,6 +194,13 @@ func promptSourceComponent(value string) string {
 
 func promptAllowsTool(req PromptBuildRequest, name string) bool {
 	if len(req.AllowedTools) == 0 {
+		return true
+	}
+	// Discovery bridge tools are part of the control plane: a profile that
+	// allows a deferred tool must still see the rules and the bridge that
+	// reach it. The underlying name is checked against the profile when it is
+	// actually invoked.
+	if tools.IsDiscoveryToolName(name) {
 		return true
 	}
 	allowed := cleanAllowedSet(req.AllowedTools)
