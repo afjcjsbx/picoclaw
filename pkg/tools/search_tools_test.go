@@ -63,7 +63,7 @@ func discoveryResults(t *testing.T, res *toolshared.ToolResult) []ToolSearchResu
 	}
 
 	start := strings.Index(res.ForLLM, "\n")
-	end := strings.Index(res.ForLLM, "\n\nSUCCESS")
+	end := strings.LastIndex(res.ForLLM, "\n\nInvoke with tool_call")
 	if start < 0 || end <= start {
 		t.Fatalf("unexpected discovery payload: %s", res.ForLLM)
 	}

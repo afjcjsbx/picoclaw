@@ -105,8 +105,8 @@ func (t *BM25SearchTool) Execute(ctx context.Context, args map[string]any) *tool
 		parameters, _ := t.registry.DeferredToolSchema(r.Document.Name)
 		results[i] = ToolSearchResult{
 			Name:        r.Document.Name,
-			Description: r.Document.Description,
-			Parameters:  parameters,
+			Description: compactToolDescription(r.Document.Description),
+			Parameters:  compactToolSchema(parameters),
 		}
 	}
 
@@ -134,12 +134,13 @@ func formatDiscoveryResponse(results []ToolSearchResult) *toolshared.ToolResult 
 	}
 
 	msg := fmt.Sprintf(
-		"Found %d tools:\n%s\n\nSUCCESS: These tools are deferred, so their schemas stay out of the provider tool list. Invoke one with tool_call using its exact name and arguments matching the schema above.",
+		"Found %d tools:\n%s\n\nInvoke with tool_call using the exact name and arguments.",
 		len(results),
 		string(b),
 	)
 
-	return toolshared.SilentResult(msg)
+	result := toolshared.SilentResult(msg)
+	return result
 }
 
 // Lightweight internal type used as corpus document for BM25.
