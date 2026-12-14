@@ -1606,3 +1606,88 @@ func TestBuildRequestBody_SystemBreakpointCapReservesSlots(t *testing.T) {
 		t.Fatalf("total markers = %d, want <= %d", total, maxCacheBreakpoints)
 	}
 }
+
+func TestBuildRequestBody_ReservesToolCacheBreakpoint(t *testing.T) {
+	tools := []ToolDefinition{
+		{Type: "function", Function: ToolFunctionDefinition{Name: "a", Parameters: map[string]any{}}},
+		{Type: "function", Function: ToolFunctionDefinition{Name: "b", Parameters: map[string]any{}}},
+	}
+
+	t.Run("plain system string", func(t *testing.T) {
+		body, err := buildRequestBody(
+			[]Message{{Role: "system", Content: "stable"}, {Role: "user", Content: "Hi"}},
+			tools,
+			"claude-sonnet-4-6",
+			map[string]any{"max_tokens": 1024},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		toolList := body["tools"].([]any)
+		last := toolList[len(toolList)-1].(map[string]any)
+		if _, ok := last["cache_control"]; !ok {
+			t.Fatal("last tool must carry the reserved tool-array breakpoint")
+		}
+		if _, ok := body["cache_control"]; !ok {
+			t.Fatal("plain system string may still use automatic caching alongside the tool marker")
+		}
+	})
+
+	t.Run("explicit system parts", func(t *testing.T) {
+		body, err := buildRequestBody(
+			[]Message{{
+				Role: "system",
+				SystemParts: []protocoltypes.ContentBlock{
+					{Type: "text", Text: "stable", CacheControl: &protocoltypes.CacheControl{Type: "ephemeral"}},
+				},
+			}, {Role: "user", Content: "Hi"}},
+			tools,
+			"claude-sonnet-4-6",
+			map[string]any{"max_tokens": 1024},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := body["cache_control"]; ok {
+			t.Fatal("explicit system parts must not mix top-level automatic caching")
+		}
+		toolList := body["tools"].([]any)
+		last := toolList[len(toolList)-1].(map[string]any)
+		if _, ok := last["cache_control"]; !ok {
+			t.Fatal("last tool must carry the reserved tool-array breakpoint")
+		}
+	})
+
+	t.Run("no tools", func(t *testing.T) {
+		body, err := buildRequestBody(
+			[]Message{{Role: "user", Content: "Hi"}},
+			nil,
+			"claude-sonnet-4-6",
+			map[string]any{"max_tokens": 1024},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := body["tools"]; ok {
+			t.Fatal("tools must be absent")
+		}
+	})
+
+	t.Run("non-Claude", func(t *testing.T) {
+		body, err := buildRequestBody(
+			[]Message{{Role: "system", Content: "stable"}, {Role: "user", Content: "Hi"}},
+			tools,
+			"qwen3-coder-plus",
+			map[string]any{"max_tokens": 1024},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		toolList := body["tools"].([]any)
+		for _, tool := range toolList {
+			if _, ok := tool.(map[string]any)["cache_control"]; ok {
+				t.Fatal("non-Claude endpoints must not receive tool cache_control")
+			}
+		}
+	})
+}

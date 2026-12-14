@@ -479,12 +479,16 @@ func buildRequestBody(
 		result["cache_control"] = map[string]any{"type": "ephemeral"}
 	}
 
-	// Add tools if present. With explicit system parts, tools come first in
-	// the cached prefix, so a breakpoint on the last one keeps them cached
-	// when the system prompt changes.
+	// Add tools if present. The stable tool array gets a reserved breakpoint:
+	// tools precede the system prompt in Anthropic's cache hierarchy, so
+	// marking the last one keeps the whole array cached even when the volatile
+	// system suffix or the conversation changes later in the request.
 	if len(tools) > 0 {
-		cacheLast := explicitSystem && breakpoints < maxCacheBreakpoints
+		cacheLast := cachingSupported && breakpoints < maxCacheBreakpoints
 		result["tools"] = buildTools(tools, cacheLast)
+		if cacheLast {
+			breakpoints++
+		}
 	}
 
 	// Extended Thinking / Adaptive Thinking.
