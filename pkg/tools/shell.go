@@ -60,6 +60,7 @@ type ExecTool struct {
 	allowedPathPatterns  []*regexp.Regexp
 	restrictToWorkspace  bool
 	allowRemote          bool
+	allowLocalWorkbench  bool
 	maxOutputChars       int
 	maxInlineResultChars int
 	// baseEnv is the lookup view for the command guard (HOME, CDPATH).
@@ -164,6 +165,7 @@ func NewExecToolWithConfig(
 		allowedPathPatterns:  allowedPathPatterns,
 		restrictToWorkspace:  restrict,
 		allowRemote:          execConfig.AllowRemote,
+		allowLocalWorkbench:  execConfig.AllowLocalWorkbench,
 		maxOutputChars:       execConfig.GetMaxOutputChars(),
 		baseEnv:              baseEnv,
 		baseEnvList:          buildEnvList(baseEnv),
@@ -224,7 +226,9 @@ func (t *ExecTool) execute(
 	// cron command jobs are authorized by their own allowlist and reach this
 	// tool through executeScheduled; only their run action skips this gate.
 	scheduledRun := scheduled && action == "run"
-	if !t.allowRemote && !scheduledRun && !constants.IsInternalChannel(strings.TrimSpace(toolshared.ToolChannel(ctx))) {
+	localWorkbench := t.allowLocalWorkbench && toolshared.IsLocalWorkbench(ctx)
+	if !t.allowRemote && !scheduledRun && !localWorkbench &&
+		!constants.IsInternalChannel(strings.TrimSpace(toolshared.ToolChannel(ctx))) {
 		return toolshared.ErrorResult("exec is restricted to internal channels")
 	}
 
@@ -302,4 +306,17 @@ func (t *ExecTool) KillMovedSessionsForSession(sessionKey string) int {
 		return 0
 	}
 	return t.sessionManager.KillMovedForSession(sessionKey)
+}
+
+// KillMovedPicoSessions stops only commands belonging to the requesting Pico
+// ingress class. Both classes can use the same conversation ID.
+func (t *ExecTool) KillMovedPicoSessions(sessionKey string, localWorkbench bool) int {
+	if t == nil || t.sessionManager == nil {
+		return 0
+	}
+	ownerChannel := "pico"
+	if localWorkbench {
+		ownerChannel = localWorkbenchExecOwner
+	}
+	return t.sessionManager.killMovedForSession(sessionKey, ownerChannel)
 }

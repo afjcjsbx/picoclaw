@@ -100,6 +100,39 @@ func normalizeSteeringScope(scope string) string {
 	return scope
 }
 
+// An authenticated workbench turn may consume only steering queued from the
+// same class of ingress. Scope keys are in-memory only.
+func steeringScopeForOrigin(sessionKey string, inbound *bus.InboundContext) string {
+	if inbound.IsLocalWorkbench() {
+		return "\x00workbench:" + sessionKey
+	}
+	return sessionKey
+}
+
+func (ts *turnState) steeringScope() string {
+	return steeringScopeForOrigin(ts.sessionKey, ts.opts.Dispatch.InboundContext)
+}
+
+func (al *AgentLoop) dequeueInitialSteering(sessionKey string, inbound *bus.InboundContext) []providers.Message {
+	msgs, _ := al.dequeueInitialSteeringWithSender(sessionKey, inbound)
+	return msgs
+}
+
+// dequeueInitialSteeringWithSender also reports the sender identity to charge
+// for the resulting continuation turn. A local workbench turn drains only its
+// own scope; ordinary ingress keeps the legacy manual-scope fallback.
+func (al *AgentLoop) dequeueInitialSteeringWithSender(
+	sessionKey string,
+	inbound *bus.InboundContext,
+) ([]providers.Message, string) {
+	if inbound.IsLocalWorkbench() {
+		return al.dequeueSteeringMessagesForScopeWithSender(
+			steeringScopeForOrigin(sessionKey, inbound),
+		)
+	}
+	return al.dequeueSteeringMessagesForScopeWithFallbackSender(sessionKey)
+}
+
 // pushScope enqueues a steering message for the provided scope.
 func (sq *steeringQueue) pushScope(scope string, msg providers.Message) error {
 	return sq.pushScopeFrom(scope, msg, "")
@@ -145,22 +178,24 @@ func (sq *steeringQueue) requeueScopeFrom(scope string, msgs []providers.Message
 // dequeueScope removes and returns pending steering messages for the provided
 // scope according to the configured mode.
 func (sq *steeringQueue) dequeueScope(scope string) []providers.Message {
-	sq.mu.Lock()
-	defer sq.mu.Unlock()
-
-	return steeringMessages(sq.dequeueLocked(normalizeSteeringScope(scope)))
-}
-
-// dequeueScopeWithFallback drains the scoped queue first and falls back to the
-// legacy manual scope for backwards compatibility.
-func (sq *steeringQueue) dequeueScopeWithFallback(scope string) []providers.Message {
-	msgs, _ := sq.dequeueScopeWithFallbackSender(scope)
+	msgs, _ := sq.dequeueScopeWithSender(scope)
 	return msgs
 }
 
-// dequeueScopeWithFallbackSender is dequeueScopeWithFallback that also returns
-// the sender identity to charge for the dequeued batch. When a batch mixes
-// senders (a shared group chat), the most recently admitted sender is used.
+// dequeueScopeWithSender drains a specific scope without the legacy fallback
+// and reports the sender identity admitted with the batch.
+func (sq *steeringQueue) dequeueScopeWithSender(scope string) ([]providers.Message, string) {
+	sq.mu.Lock()
+	defer sq.mu.Unlock()
+
+	entries := sq.dequeueLocked(normalizeSteeringScope(scope))
+	return steeringMessages(entries), steeringSender(entries)
+}
+
+// dequeueScopeWithFallbackSender drains the scoped queue first and falls back
+// to the legacy manual scope for backwards compatibility. It also returns the
+// sender identity to charge for the dequeued batch. When a batch mixes senders
+// (a shared group chat), the most recently admitted sender is used.
 func (sq *steeringQueue) dequeueScopeWithFallbackSender(scope string) ([]providers.Message, string) {
 	sq.mu.Lock()
 	defer sq.mu.Unlock()
@@ -317,16 +352,17 @@ func (al *AgentLoop) dequeueSteeringMessagesForScope(scope string) []providers.M
 	return al.steering.dequeueScope(scope)
 }
 
-func (al *AgentLoop) dequeueSteeringMessagesForScopeWithFallback(scope string) []providers.Message {
+func (al *AgentLoop) dequeueSteeringMessagesForScopeWithSender(
+	scope string,
+) ([]providers.Message, string) {
 	if al.steering == nil {
-		return nil
+		return nil, ""
 	}
-	return al.steering.dequeueScopeWithFallback(scope)
+	return al.steering.dequeueScopeWithSender(scope)
 }
 
-// dequeueSteeringMessagesForScopeWithFallbackSender drains the queue like
-// dequeueSteeringMessagesForScopeWithFallback and also reports the sender to
-// charge for the resulting continuation turn.
+// dequeueSteeringMessagesForScopeWithFallbackSender drains the queue and also
+// reports the sender to charge for the resulting continuation turn.
 func (al *AgentLoop) dequeueSteeringMessagesForScopeWithFallbackSender(
 	scope string,
 ) ([]providers.Message, string) {
@@ -364,19 +400,24 @@ func (al *AgentLoop) clearSteeringMessagesForScope(scope string) int {
 func (al *AgentLoop) continueWithSteeringMessages(
 	ctx context.Context,
 	agent *AgentInstance,
-	sessionKey, channel, chatID string,
+	target continuationTarget,
 	scope *session.SessionScope,
 	senderID string,
 	steeringMsgs []providers.Message,
 ) (string, error) {
 	dispatch := DispatchRequest{
-		SessionKey:   sessionKey,
+		SessionKey:   target.SessionKey,
 		SessionScope: session.CloneScope(scope),
 	}
-	if channel != "" || chatID != "" || senderID != "" {
+	if target.Inbound.IsLocalWorkbench() {
+		dispatch.InboundContext = cloneInboundContext(target.Inbound)
+		if senderID != "" {
+			dispatch.InboundContext.SenderID = senderID
+		}
+	} else if target.Channel != "" || target.ChatID != "" || senderID != "" {
 		dispatch.InboundContext = &bus.InboundContext{
-			Channel:  channel,
-			ChatID:   chatID,
+			Channel:  target.Channel,
+			ChatID:   target.ChatID,
 			ChatType: inferChatTypeFromSessionScope(scope),
 			SenderID: senderID,
 		}
@@ -423,6 +464,11 @@ func (al *AgentLoop) agentForSession(sessionKey string) *AgentInstance {
 //
 // If no steering messages are pending, it returns an empty string.
 func (al *AgentLoop) Continue(ctx context.Context, sessionKey, channel, chatID string) (string, error) {
+	return al.continueSteering(ctx, continuationTarget{SessionKey: sessionKey, Channel: channel, ChatID: chatID})
+}
+
+func (al *AgentLoop) continueSteering(ctx context.Context, target continuationTarget) (string, error) {
+	sessionKey := target.SessionKey
 	// Claim the session with a unique placeholder to prevent a TOCTOU race where two
 	// concurrent Continue calls for the same session both pass the active-turn
 	// check and create parallel turns. The placeholder is replaced by the real
@@ -430,6 +476,7 @@ func (al *AgentLoop) Continue(ctx context.Context, sessionKey, channel, chatID s
 	placeholder := &turnState{
 		turnID: "pending-continue-" + sessionKey + "-" + fmt.Sprintf("%d", al.turnSeq.Add(1)),
 		phase:  TurnPhaseSetup,
+		opts:   processOptions{Dispatch: DispatchRequest{InboundContext: target.Inbound}},
 	}
 	if _, loaded := al.activeTurnStates.LoadOrStore(sessionKey, placeholder); loaded {
 		if active := al.GetActiveTurnBySession(sessionKey); active != nil {
@@ -447,7 +494,7 @@ func (al *AgentLoop) Continue(ctx context.Context, sessionKey, channel, chatID s
 		al.warnMCPInitFailure(err)
 	}
 
-	steeringMsgs, senderID := al.dequeueSteeringMessagesForScopeWithFallbackSender(sessionKey)
+	steeringMsgs, senderID := al.dequeueInitialSteeringWithSender(sessionKey, target.Inbound)
 	if len(steeringMsgs) == 0 {
 		al.activeTurnStates.Delete(sessionKey)
 		return "", nil
@@ -467,21 +514,34 @@ func (al *AgentLoop) Continue(ctx context.Context, sessionKey, channel, chatID s
 	// Continuation turns skip processMessage, so enforce the daily budgets here
 	// with the sender admitted by the queue. Without this check a queued
 	// message could spend tokens after the sender budget was exhausted.
-	if notice, exceeded := al.tokenBudgetBlockedNotice(sessionKey, channel, senderID); notice != "" {
+	budgetInbound := &bus.InboundContext{
+		Channel:  target.Channel,
+		ChatID:   target.ChatID,
+		SenderID: senderID,
+	}
+	if target.Inbound.IsLocalWorkbench() {
+		budgetInbound = cloneInboundContext(target.Inbound)
+		if senderID != "" {
+			budgetInbound.SenderID = senderID
+		}
+	}
+	if notice, exceeded := al.tokenBudgetBlockedNotice(
+		sessionKey,
+		target.Channel,
+		senderID,
+	); notice != "" {
 		meta := HookMeta{
-			AgentID:    agent.ID,
-			SessionKey: sessionKey,
-			Source:     "token_budget",
-			turnContext: newTurnContext(
-				&bus.InboundContext{Channel: channel, ChatID: chatID, SenderID: senderID},
-				nil,
-				scope,
-			),
+			AgentID:     agent.ID,
+			SessionKey:  sessionKey,
+			Source:      "token_budget",
+			turnContext: newTurnContext(budgetInbound, nil, scope),
 		}
 		al.emitTokenBudgetExceeded(meta, exceeded)
 		// The queue is drained as a batch; clear the remainder so the drain
 		// loop does not retry the same blocked batch forever.
-		if dropped := al.clearSteeringMessagesForScope(sessionKey); dropped > 0 {
+		if dropped := al.clearSteeringMessagesForScope(
+			steeringScopeForOrigin(sessionKey, target.Inbound),
+		); dropped > 0 {
 			logger.WarnCF("agent", "Dropped steering messages after token budget block", map[string]any{
 				"session_key": sessionKey,
 				"dropped":     dropped,
@@ -497,7 +557,7 @@ func (al *AgentLoop) Continue(ctx context.Context, sessionKey, channel, chatID s
 		}
 	}
 
-	return al.continueWithSteeringMessages(ctx, agent, sessionKey, channel, chatID, scope, senderID, steeringMsgs)
+	return al.continueWithSteeringMessages(ctx, agent, target, scope, senderID, steeringMsgs)
 }
 
 // ====================== Hard Abort ======================
@@ -519,7 +579,10 @@ func (al *AgentLoop) HardAbort(sessionKey string) error {
 	if !ok {
 		return fmt.Errorf("invalid turn state type for session %s", sessionKey)
 	}
+	return abortTurn(sessionKey, ts)
+}
 
+func abortTurn(sessionKey string, ts *turnState) error {
 	if strings.HasPrefix(ts.turnID, "pending-") {
 		return fmt.Errorf("turn is still initializing for session %s", sessionKey)
 	}

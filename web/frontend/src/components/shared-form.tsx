@@ -1,5 +1,10 @@
 import { IconChevronDown, IconEye, IconEyeOff } from "@tabler/icons-react"
-import { type KeyboardEventHandler, type ReactNode, useState } from "react"
+import {
+  type KeyboardEventHandler,
+  type ReactNode,
+  useId,
+  useState,
+} from "react"
 import { useTranslation } from "react-i18next"
 
 import {
@@ -157,25 +162,38 @@ export function SwitchCardField({
   layout = "default",
   transparent,
 }: SwitchCardFieldProps) {
+  const controlId = useId()
+  const labelId = `${controlId}-label`
+  const hintId = hint ? `${controlId}-hint` : undefined
   if (layout === "setting-row") {
     return (
       <div className="flex flex-col gap-4 py-4 md:grid md:grid-cols-[280px_minmax(0,1fr)] md:items-center md:gap-8">
         <div className="w-full min-w-0">
-          <p className="text-sm leading-relaxed font-medium break-words whitespace-normal">
+          <label
+            id={labelId}
+            htmlFor={controlId}
+            className="text-sm leading-relaxed font-medium break-words whitespace-normal"
+          >
             {label}
-          </p>
+          </label>
           {hint && (
-            <p className="text-muted-foreground mt-1 text-xs leading-relaxed break-words whitespace-normal">
+            <p
+              id={hintId}
+              className="text-muted-foreground mt-1 text-xs leading-relaxed break-words whitespace-normal"
+            >
               {hint}
             </p>
           )}
         </div>
         <div className="flex items-center md:justify-self-end">
           <Switch
+            id={controlId}
             checked={checked}
             onCheckedChange={onCheckedChange}
             disabled={disabled}
-            aria-label={ariaLabel ?? label}
+            aria-label={ariaLabel}
+            aria-labelledby={ariaLabel ? undefined : labelId}
+            aria-describedby={hintId}
           />
         </div>
         {children && (

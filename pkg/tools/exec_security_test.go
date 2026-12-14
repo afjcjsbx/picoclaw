@@ -55,6 +55,37 @@ func execSessionIDs(t *testing.T, result *toolshared.ToolResult) []string {
 	return ids
 }
 
+func TestExecTool_LocalWorkbenchOptInAndOwnership(t *testing.T) {
+	tool, _ := newSecurityExecTool(t, false)
+	remote := toolshared.WithToolContext(context.Background(), "pico", "pico:shared")
+	local := toolshared.WithLocalWorkbench(remote, true)
+	markedWeixin := toolshared.WithLocalWorkbench(
+		toolshared.WithToolContext(context.Background(), "weixin", "chat"),
+		true,
+	)
+	run := map[string]any{"action": "run", "command": "echo workbench"}
+	require.True(t, tool.Execute(local, run).IsError)
+
+	tool.allowLocalWorkbench = true
+	for _, ctx := range []context.Context{remote, markedWeixin} {
+		for _, action := range []string{"run", "list", "poll", "wait", "read", "write", "kill", "send-keys"} {
+			result := tool.Execute(ctx, map[string]any{
+				"action": action, "command": "echo workbench", "localWorkbench": true,
+			})
+			require.True(t, result.IsError, action)
+			require.Contains(t, result.ForLLM, "restricted to internal channels", action)
+		}
+	}
+	id := startSecuritySession(t, tool, local, "echo workbench")
+	require.Equal(t, []string{id}, execSessionIDs(t, tool.Execute(local, map[string]any{"action": "list"})))
+
+	tool.allowRemote = true
+	require.Empty(t, execSessionIDs(t, tool.Execute(remote, map[string]any{"action": "list"})))
+	result := tool.Execute(remote, map[string]any{"action": "kill", "sessionId": id})
+	require.True(t, result.IsError)
+	require.Contains(t, result.ForLLM, "session not found")
+}
+
 // TestExecTool_RemoteChannelBlockedForAllActions verifies the channel guard
 // applies before dispatch, not only to action=run.
 func TestExecTool_RemoteChannelBlockedForAllActions(t *testing.T) {

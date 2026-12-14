@@ -135,7 +135,19 @@ func (al *AgentLoop) drainQueuedSteeringContinuations(
 	}
 
 	finalResponse := ""
-	for al.pendingSteeringCountForScope(target.SessionKey) > 0 {
+	current := *target
+	for {
+		scope := steeringScopeForOrigin(current.SessionKey, current.Inbound)
+		depth := al.pendingSteeringCountForScope(scope)
+		if depth == 0 {
+			if !current.Inbound.IsLocalWorkbench() {
+				break
+			}
+			// Background completion notices use ordinary ingress. Deliver them
+			// in a separate continuation that has no workbench authority.
+			current.Inbound = nil
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return finalResponse, err
 		}
@@ -145,10 +157,10 @@ func (al *AgentLoop) drainQueuedSteeringContinuations(
 				"channel":     target.Channel,
 				"chat_id":     target.ChatID,
 				"session_key": target.SessionKey,
-				"queue_depth": al.pendingSteeringCountForScope(target.SessionKey),
+				"queue_depth": depth,
 			})
 
-		continued, continueErr := al.Continue(ctx, target.SessionKey, target.Channel, target.ChatID)
+		continued, continueErr := al.continueSteering(ctx, current)
 		if continueErr != nil {
 			return finalResponse, continueErr
 		}

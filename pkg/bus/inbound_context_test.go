@@ -20,7 +20,8 @@ func TestNormalizeInboundMessage_ConversationID(t *testing.T) {
 }
 
 func TestInboundContextIsZero_ConversationID(t *testing.T) {
-	if (InboundContext{ConversationID: "tag-1"}).isZero() {
+	ctx := InboundContext{ConversationID: "tag-1"}
+	if ctx.isZero() {
 		t.Fatal("context with only a conversation ID must not be zero")
 	}
 }

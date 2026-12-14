@@ -530,9 +530,14 @@ func main() {
 		logger.Fatalf("Invalid allowed CIDR configuration: %v", err)
 	}
 
+	localWorkbench, err := middleware.LocalWorkbenchPolicy(launcherCfg.TrustedProxyCIDRs)
+	if err != nil {
+		logger.Fatalf("Invalid trusted proxy CIDR configuration: %v", err)
+	}
 	dashAuth := middleware.LauncherDashboardAuth(middleware.LauncherDashboardAuthConfig{
 		ExpectedCookie: dashboardSessionCookie,
 		LocalAutoLogin: localAutoLogin,
+		LocalWorkbench: localWorkbench,
 	}, accessControlledMux)
 
 	// Apply middleware stack

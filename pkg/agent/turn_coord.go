@@ -39,7 +39,7 @@ func (al *AgentLoop) runTurn(
 	al.registerActiveTurn(ts)
 	defer al.clearActiveTurn(ts)
 
-	if al.takePendingStop(ts.sessionKey) {
+	if al.takePendingStop(ts.steeringScope()) {
 		_ = ts.requestHardAbort()
 	}
 
@@ -168,7 +168,12 @@ func (al *AgentLoop) runTurn(
 				exec.pendingMessages = nil
 			}
 		} else if !ts.opts.SkipInitialSteeringPoll {
-			if steerMsgs := al.dequeueSteeringMessagesForScopeWithFallback(ts.sessionKey); len(steerMsgs) > 0 {
+			if steerMsgs := al.dequeueInitialSteering(
+				ts.sessionKey,
+				ts.opts.Dispatch.InboundContext,
+			); len(
+				steerMsgs,
+			) > 0 {
 				pendingMessages = append(pendingMessages, steerMsgs...)
 			}
 		}
@@ -356,7 +361,7 @@ func (al *AgentLoop) runTurn(
 	// queue. Hand it back so the post-turn continuation still delivers it.
 	if ts.parentTurnState == nil {
 		al.requeueSteeringMessagesForScopeFrom(
-			ts.sessionKey,
+			ts.steeringScope(),
 			exec.pendingMessages,
 			ts.opts.Dispatch.SenderID(),
 		)

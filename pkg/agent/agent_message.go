@@ -31,6 +31,7 @@ func (al *AgentLoop) buildContinuationTarget(msg bus.InboundMessage) (*continuat
 		SessionKey: resolveScopeKey(allocation.SessionKey, effectiveSessionKey(msg)),
 		Channel:    msg.Channel,
 		ChatID:     msg.ChatID,
+		Inbound:    &msg.Context,
 	}, nil
 }
 

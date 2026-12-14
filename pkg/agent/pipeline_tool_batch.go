@@ -395,6 +395,7 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		ts.opts.Dispatch.MessageID(),
 		ts.opts.Dispatch.ReplyToMessageID(),
 	)
+	pc.execCtx = toolshared.WithLocalWorkbench(pc.execCtx, ts.opts.Dispatch.InboundContext.IsLocalWorkbench())
 	pc.execCtx = toolshared.WithToolSessionContext(
 		pc.execCtx,
 		ts.agent.ID,
@@ -414,7 +415,7 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 	}
 	if b.al.steering != nil {
 		pc.execCtx = toolshared.WithSteerSignal(pc.execCtx, func() <-chan struct{} {
-			return b.al.steering.readyScope(ts.sessionKey)
+			return b.al.steering.readyScope(ts.steeringScope())
 		})
 	}
 	if ts.parentTurnState != nil || ts.joinSubTurns {
@@ -750,7 +751,7 @@ func (b *toolBatch) conclude(pcs []*preparedCall) toolStep {
 // pending it persists every later call as skipped and reports true.
 func (b *toolBatch) checkpoint(i int) bool {
 	al, ts, exec := b.al, b.ts, b.exec
-	if steerMsgs := al.dequeueSteeringMessagesForScope(ts.sessionKey); len(steerMsgs) > 0 {
+	if steerMsgs := al.dequeueSteeringMessagesForScope(ts.steeringScope()); len(steerMsgs) > 0 {
 		exec.pendingMessages = append(exec.pendingMessages, steerMsgs...)
 	}
 

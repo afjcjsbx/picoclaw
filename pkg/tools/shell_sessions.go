@@ -65,10 +65,21 @@ func jsonResult(resp toolshared.ExecResponse, forUser string) *toolshared.ToolRe
 	return &toolshared.ToolResult{ForLLM: string(data), ForUser: forUser, IsError: false}
 }
 
+const localWorkbenchExecOwner = "pico/local-workbench"
+
+// execOwnerChannel keeps workbench process ownership separate from Pico's
+// protocol identity, which may also be used by an ordinary authenticated client.
+func execOwnerChannel(ctx context.Context) string {
+	if toolshared.IsLocalWorkbench(ctx) {
+		return localWorkbenchExecOwner
+	}
+	return strings.TrimSpace(toolshared.ToolChannel(ctx))
+}
+
 func (t *ExecTool) executeList(ctx context.Context) *toolshared.ToolResult {
 	sessions := t.sessionManager.ListForCaller(
 		toolshared.ToolAgentID(ctx),
-		toolshared.ToolChannel(ctx),
+		execOwnerChannel(ctx),
 		toolshared.ToolChatID(ctx),
 	)
 	return jsonResult(
@@ -93,7 +104,7 @@ func (t *ExecTool) lookupSession(ctx context.Context, sessionID string) (*Proces
 	session, err := t.sessionManager.GetForCaller(
 		sessionID,
 		toolshared.ToolAgentID(ctx),
-		toolshared.ToolChannel(ctx),
+		execOwnerChannel(ctx),
 		toolshared.ToolChatID(ctx),
 	)
 	if err != nil {

@@ -518,11 +518,12 @@ func (s *ProcessSession) isOwnedBy(agentID, channel, chatID string) bool {
 
 // isMovedForSession reports whether a still-running session was created by
 // promoting a foreground command from the given conversation.
-func (s *ProcessSession) isMovedForSession(sessionKey string) bool {
+func (s *ProcessSession) isMovedForSession(sessionKey, ownerChannel string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.movedFromForeground &&
 		s.ownerSessionKey == strings.TrimSpace(sessionKey) &&
+		(ownerChannel == "" || s.ownerChannel == ownerChannel) &&
 		s.Status == "running"
 }
 
@@ -584,6 +585,10 @@ func (sm *SessionManager) Stop() {
 // promoting a foreground command from sessionKey. Explicit background runs are
 // not touched. It returns the number of sessions killed.
 func (sm *SessionManager) KillMovedForSession(sessionKey string) int {
+	return sm.killMovedForSession(sessionKey, "")
+}
+
+func (sm *SessionManager) killMovedForSession(sessionKey, ownerChannel string) int {
 	sessionKey = strings.TrimSpace(sessionKey)
 	if sessionKey == "" {
 		return 0
@@ -600,7 +605,7 @@ func (sm *SessionManager) KillMovedForSession(sessionKey string) int {
 
 	killed := 0
 	for _, session := range sessions {
-		if !session.isMovedForSession(sessionKey) {
+		if !session.isMovedForSession(sessionKey, ownerChannel) {
 			continue
 		}
 		if err := session.Kill(); err != nil {

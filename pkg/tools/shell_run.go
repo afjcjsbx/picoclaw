@@ -205,7 +205,7 @@ func (t *ExecTool) newBackgroundSession(ctx context.Context, command string, pty
 		StartTime:       time.Now().Unix(),
 		Status:          "running",
 		ownerAgentID:    toolshared.ToolAgentID(ctx),
-		ownerChannel:    strings.TrimSpace(toolshared.ToolChannel(ctx)),
+		ownerChannel:    execOwnerChannel(ctx),
 		ownerChatID:     toolshared.ToolChatID(ctx),
 		ownerSessionKey: strings.TrimSpace(toolshared.ToolSessionKey(ctx)),
 		ptyKeyMode:      PtyKeyModeCSI,

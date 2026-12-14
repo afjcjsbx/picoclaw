@@ -337,8 +337,14 @@ export function ConfigPage() {
           enabled: form.execEnabled,
         }
 
-        if (form.execEnabled) {
+        if (form.allowLocalWorkbench !== baseline.allowLocalWorkbench) {
+          execConfigPatch.allow_local_workbench = form.allowLocalWorkbench
+        }
+        if (form.allowRemote !== baseline.allowRemote) {
           execConfigPatch.allow_remote = form.allowRemote
+        }
+
+        if (form.execEnabled) {
           execConfigPatch.enable_deny_patterns = form.enableDenyPatterns
           execConfigPatch.custom_allow_patterns = parseMultilineList(
             form.customAllowPatternsText,

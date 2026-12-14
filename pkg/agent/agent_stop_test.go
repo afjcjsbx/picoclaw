@@ -33,9 +33,9 @@ func TestStopActiveTurnKillsMovedExecSessions(t *testing.T) {
 	stub := &movedExecStub{}
 	al.RegisterTool(stub)
 
-	result, err := al.stopActiveTurnForSession("session-stop")
+	result, err := al.stopActiveTurnForOrigin("session-stop", nil)
 	if err != nil {
-		t.Fatalf("stopActiveTurnForSession: %v", err)
+		t.Fatalf("stopActiveTurnForOrigin: %v", err)
 	}
 	if !result.Stopped {
 		t.Fatal("expected /stop to report that the moved command was stopped")

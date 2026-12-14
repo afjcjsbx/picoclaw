@@ -17,6 +17,7 @@ import (
 type gatewayEndpoint struct {
 	url       *url.URL
 	transport http.RoundTripper
+	ipc       bool
 }
 
 func (e gatewayEndpoint) client(timeout time.Duration) *http.Client {
@@ -32,7 +33,7 @@ func (h *Handler) gatewayIPCEndpoint() gatewayEndpoint {
 		h.gatewayIPCTransport = gatewayipc.Transport(globalConfigDir())
 	})
 	target, _ := url.Parse(gatewayipc.BaseURL)
-	return gatewayEndpoint{url: target, transport: h.gatewayIPCTransport}
+	return gatewayEndpoint{url: target, transport: h.gatewayIPCTransport, ipc: true}
 }
 
 func (h *Handler) gatewayProxyEndpoint(pidData *ppid.PidFileData) gatewayEndpoint {

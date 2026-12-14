@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -50,6 +51,8 @@ type LauncherDashboardAuthConfig struct {
 	LocalAutoLogin *LauncherDashboardLocalAutoLogin
 	// SecureCookie sets the session cookie's Secure flag. If nil, DefaultLauncherDashboardSecureCookie is used.
 	SecureCookie func(*http.Request) bool
+	// LocalWorkbench classifies requests after dashboard password authentication.
+	LocalWorkbench func(*http.Request) bool
 }
 
 // LauncherDashboardLocalAutoLogin is an in-memory, one-shot startup grant.
@@ -133,6 +136,7 @@ func ClearLauncherDashboardSessionCookie(w http.ResponseWriter, r *http.Request,
 // Public paths are login/setup pages and /api/auth/* handlers.
 func LauncherDashboardAuth(cfg LauncherDashboardAuthConfig, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		StripLocalWorkbenchHeader(r)
 		p := canonicalAuthPath(r.URL.Path)
 		if p == LauncherDashboardLocalAutoLoginPath {
 			handleLauncherLocalAutoLogin(w, r, cfg)
@@ -143,6 +147,9 @@ func LauncherDashboardAuth(cfg LauncherDashboardAuthConfig, next http.Handler) h
 			return
 		}
 		if validLauncherDashboardAuth(r, cfg) {
+			if cfg.LocalWorkbench != nil && cfg.LocalWorkbench(r) {
+				r = r.WithContext(context.WithValue(r.Context(), localWorkbenchContextKey{}, true))
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
