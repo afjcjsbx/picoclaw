@@ -50,7 +50,7 @@ func addStartedDispatchTestWorker(
 ) *channelWorker {
 	t.Helper()
 
-	w := newChannelWorker(name, ch, name)
+	w := newChannelWorker(ctx, name, ch, name)
 	w.pendingOutbound = newPendingQueue[bus.OutboundMessage](pendingLimit)
 	w.pendingMedia = newPendingQueue[bus.OutboundMediaMessage](pendingLimit)
 	w.limiter = rate.NewLimiter(rate.Inf, 1)
@@ -524,8 +524,8 @@ func TestShutdownReportsDroppedPendingMessages(t *testing.T) {
 
 func TestWorkerPumpsExitOnShutdown(t *testing.T) {
 	ch := &dispatchTestChannel{}
-	w := newChannelWorker("pump-test", ch, "pump-test")
 	ctx := context.Background()
+	w := newChannelWorker(ctx, "pump-test", ch, "pump-test")
 
 	w.startPumps(ctx)
 
