@@ -580,14 +580,7 @@ func setupAndStartServices(
 	if cfg.Heartbeat.Enabled {
 		fmt.Println("✓ Heartbeat service started")
 	}
-	runningServices.MediaStore = media.NewFileMediaStoreWithCleanup(media.MediaCleanerConfig{
-		Enabled:  cfg.Tools.MediaCleanup.Enabled,
-		MaxAge:   time.Duration(cfg.Tools.MediaCleanup.MaxAge) * time.Minute,
-		Interval: cfg.Power.ScalePollInterval(time.Duration(cfg.Tools.MediaCleanup.Interval) * time.Minute),
-	})
-	if fms, ok := runningServices.MediaStore.(*media.FileMediaStore); ok {
-		fms.Start()
-	}
+	ensureMediaStore(runningServices, cfg)
 
 	runningServices.ChannelManager, err = channels.NewManager(
 		cfg,
@@ -705,11 +698,36 @@ func stopAndCleanupServices(runningServices *services, shutdownTimeout time.Dura
 	if cs := runningServices.getCronService(); cs != nil {
 		cs.Stop()
 	}
-	if runningServices.MediaStore != nil {
+	// Reloads keep the media store alive and reconfigure it in place so refs
+	// held by in-flight work remain resolvable. Only full shutdown stops it.
+	if !isReload && runningServices.MediaStore != nil {
 		if fms, ok := runningServices.MediaStore.(*media.FileMediaStore); ok {
 			fms.Stop()
 		}
 	}
+}
+
+func mediaCleanerConfig(cfg *config.Config) media.MediaCleanerConfig {
+	return media.MediaCleanerConfig{
+		Enabled:  cfg.Tools.MediaCleanup.Enabled,
+		MaxAge:   time.Duration(cfg.Tools.MediaCleanup.MaxAge) * time.Minute,
+		Interval: cfg.Power.ScalePollInterval(time.Duration(cfg.Tools.MediaCleanup.Interval) * time.Minute),
+	}
+}
+
+// ensureMediaStore creates the media store on first use and reconfigures the
+// existing one on subsequent calls (i.e. reloads), preserving all live refs.
+func ensureMediaStore(runningServices *services, cfg *config.Config) media.MediaStore {
+	cleanerCfg := mediaCleanerConfig(cfg)
+	if fms, ok := runningServices.MediaStore.(*media.FileMediaStore); ok && fms != nil {
+		fms.Reconfigure(cleanerCfg)
+		return fms
+	}
+
+	fms := media.NewFileMediaStoreWithCleanup(cleanerCfg)
+	fms.Start()
+	runningServices.MediaStore = fms
+	return fms
 }
 
 func shutdownGateway(
@@ -869,18 +887,11 @@ func restartServices(
 	if cfg.Heartbeat.Enabled {
 		fmt.Println("  ✓ Heartbeat service restarted")
 	}
-	runningServices.MediaStore = media.NewFileMediaStoreWithCleanup(media.MediaCleanerConfig{
-		Enabled:  cfg.Tools.MediaCleanup.Enabled,
-		MaxAge:   time.Duration(cfg.Tools.MediaCleanup.MaxAge) * time.Minute,
-		Interval: cfg.Power.ScalePollInterval(time.Duration(cfg.Tools.MediaCleanup.Interval) * time.Minute),
-	})
-	if fms, ok := runningServices.MediaStore.(*media.FileMediaStore); ok {
-		fms.Start()
-	}
+	store := ensureMediaStore(runningServices, cfg)
 	if runningServices.ChannelManager != nil {
-		runningServices.ChannelManager.SetMediaStore(runningServices.MediaStore)
+		runningServices.ChannelManager.SetMediaStore(store)
 	}
-	al.SetMediaStore(runningServices.MediaStore)
+	al.SetMediaStore(store)
 
 	al.SetChannelManager(runningServices.ChannelManager)
 
