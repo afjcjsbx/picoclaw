@@ -58,6 +58,11 @@ JSON schemas in the tool result, and invokes them through `tool_call`. A provide
 still execute a registered deferred tool directly; this does not promote the tool or expose its schema. Agent allowlists,
 turn profiles, approval hooks, and argument validation still apply to the underlying tool name.
 
+Because the model-facing `tools=` array contains only the stable bridge tools plus the eager core tools, adding,
+removing, or discovering deferred tools does not change the provider tool prefix. The `tool_search` result is an ordinary
+tool result in conversation history; on Anthropic it is covered by the rolling message breakpoints instead of forcing a
+new tool-definition cache entry.
+
 ## Per-Server Config
 
 | Config     | Type    | Required | Description                                                                                                                                                     |

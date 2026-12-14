@@ -470,7 +470,11 @@ func TestBuildMessagesFromPrompt_OnlyStaticSystemPrefixHasCacheControl(t *testin
 	if err := os.MkdirAll(filepath.Join(workspace, "memory"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(workspace, "memory", "MEMORY.md"), []byte("remember this"), 0o600); err != nil {
+	if err := os.WriteFile(
+		filepath.Join(workspace, "memory", "MEMORY.md"),
+		[]byte("remember this"),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 	cb := NewContextBuilder(workspace).

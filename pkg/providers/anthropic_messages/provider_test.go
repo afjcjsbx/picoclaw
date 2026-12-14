@@ -1070,7 +1070,7 @@ func TestBuildRequestBody_NonClaudeIgnoresCacheControl(t *testing.T) {
 				{Type: "text", Text: "stable", CacheControl: eph},
 				{Type: "text", Text: "dynamic"},
 			},
-		}, {Role: "user", Content: "Hi"}},
+		}, {Role: "user", Content: "Hi"}, {Role: "assistant", Content: "Hello"}, {Role: "user", Content: "More"}},
 		[]ToolDefinition{
 			{
 				Type:     "function",
@@ -1092,6 +1092,12 @@ func TestBuildRequestBody_NonClaudeIgnoresCacheControl(t *testing.T) {
 	tools := body["tools"].([]any)
 	if _, ok := tools[0].(map[string]any)["cache_control"]; ok {
 		t.Fatal("non-Claude endpoints must not receive tool cache_control")
+	}
+	messages := body["messages"].([]any)
+	for i, message := range messages {
+		if messageMarked(message) {
+			t.Fatalf("non-Claude message[%d] must not carry cache_control", i)
+		}
 	}
 }
 

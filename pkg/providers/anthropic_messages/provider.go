@@ -489,7 +489,7 @@ func buildRequestBody(
 	useExplicitLayout := cachingSupported && (explicitSystem || len(tools) > 0)
 	if useExplicitLayout {
 		if remaining := maxCacheBreakpoints - breakpoints; remaining > 0 {
-			breakpoints += markMessageCacheBreakpoints(
+			markMessageCacheBreakpoints(
 				apiMessages,
 				map[string]any{"type": "ephemeral"},
 				remaining,
