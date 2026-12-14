@@ -138,11 +138,15 @@ func TestToolRegistry_AllowlistStillAllowsDiscoveryTools(t *testing.T) {
 	r.SetAllowlist([]string{"mcp_github_search"})
 
 	r.Register(newMockTool(ToolSearchName, "discover hidden tools"))
+	r.Register(newMockTool(ToolDescribeName, "describe hidden tools"))
 	r.Register(newMockTool(ToolCallName, "invoke hidden tools"))
 	r.Register(newMockTool("blocked_tool", "blocked"))
 
 	if _, ok := r.Get(ToolSearchName); !ok {
 		t.Fatal("expected tool_search to bypass allowlist filtering")
+	}
+	if _, ok := r.Get(ToolDescribeName); !ok {
+		t.Fatal("expected tool_describe to bypass allowlist filtering")
 	}
 	if _, ok := r.Get(ToolCallName); !ok {
 		t.Fatal("expected tool_call to bypass allowlist filtering")

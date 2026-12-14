@@ -120,8 +120,8 @@ func (al *AgentLoop) runTurn(
 	)
 
 	// Discovery tools stay stable: deferred tools live behind the tool_search /
-	// tool_call bridge and never enter the provider tool list, so there is no
-	// per-turn promotion TTL to advance here.
+	// tool_describe / tool_call bridge and never enter the provider tool list,
+	// so there is no per-turn promotion TTL to advance here.
 
 	// SetupTurn extracts the one-time initialization phase.
 	exec, err = pipeline.SetupTurn(turnCtx, ts)

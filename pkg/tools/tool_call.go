@@ -11,9 +11,10 @@ import (
 )
 
 // ToolCallTool is the stable execution bridge for deferred tools. The model
-// discovers a deferred tool and its schema through tool_search, then invokes it
-// here. The deferred schema never enters the provider tool list, so discovery
-// cannot invalidate the cached tools prefix.
+// discovers a deferred tool through tool_search, reloads its schema with
+// tool_describe when needed, then invokes it here. The deferred schema never
+// enters the provider tool list, so discovery cannot invalidate the cached
+// tools prefix.
 type ToolCallTool struct {
 	registry *ToolRegistry
 }
@@ -31,7 +32,7 @@ func IsToolCallName(name string) bool {
 func (*ToolCallTool) Name() string { return ToolCallName }
 
 func (*ToolCallTool) Description() string {
-	return "Invoke a deferred tool discovered with tool_search. Pass the exact tool name and arguments matching the schema returned by tool_search."
+	return "Invoke a deferred tool discovered with tool_search. Pass the exact tool name and arguments matching the schema returned by tool_search or tool_describe."
 }
 
 func (*ToolCallTool) Parameters() map[string]any {

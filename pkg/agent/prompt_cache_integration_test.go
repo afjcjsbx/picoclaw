@@ -154,6 +154,7 @@ func TestAgentLoop_StableToolBridgeAndPromptCachePlan(t *testing.T) {
 	echo := &cacheIntegrationEchoTool{}
 	agent.Tools.RegisterHidden(echo)
 	agent.Tools.Register(tools.NewBM25SearchTool(agent.Tools, 5, 5))
+	agent.Tools.Register(tools.NewToolDescribeTool(agent.Tools))
 	agent.Tools.Register(tools.NewToolCallTool(agent.Tools))
 
 	response, err := al.runAgentLoop(t.Context(), agent, processOptions{
@@ -210,7 +211,7 @@ func TestAgentLoop_StableToolBridgeAndPromptCachePlan(t *testing.T) {
 		if names["mcp_echo"] {
 			t.Fatalf("request %d exposed the deferred tool schema", i+1)
 		}
-		if !names[tools.ToolSearchName] || !names[tools.ToolCallName] {
+		if !names[tools.ToolSearchName] || !names[tools.ToolDescribeName] || !names[tools.ToolCallName] {
 			t.Fatalf("request %d missing stable discovery bridge: %v", i+1, names)
 		}
 		if toolMarkers != 1 {

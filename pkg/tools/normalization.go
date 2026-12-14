@@ -216,9 +216,10 @@ func persistLargeResultArtifactMode(
 		return
 	}
 
-	// Discovery payloads (tool_search) are machine-consumed and already bounded
-	// by the tool. A preview would hide the exact schema the model needs, and
-	// the artifact round trip defeats the point of the discovery call.
+	// Discovery payloads (tool_search/tool_describe) are machine-consumed and
+	// already bounded by the tool. A preview would hide the exact schema the
+	// model needs, and the artifact round trip defeats the point of the
+	// discovery call.
 	if result.NoSpill {
 		return
 	}

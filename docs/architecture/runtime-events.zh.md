@@ -123,9 +123,9 @@ PICOCLAW_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `channel.lifecycle.stopped` | channel `Stop()` 成功后 | `type` |
 | `channel.webhook.registered` | channel 的 webhook handler 被注册到共享 HTTP mux 时 | `type`; scope 包含 `channel` |
 | `channel.webhook.unregistered` | channel 的 webhook handler 从共享 HTTP mux 移除时 | `type`; scope 包含 `channel` |
-| `channel.message.outbound_queued` | outbound 文本或媒体消息被放入对应 channel worker 队列时 | `media`, `content_len`, `reply_to_message_id`; scope 来自原 inbound context |
+| `channel.message.outbound_queued` | outbound 文本或媒体消息被放入对应 channel 的待发送缓冲区时 | `media`, `content_len`, `reply_to_message_id`; scope 来自原 inbound context |
 | `channel.message.outbound_sent` | outbound 文本或媒体消息成功发送，或 placeholder edit 已处理响应时 | `media`, `content_len`, `message_ids`, `reply_to_message_id` |
-| `channel.message.outbound_failed` | outbound 文本或媒体消息重试耗尽或遇到永久失败时 | `media`, `content_len`, `retries`, `error`, `reply_to_message_id`; severity 为 `error` |
+| `channel.message.outbound_failed` | outbound 文本或媒体消息重试耗尽或遇到永久失败，或在发送前因 channel pending queue 已满（`reason=queue_full`）或 worker 正在停止（`reason=worker_stopping`）而被丢弃时 | `media`, `content_len`, `error`, `reply_to_message_id`; 丢弃时包含 `reason`（`queue_full`/`worker_stopping`）；发送失败时包含 `retries`；severity 为 `error` |
 | `channel.rate_limited` | channel worker 等待 rate limiter token 时被 context 取消，导致本次发送被限流/中断 | `media`, `content_len`, `error`, `reply_to_message_id`; severity 为 `warn` |
 | `channel.inbound_rate_limited` | 每发送者入站限流在消息到达 agent 前丢弃消息时 | `sender_id`, `messages_per_minute`, `burst`; severity 为 `warn`; scope 包含 `channel` 和 `sender_id` |
 
@@ -218,7 +218,7 @@ agent 事件还会追加 payload 摘要字段：
 当前 runtime event kind 定义在 `pkg/events/kind.go`。事件日志配置可以选择这些域：
 
 - `agent.*`：agent turn、LLM、tool、context、steering、interrupt、subturn、error。
-- `channel.*`：channel lifecycle、webhook 注册、outbound queued/sent/failed、rate limited。
+- `channel.*`：channel lifecycle、webhook 注册、outbound queued/sent/failed（含丢弃）、rate limited。
 - `bus.*`：publish failed、背压消息丢弃、close started/drained/completed。
 - `gateway.*`：start、ready、shutdown、reload started/completed/failed。
 - `mcp.*`：server connecting/connected/failed、tool discovered、tool call start/end。

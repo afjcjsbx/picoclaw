@@ -38,10 +38,10 @@ func TestToolCatalogToggleRoundTrip(t *testing.T) {
 }
 
 func toolSpecEnabled(cfg *Config, spec ToolSpec) bool {
-	switch spec.Name {
-	case "memory":
+	switch {
+	case spec.Name == "memory":
 		return cfg.Agents.Defaults.Memory.Enabled
-	case "tool_search":
+	case spec.Discovery:
 		return cfg.Tools.MCP.Discovery.Enabled
 	default:
 		return cfg.Tools.IsToolEnabled(spec.Key())
@@ -99,8 +99,27 @@ func TestSetToolEnabledRejectsUnknownAndReadOnly(t *testing.T) {
 	if err := cfg.SetToolEnabled("not_a_tool", true); err == nil {
 		t.Fatal("expected unknown tool to be rejected")
 	}
-	if err := cfg.SetToolEnabled("delegate", true); err == nil {
-		t.Fatal("expected read-only delegate tool to be rejected")
+	for _, name := range []string{"delegate", "tool_describe", "tool_call"} {
+		if err := cfg.SetToolEnabled(name, true); err == nil {
+			t.Fatalf("expected read-only tool %q to be rejected", name)
+		}
+	}
+}
+
+func TestDiscoveryBridgeToolsResolveToDiscoverySwitch(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Tools.MCP.Discovery.Enabled = false
+	for _, name := range []string{"tool_search", "tool_describe", "tool_call", mcpDiscoveryConfigKey} {
+		if cfg.Tools.IsToolEnabled(name) {
+			t.Fatalf("IsToolEnabled(%q) = true, want false", name)
+		}
+	}
+
+	cfg.Tools.MCP.Discovery.Enabled = true
+	for _, name := range []string{"tool_search", "tool_describe", "tool_call", mcpDiscoveryConfigKey} {
+		if !cfg.Tools.IsToolEnabled(name) {
+			t.Fatalf("IsToolEnabled(%q) = false, want true", name)
+		}
 	}
 }
 
