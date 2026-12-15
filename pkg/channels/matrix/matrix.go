@@ -1317,10 +1317,6 @@ func localpartMentionRegexp(localpart string) *regexp.Regexp {
 	return regexp.MustCompile(pattern)
 }
 
-func stripUserMention(text string, userID id.UserID) string {
-	return stripUserMentionWithRegexp(text, userID, localpartMentionRegexp(matrixLocalpart(userID)))
-}
-
 func stripUserMentionWithRegexp(text string, userID id.UserID, mentionR *regexp.Regexp) string {
 	cleaned := strings.ReplaceAll(text, userID.String(), "")
 

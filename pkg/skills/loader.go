@@ -440,11 +440,6 @@ func (sl *SkillsLoader) parseSimpleYAML(content string) map[string]string {
 	return result
 }
 
-func (sl *SkillsLoader) extractFrontmatter(content string) string {
-	frontmatter, _ := SplitFrontmatter(content)
-	return frontmatter
-}
-
 func (sl *SkillsLoader) stripFrontmatter(content string) string {
 	_, body := SplitFrontmatter(content)
 	return body

@@ -591,3 +591,13 @@ func TestContextProtectionConfig_ExplicitZeroAndOmitted(t *testing.T) {
 		t.Fatal("omitted protection fields must stay nil so agent defaults apply")
 	}
 }
+
+// computeHistoryProtection resolves the protected head and tail for
+// history[:compactableEnd] using the agent's configured protection policy.
+func computeHistoryProtection(
+	history []providers.Message,
+	compactableEnd int,
+	agent *AgentInstance,
+) historyProtection {
+	return computeHistoryProtectionWith(history, compactableEnd, agent, nil)
+}

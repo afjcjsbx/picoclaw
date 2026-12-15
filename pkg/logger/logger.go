@@ -432,10 +432,6 @@ func ErrorCF(component string, message string, fields map[string]any) {
 	logMessage(ERROR, component, message, fields)
 }
 
-func Fatal(message string) {
-	logMessage(FATAL, "", message, nil)
-}
-
 func Fatalf(message string, ss ...any) {
 	logMessage(FATAL, "", fmt.Sprintf(message, ss...), nil)
 }

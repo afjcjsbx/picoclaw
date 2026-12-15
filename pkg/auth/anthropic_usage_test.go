@@ -96,3 +96,5 @@ func TestFetchAnthropicUsage_MalformedJSON(t *testing.T) {
 		t.Errorf("expected 'parsing usage response' error, got %q", err.Error())
 	}
 }
+
+func setAnthropicUsageURL(url string) { anthropicUsageURL = url }

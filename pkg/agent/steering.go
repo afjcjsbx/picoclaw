@@ -100,11 +100,6 @@ func normalizeSteeringScope(scope string) string {
 	return scope
 }
 
-// pushScope enqueues a steering message for the provided scope.
-func (sq *steeringQueue) pushScope(scope string, msg providers.Message) error {
-	return sq.pushScopeFrom(scope, msg, "")
-}
-
 // pushScopeFrom enqueues a steering message together with the sender identity
 // that admitted it.
 func (sq *steeringQueue) pushScopeFrom(scope string, msg providers.Message, senderID string) error {

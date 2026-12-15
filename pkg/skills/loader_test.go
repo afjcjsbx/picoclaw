@@ -507,3 +507,8 @@ func TestExtractMarkdownMetadata(t *testing.T) {
 		})
 	}
 }
+
+func (sl *SkillsLoader) extractFrontmatter(content string) string {
+	frontmatter, _ := SplitFrontmatter(content)
+	return frontmatter
+}
