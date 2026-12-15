@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/skills"
 	"github.com/sipeed/picoclaw/pkg/textutil"
@@ -62,7 +63,7 @@ func readSkillBodyExcerpt(path string) string {
 	if truncated == "" {
 		return ""
 	}
-	return truncated + "..."
+	return trimAtReadableBoundary(body, utf8.RuneCountInString(truncated))
 }
 
 func summarizeMatchedSkillExcerpts(matches []skills.SkillInfo) string {

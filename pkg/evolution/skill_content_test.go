@@ -143,7 +143,13 @@ func TestReadSkillBodyExcerptPreservesUTF8(t *testing.T) {
 	if strings.ContainsRune(got, '\uFFFD') {
 		t.Fatalf("excerpt contains replacement rune: %q", got)
 	}
-	if !strings.HasSuffix(got, "...") {
-		t.Fatalf("excerpt = %q, want truncation marker", got)
+	if strings.Contains(got, "...") {
+		t.Fatalf("excerpt must not append ellipsis: %q", got)
+	}
+	if !strings.HasSuffix(got, "。") {
+		t.Fatalf("excerpt = %q, want complete sentence ending", got)
+	}
+	if len(got) > maxMatchedSkillExcerptChars {
+		t.Fatalf("excerpt length = %d, want <= %d", len(got), maxMatchedSkillExcerptChars)
 	}
 }
