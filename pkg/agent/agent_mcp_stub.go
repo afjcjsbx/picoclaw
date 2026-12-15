@@ -4,10 +4,8 @@ package agent
 
 import (
 	"context"
-	"sync"
 
 	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/mcp"
 )
 
@@ -16,8 +14,7 @@ import (
 // started and no MCP tool is ever registered.
 
 type mcpRuntime struct {
-	warnOnce sync.Once
-	manager  *mcpManager // always nil
+	manager *mcpManager // always nil
 }
 
 // mcpManager stands in for *mcp.Manager in the reload path.
@@ -36,20 +33,10 @@ func (*mcpRuntime) reset() *mcpManager           { return nil }
 func (*mcpRuntime) takeManager() *mcpManager     { return nil }
 func (*mcpRuntime) matchesSignature(string) bool { return false }
 
-// ensureMCPInitialized only warns, once, that configured MCP servers are ignored.
+// ensureMCPInitialized only warns, once, that configured MCP servers and
+// plugins are ignored.
 func (al *AgentLoop) ensureMCPInitialized(context.Context) error {
-	if !al.cfg.Tools.IsToolEnabled("mcp") {
-		return nil
-	}
-	for _, server := range al.cfg.Tools.MCP.Servers {
-		if server.Enabled {
-			al.mcp.warnOnce.Do(func() {
-				logger.WarnCF("agent", "MCP servers are configured but this build excludes MCP support (no_mcp tag); "+
-					"they are ignored", nil)
-			})
-			return nil
-		}
-	}
+	al.warnNoMCPSupportIgnored()
 	return nil
 }
 
