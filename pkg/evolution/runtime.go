@@ -21,6 +21,11 @@ import (
 
 var ErrApplyDraftFailed = errors.New("apply draft failed")
 
+const (
+	taskRecordSummaryMaxRunes     = 160
+	taskRecordFinalOutputMaxRunes = 1200
+)
+
 type RuntimeOptions struct {
 	Config              config.EvolutionConfig
 	Now                 func() time.Time
@@ -115,7 +120,7 @@ func (rt *Runtime) FinalizeTurn(ctx context.Context, input TurnCaseInput) error 
 		CreatedAt:      createdAt,
 		SessionKey:     input.SessionKey,
 		Summary:        buildRecordSummary(input),
-		FinalOutput:    summarizeText(input.FinalContent, 1200),
+		FinalOutput:    summarizeText(input.FinalContent, taskRecordFinalOutputMaxRunes),
 		Status:         RecordStatus("new"),
 		Success:        &success,
 		UsedSkillNames: append([]string(nil), usedSkillNames...),
@@ -168,7 +173,7 @@ func buildTaskRecordID(input TurnCaseInput, createdAt time.Time) string {
 }
 
 func buildRecordSummary(input TurnCaseInput) string {
-	if goal := summarizeText(input.UserMessage, 160); goal != "" {
+	if goal := summarizeText(input.UserMessage, taskRecordSummaryMaxRunes); goal != "" {
 		return goal
 	}
 	return fmt.Sprintf("turn %s finished with status=%s", input.TurnID, input.Status)
@@ -932,14 +937,21 @@ func synthesizeCombinedSkillAppendBody(
 }
 
 func synthesizedStartHereLine(rule LearningRecord, target string) string {
+	summary := deployableSummary(rule.Summary)
 	if len(rule.WinningPath) > 0 {
+		if summary != "" {
+			return fmt.Sprintf(
+				"Start with `%s` for tasks like `%s`.",
+				strings.Join(rule.WinningPath, " -> "),
+				summary,
+			)
+		}
 		return fmt.Sprintf(
-			"Start with `%s` for tasks like `%s`.",
+			"Start with `%s` for the learned task pattern.",
 			strings.Join(rule.WinningPath, " -> "),
-			strings.TrimSpace(rule.Summary),
 		)
 	}
-	if summary := strings.TrimSpace(rule.Summary); summary != "" {
+	if summary != "" {
 		return fmt.Sprintf("Use `%s` when the task matches `%s`.", target, summary)
 	}
 	return fmt.Sprintf("Use `%s` for the learned task pattern.", target)
@@ -1023,6 +1035,12 @@ func synthesizedCombinedLearnedContent(body string, rule LearningRecord) string 
 		)
 	}
 	content = trimAtReadableBoundary(content, 1200)
+	if content == "" {
+		return fmt.Sprintf(
+			"Learned from `%s`; use this shortcut directly when the same task pattern appears again.",
+			fallbackEvolutionSummary(rule),
+		)
+	}
 	return "- Learned task: " + fallbackEvolutionSummary(rule) + "\n- Reusable guidance: " + content
 }
 
@@ -1065,7 +1083,7 @@ func removeVerboseCombinedSections(content string) string {
 }
 
 func fallbackEvolutionSummary(rule LearningRecord) string {
-	if summary := strings.TrimSpace(rule.Summary); summary != "" {
+	if summary := deployableSummary(rule.Summary); summary != "" {
 		return summary
 	}
 	if len(rule.WinningPath) > 0 {
