@@ -1,6 +1,9 @@
 package evolution
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 func skillDraftPromptInstructions() []string {
 	return []string{
@@ -16,6 +19,7 @@ func skillDraftPromptInstructions() []string {
 		"Extract only the necessary operations from source skills and evidence, such as formulas, ordered transformations, commands, inputs, outputs, and boundary conditions.",
 		"The operational part of the generated skill must be directly usable by a future agent without reading the original task records or source skills.",
 		"Keep operational instructions separable from audit/provenance notes because the final deployed SKILL.md will be rendered without learning traces.",
+		"Never copy ellipses, truncated sentences, or partial links from the evidence into body_or_patch; write complete prose only.",
 	}
 }
 
@@ -100,30 +104,91 @@ func renderDeployableSkillBody(body string) string {
 }
 
 func normalizeDeployableDescription(body string) string {
-	lines := strings.Split(body, "\n")
-	inFrontmatter := false
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if i == 0 && trimmed == "---" {
-			inFrontmatter = true
-			continue
-		}
-		if inFrontmatter && trimmed == "---" {
+	normalized := strings.ReplaceAll(body, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+		return body
+	}
+
+	frontmatterEnd := len(lines)
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == "---" {
+			frontmatterEnd = i
 			break
 		}
-		if !inFrontmatter || !strings.HasPrefix(trimmed, "description:") {
-			continue
-		}
-		value := strings.TrimSpace(strings.TrimPrefix(trimmed, "description:"))
-		value = cleanDeployableDescription(value)
-		lines[i] = "description: " + value
-		break
 	}
-	return strings.Join(lines, "\n")
+
+	descIndex := -1
+	for i := 1; i < frontmatterEnd; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "description:") {
+			descIndex = i
+			break
+		}
+	}
+	if descIndex < 0 {
+		return body
+	}
+
+	rawValue := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[descIndex]), "description:"))
+	blockScalar := isYAMLBlockScalarHeader(rawValue)
+	parts := make([]string, 0, 2)
+	if rawValue != "" && !blockScalar {
+		parts = append(parts, rawValue)
+	}
+	valueEnd := descIndex + 1
+	for valueEnd < frontmatterEnd {
+		line := lines[valueEnd]
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			next := valueEnd + 1
+			for next < frontmatterEnd && strings.TrimSpace(lines[next]) == "" {
+				next++
+			}
+			if next < frontmatterEnd && isIndentedYAMLLine(lines[next]) {
+				valueEnd = next
+				continue
+			}
+			break
+		}
+		if !isIndentedYAMLLine(line) {
+			break
+		}
+		parts = append(parts, trimmed)
+		valueEnd++
+	}
+
+	value := cleanDeployableDescription(strings.Join(parts, " "))
+	updated := make([]string, 0, len(lines)-(valueEnd-descIndex)+1)
+	updated = append(updated, lines[:descIndex]...)
+	updated = append(updated, "description: "+yamlScalar(value))
+	updated = append(updated, lines[valueEnd:]...)
+	return strings.Join(updated, "\n")
+}
+
+func isIndentedYAMLLine(line string) bool {
+	return len(line) > 0 && (line[0] == ' ' || line[0] == '\t')
+}
+
+func isYAMLBlockScalarHeader(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" || (value[0] != '|' && value[0] != '>') {
+		return false
+	}
+	rest := value[1:]
+	if idx := strings.IndexByte(rest, '#'); idx >= 0 {
+		rest = strings.TrimSpace(rest[:idx])
+	}
+	for _, r := range rest {
+		if r != '-' && r != '+' && (r < '1' || r > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func cleanDeployableDescription(description string) string {
-	description = strings.TrimSpace(strings.Trim(description, `"'`))
+	description = collapseWhitespace(strings.TrimSpace(strings.Trim(description, `"'`)))
 	for _, marker := range []string{
 		" for: ",
 		" from learned pattern: ",
@@ -159,32 +224,42 @@ func sentenceFragment(text string) string {
 
 func trimAtReadableBoundary(content string, maxLen int) string {
 	content = strings.TrimSpace(content)
-	runes := []rune(content)
-	if content == "" || maxLen <= 0 || len(runes) <= maxLen {
+	if content == "" || maxLen <= 0 {
 		return content
 	}
-
-	cut := maxLen
-	searchStart := maxLen - min(maxLen/2, 240)
-	if searchStart < 0 {
-		searchStart = 0
+	runes := []rune(content)
+	if len(runes) <= maxLen {
+		return content
 	}
-	for i := maxLen; i >= searchStart; i-- {
-		switch runes[i-1] {
-		case '\n', '.', '!', '?', ';', ':', '。', '！', '？', '；', '：':
+	limit := maxLen
+	if limit > len(runes) {
+		limit = len(runes)
+	}
+	if cut := lastCompleteBoundaryCut(runes, limit); cut > 0 {
+		return strings.TrimSpace(string(runes[:cut]))
+	}
+	cut := lastReadableFallbackCut(runes, limit)
+	if cut <= 0 {
+		cut = limit
+	}
+	result := strings.TrimSpace(string(runes[:cut]))
+	if trimmed := strings.TrimRight(result, ".,;:，。；："); trimmed != "" {
+		result = trimmed
+	}
+	return result
+}
+
+func lastReadableFallbackCut(runes []rune, limit int) int {
+	cut := -1
+	for i := 0; i < limit && i < len(runes); i++ {
+		r := runes[i]
+		isBoundary := unicode.IsSpace(r) ||
+			r == ';' || r == ':' || r == '，' || r == '；' || r == '：'
+		if isBoundary && strings.TrimSpace(string(runes[:i])) != "" {
 			cut = i
-			goto done
 		}
 	}
-	for i := maxLen; i >= searchStart; i-- {
-		if runes[i-1] == ' ' || runes[i-1] == '\t' {
-			cut = i
-			goto done
-		}
-	}
-
-done:
-	return strings.TrimRight(strings.TrimSpace(string(runes[:cut])), ".,;:，。；：") + "..."
+	return cut
 }
 
 func removeDeployOnlyProvenanceLines(body string) string {
