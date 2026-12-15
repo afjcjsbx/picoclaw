@@ -6,6 +6,8 @@ import (
 	"errors"
 
 	"github.com/spf13/cobra"
+
+	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
 )
 
 // ErrUnsupported reports a plugin operation in a build made with the no_mcp tag.
@@ -14,13 +16,5 @@ var ErrUnsupported = errors.New("plugin support is not included in this build (b
 // NewPluginCommand returns a hidden placeholder so that `picoclaw plugin ...`
 // explains why it is unavailable instead of failing with an unknown command.
 func NewPluginCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:                "plugin",
-		Hidden:             true,
-		DisableFlagParsing: true,
-		Args:               cobra.ArbitraryArgs,
-		RunE: func(*cobra.Command, []string) error {
-			return ErrUnsupported
-		},
-	}
+	return internal.NewUnsupportedPlaceholderCommand("plugin", ErrUnsupported)
 }
