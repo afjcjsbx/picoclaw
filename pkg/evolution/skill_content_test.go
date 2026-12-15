@@ -56,6 +56,21 @@ func TestYAMLScalarQuotesReservedAndIndicatorValues(t *testing.T) {
 	}
 }
 
+func TestCompleteSentenceExcerptRecognizesCJKBoundariesWithoutSpaces(t *testing.T) {
+	got := completeSentenceExcerpt("整理新闻。后续内容被截断...", 120)
+	if got != "整理新闻。" {
+		t.Fatalf("completeSentenceExcerpt = %q, want %q", got, "整理新闻。")
+	}
+}
+
+func TestTrimAtReadableBoundaryRecognizesCJKBoundariesWithoutSpaces(t *testing.T) {
+	content := "整理新闻。后续内容被截断"
+	got := trimAtReadableBoundary(content, 8)
+	if got != "整理新闻。" {
+		t.Fatalf("trimAtReadableBoundary = %q, want %q", got, "整理新闻。")
+	}
+}
+
 func TestReadSkillBodyExcerptPreservesUTF8(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "SKILL.md")
 	body := strings.Repeat("中文完整句子。", 400)

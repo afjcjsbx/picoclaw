@@ -194,6 +194,8 @@ func completePrefixAtBoundary(runes []rune, limit int) string {
 			if i+1 >= len(runes) || unicode.IsSpace(runes[i+1]) {
 				cut = i + 1
 			}
+		case '。', '！', '？':
+			cut = i + 1
 		}
 	}
 	if cut <= 0 {
