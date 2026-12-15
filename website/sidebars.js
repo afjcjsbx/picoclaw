@@ -38,6 +38,7 @@ const sidebars = {
       d('guides/writing-a-plugin', 'Writing a Plugin'),
       d('guides/skills-authoring', 'Authoring Skills'),
       d('guides/custom-commands', 'Custom Commands'),
+      d('guides/goal-command', 'Persistent Goals (/goal)'),
       d('guides/custom-builds', 'Custom Builds'),
       d('guides/ANTIGRAVITY_USAGE', 'Antigravity Provider'),
     ]),
