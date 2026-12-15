@@ -56,6 +56,20 @@ func TestYAMLScalarQuotesReservedAndIndicatorValues(t *testing.T) {
 	}
 }
 
+func TestCompleteSentenceExcerptDoesNotCutAtSingleNewline(t *testing.T) {
+	got := completeSentenceExcerpt("The price is\n$12 and...", 120)
+	if got != "" {
+		t.Fatalf("completeSentenceExcerpt = %q, want empty for soft-wrapped partial sentence", got)
+	}
+}
+
+func TestCompleteSentenceExcerptCutsAtParagraphBreak(t *testing.T) {
+	got := completeSentenceExcerpt("First paragraph\n\nSecond paragraph without end...", 120)
+	if got != "First paragraph" {
+		t.Fatalf("completeSentenceExcerpt = %q, want %q", got, "First paragraph")
+	}
+}
+
 func TestCompleteSentenceExcerptRecognizesCJKBoundariesWithoutSpaces(t *testing.T) {
 	got := completeSentenceExcerpt("整理新闻。后续内容被截断...", 120)
 	if got != "整理新闻。" {

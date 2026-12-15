@@ -187,7 +187,7 @@ func completePrefixAtBoundary(runes []rune, limit int) string {
 	for i := 0; i < limit; i++ {
 		switch runes[i] {
 		case '\n':
-			if strings.TrimSpace(string(runes[:i])) != "" {
+			if isParagraphBreak(runes, i) {
 				cut = i
 			}
 		case '.', '!', '?':
@@ -202,6 +202,20 @@ func completePrefixAtBoundary(runes []rune, limit int) string {
 		return ""
 	}
 	return strings.TrimSpace(string(runes[:cut]))
+}
+
+func isParagraphBreak(runes []rune, index int) bool {
+	if index < 0 || index >= len(runes) || runes[index] != '\n' {
+		return false
+	}
+	if strings.TrimSpace(string(runes[:index])) == "" {
+		return false
+	}
+	next := index + 1
+	for next < len(runes) && (runes[next] == ' ' || runes[next] == '\t' || runes[next] == '\r') {
+		next++
+	}
+	return next < len(runes) && runes[next] == '\n'
 }
 
 func stripLeadingMarkdownHeadings(text string) string {

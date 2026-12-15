@@ -239,7 +239,7 @@ func trimAtReadableBoundary(content string, maxLen int) string {
 	for i := 0; i < limit; i++ {
 		switch runes[i] {
 		case '\n':
-			if strings.TrimSpace(string(runes[:i])) != "" {
+			if isParagraphBreak(runes, i) {
 				cut = i
 			}
 		case '.', '!', '?':
