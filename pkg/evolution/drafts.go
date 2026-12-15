@@ -113,18 +113,19 @@ func (g *DefaultDraftGenerator) GenerateDraftWithEvidence(
 		draftType = DraftTypeShortcut
 	}
 
+	subject := newDraftSkillSubject(target, rule)
 	changeKind := ChangeKindCreate
-	body := g.buildNewSkillBody(target, rule, evidence, matches)
+	body := g.buildNewSkillBody(target, rule, evidence, matches, subject)
 	if hasExisting {
 		changeKind = ChangeKindAppend
-		body = g.buildAppendBody(target, rule, evidence, matches)
+		body = g.buildAppendBody(rule, evidence, matches, subject)
 	}
 
 	return SkillDraft{
 		TargetSkillName:    target,
 		DraftType:          draftType,
 		ChangeKind:         changeKind,
-		HumanSummary:       g.buildHumanSummary(target, rule, hasExisting),
+		HumanSummary:       g.buildHumanSummary(target, subject, hasExisting),
 		IntendedUseCases:   inferIntendedUseCases(rule),
 		PreferredEntryPath: inferPreferredEntryPath(rule),
 		AvoidPatterns:      inferAvoidPatterns(rule),
@@ -349,10 +350,22 @@ func (g *DefaultDraftGenerator) loadBaseSkillContent(target string, matches []sk
 	return buildSkillDocument(target, description, content), true, nil
 }
 
-func (g *DefaultDraftGenerator) buildHumanSummary(target string, rule LearningRecord, hasExisting bool) string {
-	summary := deployableSummary(rule.Summary)
+type draftSkillSubject struct {
+	title   string
+	summary string
+}
+
+func newDraftSkillSubject(target string, rule LearningRecord) draftSkillSubject {
+	return draftSkillSubject{
+		title:   titleCaseSkillName(target),
+		summary: deployableSummary(rule.Summary),
+	}
+}
+
+func (g *DefaultDraftGenerator) buildHumanSummary(target string, subject draftSkillSubject, hasExisting bool) string {
+	summary := subject.summary
 	if summary == "" {
-		summary = titleCaseSkillName(target)
+		summary = subject.title
 	}
 	if hasExisting {
 		return fmt.Sprintf("Refresh %s with learned pattern: %s", target, summary)
@@ -365,28 +378,27 @@ func (g *DefaultDraftGenerator) buildNewSkillBody(
 	rule LearningRecord,
 	evidence DraftEvidence,
 	matches []skills.SkillInfo,
+	subject draftSkillSubject,
 ) string {
-	title := titleCaseSkillName(target)
-	summary := deployableSummary(rule.Summary)
-	description := buildDefaultSkillDescription(title, summary)
+	description := buildDefaultSkillDescription(subject)
 	whenToUse := "Use this skill when the task matches the learned workflow."
-	if summary != "" {
-		whenToUse = fmt.Sprintf("Use this skill when the task matches `%s`.", summary)
+	if subject.summary != "" {
+		whenToUse = fmt.Sprintf("Use this skill when the task matches `%s`.", subject.summary)
 	}
 	body := strings.Join([]string{
-		"# " + title,
+		"# " + subject.title,
 		"",
 		"## Start Here",
-		g.startHereLine(rule, title, summary),
+		g.startHereLine(rule, subject),
 		"",
 		"## When To Use",
 		whenToUse,
 		"",
 		"## Learned Pattern",
-		g.learnedPatternLine(rule, title, summary),
+		g.learnedPatternLine(rule, subject),
 		"",
 		"## Procedure",
-		g.procedureLine(rule, evidence, title, summary),
+		g.procedureLine(rule, evidence, subject),
 		"",
 		"## Expected Result",
 		g.expectedResultLine(evidence),
@@ -400,33 +412,31 @@ func (g *DefaultDraftGenerator) buildNewSkillBody(
 	return buildSkillDocument(target, description, body)
 }
 
-func buildDefaultSkillDescription(title, summary string) string {
-	if summary != "" {
-		return fmt.Sprintf("Use this skill when the task matches the pattern: %s", summary)
+func buildDefaultSkillDescription(subject draftSkillSubject) string {
+	if subject.summary != "" {
+		return fmt.Sprintf("Use this skill when the task matches the pattern: %s", subject.summary)
 	}
 	return fmt.Sprintf(
 		"Use this skill when the task matches the %s workflow.",
-		sentenceFragment(title),
+		sentenceFragment(subject.title),
 	)
 }
 
 func (g *DefaultDraftGenerator) buildAppendBody(
-	target string,
 	rule LearningRecord,
 	evidence DraftEvidence,
 	matches []skills.SkillInfo,
+	subject draftSkillSubject,
 ) string {
-	title := titleCaseSkillName(target)
-	summary := deployableSummary(rule.Summary)
-	summaryLine := summary
+	summaryLine := subject.summary
 	if summaryLine == "" {
-		summaryLine = title
+		summaryLine = subject.title
 	}
 	return strings.Join([]string{
 		"## Learned Evolution",
 		fmt.Sprintf("- Summary: %s", summaryLine),
-		fmt.Sprintf("- Learned pattern: %s", g.learnedPatternLine(rule, title, summary)),
-		fmt.Sprintf("- Procedure: %s", g.procedureLine(rule, evidence, title, summary)),
+		fmt.Sprintf("- Learned pattern: %s", g.learnedPatternLine(rule, subject)),
+		fmt.Sprintf("- Procedure: %s", g.procedureLine(rule, evidence, subject)),
 		fmt.Sprintf("- Expected result: %s", g.expectedResultLine(evidence)),
 		fmt.Sprintf("- Evidence: %s", g.evidenceLine(rule, evidence)),
 		"",
@@ -475,17 +485,17 @@ func titleCaseSkillName(name string) string {
 	return strings.Join(parts, " ")
 }
 
-func (g *DefaultDraftGenerator) startHereLine(rule LearningRecord, title, summary string) string {
+func (g *DefaultDraftGenerator) startHereLine(rule LearningRecord, subject draftSkillSubject) string {
 	if len(rule.WinningPath) > 0 {
 		return fmt.Sprintf("Start with `%s` before trying other paths.", strings.Join(rule.WinningPath, " -> "))
 	}
-	if summary != "" {
-		return fmt.Sprintf("Start from the learned path for `%s`.", summary)
+	if subject.summary != "" {
+		return fmt.Sprintf("Start from the learned path for `%s`.", subject.summary)
 	}
-	return fmt.Sprintf("Start from the learned workflow for %s.", title)
+	return fmt.Sprintf("Start from the learned workflow for %s.", subject.title)
 }
 
-func (g *DefaultDraftGenerator) learnedPatternLine(rule LearningRecord, title, summary string) string {
+func (g *DefaultDraftGenerator) learnedPatternLine(rule LearningRecord, subject draftSkillSubject) string {
 	if len(rule.LateAddedSkills) > 0 {
 		return fmt.Sprintf(
 			"Late-added skill `%s` was repeatedly introduced immediately before success%s.",
@@ -499,17 +509,16 @@ func (g *DefaultDraftGenerator) learnedPatternLine(rule LearningRecord, title, s
 			strings.Join(rule.WinningPath, " -> "),
 		)
 	}
-	if summary != "" {
-		return fmt.Sprintf("Prefer the pattern summarized as `%s`.", summary)
+	if subject.summary != "" {
+		return fmt.Sprintf("Prefer the pattern summarized as `%s`.", subject.summary)
 	}
-	return fmt.Sprintf("Prefer the learned workflow for %s.", title)
+	return fmt.Sprintf("Prefer the learned workflow for %s.", subject.title)
 }
 
 func (g *DefaultDraftGenerator) procedureLine(
 	rule LearningRecord,
 	evidence DraftEvidence,
-	title string,
-	summary string,
+	subject draftSkillSubject,
 ) string {
 	if len(rule.WinningPath) > 0 {
 		return fmt.Sprintf(
@@ -520,15 +529,15 @@ func (g *DefaultDraftGenerator) procedureLine(
 	if excerpt := firstFinalOutputExcerpt(evidence, 260); excerpt != "" {
 		return "Use the same operation demonstrated by the source task result: " + excerpt
 	}
-	if summary != "" {
+	if subject.summary != "" {
 		return fmt.Sprintf(
 			"Solve tasks matching `%s` using the learned successful workflow, then return the final result directly.",
-			summary,
+			subject.summary,
 		)
 	}
 	return fmt.Sprintf(
 		"Apply the learned workflow for %s, then return the final result directly.",
-		title,
+		subject.title,
 	)
 }
 
