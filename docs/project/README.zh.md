@@ -174,6 +174,14 @@ make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_seah
 
 如果记忆由外部系统提供，例如 [Mem0 插件](https://afjcjsbx.github.io/picoclaw/guides/plugins.html#mem0)，这就是合适的选择。在实测的 macOS ARM64 仅 Telegram 构建中，添加 `no_seahorse` 使二进制文件减小了 4.00 MiB（10.0%）。完整测量细节以及 Matrix 或 WhatsApp Native 仍需要 SQLite 的情况，请参阅该指南。
 
+如果不使用 MCP 服务器，也不使用[智能体插件](https://afjcjsbx.github.io/picoclaw/guides/plugins.html)，可以用 `no_mcp` 标签同时移除两者以及 MCP 客户端 SDK：
+
+```bash
+make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_mcp'
+```
+
+在 Linux ARM64 上实测减小了 2.25 MiB（完整默认构建的 7.3%，无渠道且无 Seahorse 构建的 12.2%）。配置文件保持兼容：已启用的 MCP 服务器和插件会被忽略，并在启动时给出一次警告。详见[省略 MCP 和插件](https://afjcjsbx.github.io/picoclaw/guides/custom-builds.html#omit-mcp-and-plugins)。
+
 </details>
 
 ## 快速开始

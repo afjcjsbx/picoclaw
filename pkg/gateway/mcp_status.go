@@ -29,7 +29,7 @@ func mcpStatusHandler(agentLoop *agent.AgentLoop) http.Handler {
 		response := mcp.BuildDashboardResponse(
 			cfg.Tools.MCP.Enabled,
 			cfg.Tools.MCP.Discovery.Enabled,
-			true,
+			mcp.Supported,
 			agentLoop.MCPServerStatuses(),
 		)
 		w.Header().Set("Content-Type", "application/json")

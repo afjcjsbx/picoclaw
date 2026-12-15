@@ -182,6 +182,14 @@ make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_seah
 
 That is the right choice when an external system provides memory instead, for example the [Mem0 plugin](docs/guides/plugins.md#mem0). In the measured macOS ARM64 Telegram-only build, adding `no_seahorse` reduced the binary by 4.00 MiB (10.0%). See the guide for full measurement details and the cases where Matrix or WhatsApp Native still require SQLite.
 
+If you use neither MCP servers nor [Agent Plugins](docs/guides/plugins.md), the `no_mcp` tag removes both, together with the MCP client SDK:
+
+```bash
+make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_mcp'
+```
+
+On Linux ARM64 it saved 2.25 MiB (7.3% of the full default build, 12.2% of a build without channels and Seahorse). Configuration files stay compatible: enabled MCP servers and plugins are ignored with a startup warning. See [Omit MCP and Plugins](docs/guides/custom-builds.md#omit-mcp-and-plugins).
+
 </details>
 
 ## Quick start

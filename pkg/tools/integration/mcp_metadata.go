@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package integrationtools
 
 import (

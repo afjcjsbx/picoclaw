@@ -1,22 +1,12 @@
+//go:build !no_mcp
+
 package mcp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
-)
-
-var (
-	// ErrServerNotFound reports a reconnect request for an unconfigured server.
-	ErrServerNotFound = errors.New("mcp server not found")
-	// ErrServerDisabled reports a reconnect request for a disabled server or a
-	// disabled MCP integration.
-	ErrServerDisabled = errors.New("mcp server is disabled")
-	// ErrServerConnecting reports a reconnect request while another connection
-	// attempt for the same server is still running.
-	ErrServerConnecting = errors.New("mcp server is already connecting")
 )
 
 // ReconnectServer re-dials one configured server on demand. It works both for

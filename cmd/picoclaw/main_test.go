@@ -11,6 +11,7 @@ import (
 
 	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/mcp"
 )
 
 func TestNewPicoclawCommand(t *testing.T) {
@@ -62,7 +63,9 @@ func TestNewPicoclawCommand(t *testing.T) {
 		found := slices.Contains(allowedCommands, subcmd.Name())
 		assert.True(t, found, "unexpected subcommand %q", subcmd.Name())
 
-		assert.False(t, subcmd.Hidden)
+		// Builds without MCP keep hidden placeholders that explain themselves.
+		placeholder := (subcmd.Name() == "mcp" || subcmd.Name() == "plugin") && !mcp.Supported
+		assert.Equal(t, placeholder, subcmd.Hidden)
 	}
 }
 

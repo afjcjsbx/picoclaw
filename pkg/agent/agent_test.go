@@ -22,6 +22,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
+	"github.com/sipeed/picoclaw/pkg/mcp"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	cliprovider "github.com/sipeed/picoclaw/pkg/providers/cli"
@@ -3236,6 +3237,9 @@ func TestProcessMessage_MCPCommandsHandledWithoutLLMCall(t *testing.T) {
 }
 
 func TestProcessMessage_ListPluginsCommandReportsInstalledPackages(t *testing.T) {
+	if !mcp.Supported {
+		t.Skip("plugins are not part of builds with the no_mcp tag")
+	}
 	tmpDir := t.TempDir()
 	pluginDir := filepath.Join(tmpDir, "plugins", "demo")
 	if err := os.MkdirAll(pluginDir, 0o700); err != nil {
