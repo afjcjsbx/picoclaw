@@ -4356,3 +4356,9 @@ func TestHandleUpdateModel_SamplingFieldsPreserveAndClear(t *testing.T) {
 		t.Fatalf("sampling fields not cleared: %+v", got)
 	}
 }
+
+func resetModelProbeCache() {
+	modelProbeState.mu.Lock()
+	modelProbeState.entries = map[string]modelProbeCacheEntry{}
+	modelProbeState.mu.Unlock()
+}

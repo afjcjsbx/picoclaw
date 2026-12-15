@@ -409,13 +409,7 @@ func isSupportedOn(goos string) bool {
 	}
 }
 
-// Preflight validates the configured isolation state and prepares the instance
-// runtime directories before any child process is launched.
-func Preflight() error {
-	return preflight(CurrentConfig())
-}
-
-// preflightCached runs Preflight at most once per configuration generation.
+// preflightCached runs preflight at most once per configuration generation.
 // Failures are cached too: if isolation cannot be prepared, it will not become
 // possible later in the same process without a Configure call.
 func preflightCached() error {

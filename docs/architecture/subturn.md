@@ -58,7 +58,8 @@ cfg := agent.SubTurnConfig{
     SystemPrompt: "Analyze the provided codebase...",
     Async:        false,
 }
-result, err := agent.SpawnSubTurn(ctx, cfg)
+spawner := agent.NewSubTurnSpawner(al)
+result, err := spawner.SpawnSubTurn(ctx, cfg)
 // Process result immediately
 ```
 
@@ -76,7 +77,8 @@ cfg := agent.SubTurnConfig{
     SystemPrompt: "Run a background security scan...",
     Async:        true,
 }
-result, err := agent.SpawnSubTurn(ctx, cfg)
+spawner := agent.NewSubTurnSpawner(al)
+result, err := spawner.SpawnSubTurn(ctx, cfg)
 // The result will also be injected into the parent loop later via channel
 ```
 
@@ -168,22 +170,6 @@ SubTurns emit runtime events through `pkg/events` for observability and debuggin
 | `agent.subturn.orphan` | Result cannot be delivered (parent finished or channel full) | `SubTurnOrphanPayload{ParentTurnID, ChildTurnID, Reason}` |
 
 ## API Reference
-
-### SpawnSubTurn (Public Entry Point)
-
-```go
-func SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error)
-```
-
-This is the exported package-level entry point for agent-internal code (e.g., tests, direct invocations). It retrieves `AgentLoop` and `turnState` from context and delegates to the internal `spawnSubTurn`.
-
-**Requirements:**
-- `AgentLoop` must be injected into context via `WithAgentLoop()`
-- Parent `turnState` must exist in context (automatically set when called from tools)
-
-**Returns:**
-- `*toolshared.ToolResult`: Contains `ForLLM` field with the sub-turn's output
-- `error`: One of the defined error types or context errors
 
 ### AgentLoopSpawner (Interface Implementation)
 

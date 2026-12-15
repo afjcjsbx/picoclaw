@@ -66,12 +66,6 @@ func (r *mcpRuntime) matchesSignature(signature string) bool {
 		!r.manager.IsClosed()
 }
 
-func (r *mcpRuntime) setInitErr(err error) {
-	r.mu.Lock()
-	r.initErr = err
-	r.mu.Unlock()
-}
-
 func (r *mcpRuntime) setFailure(err error, statuses map[string]mcp.ServerStatus) {
 	r.mu.Lock()
 	r.initErr = err

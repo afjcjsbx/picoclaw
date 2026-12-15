@@ -2445,3 +2445,8 @@ func init() {
 	// with the proper argument serialization.
 	_ = json.Marshal
 }
+
+// pushScope enqueues a steering message for the provided scope.
+func (sq *steeringQueue) pushScope(scope string, msg providers.Message) error {
+	return sq.pushScopeFrom(scope, msg, "")
+}
