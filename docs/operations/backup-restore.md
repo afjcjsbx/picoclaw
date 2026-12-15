@@ -1,6 +1,6 @@
 ---
 title: "Backup and restore"
-description: "Create, encrypt, transfer, and restore a PicoClaw snapshot with picoclaw backup and picoclaw restore."
+description: "Create, transfer, and restore a PicoClaw snapshot with picoclaw backup and picoclaw restore."
 ---
 
 # Backup and restore
@@ -15,7 +15,7 @@ picoclaw restore picoclaw-backup.tar.gz
 ```
 
 The default archive name is `picoclaw-backup-<YYYYMMDD-HHMMSS>.tar.gz` in the
-current directory. Encrypted archives get a `.enc` suffix automatically.
+current directory.
 
 `picoclaw backup` reports scan and write progress on stderr. On a terminal the
 line updates in place; when stderr is redirected it emits periodic log lines.
@@ -71,8 +71,7 @@ contains:
 - the config schema version and original config path;
 - the source home, platform, and hostname;
 - the entry tree: types, file sizes and SHA-256 hashes, and symlink targets;
-- skipped entries;
-- the encryption parameters (algorithm and scrypt cost).
+- skipped entries.
 
 Modes and modification times are stored in the tar headers and are not
 duplicated in the manifest.
@@ -84,27 +83,20 @@ the restore.
 
 ## Encryption
 
-Pass `--encrypt` to protect the archive with a passphrase:
+Archives are plain gzip-compressed tar files and are not encrypted by PicoClaw.
+They contain API keys, tokens, sessions, and the credential SSH key, so keep them
+at mode `0600` and encrypt them yourself before they leave the machine, for
+example with `gpg` or `age`:
 
 ```bash
-picoclaw backup --encrypt -o picoclaw-backup.tar.gz
+gpg --symmetric --cipher-algo AES256 picoclaw-backup.tar.gz
+age -p -o picoclaw-backup.tar.gz.age picoclaw-backup.tar.gz
 ```
 
-The passphrase is read from the terminal (twice), from
-`PICOCLAW_BACKUP_PASSPHRASE`, or from `--passphrase-file`. It is never placed on
-the command line and never stored in the archive. New passphrases must be at
-least 8 characters.
-
-Encryption is AES-256-GCM in 1 MiB chunks with a key derived by scrypt
-(N=2^15, r=8, p=1) and a random salt. The archive is compressed first, then
-encrypted. Restore detects the encrypted format from the file header and prompts
-for the passphrase; the file extension is not used for detection. On very small
-devices, set `PICOCLAW_BACKUP_KDF_LOG_N` (for example `14` for about 16 MiB) to
-lower the scrypt cost; the value used is recorded in the manifest.
-
-This archive passphrase is independent from `PICOCLAW_KEY_PASSPHRASE`, which
-decrypts `enc://` API keys inside the config. Keep both, and keep the restored
-SSH key, when moving an installation that uses encrypted credentials.
+Decrypt with the matching tool, then pass the resulting `.tar.gz` file to
+`picoclaw restore`. `PICOCLAW_KEY_PASSPHRASE`, which decrypts `enc://` API keys
+inside the config, is separate from any archive encryption; keep it and the
+restored SSH key when moving an installation that uses encrypted credentials.
 
 ## Restoring
 
@@ -122,9 +114,7 @@ Behavior:
 2. The target gateway must be stopped; `--allow-running` overrides this.
 3. If the target already contains an installation, `--force` is required. A
    pre-restore archive named `<home>.pre-restore-<timestamp>.tar.gz` is created
-   automatically before any file is written. If the source archive was
-   encrypted, the safety archive uses the same passphrase; otherwise it is
-   written in plain form with mode `0600`.
+   automatically before any file is written, in plain form with mode `0600`.
 4. Restored files overwrite their counterparts. Files already present in the
    target are **not deleted**, so unrelated data survives.
 5. An existing SSH key with different content is replaced only with `--force`;
@@ -144,19 +134,23 @@ Stop the source service first so SQLite files and session JSONL are consistent:
 
 ```bash
 sudo systemctl stop picoclaw        # or: launchctl unload ...
-picoclaw backup --encrypt -o /tmp/picoclaw.tar.gz
+picoclaw backup -o /tmp/picoclaw.tar.gz
+gpg --symmetric --cipher-algo AES256 /tmp/picoclaw.tar.gz
 ```
 
 Copy the archive to the target, install the PicoClaw binary for the target
-architecture, and restore with the same service stopped:
+architecture, decrypt it there, and restore with the same service stopped:
 
 ```bash
 sudo systemctl stop picoclaw
-picoclaw restore /tmp/picoclaw.tar.gz.enc
+gpg --decrypt /tmp/picoclaw.tar.gz.gpg > /tmp/picoclaw.tar.gz
+picoclaw restore /tmp/picoclaw.tar.gz
 sudo chown -R picoclaw:picoclaw /home/picoclaw/.picoclaw
 picoclaw status
 picoclaw agent -m "Reply with OK"
 ```
+
+The same flow works with `age -p` / `age -d` instead of `gpg`.
 
 If the target uses a different user or home directory, pass `--home` and
 `--config`. Absolute paths inside the JSON config that point under the source
@@ -173,11 +167,13 @@ Keep the same layout when in doubt.
 - Stop the Web UI launcher too if it is running; `launcher-auth.db` is a SQLite
   file.
 - Archives contain API keys, tokens, sessions, and the credential SSH key. Keep
-  them at mode `0600` and prefer `--encrypt` when they leave the machine.
-  Restored config, token files, and the SSH key are forced to `0600`, and
-  `auth/`, `auth/mcp`, WeChat token directories, and `plugin-data/` to `0700`.
-- Unencrypted archives have no authenticity: the manifest detects accidental
-  corruption, not an attacker who can rewrite both files and manifest.
+  them at mode `0600` and encrypt them with `gpg` or `age` when they leave the
+  machine. Restored config, token files, and the SSH key are forced to `0600`,
+  and `auth/`, `auth/mcp`, WeChat token directories, and `plugin-data/` to
+  `0700`.
+- Archives have no authenticity: the manifest detects accidental corruption,
+  not an attacker who can rewrite both files and manifest. Encrypt and/or sign
+  them with `gpg` or `age` if you need that protection.
 - The snapshot is intentionally portable across PicoClaw versions through the
   config schema check. The binary itself is not included; install the build for
   the target OS/architecture.

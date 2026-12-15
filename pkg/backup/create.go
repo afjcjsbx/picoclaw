@@ -46,8 +46,6 @@ type CreateOptions struct {
 	ConfigPath   string
 	SSHKeyPath   string
 	OutputPath   string
-	Passphrase   string
-	Encrypt      bool
 	AllowRunning bool
 	Force        bool
 	DryRun       bool
@@ -59,7 +57,6 @@ type CreateOptions struct {
 // Result describes a completed or planned snapshot.
 type Result struct {
 	OutputPath string
-	Encrypted  bool
 	DryRun     bool
 	Manifest   *Manifest
 	Bytes      int64
@@ -142,23 +139,12 @@ func Create(opts CreateOptions) (*Result, error) {
 	if outputPath, err = absolutePath(outputPath); err != nil {
 		return nil, fmt.Errorf("resolve output path: %w", err)
 	}
-	if opts.Encrypt && !strings.HasSuffix(strings.ToLower(outputPath), ".enc") {
-		outputPath += ".enc"
-	}
 
 	if !opts.AllowRunning && gatewayRunning(home) {
 		return nil, fmt.Errorf(
 			"the PicoClaw gateway is running for %s; stop it before backing up (or pass --allow-running)",
 			home,
 		)
-	}
-	if opts.Encrypt && !opts.DryRun {
-		if strings.TrimSpace(opts.Passphrase) == "" {
-			return nil, ErrPassphraseRequired
-		}
-		if len(opts.Passphrase) < 8 {
-			return nil, fmt.Errorf("backup passphrase must be at least 8 characters")
-		}
 	}
 
 	if info, statErr := os.Stat(outputPath); statErr == nil {
@@ -184,7 +170,6 @@ func Create(opts CreateOptions) (*Result, error) {
 
 	result := &Result{
 		OutputPath: outputPath,
-		Encrypted:  opts.Encrypt,
 		DryRun:     opts.DryRun,
 		Manifest:   &plan.manifest,
 	}
@@ -225,9 +210,6 @@ func planBackup(
 	}
 	if hostname, err := os.Hostname(); err == nil {
 		manifest.Hostname = hostname
-	}
-	if opts.Encrypt {
-		manifest.Encryption = currentEncryptionInfo()
 	}
 
 	entries, skipped, skippedCount, err := walkHome(home, skip, opts.Progress)
@@ -346,19 +328,7 @@ func writeSnapshot(outputPath string, plan *backupPlan, opts CreateOptions) (ret
 		}
 	}()
 
-	var writer io.Writer = file
-	var encryptor *encryptWriter
-	if opts.Encrypt {
-		var encInfo *EncryptionInfo
-		encryptor, encInfo, err = newEncryptWriter(file, opts.Passphrase)
-		if err != nil {
-			return err
-		}
-		plan.manifest.Encryption = encInfo
-		writer = encryptor
-	}
-
-	gz := gzip.NewWriter(writer)
+	gz := gzip.NewWriter(file)
 	tw := tar.NewWriter(gz)
 	if err = writePlan(tw, plan, opts.Progress); err != nil {
 		return err
@@ -386,11 +356,6 @@ func writeSnapshot(outputPath string, plan *backupPlan, opts CreateOptions) (ret
 	}
 	if err := gz.Close(); err != nil {
 		return fmt.Errorf("close gzip: %w", err)
-	}
-	if encryptor != nil {
-		if err := encryptor.Close(); err != nil {
-			return fmt.Errorf("close encryption: %w", err)
-		}
 	}
 	if err := file.Sync(); err != nil {
 		return fmt.Errorf("sync output: %w", err)

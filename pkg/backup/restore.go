@@ -2,7 +2,6 @@ package backup
 
 import (
 	"archive/tar"
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -28,7 +27,6 @@ type RestoreOptions struct {
 	Home           string
 	ConfigPath     string
 	SSHKeyPath     string
-	Passphrase     string
 	Force          bool
 	AllowRunning   bool
 	NoSSHKey       bool
@@ -61,8 +59,8 @@ type extractedInfo struct {
 }
 
 // Inspect reads the manifest without extracting the archive.
-func Inspect(archivePath, passphrase string) (*Manifest, error) {
-	tr, _, closeFn, err := openArchive(archivePath, passphrase)
+func Inspect(archivePath string) (*Manifest, error) {
+	tr, closeFn, err := openArchive(archivePath)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +118,7 @@ func Restore(opts RestoreOptions) (*RestoreResult, error) {
 	}
 
 	if opts.DryRun {
-		manifest, inspectErr := Inspect(archivePath, opts.Passphrase)
+		manifest, inspectErr := Inspect(archivePath)
 		if inspectErr != nil {
 			return nil, inspectErr
 		}
@@ -149,7 +147,7 @@ func Restore(opts RestoreOptions) (*RestoreResult, error) {
 	}
 	defer os.RemoveAll(staging)
 
-	extracted, extractErr := extractArchive(archivePath, opts.Passphrase, staging)
+	extracted, extractErr := extractArchive(archivePath, staging)
 	if extractErr != nil {
 		return nil, extractErr
 	}
@@ -182,7 +180,7 @@ func Restore(opts RestoreOptions) (*RestoreResult, error) {
 		return nil, fmt.Errorf("target %s already contains a PicoClaw installation (use --force)", home)
 	}
 	if exists && !opts.NoSafetyBackup {
-		safety, safetyErr := createSafetyBackup(home, configPath, sshKeyPath, extracted.encrypted, opts.Passphrase, now)
+		safety, safetyErr := createSafetyBackup(home, configPath, sshKeyPath, now)
 		if safetyErr != nil {
 			return nil, fmt.Errorf("create pre-restore safety backup: %w", safetyErr)
 		}
@@ -262,56 +260,35 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-func openArchive(archivePath, passphrase string) (*tar.Reader, bool, func(), error) {
+func openArchive(archivePath string) (*tar.Reader, func(), error) {
 	file, err := os.Open(archivePath)
 	if err != nil {
-		return nil, false, nil, err
+		return nil, nil, err
 	}
 	closeFile := func() { _ = file.Close() }
-	buffered := bufio.NewReaderSize(file, 64*1024)
-	head, _ := buffered.Peek(len(cryptMagic))
-	encrypted := len(head) == len(cryptMagic) && bytes.Equal(head, cryptMagic)
-	var reader io.Reader = buffered
-	if encrypted {
-		if passphrase == "" {
-			closeFile()
-			return nil, false, nil, ErrPassphraseRequired
-		}
-		decrypted, decryptErr := newDecryptReader(buffered, passphrase)
-		if decryptErr != nil {
-			closeFile()
-			return nil, false, nil, decryptErr
-		}
-		reader = decrypted
-	}
-	gz, err := gzip.NewReader(reader)
+	gz, err := gzip.NewReader(file)
 	if err != nil {
 		closeFile()
-		if errors.Is(err, ErrDecrypt) {
-			return nil, false, nil, err
-		}
-		return nil, false, nil, fmt.Errorf("open gzip stream: %w", err)
+		return nil, nil, fmt.Errorf("open gzip stream: %w", err)
 	}
-	return tar.NewReader(gz), encrypted, func() { _ = gz.Close(); closeFile() }, nil
+	return tar.NewReader(gz), func() { _ = gz.Close(); closeFile() }, nil
 }
 
 type extraction struct {
-	manifest  *Manifest
-	entries   []Entry
-	files     map[string]extractedInfo
-	encrypted bool
+	manifest *Manifest
+	entries  []Entry
+	files    map[string]extractedInfo
 }
 
-func extractArchive(archivePath, passphrase, staging string) (*extraction, error) {
-	tr, encrypted, closeFn, err := openArchive(archivePath, passphrase)
+func extractArchive(archivePath, staging string) (*extraction, error) {
+	tr, closeFn, err := openArchive(archivePath)
 	if err != nil {
 		return nil, err
 	}
 	defer closeFn()
 
 	result := &extraction{
-		files:     make(map[string]extractedInfo),
-		encrypted: encrypted,
+		files: make(map[string]extractedInfo),
 	}
 	seen := make(map[string]bool)
 	type pendingLink struct{ rel, target string }
@@ -676,12 +653,7 @@ func targetInstallationExists(home, configPath string) (bool, error) {
 	return len(entries) > 0 || fileExists(configPath), nil
 }
 
-func createSafetyBackup(
-	home, configPath, sshKeyPath string,
-	encrypted bool,
-	passphrase string,
-	now time.Time,
-) (string, error) {
+func createSafetyBackup(home, configPath, sshKeyPath string, now time.Time) (string, error) {
 	if !fileExists(home) {
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			return "", fmt.Errorf("create target home for safety backup: %w", err)
@@ -691,7 +663,7 @@ func createSafetyBackup(
 	base := filepath.Base(home)
 	output := filepath.Join(parent, fmt.Sprintf("%s.pre-restore-%s.tar.gz", base, now.Format("20060102-150405")))
 	for i := 1; ; i++ {
-		if !preRestoreExists(output, encrypted) {
+		if !fileExists(output) {
 			break
 		}
 		output = filepath.Join(
@@ -701,20 +673,12 @@ func createSafetyBackup(
 	}
 	result, err := Create(CreateOptions{
 		Home: home, ConfigPath: configPath, SSHKeyPath: sshKeyPath,
-		OutputPath: output, Encrypt: encrypted, Passphrase: passphrase,
-		AllowRunning: true, Version: config.GetVersion(), Now: now,
+		OutputPath: output, AllowRunning: true, Version: config.GetVersion(), Now: now,
 	})
 	if err != nil {
 		return "", err
 	}
 	return result.OutputPath, nil
-}
-
-func preRestoreExists(output string, encrypted bool) bool {
-	if fileExists(output) {
-		return true
-	}
-	return encrypted && fileExists(output+".enc")
 }
 
 func restoreHome(staging, target string, entries []Entry, force bool, warnings *[]string) (int, int, int, error) {

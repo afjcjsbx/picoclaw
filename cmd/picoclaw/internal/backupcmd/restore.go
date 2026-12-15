@@ -32,31 +32,18 @@ Extra files already present in the target are never deleted; restored files
 overwrite their counterparts.`,
 		Args: cobra.ExactArgs(1),
 		Example: `  picoclaw restore picoclaw-backup-20261120-120000.tar.gz
-  picoclaw restore backup.tar.gz.enc --dry-run
+  picoclaw restore backup.tar.gz --dry-run
   picoclaw restore backup.tar.gz --force
   picoclaw restore backup.tar.gz --no-ssh-key`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			home := resolveHome(opts.Home)
 			configPath := resolveConfigPath(home, opts.Config)
 
-			encrypted, err := backuppkg.IsEncrypted(args[0])
-			if err != nil {
-				return err
-			}
-			passphrase := ""
-			if encrypted {
-				passphrase, err = resolvePassphrase(opts.PassphraseFile, false)
-				if err != nil {
-					return err
-				}
-			}
-
 			result, err := backuppkg.Restore(backuppkg.RestoreOptions{
 				ArchivePath:    args[0],
 				Home:           home,
 				ConfigPath:     configPath,
 				SSHKeyPath:     opts.SSHKey,
-				Passphrase:     passphrase,
 				Force:          opts.Force,
 				AllowRunning:   opts.AllowRunning,
 				NoSSHKey:       opts.NoSSHKey,
