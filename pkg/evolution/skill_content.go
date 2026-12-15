@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode"
 
 	"github.com/sipeed/picoclaw/pkg/skills"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
@@ -56,7 +58,11 @@ func readSkillBodyExcerpt(path string) string {
 	if len(body) <= maxMatchedSkillExcerptChars {
 		return body
 	}
-	return strings.TrimSpace(body[:maxMatchedSkillExcerptChars]) + "..."
+	truncated := strings.TrimSpace(textutil.TruncateBytes(body, maxMatchedSkillExcerptChars))
+	if truncated == "" {
+		return ""
+	}
+	return truncated + "..."
 }
 
 func summarizeMatchedSkillExcerpts(matches []skills.SkillInfo) string {
@@ -123,4 +129,87 @@ func trimComponentGuidance(content string) string {
 	).Replace(content)
 	content = strings.TrimSpace(content)
 	return trimAtReadableBoundary(content, maxComponentGuidanceChars)
+}
+
+func collapseWhitespace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// deployableSummary turns a stored task summary into a complete single-line
+// sentence that is safe to embed in a skill document. Stored summaries may be
+// truncated with a trailing ellipsis; keep only a complete sentence prefix.
+func deployableSummary(summary string) string {
+	excerpt := completeSentenceExcerpt(summary, taskRecordSummaryMaxRunes)
+	if excerpt == "" {
+		return ""
+	}
+	return collapseWhitespace(excerpt)
+}
+
+// completeSentenceExcerpt returns text or a prefix that ends at a complete
+// sentence or paragraph boundary. It never returns a partial sentence or adds
+// an ellipsis, so generated skill bodies do not contain cut-off prose.
+func completeSentenceExcerpt(text string, maxRunes int) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	truncated := strings.HasSuffix(text, "...")
+	if truncated {
+		text = strings.TrimSpace(strings.TrimSuffix(text, "..."))
+		if text == "" {
+			return ""
+		}
+	}
+	full := []rune(text)
+	if maxRunes <= 0 || len(full) <= maxRunes {
+		if truncated {
+			// The source itself was cut off; retain only a complete boundary.
+			return completePrefixAtBoundary(full, len(full))
+		}
+		return text
+	}
+	limit := maxRunes
+	if limit > len(full) {
+		limit = len(full)
+	}
+	return completePrefixAtBoundary(full, limit)
+}
+
+func completePrefixAtBoundary(runes []rune, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if limit > len(runes) {
+		limit = len(runes)
+	}
+	cut := -1
+	for i := 0; i < limit; i++ {
+		switch runes[i] {
+		case '\n':
+			if strings.TrimSpace(string(runes[:i])) != "" {
+				cut = i
+			}
+		case '.', '!', '?':
+			if i+1 >= len(runes) || unicode.IsSpace(runes[i+1]) {
+				cut = i + 1
+			}
+		}
+	}
+	if cut <= 0 {
+		return ""
+	}
+	return strings.TrimSpace(string(runes[:cut]))
+}
+
+func stripLeadingMarkdownHeadings(text string) string {
+	lines := strings.Split(text, "\n")
+	for len(lines) > 0 {
+		trimmed := strings.TrimSpace(lines[0])
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			break
+		}
+		lines = lines[1:]
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
 }

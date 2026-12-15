@@ -1,6 +1,9 @@
 package evolution
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 func skillDraftPromptInstructions() []string {
 	return []string{
@@ -16,6 +19,7 @@ func skillDraftPromptInstructions() []string {
 		"Extract only the necessary operations from source skills and evidence, such as formulas, ordered transformations, commands, inputs, outputs, and boundary conditions.",
 		"The operational part of the generated skill must be directly usable by a future agent without reading the original task records or source skills.",
 		"Keep operational instructions separable from audit/provenance notes because the final deployed SKILL.md will be rendered without learning traces.",
+		"Never copy ellipses, truncated sentences, or partial links from the evidence into body_or_patch; write complete prose only.",
 	}
 }
 
@@ -116,14 +120,14 @@ func normalizeDeployableDescription(body string) string {
 		}
 		value := strings.TrimSpace(strings.TrimPrefix(trimmed, "description:"))
 		value = cleanDeployableDescription(value)
-		lines[i] = "description: " + value
+		lines[i] = "description: " + yamlScalar(value)
 		break
 	}
 	return strings.Join(lines, "\n")
 }
 
 func cleanDeployableDescription(description string) string {
-	description = strings.TrimSpace(strings.Trim(description, `"'`))
+	description = collapseWhitespace(strings.TrimSpace(strings.Trim(description, `"'`)))
 	for _, marker := range []string{
 		" for: ",
 		" from learned pattern: ",
@@ -159,32 +163,34 @@ func sentenceFragment(text string) string {
 
 func trimAtReadableBoundary(content string, maxLen int) string {
 	content = strings.TrimSpace(content)
-	runes := []rune(content)
-	if content == "" || maxLen <= 0 || len(runes) <= maxLen {
+	if content == "" || maxLen <= 0 {
 		return content
 	}
-
-	cut := maxLen
-	searchStart := maxLen - min(maxLen/2, 240)
-	if searchStart < 0 {
-		searchStart = 0
+	runes := []rune(content)
+	if len(runes) <= maxLen {
+		return content
 	}
-	for i := maxLen; i >= searchStart; i-- {
-		switch runes[i-1] {
-		case '\n', '.', '!', '?', ';', ':', '。', '！', '？', '；', '：':
-			cut = i
-			goto done
+	limit := maxLen
+	if limit > len(runes) {
+		limit = len(runes)
+	}
+	cut := -1
+	for i := 0; i < limit; i++ {
+		switch runes[i] {
+		case '\n':
+			if strings.TrimSpace(string(runes[:i])) != "" {
+				cut = i
+			}
+		case '.', '!', '?', '。', '！', '？':
+			if i+1 >= len(runes) || unicode.IsSpace(runes[i+1]) {
+				cut = i + 1
+			}
 		}
 	}
-	for i := maxLen; i >= searchStart; i-- {
-		if runes[i-1] == ' ' || runes[i-1] == '\t' {
-			cut = i
-			goto done
-		}
+	if cut <= 0 {
+		return ""
 	}
-
-done:
-	return strings.TrimRight(strings.TrimSpace(string(runes[:cut])), ".,;:，。；：") + "..."
+	return strings.TrimSpace(string(runes[:cut]))
 }
 
 func removeDeployOnlyProvenanceLines(body string) string {
