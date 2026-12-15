@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // selfTool exposes a read-only, credential-free snapshot of the running

@@ -5,8 +5,8 @@ package mcp
 import (
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
-	picomcp "github.com/sipeed/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
+	picomcp "github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
 // NewMCPCommand returns a hidden placeholder so that `picoclaw mcp ...` explains

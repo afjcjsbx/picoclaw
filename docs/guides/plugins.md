@@ -55,7 +55,7 @@ my-plugin/
 │       ├── SKILL.md
 │       └── references/example.md
 ├── bin/server                       # optional bundled executable
-└── com.sipeed.picoclaw/              # optional PicoClaw extension
+└── com.afjcjsbx.picoclaw/              # optional PicoClaw extension
     └── hooks.json
 ```
 
@@ -527,8 +527,8 @@ git clone --depth 1 --filter=blob:none --sparse \
   https://github.com/mem0ai/mem0.git "$PLUGIN_REPO"
 git -C "$PLUGIN_REPO" sparse-checkout set \
   integrations/mem0-agent-plugin integrations/agent-plugin-core
-mkdir -p "$PLUGIN_ROOT/com.sipeed.picoclaw"
-cat > "$PLUGIN_ROOT/com.sipeed.picoclaw/hooks.json" <<'JSON'
+mkdir -p "$PLUGIN_ROOT/com.afjcjsbx.picoclaw"
+cat > "$PLUGIN_ROOT/com.afjcjsbx.picoclaw/hooks.json" <<'JSON'
 {
   "hooks": [
     {
@@ -688,7 +688,7 @@ asynchronous capture, duplicate writes and bounded context injection.
 ### Process hooks
 
 Process hook entries can share `hooks.json` with MCP actions. Put the `hooks`
-object either inline in `plugin.json` or in `com.sipeed.picoclaw/hooks.json`;
+object either inline in `plugin.json` or in `com.afjcjsbx.picoclaw/hooks.json`;
 using both is an error limited to the hook extension.
 
 ```json
@@ -696,11 +696,11 @@ using both is an error limited to the hook extension.
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "my-plugin",
   "extensions": {
-    "com.sipeed.picoclaw": {
+    "com.afjcjsbx.picoclaw": {
       "hooks": [{
         "name": "observer",
         "command": "python3",
-        "args": ["${PLUGIN_ROOT}/com.sipeed.picoclaw/observer.py"],
+        "args": ["${PLUGIN_ROOT}/com.afjcjsbx.picoclaw/observer.py"],
         "observe": ["agent.turn.end"],
         "intercept": ["after_llm"]
       }]

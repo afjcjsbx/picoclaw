@@ -12,10 +12,10 @@ import (
 	ta "github.com/mymmrac/telego/telegoapi"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestTelegramCommandMenuMarkup_List(t *testing.T) {

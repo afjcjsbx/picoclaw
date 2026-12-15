@@ -20,10 +20,10 @@ import (
 
 	"github.com/h2non/filetype"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	mediashared "github.com/sipeed/picoclaw/pkg/channels/mediashared"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	mediashared "github.com/afjcjsbx/picoclaw/pkg/channels/mediashared"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 const (

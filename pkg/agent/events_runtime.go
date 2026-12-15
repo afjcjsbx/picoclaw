@@ -1,8 +1,8 @@
 package agent
 
 import (
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/redact"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
 )
 
 func (al *AgentLoop) publishRuntimeEvent(evt runtimeevents.Event) {

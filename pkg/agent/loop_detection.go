@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // resultSeed keys the cheap hash of tool results; the history never outlives the process.

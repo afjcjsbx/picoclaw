@@ -3,8 +3,8 @@ package agent
 import (
 	"fmt"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
 )
 
 // formatProcessingError renders err for the chat notice. Errors are machine

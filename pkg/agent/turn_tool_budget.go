@@ -1,8 +1,8 @@
 package agent
 
 import (
-	"github.com/sipeed/picoclaw/pkg/config"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // setActiveModelConfig records the model config that serves the turn and

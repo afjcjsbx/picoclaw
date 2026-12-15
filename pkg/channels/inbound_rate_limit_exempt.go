@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
 )
 
 // execApprovalTokenHexLen is the hex length of an exec approval token

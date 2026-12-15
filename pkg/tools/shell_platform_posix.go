@@ -9,8 +9,8 @@ import (
 	"regexp"
 	"strings"
 
-	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
-	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
+	fstools "github.com/afjcjsbx/picoclaw/pkg/tools/fs"
+	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
 
 // Platform behavior of the exec tool. The posix and windows files define the

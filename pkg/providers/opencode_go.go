@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	anthropicmessages "github.com/sipeed/picoclaw/pkg/providers/anthropic_messages"
-	"github.com/sipeed/picoclaw/pkg/providers/httpapi"
-	"github.com/sipeed/picoclaw/pkg/providers/openai_compat"
-	openairesponses "github.com/sipeed/picoclaw/pkg/providers/openai_responses"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	anthropicmessages "github.com/afjcjsbx/picoclaw/pkg/providers/anthropic_messages"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/httpapi"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/openai_compat"
+	openairesponses "github.com/afjcjsbx/picoclaw/pkg/providers/openai_responses"
 )
 
 // OpenCode Go (https://opencode.ai/docs/go/) serves every model through one

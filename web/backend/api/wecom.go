@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	wecomqr "github.com/sipeed/picoclaw/pkg/channels/wecom"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	wecomqr "github.com/afjcjsbx/picoclaw/pkg/channels/wecom"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 const (

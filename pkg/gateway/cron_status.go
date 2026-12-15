@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/cron"
-	"github.com/sipeed/picoclaw/pkg/health"
+	"github.com/afjcjsbx/picoclaw/pkg/cron"
+	"github.com/afjcjsbx/picoclaw/pkg/health"
 )
 
 const (

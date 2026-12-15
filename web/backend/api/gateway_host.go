@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/gatewayipc"
-	"github.com/sipeed/picoclaw/pkg/netbind"
-	ppid "github.com/sipeed/picoclaw/pkg/pid"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/gatewayipc"
+	"github.com/afjcjsbx/picoclaw/pkg/netbind"
+	ppid "github.com/afjcjsbx/picoclaw/pkg/pid"
 )
 
 type gatewayEndpoint struct {

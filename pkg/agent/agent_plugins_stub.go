@@ -6,8 +6,8 @@ import (
 	"context"
 	"sync"
 
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // Plugins are part of the MCP-backed feature set excluded by the no_mcp tag.

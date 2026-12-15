@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // Dummy tool to fill the registry in our tests.

@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/channels/tablemd"
+	"github.com/afjcjsbx/picoclaw/pkg/channels/tablemd"
 )
 
 const maxTableRowWidth = 60
