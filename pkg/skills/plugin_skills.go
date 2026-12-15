@@ -21,7 +21,7 @@ type PluginSkill struct {
 // permissive legacy workspace skill loader.
 func ParsePluginSkill(pluginID, path string, content []byte) (PluginSkill, error) {
 	var result PluginSkill
-	front, body := splitFrontmatter(string(content))
+	front, body := SplitFrontmatter(string(content))
 	if front == "" {
 		return result, fmt.Errorf("YAML frontmatter is required")
 	}
