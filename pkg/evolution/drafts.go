@@ -7,7 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/skills"
@@ -453,16 +454,11 @@ func yamlScalar(value string) string {
 	if value == "" {
 		return `""`
 	}
-	if strings.HasPrefix(value, "-") || strings.HasPrefix(value, "#") ||
-		strings.Contains(value, ": ") || strings.Contains(value, " #") ||
-		strings.HasSuffix(value, ":") || strings.ContainsAny(value, `"'\\`) {
+	encoded, err := yaml.Marshal(value)
+	if err != nil {
 		return strconv.Quote(value)
 	}
-	first, _ := utf8.DecodeRuneInString(value)
-	if strings.ContainsRune("&*!|>%@`{}[],?", first) {
-		return strconv.Quote(value)
-	}
-	return value
+	return strings.TrimSpace(string(encoded))
 }
 
 func titleCaseSkillName(name string) string {

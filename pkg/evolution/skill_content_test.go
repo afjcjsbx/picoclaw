@@ -27,6 +27,35 @@ func TestCompleteSentenceExcerptAvoidsPartialMarkdownLink(t *testing.T) {
 	}
 }
 
+func TestYAMLScalarQuotesReservedAndIndicatorValues(t *testing.T) {
+	values := []string{
+		"null",
+		"Null",
+		"~",
+		"true",
+		"false",
+		": leading colon",
+		", leading comma",
+		"- leading dash",
+		"# leading comment",
+		"Use this skill when the task matches the workflow.",
+		"line: break",
+		`contains "double" quotes`,
+		"contains 'single' quotes",
+		"suffix # comment",
+	}
+	for _, value := range values {
+		frontmatter := "description: " + yamlScalar(value)
+		fields, err := parseSkillFrontmatterFields(frontmatter, false)
+		if err != nil {
+			t.Fatalf("parseSkillFrontmatterFields(%q): %v", value, err)
+		}
+		if fields["description"] != value {
+			t.Fatalf("description round-trip = %q, want %q (scalar %q)", fields["description"], value, yamlScalar(value))
+		}
+	}
+}
+
 func TestReadSkillBodyExcerptPreservesUTF8(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "SKILL.md")
 	body := strings.Repeat("中文完整句子。", 400)
