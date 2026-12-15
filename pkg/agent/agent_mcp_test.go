@@ -583,3 +583,9 @@ func TestFilterMCPToolsByConfig(t *testing.T) {
 		})
 	}
 }
+
+func (r *mcpRuntime) setInitErr(err error) {
+	r.mu.Lock()
+	r.initErr = err
+	r.mu.Unlock()
+}

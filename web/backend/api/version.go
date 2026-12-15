@@ -244,18 +244,6 @@ func (c *systemVersionCache) clearCurrentLocked() {
 	c.current = cachedSystemVersion{}
 }
 
-func (c *systemVersionCache) resetForTest() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.current = cachedSystemVersion{}
-	c.hasCurrent = false
-	if c.inflightCh != nil {
-		close(c.inflightCh)
-		c.inflightCh = nil
-	}
-}
-
 // executePicoclawVersion runs the version subcommand against the
 // discovered picoclaw executable.
 func executePicoclawVersion(ctx context.Context, execPath string) (string, error) {

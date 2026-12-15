@@ -2167,3 +2167,10 @@ func TestHandleSessions_IgnoresMetaJSONInLegacyFallback(t *testing.T) {
 		t.Fatalf("len(items) = %d, want 0", len(items))
 	}
 }
+
+func visibleAssistantToolArgsPreview(
+	tc providers.ToolCall,
+	toolFeedbackMaxArgsLength int,
+) string {
+	return utils.VisibleToolCallArgumentsPreview(tc, toolFeedbackMaxArgsLength)
+}

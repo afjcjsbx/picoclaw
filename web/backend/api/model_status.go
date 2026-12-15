@@ -59,12 +59,6 @@ func newModelProbeCacheState() *modelProbeCacheState {
 	return &modelProbeCacheState{entries: map[string]modelProbeCacheEntry{}}
 }
 
-func resetModelProbeCache() {
-	modelProbeState.mu.Lock()
-	modelProbeState.entries = map[string]modelProbeCacheEntry{}
-	modelProbeState.mu.Unlock()
-}
-
 func hasModelConfiguration(m *config.ModelConfig) bool {
 	protocol := modelProtocol(m)
 	authMethod := strings.ToLower(strings.TrimSpace(m.AuthMethod))

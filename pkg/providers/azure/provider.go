@@ -47,13 +47,6 @@ func WithRequestTimeout(timeout time.Duration) Option {
 	}
 }
 
-// WithUserAgent sets the User-Agent header for requests.
-func WithUserAgent(userAgent string) Option {
-	return func(p *Provider) {
-		p.userAgent = userAgent
-	}
-}
-
 // WithTokenSource sets a callback that returns a bearer token per request.
 // When set, it takes precedence over the static api key.
 func WithTokenSource(ts func(ctx context.Context) (string, error)) Option {

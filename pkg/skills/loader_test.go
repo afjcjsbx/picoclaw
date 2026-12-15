@@ -471,3 +471,8 @@ func TestBuildCatalogCapsSkills(t *testing.T) {
 		t.Fatal("empty catalog must be empty string")
 	}
 }
+
+func (sl *SkillsLoader) extractFrontmatter(content string) string {
+	frontmatter, _ := splitFrontmatter(content)
+	return frontmatter
+}
