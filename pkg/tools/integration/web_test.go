@@ -1892,6 +1892,82 @@ func TestWebTool_KagiSearch_SkipsUnsupportedAndMalformedResults(t *testing.T) {
 	}
 }
 
+func TestWebTool_KagiSearch_LegacyArrayResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"data": [
+			{"t": 1, "title": "Related", "url": "https://example.com/related"},
+			{"t": 0, "title": "Legacy Result", "url": "https://example.com/legacy", "published": "2026-02-03"}
+		]}`))
+	}))
+	defer server.Close()
+
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		KagiEnabled:    true,
+		KagiAPIKeys:    []string{"test-key"},
+		KagiBaseURL:    server.URL,
+		KagiMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query"})
+	if result.IsError {
+		t.Fatalf("expected success, got %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForUser, "Legacy Result") ||
+		!strings.Contains(result.ForUser, "Published: 2026-02-03") ||
+		strings.Contains(result.ForUser, "Related") {
+		t.Fatalf("unexpected legacy output: %s", result.ForUser)
+	}
+}
+
+func TestWebTool_KagiSearch_RotatesKeyAndSendsYearLens(t *testing.T) {
+	var keys []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Authorization"))
+		if len(keys) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		var payload struct {
+			Lens struct {
+				TimeAfter string `json:"time_after"`
+			} `json:"lens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("failed to decode payload: %v", err)
+		}
+		if _, err := time.Parse(time.DateOnly, payload.Lens.TimeAfter); err != nil {
+			t.Fatalf("lens.time_after = %q, want a date: %v", payload.Lens.TimeAfter, err)
+		}
+		w.Write([]byte(`{"data": {"search": [{"title": "Second Key", "url": "https://example.com/ok"}]}}`))
+	}))
+	defer server.Close()
+
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		KagiEnabled:    true,
+		KagiAPIKeys:    []string{"key-a", "key-b"},
+		KagiBaseURL:    server.URL,
+		KagiMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query", "range": "y"})
+	if result.IsError {
+		t.Fatalf("expected success after key rotation, got %s", result.ForLLM)
+	}
+	if len(keys) != 2 || keys[0] == keys[1] {
+		t.Fatalf("expected two requests with different keys, got %v", keys)
+	}
+	if !strings.Contains(result.ForUser, "Second Key") {
+		t.Fatalf("expected result from second key, got: %s", result.ForUser)
+	}
+}
+
 // TestWebFetchTool_CloudflareChallenge_RetryWithHonestUA verifies that a 403 response
 // with cf-mitigated: challenge triggers a retry using the honest picoclaw User-Agent,
 // and that the retry response is returned when it succeeds.
