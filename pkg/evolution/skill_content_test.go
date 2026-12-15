@@ -51,7 +51,12 @@ func TestYAMLScalarQuotesReservedAndIndicatorValues(t *testing.T) {
 			t.Fatalf("parseSkillFrontmatterFields(%q): %v", value, err)
 		}
 		if fields["description"] != value {
-			t.Fatalf("description round-trip = %q, want %q (scalar %q)", fields["description"], value, yamlScalar(value))
+			t.Fatalf(
+				"description round-trip = %q, want %q (scalar %q)",
+				fields["description"],
+				value,
+				yamlScalar(value),
+			)
 		}
 	}
 }
