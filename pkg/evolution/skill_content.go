@@ -177,8 +177,16 @@ func completeSentenceExcerpt(text string, maxRunes int) string {
 }
 
 func completePrefixAtBoundary(runes []rune, limit int) string {
-	if limit <= 0 {
+	cut := lastCompleteBoundaryCut(runes, limit)
+	if cut <= 0 {
 		return ""
+	}
+	return strings.TrimSpace(string(runes[:cut]))
+}
+
+func lastCompleteBoundaryCut(runes []rune, limit int) int {
+	if limit <= 0 {
+		return -1
 	}
 	if limit > len(runes) {
 		limit = len(runes)
@@ -198,10 +206,7 @@ func completePrefixAtBoundary(runes []rune, limit int) string {
 			cut = i + 1
 		}
 	}
-	if cut <= 0 {
-		return ""
-	}
-	return strings.TrimSpace(string(runes[:cut]))
+	return cut
 }
 
 func isParagraphBreak(runes []rune, index int) bool {
