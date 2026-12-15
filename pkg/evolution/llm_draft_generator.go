@@ -116,7 +116,7 @@ func (g *LLMDraftGenerator) buildPrompt(
 		"- change_kind: create | append | replace | merge",
 		"- target_skill_name: lowercase hyphenated skill name that describes the functional purpose; it must not be numeric-only",
 		"",
-		"Rule summary: " + fallbackString(deployableSummary(rule.Summary), strings.TrimSpace(rule.Summary)),
+		"Rule summary: " + fallbackString(deployableSummary(rule.Summary), "none"),
 		"Winning path: " + joinOrFallback(rule.WinningPath, "none"),
 		"Late-added successful skills: " + joinOrFallback(rule.LateAddedSkills, "none"),
 		"Final snapshot trigger: " + fallbackString(rule.FinalSnapshotTrigger, "none"),
