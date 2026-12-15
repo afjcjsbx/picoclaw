@@ -104,26 +104,87 @@ func renderDeployableSkillBody(body string) string {
 }
 
 func normalizeDeployableDescription(body string) string {
-	lines := strings.Split(body, "\n")
-	inFrontmatter := false
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if i == 0 && trimmed == "---" {
-			inFrontmatter = true
-			continue
-		}
-		if inFrontmatter && trimmed == "---" {
+	normalized := strings.ReplaceAll(body, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+		return body
+	}
+
+	frontmatterEnd := len(lines)
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == "---" {
+			frontmatterEnd = i
 			break
 		}
-		if !inFrontmatter || !strings.HasPrefix(trimmed, "description:") {
-			continue
-		}
-		value := strings.TrimSpace(strings.TrimPrefix(trimmed, "description:"))
-		value = cleanDeployableDescription(value)
-		lines[i] = "description: " + yamlScalar(value)
-		break
 	}
-	return strings.Join(lines, "\n")
+
+	descIndex := -1
+	for i := 1; i < frontmatterEnd; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "description:") {
+			descIndex = i
+			break
+		}
+	}
+	if descIndex < 0 {
+		return body
+	}
+
+	rawValue := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[descIndex]), "description:"))
+	blockScalar := isYAMLBlockScalarHeader(rawValue)
+	parts := make([]string, 0, 2)
+	if rawValue != "" && !blockScalar {
+		parts = append(parts, rawValue)
+	}
+	valueEnd := descIndex + 1
+	for valueEnd < frontmatterEnd {
+		line := lines[valueEnd]
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			next := valueEnd + 1
+			for next < frontmatterEnd && strings.TrimSpace(lines[next]) == "" {
+				next++
+			}
+			if next < frontmatterEnd && isIndentedYAMLLine(lines[next]) {
+				valueEnd = next
+				continue
+			}
+			break
+		}
+		if !isIndentedYAMLLine(line) {
+			break
+		}
+		parts = append(parts, trimmed)
+		valueEnd++
+	}
+
+	value := cleanDeployableDescription(strings.Join(parts, " "))
+	updated := make([]string, 0, len(lines)-(valueEnd-descIndex)+1)
+	updated = append(updated, lines[:descIndex]...)
+	updated = append(updated, "description: "+yamlScalar(value))
+	updated = append(updated, lines[valueEnd:]...)
+	return strings.Join(updated, "\n")
+}
+
+func isIndentedYAMLLine(line string) bool {
+	return len(line) > 0 && (line[0] == ' ' || line[0] == '\t')
+}
+
+func isYAMLBlockScalarHeader(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" || (value[0] != '|' && value[0] != '>') {
+		return false
+	}
+	rest := value[1:]
+	if idx := strings.IndexByte(rest, '#'); idx >= 0 {
+		rest = strings.TrimSpace(rest[:idx])
+	}
+	for _, r := range rest {
+		if r != '-' && r != '+' && (r < '1' || r > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func cleanDeployableDescription(description string) string {
