@@ -182,7 +182,7 @@ MCP servers. The tag removes:
 - the plugin runtime, including plugin MCP tools, hooks and published skills;
 - the working `picoclaw mcp` and `picoclaw plugin` commands. Both stay as
   hidden placeholders that fail with a message saying the build excludes them,
-  and the `/plugins` chat command replies that it is unavailable.
+  and the `/list plugins` chat command replies that it is unavailable.
 
 What stays the same:
 
