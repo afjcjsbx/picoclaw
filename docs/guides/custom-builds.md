@@ -217,19 +217,36 @@ plugins are excluded from `no_mcp` test runs.
 
 ## Measured Binary Sizes
 
-These reference measurements use Go 1.27.4 on macOS ARM64, with
+These reference measurements use Go 1.27.5 on macOS ARM64, with
 `CGO_ENABLED=0`, `-trimpath`, and linker flags `-s -w` to strip symbols and
-DWARF debug data. All builds used the same target and linker settings:
+DWARF debug data. All profiles were built from the same revision. The
+`custom_channels` profiles select only the listed channel tags; "No channels"
+uses `custom_channels` without any `channel_<name>` tag and is the smallest
+profile the documented tags can produce.
 
-| Profile | Build tags | Size |
-| --- | --- | ---: |
-| Full default channels and Seahorse | `goolm,stdjson` | 33,553,042 bytes (32.00 MiB) |
-| Telegram only, with Seahorse | `goolm,stdjson,custom_channels,channel_telegram` | 24,720,194 bytes (23.58 MiB) |
-| Telegram only, without Seahorse | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse` | 20,498,594 bytes (19.55 MiB) |
+| Profile | Build tags | Size | Saved vs full |
+| --- | --- | ---: | ---: |
+| Full default (all channels, Seahorse, MCP and plugins) | `goolm,stdjson` | 32,862,642 bytes (31.34 MiB) | — |
+| Full default, without Seahorse | `goolm,stdjson,no_seahorse` | 32,476,466 bytes (30.97 MiB) | 386,176 bytes (0.37 MiB, 1.2%) |
+| Full default, without MCP and plugins | `goolm,stdjson,no_mcp` | 30,368,578 bytes (28.96 MiB) | 2,494,064 bytes (2.38 MiB, 7.6%) |
+| Full default, without Seahorse, MCP and plugins | `goolm,stdjson,no_seahorse,no_mcp` | 29,965,778 bytes (28.58 MiB) | 2,896,864 bytes (2.76 MiB, 8.8%) |
+| Telegram only, with Seahorse, MCP and plugins | `goolm,stdjson,custom_channels,channel_telegram` | 24,743,970 bytes (23.60 MiB) | 8,118,672 bytes (7.74 MiB, 24.7%) |
+| Telegram only, without Seahorse | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse` | 20,538,882 bytes (19.59 MiB) | 12,323,760 bytes (11.75 MiB, 37.5%) |
+| Telegram only, without MCP and plugins | `goolm,stdjson,custom_channels,channel_telegram,no_mcp` | 22,221,122 bytes (21.19 MiB) | 10,641,520 bytes (10.15 MiB, 32.4%) |
+| Telegram only, without Seahorse, MCP and plugins | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse,no_mcp` | 18,001,458 bytes (17.17 MiB) | 14,861,184 bytes (14.17 MiB, 45.2%) |
+| No channels, without Seahorse, MCP and plugins | `goolm,stdjson,custom_channels,no_seahorse,no_mcp` | 16,801,874 bytes (16.02 MiB) | 16,060,768 bytes (15.32 MiB, 48.9%) |
 
-In this measurement, selecting Telegram alone reduced the binary by 8.42 MiB
-(26.3%). Omitting Seahorse from that profile saved a further 4.03 MiB (17.1%).
-The final profile was 12.45 MiB (38.9%) smaller than the full default build.
+Selecting Telegram alone reduces the binary by 7.74 MiB (24.7%). Omitting
+Seahorse from that profile saves a further 4.01 MiB (17.0% of the Telegram
+build), and adding `no_mcp` on top saves another 2.42 MiB (12.4%), bringing the
+Telegram-only build to 17.17 MiB — 14.17 MiB (45.2%) smaller than the full
+default build. Dropping channels entirely reaches the floor at 16.02 MiB,
+15.32 MiB (48.9%) below the default; Telegram adds only 1.14 MiB over that
+floor.
+
+In the full default profile, `no_seahorse` alone saves only 0.37 MiB (1.2%)
+because Matrix still links SQLite. `no_mcp` saves 2.38 MiB (7.6%) there, and
+both together save 2.76 MiB (8.8%).
 
 The full profile is about 2.0 MiB smaller than the same revision built with
 `github.com/github/copilot-sdk/go`, because the GitHub Copilot provider now
@@ -244,7 +261,8 @@ Sizes vary with Go version, operating system, architecture, linker settings,
 and selected features. Use these figures as a reproducible reference, not as a
 size guarantee for other targets.
 
-The profiles can be reproduced with these commands:
+Every profile can be reproduced with the same command by changing the tags from
+the table. For example:
 
 ```bash
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
@@ -252,15 +270,19 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
   -o /tmp/picoclaw-full ./cmd/picoclaw
 
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
-  -trimpath -tags 'goolm,stdjson,custom_channels,channel_telegram' -ldflags '-s -w' \
-  -o /tmp/picoclaw-telegram ./cmd/picoclaw
-
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
   -trimpath -tags 'goolm,stdjson,custom_channels,channel_telegram,no_seahorse' -ldflags '-s -w' \
   -o /tmp/picoclaw-telegram-no-seahorse ./cmd/picoclaw
+
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
+  -trimpath -tags 'goolm,stdjson,custom_channels,channel_telegram,no_seahorse,no_mcp' -ldflags '-s -w' \
+  -o /tmp/picoclaw-telegram-no-seahorse-no-mcp ./cmd/picoclaw
+
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
+  -trimpath -tags 'goolm,stdjson,custom_channels,no_seahorse,no_mcp' -ldflags '-s -w' \
+  -o /tmp/picoclaw-no-channels ./cmd/picoclaw
 ```
 
-### MCP and plugin support
+### MCP and plugin support (Linux ARM64)
 
 The `no_mcp` measurements use Go 1.27.5 on Linux ARM64 (`GOOS=linux
 GOARCH=arm64`), with `CGO_ENABLED=0`, `-trimpath` and `-ldflags '-s -w'`. Both
@@ -270,13 +292,13 @@ tag.
 
 | Profile | Build tags | Size |
 | --- | --- | ---: |
-| Full default | `goolm,stdjson` | 32,178,336 bytes (30.69 MiB) |
-| Full default, without MCP and plugins | `goolm,stdjson,no_mcp` | 29,819,040 bytes (28.44 MiB) |
-| No channels, without Seahorse | `goolm,stdjson,custom_channels,no_seahorse` | 19,398,816 bytes (18.50 MiB) |
-| No channels, without Seahorse, MCP and plugins | `goolm,stdjson,custom_channels,no_seahorse,no_mcp` | 17,039,520 bytes (16.25 MiB) |
+| Full default | `goolm,stdjson` | 32,112,800 bytes (30.63 MiB) |
+| Full default, without MCP and plugins | `goolm,stdjson,no_mcp` | 29,687,968 bytes (28.31 MiB) |
+| No channels, without Seahorse | `goolm,stdjson,custom_channels,no_seahorse` | 18,874,528 bytes (18.00 MiB) |
+| No channels, without Seahorse, MCP and plugins | `goolm,stdjson,custom_channels,no_seahorse,no_mcp` | 16,449,696 bytes (15.69 MiB) |
 
-In both pairs `no_mcp` saves 2,359,296 bytes (2.25 MiB): 7.3% of the full
-default build and 12.2% of the build without channels and Seahorse. Reproduce
+In both pairs `no_mcp` saves 2,424,832 bytes (2.31 MiB): 7.6% of the full
+default build and 12.8% of the build without channels and Seahorse. Reproduce
 a pair with:
 
 ```bash
