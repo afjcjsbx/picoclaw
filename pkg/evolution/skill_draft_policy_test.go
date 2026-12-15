@@ -3,6 +3,8 @@ package evolution
 import (
 	"strings"
 	"testing"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 func TestSkillDraftPromptTextIncludesLessonLayer(t *testing.T) {
@@ -44,7 +46,7 @@ func TestNormalizeDeployableDescriptionFlattensMultilineYAML(t *testing.T) {
 			if got != want {
 				t.Fatalf("normalizeDeployableDescription = %q, want %q", got, want)
 			}
-			frontmatter, _ := splitSkillFrontmatter(got)
+			frontmatter, _, _ := textutil.SplitFrontmatter(got)
 			fields, err := parseSkillFrontmatterFields(frontmatter, false)
 			if err != nil {
 				t.Fatalf("parseSkillFrontmatterFields: %v", err)

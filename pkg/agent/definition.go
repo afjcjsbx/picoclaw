@@ -11,7 +11,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/skills"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 // AgentDefinitionSource identifies which agent bootstrap file produced the definition.
@@ -199,7 +199,7 @@ func bootstrapFileReadable(path string) bool {
 }
 
 func parseAgentPromptDefinition(path, content string) AgentPromptDefinition {
-	frontmatter, body := skills.SplitFrontmatter(content)
+	frontmatter, body, _ := textutil.SplitFrontmatter(content)
 	parsedFrontmatter, err := parseAgentFrontmatter(path, frontmatter)
 	return AgentPromptDefinition{
 		Path:           path,

@@ -8,6 +8,8 @@ import (
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 // PluginSkill contains a validated, immutable skill body. It avoids rereading a
@@ -21,7 +23,7 @@ type PluginSkill struct {
 // permissive legacy workspace skill loader.
 func ParsePluginSkill(pluginID, path string, content []byte) (PluginSkill, error) {
 	var result PluginSkill
-	front, body := SplitFrontmatter(string(content))
+	front, body, _ := textutil.SplitFrontmatter(string(content))
 	if front == "" {
 		return result, fmt.Errorf("YAML frontmatter is required")
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
 const (
@@ -309,7 +310,7 @@ func collectCustomCommands(root string, into map[string]CustomCommand) {
 
 func parseCustomCommandDocument(content string) (description, template string) {
 	content = strings.TrimPrefix(content, "\ufeff")
-	frontmatter, body, found := splitCustomCommandFrontmatter(content)
+	frontmatter, body, found := textutil.SplitFrontmatter(content)
 	if !found {
 		return "", strings.TrimSpace(content)
 	}
@@ -320,20 +321,4 @@ func parseCustomCommandDocument(content string) (description, template string) {
 	// Invalid frontmatter is ignored so the body still expands as a prompt.
 	_ = yaml.Unmarshal([]byte(frontmatter), &meta)
 	return strings.TrimSpace(meta.Description), strings.TrimSpace(body)
-}
-
-func splitCustomCommandFrontmatter(content string) (frontmatter, body string, found bool) {
-	lines := strings.Split(content, "\n")
-	if len(lines) == 0 || strings.TrimSpace(strings.TrimSuffix(lines[0], "\r")) != "---" {
-		return "", content, false
-	}
-	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(strings.TrimSuffix(lines[i], "\r")) != "---" {
-			continue
-		}
-		frontmatter = strings.Join(lines[1:i], "\n")
-		body = strings.Join(lines[i+1:], "\n")
-		return frontmatter, body, true
-	}
-	return "", content, false
 }
