@@ -54,7 +54,7 @@ func onReady() {
 				// Version info - do nothing, just shows current version
 
 			case <-mRepo.ClickedCh:
-				if err := utils.OpenBrowser("https://github.com/sipeed/picoclaw"); err != nil {
+				if err := utils.OpenBrowser("https://github.com/afjcjsbx/picoclaw"); err != nil {
 					logger.Errorf("Failed to open GitHub: %v", err)
 				}
 
