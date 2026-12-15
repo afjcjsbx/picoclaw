@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	picomcp "github.com/sipeed/picoclaw/pkg/mcp"
 )
 
 func setClawHubBaseURL(cfg *config.Config, baseURL string) {
@@ -255,6 +256,9 @@ func TestHandleGetSkillUsesResolvedPath(t *testing.T) {
 }
 
 func TestHandleListSkillsIncludesPluginSkills(t *testing.T) {
+	if !picomcp.Supported {
+		t.Skip("plugins are not part of builds with the no_mcp tag")
+	}
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()
 

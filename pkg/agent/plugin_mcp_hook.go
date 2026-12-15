@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package agent
 
 import (
@@ -472,31 +474,6 @@ func lastUserMessageIndex(messages []providers.Message) int {
 		}
 	}
 	return -1
-}
-
-func hookJSONValue(value any) any {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return nil
-	}
-	var result any
-	if json.Unmarshal(data, &result) != nil {
-		return nil
-	}
-	return result
-}
-
-func hookMapValue(value any, key string) any {
-	fields, ok := value.(map[string]any)
-	if !ok {
-		return nil
-	}
-	for name, item := range fields {
-		if strings.EqualFold(name, key) {
-			return item
-		}
-	}
-	return nil
 }
 
 func hookString(value any) string {

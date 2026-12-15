@@ -3,6 +3,8 @@ description: "PicoClaw supports Agent Plugins 1.0.0, including skills, stdio MCP
 ---
 # Agent Plugin Installation and Reference
 
+> **Build note:** builds made with the `no_mcp` tag do not include plugin support. See [Omit MCP and Plugins](custom-builds.md#omit-mcp-and-plugins).
+
 PicoClaw supports **Agent Plugins 1.0.0**, including skills, stdio MCP,
 Streamable HTTP MCP and legacy HTTP+SSE MCP. The 1.1.0 draft is not enabled.
 The portable contract is the [published specification](https://github.com/agentplugins/agent-plugins-spec/blob/main/spec/1.0.0.md).

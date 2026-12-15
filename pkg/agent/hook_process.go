@@ -527,3 +527,28 @@ func newProcessHookObserveKinds(kinds []string) map[string]struct{} {
 	}
 	return normalized
 }
+
+func hookJSONValue(value any) any {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	var result any
+	if json.Unmarshal(data, &result) != nil {
+		return nil
+	}
+	return result
+}
+
+func hookMapValue(value any, key string) any {
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	for name, item := range fields {
+		if strings.EqualFold(name, key) {
+			return item
+		}
+	}
+	return nil
+}

@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 // Package plugins hosts Agent Plugins 1.0.0 packages without loading native code
 // into the PicoClaw process. Portable capabilities are skills and MCP servers.
 package plugins

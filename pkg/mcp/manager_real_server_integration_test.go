@@ -1,4 +1,4 @@
-//go:build integration
+//go:build !no_mcp && integration
 
 package mcp
 

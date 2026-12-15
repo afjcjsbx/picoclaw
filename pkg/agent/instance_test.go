@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/mcp"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
@@ -1508,6 +1509,9 @@ mcpServers: []
 }
 
 func TestNewAgentInstance_IncludesToolDiscoveryPromptWhenDiscoverableMCPServerSelected(t *testing.T) {
+	if !mcp.Supported {
+		t.Skip("MCP tool discovery is not part of builds with the no_mcp tag")
+	}
 	workspace := setupWorkspace(t, map[string]string{
 		"AGENT.md": `---
 mcpServers: [github]

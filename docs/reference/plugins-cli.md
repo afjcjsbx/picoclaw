@@ -5,6 +5,8 @@ description: "PicoClaw includes a plugin CLI command group for managing Agent Pl
 
 > Back to [Reference](./)
 
+> **Build note:** in builds made with the `no_mcp` tag, `picoclaw plugin` is a hidden placeholder that reports that plugins are excluded. See [Omit MCP and Plugins](../guides/custom-builds.md#omit-mcp-and-plugins).
+
 PicoClaw includes a `plugin` CLI command group for managing [Agent Plugin](../guides/plugins.md)
 entries in `config.json` and for checking plugin packages while you write them.
 
