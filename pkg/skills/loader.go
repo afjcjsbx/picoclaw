@@ -232,7 +232,7 @@ func (sl *SkillsLoader) LoadSkill(name string) (string, bool) {
 	if sl.workspaceSkills != "" {
 		skillFile := filepath.Join(sl.workspaceSkills, name, "SKILL.md")
 		if content, err := os.ReadFile(skillFile); err == nil {
-			return sl.stripFrontmatter(string(content)), true
+			return stripFrontmatter(string(content)), true
 		}
 	}
 
@@ -240,7 +240,7 @@ func (sl *SkillsLoader) LoadSkill(name string) (string, bool) {
 	if sl.globalSkills != "" {
 		skillFile := filepath.Join(sl.globalSkills, name, "SKILL.md")
 		if content, err := os.ReadFile(skillFile); err == nil {
-			return sl.stripFrontmatter(string(content)), true
+			return stripFrontmatter(string(content)), true
 		}
 	}
 
@@ -248,7 +248,7 @@ func (sl *SkillsLoader) LoadSkill(name string) (string, bool) {
 	if sl.builtinSkills != "" {
 		skillFile := filepath.Join(sl.builtinSkills, name, "SKILL.md")
 		if content, err := os.ReadFile(skillFile); err == nil {
-			return sl.stripFrontmatter(string(content)), true
+			return stripFrontmatter(string(content)), true
 		}
 	}
 
@@ -308,7 +308,7 @@ func (sl *SkillsLoader) getSkillMetadata(skillPath string) *SkillMetadata {
 		return nil
 	}
 
-	frontmatter, bodyContent := SplitFrontmatter(string(content))
+	frontmatter, bodyContent, _ := textutil.SplitFrontmatter(string(content))
 	dirName := filepath.Base(filepath.Dir(skillPath))
 	title, bodyDescription := extractMarkdownMetadata(bodyContent)
 
@@ -324,34 +324,17 @@ func (sl *SkillsLoader) getSkillMetadata(skillPath string) *SkillMetadata {
 		return metadata
 	}
 
-	// Try JSON first (for backward compatibility)
-	var jsonMeta struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-	}
-	if err := json.Unmarshal([]byte(frontmatter), &jsonMeta); err == nil {
-		if jsonMeta.Name != "" {
-			metadata.Name = jsonMeta.Name
-		}
-		if jsonMeta.Description != "" {
-			metadata.Description = jsonMeta.Description
-		}
-		return metadata
-	}
-
-	// Fall back to simple YAML parsing
-	yamlMeta := sl.parseSimpleYAML(frontmatter)
-	if name := yamlMeta["name"]; name != "" {
+	name, description := parseSkillFrontmatter(frontmatter)
+	if name != "" {
 		metadata.Name = name
 	}
-	if description := yamlMeta["description"]; description != "" {
+	if description != "" {
 		metadata.Description = description
 	}
 	return metadata
 }
 
 var (
-	newlineReplacer  = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 	mdLinkPattern    = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
 	mdInlineReplacer = strings.NewReplacer("`", "", "*", "")
 )
@@ -371,7 +354,7 @@ func extractMarkdownMetadata(content string) (title, description string) {
 		para = para[:0]
 	}
 
-	for _, line := range strings.Split(newlineReplacer.Replace(content), "\n") {
+	for _, line := range strings.Split(textutil.NormalizeNewlines(content), "\n") {
 		if title != "" && description != "" {
 			break
 		}
@@ -419,60 +402,22 @@ func mdInlineText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// parseSimpleYAML parses YAML frontmatter and extracts known metadata fields.
-func (sl *SkillsLoader) parseSimpleYAML(content string) map[string]string {
-	result := make(map[string]string)
-
-	var meta struct {
-		Name        string `yaml:"name"`
-		Description string `yaml:"description"`
-	}
-	if err := yaml.Unmarshal([]byte(content), &meta); err != nil {
-		return result
-	}
-	if meta.Name != "" {
-		result["name"] = meta.Name
-	}
-	if meta.Description != "" {
-		result["description"] = meta.Description
-	}
-
-	return result
-}
-
-func (sl *SkillsLoader) extractFrontmatter(content string) string {
-	frontmatter, _ := SplitFrontmatter(content)
-	return frontmatter
-}
-
-func (sl *SkillsLoader) stripFrontmatter(content string) string {
-	_, body := SplitFrontmatter(content)
+func stripFrontmatter(content string) string {
+	_, body, _ := textutil.SplitFrontmatter(content)
 	return body
 }
 
-// SplitFrontmatter splits a leading "---" delimited frontmatter block from the
-// markdown body. Content without a closed block is returned as the body.
-func SplitFrontmatter(content string) (frontmatter, body string) {
-	lines := strings.Split(newlineReplacer.Replace(content), "\n")
-	if len(lines) == 0 || lines[0] != "---" {
-		return "", content
+// parseSkillFrontmatter reads the name and description of a skill frontmatter
+// block. JSON is tried first for backward compatibility, then YAML.
+func parseSkillFrontmatter(frontmatter string) (name, description string) {
+	var meta struct {
+		Name        string `json:"name"        yaml:"name"`
+		Description string `json:"description" yaml:"description"`
 	}
-
-	end := -1
-	for i := 1; i < len(lines); i++ {
-		if lines[i] == "---" {
-			end = i
-			break
-		}
+	if json.Unmarshal([]byte(frontmatter), &meta) != nil && yaml.Unmarshal([]byte(frontmatter), &meta) != nil {
+		return "", ""
 	}
-	if end == -1 {
-		return "", content
-	}
-
-	frontmatter = strings.Join(lines[1:end], "\n")
-	body = strings.Join(lines[end+1:], "\n")
-	body = strings.TrimLeft(body, "\n")
-	return frontmatter, body
+	return meta.Name, meta.Description
 }
 
 var xmlReplacer = strings.NewReplacer(

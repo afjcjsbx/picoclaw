@@ -84,8 +84,6 @@ func TestSkillsInfoValidate(t *testing.T) {
 }
 
 func TestExtractFrontmatter(t *testing.T) {
-	sl := &SkillsLoader{}
-
 	testcases := []struct {
 		name           string
 		content        string
@@ -119,22 +117,21 @@ func TestExtractFrontmatter(t *testing.T) {
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
 			// Extract frontmatter
-			frontmatter := sl.extractFrontmatter(tc.content)
+			frontmatter, _, _ := textutil.SplitFrontmatter(tc.content)
 			assert.NotEmpty(t, frontmatter, "Frontmatter should be extracted for %s line endings", tc.lineEndingType)
 
-			// Parse YAML to get name and description (parseSimpleYAML now handles all line ending types)
-			yamlMeta := sl.parseSimpleYAML(frontmatter)
+			name, description := parseSkillFrontmatter(frontmatter)
 			assert.Equal(
 				t,
 				tc.expectedName,
-				yamlMeta["name"],
+				name,
 				"Name should be correctly parsed from frontmatter with %s line endings",
 				tc.lineEndingType,
 			)
 			assert.Equal(
 				t,
 				tc.expectedDesc,
-				yamlMeta["description"],
+				description,
 				"Description should be correctly parsed from frontmatter with %s line endings",
 				tc.lineEndingType,
 			)
@@ -297,8 +294,6 @@ func TestListSkillsDirWithoutSkillMD(t *testing.T) {
 }
 
 func TestStripFrontmatter(t *testing.T) {
-	sl := &SkillsLoader{}
-
 	testcases := []struct {
 		name            string
 		content         string
@@ -345,7 +340,7 @@ func TestStripFrontmatter(t *testing.T) {
 
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
-			result := sl.stripFrontmatter(tc.content)
+			result := stripFrontmatter(tc.content)
 			assert.Equal(
 				t,
 				tc.expectedContent,

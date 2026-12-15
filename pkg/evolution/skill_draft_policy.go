@@ -1,6 +1,10 @@
 package evolution
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/textutil"
+)
 
 func skillDraftPromptInstructions() []string {
 	return []string{
@@ -89,7 +93,7 @@ func renderDeployableSkillBody(body string) string {
 	if body == "" {
 		return body
 	}
-	frontmatter, markdownBody := splitSkillFrontmatter(body)
+	frontmatter, markdownBody, _ := textutil.SplitFrontmatter(body)
 	if frontmatter != "" {
 		body = "---\n" + frontmatter + "\n---\n" + learningTraceReplacer().Replace(strings.TrimLeft(markdownBody, "\n"))
 	} else {
