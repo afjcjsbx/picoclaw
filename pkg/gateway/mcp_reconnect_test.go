@@ -93,6 +93,14 @@ func TestMCPReconnectHandler(t *testing.T) {
 			wantName:    "broken",
 		},
 		{
+			name:        "maps unsupported build",
+			method:      http.MethodPost,
+			body:        `{"server":"github"}`,
+			reconnector: &fakeMCPReconnector{err: mcp.ErrUnsupported},
+			wantStatus:  http.StatusNotImplemented,
+			wantName:    "github",
+		},
+		{
 			name:       "rejects missing runtime",
 			method:     http.MethodPost,
 			body:       `{"server":"github"}`,
