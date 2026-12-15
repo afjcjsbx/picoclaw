@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -460,7 +459,7 @@ func yamlScalar(value string) string {
 		return strconv.Quote(value)
 	}
 	first, _ := utf8.DecodeRuneInString(value)
-	if unicode.IsSpace(first) || strings.ContainsRune("&*!|>%@`{}[],?", first) {
+	if strings.ContainsRune("&*!|>%@`{}[],?", first) {
 		return strconv.Quote(value)
 	}
 	return value
