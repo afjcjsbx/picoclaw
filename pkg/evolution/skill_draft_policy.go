@@ -250,10 +250,31 @@ func trimAtReadableBoundary(content string, maxLen int) string {
 			cut = i + 1
 		}
 	}
-	if cut <= 0 {
-		return ""
+	if cut > 0 {
+		return strings.TrimSpace(string(runes[:cut]))
 	}
-	return strings.TrimSpace(string(runes[:cut]))
+	cut = lastReadableFallbackCut(runes, limit)
+	if cut <= 0 {
+		cut = limit
+	}
+	result := strings.TrimSpace(string(runes[:cut]))
+	if trimmed := strings.TrimRight(result, ".,;:，。；："); trimmed != "" {
+		result = trimmed
+	}
+	return result
+}
+
+func lastReadableFallbackCut(runes []rune, limit int) int {
+	cut := -1
+	for i := 0; i < limit && i < len(runes); i++ {
+		r := runes[i]
+		isBoundary := unicode.IsSpace(r) ||
+			r == ';' || r == ':' || r == '，' || r == '；' || r == '：'
+		if isBoundary && strings.TrimSpace(string(runes[:i])) != "" {
+			cut = i
+		}
+	}
+	return cut
 }
 
 func removeDeployOnlyProvenanceLines(body string) string {

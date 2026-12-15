@@ -56,6 +56,51 @@ func TestYAMLScalarQuotesReservedAndIndicatorValues(t *testing.T) {
 	}
 }
 
+func TestTrimAtReadableBoundaryRestoresFallbackBoundariesWithoutEllipsis(t *testing.T) {
+	testCases := []struct {
+		name    string
+		content string
+		maxLen  int
+		want    string
+	}{
+		{
+			name:    "whitespace fallback",
+			content: "alpha beta gamma delta epsilon",
+			maxLen:  20,
+			want:    "alpha beta gamma",
+		},
+		{
+			name:    "colon fallback",
+			content: "Parte prima: parte seconda molto lunga",
+			maxLen:  15,
+			want:    "Parte prima",
+		},
+		{
+			name:    "CJK comma fallback",
+			content: "第一阶段，第二阶段内容很长",
+			maxLen:  8,
+			want:    "第一阶段",
+		},
+		{
+			name:    "no separator fallback",
+			content: "abcdefghij",
+			maxLen:  5,
+			want:    "abcde",
+		},
+	}
+	for _, tt := range testCases {
+		t.Run(tt.name, func(t *testing.T) {
+			got := trimAtReadableBoundary(tt.content, tt.maxLen)
+			if got != tt.want {
+				t.Fatalf("trimAtReadableBoundary = %q, want %q", got, tt.want)
+			}
+			if strings.HasSuffix(got, "...") {
+				t.Fatalf("trimAtReadableBoundary appended ellipsis: %q", got)
+			}
+		})
+	}
+}
+
 func TestCompleteSentenceExcerptDoesNotCutAtSingleNewline(t *testing.T) {
 	got := completeSentenceExcerpt("The price is\n$12 and...", 120)
 	if got != "" {
