@@ -790,6 +790,7 @@ type AgentDefaults struct {
 	ImageModel                string          `json:"image_model,omitempty"           env:"PICOCLAW_AGENTS_DEFAULTS_IMAGE_MODEL"`
 	ImageModelFallbacks       []string        `json:"image_model_fallbacks,omitempty"`
 	Auxiliary                 AuxiliaryModels `json:"auxiliary,omitzero"`
+	Goal                      GoalConfig      `json:"goal,omitzero"`
 	MaxTokens                 int             `json:"max_tokens"                      env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOKENS"`
 	ContextWindow             int             `json:"context_window,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_WINDOW"`
 	Temperature               *float64        `json:"temperature,omitempty"           env:"PICOCLAW_AGENTS_DEFAULTS_TEMPERATURE"`
@@ -863,6 +864,57 @@ type AuxiliaryModels struct {
 	// Vision handles turns that carry images. It takes precedence over
 	// agents.defaults.image_model, which keeps working when this is empty.
 	Vision string `json:"vision,omitempty"`
+	// GoalJudge evaluates /goal progress and contract drafting. Empty uses the agent model.
+	GoalJudge string `json:"goal_judge,omitempty"`
+}
+
+// GoalConfig controls the persistent /goal loop.
+type GoalConfig struct {
+	// Enabled defaults to true when unset.
+	Enabled             *bool `json:"enabled,omitempty"`
+	MaxTurns            int   `json:"max_turns,omitempty"`
+	JudgeTimeoutSeconds int   `json:"judge_timeout_seconds,omitempty"`
+	JudgeMaxTokens      int   `json:"judge_max_tokens,omitempty"`
+	MaxGoalChars        int   `json:"max_goal_chars,omitempty"`
+	NotifyContinuations bool  `json:"notify_continuations,omitempty"`
+}
+
+func (g GoalConfig) GoalEnabled() bool {
+	return g.Enabled == nil || *g.Enabled
+}
+
+func (g GoalConfig) EffectiveMaxTurns() int {
+	if g.MaxTurns <= 0 {
+		return 250
+	}
+	if g.MaxTurns > 1000 {
+		return 1000
+	}
+	return g.MaxTurns
+}
+
+func (g GoalConfig) EffectiveJudgeTimeoutSeconds() int {
+	if g.JudgeTimeoutSeconds <= 0 {
+		return 30
+	}
+	return g.JudgeTimeoutSeconds
+}
+
+func (g GoalConfig) EffectiveJudgeMaxTokens() int {
+	if g.JudgeMaxTokens <= 0 {
+		return 256
+	}
+	return g.JudgeMaxTokens
+}
+
+func (g GoalConfig) EffectiveMaxGoalChars() int {
+	if g.MaxGoalChars <= 0 {
+		return 1024
+	}
+	if g.MaxGoalChars < 64 {
+		return 64
+	}
+	return g.MaxGoalChars
 }
 
 // GetImageModel returns the model that handles image turns: auxiliary.vision,

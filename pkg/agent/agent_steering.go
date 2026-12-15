@@ -18,23 +18,34 @@ func (al *AgentLoop) processMessageSync(ctx context.Context, msg bus.InboundMess
 		defer al.channelManager.InvokeTypingStop(msg.Channel, msg.ChatID)
 	}
 
-	response, err := al.processMessage(ctx, msg)
+	response, outcome, err := al.processMessageWithOutcome(ctx, msg)
 	al.publishResponseOrError(ctx, &msg.Context, msg.Channel, msg.ChatID, msg.SessionKey, response, err)
+	if err == nil && outcome.ranLLM {
+		al.afterGoalTurn(outcome, response)
+	}
 }
 
 func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.InboundMessage) {
+	if initialMsg.GoalContinuation && !al.goalContinuationValid(initialMsg) {
+		return
+	}
 	if initialMsg.Channel == "system" {
 		al.runSystemTurn(ctx, initialMsg)
 		return
 	}
 
 	// Process the initial message
-	response, err := al.processMessage(ctx, initialMsg)
+	response, outcome, err := al.processMessageWithOutcome(ctx, initialMsg)
 	if err != nil {
 		if !al.maybePublishError(ctx, initialMsg.Channel, initialMsg.ChatID, initialMsg.SessionKey, err) {
 			return // context canceled
 		}
 		response = ""
+	}
+	if outcome.ranLLM && al.goals != nil {
+		// A real LLM turn supersedes any older continuation deferred while the
+		// session was busy; this turn's own post-turn hook will decide.
+		al.goals.clearDeferred(outcome.sessionKey)
 	}
 	finalResponse := response
 
@@ -90,6 +101,11 @@ func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.Inb
 				},
 			}, finalResponse)
 		}
+	}
+	if outcome.ranLLM {
+		// Run the goal judge after the terminal response has been handed to
+		// the bus so status notices never precede the visible answer.
+		al.afterGoalTurn(outcome, finalResponse)
 	}
 }
 

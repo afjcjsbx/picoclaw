@@ -64,6 +64,9 @@ type AgentInstance struct {
 	// CompactionCandidates is the resolved auxiliary.compaction model; empty
 	// means summarization runs on the agent's own model.
 	CompactionCandidates []providers.FallbackCandidate
+	// GoalJudgeCandidates is the resolved auxiliary.goal_judge model; empty
+	// means the /goal judge runs on the agent's own model.
+	GoalJudgeCandidates []providers.FallbackCandidate
 
 	// Protection configures the legacy context manager's head/tail policy. It
 	// is resolved from agents.defaults at construction time.
@@ -325,6 +328,10 @@ func NewAgentInstance(
 		cfg, defaults, "compaction", defaults.Auxiliary.Compaction, workspace,
 		candidates, provider, candidateProviders,
 	)
+	goalJudgeCandidates := resolveAuxiliaryCandidates(
+		cfg, defaults, "goal_judge", defaults.Auxiliary.GoalJudge, workspace,
+		candidates, provider, candidateProviders,
+	)
 
 	// Model routing setup: pre-resolve light model candidates at creation time
 	// to avoid repeated model_list lookups on every incoming message.
@@ -390,6 +397,7 @@ func NewAgentInstance(
 		MCPServerAllowlist:    agentMCPServerAllowlist,
 		ImageCandidates:       imageCandidates,
 		CompactionCandidates:  compactionCandidates,
+		GoalJudgeCandidates:   goalJudgeCandidates,
 		Router:                router,
 		LightCandidates:       lightCandidates,
 		LightProvider:         lightProvider,

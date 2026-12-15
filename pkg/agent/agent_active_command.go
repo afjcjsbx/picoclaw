@@ -10,6 +10,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/commands"
+	goalpkg "github.com/sipeed/picoclaw/pkg/goal"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
@@ -40,6 +41,10 @@ func (al *AgentLoop) tryHandleActiveTurnCommand(
 		// Unknown slash-prefixed text keeps the idle passthrough behavior, so
 		// during an active turn it remains a normal steering message.
 		return false
+	}
+	if def.Name == "goal" && goalpkg.IsSafeWhileBusy(commands.CommandArguments(msg.Content)) {
+		go al.runActiveTurnCommand(ctx, msg, sessionKey, agentID)
+		return true
 	}
 	if !def.ReadOnly {
 		al.publishActiveTurnCommandReply(

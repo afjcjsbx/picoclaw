@@ -47,6 +47,11 @@ type InboundMessage struct {
 	SessionKey string         `json:"session_key"`
 	AgentID    string         `json:"agent_id,omitempty"`
 
+	// GoalContinuation marks a synthetic /goal continuation turn so it is
+	// never injected into the steering queue of an active turn.
+	GoalContinuation bool `json:"-"`
+	GoalRound        int  `json:"-"`
+
 	// Convenience mirrors derived from Context for runtime consumers.
 	Channel   string `json:"channel"`
 	SenderID  string `json:"sender_id"`

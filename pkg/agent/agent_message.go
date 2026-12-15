@@ -41,6 +41,21 @@ func (al *AgentLoop) ProcessDirect(
 	return al.ProcessDirectWithChannel(ctx, content, sessionKey, "cli", "direct")
 }
 
+// agentTurnOutcome carries the minimal post-turn metadata the /goal hook needs.
+// It is populated only for root turns that actually reached the LLM.
+type agentTurnOutcome struct {
+	ranLLM       bool
+	status       TurnEndStatus
+	finalContent string
+	userMessage  string
+	sessionKey   string
+	agentID      string
+	workspace    string
+	channel      string
+	chatID       string
+	routeContext bus.InboundContext
+}
+
 func (al *AgentLoop) ProcessDirectWithChannel(
 	ctx context.Context,
 	content, sessionKey, channel, chatID string,
@@ -69,7 +84,11 @@ func (al *AgentLoop) ProcessDirectWithChannel(
 		SessionKey: sessionKey,
 	}
 
-	return al.processMessage(ctx, msg)
+	response, outcome, err := al.processMessageWithOutcome(ctx, msg)
+	if err == nil && outcome.ranLLM {
+		al.afterGoalTurn(outcome, response)
+	}
+	return response, err
 }
 
 func (al *AgentLoop) ProcessHeartbeat(
@@ -141,6 +160,14 @@ func (al *AgentLoop) prepareInboundMessageForAgent(
 }
 
 func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage) (string, error) {
+	response, _, err := al.processMessageWithOutcome(ctx, msg)
+	return response, err
+}
+
+func (al *AgentLoop) processMessageWithOutcome(
+	ctx context.Context,
+	msg bus.InboundMessage,
+) (string, agentTurnOutcome, error) {
 	msg = al.prepareInboundMessageForAgent(ctx, msg)
 	msg.SessionKey = effectiveSessionKey(msg)
 
@@ -164,12 +191,13 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 
 	// Route system messages to processSystemMessage
 	if msg.Channel == "system" {
-		return al.processSystemMessage(ctx, msg)
+		response, err := al.processSystemMessage(ctx, msg)
+		return response, agentTurnOutcome{}, err
 	}
 
 	route, agent, routeErr := al.resolveMessageRoute(msg)
 	if routeErr != nil {
-		return "", routeErr
+		return "", agentTurnOutcome{}, routeErr
 	}
 
 	allocation := al.allocateRouteSession(route, msg)
@@ -217,13 +245,13 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 	var err error
 	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)
 	if err != nil {
-		return "", err
+		return "", agentTurnOutcome{}, err
 	}
 
 	// context-dependent commands check their own Runtime fields and report
 	// "unavailable" when the required capability is nil.
 	if response, handled := al.handleCommand(ctx, msg, agent, &opts); handled {
-		return response, nil
+		return response, agentTurnOutcome{}, nil
 	}
 
 	if pending := al.takePendingSkills(opts.Dispatch.SessionKey); len(pending) > 0 {
@@ -253,10 +281,28 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 		for _, payload := range exceeded {
 			al.emitEvent(runtimeevents.KindAgentTokenBudgetExceeded, meta, payload)
 		}
-		return notice, nil
+		return notice, agentTurnOutcome{}, nil
 	}
 
-	return al.runAgentLoop(ctx, agent, opts)
+	response, runOutcome, err := al.runAgentLoopWithOutcome(ctx, agent, opts)
+	if err != nil {
+		return "", agentTurnOutcome{}, err
+	}
+	outcome := agentTurnOutcome{
+		ranLLM:       true,
+		status:       runOutcome.status,
+		finalContent: runOutcome.finalContent,
+		userMessage:  opts.Dispatch.UserMessage,
+		sessionKey:   opts.Dispatch.SessionKey,
+		agentID:      agent.ID,
+		workspace:    agent.Workspace,
+		channel:      opts.Dispatch.Channel(),
+		chatID:       opts.Dispatch.ChatID(),
+	}
+	if opts.Dispatch.InboundContext != nil {
+		outcome.routeContext = *cloneInboundContext(opts.Dispatch.InboundContext)
+	}
+	return response, outcome, nil
 }
 
 func (al *AgentLoop) resolveMessageRoute(msg bus.InboundMessage) (routing.ResolvedRoute, *AgentInstance, error) {
