@@ -818,7 +818,7 @@ func TestToolCatalogIncludesRuntimeTools(t *testing.T) {
 	}
 
 	for _, name := range []string{
-		"read_file", "write_file", "edit_file", "append_file", "list_dir", "search_files", "exec",
+		"read_file", "write_file", "edit_file", "append_file", "delete_file", "list_dir", "search_files", "exec",
 		"cron", "web_search", "web_fetch", "message", "reaction", "send_file", "load_image",
 		"send_tts", "image_generate", "find_skills", "install_skill", "spawn", "subagent",
 		"spawn_status", "self", "todo", "memory", "short_grep", "short_expand",

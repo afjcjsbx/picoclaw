@@ -15,6 +15,7 @@ Every built-in tool is enabled or disabled individually through `tools.<key>.ena
 | `write_file` | `tools.write_file.enabled` | `true` | [Filesystem tools](../tools/filesystem.md) |
 | `edit_file` | `tools.edit_file.enabled` | `true` | [Filesystem tools](../tools/filesystem.md) |
 | `append_file` | `tools.append_file.enabled` | `true` | [Filesystem tools](../tools/filesystem.md) |
+| `delete_file` | `tools.delete_file.enabled` | `true` | Deletes one regular file inside the writable sandbox; see [Filesystem tools](../tools/filesystem.md#delete_file) |
 | `list_dir` | `tools.list_dir.enabled` | `true` | [Filesystem tools](../tools/filesystem.md) |
 | `search_files` | `tools.search_files.enabled` | `true` | [Filesystem tools](../tools/filesystem.md) |
 | `load_image` | `tools.load_image.enabled` | `true` | [Media tools](../tools/media.md) |
@@ -58,7 +59,7 @@ All filesystem-facing tools share one sandbox model:
 | Config | Type | Default | Description |
 |--------|------|---------|-------------|
 | `allow_read_paths` | string[] | `[]` | Regular expressions of absolute paths that read-only filesystem tools may access even when the workspace restriction would deny them (for example `^/srv/data(?:/|$)`). `exec` does not inherit this list. |
-| `allow_write_paths` | string[] | `[]` | Regular expressions of absolute paths that write tools (`write_file`, `edit_file`, `append_file`) and `exec` may modify outside the workspace |
+| `allow_write_paths` | string[] | `[]` | Regular expressions of absolute paths that write tools (`write_file`, `edit_file`, `append_file`, `delete_file`) and `exec` may modify or delete outside the workspace |
 
 These allowlists extend the workspace boundary defined by `agents.defaults.restrict_to_workspace` (default `true`) and `agents.defaults.allow_read_outside_workspace` (default `false`, read-only). They never override the [protected local files](#protected-local-files) policy, so credentials and system files stay denied. The agent's own media directory is always appended to the read allowlist automatically and is also explicitly available to `exec` for attachment processing; it is not part of the configured read allowlist.
 
@@ -128,7 +129,7 @@ When a tool cut its own output (`exec`, `web_fetch`, or an MCP text result whose
 
 Filesystem read tools deny `.env`, `.env.*`, `.envrc`, `.security.yml` (including its backups), `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, and files inside `.ssh`, `.aws`, `.kube`, `.gnupg`, `.docker`, `.azure`, `.config/gh`, or `.config/gcloud` directories. Under `PICOCLAW_HOME`, reads are also denied for `auth.json`, `auth/mcp`, and `channels/weixin/context-tokens`; the default `plugin-data` root is hidden because it may contain MCP bearer-token files. Reads of `CODEX_HOME/auth.json` (default `~/.codex/auth.json`) are denied as well. Windows NT/device-namespace paths are rejected before path resolution. The check follows symlinks, hides protected entries from directory listings and file searches, and applies to local files attached through `send_file`, `load_image`, or `message`. Read allow paths do not override it.
 
-Filesystem writes are denied for those same credential paths, except that `write_file` may write `.env.example`; `edit_file` and `append_file` still cannot read it. Writes to `/etc/sudoers`, `/etc/passwd`, `/etc/shadow`, `/etc/sudoers.d`, `/etc/systemd`, and the workspace `sessions` directory are also denied. The write check follows symlinks and runs for `write_file`, `edit_file`, and `append_file`; write allow paths do not override it. The default `plugin-data` directory is protected, but a custom `plugins.data_dir` is not discovered by this policy.
+Filesystem writes are denied for those same credential paths, except that `write_file` may write `.env.example`; `edit_file` and `append_file` still cannot read it, and `delete_file` refuses symbolic links. Writes and deletions of `/etc/sudoers`, `/etc/passwd`, `/etc/shadow`, `/etc/sudoers.d`, `/etc/systemd`, and the workspace `sessions` directory are also denied. The write check follows symlinks and runs for `write_file`, `edit_file`, `append_file`, and `delete_file`; write allow paths do not override it. The default `plugin-data` directory is protected, but a custom `plugins.data_dir` is not discovered by this policy.
 
 This is a guard for PicoClaw's filesystem tools. Shell commands and external MCP tools run outside this policy; use process or container isolation when they must not access workspace secrets.
 

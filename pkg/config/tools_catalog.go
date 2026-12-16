@@ -76,6 +76,11 @@ var toolCatalog = []ToolSpec{
 		Description: "Apply targeted edits to existing files without rewriting everything.",
 	},
 	{Name: "append_file", Category: "filesystem", Description: "Append content to the end of an existing file."},
+	{
+		Name:        "delete_file",
+		Category:    "filesystem",
+		Description: "Permanently delete a single regular file within the writable workspace scope.",
+	},
 	{Name: "exec", Category: "filesystem", Description: "Run shell commands inside the configured workspace sandbox."},
 	{
 		Name:        "cron",
@@ -275,6 +280,8 @@ func (t *ToolsConfig) toolEnabledFlag(name string) *bool {
 		return &t.AppendFile.Enabled
 	case "cron":
 		return &t.Cron.Enabled
+	case "delete_file":
+		return &t.DeleteFile.Enabled
 	case "edit_file":
 		return &t.EditFile.Enabled
 	case "exec":

@@ -1728,7 +1728,9 @@ type fileSystem interface {
 	WriteFile(path string, data []byte) error
 	ReadDir(path string) ([]os.DirEntry, error)
 	Stat(path string) (fs.FileInfo, error)
+	Lstat(path string) (fs.FileInfo, error)
 	Open(path string) (fs.File, error)
+	Remove(path string) error
 }
 
 // hostFs is an unrestricted fileReadWriter that operates directly on the host filesystem.
@@ -1754,6 +1756,37 @@ func (h *hostFs) ReadDir(path string) ([]os.DirEntry, error) {
 
 func (h *hostFs) Stat(path string) (fs.FileInfo, error) {
 	return os.Stat(path)
+}
+
+func (h *hostFs) Lstat(path string) (fs.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("file not found: %w", err)
+		}
+		if os.IsPermission(err) {
+			return nil, fmt.Errorf("access denied: %w", err)
+		}
+		return nil, fmt.Errorf("failed to stat file: %w", err)
+	}
+	return info, nil
+}
+
+func (h *hostFs) Remove(path string) error {
+	if err := os.Remove(path); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("file not found: %w", err)
+		}
+		if os.IsPermission(err) {
+			return fmt.Errorf("access denied: %w", err)
+		}
+		return fmt.Errorf("failed to delete file: %w", err)
+	}
+	if dirFile, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = dirFile.Sync()
+		_ = dirFile.Close()
+	}
+	return nil
 }
 
 func (h *hostFs) WriteFile(path string, data []byte) error {
@@ -1997,6 +2030,50 @@ func (r *sandboxFs) Stat(path string) (fs.FileInfo, error) {
 	return info, err
 }
 
+func (r *sandboxFs) Lstat(path string) (fs.FileInfo, error) {
+	var info fs.FileInfo
+	err := r.execute(path, func(root *os.Root, relPath string) error {
+		var statErr error
+		info, statErr = root.Lstat(relPath)
+		if statErr != nil {
+			if os.IsNotExist(statErr) {
+				return fmt.Errorf("file not found: %w", statErr)
+			}
+			if os.IsPermission(statErr) || strings.Contains(statErr.Error(), "escapes from parent") ||
+				strings.Contains(statErr.Error(), "permission denied") {
+				return fmt.Errorf("access denied: %w", statErr)
+			}
+			return fmt.Errorf("failed to stat file: %w", statErr)
+		}
+		return nil
+	})
+	return info, err
+}
+
+func (r *sandboxFs) Remove(path string) error {
+	return r.execute(path, func(root *os.Root, relPath string) error {
+		if err := root.Remove(relPath); err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("file not found: %w", err)
+			}
+			if os.IsPermission(err) || strings.Contains(err.Error(), "escapes from parent") ||
+				strings.Contains(err.Error(), "permission denied") {
+				return fmt.Errorf("access denied: %w", err)
+			}
+			return fmt.Errorf("failed to delete file: %w", err)
+		}
+		dir := filepath.Dir(relPath)
+		if dir == "" || dir == "/" {
+			dir = "."
+		}
+		if dirFile, err := root.Open(dir); err == nil {
+			_ = dirFile.Sync()
+			_ = dirFile.Close()
+		}
+		return nil
+	})
+}
+
 func (r *sandboxFs) Open(path string) (fs.File, error) {
 	var f fs.File
 	err := r.execute(path, func(root *os.Root, relPath string) error {
@@ -2079,11 +2156,25 @@ func (w *whitelistFs) Stat(path string) (fs.FileInfo, error) {
 	return w.sandbox.Stat(path)
 }
 
+func (w *whitelistFs) Lstat(path string) (fs.FileInfo, error) {
+	if w.matches(path) {
+		return w.host.Lstat(path)
+	}
+	return w.sandbox.Lstat(path)
+}
+
 func (w *whitelistFs) Open(path string) (fs.File, error) {
 	if w.matches(path) {
 		return w.host.Open(path)
 	}
 	return w.sandbox.Open(path)
+}
+
+func (w *whitelistFs) Remove(path string) error {
+	if w.matches(path) {
+		return w.host.Remove(path)
+	}
+	return w.sandbox.Remove(path)
 }
 
 // ResolvePath delegates to the backend that serves the path.

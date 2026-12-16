@@ -188,6 +188,11 @@ func NewAgentInstance(
 		appendTool.SetMemoryFiles(memoryFiles)
 		toolsRegistry.Register(appendTool)
 	}
+	if cfg.Tools.IsToolEnabled("delete_file") {
+		deleteTool := fstools.NewDeleteFileTool(workspace, restrict, allowWritePaths)
+		deleteTool.SetMemoryFiles(memoryFiles)
+		toolsRegistry.Register(deleteTool)
+	}
 	// Build write_file's copy from the registered editors so it steers the agent
 	// to edit_file/append_file only when those tools are actually available.
 	if cfg.Tools.IsToolEnabled("write_file") {

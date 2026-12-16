@@ -9,7 +9,7 @@ PicoClaw registers its tools dynamically at runtime. Each one can be enabled or 
 
 | Family | Tools | Documentation |
 |--------|-------|---------------|
-| Filesystem | `read_file`, `write_file`, `edit_file`, `append_file`, `list_dir`, `search_files` | [Filesystem tools](filesystem.md) |
+| Filesystem | `read_file`, `write_file`, `edit_file`, `append_file`, `delete_file`, `list_dir`, `search_files` | [Filesystem tools](filesystem.md) |
 | Web | `web_search`, `web_fetch` | [Web tools](web.md) |
 | Command execution | `exec` | [Exec tool](exec.md) |
 | Scheduling | `cron` | [Cron tool](cron.md), [Scheduled tasks and cron jobs](../reference/cron.md) |

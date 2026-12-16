@@ -2007,6 +2007,7 @@ type ToolsConfig struct {
 	MediaCleanup        MediaCleanupConfig      `json:"media_cleanup"          yaml:"-"`
 	MCP                 MCPConfig               `json:"mcp"                    yaml:"-"`
 	AppendFile          ToolConfig              `json:"append_file"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_APPEND_FILE_"`
+	DeleteFile          ToolConfig              `json:"delete_file"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_DELETE_FILE_"`
 	EditFile            ToolConfig              `json:"edit_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_EDIT_FILE_"`
 	FindSkills          ToolConfig              `json:"find_skills"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_FIND_SKILLS_"`
 	I2C                 ToolConfig              `json:"i2c"                    yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_I2C_"`

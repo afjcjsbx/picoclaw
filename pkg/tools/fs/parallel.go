@@ -79,6 +79,10 @@ func (t *AppendFileTool) ParallelSafety(args map[string]any) toolshared.Parallel
 	return pathSafety(t.workspace, pathArg(args), true)
 }
 
+func (t *DeleteFileTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
+	return pathSafety(t.workspace, pathArg(args), true)
+}
+
 // ParallelSafety mirrors Execute: a blank path searches the workspace root.
 // The footprint is the whole subtree, so any write below it conflicts.
 func (t *SearchFilesTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {

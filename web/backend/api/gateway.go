@@ -511,6 +511,7 @@ func computeConfigSignature(cfg *config.Config) string {
 		{cfg.Tools.ListDir.Enabled, "list_dir"},
 		{cfg.Tools.EditFile.Enabled, "edit_file"},
 		{cfg.Tools.AppendFile.Enabled, "append_file"},
+		{cfg.Tools.DeleteFile.Enabled, "delete_file"},
 		{cfg.Tools.Exec.Enabled, "exec"},
 		{cfg.Tools.Cron.Enabled, "cron"},
 		{cfg.Tools.Web.Enabled, "web"},

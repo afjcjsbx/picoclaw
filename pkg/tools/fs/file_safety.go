@@ -117,6 +117,24 @@ func (p *protectedReadFs) Stat(path string) (fs.FileInfo, error) {
 	return p.fileSystem.Stat(path)
 }
 
+func (p *protectedReadFs) Lstat(path string) (fs.FileInfo, error) {
+	if err := p.check(path); err != nil {
+		return nil, err
+	}
+	return p.fileSystem.Lstat(path)
+}
+
+// Remove applies the write policy before deleting the file.
+func (p *protectedReadFs) Remove(path string) error {
+	if err := checkSensitiveWritePath(path, p.workspace, p.restrict); err != nil {
+		return err
+	}
+	if err := p.memoryFiles.check(path, p.workspace, p.restrict); err != nil {
+		return err
+	}
+	return p.fileSystem.Remove(path)
+}
+
 // AppendFile applies the write policy, then uses the underlying append
 // implementation when available so a long file is not read and rewritten just
 // to add a suffix.
@@ -216,6 +234,20 @@ func (p *protectedWriteFs) Open(path string) (fs.File, error) {
 		return nil, err
 	}
 	return p.fileSystem.Open(path)
+}
+
+func (p *protectedWriteFs) Lstat(path string) (fs.FileInfo, error) {
+	if err := p.checkWrite(path); err != nil {
+		return nil, err
+	}
+	return p.fileSystem.Lstat(path)
+}
+
+func (p *protectedWriteFs) Remove(path string) error {
+	if err := p.checkWrite(path); err != nil {
+		return err
+	}
+	return p.fileSystem.Remove(path)
 }
 
 func (p *protectedWriteFs) WriteFile(path string, data []byte) error {

@@ -93,3 +93,7 @@ func (t *EditFileTool) SetMemoryFiles(paths []string) { setMemoryFiles(t.fs, pat
 // SetMemoryFiles makes the tool refuse every write to the given files (absolute
 // paths), which only the memory tool may change. Call it before the tool is used.
 func (t *AppendFileTool) SetMemoryFiles(paths []string) { setMemoryFiles(t.fs, paths) }
+
+// SetMemoryFiles makes the tool refuse deleting the given files (absolute
+// paths), which only the memory tool may change. Call it before the tool is used.
+func (t *DeleteFileTool) SetMemoryFiles(paths []string) { setMemoryFiles(t.fs, paths) }

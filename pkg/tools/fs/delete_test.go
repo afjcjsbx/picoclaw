@@ -1,0 +1,229 @@
+package fstools
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func TestDeleteFileTool_DeletesRegularFile(t *testing.T) {
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "nested", "note.txt")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("temporary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := NewDeleteFileTool(workspace, true)
+	result := tool.Execute(context.Background(), map[string]any{"path": "nested/note.txt"})
+	if result.IsError {
+		t.Fatalf("delete failed: %s", result.ForLLM)
+	}
+	if !result.Silent {
+		t.Fatal("delete_file result should be silent")
+	}
+	if !strings.Contains(result.ForLLM, filepath.Join(workspace, "nested", "note.txt")) {
+		t.Fatalf("result should name the deleted path: %q", result.ForLLM)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("file still exists after delete: %v", err)
+	}
+}
+
+func TestDeleteFileTool_RejectsBadInputs(t *testing.T) {
+	workspace := t.TempDir()
+	tool := NewDeleteFileTool(workspace, true)
+
+	for name, args := range map[string]map[string]any{
+		"missing path": {},
+		"blank path":   {"path": "   "},
+		"non-string":   {"path": 42},
+	} {
+		result := tool.Execute(context.Background(), args)
+		if !result.IsError || !strings.Contains(result.ForLLM, "path is required") {
+			t.Errorf("%s: got %+v, want path is required error", name, result)
+		}
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{"path": "missing.txt"})
+	if !result.IsError || !strings.Contains(result.ForLLM, "file not found") {
+		t.Fatalf("missing file: got %+v, want file not found error", result)
+	}
+}
+
+func TestDeleteFileTool_RefusesDirectoriesSymlinksAndSpecialFiles(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.Mkdir(filepath.Join(workspace, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(workspace, "full"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "full", "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(workspace, "target.txt")
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(workspace, "link.txt")
+	if err := os.Symlink(target, link); err != nil {
+		t.Logf("symlinks unavailable: %v", err)
+	}
+
+	tool := NewDeleteFileTool(workspace, true)
+	for _, path := range []string{"empty", "full"} {
+		result := tool.Execute(context.Background(), map[string]any{"path": path})
+		if !result.IsError || !strings.Contains(result.ForLLM, "directory") {
+			t.Errorf("delete directory %q: got %+v, want directory error", path, result)
+		}
+		if _, err := os.Stat(filepath.Join(workspace, path)); err != nil {
+			t.Errorf("directory %q was removed: %v", path, err)
+		}
+	}
+
+	if _, err := os.Lstat(link); err == nil {
+		result := tool.Execute(context.Background(), map[string]any{"path": "link.txt"})
+		if !result.IsError || !strings.Contains(result.ForLLM, "symbolic link") {
+			t.Errorf("delete symlink: got %+v, want symbolic link error", result)
+		}
+		if _, err := os.Lstat(link); err != nil {
+			t.Errorf("symlink was removed: %v", err)
+		}
+		if data, err := os.ReadFile(target); err != nil || string(data) != "keep" {
+			t.Errorf("symlink target was affected: %q, %v", data, err)
+		}
+	}
+}
+
+func TestDeleteFileTool_RefusesFIFO(t *testing.T) {
+	workspace := t.TempDir()
+	fifo := filepath.Join(workspace, "pipe")
+	if err := mkfifoForTest(fifo); err != nil {
+		t.Skipf("mkfifo unavailable: %v", err)
+	}
+	result := NewDeleteFileTool(workspace, true).Execute(context.Background(), map[string]any{"path": "pipe"})
+	if !result.IsError || !strings.Contains(result.ForLLM, "non-regular") {
+		t.Fatalf("delete fifo: got %+v, want non-regular error", result)
+	}
+	if _, err := os.Lstat(fifo); err != nil {
+		t.Fatalf("fifo was removed: %v", err)
+	}
+}
+
+func TestDeleteFileTool_SandboxAndAllowPaths(t *testing.T) {
+	workspace := t.TempDir()
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "outside.txt")
+	if err := os.WriteFile(outside, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	restricted := NewDeleteFileTool(workspace, true)
+	result := restricted.Execute(context.Background(), map[string]any{"path": outside})
+	if !result.IsError {
+		t.Fatalf("delete outside workspace succeeded: %+v", result)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("outside file was removed: %v", err)
+	}
+
+	pattern := regexp.MustCompile("^" + regexp.QuoteMeta(outsideDir) + "(?:/|$)")
+	allowed := NewDeleteFileTool(workspace, true, []*regexp.Regexp{pattern})
+	result = allowed.Execute(context.Background(), map[string]any{"path": outside})
+	if result.IsError {
+		t.Fatalf("delete via allow_write_paths failed: %s", result.ForLLM)
+	}
+	if _, err := os.Lstat(outside); !os.IsNotExist(err) {
+		t.Fatalf("allowed outside file still exists: %v", err)
+	}
+}
+
+func TestDeleteFileTool_BlocksProtectedPaths(t *testing.T) {
+	workspace := t.TempDir()
+	protected := []string{
+		filepath.Join(workspace, ".env"),
+		filepath.Join(workspace, "sessions", "chat.jsonl"),
+	}
+	for _, path := range protected {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tool := NewDeleteFileTool(workspace, true)
+	for _, path := range protected {
+		result := tool.Execute(context.Background(), map[string]any{"path": path})
+		if !result.IsError || !strings.Contains(result.ForLLM, "denied") {
+			t.Errorf("delete protected %q: got %+v, want denied error", path, result)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("protected file %q was removed: %v", path, err)
+		}
+	}
+
+	home := t.TempDir()
+	t.Setenv("PICOCLAW_HOME", home)
+	auth := filepath.Join(home, "auth.json")
+	if err := os.WriteFile(auth, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := NewDeleteFileTool(workspace, false).Execute(context.Background(), map[string]any{"path": auth})
+	if !result.IsError || !strings.Contains(result.ForLLM, "denied") {
+		t.Fatalf("delete auth.json: got %+v, want denied error", result)
+	}
+	if _, err := os.Stat(auth); err != nil {
+		t.Fatalf("auth.json was removed: %v", err)
+	}
+}
+
+func TestDeleteFileTool_LeavesMemoryFilesToTheMemoryTool(t *testing.T) {
+	workspace := t.TempDir()
+	memFile := filepath.Join(workspace, "memory", "MEMORY.md")
+	if err := os.MkdirAll(filepath.Dir(memFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(memFile, []byte("fact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := NewDeleteFileTool(workspace, true)
+	tool.SetMemoryFiles([]string{memFile})
+	result := tool.Execute(context.Background(), map[string]any{"path": "memory/MEMORY.md"})
+	if !result.IsError || !strings.Contains(result.ForLLM, "memory tool") {
+		t.Fatalf("delete memory file: got %+v, want memory tool refusal", result)
+	}
+	if data, err := os.ReadFile(memFile); err != nil || string(data) != "fact" {
+		t.Fatalf("memory file changed: %q, %v", data, err)
+	}
+
+	unprotected := NewDeleteFileTool(workspace, true)
+	result = unprotected.Execute(context.Background(), map[string]any{"path": "memory/MEMORY.md"})
+	if result.IsError {
+		t.Fatalf("unprotected delete refused: %s", result.ForLLM)
+	}
+}
+
+func TestDeleteFileTool_ParallelSafety(t *testing.T) {
+	workspace := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(workspace); err == nil {
+		workspace = resolved
+	}
+	tool := NewDeleteFileTool(workspace, true)
+	got := tool.ParallelSafety(map[string]any{"path": "note.txt"})
+	if !got.Safe || len(got.Paths) != 1 || !got.Paths[0].Write ||
+		got.Paths[0].Path != filepath.Join(workspace, "note.txt") {
+		t.Fatalf("delete_file parallel safety = %+v", got)
+	}
+	if got := tool.ParallelSafety(map[string]any{}); got.Safe {
+		t.Fatalf("missing path should be a barrier, got %+v", got)
+	}
+}
