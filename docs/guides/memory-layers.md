@@ -43,7 +43,7 @@ tool names and arguments change between providers.
 ~/.picoclaw/plugins/honcho-memory/
 ├── plugin.json
 ├── mcp.json
-└── com.sipeed.picoclaw/hooks.json
+└── com.afjcjsbx.picoclaw/hooks.json
 ```
 
 `plugin.json`:
@@ -76,7 +76,7 @@ tokens here:
 `X-Honcho-Plugin` is optional; it labels the client in Honcho. Never put an
 `Authorization` header in the package when you use OAuth or a token file.
 
-`com.sipeed.picoclaw/hooks.json` contains the two hooks. A `before_llm` hook
+`com.afjcjsbx.picoclaw/hooks.json` contains the two hooks. A `before_llm` hook
 with `result: "append_to_user_message"` injects recalled memory inside the
 untrusted `<mcp_hook_context>` block. A `turn_completed` observer with the
 default `ignore` result records the exchange.

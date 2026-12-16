@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
 )
 
 func readPersistedCronJobs(t *testing.T, path string) []CronJob {

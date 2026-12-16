@@ -13,10 +13,10 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/mcp"
-	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
+	integrationtools "github.com/afjcjsbx/picoclaw/pkg/tools/integration"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // PluginTool preserves PicoClaw's MCP result/media conversion and adds stable

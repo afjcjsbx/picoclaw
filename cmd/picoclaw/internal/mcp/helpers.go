@@ -16,10 +16,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	picomcp "github.com/sipeed/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	picomcp "github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
 var (

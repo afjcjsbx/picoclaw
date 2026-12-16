@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
 )
 
 func TestHandleErrorResponse_ReturnsHTTPError(t *testing.T) {

@@ -9,9 +9,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/textutil"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // finalizeSubTurnOutcome is idempotent: the cleanup defer and the top-level

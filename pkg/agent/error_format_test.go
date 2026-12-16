@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/providers/common"
-	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
 )
 
 func TestFormatProcessingError_InvalidAPIKey(t *testing.T) {

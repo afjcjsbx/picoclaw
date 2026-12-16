@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	cronpkg "github.com/sipeed/picoclaw/pkg/cron"
+	cronpkg "github.com/afjcjsbx/picoclaw/pkg/cron"
 )
 
 func TestNewAddSubcommand(t *testing.T) {

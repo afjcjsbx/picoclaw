@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"unicode"
 
-	"github.com/sipeed/picoclaw/pkg/textutil"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 // Global variable to disable truncation

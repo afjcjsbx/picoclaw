@@ -20,10 +20,10 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/gatewayipc"
-	"github.com/sipeed/picoclaw/pkg/health"
-	"github.com/sipeed/picoclaw/pkg/pid"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/gatewayipc"
+	"github.com/afjcjsbx/picoclaw/pkg/health"
+	"github.com/afjcjsbx/picoclaw/pkg/pid"
 )
 
 func TestGatewayIPCStartsAndReloadsWithoutTCP(t *testing.T) {

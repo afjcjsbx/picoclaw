@@ -2,7 +2,7 @@
 
 package api
 
-import "github.com/sipeed/picoclaw/pkg/config"
+import "github.com/afjcjsbx/picoclaw/pkg/config"
 
 // Plugins are excluded by the no_mcp tag, so there are no plugin skills.
 

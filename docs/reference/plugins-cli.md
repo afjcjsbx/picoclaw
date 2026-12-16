@@ -178,7 +178,7 @@ contacting any server:
 - `plugin.json`: schema, name, field types
 - `skills/*/SKILL.md`: frontmatter, name matching the directory, description
 - `mcp.json` and the entry's `mcp_overrides`: schema, transports, commands, URLs, headers
-- hooks, inline or in `com.sipeed.picoclaw/hooks.json`: fields, intercept stages, result modes,
+- hooks, inline or in `com.afjcjsbx.picoclaw/hooks.json`: fields, intercept stages, result modes,
   and that an MCP action names a server that exists
 
 Hooks are checked even when `allow_hooks` is `false`, so you can lint them before granting

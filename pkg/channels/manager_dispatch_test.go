@@ -16,8 +16,8 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 )
 
 type dispatchTestChannel struct {

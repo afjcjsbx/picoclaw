@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	picomcp "github.com/sipeed/picoclaw/pkg/mcp"
+	picomcp "github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
 func TestNewMCPCommandIsUnsupportedPlaceholder(t *testing.T) {

@@ -3,7 +3,7 @@ package mcp
 import (
 	"errors"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // ConnectionState is the observable lifecycle state of a configured MCP server.

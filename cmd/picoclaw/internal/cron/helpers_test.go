@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	cronpkg "github.com/sipeed/picoclaw/pkg/cron"
+	cronpkg "github.com/afjcjsbx/picoclaw/pkg/cron"
 )
 
 func captureStdout(t *testing.T, fn func()) string {

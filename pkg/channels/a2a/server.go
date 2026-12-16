@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	proto "github.com/sipeed/picoclaw/pkg/a2a"
-	"github.com/sipeed/picoclaw/pkg/config"
+	proto "github.com/afjcjsbx/picoclaw/pkg/a2a"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // codeContextBusy is a JSON-RPC server error (-32000..-32099 is implementation

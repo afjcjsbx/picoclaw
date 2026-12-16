@@ -7,8 +7,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/providers/common"
-	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
 )
 
 // Response status values returned by the Responses API.

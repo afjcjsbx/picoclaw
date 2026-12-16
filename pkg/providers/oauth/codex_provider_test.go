@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	orc "github.com/sipeed/picoclaw/pkg/providers/openai_responses_common"
+	orc "github.com/afjcjsbx/picoclaw/pkg/providers/openai_responses_common"
 )
 
 // decodeCodexParams serializes params and decodes them into a generic map so

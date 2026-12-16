@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // ExpandTool recovers full message content by ID.

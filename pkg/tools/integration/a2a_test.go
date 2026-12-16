@@ -11,10 +11,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	a2achannel "github.com/sipeed/picoclaw/pkg/channels/a2a"
-	"github.com/sipeed/picoclaw/pkg/config"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	a2achannel "github.com/afjcjsbx/picoclaw/pkg/channels/a2a"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // startRemote runs a real inbound A2A channel whose "agent" echoes the request.

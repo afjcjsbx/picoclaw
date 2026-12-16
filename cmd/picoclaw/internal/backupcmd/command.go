@@ -9,9 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
-	backuppkg "github.com/sipeed/picoclaw/pkg/backup"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
+	backuppkg "github.com/afjcjsbx/picoclaw/pkg/backup"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 type commonOptions struct {

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/constants"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
 )
 
 func TestBuildDynamicContextIncludesHostResources(t *testing.T) {
