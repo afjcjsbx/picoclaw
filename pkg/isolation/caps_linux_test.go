@@ -40,21 +40,39 @@ func TestBuildLinuxBwrapArgs_CapDropAllways(t *testing.T) {
 }
 
 // TestBuildLinuxBwrapArgs_UnshareUserOnlyForRoot verifies that --unshare-user is
-// present when euid==0 and absent otherwise.
+// present when euid==0 and user namespaces are supported, and absent otherwise.
 func TestBuildLinuxBwrapArgs_UnshareUserOnlyForRoot(t *testing.T) {
 	for _, tc := range []struct {
+		name       string
 		euid       int
+		flags      map[string]bool
 		wantUserNS bool
 	}{
-		{euid: 0, wantUserNS: true},
-		{euid: 1000, wantUserNS: false},
+		{
+			name:       "euid0_supported",
+			euid:       0,
+			flags:      map[string]bool{"--unshare-user": true},
+			wantUserNS: true,
+		},
+		{
+			name:       "euid1000_supported",
+			euid:       1000,
+			flags:      map[string]bool{"--unshare-user": true},
+			wantUserNS: false,
+		},
+		{
+			name:       "euid0_kernel_without_userns",
+			euid:       0,
+			flags:      map[string]bool{"--unshare-user": false},
+			wantUserNS: false,
+		},
 	} {
-		t.Run(fmt.Sprintf("euid%d", tc.euid), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			prev := linuxEUID
 			linuxEUID = func() int { return tc.euid }
 			t.Cleanup(func() { linuxEUID = prev })
 
-			args, err := buildLinuxBwrapArgs("/bin/true", "/bin/true", []string{"/bin/true"}, "", nil, nil)
+			args, err := buildLinuxBwrapArgs("/bin/true", "/bin/true", []string{"/bin/true"}, "", nil, tc.flags)
 			if err != nil {
 				t.Fatalf("buildLinuxBwrapArgs: %v", err)
 			}

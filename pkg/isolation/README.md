@@ -88,9 +88,11 @@ daemons, and local databases are reachable from inside the sandbox. A sandboxed 
 data with any network-capable runtime (`curl`, `python`, `node`, etc.); the exec tool's command-level
 guards are not a sufficient network boundary.
 
-Enabling `block_network: true` passes `--unshare-net` to bubblewrap, placing child processes in a fresh
-network namespace that contains only a loopback interface (`lo`). Connections to host services or the
-internet fail with "connection refused" / "network unreachable".
+Enabling `block_network: true` passes `--unshare-net` to bubblewrap when the kernel supports network
+namespaces, placing child processes in a fresh network namespace that contains only a loopback interface
+(`lo`). Connections to host services or the internet fail with "connection refused" / "network
+unreachable". If the kernel rejects `--unshare-net`, PicoClaw omits it with a warning and child processes
+keep sharing the host network.
 
 **What breaks when `block_network: true`:**
 
@@ -115,7 +117,7 @@ Rules for `expose_paths`:
 Platform note:
 
 - Linux uses a real `source -> target` mount view.
-- Linux probes bubblewrap namespace flags once at startup. The PID namespace (`--unshare-pid`) is required: if the probe fails (for example, in a Docker container whose `/proc` is masked by default), startup fails with a clear error naming the fix (`--security-opt systempaths=unconfined` for Docker, `procMount: Unmasked` for Kubernetes). To opt out entirely, set `"isolation.enabled": false in config.json` (risk: no filesystem isolation). Optional flags such as `--unshare-ipc` are dropped with a warning when the kernel rejects them with `Creating new namespace failed` (EINVAL) while mount namespace, filesystem view, and user environment remain active.
+- Linux probes bubblewrap namespace flags once at startup. Mount namespace and filesystem view stay active when the kernel rejects optional namespace flags (`--unshare-pid`, `--unshare-user`, `--unshare-ipc`, `--unshare-net`) with `Creating new namespace failed`; each omitted flag is logged with a warning and its security tradeoff. Non-namespace failures (for example, in a Docker container whose `/proc` is masked by default) still fail with a clear error naming the fix (`--security-opt systempaths=unconfined` for Docker, `procMount: Unmasked` for Kubernetes). To opt out entirely, set `"isolation.enabled": false in config.json` (risk: no filesystem isolation).
 - Linux rejects any `expose_paths` rule whose `target` passes through a symlink
   that sits inside an earlier writable mount. This prevents a sandboxed agent
   from planting a symlink in its workspace and redirecting a mount to an
@@ -205,21 +207,22 @@ The Linux backend currently depends on `bwrap` (`bubblewrap`).
 
 Capabilities:
 
-- minimal filesystem view
-- `pid` namespace isolation (required; sandbox has its own PID table with `/proc` only describing its own processes)
-- `ipc` namespace isolation
+- minimal filesystem view via a mount namespace
+- `pid` namespace isolation when supported by the kernel (sandbox has its own PID table with `/proc` only describing its own processes; omitted with a warning otherwise)
+- `ipc` namespace isolation when supported by the kernel
 - redirected child-process user environment
 - `source -> target` read-only or read-write mounts
 - all Linux capabilities dropped (`--cap-drop ALL`) inside every sandbox
 - new session (`--new-session`): the sandbox runs in a detached session with no controlling terminal, blocking TIOCSTI-based terminal injection (CVE-2017-5226)
 - ephemeral `/tmp` tmpfs per sandbox, for tools that hardcode `/tmp`; the host `/tmp` is not exposed
-- optional network namespace isolation (`block_network: true`)
+- optional network namespace isolation (`block_network: true`) when supported by the kernel
 
 **Do not run PicoClaw as root.** When the effective uid is 0, bwrap does not
 create a user namespace automatically, so the sandboxed process would otherwise
 retain the full host capability set even after `--cap-drop`. PicoClaw works
-around this by passing `--unshare-user` for root callers, which creates a new
-user namespace where capabilities are reset to zero. Running as root still
+around this by passing `--unshare-user` for root callers when the kernel
+supports user namespaces; when unavailable, the flag is omitted with a warning
+and `--cap-drop ALL` still clears the capability sets. Running as root still
 leaves a wider attack surface than a dedicated non-privileged user.
 
 Default mounts inside the instance root are intentionally narrow:
