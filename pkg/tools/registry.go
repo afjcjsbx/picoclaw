@@ -9,11 +9,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 type ToolEntry struct {

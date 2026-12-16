@@ -15,9 +15,9 @@ import (
 
 	"github.com/creack/pty"
 
-	"github.com/sipeed/picoclaw/pkg/isolation"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // withNote appends one model-facing note to another without leaving a double

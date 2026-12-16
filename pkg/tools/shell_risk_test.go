@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func riskTestTool(t *testing.T, exec config.ExecConfig) *ExecTool {

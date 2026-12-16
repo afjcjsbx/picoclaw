@@ -29,6 +29,24 @@ jobs:
           install-mode: goinstall
           args: --build-tags=goolm,stdjson
 
+  deadcode:
+    name: Dead Code
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run go generate
+        run: go generate ./...
+
+      - name: Check dead code
+        run: ./scripts/check-deadcode.sh
+
   vuln_check:
     name: Security Check
     runs-on: ubuntu-latest

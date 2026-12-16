@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // TestInsertLinuxUnshareNet checks the splice helper: --unshare-net must land
@@ -50,6 +50,13 @@ func TestApplyPlatformIsolation_BlockNetwork_AddsUnshareNet(t *testing.T) {
 	bwrapPath, err := exec.LookPath("bwrap")
 	if err != nil {
 		t.Skip("bwrap not available")
+	}
+	flags, probeErr := cachedLinuxNamespaceFlags(bwrapPath)
+	if probeErr != nil {
+		t.Skipf("namespace probe failed: %v", probeErr)
+	}
+	if !flags["--unshare-net"] {
+		t.Skip("kernel does not support network namespaces")
 	}
 	root := t.TempDir()
 	binDir := filepath.Join(root, "bin")

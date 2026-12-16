@@ -1,6 +1,6 @@
 package agent
 
-import "github.com/sipeed/picoclaw/pkg/config"
+import "github.com/afjcjsbx/picoclaw/pkg/config"
 
 const (
 	defaultMaxTokens   = 8192

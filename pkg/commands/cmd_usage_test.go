@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/usage"
+	"github.com/afjcjsbx/picoclaw/pkg/usage"
 )
 
 func executeUsage(t *testing.T, rt *Runtime, text string) string {

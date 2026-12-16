@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/textutil"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 func TestSkillsInfoValidate(t *testing.T) {
@@ -84,8 +84,6 @@ func TestSkillsInfoValidate(t *testing.T) {
 }
 
 func TestExtractFrontmatter(t *testing.T) {
-	sl := &SkillsLoader{}
-
 	testcases := []struct {
 		name           string
 		content        string
@@ -119,22 +117,21 @@ func TestExtractFrontmatter(t *testing.T) {
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
 			// Extract frontmatter
-			frontmatter := sl.extractFrontmatter(tc.content)
+			frontmatter, _, _ := textutil.SplitFrontmatter(tc.content)
 			assert.NotEmpty(t, frontmatter, "Frontmatter should be extracted for %s line endings", tc.lineEndingType)
 
-			// Parse YAML to get name and description (parseSimpleYAML now handles all line ending types)
-			yamlMeta := sl.parseSimpleYAML(frontmatter)
+			name, description := parseSkillFrontmatter(frontmatter)
 			assert.Equal(
 				t,
 				tc.expectedName,
-				yamlMeta["name"],
+				name,
 				"Name should be correctly parsed from frontmatter with %s line endings",
 				tc.lineEndingType,
 			)
 			assert.Equal(
 				t,
 				tc.expectedDesc,
-				yamlMeta["description"],
+				description,
 				"Description should be correctly parsed from frontmatter with %s line endings",
 				tc.lineEndingType,
 			)
@@ -297,8 +294,6 @@ func TestListSkillsDirWithoutSkillMD(t *testing.T) {
 }
 
 func TestStripFrontmatter(t *testing.T) {
-	sl := &SkillsLoader{}
-
 	testcases := []struct {
 		name            string
 		content         string
@@ -345,7 +340,7 @@ func TestStripFrontmatter(t *testing.T) {
 
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
-			result := sl.stripFrontmatter(tc.content)
+			result := stripFrontmatter(tc.content)
 			assert.Equal(
 				t,
 				tc.expectedContent,
@@ -469,5 +464,41 @@ func TestBuildCatalogCapsSkills(t *testing.T) {
 	}
 	if BuildCatalog(nil) != "" {
 		t.Fatal("empty catalog must be empty string")
+	}
+}
+
+func TestExtractMarkdownMetadata(t *testing.T) {
+	tests := []struct {
+		name        string
+		content     string
+		title       string
+		description string
+	}{
+		{"h1 then paragraph", "# Title\n\nBody text.\n", "Title", "Body text."},
+		{"paragraph before h1", "Intro.\n\n# Title\n", "Title", "Intro."},
+		{"multiline paragraph joined", "# T\n\nline one\nline   two\n", "T", "line one line two"},
+		{"crlf and cr", "# T\r\n\r\nfirst\rsecond\r\n", "T", "first second"},
+		{"first h1 wins", "# One\n\n# Two\n\ntext\n", "One", "text"},
+		{"other heading levels skipped", "## Sub\n\ntext\n", "", "text"},
+		{"hash without space is text", "#tag line\n", "", "#tag line"},
+		{"code fence skipped", "# T\n\n```\n# not a title\ncode\n```\n\nreal\n", "T", "real"},
+		{"tilde fence skipped", "~~~\ncode\n~~~\nreal\n", "", "real"},
+		{"multiline html comment skipped", "<!--\n# hidden\n\nhidden text\n-->\n\n# T\n\nreal\n", "T", "real"},
+		{"single line html comment skipped", "<!-- note -->\n# T\n\nreal\n", "T", "real"},
+		{
+			"inline markup stripped",
+			"# `my-skill`\n\nUse **bold** and [a link](http://x) here.\n",
+			"my-skill",
+			"Use bold and a link here.",
+		},
+		{"heading ends paragraph", "text\n## Next\nmore\n", "", "text"},
+		{"empty", "", "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			title, description := extractMarkdownMetadata(tc.content)
+			assert.Equal(t, tc.title, title)
+			assert.Equal(t, tc.description, description)
+		})
 	}
 }

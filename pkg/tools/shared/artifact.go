@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/textutil"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 // Artifact retention bounds. Artifact directories (for example

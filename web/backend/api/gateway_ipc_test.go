@@ -18,10 +18,10 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/gatewayipc"
-	"github.com/sipeed/picoclaw/pkg/health"
-	ppid "github.com/sipeed/picoclaw/pkg/pid"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/gatewayipc"
+	"github.com/afjcjsbx/picoclaw/pkg/health"
+	ppid "github.com/afjcjsbx/picoclaw/pkg/pid"
 )
 
 func TestLauncherUsesGatewayIPC(t *testing.T) {

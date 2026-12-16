@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/tools"
-	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	fstools "github.com/afjcjsbx/picoclaw/pkg/tools/fs"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // TestForgetSeenReadsLetsTheModelReadAgain pins the fix for a model that is told

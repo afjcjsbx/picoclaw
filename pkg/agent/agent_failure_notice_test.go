@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	integrationtools "github.com/afjcjsbx/picoclaw/pkg/tools/integration"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func TestPublishTurnFailureNoticeBypassesMessageToolSuppression(t *testing.T) {

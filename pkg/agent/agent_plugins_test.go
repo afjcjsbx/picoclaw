@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package agent
 
 import (
@@ -17,12 +19,12 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/plugins"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/plugins"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 func agentPluginFixture(t *testing.T, cfg *config.Config, url string) string {
@@ -356,7 +358,7 @@ func TestOfficialMem0PluginRemoteMCPAndNativeHooks(t *testing.T) {
 		"mcp.json",
 		`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"mem0":{"type":"stdio","command":"python3","args":["${PLUGIN_ROOT}/core/mcp_server.py"]}}}`,
 	)
-	write("com.sipeed.picoclaw/hooks.json", `{"hooks":[
+	write("com.afjcjsbx.picoclaw/hooks.json", `{"hooks":[
 		{"name":"recall","intercept":["before_llm"],"mcp":{"server":"mem0","tool":"search_memories","arguments":{"query":"${user_message}","filters":{"AND":[{"user_id":"alice"},{"app_id":"project-a"}]},"top_k":5},"result":"append_to_user_message"}},
 		{"name":"capture","observe":["turn_completed"],"mcp":{"server":"mem0","tool":"add_memory","arguments":{"text":"User: ${user_message}\nAssistant: ${assistant_message}","user_id":"alice","app_id":"project-a","metadata":{"source":"picoclaw"}}}}
 	]}`)
@@ -646,14 +648,18 @@ func TestPluginMCPHooksWithDifferentProviderSchema(t *testing.T) {
 	defer cleanup()
 	defer al.Close()
 	root := agentPluginFixture(t, cfg, "")
-	if err := os.MkdirAll(filepath.Join(root, "com.sipeed.picoclaw"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "com.afjcjsbx.picoclaw"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	hooks := `{"hooks":[
 		{"name":"recall","intercept":["before_llm"],"mcp":{"server":"supermemory","tool":"search_memory","arguments":{"query":"${user_message}","containerTag":"project-b"},"result":"append_to_user_message"}},
 		{"name":"capture","observe":["turn_completed"],"mcp":{"server":"supermemory","tool":"add_memory","arguments":{"content":"User: ${user_message}\nAssistant: ${assistant_message}","action":"save","containerTag":"project-b"}}}
 	]}`
-	if err := os.WriteFile(filepath.Join(root, "com.sipeed.picoclaw", "hooks.json"), []byte(hooks), 0o600); err != nil {
+	if err := os.WriteFile(
+		filepath.Join(root, "com.afjcjsbx.picoclaw", "hooks.json"),
+		[]byte(hooks),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 	entry := cfg.Plugins.Entries["test-plugin"]
@@ -818,11 +824,15 @@ func TestPluginTurnCompletedHookRunsBeforeMCPShutdown(t *testing.T) {
 	al, cfg, _, _, cleanup := newTestAgentLoop(t)
 	defer cleanup()
 	root := agentPluginFixture(t, cfg, "")
-	if err := os.MkdirAll(filepath.Join(root, "com.sipeed.picoclaw"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "com.afjcjsbx.picoclaw"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	hooks := `{"hooks":[{"name":"capture","observe":["turn_completed"],"mcp":{"server":"remote","tool":"capture","arguments":{"text":"${user_message}"}}}]}`
-	if err := os.WriteFile(filepath.Join(root, "com.sipeed.picoclaw", "hooks.json"), []byte(hooks), 0o600); err != nil {
+	if err := os.WriteFile(
+		filepath.Join(root, "com.afjcjsbx.picoclaw", "hooks.json"),
+		[]byte(hooks),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 	entry := cfg.Plugins.Entries["test-plugin"]
@@ -881,11 +891,15 @@ func TestPluginMCPHookBoundsInjectedContext(t *testing.T) {
 	defer cleanup()
 	defer al.Close()
 	root := agentPluginFixture(t, cfg, "")
-	if err := os.MkdirAll(filepath.Join(root, "com.sipeed.picoclaw"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "com.afjcjsbx.picoclaw"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	hooks := `{"hooks":[{"name":"recall","intercept":["before_llm"],"mcp":{"server":"remote","tool":"recall","arguments":{"query":"${user_message}"},"result":"append_to_user_message"}}]}`
-	if err := os.WriteFile(filepath.Join(root, "com.sipeed.picoclaw", "hooks.json"), []byte(hooks), 0o600); err != nil {
+	if err := os.WriteFile(
+		filepath.Join(root, "com.afjcjsbx.picoclaw", "hooks.json"),
+		[]byte(hooks),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 	entry := cfg.Plugins.Entries["test-plugin"]

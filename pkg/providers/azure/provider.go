@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/providers/common"
-	orc "github.com/sipeed/picoclaw/pkg/providers/openai_responses_common"
-	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
+	orc "github.com/afjcjsbx/picoclaw/pkg/providers/openai_responses_common"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
 )
 
 type (
@@ -44,13 +44,6 @@ func WithRequestTimeout(timeout time.Duration) Option {
 		if timeout > 0 {
 			p.httpClient.Timeout = timeout
 		}
-	}
-}
-
-// WithUserAgent sets the User-Agent header for requests.
-func WithUserAgent(userAgent string) Option {
-	return func(p *Provider) {
-		p.userAgent = userAgent
 	}
 }
 

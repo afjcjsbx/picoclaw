@@ -5,7 +5,7 @@ import (
 
 	"mvdan.cc/sh/v3/syntax"
 
-	"github.com/sipeed/picoclaw/pkg/textutil"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 // maxShellNesting bounds recursive analysis of sh -c scripts and wrapper

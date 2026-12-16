@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 // Package plugins hosts Agent Plugins 1.0.0 packages without loading native code
 // into the PicoClaw process. Portable capabilities are skills and MCP servers.
 package plugins
@@ -8,14 +10,14 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
 )
 
 const (
 	ManifestSchema     = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 	MCPSchema          = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
-	ExtensionNamespace = "com.sipeed.picoclaw"
+	ExtensionNamespace = "com.afjcjsbx.picoclaw"
 )
 
 type PluginManifest struct {

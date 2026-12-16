@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
 )
 
 const (
@@ -57,12 +57,6 @@ type modelProbeCacheState struct {
 
 func newModelProbeCacheState() *modelProbeCacheState {
 	return &modelProbeCacheState{entries: map[string]modelProbeCacheEntry{}}
-}
-
-func resetModelProbeCache() {
-	modelProbeState.mu.Lock()
-	modelProbeState.entries = map[string]modelProbeCacheEntry{}
-	modelProbeState.mu.Unlock()
 }
 
 func hasModelConfiguration(m *config.ModelConfig) bool {

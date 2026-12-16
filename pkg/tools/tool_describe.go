@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // maxDescribeNames bounds one describe payload. Each schema is already

@@ -12,9 +12,9 @@ import (
 	"net/url"
 	"time"
 
-	proto "github.com/sipeed/picoclaw/pkg/a2a"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	proto "github.com/afjcjsbx/picoclaw/pkg/a2a"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 // Push notifications (A2A 1.0 §9.4.7): a client registers a webhook per task and

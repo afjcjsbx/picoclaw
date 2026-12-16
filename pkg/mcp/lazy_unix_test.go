@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !no_mcp && !windows
 
 package mcp
 
@@ -15,7 +15,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // The real-process test probes liveness with signal 0, which Windows does not

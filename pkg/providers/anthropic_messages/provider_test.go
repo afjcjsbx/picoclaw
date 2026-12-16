@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
 )
 
 func TestBuildRequestBody_OmitsTemperatureForTemperatureDeprecatedModels(t *testing.T) {

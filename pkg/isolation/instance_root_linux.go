@@ -5,8 +5,8 @@ package isolation
 import (
 	"path/filepath"
 
-	"github.com/sipeed/picoclaw/pkg"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // defaultLinuxInstanceExposePaths returns the narrow policy set of

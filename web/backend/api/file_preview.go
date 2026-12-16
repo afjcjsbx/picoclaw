@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	fstools "github.com/afjcjsbx/picoclaw/pkg/tools/fs"
 )
 
 const maxFilePreviewSize = 384 * 1024

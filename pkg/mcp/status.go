@@ -1,33 +1,12 @@
+//go:build !no_mcp
+
 package mcp
 
 import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
-
-// ConnectionState is the observable lifecycle state of a configured MCP server.
-type ConnectionState string
-
-const (
-	ConnectionDisabled     ConnectionState = "disabled"
-	ConnectionDisconnected ConnectionState = "disconnected"
-	ConnectionConnecting   ConnectionState = "connecting"
-	ConnectionConnected    ConnectionState = "connected"
-	ConnectionIdle         ConnectionState = "idle" // lazy stdio server, process not running
-	ConnectionError        ConnectionState = "error"
-)
-
-// ServerStatus is a point-in-time runtime snapshot. Config and tool schemas are
-// intentionally kept internal to PicoClaw; API layers must convert this value to
-// DashboardServer before returning it to a browser.
-type ServerStatus struct {
-	Name   string
-	Config config.MCPServerConfig
-	State  ConnectionState
-	Error  string
-	Tools  []*sdkmcp.Tool
-}
 
 func cloneServerStatus(status ServerStatus) ServerStatus {
 	status.Tools = append([]*sdkmcp.Tool(nil), status.Tools...)
@@ -35,17 +14,6 @@ func cloneServerStatus(status ServerStatus) ServerStatus {
 	status.Config.Env = cloneStringMap(status.Config.Env)
 	status.Config.Headers = cloneStringMap(status.Config.Headers)
 	return status
-}
-
-func cloneStringMap(input map[string]string) map[string]string {
-	if input == nil {
-		return nil
-	}
-	result := make(map[string]string, len(input))
-	for key, value := range input {
-		result[key] = value
-	}
-	return result
 }
 
 func (m *Manager) setServerStatus(

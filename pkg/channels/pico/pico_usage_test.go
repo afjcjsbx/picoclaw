@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
 )
 
 func TestSetTokenUsagePayloadTurnCounters(t *testing.T) {

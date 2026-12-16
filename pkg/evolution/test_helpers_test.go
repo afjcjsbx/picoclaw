@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/evolution"
+	"github.com/afjcjsbx/picoclaw/pkg/evolution"
 )
 
 // appendLearningRecords is the test-side replacement for the removed

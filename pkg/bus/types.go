@@ -1,6 +1,6 @@
 package bus
 
-import "github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+import "github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
 
 // SenderInfo provides structured sender identity information.
 type SenderInfo struct {

@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package agent
 
 import (
@@ -7,9 +9,9 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/mcp"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
 )
 
 func TestRegisterMCPToolsForServerRegistersMissingToolsOnce(t *testing.T) {

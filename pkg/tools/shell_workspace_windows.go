@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
+	fstools "github.com/afjcjsbx/picoclaw/pkg/tools/fs"
 )
 
 // absolutePathPattern matches absolute file paths in commands. It is only used

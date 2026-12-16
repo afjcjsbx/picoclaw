@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package agent
 
 import (
@@ -8,12 +10,13 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/plugins"
-	"github.com/sipeed/picoclaw/pkg/skills"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/plugins"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 type pluginRuntime struct {
@@ -310,4 +313,27 @@ func (al *AgentLoop) PluginStatuses() []plugins.Status {
 		return nil
 	}
 	return al.plugins.binding.manager.Statuses()
+}
+
+// listPluginsFunc returns the slash-command callback that lists installed plugins.
+func (al *AgentLoop) listPluginsFunc(cfg *config.Config) func(context.Context) []commands.PluginInfo {
+	return func(ctx context.Context) []commands.PluginInfo {
+		if cfg == nil {
+			return nil
+		}
+
+		al.waitPlugins(ctx)
+		items := plugins.Inventory(cfg.Plugins, cfg.WorkspacePath(), al.PluginStatuses())
+		infos := make([]commands.PluginInfo, 0, len(items))
+		for _, item := range items {
+			infos = append(infos, commands.PluginInfo{
+				ID:          item.ID,
+				Name:        item.Name,
+				Root:        item.Root,
+				State:       item.State,
+				Diagnostics: item.Diagnostics,
+			})
+		}
+		return infos
+	}
 }

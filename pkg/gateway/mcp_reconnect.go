@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
 const (
@@ -64,6 +64,8 @@ func mcpReconnectHandler(reconnector mcpServerReconnector) http.Handler {
 		defer cancel()
 		if err := reconnector.ReconnectMCPServer(ctx, serverName); err != nil {
 			switch {
+			case errors.Is(err, mcp.ErrUnsupported):
+				http.Error(w, err.Error(), http.StatusNotImplemented)
 			case errors.Is(err, mcp.ErrServerNotFound):
 				http.Error(w, err.Error(), http.StatusNotFound)
 			case errors.Is(err, mcp.ErrServerDisabled), errors.Is(err, mcp.ErrServerConnecting):

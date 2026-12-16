@@ -3,7 +3,7 @@ package main
 import (
 	"sync"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 // LegacyStore is the benchmark baseline: it keeps the full raw conversation in

@@ -5,6 +5,8 @@ description: "PicoClaw includes an mcp CLI command group for managing MCP server
 
 > Back to [Reference](./)
 
+> **Build note:** in builds made with the `no_mcp` tag, `picoclaw mcp` is a hidden placeholder that reports that MCP is excluded. See [Omit MCP and Plugins](../guides/custom-builds.md#omit-mcp-and-plugins).
+
 PicoClaw includes an `mcp` CLI command group for managing MCP server entries in `config.json`.
 
 This CLI acts as a **configuration manager**:
