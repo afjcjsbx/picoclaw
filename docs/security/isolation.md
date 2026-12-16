@@ -121,7 +121,7 @@ A concrete observation on a Raspberry Pi with isolation enabled and `block_netwo
 
 From that sandbox an attacker can therefore brute-force SSH against the Pi itself and scan the whole LAN.
 
-Setting `block_network: true` passes `--unshare-net` to bubblewrap and places child processes in a fresh network namespace with only a loopback interface (`lo`). Connections to host services, the LAN or the internet fail with "connection refused" or "network unreachable".
+Setting `block_network: true` passes `--unshare-net` to bubblewrap when the kernel supports network namespaces and places child processes in a fresh network namespace with only a loopback interface (`lo`). Connections to host services, the LAN or the internet fail with "connection refused" or "network unreachable". If the kernel rejects `--unshare-net`, PicoClaw omits it with a warning and child processes keep sharing the host network.
 
 #### Deciding whether the sandbox needs network
 
@@ -144,7 +144,7 @@ When only some spawn sites need network, prefer an egress proxy, or a separate P
 
 | Platform | Backend | Notes |
 |----------|---------|-------|
-| Linux | `bwrap` (bubblewrap) | Required. PID namespace isolation is mandatory. Optional network namespace. |
+| Linux | `bwrap` (bubblewrap) | Required. Namespace flags unsupported by the kernel are omitted with warnings while mount namespace and filesystem view remain active. Optional network namespace. |
 | macOS | Seatbelt via `/usr/bin/sandbox-exec` | Same-path access only. Network remains available. |
 | Windows | Restricted token, low integrity, `Job Object` | Process-level restrictions. `expose_paths` is not supported. |
 | Other | None | Enabling isolation fails instead of pretending it succeeded. |
@@ -153,15 +153,15 @@ When only some spawn sites need network, prefer an egress proxy, or a separate P
 
 The Linux backend depends on `bwrap` (bubblewrap). It provides:
 
-- a minimal filesystem view
-- PID namespace isolation (required; the sandbox has its own PID table and `/proc` only describes its own processes)
-- IPC namespace isolation
+- a minimal filesystem view via a mount namespace
+- PID namespace isolation when supported by the kernel (the sandbox has its own PID table and `/proc` only describes its own processes; otherwise the flag is omitted with a warning)
+- IPC namespace isolation when supported by the kernel
 - a redirected child-process user environment
 - `source -> target` read-only or read-write mounts
 - all Linux capabilities dropped (`--cap-drop ALL`)
 - a new session (`--new-session`) with no controlling terminal, blocking TIOCSTI-based terminal injection (CVE-2017-5226)
 - an ephemeral `/tmp` tmpfs per sandbox; the host `/tmp` is not exposed
-- optional network namespace isolation (`block_network: true`)
+- optional network namespace isolation (`block_network: true`) when supported by the kernel
 
 #### Instance root and default mounts
 
@@ -227,12 +227,19 @@ When isolation is enabled on Linux, `PICOCLAW_CONFIG` is not passed to `exec` ch
 
 There is no automatic fallback when `bwrap` is missing. PicoClaw probes bubblewrap namespace flags once at startup.
 
-The PID namespace (`--unshare-pid`) is required. If the probe fails, startup fails with a clear error naming the fix:
+Kernel-supported namespace flags are used normally. When the kernel rejects a flag with `Creating new namespace failed`, PicoClaw omits that flag with a warning and continues with bubblewrap's mount namespace and filesystem view:
+
+- `--unshare-pid` unavailable: PID namespace isolation is skipped; host processes remain visible through `/proc`.
+- `--unshare-user` unavailable: user namespace isolation is skipped; `--cap-drop ALL` still clears capability sets for root.
+- `--unshare-ipc` unavailable: IPC namespace isolation is skipped.
+- `--unshare-net` unavailable with `block_network: true`: network namespace isolation is skipped with a warning; child processes share the host network.
+
+If a non-namespace probe fails, for example because `/proc` is masked in Docker, startup fails with a clear error naming the fix:
 
 - Docker: add `--security-opt systempaths=unconfined`
 - Kubernetes: set `procMount: Unmasked`
 
-To opt out entirely, set `"isolation.enabled": false` (risk: no filesystem isolation). Optional flags such as `--unshare-ipc` are dropped with a warning when the kernel rejects them with `Creating new namespace failed` (EINVAL); the mount namespace, filesystem view and user environment remain active.
+To opt out entirely, set `"isolation.enabled": false` (risk: no filesystem isolation).
 
 Supported bubblewrap versions:
 
@@ -248,7 +255,7 @@ Linux also rejects any `expose_paths` rule whose `target` passes through a symli
 
 #### Do not run as root
 
-When the effective uid is 0, bwrap does not create a user namespace automatically, so the sandboxed process would otherwise keep the full host capability set even after `--cap-drop`. PicoClaw passes `--unshare-user` for root callers, which creates a new user namespace where capabilities are reset to zero. Running as root still leaves a wider attack surface than a dedicated unprivileged user.
+When the effective uid is 0, bwrap does not create a user namespace automatically, so the sandboxed process would otherwise keep the full host capability set even after `--cap-drop`. PicoClaw passes `--unshare-user` for root callers when the kernel supports user namespaces, which creates a new user namespace where capabilities are reset to zero; when user namespaces are unavailable, the flag is omitted with a warning and `--cap-drop ALL` still clears the capability sets. Running as root still leaves a wider attack surface than a dedicated unprivileged user.
 
 ### macOS
 
@@ -355,7 +362,7 @@ They complement each other and do not replace each other.
 ## Current Limits
 
 - Linux isolation uses `bwrap`, not a custom in-process isolation runtime.
-- Linux enables a dedicated PID namespace by default; Docker containers must add `--security-opt systempaths=unconfined`.
+- Linux uses a mount namespace and filesystem view by default; optional namespaces (PID, user, IPC, network) are used when the kernel supports them and omitted with warnings otherwise. Docker containers must add `--security-opt systempaths=unconfined` when `/proc` is masked.
 - Windows does not yet implement full host ACL enforcement for every allowed or denied path.
 - macOS Seatbelt does not support `source -> target` path remapping and relies on Apple's deprecated `sandbox-exec`.
 - Isolation covers child processes, not the main `picoclaw` process.

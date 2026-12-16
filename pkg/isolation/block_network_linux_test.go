@@ -51,6 +51,13 @@ func TestApplyPlatformIsolation_BlockNetwork_AddsUnshareNet(t *testing.T) {
 	if err != nil {
 		t.Skip("bwrap not available")
 	}
+	flags, probeErr := cachedLinuxNamespaceFlags(bwrapPath)
+	if probeErr != nil {
+		t.Skipf("namespace probe failed: %v", probeErr)
+	}
+	if !flags["--unshare-net"] {
+		t.Skip("kernel does not support network namespaces")
+	}
 	root := t.TempDir()
 	binDir := filepath.Join(root, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
