@@ -21,10 +21,20 @@ import (
 // JobExecutor is the interface for executing cron jobs through the agent
 type JobExecutor interface {
 	ProcessDirectWithChannel(ctx context.Context, content, sessionKey, channel, chatID string) (string, error)
+	// ProcessScheduledWithChannel runs a scheduled turn in an existing
+	// conversation without persisting the cron prompt there.
+	ProcessScheduledWithChannel(ctx context.Context, content, sessionKey, channel, chatID string) (string, error)
 	// DeliverResponse sends response to the outbound bus only when the agent
 	// did not already deliver content through the message tool in this round.
 	// It reports the channel delivery error when the reply could not be sent.
 	DeliverResponse(ctx context.Context, channel, chatID, sessionKey, response string) error
+	// DeliverScheduledResponse sends a scheduled reply and records it in the
+	// target conversation, while using producerKey for the producer's own
+	// session bookkeeping.
+	DeliverScheduledResponse(
+		ctx context.Context,
+		channel, chatID, targetSessionKey, producerKey, response string,
+	) error
 	// DeliverMessage sends a command job's output to the job's channel and
 	// reports the channel delivery error when it could not be sent.
 	DeliverMessage(ctx context.Context, channel, chatID, content string) error
@@ -96,6 +106,7 @@ Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → at_
 Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → every_seconds=7200). 
 Use 'cron_expr' for complex recurring schedules. 
 Use 'timezone' with 'cron_expr' to evaluate it in a specific IANA zone (e.g., 'Europe/Rome'); omit it to use the process time zone. 
+Use 'in_current_conversation' when the user wants the scheduled messages to appear in this conversation.
 Use 'command' to execute shell commands directly.`
 }
 
@@ -140,6 +151,10 @@ func (t *CronTool) Parameters() map[string]any {
 			"timezone": map[string]any{
 				"type":        "string",
 				"description": "Optional IANA time zone for cron_expr (e.g., 'Europe/Rome', 'America/New_York'). The expression is evaluated in this zone; omit it to use the process time zone. For update, pass an empty string to clear a previously set zone.",
+			},
+			"in_current_conversation": map[string]any{
+				"type":        "boolean",
+				"description": "Keep the scheduled messages in the conversation where the job is created instead of a separate [cron] conversation.",
 			},
 			"job_id": map[string]any{
 				"type":        "string",
@@ -262,12 +277,22 @@ func (t *CronTool) addJob(ctx context.Context, args map[string]any) *toolshared.
 	// Truncate message for job name (max 30 chars)
 	messagePreview := utils.Truncate(message, 30)
 
-	job, err := t.cronService.AddJob(
+	targetSessionKey := ""
+	if command == "" {
+		var targetErr *toolshared.ToolResult
+		targetSessionKey, targetErr = cronAddTargetSessionKey(ctx, args, channel)
+		if targetErr != nil {
+			return targetErr
+		}
+	}
+
+	job, err := t.cronService.AddJobWithOptions(
 		messagePreview,
 		schedule,
 		message,
 		channel,
 		chatID,
+		cron.AddJobOptions{TargetSessionKey: targetSessionKey},
 	)
 	if err != nil {
 		return toolshared.ErrorResult(fmt.Sprintf("Error adding job: %v", err))
@@ -287,7 +312,38 @@ func (t *CronTool) addJob(ctx context.Context, args map[string]any) *toolshared.
 		}
 	}
 
-	return toolshared.SilentResult(fmt.Sprintf("Cron job added: %s (id: %s)", job.Name, job.ID))
+	location := ""
+	if targetSessionKey != "" {
+		location = ", in this conversation"
+	}
+	return toolshared.SilentResult(fmt.Sprintf("Cron job added: %s (id: %s%s)", job.Name, job.ID, location))
+}
+
+// cronAddTargetSessionKey resolves which existing conversation, if any, a new
+// job should run in. The Pico WebUI defaults to the current conversation: a
+// WebUI user asking for a recurring message expects it in the chat they used,
+// not in a new [cron] conversation for every run.
+func cronAddTargetSessionKey(
+	ctx context.Context,
+	args map[string]any,
+	channel string,
+) (string, *toolshared.ToolResult) {
+	target := strings.TrimSpace(toolshared.ToolSessionKey(ctx))
+	bound, present := args["in_current_conversation"].(bool)
+	if !present {
+		// The WebUI default only applies when the tool actually has a
+		// conversation to bind; a context without one keeps the isolated path.
+		bound = channel == config.ChannelPico && target != ""
+	}
+	if !bound {
+		return "", nil
+	}
+	if target == "" {
+		return "", toolshared.ErrorResult(
+			"in_current_conversation requires an active conversation session",
+		)
+	}
+	return target, nil
 }
 
 func (t *CronTool) listJobs(ctx context.Context) *toolshared.ToolResult {
@@ -327,6 +383,9 @@ func (t *CronTool) listJobs(ctx context.Context) *toolshared.ToolResult {
 		line := fmt.Sprintf("- %s (id: %s, %s", j.Name, j.ID, scheduleInfo)
 		if timing := jobTimingSummary(&j); timing != "" {
 			line += ", " + timing
+		}
+		if j.Payload.TargetSessionKey != "" {
+			line += ", in current conversation"
 		}
 		result.WriteString(line + ")\n")
 	}
@@ -440,6 +499,26 @@ func (t *CronTool) updateJob(ctx context.Context, args map[string]any) *toolshar
 			}
 		}
 		job.Payload.Command = command
+		patches++
+	}
+
+	if bound, present := args["in_current_conversation"].(bool); present {
+		if job.Payload.Command != "" {
+			return toolshared.ErrorResult(
+				"in_current_conversation is only available for agent jobs",
+			)
+		}
+		if bound {
+			target := strings.TrimSpace(toolshared.ToolSessionKey(ctx))
+			if target == "" {
+				return toolshared.ErrorResult(
+					"in_current_conversation requires an active conversation session",
+				)
+			}
+			job.Payload.TargetSessionKey = target
+		} else {
+			job.Payload.TargetSessionKey = ""
+		}
 		patches++
 	}
 
@@ -920,16 +999,35 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 		return "ok", nil
 	}
 
-	sessionKey := fmt.Sprintf("agent:cron-%s-%s", job.ID, uuid.New().String())
+	// A job bound to an existing conversation runs there without persisting the
+	// cron prompt, then records only its reply in that conversation. Jobs
+	// without a target keep the historical isolated per-run [cron] session.
+	targetSessionKey := strings.TrimSpace(job.Payload.TargetSessionKey)
+	producerKey := fmt.Sprintf("agent:cron-%s-%s", job.ID, uuid.New().String())
+	runSessionKey := producerKey
+	if targetSessionKey != "" {
+		runSessionKey = targetSessionKey
+	}
 
-	// Call agent with the job message
-	response, err := t.executor.ProcessDirectWithChannel(
-		ctx,
-		job.Payload.Message,
-		sessionKey,
-		channel,
-		chatID,
-	)
+	var response string
+	var err error
+	if targetSessionKey != "" {
+		response, err = t.executor.ProcessScheduledWithChannel(
+			ctx,
+			job.Payload.Message,
+			targetSessionKey,
+			channel,
+			chatID,
+		)
+	} else {
+		response, err = t.executor.ProcessDirectWithChannel(
+			ctx,
+			job.Payload.Message,
+			runSessionKey,
+			channel,
+			chatID,
+		)
+	}
 	if err != nil {
 		return "", fmt.Errorf("cron job %s: %w", job.ID, err)
 	}
@@ -942,8 +1040,16 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 
 	deliverCtx, deliverCancel := context.WithTimeout(ctx, cronDeliveryTimeout)
 	defer deliverCancel()
-	if err := t.executor.DeliverResponse(deliverCtx, channel, chatID, sessionKey, response); err != nil {
-		return "", fmt.Errorf("cron job %s: deliver response to %s:%s: %w", job.ID, channel, chatID, err)
+	if targetSessionKey != "" {
+		if err := t.executor.DeliverScheduledResponse(
+			deliverCtx, channel, chatID, targetSessionKey, producerKey, response,
+		); err != nil {
+			return "", fmt.Errorf("cron job %s: deliver response to %s:%s: %w", job.ID, channel, chatID, err)
+		}
+	} else {
+		if err := t.executor.DeliverResponse(deliverCtx, channel, chatID, runSessionKey, response); err != nil {
+			return "", fmt.Errorf("cron job %s: deliver response to %s:%s: %w", job.ID, channel, chatID, err)
+		}
 	}
 	return "ok", nil
 }

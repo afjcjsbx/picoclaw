@@ -361,7 +361,9 @@ func newTurnState(agent *AgentInstance, opts processOptions, scope turnEventScop
 	// with a real sender it is a user continuing a cron session, who keeps the tool.
 	senderID := opts.Dispatch.SenderID()
 	if agent != nil && agent.Tools != nil &&
-		(senderID == "cron" || (senderID == "" && strings.HasPrefix(opts.Dispatch.SessionKey, cronSessionKeyPrefix))) {
+		(opts.Scheduled ||
+			senderID == "cron" ||
+			(senderID == "" && strings.HasPrefix(opts.Dispatch.SessionKey, cronSessionKeyPrefix))) {
 		cronAgent := *agent
 		cronAgent.Tools = agent.Tools.CloneWithout("cron")
 		agent = &cronAgent

@@ -47,6 +47,10 @@ type CronPayload struct {
 	Command string `json:"command,omitempty"`
 	Channel string `json:"channel,omitempty"`
 	To      string `json:"to,omitempty"`
+	// TargetSessionKey, when set, runs agent jobs in an existing conversation
+	// instead of a fresh per-run [cron] session. The job's reply is recorded in
+	// that conversation, so Web UI users see it where they created the job.
+	TargetSessionKey string `json:"target_session_key,omitempty"`
 }
 
 // CronRunRecord is one past execution of a job. The scheduler keeps a small
@@ -1008,11 +1012,27 @@ func validateFutureSchedule(schedule CronSchedule, nowMS int64) error {
 	return nil
 }
 
+// AddJobOptions customizes a new job. The zero value preserves the historical
+// behavior: agent jobs run in a fresh per-run session.
+type AddJobOptions struct {
+	TargetSessionKey string
+}
+
 func (cs *CronService) AddJob(
 	name string,
 	schedule CronSchedule,
 	message string,
 	channel, to string,
+) (*CronJob, error) {
+	return cs.AddJobWithOptions(name, schedule, message, channel, to, AddJobOptions{})
+}
+
+func (cs *CronService) AddJobWithOptions(
+	name string,
+	schedule CronSchedule,
+	message string,
+	channel, to string,
+	options AddJobOptions,
 ) (*CronJob, error) {
 	if err := validateFutureSchedule(schedule, time.Now().UnixMilli()); err != nil {
 		return nil, err
@@ -1034,9 +1054,10 @@ func (cs *CronService) AddJob(
 		Enabled:  true,
 		Schedule: schedule,
 		Payload: CronPayload{
-			Message: message,
-			Channel: channel,
-			To:      to,
+			Message:          message,
+			Channel:          channel,
+			To:               to,
+			TargetSessionKey: strings.TrimSpace(options.TargetSessionKey),
 		},
 		State: CronJobState{
 			NextRunAtMS: cs.computeNextRun(&schedule, now),

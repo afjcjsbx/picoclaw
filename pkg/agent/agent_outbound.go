@@ -227,6 +227,27 @@ func (al *AgentLoop) DeliverResponse(ctx context.Context, channel, chatID, sessi
 	return err
 }
 
+// DeliverScheduledResponse sends a scheduled run's reply to channel:chat and
+// records it in the target conversation. The turn itself ran with NoHistory, so
+// the reply is not already in that session; producerKey is deliberately
+// different from targetSessionKey so RecordDelivered appends it there.
+func (al *AgentLoop) DeliverScheduledResponse(
+	ctx context.Context,
+	channel, chatID, targetSessionKey, producerKey, response string,
+) error {
+	// The scheduled turn ran with NoHistory, so its usage was not persisted.
+	// Do not borrow a previous reply's usage just because the text matches.
+	published, err := al.deliverResponse(
+		ctx, nil, channel, chatID, targetSessionKey, response,
+		nil,
+		publishResponseOptions{synchronous: true},
+	)
+	if published {
+		al.RecordDelivered(ctx, producerKey, channel, chatID, response)
+	}
+	return err
+}
+
 // DeliverMessage sends a command job result to channel:chat and reports the
 // channel error when the message could not be delivered.
 func (al *AgentLoop) DeliverMessage(ctx context.Context, channel, chatID, content string) error {

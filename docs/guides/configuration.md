@@ -1504,6 +1504,8 @@ PicoClaw supports cron-style scheduled tasks via the `cron` tool. The agent can 
 
 Scheduled tasks persist across restarts and are stored in `~/.picoclaw/workspace/cron/`.
 
+On the Pico WebUI, agent jobs created in a conversation keep their recurring messages in that conversation by default instead of creating a new `[cron]` conversation for every run. The cron tool's `in_current_conversation` flag controls this; pass `false` when the job should keep its own `[cron]` conversation. Jobs created before this option existed stay separate until updated.
+
 `max_concurrent` caps how many jobs run at the same time (default `5`; `0` means unlimited). When a burst of due jobs exceeds the cap, the extra occurrences are skipped and recorded with `lastStatus: "skipped"` instead of queueing full agent turns; a manual run returns a busy error while every slot is occupied. Lower it on memory-constrained hosts.
 
 Command cron jobs can execute shell commands. By default, remote channels cannot schedule command jobs. To allow specific remote channels, set `command_allowed_remotes` to entries such as `"telegram"` or `"telegram:1234567890"`; use `"*"` only if every non-empty channel should be allowed. The `"*"` wildcard is potentially dangerous because any remote channel that can talk to PicoClaw can schedule shell commands. This does not bypass `allow_command`, `command_confirm`, or exec safety checks. `command_allowed_remotes` is independent of `tools.exec.allow_remote`, which controls direct exec calls: remote cron command jobs do not require `allow_remote`, and PicoClaw re-checks the cron allowlist when a job fires.
