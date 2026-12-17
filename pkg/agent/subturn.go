@@ -333,6 +333,7 @@ func spawnSubTurn(
 	// don't pollute the parent's registry.
 	if baseAgent.Tools != nil {
 		agent.Tools = baseAgent.Tools.Clone()
+		agent.Tools.RemoveRootOnly()
 		if tool, ok := agent.Tools.Get("todo"); ok {
 			if todo, ok := tool.(*tools.TodoTool); ok {
 				defer todo.ClearSession(agent.ID, childID)

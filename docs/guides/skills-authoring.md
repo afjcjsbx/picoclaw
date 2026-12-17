@@ -15,8 +15,16 @@ Skills are discovered one level deep: each direct subdirectory of a skills root 
 | --- | --- | --- |
 | 1 | Plugin-provided skills (see [Plugins](plugins.md)) | `plugin` |
 | 2 | `~/.picoclaw/workspace/skills` (or your configured workspace) | `workspace` |
-| 3 | `~/.picoclaw/skills` | `global` |
-| 4 | Builtin skills embedded at build time | `builtin` |
+| 3 | `<workspace>/.agents/skills` | `workspace` |
+| 4 | `<workspace>/.claude/skills` | `workspace` |
+| 5 | `~/.picoclaw/skills` | `global` |
+| 6 | `~/.agents/skills` | `global` |
+| 7 | `~/.claude/skills` | `global` |
+| 8 | Builtin skills embedded at build time | `builtin` |
+
+The `.agents/skills` and `.claude/skills` roots follow the Agent Skills /
+Claude project and user-home conventions, so skills shared with those tools are
+discovered with no migration.
 
 Plugin-provided skills appear on the Web UI **Skills** page with the `Plugin` origin once both `plugins.enabled` and the plugin entry's `enabled` are true. They are read-only there because they live inside the plugin package; change the plugin entry or its `skill_names` filter to control them.
 

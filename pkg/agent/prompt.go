@@ -27,6 +27,7 @@ const (
 	PromptSlotHierarchy    PromptSlot = "hierarchy"
 	PromptSlotWorkspace    PromptSlot = "workspace"
 	PromptSlotTooling      PromptSlot = "tooling"
+	PromptSlotGuardrails   PromptSlot = "guardrails"
 	PromptSlotMCP          PromptSlot = "mcp"
 	PromptSlotSkillCatalog PromptSlot = "skill_catalog"
 	PromptSlotActiveSkill  PromptSlot = "active_skill"
@@ -57,6 +58,7 @@ const (
 	PromptSourceToolRegistry   PromptSourceID = "tool_registry:native"
 	PromptSourceToolDiscovery  PromptSourceID = "tool_registry:discovery"
 	PromptSourceSubagent       PromptSourceID = "tool_registry:subagent"
+	PromptSourceGuardrails     PromptSourceID = "guardrails:runtime"
 	PromptSourceOutputPolicy   PromptSourceID = "runtime.output"
 	PromptSourceSubTurnProfile PromptSourceID = "subturn.profile"
 	PromptSourceUserMessage    PromptSourceID = "turn:user_message"
@@ -141,6 +143,30 @@ func (r *PromptRegistry) RegisterContributor(contributor PromptContributor) erro
 	defer r.mu.Unlock()
 	r.contributors = append(r.contributors, contributor)
 	return nil
+}
+
+// PromptContributorKeyProvider is optionally implemented by contributors that
+// can be removed at runtime (for example an MCP server disabled by the agent).
+type PromptContributorKeyProvider interface {
+	PromptContributorKey() string
+}
+
+// UnregisterContributor removes contributors whose key matches key.
+func (r *PromptRegistry) UnregisterContributor(key string) {
+	if r == nil || key == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kept := r.contributors[:0]
+	for _, contributor := range r.contributors {
+		keyed, ok := contributor.(PromptContributorKeyProvider)
+		if ok && keyed.PromptContributorKey() == key {
+			continue
+		}
+		kept = append(kept, contributor)
+	}
+	r.contributors = kept
 }
 
 func (r *PromptRegistry) Collect(ctx context.Context, req PromptBuildRequest) ([]PromptPart, error) {
@@ -259,6 +285,8 @@ func slotPriority(slot PromptSlot) int {
 		return 990
 	case PromptSlotWorkspace:
 		return 900
+	case PromptSlotGuardrails:
+		return 890
 	case PromptSlotTooling:
 		return 800
 	case PromptSlotMCP:

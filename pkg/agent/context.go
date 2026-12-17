@@ -18,6 +18,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/constants"
 	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/prompts"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/skills"
 	"github.com/afjcjsbx/picoclaw/pkg/tools"
@@ -192,6 +193,15 @@ func (cb *ContextBuilder) RegisterPromptContributor(contributor PromptContributo
 	return err
 }
 
+// UnregisterPromptContributor removes a runtime contribution by key.
+func (cb *ContextBuilder) UnregisterPromptContributor(key string) {
+	if cb == nil || cb.promptRegistry == nil {
+		return
+	}
+	cb.promptRegistry.UnregisterContributor(key)
+	cb.InvalidateCache()
+}
+
 func (cb *ContextBuilder) promptRegistryOrDefault() *PromptRegistry {
 	if cb.promptRegistry == nil {
 		cb.promptRegistry = NewPromptRegistry()
@@ -364,13 +374,14 @@ func formatBoundaryPathList(paths []string) string {
 	return strings.Join(quoted, ", ")
 }
 
+const defaultToolDiscoveryRule = `5. **Tool Discovery** - Some tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search with "{{tool_search}}"; use "{{tool_describe}}" to load a missing schema, then invoke with "{{tool_call}}".`
+
 func formatToolDiscoveryRule() string {
-	return fmt.Sprintf(
-		`5. **Tool Discovery** - Some tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search with "%s"; use "%s" to load a missing schema, then invoke with "%s".`,
-		tools.ToolSearchName,
-		tools.ToolDescribeName,
-		tools.ToolCallName,
-	)
+	return prompts.Render("tool_discovery", defaultToolDiscoveryRule, map[string]string{
+		"tool_search":   tools.ToolSearchName,
+		"tool_describe": tools.ToolDescribeName,
+		"tool_call":     tools.ToolCallName,
+	})
 }
 
 func (cb *ContextBuilder) BuildSystemPrompt() string {
@@ -540,6 +551,30 @@ func (cb *ContextBuilder) ForgetMemorySnapshot(sessionKey string) {
 	cb.memoryMu.Unlock()
 }
 
+// guardrailsPromptPart returns the optional persistent guardrails block. The
+// file is stat'ed on every request but only read when its mtime or size
+// changes. It is returned as a per-turn overlay (not part of the cached static
+// prefix) so editing guardrails.md takes effect on the next turn without
+// invalidating the local system prompt cache or the provider cache breakpoint.
+func (cb *ContextBuilder) guardrailsPromptPart() (PromptPart, bool) {
+	content, ok := prompts.ReadCached(prompts.GuardrailsPath(), int64(prompts.MaxGuardrailsBytes()))
+	if !ok {
+		return PromptPart{}, false
+	}
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return PromptPart{}, false
+	}
+	return PromptPart{
+		ID:      "instruction.guardrails",
+		Layer:   PromptLayerInstruction,
+		Slot:    PromptSlotGuardrails,
+		Source:  PromptSource{ID: PromptSourceGuardrails},
+		Content: "# Guardrails\n\n" + content,
+		Cache:   PromptCacheNone,
+	}, true
+}
+
 // BuildSystemPromptWithCache returns the cached system prompt if available
 // and source files haven't changed, otherwise builds and caches it.
 // Source file changes are detected via mtime checks (cheap stat calls).
@@ -669,6 +704,11 @@ func (cb *ContextBuilder) EstimateSystemTokens(summary string, activeSkills []st
 
 	totalChars := utf8.RuneCountInString(staticPrompt) + dynamicContextChars
 	totalChars += utf8.RuneCountInString(cb.memory.Snapshot())
+
+	if guardrails, ok := cb.guardrailsPromptPart(); ok {
+		totalChars += utf8.RuneCountInString(guardrails.Content)
+		totalChars += 7 // separator \n\n---\n\n
+	}
 
 	if skillsText := cb.buildActiveSkillsContext(activeSkills); skillsText != "" {
 		totalChars += utf8.RuneCountInString(skillsText)
@@ -1091,6 +1131,11 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 	}
 
 	promptParts := append([]PromptPart(nil), req.Overlays...)
+	if !req.SuppressDefaultSystemPrompt {
+		if guardrails, ok := cb.guardrailsPromptPart(); ok {
+			promptParts = append(promptParts, guardrails)
+		}
+	}
 	if !req.SuppressDefaultSystemPrompt && !req.SuppressSkillContext {
 		activeSkills := append([]string(nil), req.ActiveSkills...)
 		if len(req.AllowedSkills) > 0 {

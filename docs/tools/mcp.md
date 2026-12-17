@@ -94,6 +94,17 @@ new tool-definition cache entry.
 | `url`      | string  | sse/http | Endpoint URL for `sse`/`http` transport                                                                                                                         |
 | `headers`  | object  | no       | HTTP headers for `sse`/`http` transport                                                                                                                         |
 | `oauth`    | object  | no       | Browser OAuth for remote servers; run `picoclaw mcp login <name>` before connecting. Cannot be combined with an `Authorization` header.                         |
+| `agent_switchable` | bool | no | Explicitly opt this server into the opt-in extension manager (`search_available_extensions` / `manage_extensions`). Disabled by default. |
+
+### Agent-switchable extensions
+
+When at least one configured server has `"agent_switchable": true` (and MCP is enabled), root agents get two compact tools:
+
+- `search_available_extensions` lists the switchable servers allowed for that agent, with their runtime `enabled` flag, connection state, and tool count. It never starts a server.
+- `manage_extensions(action="enable"|"disable", name="...")` enables or disables only servers explicitly marked `agent_switchable`; servers without the flag are rejected. Toggling is in-memory only and never rewrites `config.json`, so the operator configuration is restored on restart. Enabling a disabled server connects it and registers its tools under the normal allow/exclude and discovery rules; disabling stops it and removes its tools and prompt note from agents.
+
+Both tools are root-only: subagent tool registries drop them and execution from a subagent turn is rejected. Per-agent `AGENT.md` `mcpServers` allowlists still apply, and an agent cannot manage a server outside its allowlist. This feature is intentionally opt-in: leaving `agent_switchable` unset keeps all server lifecycle decisions with the operator.
+
 
 ### Tool filtering
 

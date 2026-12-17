@@ -123,6 +123,7 @@ func TestPluginToolDeferredOverride(t *testing.T) {
 }
 
 func TestAgentPluginsLoadExecuteAndReload(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	server := sdk.NewServer(&sdk.Implementation{Name: "agent-plugin", Version: "1"}, nil)
 	sdk.AddTool(
 		server,

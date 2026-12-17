@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/afjcjsbx/picoclaw/pkg/prompts"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 	fstools "github.com/afjcjsbx/picoclaw/pkg/tools/fs"
@@ -126,26 +127,30 @@ func (m *legacyContextManager) redactSummaryText(text string) string {
 // buildSummaryPrompt assembles one summarization request. The existing
 // checkpoint comes before the new segment so every batch updates it instead of
 // replacing it. Focus guidance goes last so it takes precedence.
+//
+// The whole prompt is rendered from the optional
+// <PICOCLAW_HOME>/prompts/compaction.md override. Supported variables:
+// {{conversation}}, {{existing_summary}}, {{existing_section}}, {{focus}},
+// and {{focus_section}}.
 func buildSummaryPrompt(existingSummary, conversation, focus string) string {
-	var sb strings.Builder
-	sb.WriteString(summaryPromptInstructions)
-
+	existingSection := ""
 	if existingSummary != "" {
-		sb.WriteString(
-			"\n\nYou are updating an existing checkpoint. Preserve still-relevant facts, add new progress, move completed items to Done, and remove only clearly obsolete details.\n\nEXISTING CHECKPOINT:\n",
-		)
-		sb.WriteString(existingSummary)
+		existingSection = "\n\nYou are updating an existing checkpoint. Preserve still-relevant facts, add new progress, move completed items to Done, and remove only clearly obsolete details.\n\nEXISTING CHECKPOINT:\n" + existingSummary
 	}
-
-	sb.WriteString("\n\nCONVERSATION SEGMENT:\n")
-	sb.WriteString(conversation)
-
+	focusSection := ""
 	if focus != "" {
-		sb.WriteString("\n\nFOCUS: ")
-		sb.WriteString(focus)
-		sb.WriteString("\nPrioritize details related to this focus and summarize unrelated material more aggressively.")
+		focusSection = "\n\nFOCUS: " + focus +
+			"\nPrioritize details related to this focus and summarize unrelated material more aggressively."
 	}
-	return sb.String()
+
+	const defaultTemplate = summaryPromptInstructions + "{{existing_section}}\n\nCONVERSATION SEGMENT:\n{{conversation}}{{focus_section}}"
+	return prompts.Render("compaction", defaultTemplate, map[string]string{
+		"conversation":     conversation,
+		"existing_summary": existingSummary,
+		"existing_section": existingSection,
+		"focus":            focus,
+		"focus_section":    focusSection,
+	})
 }
 
 // fallbackSummary is the deterministic checkpoint used when the summarizer LLM

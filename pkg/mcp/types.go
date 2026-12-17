@@ -40,6 +40,9 @@ var (
 	ErrServerConnecting = errors.New("mcp server is already connecting")
 	// ErrUnsupported reports an MCP operation in a build made with the no_mcp tag.
 	ErrUnsupported = errors.New("MCP support is not included in this build (built with the no_mcp tag)")
+	// ErrNotSwitchable reports an agent request to change a server that was
+	// not explicitly marked agent_switchable by the operator.
+	ErrNotSwitchable = errors.New("mcp server is not agent-switchable")
 )
 
 func cloneStringMap(input map[string]string) map[string]string {

@@ -104,6 +104,24 @@ PicoClaw stores data in your configured workspace (default: `~/.picoclaw/workspa
 
 > **Note:** Changes to `AGENT.md`, `SOUL.md`, `USER.md` and `memory/MEMORY.md` are automatically detected at runtime via file modification time (mtime) tracking. You do **not** need to restart the gateway after editing these files — the agent picks up the new content on the next request.
 
+### Prompt Overrides And Guardrails
+
+A few built-in prompts can be overridden per installation without rebuilding PicoClaw. Drop a Markdown file with the same template name under `<PICOCLAW_HOME>/prompts/`:
+
+| File | Replaces | Variables |
+| --- | --- | --- |
+| `compaction.md` | Legacy context-compaction summarizer prompt | `{{conversation}}`, `{{existing_summary}}`, `{{existing_section}}`, `{{focus}}`, `{{focus_section}}` |
+| `subagent_guidance.md` | "When to delegate" note shown when `spawn` is available | `{{spawn_tool}}`, `{{spawn_status_tool}}` |
+| `tool_discovery.md` | Tool-discovery rule shown when `tool_search` is available | `{{tool_search}}`, `{{tool_describe}}`, `{{tool_call}}` |
+| `tool_use_rule.md` | "ALWAYS use tools" rule | — |
+| `seahorse_leaf.md` | Seahorse normal leaf summary prompt | `{{target_tokens}}`, `{{previous_context}}`, `{{conversation_segment}}` |
+| `seahorse_leaf_aggressive.md` | Seahorse aggressive leaf summary prompt | `{{target_tokens}}`, `{{previous_context}}`, `{{conversation_segment}}` |
+| `seahorse_condensed.md` | Seahorse condensed summary prompt | `{{target_tokens}}`, `{{summaries}}` |
+
+Placeholders use simple literal `{{name}}` substitution; unknown placeholders stay as written so typos are visible. Files are cached by mtime and size and reread only when they change, so an absent override costs nothing.
+
+`<PICOCLAW_HOME>/guardrails.md` is an optional persistent instruction file (up to 16 KiB) injected into the system prompt on every turn as an ephemeral per-turn overlay. It is read only when its mtime or size changes; unlike workspace bootstrap files it is not baked into the cached static prompt, so editing it takes effect on the next turn without invalidating the rest of the prompt cache. Use it for short, critical behavioral or security rules.
+
 ### Agent Self-Evolution
 
 The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, the agent records completed turns as learning records. In higher modes it can group repeated successful patterns, generate skill drafts, and optionally apply accepted drafts into workspace skills.
@@ -211,11 +229,13 @@ Example clean web policy:
 
 ### Skill Sources
 
-By default, skills are loaded from:
+By default, skills are loaded from the first matching root in this order:
 
 1. `~/.picoclaw/workspace/skills` (workspace)
-2. `~/.picoclaw/skills` (global)
-3. `<binary-embedded-path>/skills` (builtin, set at build time)
+2. `~/.picoclaw/workspace/.agents/skills` and `~/.picoclaw/workspace/.claude/skills` (workspace, standard Agent Skills / Claude locations)
+3. `~/.picoclaw/skills` (global)
+4. `~/.agents/skills` and `~/.claude/skills` (global, standard Agent Skills / Claude locations)
+5. `<binary-embedded-path>/skills` (builtin, set at build time)
 
 For advanced/test setups, you can override the builtin skills root with:
 

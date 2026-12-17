@@ -86,6 +86,45 @@ func (r *ToolRegistry) UnregisterOwned(tool toolshared.Tool) {
 	}
 }
 
+// Unregister removes a registered tool by runtime name. It is used for
+// runtime-managed tool sets such as MCP servers disabled by the agent.
+func (r *ToolRegistry) Unregister(name string) bool {
+	if r == nil || name == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.tools[name]; !ok {
+		return false
+	}
+	delete(r.tools, name)
+	r.version.Add(1)
+	return true
+}
+
+// RemoveRootOnly drops tools that implement toolshared.RootOnlyTool. Subagent
+// registries call it on a clone so root-only capabilities never appear in a
+// child's tool list.
+func (r *ToolRegistry) RemoveRootOnly() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	removed := 0
+	for name, entry := range r.tools {
+		if entry == nil || entry.Tool == nil {
+			continue
+		}
+		if rootOnly, ok := entry.Tool.(toolshared.RootOnlyTool); ok && rootOnly.RootOnly() {
+			delete(r.tools, name)
+			r.version.Add(1)
+			removed++
+		}
+	}
+	return removed
+}
+
 // SetAllowlist restricts registrations to the provided runtime tool names.
 // A nil slice means "allow all". An empty-but-non-nil slice means "allow none".
 func (r *ToolRegistry) SetAllowlist(names []string) {

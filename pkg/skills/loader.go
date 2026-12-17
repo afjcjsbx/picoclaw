@@ -125,45 +125,75 @@ func (info SkillInfo) validate() error {
 	return errs
 }
 
+type skillRoot struct {
+	path   string
+	source string
+}
+
 type SkillsLoader struct {
-	pluginMu        sync.RWMutex
-	pluginSkills    map[string][]PluginSkill
-	workspace       string
-	workspaceSkills string // workspace skills (project-level)
-	globalSkills    string // global skills (~/.picoclaw/skills)
-	builtinSkills   string // builtin skills
+	pluginMu     sync.RWMutex
+	pluginSkills map[string][]PluginSkill
+	workspace    string
+	roots        []skillRoot
 }
 
 // SkillRoots returns all unique skill root directories used by this loader.
-// The order follows resolution priority: workspace > global > builtin.
+// The order follows resolution priority: workspace roots, global roots, builtin.
 func (sl *SkillsLoader) SkillRoots() []string {
-	roots := []string{sl.workspaceSkills, sl.globalSkills, sl.builtinSkills}
-	seen := make(map[string]struct{}, len(roots))
-	out := make([]string, 0, len(roots))
-
-	for _, root := range roots {
-		trimmed := strings.TrimSpace(root)
-		if trimmed == "" {
+	out := make([]string, 0, len(sl.roots))
+	seen := make(map[string]struct{}, len(sl.roots))
+	for _, root := range sl.roots {
+		if _, ok := seen[root.path]; ok {
 			continue
 		}
-		clean := filepath.Clean(trimmed)
-		if _, ok := seen[clean]; ok {
-			continue
-		}
-		seen[clean] = struct{}{}
-		out = append(out, clean)
+		seen[root.path] = struct{}{}
+		out = append(out, root.path)
 	}
-
 	return out
 }
 
-func NewSkillsLoader(workspace string, globalSkills string, builtinSkills string) *SkillsLoader {
-	return &SkillsLoader{
-		workspace:       workspace,
-		workspaceSkills: filepath.Join(workspace, "skills"),
-		globalSkills:    globalSkills, // ~/.picoclaw/skills
-		builtinSkills:   builtinSkills,
+func trimRoot(path string) string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return ""
 	}
+	return filepath.Clean(trimmed)
+}
+
+func NewSkillsLoader(workspace string, globalSkills string, builtinSkills string) *SkillsLoader {
+	sl := &SkillsLoader{workspace: workspace}
+	seen := make(map[string]struct{})
+	addRoot := func(path, source string) {
+		clean := trimRoot(path)
+		if clean == "" {
+			return
+		}
+		if _, ok := seen[clean]; ok {
+			return
+		}
+		seen[clean] = struct{}{}
+		sl.roots = append(sl.roots, skillRoot{path: clean, source: source})
+	}
+
+	// Project-level roots: native PicoClaw skills plus the standard
+	// Agent Skills (.agents) and Claude (.claude) locations.
+	if strings.TrimSpace(workspace) != "" {
+		addRoot(filepath.Join(workspace, "skills"), "workspace")
+		addRoot(filepath.Join(workspace, ".agents", "skills"), "workspace")
+		addRoot(filepath.Join(workspace, ".claude", "skills"), "workspace")
+	} else {
+		addRoot(filepath.Join(workspace, "skills"), "workspace")
+	}
+
+	// Global roots: PicoClaw home plus the same standard user-home locations.
+	addRoot(globalSkills, "global")
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		addRoot(filepath.Join(home, ".agents", "skills"), "global")
+		addRoot(filepath.Join(home, ".claude", "skills"), "global")
+	}
+
+	addRoot(builtinSkills, "builtin")
+	return sl
 }
 
 func (sl *SkillsLoader) ListSkills() []SkillInfo {
@@ -207,10 +237,10 @@ func (sl *SkillsLoader) ListSkills() []SkillInfo {
 		}
 	}
 
-	// Priority: workspace > global > builtin
-	addSkills(sl.workspaceSkills, "workspace")
-	addSkills(sl.globalSkills, "global")
-	addSkills(sl.builtinSkills, "builtin")
+	// Priority follows the roots order: workspace > global > builtin.
+	for _, root := range sl.roots {
+		addSkills(root.path, root.source)
+	}
 	for _, entry := range sl.listPluginSkills() {
 		skills = append(skills, entry.Info)
 	}
@@ -228,25 +258,8 @@ func (sl *SkillsLoader) LoadSkill(name string) (string, bool) {
 		return "", false
 	}
 
-	// 1. load from workspace skills first (project-level)
-	if sl.workspaceSkills != "" {
-		skillFile := filepath.Join(sl.workspaceSkills, name, "SKILL.md")
-		if content, err := os.ReadFile(skillFile); err == nil {
-			return stripFrontmatter(string(content)), true
-		}
-	}
-
-	// 2. then load from global skills (~/.picoclaw/skills)
-	if sl.globalSkills != "" {
-		skillFile := filepath.Join(sl.globalSkills, name, "SKILL.md")
-		if content, err := os.ReadFile(skillFile); err == nil {
-			return stripFrontmatter(string(content)), true
-		}
-	}
-
-	// 3. finally load from builtin skills
-	if sl.builtinSkills != "" {
-		skillFile := filepath.Join(sl.builtinSkills, name, "SKILL.md")
+	for _, root := range sl.roots {
+		skillFile := filepath.Join(root.path, name, "SKILL.md")
 		if content, err := os.ReadFile(skillFile); err == nil {
 			return stripFrontmatter(string(content)), true
 		}

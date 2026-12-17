@@ -56,6 +56,11 @@ type Config struct {
 	// BuildInfo contains build-time version information
 	BuildInfo BuildInfo `json:"build_info,omitempty" yaml:"-"`
 
+	// EphemeralSessions is a runtime-only flag used by headless CLI runs
+	// (--no-session). When true agents keep conversation state in memory and
+	// no session or context-manager store is created or written to disk.
+	EphemeralSessions bool `json:"-" yaml:"-"`
+
 	// cache for sensitive values and compiled regex (computed once)
 	sensitiveCache *SensitiveDataCache
 }
@@ -2218,6 +2223,10 @@ type MCPServerConfig struct {
 	// from registration. Applied after AllowTools, so an exclude always wins
 	// over an allow on the same name.
 	ExcludeTools []string `json:"exclude_tools,omitempty"`
+	// AgentSwitchable explicitly opts this server into runtime enable/disable
+	// by the agent through the extension-manager tools. Disabled by default;
+	// changes are in-memory and never rewrite config.json.
+	AgentSwitchable bool `json:"agent_switchable,omitempty"`
 }
 
 // FilteredToolNameSet normalizes a list of tool names into a lower-cased set

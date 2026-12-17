@@ -103,16 +103,23 @@ const maxMCPInlineTextRunes = 16 * 1024
 // names which differ only in disallowed characters or in case remain distinct
 // after sanitization.
 func (t *MCPTool) Name() string {
+	return MCPToolName(t.serverName, t.tool.Name)
+}
+
+// MCPToolName returns the runtime tool name for a raw MCP tool on serverName.
+// It uses the same sanitization and collision hash as MCPTool.Name so callers
+// can remove or look up a runtime-managed tool without constructing an MCPTool.
+func MCPToolName(serverName, toolName string) string {
 	// Prefix with server name to avoid conflicts, and sanitize components
-	sanitizedServer := toolshared.SanitizeIdentifierComponent(t.serverName)
-	sanitizedTool := toolshared.SanitizeIdentifierComponent(t.tool.Name)
+	sanitizedServer := toolshared.SanitizeIdentifierComponent(serverName)
+	sanitizedTool := toolshared.SanitizeIdentifierComponent(toolName)
 	full := fmt.Sprintf("mcp_%s_%s", sanitizedServer, sanitizedTool)
 
 	// Check if sanitization was lossless. Case folding counts as lossy:
 	// two servers (or tools) whose names differ only by case would otherwise
 	// produce the same identifier and silently overwrite each other in the
 	// registry.
-	lossless := t.serverName == sanitizedServer && t.tool.Name == sanitizedTool
+	lossless := serverName == sanitizedServer && toolName == sanitizedTool
 
 	const maxTotal = 64
 	if lossless && len(full) <= maxTotal {
@@ -122,7 +129,7 @@ func (t *MCPTool) Name() string {
 	// Sanitization was lossy or name too long: append hash of the ORIGINAL names
 	// (not the sanitized names) so different originals always yield different hashes.
 	h := fnv.New32a()
-	_, _ = h.Write([]byte(t.serverName + "\x00" + t.tool.Name))
+	_, _ = h.Write([]byte(serverName + "\x00" + toolName))
 	suffix := fmt.Sprintf("%08x", h.Sum32()) // 8 chars
 
 	base := full

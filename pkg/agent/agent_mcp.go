@@ -150,7 +150,9 @@ func (al *AgentLoop) mcpInitializationConfig() (config.MCPConfig, string, bool) 
 
 	findValidServer := false
 	for _, serverCfg := range mcpCfg.Servers {
-		if serverCfg.Enabled {
+		// Disabled agent-switchable servers still need a manager so the
+		// extension-manager tool can enable them at runtime.
+		if serverCfg.Enabled || serverCfg.AgentSwitchable {
 			findValidServer = true
 		}
 	}
