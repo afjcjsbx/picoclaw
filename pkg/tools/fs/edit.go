@@ -46,7 +46,7 @@ func (t *EditFileTool) Parameters() map[string]any {
 			},
 			"old_text": map[string]any{
 				"type":        "string",
-				"description": "Exact text to find/replace (required without patch; JSON escaping applies).",
+				"description": "Exact text to find/replace (required without patch).",
 			},
 			"new_text": map[string]any{
 				"type":        "string",

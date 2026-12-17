@@ -1355,7 +1355,7 @@ func (t *WriteFileTool) Name() string {
 func (t *WriteFileTool) Description() string {
 	desc := "Write content to a file, replacing any existing content (written byte-for-byte after argument decoding). " +
 		"If the file exists, identical content is a no-op and content that only extends it is accepted; any other replacement requires overwrite=true, which replaces the ENTIRE file. " +
-		"Returns JSON with resolved_path, bytes_written, and verified (a byte-for-byte read-back)."
+		"Returns JSON with resolved_path, bytes_written, and verified (a byte-for-byte read-back). " + jsonEscapingNote
 	if phrase := t.altToolsPhrase(); phrase != "" {
 		desc += fmt.Sprintf(
 			" To add to or change part of an existing file without losing its current contents, use %s instead.",
@@ -1382,7 +1382,7 @@ func (t *WriteFileTool) Parameters() map[string]any {
 			},
 			"content": map[string]any{
 				"type":        "string",
-				"description": "Content to write. " + jsonEscapingNote,
+				"description": "Content to write.",
 			},
 			"overwrite": map[string]any{
 				"type":        "boolean",
