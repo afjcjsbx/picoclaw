@@ -48,6 +48,9 @@ const (
 	// HookOutcomeHookTimeout marks a fail-closed decision caused by an
 	// interceptor timeout.
 	HookOutcomeHookTimeout HookOutcome = "hook_timeout"
+	// HookOutcomeHookCanceled marks a fail-closed decision caused by the
+	// caller canceling the hook context rather than by the hook timing out.
+	HookOutcomeHookCanceled HookOutcome = "hook_canceled"
 )
 
 var (
@@ -55,6 +58,8 @@ var (
 	ErrHookFailed = errors.New("hook failed")
 	// ErrHookTimeout reports that an interceptor exceeded its timeout.
 	ErrHookTimeout = errors.New("hook timed out")
+	// ErrHookCanceled reports that the caller canceled the hook context.
+	ErrHookCanceled = errors.New("hook canceled")
 )
 
 type HookDecision struct {
@@ -890,13 +895,20 @@ type hookFailureError struct {
 	hook     string
 	stage    string
 	timedOut bool
+	canceled bool
 	timeout  time.Duration
 	cause    error
 }
 
 func (e *hookFailureError) Error() string {
+	if e.canceled {
+		return fmt.Sprintf("%s hook %q canceled", e.stage, e.hook)
+	}
 	if e.timedOut {
-		return fmt.Sprintf("%s hook %q timed out after %s", e.stage, e.hook, e.timeout)
+		if e.timeout > 0 {
+			return fmt.Sprintf("%s hook %q timed out after %s", e.stage, e.hook, e.timeout)
+		}
+		return fmt.Sprintf("%s hook %q timed out", e.stage, e.hook)
 	}
 	if e.cause == nil {
 		return fmt.Sprintf("%s hook %q failed", e.stage, e.hook)
@@ -905,19 +917,60 @@ func (e *hookFailureError) Error() string {
 }
 
 func (e *hookFailureError) Is(target error) bool {
-	if e.timedOut {
+	switch {
+	case e.canceled:
+		return target == ErrHookCanceled
+	case e.timedOut:
 		return target == ErrHookTimeout
+	default:
+		return target == ErrHookFailed
 	}
-	return target == ErrHookFailed
 }
 
 func (e *hookFailureError) Unwrap() error {
 	return e.cause
 }
 
+// newHookFailureError classifies an interceptor failure from the parent and
+// hook context states so a caller cancellation is not mislabeled as a hook
+// timeout, and a hook that returns ctx.Err() at its own deadline is not
+// mislabeled as a plain error.
+func newHookFailureError(
+	parent context.Context,
+	ctx context.Context,
+	name string,
+	stage string,
+	timeout time.Duration,
+	cause error,
+) *hookFailureError {
+	failure := &hookFailureError{
+		hook:  name,
+		stage: stage,
+		cause: cause,
+	}
+	if parent != nil && parent.Err() != nil {
+		parentErr := parent.Err()
+		failure.cause = parentErr
+		failure.canceled = errors.Is(parentErr, context.Canceled)
+		failure.timedOut = !failure.canceled
+		return failure
+	}
+	if ctx != nil && ctx.Err() != nil {
+		failure.timedOut = true
+		failure.timeout = timeout
+		if failure.cause == nil {
+			failure.cause = ctx.Err()
+		}
+	}
+	return failure
+}
+
 func hookFailureDecision(err error, action HookAction) HookDecision {
 	outcome := HookOutcomeHookError
-	if errors.Is(err, ErrHookTimeout) {
+	switch {
+	case errors.Is(err, ErrHookCanceled):
+		outcome = HookOutcomeHookCanceled
+	case errors.Is(err, ErrHookTimeout):
 		outcome = HookOutcomeHookTimeout
 	}
 	return HookDecision{
@@ -986,26 +1039,24 @@ func runInterceptorHook[T any](
 				"stage": stage,
 				"error": res.err.Error(),
 			})
-			return zero, HookDecision{}, &hookFailureError{
-				hook:  name,
-				stage: stage,
-				cause: res.err,
-			}
+			return zero, HookDecision{}, newHookFailureError(parent, ctx, name, stage, timeout, res.err)
 		}
 		return res.value, res.decision, nil
 	case <-ctx.Done():
-		logger.WarnCF("hooks", "Interceptor hook timed out", map[string]any{
-			"hook":       name,
-			"stage":      stage,
-			"timeout_ms": timeout.Milliseconds(),
-		})
-		return zero, HookDecision{}, &hookFailureError{
-			hook:     name,
-			stage:    stage,
-			timedOut: true,
-			timeout:  timeout,
-			cause:    ctx.Err(),
+		failure := newHookFailureError(parent, ctx, name, stage, timeout, nil)
+		if failure.canceled {
+			logger.WarnCF("hooks", "Interceptor hook canceled", map[string]any{
+				"hook":  name,
+				"stage": stage,
+			})
+		} else {
+			logger.WarnCF("hooks", "Interceptor hook timed out", map[string]any{
+				"hook":       name,
+				"stage":      stage,
+				"timeout_ms": timeout.Milliseconds(),
+			})
 		}
+		return zero, HookDecision{}, failure
 	}
 }
 

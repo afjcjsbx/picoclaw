@@ -127,8 +127,8 @@ Note: the current implementation does not support per-process-hook `timeout_ms`.
 
 Policy interception stages fail closed by default:
 
-- `before_tool` — if an interceptor returns an error or exceeds `interceptor_timeout_ms`, the tool call is denied with `deny_tool` instead of continuing. The decision carries `outcome: "hook_error"` for an error or `outcome: "hook_timeout"` for a timeout; an explicit deny from a healthy hook carries `outcome: "denied"`. A failing guard decides immediately and is not bypassed by a later hook.
-- `before_llm` — an interceptor error or timeout aborts the turn with `abort_turn` and the same `hook_error` / `hook_timeout` outcome values.
+- `before_tool` — if an interceptor returns an error or exceeds `interceptor_timeout_ms`, the tool call is denied with `deny_tool` instead of continuing. The decision carries `outcome: "hook_error"` for an error or `outcome: "hook_timeout"` for a timeout; a caller cancellation carries `outcome: "hook_canceled"` and is recorded separately from a hook timeout; an explicit deny from a healthy hook carries `outcome: "denied"`. A failing guard decides immediately and is not bypassed by a later hook.
+- `before_llm` — an interceptor error, timeout, or caller cancellation aborts the turn with `abort_turn` and the same `hook_error` / `hook_timeout` / `hook_canceled` outcome values.
 - `after_llm` / `after_tool` — these post-processing/observational stages fail open: an error or timeout leaves the current response or result unchanged and later after-stage hooks still run.
 - `approve_tool` — approval hooks always fail closed (`approved: false`) on error or timeout.
 

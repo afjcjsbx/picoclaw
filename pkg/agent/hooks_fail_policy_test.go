@@ -608,9 +608,76 @@ func TestHookManager_InterceptorFailureErrorsAreTyped(t *testing.T) {
 	if !errors.Is(err, ErrHookTimeout) {
 		t.Fatalf("callBeforeLLM() error = %v, want ErrHookTimeout", err)
 	}
+	if errors.Is(err, ErrHookFailed) {
+		t.Fatalf("callBeforeLLM() error = %v, must not match ErrHookFailed", err)
+	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("callBeforeLLM() error = %v, want context deadline cause", err)
 	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, err = hm.callBeforeTool(canceledCtx, "canceled-hook", &policyTestHook{
+		beforeTool: toolFailureHook(nil, true),
+	}, &ToolCallHookRequest{Tool: "bash"})
+	if !errors.Is(err, ErrHookCanceled) {
+		t.Fatalf("callBeforeTool() error = %v, want ErrHookCanceled", err)
+	}
+	if errors.Is(err, ErrHookTimeout) || errors.Is(err, ErrHookFailed) {
+		t.Fatalf("callBeforeTool() error = %v, cancellation must not match timeout or failure", err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("callBeforeTool() error = %v, want context cancellation cause", err)
+	}
+}
+
+func TestHookManager_CallerCancellationOutcomeIsNotTimeout(t *testing.T) {
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	t.Run("before_tool", func(t *testing.T) {
+		hm := NewHookManager(nil)
+		defer hm.Close()
+		hm.ConfigureTimeouts(0, time.Second, 0)
+		if err := hm.Mount(NamedHook("policy-guard", &policyTestHook{
+			beforeTool: toolFailureHook(nil, true),
+		})); err != nil {
+			t.Fatalf("Mount() error = %v", err)
+		}
+
+		_, decision := hm.BeforeTool(canceledCtx, &ToolCallHookRequest{Tool: "bash"})
+		if decision.Action != HookActionDenyTool {
+			t.Fatalf("BeforeTool() action = %q, want %q", decision.Action, HookActionDenyTool)
+		}
+		if decision.Outcome != HookOutcomeHookCanceled {
+			t.Fatalf("BeforeTool() outcome = %q, want %q", decision.Outcome, HookOutcomeHookCanceled)
+		}
+		if decision.Reason != `before_tool hook "policy-guard" canceled` {
+			t.Fatalf("BeforeTool() reason = %q, want canceled reason", decision.Reason)
+		}
+	})
+
+	t.Run("before_llm", func(t *testing.T) {
+		hm := NewHookManager(nil)
+		defer hm.Close()
+		hm.ConfigureTimeouts(0, time.Second, 0)
+		if err := hm.Mount(NamedHook("llm-guard", &policyTestHook{
+			beforeLLM: llmFailureHook(nil, true),
+		})); err != nil {
+			t.Fatalf("Mount() error = %v", err)
+		}
+
+		_, decision := hm.BeforeLLM(canceledCtx, &LLMHookRequest{Model: "test-model"})
+		if decision.Action != HookActionAbortTurn {
+			t.Fatalf("BeforeLLM() action = %q, want %q", decision.Action, HookActionAbortTurn)
+		}
+		if decision.Outcome != HookOutcomeHookCanceled {
+			t.Fatalf("BeforeLLM() outcome = %q, want %q", decision.Outcome, HookOutcomeHookCanceled)
+		}
+		if decision.Reason != `before_llm hook "llm-guard" canceled` {
+			t.Fatalf("BeforeLLM() reason = %q, want canceled reason", decision.Reason)
+		}
+	})
 }
 
 type trackedEchoTool struct {
