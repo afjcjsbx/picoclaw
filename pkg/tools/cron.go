@@ -122,7 +122,7 @@ func (t *CronTool) Parameters() map[string]any {
 			},
 			"command_confirm": map[string]any{
 				"type":        "boolean",
-				"description": "Optional explicit confirmation for scheduling a shell command. Requires tools.cron.allow_command.",
+				"description": "Optional explicit confirmation for scheduling or modifying a shell command; required when tools.cron.allow_command is false.",
 			},
 			"at_seconds": map[string]any{
 				"type":        "integer",
