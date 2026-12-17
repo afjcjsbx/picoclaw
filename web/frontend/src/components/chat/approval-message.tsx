@@ -9,11 +9,11 @@ import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
-import type { ChatApproval } from "@/store/chat"
+import type { ChatApproval, ChatApprovalField } from "@/store/chat"
 
 interface ApprovalMessageProps {
   approval: ChatApproval
-  onApprove: () => boolean
+  onApprove: (content?: Record<string, unknown>) => boolean
   onDeny: () => boolean
 }
 
@@ -24,6 +24,29 @@ function formatRemaining(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}`
 }
 
+function initialFieldValue(field: ChatApprovalField): string | boolean {
+  if (field.type === "boolean") {
+    return field.default === true
+  }
+  if (field.default !== undefined && field.default !== null) {
+    if (Array.isArray(field.default)) {
+      return field.default.map(String).join(", ")
+    }
+    return String(field.default)
+  }
+  return ""
+}
+
+function initialFieldValues(
+  fields: ChatApprovalField[] | undefined,
+): Record<string, string | boolean> {
+  const values: Record<string, string | boolean> = {}
+  for (const field of fields ?? []) {
+    values[field.name] = initialFieldValue(field)
+  }
+  return values
+}
+
 export function ApprovalMessage({
   approval,
   onApprove,
@@ -32,6 +55,9 @@ export function ApprovalMessage({
   const { t } = useTranslation()
   const [decision, setDecision] = useState<"approve" | "deny" | null>(null)
   const [now, setNow] = useState(() => Date.now())
+  const [values, setValues] = useState<Record<string, string | boolean>>(() =>
+    initialFieldValues(approval.fields),
+  )
 
   useEffect(() => {
     if (approval.expiresAt === undefined) return
@@ -43,10 +69,29 @@ export function ApprovalMessage({
 
   const expired = approval.expiresAt !== undefined && now >= approval.expiresAt
   const disabled = decision !== null || expired
+  const isElicitation = approval.kind === "mcp_elicitation"
+  const fields = approval.fields ?? []
+
+  const buildContent = (): Record<string, unknown> | undefined => {
+    if (fields.length === 0) return undefined
+    const content: Record<string, unknown> = {}
+    for (const field of fields) {
+      const value = values[field.name]
+      if (typeof value === "boolean") {
+        content[field.name] = value
+        continue
+      }
+      const trimmed = (value ?? "").trim()
+      if (!trimmed && !field.required) continue
+      content[field.name] = trimmed
+    }
+    return content
+  }
 
   const respond = (action: "approve" | "deny") => {
     if (disabled) return
-    const sent = action === "approve" ? onApprove() : onDeny()
+    const sent =
+      action === "approve" ? onApprove(buildContent()) : onDeny()
     if (!sent) {
       toast.error(t("chat.approval.sendFailed"))
       return
@@ -76,10 +121,14 @@ export function ApprovalMessage({
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold">
-                {t("chat.approval.title")}
+                {isElicitation
+                  ? t("chat.approval.mcpTitle")
+                  : t("chat.approval.title")}
               </h3>
               <p className="text-muted-foreground mt-0.5 text-xs">
-                {t("chat.approval.description")}
+                {isElicitation
+                  ? t("chat.approval.mcpDescription")
+                  : t("chat.approval.description")}
               </p>
             </div>
             {status ? (
@@ -99,7 +148,16 @@ export function ApprovalMessage({
             </p>
           ) : null}
 
-          {approval.command ? (
+          {isElicitation && approval.server ? (
+            <p className="text-muted-foreground mt-2 text-xs">
+              <span className="text-foreground/80 font-medium">
+                {t("chat.approval.server")}:
+              </span>{" "}
+              <code>{approval.server}</code>
+            </p>
+          ) : null}
+
+          {approval.command && fields.length === 0 ? (
             <div className="mt-3">
               <p className="text-muted-foreground mb-1 text-xs font-medium">
                 {t("chat.approval.command")}
@@ -107,6 +165,92 @@ export function ApprovalMessage({
               <pre className="border-border/60 bg-background/70 max-h-48 overflow-auto rounded-lg border px-3 py-2 text-xs break-all whitespace-pre-wrap">
                 <code>{approval.command}</code>
               </pre>
+            </div>
+          ) : null}
+
+          {fields.length > 0 ? (
+            <div className="mt-3 space-y-2">
+              <p className="text-muted-foreground text-xs font-medium">
+                {t("chat.approval.fields")}
+              </p>
+              {fields.map((field) => {
+                const label = field.title || field.name
+                const value = values[field.name]
+                const inputId = `${approval.token}-${field.name}`
+                return (
+                  <div key={field.name} className="space-y-1">
+                    <label
+                      htmlFor={inputId}
+                      className="text-foreground/90 block text-xs font-medium"
+                    >
+                      {label}
+                      {field.required ? " *" : ""}
+                      <span className="text-muted-foreground font-normal">
+                        {" "}
+                        ({field.type || "string"})
+                      </span>
+                    </label>
+                    {field.description ? (
+                      <p className="text-muted-foreground text-xs">
+                        {field.description}
+                      </p>
+                    ) : null}
+                    {field.type === "boolean" ? (
+                      <input
+                        id={inputId}
+                        type="checkbox"
+                        checked={value === true}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          setValues((prev) => ({
+                            ...prev,
+                            [field.name]: event.target.checked,
+                          }))
+                        }
+                        className="size-4 accent-amber-600"
+                      />
+                    ) : field.enum && field.enum.length > 0 ? (
+                      <select
+                        id={inputId}
+                        value={typeof value === "string" ? value : ""}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          setValues((prev) => ({
+                            ...prev,
+                            [field.name]: event.target.value,
+                          }))
+                        }
+                        className="border-border/60 bg-background/70 w-full rounded-md border px-2 py-1.5 text-xs"
+                      >
+                        {!field.required ? <option value="">—</option> : null}
+                        {field.enum.map((option) => (
+                          <option key={option} value={option}>
+                            {option}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        id={inputId}
+                        type={
+                          field.type === "number" || field.type === "integer"
+                            ? "number"
+                            : "text"
+                        }
+                        value={typeof value === "string" ? value : ""}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          setValues((prev) => ({
+                            ...prev,
+                            [field.name]: event.target.value,
+                          }))
+                        }
+                        className="border-border/60 bg-background/70 w-full rounded-md border px-2 py-1.5 text-xs"
+                      />
+                    )}
+                  </div>
+                )
+              })}
             </div>
           ) : null}
 
@@ -119,7 +263,9 @@ export function ApprovalMessage({
               className="bg-brand text-brand-foreground hover:bg-brand-hover gap-1.5"
             >
               <IconCheck className="size-3.5" aria-hidden="true" />
-              {t("chat.approval.approve")}
+              {fields.length > 0
+                ? t("chat.approval.submit")
+                : t("chat.approval.approve")}
             </Button>
             <Button
               type="button"

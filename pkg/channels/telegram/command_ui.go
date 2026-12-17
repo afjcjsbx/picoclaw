@@ -120,6 +120,11 @@ func telegramApprovalKeyboardMarkup(raw map[string]string) *telego.InlineKeyboar
 	if !strings.EqualFold(strings.TrimSpace(raw["message_kind"]), "approval") {
 		return nil
 	}
+	// MCP elicitation forms with fields need typed field=value answers; the
+	// inline Approve button cannot carry them, so keep the prompt text-only.
+	if fields := strings.TrimSpace(raw["approval_fields"]); fields != "" && fields != "[]" {
+		return nil
+	}
 	token := strings.TrimSpace(raw["approval_token"])
 	if !telegramValidApprovalToken(token) {
 		return nil

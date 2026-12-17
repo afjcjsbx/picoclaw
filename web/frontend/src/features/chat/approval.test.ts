@@ -19,6 +19,19 @@ describe("isExecApprovalReply", () => {
     ).toBe(true)
   })
 
+  it("accepts MCP elicitation replies with surrounding payload lines", () => {
+    expect(
+      isExecApprovalReply(
+        "name=alice\napprove 0123456789abcdef0123456789abcdef",
+      ),
+    ).toBe(true)
+    expect(
+      isExecApprovalReply(
+        "approve 0123456789abcdef0123456789abcdef\n{\"name\":\"alice\"}",
+      ),
+    ).toBe(true)
+  })
+
   it("rejects ordinary chat and malformed tokens", () => {
     expect(isExecApprovalReply("")).toBe(false)
     expect(isExecApprovalReply("approve later")).toBe(false)

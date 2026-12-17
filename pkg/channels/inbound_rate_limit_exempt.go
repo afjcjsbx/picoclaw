@@ -29,24 +29,28 @@ func isStopCommand(content string) bool {
 }
 
 // isTokenExecApprovalReply mirrors the token form accepted by
-// AgentLoop.tryHandleExecApproval: an optional leading @mention, then
-// approve/deny (with an optional slash) and a 32-character hex token.
+// AgentLoop.tryHandleExecApproval: approve/deny (with an optional slash and an
+// optional leading @mention) followed by a 32-character hex token. MCP
+// elicitation replies may carry field=value or JSON lines around that pair, so
+// the pair can appear anywhere in the message.
 func isTokenExecApprovalReply(content string) bool {
 	parts := strings.Fields(strings.TrimSpace(content))
 	if len(parts) < 2 {
 		return false
 	}
-
-	switch strings.ToLower(parts[len(parts)-2]) {
-	case "approve", "deny", "/approve", "/deny":
-	default:
-		return false
+	for i := 0; i+1 < len(parts); i++ {
+		action := strings.ToLower(parts[i])
+		action = strings.TrimPrefix(action, "/")
+		if action != "approve" && action != "deny" {
+			continue
+		}
+		token := strings.ToLower(parts[i+1])
+		if len(token) != execApprovalTokenHexLen {
+			continue
+		}
+		if _, err := hex.DecodeString(token); err == nil {
+			return true
+		}
 	}
-
-	token := strings.ToLower(parts[len(parts)-1])
-	if len(token) != execApprovalTokenHexLen {
-		return false
-	}
-	_, err := hex.DecodeString(token)
-	return err == nil
+	return false
 }

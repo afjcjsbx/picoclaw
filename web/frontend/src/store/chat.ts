@@ -40,11 +40,24 @@ export type AssistantMessageKind =
   | "approval_notice"
   | "model_failover"
 
+export interface ChatApprovalField {
+  name: string
+  title?: string
+  description?: string
+  type?: string
+  required?: boolean
+  enum?: string[]
+  default?: unknown
+}
+
 export interface ChatApproval {
   token: string
   command?: string
   reason?: string
   expiresAt?: number
+  kind?: string
+  server?: string
+  fields?: ChatApprovalField[]
 }
 
 export interface ChatModelFailoverFailure {

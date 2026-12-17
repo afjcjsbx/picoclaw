@@ -155,7 +155,7 @@ func picoApprovalPayload(msg bus.OutboundMessage) map[string]any {
 		return nil
 	}
 
-	approval := make(map[string]any, 4)
+	approval := make(map[string]any, 7)
 	if token := strings.TrimSpace(raw["approval_token"]); token != "" {
 		approval[ApprovalKeyToken] = token
 	}
@@ -168,6 +168,18 @@ func picoApprovalPayload(msg bus.OutboundMessage) map[string]any {
 	if expires := strings.TrimSpace(raw["approval_expires_at"]); expires != "" {
 		if expiresAt, err := strconv.ParseInt(expires, 10, 64); err == nil {
 			approval[ApprovalKeyExpiresAt] = expiresAt
+		}
+	}
+	if kind := strings.TrimSpace(raw["approval_kind"]); kind != "" {
+		approval[ApprovalKeyKind] = kind
+	}
+	if server := strings.TrimSpace(raw["approval_server"]); server != "" {
+		approval[ApprovalKeyServer] = server
+	}
+	if fieldsRaw := strings.TrimSpace(raw["approval_fields"]); fieldsRaw != "" {
+		var fields any
+		if json.Unmarshal([]byte(fieldsRaw), &fields) == nil {
+			approval[ApprovalKeyFields] = fields
 		}
 	}
 	if len(approval) == 0 {

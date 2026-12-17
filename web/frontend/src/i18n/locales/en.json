@@ -126,7 +126,12 @@
       "deny": "Deny",
       "approved": "Approved",
       "denied": "Denied",
-      "sendFailed": "Could not send the approval response"
+      "sendFailed": "Could not send the approval response",
+      "mcpTitle": "MCP server input required",
+      "mcpDescription": "The MCP server is asking for information to continue.",
+      "server": "Server",
+      "fields": "Requested fields",
+      "submit": "Submit"
     },
     "toolCallExplanationLabel": "Call note",
     "toolCallFunctionLabel": "Call summary",

@@ -1127,8 +1127,20 @@ export function ChatPage() {
 
   // Approval replies are handled by the agent loop before steering, so they
   // must bypass the composer's follow-up queue while the turn is blocked.
-  const respondToExecApproval = (action: "approve" | "deny", token: string) =>
-    sendMessage({ content: `${action} ${token}`, attachments: [] })
+  const respondToExecApproval = (
+    action: "approve" | "deny",
+    token: string,
+    content?: Record<string, unknown>,
+  ) => {
+    const payload =
+      action === "approve" && content && Object.keys(content).length > 0
+        ? `\n${JSON.stringify(content)}`
+        : ""
+    return sendMessage({
+      content: `${action} ${token}${payload}`,
+      attachments: [],
+    })
+  }
 
   const renderMessages = (
     renderedMessages: ChatMessage[],
@@ -1274,8 +1286,8 @@ export function ChatPage() {
             approval ? (
               <ApprovalMessage
                 approval={approval}
-                onApprove={() =>
-                  respondToExecApproval("approve", approval.token)
+                onApprove={(content) =>
+                  respondToExecApproval("approve", approval.token, content)
                 }
                 onDeny={() => respondToExecApproval("deny", approval.token)}
               />
