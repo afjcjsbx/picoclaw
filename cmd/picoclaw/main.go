@@ -185,14 +185,28 @@ const machineOutputFlag = "json"
 // tree, so the command that runs keeps unparsed flags.
 func machineOutputRequested(args []string) bool {
 	cmd, rest, err := NewPicoclawCommand().Find(args)
-	if err != nil || cmd.Flags().Lookup(machineOutputFlag) == nil {
+	if err != nil {
 		return false
 	}
 	if cmd.ParseFlags(rest) != nil {
 		return false
 	}
-	enabled, err := cmd.Flags().GetBool(machineOutputFlag)
-	return err == nil && enabled
+	if cmd.Flags().Lookup(machineOutputFlag) != nil {
+		enabled, err := cmd.Flags().GetBool(machineOutputFlag)
+		if err == nil && enabled {
+			return true
+		}
+	}
+	if cmd.Flags().Lookup("output-format") != nil {
+		format, err := cmd.Flags().GetString("output-format")
+		if err == nil {
+			switched := strings.ToLower(strings.TrimSpace(format))
+			if switched == "json" || switched == "stream-json" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func main() {
