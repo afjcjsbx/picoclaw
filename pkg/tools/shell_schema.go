@@ -49,7 +49,7 @@ func execDescriptionFor(goos string) string {
 		"Result: `[exec]` metadata (exitCode, timedOut, truncated, durationMs, error), then stdout/stderr with ANSI stripped. Null exitCode = signal termination; 128+N may also signal (137=SIGKILL, 143=SIGTERM): treat as failure. Normal non-zero: grep 1=no match, diff 1=differences. Truncated output is saved to an artifact; read its path with `read_file`.",
 		"",
 		fmt.Sprintf(
-			"`command` alone implies `action=run`. Timeout is in seconds; foreground max is %ds; `timeout=0` or above the cap starts a tracked background session; incompatible with `background=true`.",
+			"`command` alone implies `action=run`. Timeout is in seconds; foreground max is %ds; `timeout=0` (no timeout) or above the cap starts a tracked background session; incompatible with `background=true`.",
 			capSeconds,
 		),
 		"",
@@ -103,7 +103,7 @@ func (t *ExecTool) Parameters() map[string]any {
 			"timeout": map[string]any{
 				"type": "integer",
 				"description": fmt.Sprintf(
-					"Foreground timeout in seconds; overrides configured value; cap %ds. 0 or above cap starts tracked background (incompatible with background=true). For wait: max seconds to block (default/cap: configured timeout).",
+					"Foreground timeout in seconds; overrides configured value; cap %ds. 0 (no timeout) or above cap starts tracked background (incompatible with background=true). For wait: max seconds to block (default/cap: configured timeout).",
 					int64(maxForegroundTimeout/time.Second),
 				),
 			},
