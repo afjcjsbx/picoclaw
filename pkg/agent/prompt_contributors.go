@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/afjcjsbx/picoclaw/pkg/prompts"
 	"github.com/afjcjsbx/picoclaw/pkg/tools"
 )
 
@@ -96,13 +97,20 @@ func (c subagentGuidancePromptContributor) ContributePrompt(
 	if req.SuppressToolUseRule || req.SuppressSubagentGuidance || !promptAllowsTool(req, "spawn") {
 		return nil, nil
 	}
+	content := prompts.Render("subagent_guidance", subagentGuidanceText, map[string]string{
+		"spawn_tool":        "spawn",
+		"spawn_status_tool": "spawn_status",
+	})
+	if strings.TrimSpace(content) == "" {
+		return nil, nil
+	}
 	return []PromptPart{
 		{
 			ID:      "capability.subagent_guidance",
 			Layer:   PromptLayerCapability,
 			Slot:    PromptSlotTooling,
 			Source:  PromptSource{ID: PromptSourceSubagent},
-			Content: subagentGuidanceText,
+			Content: content,
 			Cache:   PromptCacheNone,
 		},
 	}, nil

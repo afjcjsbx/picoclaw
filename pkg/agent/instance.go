@@ -226,12 +226,18 @@ func NewAgentInstance(
 		}
 	}
 
-	sessionsDir := filepath.Join(workspace, "sessions")
-	sessions, err := initSessionStore(sessionsDir, cfg.Session.DurableWritesEnabled())
-	if err != nil {
-		logger.ErrorCF("agent", "Failed to initialize session store",
-			map[string]any{"dir": sessionsDir, "error": err.Error()})
-		panic(fmt.Sprintf("agent: initialize session store in %s: %v", sessionsDir, err))
+	var sessions session.SessionStore
+	if cfg.EphemeralSessions {
+		sessions = newEphemeralSession()
+	} else {
+		sessionsDir := filepath.Join(workspace, "sessions")
+		var err error
+		sessions, err = initSessionStore(sessionsDir, cfg.Session.DurableWritesEnabled())
+		if err != nil {
+			logger.ErrorCF("agent", "Failed to initialize session store",
+				map[string]any{"dir": sessionsDir, "error": err.Error()})
+			panic(fmt.Sprintf("agent: initialize session store in %s: %v", sessionsDir, err))
+		}
 	}
 
 	mcpDiscoveryActive := agentHasDiscoverableMCPServers(cfg, agentMCPServerAllowlist)

@@ -103,20 +103,34 @@ Input tokens are split into fresh prompt tokens, cache reads, and cache writes, 
 
 ## Agent
 
-Interact with the agent directly. Without `-m`, it starts an interactive terminal session.
+Interact with the agent directly. Without `-m` or `-i`, it starts an interactive terminal session.
 
 | Flag | Description |
 | --- | --- |
 | `-m, --message` | Send a single message (non-interactive mode) |
+| `-i, --input` | Read the message from a file; use `-` for stdin (mutually exclusive with `-m`) |
 | `--model` | Model to use for this run |
 | `-s, --session` | Session key (default `cli:default`) |
 | `-d, --debug` | Enable debug logging |
+| `--no-session` | Keep the session in memory only; nothing is read from or written to `<workspace>/sessions` |
+| `--max-turns` | Maximum tool/LLM iterations for this run (defaults to `agents.defaults.max_tool_iterations`) |
+| `--output-format` | `text` (default), `json`, or `stream-json` (headless modes require `-m` or `-i`) |
 
 ```bash
 picoclaw agent
 picoclaw agent -m "Summarize today's cron output" --model claude-sonnet-4.6
 picoclaw agent -s my-project -m "What changed in the workspace?"
+picoclaw agent --no-session -i instructions.md --output-format json
+cat prompt.txt | picoclaw agent --no-session -i - --max-turns 8 --output-format stream-json
 ```
+
+`json` writes one compact JSON line to stdout after the turn:
+
+```json
+{"type":"result","status":"completed","result":"...","session_id":"cli:default","model":"...","duration_ms":1234}
+```
+
+On failure it still writes the result line with `"status":"error"` and an `error` field, then exits non-zero. `stream-json` writes NDJSON: one `{"type":"event", ...}` line per runtime event (the same envelope documented in [Runtime Events](../architecture/runtime-events.md), plus `type`), followed by one `type: "result"` line. In both machine-readable modes log lines go to stderr and the startup banner is suppressed, so stdout stays parseable.
 
 ## Gateway
 

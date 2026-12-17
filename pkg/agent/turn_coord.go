@@ -448,6 +448,10 @@ func (al *AgentLoop) selectCandidates(
 
 // resolveContextManager selects the ContextManager implementation based on config.
 func (al *AgentLoop) resolveContextManager() ContextManager {
+	if al.cfg != nil && al.cfg.EphemeralSessions {
+		// Ephemeral sessions must not touch the Seahorse SQLite database.
+		return &legacyContextManager{al: al}
+	}
 	name := al.cfg.Agents.Defaults.ContextManager
 	switch name {
 	case "seahorse":
