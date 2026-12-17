@@ -31,12 +31,9 @@ func (t *EditFileTool) Name() string {
 }
 
 func (t *EditFileTool) Description() string {
-	return "Edit a file by replacing old_text with new_text, or by applying a V4A patch through patch. " +
-		"The old_text must exist exactly in the file. Prefer patch for multi-hunk edits: it accepts " +
-		"'*** Begin Patch' / '*** End Patch' with an optional '*** Update File: <path>' header, and hunk lines " +
-		"starting with ' ' (context), '-' (remove), or '+' (add). Hunks may be given in any order and each needs at least one context or removed line; a hunk with no context appends at end of file when it ends with '*** End of File'. Provide either patch or old_text/new_text, not both. " +
-		"The result includes a unified diff when the file is small enough; if the diff is truncated or skipped, call read_file to verify the change. " +
-		"Standard JSON escaping applies: \\n for newline and \\\\n for literal backslash-n."
+	return "Edit a file by replacing old_text with new_text, or applying a V4A patch via patch. Provide either patch or old_text/new_text, not both; old_text must exist exactly once. Prefer patch for multi-hunk edits.\n\n" +
+		"Patch: optional '*** Begin Patch'/'*** End Patch' wrapper and '*** Update File: <path>' header; hunk lines start with ' ' (context), '-' (remove), or '+' (add). '@@' starts a hunk; '*** End of File' anchors the last hunk to EOF or appends a context-less hunk at EOF. Hunks in any order; each needs at least one context/removed line unless it ends with '*** End of File'; context must match exactly once. Single-space line = empty context; blank lines before a closing directive ignored.\n\n" +
+		"Result includes a unified diff when small enough; if truncated/skipped, verify with read_file. JSON escaping: \\n newline, \\\\n literal backslash-n."
 }
 
 func (t *EditFileTool) Parameters() map[string]any {
@@ -49,20 +46,15 @@ func (t *EditFileTool) Parameters() map[string]any {
 			},
 			"old_text": map[string]any{
 				"type":        "string",
-				"description": "The exact text to find and replace. Required when patch is not provided. Standard JSON escaping applies: \\n for newline and \\\\n for literal backslash-n.",
+				"description": "Exact text to find/replace (required without patch; JSON escaping applies).",
 			},
 			"new_text": map[string]any{
 				"type":        "string",
-				"description": "The text to replace with. Required when patch is not provided. Standard JSON escaping applies: \\n for newline and \\\\n for literal backslash-n.",
+				"description": "Replacement text (required without patch).",
 			},
 			"patch": map[string]any{
-				"type": "string",
-				"description": "A V4A patch for this file: optional \"*** Begin Patch\" / \"*** End Patch\" wrapper, " +
-					"an optional \"*** Update File: <path>\" header, then hunks whose lines start with ' ' (context), " +
-					"'-' (remove), or '+' (add). '@@' starts a hunk and \"*** End of File\" anchors the last hunk to EOF, " +
-					"or appends a hunk without context at EOF. Each hunk needs a context or removed line, unless it ends with \"*** End of File\" to append; " +
-					"the context must match exactly once, and hunks may be given in any order. A line containing a single space is an empty context line; blank lines before a closing directive are ignored. " +
-					"Use instead of old_text/new_text.",
+				"type":        "string",
+				"description": "V4A patch (syntax in description); use instead of old_text/new_text.",
 			},
 		},
 		"required": []string{"path"},
@@ -146,7 +138,7 @@ func (t *AppendFileTool) Parameters() map[string]any {
 			},
 			"content": map[string]any{
 				"type":        "string",
-				"description": "The content to append. Standard JSON escaping applies: \\n for newline and \\\\n for literal backslash-n.",
+				"description": "The content to append",
 			},
 		},
 		"required": []string{"path", "content"},

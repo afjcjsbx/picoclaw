@@ -90,13 +90,12 @@ func (t *CronTool) Name() string {
 
 // Description returns the tool description
 func (t *CronTool) Description() string {
-	return `Schedule, inspect, and update reminders, tasks, or system commands. 
-IMPORTANT: When user asks to be reminded or scheduled, you MUST call this tool. 
-Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → at_seconds=600). 
-Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → every_seconds=7200). 
-Use 'cron_expr' for complex recurring schedules. 
-Use 'timezone' with 'cron_expr' to evaluate it in a specific IANA zone (e.g., 'Europe/Rome'); omit it to use the process time zone. 
-Use 'command' to execute shell commands directly.`
+	return "Schedule, inspect, and update reminders, tasks, or shell commands. " +
+		"IMPORTANT: when the user asks to be reminded or scheduled, you MUST call this tool. " +
+		"Use 'at_seconds' for one-time reminders (e.g., 600 = 10 minutes). " +
+		"Use 'every_seconds' ONLY for recurring tasks (e.g., 7200 = every 2 hours). " +
+		"Use 'cron_expr' for complex recurring schedules, with optional 'timezone' IANA zone (e.g., 'Europe/Rome'; omit for process zone). " +
+		"'command' runs a shell command directly."
 }
 
 // Parameters returns the tool parameters schema
@@ -107,43 +106,43 @@ func (t *CronTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"add", "list", "get", "update", "remove", "enable", "disable", "run"},
-				"description": "Action to perform. Use 'get' before editing and 'update' to change existing jobs without losing their payload. Use 'run' to execute an existing job right now, on demand, without changing its schedule. Remote channels can only list/get/update/run jobs for the current channel/chat_id; on single-owner channels such as the Pico WebUI, jobs are scoped to the whole channel.",
+				"description": "Action. Use 'get' before editing and 'update' to change jobs without losing payload. 'run' executes now without changing schedule. Remote channels scope list/get/update/run to current channel/chat_id; single-owner channels (e.g., Pico WebUI) scope to the whole channel.",
 			},
 			"name": map[string]any{
 				"type":        "string",
-				"description": "Optional job display name for update or add.",
+				"description": "Optional display name (add/update).",
 			},
 			"message": map[string]any{
 				"type":        "string",
-				"description": "The reminder/task message to display when triggered. If 'command' is used, this describes what the command does.",
+				"description": "Reminder/task message shown when triggered; if 'command' is set, describes what it does.",
 			},
 			"command": map[string]any{
 				"type":        "string",
-				"description": "Optional: Shell command to execute directly (e.g., 'df -h'). If set, the agent will run this command and report output instead of just showing the message. For update, omit to preserve the command or pass an empty string to clear it.",
+				"description": "Optional shell command to execute and report output instead of showing the message (e.g., 'df -h'). For update: omit to preserve, empty string to clear.",
 			},
 			"command_confirm": map[string]any{
 				"type":        "boolean",
-				"description": "Optional explicit confirmation flag for scheduling a shell command. Command execution must also be enabled via tools.cron.allow_command.",
+				"description": "Optional explicit confirmation for scheduling a shell command. Requires tools.cron.allow_command.",
 			},
 			"at_seconds": map[string]any{
 				"type":        "integer",
-				"description": "One-time reminder: seconds from now when to trigger (e.g., 600 for 10 minutes later). Use this for one-time reminders like 'remind me in 10 minutes'.",
+				"description": "One-time reminder: seconds from now (e.g., 600 = 10 minutes later).",
 			},
 			"every_seconds": map[string]any{
 				"type":        "integer",
-				"description": "Recurring interval in seconds (e.g., 3600 for every hour). Use this ONLY for recurring tasks like 'every 2 hours' or 'daily reminder'.",
+				"description": "Recurring interval in seconds (e.g., 3600 = hourly). Use ONLY for recurring tasks.",
 			},
 			"cron_expr": map[string]any{
 				"type":        "string",
-				"description": "Cron expression for complex recurring schedules (e.g., '0 9 * * *' for daily at 9am). Use this for complex recurring schedules.",
+				"description": "Cron expression for complex recurring schedules (e.g., '0 9 * * *' = daily at 9am).",
 			},
 			"timezone": map[string]any{
 				"type":        "string",
-				"description": "Optional IANA time zone for cron_expr (e.g., 'Europe/Rome', 'America/New_York'). The expression is evaluated in this zone; omit it to use the process time zone. For update, pass an empty string to clear a previously set zone.",
+				"description": "Optional IANA time zone for cron_expr (e.g., 'Europe/Rome'); omit for process time zone. For update, empty string clears it.",
 			},
 			"job_id": map[string]any{
 				"type":        "string",
-				"description": "Job ID (for get/update/remove/enable/disable/run)",
+				"description": "Job ID (get/update/remove/enable/disable/run)",
 			},
 		},
 		"required": []string{"action"},

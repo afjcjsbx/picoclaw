@@ -71,7 +71,11 @@ func NewSearchFilesTool(workspace string, restrict bool, allowPaths ...[]*regexp
 func (t *SearchFilesTool) Name() string { return "search_files" }
 
 func (t *SearchFilesTool) Description() string {
-	return "Search file contents or find files by name. Use this instead of grep/rg/find/ls in terminal. target='content' does regex search with files_only, count, or context output; target='files' finds names by glob or substring (an empty pattern lists files). Skipped: paths ignored by .gitignore/.ignore or .git, and binary files (NUL byte in the first 8 KiB); other encodings are searched. Credential-looking tokens in results are replaced with [FILTERED]. Supports pagination. On macOS, searches above your home directory skip TCC-protected folders; target one directly to include it. Searches the configured readable filesystem sandbox."
+	return "Search file contents or filenames; use instead of grep/rg/find/ls. " +
+		"target='content': regex search, files_only/count/context output. target='files': glob/substring names (empty pattern lists files). " +
+		"Skips .gitignore/.ignore paths, .git, and binary files (NUL in first 8 KiB); other encodings are searched. " +
+		"Credential-like tokens are replaced with [FILTERED]. Supports pagination. " +
+		"On macOS, searches above your home directory skip TCC-protected folders; target one directly to include it. Searches the configured readable sandbox."
 }
 
 func (t *SearchFilesTool) Parameters() map[string]any {
@@ -80,7 +84,7 @@ func (t *SearchFilesTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"pattern": map[string]any{
 				"type":        "string",
-				"description": "Regex for content search (empty matches every line), or a filename pattern for target=files: a glob such as *.go, src/**/*.ts or *.{js,ts}, or a plain substring such as docker-compose (empty lists every file)",
+				"description": "Content: regex (empty matches every line). Files: glob (*.go, src/**/*.ts, *.{js,ts}) or substring (docker-compose); empty lists all files.",
 			},
 			"target": map[string]any{
 				"type":        "string",
@@ -95,22 +99,22 @@ func (t *SearchFilesTool) Parameters() map[string]any {
 			},
 			"file_glob": map[string]any{
 				"type":        "string",
-				"description": "Optional filename pattern for content search (same syntax as pattern for target=files)",
+				"description": "Optional filename filter for content search (same syntax as target=files pattern)",
 			},
 			"limit": map[string]any{
 				"type":        "integer",
-				"description": "Maximum results to return (default: 50, maximum: 200)",
+				"description": "Maximum results (default: 50, max: 200)",
 				"default":     50,
 			},
 			"offset": map[string]any{
 				"type":        "integer",
-				"description": "Number of results to skip (results are match lines, or merged context blocks when context > 0)",
+				"description": "Results to skip (match lines, or merged context blocks when context > 0)",
 				"default":     0,
 			},
 			"order": map[string]any{
 				"type":        "string",
 				"enum":        []string{"discovery", "modified"},
-				"description": "File search order; modified sorts by newest modification time and scans the full tree",
+				"description": "File search order; modified sorts newest first and scans the full tree",
 				"default":     "discovery",
 			},
 			"output_mode": map[string]any{
@@ -121,7 +125,7 @@ func (t *SearchFilesTool) Parameters() map[string]any {
 			},
 			"context": map[string]any{
 				"type":        "integer",
-				"description": "Lines before and after each content match (maximum: 20); contiguous matches merge into one block",
+				"description": "Lines before/after each content match (max 20); contiguous matches merge into one block",
 				"default":     0,
 			},
 		},

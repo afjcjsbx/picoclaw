@@ -88,10 +88,9 @@ func (c mcpServerPromptContributor) ContributePrompt(
 type subagentGuidancePromptContributor struct{}
 
 const subagentGuidanceText = "## Subagent orchestration\n\n" +
-	"Whenever a request has 2+ independent parts, split it and call `spawn` with `tasks[]` (or one call per part) " +
-	"instead of doing those parts sequentially yourself. Delegate reasoning-heavy work that would flood this context " +
-	"with intermediate results; keep one- or two-step mechanical work local. Children start fresh: put everything they " +
-	"need in `task`/`context`. Use `spawn_status` only to inspect or control live children, never to poll."
+	"For requests with 2+ independent parts, call `spawn` with `tasks[]` (or one call per part) instead of doing those parts sequentially yourself. " +
+	"Delegate reasoning-heavy work that would flood this context with intermediate results; keep one- or two-step mechanical work local. " +
+	"Children start fresh: put everything they need in `task`/`context`. Use `spawn_status` only to inspect/control live children, never to poll."
 
 func (c subagentGuidancePromptContributor) ContributePrompt(
 	_ context.Context,
