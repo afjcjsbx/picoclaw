@@ -29,7 +29,7 @@ func (t *GrepTool) Description() string {
 Pattern syntax: words ("authentication"); AND/OR/NOT ("auth AND login"); wildcard %auth% (substring match).
 Summary depth: 0 = created from messages, most detailed; 1+ = created from summaries, more compressed but covers longer time.
 
-Parameters: pattern (required); scope: both (default), summary, or message; role: user or assistant (omit for all); last: time shortcut like 6h, 7d, 2w, 1m; all_conversations (default: current only); since/before: ISO8601 timestamp; limit (default: 20).
+Parameters: pattern (required); scope: both (default), summary, or message; role: user or assistant (omit for all); last: time shortcut like 6h, 7d, 2w, 1m (h/d/w/m = hours/days/weeks/months; 1m = 30 days); all_conversations (default: current only); since/before: ISO8601 timestamp; limit (default: 20).
 
 Returns JSON: success, summaries [{id, content, depth, kind, conversationId, rank}], messages [{id, snippet, role, conversationId, rank}], totalSummaries, totalMessages, hint (e.g., no matches suggests %keyword%). FTS5 rank is BM25 (more negative = higher relevance; e.g., -5 excellent, -2 good, -0.5 partial); LIKE mode (%pattern%) has no rank.
 
@@ -56,7 +56,7 @@ func (t *GrepTool) Parameters() map[string]any {
 			},
 			"last": map[string]any{
 				"type":        "string",
-				"description": "Time shortcut: 6h, 7d, 2w, 1m",
+				"description": "Time shortcut: 6h, 7d, 2w, 1m (h/d/w/m = hours/days/weeks/months; 1m = 30 days)",
 			},
 			"all_conversations": map[string]any{
 				"type":        "boolean",
