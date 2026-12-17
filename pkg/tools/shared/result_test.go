@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 // TestToolResultJSONShape pins the serialized shape of a tool result: the

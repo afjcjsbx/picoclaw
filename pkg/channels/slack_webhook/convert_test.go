@@ -78,54 +78,6 @@ func TestConvertMarkdownToMrkdwn(t *testing.T) {
 	}
 }
 
-func TestSplitContentWithTables(t *testing.T) {
-	tests := []struct {
-		name           string
-		input          string
-		expectedCount  int
-		expectedTables int
-	}{
-		{
-			name:           "no table",
-			input:          "Just some text",
-			expectedCount:  1,
-			expectedTables: 0,
-		},
-		{
-			name:           "simple table",
-			input:          "| A | B |\n|---|---|\n| 1 | 2 |",
-			expectedCount:  1,
-			expectedTables: 1,
-		},
-		{
-			name:           "text before table",
-			input:          "Intro text\n\n| A | B |\n|---|---|\n| 1 | 2 |",
-			expectedCount:  2,
-			expectedTables: 1,
-		},
-		{
-			name:           "text before and after table",
-			input:          "Before\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nAfter",
-			expectedCount:  3,
-			expectedTables: 1,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			segments := splitContentWithTables(tt.input)
-			assert.Equal(t, tt.expectedCount, len(segments))
-			tableCount := 0
-			for _, seg := range segments {
-				if seg.isTable {
-					tableCount++
-				}
-			}
-			assert.Equal(t, tt.expectedTables, tableCount)
-		})
-	}
-}
-
 func TestRenderTable(t *testing.T) {
 	tests := []struct {
 		name       string

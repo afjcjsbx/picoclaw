@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 const (
@@ -92,14 +92,6 @@ func closeRuntimeEventLoggerSubscription(sub runtimeevents.Subscription) {
 			"timeout": runtimeEventLoggerDrainTimeout.String(),
 		})
 	}
-}
-
-func newRuntimeEventLogger(cfg *config.Config) *runtimeEventLogger {
-	logCfg := config.EffectiveEventLoggingConfig(cfg)
-	if !logCfg.Enabled {
-		return nil
-	}
-	return newRuntimeEventLoggerFromConfig(logCfg)
 }
 
 func newRuntimeEventLoggerFromConfig(logCfg config.EventLoggingConfig) *runtimeEventLogger {
@@ -283,7 +275,13 @@ func appendRuntimeEventPayloadSummary(fields map[string]any, payload any) {
 	case ContextCompressPayload:
 		fields["reason"] = payload.Reason
 		fields["dropped_messages"] = payload.DroppedMessages
+		fields["summarized_messages"] = payload.SummarizedMessages
 		fields["remaining_messages"] = payload.RemainingMessages
+		fields["attempts"] = payload.Attempts
+		fields["fallback"] = payload.Fallback
+		if payload.ArchivedPath != "" {
+			fields["archived_path"] = payload.ArchivedPath
+		}
 	case SessionSummarizePayload:
 		fields["summarized_messages"] = payload.SummarizedMessages
 		fields["kept_messages"] = payload.KeptMessages
@@ -316,10 +314,22 @@ func appendRuntimeEventPayloadSummary(fields map[string]any, payload any) {
 		fields["hint_len"] = payload.HintLen
 	case SubTurnSpawnPayload:
 		fields["child_agent_id"] = payload.AgentID
+		fields["child_turn_id"] = payload.ChildID
 		fields["label"] = payload.Label
+		fields["goal_len"] = len(payload.Goal)
+		fields["context_len"] = payload.ContextLen
+		fields["model"] = payload.Model
+		fields["depth"] = payload.Depth
 	case SubTurnEndPayload:
 		fields["child_agent_id"] = payload.AgentID
+		fields["child_turn_id"] = payload.ChildID
 		fields["status"] = payload.Status
+		fields["reason"] = payload.Reason
+		fields["duration_ms"] = payload.DurationMS
+		fields["result_len"] = payload.ResultLen
+		fields["truncated"] = payload.Truncated
+		fields["timeout_phase"] = payload.TimeoutPhase
+		fields["last_event_age_ms"] = payload.LastEventAgeMS
 	case SubTurnResultDeliveredPayload:
 		fields["target_channel"] = payload.TargetChannel
 		fields["target_chat_id"] = payload.TargetChatID

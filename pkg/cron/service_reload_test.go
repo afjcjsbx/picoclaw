@@ -279,6 +279,18 @@ func TestCronService_JobRemovedFromFileWhileRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Mirror the scheduler's claim path: executeJobByID expects a claimed job
+	// that already owns an execution slot, which it releases on return.
+	cs.mu.Lock()
+	if !cs.claimJobUnsafe(job.ID) {
+		cs.mu.Unlock()
+		t.Fatal("job already claimed")
+	}
+	if !cs.tryAcquireSlotUnsafe() {
+		cs.mu.Unlock()
+		t.Fatal("execution slot not acquired")
+	}
+	cs.mu.Unlock()
 	cs.executeJobByID(job.ID)
 
 	if hasJob(cs, job.ID) {

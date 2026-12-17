@@ -63,6 +63,7 @@ type ReasoningDetail struct {
 	Text   string `json:"text"`
 }
 
+//nolint:recvcheck // Read-only helpers use value receivers; nil-safe and mutating helpers use pointers.
 type UsageInfo struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
@@ -85,6 +86,24 @@ type UsageInfo struct {
 	Requests      int `json:"requests,omitempty"`
 	ContextTokens int `json:"context_tokens,omitempty"`
 
+	// DurationMS is how long the provider calls aggregated into the turn took,
+	// measured by the agent around each request and excluding tool execution.
+	// Clients divide CompletionTokens by it to show generation throughput. Zero
+	// means the duration was not recorded, as for usage from older sessions.
+	DurationMS int64 `json:"duration_ms,omitempty"`
+
+	// ElapsedMS is the wall-clock duration of the turn, from agent turn start
+	// to final model/tool work, before persistence and post-turn compaction.
+	ElapsedMS int64 `json:"elapsed_ms,omitempty"`
+	// ToolDurationMS is wall-clock time spent executing tools. Parallel tool
+	// batches count their shared wall span once rather than summing each call.
+	ToolDurationMS int64 `json:"tool_duration_ms,omitempty"`
+	// ToolCalls is the number of tool calls executed during the turn.
+	ToolCalls int `json:"tool_calls,omitempty"`
+	// AverageTTFTMS is the average time to first non-empty token across the
+	// turn's successful streaming model calls. Zero means no sample was observed.
+	AverageTTFTMS int64 `json:"average_ttft_ms,omitempty"`
+
 	// ByModel splits a turn aggregate by the model that served each call. It is
 	// set only when the turn used more than one model, for example after a
 	// light-model escalation, so per-model totals stay exact.
@@ -95,6 +114,89 @@ type UsageInfo struct {
 type ModelUsage struct {
 	Model string    `json:"model"`
 	Usage UsageInfo `json:"usage"`
+}
+
+// TokenUsage is the transport shape of UsageInfo carried on outbound messages
+// and exposed by the HTTP API. It mirrors the same counters under the
+// input/output naming used on the wire. Build it with UsageInfo.TokenUsage
+// instead of copying fields by hand, so new counters only have to be added here.
+type TokenUsage struct {
+	InputTokens         int     `json:"input_tokens"`
+	OutputTokens        int     `json:"output_tokens"`
+	TotalTokens         int     `json:"total_tokens"`
+	CacheReadTokens     int     `json:"cache_read_tokens,omitempty"`
+	CacheCreationTokens int     `json:"cache_creation_tokens,omitempty"`
+	CostUSD             float64 `json:"cost_usd,omitempty"`
+
+	// Requests is the number of LLM calls aggregated into InputTokens (a turn
+	// can issue several calls when it uses tools). ContextTokens is the prompt
+	// size of the last call, which is the context currently in the window.
+	Requests      int `json:"requests,omitempty"`
+	ContextTokens int `json:"context_tokens,omitempty"`
+
+	// DurationMS is the total provider time of those calls, excluding tool
+	// execution, so clients can derive output tokens per second.
+	DurationMS int64 `json:"duration_ms,omitempty"`
+	// ElapsedMS is wall-clock time from turn start to final model/tool work.
+	ElapsedMS int64 `json:"elapsed_ms,omitempty"`
+	// ToolDurationMS is wall-clock time spent executing tools, counting each
+	// parallel batch once rather than summing overlapping calls.
+	ToolDurationMS int64 `json:"tool_duration_ms,omitempty"`
+	// ToolCalls is the number of tool calls executed during the turn.
+	ToolCalls int `json:"tool_calls,omitempty"`
+	// AverageTTFTMS is the average first-token latency of successful streams.
+	AverageTTFTMS int64 `json:"average_ttft_ms,omitempty"`
+}
+
+// TokenUsage converts u to the transport shape. It returns nil when u carries
+// no provider-reported usage, so callers can attach the result directly to an
+// outbound message. The per-model split is not part of the transport shape.
+func (u *UsageInfo) TokenUsage() *TokenUsage {
+	if u == nil || !u.HasUsage() {
+		return nil
+	}
+	return &TokenUsage{
+		InputTokens:         u.PromptTokens,
+		OutputTokens:        u.CompletionTokens,
+		TotalTokens:         u.TotalOrSum(),
+		CacheReadTokens:     u.CacheReadTokens,
+		CacheCreationTokens: u.CacheCreationTokens,
+		CostUSD:             u.CostUSD,
+		Requests:            u.Requests,
+		ContextTokens:       u.ContextTokens,
+		DurationMS:          u.DurationMS,
+		ElapsedMS:           u.ElapsedMS,
+		ToolDurationMS:      u.ToolDurationMS,
+		ToolCalls:           u.ToolCalls,
+		AverageTTFTMS:       u.AverageTTFTMS,
+	}
+}
+
+// TotalOrSum returns TotalTokens, falling back to the prompt and completion
+// sum when a provider omitted the total.
+func (u UsageInfo) TotalOrSum() int {
+	if u.TotalTokens > 0 {
+		return u.TotalTokens
+	}
+	return u.PromptTokens + u.CompletionTokens
+}
+
+// AddCall folds one provider call into u. It is the single definition of how
+// per-call counters become an aggregate, so every caller counts a call the same
+// way. Turn-level fields such as ContextTokens and timing are set by the
+// caller; the per-model split is recorded separately by the agent.
+func (u *UsageInfo) AddCall(call *UsageInfo) {
+	if u == nil || call == nil {
+		return
+	}
+	u.PromptTokens += call.PromptTokens
+	u.CompletionTokens += call.CompletionTokens
+	u.TotalTokens += call.TotalOrSum()
+	u.CacheReadTokens += call.CacheReadTokens
+	u.CacheCreationTokens += call.CacheCreationTokens
+	u.CostUSD += call.CostUSD
+	u.DurationMS += call.DurationMS
+	u.Requests++
 }
 
 // HasUsage reports whether the report carries any tokens or cost.

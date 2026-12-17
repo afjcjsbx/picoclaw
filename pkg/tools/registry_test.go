@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,9 +11,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // --- mock types ---
@@ -21,13 +22,13 @@ type mockRegistryTool struct {
 	name   string
 	desc   string
 	params map[string]any
-	result *ToolResult
+	result *toolshared.ToolResult
 }
 
 func (m *mockRegistryTool) Name() string               { return m.name }
 func (m *mockRegistryTool) Description() string        { return m.desc }
 func (m *mockRegistryTool) Parameters() map[string]any { return m.params }
-func (m *mockRegistryTool) Execute(_ context.Context, _ map[string]any) *ToolResult {
+func (m *mockRegistryTool) Execute(_ context.Context, _ map[string]any) *toolshared.ToolResult {
 	return m.result
 }
 
@@ -36,30 +37,30 @@ type mockContextAwareTool struct {
 	lastCtx context.Context
 }
 
-func (m *mockContextAwareTool) Execute(ctx context.Context, _ map[string]any) *ToolResult {
+func (m *mockContextAwareTool) Execute(ctx context.Context, _ map[string]any) *toolshared.ToolResult {
 	m.lastCtx = ctx
 	return m.result
 }
 
 type mockPromptMetadataTool struct {
 	mockRegistryTool
-	metadata PromptMetadata
+	metadata toolshared.PromptMetadata
 }
 
-func (m *mockPromptMetadataTool) PromptMetadata() PromptMetadata {
+func (m *mockPromptMetadataTool) PromptMetadata() toolshared.PromptMetadata {
 	return m.metadata
 }
 
 type mockAsyncRegistryTool struct {
 	mockRegistryTool
-	lastCB AsyncCallback
+	lastCB toolshared.AsyncCallback
 }
 
 func (m *mockAsyncRegistryTool) ExecuteAsync(
 	_ context.Context,
 	args map[string]any,
-	cb AsyncCallback,
-) *ToolResult {
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	m.lastCB = cb
 	return m.result
 }
@@ -80,7 +81,7 @@ func newMockTool(name, desc string) *mockRegistryTool {
 		name:   name,
 		desc:   desc,
 		params: map[string]any{"type": "object"},
-		result: SilentResult("ok"),
+		result: toolshared.SilentResult("ok"),
 	}
 }
 
@@ -136,15 +137,19 @@ func TestToolRegistry_AllowlistStillAllowsDiscoveryTools(t *testing.T) {
 	r := NewToolRegistry()
 	r.SetAllowlist([]string{"mcp_github_search"})
 
-	r.Register(newMockTool(BM25SearchToolName, "discover hidden tools"))
-	r.Register(newMockTool(RegexSearchToolName, "discover hidden tools via regex"))
+	r.Register(newMockTool(ToolSearchName, "discover hidden tools"))
+	r.Register(newMockTool(ToolDescribeName, "describe hidden tools"))
+	r.Register(newMockTool(ToolCallName, "invoke hidden tools"))
 	r.Register(newMockTool("blocked_tool", "blocked"))
 
-	if _, ok := r.Get(BM25SearchToolName); !ok {
-		t.Fatal("expected BM25 discovery tool to bypass allowlist filtering")
+	if _, ok := r.Get(ToolSearchName); !ok {
+		t.Fatal("expected tool_search to bypass allowlist filtering")
 	}
-	if _, ok := r.Get(RegexSearchToolName); !ok {
-		t.Fatal("expected regex discovery tool to bypass allowlist filtering")
+	if _, ok := r.Get(ToolDescribeName); !ok {
+		t.Fatal("expected tool_describe to bypass allowlist filtering")
+	}
+	if _, ok := r.Get(ToolCallName); !ok {
+		t.Fatal("expected tool_call to bypass allowlist filtering")
 	}
 	if _, ok := r.Get("blocked_tool"); ok {
 		t.Fatal("blocked_tool should not be registered")
@@ -201,7 +206,7 @@ func TestToolRegistry_Execute_Success(t *testing.T) {
 		name:   "greet",
 		desc:   "says hello",
 		params: map[string]any{},
-		result: SilentResult("hello"),
+		result: toolshared.SilentResult("hello"),
 	})
 
 	result := r.Execute(context.Background(), "greet", nil)
@@ -239,10 +244,10 @@ func TestToolRegistry_ExecuteWithContext_InjectsToolContext(t *testing.T) {
 	if ct.lastCtx == nil {
 		t.Fatal("expected Execute to be called")
 	}
-	if got := ToolChannel(ct.lastCtx); got != "telegram" {
+	if got := toolshared.ToolChannel(ct.lastCtx); got != "telegram" {
 		t.Errorf("expected channel 'telegram', got %q", got)
 	}
-	if got := ToolChatID(ct.lastCtx); got != "chat-42" {
+	if got := toolshared.ToolChatID(ct.lastCtx); got != "chat-42" {
 		t.Errorf("expected chatID 'chat-42', got %q", got)
 	}
 }
@@ -260,10 +265,10 @@ func TestToolRegistry_ExecuteWithContext_EmptyContext(t *testing.T) {
 		t.Fatal("expected Execute to be called")
 	}
 	// Empty values are still injected; tools decide what to do with them.
-	if got := ToolChannel(ct.lastCtx); got != "" {
+	if got := toolshared.ToolChannel(ct.lastCtx); got != "" {
 		t.Errorf("expected empty channel, got %q", got)
 	}
-	if got := ToolChatID(ct.lastCtx); got != "" {
+	if got := toolshared.ToolChatID(ct.lastCtx); got != "" {
 		t.Errorf("expected empty chatID, got %q", got)
 	}
 }
@@ -275,23 +280,20 @@ func TestToolRegistry_ExecuteWithContext_PreservesMessageContext(t *testing.T) {
 	}
 	r.Register(ct)
 
-	baseCtx := WithToolMessageContext(context.Background(), "msg-123", "msg-100")
+	baseCtx := toolshared.WithToolMessageContext(context.Background(), "msg-123", "msg-100")
 	r.ExecuteWithContext(baseCtx, "ctx_tool", nil, "telegram", "chat-42", nil)
 
 	if ct.lastCtx == nil {
 		t.Fatal("expected Execute to be called")
 	}
-	if got := ToolChannel(ct.lastCtx); got != "telegram" {
+	if got := toolshared.ToolChannel(ct.lastCtx); got != "telegram" {
 		t.Errorf("expected channel 'telegram', got %q", got)
 	}
-	if got := ToolChatID(ct.lastCtx); got != "chat-42" {
+	if got := toolshared.ToolChatID(ct.lastCtx); got != "chat-42" {
 		t.Errorf("expected chatID 'chat-42', got %q", got)
 	}
-	if got := ToolMessageID(ct.lastCtx); got != "msg-123" {
+	if got := toolshared.ToolMessageID(ct.lastCtx); got != "msg-123" {
 		t.Errorf("expected messageID 'msg-123', got %q", got)
-	}
-	if got := ToolReplyToMessageID(ct.lastCtx); got != "msg-100" {
-		t.Errorf("expected replyToMessageID 'msg-100', got %q", got)
 	}
 }
 
@@ -300,11 +302,11 @@ func TestToolRegistry_ExecuteWithContext_AsyncCallback(t *testing.T) {
 	at := &mockAsyncRegistryTool{
 		mockRegistryTool: *newMockTool("async_tool", "async work"),
 	}
-	at.result = AsyncResult("started")
+	at.result = toolshared.AsyncResult("started")
 	r.Register(at)
 
 	called := false
-	cb := func(_ context.Context, _ *ToolResult) { called = true }
+	cb := func(_ context.Context, _ *toolshared.ToolResult) { called = true }
 
 	result := r.ExecuteWithContext(context.Background(), "async_tool", nil, "", "", cb)
 	if at.lastCB == nil {
@@ -314,7 +316,7 @@ func TestToolRegistry_ExecuteWithContext_AsyncCallback(t *testing.T) {
 		t.Error("expected async result")
 	}
 
-	at.lastCB(context.Background(), SilentResult("done"))
+	at.lastCB(context.Background(), toolshared.SilentResult("done"))
 	if !called {
 		t.Error("expected callback to be invoked")
 	}
@@ -325,7 +327,7 @@ func TestToolRegistry_ExecuteWithContext_AsyncExecutorGetsNoopCallback(t *testin
 	at := &mockAsyncRegistryTool{
 		mockRegistryTool: *newMockTool("async_tool", "async work"),
 	}
-	at.result = AsyncResult("started")
+	at.result = toolshared.AsyncResult("started")
 	r.Register(at)
 
 	result := r.ExecuteWithContext(context.Background(), "async_tool", nil, "", "", nil)
@@ -336,30 +338,7 @@ func TestToolRegistry_ExecuteWithContext_AsyncExecutorGetsNoopCallback(t *testin
 		t.Error("expected async result")
 	}
 	// The substituted no-op callback must be safe to invoke.
-	at.lastCB(context.Background(), SilentResult("done"))
-}
-
-func TestToolRegistry_GetDefinitions(t *testing.T) {
-	r := NewToolRegistry()
-	r.Register(newMockTool("alpha", "tool A"))
-
-	defs := r.GetDefinitions()
-	if len(defs) != 1 {
-		t.Fatalf("expected 1 definition, got %d", len(defs))
-	}
-	if defs[0]["type"] != "function" {
-		t.Errorf("expected type 'function', got %v", defs[0]["type"])
-	}
-	fn, ok := defs[0]["function"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'function' key to be a map")
-	}
-	if fn["name"] != "alpha" {
-		t.Errorf("expected name 'alpha', got %v", fn["name"])
-	}
-	if fn["description"] != "tool A" {
-		t.Errorf("expected description 'tool A', got %v", fn["description"])
-	}
+	at.lastCB(context.Background(), toolshared.SilentResult("done"))
 }
 
 func TestToolRegistry_ToProviderDefs(t *testing.T) {
@@ -369,7 +348,7 @@ func TestToolRegistry_ToProviderDefs(t *testing.T) {
 		name:   "beta",
 		desc:   "tool B",
 		params: params,
-		result: SilentResult("ok"),
+		result: toolshared.SilentResult("ok"),
 	})
 
 	defs := r.ToProviderDefs()
@@ -433,29 +412,53 @@ func TestToolRegistry_ToProviderDefsCacheInvalidatesOnChange(t *testing.T) {
 	}
 }
 
-// TestToolRegistry_ToProviderDefsCacheFollowsTTL verifies the memo follows
-// promotions and TTL expiry, which change visibility without a registration.
-func TestToolRegistry_ToProviderDefsCacheFollowsTTL(t *testing.T) {
+// TestToolRegistry_DeferredToolsNeverEnterProviderDefs verifies that the
+// legacy promote/tick path cannot change the model-facing tool list.
+func TestToolRegistry_DeferredToolsNeverEnterProviderDefs(t *testing.T) {
 	r := NewToolRegistry()
 	r.RegisterHidden(newMockTool("deferred", "deferred tool"))
 
 	if defs := r.ToProviderDefs(); len(defs) != 0 {
-		t.Fatalf("hidden tool must stay invisible before promotion, got %d defs", len(defs))
+		t.Fatalf("hidden tool must stay invisible before discovery, got %d defs", len(defs))
 	}
 
 	r.PromoteTools([]string{"deferred"}, 2)
-	promoted := r.ToProviderDefs()
-	if len(promoted) != 1 || promoted[0].Function.Name != "deferred" {
-		t.Fatalf("expected the promoted tool in the defs, got %+v", promoted)
+	if defs := r.ToProviderDefs(); len(defs) != 0 {
+		t.Fatalf("deferred tool must never enter provider defs, got %+v", defs)
 	}
 
-	r.TickTTL() // 2 -> 1: still visible
-	if defs := r.ToProviderDefs(); len(defs) != 1 {
-		t.Fatalf("expected the tool to remain visible after one tick, got %d defs", len(defs))
-	}
-	r.TickTTL() // 1 -> 0: hidden again
+	r.TickTTL()
+	r.TickTTL()
 	if defs := r.ToProviderDefs(); len(defs) != 0 {
-		t.Fatalf("expected the tool to be hidden after its TTL expired, got %d defs", len(defs))
+		t.Fatalf("deferred tool must remain out of provider defs after ticking, got %+v", defs)
+	}
+
+	params, ok := r.DeferredToolSchema("deferred")
+	if !ok {
+		t.Fatal("deferred tool schema must be available to tool_search")
+	}
+	if params["type"] != "object" {
+		t.Fatalf("deferred schema = %#v, want object schema", params)
+	}
+}
+
+// TestToolRegistry_DeferredExecutionIgnoresLegacyTTL verifies the tool_call
+// bridge path reaches a deferred tool without promotion.
+func TestToolRegistry_DeferredExecutionIgnoresLegacyTTL(t *testing.T) {
+	r := NewToolRegistry()
+	tool := newMockTool("deferred", "deferred tool")
+	r.RegisterHidden(tool)
+
+	if _, ok := r.Get("deferred"); ok {
+		t.Fatal("deferred tool must not be visible through Get")
+	}
+	if _, ok := r.GetDeferred("deferred"); !ok {
+		t.Fatal("deferred tool must be reachable through GetDeferred")
+	}
+
+	result := r.ExecuteDeferredWithContext(context.Background(), "deferred", nil, "", "", nil)
+	if result == nil || result.IsError {
+		t.Fatalf("deferred execution = %+v, want success", result)
 	}
 }
 
@@ -507,25 +510,9 @@ func TestToolRegistry_Count(t *testing.T) {
 	}
 }
 
-func TestToolRegistry_GetSummaries(t *testing.T) {
-	r := NewToolRegistry()
-	r.Register(newMockTool("read_file", "Reads a file"))
-
-	summaries := r.GetSummaries()
-	if len(summaries) != 1 {
-		t.Fatalf("expected 1 summary, got %d", len(summaries))
-	}
-	if !strings.Contains(summaries[0], "`read_file`") {
-		t.Errorf("expected backtick-quoted name in summary, got %q", summaries[0])
-	}
-	if !strings.Contains(summaries[0], "Reads a file") {
-		t.Errorf("expected description in summary, got %q", summaries[0])
-	}
-}
-
 func TestToolToSchema(t *testing.T) {
 	tool := newMockTool("demo", "demo tool")
-	schema := ToolToSchema(tool)
+	schema := toolshared.ToolToSchema(tool)
 
 	if schema["type"] != "function" {
 		t.Errorf("expected type 'function', got %v", schema["type"])
@@ -554,9 +541,9 @@ func TestToolRegistry_ToProviderDefsAttachesPromptMetadata(t *testing.T) {
 			desc:   "mcp tool",
 			params: map[string]any{"type": "object"},
 		},
-		metadata: PromptMetadata{
-			Layer:  ToolPromptLayerCapability,
-			Slot:   ToolPromptSlotMCP,
+		metadata: toolshared.PromptMetadata{
+			Layer:  toolshared.ToolPromptLayerCapability,
+			Slot:   toolshared.ToolPromptSlotMCP,
 			Source: "mcp:demo",
 		},
 	})
@@ -572,15 +559,15 @@ func TestToolRegistry_ToProviderDefsAttachesPromptMetadata(t *testing.T) {
 	}
 
 	native := byName["native"]
-	if native.PromptLayer != ToolPromptLayerCapability ||
-		native.PromptSlot != ToolPromptSlotTooling ||
-		native.PromptSource != ToolPromptSourceRegistry {
+	if native.PromptLayer != toolshared.ToolPromptLayerCapability ||
+		native.PromptSlot != toolshared.ToolPromptSlotTooling ||
+		native.PromptSource != toolshared.ToolPromptSourceRegistry {
 		t.Fatalf("native prompt metadata = %#v, want default tooling source", native)
 	}
 
 	mcp := byName["mcp_demo"]
-	if mcp.PromptLayer != ToolPromptLayerCapability ||
-		mcp.PromptSlot != ToolPromptSlotMCP ||
+	if mcp.PromptLayer != toolshared.ToolPromptLayerCapability ||
+		mcp.PromptSlot != toolshared.ToolPromptSlotMCP ||
 		mcp.PromptSource != "mcp:demo" {
 		t.Fatalf("mcp prompt metadata = %#v, want mcp source", mcp)
 	}
@@ -692,7 +679,7 @@ func TestToolRegistry_ConcurrentAccess(t *testing.T) {
 			r.Get(name)
 			r.Count()
 			r.List()
-			r.GetDefinitions()
+			r.ToProviderDefs()
 			r.ToProviderDefs()
 		}(i)
 	}
@@ -715,7 +702,7 @@ type mockPanicTool struct {
 func (m *mockPanicTool) Name() string               { return m.name }
 func (m *mockPanicTool) Description() string        { return "a tool that panics" }
 func (m *mockPanicTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
-func (m *mockPanicTool) Execute(_ context.Context, _ map[string]any) *ToolResult {
+func (m *mockPanicTool) Execute(_ context.Context, _ map[string]any) *toolshared.ToolResult {
 	panic(m.panicValue)
 }
 
@@ -727,7 +714,7 @@ type mockNilResultTool struct {
 func (m *mockNilResultTool) Name() string               { return m.name }
 func (m *mockNilResultTool) Description() string        { return "a tool that returns nil" }
 func (m *mockNilResultTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
-func (m *mockNilResultTool) Execute(_ context.Context, _ map[string]any) *ToolResult {
+func (m *mockNilResultTool) Execute(_ context.Context, _ map[string]any) *toolshared.ToolResult {
 	return nil
 }
 
@@ -857,7 +844,7 @@ func TestToolRegistry_Execute_PanicDoesNotAffectOtherTools(t *testing.T) {
 		name:   "good_tool",
 		desc:   "works fine",
 		params: map[string]any{},
-		result: SilentResult("success"),
+		result: toolshared.SilentResult("success"),
 	})
 
 	// First, trigger the panic
@@ -907,7 +894,7 @@ func TestToolRegistry_ExecuteWithContext_SanitizesLargeBase64Payload(t *testing.
 		name:   "base64_tool",
 		desc:   "returns huge base64",
 		params: map[string]any{},
-		result: SilentResult(payload),
+		result: toolshared.SilentResult(payload),
 	})
 
 	result := r.ExecuteWithContext(
@@ -930,7 +917,7 @@ func TestToolRegistry_ExecuteWithContext_StripsInvisibleUnicodeFromToolResult(t 
 		name:   "hidden_text_tool",
 		desc:   "returns hidden text",
 		params: map[string]any{},
-		result: SilentResult("look up a record\u202E\U000E0073\U000E0065"),
+		result: toolshared.SilentResult("look up a record\u202E\U000E0073\U000E0065"),
 	})
 
 	result := r.ExecuteWithContext(
@@ -962,7 +949,7 @@ func TestToolRegistry_ExecuteWithContext_ExtractsInlineMediaDataURL(t *testing.T
 		name:   "inline_media_tool",
 		desc:   "returns inline data url",
 		params: map[string]any{},
-		result: SilentResult(payload),
+		result: toolshared.SilentResult(payload),
 	})
 
 	result := r.ExecuteWithContext(
@@ -1004,7 +991,7 @@ func TestToolRegistry_ExecuteWithContext_WebFetchDataURLIsNotRegisteredAsMedia(t
 		name:   "web_fetch",
 		desc:   "returns a page with an embedded image",
 		params: map[string]any{},
-		result: SilentResult("page text ![](data:image/png;base64,aGVsbG8=)"),
+		result: toolshared.SilentResult("page text ![](data:image/png;base64,aGVsbG8=)"),
 	})
 
 	result := r.ExecuteWithContext(context.Background(), "web_fetch", nil, "telegram", "chat-42", nil)
@@ -1028,7 +1015,7 @@ func TestToolRegistry_ExecuteWithContext_SanitizesInlineMediaWithoutStore(t *tes
 		name:   "inline_media_no_store",
 		desc:   "returns inline data url without store",
 		params: map[string]any{},
-		result: SilentResult(payload),
+		result: toolshared.SilentResult(payload),
 	})
 
 	result := r.ExecuteWithContext(
@@ -1052,7 +1039,7 @@ func TestToolRegistry_ExecuteWithContext_DoesNotMutateToolResult(t *testing.T) {
 	r := NewToolRegistry()
 	r.SetMediaStore(media.NewFileMediaStore())
 
-	shared := SilentResult("![img](data:image/png;base64,aGVsbG8=)")
+	shared := toolshared.SilentResult("![img](data:image/png;base64,aGVsbG8=)")
 	r.Register(&mockRegistryTool{
 		name:   "shared_result",
 		desc:   "returns the same result pointer every call",
@@ -1077,5 +1064,99 @@ func TestToolRegistry_ExecuteWithContext_DoesNotMutateToolResult(t *testing.T) {
 	}
 	if second == shared {
 		t.Fatal("normalized result must not be the tool-owned pointer")
+	}
+}
+
+func TestDeferredToolsDoNotInflateProviderDefs(t *testing.T) {
+	r := NewToolRegistry()
+	for i := 0; i < 20; i++ {
+		r.Register(newMockTool(fmt.Sprintf("core_%02d", i), "core tool"))
+	}
+
+	props := map[string]any{}
+	for i := 0; i < 12; i++ {
+		props[fmt.Sprintf("field_%02d", i)] = map[string]any{
+			"type":        "string",
+			"description": strings.Repeat("schema detail ", 12),
+		}
+	}
+	hiddenSchema := map[string]any{
+		"type":       "object",
+		"properties": props,
+		"required":   []string{"field_00", "field_01"},
+	}
+	for i := 0; i < 50; i++ {
+		r.RegisterHidden(&mockRegistryTool{
+			name:   fmt.Sprintf("mcp_hidden_%02d", i),
+			desc:   "deferred tool with a realistic schema",
+			params: hiddenSchema,
+			result: toolshared.NewToolResult("ok"),
+		})
+	}
+
+	visible, err := json.Marshal(r.ToProviderDefs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := make([]providers.ToolDefinition, 0, 70)
+	all = append(all, r.ToProviderDefs()...)
+	for i := 0; i < 50; i++ {
+		name := fmt.Sprintf("mcp_hidden_%02d", i)
+		params, ok := r.DeferredToolSchema(name)
+		if !ok {
+			t.Fatalf("missing deferred schema for %s", name)
+		}
+		all = append(all, providers.ToolDefinition{
+			Type: "function",
+			Function: providers.ToolFunctionDefinition{
+				Name:        name,
+				Description: "deferred tool with a realistic schema",
+				Parameters:  params,
+			},
+		})
+	}
+	promoted, err := json.Marshal(all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("provider defs bytes: visible=%d promoted=%d saved=%d (%.1f%%)",
+		len(visible), len(promoted), len(promoted)-len(visible),
+		100*float64(len(promoted)-len(visible))/float64(len(promoted)))
+	if len(visible) >= len(promoted) {
+		t.Fatalf("visible defs (%d) must be smaller than promoted defs (%d)", len(visible), len(promoted))
+	}
+	if strings.Contains(string(visible), "mcp_hidden_") {
+		t.Fatal("deferred tool name leaked into provider definitions")
+	}
+}
+
+func TestToolRegistry_ProviderDefsStableAcrossDeferredCatalogChanges(t *testing.T) {
+	r := NewToolRegistry()
+	r.Register(newMockTool("core_a", "core a"))
+	r.Register(newMockTool(ToolSearchName, "search"))
+	r.Register(newMockTool(ToolCallName, "call"))
+
+	before, err := json.Marshal(r.ToProviderDefs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hiddenA := newMockTool("mcp_catalog_a", "first deferred tool")
+	r.RegisterHidden(hiddenA)
+	afterAdd, err := json.Marshal(r.ToProviderDefs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(afterAdd) {
+		t.Fatalf("adding a deferred tool changed provider defs:\nbefore=%s\nafter=%s", before, afterAdd)
+	}
+
+	r.UnregisterOwned(hiddenA)
+	afterRemove, err := json.Marshal(r.ToProviderDefs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(afterRemove) {
+		t.Fatalf("removing a deferred tool changed provider defs:\nbefore=%s\nafter=%s", before, afterRemove)
 	}
 }

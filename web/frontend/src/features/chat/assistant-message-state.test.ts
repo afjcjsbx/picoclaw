@@ -64,6 +64,49 @@ describe("parseAssistantMessageCreateState", () => {
     })
   })
 
+  it("parses a model failover payload", () => {
+    expect(
+      parseAssistantMessageCreateState({
+        content: "Model fallback: deepseek failed",
+        kind: "model_failover",
+        model_failover: {
+          failures: [
+            {
+              provider: "opencode-go",
+              model: "deepseek-v4.1-flash",
+              display_name: "deepseek-v4-1-flash-opencode-go",
+              reason: "auth",
+              status: 401,
+              message: "Invalid credential",
+            },
+          ],
+          fallback_provider: "openrouter",
+          fallback_model: "nvidia/nemotron-3-ultra-550b-a55b:free",
+          fallback_display_name: "nvidia-nemotron-3-ultra-550b-free",
+        },
+      }),
+    ).toEqual({
+      content: "Model fallback: deepseek failed",
+      kind: "model_failover",
+      toolCalls: undefined,
+      failover: {
+        failures: [
+          {
+            provider: "opencode-go",
+            model: "deepseek-v4.1-flash",
+            display_name: "deepseek-v4-1-flash-opencode-go",
+            reason: "auth",
+            status: 401,
+            message: "Invalid credential",
+          },
+        ],
+        fallback_provider: "openrouter",
+        fallback_model: "nvidia/nemotron-3-ultra-550b-a55b:free",
+        fallback_display_name: "nvidia-nemotron-3-ultra-550b-free",
+      },
+    })
+  })
+
   it("parses legacy tool feedback content", () => {
     const parsed = parseAssistantMessageCreateState({
       content: "🔧 `exec`\n```json\n{}\n```",
@@ -76,6 +119,44 @@ describe("parseAssistantMessageCreateState", () => {
         function: { name: "exec", arguments: "{}" },
       },
     ])
+  })
+
+  it("parses an interactive approval payload", () => {
+    expect(
+      parseAssistantMessageCreateState({
+        content: "Approval required",
+        kind: "approval",
+        approval: {
+          token: "0123456789abcdef0123456789abcdef",
+          command: '"docker ps"',
+          reason: "command is not in the risk table",
+          expires_at: 1700000000000,
+        },
+      }),
+    ).toEqual({
+      content: "Approval required",
+      kind: "approval",
+      toolCalls: undefined,
+      approval: {
+        token: "0123456789abcdef0123456789abcdef",
+        command: '"docker ps"',
+        reason: "command is not in the risk table",
+        expiresAt: 1700000000000,
+      },
+    })
+  })
+
+  it("parses an approval outcome notice", () => {
+    expect(
+      parseAssistantMessageCreateState({
+        content: "Approval response received.",
+        kind: "approval_notice",
+      }),
+    ).toEqual({
+      content: "Approval response received.",
+      kind: "approval_notice",
+      toolCalls: undefined,
+    })
   })
 })
 

@@ -27,6 +27,8 @@ export interface ChatToolCall {
   type?: string
   function?: ChatToolCallFunction
   extraContent?: ChatToolCallExtraContent
+  input?: string
+  output?: string
 }
 
 export type AssistantMessageKind =
@@ -34,6 +36,35 @@ export type AssistantMessageKind =
   | "thought"
   | "tool_calls"
   | "tool_feedback"
+  | "approval"
+  | "approval_notice"
+  | "model_failover"
+
+export interface ChatApproval {
+  token: string
+  command?: string
+  reason?: string
+  expiresAt?: number
+}
+
+export interface ChatModelFailoverFailure {
+  provider?: string
+  model?: string
+  display_name?: string
+  reason?: string
+  status?: number
+  message?: string
+  skipped?: boolean
+  duration_ms?: number
+}
+
+export interface ChatModelFailover {
+  failures: ChatModelFailoverFailure[]
+  fallback_provider?: string
+  fallback_model?: string
+  fallback_display_name?: string
+  exhausted?: boolean
+}
 
 export interface ChatMessage {
   id: string
@@ -41,10 +72,17 @@ export interface ChatMessage {
   content: string
   timestamp: number | string
   kind?: AssistantMessageKind
+  /**
+   * Marks a control reply emitted by the UI (currently an exec approval
+   * answer). It belongs to the interrupted turn instead of starting a new one.
+   */
+  control?: "approval_reply"
   modelName?: string
   attachments?: ChatAttachment[]
   toolCalls?: ChatToolCall[]
   usage?: TokenUsage
+  approval?: ChatApproval
+  failover?: ChatModelFailover
 }
 
 export interface TokenUsage {
@@ -57,6 +95,16 @@ export interface TokenUsage {
   requests?: number
   /** Prompt size of the last LLM call (the context currently in the window). */
   context_tokens?: number
+  /** Provider time of the turn's LLM calls, excluding tool execution. */
+  duration_ms?: number
+  /** Wall-clock time from the start of the turn to its final response. */
+  elapsed_ms?: number
+  /** Wall-clock time spent executing tools during the turn. */
+  tool_duration_ms?: number
+  /** Number of tool calls executed during the turn. */
+  tool_calls?: number
+  /** Average time to first token across successful streaming model calls. */
+  average_ttft_ms?: number
   /** Absolute turn cost in USD when the backend reports it. */
   cost_usd?: number
 }
@@ -70,16 +118,24 @@ export interface ContextUsage {
   used_percent: number
 }
 
+// CompactionMarker records a completed context compaction in the current
+// in-memory transcript. afterMessageId anchors the divider after the last
+// message that existed when the compaction finished, so later messages appear
+// below it. Markers are ephemeral: they are not persisted in session history.
+export interface CompactionMarker {
+  id: string
+  afterMessageId?: string
+}
+
 export type ConnectionState =
-  | "disconnected"
-  | "connecting"
-  | "connected"
-  | "error"
+  "disconnected" | "connecting" | "connected" | "error"
 
 export interface ChatStoreState {
   messages: ChatMessage[]
   connectionState: ConnectionState
   isTyping: boolean
+  isCompacting: boolean
+  compactionMarkers: CompactionMarker[]
   activeSessionId: string
   hasHydratedActiveSession: boolean
   historyStart: number
@@ -90,6 +146,8 @@ export interface ChatStoreState {
 export interface SplitSessionState {
   messages: ChatMessage[]
   isTyping: boolean
+  isCompacting: boolean
+  compactionMarkers: CompactionMarker[]
   contextUsage?: ContextUsage
   historyStart: number
   hasMoreHistory: boolean
@@ -121,6 +179,8 @@ export const splitSessionStatesAtom = atom<Record<string, SplitSessionState>>(
 export const sessionTitlesAtom = atom<Record<string, string>>({})
 export const unreadSessionIdsAtom = atom<Set<string>>(new Set<string>())
 export const sessionRunningAtom = atom<Record<string, boolean>>({})
+// Start time (epoch milliseconds) of the current turn for each running session.
+export const sessionStartedAtAtom = atom<Record<string, number>>({})
 
 export interface ComposerInsertion {
   text: string
@@ -149,6 +209,8 @@ const DEFAULT_CHAT_STATE: ChatStoreState = {
   messages: [],
   connectionState: "disconnected",
   isTyping: false,
+  isCompacting: false,
+  compactionMarkers: [],
   activeSessionId: getInitialActiveSessionId(),
   hasHydratedActiveSession: false,
   historyStart: 0,
@@ -181,7 +243,11 @@ export function markSessionRead(sessionId: string) {
   })
 }
 
-export function setSessionRunning(sessionId: string, isRunning: boolean) {
+export function setSessionRunning(
+  sessionId: string,
+  isRunning: boolean,
+  startedAt?: number,
+) {
   if (!sessionId) return
 
   store.set(sessionRunningAtom, (current) => {
@@ -194,15 +260,41 @@ export function setSessionRunning(sessionId: string, isRunning: boolean) {
     }
     return next
   })
+  store.set(sessionStartedAtAtom, (current) => {
+    if (!isRunning) {
+      if (!(sessionId in current)) return current
+      const next = { ...current }
+      delete next[sessionId]
+      return next
+    }
+    const nextStart = startedAt ?? current[sessionId] ?? Date.now()
+    if (current[sessionId] === nextStart) return current
+    return { ...current, [sessionId]: nextStart }
+  })
 }
 
 export function clearSessionRunning(keepSessionId?: string) {
+  let nextRunning: Record<string, boolean> = {}
   store.set(sessionRunningAtom, (current) => {
     const keys = Object.keys(current)
     if (keys.length === 0) return current
     if (!keepSessionId || !current[keepSessionId]) return {}
-    if (keys.length === 1) return current
-    return { [keepSessionId]: true }
+    if (keys.length === 1) {
+      nextRunning = current
+      return current
+    }
+    nextRunning = { [keepSessionId]: true }
+    return nextRunning
+  })
+  if (Object.keys(nextRunning).length === 0 || !keepSessionId) {
+    store.set(sessionStartedAtAtom, {})
+    return
+  }
+  const keptSessionId = keepSessionId
+  store.set(sessionStartedAtAtom, (current) => {
+    const startedAt = current[keptSessionId]
+    if (startedAt === undefined) return current
+    return { [keptSessionId]: startedAt }
   })
 }
 
@@ -216,6 +308,8 @@ export function updateSplitSessionState(
     const prev = states[sessionId] ?? {
       messages: [],
       isTyping: false,
+      isCompacting: false,
+      compactionMarkers: [],
       historyStart: 0,
       hasMoreHistory: false,
     }
@@ -226,7 +320,12 @@ export function updateSplitSessionState(
 
 export function initializeSplitSessionState(
   sessionId: string,
-  history: { messages: ChatMessage[]; start: number; hasMore: boolean },
+  history: {
+    messages: ChatMessage[]
+    start: number
+    hasMore: boolean
+    contextUsage?: ContextUsage
+  },
 ) {
   store.set(splitSessionStatesAtom, (states) =>
     sessionId in states
@@ -236,8 +335,13 @@ export function initializeSplitSessionState(
           [sessionId]: {
             messages: history.messages,
             isTyping: false,
+            isCompacting: false,
+            compactionMarkers: [],
             historyStart: history.start,
             hasMoreHistory: history.hasMore,
+            ...(history.contextUsage
+              ? { contextUsage: history.contextUsage }
+              : {}),
           },
         },
   )

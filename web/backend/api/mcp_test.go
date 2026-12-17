@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	picomcp "github.com/sipeed/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	picomcp "github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
 func TestHandleGetMCPStatusFallbackRedactsSecrets(t *testing.T) {

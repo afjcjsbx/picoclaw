@@ -3,6 +3,8 @@ description: "PicoClaw supports Agent Plugins 1.0.0, including skills, stdio MCP
 ---
 # Agent Plugin Installation and Reference
 
+> **Build note:** builds made with the `no_mcp` tag do not include plugin support. See [Omit MCP and Plugins](custom-builds.md#omit-mcp-and-plugins).
+
 PicoClaw supports **Agent Plugins 1.0.0**, including skills, stdio MCP,
 Streamable HTTP MCP and legacy HTTP+SSE MCP. The 1.1.0 draft is not enabled.
 The portable contract is the [published specification](https://github.com/agentplugins/agent-plugins-spec/blob/main/spec/1.0.0.md).
@@ -53,7 +55,7 @@ my-plugin/
 │       ├── SKILL.md
 │       └── references/example.md
 ├── bin/server                       # optional bundled executable
-└── com.sipeed.picoclaw/              # optional PicoClaw extension
+└── com.afjcjsbx.picoclaw/              # optional PicoClaw extension
     └── hooks.json
 ```
 
@@ -114,6 +116,9 @@ plugin in `config.json`, using the `name` from its `plugin.json` as the entry ID
 
 Restart PicoClaw or reload its configuration to activate the plugin. Review
 packages before enabling them; local plugin servers run as subprocesses.
+Skills published by an enabled plugin also appear on the Web UI **Skills**
+page with the `Plugin` origin; the dashboard discovers them from the package
+on disk, so it does not need to start the plugin to list them.
 
 The same steps from the command line: `picoclaw plugin add <name> --enable` writes
 the entry, `picoclaw plugin list` shows what is configured and what sits on disk, and
@@ -353,10 +358,17 @@ none. Agent `tools` allowlists still apply. Agent `mcpServers` declarations use
 
 Plugin MCP activation is controlled by `plugins`, independently of the native
 `tools.mcp.enabled` server list. Existing MCP discovery settings are reused when
-a search method is enabled. Runtime tool names have an `mcp_plugin_` prefix and
+discovery is enabled. Runtime tool names have an `mcp_plugin_` prefix and
 a stable hash suffix to fit provider limits and avoid ambiguous normalization.
 Use the emitted tool definitions to obtain exact names for a tool allowlist.
 Plugin tools never overwrite built-ins or existing tools.
+
+Plugin MCP servers always run tool calls sequentially. The
+`supports_parallel_tool_calls` field available for native MCP servers (see
+[MCP tools](../tools/mcp.md)) is not accepted in a plugin `mcp.json` or in
+`mcp_overrides`; specifying it there produces a validation error. If a server
+in a plugin must handle parallel calls, expose it as a native
+`tools.mcp.servers` entry instead.
 
 ## Skills and bundled resources
 
@@ -477,7 +489,11 @@ Observe accepts PicoClaw runtime event names such as `agent.turn.end`; the
 `turn_completed` alias runs only for successfully completed turns. The
 `post_compaction` alias runs after successful history summarization or context
 compression, covering both `agent.session.summarize` and
-`agent.context.compress` events.
+`agent.context.compress` events. Additional short aliases include
+`subturn_spawn`, `subturn_end`, `subturn_result_delivered`, `subturn_orphan`,
+`follow_up_queued`, `llm_retry`, `context_compress`, and `session_summarize`.
+See [hook-json-protocol.md](../architecture/hooks/hook-json-protocol.md) for
+the full alias table.
 
 Arguments support the event's available `${user_message}` and
 `${assistant_message}` values, `${tool_name}`, `${tool_arguments}`,
@@ -511,8 +527,8 @@ git clone --depth 1 --filter=blob:none --sparse \
   https://github.com/mem0ai/mem0.git "$PLUGIN_REPO"
 git -C "$PLUGIN_REPO" sparse-checkout set \
   integrations/mem0-agent-plugin integrations/agent-plugin-core
-mkdir -p "$PLUGIN_ROOT/com.sipeed.picoclaw"
-cat > "$PLUGIN_ROOT/com.sipeed.picoclaw/hooks.json" <<'JSON'
+mkdir -p "$PLUGIN_ROOT/com.afjcjsbx.picoclaw"
+cat > "$PLUGIN_ROOT/com.afjcjsbx.picoclaw/hooks.json" <<'JSON'
 {
   "hooks": [
     {
@@ -577,9 +593,7 @@ exposes Mem0's tools directly on every model call:
     "mcp": {
       "enabled": true,
       "discovery": {
-        "enabled": true,
-        "use_bm25": true,
-        "use_regex": false
+        "enabled": true
       }
     }
   },
@@ -652,21 +666,29 @@ to prefer recent memories.
 
 The same hook declarations work with other MCP providers by changing the
 server, tool names and arguments. Supermemory, for example, uses
-`search_memory(query, containerTag)` and
-`add_memory(content, action, containerTag)`. Its hosted endpoint supports
-OAuth with `picoclaw mcp login <plugin-id>:<server-name>`; API-key bearer
-authentication also works. A real API test confirmed recall and capture with
-Supermemory on 5 October 2026.
+`search_memory(query, namespace)` and `add_memory(content, namespace)`; the
+older `containerTag` input is deprecated but still accepted. Its hosted
+endpoint supports OAuth with `picoclaw mcp login <plugin-id>:<server-name>`;
+API-key bearer authentication also works. A real API test confirmed recall and
+capture with Supermemory on 5 October 2026.
 
 MCP arguments are filtered for configured secrets and the target server's
 authentication values. The `${user_message}` and `${assistant_message}` shortcuts
 are bounded to 6,000 bytes each; context added to the prompt is bounded to
 12,000 bytes. Each agent's MCP server allowlist still applies.
 
+### Other memory layers
+
+Honcho, Hindsight and Supermemory are not built-in providers; PicoClaw supports
+them through the same generic MCP client and hook pattern. See
+[External memory layers](memory-layers.md) for the verified tool names, OAuth
+and bearer-token setup, ready-to-paste `hooks.json` files, and the edge cases of
+asynchronous capture, duplicate writes and bounded context injection.
+
 ### Process hooks
 
 Process hook entries can share `hooks.json` with MCP actions. Put the `hooks`
-object either inline in `plugin.json` or in `com.sipeed.picoclaw/hooks.json`;
+object either inline in `plugin.json` or in `com.afjcjsbx.picoclaw/hooks.json`;
 using both is an error limited to the hook extension.
 
 ```json
@@ -674,11 +696,11 @@ using both is an error limited to the hook extension.
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "my-plugin",
   "extensions": {
-    "com.sipeed.picoclaw": {
+    "com.afjcjsbx.picoclaw": {
       "hooks": [{
         "name": "observer",
         "command": "python3",
-        "args": ["${PLUGIN_ROOT}/com.sipeed.picoclaw/observer.py"],
+        "args": ["${PLUGIN_ROOT}/com.afjcjsbx.picoclaw/observer.py"],
         "observe": ["agent.turn.end"],
         "intercept": ["after_llm"]
       }]
@@ -723,7 +745,7 @@ it is not a sandbox for arbitrary subprocess code. Enable only trusted packages.
 
 For isolated installations outside the instance filesystem, configure explicit
 read-only package and writable data/toolchain exposure as described in the
-[isolation documentation](https://github.com/afjcjsbx/picoclaw/blob/main/pkg/isolation/README.md).
+[subprocess isolation documentation](../security/isolation.md).
 The plugin loader never
 silently broadens those OS permissions.
 

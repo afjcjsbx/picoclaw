@@ -9,7 +9,7 @@
 _Small on purpose. Small is not lesser. Small is enough._
 
 <p>
-  <img src="https://img.shields.io/badge/Go-1.27.4+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.27.4+">
+  <img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.27.5+">
   <img src="https://img.shields.io/badge/Platforms-x86__64%20%7C%20ARM64%20%7C%20MIPS%20%7C%20RISC--V%20%7C%20LoongArch-blue" alt="Supported platforms">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
   <img src="https://img.shields.io/github/v/release/afjcjsbx/picoclaw?style=flat&label=release" alt="Latest release">
@@ -62,9 +62,10 @@ See [maintenance status](docs/project/maintenance-status.md) for the current com
 |:--|:--|
 | 🪶 **Featherweight**<br>10–20 MB of RAM in recent builds — small enough for a $10 board. | ⚡ **Instant startup**<br>Ready in under a second, even on a 0.6 GHz single-core processor. |
 | 💰 **Minimal cost**<br>Runs on hardware that costs 98% less than a Mac mini. | 🌍 **One binary everywhere**<br>RISC-V, ARM, MIPS, x86-64, and LoongArch — the same single executable. |
-| 🔌 **MCP native**<br>Connect any [Model Context Protocol](https://modelcontextprotocol.io/) server to extend the agent. | 🧩 **Agent Plugins 1.0.0**<br>Package skills and MCP servers into portable, installable plugins. |
+| 🔌 **MCP native**<br>Connect any [Model Context Protocol](https://modelcontextprotocol.io/) server to extend the agent — including Playwright for real browser automation. | 🧩 **Agent Plugins 1.0.0**<br>Package skills and MCP servers into portable, installable plugins. |
 | 👁️ **Vision pipeline**<br>Send images and files directly to multimodal LLMs with automatic base64 encoding. | 🧠 **Smart routing**<br>Rule-based model routing sends simple queries to cheaper, faster models. |
 | 💬 **19+ chat channels**<br>Telegram, Discord, Slack, WhatsApp, Matrix, WeChat, and many more. | 🔗 **30+ providers**<br>OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek, local models, and more. |
+| 🤝 **A2A agent-to-agent**<br>Speaks [A2A 1.0](https://a2a-protocol.org/latest/specification/): other agents can call PicoClaw, and PicoClaw can call remote agents. See the [guide](docs/channels/a2a/README.md). | |
 
 ### How it compares
 
@@ -104,7 +105,7 @@ python3 scripts/bench-agent-tui.py --cmd opencode --runs 3 --keys '\x03'
 
 </details>
 
-> **[Hardware Compatibility List](docs/guides/hardware-compatibility.md)** — Tested boards from $5 RISC-V devices to Raspberry Pi and Android phones. Your board is missing? Submit a PR!
+> **[Hardware Compatibility List](docs/guides/hardware-compatibility.md)** — Tested boards from $5 RISC-V devices to Raspberry Pi. Your board is missing? Submit a PR!
 
 ## Install
 
@@ -130,7 +131,7 @@ Download the binary for your platform from [GitHub Releases](https://github.com/
 
 Prerequisites:
 
-- Go 1.27.4+
+- Go 1.27.5+
 - Node.js 22+ and pnpm 10.33.0+ for Web UI and launcher builds
 
 ```bash
@@ -180,6 +181,14 @@ make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_seah
 ```
 
 That is the right choice when an external system provides memory instead, for example the [Mem0 plugin](docs/guides/plugins.md#mem0). In the measured macOS ARM64 Telegram-only build, adding `no_seahorse` reduced the binary by 4.00 MiB (10.0%). See the guide for full measurement details and the cases where Matrix or WhatsApp Native still require SQLite.
+
+If you use neither MCP servers nor [Agent Plugins](docs/guides/plugins.md), the `no_mcp` tag removes both, together with the MCP client SDK:
+
+```bash
+make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_mcp'
+```
+
+On Linux ARM64 it saved 2.25 MiB (7.3% of the full default build, 12.2% of a build without channels and Seahorse). Configuration files stay compatible: enabled MCP servers and plugins are ignored with a startup warning. See [Omit MCP and Plugins](docs/guides/custom-builds.md#omit-mcp-and-plugins).
 
 </details>
 
@@ -361,10 +370,13 @@ Talk to your PicoClaw through 19+ messaging platforms:
 | **OneBot** | Medium (WebSocket URL) | OneBot v11 | [Guide](docs/channels/onebot/README.md) |
 | **MQTT** | Easy (broker + agent_id) | MQTT pub/sub | [Guide](docs/channels/mqtt/README.md) |
 | **MaixCam** | Easy (enable) | TCP socket | [Guide](docs/channels/maixcam/README.md) |
-| **Pico** | Easy (enable) | Native protocol | Built-in |
-| **Pico Client** | Easy (WebSocket URL) | WebSocket | Built-in |
+| **Pico** | Easy (enable) | Native protocol | [Guide](docs/channels/pico/README.md) |
+| **Pico Client** | Easy (WebSocket URL) | WebSocket | [Guide](docs/channels/pico/README.md) |
+| **A2A** | Medium (port config) | A2A 1.0 JSON-RPC | [Guide](docs/channels/a2a/README.md) |
+| **Slack Webhook** | Easy (Incoming Webhook URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#slack_webhook) |
+| **Teams Webhook** | Easy (Power Automate URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#teams_webhook) |
 
-> All webhook-based channels share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Feishu uses WebSocket/SDK mode and does not use the shared HTTP server.
+> All webhook-based channels share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Feishu uses WebSocket long-connection mode and does not use the shared HTTP server.
 
 > Log verbosity is controlled by `gateway.log_level` (default: `warn`). Supported values: `debug`, `info`, `warn`, `error`, `fatal`. It can also be set via `PICOCLAW_LOG_LEVEL`. See [Configuration](docs/guides/configuration.md#gateway-log-level) for details.
 
@@ -447,6 +459,8 @@ PicoClaw natively supports [MCP](https://modelcontextprotocol.io/) — connect a
 
 PicoClaw is a lightweight assistant, so remote MCP servers are the best choice. For local servers, prefer natively compiled server binaries and avoid `npx`, `uvx`, or other heavyweight dependency managers.
 
+Lightweight does not mean limited. When you need it, a local Playwright MCP server gives the agent full browser automation — JavaScript rendering, clicks, forms, sessions, and screenshots — with Chromium running as a separate process. See [Browser automation](docs/tools/browser-automation.md) for installation, configuration, and the parameters that matter on low-RAM boards.
+
 ```json
 {
   "tools": {
@@ -499,6 +513,8 @@ Connect PicoClaw to the Agent Social Network by sending a single message via the
 | `picoclaw gateway`        | Start the gateway                    |
 | `picoclaw status`         | Show status                          |
 | `picoclaw usage`          | Show session token usage and cost    |
+| `picoclaw backup`         | Snapshot config, sessions, and skills |
+| `picoclaw restore <file>` | Restore a PicoClaw snapshot           |
 | `picoclaw version`        | Show version info                    |
 | `picoclaw model`          | View or switch the default model     |
 | `picoclaw mcp list`       | List configured MCP servers          |
@@ -512,7 +528,6 @@ Connect PicoClaw to the Agent Social Network by sending a single message via the
 | `picoclaw cron remove`    | Remove a scheduled job               |
 | `picoclaw skills list`    | List installed skills                |
 | `picoclaw skills install` | Install a skill                      |
-| `picoclaw migrate`        | Migrate data from older versions     |
 | `picoclaw auth login`     | Authenticate with providers          |
 
 ### Chat commands
@@ -538,7 +553,7 @@ Slash commands work in interactive CLI mode and in connected chat channels:
 | `/reload` | Reload the configuration file. |
 | `/<name> [arguments]` | Run a [custom prompt command](docs/guides/custom-commands.md) from the workspace or global `commands/` directory. |
 
-Use `/help <command>` for usage details. Availability depends on the channel; unsupported commands return an explicit error.
+Use `/help <command>` for usage details. To disable all commands on one configured channel, set `channel_list.<name>.commands_enabled` to `false`; it defaults to `true`. Disabled commands are hidden from command menus and return an explicit notice when invoked.
 
 ### Custom prompt commands
 
@@ -565,7 +580,7 @@ Invoke it like any other command:
 | No placeholder | Appends non-empty arguments after a blank line. |
 | `description` frontmatter | Shown in `/help` and the Web UI command palette. |
 
-Workspace commands override global commands with the same name, while built-in commands always win. Custom commands appear in `/help` on every channel; the Web UI, Telegram, and Discord also list compatible names in their command menus. See [Custom Prompt Commands](docs/guides/custom-commands.md) for precedence, examples, and limitations.
+Workspace commands override global commands with the same name, while built-in commands always win. Custom commands appear in `/help` unless disabled on that channel; the Web UI, Telegram, and Discord also list compatible names in their command menus. See [Custom Prompt Commands](docs/guides/custom-commands.md) for precedence, examples, and limitations.
 
 ### Scheduled tasks and reminders
 
@@ -601,6 +616,7 @@ For detailed guides beyond this README:
 | [Tools Configuration](docs/reference/tools_configuration.md) | Tool switches, exec policies, path policies, MCP, skills |
 | [Hardware Compatibility](docs/guides/hardware-compatibility.md) | Tested boards, minimum requirements |
 | [Maintenance Status](docs/project/maintenance-status.md) | Upstream vs fork release dates and migration path |
+| [Migrating from OpenClaw, Hermes, or another agent](docs/migration/from-other-agents.md) | Run a reviewed, guided migration with a coding agent |
 | [Migrating from sipeed/picoclaw](docs/migration/from-sipeed-picoclaw.md) | Back up, install, and verify the fork |
 
 ## Contributing
@@ -612,3 +628,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 **PicoClaw is built in the open. Come build it with us.**
 
 [⭐ Star PicoClaw](https://github.com/afjcjsbx/picoclaw) · [💬 Join Discord](https://discord.gg/XTt5Y6cJfY) · [🐛 Report an issue](https://github.com/afjcjsbx/picoclaw/issues)
+
+## Support PicoClaw
+
+PicoClaw is free and open source. If it saves you time — or gives an old machine a second life — you can help keep development going:
+
+- ☕ **Ko-fi:** [ko-fi.com/afjcjsbx](https://ko-fi.com/afjcjsbx)
+- 💸 **PayPal:** [paypal.me/afjcjsbx](https://paypal.me/afjcjsbx)
+- 🖥️ **Old hardware to spare?** Don't throw it away — donate it and we'll use it to test PicoClaw on real devices and widen hardware support.
+
+All donations are reinvested directly into PicoClaw development: testing, hardware, and infrastructure.

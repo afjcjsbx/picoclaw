@@ -17,19 +17,17 @@ import (
 	"time"
 	"unicode"
 
-	kagiopenapi "github.com/kagisearch/kagi-openapi-golang"
-
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/utils"
-	"github.com/sipeed/picoclaw/pkg/x402"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 const (
 	userAgent       = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 	sogouUserAgent  = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
-	userAgentHonest = "picoclaw/%s (+https://github.com/sipeed/picoclaw; AI assistant bot)"
+	userAgentHonest = "picoclaw/%s (+https://github.com/afjcjsbx/picoclaw; AI assistant bot)"
 
 	// HTTP client timeouts for web tool providers.
 	searchTimeout     = 10 * time.Second // Brave, Tavily, DuckDuckGo
@@ -38,8 +36,8 @@ const (
 
 	// defaultMaxChars is a flood-guard fallback used only when the caller does
 	// not supply a preview budget (for example when large-result spilling is
-	// disabled). Normal runtime constructs the tool with
-	// tools.max_inline_result_chars, so maxChars defaults to the same threshold
+	// disabled). Normal runtime constructs the tool with the agent's effective,
+	// model-aware tool-result budget, so maxChars defaults to the same threshold
 	// as the spill layer. A per-call maxChars may only lower that budget; the
 	// full page is still persisted up to maxArtifactChars, so an explicit small
 	// preview remains recoverable from the artifact.
@@ -58,6 +56,11 @@ const (
 	// raised to the floor so the model cannot ask for a preview too small to
 	// be useful; the configured budget still wins when it is below the floor.
 	minMaxChars = 1500
+
+	// noReadableContentMessage is returned when neither Markdown conversion nor
+	// the plaintext fallback finds any readable content. The page may need a
+	// real browser to execute JavaScript or clear a consent/challenge wall.
+	noReadableContentMessage = "No readable content could be extracted from this page; it may be script-rendered. Try with a browser, if you have one configured."
 
 	// maxSearchResponseBytes caps how much of a search provider's HTTP response
 	// is buffered in memory. Search providers return compact JSON; anything
@@ -89,11 +92,11 @@ var (
 	reDDGSnippet = regexp.MustCompile(
 		`<a class="result__snippet[^"]*".*?>([\s\S]*?)</a>`,
 	)
-	reSogouTitle = regexp.MustCompile(
-		`<a\s+class="?resultLink"?\s+href="([^"]+)"[^>]*id="sogou_vr_\d+_\d+"[^>]*>\s*(.*?)\s*</a>`,
+	// Sogou's WAP results now embed structured result data in JSON scripts.
+	// Parsing those payloads avoids coupling the provider to generated CSS classes.
+	reSogouResultJSON = regexp.MustCompile(
+		`(?is)<script\b[^>]*\btype\s*=\s*["']application/json["'][^>]*>(.*?)</script>`,
 	)
-	reSogouSnippet = regexp.MustCompile(`<div class="clamp\d*[^"]*">\s*(.*?)\s*</div>`)
-	reSogouRealURL = regexp.MustCompile(`url=([^&]+)`)
 
 	// reBlankLineRuns matches two or more newlines, allowing spaces and tabs
 	// on the blank lines between them. Search snippets are collapsed with it
@@ -190,18 +193,6 @@ func normalizeSearchSnippet(text string) string {
 	text = strings.ReplaceAll(text, "\r", "\n")
 	text = reBlankLineRuns.ReplaceAllString(text, "\n")
 	return strings.Trim(text, "\n")
-}
-
-func extractSogouURL(href string) string {
-	match := reSogouRealURL.FindStringSubmatch(href)
-	if len(match) < 2 {
-		return ""
-	}
-	decoded, err := url.QueryUnescape(match[1])
-	if err != nil {
-		return ""
-	}
-	return decoded
 }
 
 func applySogouRangeHint(query string, rangeCode string) string {
@@ -351,21 +342,25 @@ func mapKeenablePublishedAfter(rangeCode string, now time.Time) string {
 	return since.UTC().Format(time.DateOnly)
 }
 
-func mapKagiLensTimeFilter(rangeCode string, now time.Time) *kagiopenapi.SearchRequestLens {
-	lens := kagiopenapi.NewSearchRequestLens()
+// kagiLens is the time filter of a Kagi search request.
+type kagiLens struct {
+	TimeRelative string `json:"time_relative,omitempty"`
+	TimeAfter    string `json:"time_after,omitempty"`
+}
+
+func mapKagiLensTimeFilter(rangeCode string, now time.Time) *kagiLens {
 	switch rangeCode {
 	case "d":
-		lens.SetTimeRelative("day")
+		return &kagiLens{TimeRelative: "day"}
 	case "w":
-		lens.SetTimeRelative("week")
+		return &kagiLens{TimeRelative: "week"}
 	case "m":
-		lens.SetTimeRelative("month")
+		return &kagiLens{TimeRelative: "month"}
 	case "y":
-		lens.SetTimeAfter(now.AddDate(-1, 0, 0).Format("2006-01-02"))
+		return &kagiLens{TimeAfter: now.AddDate(-1, 0, 0).Format(time.DateOnly)}
 	default:
 		return nil
 	}
-	return lens
 }
 
 // retryableSearchStatus reports whether a failed search response is worth
@@ -662,12 +657,18 @@ func (p *KagiSearchProvider) Search(
 		client = &http.Client{Timeout: searchTimeout}
 	}
 
-	apiClient := newKagiAPIClient(client, p.baseURL)
-	searchReq := kagiopenapi.NewSearchRequest(query)
-	searchReq.SetLimit(int32(count))
-	if lens := mapKagiLensTimeFilter(rangeCode, time.Now().UTC()); lens != nil {
-		searchReq.SetLens(*lens)
+	payload, err := json.Marshal(struct {
+		Query      string    `json:"query"`
+		Workflow   string    `json:"workflow"`
+		Format     string    `json:"format"`
+		Limit      int       `json:"limit"`
+		SafeSearch bool      `json:"safe_search"`
+		Lens       *kagiLens `json:"lens,omitempty"`
+	}{query, "search", "json", count, true, mapKagiLensTimeFilter(rangeCode, time.Now().UTC())})
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal payload: %w", err)
 	}
+	searchURL := kagiServerURL(p.baseURL) + "/search"
 
 	var lastErr error
 	iter := p.keyPool.NewIterator()
@@ -678,38 +679,33 @@ func (p *KagiSearchProvider) Search(
 			break
 		}
 
-		authCtx := context.WithValue(ctx, kagiopenapi.ContextAccessToken, apiKey)
-		searchResp, httpResp, err := apiClient.SearchAPI.Search(authCtx).SearchRequest(*searchReq).Execute()
-		if httpResp != nil && httpResp.Body != nil {
-			defer httpResp.Body.Close()
-		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, bytes.NewReader(payload))
 		if err != nil {
-			if httpResp != nil {
-				if httpResp.StatusCode >= 200 && httpResp.StatusCode < 300 {
-					results, parseErr := fallbackKagiSearchResults(httpResp, count)
-					if parseErr != nil {
-						return "", parseErr
-					}
-					return formatKagiSearchResults(query, results), nil
-				}
-				lastErr = kagiStatusError(httpResp.StatusCode)
-				if httpResp.StatusCode == http.StatusTooManyRequests ||
-					httpResp.StatusCode == http.StatusUnauthorized ||
-					httpResp.StatusCode == http.StatusForbidden ||
-					httpResp.StatusCode >= 500 {
-					continue
-				}
-				return "", lastErr
-			}
-			lastErr = fmt.Errorf("request failed: %w", err)
+			return "", fmt.Errorf("failed to create request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("User-Agent", fmt.Sprintf(userAgentHonest, config.Version))
+
+		body, status, err := sendSearchRequest(client, req)
+		if err != nil {
+			lastErr = err
 			continue
 		}
 
-		results := kagiSearchResults(searchResp, count)
-		if len(results) == 0 {
-			return fmt.Sprintf("No results for: %s", query), nil
+		if status < 200 || status > 299 {
+			lastErr = kagiStatusError(status)
+			if retryableSearchStatus(status) {
+				continue
+			}
+			return "", lastErr
 		}
 
+		results, err := parseKagiSearchResults(body, count)
+		if err != nil {
+			return "", err
+		}
 		return formatKagiSearchResults(query, results), nil
 	}
 
@@ -850,17 +846,6 @@ func (p *KeenableSearchProvider) Search(
 	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
 }
 
-func newKagiAPIClient(client *http.Client, baseURL string) *kagiopenapi.APIClient {
-	cfg := kagiopenapi.NewConfiguration()
-	cfg.UserAgent = fmt.Sprintf(userAgentHonest, config.Version)
-	cfg.HTTPClient = client
-	cfg.Servers = kagiopenapi.ServerConfigurations{{
-		URL:         kagiServerURL(baseURL),
-		Description: "Kagi Search API endpoint",
-	}}
-	return kagiopenapi.NewAPIClient(cfg)
-}
-
 func formatKagiSearchResults(query string, results []SearchResultItem) string {
 	if len(results) == 0 {
 		return fmt.Sprintf("No results for: %s", query)
@@ -917,7 +902,7 @@ func kagiStatusError(statusCode int) error {
 	}
 }
 
-type kagiFallbackResult struct {
+type kagiResult struct {
 	Type      int    `json:"t"`
 	URL       string `json:"url"`
 	Title     string `json:"title"`
@@ -926,18 +911,7 @@ type kagiFallbackResult struct {
 	Published string `json:"published"`
 }
 
-func fallbackKagiSearchResults(resp *http.Response, count int) ([]SearchResultItem, error) {
-	if resp == nil || resp.Body == nil {
-		return nil, fmt.Errorf("failed to parse response: empty response body")
-	}
-	body, err := readSearchBody(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-	return parseFallbackKagiSearchResults(body, count)
-}
-
-func parseFallbackKagiSearchResults(body []byte, count int) ([]SearchResultItem, error) {
+func parseKagiSearchResults(body []byte, count int) ([]SearchResultItem, error) {
 	if count <= 0 {
 		count = 10
 	}
@@ -956,27 +930,27 @@ func parseFallbackKagiSearchResults(body []byte, count int) ([]SearchResultItem,
 	switch data[0] {
 	case '{':
 		var modern struct {
-			Search []kagiFallbackResult `json:"search"`
+			Search []kagiResult `json:"search"`
 		}
 		if err := json.Unmarshal(data, &modern); err != nil {
 			return nil, fmt.Errorf("failed to parse response: %w", err)
 		}
-		appendFallbackKagiResults(&results, modern.Search, count, false)
+		appendKagiResults(&results, modern.Search, count, false)
 	case '[':
-		var legacy []kagiFallbackResult
+		var legacy []kagiResult
 		if err := json.Unmarshal(data, &legacy); err != nil {
 			return nil, fmt.Errorf("failed to parse response: %w", err)
 		}
-		appendFallbackKagiResults(&results, legacy, count, true)
+		appendKagiResults(&results, legacy, count, true)
 	default:
 		return nil, fmt.Errorf("failed to parse response: unexpected data shape")
 	}
 	return results, nil
 }
 
-func appendFallbackKagiResults(
+func appendKagiResults(
 	results *[]SearchResultItem,
-	items []kagiFallbackResult,
+	items []kagiResult,
 	count int,
 	requireLegacyType bool,
 ) {
@@ -1002,33 +976,6 @@ func appendFallbackKagiResults(
 			Published: published,
 		})
 	}
-}
-
-func kagiSearchResults(searchResp *kagiopenapi.Search200Response, count int) []SearchResultItem {
-	if count <= 0 {
-		count = 10
-	}
-	if searchResp == nil || searchResp.Data == nil {
-		return nil
-	}
-
-	results := make([]SearchResultItem, 0, count)
-	for _, item := range searchResp.Data.Search {
-		if len(results) >= count {
-			break
-		}
-		urlStr := strings.TrimSpace(item.GetUrl())
-		if urlStr == "" {
-			continue
-		}
-		results = append(results, SearchResultItem{
-			Title:     cleanSearchText(item.GetTitle()),
-			URL:       urlStr,
-			Snippet:   cleanSearchText(item.GetSnippet()),
-			Published: strings.TrimSpace(item.GetTime()),
-		})
-	}
-	return results
 }
 
 func cleanSearchText(content string) string {
@@ -1145,6 +1092,54 @@ func (p *GeminiSearchProvider) Search(
 	return strings.Join(lines, "\n"), nil
 }
 
+func parseSogouResults(pageHTML string, count int) []SearchResultItem {
+	matches := reSogouResultJSON.FindAllStringSubmatch(pageHTML, -1)
+	results := make([]SearchResultItem, 0, count)
+	seenURLs := make(map[string]bool)
+
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+
+		var item struct {
+			Title   string `json:"title"`
+			URL     string `json:"url"`
+			Content string `json:"content"`
+			Summary string `json:"summary"`
+			Date    string `json:"date"`
+		}
+		if err := json.Unmarshal([]byte(match[1]), &item); err != nil {
+			continue
+		}
+
+		title := strings.TrimSpace(html.UnescapeString(stripTags(item.Title)))
+		link := strings.TrimSpace(html.UnescapeString(item.URL))
+		if title == "" || link == "" || seenURLs[link] {
+			continue
+		}
+
+		snippet := item.Content
+		if strings.TrimSpace(snippet) == "" {
+			snippet = item.Summary
+		}
+		snippet = strings.TrimSpace(html.UnescapeString(stripTags(snippet)))
+
+		seenURLs[link] = true
+		results = append(results, SearchResultItem{
+			Title:     title,
+			URL:       link,
+			Snippet:   snippet,
+			Published: strings.TrimSpace(item.Date),
+		})
+		if len(results) >= count {
+			break
+		}
+	}
+
+	return results
+}
+
 func (p *SogouSearchProvider) Search(
 	ctx context.Context,
 	query string,
@@ -1182,36 +1177,12 @@ func (p *SogouSearchProvider) Search(
 			break
 		}
 
-		matches := reSogouTitle.FindAllStringSubmatch(html, -1)
-		for _, match := range matches {
-			if len(match) < 3 {
+		for _, item := range parseSogouResults(html, count) {
+			if seenURLs[item.URL] {
 				continue
 			}
-
-			title := stripTags(match[2])
-			link := extractSogouURL(match[1])
-			if title == "" || link == "" || seenURLs[link] {
-				continue
-			}
-			seenURLs[link] = true
-
-			start := strings.Index(html, match[0])
-			snippet := ""
-			if start >= 0 {
-				after := html[start+len(match[0]):]
-				if len(after) > 2000 {
-					after = after[:2000]
-				}
-				if snippetMatch := reSogouSnippet.FindStringSubmatch(after); len(snippetMatch) > 1 {
-					snippet = stripTags(snippetMatch[1])
-				}
-			}
-
-			results = append(results, SearchResultItem{
-				Title:   title,
-				URL:     link,
-				Snippet: snippet,
-			})
+			seenURLs[item.URL] = true
+			results = append(results, item)
 			if len(results) >= count {
 				break
 			}
@@ -1224,7 +1195,7 @@ func (p *SogouSearchProvider) Search(
 
 	lines := []string{fmt.Sprintf("Results for: %s (via Sogou)", query)}
 	for i, item := range results {
-		lines = appendSearchResult(lines, i+1, item.Title, item.URL, item.Snippet)
+		lines = appendSearchResult(lines, i+1, item.Title, item.URL, item.Snippet, item.Published)
 	}
 	return strings.Join(lines, "\n"), nil
 }
@@ -1252,9 +1223,12 @@ func (p *DuckDuckGoSearchProvider) Search(
 
 	req.Header.Set("User-Agent", userAgent)
 
-	body, _, err := sendSearchRequest(p.client, req)
+	body, status, err := sendSearchRequest(p.client, req)
 	if err != nil {
 		return "", err
+	}
+	if status != http.StatusOK {
+		return "", fmt.Errorf("DuckDuckGo returned status %d", status)
 	}
 
 	return p.extractResults(string(body), count, query)
@@ -1265,57 +1239,60 @@ func (p *DuckDuckGoSearchProvider) extractResults(
 	count int,
 	query string,
 ) (string, error) {
-	// Simple regex based extraction for DDG HTML
-	// Strategy: Find all result containers or key anchors directly
-
-	// Try finding the result links directly first, as they are the most critical
-	// Pattern: <a class="result__a" href="...">Title</a>
-	// The previous regex was a bit strict. Let's make it more flexible for attributes order/content
-	matches := reDDGLink.FindAllStringSubmatch(html, count+5)
-
-	if len(matches) == 0 {
+	// Read one extra link to delimit the last requested result's snippet.
+	links := reDDGLink.FindAllStringSubmatchIndex(html, count+1)
+	if len(links) == 0 {
 		return fmt.Sprintf("No results found or extraction failed. Query: %s", query), nil
 	}
 
-	var lines []string
-	lines = append(lines, fmt.Sprintf("Results for: %s (via DuckDuckGo)", query))
+	lines := []string{fmt.Sprintf("Results for: %s (via DuckDuckGo)", query)}
+	for i := range min(len(links), count) {
+		link := links[i]
+		urlStr := cleanDuckDuckGoURL(html[link[2]:link[3]])
+		title := strings.TrimSpace(stripTags(html[link[4]:link[5]]))
 
-	// Pre-compile snippet regex to run inside the loop
-	// We'll search for snippets relative to the link position or just globally if needed
-	// But simple global search for snippets might mismatch order.
-	// Since we only have the raw HTML string, let's just extract snippets globally and assume order matches (risky but simple for regex)
-	// Or better: Let's assume the snippet follows the link in the HTML
-
-	// A better regex approach: iterate through text and find matches in order
-	// But for now, let's grab all snippets too
-	snippetMatches := reDDGSnippet.FindAllStringSubmatch(html, count+5)
-
-	maxItems := min(len(matches), count)
-
-	for i := range maxItems {
-		urlStr := matches[i][1]
-		title := stripTags(matches[i][2])
-		title = strings.TrimSpace(title)
-
-		// URL decoding if needed
-		if strings.Contains(urlStr, "uddg=") {
-			if u, err := url.QueryUnescape(urlStr); err == nil {
-				_, after, ok := strings.Cut(u, "uddg=")
-				if ok {
-					urlStr = after
-				}
-			}
+		// Attach the snippet that sits between this result's link and the next
+		// one, so a result without a snippet cannot borrow its neighbour's text.
+		end := len(html)
+		if i+1 < len(links) {
+			end = links[i+1][0]
 		}
-
 		snippet := ""
-		// Attempt to attach snippet if available and index aligns
-		if i < len(snippetMatches) {
-			snippet = stripTags(snippetMatches[i][1])
+		if match := reDDGSnippet.FindStringSubmatch(html[link[1]:end]); match != nil {
+			snippet = stripTags(match[1])
 		}
 		lines = appendSearchResult(lines, i+1, title, urlStr, snippet)
 	}
 
 	return strings.Join(lines, "\n"), nil
+}
+
+// cleanDuckDuckGoURL unwraps DuckDuckGo's /l/?uddg= result redirect and drops
+// its tracking parameters. DDG HTML escapes the separators as &amp;, so the
+// href is unescaped before parsing; otherwise the target keeps "&rut=..." (or
+// "&amp;rut=...") and the model receives a broken URL. Direct result URLs keep
+// their own query string, minus DDG's rut token.
+func cleanDuckDuckGoURL(raw string) string {
+	raw = strings.TrimSpace(html.UnescapeString(raw))
+	if raw == "" {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	if u.Host == "duckduckgo.com" || strings.HasSuffix(u.Host, ".duckduckgo.com") {
+		if target := u.Query().Get("uddg"); target != "" {
+			return target
+		}
+	}
+	q := u.Query()
+	if !q.Has("rut") {
+		return raw
+	}
+	q.Del("rut")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func stripTags(content string) string {
@@ -1695,10 +1672,14 @@ type WebSearchTool struct {
 	provider         SearchProvider
 	maxResults       int
 	providerResolver func(query string) (SearchProvider, int)
+	multiProviders   []webSearchProvider
+	multiConcurrency int
+	shuffleProviders func([]webSearchProvider)
 }
 
 type WebSearchToolOptions struct {
 	Provider              string
+	MultiConcurrency      int
 	BraveAPIKeys          []string
 	BraveMaxResults       int
 	BraveEnabled          bool
@@ -1743,6 +1724,7 @@ type WebSearchToolOptions struct {
 func WebSearchToolOptionsFromConfig(cfg *config.Config) WebSearchToolOptions {
 	return WebSearchToolOptions{
 		Provider:              cfg.Tools.Web.Provider,
+		MultiConcurrency:      cfg.Tools.Web.MultiConcurrency,
 		BraveAPIKeys:          cfg.Tools.Web.Brave.APIKeys.Values(),
 		BraveMaxResults:       cfg.Tools.Web.Brave.MaxResults,
 		BraveEnabled:          cfg.Tools.Web.Brave.Enabled,
@@ -1794,19 +1776,7 @@ func ResolveWebSearchProviderName(opts WebSearchToolOptions, query string) (stri
 }
 
 var (
-	knownWebSearchProviders = []string{
-		"sogou",
-		"duckduckgo",
-		"gemini",
-		"brave",
-		"tavily",
-		"kagi",
-		"keenable",
-		"perplexity",
-		"searxng",
-		"glm_search",
-		"baidu_search",
-	}
+	knownWebSearchProviders        = config.WebSearchProviderNames()
 	autoPrimaryWebSearchProviders  = []string{"perplexity", "brave", "kagi", "searxng", "tavily", "gemini", "keenable"}
 	autoFallbackWebSearchProviders = []string{"baidu_search", "glm_search"}
 )
@@ -1823,6 +1793,13 @@ func isKnownWebSearchProvider(name string) bool {
 
 func (opts WebSearchToolOptions) providerReady(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "multi":
+		for _, provider := range knownWebSearchProviders {
+			if opts.providerReady(provider) {
+				return true
+			}
+		}
+		return false
 	case "sogou":
 		return opts.SogouEnabled
 	case "duckduckgo":
@@ -1853,7 +1830,10 @@ func (opts WebSearchToolOptions) providerReady(name string) bool {
 
 func (opts WebSearchToolOptions) normalizedProviderName() string {
 	providerName := strings.ToLower(strings.TrimSpace(opts.Provider))
-	if providerName != "" && providerName != "auto" && !isKnownWebSearchProvider(providerName) {
+	if providerName != "" &&
+		providerName != "auto" &&
+		providerName != "multi" &&
+		!isKnownWebSearchProvider(providerName) {
 		// Tolerate stale or manually edited config values at runtime by
 		// treating them as "auto" and falling back to the next ready provider.
 		return "auto"
@@ -1863,6 +1843,12 @@ func (opts WebSearchToolOptions) normalizedProviderName() string {
 
 func (opts WebSearchToolOptions) resolveProviderName(query string) (string, error) {
 	providerName := opts.normalizedProviderName()
+	if providerName == "multi" {
+		if opts.providerReady("multi") {
+			return "multi", nil
+		}
+		return "", nil
+	}
 	if providerName != "" && providerName != "auto" && opts.providerReady(providerName) {
 		return providerName, nil
 	}
@@ -1900,7 +1886,7 @@ func (opts WebSearchToolOptions) resolveProviderName(query string) (string, erro
 
 func (opts WebSearchToolOptions) providerByName(name string) (SearchProvider, int, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "", "auto":
+	case "", "auto", "multi":
 		return nil, 0, nil
 	case "sogou":
 		if !opts.providerReady("sogou") {
@@ -2135,9 +2121,13 @@ func prefersDuckDuckGoQuery(text string) bool {
 	return false
 }
 
-func (opts WebSearchToolOptions) buildProviderResolver() (func(query string) (SearchProvider, int), error) {
-	providersByName := make(map[string]SearchProvider, len(knownWebSearchProviders))
-	maxResultsByName := make(map[string]int, len(knownWebSearchProviders))
+func (opts WebSearchToolOptions) buildProviderRegistry() (
+	func(query string) (SearchProvider, int),
+	[]webSearchProvider,
+	error,
+) {
+	providersByName := make(map[string]webSearchProvider, len(knownWebSearchProviders))
+	providers := make([]webSearchProvider, 0, len(knownWebSearchProviders))
 
 	for _, name := range knownWebSearchProviders {
 		if !opts.providerReady(name) {
@@ -2145,13 +2135,18 @@ func (opts WebSearchToolOptions) buildProviderResolver() (func(query string) (Se
 		}
 		provider, maxResults, err := opts.providerByName(name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if provider == nil {
 			continue
 		}
-		providersByName[name] = provider
-		maxResultsByName[name] = maxResults
+		candidate := webSearchProvider{
+			name:       name,
+			provider:   provider,
+			maxResults: maxResults,
+		}
+		providersByName[name] = candidate
+		providers = append(providers, candidate)
 	}
 
 	return func(query string) (SearchProvider, int) {
@@ -2159,20 +2154,30 @@ func (opts WebSearchToolOptions) buildProviderResolver() (func(query string) (Se
 		if err != nil {
 			return nil, 0
 		}
-		provider, ok := providersByName[name]
+		candidate, ok := providersByName[name]
 		if !ok {
 			return nil, 0
 		}
-		return provider, maxResultsByName[name]
-	}, nil
+		return candidate.provider, candidate.maxResults
+	}, providers, nil
 }
 
 func NewWebSearchTool(opts WebSearchToolOptions) (*WebSearchTool, error) {
-	resolver, err := opts.buildProviderResolver()
+	resolver, providers, err := opts.buildProviderRegistry()
 	if err != nil {
 		return nil, err
 	}
+	if len(providers) == 0 {
+		return nil, nil
+	}
+
 	provider, maxResults := resolver("")
+	var multiProviders []webSearchProvider
+	if opts.normalizedProviderName() == "multi" {
+		provider = providers[0].provider
+		maxResults = providers[0].maxResults
+		multiProviders = providers
+	}
 	if provider == nil {
 		return nil, nil
 	}
@@ -2181,6 +2186,8 @@ func NewWebSearchTool(opts WebSearchToolOptions) (*WebSearchTool, error) {
 		provider:         provider,
 		maxResults:       maxResults,
 		providerResolver: resolver,
+		multiProviders:   multiProviders,
+		multiConcurrency: opts.MultiConcurrency,
 	}, nil
 }
 
@@ -2216,12 +2223,46 @@ func (t *WebSearchTool) Parameters() map[string]any {
 	}
 }
 
-func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	query, ok := args["query"].(string)
 	if !ok || strings.TrimSpace(query) == "" {
-		return ErrorResult("query is required")
+		return toolshared.ErrorResult("query is required")
 	}
 	query = strings.TrimSpace(query)
+
+	rangeCode, err := normalizeSearchRange("")
+	if err != nil {
+		return toolshared.ErrorResult(err.Error())
+	}
+	if rawRange, exists := args["range"]; exists {
+		rangeStr, ok := rawRange.(string)
+		if !ok {
+			return toolshared.ErrorResult("range must be a string")
+		}
+		rangeCode, err = normalizeSearchRange(rangeStr)
+		if err != nil {
+			return toolshared.ErrorResult(err.Error())
+		}
+	}
+
+	if len(t.multiProviders) > 0 {
+		count64, countErr := toolshared.Int64Arg(args, "count", 10)
+		if countErr != nil {
+			return toolshared.ErrorResult(countErr.Error())
+		}
+		count := 10
+		if count64 > 0 && count64 <= 10 {
+			count = int(count64)
+		}
+		result, searchErr := t.searchMulti(ctx, query, count, rangeCode)
+		if searchErr != nil {
+			return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", searchErr))
+		}
+		return &toolshared.ToolResult{
+			ForLLM:  result,
+			ForUser: result,
+		}
+	}
 
 	provider := t.provider
 	maxResults := t.maxResults
@@ -2229,39 +2270,24 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		provider, maxResults = t.providerResolver(query)
 	}
 	if provider == nil {
-		return ErrorResult("search provider is not configured")
+		return toolshared.ErrorResult("search provider is not configured")
 	}
 
 	count64, err := toolshared.Int64Arg(args, "count", int64(maxResults))
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	count := maxResults
 	if count64 > 0 && count64 <= 10 {
 		count = min(int(count64), maxResults)
 	}
 
-	rangeCode, err := normalizeSearchRange("")
-	if err != nil {
-		return ErrorResult(err.Error())
-	}
-	if rawRange, exists := args["range"]; exists {
-		rangeStr, ok := rawRange.(string)
-		if !ok {
-			return ErrorResult("range must be a string")
-		}
-		rangeCode, err = normalizeSearchRange(rangeStr)
-		if err != nil {
-			return ErrorResult(err.Error())
-		}
-	}
-
 	result, err := provider.Search(ctx, query, count, rangeCode)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("search failed: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", err))
 	}
 
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:  result,
 		ForUser: result,
 	}
@@ -2360,23 +2386,23 @@ func (t *WebFetchTool) Parameters() map[string]any {
 	}
 }
 
-func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	urlStr, ok := args["url"].(string)
 	if !ok {
-		return ErrorResult("url is required")
+		return toolshared.ErrorResult("url is required")
 	}
 
 	parsedURL, err := url.Parse(urlStr)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("invalid URL: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("invalid URL: %v", err))
 	}
 
 	if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
-		return ErrorResult("only http/https URLs are allowed")
+		return toolshared.ErrorResult("only http/https URLs are allowed")
 	}
 
 	if parsedURL.Host == "" {
-		return ErrorResult("missing domain in URL")
+		return toolshared.ErrorResult("missing domain in URL")
 	}
 
 	// Lightweight pre-flight: block obvious localhost/literal-IP without DNS resolution.
@@ -2385,7 +2411,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	if utils.IsObviousPrivateHost(hostname, t.whitelist, func() bool {
 		return allowPrivateWebFetchHosts.Load()
 	}) {
-		return ErrorResult("fetching private or local network hosts is not allowed")
+		return toolshared.ErrorResult("fetching private or local network hosts is not allowed")
 	}
 
 	// A per-call maxChars may only lower the configured flood guard: the value
@@ -2393,6 +2419,9 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	// disable truncation entirely. Requests below the advertised floor are
 	// raised to it, but never above the configured budget.
 	maxChars := t.maxChars
+	if limit, ok := toolshared.ToolResultBudgetFromContext(ctx); ok && limit > 0 && limit < maxChars {
+		maxChars = limit
+	}
 	if mc, ok := args["maxChars"].(float64); ok {
 		if mc < minMaxChars {
 			mc = minMaxChars
@@ -2418,7 +2447,9 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		if resp.StatusCode == http.StatusPaymentRequired {
 			// Payment details live in headers, so a huge 402 body must not
 			// prevent parsing them or force buffering the whole error page.
-			readLimit = int64(x402.MaxChallengeBytes)
+			// Use the same limit the old x402 package used for challenge parsing.
+			const maxChallengeBytes = 64 << 10
+			readLimit = int64(maxChallengeBytes)
 		}
 		resp.Body = http.MaxBytesReader(nil, resp.Body, readLimit)
 
@@ -2433,22 +2464,21 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 
 	if resp != nil && resp.StatusCode == http.StatusPaymentRequired {
 		// A 402 is not a generic fetch failure: the server has told us the
-		// resource is paid. Parse the challenge even when the bounded body read
-		// was truncated, because the canonical details are in the headers.
+		// resource is paid. Signal payment required without parsing x402 details.
 		return paymentRequiredResult(urlStr, resp, body)
 	}
 
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			return ErrorResult(
+			return toolshared.ErrorResult(
 				fmt.Sprintf(
 					"failed to read response: size exceeded %d bytes limit",
 					t.fetchLimitBytes,
 				),
 			)
 		}
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 
 	// Cloudflare (and similar WAFs) signal bot challenges with 403 + cf-mitigated: challenge.
@@ -2473,18 +2503,17 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		default:
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(err2, &maxBytesErr) {
-				return ErrorResult(
+				return toolshared.ErrorResult(
 					fmt.Sprintf("failed to read response: size exceeded %d bytes limit", t.fetchLimitBytes),
 				)
 			}
-			return ErrorResult(err2.Error())
+			return toolshared.ErrorResult(err2.Error())
 		}
 	}
 
 	if resp.StatusCode == http.StatusPaymentRequired {
 		// A 402 is not a generic fetch failure: the server has told us the
-		// resource is paid. Parse the challenge so the agent can explain the
-		// terms instead of reporting an opaque "request failed".
+		// resource is paid. Signal payment required without parsing x402 details.
 		return paymentRequiredResult(urlStr, resp, body)
 	}
 
@@ -2533,19 +2562,37 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		text = formatted.String()
 		extractor = "json"
 
-	case mediaType == "text/html" || looksLikeHTML(bodyStr):
+	case isHTMLContentType(mediaType, bodyStr):
 		switch strings.ToLower(t.format) {
 		case "markdown":
 			var err error
 			text, err = utils.HtmlToMarkdown(bodyStr)
 			if err != nil {
-				return ErrorResult(fmt.Sprintf("failed to HTML to markdown: %v", err))
+				logger.DebugCF(
+					"tool",
+					"Markdown extraction failed, falling back to plaintext",
+					map[string]any{"url": urlStr, "error": err.Error()},
+				)
 			}
-			extractor = "markdown"
+			if strings.TrimSpace(text) == "" {
+				logger.DebugCF(
+					"tool",
+					"Markdown extraction returned empty content, falling back to plaintext",
+					map[string]any{"url": urlStr},
+				)
+				text = t.extractText(bodyStr)
+				extractor = "text"
+			} else {
+				extractor = "markdown"
+			}
 
 		default:
 			text = t.extractText(bodyStr)
 			extractor = "text"
+		}
+
+		if strings.TrimSpace(text) == "" {
+			return toolshared.ErrorResult(noReadableContentMessage)
 		}
 
 	default:
@@ -2554,24 +2601,19 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	}
 
 	fullText := text
-	text, truncated := toolshared.TruncateHeadTail(text, maxChars, "CONTENT")
+	text, headEnd, tailStart, truncated := textutil.TruncateHeadTailLabelWithBounds(text, maxChars, "CONTENT")
 
-	result := map[string]any{
-		"url":       urlStr,
-		"status":    resp.StatusCode,
-		"extractor": extractor,
-		"truncated": truncated,
-		"length":    len(text),
-		"text":      text,
+	truncatedStr := "false"
+	if truncated {
+		truncatedStr = "true"
 	}
+	header := fmt.Sprintf(
+		"URL: %s\nStatus: %d\nExtractor: %s\nTruncated: %s\nLength: %d\n\n",
+		urlStr, resp.StatusCode, extractor, truncatedStr, len(text),
+	)
 
-	resultJSON, marshalErr := json.MarshalIndent(result, "", "  ")
-	if marshalErr != nil {
-		return ErrorResult(fmt.Sprintf("failed to marshal result: %v", marshalErr))
-	}
-
-	toolResult := &ToolResult{
-		ForLLM: string(resultJSON),
+	toolResult := &toolshared.ToolResult{
+		ForLLM: header + text,
 		ForUser: fmt.Sprintf(
 			"Fetched %d bytes from %s (extractor: %s, truncated: %v)",
 			len(text),
@@ -2591,9 +2633,26 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		// budget; ForceArtifact persists the full text even when it would
 		// otherwise fit under that budget.
 		toolResult.FullText = fullText
+		toolResult.FullTextHeadEnd, toolResult.FullTextTailStart = headEnd, tailStart
 		toolResult.ForceArtifact = true
 	}
 	return toolResult
+}
+
+// isHTMLContentType keeps transport classification separate from extraction:
+// HTML and XML documents go through the readable-content pipeline, while JSON
+// and unknown binary/text payloads keep their dedicated handling.
+func isHTMLContentType(mediaType, body string) bool {
+	switch strings.ToLower(mediaType) {
+	case "text/html", "application/xhtml+xml", "application/xml", "text/xml":
+		return true
+	case "", "application/octet-stream":
+		// Missing or unparsable Content-Type is the only case where body
+		// sniffing may override transport metadata.
+		return looksLikeHTML(body)
+	default:
+		return false
+	}
 }
 
 func looksLikeHTML(body string) bool {

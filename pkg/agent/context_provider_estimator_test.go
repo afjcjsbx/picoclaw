@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
 )
 
 type reasoningReplayTestProvider struct {
@@ -116,6 +116,8 @@ func TestCompactBeforeLLMUsesActiveTurnBoundaryAndProviderEstimate(t *testing.T)
 			ReasoningContent: strings.Repeat("reasoning ", 10_000),
 		}},
 		activeProvider: agent.Provider,
+		contextWindow:  agent.ContextWindow,
+		maxTokens:      agent.MaxTokens,
 	}
 	cm := &recordingContextManager{}
 	pipeline := &Pipeline{ContextManager: cm}

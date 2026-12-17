@@ -6,17 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/isolation"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -100,8 +99,8 @@ type processHookAfterLLMResponse struct {
 
 type processHookBeforeToolResponse struct {
 	processHookDecisionResponse
-	Call   *ToolCallHookRequest `json:"call,omitempty"`
-	Result *tools.ToolResult    `json:"result,omitempty"` // Result returned directly by hook (for respond action)
+	Call   *ToolCallHookRequest   `json:"call,omitempty"`
+	Result *toolshared.ToolResult `json:"result,omitempty"` // Result returned directly by hook (for respond action)
 }
 
 type processHookAfterToolResponse struct {
@@ -117,9 +116,13 @@ func NewProcessHook(ctx context.Context, name string, opts ProcessHookOptions) (
 	cmd := exec.Command(opts.Command[0], opts.Command[1:]...)
 	cmd.Dir = opts.Dir
 	if opts.ExactEnv {
+		// Plugin host: use exactly the declared env, no parent inheritance.
 		cmd.Env = append([]string{}, opts.Env...)
-	} else if len(opts.Env) > 0 {
-		cmd.Env = append(os.Environ(), opts.Env...)
+	} else {
+		// Non-exact: start from the filtered (or full when disabled) parent
+		// env, then append caller-supplied overrides. Explicit values in
+		// opts.Env always take effect because they appear last in the slice.
+		cmd.Env = append(isolation.InheritedEnv(), opts.Env...)
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -507,25 +510,6 @@ func (ph *ProcessHook) removePending(id uint64) {
 	}
 }
 
-func (al *AgentLoop) MountProcessHook(ctx context.Context, name string, opts ProcessHookOptions) error {
-	if al == nil {
-		return fmt.Errorf("agent loop is nil")
-	}
-	processHook, err := NewProcessHook(ctx, name, opts)
-	if err != nil {
-		return err
-	}
-	if err := al.MountHook(HookRegistration{
-		Name:   name,
-		Source: HookSourceProcess,
-		Hook:   processHook,
-	}); err != nil {
-		_ = processHook.Close()
-		return err
-	}
-	return nil
-}
-
 func newProcessHookObserveKinds(kinds []string) map[string]struct{} {
 	if len(kinds) == 0 {
 		return nil
@@ -542,4 +526,29 @@ func newProcessHookObserveKinds(kinds []string) map[string]struct{} {
 		return nil
 	}
 	return normalized
+}
+
+func hookJSONValue(value any) any {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	var result any
+	if json.Unmarshal(data, &result) != nil {
+		return nil
+	}
+	return result
+}
+
+func hookMapValue(value any, key string) any {
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	for name, item := range fields {
+		if strings.EqualFold(name, key) {
+			return item
+		}
+	}
+	return nil
 }

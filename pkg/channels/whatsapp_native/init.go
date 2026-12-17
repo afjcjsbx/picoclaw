@@ -3,33 +3,20 @@ package whatsapp
 import (
 	"path/filepath"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func init() {
-	channels.RegisterFactory(
+	channels.RegisterSafeFactoryFull(
 		config.ChannelWhatsAppNative,
-		func(channelName, channelType string, cfg *config.Config, b *bus.MessageBus) (channels.Channel, error) {
-			bc := cfg.Channels[channelName]
-			decoded, err := bc.GetDecoded()
-			if err != nil {
-				return nil, err
-			}
-			c, ok := decoded.(*config.WhatsAppSettings)
-			if !ok {
-				return nil, channels.ErrSendFailed
-			}
+		func(cfg *config.Config, bc *config.Channel, c *config.WhatsAppSettings, b *bus.MessageBus) (channels.Channel, error) {
 			storePath := c.SessionStorePath
 			if storePath == "" {
 				storePath = filepath.Join(cfg.WorkspacePath(), "whatsapp")
 			}
-			ch, err := NewWhatsAppNativeChannel(bc, channelName, c, b, storePath)
-			if err != nil {
-				return nil, err
-			}
-			return ch, nil
+			return NewWhatsAppNativeChannel(bc, config.ChannelWhatsAppNative, c, b, storePath)
 		},
 	)
 }

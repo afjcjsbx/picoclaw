@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/skills"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 const defaultInstallSkillRegistry = "github"
@@ -38,6 +38,7 @@ type skillSupportItem struct {
 	RegistryURL      string `json:"registry_url,omitempty"`
 	InstalledVersion string `json:"installed_version,omitempty"`
 	InstalledAt      int64  `json:"installed_at,omitempty"`
+	PluginID         string `json:"plugin_id,omitempty"`
 }
 
 type skillDetailResponse struct {
@@ -152,7 +153,7 @@ func (h *Handler) handleGetSkill(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		content, err := loadSkillContent(skillItem.Path)
+		content, err := loadSkillContentForItem(cfg, skillItem)
 		if err != nil {
 			http.Error(w, "Skill content not found", http.StatusNotFound)
 			return
@@ -504,7 +505,13 @@ func (h *Handler) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 		}
 		dirPath := filepath.Clean(filepath.Dir(skill.Path))
 		workspaceDir := filepath.Clean(cfg.WorkspacePath())
-		if !isWithinDir(dirPath, workspaceDir) {
+		// A symlinked skill dir is unlinked, never followed: RemoveAll leaves the
+		// target alone, so only its parent needs to stay inside the workspace.
+		guardPath := dirPath
+		if fi, lerr := os.Lstat(dirPath); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			guardPath = filepath.Dir(dirPath)
+		}
+		if !isWithinDir(guardPath, workspaceDir) {
 			http.Error(w, "path escapes workspace directory", http.StatusBadRequest)
 			return
 		}
@@ -577,7 +584,19 @@ func buildSkillSupportItems(cfg *config.Config) ([]skillSupportItem, error) {
 		}
 		items = append(items, item)
 	}
+
+	items = append(items, pluginSkillItems(cfg)...)
 	return items, nil
+}
+
+func loadSkillContentForItem(cfg *config.Config, item skillSupportItem) (string, error) {
+	if item.PluginID == "" {
+		return loadSkillContent(item.Path)
+	}
+	if body, ok := pluginSkillBody(cfg, item); ok {
+		return body, nil
+	}
+	return "", fs.ErrNotExist
 }
 
 func buildWorkspaceSkillItemsByDirectory(cfg *config.Config) (map[string]skillSupportItem, error) {

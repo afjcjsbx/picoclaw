@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
-// jsonSession mirrors pkg/session.Session for migration purposes.
+// jsonSession mirrors the legacy sessions/*.json schema for migration purposes.
 type jsonSession struct {
 	Key      string              `json:"key"`
 	Messages []providers.Message `json:"messages"`

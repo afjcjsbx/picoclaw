@@ -95,7 +95,7 @@ func (t *EditFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		if err != nil {
 			return ErrorResult(fmt.Sprintf("patch failed: %v", err))
 		}
-		return DiffResult(path, beforeContent, afterContent)
+		return DiffResult(ctx, path, beforeContent, afterContent)
 	}
 
 	oldText, ok := args["old_text"].(string)
@@ -112,7 +112,7 @@ func (t *EditFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
-	return DiffResult(path, beforeContent, afterContent)
+	return DiffResult(ctx, path, beforeContent, afterContent)
 }
 
 type AppendFileTool struct {

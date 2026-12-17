@@ -4,7 +4,6 @@ package isolation
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,8 +11,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 func applyPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
@@ -40,6 +39,11 @@ func applyPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, roo
 			disableHint,
 		)
 	}
+	if versionErr := checkBwrapVersion(bwrapPath, func(path string, args ...string) ([]byte, error) {
+		return exec.Command(path, args...).Output()
+	}); versionErr != nil {
+		return versionErr
+	}
 	if cmd == nil || cmd.Path == "" || len(cmd.Args) == 0 {
 		return nil
 	}
@@ -54,6 +58,10 @@ func applyPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, roo
 	if err != nil {
 		return err
 	}
+	// Resolve any symlink components so bwrap can use the directory as a
+	// mount target. bwrap >= 0.12 rejects symlink paths with
+	// "Can't mount on symlink destination".
+	execDir = resolveLinuxExecDir(execDir)
 	resolvedPath, err := resolveLinuxCommandPath(originalPath, execDir)
 	if err != nil {
 		return err
@@ -64,13 +72,11 @@ func applyPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, roo
 	// arguments needed to preserve the original command semantics.
 	plan := BuildLinuxMountPlan(root, isolation.ExposePaths)
 	plan = appendLinuxCommandMountRules(plan, resolvedPath)
-	if execDir != "" {
-		plan = ensureLinuxMountRule(plan, execDir, execDir, "rw")
-		if resolved, resolveErr := filepath.EvalSymlinks(execDir); resolveErr == nil && resolved != execDir {
-			plan = ensureLinuxMountRule(plan, resolved, resolved, "rw")
-		}
-	}
+	plan = appendLinuxWorkingDirMount(plan, execDir)
 	plan = appendLinuxArgumentMounts(plan, originalArgs[1:])
+	if guardErr := checkSymlinkMountTargets(plan); guardErr != nil {
+		return guardErr
+	}
 	logger.DebugCF("isolation", "linux isolation mount plan",
 		map[string]any{
 			"root":        root,
@@ -81,6 +87,24 @@ func applyPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, roo
 	bwrapArgs, err := buildLinuxBwrapArgs(originalPath, resolvedPath, originalArgs, execDir, plan, namespaceFlags)
 	if err != nil {
 		return err
+	}
+	if isolation.BlockNetwork {
+		if namespaceFlags["--unshare-net"] {
+			bwrapArgs = insertLinuxUnshareNet(bwrapArgs)
+		} else {
+			linuxBlockNetworkFallbackWarnOnce.Do(func() {
+				logger.WarnCF(
+					"isolation",
+					"block_network requested but bubblewrap dropped --unshare-net; network namespace isolation is not active",
+					map[string]any{
+						"flag":                "--unshare-net",
+						"namespace_isolation": "not active",
+						"reason":              "kernel lacks network namespace support; bwrap returned 'Creating new namespace failed'",
+						"risk":                "child processes share the host network namespace and can reach loopback, LAN, and internet",
+					},
+				)
+			})
+		}
 	}
 
 	cmd.Path = bwrapPath
@@ -113,45 +137,41 @@ func postStartPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig,
 func cleanupPendingPlatformResources(cmd *exec.Cmd) {
 }
 
-// Unsupported optional namespaces are omitted so mount and filesystem isolation
-// can still run; the dropped namespace is an explicit security tradeoff.
-var linuxOptionalNamespaceFlags = []string{"--unshare-ipc"}
+// Namespace flags that PicoClaw probes once per process. Flags unsupported by
+// the kernel are omitted with a warning so bubblewrap can still enforce its
+// mount namespace and filesystem view.
+var (
+	linuxOptionalNamespaceFlags = []string{"--unshare-ipc"}
+	linuxProbedNamespaceFlags   = []string{
+		"--unshare-pid",
+		"--unshare-user",
+		"--unshare-ipc",
+		"--unshare-net",
+	}
+)
 
-var linuxNamespaceProbe struct {
-	once  sync.Once
-	flags map[string]bool
-	err   error
-}
+var (
+	linuxNamespaceProbe struct {
+		once  sync.Once
+		flags map[string]bool
+		err   error
+	}
+	linuxBlockNetworkFallbackWarnOnce sync.Once
+)
 
 func cachedLinuxNamespaceFlags(bwrapPath string) (map[string]bool, error) {
 	linuxNamespaceProbe.once.Do(func() {
+		run := func(path string, args ...string) ([]byte, error) {
+			var stderr bytes.Buffer
+			cmd := exec.Command(path, args...)
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			return stderr.Bytes(), err
+		}
 		linuxNamespaceProbe.flags, linuxNamespaceProbe.err = probeLinuxNamespaceFlags(
 			bwrapPath,
-			func(path string, args ...string) ([]byte, error) {
-				var stderr bytes.Buffer
-				cmd := exec.Command(path, args...)
-				cmd.Stderr = &stderr
-				err := cmd.Run()
-				return stderr.Bytes(), err
-			},
+			run,
 		)
-		if linuxNamespaceProbe.err != nil {
-			return
-		}
-		for _, flag := range linuxOptionalNamespaceFlags {
-			if !linuxNamespaceProbe.flags[flag] {
-				logger.WarnCF(
-					"isolation",
-					"bubblewrap dropped "+flag+"; corresponding namespace isolation is not active",
-					map[string]any{
-						"flag":                flag,
-						"namespace_isolation": "not active",
-						"reason":              "kernel lacks this namespace; bwrap returned 'Creating new namespace failed' (EINVAL)",
-						"remaining_isolation": "mount namespace, filesystem view, and user environment remain active",
-					},
-				)
-			}
-		}
 	})
 	return linuxNamespaceProbe.flags, linuxNamespaceProbe.err
 }
@@ -160,31 +180,74 @@ func probeLinuxNamespaceFlags(
 	bwrapPath string,
 	run func(string, ...string) ([]byte, error),
 ) (map[string]bool, error) {
-	flags := make(map[string]bool, len(linuxOptionalNamespaceFlags))
-	for _, flag := range linuxOptionalNamespaceFlags {
-		output, err := run(bwrapPath,
-			"--ro-bind", "/", "/",
-			"--dev", "/dev",
-			"--proc", "/proc",
-			flag,
-			"--", "true",
+	flags := make(map[string]bool, len(linuxProbedNamespaceFlags))
+	for _, flag := range linuxProbedNamespaceFlags {
+		var (
+			supported bool
+			err       error
 		)
-		if err == nil {
-			flags[flag] = true
-			continue
+		if flag == "--unshare-pid" {
+			supported, err = probeLinuxPIDNamespace(bwrapPath, run)
+		} else {
+			supported, err = probeLinuxNamespaceFlag(bwrapPath, flag, run)
 		}
-		if strings.Contains(string(output), "Creating new namespace failed") {
-			flags[flag] = false
-			continue
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf(
-			"probe bubblewrap namespace flag %s: %w: %s",
-			flag,
-			err,
-			strings.TrimSpace(string(output)),
-		)
+		flags[flag] = supported
+		if !supported {
+			logLinuxNamespaceFallback(flag)
+		}
 	}
 	return flags, nil
+}
+
+func probeLinuxNamespaceFlag(
+	bwrapPath string,
+	flag string,
+	run func(string, ...string) ([]byte, error),
+) (bool, error) {
+	output, err := run(bwrapPath,
+		"--ro-bind", "/", "/",
+		"--dev", "/dev",
+		"--proc", "/proc",
+		flag,
+		"--", "true",
+	)
+	if err == nil {
+		return true, nil
+	}
+	if isLinuxNamespaceUnsupported(output) {
+		return false, nil
+	}
+	return false, fmt.Errorf(
+		"probe bubblewrap namespace flag %s: %w: %s",
+		flag,
+		err,
+		strings.TrimSpace(string(output)),
+	)
+}
+
+func logLinuxNamespaceFallback(flag string) {
+	remaining := "mount namespace, filesystem view, and user environment remain active"
+	switch flag {
+	case "--unshare-pid":
+		remaining = "mount namespace, filesystem view, user environment, and dropped capabilities remain active; host processes remain visible via /proc"
+	case "--unshare-user":
+		remaining = "mount namespace, filesystem view, user environment, and dropped capabilities remain active"
+	case "--unshare-net":
+		remaining = "mount namespace, filesystem view, and user environment remain active; network is shared with the host"
+	}
+	logger.WarnCF(
+		"isolation",
+		"bubblewrap dropped "+flag+"; corresponding namespace isolation is not active",
+		map[string]any{
+			"flag":                flag,
+			"namespace_isolation": "not active",
+			"reason":              "kernel lacks this namespace; bwrap returned 'Creating new namespace failed'",
+			"remaining_isolation": remaining,
+		},
+	)
 }
 
 // buildLinuxBwrapArgs translates the mount plan into the bubblewrap command
@@ -200,6 +263,13 @@ func buildLinuxBwrapArgs(
 	bwrapArgs := []string{
 		"bwrap",
 		"--die-with-parent",
+		// --new-session calls setsid(2) in the sandbox so it has no controlling
+		// terminal and cannot inject characters into the caller's terminal via
+		// TIOCSTI (CVE-2017-5226).
+		"--new-session",
+	}
+	if namespaceFlags["--unshare-pid"] {
+		bwrapArgs = append(bwrapArgs, "--unshare-pid")
 	}
 	for _, flag := range linuxOptionalNamespaceFlags {
 		if namespaceFlags[flag] {
@@ -207,6 +277,24 @@ func buildLinuxBwrapArgs(
 		}
 	}
 	bwrapArgs = append(bwrapArgs, "--proc", "/proc", "--dev", "/dev")
+	// Some tools hardcode /tmp even when TMPDIR points into runtime-user-env.
+	// Mount a fresh per-sandbox tmpfs so they have a writable temp directory
+	// without exposing the host /tmp. This runs before the bind rules below so
+	// an explicit expose_paths or argument mount for /tmp can still override it.
+	bwrapArgs = append(bwrapArgs, "--tmpfs", "/tmp")
+	// Drop all capabilities unconditionally so the sandboxed process cannot
+	// exercise Linux privileges it may have inherited from the caller.
+	bwrapArgs = append(bwrapArgs, "--cap-drop", "ALL")
+	// When running as root, bwrap does not create a user namespace by itself.
+	// Without one the process retains the full host capability set even after
+	// --cap-drop because the kernel only checks CapEff inside a user namespace.
+	// --unshare-user creates a new user namespace where the process appears as
+	// uid 0 but holds no host capabilities (CapEff stays all-zero). If the
+	// kernel does not support user namespaces, the probe omits the flag and
+	// --cap-drop ALL still clears the process capability sets.
+	if linuxEUID() == 0 && namespaceFlags["--unshare-user"] {
+		bwrapArgs = append(bwrapArgs, "--unshare-user")
+	}
 	for _, rule := range plan {
 		flag, err := linuxBindFlag(rule)
 		if err != nil {
@@ -226,6 +314,37 @@ func buildLinuxBwrapArgs(
 		bwrapArgs = append(bwrapArgs, originalArgs[1:]...)
 	}
 	return bwrapArgs, nil
+}
+
+// linuxEffectiveMountMode returns the mode of the last rule whose target is
+// path or an ancestor of path. Mount rules are applied in order, so the last
+// matching rule determines the effective access. An empty result means no
+// existing rule makes path visible.
+func linuxEffectiveMountMode(plan []MountRule, path string) string {
+	clean := filepath.Clean(path)
+	mode := ""
+	for _, rule := range plan {
+		if boundaryPathWithin(filepath.Clean(rule.Target), clean) {
+			mode = rule.Mode
+		}
+	}
+	return mode
+}
+
+// appendLinuxWorkingDirMount makes the effective working directory visible
+// without widening the writable boundary. A cwd already covered by an existing
+// rule keeps that rule's mode; otherwise it is mounted read-only. Writable
+// locations must come from workspace, runtime-user-env, or an explicit rw
+// expose_paths rule, so a remembered cwd such as /etc or the instance root
+// cannot turn into a writable hole in the sandbox.
+func appendLinuxWorkingDirMount(plan []MountRule, execDir string) []MountRule {
+	if execDir == "" {
+		return plan
+	}
+	if linuxEffectiveMountMode(plan, execDir) != "" {
+		return plan
+	}
+	return ensureLinuxMountRule(plan, execDir, execDir, "ro")
 }
 
 func resolveLinuxWorkingDir(originalDir, originalPath string) (string, string, error) {
@@ -267,43 +386,24 @@ func appendLinuxArgumentMounts(plan []MountRule, args []string) []MountRule {
 		if !ok {
 			continue
 		}
-		clean := filepath.Clean(path)
-		if _, err := os.Stat(clean); err == nil {
-			// Absolute path arguments are exposed read-only: a directory passed
-			// on the command line must not become a writable hole in the
-			// sandbox. Writable locations come from expose_paths or the cwd.
-			plan = ensureLinuxMountRule(plan, clean, clean, "ro")
-			if resolved, resolveErr := filepath.EvalSymlinks(clean); resolveErr == nil && resolved != clean {
-				plan = ensureLinuxMountRule(plan, resolved, resolved, "ro")
-			}
-			continue
-		} else if !errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		parent := filepath.Dir(clean)
-		if parent == clean {
-			continue
-		}
-		if _, err := os.Stat(parent); err == nil {
-			plan = ensureLinuxMountRule(plan, parent, parent, "rw")
-		}
+		plan = appendLinuxArgumentMountsFor(plan, path)
 	}
 	return plan
 }
 
 func linuxArgumentPath(arg string) (string, bool) {
-	if filepath.IsAbs(arg) {
-		return arg, true
+	// Plain absolute path token: must contain no shell metacharacters so that
+	// command strings like "cat /home/bob/x; rm -rf /" are never treated as
+	// paths. See isLinuxArgPathCandidate in arg_mounts_linux.go.
+	if path, ok := isLinuxArgPathCandidate(arg); ok {
+		return path, true
 	}
+	// --flag=value form: extract the value and apply the same candidate check.
 	idx := strings.IndexRune(arg, '=')
 	if idx <= 0 || idx == len(arg)-1 {
 		return "", false
 	}
-	value := arg[idx+1:]
-	if !filepath.IsAbs(value) {
-		return "", false
-	}
-	return value, true
+	return isLinuxArgPathCandidate(arg[idx+1:])
 }
 
 func isRelativeCommandPath(path string) bool {

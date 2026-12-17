@@ -165,7 +165,7 @@ export function SubagentsPage() {
                     "pages.agent.subagents.stats.concurrency",
                     "Depth / concurrency",
                   )}
-                  value={`${limits.max_depth || 3} / ${limits.max_concurrent || 3}`}
+                  value={`${limits.max_depth || 1} / ${limits.max_concurrent || 3}`}
                 />
               </div>
 

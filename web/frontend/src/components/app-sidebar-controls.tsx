@@ -1,5 +1,6 @@
 import {
   IconBook,
+  IconBrandGithub,
   IconLanguage,
   IconLoader2,
   IconLogout,
@@ -105,6 +106,7 @@ export function AppSidebarControls() {
   const gatewayTooltip =
     gwError ?? (!canStart && startReason ? startReason : gatewayLabel)
   const docsLabel = t("tour.docs.title")
+  const githubLabel = t("header.github")
   const languageLabel = t("header.language", { defaultValue: "Language" })
   const themeLabel =
     theme === "dark"
@@ -239,6 +241,29 @@ export function AppSidebarControls() {
             </Button>
           </TooltipTrigger>
           <TooltipContent>{docsLabel}</TooltipContent>
+        </Tooltip>
+
+        {/* GitHub Repository Link */}
+        <Tooltip delayDuration={700}>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="size-8"
+              aria-label={githubLabel}
+              title={githubLabel}
+              asChild
+            >
+              <a
+                href="https://github.com/afjcjsbx/picoclaw"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <IconBrandGithub className="size-4.5" />
+              </a>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{githubLabel}</TooltipContent>
         </Tooltip>
 
         {/* Language Switcher */}

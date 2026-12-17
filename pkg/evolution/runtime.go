@@ -12,14 +12,19 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 var ErrApplyDraftFailed = errors.New("apply draft failed")
+
+const (
+	taskRecordSummaryMaxRunes     = 160
+	taskRecordFinalOutputMaxRunes = 1200
+)
 
 type RuntimeOptions struct {
 	Config              config.EvolutionConfig
@@ -33,6 +38,9 @@ type RuntimeOptions struct {
 	SuccessJudgeFactory func(workspace string) SuccessJudge
 	Applier             *Applier
 	ApplierFactory      func(workspace string) *Applier
+	// MaxLLMCallsPerRun bounds the LLM calls in one cold-path run. Zero
+	// leaves the budget unlimited.
+	MaxLLMCallsPerRun int
 }
 
 type Runtime struct {
@@ -49,6 +57,7 @@ type Runtime struct {
 	successJudgeFactory func(workspace string) SuccessJudge
 	applier             *Applier
 	applierFactory      func(workspace string) *Applier
+	maxLLMCallsPerRun   int
 }
 
 type TurnCaseInput struct {
@@ -90,6 +99,7 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 		successJudgeFactory: opts.SuccessJudgeFactory,
 		applier:             opts.Applier,
 		applierFactory:      opts.ApplierFactory,
+		maxLLMCallsPerRun:   opts.MaxLLMCallsPerRun,
 	}, nil
 }
 
@@ -110,7 +120,7 @@ func (rt *Runtime) FinalizeTurn(ctx context.Context, input TurnCaseInput) error 
 		CreatedAt:      createdAt,
 		SessionKey:     input.SessionKey,
 		Summary:        buildRecordSummary(input),
-		FinalOutput:    summarizeText(input.FinalContent, 1200),
+		FinalOutput:    summarizeText(input.FinalContent, taskRecordFinalOutputMaxRunes),
 		Status:         RecordStatus("new"),
 		Success:        &success,
 		UsedSkillNames: append([]string(nil), usedSkillNames...),
@@ -163,7 +173,7 @@ func buildTaskRecordID(input TurnCaseInput, createdAt time.Time) string {
 }
 
 func buildRecordSummary(input TurnCaseInput) string {
-	if goal := summarizeText(input.UserMessage, 160); goal != "" {
+	if goal := summarizeText(input.UserMessage, taskRecordSummaryMaxRunes); goal != "" {
 		return goal
 	}
 	return fmt.Sprintf("turn %s finished with status=%s", input.TurnID, input.Status)
@@ -174,15 +184,7 @@ func summarizeText(text string, maxLen int) string {
 	if text == "" || maxLen <= 0 {
 		return text
 	}
-	if utf8.RuneCountInString(text) <= maxLen {
-		return text
-	}
-	if maxLen <= 3 {
-		runes := []rune(text)
-		return string(runes[:maxLen])
-	}
-	runes := []rune(text)
-	return string(runes[:maxLen-3]) + "..."
+	return textutil.TruncateRunesTotal(text, maxLen)
 }
 
 func buildUsedSkillNames(input TurnCaseInput) []string {
@@ -224,11 +226,19 @@ func uniqueTrimmedNames(values []string) []string {
 	return out
 }
 
+// RunColdPathOnceWithFocus runs one cold path with an explicit user focus. The
+// focus prioritizes related task records and is included in the LLM prompts; it
+// does not change which records are eligible.
+func (rt *Runtime) RunColdPathOnceWithFocus(ctx context.Context, workspace, focus string) error {
+	return rt.RunColdPathOnce(WithFocus(ctx, focus), workspace)
+}
+
 func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error {
 	if rt == nil || !rt.cfg.Enabled || workspace == "" {
 		return nil
 	}
 
+	ctx = WithLLMRunBudget(ctx, rt.maxLLMCallsPerRun)
 	mode := rt.cfg.EffectiveMode()
 	runID := fmt.Sprintf("%d", rt.now().UnixNano())
 	if mode == "" || mode == "observe" {
@@ -250,6 +260,9 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 	taskRecords, err := store.LoadTaskRecords()
 	if err != nil {
 		return err
+	}
+	if focus := FocusFromContext(ctx); focus != "" {
+		taskRecords = prioritizeTaskRecordsByFocus(taskRecords, focus)
 	}
 	patternRecords, err := store.LoadPatternRecords()
 	if err != nil {
@@ -391,7 +404,7 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 		var normalizationNotes []string
 		evidence := draftEvidenceForRule(rule, taskRecords)
 		draft, normalizationNotes = rt.normalizeDraftForWorkspace(workspace, rule, matches, evidence, draft)
-		review := ReviewDraft(draft)
+		review := ReviewDraftWithContext(draft, DraftReviewContext{Rule: rule, Evidence: evidence})
 		draft.Status = review.Status
 		draft.ReviewNotes = appendUniqueStrings(draft.ReviewNotes, append(review.ReviewNotes, normalizationNotes...)...)
 		draft.ScanFindings = appendUniqueStrings(draft.ScanFindings, review.Findings...)
@@ -735,7 +748,7 @@ func (rt *Runtime) finalizeDraft(
 	draft.MatchedSkillRefs = collectSkillRefs(matches)
 
 	draft, normalizationNotes := rt.normalizeDraftForWorkspace(workspace, rule, matches, evidence, draft)
-	review := ReviewDraft(draft)
+	review := ReviewDraftWithContext(draft, DraftReviewContext{Rule: rule, Evidence: evidence})
 	draft.Status = review.Status
 	draft.ReviewNotes = append([]string(nil), review.ReviewNotes...)
 	draft.ReviewNotes = append(draft.ReviewNotes, normalizationNotes...)
@@ -924,14 +937,21 @@ func synthesizeCombinedSkillAppendBody(
 }
 
 func synthesizedStartHereLine(rule LearningRecord, target string) string {
+	summary := deployableSummary(rule.Summary)
 	if len(rule.WinningPath) > 0 {
+		if summary != "" {
+			return fmt.Sprintf(
+				"Start with `%s` for tasks like `%s`.",
+				strings.Join(rule.WinningPath, " -> "),
+				summary,
+			)
+		}
 		return fmt.Sprintf(
-			"Start with `%s` for tasks like `%s`.",
+			"Start with `%s` for the learned task pattern.",
 			strings.Join(rule.WinningPath, " -> "),
-			strings.TrimSpace(rule.Summary),
 		)
 	}
-	if summary := strings.TrimSpace(rule.Summary); summary != "" {
+	if summary != "" {
 		return fmt.Sprintf("Use `%s` when the task matches `%s`.", target, summary)
 	}
 	return fmt.Sprintf("Use `%s` for the learned task pattern.", target)
@@ -1015,6 +1035,12 @@ func synthesizedCombinedLearnedContent(body string, rule LearningRecord) string 
 		)
 	}
 	content = trimAtReadableBoundary(content, 1200)
+	if content == "" {
+		return fmt.Sprintf(
+			"Learned from `%s`; use this shortcut directly when the same task pattern appears again.",
+			fallbackEvolutionSummary(rule),
+		)
+	}
 	return "- Learned task: " + fallbackEvolutionSummary(rule) + "\n- Reusable guidance: " + content
 }
 
@@ -1057,7 +1083,7 @@ func removeVerboseCombinedSections(content string) string {
 }
 
 func fallbackEvolutionSummary(rule LearningRecord) string {
-	if summary := strings.TrimSpace(rule.Summary); summary != "" {
+	if summary := deployableSummary(rule.Summary); summary != "" {
 		return summary
 	}
 	if len(rule.WinningPath) > 0 {
@@ -1360,12 +1386,12 @@ func (rt *Runtime) applyCandidateDraft(
 				fmt.Sprintf("rollback audit failed: %v", auditErr),
 			)
 			if saveErr := store.SaveDrafts([]SkillDraft{draft}); saveErr != nil {
-				return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), auditErr, saveErr)
+				return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), auditErr, saveErr)
 			}
-			return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), auditErr)
+			return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), auditErr)
 		}
 		if saveErr := store.SaveDrafts([]SkillDraft{draft}); saveErr != nil {
-			return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), saveErr)
+			return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), saveErr)
 		}
 		return draft, fmt.Errorf("%w: %v", ErrApplyDraftFailed, err)
 	}
@@ -1380,7 +1406,7 @@ func (rt *Runtime) applyCandidateDraft(
 			"run_id":       runID,
 		})
 		if rollbackErr := rollbackApply(); rollbackErr != nil {
-			return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, saveErr), rollbackErr)
+			return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, saveErr), rollbackErr)
 		}
 		return draft, fmt.Errorf("%w: %v", ErrApplyDraftFailed, saveErr)
 	}
@@ -1401,12 +1427,12 @@ func (rt *Runtime) applyCandidateDraft(
 				fmt.Sprintf("apply rollback failed: %v", rollbackErr),
 			)
 			if saveErr := store.SaveDrafts([]SkillDraft{draft}); saveErr != nil {
-				return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), rollbackErr, saveErr)
+				return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), rollbackErr, saveErr)
 			}
-			return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), rollbackErr)
+			return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), rollbackErr)
 		}
 		if saveErr := store.SaveDrafts([]SkillDraft{draft}); saveErr != nil {
-			return draft, errorsJoin(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), saveErr)
+			return draft, errors.Join(fmt.Errorf("%w: %v", ErrApplyDraftFailed, err), saveErr)
 		}
 		return draft, fmt.Errorf("%w: %v", ErrApplyDraftFailed, err)
 	}

@@ -158,6 +158,7 @@ type SessionPolicy struct {
 - `space`
 - `chat`
 - `topic`
+- `conversation`
 - `sender`
 
 非法项或重复项会被静默丢弃。

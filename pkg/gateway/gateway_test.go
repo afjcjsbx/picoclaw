@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/agent"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/health"
+	"github.com/afjcjsbx/picoclaw/pkg/agent"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/health"
 )
 
 func TestRun_StartupFailuresReturnErrorAndEmitStructuredLog(t *testing.T) {
@@ -349,7 +349,7 @@ func TestExecuteReload_RejectsInvalidConfigAndResetsFlag(t *testing.T) {
 	badCfg := config.DefaultConfig()
 	badCfg.Gateway.Port = 0
 
-	err := executeReload(context.Background(), al, badCfg, nil, runningServices, msgBus, false, false)
+	err := executeReload(context.Background(), al, badCfg, "", nil, runningServices, msgBus, false, false)
 	if err == nil {
 		t.Fatal("executeReload() with an invalid config = nil, want error")
 	}

@@ -9,8 +9,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
 func TestNewPicoclawCommand(t *testing.T) {
@@ -39,14 +40,15 @@ func TestNewPicoclawCommand(t *testing.T) {
 	allowedCommands := []string{
 		"agent",
 		"auth",
+		"backup",
 		"config",
 		"cron",
 		"gateway",
 		"mcp",
-		"migrate",
 		"model",
 		"onboard",
 		"plugin",
+		"restore",
 		"skills",
 		"status",
 		"update",
@@ -61,7 +63,9 @@ func TestNewPicoclawCommand(t *testing.T) {
 		found := slices.Contains(allowedCommands, subcmd.Name())
 		assert.True(t, found, "unexpected subcommand %q", subcmd.Name())
 
-		assert.False(t, subcmd.Hidden)
+		// Builds without MCP keep hidden placeholders that explain themselves.
+		placeholder := (subcmd.Name() == "mcp" || subcmd.Name() == "plugin") && !mcp.Supported
+		assert.Equal(t, placeholder, subcmd.Hidden)
 	}
 }
 

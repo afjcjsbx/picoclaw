@@ -6,8 +6,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
-	"github.com/sipeed/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
 )
 
 type deps struct {
@@ -49,18 +49,9 @@ func NewSkillsCommand() *cobra.Command {
 		return d.skillsLoader, nil
 	}
 
-	workspaceFn := func() (string, error) {
-		if d.workspace == "" {
-			return "", fmt.Errorf("workspace is not initialized")
-		}
-		return d.workspace, nil
-	}
-
 	cmd.AddCommand(
 		newListCommand(loaderFn),
 		newInstallCommand(),
-		newInstallBuiltinCommand(workspaceFn),
-		newListBuiltinCommand(),
 		newRemoveCommand(),
 		newSearchCommand(),
 		newShowCommand(loaderFn),

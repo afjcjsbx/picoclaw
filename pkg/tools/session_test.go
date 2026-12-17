@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -172,6 +173,35 @@ func TestProcessSession_ReadRangeReportsDroppedPrefix(t *testing.T) {
 	require.Equal(t, dropped, page.Offset)
 }
 
+func TestProcessSession_SpillsFullOutputToArtifact(t *testing.T) {
+	dir := t.TempDir()
+	session := &ProcessSession{Status: "running", spill: spillFile{dir: dir}}
+
+	first := strings.Repeat("a", maxOutputBufferSize/2)
+	second := strings.Repeat("b", maxOutputBufferSize/2+100)
+	third := strings.Repeat("c", 10_000)
+	session.appendOutput([]byte(first))
+	session.appendOutput([]byte(second))
+	session.appendOutput([]byte(third))
+
+	path, capped := session.SpillInfo()
+	require.NotEmpty(t, path)
+	require.False(t, capped)
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Len(t, data, len(first)+len(second)+len(third))
+	require.Equal(t, first, string(data[:len(first)]))
+	require.Equal(t, second, string(data[len(first):len(first)+len(second)]))
+	require.Equal(t, third, string(data[len(first)+len(second):]))
+	require.Len(t, session.Read(), maxOutputBufferSize)
+
+	session.finish(0)
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	require.Len(t, data, len(first)+len(second)+len(third), "finish must not remove the artifact")
+}
+
 func TestSessionManager_CleanupUsesExitTime(t *testing.T) {
 	sm := NewSessionManager()
 	t.Cleanup(sm.Stop)
@@ -225,5 +255,19 @@ func TestProcessSession_FinishSetsExitTimeAndClosesDone(t *testing.T) {
 	case <-session.Done():
 	default:
 		t.Fatal("Done channel should be closed after finish")
+	}
+}
+
+func TestSessionManager_ListRunningForSessionKey(t *testing.T) {
+	manager := NewSessionManager()
+	defer manager.Stop()
+
+	manager.Add(&ProcessSession{ID: "running", Status: "running", Command: "npm run dev", ownerSessionKey: "child-1"})
+	manager.Add(&ProcessSession{ID: "done", Status: "done", ownerSessionKey: "child-1"})
+	manager.Add(&ProcessSession{ID: "other", Status: "running", ownerSessionKey: "child-2"})
+
+	running := manager.ListRunningForSessionKey("child-1")
+	if len(running) != 1 || running[0].ID != "running" || running[0].Command != "npm run dev" {
+		t.Fatalf("running sessions = %+v", running)
 	}
 }

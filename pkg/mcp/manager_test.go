@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package mcp
 
 import (
@@ -9,17 +11,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 )
 
 func TestLoadEnvFile(t *testing.T) {
@@ -967,6 +972,77 @@ func TestCallTool_ReconnectsWhenHTTPServerLosesSession(t *testing.T) {
 	}
 }
 
+func TestCallTool_DoesNotReplayWriteToolAfterSessionLoss(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+	})
+
+	staleConn, staleTransport, err := newScriptedServerConnection(
+		"session-1",
+		nil,
+		fmt.Errorf(`sending "tools/call": failed to connect (session ID: session-1): %w`, sdkmcp.ErrSessionMissing),
+	)
+	if err != nil {
+		t.Fatalf("newScriptedServerConnection(stale) error = %v", err)
+	}
+	staleConn.Tools[0].Name = "write"
+	staleConn.Tools[0].Annotations = nil
+
+	freshConn, freshTransport, err := newScriptedServerConnection(
+		"session-2",
+		&sdkmcp.CallToolResult{
+			Content: []sdkmcp.Content{
+				&sdkmcp.TextContent{Text: "must not run"},
+			},
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("newScriptedServerConnection(fresh) error = %v", err)
+	}
+	freshConn.Tools[0].Name = "write"
+	freshConn.Tools[0].Annotations = nil
+
+	connectCalls := 0
+	connectServerFunc = func(context.Context, string, config.MCPServerConfig) (*ServerConnection, error) {
+		connectCalls++
+		return freshConn, nil
+	}
+
+	mgr := NewManager()
+	mgr.servers["writes"] = staleConn
+	t.Cleanup(func() {
+		if conn, ok := mgr.GetServer("writes"); ok {
+			_ = conn.Session.Close()
+		}
+	})
+
+	result, err := mgr.CallTool(context.Background(), "writes", "write", map[string]any{})
+	if !errors.Is(err, errCallOutcomeUncertain) {
+		t.Fatalf("CallTool() error = %v, want errCallOutcomeUncertain", err)
+	}
+	if result != nil {
+		t.Fatalf("CallTool() result = %#v, want nil", result)
+	}
+	if connectCalls != 1 {
+		t.Fatalf("connectCalls = %d, want 1", connectCalls)
+	}
+	if staleTransport.toolCallCalls != 1 {
+		t.Fatalf("stale toolCallCalls = %d, want 1", staleTransport.toolCallCalls)
+	}
+	if freshTransport.toolCallCalls != 0 {
+		t.Fatalf("fresh toolCallCalls = %d, want 0 (write tool must not be replayed)", freshTransport.toolCallCalls)
+	}
+	conn, ok := mgr.GetServer("writes")
+	if !ok {
+		t.Fatal("expected writes server to remain connected after reconnect")
+	}
+	if conn.Session.ID() != "session-2" {
+		t.Fatalf("Session.ID() = %q, want %q", conn.Session.ID(), "session-2")
+	}
+}
+
 func TestClose_IdempotentOnEmptyManager(t *testing.T) {
 	mgr := NewManager()
 
@@ -976,6 +1052,130 @@ func TestClose_IdempotentOnEmptyManager(t *testing.T) {
 	if err := mgr.Close(); err != nil {
 		t.Fatalf("second close should be idempotent, got: %v", err)
 	}
+}
+
+func TestManagerCloseClosesSessionsInParallelAndHonorsDeadline(t *testing.T) {
+	started := make(chan string, 2)
+	release := make(chan struct{})
+
+	mgr := NewManager()
+	for _, name := range []string{"alpha", "beta"} {
+		conn, transport, err := newScriptedServerConnection(name, &sdkmcp.CallToolResult{}, nil)
+		if err != nil {
+			t.Fatalf("newScriptedServerConnection(%q) error = %v", name, err)
+		}
+		transport.onClose = func() {
+			started <- name
+			<-release
+		}
+		mgr.mu.Lock()
+		mgr.servers[name] = conn
+		mgr.mu.Unlock()
+	}
+
+	start := time.Now()
+	err := mgr.CloseWithTimeout(100 * time.Millisecond)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("CloseWithTimeout() = nil, want deadline error")
+	}
+	if elapsed < 50*time.Millisecond {
+		t.Fatalf("CloseWithTimeout() returned after %v, want it to wait for the deadline", elapsed)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("CloseWithTimeout() took %v, want a bounded wait", elapsed)
+	}
+
+	// Both sessions must have entered Close before the deadline: proves the
+	// close calls are not serialized.
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("expected both sessions to start closing in parallel")
+		}
+	}
+	close(release)
+}
+
+func TestManagerCloseWithTimeoutDoesNotWaitForeverForInFlightCall(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "srv", Version: "1"}, nil)
+	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "block"},
+		func(_ context.Context, _ *sdkmcp.CallToolRequest, _ map[string]any) (*sdkmcp.CallToolResult, any, error) {
+			close(started)
+			<-release
+			return &sdkmcp.CallToolResult{
+				Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "done"}},
+			}, nil, nil
+		})
+
+	serverTransport, clientTransport := sdkmcp.NewInMemoryTransports()
+	ctx := t.Context()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	defer serverSession.Close()
+
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "picoclaw", Version: "1"}, nil)
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+
+	mgr := NewManager()
+	mgr.mu.Lock()
+	mgr.servers["srv"] = &ServerConnection{Session: clientSession}
+	mgr.mu.Unlock()
+
+	callDone := make(chan error, 1)
+	go func() {
+		_, callErr := mgr.CallTool(ctx, "srv", "block", nil)
+		callDone <- callErr
+	}()
+	<-started
+
+	start := time.Now()
+	closeErr := mgr.CloseWithTimeout(100 * time.Millisecond)
+	elapsed := time.Since(start)
+	if closeErr == nil {
+		t.Fatal("CloseWithTimeout() = nil, want deadline error")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("CloseWithTimeout() took %v, want a bounded wait", elapsed)
+	}
+
+	close(release)
+	<-callDone
+}
+
+func TestIsolatedCommandTransportSurvivesContextCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh and POSIX signals are unavailable on Windows")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	transport := &isolatedCommandTransport{
+		Command: exec.Command("sh", "-c", "sleep 30"),
+	}
+	if _, err := transport.Connect(ctx); err != nil {
+		cancel()
+		t.Fatalf("Connect() error = %v", err)
+	}
+
+	cancel()
+	time.Sleep(100 * time.Millisecond)
+
+	if err := transport.Command.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("MCP stdio child died when the connect context was canceled: %v", err)
+	}
+	if err := transport.ForceClose(); err != nil {
+		t.Fatalf("ForceClose() error = %v", err)
+	}
+	_ = transport.Command.Wait()
 }
 
 func newScriptedServerConnection(
@@ -1006,6 +1206,7 @@ func newScriptedServerConnection(
 				Name:        "echo",
 				Description: "Echo test tool",
 				InputSchema: map[string]any{"type": "object"},
+				Annotations: &sdkmcp.ToolAnnotations{ReadOnlyHint: true},
 			},
 		},
 	}, transport, nil
@@ -1257,58 +1458,123 @@ func TestLoadFromMCPConfigBoundsConcurrentConnects(t *testing.T) {
 }
 
 func TestShouldReconnectCallError(t *testing.T) {
+	httpCfg := config.MCPServerConfig{
+		Enabled: true,
+		Type:    "http",
+		URL:     "https://example.invalid/mcp",
+	}
+	stdioCfg := config.MCPServerConfig{
+		Enabled: true,
+		Type:    "stdio",
+		Command: "server",
+	}
+	rpcError := func(code int64, message string) error {
+		return fmt.Errorf(
+			`sending "tools/call": %w: rejected by transport: Bad Request`,
+			&jsonrpc.Error{Code: code, Message: message},
+		)
+	}
 	tests := []struct {
 		name string
 		err  error
+		cfg  config.MCPServerConfig
 		want bool
 	}{
-		{"nil", nil, false},
+		{"nil", nil, httpCfg, false},
 		{
 			"typed ErrConnectionClosed",
 			fmt.Errorf(`calling "tools/call": %w: client is closing: EOF`, sdkmcp.ErrConnectionClosed),
+			httpCfg,
 			true,
 		},
-		{"ErrConnectionClosed text only", fmt.Errorf(`calling "tools/call": connection closed`), true},
-		{"typed ErrSessionMissing", fmt.Errorf("sending: %w", sdkmcp.ErrSessionMissing), true},
-		{"ErrSessionMissing text only", fmt.Errorf("failed to connect: session not found"), true},
+		{"ErrConnectionClosed text only", fmt.Errorf(`calling "tools/call": connection closed`), httpCfg, true},
+		{"typed ErrSessionMissing", fmt.Errorf("sending: %w", sdkmcp.ErrSessionMissing), httpCfg, true},
+		{"ErrSessionMissing text only", fmt.Errorf("failed to connect: session not found"), httpCfg, true},
 		{
 			"404 with JSON-RPC error body",
 			fmt.Errorf(
 				`calling "tools/call": sending "tools/call": Unknown mcp-session-id: rejected by transport: Not Found`,
 			),
+			httpCfg,
 			true,
 		},
 		{
 			"404 with other JSON-RPC error body",
 			fmt.Errorf(`sending "tools/call": Session terminated: rejected by transport: Not Found`),
+			httpCfg,
 			true,
 		},
 		{
 			"400 with plain-text invalid session",
 			fmt.Errorf(`calling "tools/call": sending "tools/call": Bad Request`),
+			httpCfg,
 			true,
 		},
 		{
 			"400 with JSON-RPC invalid session",
 			fmt.Errorf(`calling "tools/call": Invalid session: rejected by transport: Bad Request`),
+			httpCfg,
 			true,
 		},
 		{
 			"400 with unrelated JSON-RPC error body",
 			fmt.Errorf(`calling "tools/call": Invalid params: rejected by transport: Bad Request`),
+			httpCfg,
 			false,
 		},
-		{"transient 503", fmt.Errorf(`rejected by transport: sending "tools/call": Service Unavailable`), false},
+		{
+			"400 TS session gate no valid session ID",
+			rpcError(mcpSessionGateCode, "Bad Request: No valid session ID provided"),
+			httpCfg,
+			true,
+		},
+		{
+			"400 TS session gate server not initialized",
+			rpcError(mcpSessionGateCode, "Bad Request: Server not initialized"),
+			httpCfg,
+			true,
+		},
+		{
+			"400 TS session gate on stdio",
+			rpcError(mcpSessionGateCode, "Bad Request: No valid session ID provided"),
+			stdioCfg,
+			false,
+		},
+		{
+			"400 plain text on stdio",
+			fmt.Errorf(`sending "tools/call": Bad Request`),
+			stdioCfg,
+			false,
+		},
+		{
+			"400 JSON-RPC invalid params quoting session gate",
+			rpcError(jsonrpc.CodeInvalidParams, "No valid session ID provided"),
+			httpCfg,
+			false,
+		},
+		{
+			"400 JSON-RPC session gate code with another message",
+			rpcError(mcpSessionGateCode, "Bad Request: Unsupported protocol version"),
+			httpCfg,
+			false,
+		},
+		{
+			"transient 503",
+			fmt.Errorf(`rejected by transport: sending "tools/call": Service Unavailable`),
+			httpCfg,
+			false,
+		},
 		{
 			"401 with JSON-RPC error body",
 			fmt.Errorf(`sending "tools/call": Unauthorized: rejected by transport: Unauthorized`),
+			httpCfg,
 			false,
 		},
-		{"unrelated protocol error", fmt.Errorf(`calling "tools/call": invalid params`), false},
+		{"unrelated protocol error", fmt.Errorf(`calling "tools/call": invalid params`), httpCfg, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := shouldReconnectCallError(tt.err); got != tt.want {
+			if got := shouldReconnectCallError(tt.err, tt.cfg); got != tt.want {
 				t.Fatalf("shouldReconnectCallError(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
@@ -1322,6 +1588,7 @@ func TestCallTool_ReconnectsWhenServerExpiresSessionWith404JSONRPCBody(t *testin
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "echo",
 		Description: "Echo test tool",
+		Annotations: &sdkmcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(context.Context, *sdkmcp.CallToolRequest, map[string]any) (*sdkmcp.CallToolResult, any, error) {
 		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "ok"}}}, nil, nil
 	})
@@ -1402,6 +1669,7 @@ func TestCallTool_ReconnectsWhenServerExpiresSessionWith400PlainTextBody(t *test
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "echo",
 		Description: "Echo test tool",
+		Annotations: &sdkmcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(context.Context, *sdkmcp.CallToolRequest, map[string]any) (*sdkmcp.CallToolResult, any, error) {
 		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "ok"}}}, nil, nil
 	})

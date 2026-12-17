@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 // joinProvider scripts root -> researcher -> two slow leaves. The researcher
@@ -85,6 +85,7 @@ func TestSubTurnJoinsAsyncChildren(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = tmp
 	cfg.Agents.Defaults.ModelName = "m-root"
+	cfg.Agents.Defaults.SubTurn.MaxDepth = 3
 	ag := func(id, model string, allow ...string) config.AgentConfig {
 		a := config.AgentConfig{ID: id, Workspace: tmp + "/" + id, Model: &config.AgentModelConfig{Primary: model}}
 		if len(allow) > 0 {
@@ -179,6 +180,7 @@ func TestSubTurnOutlivesChildrenOnIterationCap(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = tmp
 	cfg.Agents.Defaults.ModelName = "m-root"
+	cfg.Agents.Defaults.SubTurn.MaxDepth = 3
 	cfg.Agents.Defaults.MaxToolIterations = 2
 	ag := func(id string, allow ...string) config.AgentConfig {
 		a := config.AgentConfig{ID: id, Workspace: tmp + "/" + id, Model: &config.AgentModelConfig{Primary: "m-" + id}}
@@ -194,7 +196,9 @@ func TestSubTurnOutlivesChildrenOnIterationCap(t *testing.T) {
 	defer al.Close()
 	defer release()
 
-	if _, err := al.ProcessDirect(context.Background(), "go", "cap-test"); err != nil {
+	// Use a non-CLI channel: the root turn stays fire-and-forget, so the test
+	// can observe the SubTurn outliving its parent (CLI roots now join).
+	if _, err := al.ProcessDirectWithChannel(context.Background(), "go", "cap-test", "test", "direct"); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -234,7 +238,7 @@ func TestSubTurnOutlivesChildrenOnIterationCap(t *testing.T) {
 }
 
 // HardAbort on a root turn must cancel the sub-turns it started, even when the
-// root is blocked in a synchronous delegate.
+// root is blocked in a synchronous spawn(wait=true).
 func TestRootHardAbortCancelsSubTurns(t *testing.T) {
 	var canceled, timedOut, bossCalls atomic.Int32
 	slowExited := make(chan struct{}, 2)
@@ -250,7 +254,7 @@ func TestRootHardAbortCancelsSubTurns(t *testing.T) {
 				}
 			}
 			return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
-				ID: "d", Name: "delegate", Arguments: map[string]any{"agent_id": "boss", "task": "go"},
+				ID: "d", Name: "spawn", Arguments: map[string]any{"agent_id": "boss", "task": "go", "wait": true},
 			}}}
 		case "m-boss":
 			if bossCalls.Add(1) == 1 {
@@ -273,6 +277,7 @@ func TestRootHardAbortCancelsSubTurns(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = tmp
 	cfg.Agents.Defaults.ModelName = "m-root"
+	cfg.Agents.Defaults.SubTurn.MaxDepth = 3
 	ag := func(id string, allow ...string) config.AgentConfig {
 		a := config.AgentConfig{ID: id, Workspace: tmp + "/" + id, Model: &config.AgentModelConfig{Primary: "m-" + id}}
 		if len(allow) > 0 {

@@ -17,7 +17,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	picomcp "github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
 func setClawHubBaseURL(cfg *config.Config, baseURL string) {
@@ -251,6 +252,165 @@ func TestHandleGetSkillUsesResolvedPath(t *testing.T) {
 	}
 	if resp.Content != "# Display Name\n" {
 		t.Fatalf("content = %q", resp.Content)
+	}
+}
+
+func TestHandleListSkillsIncludesPluginSkills(t *testing.T) {
+	if !picomcp.Supported {
+		t.Skip("plugins are not part of builds with the no_mcp tag")
+	}
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	pluginRoot := filepath.Join(t.TempDir(), "demo-plugin")
+	cfg.Agents.Defaults.Workspace = workspace
+	cfg.Plugins = config.PluginsConfig{
+		Enabled: true,
+		Entries: map[string]config.PluginEntryConfig{
+			"demo-plugin": {Enabled: true, Path: pluginRoot},
+		},
+	}
+	if err := config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig() error = %v", err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(pluginRoot, "skills", "greet"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(pluginRoot, "plugin.json"),
+		[]byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"demo-plugin"}`),
+		0o644,
+	); err != nil {
+		t.Fatalf("WriteFile(plugin.json) error = %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(pluginRoot, "skills", "greet", "SKILL.md"),
+		[]byte("---\nname: greet\ndescription: Greet plugin skill\n---\n# Greet\n\nHello from the plugin.\n"),
+		0o644,
+	); err != nil {
+		t.Fatalf("WriteFile(SKILL.md) error = %v", err)
+	}
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/skills", nil)
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	var resp skillSupportResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if len(resp.Skills) != 1 {
+		t.Fatalf("skills count = %d, want 1: %#v", len(resp.Skills), resp.Skills)
+	}
+	got := resp.Skills[0]
+	if got.Name != "demo-plugin:greet" {
+		t.Fatalf("Name = %q", got.Name)
+	}
+	if got.Source != "plugin:demo-plugin" {
+		t.Fatalf("Source = %q", got.Source)
+	}
+	if got.OriginKind != "plugin" {
+		t.Fatalf("OriginKind = %q", got.OriginKind)
+	}
+	if got.PluginID != "demo-plugin" {
+		t.Fatalf("PluginID = %q", got.PluginID)
+	}
+	if got.Path != "skills/greet/SKILL.md" {
+		t.Fatalf("Path = %q", got.Path)
+	}
+	if got.Description != "Greet plugin skill" {
+		t.Fatalf("Description = %q", got.Description)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/skills/demo-plugin:greet", nil)
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var detail skillDetailResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("Unmarshal(detail) error = %v", err)
+	}
+	if detail.Content != "# Greet\n\nHello from the plugin.\n" {
+		t.Fatalf("content = %q", detail.Content)
+	}
+}
+
+func TestHandleListSkillsSkipsDisabledPlugins(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	pluginRoot := filepath.Join(t.TempDir(), "demo-plugin")
+	cfg.Agents.Defaults.Workspace = workspace
+	cfg.Plugins = config.PluginsConfig{
+		Enabled: true,
+		Entries: map[string]config.PluginEntryConfig{
+			"demo-plugin": {Enabled: false, Path: pluginRoot},
+		},
+	}
+	if err := config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig() error = %v", err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(pluginRoot, "skills", "greet"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(pluginRoot, "plugin.json"),
+		[]byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"demo-plugin"}`),
+		0o644,
+	); err != nil {
+		t.Fatalf("WriteFile(plugin.json) error = %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(pluginRoot, "skills", "greet", "SKILL.md"),
+		[]byte("---\nname: greet\ndescription: Greet plugin skill\n---\n"),
+		0o644,
+	); err != nil {
+		t.Fatalf("WriteFile(SKILL.md) error = %v", err)
+	}
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/skills", nil)
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	var resp skillSupportResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if len(resp.Skills) != 0 {
+		t.Fatalf("skills count = %d, want 0: %#v", len(resp.Skills), resp.Skills)
 	}
 }
 
@@ -546,6 +706,57 @@ func TestHandleDeleteSkill(t *testing.T) {
 	}
 	if _, err := os.Stat(skillDir); !os.IsNotExist(err) {
 		t.Fatalf("skill directory should be removed, stat err=%v", err)
+	}
+}
+
+func TestHandleDeleteSkillSymlinkRemovesOnlyLink(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	cfg.Agents.Defaults.Workspace = workspace
+	if err := config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig() error = %v", err)
+	}
+
+	target := filepath.Join(t.TempDir(), "external-skill")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(target, "SKILL.md"),
+		[]byte("---\nname: linked-skill\ndescription: linked\n---\n"),
+		0o644,
+	); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(workspace, "skills"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	link := filepath.Join(workspace, "skills", "linked-skill")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/skills/linked-skill", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Fatalf("symlink should be removed, lstat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "SKILL.md")); err != nil {
+		t.Fatalf("symlink target must survive delete: %v", err)
 	}
 }
 

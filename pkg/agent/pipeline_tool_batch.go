@@ -5,16 +5,19 @@ package agent
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/constants"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 // toolStep tells the batch driver what to do after a call was handled.
@@ -37,6 +40,7 @@ const (
 	preparedRun     preparedKind = iota // execute the tool
 	preparedRespond                     // a BeforeTool hook answered instead of the tool
 	preparedDenied                      // the turn profile, a hook or an approval refused the call
+	preparedFail                        // the tool_call bridge payload could not be resolved
 )
 
 // preparedCall is one tool call after the prepare phase. Only run touches the
@@ -53,12 +57,20 @@ type preparedCall struct {
 	args     map[string]any
 	loopArgs map[string]any
 
-	denyContent   string            // preparedDenied
-	hookResult    *tools.ToolResult // preparedRespond
-	execCtx       context.Context   // preparedRun
-	asyncCallback tools.AsyncCallback
+	// deferred marks a tool_call bridge call rewritten to its underlying
+	// deferred tool. The execution path then bypasses the provider-visible
+	// tool list but keeps the normal approval and validation pipeline.
+	deferred bool
 
-	result   *tools.ToolResult // set by run
+	denyContent   string                 // preparedDenied
+	denyHint      string                 // preparedDenied: what would unblock the action
+	failContent   string                 // preparedFail: tool_call resolution error
+	hookResult    *toolshared.ToolResult // preparedRespond
+	execCtx       context.Context        // preparedRun
+	outputRelay   *toolOutputStreamRelay // preparedRun, pico only
+	asyncCallback toolshared.AsyncCallback
+
+	result   *toolshared.ToolResult // set by run
 	duration time.Duration
 }
 
@@ -82,17 +94,46 @@ type toolBatch struct {
 	feedback           *toolFeedbackBatch
 	toolMessages       int // tool messages appended so far; the last one carries the budget notice
 
-	loopStatus loopStatus
-	loopCount  int
-	loopTool   string
+	loopStatus     loopStatus
+	loopCount      int
+	loopTool       string
+	loopFailure    bool   // the loop is a tool failing, not an identical call repeated
+	loopDenied     bool   // the loop is a tool denied by approval or policy
+	loopDenyReason string // last denial of the tool that ended the turn
+	loopDenyHint   string // unblock step for the last denial
 }
 
-func (b *toolBatch) recordLoopCall(toolName string, toolArgs map[string]any) bool {
-	status, count := b.ts.recordToolCall(toolName, toolArgs)
+func (b *toolBatch) recordLoopCall(toolName string, toolArgs map[string]any, result string, failed bool) bool {
+	status, count := b.ts.recordToolCall(toolName, toolArgs, result)
+	if !failed {
+		b.ts.clearToolDenial(toolName)
+	}
+	failure := false
+	if fStatus, fCount := b.ts.recordToolFailure(toolName, failed); fStatus > status {
+		status, count, failure = fStatus, fCount, true
+	}
 	if status > b.loopStatus {
 		b.loopStatus = status
 		b.loopCount = count
 		b.loopTool = toolName
+		b.loopFailure = failure
+		b.loopDenied = false
+	}
+	return status == loopStatusCritical
+}
+
+// recordDeniedCall counts a denied call and reports a critical block once the
+// same tool has been denied too many times in this turn.
+func (b *toolBatch) recordDeniedCall(pc *preparedCall) bool {
+	status, count := b.ts.recordToolDenial(pc.name)
+	if status > b.loopStatus {
+		b.loopStatus = status
+		b.loopCount = count
+		b.loopTool = pc.name
+		b.loopFailure = false
+		b.loopDenied = true
+		b.loopDenyReason = pc.denyContent
+		b.loopDenyHint = pc.denyHint
 	}
 	return status == loopStatusCritical
 }
@@ -131,6 +172,9 @@ func (b *toolBatch) skipRemainingForLoop(start int) {
 // appendToolMessage adds msg to the turn and, unless the turn is history-less,
 // to the session store. ingest also hands it to the context manager.
 func (b *toolBatch) appendToolMessage(msg providers.Message, ingest bool) {
+	if msg.Role == "tool" {
+		b.al.publishPicoToolResult(b.turnCtx, b.ts, msg.ToolCallID, msg.Content)
+	}
 	b.toolMessages++
 	if b.toolMessages == len(b.calls) {
 		msg.Content += b.budgetNotice() + b.runBudgetNotice()
@@ -178,19 +222,46 @@ func (b *toolBatch) runBudgetNotice() string {
 	return "\n\n" + runBudgetNotice
 }
 
+// refreshDeferredTarget reclassifies a call after a BeforeTool hook rewrote its
+// name. A hook may legitimately redirect a tool_call to another deferred tool
+// or to a core tool; redirecting a normal call into the tool_call bridge would
+// bypass the per-underlying approval pipeline, so it is rejected.
+func (b *toolBatch) refreshDeferredTarget(pc *preparedCall) bool {
+	if tools.IsToolCallName(pc.name) {
+		pc.kind = preparedFail
+		pc.failContent = "tool_call cannot be selected by a tool hook; call a concrete tool instead"
+		return false
+	}
+	if _, ok := b.ts.agent.Tools.Get(pc.name); ok {
+		pc.deferred = false
+		return true
+	}
+	if _, ok := b.ts.agent.Tools.GetDeferred(pc.name); ok {
+		pc.deferred = true
+		return true
+	}
+	// Unknown names keep the normal not-found execution path.
+	pc.deferred = false
+	return true
+}
+
 // denyByProfile marks pc denied when the active turn profile forbids the tool.
 func (b *toolBatch) denyByProfile(pc *preparedCall) bool {
 	if turnProfileToolAllowed(b.ts.profile, pc.name) {
 		return false
 	}
-	pc.kind = preparedDenied
-	pc.denyContent = fmt.Sprintf("Tool %q is not allowed by the active turn profile.", pc.name)
+	b.deny(
+		pc,
+		fmt.Sprintf("Tool %q is not allowed by the active turn profile.", pc.name),
+		profileDeniedHint,
+	)
 	return true
 }
 
-func (b *toolBatch) deny(pc *preparedCall, content string) {
+func (b *toolBatch) deny(pc *preparedCall, content, hint string) {
 	pc.kind = preparedDenied
 	pc.denyContent = content
+	pc.denyHint = hint
 }
 
 // prepare runs everything that must happen before the tool executes: turn
@@ -205,6 +276,22 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 
 	tc := b.calls[i]
 	pc := &preparedCall{index: i, tc: tc, name: tc.Name, args: cloneStringAnyMap(tc.Arguments)}
+
+	// The tool_call bridge is resolved before the profile/approval/hook phases,
+	// so every downstream check sees the real deferred tool name and arguments.
+	// The provider tool list stays unchanged; this is the read path that makes
+	// discovery cache-neutral.
+	if tools.IsToolCallName(pc.name) {
+		name, callArgs, _, err := ts.agent.Tools.ResolveDeferredToolCall(pc.args)
+		if err != nil {
+			pc.kind = preparedFail
+			pc.failContent = err.Error()
+			return pc, toolStepContinue
+		}
+		pc.deferred = true
+		pc.name = name
+		pc.args = callArgs
+	}
 
 	if b.denyByProfile(pc) {
 		return pc, toolStepContinue
@@ -222,6 +309,9 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 			if toolReq != nil {
 				pc.name = toolReq.Tool
 				pc.args = toolReq.Arguments
+				if !b.refreshDeferredTarget(pc) {
+					return pc, toolStepContinue
+				}
 			}
 		case HookActionRespond:
 			if toolReq != nil && toolReq.HookResult != nil {
@@ -237,7 +327,11 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 					"action":   "respond",
 				})
 		case HookActionDenyTool:
-			b.deny(pc, hookDeniedToolContent("Tool execution denied by hook", decision.Reason))
+			b.deny(
+				pc,
+				hookDeniedToolContent("Tool execution denied by hook", decision.Reason),
+				hookDeniedHint,
+			)
 			return pc, toolStepContinue
 		case HookActionAbortTurn:
 			exec.abortedByHook = true
@@ -257,12 +351,20 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 			Arguments: pc.args,
 		})
 		if !approval.Approved {
-			b.deny(pc, hookDeniedToolContent("Tool execution denied by approval hook", approval.Reason))
+			b.deny(
+				pc,
+				hookDeniedToolContent("Tool execution denied by approval hook", approval.Reason),
+				approvalDeniedHint,
+			)
 			return pc, toolStepContinue
 		}
 	}
 
 	if b.denyByProfile(pc) {
+		return pc, toolStepContinue
+	}
+	if refusal := ts.loopCapRefusal(pc.name); refusal != "" {
+		b.deny(pc, refusal, loopCapDeniedHint)
 		return pc, toolStepContinue
 	}
 
@@ -284,24 +386,40 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 	)
 	b.feedback.publish(b.turnCtx, i, tc, pc.name, pc.args, b.messages)
 
-	pc.asyncCallback = b.asyncCallback(pc.name)
+	pc.asyncCallback = b.asyncCallback(pc.name, pc.tc.ID)
 	pc.loopArgs = cloneStringAnyMap(pc.args)
-	pc.execCtx = tools.WithToolInboundContext(
+	pc.execCtx = toolshared.WithToolInboundContext(
 		b.turnCtx,
 		ts.channel,
 		ts.chatID,
 		ts.opts.Dispatch.MessageID(),
 		ts.opts.Dispatch.ReplyToMessageID(),
 	)
-	pc.execCtx = tools.WithToolSessionContext(
+	pc.execCtx = toolshared.WithToolSessionContext(
 		pc.execCtx,
 		ts.agent.ID,
 		ts.sessionKey,
 		ts.opts.Dispatch.SessionScope,
 	)
-	if ts.parentTurnState != nil {
-		// SubTurns join their async children before finishing; root turns
-		// keep the fire-and-forget follow-up via the bus.
+	pc.execCtx = toolshared.WithToolResultBudget(pc.execCtx, b.exec.toolResultBudgetRunes)
+	if ts.channel == "pico" && ts.opts.AllowInterimPicoPublish && strings.TrimSpace(pc.tc.ID) != "" {
+		toolCallID := pc.tc.ID
+		pc.outputRelay = newToolOutputStreamRelay(func(text string) {
+			if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
+				text = al.cfg.FilterSensitiveData(text)
+			}
+			al.publishPicoLiveToolResult(context.Background(), ts, toolCallID, text)
+		}, toolOutputStreamInterval)
+		pc.execCtx = toolshared.WithToolOutputStreamer(pc.execCtx, pc.outputRelay.attach)
+	}
+	if b.al.steering != nil {
+		pc.execCtx = toolshared.WithSteerSignal(pc.execCtx, func() <-chan struct{} {
+			return b.al.steering.readyScope(ts.sessionKey)
+		})
+	}
+	if ts.parentTurnState != nil || ts.joinSubTurns {
+		// SubTurns and CLI root turns join their async children before
+		// finishing; other root turns keep the fire-and-forget follow-up.
 		pc.execCtx = tools.WithChildTracker(pc.execCtx, ts)
 	}
 	return pc, toolStepContinue
@@ -345,10 +463,10 @@ func (b *toolBatch) announceHookRespond(pc *preparedCall) {
 	b.feedback.publish(b.turnCtx, pc.index, pc.tc, pc.name, pc.args, b.messages)
 }
 
-func (b *toolBatch) asyncCallback(toolName string) tools.AsyncCallback {
+func (b *toolBatch) asyncCallback(toolName, toolCallID string) toolshared.AsyncCallback {
 	al, ts := b.al, b.ts
 	iteration := b.iteration
-	return func(_ context.Context, result *tools.ToolResult) {
+	return func(_ context.Context, result *toolshared.ToolResult) {
 		if !result.Silent && result.ForUser != "" {
 			outCtx, outCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer outCancel()
@@ -361,6 +479,7 @@ func (b *toolBatch) asyncCallback(toolName string) tools.AsyncCallback {
 		}
 
 		content = al.cfg.FilterSensitiveData(content)
+		al.publishPicoToolResult(context.Background(), ts, toolCallID, content)
 
 		logger.InfoCF("agent", "Async tool completed, publishing result",
 			map[string]any{
@@ -396,14 +515,30 @@ func (b *toolBatch) asyncCallback(toolName string) tools.AsyncCallback {
 // calls, so it touches nothing but pc and the (thread-safe) tool registry.
 func (b *toolBatch) run(pc *preparedCall) {
 	start := time.Now()
-	pc.result = b.ts.agent.Tools.ExecuteWithContext(
-		pc.execCtx,
-		pc.name,
-		pc.args,
-		b.ts.channel,
-		b.ts.chatID,
-		pc.asyncCallback,
-	)
+	if pc.outputRelay != nil {
+		// Stop live updates before finishRun publishes the final result, so a
+		// late snapshot can never overwrite it.
+		defer pc.outputRelay.close()
+	}
+	if pc.deferred {
+		pc.result = b.ts.agent.Tools.ExecuteDeferredWithContext(
+			pc.execCtx,
+			pc.name,
+			pc.args,
+			b.ts.channel,
+			b.ts.chatID,
+			pc.asyncCallback,
+		)
+	} else {
+		pc.result = b.ts.agent.Tools.ExecuteAuthorizedWithContext(
+			pc.execCtx,
+			pc.name,
+			pc.args,
+			b.ts.channel,
+			b.ts.chatID,
+			pc.asyncCallback,
+		)
+	}
 	pc.duration = time.Since(start)
 }
 
@@ -431,6 +566,8 @@ func (b *toolBatch) runOne(i int) toolStep {
 	}
 	if pc.kind == preparedRun {
 		b.run(pc)
+		b.ts.recordToolDuration(pc.duration)
+		b.ts.recordToolCalls(1)
 	}
 	return b.conclude([]*preparedCall{pc})
 }
@@ -456,6 +593,8 @@ func (b *toolBatch) runParallel(indexes []int, maxParallel int) toolStep {
 		for _, pc := range pcs {
 			if pc.kind == preparedRun {
 				b.run(pc)
+				b.ts.recordToolDuration(pc.duration)
+				b.ts.recordToolCalls(1)
 			}
 			if step := b.conclude([]*preparedCall{pc}); step != toolStepContinue {
 				return step
@@ -464,14 +603,125 @@ func (b *toolBatch) runParallel(indexes []int, maxParallel int) toolStep {
 		return toolStepContinue
 	}
 
+	start := time.Now()
 	tools.RunConcurrent(len(pcs), maxParallel, func(n int) { b.run(pcs[n]) })
+	b.ts.recordToolDuration(time.Since(start))
+	b.ts.recordToolCalls(len(pcs))
 	return b.conclude(pcs)
+}
+
+// turnBudgetSpillMinRunes is the smallest result worth forcing into a preview.
+// Below it the preview and its warning would save little or nothing.
+const turnBudgetSpillMinRunes = 6 * 1024
+
+// turnToolSize adds up size(content) over the tool messages the turn still
+// carries: those from the start of the current turn, this batch included. It is
+// measured from the live messages rather than summed as results arrive, so
+// compaction, pruning and eviction that shrink or drop old results also free
+// budget, and a switch to another model never inherits a stale total.
+//
+// A byte count is an upper bound of the rune count and costs O(1) per message,
+// so callers compare byte totals with the budget first and only pay for exact
+// rune counts when the budget could actually be crossed.
+func (b *toolBatch) turnToolSize(size func(string) int) int {
+	total := 0
+	for _, m := range currentTurnMessages(b.messages, b.exec.currentTurnStart) {
+		if m.Role == "tool" {
+			total += size(m.Content)
+		}
+	}
+	return total
+}
+
+func byteLen(s string) int { return len(s) }
+
+// enforceTurnBudget spills the largest results of the batch first until the
+// turn's aggregate inline size fits the model-aware tool-output budget. It runs
+// before the messages are appended so the persisted rows and the prompt see the
+// same bounded content. Results already reduced by the per-result cap are left
+// alone; they are cheap and still count toward the total.
+func (b *toolBatch) enforceTurnBudget(pcs []*preparedCall) {
+	budget := b.exec.toolTurnBudgetRunes
+	if budget <= 0 {
+		return
+	}
+	batch := make([]*preparedCall, 0, len(pcs))
+	upperBound := b.turnToolSize(byteLen)
+	for _, pc := range pcs {
+		if pc.kind != preparedRun || pc.result == nil || pc.result.ResponseHandled {
+			continue
+		}
+		batch = append(batch, pc)
+		upperBound += len(pc.result.ContentForLLM())
+	}
+	if upperBound <= budget {
+		// Runes never outnumber bytes: the turn fits without counting either.
+		return
+	}
+
+	total := b.turnToolSize(utf8.RuneCountInString)
+	type candidate struct {
+		pc   *preparedCall
+		size int
+	}
+	candidates := make([]candidate, 0, len(batch))
+	for _, pc := range batch {
+		size := utf8.RuneCountInString(pc.result.ContentForLLM())
+		total += size
+		if size > turnBudgetSpillMinRunes && !pc.result.LargeResultSpilled && !pc.result.SelfPaged {
+			candidates = append(candidates, candidate{pc: pc, size: size})
+		}
+	}
+	if total <= budget {
+		return
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].size > candidates[j].size
+	})
+	for _, c := range candidates {
+		if total <= budget {
+			return
+		}
+		if !b.ts.agent.Tools.SpillLargeResultForcedWithLimit(
+			c.pc.result, c.pc.name, b.exec.toolResultBudgetRunes,
+		) {
+			continue
+		}
+		newSize := utf8.RuneCountInString(c.pc.result.ContentForLLM())
+		if newSize < c.size {
+			total -= c.size - newSize
+		}
+	}
+}
+
+// spillForTurnBudgetIfNeeded covers a result that a hook replaced after the
+// batch check (or a sequential batch that just crossed the aggregate budget).
+func (b *toolBatch) spillForTurnBudgetIfNeeded(result *toolshared.ToolResult, toolName string) {
+	budget := b.exec.toolTurnBudgetRunes
+	if budget <= 0 || result == nil || result.ResponseHandled || result.LargeResultSpilled ||
+		result.SelfPaged {
+		return
+	}
+	content := result.ContentForLLM()
+	// Runes never outnumber bytes, so a result under the spill minimum, or one
+	// that keeps the turn in budget even counted in bytes, needs no rune count.
+	if len(content) <= turnBudgetSpillMinRunes || b.turnToolSize(byteLen)+len(content) <= budget {
+		return
+	}
+	size := utf8.RuneCountInString(content)
+	if size <= turnBudgetSpillMinRunes || b.turnToolSize(utf8.RuneCountInString)+size <= budget {
+		return
+	}
+	b.ts.agent.Tools.SpillLargeResultForcedWithLimit(
+		result, toolName, b.exec.toolResultBudgetRunes,
+	)
 }
 
 // conclude finishes already-run calls in order, then applies the checkpoint
 // once for the last of them: a parallel segment is atomic, its results exist
 // and every tool call needs its tool message.
 func (b *toolBatch) conclude(pcs []*preparedCall) toolStep {
+	b.enforceTurnBudget(pcs)
 	critical := false
 	checkpoint := false
 	for n, pc := range pcs {
@@ -557,16 +807,42 @@ func (b *toolBatch) checkpoint(i int) bool {
 func (b *toolBatch) finish(pc *preparedCall) (toolStep, bool) {
 	switch pc.kind {
 	case preparedDenied:
-		b.finishDenied(pc)
-		return toolStepContinue, false
+		return toolStepContinue, b.finishDenied(pc)
 	case preparedRespond:
 		return toolStepContinue, b.finishRespond(pc)
+	case preparedFail:
+		return toolStepContinue, b.finishFail(pc)
 	default:
 		return b.finishRun(pc)
 	}
 }
 
-func (b *toolBatch) finishDenied(pc *preparedCall) {
+// finishFail records a tool_call bridge payload that could not be resolved.
+// It is a normal failed tool result, not a policy denial: the model gets the
+// correction and can retry with a valid name from tool_search.
+func (b *toolBatch) finishFail(pc *preparedCall) bool {
+	b.exec.allResponsesHandled = false
+	content := pc.failContent
+	if strings.TrimSpace(content) == "" {
+		content = "tool_call could not be resolved"
+	}
+	b.al.emitEvent(
+		runtimeevents.KindAgentToolExecSkipped,
+		b.ts.eventMeta("runTurn", "turn.tool.skipped"),
+		ToolExecSkippedPayload{
+			Tool:   pc.tc.Name,
+			Reason: content,
+		},
+	)
+	b.appendToolMessage(providers.Message{
+		Role:       "tool",
+		Content:    content,
+		ToolCallID: pc.tc.ID,
+	}, false)
+	return b.recordLoopCall(pc.tc.Name, cloneStringAnyMap(pc.tc.Arguments), content, true)
+}
+
+func (b *toolBatch) finishDenied(pc *preparedCall) bool {
 	b.exec.allResponsesHandled = false
 	b.al.emitEvent(
 		runtimeevents.KindAgentToolExecSkipped,
@@ -578,9 +854,10 @@ func (b *toolBatch) finishDenied(pc *preparedCall) {
 	)
 	b.appendToolMessage(providers.Message{
 		Role:       "tool",
-		Content:    pc.denyContent,
+		Content:    pc.denyContent + deniedToolNotice(pc.name, pc.denyHint),
 		ToolCallID: pc.tc.ID,
 	}, false)
+	return b.recordDeniedCall(pc)
 }
 
 // outboundMediaMessage builds the channel message that delivers refs to the
@@ -674,7 +951,8 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 
 	// A hook-respond result bypasses tool execution, so apply the
 	// large-result spill here too (no-op for already-bounded results).
-	ts.agent.Tools.SpillLargeResult(hookResult, toolName)
+	ts.agent.Tools.SpillLargeResultWithLimit(hookResult, toolName, b.exec.toolResultBudgetRunes)
+	b.spillForTurnBudgetIfNeeded(hookResult, toolName)
 
 	contentForLLM := hookResult.ContentForLLM()
 	if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
@@ -715,7 +993,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 	)
 
 	b.appendToolMessage(toolResultMsg, true)
-	return b.recordLoopCall(toolName, toolArgs)
+	return b.recordLoopCall(toolName, toolArgs, contentForLLM, hookResult.IsError)
 }
 
 // finishRun completes an executed call: AfterTool hook, media and user
@@ -733,7 +1011,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 
 	if toolResult == nil {
 		// RunConcurrent recovered a panic before the tool produced a result.
-		toolResult = tools.ErrorResult(fmt.Sprintf("tool %q did not return a result", toolName))
+		toolResult = toolshared.ErrorResult(fmt.Sprintf("tool %q did not return a result", toolName))
 	}
 
 	if al.hooks != nil {
@@ -766,13 +1044,14 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	}
 
 	if toolResult == nil {
-		toolResult = tools.ErrorResult("hook returned nil tool result")
+		toolResult = toolshared.ErrorResult("hook returned nil tool result")
 	}
 
 	// Re-apply the large-result spill: the registry already spilled the
 	// original result, but an AfterTool hook may have replaced it with a
 	// fresh oversized payload. Spilling here keeps every code path bounded.
-	ts.agent.Tools.SpillLargeResult(toolResult, toolName)
+	ts.agent.Tools.SpillLargeResultWithLimit(toolResult, toolName, b.exec.toolResultBudgetRunes)
+	b.spillForTurnBudgetIfNeeded(toolResult, toolName)
 
 	if len(toolResult.Media) > 0 && toolResult.ResponseHandled {
 		outboundMedia := b.outboundMediaMessage(toolResult.Media)
@@ -786,7 +1065,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 						"chat_id":  ts.chatID,
 						"error":    err.Error(),
 					})
-				toolResult = tools.ErrorResult(fmt.Sprintf("failed to deliver attachment: %v", err)).WithError(err)
+				toolResult = toolshared.ErrorResult(fmt.Sprintf("failed to deliver attachment: %v", err)).WithError(err)
 			} else {
 				b.handledAttachments = append(
 					b.handledAttachments,
@@ -851,7 +1130,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 		inferSkillNamesFromToolCall(ts, toolName, toolArgs),
 	)
 	b.appendToolMessage(toolResultMsg, true)
-	return toolStepContinue, b.recordLoopCall(pc.name, pc.loopArgs)
+	return toolStepContinue, b.recordLoopCall(pc.name, pc.loopArgs, contentForLLM, toolResult.IsError)
 }
 
 // planToolBatch splits the calls of one LLM response into execution segments.

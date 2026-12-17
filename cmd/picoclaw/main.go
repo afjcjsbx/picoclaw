@@ -16,26 +16,26 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/agent"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/auth"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/cliui"
-	configcmd "github.com/sipeed/picoclaw/cmd/picoclaw/internal/config"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/cron"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/gateway"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/mcp"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/migrate"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/model"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/onboard"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/plugin"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/skills"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/status"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/usage"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/version"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/memlimit"
-	"github.com/sipeed/picoclaw/pkg/updater"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/agent"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/auth"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/backupcmd"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/cliui"
+	configcmd "github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/config"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/cron"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/gateway"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/mcp"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/model"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/onboard"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/plugin"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/skills"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/status"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/usage"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/version"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/memlimit"
+	"github.com/afjcjsbx/picoclaw/pkg/updater"
 )
 
 var rootNoColor bool
@@ -143,7 +143,8 @@ picoclaw --no-color status`,
 		cron.NewCronCommand(),
 		mcp.NewMCPCommand(),
 		plugin.NewPluginCommand(),
-		migrate.NewMigrateCommand(),
+		backupcmd.NewBackupCommand(),
+		backupcmd.NewRestoreCommand(),
 		skills.NewSkillsCommand(),
 		model.NewModelCommand(),
 		updater.NewUpdateCommand("picoclaw"),

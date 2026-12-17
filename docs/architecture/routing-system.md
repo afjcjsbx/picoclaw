@@ -158,6 +158,7 @@ Only these dimension names survive normalization:
 - `space`
 - `chat`
 - `topic`
+- `conversation`
 - `sender`
 
 Invalid or duplicated entries are silently dropped.

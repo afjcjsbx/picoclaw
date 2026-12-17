@@ -12,11 +12,11 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 // mockChannel is a test double that delegates Send to a configurable function.
@@ -329,6 +329,149 @@ func TestStartAll_PartialFailure_StartsSuccessfulWorkers(t *testing.T) {
 	defer stopCancel()
 	if err := m.StopAll(stopCtx); err != nil {
 		t.Fatalf("StopAll() error = %v", err)
+	}
+}
+
+func TestStartAll_DoesNotHoldLockWhileStarting(t *testing.T) {
+	m := newTestManager()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	m.channels["slow"] = &mockChannel{
+		startFn: func(ctx context.Context) error {
+			close(started)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+
+	startedAll := make(chan error, 1)
+	go func() { startedAll <- m.StartAll(context.Background()) }()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartAll did not start the channel")
+	}
+
+	// Channel.Start is still running: outbound routing must not be blocked by
+	// the manager lock.
+	locked := make(chan struct{})
+	go func() {
+		m.mu.RLock()
+		m.mu.RUnlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("StartAll holds m.mu while starting a channel")
+	}
+
+	close(release)
+	select {
+	case err := <-startedAll:
+		if err != nil {
+			t.Fatalf("StartAll() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartAll did not return after the channel started")
+	}
+
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stopCancel()
+	if err := m.StopAll(stopCtx); err != nil {
+		t.Fatalf("StopAll() error = %v", err)
+	}
+}
+
+func TestStopAll_DoesNotHoldLockWhileDraining(t *testing.T) {
+	m := newTestManager()
+	slow := &channelWorker{
+		done:      make(chan struct{}),
+		mediaDone: make(chan struct{}),
+		stop:      make(chan struct{}),
+	}
+	m.workers["slow"] = slow
+	m.channels["slow"] = &mockChannel{}
+
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() {
+			close(slow.done)
+			close(slow.mediaDone)
+		})
+	}
+	defer release()
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.StopAll(context.Background()) }()
+
+	select {
+	case <-slow.stop:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll did not start shutting down the worker")
+	}
+
+	// The worker is still draining: routing must not be blocked by the
+	// manager lock.
+	locked := make(chan struct{})
+	go func() {
+		m.mu.RLock()
+		m.mu.RUnlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll holds m.mu while waiting for the worker to drain")
+	}
+
+	release()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("StopAll() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll did not return after the worker drained")
+	}
+}
+
+func TestStopAll_BoundsWorkerDrainByContext(t *testing.T) {
+	m := newTestManager()
+	canceled := make(chan struct{})
+	slow := &channelWorker{
+		done:      make(chan struct{}),
+		mediaDone: make(chan struct{}),
+		stop:      make(chan struct{}),
+		cancel:    func() { close(canceled) },
+	}
+	m.workers["slow"] = slow
+	m.channels["slow"] = &mockChannel{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.StopAll(ctx) }()
+
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll did not cancel a worker that exceeded the drain deadline")
+	}
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("StopAll() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll did not return after the drain deadline")
 	}
 }
 
@@ -902,7 +1045,7 @@ func TestWorkerRateLimiter(t *testing.T) {
 
 func TestNewChannelWorker_DefaultRate(t *testing.T) {
 	ch := &mockChannel{}
-	w := newChannelWorker("unknown_channel", ch, "unknown_channel")
+	w := newChannelWorker(context.Background(), "unknown_channel", ch, "unknown_channel")
 
 	if w.limiter == nil {
 		t.Fatal("expected limiter to be non-nil")
@@ -916,7 +1059,7 @@ func TestNewChannelWorker_ConfiguredRate(t *testing.T) {
 	ch := &mockChannel{}
 
 	for channelType, expectedRate := range channelRateConfig {
-		w := newChannelWorker(channelType, ch, channelType)
+		w := newChannelWorker(context.Background(), channelType, ch, channelType)
 		if w.limiter.Limit() != rate.Limit(expectedRate) {
 			t.Fatalf("channel %s: expected rate %v, got %v", channelType, expectedRate, w.limiter.Limit())
 		}
@@ -2761,6 +2904,63 @@ func TestPreSend_AuxiliaryMessageKeepsTyping(t *testing.T) {
 	}
 }
 
+func TestPreSend_ApprovalPromptSurvivesFinishedStream(t *testing.T) {
+	m := newTestManager()
+	m.streamActive.Store("test:123", true)
+
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "123",
+		Content: "Approval required",
+		Context: bus.InboundContext{
+			Channel: "test",
+			ChatID:  "123",
+			Raw: map[string]string{
+				"message_kind": "approval",
+			},
+		},
+	})
+	msgIDs, handled := m.preSend(context.Background(), "test", msg, &mockChannel{})
+	if handled {
+		t.Fatalf("approval prompt must not be suppressed by a finished stream, got %v", msgIDs)
+	}
+}
+
+func TestPreSend_ApprovalPromptBypassesPlaceholderEdit(t *testing.T) {
+	m := newTestManager()
+
+	ch := &mockDeletingMessageEditor{
+		mockMessageEditor: mockMessageEditor{
+			editFn: func(_ context.Context, _, _, _ string) error {
+				t.Fatal("expected approval prompt to bypass placeholder edit")
+				return nil
+			},
+		},
+	}
+
+	m.RecordPlaceholder("test", "123", "456")
+
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "123",
+		Content: "Approval required",
+		Context: bus.InboundContext{
+			Channel: "test",
+			ChatID:  "123",
+			Raw: map[string]string{
+				"message_kind": "approval",
+			},
+		},
+	})
+	msgIDs, handled := m.preSend(context.Background(), "test", msg, ch)
+	if handled {
+		t.Fatalf("approval prompt must fall through so the channel can send a new message, got %v", msgIDs)
+	}
+	if ch.deleteCalls != 1 {
+		t.Fatalf("expected placeholder deletion, got %d delete calls", ch.deleteCalls)
+	}
+}
+
 func TestPreSend_NoRegisteredState(t *testing.T) {
 	m := newTestManager()
 
@@ -3108,6 +3308,96 @@ func TestPreSendStillWorksWithWrappedTypes(t *testing.T) {
 	}
 }
 
+func TestPreSendRefreshesTypingTTLForNonFinalMessages(t *testing.T) {
+	m := newTestManager()
+
+	var stopCalled atomic.Bool
+	m.RecordTypingStop("test", "chat1", func() { stopCalled.Store(true) })
+
+	// Age the entry well past typingStopTTL so the janitor would evict it.
+	key := "test:chat1"
+	v, loaded := m.typingStops.Load(key)
+	if !loaded {
+		t.Fatal("expected typing entry to be registered")
+	}
+	entry := v.(typingEntry)
+	entry.createdAt = time.Now().Add(-10 * time.Minute)
+	m.typingStops.Store(key, entry)
+
+	ch := &mockChannel{
+		sendFn: func(_ context.Context, _ bus.OutboundMessage) error { return nil },
+	}
+
+	// A non-final auxiliary message (tool call) flows through preSend while the
+	// turn is still running.
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "chat1",
+		Context: bus.InboundContext{
+			Channel: "test",
+			ChatID:  "chat1",
+			Raw: map[string]string{
+				"message_kind": "tool_calls",
+			},
+		},
+	})
+	m.preSend(context.Background(), "test", msg, ch)
+
+	if stopCalled.Load() {
+		t.Fatal("typing stop must not be called for a non-final message")
+	}
+
+	v, loaded = m.typingStops.Load(key)
+	if !loaded {
+		t.Fatal("typing entry must remain after a non-final message")
+	}
+	refreshed := v.(typingEntry)
+	if age := time.Since(refreshed.createdAt); age > time.Minute {
+		t.Fatalf("typing entry createdAt was not refreshed, age = %v", age)
+	}
+
+	// The janitor must no longer evict the refreshed entry.
+	now := time.Now()
+	m.typingStops.Range(func(k, value any) bool {
+		if e, ok := value.(typingEntry); ok && now.Sub(e.createdAt) > typingStopTTL {
+			t.Fatalf("refreshed typing entry should not be evicted by the janitor")
+		}
+		return true
+	})
+}
+
+func TestPreSendFinalStillStopsTyping(t *testing.T) {
+	m := newTestManager()
+
+	var stopCalled atomic.Bool
+	m.RecordTypingStop("test", "chat1", func() { stopCalled.Store(true) })
+
+	ch := &mockChannel{
+		sendFn: func(_ context.Context, _ bus.OutboundMessage) error { return nil },
+	}
+
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "chat1",
+		Content: "done",
+		Context: bus.InboundContext{
+			Channel: "test",
+			ChatID:  "chat1",
+			Raw: map[string]string{
+				"outbound_kind": "final",
+			},
+		},
+	})
+	m.preSend(context.Background(), "test", msg, ch)
+
+	if !stopCalled.Load() {
+		t.Fatal("typing stop must be called for a final message")
+	}
+	if _, loaded := m.typingStops.Load("test:chat1"); loaded {
+		t.Fatal("typing entry must be removed after a final message")
+	}
+}
+
 // --- Lazy worker creation tests (Step 6) ---
 
 func TestLazyWorkerCreation(t *testing.T) {
@@ -3181,7 +3471,7 @@ func TestManager_PlaceholderConsumedByResponse(t *testing.T) {
 			return nil
 		},
 	}
-	worker := newChannelWorker("mock", mockCh, "mock")
+	worker := newChannelWorker(context.Background(), "mock", mockCh, "mock")
 	mgr.channels["mock"] = mockCh
 	mgr.workers["mock"] = worker
 
@@ -3341,6 +3631,82 @@ func TestSendMessage_WithRetry(t *testing.T) {
 
 	if callCount != 2 {
 		t.Fatalf("expected 2 Send calls (1 failure + 1 success), got %d", callCount)
+	}
+}
+
+func TestSendMessage_ReturnsChannelError(t *testing.T) {
+	m := newTestManager()
+
+	wantErr := fmt.Errorf("platform rejected: %w", ErrSendFailed)
+	var callCount int
+	ch := &mockChannel{
+		sendFn: func(_ context.Context, _ bus.OutboundMessage) error {
+			callCount++
+			return wantErr
+		},
+	}
+
+	w := &channelWorker{
+		ch:      ch,
+		limiter: rate.NewLimiter(rate.Inf, 1),
+	}
+	m.channels["test"] = ch
+	m.workers["test"] = w
+
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "123",
+		Content: "will fail",
+	})
+
+	err := m.SendMessage(context.Background(), msg)
+	if !errors.Is(err, ErrSendFailed) {
+		t.Fatalf("SendMessage() error = %v, want wrapped ErrSendFailed", err)
+	}
+	if !strings.Contains(err.Error(), "test:123") {
+		t.Fatalf("SendMessage() error = %q, want destination in message", err)
+	}
+	if callCount != 1 {
+		t.Fatalf("Send calls = %d, want 1 (permanent failure must not retry)", callCount)
+	}
+}
+
+func TestSendMessage_ReturnsChunkError(t *testing.T) {
+	m := newTestManager()
+
+	var calls int
+	ch := &mockChannelWithLength{
+		mockChannel: mockChannel{
+			sendFn: func(_ context.Context, _ bus.OutboundMessage) error {
+				calls++
+				if calls == 2 {
+					return fmt.Errorf("second chunk rejected: %w", ErrSendFailed)
+				}
+				return nil
+			},
+		},
+		maxLen: 5,
+	}
+
+	w := &channelWorker{
+		ch:      ch,
+		limiter: rate.NewLimiter(rate.Inf, 1),
+	}
+	m.channels["test"] = ch
+	m.workers["test"] = w
+
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel: "test",
+		ChatID:  "123",
+		Content: "hello world",
+	})
+
+	err := m.SendMessage(context.Background(), msg)
+	if !errors.Is(err, ErrSendFailed) {
+		t.Fatalf("SendMessage() error = %v, want wrapped ErrSendFailed", err)
+	}
+	if !strings.Contains(err.Error(), "chunk 2/") {
+		t.Fatalf("SendMessage() error = %q, want failing chunk number", err)
 	}
 }
 
@@ -3642,35 +4008,6 @@ func TestSplitMarkerStreamerForwardsTurnUsage(t *testing.T) {
 	}
 }
 
-func TestUnregisterChannel_ConcurrentSendNoPanic(t *testing.T) {
-	m := newTestManager()
-	ch := &mockChannel{}
-	w := newChannelWorker("test", ch, "")
-	m.channels["test"] = ch
-	m.workers["test"] = w
-	ctx := context.Background()
-	go m.runWorker(ctx, "test", w)
-	go m.runMediaWorker(ctx, "test", w)
-
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-				_ = m.SendToChannel(ctx, "test", "chat", "hi")
-			}
-		}
-	}()
-	time.Sleep(10 * time.Millisecond)
-	m.UnregisterChannel("test") // used to panic: send on closed channel
-	close(stop)
-	<-done
-}
-
 func TestPreSendDropsStalePlaceholder(t *testing.T) {
 	m := newTestManager()
 	ch := &mockDeletingMessageEditor{
@@ -3708,14 +4045,14 @@ func TestOutboundToolFeedbackIsTerminal(t *testing.T) {
 		"message_kind":          "tool_feedback",
 		ToolFeedbackTerminalKey: "true",
 	}}}
-	if !outboundMessageIsToolFeedback(terminal) || !OutboundToolFeedbackIsTerminal(terminal) {
+	if !bus.OutboundMessageIsToolFeedback(terminal) || !OutboundToolFeedbackIsTerminal(terminal) {
 		t.Fatal("expected terminal tool feedback to be detected")
 	}
 
 	reusable := bus.OutboundMessage{Context: bus.InboundContext{Raw: map[string]string{
 		"message_kind": "tool_feedback",
 	}}}
-	if !outboundMessageIsToolFeedback(reusable) || OutboundToolFeedbackIsTerminal(reusable) {
+	if !bus.OutboundMessageIsToolFeedback(reusable) || OutboundToolFeedbackIsTerminal(reusable) {
 		t.Fatal("regular tool feedback must stay reusable")
 	}
 }

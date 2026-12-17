@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // pathSafety is the ParallelSafety of a call that touches a single path. The
@@ -40,11 +40,10 @@ func pathArg(args map[string]any) string {
 }
 
 func (t *ReadFileTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
-	return pathSafety(t.workspace, pathArg(args), false)
-}
-
-func (t *ReadFileLinesTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
-	return pathSafety(t.workspace, pathArg(args), false)
+	if t.limits == nil {
+		return toolshared.ParallelSafety{}
+	}
+	return pathSafety(t.limits.workspace, pathArg(args), false)
 }
 
 func (t *ListDirTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
@@ -53,6 +52,15 @@ func (t *ListDirTool) ParallelSafety(args map[string]any) toolshared.ParallelSaf
 
 func (t *LoadImageTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
 	return pathSafety(t.workspace, pathArg(args), false)
+}
+
+// ParallelSafety: a URL only writes a temp file of its own; a local path is read.
+func (t *LoadVideoTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
+	src, _ := args["video_url"].(string)
+	if isRemoteURL(src) {
+		return toolshared.ParallelSafety{Safe: true}
+	}
+	return pathSafety(t.workspace, localVideoPath(strings.TrimSpace(src)), false)
 }
 
 func (t *WriteFileTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {

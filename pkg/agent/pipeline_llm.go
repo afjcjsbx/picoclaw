@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/constants"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	cliprovider "github.com/sipeed/picoclaw/pkg/providers/cli"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	cliprovider "github.com/afjcjsbx/picoclaw/pkg/providers/cli"
 )
 
 // CallLLM performs an LLM call with fallback support, hook invocation, and retry logic.
@@ -30,6 +30,15 @@ func (p *Pipeline) CallLLM(
 ) (Control, error) {
 	al := p.al
 	mediaOpts := mediaResolveOptionsFor(p.Cfg)
+
+	if notice, exceeded := al.tokenBudgetBlockedNoticeForTurn(ts); notice != "" {
+		meta := ts.eventMeta("runTurn", "token_budget.blocked")
+		for _, payload := range exceeded {
+			al.emitEvent(runtimeevents.KindAgentTokenBudgetExceeded, meta, payload)
+		}
+		exec.finalContent = notice
+		return ControlBreak, nil
+	}
 
 	// PreLLM: resolve media refs (except on iteration 1 where user media is already resolved)
 	if iteration > 1 {
@@ -70,9 +79,10 @@ func (p *Pipeline) CallLLM(
 		return ControlBreak, err
 	}
 
+	maxTokens, temperature := ts.agent.llmSampling(p.Cfg, exec.activeModelConfig)
 	exec.llmOpts = map[string]any{
-		"max_tokens":       ts.agent.MaxTokens,
-		"temperature":      ts.agent.Temperature,
+		"max_tokens":       maxTokens,
+		"temperature":      temperature,
 		"prompt_cache_key": ts.agent.ID,
 		"session_key":      ts.sessionKey,
 	}
@@ -161,8 +171,8 @@ func (p *Pipeline) CallLLM(
 			Model:         exec.llmModel,
 			MessagesCount: len(exec.callMessages),
 			ToolsCount:    len(exec.providerToolDefs),
-			MaxTokens:     ts.agent.MaxTokens,
-			Temperature:   ts.agent.Temperature,
+			MaxTokens:     maxTokens,
+			Temperature:   temperature,
 		},
 	)
 
@@ -176,8 +186,8 @@ func (p *Pipeline) CallLLM(
 				"model":             exec.llmModel,
 				"messages_count":    len(exec.callMessages),
 				"tools_count":       len(exec.providerToolDefs),
-				"max_tokens":        ts.agent.MaxTokens,
-				"temperature":       ts.agent.Temperature,
+				"max_tokens":        maxTokens,
+				"temperature":       temperature,
 				"system_prompt_len": len(exec.callMessages[0].Content),
 			})
 		logger.DebugCF("agent", "Full LLM request",
@@ -188,11 +198,17 @@ func (p *Pipeline) CallLLM(
 			})
 	}
 
+	// Transport retries are handled per candidate by callCandidateWithRetry.
+	// The outer loop still uses this budget for semantic and context retries.
+	llmRetrySettings := llmRetryFromConfig(p.Cfg)
+	usedFallbackChain := false
+
 	// LLM call closure with fallback support
 	callLLM := func(
 		messagesForCall []providers.Message,
 		toolDefsForCall []providers.ToolDefinition,
 	) (*providers.LLMResponse, error) {
+		usedFallbackChain = false
 		providerCtx, providerCancel := context.WithCancel(turnCtx)
 		ts.setProviderCancel(providerCancel)
 		defer func() {
@@ -283,17 +299,23 @@ func (p *Pipeline) CallLLM(
 				candidate.Model,
 				p.Cfg.Agents.Defaults.Provider,
 			)
+			p.applyCandidateSampling(ts.agent, exec.activeModelConfig, candidateCfg, callOpts)
 			candidateThinking := thinkingSettingsFromModelConfig(candidateCfg)
 			applyThinkingOption(callOpts, candidateProvider, candidateThinking, true, ts.agent.ID)
 			exec.suppressReasoning = shouldSuppressReasoningFor(candidateThinking)
 
-			if d := ts.implicitCallTimeout(candidateCfg); d > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, d)
-				defer cancel()
-			}
-			resp, err := candidateProvider.Chat(
-				ctx, messagesForCall, candidateTools, candidate.Model, callOpts,
+			resp, err := p.callCandidateWithRetry(
+				ctx,
+				ts,
+				iteration,
+				candidateProvider,
+				messagesForCall,
+				candidateTools,
+				candidate.Model,
+				callOpts,
+				ts.implicitCallTimeout(candidateCfg),
+				candidate.StableKey(),
+				llmRetrySettings,
 			)
 			if err != nil {
 				return nil, err
@@ -317,10 +339,20 @@ func (p *Pipeline) CallLLM(
 					}
 				}
 			}
+			// The candidate that answered serves the next request too: its
+			// context window drives the tool-result and compaction budgets, and
+			// they follow it back up when a larger candidate answers again, so one
+			// transient failover does not pin the rest of the turn to the
+			// fallback's small window. A candidate with no model config says
+			// nothing about its window, so the current budgets stay.
+			if candidateCfg != nil {
+				exec.setActiveToolBudget(candidateCfg, p.Cfg, ts.agent)
+			}
 			return resp, nil
 		}
 
 		if len(exec.activeCandidates) > 1 && p.Fallback != nil {
+			usedFallbackChain = true
 			var (
 				fbResult *providers.FallbackResult
 				fbErr    error
@@ -341,6 +373,15 @@ func (p *Pipeline) CallLLM(
 				)
 			}
 			if fbErr != nil {
+				al.publishPicoModelFailover(
+					turnCtx,
+					ts,
+					exec.activeCandidates,
+					fallbackAttemptsFromError(fbErr),
+					"",
+					"",
+					true,
+				)
 				// Every candidate was reachable but none returned anything
 				// usable: hand the last such response back so the retry loop
 				// keeps its usual budget and fallback messages.
@@ -348,6 +389,17 @@ func (p *Pipeline) CallLLM(
 					return resp, nil
 				}
 				return nil, fbErr
+			}
+			if len(fbResult.Attempts) > 0 {
+				al.publishPicoModelFailover(
+					turnCtx,
+					ts,
+					exec.activeCandidates,
+					fbResult.Attempts,
+					fbResult.Provider,
+					fbResult.Model,
+					false,
+				)
 			}
 			if fbResult.Provider != "" && len(fbResult.Attempts) > 0 {
 				logger.InfoCF(
@@ -369,16 +421,21 @@ func (p *Pipeline) CallLLM(
 			}
 			return fbResult.Response, nil
 		}
-		return exec.activeProvider.Chat(providerCtx, messagesForCall, toolDefsForCall, exec.llmModel, exec.llmOpts)
+		return chatWithDuration(
+			providerCtx, exec.activeProvider, messagesForCall, toolDefsForCall, exec.llmModel, exec.llmOpts,
+		)
 	}
 
 	// Retry loop
 	var err error
-	llmRetrySettings := llmRetryFromConfig(p.Cfg)
 	maxRetries := llmRetrySettings.max
 	for {
 		skipPrimaryFallback := false
 		for retry := 0; retry <= maxRetries; retry++ {
+			// Push the live prompt size before the request so capable channels
+			// (the Web UI context ring) update as the turn grows, including
+			// after a mid-turn compaction or a model switch.
+			al.notifyContextUsage(ts, exec)
 			exec.response, err = callLLM(exec.callMessages, exec.providerToolDefs)
 			if err == nil {
 				// A provider can answer successfully with nothing usable:
@@ -438,7 +495,12 @@ func (p *Pipeline) CallLLM(
 				strings.Contains(errMsg, "prompt is too long") ||
 				strings.Contains(errMsg, "request too large"))
 
-			if isTransientError && retry < maxRetries {
+			// Transport errors inside a fallback chain were already retried per
+			// candidate before the chain moved on. The outer loop only retries
+			// semantic failures (every candidate returned an unusable response)
+			// and single-candidate calls, which do not use the chain.
+			if isTransientError && retry < maxRetries &&
+				(!usedFallbackChain || retryReason == "semantic") {
 				backoff := llmRetrySettings.wait(retry)
 				al.emitEvent(
 					runtimeevents.KindAgentLLMRetry,
@@ -498,14 +560,20 @@ func (p *Pipeline) CallLLM(
 				if compactErr := p.ContextManager.Compact(ctx, &CompactRequest{
 					SessionKey:         ts.sessionKey,
 					Reason:             ContextCompressReasonRetry,
-					Budget:             usableContextTokens(ts.agent),
+					Budget:             exec.activePromptBudget(),
+					Protection:         exec.activeProtection(p.Cfg, ts.agent),
 					ActiveTurnMessages: activeTurnMessageCount(ts, exec),
 				}); compactErr != nil {
 					logger.WarnCF("agent", "Context overflow compact failed", map[string]any{
 						"session_key": ts.sessionKey,
 						"error":       compactErr.Error(),
 					})
+				} else {
+					p.invalidateUsageAnchor(ts)
 				}
+				// The retry compacts and trims the prompt, so earlier read
+				// results may no longer be visible.
+				forgetSeenReads(ts.agent, ts.sessionKey)
 				rebuilt := p.reassembleActiveTurn(ctx, ts, exec, skillContextTriggerContextRetryRebuild)
 				stableHistory, protectedTurnTail, buildMessages := rebuilt.stable, rebuilt.protected, rebuilt.build
 				originalHistoryCount := len(exec.history)
@@ -525,9 +593,9 @@ func (p *Pipeline) CallLLM(
 						}
 						return rebuilt
 					},
-					ts.agent.ContextWindow,
+					exec.contextWindow,
 					exec.providerToolDefs,
-					ts.agent.MaxTokens,
+					exec.maxTokens,
 				)
 				exec.history = append(trimmedStableHistory, protectedTurnTail...)
 				exec.messages = buildMessages(trimmedStableHistory)
@@ -542,8 +610,8 @@ func (p *Pipeline) CallLLM(
 						"retry":           retry,
 						"dropped_msgs":    dropped,
 						"remaining_msgs":  len(exec.history),
-						"context_window":  ts.agent.ContextWindow,
-						"max_tokens":      ts.agent.MaxTokens,
+						"context_window":  exec.contextWindow,
+						"max_tokens":      exec.maxTokens,
 						"still_overlimit": !fit,
 					})
 				} else if !fit {
@@ -555,8 +623,8 @@ func (p *Pipeline) CallLLM(
 							"retry":               retry,
 							"history_msgs":        len(exec.history),
 							"protected_turn_msgs": len(protectedTurnTail),
-							"context_window":      ts.agent.ContextWindow,
-							"max_tokens":          ts.agent.MaxTokens,
+							"context_window":      exec.contextWindow,
+							"max_tokens":          exec.maxTokens,
 						},
 					)
 				}
@@ -659,7 +727,11 @@ func (p *Pipeline) CallLLM(
 	if ts != nil {
 		ts.SetLastFinishReason(exec.response.FinishReason)
 		ts.AddUsage(exec.llmModelName, exec.response.Usage)
+		al.recordTokenBudgetUsage(ts, exec.response.Usage)
 	}
+	// Remember the real prompt size so the next compaction decision extends it
+	// with only the appended messages instead of re-estimating all history.
+	p.recordUsageAnchor(ts, exec)
 
 	// Mid-turn routing guard: a light-model turn that grows too large or keeps
 	// requesting tools moves the remaining iterations to the primary model.
@@ -733,6 +805,28 @@ func (p *Pipeline) CallLLM(
 	}
 	logger.DebugCF("agent", "LLM response", llmResponseFields)
 
+	// A tool call written as text is not executed: ask the model once to
+	// invoke it natively instead of ending the turn on half-done work. Skipped
+	// once the stream already showed the text to the user (a retry would
+	// duplicate it). The correction is turn-local like a loop warning.
+	if len(exec.response.ToolCalls) == 0 && !exec.gracefulTerminal &&
+		exec.textToolCallRetries < maxTextToolCallRetries && !streamPublishedVisible(exec) &&
+		looksLikeTextToolCall(exec.response.Content, exec.providerToolDefs) {
+		exec.textToolCallRetries++
+		cancelConfiguredStreamingLLM(turnCtx, exec)
+		logger.WarnCF("agent", "Tool call written as text; asking the model to retry natively",
+			map[string]any{
+				"agent_id":  ts.agent.ID,
+				"iteration": iteration,
+				"model":     exec.llmModelName,
+			})
+		corrected := providers.Message{Role: "assistant", Content: exec.response.Content}
+		correction := providers.Message{Role: "system", Content: textToolCallCorrection}
+		exec.messages = append(exec.messages, corrected, correction)
+		exec.loopWarnings = append(exec.loopWarnings, corrected, correction)
+		return ControlContinue, nil
+	}
+
 	// No-tool-call path: steering check and direct response
 	if len(exec.response.ToolCalls) == 0 || exec.gracefulTerminal {
 		responseContent := exec.response.Content
@@ -750,9 +844,10 @@ func (p *Pipeline) CallLLM(
 			exec.pendingMessages = append(exec.pendingMessages, steerMsgs...)
 			return ControlContinue, nil
 		}
-		// A SubTurn may not finish before its async children: let the model
-		// react to their results instead of orphaning them.
-		if ts.parentTurnState != nil && !exec.gracefulTerminal {
+		// A SubTurn (and a CLI root turn) may not finish before its async
+		// children: let the model react to their results instead of orphaning
+		// them.
+		if (ts.parentTurnState != nil || ts.joinSubTurns) && !exec.gracefulTerminal {
 			if msgs := ts.joinChildren(turnCtx, al.cfg.FilterSensitiveData); len(msgs) > 0 {
 				cancelConfiguredStreamingLLM(turnCtx, exec)
 				logger.InfoCF("agent", "Joined async children after direct LLM response; continuing turn",
@@ -933,7 +1028,8 @@ func (p *Pipeline) applyBeforeLLMModelRewrite(ts *turnState, exec *turnExecution
 	exec.activeProvider = provider
 	exec.activeModel = resolvedCandidateModel(candidates, rawModel)
 	exec.llmModel = exec.activeModel
-	exec.activeModelConfig = resolveActiveModelConfig(p.Cfg, ts.agent.Workspace, candidates, rawModel, defaultProvider)
+	modelCfg := resolveActiveModelConfig(p.Cfg, ts.agent.Workspace, candidates, rawModel, defaultProvider)
+	exec.setActiveModelConfig(modelCfg, p.Cfg, ts.agent)
 	return nil
 }
 
@@ -1054,6 +1150,119 @@ func finishReasonMatches(configured, actual string) bool {
 		return true
 	}
 	return isTruncatedFinishReason(configured) && isTruncatedFinishReason(actual)
+}
+
+// chatWithDuration calls provider.Chat and stamps the elapsed time on the
+// response usage. Throughput reported to clients divides output tokens by this
+// duration, so it measures the provider call only: tool execution between calls
+// must not dilute the rate.
+func chatWithDuration(
+	ctx context.Context,
+	llm providers.LLMProvider,
+	messages []providers.Message,
+	tools []providers.ToolDefinition,
+	model string,
+	options map[string]any,
+) (*providers.LLMResponse, error) {
+	start := time.Now()
+	resp, err := llm.Chat(ctx, messages, tools, model, options)
+	recordProviderDuration(resp, time.Since(start))
+	return resp, err
+}
+
+// callCandidateWithRetry performs one fallback candidate call and retries
+// transient failures with the same exponential backoff used by the
+// single-model path. When the budget is exhausted it returns the last error to
+// the chain, which then applies cooldown and advances to the next candidate.
+// Retrying here, before failover, keeps a healthy primary from being skipped
+// after a single transient error.
+func (p *Pipeline) callCandidateWithRetry(
+	ctx context.Context,
+	ts *turnState,
+	iteration int,
+	provider providers.LLMProvider,
+	messages []providers.Message,
+	tools []providers.ToolDefinition,
+	model string,
+	opts map[string]any,
+	timeout time.Duration,
+	rateLimitKey string,
+	retry llmRetry,
+) (*providers.LLMResponse, error) {
+	for attempt := 0; ; attempt++ {
+		callCtx := ctx
+		cancel := func() {}
+		if timeout > 0 {
+			callCtx, cancel = context.WithTimeout(ctx, timeout)
+		}
+		resp, err := chatWithDuration(callCtx, provider, messages, tools, model, opts)
+		cancel()
+		if err == nil {
+			return resp, nil
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		reason, retryable := retry.shouldRetry(err, attempt)
+		if !retryable {
+			return nil, err
+		}
+		backoff := retry.wait(attempt)
+		p.emitCandidateRetry(ts, iteration, attempt+1, retry.max, reason, backoff, model, err)
+		if sleepErr := sleepWithContext(ctx, backoff); sleepErr != nil {
+			return nil, sleepErr
+		}
+		// The chain consumed one rate-limit token before the first attempt;
+		// each retry is another provider request and needs its own token.
+		if p.Fallback != nil && rateLimitKey != "" {
+			if acquireErr := p.Fallback.Acquire(ctx, rateLimitKey); acquireErr != nil {
+				return nil, acquireErr
+			}
+		}
+	}
+}
+
+func (p *Pipeline) emitCandidateRetry(
+	ts *turnState,
+	iteration, attempt, maxRetries int,
+	reason string,
+	backoff time.Duration,
+	model string,
+	err error,
+) {
+	if p == nil || p.al == nil || ts == nil {
+		return
+	}
+	p.al.emitEvent(
+		runtimeevents.KindAgentLLMRetry,
+		ts.eventMeta("runTurn", "turn.llm.retry"),
+		LLMRetryPayload{
+			Attempt:    attempt,
+			MaxRetries: maxRetries,
+			Reason:     reason,
+			Error:      err.Error(),
+			Backoff:    backoff,
+		},
+	)
+	logger.WarnCF("agent", "Transient LLM error, retrying candidate after backoff", map[string]any{
+		"agent_id":    ts.agent.ID,
+		"iteration":   iteration,
+		"model":       model,
+		"attempt":     attempt,
+		"max_retries": maxRetries,
+		"reason":      reason,
+		"backoff":     backoff.String(),
+		"error":       err.Error(),
+	})
+}
+
+// recordProviderDuration stamps the duration of one provider call so the turn
+// aggregate can report generation throughput.
+func recordProviderDuration(resp *providers.LLMResponse, elapsed time.Duration) {
+	if resp == nil || resp.Usage == nil {
+		return
+	}
+	resp.Usage.DurationMS = elapsed.Milliseconds()
 }
 
 // unusableFallbackResponse returns the last unusable response when the chain

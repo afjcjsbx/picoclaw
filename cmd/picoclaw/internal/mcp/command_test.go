@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package mcp
 
 import (
@@ -15,9 +17,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	picomcp "github.com/sipeed/picoclaw/pkg/mcp"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	picomcp "github.com/afjcjsbx/picoclaw/pkg/mcp"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func TestNewMCPCommand(t *testing.T) {
@@ -671,7 +673,7 @@ func TestMCPEditReportsInvalidConfigAfterEditorExit(t *testing.T) {
 	originalEditor := editorCommand
 	defer func() { editorCommand = originalEditor }()
 
-	invalid := `{"tools":{"mcp":{"enabled":true,"servers":{"x":{"enabled":true,"command":"npx","bogus":1}}}}}`
+	invalid := `{"tools":{"mcp":{"enabled":true,"servers":{"x":{"enabled":true,"type":"websocket","command":"npx"}}}}}`
 	editorCommand = func(string, ...string) *exec.Cmd {
 		return exec.Command("sh", "-c", `printf '%s' "$1" > "$2"`, "sh", invalid, configPath)
 	}

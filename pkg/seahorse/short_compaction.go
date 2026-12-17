@@ -7,11 +7,11 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tokenizer"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	"github.com/afjcjsbx/picoclaw/pkg/tokenizer"
 )
 
 // CompactInput controls compaction behavior.
@@ -273,20 +273,9 @@ func (e *CompactionEngine) CompactUntilUnder(
 	return result, nil
 }
 
-// compactLeaf compresses the oldest contiguous message chunk into a leaf
-// summary. It is the backwards-compatible entry point without active-turn
-// protection; force bypasses FreshTailCount.
-func (e *CompactionEngine) compactLeaf(
-	ctx context.Context,
-	convID int64,
-	instructions string,
-	force ...bool,
-) (*string, error) {
-	useForce := len(force) > 0 && force[0]
-	return e.compactLeafProtected(ctx, convID, instructions, 0, useForce)
-}
-
-// compactLeafProtected is compactLeaf with an explicit active-turn boundary.
+// compactLeafProtected compresses the oldest contiguous message chunk into a
+// leaf summary. protectTailMessages is the explicit active-turn boundary;
+// force bypasses FreshTailCount.
 // protectTailMessages always wins over force: the newest messages of the
 // active turn can never be summarized.
 func (e *CompactionEngine) compactLeafProtected(
@@ -1076,20 +1065,6 @@ Output requirements:
 // maxTruncatedSummaryBytes bounds the deterministic fallback summary size.
 const maxTruncatedSummaryBytes = 2048
 
-// truncateUTF8Bytes cuts s to at most maxBytes bytes without splitting a UTF-8
-// rune, so the result is always valid UTF-8. CJK text is 3 bytes per rune, so a
-// naive byte slice would leave a dangling partial rune.
-func truncateUTF8Bytes(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	s = s[:maxBytes]
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
-	}
-	return s
-}
-
 func truncateSummary(messages []Message) string {
 	var full strings.Builder
 	for _, m := range messages {
@@ -1128,7 +1103,7 @@ func truncateSummary(messages []Message) string {
 		if limit <= 0 {
 			return
 		}
-		text = truncateUTF8Bytes(messages[i].Role+": "+text, limit)
+		text = textutil.TruncateBytes(messages[i].Role+": "+text, limit)
 		if text == "" {
 			return
 		}
@@ -1212,7 +1187,7 @@ func truncateCondensedSummaries(summaries []Summary) string {
 	for _, s := range summaries {
 		content += s.Content + "\n"
 	}
-	content = truncateUTF8Bytes(content, maxTruncatedSummaryBytes)
+	content = textutil.TruncateBytes(content, maxTruncatedSummaryBytes)
 	content += fmt.Sprintf("\n[Condensed from %d summaries]", len(summaries))
 	return content
 }

@@ -13,7 +13,7 @@ description: "PicoClaw 中文项目说明：超轻量 Go 个人 AI 助手，可�
 _刻意保持小巧。小巧不等于简陋。小巧，已然足够。_
 
 <p>
-  <img src="https://img.shields.io/badge/Go-1.27.4+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.27.4+">
+  <img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.27.5+">
   <img src="https://img.shields.io/badge/Platforms-x86__64%20%7C%20ARM64%20%7C%20MIPS%20%7C%20RISC--V%20%7C%20LoongArch-blue" alt="支持的平台">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT 许可证">
   <img src="https://img.shields.io/github/v/release/afjcjsbx/picoclaw?style=flat&label=release" alt="最新版本">
@@ -97,7 +97,7 @@ python3 scripts/bench-agent-tui.py --cmd opencode --runs 3 --keys '\x03'
 
 </details>
 
-> **[硬件兼容列表](https://afjcjsbx.github.io/picoclaw/guides/hardware-compatibility.html)** —— 从 5 美元的 RISC-V 设备到 Raspberry Pi 和 Android 手机，均已测试。没有你的开发板？欢迎提交 PR！
+> **[硬件兼容列表](https://afjcjsbx.github.io/picoclaw/guides/hardware-compatibility.html)** —— 从 5 美元的 RISC-V 设备到 Raspberry Pi，均已测试。没有你的开发板？欢迎提交 PR！
 
 ## 安装
 
@@ -123,7 +123,7 @@ irm https://raw.githubusercontent.com/afjcjsbx/picoclaw/main/scripts/install.ps1
 
 前置要求：
 
-- Go 1.27.4+
+- Go 1.27.5+
 - Node.js 22+ 和 pnpm 10.33.0+（用于构建 Web UI 和启动器）
 
 ```bash
@@ -173,6 +173,14 @@ make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_seah
 ```
 
 如果记忆由外部系统提供，例如 [Mem0 插件](https://afjcjsbx.github.io/picoclaw/guides/plugins.html#mem0)，这就是合适的选择。在实测的 macOS ARM64 仅 Telegram 构建中，添加 `no_seahorse` 使二进制文件减小了 4.00 MiB（10.0%）。完整测量细节以及 Matrix 或 WhatsApp Native 仍需要 SQLite 的情况，请参阅该指南。
+
+如果不使用 MCP 服务器，也不使用[智能体插件](https://afjcjsbx.github.io/picoclaw/guides/plugins.html)，可以用 `no_mcp` 标签同时移除两者以及 MCP 客户端 SDK：
+
+```bash
+make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_mcp'
+```
+
+在 Linux ARM64 上实测减小了 2.25 MiB（完整默认构建的 7.3%，无渠道且无 Seahorse 构建的 12.2%）。配置文件保持兼容：已启用的 MCP 服务器和插件会被忽略，并在启动时给出一次警告。详见[省略 MCP 和插件](https://afjcjsbx.github.io/picoclaw/guides/custom-builds.html#omit-mcp-and-plugins)。
 
 </details>
 
@@ -505,7 +513,6 @@ picoclaw mcp test browserbase
 | `picoclaw cron remove`    | 删除定时任务                         |
 | `picoclaw skills list`    | 列出已安装的 Skills                  |
 | `picoclaw skills install` | 安装 Skill                           |
-| `picoclaw migrate`        | 从旧版本迁移数据                     |
 | `picoclaw auth login`     | 与 Provider 进行身份验证             |
 
 ### 定时任务与提醒

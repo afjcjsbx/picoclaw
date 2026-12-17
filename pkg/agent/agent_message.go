@@ -7,12 +7,13 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/constants"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/routing"
-	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/routing"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 func (al *AgentLoop) buildContinuationTarget(msg bus.InboundMessage) (*continuationTarget, error) {
@@ -106,6 +107,7 @@ func (al *AgentLoop) ProcessHeartbeat(
 		SendResponse:         false,
 		SuppressToolFeedback: true,
 		NoHistory:            true, // Don't load session history for heartbeat
+		TokenBudgetExempt:    true, // Heartbeats have no user sender to charge
 	})
 }
 
@@ -205,12 +207,12 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 			UserMessage:    msg.Content,
 			Media:          append([]string(nil), msg.Media...),
 		},
-		SenderID:                msg.SenderID,
 		SenderDisplayName:       msg.Sender.DisplayName,
 		DefaultResponse:         defaultResponse,
 		EnableSummary:           true,
 		SendResponse:            false,
 		AllowInterimPicoPublish: true,
+		JoinSubTurns:            msg.Channel == "cli",
 	}
 	var err error
 	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)
@@ -231,6 +233,27 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 				"session_key": opts.Dispatch.SessionKey,
 				"skills":      strings.Join(pending, ","),
 			})
+	}
+
+	if notice, exceeded := al.tokenBudgetBlockedNotice(
+		opts.Dispatch.SessionKey,
+		opts.Dispatch.Channel(),
+		opts.Dispatch.SenderID(),
+	); notice != "" {
+		meta := HookMeta{
+			AgentID:    agent.ID,
+			SessionKey: opts.Dispatch.SessionKey,
+			Source:     "token_budget",
+			turnContext: newTurnContext(
+				opts.Dispatch.InboundContext,
+				opts.Dispatch.RouteResult,
+				opts.Dispatch.SessionScope,
+			),
+		}
+		for _, payload := range exceeded {
+			al.emitEvent(runtimeevents.KindAgentTokenBudgetExceeded, meta, payload)
+		}
+		return notice, nil
 	}
 
 	return al.runAgentLoop(ctx, agent, opts)
@@ -260,6 +283,19 @@ func (al *AgentLoop) allocateRouteSession(route routing.ResolvedRoute, msg bus.I
 	})
 }
 
+// systemOrigin splits the "channel:chat_id" a system producer puts in ChatID.
+func systemOrigin(chatID string) (channel, id string) {
+	if idx := strings.Index(chatID, ":"); idx > 0 {
+		return chatID[:idx], chatID[idx+1:]
+	}
+	return "cli", chatID
+}
+
+// systemMessageText is how a system notice reads in the conversation.
+func systemMessageText(msg bus.InboundMessage) string {
+	return fmt.Sprintf("[System: %s] %s", msg.SenderID, msg.Content)
+}
+
 func (al *AgentLoop) processSystemMessage(
 	ctx context.Context,
 	msg bus.InboundMessage,
@@ -277,15 +313,7 @@ func (al *AgentLoop) processSystemMessage(
 			"chat_id":   msg.ChatID,
 		})
 
-	// Parse origin channel from chat_id (format: "channel:chat_id")
-	var originChannel, originChatID string
-	if idx := strings.Index(msg.ChatID, ":"); idx > 0 {
-		originChannel = msg.ChatID[:idx]
-		originChatID = msg.ChatID[idx+1:]
-	} else {
-		originChannel = "cli"
-		originChatID = msg.ChatID
-	}
+	originChannel, originChatID := systemOrigin(msg.ChatID)
 
 	// Extract subagent result from message content
 	// Format: "Task 'label' completed.\n\nResult:\n<actual content>"
@@ -330,7 +358,7 @@ func (al *AgentLoop) processSystemMessage(
 	}
 	dispatch := DispatchRequest{
 		SessionKey:  sessionKey,
-		UserMessage: fmt.Sprintf("[System: %s] %s", msg.SenderID, msg.Content),
+		UserMessage: systemMessageText(msg),
 	}
 	if originChannel != "" || originChatID != "" {
 		dispatch.InboundContext = &bus.InboundContext{

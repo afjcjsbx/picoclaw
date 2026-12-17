@@ -5,17 +5,18 @@ package agent
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
-func toolErrorSummary(result *tools.ToolResult) string {
+func toolErrorSummary(result *toolshared.ToolResult) string {
 	if result == nil || !result.IsError {
 		return ""
 	}
@@ -90,12 +91,7 @@ func inferSkillNamesFromToolCall(ts *turnState, toolName string, toolArgs map[st
 		return nil
 	}
 
-	names := make([]string, 0, len(found))
-	for skillName := range found {
-		names = append(names, skillName)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(found))
 }
 
 // ExecuteTools executes the tool loop, handling BeforeTool/ApproveTool/AfterTool hooks,
@@ -178,18 +174,35 @@ toolLoop:
 				"repeats":  loopDetectionCount,
 			})
 		exec.allResponsesHandled = false
-		exec.finalContent = loopDetectionResponse
+		switch {
+		case batch.loopDenied:
+			exec.finalContent = deniedToolStopMessage(
+				loopDetectionTool,
+				loopDetectionCount,
+				batch.loopDenyReason,
+				batch.loopDenyHint,
+			)
+		case batch.loopFailure:
+			exec.finalContent = loopFailureResponse
+		default:
+			exec.finalContent = loopDetectionResponse
+		}
 		return ToolControlBreak
 	}
 	if loopDetectionStatus == loopStatusWarning {
-		warning := providers.Message{
-			Role: "system",
-			Content: fmt.Sprintf(
-				"[Loop Warning] Tool %q was called %d consecutive times with identical arguments. If you are stuck, try a different approach.",
+		warningText := fmt.Sprintf(
+			"[Loop Warning] Tool %q was called %d consecutive times with identical arguments. If you are stuck, try a different approach.",
+			loopDetectionTool,
+			loopDetectionCount,
+		)
+		if batch.loopFailure {
+			warningText = fmt.Sprintf(
+				"[Loop Warning] Tool %q failed %d times in a row. Read the errors and change strategy instead of retrying it.",
 				loopDetectionTool,
 				loopDetectionCount,
-			),
+			)
 		}
+		warning := providers.Message{Role: "system", Content: warningText}
 		// The warning is deliberately turn-local: it guides the next LLM call but
 		// is not persisted into session history after the loop has been resolved.
 		messages = append(messages, warning)
@@ -225,6 +238,7 @@ toolLoop:
 
 	// No pending steering: finalize or break depending on allResponsesHandled
 	if exec.allResponsesHandled {
+		ts.sealTurnUsage()
 		summaryMsg := providers.Message{
 			Role:        "assistant",
 			Content:     handledToolResponseSummary,
@@ -249,16 +263,19 @@ toolLoop:
 			}
 		}
 		if !ts.opts.NoHistory && ts.opts.EnableSummary {
+			// Sized to the agent's own window, like the post-turn compaction in
+			// Finalize: the session outlives the model that served this turn.
 			al.contextManager.Compact(turnCtx, &CompactRequest{
 				SessionKey: ts.sessionKey,
 				Reason:     ContextCompressReasonSummarize,
 				Budget:     usableContextTokens(ts.agent),
 			})
+			forgetSeenReads(ts.agent, ts.sessionKey)
 		}
 		ts.setPhase(TurnPhaseCompleted)
 		ts.setFinalContent("")
 		if al.channelManager != nil && ts.channel != "" {
-			al.channelManager.DismissToolFeedback(ctx, ts.channel, ts.chatID, ts.opts.InboundContext)
+			al.channelManager.DismissToolFeedback(ctx, ts.channel, ts.chatID, ts.opts.Dispatch.InboundContext)
 		}
 		logger.InfoCF("agent", "Tool output satisfied delivery; ending turn without follow-up LLM",
 			map[string]any{
@@ -273,8 +290,7 @@ toolLoop:
 	// makes another LLM call. The tool result is in messages and the LLM will
 	// return it as finalContent in the next iteration.
 	//
-	// Discovery TTL is intentionally NOT ticked here: it advances once per
-	// conversational turn in runTurn, so a tool discovered in this turn stays
-	// callable across the remaining tool-loop iterations of the same turn.
+	// Deferred discovery is stable across the turn: deferred tools are invoked
+	// through the tool_call bridge and never promoted into the provider list.
 	return ToolControlContinue
 }

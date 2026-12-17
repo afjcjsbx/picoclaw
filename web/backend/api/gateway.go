@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,13 +21,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/health"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/netbind"
-	ppid "github.com/sipeed/picoclaw/pkg/pid"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/web/backend/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/health"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/netbind"
+	ppid "github.com/afjcjsbx/picoclaw/pkg/pid"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/web/backend/utils"
 )
 
 // gateway holds the state for the managed gateway process.
@@ -40,6 +41,7 @@ var gateway = struct {
 	startupDeadline     time.Time
 	logs                *LogBuffer
 	pidData             *ppid.PidFileData // pid file data read from picoclaw.pid.json
+	ipc                 bool              // transport of the most recently attached or launched gateway
 	picoToken           string            // cached raw pico token for upstream gateway proxy injection
 }{
 	runtimeStatus: "stopped",
@@ -83,6 +85,12 @@ func (h *Handler) gatewayCommandArgs() []string {
 	return args
 }
 
+// rememberGatewayPidLocked also retains transport choice across stops and restarts.
+func rememberGatewayPidLocked(pidData *ppid.PidFileData) {
+	gateway.pidData = pidData
+	gateway.ipc = gatewayUsesIPC(pidData)
+}
+
 const (
 	protocolKey = "Sec-WebSocket-Protocol"
 	tokenPrefix = "token."
@@ -101,10 +109,11 @@ func picoGatewayProtocol() string {
 
 var (
 	gatewayStartupWindow          = 15 * time.Second
-	gatewayRestartGracePeriod     = 5 * time.Second
+	gatewayRestartGracePeriod     = 15 * time.Second
 	gatewayRestartForceKillWindow = 3 * time.Second
 	gatewayRestartPollInterval    = 100 * time.Millisecond
 	gatewayExecCommand            = exec.Command
+	gatewayKillProcessGroup       = utils.KillLauncherProcessGroup
 )
 
 var gatewayHealthGet = func(url string, timeout time.Duration) (*http.Response, error) {
@@ -121,11 +130,18 @@ func (h *Handler) getGatewayHealth(cfg *config.Config, timeout time.Duration) (*
 	var port int
 	var host string
 	gateway.mu.Lock()
-	if d := gateway.pidData; d != nil && d.Port > 0 {
-		port = d.Port
-		host = gatewayProbeHost(d.Host)
+	useIPC := gateway.ipc
+	if d := gateway.pidData; d != nil {
+		useIPC = gatewayUsesIPC(d)
+		if d.Port > 0 {
+			port = d.Port
+			host = gatewayProbeHost(d.Host)
+		}
 	}
 	gateway.mu.Unlock()
+	if useIPC {
+		return h.getGatewayIPCHealth(timeout)
+	}
 	if port == 0 {
 		port = 18790
 		if cfg != nil && cfg.Gateway.Port != 0 {
@@ -143,6 +159,17 @@ func (h *Handler) getGatewayHealth(cfg *config.Config, timeout time.Duration) (*
 
 func getGatewayHealthByURL(url string, timeout time.Duration) (*health.StatusResponse, int, error) {
 	resp, err := gatewayHealthGet(url, timeout)
+	return decodeGatewayHealth(resp, err)
+}
+
+func (h *Handler) getGatewayIPCHealth(timeout time.Duration) (*health.StatusResponse, int, error) {
+	endpoint := h.gatewayIPCEndpoint()
+	endpoint.url.Path = "/health"
+	resp, err := endpoint.client(timeout).Get(endpoint.url.String())
+	return decodeGatewayHealth(resp, err)
+}
+
+func decodeGatewayHealth(resp *http.Response, err error) (*health.StatusResponse, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
@@ -233,6 +260,9 @@ func (h *Handler) getGatewayHealthForPidData(
 ) (*health.StatusResponse, int, error) {
 	if pidData == nil {
 		return nil, 0, errors.New("nil pid data")
+	}
+	if gatewayUsesIPC(pidData) {
+		return h.getGatewayIPCHealth(timeout)
 	}
 
 	port := pidData.Port
@@ -334,7 +364,7 @@ func (h *Handler) TryAutoStartGateway() {
 		if err != nil {
 			logger.ErrorC("gateway", fmt.Sprintf("Failed to attach to running gateway (PID: %d): %v", pid, err))
 		} else {
-			gateway.pidData = pidData
+			rememberGatewayPidLocked(pidData)
 			refreshPicoTokensLocked(h.configPath)
 			logger.InfoC("gateway", fmt.Sprintf("Attached to running gateway via PID file (PID: %d)", pid))
 		}
@@ -472,76 +502,44 @@ func computeConfigSignature(cfg *config.Config) string {
 	if len(modelStreamingSignatures) > 0 {
 		parts = append(parts, "model_streaming:"+strings.Join(modelStreamingSignatures, ","))
 	}
-	toolSignatures := []string{}
-	if cfg.Tools.ReadFile.Enabled {
-		toolSignatures = append(toolSignatures, "read_file")
+	toolFlags := []struct {
+		enabled bool
+		key     string
+	}{
+		{cfg.Tools.ReadFile.Enabled, "read_file"},
+		{cfg.Tools.WriteFile.Enabled, "write_file"},
+		{cfg.Tools.ListDir.Enabled, "list_dir"},
+		{cfg.Tools.EditFile.Enabled, "edit_file"},
+		{cfg.Tools.AppendFile.Enabled, "append_file"},
+		{cfg.Tools.Exec.Enabled, "exec"},
+		{cfg.Tools.Cron.Enabled, "cron"},
+		{cfg.Tools.Web.Enabled, "web"},
+		{cfg.Tools.WebFetch.Enabled, "web_fetch"},
+		{cfg.Tools.Message.Enabled, "message"},
+		{cfg.Tools.SendFile.Enabled, "send_file"},
+		{cfg.Tools.FindSkills.Enabled, "find_skills"},
+		{cfg.Tools.InstallSkill.Enabled, "install_skill"},
+		{cfg.Tools.Spawn.Enabled, "spawn"},
+		{cfg.Tools.SpawnStatus.Enabled, "spawn_status"},
+		{cfg.Tools.I2C.Enabled, "i2c"},
+		{cfg.Tools.SPI.Enabled, "spi"},
+		{cfg.Tools.MCP.Enabled, "mcp"},
+		{cfg.Tools.MCP.Discovery.Enabled, "mcp_discovery"},
 	}
-	if cfg.Tools.WriteFile.Enabled {
-		toolSignatures = append(toolSignatures, "write_file")
+	toolSignatures := make([]string, 0, len(toolFlags))
+	for _, tf := range toolFlags {
+		if tf.enabled {
+			toolSignatures = append(toolSignatures, tf.key)
+		}
 	}
-	if cfg.Tools.ListDir.Enabled {
-		toolSignatures = append(toolSignatures, "list_dir")
-	}
-	if cfg.Tools.EditFile.Enabled {
-		toolSignatures = append(toolSignatures, "edit_file")
-	}
-	if cfg.Tools.AppendFile.Enabled {
-		toolSignatures = append(toolSignatures, "append_file")
-	}
-	if cfg.Tools.Exec.Enabled {
-		toolSignatures = append(toolSignatures, "exec")
-	}
-	if cfg.Tools.Cron.Enabled {
-		toolSignatures = append(toolSignatures, "cron")
+	if len(toolSignatures) > 0 {
+		parts = append(parts, "tools:"+strings.Join(toolSignatures, ","))
 	}
 	if cfg.Tools.Web.Enabled {
-		toolSignatures = append(toolSignatures, "web")
 		webConfig, err := json.Marshal(canonicalizeSignatureValue(reflect.ValueOf(cfg.Tools.Web)))
 		if err == nil {
 			parts = append(parts, "webcfg:"+string(webConfig))
 		}
-	}
-	if cfg.Tools.WebFetch.Enabled {
-		toolSignatures = append(toolSignatures, "web_fetch")
-	}
-	if cfg.Tools.Message.Enabled {
-		toolSignatures = append(toolSignatures, "message")
-	}
-	if cfg.Tools.SendFile.Enabled {
-		toolSignatures = append(toolSignatures, "send_file")
-	}
-	if cfg.Tools.FindSkills.Enabled {
-		toolSignatures = append(toolSignatures, "find_skills")
-	}
-	if cfg.Tools.InstallSkill.Enabled {
-		toolSignatures = append(toolSignatures, "install_skill")
-	}
-	if cfg.Tools.Spawn.Enabled {
-		toolSignatures = append(toolSignatures, "spawn")
-	}
-	if cfg.Tools.SpawnStatus.Enabled {
-		toolSignatures = append(toolSignatures, "spawn_status")
-	}
-	if cfg.Tools.I2C.Enabled {
-		toolSignatures = append(toolSignatures, "i2c")
-	}
-	if cfg.Tools.SPI.Enabled {
-		toolSignatures = append(toolSignatures, "spi")
-	}
-	if cfg.Tools.MCP.Enabled {
-		toolSignatures = append(toolSignatures, "mcp")
-	}
-	if cfg.Tools.MCP.Discovery.Enabled {
-		toolSignatures = append(toolSignatures, "mcp_discovery")
-	}
-	if cfg.Tools.MCP.Discovery.UseRegex {
-		toolSignatures = append(toolSignatures, "mcp_discovery_regex")
-	}
-	if cfg.Tools.MCP.Discovery.UseBM25 {
-		toolSignatures = append(toolSignatures, "mcp_discovery_bm25")
-	}
-	if len(toolSignatures) > 0 {
-		parts = append(parts, "tools:"+strings.Join(toolSignatures, ","))
 	}
 	channelSignatures := computeChannelSignatures(cfg.Channels)
 	if len(channelSignatures) > 0 {
@@ -722,6 +720,7 @@ func computeChannelSignatures(channels config.ChannelsConfig) []string {
 			Enabled            bool                       `json:"enabled"`
 			Type               string                     `json:"type"`
 			AllowFrom          config.FlexibleStringSlice `json:"allow_from,omitempty"`
+			CommandsEnabled    bool                       `json:"commands_enabled"`
 			ReasoningChannelID string                     `json:"reasoning_channel_id,omitempty"`
 			GroupTrigger       config.GroupTriggerConfig  `json:"group_trigger,omitempty"`
 			Typing             config.TypingConfig        `json:"typing,omitempty"`
@@ -731,6 +730,7 @@ func computeChannelSignatures(channels config.ChannelsConfig) []string {
 			Enabled:            channel.Enabled,
 			Type:               channel.Type,
 			AllowFrom:          channel.AllowFrom,
+			CommandsEnabled:    channel.CommandsAreEnabled(),
 			ReasoningChannelID: channel.ReasoningChannelID,
 			GroupTrigger:       channel.GroupTrigger,
 			Typing:             channel.Typing,
@@ -1049,14 +1049,12 @@ func stopGatewayProcessForRestart(cmd *exec.Cmd) error {
 		return nil
 	}
 
-	if runtime.GOOS != "windows" {
-		killErr := cmd.Process.Signal(syscall.SIGKILL)
-		if killErr != nil && isCmdProcessAliveLocked(cmd) {
-			return fmt.Errorf("failed to force-stop existing gateway: %w", killErr)
-		}
-		if waitForGatewayProcessExit(cmd, gatewayRestartForceKillWindow) {
-			return nil
-		}
+	killErr := gatewayKillProcessGroup(cmd)
+	if killErr != nil && isCmdProcessAliveLocked(cmd) {
+		return fmt.Errorf("failed to force-stop existing gateway: %w", killErr)
+	}
+	if waitForGatewayProcessExit(cmd, gatewayRestartForceKillWindow) {
+		return nil
 	}
 
 	return fmt.Errorf("existing gateway did not exit before restart")
@@ -1089,9 +1087,19 @@ func (h *Handler) startGatewayLocked(initialStatus string, existingPid int) (int
 	execPath := utils.FindPicoclawBinary()
 	logger.InfoC("gateway", fmt.Sprintf("Starting gateway process (%s)", execPath))
 
-	cmd = gatewayExecCommand(execPath, h.gatewayCommandArgs()...)
+	args := h.gatewayCommandArgs()
+	if gateway.ipc {
+		args = append(args, "--ipc")
+	}
+	cmd = gatewayExecCommand(execPath, args...)
 	applyLauncherProcAttrs(cmd)
 	cmd.Env = os.Environ()
+	if gateway.ipc {
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return strings.EqualFold(name, config.EnvGatewayHost)
+		})
+	}
 	// Forward the launcher's config path via the environment variable that
 	// GetConfigPath() already reads, so the gateway sub-process uses the same
 	// config file without requiring a --config flag on the gateway subcommand.
@@ -1099,7 +1107,7 @@ func (h *Handler) startGatewayLocked(initialStatus string, existingPid int) (int
 		cmd.Env = append(cmd.Env, config.EnvConfig+"="+h.configPath)
 	}
 	gatewayHostOverride := h.gatewayHostOverride()
-	if gatewayHostOverride != "" {
+	if !gateway.ipc && gatewayHostOverride != "" {
 		cmd.Env = append(cmd.Env, config.EnvGatewayHost+"="+gatewayHostOverride)
 	}
 
@@ -1185,7 +1193,7 @@ func (h *Handler) startGatewayLocked(initialStatus string, existingPid int) (int
 			if pd := ppid.ReadPidFileWithCheck(globalConfigDir()); pd != nil && pd.PID == pid {
 				gateway.mu.Lock()
 				if gateway.cmd == cmd {
-					gateway.pidData = pd
+					rememberGatewayPidLocked(pd)
 					var picoCfg config.PicoSettings
 					if bc := cfg.Channels.GetByType(config.ChannelPico); bc != nil {
 						decoded, err := bc.GetDecoded()
@@ -1263,7 +1271,7 @@ func (h *Handler) handleGatewayStart(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, fmt.Sprintf("Failed to attach to gateway: %v", err), http.StatusInternalServerError)
 			return
 		}
-		gateway.pidData = pidData
+		rememberGatewayPidLocked(pidData)
 		gateway.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -1488,7 +1496,7 @@ func (h *Handler) gatewayStatusData() map[string]any {
 	pidData := h.sanitizeGatewayPidData(ppid.ReadPidFileWithCheck(globalConfigDir()), cfg)
 	if pidData != nil {
 		gateway.mu.Lock()
-		gateway.pidData = pidData
+		rememberGatewayPidLocked(pidData)
 		if pidData.Version != "" {
 			data["gateway_version"] = pidData.Version
 		}

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sipeed/picoclaw/web/backend/launcherconfig"
+	"github.com/afjcjsbx/picoclaw/web/backend/launcherconfig"
 )
 
 // Handler serves HTTP API requests.
@@ -20,6 +20,8 @@ type Handler struct {
 	serverAllowLocalhostBypass bool
 	serverTrustedProxyCIDRs    []string
 	debug                      bool
+	gatewayIPCOnce             sync.Once
+	gatewayIPCTransport        http.RoundTripper
 	// Serializes model-related config writes. Other config endpoints still
 	// coordinate their own load-modify-save cycles.
 	configMu    sync.Mutex

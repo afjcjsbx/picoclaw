@@ -13,6 +13,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -50,6 +51,7 @@ import {
   slashQueryFromInput,
   storeSlashRecents,
 } from "@/features/chat/slash-commands"
+import type { ConversationUsageStats } from "@/features/chat/usage"
 import { useAudioRecorder } from "@/hooks/use-audio-recorder"
 import { cn } from "@/lib/utils"
 import type { ChatAttachment, ContextUsage } from "@/store/chat"
@@ -85,12 +87,15 @@ interface ChatComposerProps {
   onRemoveFollowUp: (id: string) => void
   modelSelector?: ReactNode
   onContextDetail?: () => void
+  onContextOpen?: () => void
   inputDisabledReason: ChatInputDisabledReason | null
   canSend: boolean
   isTyping: boolean
   isDragActive: boolean
   contextUsage?: ContextUsage
+  conversationUsage?: ConversationUsageStats
   slashCommands?: SlashCommand[]
+  promptHistory?: string[]
   focusSignal?: number
   onFocusHandled?: () => void
 }
@@ -121,12 +126,15 @@ export function ChatComposer({
   onRemoveFollowUp,
   modelSelector,
   onContextDetail,
+  onContextOpen,
   inputDisabledReason,
   canSend,
   isTyping,
   isDragActive,
   contextUsage,
+  conversationUsage,
   slashCommands = [],
+  promptHistory = [],
   focusSignal = 0,
   onFocusHandled,
 }: ChatComposerProps) {
@@ -135,6 +143,10 @@ export function ChatComposer({
   const composingRef = useRef(false)
   const surfaceRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const moveCaretToEndRef = useRef(false)
+  const [promptHistoryIndex, setPromptHistoryIndex] = useState<number | null>(
+    null,
+  )
   const [paletteDismissed, setPaletteDismissed] = useState(false)
   const [selectedCommandIndex, setSelectedCommandIndex] = useState(0)
   const [recentCommands, setRecentCommands] = useState<string[]>(() =>
@@ -218,6 +230,19 @@ export function ChatComposer({
     }
   }, [showPalette])
 
+  useLayoutEffect(() => {
+    if (!moveCaretToEndRef.current) return
+    moveCaretToEndRef.current = false
+    const textarea = textareaRef.current
+    if (!textarea) return
+    const end = textarea.value.length
+    textarea.setSelectionRange(end, end)
+  }, [input])
+
+  useEffect(() => {
+    if (input === "") setPromptHistoryIndex(null)
+  }, [input])
+
   useEffect(() => {
     if (!focusSignal) return
     const textarea = textareaRef.current
@@ -250,6 +275,7 @@ export function ChatComposer({
   }, [canInput, focusSignal, onFocusHandled])
 
   const handleInputChange = (value: string) => {
+    setPromptHistoryIndex(null)
     setPaletteDismissed(false)
     setSelectedCommandIndex(0)
     onInputChange(value)
@@ -259,6 +285,7 @@ export function ChatComposer({
     const nextRecents = nextSlashRecents(recentCommands, item.command)
     setRecentCommands(nextRecents)
     storeSlashRecents(nextRecents)
+    setPromptHistoryIndex(null)
     setPaletteDismissed(true)
     setSelectedCommandIndex(0)
     onInputChange(slashCommandInsertion(item))
@@ -318,6 +345,18 @@ export function ChatComposer({
     }
   }
 
+  const recallPrompt = (index: number | null) => {
+    const value = index === null ? "" : promptHistory[index]
+    if (value === undefined) return
+
+    setPromptHistoryIndex(index)
+    setPaletteDismissed(false)
+    setSelectedCommandIndex(0)
+    moveCaretToEndRef.current = true
+    onInputChange(value)
+    textareaRef.current?.focus()
+  }
+
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     const nativeEvent = e.nativeEvent as Event & {
       isComposing?: boolean
@@ -364,8 +403,37 @@ export function ChatComposer({
         return
       }
     }
+
+    const hasModifier = e.shiftKey || e.altKey || e.ctrlKey || e.metaKey
+    const currentHistoryIndex =
+      promptHistoryIndex !== null && promptHistoryIndex < promptHistory.length
+        ? promptHistoryIndex
+        : null
+
+    if (
+      !hasModifier &&
+      (input === "" || currentHistoryIndex !== null) &&
+      e.key === "ArrowUp"
+    ) {
+      if (promptHistory.length === 0) return
+      e.preventDefault()
+      recallPrompt(
+        currentHistoryIndex === null
+          ? 0
+          : Math.min(currentHistoryIndex + 1, promptHistory.length - 1),
+      )
+      return
+    }
+
+    if (!hasModifier && e.key === "ArrowDown" && currentHistoryIndex !== null) {
+      e.preventDefault()
+      recallPrompt(currentHistoryIndex === 0 ? null : currentHistoryIndex - 1)
+      return
+    }
+
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault()
+      setPromptHistoryIndex(null)
       onSend()
     }
   }
@@ -376,8 +444,9 @@ export function ChatComposer({
         <div
           ref={surfaceRef}
           className={cn(
-            "bg-muted/60 relative flex w-full flex-col rounded-3xl border border-transparent p-3 shadow-none transition-colors",
-            isDragActive && "border-violet-400/70 bg-violet-500/10",
+            "bg-muted/60 dark:bg-muted border-border relative flex w-full flex-col rounded-3xl border p-3 shadow-none transition-colors",
+            isDragActive &&
+              "dark:border-brand/70 dark:bg-brand/10 border-violet-400/70 bg-violet-500/10",
           )}
           onDragEnter={onDragEnter}
           onDragLeave={onDragLeave}
@@ -385,7 +454,7 @@ export function ChatComposer({
           onDrop={onDrop}
         >
           {isDragActive && (
-            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-violet-400/70 bg-violet-500/10">
+            <div className="dark:border-brand/70 dark:bg-brand/10 pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-violet-400/70 bg-violet-500/10">
               <div className="bg-background/95 text-foreground rounded-full px-4 py-2 text-sm font-medium shadow-sm">
                 {t("chat.dropFilesActive")}
               </div>
@@ -428,7 +497,7 @@ export function ChatComposer({
                   <button
                     type="button"
                     onClick={() => onRemoveAttachment(index)}
-                    className="bg-background/85 text-foreground absolute top-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded-full border shadow-sm transition hover:bg-white"
+                    className="bg-background/85 text-foreground dark:hover:bg-accent absolute top-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded-full border shadow-sm transition hover:bg-white"
                     aria-label={t("chat.removeAttachment")}
                     title={t("chat.removeAttachment")}
                   >
@@ -464,7 +533,7 @@ export function ChatComposer({
             disabled={!canInput}
             title={disabledMessage || undefined}
             className={cn(
-              "placeholder:text-muted-foreground/65 max-h-[160px] min-h-[40px] resize-none border-0 bg-transparent px-1 py-1.5 text-[15px] shadow-none transition-colors focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent",
+              "placeholder:text-muted-foreground/65 dark:placeholder:text-muted-foreground/80 max-h-[160px] min-h-[40px] resize-none border-0 bg-transparent px-1 py-1.5 text-[15px] shadow-none transition-colors focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent",
               !canInput && "cursor-not-allowed",
             )}
             minRows={1}
@@ -516,6 +585,8 @@ export function ChatComposer({
               {contextUsage && (
                 <ContextUsageRing
                   usage={contextUsage}
+                  conversationUsage={conversationUsage}
+                  onOpen={onContextOpen}
                   onDetailClick={onContextDetail}
                 />
               )}
@@ -571,7 +642,7 @@ export function ChatComposer({
                   <Button
                     type="button"
                     size="icon"
-                    className="size-8 rounded-full bg-violet-500 text-white transition-transform hover:bg-violet-600 active:scale-95"
+                    className="bg-send text-send-foreground hover:bg-send-hover size-8 rounded-full transition-transform active:scale-95"
                     onClick={onSend}
                     disabled={!canSend || isRecording}
                     aria-label={t("chat.sendMessage")}

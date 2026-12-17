@@ -1,10 +1,14 @@
+//go:build !no_mcp
+
 package mcp
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -13,7 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 )
 
 // isolatedCommandTerminateDuration bounds how long a stdio child may take to
@@ -30,6 +34,19 @@ const isolatedCommandTerminateDuration = 5 * time.Second
 type isolatedCommandTransport struct {
 	Command           *exec.Cmd
 	TerminateDuration time.Duration
+}
+
+// ForceClose kills the stdio child without waiting for the graceful close
+// sequence. It is used when the manager's global close deadline expires.
+func (t *isolatedCommandTransport) ForceClose() error {
+	if t == nil || t.Command == nil || t.Command.Process == nil {
+		return nil
+	}
+	err := t.Command.Process.Kill()
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return nil
 }
 
 func (t *isolatedCommandTransport) Connect(ctx context.Context) (sdkmcp.Connection, error) {

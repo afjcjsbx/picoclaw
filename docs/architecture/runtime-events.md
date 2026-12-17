@@ -95,7 +95,7 @@ The table below lists the current runtime event kinds, when they are emitted, an
 | `agent.llm.delta` | Reserved for streaming LLM deltas; the kind is defined, but the current implementation has no natural emit site. | `content_delta_len`, `reasoning_delta_len` |
 | `agent.llm.response` | After the LLM provider returns a complete response. | `content_len`, `tool_calls`, `has_reasoning`, `input_tokens`, `output_tokens`, `total_tokens` |
 | `agent.llm.retry` | Before retrying an LLM request after context, rate-limit, transient provider, or fallback handling. | `attempt`, `max_retries`, `reason`, `error`, `backoff_ms` |
-| `agent.context.compress` | Agent context history is compressed, for example during proactive budget checks or LLM retry handling. | `reason`, `dropped_messages`, `remaining_messages` |
+| `agent.context.compress` | Agent context history is compressed, for example during proactive budget checks or LLM retry handling. | `reason`, `dropped_messages`, `summarized_messages`, `remaining_messages`, `attempts`, `fallback`, `archived_path` |
 | `agent.session.summarize` | Session history summarization completes, either asynchronously after a turn or on a manual `/compact` (legacy context manager). | `summarized_messages`, `kept_messages`, `summary_len`, `omitted_oversized` |
 | `agent.tool.exec_start` | Before the agent executes a tool call. | `tool`, `args_count`; full arguments are not logged by default |
 | `agent.tool.exec_end` | After a tool call completes, including successful results, tool errors, and async results. For tools that ran concurrently it is emitted in call order once the whole parallel segment finished. | `tool`, `duration_ms`, `for_llm_len`, `for_user_len`, `is_error`, `async` |
@@ -108,6 +108,7 @@ The table below lists the current runtime event kinds, when they are emitted, an
 | `agent.subturn.result_delivered` | A child turn result is delivered to the target channel/chat. | `target_channel`, `target_chat_id`, `content_len` |
 | `agent.subturn.orphan` | A child turn result cannot be delivered or cannot be associated back to its parent turn. | `parent_turn_id`, `child_turn_id`, `reason` |
 | `agent.error` | Agent execution reports an error. | `stage`, `error` |
+| `agent.token_budget_exceeded` | A daily token budget blocks a new turn or an LLM call. | `scope` (`session` or `sender`), `used_tokens`, `limit_tokens`, `channel`, `sender_id`; severity is `warn` |
 
 Token counts on `agent.llm.response` come from the provider usage report. They stay `0` when the provider does not return usage information.
 
@@ -121,17 +122,18 @@ Token counts on `agent.llm.response` come from the provider usage report. They s
 | `channel.lifecycle.stopped` | Channel `Stop()` succeeds. | `type` |
 | `channel.webhook.registered` | A channel webhook handler is registered on the shared HTTP mux. | `type`; scope includes `channel` |
 | `channel.webhook.unregistered` | A channel webhook handler is removed from the shared HTTP mux. | `type`; scope includes `channel` |
-| `channel.message.outbound_queued` | An outbound text or media message is queued into its channel worker. | `media`, `content_len`, `reply_to_message_id`; scope comes from the original inbound context |
+| `channel.message.outbound_queued` | An outbound text or media message is queued into its channel's pending outbound buffer. | `media`, `content_len`, `reply_to_message_id`; scope comes from the original inbound context |
 | `channel.message.outbound_sent` | An outbound text or media message is sent successfully, or a placeholder edit handled the response. | `media`, `content_len`, `message_ids`, `reply_to_message_id` |
-| `channel.message.outbound_failed` | An outbound text or media message exhausts retries or hits a permanent failure. | `media`, `content_len`, `retries`, `error`, `reply_to_message_id`; severity is `error` |
+| `channel.message.outbound_failed` | An outbound text or media message fails after exhausting retries or hitting a permanent failure, or is dropped before delivery because its channel pending queue is full (`reason=queue_full`) or its worker is stopping (`reason=worker_stopping`). | `media`, `content_len`, `error`, `reply_to_message_id`; `reason` (`queue_full`/`worker_stopping`) on drops; `retries` on delivery failures; severity is `error` |
 | `channel.rate_limited` | A channel worker is waiting for a rate-limit token and the context is canceled, interrupting this delivery. | `media`, `content_len`, `error`, `reply_to_message_id`; severity is `warn` |
+| `channel.inbound_rate_limited` | The per-sender inbound rate limit drops a message before it reaches the agent. | `sender_id`, `messages_per_minute`, `burst`; severity is `warn`; scope includes `channel` and `sender_id` |
 
 ### Message Bus
 
 | Event | Trigger | Details |
 | ----- | ------- | ------- |
 | `bus.publish.failed` | Publishing inbound, outbound, media, audio, or voice-control data fails, or required context is missing. | `stream`, `error`; scope is derived from message context when possible |
-| `bus.message.dropped` | A publish exceeds its backpressure wait budget while the queue is full, so the message is dropped. Audio chunks use a 150 ms default budget (overridable via `SetBackpressureTimeout`). | `stream`, `reason`, `wait_ms`, `queue_depth`, `queue_capacity`, `dropped_total`; severity is `warn`; scope is derived from the message context when possible |
+| `bus.message.dropped` | A publish exceeds its backpressure wait budget while the queue is full, so the message is dropped. Audio chunks use a fixed 150 ms budget. | `stream`, `reason`, `wait_ms`, `queue_depth`, `queue_capacity`; severity is `warn`; scope is derived from the message context when possible |
 | `bus.close.started` | Message bus shutdown begins. | `drained` is usually `0` |
 | `bus.close.drained` | Shutdown waits for buffered messages to drain and at least one buffered message was drained. | `drained` |
 | `bus.close.completed` | Message bus shutdown completes. | `drained` |
@@ -154,6 +156,7 @@ Token counts on `agent.llm.response` come from the provider usage report. They s
 | `mcp.server.connecting` | The MCP manager is about to connect to a server. | `server`, `type` |
 | `mcp.server.connected` | An MCP server connects and its tool list has been initialized. | `server`, `type`, `tool_count` |
 | `mcp.server.failed` | An MCP server connection fails, or the manager is closed before connecting. | `server`, `type`, `error`; severity is `error` |
+| `mcp.server.idle` | A lazy MCP server's process is stopped (idle timeout, discovery only, or it exited on its own); the next tool call starts it again. | `server`, `type`, `tool_count` |
 | `mcp.tool.discovered` | A tool from an MCP server is discovered and registered. | `server`, `type`, `tool` |
 | `mcp.tool.call.start` | The MCP tool wrapper starts a remote tool call. | `server`, `tool`; when emitted inside an agent turn, scope includes turn/chat information |
 | `mcp.tool.call.end` | The MCP tool wrapper finishes a remote tool call, including failures. | `server`, `tool`, `duration_ms`, `is_error`, `error` |
@@ -198,7 +201,7 @@ Agent events add safe payload summaries:
 | `agent.llm.delta` | `content_delta_len`, `reasoning_delta_len` |
 | `agent.llm.response` | `content_len`, `tool_calls`, `has_reasoning`, `input_tokens`, `output_tokens`, `total_tokens` |
 | `agent.llm.retry` | `attempt`, `max_retries`, `reason`, `error`, `backoff_ms` |
-| `agent.context.compress` | `reason`, `dropped_messages`, `remaining_messages` |
+| `agent.context.compress` | `reason`, `dropped_messages`, `summarized_messages`, `remaining_messages`, `attempts`, `fallback`, `archived_path` |
 | `agent.session.summarize` | `summarized_messages`, `kept_messages`, `summary_len`, `omitted_oversized` |
 | `agent.tool.exec_start` | `tool`, `args_count` |
 | `agent.tool.exec_end` | `tool`, `duration_ms`, `for_llm_len`, `for_user_len`, `is_error`, `async` |
@@ -217,7 +220,7 @@ Agent events add safe payload summaries:
 Runtime event kinds are defined in `pkg/events/kind.go`. Event logging can select these domains:
 
 - `agent.*`: agent turn, LLM, tool, context, steering, interrupt, subturn, and error events.
-- `channel.*`: channel lifecycle, webhook registration, outbound queued/sent/failed, and rate limiting.
+- `channel.*`: channel lifecycle, webhook registration, outbound queued/sent/failed (including drops), and rate limiting.
 - `bus.*`: publish failures, backpressure message drops, and close lifecycle.
 - `gateway.*`: start, ready, shutdown, and reload lifecycle.
 - `mcp.*`: MCP server connection, tool discovery, and tool call events.

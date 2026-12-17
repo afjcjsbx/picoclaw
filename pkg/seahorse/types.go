@@ -3,8 +3,8 @@ package seahorse
 import (
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tokenizer"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/tokenizer"
 )
 
 // SummaryKind distinguishes leaf summaries (from raw messages) vs condensed
@@ -103,12 +103,6 @@ type ContextItem struct {
 	MessageID      int64     `json:"messageId,omitempty"`
 	TokenCount     int       `json:"tokenCount"`
 	CreatedAt      time.Time `json:"createdAt"`
-}
-
-// SummarySubtreeNode is a node in a summary DAG subtree.
-type SummarySubtreeNode struct {
-	SummaryID     string `json:"summaryId"`
-	DepthFromRoot int    `json:"depthFromRoot"`
 }
 
 // SearchInput controls summary search.

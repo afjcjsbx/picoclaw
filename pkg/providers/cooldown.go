@@ -163,28 +163,36 @@ func (ct *CooldownTracker) CooldownRemaining(provider string) time.Duration {
 	return remaining
 }
 
-// ErrorCount returns the current error count for a provider.
-func (ct *CooldownTracker) ErrorCount(provider string) int {
+// CooldownReason returns the failure reason recorded for a provider that is
+// currently in cooldown. It returns an empty reason when no failure is stored.
+func (ct *CooldownTracker) CooldownReason(provider string) FailoverReason {
 	ct.mu.RLock()
 	defer ct.mu.RUnlock()
 
 	entry := ct.entries[provider]
 	if entry == nil {
-		return 0
+		return ""
 	}
-	return entry.ErrorCount
-}
-
-// FailureCount returns the failure count for a specific reason.
-func (ct *CooldownTracker) FailureCount(provider string, reason FailoverReason) int {
-	ct.mu.RLock()
-	defer ct.mu.RUnlock()
-
-	entry := ct.entries[provider]
-	if entry == nil {
-		return 0
+	now := ct.nowFunc()
+	disabled := !entry.DisabledUntil.IsZero() && now.Before(entry.DisabledUntil)
+	cooldown := !entry.CooldownEnd.IsZero() && now.Before(entry.CooldownEnd)
+	if !disabled && !cooldown {
+		return ""
 	}
-	return entry.FailureCounts[reason]
+	if disabled && entry.DisabledReason != "" {
+		return entry.DisabledReason
+	}
+	var (
+		reason   FailoverReason
+		maxCount int
+	)
+	for candidate, count := range entry.FailureCounts {
+		if count > maxCount {
+			reason = candidate
+			maxCount = count
+		}
+	}
+	return reason
 }
 
 func (ct *CooldownTracker) getOrCreate(provider string) *cooldownEntry {

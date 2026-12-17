@@ -1386,3 +1386,15 @@ func TestCompactNowReportsCondensedInProgress(t *testing.T) {
 		t.Fatalf("CondensedInProgress = false, want true: %+v", result)
 	}
 }
+
+// compactLeaf compresses the oldest contiguous message chunk into a leaf
+// summary without active-turn protection; force bypasses FreshTailCount.
+func (e *CompactionEngine) compactLeaf(
+	ctx context.Context,
+	convID int64,
+	instructions string,
+	force ...bool,
+) (*string, error) {
+	useForce := len(force) > 0 && force[0]
+	return e.compactLeafProtected(ctx, convID, instructions, 0, useForce)
+}

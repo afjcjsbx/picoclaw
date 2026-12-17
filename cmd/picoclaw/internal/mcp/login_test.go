@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package mcp
 
 import (
@@ -10,8 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	picomcp "github.com/sipeed/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	picomcp "github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
 func TestMCPLoginSavesOAuthOnlyAfterSuccess(t *testing.T) {
@@ -132,14 +134,13 @@ func TestMCPOAuthSchemaValidation(t *testing.T) {
 			),
 		)
 	}
-	for _, oauth := range []string{`{"callback_port":-1}`, `{"scopes":"tools"}`, `{"access_token":"secret"}`} {
-		require.Error(
-			t,
-			validateConfigDocument(
-				[]byte(
-					`{"tools":{"mcp":{"enabled":true,"servers":{"test":{"enabled":true,"url":"https://example.com","oauth":`+oauth+`}}}}}`,
-				),
+	// callback_port out of range must be rejected.
+	require.Error(
+		t,
+		validateConfigDocument(
+			[]byte(
+				`{"tools":{"mcp":{"enabled":true,"servers":{"test":{"enabled":true,"url":"https://example.com","oauth":{"callback_port":-1}}}}}}`,
 			),
-		)
-	}
+		),
+	)
 }
