@@ -79,4 +79,40 @@ describe("ApprovalMessage", () => {
     ).toBeDisabled()
     expect(screen.getByText("chat.approval.expired")).toBeInTheDocument()
   })
+
+  it("collects MCP elicitation fields and submits them on approve", () => {
+    const onApprove = vi.fn(() => true)
+    const onDeny = vi.fn(() => true)
+
+    render(
+      <ApprovalMessage
+        approval={{
+          ...APPROVAL,
+          kind: "mcp_elicitation",
+          server: "docs",
+          fields: [
+            {
+              name: "name",
+              title: "Name",
+              type: "string",
+              required: true,
+            },
+            { name: "confirm", type: "boolean" },
+          ],
+        }}
+        onApprove={onApprove}
+        onDeny={onDeny}
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText(/Name/), {
+      target: { value: "Alice" },
+    })
+    fireEvent.click(screen.getByRole("checkbox"))
+    fireEvent.click(
+      screen.getByRole("button", { name: "chat.approval.submit" }),
+    )
+
+    expect(onApprove).toHaveBeenCalledWith({ name: "Alice", confirm: true })
+  })
 })

@@ -402,6 +402,8 @@ func registerSharedTools(
 			agent.Tools.Register(tool)
 		}
 
+		al.registerExtensionManagerTools(cfg, agent, agentID)
+
 		warnOnUnknownAgentToolDeclarations(agentID, agent.Workspace, agent.Definition, agent.Tools)
 	}
 }

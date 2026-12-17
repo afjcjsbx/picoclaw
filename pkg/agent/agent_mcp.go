@@ -150,7 +150,9 @@ func (al *AgentLoop) mcpInitializationConfig() (config.MCPConfig, string, bool) 
 
 	findValidServer := false
 	for _, serverCfg := range mcpCfg.Servers {
-		if serverCfg.Enabled {
+		// Disabled agent-switchable servers still need a manager so the
+		// extension-manager tool can enable them at runtime.
+		if serverCfg.Enabled || serverCfg.AgentSwitchable {
 			findValidServer = true
 		}
 	}
@@ -238,6 +240,7 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 		mcpManager := mcp.NewManager(
 			mcp.WithRuntimeEvents(al.runtimeEvents),
 			mcp.WithLazyServers(filepath.Join(config.GetHome(), "cache", "mcp")),
+			mcp.WithElicitationHandler(al.handleMCPElicitation),
 		)
 
 		if err := mcpManager.LoadFromMCPConfig(ctx, mcpCfg, workspacePath); err != nil {
@@ -392,6 +395,13 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 			)
 		}
 	}
+	for _, agentID := range agentIDs {
+		agent, ok := al.registry.GetAgent(agentID)
+		if !ok {
+			continue
+		}
+		al.syncMCPResourceToolsForAgent(agentID, agent, mcpManager)
+	}
 	logger.InfoCF("agent", "MCP tools registered successfully",
 		map[string]any{
 			"server_count":        len(servers),
@@ -447,6 +457,13 @@ func (al *AgentLoop) ReconnectMCPServer(ctx context.Context, name string) error 
 		return err
 	}
 	if hadConnection {
+		for _, agentID := range al.registry.ListAgentIDs() {
+			agent, ok := al.registry.GetAgent(agentID)
+			if !ok {
+				continue
+			}
+			al.syncMCPResourceToolsForAgent(agentID, agent, mcpManager)
+		}
 		return nil
 	}
 	if conn, ok := mcpManager.GetServer(name); ok {
@@ -487,9 +504,6 @@ func (al *AgentLoop) registerMCPToolsForServer(
 		return
 	}
 	serverTools := filterMCPToolsByConfig(conn.Tools, serverCfg)
-	if len(serverTools) == 0 {
-		return
-	}
 	registerAsHidden := serverCfg.EffectiveDeferred(mcpCfg.Discovery.Enabled)
 	discoveryTTL, discoveryLimit := discoveryBridgeLimits(mcpCfg.Discovery)
 
@@ -498,56 +512,108 @@ func (al *AgentLoop) registerMCPToolsForServer(
 		if !ok || !agent.AllowsMCPServer(serverName) {
 			continue
 		}
-		hadTools := false
-		registered := 0
-		for _, tool := range serverTools {
-			mcpTool := al.newAgentMCPTool(mcpManager, serverName, tool, serverCfg, agent.Workspace)
-			toolName := mcpTool.Name()
-			if agent.Tools.HasRegistered(toolName) {
-				hadTools = true
-				continue
+		if len(serverTools) > 0 {
+			hadTools := false
+			registered := 0
+			for _, tool := range serverTools {
+				mcpTool := al.newAgentMCPTool(mcpManager, serverName, tool, serverCfg, agent.Workspace)
+				toolName := mcpTool.Name()
+				if agent.Tools.HasRegistered(toolName) {
+					hadTools = true
+					continue
+				}
+				if registerAsHidden {
+					agent.Tools.RegisterHidden(mcpTool)
+				} else {
+					agent.Tools.Register(mcpTool)
+				}
+				if !toolRegistryIncludes(agent.Tools, toolName) {
+					continue
+				}
+				registered++
 			}
-			if registerAsHidden {
-				agent.Tools.RegisterHidden(mcpTool)
-			} else {
-				agent.Tools.Register(mcpTool)
+			if registered > 0 {
+				if !hadTools {
+					registerMCPServerPromptContributor(
+						agentID,
+						agent,
+						serverName,
+						registered,
+						registerAsHidden,
+					)
+				}
+				if registerAsHidden && mcpCfg.Discovery.Enabled {
+					// A server can appear after startup (lazy start, dashboard reconnect,
+					// plugin load). In that case the discovery bridge may not have been
+					// registered yet; install it now so the newly hidden tools are
+					// reachable through tool_search/tool_describe/tool_call.
+					if agent.ContextBuilder != nil {
+						if _, ok := agent.Tools.Get(tools.ToolSearchName); !ok {
+							agent.ContextBuilder.WithToolDiscovery(true)
+						}
+						installDiscoveryBridges(agent, discoveryTTL, discoveryLimit, false)
+					}
+				}
+				logger.InfoCF("agent", "Registered MCP tools after reconnect",
+					map[string]any{
+						"agent_id": agentID,
+						"server":   serverName,
+						"tools":    registered,
+						"deferred": registerAsHidden,
+					})
 			}
-			if !toolRegistryIncludes(agent.Tools, toolName) {
-				continue
-			}
-			registered++
 		}
-		if registered == 0 {
+		if conn.ResourcesSupported {
+			al.syncMCPResourceToolsForAgent(agentID, agent, mcpManager)
+		}
+	}
+}
+
+// syncMCPResourceToolsForAgent registers list_resources/read_resource on an
+// agent only while at least one server allowed for that agent advertises
+// resources, and removes them when the last such server goes away.
+func (al *AgentLoop) syncMCPResourceToolsForAgent(
+	agentID string,
+	agent *AgentInstance,
+	mcpManager *mcp.Manager,
+) {
+	if al == nil || agent == nil || agent.Tools == nil {
+		return
+	}
+	hasResources := false
+	if mcpManager != nil {
+		for _, serverName := range mcpManager.ResourceCapableServers() {
+			if agent.AllowsMCPServer(serverName) {
+				hasResources = true
+				break
+			}
+		}
+	}
+	if hasResources {
+		allow := func(server string) bool { return agent.AllowsMCPServer(server) }
+		listTool := integrationtools.NewMCPListResourcesTool(mcpManager, agent.Workspace, allow)
+		readTool := integrationtools.NewMCPReadResourceTool(mcpManager, agent.Workspace, allow)
+		if al.cfg != nil {
+			readTool.SetMaxInlineTextRunes(al.cfg.Tools.MCP.GetMaxInlineTextChars())
+		}
+		agent.Tools.Register(listTool)
+		agent.Tools.Register(readTool)
+		logger.DebugCF("agent", "Registered MCP resource tools",
+			map[string]any{"agent_id": agentID})
+		return
+	}
+	for _, name := range []string{
+		integrationtools.MCPListResourcesToolName,
+		integrationtools.MCPReadResourceToolName,
+	} {
+		existing, ok := agent.Tools.Get(name)
+		if !ok {
 			continue
 		}
-		if !hadTools {
-			registerMCPServerPromptContributor(
-				agentID,
-				agent,
-				serverName,
-				registered,
-				registerAsHidden,
-			)
+		switch existing.(type) {
+		case *integrationtools.MCPListResourcesTool, *integrationtools.MCPReadResourceTool:
+			agent.Tools.Unregister(name)
 		}
-		if registerAsHidden && mcpCfg.Discovery.Enabled {
-			// A server can appear after startup (lazy start, dashboard reconnect,
-			// plugin load). In that case the discovery bridge may not have been
-			// registered yet; install it now so the newly hidden tools are
-			// reachable through tool_search/tool_describe/tool_call.
-			if agent.ContextBuilder != nil {
-				if _, ok := agent.Tools.Get(tools.ToolSearchName); !ok {
-					agent.ContextBuilder.WithToolDiscovery(true)
-				}
-				installDiscoveryBridges(agent, discoveryTTL, discoveryLimit, false)
-			}
-		}
-		logger.InfoCF("agent", "Registered MCP tools after reconnect",
-			map[string]any{
-				"agent_id": agentID,
-				"server":   serverName,
-				"tools":    registered,
-				"deferred": registerAsHidden,
-			})
 	}
 }
 

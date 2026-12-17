@@ -149,6 +149,7 @@ func createSkillDir(t *testing.T, base, dirName, name, description string) {
 }
 
 func TestListSkillsWorkspaceOverridesGlobal(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspace")
 	global := filepath.Join(tmp, "global")
@@ -165,6 +166,7 @@ func TestListSkillsWorkspaceOverridesGlobal(t *testing.T) {
 }
 
 func TestListSkillsGlobalOverridesBuiltin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspace")
 	global := filepath.Join(tmp, "global")
@@ -182,6 +184,7 @@ func TestListSkillsGlobalOverridesBuiltin(t *testing.T) {
 }
 
 func TestListSkillsMetadataNameDedup(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspace")
 	global := filepath.Join(tmp, "global")
@@ -199,6 +202,7 @@ func TestListSkillsMetadataNameDedup(t *testing.T) {
 }
 
 func TestListSkillsMultipleDistinctSkills(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspace")
 	global := filepath.Join(tmp, "global")
@@ -222,6 +226,7 @@ func TestListSkillsMultipleDistinctSkills(t *testing.T) {
 }
 
 func TestListSkillsInvalidSkillSkipped(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspace")
 	global := filepath.Join(tmp, "global")
@@ -239,6 +244,7 @@ func TestListSkillsInvalidSkillSkipped(t *testing.T) {
 }
 
 func TestListSkillsEmptyAndNonexistentDirs(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspace")
 	emptyDir := filepath.Join(tmp, "empty")
@@ -251,6 +257,7 @@ func TestListSkillsEmptyAndNonexistentDirs(t *testing.T) {
 }
 
 func TestListSkillsFollowsSymlinkedSkillDir(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspace")
 	external := filepath.Join(tmp, "external")
@@ -277,6 +284,7 @@ func TestListSkillsFollowsSymlinkedSkillDir(t *testing.T) {
 }
 
 func TestListSkillsDirWithoutSkillMD(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspace")
 	global := filepath.Join(tmp, "global")
@@ -353,6 +361,7 @@ func TestStripFrontmatter(t *testing.T) {
 }
 
 func TestSkillRootsTrimsWhitespaceAndDedups(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	tmp := t.TempDir()
 	workspace := filepath.Join(tmp, "workspace")
 	global := filepath.Join(tmp, "global")
@@ -363,7 +372,11 @@ func TestSkillRootsTrimsWhitespaceAndDedups(t *testing.T) {
 
 	assert.Equal(t, []string{
 		filepath.Join(workspace, "skills"),
+		filepath.Join(workspace, ".agents", "skills"),
+		filepath.Join(workspace, ".claude", "skills"),
 		global,
+		filepath.Join(os.Getenv("HOME"), ".agents", "skills"),
+		filepath.Join(os.Getenv("HOME"), ".claude", "skills"),
 		builtin,
 	}, roots)
 }
@@ -501,4 +514,69 @@ func TestExtractMarkdownMetadata(t *testing.T) {
 			assert.Equal(t, tc.description, description)
 		})
 	}
+}
+
+func TestListSkillsStandardDiscoveryRoots(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", filepath.Join(tmp, "home"))
+	ws := filepath.Join(tmp, "workspace")
+	global := filepath.Join(tmp, "picoclaw", "skills")
+	builtin := filepath.Join(tmp, "builtin")
+
+	createSkillDir(t, filepath.Join(ws, ".agents", "skills"), "agent-skill", "agent-skill", "from .agents")
+	createSkillDir(t, filepath.Join(ws, ".claude", "skills"), "claude-skill", "claude-skill", "from .claude")
+	createSkillDir(
+		t,
+		filepath.Join(tmp, "home", ".agents", "skills"),
+		"home-agent-skill",
+		"home-agent-skill",
+		"from home .agents",
+	)
+	createSkillDir(
+		t,
+		filepath.Join(tmp, "home", ".claude", "skills"),
+		"home-claude-skill",
+		"home-claude-skill",
+		"from home .claude",
+	)
+
+	sl := NewSkillsLoader(ws, global, builtin)
+	skills := sl.ListSkills()
+
+	got := map[string]string{}
+	for _, skill := range skills {
+		got[skill.Name] = skill.Description
+	}
+	assert.Equal(t, "from .agents", got["agent-skill"])
+	assert.Equal(t, "from .claude", got["claude-skill"])
+	assert.Equal(t, "from home .agents", got["home-agent-skill"])
+	assert.Equal(t, "from home .claude", got["home-claude-skill"])
+
+	body, ok := sl.LoadSkill("home-claude-skill")
+	require.True(t, ok)
+	assert.Contains(t, body, "home-claude-skill")
+}
+
+func TestListSkillsProjectStandardRootsOverrideHomeAndNative(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", filepath.Join(tmp, "home"))
+	ws := filepath.Join(tmp, "workspace")
+	global := filepath.Join(tmp, "picoclaw", "skills")
+
+	createSkillDir(t, filepath.Join(ws, "skills"), "my-skill", "my-skill", "native workspace")
+	createSkillDir(t, filepath.Join(ws, ".agents", "skills"), "my-skill", "my-skill", "project .agents")
+	createSkillDir(t, filepath.Join(tmp, "home", ".agents", "skills"), "my-skill", "my-skill", "home .agents")
+
+	sl := NewSkillsLoader(ws, global, "")
+	skills := sl.ListSkills()
+	require.Len(t, skills, 1)
+	assert.Equal(t, "native workspace", skills[0].Description)
+	assert.Equal(t, "workspace", skills[0].Source)
+
+	// Without the native workspace copy, the project .agents root wins over
+	// the home .agents root.
+	require.NoError(t, os.RemoveAll(filepath.Join(ws, "skills", "my-skill")))
+	skills = sl.ListSkills()
+	require.Len(t, skills, 1)
+	assert.Equal(t, "project .agents", skills[0].Description)
 }

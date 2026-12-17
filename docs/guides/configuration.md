@@ -229,11 +229,13 @@ Example clean web policy:
 
 ### Skill Sources
 
-By default, skills are loaded from:
+By default, skills are loaded from the first matching root in this order:
 
 1. `~/.picoclaw/workspace/skills` (workspace)
-2. `~/.picoclaw/skills` (global)
-3. `<binary-embedded-path>/skills` (builtin, set at build time)
+2. `~/.picoclaw/workspace/.agents/skills` and `~/.picoclaw/workspace/.claude/skills` (workspace, standard Agent Skills / Claude locations)
+3. `~/.picoclaw/skills` (global)
+4. `~/.agents/skills` and `~/.claude/skills` (global, standard Agent Skills / Claude locations)
+5. `<binary-embedded-path>/skills` (builtin, set at build time)
 
 For advanced/test setups, you can override the builtin skills root with:
 

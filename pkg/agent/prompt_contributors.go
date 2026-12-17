@@ -46,6 +46,10 @@ type mcpServerPromptContributor struct {
 	deferred   bool
 }
 
+func (c mcpServerPromptContributor) PromptContributorKey() string {
+	return "mcp:" + c.serverName
+}
+
 func (c mcpServerPromptContributor) ContributePrompt(
 	_ context.Context,
 	req PromptBuildRequest,

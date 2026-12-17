@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"errors"
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
@@ -40,7 +41,40 @@ var (
 	ErrServerConnecting = errors.New("mcp server is already connecting")
 	// ErrUnsupported reports an MCP operation in a build made with the no_mcp tag.
 	ErrUnsupported = errors.New("MCP support is not included in this build (built with the no_mcp tag)")
+	// ErrNotSwitchable reports an agent request to change a server that was
+	// not explicitly marked agent_switchable by the operator.
+	ErrNotSwitchable = errors.New("mcp server is not agent-switchable")
 )
+
+// ElicitationField describes one field of an MCP form elicitation request.
+type ElicitationField struct {
+	Name        string   `json:"name"`
+	Title       string   `json:"title,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Type        string   `json:"type,omitempty"`
+	Required    bool     `json:"required,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
+	Default     any      `json:"default,omitempty"`
+}
+
+// ElicitationRequest is a server-initiated request for user input.
+type ElicitationRequest struct {
+	Server  string             `json:"server"`
+	Mode    string             `json:"mode,omitempty"`
+	Message string             `json:"message,omitempty"`
+	URL     string             `json:"url,omitempty"`
+	Fields  []ElicitationField `json:"fields,omitempty"`
+}
+
+// ElicitationResult is the user's answer to an ElicitationRequest.
+type ElicitationResult struct {
+	Action  string         `json:"action"` // "accept", "decline" or "cancel"
+	Content map[string]any `json:"content,omitempty"`
+}
+
+// ElicitationHandler asks the originating user for input requested by an MCP
+// server. It returns a decline result when no interactive user is available.
+type ElicitationHandler func(context.Context, ElicitationRequest) (ElicitationResult, error)
 
 func cloneStringMap(input map[string]string) map[string]string {
 	if input == nil {

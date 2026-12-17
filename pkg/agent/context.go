@@ -193,6 +193,15 @@ func (cb *ContextBuilder) RegisterPromptContributor(contributor PromptContributo
 	return err
 }
 
+// UnregisterPromptContributor removes a runtime contribution by key.
+func (cb *ContextBuilder) UnregisterPromptContributor(key string) {
+	if cb == nil || cb.promptRegistry == nil {
+		return
+	}
+	cb.promptRegistry.UnregisterContributor(key)
+	cb.InvalidateCache()
+}
+
 func (cb *ContextBuilder) promptRegistryOrDefault() *PromptRegistry {
 	if cb.promptRegistry == nil {
 		cb.promptRegistry = NewPromptRegistry()

@@ -126,7 +126,12 @@
       "deny": "Zamítnout",
       "approved": "Schváleno",
       "denied": "Zamítnuto",
-      "sendFailed": "Odpověď na schválení se nepodařilo odeslat"
+      "sendFailed": "Odpověď na schválení se nepodařilo odeslat",
+      "mcpTitle": "Vyžadován vstup serveru MCP",
+      "mcpDescription": "Server MCP žádá o informace pro pokračování.",
+      "server": "Server",
+      "fields": "Požadovaná pole",
+      "submit": "Odeslat"
     },
     "toolCallExplanationLabel": "Poznámka k volání",
     "toolCallFunctionLabel": "Shrnutí volání",

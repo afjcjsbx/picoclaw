@@ -38,6 +38,7 @@ Every built-in tool is enabled or disabled individually through `tools.<key>.ena
 | `i2c`, `spi`, `serial` | `tools.i2c.enabled`, `tools.spi.enabled`, `tools.serial.enabled` | `false` | Platform-specific; see [Hardware tools](../tools/hardware.md) |
 | MCP tools | `tools.mcp.enabled` | `false` | Servers under `tools.mcp.servers`; see [MCP tools](../tools/mcp.md) |
 | MCP discovery | `tools.mcp.discovery.enabled` | `false` | Registers the stable `tool_search`/`tool_describe`/`tool_call` discovery bridge; see [Tool discovery](../tools/mcp.md#tool-discovery-lazy-loading) |
+| MCP extension manager | `tools.mcp.servers.<name>.agent_switchable` | `false` | Opts one server into runtime enable/disable via `search_available_extensions` and `manage_extensions` (root agents only, in-memory); see [Agent-switchable extensions](../tools/mcp.md#agent-switchable-extensions) |
 | `memory` | `agents.defaults.memory.memory_enabled` | `true` | Injects MEMORY.md into the system prompt and registers the `memory` tool; see [Memory tool](../tools/memory.md) and [Memory options](#memory) |
 
 Two related settings sit outside the pattern:
@@ -149,6 +150,7 @@ For example:
 - `PICOCLAW_TOOLS_CRON_MAX_CONCURRENT=2`
 - `PICOCLAW_TOOLS_MCP_ENABLED=true`
 - `PICOCLAW_TOOLS_MCP_MAX_INLINE_TEXT_CHARS=16384`
+- `PICOCLAW_TOOLS_MCP_ELICITATION_TIMEOUT_SECONDS=300`
 - `PICOCLAW_TOOLS_ARTIFACT_MAX_FILES=128`
 - `PICOCLAW_TOOLS_ARTIFACT_MAX_AGE_HOURS=24`
 

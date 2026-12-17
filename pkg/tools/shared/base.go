@@ -2,7 +2,9 @@ package toolshared
 
 import (
 	"context"
+	"maps"
 
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/session"
 )
 
@@ -40,6 +42,13 @@ type ExactNameExecutor interface {
 	AllowExactNameExecution() bool
 }
 
+// RootOnlyTool marks a tool that must never be exposed to or invoked from a
+// subagent turn. Subturn tool registries drop these tools when cloned and the
+// tools also reject execution when the turn context says it is a subagent.
+type RootOnlyTool interface {
+	RootOnly() bool
+}
+
 // ByteRangeReader is implemented by a read_file tool that can read a byte range
 // with offset and length. The spill guidance tells the model exact byte ranges
 // only when the registered read_file is one; the line-only mode reports false
@@ -66,6 +75,8 @@ var (
 	ctxKeyAgentID          = &toolCtxKey{"agentID"}
 	ctxKeySessionKey       = &toolCtxKey{"sessionKey"}
 	ctxKeySessionScope     = &toolCtxKey{"sessionScope"}
+	ctxKeySubTurn          = &toolCtxKey{"subTurn"}
+	ctxKeyInboundOrigin    = &toolCtxKey{"inboundOrigin"}
 )
 
 // WithToolContext returns a child context carrying channel and chatID.
@@ -149,6 +160,33 @@ func ToolSessionKey(ctx context.Context) string {
 	return v
 }
 
+// WithToolInboundOrigin carries the complete inbound routing context (channel,
+// account, chat, topic, sender, message IDs) so tools that need to ask the
+// originating user for input can reach the same conversation and verify the
+// reply comes from the requester.
+func WithToolInboundOrigin(ctx context.Context, origin *bus.InboundContext) context.Context {
+	if origin == nil {
+		return ctx
+	}
+	cloned := *origin
+	cloned.Raw = maps.Clone(origin.Raw)
+	cloned.ReplyHandles = maps.Clone(origin.ReplyHandles)
+	return context.WithValue(ctx, ctxKeyInboundOrigin, &cloned)
+}
+
+// ToolInboundOrigin returns a defensive copy of the inbound context attached
+// to a tool call, or nil when the call has no interactive origin.
+func ToolInboundOrigin(ctx context.Context) *bus.InboundContext {
+	origin, _ := ctx.Value(ctxKeyInboundOrigin).(*bus.InboundContext)
+	if origin == nil {
+		return nil
+	}
+	cloned := *origin
+	cloned.Raw = maps.Clone(origin.Raw)
+	cloned.ReplyHandles = maps.Clone(origin.ReplyHandles)
+	return &cloned
+}
+
 // ToolSessionScope extracts the active turn's structured session scope from ctx.
 func ToolSessionScope(ctx context.Context) *session.SessionScope {
 	scope, ok := ctx.Value(ctxKeySessionScope).(*session.SessionScope)
@@ -156,6 +194,17 @@ func ToolSessionScope(ctx context.Context) *session.SessionScope {
 		return nil
 	}
 	return session.CloneScope(scope)
+}
+
+// WithToolSubTurn marks whether the active tool call runs inside a subagent.
+func WithToolSubTurn(ctx context.Context, subTurn bool) context.Context {
+	return context.WithValue(ctx, ctxKeySubTurn, subTurn)
+}
+
+// ToolIsSubTurn reports whether the active tool call runs inside a subagent.
+func ToolIsSubTurn(ctx context.Context) bool {
+	v, _ := ctx.Value(ctxKeySubTurn).(bool)
+	return v
 }
 
 // AsyncCallback is a function type that async tools use to notify completion.

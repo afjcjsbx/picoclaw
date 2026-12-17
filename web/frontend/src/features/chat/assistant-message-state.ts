@@ -5,6 +5,7 @@ import {
 import type {
   AssistantMessageKind,
   ChatApproval,
+  ChatApprovalField,
   ChatMessage,
   ChatModelFailover,
   ChatModelFailoverFailure,
@@ -90,13 +91,61 @@ function parseApproval(value: unknown): ChatApproval | undefined {
   const expiresAt = Number.isFinite(numericExpiresAt)
     ? numericExpiresAt
     : undefined
+  const kind =
+    typeof raw.kind === "string" && raw.kind.trim()
+      ? raw.kind.trim()
+      : undefined
+  const server =
+    typeof raw.server === "string" && raw.server.trim()
+      ? raw.server.trim()
+      : undefined
+  const fields = parseApprovalFields(raw.fields)
 
   return {
     token,
     ...(command ? { command } : {}),
     ...(reason ? { reason } : {}),
     ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(kind ? { kind } : {}),
+    ...(server ? { server } : {}),
+    ...(fields.length > 0 ? { fields } : {}),
   }
+}
+
+function parseApprovalFields(value: unknown): ChatApprovalField[] {
+  if (!Array.isArray(value)) return []
+  const fields: ChatApprovalField[] = []
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue
+    const raw = item as Record<string, unknown>
+    const name = typeof raw.name === "string" ? raw.name.trim() : ""
+    if (!name) continue
+    const title =
+      typeof raw.title === "string" && raw.title.trim()
+        ? raw.title.trim()
+        : undefined
+    const description =
+      typeof raw.description === "string" && raw.description.trim()
+        ? raw.description.trim()
+        : undefined
+    const type =
+      typeof raw.type === "string" && raw.type.trim()
+        ? raw.type.trim().toLowerCase()
+        : undefined
+    const enumValues = Array.isArray(raw.enum)
+      ? raw.enum.filter((entry): entry is string => typeof entry === "string")
+      : undefined
+    fields.push({
+      name,
+      ...(title ? { title } : {}),
+      ...(description ? { description } : {}),
+      ...(type ? { type } : {}),
+      ...(raw.required === true ? { required: true } : {}),
+      ...(enumValues && enumValues.length > 0 ? { enum: enumValues } : {}),
+      ...(raw.default !== undefined ? { default: raw.default } : {}),
+    })
+  }
+  return fields
 }
 
 function toOptionalString(value: unknown): string | undefined {
