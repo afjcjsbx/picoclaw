@@ -2409,7 +2409,8 @@ func TestCronToolPromptDocumentsConfirmAndExamples(t *testing.T) {
 	if got := paramDesc("at_seconds"); !strings.Contains(got, "remind me in 10 minutes") {
 		t.Errorf("at_seconds description missing natural-language example: %q", got)
 	}
-	if got := paramDesc("every_seconds"); !strings.Contains(got, "every 2 hours") || !strings.Contains(got, "daily reminder") {
+	if got := paramDesc("every_seconds"); !strings.Contains(got, "every 2 hours") ||
+		!strings.Contains(got, "daily reminder") {
 		t.Errorf("every_seconds description missing natural-language examples: %q", got)
 	}
 }

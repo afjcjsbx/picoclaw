@@ -34,7 +34,11 @@ func TestCompactFileToolDefinitionBudgets(t *testing.T) {
 		{"edit_file", NewEditFileTool(tmpDir, false), 1450},
 		{"append_file", NewAppendFileTool(tmpDir, false), 450},
 		{"write_file", NewWriteFileTool(tmpDir, false), 1200},
-		{"read_file", NewReadFileAutoTool(tmpDir, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength), 1150},
+		{
+			"read_file",
+			NewReadFileAutoTool(tmpDir, false, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength),
+			1150,
+		},
 		{"search_files", NewSearchFilesTool(tmpDir, false), 2000},
 	}
 	total := 0
