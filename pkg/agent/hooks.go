@@ -383,19 +383,10 @@ func (hm *HookManager) BeforeLLM(ctx context.Context, req *LLMHookRequest) (*LLM
 
 		next, decision, err := hm.callBeforeLLM(ctx, reg.Name, interceptor, current.Clone())
 		if err != nil {
-			if reg.FailOpen {
-				logger.WarnCF("hooks", "BeforeLLM hook failed; continuing because fail_open is set", map[string]any{
-					"hook":  reg.Name,
-					"error": err.Error(),
-				})
+			failure, failClosed := policyHookFailure(reg, "before_llm", HookActionAbortTurn, err)
+			if !failClosed {
 				continue
 			}
-			failure := hookFailureDecision(err, HookActionAbortTurn)
-			logger.WarnCF("hooks", "BeforeLLM hook failed; aborting turn (fail closed)", map[string]any{
-				"hook":    reg.Name,
-				"outcome": string(failure.Outcome),
-				"reason":  failure.Reason,
-			})
 			return current, failure
 		}
 
@@ -629,19 +620,10 @@ func (hm *HookManager) BeforeTool(
 
 		next, decision, err := hm.callBeforeTool(ctx, reg.Name, interceptor, current.Clone())
 		if err != nil {
-			if reg.FailOpen {
-				logger.WarnCF("hooks", "BeforeTool hook failed; continuing because fail_open is set", map[string]any{
-					"hook":  reg.Name,
-					"error": err.Error(),
-				})
+			failure, failClosed := policyHookFailure(reg, "before_tool", HookActionDenyTool, err)
+			if !failClosed {
 				continue
 			}
-			failure := hookFailureDecision(err, HookActionDenyTool)
-			logger.WarnCF("hooks", "BeforeTool hook failed; denying tool (fail closed)", map[string]any{
-				"hook":    reg.Name,
-				"outcome": string(failure.Outcome),
-				"reason":  failure.Reason,
-			})
 			return current, failure
 		}
 
@@ -943,6 +925,34 @@ func hookFailureDecision(err error, action HookAction) HookDecision {
 		Reason:  err.Error(),
 		Outcome: outcome,
 	}
+}
+
+// policyHookFailure resolves a before-stage policy hook error. It returns the
+// fail-closed decision and true, or false when the registration opted into
+// fail_open and processing should continue.
+func policyHookFailure(
+	reg HookRegistration,
+	stage string,
+	failClosedAction HookAction,
+	err error,
+) (HookDecision, bool) {
+	if reg.FailOpen {
+		logger.WarnCF("hooks", "Policy hook failed; continuing because fail_open is set", map[string]any{
+			"hook":  reg.Name,
+			"stage": stage,
+			"error": err.Error(),
+		})
+		return HookDecision{}, false
+	}
+	failure := hookFailureDecision(err, failClosedAction)
+	logger.WarnCF("hooks", "Policy hook failed; enforcing fail-closed action", map[string]any{
+		"hook":    reg.Name,
+		"stage":   stage,
+		"action":  string(failure.Action),
+		"outcome": string(failure.Outcome),
+		"reason":  failure.Reason,
+	})
+	return failure, true
 }
 
 func runInterceptorHook[T any](
