@@ -51,6 +51,15 @@ func (t *ExecTool) checkWorkspacePaths(in *guardInput, cwdPath string) error {
 	return nil
 }
 
+// checkProtectedPaths applies the protected-path scanner when workspace
+// restriction is disabled.
+func (t *ExecTool) checkProtectedPaths(in *guardInput, cwdPath string) error {
+	if blocked := t.guardWindowsProtectedPaths(in.command, cwdPath); blocked != "" {
+		return guardBlockedError(blocked)
+	}
+	return nil
+}
+
 // execEnvKey normalizes a variable name. Windows environment names are
 // case-insensitive, so keys are uppercased to avoid duplicate entries such as
 // Path and PATH.

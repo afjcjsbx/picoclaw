@@ -23,12 +23,14 @@ func (t *ExecTool) admitRun(
 ) (string, *toolshared.ToolResult) {
 	cwd, remembered := t.initialCwd(ctx, req.cwd)
 
-	if req.cwd != "" && t.restrictToWorkspace && t.workingDir != "" {
+	if req.cwd != "" {
 		resolved, err := t.validateCwd(cwd)
 		if err != nil {
 			return "", t.blockedResult(ctx, plan.command, "Command blocked by safety guard ("+err.Error()+")")
 		}
-		cwd = resolved
+		if t.restrictToWorkspace && t.workingDir != "" {
+			cwd = resolved
+		}
 	}
 
 	if cwd == "" {
@@ -107,10 +109,17 @@ func (t *ExecTool) resolvedWorkspace() string {
 // path reported by `pwd -P` compare correctly; the original pair is the
 // fallback for operator allow patterns that name the unresolved path.
 func (t *ExecTool) validateCwd(cwd string) (string, error) {
+	candidate := cwd
+	if !filepath.IsAbs(candidate) && t.workingDir != "" {
+		candidate = filepath.Join(t.workingDir, candidate)
+	}
+	if fstools.IsTrashPath(candidate) || fstools.IsTrashPath(cwd) {
+		return "", fmt.Errorf("working directory targets protected workspace trash")
+	}
 	if !t.restrictToWorkspace || t.workingDir == "" {
 		return cwd, nil
 	}
-	candidate := cwd
+	candidate = cwd
 	if resolved, err := filepath.EvalSymlinks(candidate); err == nil {
 		candidate = resolved
 	}
@@ -146,12 +155,12 @@ func (t *ExecTool) rememberedCwd(ctx context.Context, cwd string) (string, bool)
 		return "", false
 	}
 	resolved := cwd
+	validated, err := t.validateCwd(cwd)
+	if err != nil {
+		t.forgetRememberedCwd(ctx, cwd, err)
+		return "", false
+	}
 	if t.restrictToWorkspace && t.workingDir != "" {
-		validated, err := t.validateCwd(cwd)
-		if err != nil {
-			t.forgetRememberedCwd(ctx, cwd, err)
-			return "", false
-		}
 		resolved = validated
 	}
 	info, err := os.Stat(resolved)

@@ -16,6 +16,42 @@ import (
 // agent cannot read or modify trashed files.
 const trashDirName = ".picoclaw-trash"
 
+// IsTrashPath reports whether path refers to the protected workspace trash
+// directory or a location inside it. Symlinks are resolved through the nearest
+// existing ancestor, and shell glob segments that can match the trash name are
+// treated as matches.
+func IsTrashPath(path string) bool {
+	if hasTrashSegment(path) {
+		return true
+	}
+	if resolved, err := ResolvePathAgainstExistingAncestor(path); err == nil {
+		return hasTrashSegment(resolved)
+	}
+	return false
+}
+
+func hasTrashSegment(path string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(path)), "/") {
+		if strings.EqualFold(part, trashDirName) {
+			return true
+		}
+		// Shell globs only match a leading dot when the pattern starts with a
+		// dot (or an explicit class or escape), and only trash-specific globs
+		// are treated as matches so ordinary regexes such as `.*` stay usable.
+		if part == "" || !strings.ContainsAny(part, "*?[") ||
+			!strings.Contains(strings.ToLower(part), "picoclaw") {
+			continue
+		}
+		switch part[0] {
+		case '.', '[', '\\':
+			if ok, err := filepath.Match(strings.ToLower(part), trashDirName); err == nil && ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 var (
 	errTrashTargetIsDirectory = errors.New("target is a directory")
 	errTrashTargetIsSymlink   = errors.New("target is a symbolic link")

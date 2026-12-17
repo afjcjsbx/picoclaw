@@ -414,6 +414,28 @@ func TestDeleteFileTool_WorksWithoutWorkspaceRestriction(t *testing.T) {
 	assertTrashedContent(t, workspace, path, "temporary")
 }
 
+func TestIsTrashPath(t *testing.T) {
+	for _, path := range []string{
+		".picoclaw-trash",
+		"workspace/.picoclaw-trash/note.txt",
+		"workspace/.PICOCLAW-TRASH/note.txt",
+		"workspace/.picoclaw*/note.txt",
+	} {
+		if !IsTrashPath(path) {
+			t.Errorf("IsTrashPath(%q) = false, want true", path)
+		}
+	}
+	for _, path := range []string{
+		"workspace/note.txt",
+		"workspace/.picoclaw-other/note.txt",
+		"workspace/*/note.txt",
+	} {
+		if IsTrashPath(path) {
+			t.Errorf("IsTrashPath(%q) = true, want false", path)
+		}
+	}
+}
+
 func TestDeleteFileTool_ParallelSafety(t *testing.T) {
 	workspace := t.TempDir()
 	if resolved, err := filepath.EvalSymlinks(workspace); err == nil {

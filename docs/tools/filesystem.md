@@ -168,7 +168,8 @@ Moves a single regular file to the workspace-local trash (`.picoclaw-trash/`) in
 Precautions:
 
 - Only regular files are accepted. Directories, symbolic links, and special files (FIFOs, sockets, devices) are refused; there is no recursive or wildcard deletion.
-- Each deletion stores the file under `.picoclaw-trash/` with a unique name and writes `<name>.path` next to it containing the original absolute path. Recovery is manual: move the entry back to that path. The trash is hidden from `list_dir`/`search_files` and refused by the read and write filesystem tools; `exec` is outside this policy.
+- Each deletion stores the file under `.picoclaw-trash/` with a unique name and writes `<name>.path` next to it containing the original absolute path. Recovery is manual: move the entry back to that path. The trash is hidden from `list_dir`/`search_files` and refused by the read and write filesystem tools.
+- The `exec` safety guard also blocks commands that reference the trash path (hardline pattern, AST path validation on Unix, Windows path scanning, and `cwd` validation). Like the workspace restriction, this is a static best-effort guard, not an OS sandbox; arbitrary scripts or child processes remain outside it.
 - The trash lives in the workspace, so the file and the workspace must be on the same filesystem; a cross-filesystem `allow_write_paths` target fails without being deleted. The trash is not pruned automatically.
 - The tool shares the write policy with `write_file`: `restrict_to_workspace`, `allow_write_paths`, protected credential and system paths, the workspace `sessions` directory, and memory files (`MEMORY.md`/`USER.md` while memory is enabled) are refused.
 

@@ -19,6 +19,35 @@ var absolutePathPattern = regexp.MustCompile(`[A-Za-z]:\\[^\\\"']+|/[^\s\"']+`)
 // PowerShell commands. The POSIX AST pass cannot parse this shell, so Windows
 // keeps the regex scanner as its workspace boundary layer.
 func (t *ExecTool) guardWindowsWorkspacePaths(command, cwdPath string) string {
+	return t.scanWindowsPaths(command, cwdPath, func(p string) string {
+		if fstools.IsTrashPath(p) {
+			return "Command blocked by safety guard (path targets protected workspace trash)"
+		}
+		if safePaths[p] {
+			return ""
+		}
+		if fstools.IsAllowedPath(p, t.allowedPathPatterns) {
+			return ""
+		}
+		if !fstools.IsWithinWorkspace(p, cwdPath) {
+			return "Command blocked by safety guard (path outside working dir)"
+		}
+		return ""
+	})
+}
+
+// guardWindowsProtectedPaths blocks protected paths when workspace restriction
+// is disabled.
+func (t *ExecTool) guardWindowsProtectedPaths(command, cwdPath string) string {
+	return t.scanWindowsPaths(command, cwdPath, func(p string) string {
+		if fstools.IsTrashPath(p) {
+			return "Command blocked by safety guard (path targets protected workspace trash)"
+		}
+		return ""
+	})
+}
+
+func (t *ExecTool) scanWindowsPaths(command, cwdPath string, check func(string) string) string {
 	cmd := expandPowerShellEnvVars(command)
 	if home, err := os.UserHomeDir(); err == nil {
 		cmd = strings.ReplaceAll(cmd, "~", filepath.FromSlash(home))
@@ -70,16 +99,8 @@ func (t *ExecTool) guardWindowsWorkspacePaths(command, cwdPath string) string {
 			if resolved, resolveErr := fstools.ResolvePathAgainstExistingAncestor(p); resolveErr == nil {
 				p = resolved
 			}
-
-			if safePaths[p] {
-				continue
-			}
-			if fstools.IsAllowedPath(p, t.allowedPathPatterns) {
-				continue
-			}
-
-			if !fstools.IsWithinWorkspace(p, cwdPath) {
-				return "Command blocked by safety guard (path outside working dir)"
+			if blocked := check(p); blocked != "" {
+				return blocked
 			}
 		}
 	}

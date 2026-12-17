@@ -87,14 +87,29 @@ func denyFormsOf(cmd string, analysis shellguard.Analysis) []string {
 // checkWorkspacePaths applies the AST workspace guard to the command.
 func (t *ExecTool) checkWorkspacePaths(in *guardInput, cwdPath string) error {
 	policy := shellguard.WorkspacePolicy{
-		Cwd:    cwdPath,
-		Home:   t.execHomeDir(),
-		CDPath: t.baseEnv["CDPATH"] != "",
+		Cwd:           cwdPath,
+		Home:          t.execHomeDir(),
+		CDPath:        t.baseEnv["CDPATH"] != "",
+		ProtectedPath: fstools.IsTrashPath,
 		AllowPath: func(p string) bool {
 			return t.workspacePathAllowed(p, cwdPath)
 		},
 	}
 	if err := shellguard.CheckWorkspaceFile(in.command, in.analysis.File, policy); err != nil {
+		return blockedBySafetyGuard(err.Error())
+	}
+	return nil
+}
+
+// checkProtectedPaths blocks protected workspace paths even when workspace
+// restriction is disabled.
+func (t *ExecTool) checkProtectedPaths(in *guardInput, cwdPath string) error {
+	policy := shellguard.WorkspacePolicy{
+		Cwd:           cwdPath,
+		Home:          t.execHomeDir(),
+		ProtectedPath: fstools.IsTrashPath,
+	}
+	if err := shellguard.CheckProtectedPathsFile(in.command, in.analysis.File, policy); err != nil {
 		return blockedBySafetyGuard(err.Error())
 	}
 	return nil
@@ -106,6 +121,9 @@ func (t *ExecTool) checkWorkspacePaths(in *guardInput, cwdPath string) error {
 func (t *ExecTool) workspacePathAllowed(p, cwdPath string) bool {
 	if resolved, err := fstools.ResolvePathAgainstExistingAncestor(p); err == nil {
 		p = resolved
+	}
+	if fstools.IsTrashPath(p) {
+		return false
 	}
 	if safePaths[p] {
 		return true
