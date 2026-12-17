@@ -38,10 +38,8 @@ func (t *DeleteFileTool) Name() string {
 }
 
 func (t *DeleteFileTool) Description() string {
-	return "Permanently delete a single regular file. " +
-		"Only files inside the writable workspace scope can be deleted; directories, symbolic links, " +
-		"special files, and protected paths (credentials, system files, workspace sessions) are refused. " +
-		"Relative paths resolve from the workspace."
+	return "Permanently delete one regular file in the writable workspace scope. " +
+		"Refuses dirs, symlinks, special files, and protected paths (credentials, system, sessions)."
 }
 
 func (t *DeleteFileTool) Parameters() map[string]any {
@@ -50,7 +48,7 @@ func (t *DeleteFileTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"path": map[string]any{
 				"type":        "string",
-				"description": "Path to the file to delete",
+				"description": "File to delete (relative paths use workspace)",
 			},
 		},
 		"required": []string{"path"},
