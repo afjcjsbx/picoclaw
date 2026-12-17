@@ -245,7 +245,10 @@ func (c EvolutionConfig) EffectiveColdPathTimes() []string {
 // IsolationConfig controls subprocess isolation for commands started by PicoClaw.
 // It is applied by the isolation package rather than by sandboxing the main process.
 type IsolationConfig struct {
-	Enabled     bool         `json:"enabled,omitempty"`
+	// Enabled defaults to true. It has no omitempty tag so an explicit
+	// "enabled": false survives a config save/load round trip instead of
+	// reverting to the enabled default.
+	Enabled     bool         `json:"enabled"`
 	ExposePaths []ExposePath `json:"expose_paths,omitempty"`
 	// BlockNetwork drops the sandbox off the host network namespace so loopback
 	// services, cloud metadata endpoints, and sidecar daemons are unreachable from

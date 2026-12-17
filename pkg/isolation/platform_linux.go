@@ -19,24 +19,14 @@ func applyPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, roo
 	if !isolation.Enabled {
 		return nil
 	}
-	// Bubblewrap is the only supported Linux backend right now. Fail closed when
-	// it is unavailable instead of silently running the child process unisolated.
+	// Bubblewrap is the only supported Linux backend right now. The caller
+	// handles this error by falling back to unisolated execution with a warning.
 	bwrapPath, err := exec.LookPath("bwrap")
 	if err != nil {
-		hint := bwrapInstallHint()
-		disableHint := `set "isolation.enabled": false in config.json`
-		logger.WarnCF("isolation", "bubblewrap is required for Linux isolation",
-			map[string]any{
-				"binary":            "bwrap",
-				"install":           hint,
-				"disable_isolation": disableHint,
-				"risk":              "disabling isolation lets child processes run without Linux filesystem isolation",
-			})
 		return fmt.Errorf(
-			"linux isolation requires bwrap and does not fall back automatically: %w; install bubblewrap with one of: %s; or disable isolation by setting %s; disabling isolation means child processes can run without Linux filesystem isolation and may access or modify more host files",
+			"linux isolation requires bwrap: %w; install bubblewrap with one of: %s",
 			err,
-			hint,
-			disableHint,
+			bwrapInstallHint(),
 		)
 	}
 	if versionErr := checkBwrapVersion(bwrapPath, func(path string, args ...string) ([]byte, error) {

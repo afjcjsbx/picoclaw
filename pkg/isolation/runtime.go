@@ -8,9 +8,11 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/afjcjsbx/picoclaw/pkg"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 // MountRule describes a source-to-target mount exposed inside the Linux
@@ -44,6 +46,11 @@ var (
 	currentIsolation = config.DefaultConfig().Isolation
 	isolationGen     uint64
 
+	// isolationFallbackActive is set when isolation setup failed and child
+	// processes must run without isolation instead of failing their spawn.
+	// Configure resets it so a new configuration can try isolation again.
+	isolationFallbackActive bool
+
 	// preflightCache memoizes the expensive Preflight work (instance dir
 	// creation and expose-path validation) so it is not repeated for every
 	// child process. It is invalidated whenever Configure changes the config.
@@ -68,14 +75,96 @@ func Configure(cfg *config.Config) {
 	} else {
 		currentIsolation = cfg.Isolation
 	}
+	isolationFallbackActive = false
 	isolationGen++
 }
 
-// CurrentConfig returns the currently active isolation settings.
-func CurrentConfig() config.IsolationConfig {
+func configuredIsolation() config.IsolationConfig {
 	isolationMu.RLock()
 	defer isolationMu.RUnlock()
 	return currentIsolation
+}
+
+func fallbackActive() bool {
+	isolationMu.RLock()
+	defer isolationMu.RUnlock()
+	return isolationFallbackActive
+}
+
+// CurrentConfig returns the currently active isolation settings. When
+// isolation fell back to unisolated execution after an error, Enabled is false
+// so call sites that inspect the config (environment filtering, probes, prompt
+// boundaries) stay consistent with what child processes actually get.
+func CurrentConfig() config.IsolationConfig {
+	isolationMu.RLock()
+	defer isolationMu.RUnlock()
+	cfg := currentIsolation
+	if isolationFallbackActive {
+		cfg.Enabled = false
+	}
+	return cfg
+}
+
+// triggerIsolationFallback disables isolation for the rest of the current
+// configuration generation and logs the error once. Child processes then run
+// without isolation rather than failing to start.
+func triggerIsolationFallback(stage string, err error) {
+	if err == nil {
+		return
+	}
+	isolationMu.Lock()
+	if isolationFallbackActive {
+		isolationMu.Unlock()
+		return
+	}
+	isolationFallbackActive = true
+	isolationMu.Unlock()
+
+	logger.WarnCF("isolation", "subprocess isolation failed; falling back to running child processes without isolation",
+		map[string]any{
+			"stage":    stage,
+			"error":    err.Error(),
+			"fallback": "isolation disabled for this process until the configuration is reloaded",
+			"risk":     "child processes run without subprocess isolation and may access or modify more host files",
+		})
+}
+
+// commandState captures the fields that isolation setup may mutate so a failed
+// setup can restore the command and launch it unisolated.
+type commandState struct {
+	path        string
+	args        []string
+	env         []string
+	dir         string
+	sysProcAttr *syscall.SysProcAttr
+}
+
+func snapshotCommand(cmd *exec.Cmd) commandState {
+	if cmd == nil {
+		return commandState{}
+	}
+	state := commandState{
+		path: cmd.Path,
+		args: append([]string(nil), cmd.Args...),
+		env:  cmd.Env,
+		dir:  cmd.Dir,
+	}
+	if cmd.SysProcAttr != nil {
+		attrCopy := *cmd.SysProcAttr
+		state.sysProcAttr = &attrCopy
+	}
+	return state
+}
+
+func restoreCommand(cmd *exec.Cmd, state commandState) {
+	if cmd == nil {
+		return
+	}
+	cmd.Path = state.path
+	cmd.Args = state.args
+	cmd.Env = state.env
+	cmd.Dir = state.dir
+	cmd.SysProcAttr = state.sysProcAttr
 }
 
 // ResolveInstanceRoot resolves the instance root used to build the isolated
@@ -479,27 +568,48 @@ func preflight(isolation config.IsolationConfig) error {
 }
 
 // Start prepares isolation for the command, starts it, and applies any
-// post-start platform hooks required by the active backend.
+// post-start platform hooks required by the active backend. If isolation setup
+// fails, the command is started without isolation and a warning is logged.
 func Start(cmd *exec.Cmd) error {
-	if err := PrepareCommand(cmd); err != nil {
-		return err
-	}
+	state := snapshotCommand(cmd)
+	applied := prepareCommand(cmd)
 	if err := cmd.Start(); err != nil {
 		cleanupPendingPlatformResources(cmd)
-		return err
-	}
-	isolation := CurrentConfig()
-	root := ""
-	if isolation.Enabled {
-		var err error
-		root, err = ResolveInstanceRoot()
-		if err != nil {
-			terminateStartedCommand(cmd)
+		if !applied {
 			return err
 		}
+		triggerIsolationFallback("start", err)
+		restoreCommand(cmd, state)
+		if retryErr := cmd.Start(); retryErr != nil {
+			return retryErr
+		}
+		return nil
+	}
+	if !applied {
+		return nil
+	}
+	isolation := configuredIsolation()
+	root, err := ResolveInstanceRoot()
+	if err != nil {
+		return retryUnisolatedAfterPostStart(cmd, state, err)
 	}
 	if err := postStartPlatformIsolation(cmd, isolation, root); err != nil {
-		terminateStartedCommand(cmd)
+		return retryUnisolatedAfterPostStart(cmd, state, err)
+	}
+	return nil
+}
+
+// retryUnisolatedAfterPostStart kills a started isolated child when the
+// post-start hook fails and restarts the original command without isolation.
+func retryUnisolatedAfterPostStart(cmd *exec.Cmd, state commandState, cause error) error {
+	terminateStartedCommand(cmd)
+	triggerIsolationFallback("post-start", cause)
+	restoreCommand(cmd, state)
+	// Reset process state so the same exec.Cmd can be started again after the
+	// aborted isolated attempt.
+	cmd.Process = nil
+	cmd.ProcessState = nil
+	if err := cmd.Start(); err != nil {
 		return err
 	}
 	return nil
@@ -508,25 +618,7 @@ func Start(cmd *exec.Cmd) error {
 // Run is the Start-and-Wait helper that keeps the same isolation behavior as
 // Start while returning the command's final exit status.
 func Run(cmd *exec.Cmd) error {
-	if err := PrepareCommand(cmd); err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		cleanupPendingPlatformResources(cmd)
-		return err
-	}
-	isolation := CurrentConfig()
-	root := ""
-	if isolation.Enabled {
-		var err error
-		root, err = ResolveInstanceRoot()
-		if err != nil {
-			terminateStartedCommand(cmd)
-			return err
-		}
-	}
-	if err := postStartPlatformIsolation(cmd, isolation, root); err != nil {
-		terminateStartedCommand(cmd)
+	if err := Start(cmd); err != nil {
 		return err
 	}
 	return cmd.Wait()
@@ -541,22 +633,44 @@ func terminateStartedCommand(cmd *exec.Cmd) {
 	_ = cmd.Wait()
 }
 
-// PrepareCommand mutates the command in-place so it inherits the configured
-// isolated environment before being started by the caller.
-func PrepareCommand(cmd *exec.Cmd) error {
-	isolation := CurrentConfig()
+// prepareCommand mutates the command in-place so it inherits the configured
+// isolated environment. It reports whether isolation was applied. On any
+// isolation setup error it restores the command, switches the process to the
+// unisolated fallback, and returns false.
+func prepareCommand(cmd *exec.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	isolation := configuredIsolation()
+	if !isolation.Enabled || fallbackActive() {
+		return false
+	}
+	state := snapshotCommand(cmd)
 	if err := preflightCached(); err != nil {
-		return err
+		triggerIsolationFallback("preflight", err)
+		restoreCommand(cmd, state)
+		return false
 	}
-	if isolation.Enabled {
-		root, err := ResolveInstanceRoot()
-		if err != nil {
-			return err
-		}
-		ApplyUserEnv(cmd, root)
-		if err := applyPlatformIsolation(cmd, isolation, root); err != nil {
-			return err
-		}
+	root, err := ResolveInstanceRoot()
+	if err != nil {
+		triggerIsolationFallback("preflight", err)
+		restoreCommand(cmd, state)
+		return false
 	}
+	ApplyUserEnv(cmd, root)
+	if err := applyPlatformIsolation(cmd, isolation, root); err != nil {
+		cleanupPendingPlatformResources(cmd)
+		triggerIsolationFallback("apply", err)
+		restoreCommand(cmd, state)
+		return false
+	}
+	return true
+}
+
+// PrepareCommand mutates the command in-place so it inherits the configured
+// isolated environment before being started by the caller. Isolation setup
+// errors trigger the unisolated fallback and are logged instead of returned.
+func PrepareCommand(cmd *exec.Cmd) error {
+	prepareCommand(cmd)
 	return nil
 }

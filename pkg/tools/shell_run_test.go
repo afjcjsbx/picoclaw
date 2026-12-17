@@ -72,7 +72,7 @@ func TestWrapCommandForCwdUnwritableProbeIsSilent(t *testing.T) {
 func TestCwdProbeDirFollowsIsolation(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv(config.EnvHome, home)
-	t.Cleanup(func() { isolation.Configure(nil) })
+	t.Cleanup(disableIsolationForTests)
 
 	cfg := config.DefaultConfig()
 	cfg.Isolation.Enabled = false

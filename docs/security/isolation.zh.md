@@ -3,7 +3,7 @@ description: "PicoClaw 子进程隔离：为 exec、CLI provider、hooks、MCP s
 ---
 # 子进程隔离
 
-PicoClaw 可以把由它启动的子进程放进操作系统级沙箱中运行。该功能是可选的，通过 `config.json` 顶层的 `isolation` 配置块控制。
+PicoClaw 可以把由它启动的子进程放进操作系统级沙箱中运行。该功能默认启用，通过 `config.json` 顶层的 `isolation` 配置块控制。如果隔离初始化失败（例如平台后端缺失或配置无效），PicoClaw 会记录警告并回退为在无隔离状态下运行子进程，而不是让命令启动失败。
 
 隔离只作用于子进程。`picoclaw` 主进程仍以宿主用户权限运行。
 
@@ -21,7 +21,7 @@ PicoClaw 可以把由它启动的子进程放进操作系统级沙箱中运行�
 
 ## 快速开始
 
-在 Linux 上先安装 bubblewrap：
+隔离默认开启。在 Linux 上安装 bubblewrap 即可保持沙箱生效：
 
 ```bash
 sudo apt install bubblewrap   # Debian/Ubuntu
@@ -30,24 +30,24 @@ sudo pacman -S bubblewrap     # Arch
 sudo apk add bubblewrap       # Alpine
 ```
 
-然后在 `config.json` 中启用隔离：
+无需修改 `config.json`。如需显式关闭：
 
 ```json
 {
   "isolation": {
-    "enabled": true
+    "enabled": false
   }
 }
 ```
 
-修改配置后重启 PicoClaw。平台后端缺失或不可用时不会自动回退：启动会直接失败，而不是在无隔离状态下静默运行。
+修改配置后重启 PicoClaw。如果平台后端缺失或不可用，PicoClaw 会记录警告并在当前进程内回退为无隔离运行（fail-open），直到配置重新加载或 PicoClaw 重启。
 
 ## 配置
 
 ```json
 {
   "isolation": {
-    "enabled": false,
+    "enabled": true,
     "expose_paths": [],
     "block_network": false
   }
@@ -56,7 +56,7 @@ sudo apk add bubblewrap       # Alpine
 
 | 配置键 | 类型 | 默认值 | 描述 |
 |--------|------|--------|------|
-| `enabled` | bool | `false` | 是否启用子进程隔离 |
+| `enabled` | bool | `true` | 是否启用子进程隔离 |
 | `expose_paths` | array | `[]` | 显式带入隔离环境的宿主路径；仅在 `enabled` 为 `true` 时生效 |
 | `block_network` | bool | `false` | 将子进程放入独立网络命名空间。仅支持 Linux；macOS 和 Windows 在预检阶段会拒绝 |
 
@@ -76,7 +76,7 @@ sudo apk add bubblewrap       # Alpine
 - 后加载的配置会覆盖先加载的同目标规则。
 - Linux 支持真实的 `source -> target` 路径重映射。
 - macOS 要求 `target` 与 `source` 相同，因为 Seatbelt 不支持路径重映射。
-- Windows 当前不支持 `expose_paths`；配置该字段会直接失败，而不是假装路径已被暴露。
+- Windows 当前不支持 `expose_paths`；配置该字段会触发隔离错误并回退为无隔离运行，而不是假装路径已被暴露。
 
 示例：
 
@@ -147,7 +147,7 @@ sudo apk add bubblewrap       # Alpine
 | Linux | `bwrap`（bubblewrap） | 必需。PID namespace 隔离为强制项。可选网络命名空间。 |
 | macOS | 通过 `/usr/bin/sandbox-exec` 使用 Seatbelt | 仅支持同路径访问。网络保持可用。 |
 | Windows | 受限 token、低完整性级别、`Job Object` | 进程级限制。不支持 `expose_paths`。 |
-| 其他 | 无 | 启用隔离会失败，而不是假装隔离成功。 |
+| 其他 | 无 | 隔离初始化失败后记录警告并以无隔离状态运行子进程。 |
 
 ### Linux
 
@@ -225,9 +225,9 @@ Linux 隔离启用时，`PICOCLAW_CONFIG` 不会传给 `exec` 子进程，因为
 
 #### bubblewrap 要求
 
-缺少 `bwrap` 时不会自动回退。PicoClaw 会在启动时探测一次 bubblewrap 的命名空间支持情况。
+缺少 `bwrap` 或无法使用时，隔离初始化会失败，PicoClaw 记录警告并在当前进程内回退为无隔离运行，直到配置重新加载。PicoClaw 会在启动时探测一次 bubblewrap 的命名空间支持情况。
 
-PID namespace（`--unshare-pid`）为必需项。如果探测失败，启动会失败并给出明确的修复提示：
+PID namespace（`--unshare-pid`）为必需项。如果探测失败，会触发无隔离回退并给出明确的修复提示：
 
 - Docker：添加 `--security-opt systempaths=unconfined`
 - Kubernetes：设置 `procMount: Unmasked`
@@ -257,7 +257,7 @@ macOS 后端通过 `/usr/bin/sandbox-exec` 使用默认拒绝的 Seatbelt 配置
 - 实例根下的只读 `expose_paths` 规则会被拒绝：Seatbelt 规则是叠加的，后加的只读允许无法撤销根目录的写权限。
 - 不支持 `source -> target` 重映射；`target` 必须等于 `source`。
 - 网络访问保持开启，与 Linux 的 `block_network: false` 行为一致。
-- Apple 已弃用 `sandbox-exec`；该命令缺失时，隔离会失败关闭。
+- Apple 已弃用 `sandbox-exec`；该命令缺失时，隔离初始化失败并记录警告，回退为无隔离运行。
 
 ### Windows
 
@@ -281,7 +281,7 @@ Windows 隔离施加的是进程级限制：
 - 如果设置了 `PICOCLAW_HOME`，使用该值。
 - 否则默认使用用户目录下的 `~/.picoclaw`。
 
-如果隔离开启时 `config.GetHome()` 回退到 `.`，启动会失败。
+如果隔离开启时 `config.GetHome()` 回退到 `.`，隔离初始化失败并回退为无隔离运行。
 
 默认实例目录包括：
 

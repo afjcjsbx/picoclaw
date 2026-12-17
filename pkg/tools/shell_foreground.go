@@ -37,7 +37,15 @@ func cwdProbeDir() string {
 // command. A temp file keeps the probe out of stdout, so output truncation,
 // exit-status parsing and artifact tests see exactly the command's output.
 func newCwdProbeFile() (string, error) {
-	file, err := os.CreateTemp(cwdProbeDir(), "picoclaw-cwd-*.txt")
+	dir := cwdProbeDir()
+	if dir != "" {
+		// Isolation preflight creates runtime-user-env lazily on the first
+		// child spawn; the probe file is created before that spawn.
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			dir = ""
+		}
+	}
+	file, err := os.CreateTemp(dir, "picoclaw-cwd-*.txt")
 	if err != nil {
 		return "", err
 	}
