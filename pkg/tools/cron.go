@@ -92,8 +92,8 @@ func (t *CronTool) Name() string {
 func (t *CronTool) Description() string {
 	return "Schedule, inspect, and update reminders, tasks, or shell commands. " +
 		"IMPORTANT: when the user asks to be reminded or scheduled, you MUST call this tool. " +
-		"Use 'at_seconds' for one-time reminders (e.g., 600 = 10 minutes). " +
-		"Use 'every_seconds' ONLY for recurring tasks (e.g., 7200 = every 2 hours). " +
+		"Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → 600). " +
+		"Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → 7200). " +
 		"Use 'cron_expr' for complex recurring schedules, with optional 'timezone' IANA zone (e.g., 'Europe/Rome'; omit for process zone). " +
 		"'command' runs a shell command directly."
 }
@@ -126,11 +126,11 @@ func (t *CronTool) Parameters() map[string]any {
 			},
 			"at_seconds": map[string]any{
 				"type":        "integer",
-				"description": "One-time reminder: seconds from now (e.g., 600 = 10 minutes later).",
+				"description": "One-time reminder: seconds from now (e.g., 600 for 'remind me in 10 minutes').",
 			},
 			"every_seconds": map[string]any{
 				"type":        "integer",
-				"description": "Recurring interval in seconds (e.g., 3600 = hourly). Use ONLY for recurring tasks.",
+				"description": "Recurring interval in seconds (e.g., 3600 = hourly). Use ONLY for recurring tasks like 'every 2 hours' (7200) or 'daily reminder'.",
 			},
 			"cron_expr": map[string]any{
 				"type":        "string",
