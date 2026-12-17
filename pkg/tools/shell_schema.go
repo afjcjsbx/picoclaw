@@ -54,7 +54,7 @@ func execDescriptionFor(goos string) string {
 		),
 		"",
 		fmt.Sprintf(
-			"Use background only when needed: it returns `sessionId`, notifies output on exit (`notify=false` opts out); keep working or end the turn, don't poll. Actions: list, poll, wait (block until exit; only when the result is needed now), read (byte offset/limit), write (stdin), send-keys, kill. %s Run independent commands separately; %s Avoid newline-separated commands.",
+			"Use background only when needed: it returns `sessionId`, notifies output on exit (`notify=false` opts out); keep working or end the turn, don't poll. Actions: run (execute command), list (show sessions), poll (check status, returns immediately), wait (block until exit; only when the result is needed now), read (byte offset/limit), write (send input), kill (terminate), send-keys (send keys to PTY). %s Run independent commands separately; %s Avoid newline-separated commands.",
 			sessionGuidance,
 			chainGuidance,
 		),
