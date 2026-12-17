@@ -917,19 +917,18 @@ func (e *hookFailureError) Error() string {
 	return fmt.Sprintf("%s hook %q failed: %v", e.stage, e.hook, e.cause)
 }
 
-func (e *hookFailureError) Is(target error) bool {
+func (e *hookFailureError) Unwrap() []error {
+	sentinel := ErrHookFailed
 	switch {
 	case e.canceled:
-		return target == ErrHookCanceled
+		sentinel = ErrHookCanceled
 	case e.timedOut:
-		return target == ErrHookTimeout
-	default:
-		return target == ErrHookFailed
+		sentinel = ErrHookTimeout
 	}
-}
-
-func (e *hookFailureError) Unwrap() error {
-	return e.cause
+	if e.cause == nil || e.cause == sentinel {
+		return []error{sentinel}
+	}
+	return []error{sentinel, e.cause}
 }
 
 // newHookFailureError classifies an interceptor failure from the parent and
