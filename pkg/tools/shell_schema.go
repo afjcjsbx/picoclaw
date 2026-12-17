@@ -109,7 +109,7 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"notify": map[string]any{
 				"type":        "boolean",
-				"description": "Background completion message with output resumes you on exit. Default on except with pty; false for never-ending jobs (e.g., servers). Do not poll or wait.",
+				"description": "With background=true or a run promoted to background, a completion message with output resumes you on exit. Default on except with pty; false for never-ending jobs (e.g., servers). Do not poll or wait.",
 			},
 			"offset": map[string]any{
 				"type":        "integer",
