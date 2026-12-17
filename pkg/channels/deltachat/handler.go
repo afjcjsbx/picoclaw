@@ -82,9 +82,9 @@ func (c *DeltaChatChannel) handleMessage(messageID int64) {
 		return
 	}
 
-	// State 26 is InSeen. It also prevents replaying startup backlog messages
-	// when their queued IncomingMsg events are subsequently drained.
-	if msg.IsInfo || msg.State == 26 || msg.FromID == 1 {
+	// Skip queued IncomingMsg events for messages seen during startup replay.
+	const inSeen = 16
+	if msg.IsInfo || msg.State == inSeen || msg.FromID == 1 {
 		return
 	}
 	if msg.DownloadState != "" && msg.DownloadState != "Done" {

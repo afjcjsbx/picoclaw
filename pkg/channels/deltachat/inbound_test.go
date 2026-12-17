@@ -60,7 +60,7 @@ func TestListenWaitsForCompleteImage(t *testing.T) {
 				}
 			}
 			if seen[id] {
-				msg["state"] = 26
+				msg["state"] = 16 // InSeen on the wire.
 			}
 			return rpcResult(req, msg)
 		case "get_full_chat_by_id":
