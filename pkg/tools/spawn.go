@@ -61,12 +61,15 @@ func (t *SpawnTool) Name() string {
 	return "spawn"
 }
 
+// SubagentDelegationGuidance is shared by the spawn tool description and the
+// agent's subagent orchestration prompt so the two stay in sync.
+const SubagentDelegationGuidance = "For requests with 2+ independent parts, call `spawn` with `tasks[]` (or one call per part) instead of doing those parts sequentially yourself. " +
+	"Delegate reasoning-heavy work that would flood this context with intermediate results; keep one- or two-step mechanical work local. " +
+	"Children start fresh: put everything they need in `task`/`context`. Use `spawn_status` only to inspect/control live children, never poll or sleep."
+
 func (t *SpawnTool) Description() string {
-	return "Spawn isolated subagents for independent work. When a task has 2+ independent parts, call spawn once " +
-		"with tasks[] (or one call per part) instead of doing them sequentially yourself. Delegate reasoning-heavy work " +
-		"that would flood your context; keep one- or two-step mechanical work local. The ack returns a child_id per task. " +
-		"Set wait=true for synchronous results; otherwise results arrive as follow-ups, consolidated per group. Pass a " +
-		"child_id to spawn_status to inspect it; never poll or sleep."
+	return "Spawn isolated subagents for independent work. " + SubagentDelegationGuidance +
+		" Ack returns a child_id per task; wait=true waits for sync results, otherwise follow-ups arrive consolidated per group."
 }
 
 func (t *SpawnTool) Parameters() map[string]any {
@@ -77,9 +80,8 @@ func (t *SpawnTool) Parameters() map[string]any {
 	// properties as empty and send "{}" items, which fails runtime validation.
 	// Every item is still validated in prepareRequests.
 	itemSchema := map[string]any{
-		"type": "object",
-		"description": "Batch item: task (string, required); optional context/label/group/agent_id " +
-			"(string), timeout_seconds/inactivity_timeout_seconds (number), output_schema (object).",
+		"type":        "object",
+		"description": "Batch item: task (required), context/label/group/agent_id, timeout_seconds/inactivity_timeout_seconds, output_schema; top-level descriptions apply.",
 		"properties": map[string]any{
 			"task":                       map[string]any{"type": "string"},
 			"context":                    map[string]any{"type": "string"},

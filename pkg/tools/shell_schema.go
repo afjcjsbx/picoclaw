@@ -42,32 +42,22 @@ func execDescriptionFor(goos string) string {
 
 	capSeconds := int64(maxForegroundTimeout / time.Second)
 	return strings.Join([]string{
-		fmt.Sprintf("Executes shell commands with PicoClaw safety guards. OS: %s; shell: %s.", osName, shell),
+		fmt.Sprintf("Executes shell commands (PicoClaw safety guards). OS: %s; shell: %s.", osName, shell),
 		"",
-		"Each foreground call starts a fresh shell in the remembered cwd (use `cwd`, not `cd`). Prefer `list_dir`, `search_files`, `read_file`, `edit_file`, `write_file` over shell equivalents.",
+		"Each foreground call starts a fresh shell in the remembered cwd (use `cwd`, not `cd`). Prefer `list_dir`/`search_files`/`read_file`/`edit_file`/`write_file` over shell equivalents. Env is sanitized to safe allowlisted vars; set extras inline (`FOO=bar cmd`).",
 		"",
-		"Environment is sanitized; only safe and allowlisted variables are inherited. Set extras inline (`FOO=bar cmd`).",
-		"",
-		"Results contain `[exec]` metadata (exitCode, timedOut, truncated, durationMs, error), then stdout/stderr with ANSI escape sequences removed. Null exitCode means signal termination; 128+N may also indicate signals (137=SIGKILL, 143=SIGTERM). Treat these as failures. Some non-zero codes are normal (grep:1=no match; diff:1=differences).",
-		"",
-		"Truncated output is saved as an artifact; use `read_file` on its path.",
+		"Result: `[exec]` metadata (exitCode, timedOut, truncated, durationMs, error), then stdout/stderr with ANSI stripped. Null exitCode = signal termination; 128+N may also signal (137=SIGKILL, 143=SIGTERM): treat as failure. Normal non-zero: grep 1=no match, diff 1=differences. Truncated output is saved to an artifact; read its path with `read_file`.",
 		"",
 		fmt.Sprintf(
-			"`command` alone runs it: `action` defaults to `run`. Timeout is in seconds; foreground max is %ds. "+
-				"`timeout=0` or above %ds starts a tracked background session. "+
-				"`timeout` and `background=true` are incompatible.",
-			capSeconds, capSeconds,
+			"`command` alone implies `action=run`. Timeout is in seconds; foreground max is %ds; `timeout=0` (no timeout) or above the cap starts a tracked background session; incompatible with `background=true`.",
+			capSeconds,
 		),
 		"",
 		fmt.Sprintf(
-			"Use background only when needed; it returns `sessionId` and notifies you with the output when the process exits "+
-				"(`notify=false` opts out), so keep working or end your turn instead of polling. "+
-				"Use `list`, `poll`, `wait` (blocks until exit; only when you need the result now), "+
-				"`read` (byte offset/limit), `write` (stdin), `send-keys` or `kill`. %s",
+			"Use background only when needed: it returns `sessionId`, notifies output on exit (`notify=false` opts out); keep working or end the turn, don't poll. Actions: run (execute command), list (show sessions), poll (check status, returns immediately), wait (block until exit; only when the result is needed now), read (byte offset/limit), write (send input), kill (terminate), send-keys (send keys to PTY). %s Run independent commands separately; %s Avoid newline-separated commands.",
 			sessionGuidance,
+			chainGuidance,
 		),
-		"",
-		"Run independent commands separately; " + chainGuidance + " Avoid newline-separated commands.",
 	}, "\n")
 }
 
@@ -80,7 +70,7 @@ func (t *ExecTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        execActions,
-				"description": "Action: run (execute command), list (show sessions), poll (check status, returns immediately), wait (block until a session exits or timeout), read (get output), write (send input), kill (terminate), send-keys (send keys to PTY). Defaults to run when command is set.",
+				"description": "run, list, poll, wait, read, write, kill, send-keys (details in tool description). Defaults to run when command is set.",
 			},
 			"command": map[string]any{
 				"type":        "string",
@@ -92,11 +82,11 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"keys": map[string]any{
 				"type":        "string",
-				"description": "Key names for send-keys: up, down, left, right, enter, tab, escape, backspace, ctrl-c, ctrl-d, home, end, pageup, pagedown, f1-f12",
+				"description": "send-keys names: up, down, left, right, enter, tab, escape, backspace, ctrl-c, ctrl-d, home, end, pageup, pagedown, f1-f12",
 			},
 			"data": map[string]any{
 				"type":        "string",
-				"description": "Data to write to stdin (required for write)",
+				"description": "stdin data (required for write)",
 			},
 			"background": map[string]any{
 				"type":        "boolean",
@@ -108,26 +98,26 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"cwd": map[string]any{
 				"type":        "string",
-				"description": "Working directory for the command. The last explicit value is remembered for later calls in the same conversation; omit cwd to reuse it. Defaults to the agent workspace when no value is remembered.",
+				"description": "Working directory; the last explicit value is remembered for later calls in the same conversation, omit to reuse. Default: agent workspace.",
 			},
 			"timeout": map[string]any{
 				"type": "integer",
 				"description": fmt.Sprintf(
-					"Optional timeout in seconds for foreground commands; overrides the configured timeout. Foreground runs are capped at %ds: 0 (no timeout) and values above the cap start a tracked background session instead. Not supported with background=true. For wait: maximum seconds to block (default and cap: the configured timeout).",
+					"Foreground timeout in seconds; overrides configured value; cap %ds. 0 (no timeout) or above cap starts tracked background (incompatible with background=true). For wait: max seconds to block (default/cap: configured timeout).",
 					int64(maxForegroundTimeout/time.Second),
 				),
 			},
 			"notify": map[string]any{
 				"type":        "boolean",
-				"description": "With background=true or a run promoted to background, a completion message with the output resumes you when the process exits. On by default except with pty; set false for a job that never ends, such as a server. Do not poll or wait for it.",
+				"description": "With background=true or a run promoted to background, a completion message with output resumes you on exit. Default on except with pty; false for never-ending jobs (e.g., servers). Do not poll or wait.",
 			},
 			"offset": map[string]any{
 				"type":        "integer",
-				"description": "With read: absolute byte offset into the retained session log. Defaults to the start of the most recent limit bytes; use 0 for the oldest retained byte.",
+				"description": "read: absolute byte offset into retained log. Default: start of most recent limit bytes; 0 = oldest retained byte.",
 			},
 			"limit": map[string]any{
 				"type":        "integer",
-				"description": "With read: maximum bytes to return. Defaults to the configured foreground output cap.",
+				"description": "read: max bytes to return. Default: configured foreground output cap.",
 			},
 		},
 	}
