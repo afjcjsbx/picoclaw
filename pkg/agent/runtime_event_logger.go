@@ -300,6 +300,9 @@ func appendRuntimeEventPayloadSummary(fields map[string]any, payload any) {
 	case ToolExecSkippedPayload:
 		fields["tool"] = payload.Tool
 		fields["reason"] = payload.Reason
+		if payload.HookOutcome != "" {
+			fields["hook_outcome"] = payload.HookOutcome
+		}
 	case SteeringInjectedPayload:
 		fields["count"] = payload.Count
 		fields["total_content_len"] = payload.TotalContentLen

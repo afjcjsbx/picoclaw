@@ -312,6 +312,10 @@ type ProcessHookConfig struct {
 	Env       map[string]string `json:"env,omitempty"`
 	Observe   []string          `json:"observe,omitempty"`
 	Intercept []string          `json:"intercept,omitempty"`
+	// FailOpen opts this process hook out of fail-closed before_tool /
+	// before_llm handling. Default false denies tools or aborts turns when the
+	// hook errors or times out.
+	FailOpen bool `json:"fail_open,omitempty"`
 }
 
 // BuildInfo contains build-time version information

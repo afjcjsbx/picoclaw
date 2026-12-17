@@ -222,6 +222,7 @@ func (al *AgentLoop) publishPlugin(
 					Name:            name,
 					Source:          HookSourceInProcess,
 					ObserverTimeout: pluginMCPHookTimeout,
+					FailOpen:        hook.FailOpen,
 					Hook: newPluginMCPHook(
 						al,
 						capabilities.ID,
@@ -271,7 +272,9 @@ func (al *AgentLoop) publishPlugin(
 		}
 		scoped := &pluginHook{ProcessHook: process, agents: capabilities.Entry.Agents, stages: hook.Intercept}
 		name := "plugin:" + hook.Name
-		if err := al.MountHook(HookRegistration{Name: name, Source: HookSourceProcess, Hook: scoped}); err != nil {
+		if err := al.MountHook(
+			HookRegistration{Name: name, Source: HookSourceProcess, FailOpen: hook.FailOpen, Hook: scoped},
+		); err != nil {
 			_ = process.Close()
 			report("hook:"+hook.Name, err)
 			continue
