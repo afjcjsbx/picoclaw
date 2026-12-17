@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
@@ -793,6 +794,7 @@ func TestAgentLoop_Hooks_BeforeToolPolicyFailureDeniesExecution(t *testing.T) {
 		hook        *policyTestHook
 		timeout     time.Duration
 		wantContent string
+		wantOutcome HookOutcome
 	}{
 		{
 			name: "error",
@@ -800,6 +802,7 @@ func TestAgentLoop_Hooks_BeforeToolPolicyFailureDeniesExecution(t *testing.T) {
 				beforeTool: toolFailureHook(errors.New("policy engine unavailable"), false),
 			},
 			wantContent: `Tool execution denied by hook: before_tool hook "policy-guard" failed: policy engine unavailable`,
+			wantOutcome: HookOutcomeHookError,
 		},
 		{
 			name: "timeout",
@@ -808,6 +811,17 @@ func TestAgentLoop_Hooks_BeforeToolPolicyFailureDeniesExecution(t *testing.T) {
 			},
 			timeout:     20 * time.Millisecond,
 			wantContent: `Tool execution denied by hook: before_tool hook "policy-guard" timed out after 20ms`,
+			wantOutcome: HookOutcomeHookTimeout,
+		},
+		{
+			name: "denied",
+			hook: &policyTestHook{
+				beforeTool: func(ctx context.Context, call *ToolCallHookRequest) (*ToolCallHookRequest, HookDecision, error) {
+					return call, HookDecision{Action: HookActionDenyTool, Reason: "policy blocked the call"}, nil
+				},
+			},
+			wantContent: `Tool execution denied by hook: policy blocked the call`,
+			wantOutcome: HookOutcomeDenied,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -823,6 +837,13 @@ func TestAgentLoop_Hooks_BeforeToolPolicyFailureDeniesExecution(t *testing.T) {
 			if err := al.MountHook(NamedHook("policy-guard", tc.hook)); err != nil {
 				t.Fatalf("MountHook failed: %v", err)
 			}
+			runtimeCh, closeRuntimeEvents := subscribeRuntimeEventsForTest(
+				t,
+				al,
+				16,
+				runtimeevents.KindAgentToolExecSkipped,
+			)
+			defer closeRuntimeEvents()
 
 			resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
 				Dispatch:        DispatchRequest{SessionKey: "session-fail-closed-" + tc.name, UserMessage: "run tool"},
@@ -838,6 +859,22 @@ func TestAgentLoop_Hooks_BeforeToolPolicyFailureDeniesExecution(t *testing.T) {
 			}
 			if got := tool.executed.Load(); got != 0 {
 				t.Fatalf("tool executed %d times, want 0 after fail-closed deny", got)
+			}
+
+			events := collectRuntimeEventStream(runtimeCh)
+			skippedEvt, ok := findRuntimeEvent(events, runtimeevents.KindAgentToolExecSkipped)
+			if !ok {
+				t.Fatal("expected tool skipped event")
+			}
+			payload, ok := skippedEvt.Payload.(ToolExecSkippedPayload)
+			if !ok {
+				t.Fatalf("expected ToolExecSkippedPayload, got %T", skippedEvt.Payload)
+			}
+			if payload.Tool != "echo_text" {
+				t.Fatalf("skipped event tool = %q, want echo_text", payload.Tool)
+			}
+			if payload.HookOutcome != tc.wantOutcome {
+				t.Fatalf("skipped event hook outcome = %q, want %q", payload.HookOutcome, tc.wantOutcome)
 			}
 		})
 	}

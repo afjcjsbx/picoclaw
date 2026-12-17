@@ -62,13 +62,14 @@ type preparedCall struct {
 	// tool list but keeps the normal approval and validation pipeline.
 	deferred bool
 
-	denyContent   string                 // preparedDenied
-	denyHint      string                 // preparedDenied: what would unblock the action
-	failContent   string                 // preparedFail: tool_call resolution error
-	hookResult    *toolshared.ToolResult // preparedRespond
-	execCtx       context.Context        // preparedRun
-	outputRelay   *toolOutputStreamRelay // preparedRun, pico only
-	asyncCallback toolshared.AsyncCallback
+	denyContent     string                 // preparedDenied
+	denyHint        string                 // preparedDenied: what would unblock the action
+	denyHookOutcome HookOutcome            // preparedDenied: policy hook decision outcome
+	failContent     string                 // preparedFail: tool_call resolution error
+	hookResult      *toolshared.ToolResult // preparedRespond
+	execCtx         context.Context        // preparedRun
+	outputRelay     *toolOutputStreamRelay // preparedRun, pico only
+	asyncCallback   toolshared.AsyncCallback
 
 	result   *toolshared.ToolResult // set by run
 	duration time.Duration
@@ -327,6 +328,7 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 					"action":   "respond",
 				})
 		case HookActionDenyTool:
+			pc.denyHookOutcome = decision.Outcome
 			b.deny(
 				pc,
 				hookDeniedToolContent("Tool execution denied by hook", decision.Reason),
@@ -848,8 +850,9 @@ func (b *toolBatch) finishDenied(pc *preparedCall) bool {
 		runtimeevents.KindAgentToolExecSkipped,
 		b.ts.eventMeta("runTurn", "turn.tool.skipped"),
 		ToolExecSkippedPayload{
-			Tool:   pc.name,
-			Reason: pc.denyContent,
+			Tool:        pc.name,
+			Reason:      pc.denyContent,
+			HookOutcome: pc.denyHookOutcome,
 		},
 	)
 	b.appendToolMessage(providers.Message{

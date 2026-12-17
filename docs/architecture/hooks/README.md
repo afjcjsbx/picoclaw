@@ -134,6 +134,8 @@ Policy interception stages fail closed by default:
 
 An observation-oriented policy hook that must not block work can explicitly opt out with `fail_open: true` on a process hook or plugin hook, or `HookRegistration.FailOpen = true` for in-process hooks. The default is `false` (fail closed). `fail_open` only affects `before_tool` and `before_llm`; approval and after-stage behavior is fixed as described above.
 
+When a policy hook denies a tool call, the `agent.tool.exec_skipped` runtime event exposes the decision outcome as `hook_outcome` (`denied`, `hook_error`, `hook_timeout`, or `hook_canceled`).
+
 ## Quick Start
 
 If your first goal is simply to prove that the hook flow works and observe real requests, the easiest path is the Python process-hook example below:

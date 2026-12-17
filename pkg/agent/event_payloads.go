@@ -152,8 +152,9 @@ type ToolExecEndPayload struct {
 
 // ToolExecSkippedPayload describes a skipped tool call.
 type ToolExecSkippedPayload struct {
-	Tool   string
-	Reason string
+	Tool        string
+	Reason      string
+	HookOutcome HookOutcome
 }
 
 // SteeringInjectedPayload describes steering messages appended before the next LLM call.

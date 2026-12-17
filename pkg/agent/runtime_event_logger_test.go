@@ -71,6 +71,37 @@ func TestRuntimeEventLogFieldsSummarizeLLMTokenUsage(t *testing.T) {
 	}
 }
 
+func TestRuntimeEventLogFieldsSummarizeSkippedToolHookOutcome(t *testing.T) {
+	fields := runtimeEventLogFields(runtimeevents.Event{
+		Kind:     runtimeevents.KindAgentToolExecSkipped,
+		Severity: runtimeevents.SeverityWarn,
+		Payload: ToolExecSkippedPayload{
+			Tool:        "bash",
+			Reason:      "Tool execution denied by hook: policy timeout",
+			HookOutcome: HookOutcomeHookTimeout,
+		},
+	})
+
+	if fields["tool"] != "bash" || fields["reason"] != "Tool execution denied by hook: policy timeout" {
+		t.Fatalf("missing skipped tool summary fields: %#v", fields)
+	}
+	if fields["hook_outcome"] != HookOutcomeHookTimeout {
+		t.Fatalf("hook_outcome = %#v, want %q", fields["hook_outcome"], HookOutcomeHookTimeout)
+	}
+
+	fields = runtimeEventLogFields(runtimeevents.Event{
+		Kind:     runtimeevents.KindAgentToolExecSkipped,
+		Severity: runtimeevents.SeverityWarn,
+		Payload: ToolExecSkippedPayload{
+			Tool:   "bash",
+			Reason: "turn aborted",
+		},
+	})
+	if _, ok := fields["hook_outcome"]; ok {
+		t.Fatalf("non-hook skip should not include hook_outcome: %#v", fields)
+	}
+}
+
 func TestRuntimeEventLogFieldsIncludeSafeAttrs(t *testing.T) {
 	fields := runtimeEventLogFields(runtimeevents.Event{
 		ID:       "evt-gateway",
