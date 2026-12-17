@@ -79,7 +79,7 @@ var toolCatalog = []ToolSpec{
 	{
 		Name:        "delete_file",
 		Category:    "filesystem",
-		Description: "Permanently delete a single regular file within the writable workspace scope.",
+		Description: "Move a single regular file within the writable workspace scope to the workspace trash.",
 	},
 	{Name: "exec", Category: "filesystem", Description: "Run shell commands inside the configured workspace sandbox."},
 	{

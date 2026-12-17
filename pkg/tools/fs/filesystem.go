@@ -1732,7 +1732,9 @@ type fileSystem interface {
 }
 
 // hostFs is an unrestricted fileReadWriter that operates directly on the host filesystem.
-type hostFs struct{}
+type hostFs struct {
+	workspace string
+}
 
 func (h *hostFs) ReadFile(path string) ([]byte, error) {
 	content, err := os.ReadFile(path)
@@ -1756,15 +1758,32 @@ func (h *hostFs) Stat(path string) (fs.FileInfo, error) {
 	return os.Stat(path)
 }
 
-func (h *hostFs) RemoveRegularFile(path string) error {
-	root, err := os.OpenRoot(filepath.Dir(path))
+func (h *hostFs) MoveRegularFileToTrash(path, originalPath string) error {
+	if h.workspace == "" {
+		return fmt.Errorf("workspace is not defined")
+	}
+	info, err := os.Lstat(path)
 	if err != nil {
-		return classifyRemoveFileError(err, "stat file")
+		return classifyTrashError(err, "stat file")
 	}
-	defer root.Close()
-	if err := removeRegularFileAtRoot(root, filepath.Base(path)); err != nil {
-		return classifyRemoveFileError(err, "delete file")
+	if err := checkTrashableRegularFile(info); err != nil {
+		return classifyTrashError(err, "trash file")
 	}
+	trashDir := trashDirPath(h.workspace)
+	if err := os.MkdirAll(trashDir, 0o700); err != nil {
+		return fmt.Errorf("failed to create trash directory: %w", err)
+	}
+	dest := filepath.Join(trashDir, newTrashEntryID())
+	meta := trashMetadataPath(dest)
+	if err := os.WriteFile(meta, []byte(originalPath+"\n"), 0o600); err != nil {
+		return fmt.Errorf("failed to write trash metadata: %w", err)
+	}
+	if err := os.Rename(path, dest); err != nil {
+		_ = os.Remove(meta)
+		return classifyTrashError(err, "trash file")
+	}
+	syncDirectory(filepath.Dir(path))
+	syncDirectory(trashDir)
 	return nil
 }
 
@@ -2009,22 +2028,29 @@ func (r *sandboxFs) Stat(path string) (fs.FileInfo, error) {
 	return info, err
 }
 
-func (r *sandboxFs) RemoveRegularFile(path string) error {
+func (r *sandboxFs) MoveRegularFileToTrash(path, originalPath string) error {
 	return r.execute(path, func(root *os.Root, relPath string) error {
-		dir := filepath.Dir(relPath)
-		name := filepath.Base(relPath)
-		parentRoot := root
-		if dir != "." && dir != "/" && dir != "" {
-			opened, err := root.OpenRoot(normalizeRootRelPath(dir))
-			if err != nil {
-				return classifyRemoveFileError(err, "stat file")
-			}
-			defer opened.Close()
-			parentRoot = opened
+		info, err := root.Lstat(relPath)
+		if err != nil {
+			return classifyTrashError(err, "stat file")
 		}
-		if err := removeRegularFileAtRoot(parentRoot, name); err != nil {
-			return classifyRemoveFileError(err, "delete file")
+		if err := checkTrashableRegularFile(info); err != nil {
+			return classifyTrashError(err, "trash file")
 		}
+		if err := root.MkdirAll(trashDirName, 0o700); err != nil {
+			return fmt.Errorf("failed to create trash directory: %w", err)
+		}
+		destRel := trashDirName + "/" + newTrashEntryID()
+		metaRel := destRel + ".path"
+		if err := root.WriteFile(metaRel, []byte(originalPath+"\n"), 0o600); err != nil {
+			return fmt.Errorf("failed to write trash metadata: %w", err)
+		}
+		if err := root.Rename(relPath, destRel); err != nil {
+			_ = root.Remove(metaRel)
+			return classifyTrashError(err, "trash file")
+		}
+		syncRootDirectory(root, filepath.Dir(relPath))
+		syncRootDirectory(root, trashDirName)
 		return nil
 	})
 }
@@ -2118,11 +2144,11 @@ func (w *whitelistFs) Open(path string) (fs.File, error) {
 	return w.sandbox.Open(path)
 }
 
-func (w *whitelistFs) RemoveRegularFile(path string) error {
+func (w *whitelistFs) MoveRegularFileToTrash(path, originalPath string) error {
 	if w.matches(path) {
-		return w.host.RemoveRegularFile(path)
+		return w.host.MoveRegularFileToTrash(path, originalPath)
 	}
-	return w.sandbox.RemoveRegularFile(path)
+	return w.sandbox.MoveRegularFileToTrash(path, originalPath)
 }
 
 // ResolvePath delegates to the backend that serves the path.
@@ -2146,11 +2172,11 @@ func buildFs(workspace string, restrict bool, patterns []*regexp.Regexp) fileSys
 // at the individual tool boundaries.
 func buildBaseFs(workspace string, restrict bool, patterns []*regexp.Regexp) fileSystem {
 	if !restrict {
-		return &hostFs{}
+		return &hostFs{workspace: workspace}
 	}
 	sandbox := &sandboxFs{workspace: workspace}
 	if len(patterns) > 0 {
-		return &whitelistFs{sandbox: sandbox, patterns: patterns}
+		return &whitelistFs{sandbox: sandbox, host: hostFs{workspace: workspace}, patterns: patterns}
 	}
 	return sandbox
 }

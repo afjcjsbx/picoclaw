@@ -218,15 +218,19 @@ func (p *protectedWriteFs) Open(path string) (fs.File, error) {
 	return p.fileSystem.Open(path)
 }
 
-func (p *protectedWriteFs) RemoveRegularFile(path string) error {
+func (p *protectedWriteFs) TrashRegularFile(path string) error {
 	if err := p.checkWrite(path); err != nil {
 		return err
 	}
-	remover, ok := p.fileSystem.(regularFileRemover)
+	mover, ok := p.fileSystem.(trashMover)
 	if !ok {
-		return fmt.Errorf("filesystem does not support file removal")
+		return fmt.Errorf("filesystem does not support the workspace trash")
 	}
-	return remover.RemoveRegularFile(path)
+	originalPath, err := resolveAccessPath(path, p.workspace, p.restrict)
+	if err != nil {
+		return err
+	}
+	return mover.MoveRegularFileToTrash(path, originalPath)
 }
 
 func (p *protectedWriteFs) WriteFile(path string, data []byte) error {
@@ -343,9 +347,10 @@ func isSensitivePath(path string, blockEnvTemplates bool) bool {
 	return isSensitiveNamePath(path, blockEnvTemplates) || isAppCredentialPath(path)
 }
 
-// isSensitiveNamePath blocks well-known secret file and directory names. It
-// runs on every listed entry, so it lowercases the cleaned path once and
-// splits the result instead of allocating a lowercased copy per segment.
+// isSensitiveNamePath blocks well-known secret file and directory names and
+// the workspace trash directory. It runs on every listed entry, so it
+// lowercases the cleaned path once and splits the result instead of
+// allocating a lowercased copy per segment.
 func isSensitiveNamePath(path string, blockEnvTemplates bool) bool {
 	parts := strings.Split(strings.ToLower(filepath.ToSlash(filepath.Clean(path))), "/")
 	for i, part := range parts {
@@ -353,7 +358,8 @@ func isSensitiveNamePath(path string, blockEnvTemplates bool) bool {
 			strings.HasPrefix(part, ".security.yml.") ||
 			part == ".ssh" || part == ".aws" || part == ".kube" || part == ".gnupg" ||
 			part == ".docker" || part == ".azure" || part == ".netrc" || part == ".npmrc" ||
-			part == ".pypirc" || part == ".pgpass" || part == ".git-credentials" {
+			part == ".pypirc" || part == ".pgpass" || part == ".git-credentials" ||
+			part == trashDirName {
 			return true
 		}
 		if strings.HasPrefix(part, ".env.") && (blockEnvTemplates || part != ".env.example") {

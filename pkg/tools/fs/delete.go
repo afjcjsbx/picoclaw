@@ -9,10 +9,11 @@ import (
 	"strings"
 )
 
-// DeleteFileTool permanently deletes one file inside the write sandbox. It
-// refuses directories, symlinks, special files, and every path denied by the
-// write policy (workspace restriction, protected credentials, system and
-// session files, and memory files).
+// DeleteFileTool moves one file inside the write sandbox to the protected
+// workspace trash (.picoclaw-trash) for manual recovery. It refuses
+// directories, symlinks, special files, and every path denied by the write
+// policy (workspace restriction, protected credentials, system and session
+// files, and memory files).
 type DeleteFileTool struct {
 	fs        fileSystem
 	workspace string
@@ -38,7 +39,7 @@ func (t *DeleteFileTool) Name() string {
 }
 
 func (t *DeleteFileTool) Description() string {
-	return "Permanently delete one regular file in the writable workspace scope. " +
+	return "Move one regular file in the writable workspace scope to the workspace trash. " +
 		"Refuses dirs, symlinks, special files, and protected paths (credentials, system, sessions)."
 }
 
@@ -61,17 +62,17 @@ func (t *DeleteFileTool) Execute(ctx context.Context, args map[string]any) *Tool
 		return ErrorResult("path is required")
 	}
 
-	remover, ok := t.fs.(regularFileRemover)
+	trasher, ok := t.fs.(fileTrasher)
 	if !ok {
 		return ErrorResult("delete_file is not supported by this filesystem")
 	}
-	if err := remover.RemoveRegularFile(path); err != nil {
+	if err := trasher.TrashRegularFile(path); err != nil {
 		switch {
-		case errors.Is(err, errRemoveTargetIsDirectory):
+		case errors.Is(err, errTrashTargetIsDirectory):
 			return ErrorResult(fmt.Sprintf("path is a directory, delete_file only deletes individual files: %s", path))
-		case errors.Is(err, errRemoveTargetIsSymlink):
+		case errors.Is(err, errTrashTargetIsSymlink):
 			return ErrorResult(fmt.Sprintf("refusing to delete symbolic link: %s", path))
-		case errors.Is(err, errRemoveTargetNotRegular):
+		case errors.Is(err, errTrashTargetNotRegular):
 			return ErrorResult(fmt.Sprintf("refusing to delete non-regular file: %s", path))
 		case errors.Is(err, fs.ErrNotExist):
 			return ErrorResult(fmt.Sprintf("file not found: %s", path))
@@ -80,5 +81,5 @@ func (t *DeleteFileTool) Execute(ctx context.Context, args map[string]any) *Tool
 		}
 	}
 
-	return SilentResult(fmt.Sprintf("Deleted %s", resolveToolPath(t.fs, path)))
+	return SilentResult(fmt.Sprintf("Moved %s to trash", resolveToolPath(t.fs, path)))
 }
