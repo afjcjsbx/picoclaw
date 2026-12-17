@@ -170,6 +170,12 @@ func TestDeleteFileTool_BlocksProtectedPaths(t *testing.T) {
 		}
 	}
 
+	missing := filepath.Join(workspace, ".ssh", "missing")
+	missingResult := tool.Execute(context.Background(), map[string]any{"path": missing})
+	if !missingResult.IsError || !strings.Contains(missingResult.ForLLM, "denied") {
+		t.Fatalf("delete missing protected path: got %+v, want denied error", missingResult)
+	}
+
 	home := t.TempDir()
 	t.Setenv("PICOCLAW_HOME", home)
 	auth := filepath.Join(home, "auth.json")

@@ -61,14 +61,6 @@ func (t *DeleteFileTool) Execute(ctx context.Context, args map[string]any) *Tool
 		return ErrorResult("path is required")
 	}
 
-	// Run the write policy before Lstat so a refused path reports the policy
-	// error rather than leaking whether the file exists.
-	if checker, ok := t.fs.(writePolicyChecker); ok {
-		if err := checker.checkWrite(path); err != nil {
-			return ErrorResult(err.Error())
-		}
-	}
-
 	remover, ok := t.fs.(regularFileRemover)
 	if !ok {
 		return ErrorResult("delete_file is not supported by this filesystem")
