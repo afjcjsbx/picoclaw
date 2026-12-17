@@ -86,7 +86,7 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"data": map[string]any{
 				"type":        "string",
-				"description": "stdin data (write)",
+				"description": "stdin data (required for write)",
 			},
 			"background": map[string]any{
 				"type":        "boolean",
