@@ -58,10 +58,10 @@ func TestEphemeralSessionsSkipDiskRecallTools(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewJSONLStore() error = %v", err)
 			}
-			if err := store.AddMessage(ctx, "cli:default", "user", "persisted secret"); err != nil {
+			if err = store.AddMessage(ctx, "cli:default", "user", "persisted secret"); err != nil {
 				t.Fatalf("AddMessage() error = %v", err)
 			}
-			if err := store.Close(); err != nil {
+			if err = store.Close(); err != nil {
 				t.Fatalf("Close() error = %v", err)
 			}
 
