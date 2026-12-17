@@ -402,6 +402,9 @@ func (hm *HookManager) BeforeLLM(ctx context.Context, req *LLMHookRequest) (*LLM
 				current = next
 			}
 		case HookActionAbortTurn, HookActionHardAbort:
+			if decision.Outcome == "" {
+				decision.Outcome = HookOutcomeDenied
+			}
 			return current, decision
 		default:
 			hm.logUnsupportedAction(reg.Name, "before_llm", decision.Action)
@@ -641,12 +644,10 @@ func (hm *HookManager) BeforeTool(
 			// Hook returns result directly, skip tool execution
 			// Carry HookResult in ToolCallHookRequest and return
 			return next, decision
-		case HookActionDenyTool:
+		case HookActionDenyTool, HookActionAbortTurn, HookActionHardAbort:
 			if decision.Outcome == "" {
 				decision.Outcome = HookOutcomeDenied
 			}
-			return current, decision
-		case HookActionAbortTurn, HookActionHardAbort:
 			return current, decision
 		default:
 			hm.logUnsupportedAction(reg.Name, "before_tool", decision.Action)

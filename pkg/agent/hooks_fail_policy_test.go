@@ -282,6 +282,90 @@ func TestHookManager_BeforeTool_ExplicitDenyHasPolicyOutcome(t *testing.T) {
 	}
 }
 
+func TestHookManager_HealthyPolicyDecisionsCarryDeniedOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hook *policyTestHook
+		call func(*HookManager) HookDecision
+	}{
+		{
+			name: "before_tool_deny_tool",
+			hook: &policyTestHook{
+				beforeTool: func(ctx context.Context, call *ToolCallHookRequest) (*ToolCallHookRequest, HookDecision, error) {
+					return call, HookDecision{Action: HookActionDenyTool, Reason: "policy says no"}, nil
+				},
+			},
+			call: func(hm *HookManager) HookDecision {
+				_, decision := hm.BeforeTool(context.Background(), &ToolCallHookRequest{Tool: "bash"})
+				return decision
+			},
+		},
+		{
+			name: "before_tool_abort_turn",
+			hook: &policyTestHook{
+				beforeTool: func(ctx context.Context, call *ToolCallHookRequest) (*ToolCallHookRequest, HookDecision, error) {
+					return call, HookDecision{Action: HookActionAbortTurn, Reason: "policy says no"}, nil
+				},
+			},
+			call: func(hm *HookManager) HookDecision {
+				_, decision := hm.BeforeTool(context.Background(), &ToolCallHookRequest{Tool: "bash"})
+				return decision
+			},
+		},
+		{
+			name: "before_tool_hard_abort",
+			hook: &policyTestHook{
+				beforeTool: func(ctx context.Context, call *ToolCallHookRequest) (*ToolCallHookRequest, HookDecision, error) {
+					return call, HookDecision{Action: HookActionHardAbort, Reason: "policy says no"}, nil
+				},
+			},
+			call: func(hm *HookManager) HookDecision {
+				_, decision := hm.BeforeTool(context.Background(), &ToolCallHookRequest{Tool: "bash"})
+				return decision
+			},
+		},
+		{
+			name: "before_llm_abort_turn",
+			hook: &policyTestHook{
+				beforeLLM: func(ctx context.Context, req *LLMHookRequest) (*LLMHookRequest, HookDecision, error) {
+					return req, HookDecision{Action: HookActionAbortTurn, Reason: "policy says no"}, nil
+				},
+			},
+			call: func(hm *HookManager) HookDecision {
+				_, decision := hm.BeforeLLM(context.Background(), &LLMHookRequest{Model: "test-model"})
+				return decision
+			},
+		},
+		{
+			name: "before_llm_hard_abort",
+			hook: &policyTestHook{
+				beforeLLM: func(ctx context.Context, req *LLMHookRequest) (*LLMHookRequest, HookDecision, error) {
+					return req, HookDecision{Action: HookActionHardAbort, Reason: "policy says no"}, nil
+				},
+			},
+			call: func(hm *HookManager) HookDecision {
+				_, decision := hm.BeforeLLM(context.Background(), &LLMHookRequest{Model: "test-model"})
+				return decision
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hm := NewHookManager(nil)
+			defer hm.Close()
+			if err := hm.Mount(NamedHook("policy-hook", tc.hook)); err != nil {
+				t.Fatalf("Mount() error = %v", err)
+			}
+			decision := tc.call(hm)
+			if decision.Outcome != HookOutcomeDenied {
+				t.Fatalf("decision = %+v, want outcome %q", decision, HookOutcomeDenied)
+			}
+			if decision.Reason != "policy says no" {
+				t.Fatalf("decision reason = %q, want hook reason preserved", decision.Reason)
+			}
+		})
+	}
+}
+
 func TestHookManager_BeforeLLM_FailsClosedOnErrorAndTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
