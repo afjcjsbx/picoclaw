@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestBuildLinuxBwrapArgs_IncludesNamespaceFlagsAndExec(t *testing.T) {
@@ -293,39 +293,73 @@ func TestBuildLinuxBwrapArgs_UsesResolvedPathForRelativeCommand(t *testing.T) {
 
 func TestBuildLinuxBwrapArgs_UsesNamespaceProbeResult(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		output  string
-		runErr  error
-		wantIPC bool
+		name      string
+		supported bool
 	}{
-		{name: "supported", wantIPC: true},
-		{name: "unsupported", output: "bwrap: Creating new namespace failed: Invalid argument", runErr: errors.New("exit status 1")},
+		{name: "supported", supported: true},
+		{name: "unsupported", supported: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			sawPIDFallback := false
 			flags, err := probeLinuxNamespaceFlags("/usr/bin/bwrap", func(path string, args ...string) ([]byte, error) {
 				if path != "/usr/bin/bwrap" {
 					t.Fatalf("probe path = %q, want resolved bwrap path", path)
 				}
-				if !contains(args, "--unshare-ipc") || !contains(args, "--") || args[len(args)-1] != "true" {
-					t.Fatalf("probe args = %v, want independent IPC namespace probe", args)
+				if !contains(args, "--") || args[len(args)-1] != "true" {
+					t.Fatalf("probe args = %v, want trailing -- true", args)
 				}
-				return []byte(tc.output), tc.runErr
+				probedFlag := ""
+				for _, flag := range linuxProbedNamespaceFlags {
+					if contains(args, flag) {
+						probedFlag = flag
+						break
+					}
+				}
+				if probedFlag == "" {
+					if contains(args, "--proc") && contains(args, "--dev") {
+						sawPIDFallback = true
+						return nil, nil
+					}
+					t.Fatalf("unexpected probe args without namespace flag: %v", args)
+				}
+				if tc.supported {
+					return nil, nil
+				}
+				return []byte("bwrap: Creating new namespace failed: Invalid argument"), errors.New("exit status 1")
 			})
 			if err != nil {
 				t.Fatalf("probeLinuxNamespaceFlags() error = %v", err)
+			}
+			for _, flag := range linuxProbedNamespaceFlags {
+				if flags[flag] != tc.supported {
+					t.Fatalf("probed flag %s = %t, want %t", flag, flags[flag], tc.supported)
+				}
+			}
+			if !tc.supported && !sawPIDFallback {
+				t.Fatal("unsupported PID namespace probe did not verify the no-namespace fallback")
 			}
 
 			args, err := buildLinuxBwrapArgs("/bin/true", "/bin/true", []string{"/bin/true"}, "", nil, flags)
 			if err != nil {
 				t.Fatalf("buildLinuxBwrapArgs() error = %v", err)
 			}
-			if got := contains(args, "--unshare-ipc"); got != tc.wantIPC {
-				t.Fatalf("bwrap args IPC flag = %t, want %t: %v", got, tc.wantIPC, args)
+			for _, flag := range []string{"--unshare-pid", "--unshare-ipc"} {
+				if got := contains(args, flag); got != tc.supported {
+					t.Fatalf("bwrap args %s = %t, want %t: %v", flag, got, tc.supported, args)
+				}
 			}
-			if !tc.wantIPC {
-				for _, required := range []string{"--die-with-parent", "--proc", "/proc", "--dev", "/dev"} {
+			if !tc.supported {
+				for _, required := range []string{
+					"--die-with-parent",
+					"--new-session",
+					"--cap-drop",
+					"--proc",
+					"/proc",
+					"--dev",
+					"/dev",
+				} {
 					if !contains(args, required) {
-						t.Errorf("bwrap args missing %q after unsupported IPC probe: %v", required, args)
+						t.Errorf("bwrap args missing %q after unsupported namespace probe: %v", required, args)
 					}
 				}
 			}

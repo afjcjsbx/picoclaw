@@ -11,8 +11,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sipeed/picoclaw/pkg/credential"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/credential"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 // FlexibleStringSlice is a []string that also accepts JSON numbers,
@@ -137,6 +137,21 @@ func SimpleSecureStrings(val ...string) SecureStrings {
 		vv[i] = NewSecureString(s)
 	}
 	return vv
+}
+
+// firstKey returns the first API key from keys, or "" when none is set.
+// Shared by the provider configs that expose an APIKey() accessor.
+func firstKey(keys SecureStrings) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	return keys[0].String()
+}
+
+// setKeys replaces the SecureStrings pointed to by dst with the given values.
+// Shared by the provider configs that expose SetAPIKey/SetAPIKeys accessors.
+func setKeys(dst *SecureStrings, values ...string) {
+	*dst = SimpleSecureStrings(values...)
 }
 
 // unique returns a new slice with duplicate elements removed.

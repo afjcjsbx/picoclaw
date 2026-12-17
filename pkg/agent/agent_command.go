@@ -9,16 +9,15 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/plugins"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/usage"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/usage"
 )
 
 func (al *AgentLoop) handleCommand(
@@ -414,25 +413,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 			}
 			return al.channelManager.GetEnabledChannels()
 		},
-		ListPlugins: func(ctx context.Context) []commands.PluginInfo {
-			if cfg == nil {
-				return nil
-			}
-
-			al.waitPlugins(ctx)
-			items := plugins.Inventory(cfg.Plugins, cfg.WorkspacePath(), al.PluginStatuses())
-			infos := make([]commands.PluginInfo, 0, len(items))
-			for _, item := range items {
-				infos = append(infos, commands.PluginInfo{
-					ID:          item.ID,
-					Name:        item.Name,
-					Root:        item.Root,
-					State:       item.State,
-					Diagnostics: item.Diagnostics,
-				})
-			}
-			return infos
-		},
+		ListPlugins: al.listPluginsFunc(cfg),
 		GetActiveTurnTree: func() []commands.TurnInfo {
 			if opts == nil {
 				return nil

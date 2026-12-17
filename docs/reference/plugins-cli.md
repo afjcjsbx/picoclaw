@@ -5,6 +5,8 @@ description: "PicoClaw includes a plugin CLI command group for managing Agent Pl
 
 > Back to [Reference](./)
 
+> **Build note:** in builds made with the `no_mcp` tag, `picoclaw plugin` is a hidden placeholder that reports that plugins are excluded. See [Omit MCP and Plugins](../guides/custom-builds.md#omit-mcp-and-plugins).
+
 PicoClaw includes a `plugin` CLI command group for managing [Agent Plugin](../guides/plugins.md)
 entries in `config.json` and for checking plugin packages while you write them.
 
@@ -176,7 +178,7 @@ contacting any server:
 - `plugin.json`: schema, name, field types
 - `skills/*/SKILL.md`: frontmatter, name matching the directory, description
 - `mcp.json` and the entry's `mcp_overrides`: schema, transports, commands, URLs, headers
-- hooks, inline or in `com.sipeed.picoclaw/hooks.json`: fields, intercept stages, result modes,
+- hooks, inline or in `com.afjcjsbx.picoclaw/hooks.json`: fields, intercept stages, result modes,
   and that an MCP action names a server that exists
 
 Hooks are checked even when `allow_hooks` is `false`, so you can lint them before granting

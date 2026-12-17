@@ -122,9 +122,9 @@ Token counts on `agent.llm.response` come from the provider usage report. They s
 | `channel.lifecycle.stopped` | Channel `Stop()` succeeds. | `type` |
 | `channel.webhook.registered` | A channel webhook handler is registered on the shared HTTP mux. | `type`; scope includes `channel` |
 | `channel.webhook.unregistered` | A channel webhook handler is removed from the shared HTTP mux. | `type`; scope includes `channel` |
-| `channel.message.outbound_queued` | An outbound text or media message is queued into its channel worker. | `media`, `content_len`, `reply_to_message_id`; scope comes from the original inbound context |
+| `channel.message.outbound_queued` | An outbound text or media message is queued into its channel's pending outbound buffer. | `media`, `content_len`, `reply_to_message_id`; scope comes from the original inbound context |
 | `channel.message.outbound_sent` | An outbound text or media message is sent successfully, or a placeholder edit handled the response. | `media`, `content_len`, `message_ids`, `reply_to_message_id` |
-| `channel.message.outbound_failed` | An outbound text or media message exhausts retries or hits a permanent failure. | `media`, `content_len`, `retries`, `error`, `reply_to_message_id`; severity is `error` |
+| `channel.message.outbound_failed` | An outbound text or media message fails after exhausting retries or hitting a permanent failure, or is dropped before delivery because its channel pending queue is full (`reason=queue_full`) or its worker is stopping (`reason=worker_stopping`). | `media`, `content_len`, `error`, `reply_to_message_id`; `reason` (`queue_full`/`worker_stopping`) on drops; `retries` on delivery failures; severity is `error` |
 | `channel.rate_limited` | A channel worker is waiting for a rate-limit token and the context is canceled, interrupting this delivery. | `media`, `content_len`, `error`, `reply_to_message_id`; severity is `warn` |
 | `channel.inbound_rate_limited` | The per-sender inbound rate limit drops a message before it reaches the agent. | `sender_id`, `messages_per_minute`, `burst`; severity is `warn`; scope includes `channel` and `sender_id` |
 
@@ -220,7 +220,7 @@ Agent events add safe payload summaries:
 Runtime event kinds are defined in `pkg/events/kind.go`. Event logging can select these domains:
 
 - `agent.*`: agent turn, LLM, tool, context, steering, interrupt, subturn, and error events.
-- `channel.*`: channel lifecycle, webhook registration, outbound queued/sent/failed, and rate limiting.
+- `channel.*`: channel lifecycle, webhook registration, outbound queued/sent/failed (including drops), and rate limiting.
 - `bus.*`: publish failures, backpressure message drops, and close lifecycle.
 - `gateway.*`: start, ready, shutdown, and reload lifecycle.
 - `mcp.*`: MCP server connection, tool discovery, and tool call events.

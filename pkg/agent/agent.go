@@ -15,21 +15,21 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/agent/interfaces"
-	"github.com/sipeed/picoclaw/pkg/audio/asr"
-	"github.com/sipeed/picoclaw/pkg/audio/tts"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/constants"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/redact"
-	"github.com/sipeed/picoclaw/pkg/state"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/agent/interfaces"
+	"github.com/afjcjsbx/picoclaw/pkg/audio/asr"
+	"github.com/afjcjsbx/picoclaw/pkg/audio/tts"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/state"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 type AgentLoop struct {
@@ -448,6 +448,12 @@ func (al *AgentLoop) Stop() {
 func (al *AgentLoop) Close() {
 	al.tokenBudget.Flush()
 	al.clearSessionModelOverrides()
+	// Drain runtime-event observers before closing plugin/MCP servers. A
+	// turn_completed capture hook still needs its MCP connection; closing the
+	// servers first makes the final hook of a one-shot CLI turn fail.
+	if al.hooks != nil {
+		al.hooks.Close()
+	}
 	al.closePlugins(true)
 	mcpManager := al.mcp.takeManager()
 
@@ -470,9 +476,6 @@ func (al *AgentLoop) Close() {
 	}
 
 	al.GetRegistry().Close()
-	if al.hooks != nil {
-		al.hooks.Close()
-	}
 	al.closeRuntimeEventLogger()
 	if al.runtimeEvents != nil && al.ownsRuntimeEvents {
 		if err := al.runtimeEvents.Close(); err != nil {

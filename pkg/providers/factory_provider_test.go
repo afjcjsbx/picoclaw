@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/auth"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers/httpapi"
-	"github.com/sipeed/picoclaw/pkg/providers/openai_compat"
+	"github.com/afjcjsbx/picoclaw/pkg/auth"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/httpapi"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/openai_compat"
 )
 
 func TestExtractProtocol(t *testing.T) {

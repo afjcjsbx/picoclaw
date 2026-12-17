@@ -8,10 +8,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/cliui"
-	"github.com/sipeed/picoclaw/pkg/memory"
-	"github.com/sipeed/picoclaw/pkg/session"
-	usagepkg "github.com/sipeed/picoclaw/pkg/usage"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/cliui"
+	"github.com/afjcjsbx/picoclaw/pkg/memory"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	usagepkg "github.com/afjcjsbx/picoclaw/pkg/usage"
 )
 
 // mainSessionAlias is shared by many sessions, so it never names one of them.

@@ -6,8 +6,8 @@
 package agent
 
 import (
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 const (
@@ -107,25 +107,8 @@ func resolveContextProtection(
 	return protection
 }
 
-// computeHistoryProtection resolves the protected head and tail for
-// history[:compactableEnd]. compactableEnd is the end of the region eligible
-// for compaction: it excludes the active turn so compaction never folds it
-// into a summary.
-//
-// The head is a fixed message count, aligned forward so an assistant tool call
-// is never split from its tool results. The tail is the union of the
-// protect_last_n message floor, a backward token-budget walk, and the
-// min_tail_user_messages guarantee; it starts at a turn boundary so tool-call
-// sequences are not torn apart. agent must be non-nil.
-func computeHistoryProtection(
-	history []providers.Message,
-	compactableEnd int,
-	agent *AgentInstance,
-) historyProtection {
-	return computeHistoryProtectionWith(history, compactableEnd, agent, nil)
-}
-
-// computeHistoryProtectionWith applies an optional active-model protection
+// computeHistoryProtectionWith resolves the protected head and tail for
+// history[:compactableEnd] and applies an optional active-model protection
 // override. A nil override keeps the agent's resolved primary-model policy.
 func computeHistoryProtectionWith(
 	history []providers.Message,

@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	proto "github.com/sipeed/picoclaw/pkg/a2a"
-	"github.com/sipeed/picoclaw/pkg/textutil"
+	proto "github.com/afjcjsbx/picoclaw/pkg/a2a"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 const (

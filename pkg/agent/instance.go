@@ -11,18 +11,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/isolation"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/memory"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/routing"
-	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/memory"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/routing"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	fstools "github.com/afjcjsbx/picoclaw/pkg/tools/fs"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // AgentInstance represents a fully configured agent with its own workspace,
@@ -159,31 +159,18 @@ func NewAgentInstance(
 	}
 
 	if cfg.Tools.IsToolEnabled("read_file") {
-		maxReadFileSize := cfg.Tools.ReadFile.MaxReadFileSize
-		switch cfg.Tools.ReadFile.EffectiveMode() {
-		case config.ReadFileModeLines:
-			readTool := fstools.NewReadFileLinesTool(
-				workspace, readRestrict, maxReadFileSize,
-				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
-				allowReadPaths,
-			)
-			readTool.SetMaxInlineResultChars(limits.inlineBudget)
-			toolsRegistry.Register(readTool)
-		case config.ReadFileModeBytes:
-			readTool := fstools.NewReadFileTool(
-				workspace, readRestrict, maxReadFileSize, allowReadPaths,
-			)
-			readTool.SetMaxInlineResultChars(limits.inlineBudget)
-			toolsRegistry.Register(readTool)
-		default:
-			readTool := fstools.NewReadFileAutoTool(
-				workspace, readRestrict, maxReadFileSize,
-				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
-				allowReadPaths,
-			)
-			readTool.SetMaxInlineResultChars(limits.inlineBudget)
-			toolsRegistry.Register(readTool)
-		}
+		readTool := fstools.NewReadFileToolWithOptions(
+			workspace, readRestrict,
+			fstools.ReadFileOptions{
+				Mode:          readFileMode(cfg.Tools.ReadFile.EffectiveMode()),
+				MaxSize:       cfg.Tools.ReadFile.MaxReadFileSize,
+				MaxLines:      cfg.Tools.ReadFile.GetMaxLines(),
+				MaxLineLength: cfg.Tools.ReadFile.GetMaxLineLength(),
+			},
+			allowReadPaths,
+		)
+		readTool.SetMaxInlineResultChars(limits.inlineBudget)
+		toolsRegistry.Register(readTool)
 	}
 	// MEMORY.md and USER.md belong to the memory tool, which enforces their
 	// limits; the file tools must not be a way around it.
@@ -706,6 +693,17 @@ func compilePatterns(patterns []string) []*regexp.Regexp {
 		compiled = append(compiled, re)
 	}
 	return compiled
+}
+
+func readFileMode(mode string) fstools.ReadMode {
+	switch mode {
+	case config.ReadFileModeLines:
+		return fstools.ReadModeLines
+	case config.ReadFileModeBytes:
+		return fstools.ReadModeBytes
+	default:
+		return fstools.ReadModeAuto
+	}
 }
 
 func buildAllowReadPatterns(cfg *config.Config) []*regexp.Regexp {

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	mediashared "github.com/sipeed/picoclaw/pkg/channels/mediashared"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	mediashared "github.com/afjcjsbx/picoclaw/pkg/channels/mediashared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 func TestSanitizeFilename(t *testing.T) {

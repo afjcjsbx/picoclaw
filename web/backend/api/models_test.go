@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/auth"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/auth"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 func resetModelProbeHooks(t *testing.T) {
@@ -4355,4 +4355,10 @@ func TestHandleUpdateModel_SamplingFieldsPreserveAndClear(t *testing.T) {
 	if got.MaxTokens != 0 || got.ContextWindow != 0 || got.Temperature != nil {
 		t.Fatalf("sampling fields not cleared: %+v", got)
 	}
+}
+
+func resetModelProbeCache() {
+	modelProbeState.mu.Lock()
+	modelProbeState.entries = map[string]modelProbeCacheEntry{}
+	modelProbeState.mu.Unlock()
 }

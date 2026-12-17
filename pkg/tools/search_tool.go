@@ -9,18 +9,35 @@ import (
 	"sync/atomic"
 	"unicode"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
-// ToolSearchName is the single MCP discovery tool. It ranks deferred tools
-// with BM25 over their names and descriptions.
-const ToolSearchName = "tool_search"
+// ToolSearchName is the stable discovery bridge tool. It ranks deferred tools
+// with BM25 over their names and descriptions, then returns the matching JSON
+// parameter schemas inside the tool result. It never mutates the provider tool
+// list: the model invokes a match through ToolCallName (or by exact name).
+// ToolDescribeName reloads a schema by exact name when the model no longer has
+// it in context.
+const (
+	ToolSearchName   = "tool_search"
+	ToolDescribeName = "tool_describe"
+	ToolCallName     = "tool_call"
+)
+
+// IsDiscoveryToolName reports whether name belongs to the stable discovery
+// control plane. These tools stay available even when an agent allowlist or a
+// turn profile restricts the ordinary tool surface.
+func IsDiscoveryToolName(name string) bool {
+	name = strings.TrimSpace(name)
+	return isToolDiscoveryToolName(name) ||
+		strings.EqualFold(name, ToolDescribeName) ||
+		strings.EqualFold(name, ToolCallName)
+}
 
 type BM25SearchTool struct {
 	registry         *ToolRegistry
-	ttl              int
 	maxSearchResults int
 
 	// Cache: rebuilt only when the registry version changes. The fast path is
@@ -31,8 +48,11 @@ type BM25SearchTool struct {
 	cacheVersion atomic.Uint64
 }
 
-func NewBM25SearchTool(r *ToolRegistry, ttl int, maxSearchResults int) *BM25SearchTool {
-	return &BM25SearchTool{registry: r, ttl: ttl, maxSearchResults: maxSearchResults}
+// NewBM25SearchTool builds the stable tool_search bridge. The ttl parameter is
+// accepted for source compatibility with the old promotion-based design; it is
+// intentionally ignored because deferred tools are never promoted.
+func NewBM25SearchTool(r *ToolRegistry, _ int, maxSearchResults int) *BM25SearchTool {
+	return &BM25SearchTool{registry: r, maxSearchResults: maxSearchResults}
 }
 
 func (t *BM25SearchTool) Name() string {
@@ -40,7 +60,7 @@ func (t *BM25SearchTool) Name() string {
 }
 
 func (t *BM25SearchTool) Description() string {
-	return "Search available hidden tools on-demand using a natural language query describing the action you need to perform. Returns matching tool names and descriptions."
+	return "Search available hidden tools on-demand using a natural language query describing the action you need to perform. Returns matching tool names, descriptions, and JSON parameter schemas. Use tool_describe to reload a schema, then invoke with tool_call using the exact name and arguments."
 }
 
 func (t *BM25SearchTool) PromptMetadata() toolshared.PromptMetadata {
@@ -88,35 +108,31 @@ func (t *BM25SearchTool) Execute(ctx context.Context, args map[string]any) *tool
 
 	results := make([]ToolSearchResult, len(ranked))
 	for i, r := range ranked {
+		parameters, _ := t.registry.DeferredToolSchema(r.Document.Name)
 		results[i] = ToolSearchResult{
 			Name:        r.Document.Name,
-			Description: r.Document.Description,
+			Description: compactToolDescription(r.Document.Description),
+			Parameters:  compactToolSchema(parameters),
 		}
 	}
 
 	logger.InfoCF("discovery", "BM25 search completed", map[string]any{"query": query, "results": len(results)})
-	return formatDiscoveryResponse(t.registry, results, t.ttl)
+	return formatDiscoveryResponse(results)
 }
 
-// ToolSearchResult represents the result returned to the LLM.
-// Parameters are omitted from the JSON response to save context tokens;
-// the LLM will see full schemas via ToProviderDefs after promotion.
+// ToolSearchResult represents one matched deferred tool returned to the LLM.
+// The full parameter schema travels in the tool result, not in provider tool
+// definitions, so discovery cannot invalidate the cached tools prefix.
 type ToolSearchResult struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
 }
 
-func formatDiscoveryResponse(registry *ToolRegistry, results []ToolSearchResult, ttl int) *toolshared.ToolResult {
+func formatDiscoveryResponse(results []ToolSearchResult) *toolshared.ToolResult {
 	if len(results) == 0 {
 		return toolshared.SilentResult("No tools found matching the query.")
 	}
-
-	names := make([]string, len(results))
-	for i, r := range results {
-		names[i] = r.Name
-	}
-	registry.PromoteTools(names, ttl)
-	logger.InfoCF("discovery", "Promoted tools", map[string]any{"tools": names, "ttl": ttl})
 
 	b, err := json.Marshal(results)
 	if err != nil {
@@ -124,12 +140,15 @@ func formatDiscoveryResponse(registry *ToolRegistry, results []ToolSearchResult,
 	}
 
 	msg := fmt.Sprintf(
-		"Found %d tools:\n%s\n\nSUCCESS: These tools have been temporarily UNLOCKED as native tools! In your next response, you can call them directly just like any normal tool",
+		"Found %d tools:\n%s\n\nInvoke with tool_call using the exact name and arguments. Call tool_describe to reload a parameter schema.",
 		len(results),
 		string(b),
 	)
 
-	return toolshared.SilentResult(msg)
+	result := toolshared.SilentResult(msg)
+	// The schema is the payload: never replace it with a preview + artifact.
+	result.NoSpill = true
+	return result
 }
 
 // Lightweight internal type used as corpus document for BM25.

@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package mcp
 
 import (
@@ -8,8 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
 )
 
 type addOptions struct {

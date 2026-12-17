@@ -10,9 +10,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/memory"
-	"github.com/sipeed/picoclaw/pkg/textutil"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/memory"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 var errSessionTooLarge = errors.New("session too large for the newest page")

@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 func (al *AgentLoop) runTurn(
@@ -119,14 +119,9 @@ func (al *AgentLoop) runTurn(
 		},
 	)
 
-	// Discovery tools stay unlocked for a configured number of conversational
-	// turns. Tick once per turn, at the start, so a tool discovered during a
-	// turn remains callable for that entire turn (including later tool-loop
-	// iterations). Ticking per iteration would decrement it before the model
-	// could use it, making ttl=1 unusable.
-	if ts.agent != nil && ts.agent.Tools != nil {
-		ts.agent.Tools.TickTTL()
-	}
+	// Discovery tools stay stable: deferred tools live behind the tool_search /
+	// tool_describe / tool_call bridge and never enter the provider tool list,
+	// so there is no per-turn promotion TTL to advance here.
 
 	// SetupTurn extracts the one-time initialization phase.
 	exec, err = pipeline.SetupTurn(turnCtx, ts)

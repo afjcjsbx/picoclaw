@@ -20,6 +20,32 @@ func TestDynamicServeMuxExactMatch(t *testing.T) {
 	}
 }
 
+func TestIPCChannelRoutesPreserveManagementAndOtherChannels(t *testing.T) {
+	mux := newDynamicServeMux()
+	authorized := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	channel := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.Handle("/reload", authorized)
+	if mux.handleChannel("/reload", "webhook", channel) {
+		t.Fatal("a channel replaced a management endpoint")
+	}
+	mux.unhandleChannel("/reload", "webhook")
+	if !mux.handleChannel("/callback", "first", channel) || mux.handleChannel("/callback", "second", channel) {
+		t.Fatal("channel route ownership was not enforced")
+	}
+	mux.unhandleChannel("/callback", "second")
+	for path, want := range map[string]int{"/reload": http.StatusUnauthorized, "/callback": http.StatusNoContent} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != want {
+			t.Fatalf("%s status %d, want %d", path, rec.Code, want)
+		}
+	}
+}
+
 func TestDynamicServeMuxSubtreePrefixMatch(t *testing.T) {
 	dm := newDynamicServeMux()
 	dm.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

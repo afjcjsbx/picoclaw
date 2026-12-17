@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 
-	"github.com/sipeed/picoclaw/pkg"
+	"github.com/afjcjsbx/picoclaw/pkg"
 )
 
 // DefaultConfig returns the default configuration for PicoClaw.
@@ -415,6 +415,7 @@ func DefaultConfig() *Config {
 				},
 				ExecTimeoutMinutes: 5,
 				AllowCommand:       true,
+				MaxConcurrent:      DefaultCronMaxConcurrent,
 			},
 			Exec: ExecConfig{
 				ToolConfig: ToolConfig{

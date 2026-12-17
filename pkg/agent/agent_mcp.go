@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 // PicoClaw - Ultra-lightweight personal AI agent
 // Inspired by and based on nanobot: https://github.com/HKUDS/nanobot
 // License: MIT
@@ -18,11 +20,11 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/mcp"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	integrationtools "github.com/afjcjsbx/picoclaw/pkg/tools/integration"
 )
 
 type mcpRuntime struct {
@@ -64,12 +66,6 @@ func (r *mcpRuntime) matchesSignature(signature string) bool {
 		r.signature == signature &&
 		r.manager != nil &&
 		!r.manager.IsClosed()
-}
-
-func (r *mcpRuntime) setInitErr(err error) {
-	r.mu.Lock()
-	r.initErr = err
-	r.mu.Unlock()
 }
 
 func (r *mcpRuntime) setFailure(err error, statuses map[string]mcp.ServerStatus) {
@@ -281,6 +277,44 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 	return al.mcp.getInitErr()
 }
 
+// discoveryBridgeLimits resolves the configured discovery limits, applying the
+// defaults shared by every bridge installation path.
+func discoveryBridgeLimits(discovery config.ToolDiscoveryConfig) (ttl, limit int) {
+	ttl, limit = discovery.TTL, discovery.MaxSearchResults
+	if ttl <= 0 {
+		ttl = 5
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	return ttl, limit
+}
+
+// installDiscoveryBridges registers the stable tool_search/tool_describe/
+// tool_call bridge on an agent. Startup replaces same-named MCP tools so the
+// bridge always wins; late registration keeps an existing bridge and only
+// fills the missing parts.
+func installDiscoveryBridges(agent *AgentInstance, ttl, limit int, replace bool) {
+	search := tools.NewBM25SearchTool(agent.Tools, ttl, limit)
+	describe := tools.NewToolDescribeTool(agent.Tools)
+	call := tools.NewToolCallTool(agent.Tools)
+	if replace {
+		agent.Tools.Register(search)
+		agent.Tools.Register(describe)
+		agent.Tools.Register(call)
+		return
+	}
+	if _, ok := agent.Tools.Get(tools.ToolSearchName); !ok {
+		_, _ = agent.Tools.RegisterUnique(search, false)
+	}
+	if _, ok := agent.Tools.Get(tools.ToolDescribeName); !ok {
+		_, _ = agent.Tools.RegisterUnique(describe, false)
+	}
+	if _, ok := agent.Tools.Get(tools.ToolCallName); !ok {
+		_, _ = agent.Tools.RegisterUnique(call, false)
+	}
+}
+
 // registerMCPTools registers the tools exposed by mcpManager on every agent in
 // the current registry. It is safe to call with an existing manager so a reload
 // can rebuild agent tool registries without reconnecting MCP servers.
@@ -368,15 +402,7 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 
 	// Initializes Discovery Tools only if enabled by configuration
 	if al.cfg.Tools.MCP.Enabled && al.cfg.Tools.MCP.Discovery.Enabled {
-		ttl := al.cfg.Tools.MCP.Discovery.TTL
-		if ttl <= 0 {
-			ttl = 5 // Default value
-		}
-
-		maxSearchResults := al.cfg.Tools.MCP.Discovery.MaxSearchResults
-		if maxSearchResults <= 0 {
-			maxSearchResults = 5 // Default value
-		}
+		ttl, maxSearchResults := discoveryBridgeLimits(al.cfg.Tools.MCP.Discovery)
 
 		logger.InfoCF("agent", "Initializing tool discovery", map[string]any{
 			"ttl": ttl, "max_results": maxSearchResults,
@@ -391,7 +417,7 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 				continue
 			}
 
-			agent.Tools.Register(tools.NewBM25SearchTool(agent.Tools, ttl, maxSearchResults))
+			installDiscoveryBridges(agent, ttl, maxSearchResults, true)
 		}
 	}
 
@@ -465,6 +491,7 @@ func (al *AgentLoop) registerMCPToolsForServer(
 		return
 	}
 	registerAsHidden := serverCfg.EffectiveDeferred(mcpCfg.Discovery.Enabled)
+	discoveryTTL, discoveryLimit := discoveryBridgeLimits(mcpCfg.Discovery)
 
 	for _, agentID := range al.registry.ListAgentIDs() {
 		agent, ok := al.registry.GetAgent(agentID)
@@ -501,6 +528,18 @@ func (al *AgentLoop) registerMCPToolsForServer(
 				registered,
 				registerAsHidden,
 			)
+		}
+		if registerAsHidden && mcpCfg.Discovery.Enabled {
+			// A server can appear after startup (lazy start, dashboard reconnect,
+			// plugin load). In that case the discovery bridge may not have been
+			// registered yet; install it now so the newly hidden tools are
+			// reachable through tool_search/tool_describe/tool_call.
+			if agent.ContextBuilder != nil {
+				if _, ok := agent.Tools.Get(tools.ToolSearchName); !ok {
+					agent.ContextBuilder.WithToolDiscovery(true)
+				}
+				installDiscoveryBridges(agent, discoveryTTL, discoveryLimit, false)
+			}
 		}
 		logger.InfoCF("agent", "Registered MCP tools after reconnect",
 			map[string]any{

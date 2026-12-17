@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sipeed/picoclaw/pkg/credential"
+	"github.com/afjcjsbx/picoclaw/pkg/credential"
 )
 
 // mustSetupSSHKey generates a temporary Ed25519 SSH key in t.TempDir() and sets
@@ -2145,6 +2145,50 @@ func TestDefaultConfig_CronCommandAllowedRemotesEmpty(t *testing.T) {
 			"DefaultConfig().Tools.Cron.CommandAllowedRemotes = %#v, want empty",
 			cfg.Tools.Cron.CommandAllowedRemotes,
 		)
+	}
+}
+
+func TestDefaultConfig_CronMaxConcurrent(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Tools.Cron.MaxConcurrent != DefaultCronMaxConcurrent {
+		t.Fatalf(
+			"DefaultConfig().Tools.Cron.MaxConcurrent = %d, want %d",
+			cfg.Tools.Cron.MaxConcurrent, DefaultCronMaxConcurrent,
+		)
+	}
+}
+
+func TestLoadConfig_CronMaxConcurrentDefaultsAndOverride(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+
+	if err := os.WriteFile(configPath, []byte(`{"version":3}`), 0o600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if cfg.Tools.Cron.MaxConcurrent != DefaultCronMaxConcurrent {
+		t.Fatalf(
+			"tools.cron.max_concurrent = %d when unset, want %d",
+			cfg.Tools.Cron.MaxConcurrent, DefaultCronMaxConcurrent,
+		)
+	}
+
+	if err = os.WriteFile(
+		configPath,
+		[]byte(`{"version":3,"tools":{"cron":{"max_concurrent":0}}}`),
+		0o600,
+	); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+	cfg, err = LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if cfg.Tools.Cron.MaxConcurrent != 0 {
+		t.Fatalf("tools.cron.max_concurrent = %d, want 0 (unlimited)", cfg.Tools.Cron.MaxConcurrent)
 	}
 }
 

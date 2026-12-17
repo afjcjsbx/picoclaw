@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
 )
 
 // excludedTopLevelDirs are runtime state that is recreated on the target.

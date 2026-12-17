@@ -64,7 +64,8 @@ const (
 	KindChannelMessageOutboundQueued Kind = "channel.message.outbound_queued"
 	// KindChannelMessageOutboundSent is emitted when an outbound channel message is sent.
 	KindChannelMessageOutboundSent Kind = "channel.message.outbound_sent"
-	// KindChannelMessageOutboundFailed is emitted when an outbound channel message fails.
+	// KindChannelMessageOutboundFailed is emitted when an outbound channel message
+	// fails or is dropped before delivery.
 	KindChannelMessageOutboundFailed Kind = "channel.message.outbound_failed"
 	// KindChannelRateLimited is emitted when channel rate limiting blocks delivery.
 	KindChannelRateLimited Kind = "channel.rate_limited"

@@ -18,17 +18,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	cliprovider "github.com/sipeed/picoclaw/pkg/providers/cli"
-	"github.com/sipeed/picoclaw/pkg/session"
-	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	cliprovider "github.com/afjcjsbx/picoclaw/pkg/providers/cli"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	integrationtools "github.com/afjcjsbx/picoclaw/pkg/tools/integration"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 type fakeChannel struct{ id string }
@@ -3236,6 +3237,9 @@ func TestProcessMessage_MCPCommandsHandledWithoutLLMCall(t *testing.T) {
 }
 
 func TestProcessMessage_ListPluginsCommandReportsInstalledPackages(t *testing.T) {
+	if !mcp.Supported {
+		t.Skip("plugins are not part of builds with the no_mcp tag")
+	}
 	tmpDir := t.TempDir()
 	pluginDir := filepath.Join(tmpDir, "plugins", "demo")
 	if err := os.MkdirAll(pluginDir, 0o700); err != nil {

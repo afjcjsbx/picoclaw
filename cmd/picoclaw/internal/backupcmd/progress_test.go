@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	backuppkg "github.com/sipeed/picoclaw/pkg/backup"
+	backuppkg "github.com/afjcjsbx/picoclaw/pkg/backup"
 )
 
 func TestFormatProgress(t *testing.T) {

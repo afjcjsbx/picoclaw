@@ -11,15 +11,15 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/textutil"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // byteRangeReadFile stands in for the bytes and auto read_file modes, which read
 // a byte range with offset and length.
 type byteRangeReadFile struct{ *mockRegistryTool }
 
-func (byteRangeReadFile) ReadsByteRange() {}
+func (byteRangeReadFile) ReadsByteRange() bool { return true }
 
 func registerByteRangeReadFile(reg *ToolRegistry) {
 	reg.Register(byteRangeReadFile{newMockTool("read_file", "reads files")})
@@ -1173,5 +1173,34 @@ func TestExecuteWithContext_SpillKeepsExecResultOnlyJSONVerbatim(t *testing.T) {
 	}
 	if string(data) != strings.TrimSpace(opaque) {
 		t.Fatalf("expected exec result-only JSON artifact verbatim, got %q", string(data))
+	}
+}
+
+func TestPersistLargeResultArtifactHonorsNoSpill(t *testing.T) {
+	dir := t.TempDir()
+	result := &toolshared.ToolResult{
+		ForLLM:  strings.Repeat("schema ", 4000),
+		NoSpill: true,
+	}
+	persistLargeResultArtifact(result, "tool_search", dir, 512, pagingNone)
+	if result.LargeResultSpilled {
+		t.Fatal("NoSpill result must not be spilled")
+	}
+	if len(result.ArtifactTags) != 0 {
+		t.Fatalf("NoSpill result produced artifacts: %v", result.ArtifactTags)
+	}
+	if !strings.Contains(result.ForLLM, "schema schema") {
+		t.Fatal("NoSpill result content was replaced")
+	}
+
+	forced := &toolshared.ToolResult{
+		ForLLM:  strings.Repeat("schema ", 4000),
+		NoSpill: true,
+	}
+	if persistLargeResultArtifactForced(forced, "tool_search", dir, 512, 512, pagingNone) {
+		t.Fatal("forced spill must honor NoSpill")
+	}
+	if forced.LargeResultSpilled || len(forced.ArtifactTags) != 0 {
+		t.Fatalf("forced NoSpill result was spilled: %+v", forced)
 	}
 }

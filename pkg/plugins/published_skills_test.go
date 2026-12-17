@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package plugins
 
 import (
@@ -6,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func writeSkillPackage(t *testing.T, workspace, id string, skills ...string) string {

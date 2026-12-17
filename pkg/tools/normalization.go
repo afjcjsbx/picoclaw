@@ -10,10 +10,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/textutil"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -213,6 +213,14 @@ func persistLargeResultArtifactMode(
 	// and send the model back to that copy, where every oversized page spills
 	// again: the loop Hermes avoids with a pinned threshold.
 	if !force && result.SelfPaged {
+		return
+	}
+
+	// Discovery payloads (tool_search/tool_describe) are machine-consumed and
+	// already bounded by the tool. A preview would hide the exact schema the
+	// model needs, and the artifact round trip defeats the point of the
+	// discovery call.
+	if result.NoSpill {
 		return
 	}
 

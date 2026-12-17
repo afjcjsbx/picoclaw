@@ -7,8 +7,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	integrationtools "github.com/afjcjsbx/picoclaw/pkg/tools/integration"
 )
 
 type toolSupportItem struct {
@@ -121,55 +121,57 @@ func buildToolSupport(cfg *config.Config) []toolSupportItem {
 		status := "disabled"
 		reasonCode := ""
 
-		switch entry.Name {
-		case "find_skills", "install_skill":
-			if cfg.Tools.IsToolEnabled(entry.Key()) {
-				if cfg.Tools.IsToolEnabled("skills") {
-					status = "enabled"
-				} else {
-					status = "blocked"
-					reasonCode = "requires_skills"
-				}
-			}
-		case "spawn", "spawn_status":
-			if cfg.Tools.IsToolEnabled(entry.Key()) {
-				if cfg.Tools.IsToolEnabled("subagent") {
-					status = "enabled"
-				} else {
-					status = "blocked"
-					reasonCode = "requires_subagent"
-				}
-			}
-		case "subagent":
-			status, reasonCode = resolveSubagentToolSupport(cfg)
-		case "memory":
-			if cfg.Agents.Defaults.Memory.Enabled {
-				status = "enabled"
-			}
-		case "session_search":
-			if cfg.Tools.IsToolEnabled(entry.Key()) {
-				if isSeahorseContextManager(cfg) {
-					status = "blocked"
-					reasonCode = "requires_legacy_context_manager"
-				} else {
-					status = "enabled"
-				}
-			}
-		case "short_grep", "short_expand":
-			if isSeahorseContextManager(cfg) {
-				status = "enabled"
-			}
-		case "tool_search":
+		if entry.Discovery {
 			status, reasonCode = resolveDiscoveryToolSupport(cfg)
-		case "web_search":
-			status, reasonCode = resolveWebSearchToolSupport(cfg)
-		case "i2c", "spi":
-			status, reasonCode = resolveHardwareToolSupport(cfg.Tools.IsToolEnabled(entry.Key()))
-		case "serial":
-			status, reasonCode = resolveSerialToolSupport(cfg.Tools.IsToolEnabled(entry.Key()))
-		default:
-			if cfg.Tools.IsToolEnabled(entry.Key()) {
-				status = "enabled"
+		} else {
+			switch entry.Name {
+			case "find_skills", "install_skill":
+				if cfg.Tools.IsToolEnabled(entry.Key()) {
+					if cfg.Tools.IsToolEnabled("skills") {
+						status = "enabled"
+					} else {
+						status = "blocked"
+						reasonCode = "requires_skills"
+					}
+				}
+			case "spawn", "spawn_status":
+				if cfg.Tools.IsToolEnabled(entry.Key()) {
+					if cfg.Tools.IsToolEnabled("subagent") {
+						status = "enabled"
+					} else {
+						status = "blocked"
+						reasonCode = "requires_subagent"
+					}
+				}
+			case "subagent":
+				status, reasonCode = resolveSubagentToolSupport(cfg)
+			case "memory":
+				if cfg.Agents.Defaults.Memory.Enabled {
+					status = "enabled"
+				}
+			case "session_search":
+				if cfg.Tools.IsToolEnabled(entry.Key()) {
+					if isSeahorseContextManager(cfg) {
+						status = "blocked"
+						reasonCode = "requires_legacy_context_manager"
+					} else {
+						status = "enabled"
+					}
+				}
+			case "short_grep", "short_expand":
+				if isSeahorseContextManager(cfg) {
+					status = "enabled"
+				}
+			case "web_search":
+				status, reasonCode = resolveWebSearchToolSupport(cfg)
+			case "i2c", "spi":
+				status, reasonCode = resolveHardwareToolSupport(cfg.Tools.IsToolEnabled(entry.Key()))
+			case "serial":
+				status, reasonCode = resolveSerialToolSupport(cfg.Tools.IsToolEnabled(entry.Key()))
+			default:
+				if cfg.Tools.IsToolEnabled(entry.Key()) {
+					status = "enabled"
+				}
 			}
 		}
 

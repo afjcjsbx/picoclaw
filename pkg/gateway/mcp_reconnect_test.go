@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
 type fakeMCPReconnector struct {
@@ -91,6 +91,14 @@ func TestMCPReconnectHandler(t *testing.T) {
 			reconnector: &fakeMCPReconnector{err: errors.New("dial failed")},
 			wantStatus:  http.StatusBadGateway,
 			wantName:    "broken",
+		},
+		{
+			name:        "maps unsupported build",
+			method:      http.MethodPost,
+			body:        `{"server":"github"}`,
+			reconnector: &fakeMCPReconnector{err: mcp.ErrUnsupported},
+			wantStatus:  http.StatusNotImplemented,
+			wantName:    "github",
 		},
 		{
 			name:       "rejects missing runtime",

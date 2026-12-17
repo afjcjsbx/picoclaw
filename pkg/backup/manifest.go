@@ -1,8 +1,8 @@
 // Package backup creates and restores portable PicoClaw snapshots.
 //
-// A snapshot is a gzip tar with a manifest, the PICOCLAW_HOME tree, and a few
-// files stored outside it (config, .security.yml, credential SSH key). It can be
-// encrypted with a passphrase using AES-256-GCM and scrypt.
+// A snapshot is a plain gzip tar with a manifest, the PICOCLAW_HOME tree, and a
+// few files stored outside it (config, .security.yml, credential SSH key).
+// Users who need encryption should encrypt the archive with gpg or age.
 package backup
 
 import "time"
@@ -59,9 +59,8 @@ type Manifest struct {
 	Hostname        string    `json:"hostname,omitempty"`
 	Platform        string    `json:"platform"`
 
-	Encryption *EncryptionInfo `json:"encryption,omitempty"`
-	Entries    []Entry         `json:"entries,omitempty"`
-	ExtraFiles []ArchivedFile  `json:"extra_files,omitempty"`
+	Entries    []Entry        `json:"entries,omitempty"`
+	ExtraFiles []ArchivedFile `json:"extra_files,omitempty"`
 
 	Warnings     []string       `json:"warnings,omitempty"`
 	Skipped      []SkippedEntry `json:"skipped,omitempty"`
@@ -93,15 +92,6 @@ type ArchivedFile struct {
 	Path   string `json:"path"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
-}
-
-// EncryptionInfo records the archive encryption parameters.
-type EncryptionInfo struct {
-	Algorithm string `json:"algorithm"`
-	KDF       string `json:"kdf"`
-	KDFLogN   uint32 `json:"kdf_log_n"`
-	KDFR      uint32 `json:"kdf_r"`
-	KDFP      uint32 `json:"kdf_p"`
 }
 
 // SkippedEntry records a file that could not be archived safely.

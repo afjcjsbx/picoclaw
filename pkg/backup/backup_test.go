@@ -2,7 +2,6 @@ package backup
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -16,7 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestCreateRestoreRoundTrip(t *testing.T) {
@@ -34,7 +33,7 @@ func TestCreateRestoreRoundTrip(t *testing.T) {
 	require.NotEmpty(t, created.Manifest.ExtraFiles)
 	require.FileExists(t, archive)
 
-	manifest, err := Inspect(archive, "")
+	manifest, err := Inspect(archive)
 	require.NoError(t, err)
 	require.Equal(t, FormatName, manifest.Format)
 	require.Equal(t, source.home, manifest.Home)
@@ -154,49 +153,6 @@ func TestCreateReportsProgress(t *testing.T) {
 	require.True(t, sawWrite)
 	require.True(t, sawWriteDone)
 	require.True(t, sawFinalize)
-}
-
-func TestEncryptedRoundTrip(t *testing.T) {
-	previous := scryptLogN
-	scryptLogN = 10
-	t.Cleanup(func() { scryptLogN = previous })
-
-	source := newTestInstallation(t)
-	archive := filepath.Join(t.TempDir(), "snapshot.tar.gz")
-	const passphrase = "correct horse battery staple"
-
-	created, err := Create(CreateOptions{
-		Home: source.home, ConfigPath: source.config, SSHKeyPath: source.sshKey,
-		OutputPath: archive, Encrypt: true, Passphrase: passphrase, AllowRunning: true,
-	})
-	require.NoError(t, err)
-	require.True(t, created.Encrypted)
-	require.Equal(t, ".enc", filepath.Ext(created.OutputPath))
-	archive = created.OutputPath
-
-	encrypted, err := IsEncrypted(archive)
-	require.NoError(t, err)
-	require.True(t, encrypted)
-	_, err = Inspect(archive, "")
-	require.ErrorIs(t, err, ErrPassphraseRequired)
-	_, err = Inspect(archive, "wrong passphrase")
-	require.ErrorIs(t, err, ErrDecrypt)
-	manifest, err := Inspect(archive, passphrase)
-	require.NoError(t, err)
-	require.NotNil(t, manifest.Encryption)
-
-	target := newEmptyTarget(t)
-	_, err = Restore(RestoreOptions{
-		ArchivePath: archive, Home: target.home, ConfigPath: target.config,
-		SSHKeyPath: target.sshKey, Passphrase: "wrong passphrase", AllowRunning: true,
-	})
-	require.ErrorIs(t, err, ErrDecrypt)
-	_, err = Restore(RestoreOptions{
-		ArchivePath: archive, Home: target.home, ConfigPath: target.config,
-		SSHKeyPath: target.sshKey, Passphrase: passphrase, AllowRunning: true,
-	})
-	require.NoError(t, err)
-	assertFileContent(t, filepath.Join(target.home, "workspace", "memory", "MEMORY.md"), "remember me\n")
 }
 
 func TestRestoreRejectsPathTraversal(t *testing.T) {
@@ -567,28 +523,9 @@ func minimalManifestJSON(t *testing.T) string {
 func TestInspectRejectsMissingManifest(t *testing.T) {
 	archive := filepath.Join(t.TempDir(), "empty.tar.gz")
 	writeRawArchive(t, archive, []rawEntry{{name: "home/config.json", body: "{}"}})
-	_, err := Inspect(archive, "")
+	_, err := Inspect(archive)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "no MANIFEST")
-}
-
-func TestDecryptDetectsTruncation(t *testing.T) {
-	previous := scryptLogN
-	scryptLogN = 10
-	t.Cleanup(func() { scryptLogN = previous })
-
-	var buffer bytes.Buffer
-	writer, _, err := newEncryptWriter(&buffer, "a-long-enough-passphrase")
-	require.NoError(t, err)
-	_, err = writer.Write([]byte("payload"))
-	require.NoError(t, err)
-	require.NoError(t, writer.Close())
-
-	truncated := buffer.Bytes()[:buffer.Len()-5]
-	reader, err := newDecryptReader(bytes.NewReader(truncated), "a-long-enough-passphrase")
-	require.NoError(t, err)
-	_, err = io.ReadAll(reader)
-	require.ErrorIs(t, err, ErrDecrypt)
 }
 
 func TestParseManifestRejectsUnsupportedVersion(t *testing.T) {

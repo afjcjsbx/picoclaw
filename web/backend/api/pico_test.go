@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	ppid "github.com/sipeed/picoclaw/pkg/pid"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	ppid "github.com/afjcjsbx/picoclaw/pkg/pid"
 )
 
 func newPicoProxyRequest(method, path string) *http.Request {
@@ -720,7 +720,7 @@ func TestCreatePicoHTTPProxyInjectsGatewayAuth(t *testing.T) {
 		t.Fatalf("SaveConfig() error = %v", err)
 	}
 
-	proxy := h.createPicoHTTPProxy("ui-token")
+	proxy := h.createPicoHTTPProxy(h.gatewayProxyEndpoint(nil), "ui-token")
 	var capturedPath string
 	var capturedAuth string
 	proxy.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {

@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/sipeed/picoclaw/pkg/agent"
-	"github.com/sipeed/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/pkg/agent"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
 const mcpStatusPath = "/internal/mcp/status"
@@ -29,7 +29,7 @@ func mcpStatusHandler(agentLoop *agent.AgentLoop) http.Handler {
 		response := mcp.BuildDashboardResponse(
 			cfg.Tools.MCP.Enabled,
 			cfg.Tools.MCP.Discovery.Enabled,
-			true,
+			mcp.Supported,
 			agentLoop.MCPServerStatuses(),
 		)
 		w.Header().Set("Content-Type", "application/json")

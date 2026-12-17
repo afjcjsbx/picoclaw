@@ -240,12 +240,14 @@ Manages scheduled tasks that deliver agent-generated messages to a channel. Alia
 | `-n, --name` | Job name |
 | `-m, --message` | Message for the agent |
 | `-c, --cron` | Cron expression (e.g. `'0 9 * * *'`) |
+| `--tz` | IANA time zone for `--cron` (e.g. `Europe/Rome`); defaults to the process time zone |
 | `-e, --every` | Run every N seconds |
 | `--channel` | Channel for delivery |
 | `--to` | Recipient for delivery |
 
 ```bash
 picoclaw cron add --name "Morning brief" --message "Summarize my calendar" --cron "0 9 * * *" --channel telegram --to 123456789
+picoclaw cron add --name "NY open" --message "Market opens" --cron "0 9 * * *" --tz America/New_York
 picoclaw cron list
 picoclaw cron disable 1
 ```
@@ -298,18 +300,16 @@ Creates a portable snapshot of the migratable PicoClaw state: home, workspace, s
 | `--home` | PicoClaw home to archive (default: `PICOCLAW_HOME` or `~/.picoclaw`) |
 | `--config` | Config file path (default: `<home>/config.json` or `PICOCLAW_CONFIG`) |
 | `--ssh-key` | Credential SSH key path (default: `PICOCLAW_SSH_KEY_PATH` or `~/.ssh/picoclaw_ed25519.key`) |
-| `--encrypt` | Encrypt with a passphrase (AES-256-GCM + scrypt) |
-| `--passphrase-file` | Read the passphrase from a file instead of the terminal |
 | `--allow-running` | Best-effort backup while the gateway runs (not recommended) |
 | `-f, --force` | Overwrite an existing output archive |
 | `--dry-run` | Show what would be archived without writing |
 
-The passphrase can also come from `PICOCLAW_BACKUP_PASSPHRASE`. It is never accepted as a command-line flag and never stored in the archive.
+The archive is not encrypted. Encrypt it with `gpg` or `age` before it leaves the machine:
 
 ```bash
 picoclaw backup
-picoclaw backup --encrypt -o /media/usb/picoclaw.tar.gz
-PICOCLAW_BACKUP_PASSPHRASE='a-long-enough-passphrase' picoclaw backup --encrypt
+picoclaw backup -o /media/usb/picoclaw.tar.gz
+gpg --symmetric --cipher-algo AES256 /media/usb/picoclaw.tar.gz
 picoclaw backup --dry-run
 ```
 
@@ -322,7 +322,6 @@ Restores a snapshot created by `picoclaw backup`. The archive is verified agains
 | `--home` | Target PicoClaw home (default: `PICOCLAW_HOME` or `~/.picoclaw`) |
 | `--config` | Target config file path |
 | `--ssh-key` | Target credential SSH key path |
-| `--passphrase-file` | Read the archive passphrase from a file |
 | `-f, --force` | Restore over an existing installation; creates a pre-restore safety archive |
 | `--allow-running` | Best-effort restore while the gateway runs (not recommended) |
 | `--no-ssh-key` | Keep the target SSH key instead of restoring the archived one |
@@ -331,7 +330,6 @@ Restores a snapshot created by `picoclaw backup`. The archive is verified agains
 
 ```bash
 picoclaw restore picoclaw-backup.tar.gz
-picoclaw restore backup.tar.gz.enc
 picoclaw restore backup.tar.gz --force
 picoclaw restore backup.tar.gz --dry-run
 ```

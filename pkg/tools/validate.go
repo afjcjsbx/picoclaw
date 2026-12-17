@@ -3,6 +3,7 @@ package tools
 import (
 	"fmt"
 	"math"
+	"sort"
 )
 
 // validateToolArgs validates args against a JSON Schema-like map.
@@ -50,6 +51,26 @@ func validateToolArgs(schema map[string]any, args map[string]any) error {
 	}
 
 	return nil
+}
+
+// acceptedArgNames returns a bounded, sorted list of the schema's declared
+// properties for an actionable validation error. It runs only on the failure
+// path, so the small allocation is acceptable.
+func acceptedArgNames(schema map[string]any) []string {
+	props, ok := schema["properties"].(map[string]any)
+	if !ok || len(props) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(props))
+	for name := range props {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	const maxNames = 12
+	if len(names) > maxNames {
+		names = append(names[:maxNames], "…")
+	}
+	return names
 }
 
 // checkRequired verifies that every field listed in schema["required"] is present in args.

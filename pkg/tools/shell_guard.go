@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
+	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
 
 // commandMatchesCustomAllowPattern reports whether a custom allow pattern

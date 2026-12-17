@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/providers/common"
-	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
-	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
 )
 
 type (
@@ -43,6 +43,12 @@ const (
 	// maxCacheBreakpoints is the number of cache_control blocks the API
 	// accepts per request.
 	maxCacheBreakpoints = 4
+
+	// maxSystemCacheBreakpoints reserves the other slots for the stable tool
+	// array and the rolling conversation tail. The context builder normally
+	// emits a single static-prefix marker; the cap protects against future
+	// callers adding one marker per volatile system block.
+	maxSystemCacheBreakpoints = 2
 
 	streamingReadIdleTimeout = 5 * time.Minute
 )
@@ -317,7 +323,8 @@ func buildRequestBody(
 				}
 				for _, part := range msg.SystemParts {
 					block := map[string]any{"type": "text", "text": part.Text}
-					if part.CacheControl != nil && part.CacheControl.Type == "ephemeral" {
+					if part.CacheControl != nil && part.CacheControl.Type == "ephemeral" &&
+						breakpoints < maxSystemCacheBreakpoints {
 						block["cache_control"] = map[string]any{"type": "ephemeral"}
 						breakpoints++
 					}
@@ -463,21 +470,35 @@ func buildRequestBody(
 		result["system"] = systemPrompt
 	}
 
-	// Automatic prompt caching: Anthropic places one breakpoint on the last
-	// cacheable block and moves it forward as the conversation grows. This
-	// covers tool definitions and the system prompt on every turn without
-	// tracking individual block breakpoints. Skip it when explicit system
-	// breakpoints are present: mixing both can exceed the API's limit of 4.
-	if !explicitSystem && cachingSupported {
-		result["cache_control"] = map[string]any{"type": "ephemeral"}
+	// Add tools if present. The stable tool array gets a reserved breakpoint:
+	// tools precede the system prompt in Anthropic's cache hierarchy, so
+	// marking the last one keeps the whole array cached even when the volatile
+	// system suffix or the conversation changes later in the request.
+	if len(tools) > 0 {
+		cacheLast := cachingSupported && breakpoints < maxCacheBreakpoints
+		result["tools"] = buildTools(tools, cacheLast)
+		if cacheLast {
+			breakpoints++
+		}
 	}
 
-	// Add tools if present. With explicit system parts, tools come first in
-	// the cached prefix, so a breakpoint on the last one keeps them cached
-	// when the system prompt changes.
-	if len(tools) > 0 {
-		cacheLast := explicitSystem && breakpoints < maxCacheBreakpoints
-		result["tools"] = buildTools(tools, cacheLast)
+	// Explicit layout: the static system prefix and/or the stable tool array
+	// already carry markers, so the remaining slots go to the newest completed
+	// conversation endpoints. This gives the native Anthropic path a moving
+	// cache tail even when SystemParts suppress top-level automatic caching.
+	useExplicitLayout := cachingSupported && (explicitSystem || len(tools) > 0)
+	if useExplicitLayout {
+		if remaining := maxCacheBreakpoints - breakpoints; remaining > 0 {
+			markMessageCacheBreakpoints(
+				apiMessages,
+				map[string]any{"type": "ephemeral"},
+				remaining,
+			)
+		}
+	} else if cachingSupported {
+		// No explicit sections: let Anthropic place and advance one automatic
+		// breakpoint on the last cacheable block.
+		result["cache_control"] = map[string]any{"type": "ephemeral"}
 	}
 
 	// Extended Thinking / Adaptive Thinking.
@@ -890,4 +911,150 @@ type anthropicToolAccum struct {
 	id       string
 	name     string
 	argsJSON strings.Builder
+}
+
+// markMessageCacheBreakpoints places cache_control on the newest completed
+// conversation endpoints. The provider receives tool results as user messages
+// containing tool_result blocks, so endpoint detection works on content blocks
+// rather than on the OpenAI-style role:tool wire shape.
+func markMessageCacheBreakpoints(messages []any, marker map[string]any, maxMarkers int) {
+	if maxMarkers <= 0 || len(messages) == 0 {
+		return
+	}
+	endpoints := completedMessageEndpoints(messages)
+	if len(endpoints) > maxMarkers {
+		endpoints = endpoints[len(endpoints)-maxMarkers:]
+	}
+	for _, index := range endpoints {
+		markMessageCacheBreakpoint(messages[index], marker)
+	}
+}
+
+// completedMessageEndpoints returns, in ascending order, the indexes of
+// messages that close a complete turn or tool run. A user message followed by
+// more history is the start of a turn, not its end; incomplete assistant turns
+// (empty content with no tool results) are skipped so the marker never lands on
+// a block Anthropic considers open.
+func completedMessageEndpoints(messages []any) []int {
+	endpoints := make([]int, 0, len(messages))
+	for i := 0; i < len(messages); i++ {
+		msg, ok := messages[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := msg["role"].(string)
+		switch role {
+		case "assistant":
+			if messageHasToolUse(msg) {
+				if i+1 < len(messages) && messageHasToolResult(messages[i+1]) {
+					endpoints = append(endpoints, i+1)
+					i++
+				}
+				continue
+			}
+			if contentHasNonEmptyText(msg["content"]) {
+				endpoints = append(endpoints, i)
+			}
+		case "user":
+			if messageHasToolResult(msg) {
+				// Normally consumed by the preceding assistant tool_use
+				// branch. An orphan tool result is not a safe breakpoint.
+				continue
+			}
+			if i == len(messages)-1 && contentHasNonEmptyText(msg["content"]) {
+				endpoints = append(endpoints, i)
+			}
+		}
+	}
+	return endpoints
+}
+
+func messageHasToolUse(msg map[string]any) bool {
+	return contentHasBlockType(msg["content"], "tool_use")
+}
+
+func messageHasToolResult(message any) bool {
+	msg, ok := message.(map[string]any)
+	return ok && contentHasBlockType(msg["content"], "tool_result")
+}
+
+// messageContentBlocks normalizes the two content shapes this adapter builds:
+// []any from decoded JSON and []map[string]any from the internal request. The
+// returned maps are the originals, so callers may add cache_control to them.
+func messageContentBlocks(content any) ([]map[string]any, bool) {
+	switch typed := content.(type) {
+	case []any:
+		blocks := make([]map[string]any, len(typed))
+		for i, raw := range typed {
+			block, _ := raw.(map[string]any)
+			blocks[i] = block
+		}
+		return blocks, true
+	case []map[string]any:
+		return typed, true
+	default:
+		return nil, false
+	}
+}
+
+func contentHasBlockType(content any, blockType string) bool {
+	blocks, ok := messageContentBlocks(content)
+	if !ok {
+		return false
+	}
+	for _, block := range blocks {
+		if block != nil && block["type"] == blockType {
+			return true
+		}
+	}
+	return false
+}
+
+func contentHasNonEmptyText(content any) bool {
+	if text, ok := content.(string); ok {
+		return strings.TrimSpace(text) != ""
+	}
+	blocks, ok := messageContentBlocks(content)
+	if !ok {
+		return false
+	}
+	for _, block := range blocks {
+		if block == nil || block["type"] != "text" {
+			continue
+		}
+		text, _ := block["text"].(string)
+		if strings.TrimSpace(text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func markMessageCacheBreakpoint(message any, marker map[string]any) bool {
+	msg, ok := message.(map[string]any)
+	if !ok {
+		return false
+	}
+	if content, isString := msg["content"].(string); isString {
+		if strings.TrimSpace(content) == "" {
+			return false
+		}
+		msg["content"] = []any{map[string]any{
+			"type": "text", "text": content, "cache_control": marker,
+		}}
+		return true
+	}
+	blocks, ok := messageContentBlocks(msg["content"])
+	if !ok || len(blocks) == 0 {
+		return false
+	}
+	last := blocks[len(blocks)-1]
+	if last == nil {
+		return false
+	}
+	if _, exists := last["cache_control"]; exists {
+		return false
+	}
+	last["cache_control"] = marker
+	return true
 }

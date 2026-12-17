@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
 )
 
 type LLMDraftGenerator struct {
@@ -116,7 +116,7 @@ func (g *LLMDraftGenerator) buildPrompt(
 		"- change_kind: create | append | replace | merge",
 		"- target_skill_name: lowercase hyphenated skill name that describes the functional purpose; it must not be numeric-only",
 		"",
-		"Rule summary: " + strings.TrimSpace(rule.Summary),
+		"Rule summary: " + fallbackString(deployableSummary(rule.Summary), "none"),
 		"Winning path: " + joinOrFallback(rule.WinningPath, "none"),
 		"Late-added successful skills: " + joinOrFallback(rule.LateAddedSkills, "none"),
 		"Final snapshot trigger: " + fallbackString(rule.FinalSnapshotTrigger, "none"),
@@ -147,10 +147,12 @@ func summarizeDraftTaskEvidence(evidence DraftEvidence) string {
 		if i >= 5 {
 			break
 		}
+		summary := deployableSummary(task.Summary)
+		finalExcerpt := completeSentenceExcerpt(task.FinalOutput, 700)
 		parts := []string{
 			"- id: " + fallbackString(task.ID, "unknown"),
-			"  summary: " + fallbackString(task.Summary, "none"),
-			"  final_output_excerpt: " + fallbackString(summarizeText(task.FinalOutput, 700), "none"),
+			"  summary: " + fallbackString(summary, "none"),
+			"  final_output_excerpt: " + fallbackString(finalExcerpt, "none"),
 			"  used_skill_names: " + joinOrFallback(task.UsedSkillNames, "none"),
 		}
 		lines = append(lines, strings.Join(parts, "\n"))

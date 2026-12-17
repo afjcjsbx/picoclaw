@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package integrationtools
 
 import (
@@ -5,8 +7,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // mcpSchemaMapKeys are JSON Schema keywords whose values map names to

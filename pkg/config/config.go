@@ -16,10 +16,10 @@ import (
 	"github.com/caarlos0/env/v11"
 	"golang.org/x/net/http/httpguts"
 
-	"github.com/sipeed/picoclaw/pkg"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	providercommon "github.com/sipeed/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	providercommon "github.com/afjcjsbx/picoclaw/pkg/providers/common"
 )
 
 // rrCounter is a global counter for round-robin load balancing across models.
@@ -1465,12 +1465,7 @@ type ModelConfig struct {
 }
 
 // APIKey returns the first API key from apiKeys
-func (c *ModelConfig) APIKey() string {
-	if len(c.APIKeys) > 0 {
-		return c.APIKeys[0].String()
-	}
-	return ""
-}
+func (c *ModelConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // IsVirtual returns true if this model was generated from multi-key expansion.
 func (c *ModelConfig) IsVirtual() bool {
@@ -1569,21 +1564,13 @@ type BraveConfig struct {
 }
 
 // APIKey returns the Brave API key
-func (c *BraveConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *BraveConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Brave API key
-func (c *BraveConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *BraveConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
-func (c *BraveConfig) SetAPIKeys(keys []string) {
-	c.APIKeys = SimpleSecureStrings(keys...)
-}
+// SetAPIKeys sets the Brave API keys
+func (c *BraveConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 type TavilyConfig struct {
 	Enabled    bool          `json:"enabled"           yaml:"-"                  env:"PICOCLAW_TOOLS_WEB_TAVILY_ENABLED"`
@@ -1593,25 +1580,13 @@ type TavilyConfig struct {
 }
 
 // APIKey returns the Tavily API key
-func (c *TavilyConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *TavilyConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Tavily API key
-func (c *TavilyConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *TavilyConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
 // SetAPIKeys sets the Tavily API keys
-func (c *TavilyConfig) SetAPIKeys(keys []string) {
-	c.APIKeys = make(SecureStrings, len(keys))
-	for i, k := range keys {
-		c.APIKeys[i] = NewSecureString(k)
-	}
-}
+func (c *TavilyConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 type KagiConfig struct {
 	Enabled    bool          `json:"enabled"           yaml:"-"                  env:"PICOCLAW_TOOLS_WEB_KAGI_ENABLED"`
@@ -1621,22 +1596,13 @@ type KagiConfig struct {
 }
 
 // APIKey returns the Kagi API key
-func (c *KagiConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *KagiConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Kagi API key
-func (c *KagiConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *KagiConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
 // SetAPIKeys sets the Kagi API keys
-func (c *KagiConfig) SetAPIKeys(keys []string) {
-	c.APIKeys = SimpleSecureStrings(keys...)
-}
+func (c *KagiConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 // KeenableConfig configures the Keenable web search provider. An API key is
 // optional: without one, requests go to Keenable's public endpoint, which is
@@ -1649,22 +1615,13 @@ type KeenableConfig struct {
 }
 
 // APIKey returns the Keenable API key
-func (c *KeenableConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *KeenableConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Keenable API key
-func (c *KeenableConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *KeenableConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
 // SetAPIKeys sets the Keenable API keys
-func (c *KeenableConfig) SetAPIKeys(keys []string) {
-	c.APIKeys = SimpleSecureStrings(keys...)
-}
+func (c *KeenableConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 type DuckDuckGoConfig struct {
 	Enabled    bool `json:"enabled"     env:"PICOCLAW_TOOLS_WEB_DUCKDUCKGO_ENABLED"`
@@ -1690,17 +1647,10 @@ type PerplexityConfig struct {
 }
 
 // APIKey returns the Perplexity API key
-func (c *PerplexityConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *PerplexityConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Perplexity API key
-func (c *PerplexityConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *PerplexityConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
 type SearXNGConfig struct {
 	Enabled    bool   `json:"enabled"     env:"PICOCLAW_TOOLS_WEB_SEARXNG_ENABLED"`
@@ -1756,12 +1706,20 @@ type WebToolsConfig struct {
 	PrivateHostWhitelist FlexibleStringSlice `yaml:"-" json:"private_host_whitelist,omitempty" env:"PICOCLAW_TOOLS_WEB_PRIVATE_HOST_WHITELIST"`
 }
 
+// DefaultCronMaxConcurrent is the default number of cron jobs that may execute
+// at the same time.
+const DefaultCronMaxConcurrent = 5
+
 type CronToolsConfig struct {
 	ToolConfig `envPrefix:"PICOCLAW_TOOLS_CRON_"`
 	// 0 means no timeout.
 	ExecTimeoutMinutes    int      `json:"exec_timeout_minutes"    env:"PICOCLAW_TOOLS_CRON_EXEC_TIMEOUT_MINUTES"`
 	AllowCommand          bool     `json:"allow_command"           env:"PICOCLAW_TOOLS_CRON_ALLOW_COMMAND"`
 	CommandAllowedRemotes []string `json:"command_allowed_remotes" env:"PICOCLAW_TOOLS_CRON_COMMAND_ALLOWED_REMOTES"`
+	// MaxConcurrent caps how many jobs run at the same time. A due occurrence
+	// that finds every slot busy is skipped and recorded with lastStatus
+	// "skipped". 0 disables the cap.
+	MaxConcurrent int `json:"max_concurrent" env:"PICOCLAW_TOOLS_CRON_MAX_CONCURRENT"`
 }
 
 // ExecConfig configures shell command execution.

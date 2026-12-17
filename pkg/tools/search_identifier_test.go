@@ -395,7 +395,7 @@ func TestBM25SearchTool_IdentifierOnlyPunctuationQuery(t *testing.T) {
 	}
 }
 
-func TestBM25SearchTool_IdentifierQueryPromotesTool(t *testing.T) {
+func TestBM25SearchTool_IdentifierQueryReturnsSchemaWithoutPromotion(t *testing.T) {
 	reg := NewToolRegistry()
 	name := "mcp_acme_search_tools_ba2b8b72"
 	reg.RegisterHidden(&mockSearchableTool{
@@ -411,8 +411,14 @@ func TestBM25SearchTool_IdentifierQueryPromotesTool(t *testing.T) {
 	if rank := resultRank(results, name); rank != 1 {
 		t.Fatalf("tool ranked %d, want 1 (results: %v)", rank, resultNames(results))
 	}
-	if _, ok := reg.Get(name); !ok {
-		t.Error("hidden tool should be callable after identifier discovery")
+	if results[0].Parameters == nil {
+		t.Fatal("discovery result must carry the deferred tool schema")
+	}
+	if _, ok := reg.GetDeferred(name); !ok {
+		t.Error("hidden tool should remain reachable through the deferred execution path")
+	}
+	if _, ok := reg.Get(name); ok {
+		t.Error("discovery must not promote the hidden tool into the provider-visible set")
 	}
 }
 

@@ -1,8 +1,8 @@
 package agent
 
 import (
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 // promoteToPrimary switches the remaining iterations of a turn from the light

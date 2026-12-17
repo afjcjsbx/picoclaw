@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/web/backend/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/web/backend/utils"
 )
 
 type systemVersionResponse struct {
@@ -242,18 +242,6 @@ func (c *systemVersionCache) finishResolve(value systemVersionResponse, gatewayP
 func (c *systemVersionCache) clearCurrentLocked() {
 	c.hasCurrent = false
 	c.current = cachedSystemVersion{}
-}
-
-func (c *systemVersionCache) resetForTest() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.current = cachedSystemVersion{}
-	c.hasCurrent = false
-	if c.inflightCh != nil {
-		close(c.inflightCh)
-		c.inflightCh = nil
-	}
 }
 
 // executePicoclawVersion runs the version subcommand against the

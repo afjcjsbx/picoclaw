@@ -3,7 +3,7 @@ package agent
 import (
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 const textToolCallCorrection = "[Tool Call Correction] Your last reply wrote a tool call as plain text, " +

@@ -430,7 +430,7 @@ For direct Anthropic API access or custom endpoints that only support Anthropic'
 >
 > **Note:** The `anthropic` protocol uses OpenAI-compatible format (`/v1/chat/completions`), while `anthropic-messages` uses Anthropic's native format (`/v1/messages`). Choose based on your endpoint's supported format.
 >
-> Requests to Claude models enable Anthropic automatic prompt caching with a top-level `cache_control: {"type": "ephemeral"}`. The cache covers tool definitions and the system prompt, and the breakpoint advances with the conversation. Anthropic applies its normal minimum-prefix rules, so short prompts are processed uncached without an error.
+> Requests to Claude models use Anthropic `cache_control` breakpoints with a bounded four-slot plan: one marker on the static system prefix, one on the last tool definition, and the remaining slots on the newest completed conversation endpoints. The volatile system suffix (memory, active skills, discovery/MCP notices, runtime context) is covered by the rolling conversation marker instead of consuming one slot per block. When a request has no explicit system or tool marker, PicoClaw falls back to Anthropic's top-level automatic caching. Requests never exceed Anthropic's four-breakpoint limit, and short prompts are processed uncached without an error.
 
 **OpenCode Go**
 
