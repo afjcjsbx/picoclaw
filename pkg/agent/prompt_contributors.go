@@ -87,10 +87,7 @@ func (c mcpServerPromptContributor) ContributePrompt(
 // every spawn-capable prompt carries it on every request.
 type subagentGuidancePromptContributor struct{}
 
-const subagentGuidanceText = "## Subagent orchestration\n\n" +
-	"For requests with 2+ independent parts, call `spawn` with `tasks[]` (or one call per part) instead of doing those parts sequentially yourself. " +
-	"Delegate reasoning-heavy work that would flood this context with intermediate results; keep one- or two-step mechanical work local. " +
-	"Children start fresh: put everything they need in `task`/`context`. Use `spawn_status` only to inspect/control live children, never to poll."
+const subagentGuidanceText = "## Subagent orchestration\n\n" + tools.SubagentDelegationGuidance
 
 func (c subagentGuidancePromptContributor) ContributePrompt(
 	_ context.Context,

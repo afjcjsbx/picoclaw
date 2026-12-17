@@ -61,12 +61,15 @@ func (t *SpawnTool) Name() string {
 	return "spawn"
 }
 
+// SubagentDelegationGuidance is shared by the spawn tool description and the
+// agent's subagent orchestration prompt so the two stay in sync.
+const SubagentDelegationGuidance = "For requests with 2+ independent parts, call `spawn` with `tasks[]` (or one call per part) instead of doing those parts sequentially yourself. " +
+	"Delegate reasoning-heavy work that would flood this context with intermediate results; keep one- or two-step mechanical work local. " +
+	"Children start fresh: put everything they need in `task`/`context`. Use `spawn_status` only to inspect/control live children, never poll or sleep."
+
 func (t *SpawnTool) Description() string {
-	return "Spawn isolated subagents for independent work. Task with 2+ independent parts: call spawn once " +
-		"with tasks[] (or one call per part) instead of doing them sequentially yourself. Delegate reasoning-heavy work " +
-		"that would flood your context; keep one- or two-step mechanical work local. Ack returns a child_id per task; " +
-		"wait=true waits for sync results, otherwise follow-ups arrive consolidated per group. " +
-		"Inspect/control with spawn_status; never poll or sleep."
+	return "Spawn isolated subagents for independent work. " + SubagentDelegationGuidance +
+		" Ack returns a child_id per task; wait=true waits for sync results, otherwise follow-ups arrive consolidated per group."
 }
 
 func (t *SpawnTool) Parameters() map[string]any {
