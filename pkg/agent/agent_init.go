@@ -191,7 +191,7 @@ func registerSharedTools(
 		// legacy when it cannot start.
 		if _, legacy := al.contextManager.(*legacyContextManager); legacy && cfg.Tools.IsToolEnabled("session_search") {
 			search, history := recalltools.NewSessionTools(
-				agentSessionsDir(agent.Workspace), cfg.Tools.SessionSearch.Visibility)
+				filepath.Join(agent.Workspace, "sessions"), cfg.Tools.SessionSearch.Visibility)
 			agent.Tools.Register(search)
 			agent.Tools.Register(history)
 		}

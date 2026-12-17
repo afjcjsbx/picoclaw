@@ -61,7 +61,16 @@ func (t *SearchTool) Execute(ctx context.Context, args map[string]any) *toolshar
 	if err := t.st.check(ctx); err != nil {
 		return toolshared.ErrorResult(err.Error())
 	}
-	limit, err := intArg(args, "limit", defaultSearchLimit, 1, maxSearchLimit)
+	query, err := stringArg(args, "query")
+	if err != nil {
+		return toolshared.ErrorResult(err.Error())
+	}
+	trimmed := strings.TrimSpace(query)
+	defaultLimit := defaultSearchLimit
+	if trimmed == "" {
+		defaultLimit = defaultBrowseLimit
+	}
+	limit, err := intArg(args, "limit", defaultLimit, 1, maxSearchLimit)
 	if err != nil {
 		return toolshared.ErrorResult(err.Error())
 	}
@@ -73,17 +82,8 @@ func (t *SearchTool) Execute(ctx context.Context, args map[string]any) *toolshar
 	if days > 0 {
 		cutoff = time.Now().AddDate(0, 0, -days)
 	}
-	query, err := stringArg(args, "query")
-	if err != nil {
-		return toolshared.ErrorResult(err.Error())
-	}
-	if strings.TrimSpace(query) == "" {
-		if raw, ok := args["limit"]; !ok || raw == nil {
-			limit = defaultBrowseLimit
-		}
-	}
 	var match *terms
-	if strings.TrimSpace(query) != "" {
+	if trimmed != "" {
 		if match, err = parseTerms(query); err != nil {
 			return toolshared.ErrorResult(err.Error())
 		}
@@ -199,18 +199,10 @@ func (t *SearchTool) search(
 	head := fmt.Sprintf("session_search %q: scanned %d/%d sessions (times UTC)",
 		strings.Join(match.raw, " "), scanned, len(sessions))
 	if skipped > 0 {
-		noun := "sessions"
-		if skipped == 1 {
-			noun = "session"
-		}
-		head += fmt.Sprintf(", skipped %d unreadable %s", skipped, noun)
+		head += fmt.Sprintf(", skipped %d unreadable %s", skipped, plural(skipped, "session"))
 	}
 	if oversized > 0 {
-		noun := "messages"
-		if oversized == 1 {
-			noun = "message"
-		}
-		head += fmt.Sprintf(", skipped %d oversized %s", oversized, noun)
+		head += fmt.Sprintf(", skipped %d oversized %s", oversized, plural(oversized, "message"))
 	}
 	if cut || stopped || p.cut {
 		head += ", truncated"
@@ -296,6 +288,13 @@ func (p *page) line(s string) bool {
 
 func (p *page) Len() int       { return p.sb.Len() }
 func (p *page) String() string { return p.sb.String() }
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return word
+	}
+	return word + "s"
+}
 
 // NewSessionTools builds both tools over one agent's sessions directory.
 // visibility is "chat" (default), "channel" or "agent"; an unknown value

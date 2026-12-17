@@ -1231,8 +1231,9 @@ func TestNullOptionalArgsAreAbsent(t *testing.T) {
 
 	// History: null numeric optionals must use defaults, not error.
 	got := run(t, history, ctx, map[string]any{
-		"session": ref, "from": nil, "limit": nil, "max_chars": nil,
-		"include_tools": nil, "view": nil, "match": nil, "failures_only": nil,
+		"session": ref, "from": nil, "row": nil, "before": nil, "before_row": nil,
+		"limit": nil, "max_chars": nil, "include_tools": nil, "view": nil,
+		"match": nil, "failures_only": nil,
 	})
 	mustContain(t, got, "hello needle")
 

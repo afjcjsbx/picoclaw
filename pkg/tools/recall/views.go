@@ -5,11 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
@@ -26,13 +24,12 @@ var fileOps = map[string]string{
 
 // row is one tool call of an activity view.
 type row struct {
-	ord       int
-	row       int        // 0-based position among the kept rows of this message
-	at        *time.Time // when the assistant issued the call
-	label     string     // exec: status; files: operation
-	text      string     // exec: command; files: path (clipped for display)
-	matchText string     // full command or path for match filtering
-	out       string     // exec output, only with include_tools
+	ord   int
+	row   int        // 0-based position among the kept rows of this message
+	at    *time.Time // when the assistant issued the call
+	label string     // exec: status; files: operation
+	text  string     // exec: command; files: path
+	out   string     // exec output, only with include_tools
 }
 
 type callArgs struct {
@@ -46,15 +43,8 @@ type callArgs struct {
 // results that follow it can set its status before it is filtered and paged:
 // failures_only needs the status of a row before the row is kept.
 func (s *store) readActivity(ctx context.Context, se session, a histArgs) readResult {
-	r := readResult{p: newPager(a.limit, a.from, a.row, a.before, a.beforeRow, a.beforeSet)}
-	if a.from < 0 && !a.beforeSet {
-		if info, err := os.Stat(s.path(se)); err == nil && info.Size() > maxScanBytes {
-			r.stop = errSessionTooLarge
-			return r
-		}
-	}
+	p := newPager(a)
 	exec := a.view == "exec"
-	budget := int64(maxScanBytes)
 	var group []*row
 	byID := map[string]*row{}
 	finished := false
@@ -66,7 +56,7 @@ func (s *store) readActivity(ctx context.Context, se session, a histArgs) readRe
 				continue
 			}
 			w.row = rowIdx
-			if r.p.add(entry{ord: w.ord, row: w.row, text: w.format(exec)}) {
+			if p.add(entry{ord: w.ord, row: w.row, text: w.format(exec)}) {
 				finished = true
 				break
 			}
@@ -77,17 +67,10 @@ func (s *store) readActivity(ctx context.Context, se session, a histArgs) readRe
 		return finished
 	}
 
-	_, err := memory.EachSessionLine(s.path(se), se.skip, func(i int, line []byte) bool {
-		r.lines = i + 1
-		if r.stop = scanGuard(ctx, i, len(line), &budget); r.stop != nil {
-			return false
-		}
+	r := s.scanSession(ctx, se, a, p, func(i int, line []byte) bool {
 		// Only exec results are read, and only while a call waits for one.
 		isTool := bytes.HasPrefix(line, toolLinePrefix)
-		if a.beforeSet && i > a.before {
-			return false
-		}
-		if (a.from >= 0 && i < a.from) || len(line) > maxDecodeBytes || (isTool && (!exec || len(byID) == 0)) {
+		if len(line) > maxDecodeBytes || (isTool && (!exec || len(byID) == 0)) {
 			return true
 		}
 		var m message
@@ -108,9 +91,6 @@ func (s *store) readActivity(ctx context.Context, se session, a histArgs) readRe
 		}
 		return true
 	})
-	if err != nil {
-		r.stop = err
-	}
 	if !finished {
 		flush()
 	}
@@ -130,16 +110,14 @@ func appendRows(group []*row, byID map[string]*row, ord int, m message, exec boo
 			if args.Command == "" || (args.Action != "" && args.Action != "run") {
 				continue
 			}
-			w.label, w.text = "unknown", clip(args.Command, rowTextRunes)
-			w.matchText = args.Command
+			w.label, w.text = "unknown", args.Command
 			byID[c.ID] = w
 		} else {
 			op, ok := fileOps[c.Function.Name]
 			if !ok || json.Unmarshal([]byte(c.Function.Arguments), &args) != nil || args.Path == "" {
 				continue
 			}
-			w.label, w.text = op, clip(args.Path, rowTextRunes)
-			w.matchText = args.Path
+			w.label, w.text = op, args.Path
 		}
 		group = append(group, w)
 	}
@@ -184,11 +162,7 @@ func (a histArgs) keep(w *row) bool {
 	if a.match == "" {
 		return true
 	}
-	text := w.matchText
-	if text == "" {
-		text = w.text
-	}
-	return textutil.IndexFold(textutil.Normalize(text), a.match, a.matchLower) >= 0
+	return textutil.IndexFold(textutil.Normalize(w.text), a.match, a.matchLower) >= 0
 }
 
 func (w *row) format(exec bool) string {
@@ -196,7 +170,8 @@ func (w *row) format(exec bool) string {
 	if exec {
 		width = 14
 	}
-	s := fmt.Sprintf("#%d %s %-*s %s", w.ord, stamp(w.at), width, w.label, indentContinuation(w.text))
+	text := indentContinuation(clip(w.text, rowTextRunes))
+	s := fmt.Sprintf("#%d %s %-*s %s", w.ord, stamp(w.at), width, w.label, text)
 	if w.out != "" {
 		s += "\n    " + indentContinuation(w.out)
 	}

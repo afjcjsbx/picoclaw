@@ -26,6 +26,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/redact"
+	sessionpkg "github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
@@ -34,7 +35,7 @@ const (
 	// scanDeadline bounds one call, enumeration included. A search that matches
 	// nothing reads every session, so the worst case needs a ceiling.
 	scanDeadline = 3 * time.Second
-	// cancelEvery is how many metas or lines pass between context checks.
+	// cancelEvery is how many lines pass between context checks in a stream.
 	cancelEvery = 64
 	// maxScanBytes caps the bytes one call reads, so the cost does not depend
 	// on how fast the machine is.
@@ -55,10 +56,7 @@ const (
 	// message. A session whose first user message is later gets an empty title
 	// instead of an unbounded read.
 	titleScanBytes = 64 << 10
-	// maxMetaBytes bounds one .meta.json read. A corrupt or hostile metadata
-	// file must not allocate without a limit.
-	maxMetaBytes = 4 << 20
-	timeLayout   = "2006-01-02 15:04"
+	timeLayout     = "2006-01-02 15:04"
 )
 
 // toolLinePrefix starts every persisted tool message: Role is the first
@@ -96,12 +94,11 @@ type store struct {
 // and "agent" to every session of the agent. An unknown value behaves like
 // "chat", so a typo narrows access instead of widening it.
 func newStore(dir, visibility string) *store {
-	v := strings.ToLower(strings.TrimSpace(visibility))
 	mode := visibilityChat
-	switch v {
-	case "agent":
+	switch strings.ToLower(strings.TrimSpace(visibility)) {
+	case config.SessionVisibilityAgent:
 		mode = visibilityAgent
-	case "channel":
+	case config.SessionVisibilityChannel:
 		mode = visibilityChannel
 	}
 	return &store{dir: dir, visibility: mode}
@@ -118,50 +115,32 @@ func (s *store) check(ctx context.Context) error {
 	return nil
 }
 
-func (s *store) allowed(ctx context.Context, meta memory.SessionMeta) bool {
-	scope := scopeInfoOf(meta.Scope)
-	switch s.visibility {
-	case visibilityAgent:
+func (s *store) allowed(ctx context.Context, scope sessionpkg.SessionScope) bool {
+	if s.visibility == visibilityAgent {
 		return true
-	case visibilityChannel:
+	}
+	if s.visibility == visibilityChannel {
 		channel := normalizeScopeValue(toolshared.ToolChannel(ctx))
 		return channel != "" && normalizeScopeValue(scope.Channel) == channel
-	default: // visibilityChat
-		// The caller's structured scope is the only trustworthy source of the
-		// account and chat. A direct call without one is denied rather than
-		// widened to another user's sessions.
-		caller := toolshared.ToolSessionScope(ctx)
-		if caller == nil {
-			return false
-		}
-		channel := normalizeScopeValue(caller.Channel)
-		chat := normalizeScopeValue(caller.Values["chat"])
-		if channel == "" || chat == "" {
-			return false
-		}
-		if caller.AgentID != "" && scope.AgentID != "" && caller.AgentID != scope.AgentID {
-			return false
-		}
-		return normalizeScopeValue(scope.Channel) == channel &&
-			scope.Account == caller.Account &&
-			normalizeScopeValue(scope.Values["chat"]) == chat
 	}
-}
-
-// scopeInfo is the part of a persisted session scope the visibility rule
-// needs. It is decoded locally so pkg/tools/recall stays independent from
-// pkg/session.
-type scopeInfo struct {
-	AgentID string            `json:"agent_id"`
-	Channel string            `json:"channel"`
-	Account string            `json:"account"`
-	Values  map[string]string `json:"values"`
-}
-
-func scopeInfoOf(raw json.RawMessage) scopeInfo {
-	var scope scopeInfo
-	_ = json.Unmarshal(raw, &scope)
-	return scope
+	// The caller's structured scope is the only trustworthy source of the
+	// account and chat. A direct call without one is denied rather than
+	// widened to another user's sessions.
+	caller := toolshared.ToolSessionScope(ctx)
+	if caller == nil {
+		return false
+	}
+	channel := normalizeScopeValue(caller.Channel)
+	chat := normalizeScopeValue(caller.Values["chat"])
+	if channel == "" || chat == "" {
+		return false
+	}
+	if caller.AgentID != "" && scope.AgentID != "" && caller.AgentID != scope.AgentID {
+		return false
+	}
+	return normalizeScopeValue(scope.Channel) == channel &&
+		scope.Account == caller.Account &&
+		normalizeScopeValue(scope.Values["chat"]) == chat
 }
 
 // normalizeScopeValue makes channel/chat comparisons tolerant of accidental
@@ -173,7 +152,6 @@ func normalizeScopeValue(v string) string {
 // session is one readable session, small enough to keep thousands in memory.
 type session struct {
 	stem, key, ref, channel string
-	account, chat           string
 	updated                 time.Time
 	skip, count             int
 	summary                 string // snippet of a summary match, search only
@@ -186,21 +164,24 @@ func refOf(stem string) string {
 	return hex.EncodeToString(sum[:refLen/2])
 }
 
-func newSession(dir, stem string, meta memory.SessionMeta) session {
+func scopeOf(raw json.RawMessage) sessionpkg.SessionScope {
+	var scope sessionpkg.SessionScope
+	_ = json.Unmarshal(raw, &scope)
+	return scope
+}
+
+func newSession(dir, stem string, meta memory.SessionMeta, channel string) session {
 	updated := meta.UpdatedAt
 	if updated.IsZero() {
 		if info, err := os.Stat(filepath.Join(dir, stem+".jsonl")); err == nil {
 			updated = info.ModTime()
 		}
 	}
-	scope := scopeInfoOf(meta.Scope)
 	return session{
 		stem:    stem,
 		key:     meta.Key,
 		ref:     refOf(stem),
-		channel: scope.Channel,
-		account: scope.Account,
-		chat:    scope.Values["chat"],
+		channel: channel,
 		updated: updated,
 		skip:    meta.Skip,
 		count:   max(meta.Count-meta.Skip, 0),
@@ -227,7 +208,8 @@ func (s *store) list(ctx context.Context, o listOpts) ([]session, error) {
 		if ctx.Err() != nil {
 			return false
 		}
-		if !s.allowed(ctx, meta) {
+		scope := scopeOf(meta.Scope)
+		if !s.allowed(ctx, scope) {
 			return true
 		}
 		// Only a visible session may shadow its legacy alias. Collecting
@@ -239,7 +221,7 @@ func (s *store) list(ctx context.Context, o listOpts) ([]session, error) {
 		if o.cur != "" && (meta.Key == o.cur || slices.Contains(meta.Aliases, o.cur)) {
 			return true
 		}
-		se := newSession(s.dir, stem, meta)
+		se := newSession(s.dir, stem, meta, scope.Channel)
 		if !o.cutoff.IsZero() && se.updated.Before(o.cutoff) {
 			return true
 		}
@@ -296,16 +278,20 @@ func (s *store) resolve(ctx context.Context, ref string) (session, memory.Sessio
 		return session{}, memory.SessionMeta{}, unknown
 	}
 	metaPath := filepath.Join(s.dir, stems[0]+".meta.json")
-	if info, statErr := os.Stat(metaPath); statErr == nil && info.Size() > maxMetaBytes {
+	if info, statErr := os.Stat(metaPath); statErr == nil && info.Size() > memory.MaxSessionMetaBytes {
 		return session{}, memory.SessionMeta{}, unknown
 	}
 	data, err := os.ReadFile(metaPath)
 	var meta memory.SessionMeta
-	if err != nil || len(data) > maxMetaBytes || json.Unmarshal(data, &meta) != nil || !s.allowed(ctx, meta) {
+	if err != nil || len(data) > memory.MaxSessionMetaBytes || json.Unmarshal(data, &meta) != nil {
+		return session{}, memory.SessionMeta{}, unknown
+	}
+	scope := scopeOf(meta.Scope)
+	if !s.allowed(ctx, scope) {
 		// A session hidden by visibility looks the same as a missing one.
 		return session{}, memory.SessionMeta{}, unknown
 	}
-	return newSession(s.dir, stems[0], meta), meta, nil
+	return newSession(s.dir, stems[0], meta, scope.Channel), meta, nil
 }
 
 // message is the part of a persisted providers.Message that history renders.
@@ -337,11 +323,7 @@ func (s *store) title(ctx context.Context, se session) string {
 	title := ""
 	budget := int64(titleScanBytes)
 	_, _ = memory.EachSessionLine(s.path(se), se.skip, func(i int, line []byte) bool {
-		if i%cancelEvery == 0 && ctx.Err() != nil {
-			return false
-		}
-		budget -= int64(len(line))
-		if budget < 0 {
+		if scanGuard(ctx, i, len(line), &budget) != nil {
 			return false
 		}
 		if bytes.HasPrefix(line, toolLinePrefix) || len(line) > maxDecodeBytes {
@@ -355,6 +337,17 @@ func (s *store) title(ctx context.Context, se session) string {
 		return false
 	})
 	return title
+}
+
+// scanGuard enforces the byte budget and the deadline on every line.
+func scanGuard(ctx context.Context, i, n int, budget *int64) error {
+	if *budget -= int64(n); *budget < 0 {
+		return errScanBudget
+	}
+	if i%cancelEvery == 0 {
+		return ctx.Err()
+	}
+	return nil
 }
 
 // sessionLine renders the one-line description of a session.
@@ -453,24 +446,23 @@ func (t *terms) snippet(content string) string {
 	return flatten(b.String())
 }
 
+var flatReplacer = strings.NewReplacer(
+	"\n", " ", "\r", " ", "\t", " ", "\u2028", " ", "\u2029", " ",
+)
+
 // flatten returns s with line breaks replaced by spaces, for one-line fields.
 func flatten(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' || r == '\t' || r == '\u2028' || r == '\u2029' {
-			return ' '
-		}
-		return r
-	}, s)
+	return flatReplacer.Replace(s)
 }
+
+var continuationReplacer = strings.NewReplacer(
+	"\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n",
+)
 
 // indentContinuation keeps every continuation line inside the entry it belongs
 // to, so quoted content cannot forge a "#N role ..." row at the start of a line.
 func indentContinuation(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	s = strings.ReplaceAll(s, "\u2028", "\n")
-	s = strings.ReplaceAll(s, "\u2029", "\n")
-	return strings.ReplaceAll(s, "\n", "\n    ")
+	return strings.ReplaceAll(continuationReplacer.Replace(s), "\n", "\n    ")
 }
 
 // clip redacts s and keeps its head and tail within maxChars runes. Redaction

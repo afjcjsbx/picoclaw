@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/memory"
@@ -135,19 +134,21 @@ func parseHistArgs(args map[string]any) (histArgs, error) {
 	if a.from, _, err = optionalIntArg(args, "from", -1); err != nil {
 		return a, err
 	}
-	if a.row, _, err = optionalIntArg(args, "row", 0); err != nil {
+	var rowSet bool
+	if a.row, rowSet, err = optionalIntArg(args, "row", 0); err != nil {
 		return a, err
 	}
 	if a.before, a.beforeSet, err = optionalIntArg(args, "before", 0); err != nil {
 		return a, err
 	}
-	if a.beforeRow, _, err = optionalIntArg(args, "before_row", 0); err != nil {
+	var beforeRowSet bool
+	if a.beforeRow, beforeRowSet, err = optionalIntArg(args, "before_row", 0); err != nil {
 		return a, err
 	}
-	if _, ok := args["before_row"]; ok && !a.beforeSet {
+	if beforeRowSet && !a.beforeSet {
 		return a, errors.New("before_row needs before")
 	}
-	if _, ok := args["row"]; ok && a.from < 0 {
+	if rowSet && a.from < 0 {
 		return a, errors.New("row needs from")
 	}
 	if a.beforeSet && a.from >= 0 {
@@ -236,45 +237,28 @@ type entry struct {
 }
 
 // pager keeps one page of entries in constant memory: the newest limit when
-// from < 0 (a ring), else the first limit entries at or after from/fromRow.
-// before >= 0 reads a ring of entries strictly before (before, beforeRow).
+// from < 0 (a sliding window, optionally stopping at a before cursor), else the
+// first limit entries at or after from/fromRow.
 type pager struct {
 	limit, from, fromRow int
 	before, beforeRow    int
 	beforeSet            bool
 	items                []entry
-	head                 int // ring start, tail/before mode
-	total                int // entries offered, tail/before mode
+	total                int // entries accepted in newest-page mode
 	next, nextRow        int // first entry past a forward page, -1 if none
-	prev, prevRow        int // last evicted ring entry, immediately before items[head]
-	prevSet              bool
 	full                 bool
 }
 
-func newPager(limit, from, fromRow, before, beforeRow int, beforeSet bool) *pager {
+func newPager(a histArgs) *pager {
 	return &pager{
-		limit: limit, from: from, fromRow: fromRow,
-		before: before, beforeRow: beforeRow, beforeSet: beforeSet,
+		limit: a.limit, from: a.from, fromRow: a.row,
+		before: a.before, beforeRow: a.beforeRow, beforeSet: a.beforeSet,
 		next: -1,
 	}
 }
 
 // add offers an entry and reports whether the caller can stop reading.
 func (p *pager) add(e entry) bool {
-	if p.beforeSet {
-		if e.ord > p.before || (e.ord == p.before && e.row >= p.beforeRow) {
-			return true
-		}
-		p.total++
-		if len(p.items) < p.limit {
-			p.items = append(p.items, e)
-			return false
-		}
-		p.prev, p.prevRow, p.prevSet = p.items[p.head].ord, p.items[p.head].row, true
-		p.items[p.head] = e
-		p.head = (p.head + 1) % p.limit
-		return false
-	}
 	if p.from >= 0 {
 		if e.ord < p.from || (e.ord == p.from && e.row < p.fromRow) {
 			return false
@@ -287,35 +271,32 @@ func (p *pager) add(e entry) bool {
 			return true
 		}
 		p.items = append(p.items, e)
-		if len(p.items) >= p.limit {
-			p.full = true
-		}
+		p.full = len(p.items) >= p.limit
 		return false
+	}
+	if p.beforeSet && (e.ord > p.before || (e.ord == p.before && e.row >= p.beforeRow)) {
+		return true
 	}
 	p.total++
 	if len(p.items) < p.limit {
 		p.items = append(p.items, e)
 		return false
 	}
-	p.prev, p.prevRow, p.prevSet = p.items[p.head].ord, p.items[p.head].row, true
-	p.items[p.head] = e
-	p.head = (p.head + 1) % p.limit
+	copy(p.items, p.items[1:])
+	p.items[p.limit-1] = e
 	return false
 }
 
-// list returns the page in chronological order.
-func (p *pager) list() []entry {
-	if p.head == 0 {
-		return p.items
-	}
-	return append(slices.Clone(p.items[p.head:]), p.items[:p.head]...)
+// hasOlder reports whether an accepted entry was evicted from the newest page.
+func (p *pager) hasOlder() bool {
+	return p.total > len(p.items)
 }
 
-// fit drops entries that do not fit in maxBytes, keeping the newest in tail
+// fit drops entries that do not fit in maxBytes, keeping the newest in newest
 // mode and the oldest in forward mode. At least one entry is always kept,
 // clipped if it alone is too large.
-func (p *pager) fit(maxBytes int) (kept []entry, dropped int) {
-	es := p.list()
+func (p *pager) fit(maxBytes int) (kept, dropped []entry) {
+	es := p.items
 	used := 0
 	if p.from >= 0 {
 		n := 0
@@ -323,19 +304,21 @@ func (p *pager) fit(maxBytes int) (kept []entry, dropped int) {
 			used += len(es[n].text) + 1
 			n++
 		}
-		kept, dropped = es[:n], len(es)-n
+		kept, dropped = es[:n], es[n:]
 	} else {
 		n := len(es)
 		for n > 0 && (n == len(es) || used+len(es[n-1].text)+1 <= maxBytes) {
 			used += len(es[n-1].text) + 1
 			n--
 		}
-		kept, dropped = es[n:], n
+		kept, dropped = es[n:], es[:n]
 	}
 	if len(kept) == 1 && len(kept[0].text) >= maxBytes {
-		kept = []entry{
-			{ord: kept[0].ord, row: kept[0].row, text: textutil.TruncateBytes(kept[0].text, max(maxBytes-1, 0)) + "…"},
-		}
+		kept = []entry{{
+			ord:  kept[0].ord,
+			row:  kept[0].row,
+			text: textutil.TruncateBytes(kept[0].text, max(maxBytes-1, 0)) + "…",
+		}}
 	}
 	return kept, dropped
 }
@@ -347,19 +330,12 @@ type readResult struct {
 	stop  error // deadline or byte budget; the page is still valid
 }
 
-// scanGuard enforces the byte budget and the deadline on every line.
-func scanGuard(ctx context.Context, i, n int, budget *int64) error {
-	if *budget -= int64(n); *budget < 0 {
-		return errScanBudget
-	}
-	if i%cancelEvery == 0 {
-		return ctx.Err()
-	}
-	return nil
-}
-
-func (s *store) readMessages(ctx context.Context, se session, a histArgs) readResult {
-	r := readResult{p: newPager(a.limit, a.from, a.row, a.before, a.beforeRow, a.beforeSet)}
+// scanSession streams a session's lines with the shared size/deadline guards
+// and from/before cursor skipping.
+func (s *store) scanSession(
+	ctx context.Context, se session, a histArgs, p *pager, each func(i int, line []byte) bool,
+) readResult {
+	r := readResult{p: p}
 	if a.from < 0 && !a.beforeSet {
 		if info, err := os.Stat(s.path(se)); err == nil && info.Size() > maxScanBytes {
 			r.stop = errSessionTooLarge
@@ -378,21 +354,7 @@ func (s *store) readMessages(ctx context.Context, se session, a histArgs) readRe
 		if a.from >= 0 && i < a.from {
 			return true
 		}
-		if !a.includeTools && bytes.HasPrefix(line, toolLinePrefix) {
-			return true
-		}
-		if len(line) > maxDecodeBytes {
-			// The line is too large to decode, but it still exists and takes an
-			// ordinal. Say so instead of silently dropping it.
-			text := fmt.Sprintf("#%d oversized message (%d bytes, not decoded)", i, len(line))
-			return !r.p.add(entry{ord: i, text: text})
-		}
-		var m message
-		if json.Unmarshal(line, &m) != nil {
-			return true
-		}
-		text, ok := formatMessage(i, m, a)
-		return !ok || !r.p.add(entry{ord: i, text: text})
+		return each(i, line)
 	})
 	if err != nil {
 		r.stop = err
@@ -400,16 +362,38 @@ func (s *store) readMessages(ctx context.Context, se session, a histArgs) readRe
 	return r
 }
 
+func (s *store) readMessages(ctx context.Context, se session, a histArgs) readResult {
+	p := newPager(a)
+	return s.scanSession(ctx, se, a, p, func(i int, line []byte) bool {
+		if !a.includeTools && bytes.HasPrefix(line, toolLinePrefix) {
+			return true
+		}
+		if len(line) > maxDecodeBytes {
+			// The line is too large to decode, but it still exists and takes an
+			// ordinal. Say so instead of silently dropping it.
+			text := fmt.Sprintf("#%d oversized message (%d bytes, not decoded)", i, len(line))
+			return !p.add(entry{ord: i, text: text})
+		}
+		var m message
+		if json.Unmarshal(line, &m) != nil {
+			return true
+		}
+		text, ok := formatMessage(i, m, a)
+		if !ok {
+			return true
+		}
+		return !p.add(entry{ord: i, text: text})
+	})
+}
+
 // formatMessage renders one visible message, or reports it invisible: system
 // lines, empty lines and, unless asked for, tool results.
 func formatMessage(ord int, m message, a histArgs) (string, bool) {
-	switch m.Role {
-	case "user", "assistant":
-	case "tool":
+	if m.Role == "tool" {
 		if !a.includeTools {
 			return "", false
 		}
-	default:
+	} else if m.Role != "user" && m.Role != "assistant" {
 		return "", false
 	}
 	if strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 && len(m.Media) == 0 {
@@ -467,9 +451,8 @@ func (t *HistoryTool) render(ctx context.Context, se session, a histArgs, r read
 	}
 
 	next, nextRow := r.p.next, r.p.nextRow
-	if a.from >= 0 && dropped > 0 {
-		first := r.p.list()[len(kept)]
-		next, nextRow = first.ord, first.row
+	if a.from >= 0 && len(dropped) > 0 {
+		next, nextRow = dropped[0].ord, dropped[0].row
 	}
 	switch {
 	case next >= 0:
@@ -478,10 +461,10 @@ func (t *HistoryTool) render(ctx context.Context, se session, a histArgs, r read
 		} else {
 			fmt.Fprintf(&b, "next: repeat with from=%d\n", next)
 		}
-	case a.from < 0 && len(kept) > 0 && (dropped > 0 || r.p.prevSet):
+	case a.from < 0 && len(kept) > 0 && (len(dropped) > 0 || r.p.hasOlder()):
 		// Read backwards strictly before the first kept entry so the next page
 		// cannot overlap this one. A leading system/tool line alone is not an
-		// older visible entry, hence the prevSet/dropped guard.
+		// older visible entry, hence the hasOlder/dropped guard.
 		first := kept[0]
 		if first.row > 0 {
 			fmt.Fprintf(&b, "older: repeat with before=%d before_row=%d\n", first.ord, first.row)
