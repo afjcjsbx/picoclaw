@@ -2380,6 +2380,40 @@ func TestCronTool_UpdateIncludesLocalTimesJSON(t *testing.T) {
 	}
 }
 
+func TestCronToolPromptDocumentsConfirmAndExamples(t *testing.T) {
+	tool := &CronTool{}
+
+	desc := tool.Description()
+	for _, want := range []string{"'remind me in 10 minutes'", "'every 2 hours'"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("cron description missing %q: %s", want, desc)
+		}
+	}
+
+	props, ok := tool.Parameters()["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("cron parameters properties is not a map")
+	}
+	paramDesc := func(name string) string {
+		prop, _ := props[name].(map[string]any)
+		text, _ := prop["description"].(string)
+		return text
+	}
+	confirmDesc := paramDesc("command_confirm")
+	if !strings.Contains(confirmDesc, "required when tools.cron.allow_command is false") {
+		t.Errorf("command_confirm description must explain when confirmation is required: %q", confirmDesc)
+	}
+	if strings.Contains(confirmDesc, "Requires tools.cron.allow_command") {
+		t.Errorf("command_confirm description must not require allow_command: %q", confirmDesc)
+	}
+	if got := paramDesc("at_seconds"); !strings.Contains(got, "remind me in 10 minutes") {
+		t.Errorf("at_seconds description missing natural-language example: %q", got)
+	}
+	if got := paramDesc("every_seconds"); !strings.Contains(got, "every 2 hours") || !strings.Contains(got, "daily reminder") {
+		t.Errorf("every_seconds description missing natural-language examples: %q", got)
+	}
+}
+
 // TestFormatTimeMSInLocation verifies the rendered offset is RFC 3339: UTC
 // renders as Z, while non-UTC zones carry a numeric offset.
 func TestFormatTimeMSInLocation(t *testing.T) {

@@ -3,6 +3,7 @@ package seahorse
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
@@ -159,5 +160,29 @@ func TestGrepToolUnknownSessionReturnsEmptyHint(t *testing.T) {
 	}
 	if output.Hint == "" {
 		t.Fatal("expected hint for unknown current session")
+	}
+}
+
+func TestGrepToolPromptDocumentsDurationUnitsAndOperators(t *testing.T) {
+	tool := NewGrepTool(nil)
+	desc := tool.Description()
+	for _, want := range []string{
+		"1m = 30 days",
+		`OR ("auth OR signin")`,
+		`NOT ("bug NOT fixed", excludes fixed)`,
+	} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("grep description missing %q: %s", want, desc)
+		}
+	}
+
+	props, ok := tool.Parameters()["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("grep parameters properties is not a map")
+	}
+	last, _ := props["last"].(map[string]any)
+	lastDesc, _ := last["description"].(string)
+	if !strings.Contains(lastDesc, "1m = 30 days") || !strings.Contains(lastDesc, "hours/days/weeks/months") {
+		t.Fatalf("grep last parameter must disambiguate duration units: %q", lastDesc)
 	}
 }
