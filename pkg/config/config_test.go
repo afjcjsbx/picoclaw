@@ -2344,7 +2344,8 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
           "HOOK_MODE": "rewrite"
         },
         "observe": ["turn_start", "turn_end"],
-        "intercept": ["before_tool", "approve_tool"]
+        "intercept": ["before_tool", "approve_tool"],
+        "fail_open": true
       }
     },
     "builtins": {
@@ -2391,6 +2392,9 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
 	}
 	if len(processCfg.Intercept) != 2 || processCfg.Intercept[1] != "approve_tool" {
 		t.Fatalf("Intercept = %v", processCfg.Intercept)
+	}
+	if !processCfg.FailOpen {
+		t.Fatal("expected fail_open to be true")
 	}
 
 	builtinCfg, ok := cfg.Hooks.Builtins["audit"]

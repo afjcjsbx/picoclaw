@@ -123,6 +123,17 @@ Global defaults live under `hooks.defaults`:
 
 Note: the current implementation does not support per-process-hook `timeout_ms`. Timeouts are global defaults.
 
+## Failure Handling
+
+Policy interception stages fail closed by default:
+
+- `before_tool` — if an interceptor returns an error or exceeds `interceptor_timeout_ms`, the tool call is denied with `deny_tool` instead of continuing. The decision carries `outcome: "hook_error"` for an error or `outcome: "hook_timeout"` for a timeout; an explicit deny from a healthy hook carries `outcome: "denied"`. A failing guard decides immediately and is not bypassed by a later hook.
+- `before_llm` — an interceptor error or timeout aborts the turn with `abort_turn` and the same `hook_error` / `hook_timeout` outcome values.
+- `after_llm` / `after_tool` — these post-processing/observational stages fail open: an error or timeout leaves the current response or result unchanged and later after-stage hooks still run.
+- `approve_tool` — approval hooks always fail closed (`approved: false`) on error or timeout.
+
+An observation-oriented policy hook that must not block work can explicitly opt out with `fail_open: true` on a process hook or plugin hook, or `HookRegistration.FailOpen = true` for in-process hooks. The default is `false` (fail closed). `fail_open` only affects `before_tool` and `before_llm`; approval and after-stage behavior is fixed as described above.
+
 ## Quick Start
 
 If your first goal is simply to prove that the hook flow works and observe real requests, the easiest path is the Python process-hook example below:
@@ -663,6 +674,8 @@ The host does not currently accept new RPCs initiated by the process hook. In pr
   (`channel.*`, `bus.*`, `gateway.*`, `mcp.*`, and `agent.*`) are observable;
   see [Runtime Events](../runtime-events.md) for the full catalog.
 - `intercept`
+- `fail_open`
+  Optional boolean (default `false`). When `false`, a `before_tool` or `before_llm` hook error or timeout fails closed: tool execution is denied or the turn is aborted. Set `true` to make the host continue after that hook's error or timeout instead.
 
 ## Troubleshooting
 

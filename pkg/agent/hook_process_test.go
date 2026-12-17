@@ -367,6 +367,11 @@ func runProcessHookHelper() error {
 			continue
 		}
 
+		if mode == "hang_before_tool" && msg.Method == "hook.before_tool" {
+			// Simulate an unresponsive external policy hook: never reply so the
+			// host must enforce its interceptor timeout.
+			continue
+		}
 		result, rpcErr := handleProcessHookRequest(mode, msg)
 		resp := processHookRPCMessage{
 			JSONRPC: processHookJSONRPCVersion,
@@ -423,6 +428,9 @@ func handleProcessHookRequest(mode string, msg processHookRPCMessage) (any, *pro
 			"response": resp,
 		}, nil
 	case "hook.before_tool":
+		if mode == "error_before_tool" {
+			return nil, &processHookRPCError{Code: -32000, Message: "boom"}
+		}
 		if mode != "rewrite" {
 			return map[string]any{"action": HookActionContinue}, nil
 		}

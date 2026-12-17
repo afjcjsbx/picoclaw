@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -34,9 +35,32 @@ const (
 	HookActionHardAbort HookAction = "hard_abort"
 )
 
+// HookOutcome classifies how a HookDecision was produced so observers can
+// distinguish an explicit policy decision from a fail-closed decision caused by
+// a broken or unresponsive hook.
+type HookOutcome string
+
+const (
+	// HookOutcomeDenied is an explicit deny returned by a healthy policy hook.
+	HookOutcomeDenied HookOutcome = "denied"
+	// HookOutcomeHookError marks a fail-closed decision caused by a hook error.
+	HookOutcomeHookError HookOutcome = "hook_error"
+	// HookOutcomeHookTimeout marks a fail-closed decision caused by an
+	// interceptor timeout.
+	HookOutcomeHookTimeout HookOutcome = "hook_timeout"
+)
+
+var (
+	// ErrHookFailed reports that an interceptor returned an error.
+	ErrHookFailed = errors.New("hook failed")
+	// ErrHookTimeout reports that an interceptor exceeded its timeout.
+	ErrHookTimeout = errors.New("hook timed out")
+)
+
 type HookDecision struct {
-	Action HookAction `json:"action"`
-	Reason string     `json:"reason,omitempty"`
+	Action  HookAction  `json:"action"`
+	Reason  string      `json:"reason,omitempty"`
+	Outcome HookOutcome `json:"outcome,omitempty"`
 }
 
 func (d HookDecision) normalizedAction() HookAction {
@@ -63,7 +87,13 @@ type HookRegistration struct {
 	Priority        int
 	Source          HookSource
 	ObserverTimeout time.Duration
-	Hook            any
+	// FailOpen opts a policy interceptor (before_tool / before_llm) out of the
+	// default fail-closed behavior. When false (the default), a hook error or
+	// timeout denies the tool call or aborts the turn instead of silently
+	// allowing execution to continue. After-stage hooks are observational and
+	// always fail open.
+	FailOpen bool
+	Hook     any
 }
 
 func NamedHook(name string, hook any) HookRegistration {
@@ -351,9 +381,22 @@ func (hm *HookManager) BeforeLLM(ctx context.Context, req *LLMHookRequest) (*LLM
 			current = req.Clone()
 		}
 
-		next, decision, ok := hm.callBeforeLLM(ctx, reg.Name, interceptor, current.Clone())
-		if !ok {
-			continue
+		next, decision, err := hm.callBeforeLLM(ctx, reg.Name, interceptor, current.Clone())
+		if err != nil {
+			if reg.FailOpen {
+				logger.WarnCF("hooks", "BeforeLLM hook failed; continuing because fail_open is set", map[string]any{
+					"hook":  reg.Name,
+					"error": err.Error(),
+				})
+				continue
+			}
+			failure := hookFailureDecision(err, HookActionAbortTurn)
+			logger.WarnCF("hooks", "BeforeLLM hook failed; aborting turn (fail closed)", map[string]any{
+				"hook":    reg.Name,
+				"outcome": string(failure.Outcome),
+				"reason":  failure.Reason,
+			})
+			return current, failure
 		}
 
 		switch decision.normalizedAction() {
@@ -384,10 +427,10 @@ func (hm *HookManager) AfterLLM(ctx context.Context, resp *LLMHookResponse) (*LL
 		resp,
 		(*LLMHookResponse).Clone,
 		func(v *LLMHookResponse) bool { return v == nil },
-		func(reg HookRegistration, current *LLMHookResponse) (*LLMHookResponse, HookDecision, bool) {
+		func(reg HookRegistration, current *LLMHookResponse) (*LLMHookResponse, HookDecision, error) {
 			interceptor, ok := reg.Hook.(LLMInterceptor)
 			if !ok {
-				return nil, HookDecision{}, false
+				return nil, HookDecision{}, errHookNotApplicable
 			}
 			return hm.callAfterLLM(ctx, reg.Name, interceptor, current.Clone())
 		},
@@ -396,6 +439,8 @@ func (hm *HookManager) AfterLLM(ctx context.Context, resp *LLMHookResponse) (*LL
 	)
 }
 
+var errHookNotApplicable = errors.New("hook does not implement stage")
+
 // runAfterHooks applies after-stage interceptors in order. It clones the
 // original value only when at least one hook is mounted.
 func runAfterHooks[T any](
@@ -403,7 +448,7 @@ func runAfterHooks[T any](
 	original T,
 	clone func(T) T,
 	isNil func(T) bool,
-	run func(reg HookRegistration, current T) (T, HookDecision, bool),
+	run func(reg HookRegistration, current T) (T, HookDecision, error),
 	stage string,
 	logUnsupported func(name, stage string, action HookAction),
 ) (T, HookDecision) {
@@ -413,8 +458,18 @@ func runAfterHooks[T any](
 
 	current := clone(original)
 	for _, reg := range hooks {
-		next, decision, ok := run(reg, current)
-		if !ok {
+		next, decision, err := run(reg, current)
+		if err != nil {
+			if errors.Is(err, errHookNotApplicable) {
+				continue
+			}
+			// After-stage hooks are observational/post-processing: a failure
+			// leaves the current value untouched instead of blocking the turn.
+			logger.WarnCF("hooks", "After-stage hook failed; continuing without modification", map[string]any{
+				"hook":  reg.Name,
+				"stage": stage,
+				"error": err.Error(),
+			})
 			continue
 		}
 
@@ -577,9 +632,22 @@ func (hm *HookManager) BeforeTool(
 			current = call.Clone()
 		}
 
-		next, decision, ok := hm.callBeforeTool(ctx, reg.Name, interceptor, current.Clone())
-		if !ok {
-			continue
+		next, decision, err := hm.callBeforeTool(ctx, reg.Name, interceptor, current.Clone())
+		if err != nil {
+			if reg.FailOpen {
+				logger.WarnCF("hooks", "BeforeTool hook failed; continuing because fail_open is set", map[string]any{
+					"hook":  reg.Name,
+					"error": err.Error(),
+				})
+				continue
+			}
+			failure := hookFailureDecision(err, HookActionDenyTool)
+			logger.WarnCF("hooks", "BeforeTool hook failed; denying tool (fail closed)", map[string]any{
+				"hook":    reg.Name,
+				"outcome": string(failure.Outcome),
+				"reason":  failure.Reason,
+			})
+			return current, failure
 		}
 
 		switch decision.normalizedAction() {
@@ -591,7 +659,12 @@ func (hm *HookManager) BeforeTool(
 			// Hook returns result directly, skip tool execution
 			// Carry HookResult in ToolCallHookRequest and return
 			return next, decision
-		case HookActionDenyTool, HookActionAbortTurn, HookActionHardAbort:
+		case HookActionDenyTool:
+			if decision.Outcome == "" {
+				decision.Outcome = HookOutcomeDenied
+			}
+			return current, decision
+		case HookActionAbortTurn, HookActionHardAbort:
 			return current, decision
 		default:
 			hm.logUnsupportedAction(reg.Name, "before_tool", decision.Action)
@@ -616,10 +689,10 @@ func (hm *HookManager) AfterTool(
 		result,
 		(*ToolResultHookResponse).Clone,
 		func(v *ToolResultHookResponse) bool { return v == nil },
-		func(reg HookRegistration, current *ToolResultHookResponse) (*ToolResultHookResponse, HookDecision, bool) {
+		func(reg HookRegistration, current *ToolResultHookResponse) (*ToolResultHookResponse, HookDecision, error) {
 			interceptor, ok := reg.Hook.(ToolInterceptor)
 			if !ok {
-				return nil, HookDecision{}, false
+				return nil, HookDecision{}, errHookNotApplicable
 			}
 			return hm.callAfterTool(ctx, reg.Name, interceptor, current.Clone())
 		},
@@ -742,7 +815,7 @@ func (hm *HookManager) callBeforeLLM(
 	name string,
 	interceptor LLMInterceptor,
 	req *LLMHookRequest,
-) (*LLMHookRequest, HookDecision, bool) {
+) (*LLMHookRequest, HookDecision, error) {
 	return runInterceptorHook(
 		parent,
 		hm.interceptorTimeout,
@@ -759,7 +832,7 @@ func (hm *HookManager) callAfterLLM(
 	name string,
 	interceptor LLMInterceptor,
 	resp *LLMHookResponse,
-) (*LLMHookResponse, HookDecision, bool) {
+) (*LLMHookResponse, HookDecision, error) {
 	return runInterceptorHook(
 		parent,
 		hm.interceptorTimeout,
@@ -776,7 +849,7 @@ func (hm *HookManager) callBeforeTool(
 	name string,
 	interceptor ToolInterceptor,
 	call *ToolCallHookRequest,
-) (*ToolCallHookRequest, HookDecision, bool) {
+) (*ToolCallHookRequest, HookDecision, error) {
 	return runInterceptorHook(
 		parent,
 		hm.interceptorTimeout,
@@ -793,7 +866,7 @@ func (hm *HookManager) callAfterTool(
 	name string,
 	interceptor ToolInterceptor,
 	resultView *ToolResultHookResponse,
-) (*ToolResultHookResponse, HookDecision, bool) {
+) (*ToolResultHookResponse, HookDecision, error) {
 	return runInterceptorHook(
 		parent,
 		hm.interceptorTimeout,
@@ -834,13 +907,56 @@ func (hm *HookManager) callApproveTool(
 	)
 }
 
+// hookFailureError carries the hook and stage that failed so callers can build
+// a fail-closed decision with an actionable reason and outcome.
+type hookFailureError struct {
+	hook     string
+	stage    string
+	timedOut bool
+	timeout  time.Duration
+	cause    error
+}
+
+func (e *hookFailureError) Error() string {
+	if e.timedOut {
+		return fmt.Sprintf("%s hook %q timed out after %s", e.stage, e.hook, e.timeout)
+	}
+	if e.cause == nil {
+		return fmt.Sprintf("%s hook %q failed", e.stage, e.hook)
+	}
+	return fmt.Sprintf("%s hook %q failed: %v", e.stage, e.hook, e.cause)
+}
+
+func (e *hookFailureError) Is(target error) bool {
+	if e.timedOut {
+		return target == ErrHookTimeout
+	}
+	return target == ErrHookFailed
+}
+
+func (e *hookFailureError) Unwrap() error {
+	return e.cause
+}
+
+func hookFailureDecision(err error, action HookAction) HookDecision {
+	outcome := HookOutcomeHookError
+	if errors.Is(err, ErrHookTimeout) {
+		outcome = HookOutcomeHookTimeout
+	}
+	return HookDecision{
+		Action:  action,
+		Reason:  err.Error(),
+		Outcome: outcome,
+	}
+}
+
 func runInterceptorHook[T any](
 	parent context.Context,
 	timeout time.Duration,
 	name string,
 	stage string,
 	fn func(ctx context.Context) (T, HookDecision, error),
-) (T, HookDecision, bool) {
+) (T, HookDecision, error) {
 	var zero T
 
 	ctx, cancel := context.WithTimeout(parent, timeout)
@@ -865,16 +981,26 @@ func runInterceptorHook[T any](
 				"stage": stage,
 				"error": res.err.Error(),
 			})
-			return zero, HookDecision{}, false
+			return zero, HookDecision{}, &hookFailureError{
+				hook:  name,
+				stage: stage,
+				cause: res.err,
+			}
 		}
-		return res.value, res.decision, true
+		return res.value, res.decision, nil
 	case <-ctx.Done():
 		logger.WarnCF("hooks", "Interceptor hook timed out", map[string]any{
 			"hook":       name,
 			"stage":      stage,
 			"timeout_ms": timeout.Milliseconds(),
 		})
-		return zero, HookDecision{}, false
+		return zero, HookDecision{}, &hookFailureError{
+			hook:     name,
+			stage:    stage,
+			timedOut: true,
+			timeout:  timeout,
+			cause:    ctx.Err(),
+		}
 	}
 }
 

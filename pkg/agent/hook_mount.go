@@ -188,6 +188,7 @@ func (al *AgentLoop) buildConfiguredHooks(
 			Name:     name,
 			Priority: spec.Priority,
 			Source:   HookSourceProcess,
+			FailOpen: spec.FailOpen,
 			Hook:     processHook,
 		})
 	}
