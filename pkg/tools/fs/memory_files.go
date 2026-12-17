@@ -7,8 +7,8 @@ import (
 )
 
 // memoryFiles lists files that only the memory tool may change, so the agent
-// cannot get around its character limits with write_file, edit_file or
-// append_file. Reading them is unaffected.
+// cannot get around its character limits with write_file, edit_file,
+// append_file or delete_file. Reading them is unaffected.
 type memoryFiles []string
 
 // newMemoryFiles keeps each absolute path and its symlink-resolved form, so an
