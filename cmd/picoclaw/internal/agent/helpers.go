@@ -123,21 +123,31 @@ func agentCmd(opts runOptions, in io.Reader, out io.Writer) error {
 	}
 
 	fmt.Fprintf(out, "%s Interactive mode (Ctrl+C to exit)\n\n", internal.Logo)
-	interactiveMode(agentLoop, opts.sessionKey)
+	interactiveMode(agentLoop, opts.sessionKey, !cfg.EphemeralSessions)
 
 	return nil
 }
 
-func interactiveMode(agentLoop *agent.AgentLoop, sessionKey string) {
-	prompt := fmt.Sprintf("%s You: ", internal.Logo)
-
-	rl, err := readline.NewEx(&readline.Config{
+func interactiveReadlineConfig(prompt string, persistHistory bool) *readline.Config {
+	cfg := &readline.Config{
 		Prompt:          prompt,
-		HistoryFile:     filepath.Join(os.TempDir(), ".picoclaw_history"),
-		HistoryLimit:    100,
 		InterruptPrompt: "^C",
 		EOFPrompt:       "exit",
-	})
+	}
+	if persistHistory {
+		cfg.HistoryFile = filepath.Join(os.TempDir(), ".picoclaw_history")
+		cfg.HistoryLimit = 100
+	} else {
+		// --no-session must not load or persist input history.
+		cfg.HistoryLimit = -1
+	}
+	return cfg
+}
+
+func interactiveMode(agentLoop *agent.AgentLoop, sessionKey string, persistHistory bool) {
+	prompt := fmt.Sprintf("%s You: ", internal.Logo)
+
+	rl, err := readline.NewEx(interactiveReadlineConfig(prompt, persistHistory))
 	if err != nil {
 		fmt.Printf("Error initializing readline: %v\n", err)
 		fmt.Println("Falling back to simple input mode...")
