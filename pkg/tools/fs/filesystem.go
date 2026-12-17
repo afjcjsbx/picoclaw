@@ -1382,7 +1382,7 @@ func (t *WriteFileTool) Parameters() map[string]any {
 			},
 			"content": map[string]any{
 				"type":        "string",
-				"description": "Content to write. Standard JSON escaping applies: \\n for newline and \\\\n for literal backslash-n.",
+				"description": "Content to write. " + jsonEscapingNote,
 			},
 			"overwrite": map[string]any{
 				"type":        "boolean",

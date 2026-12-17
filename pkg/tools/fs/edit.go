@@ -33,7 +33,7 @@ func (t *EditFileTool) Name() string {
 func (t *EditFileTool) Description() string {
 	return "Edit a file by replacing old_text with new_text, or applying a V4A patch via patch. Provide either patch or old_text/new_text, not both; old_text must exist exactly once. Prefer patch for multi-hunk edits.\n\n" +
 		"Patch: optional '*** Begin Patch'/'*** End Patch' wrapper and '*** Update File: <path>' header; hunk lines start with ' ' (context), '-' (remove), or '+' (add). '@@' starts a hunk; '*** End of File' anchors the last hunk to EOF or appends a context-less hunk at EOF. Hunks in any order; each needs at least one context/removed line unless it ends with '*** End of File'; context must match exactly once. Single-space line = empty context; blank lines before a closing directive ignored.\n\n" +
-		"Result includes a unified diff when small enough; if truncated/skipped, verify with read_file. JSON escaping: \\n newline, \\\\n literal backslash-n."
+		"Result includes a unified diff when small enough; if truncated/skipped, verify with read_file. " + jsonEscapingNote
 }
 
 func (t *EditFileTool) Parameters() map[string]any {
@@ -125,7 +125,7 @@ func (t *AppendFileTool) Name() string {
 }
 
 func (t *AppendFileTool) Description() string {
-	return "Append content to the end of a file. JSON escaping: \\n newline, \\\\n literal backslash-n."
+	return "Append content to the end of a file. " + jsonEscapingNote
 }
 
 func (t *AppendFileTool) Parameters() map[string]any {

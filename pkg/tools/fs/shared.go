@@ -13,6 +13,9 @@ import (
 
 type ToolResult = toolshared.ToolResult
 
+// jsonEscapingNote is the shared JSON escaping reminder for model-facing file tool prompts.
+const jsonEscapingNote = "JSON escaping: \\n newline, \\\\n literal backslash-n."
+
 // requirePath reads the mandatory "path" argument of a media tool.
 func requirePath(args map[string]any) (string, *ToolResult) {
 	path, _ := args["path"].(string)
