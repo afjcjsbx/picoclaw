@@ -69,28 +69,23 @@ func (t *DeleteFileTool) Execute(ctx context.Context, args map[string]any) *Tool
 		}
 	}
 
-	info, err := t.fs.Lstat(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+	remover, ok := t.fs.(regularFileRemover)
+	if !ok {
+		return ErrorResult("delete_file is not supported by this filesystem")
+	}
+	if err := remover.RemoveRegularFile(path); err != nil {
+		switch {
+		case errors.Is(err, errRemoveTargetIsDirectory):
+			return ErrorResult(fmt.Sprintf("path is a directory, delete_file only deletes individual files: %s", path))
+		case errors.Is(err, errRemoveTargetIsSymlink):
+			return ErrorResult(fmt.Sprintf("refusing to delete symbolic link: %s", path))
+		case errors.Is(err, errRemoveTargetNotRegular):
+			return ErrorResult(fmt.Sprintf("refusing to delete non-regular file: %s", path))
+		case errors.Is(err, fs.ErrNotExist):
 			return ErrorResult(fmt.Sprintf("file not found: %s", path))
+		default:
+			return ErrorResult(err.Error())
 		}
-		return ErrorResult(err.Error())
-	}
-	if info.IsDir() {
-		return ErrorResult(fmt.Sprintf("path is a directory, delete_file only deletes individual files: %s", path))
-	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		return ErrorResult(fmt.Sprintf("refusing to delete symbolic link: %s", path))
-	}
-	if !info.Mode().IsRegular() {
-		return ErrorResult(fmt.Sprintf("refusing to delete non-regular file: %s", path))
-	}
-
-	if err := t.fs.Remove(path); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return ErrorResult(fmt.Sprintf("file not found: %s", path))
-		}
-		return ErrorResult(err.Error())
 	}
 
 	return SilentResult(fmt.Sprintf("Deleted %s", resolveToolPath(t.fs, path)))

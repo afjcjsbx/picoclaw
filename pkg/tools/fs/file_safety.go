@@ -218,18 +218,15 @@ func (p *protectedWriteFs) Open(path string) (fs.File, error) {
 	return p.fileSystem.Open(path)
 }
 
-func (p *protectedWriteFs) Lstat(path string) (fs.FileInfo, error) {
-	if err := p.checkWrite(path); err != nil {
-		return nil, err
-	}
-	return p.fileSystem.Lstat(path)
-}
-
-func (p *protectedWriteFs) Remove(path string) error {
+func (p *protectedWriteFs) RemoveRegularFile(path string) error {
 	if err := p.checkWrite(path); err != nil {
 		return err
 	}
-	return p.fileSystem.Remove(path)
+	remover, ok := p.fileSystem.(regularFileRemover)
+	if !ok {
+		return fmt.Errorf("filesystem does not support file removal")
+	}
+	return remover.RemoveRegularFile(path)
 }
 
 func (p *protectedWriteFs) WriteFile(path string, data []byte) error {

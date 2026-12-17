@@ -212,6 +212,29 @@ func TestDeleteFileTool_LeavesMemoryFilesToTheMemoryTool(t *testing.T) {
 	}
 }
 
+func TestDeleteFileTool_RejectsSymlinkedParentOutsideWorkspace(t *testing.T) {
+	workspace := t.TempDir()
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "outside.txt")
+	if err := os.WriteFile(outside, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(workspace, "escape")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	result := NewDeleteFileTool(workspace, true).Execute(
+		context.Background(),
+		map[string]any{"path": "escape/outside.txt"},
+	)
+	if !result.IsError {
+		t.Fatalf("delete through escaping symlink succeeded: %+v", result)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("outside file was removed: %v", err)
+	}
+}
+
 func TestDeleteFileTool_ParallelSafety(t *testing.T) {
 	workspace := t.TempDir()
 	if resolved, err := filepath.EvalSymlinks(workspace); err == nil {
