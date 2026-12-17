@@ -18,6 +18,7 @@ import {
   IconSearch,
   IconTerminal2,
   IconTool,
+  IconTrash,
   IconUsers,
   IconVolume,
   IconWorld,
@@ -101,6 +102,7 @@ const FILE_TOOLS = new Set([
   "write_file",
   "edit_file",
   "append_file",
+  "delete_file",
 ])
 
 const SEARCH_TOOLS_DISPLAY: ToolDisplay = {
@@ -119,6 +121,7 @@ const TOOL_DISPLAYS: Record<string, ToolDisplay> = {
     icon: IconFileText,
     fields: ["path"],
   },
+  delete_file: { label: "Delete file", icon: IconTrash, fields: ["path"] },
   send_file: { label: "Send file", icon: IconFileText, fields: ["path"] },
   list_dir: { label: "List directory", icon: IconFolder, fields: ["path"] },
   search_files: {

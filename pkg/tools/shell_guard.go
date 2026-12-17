@@ -135,30 +135,31 @@ func (t *ExecTool) guardDefaultDeny(in *guardInput) error {
 }
 
 func (t *ExecTool) guardWorkspace(in *guardInput) error {
-	if !t.restrictToWorkspace {
-		return nil
-	}
-	// The AST pass understands ... components, but these dotted variants are
-	// still caught byte-wise for the platform-independent cases and for
-	// commands the parser cannot inspect.
-	if pathTraversalPattern.MatchString(in.command) {
-		return blockedBySafetyGuard("path traversal detected")
-	}
-
 	cwdPath, err := filepath.Abs(in.cwd)
 	if err != nil {
-		return blockedBySafetyGuard("working directory cannot be resolved")
-	}
-	// Resolve symlinks in the workspace root too. Candidate paths are resolved
-	// with EvalSymlinks before the containment check, so comparing them against
-	// an unresolved root reports every relative path as an escape whenever the
-	// workspace path contains a symlink (for example /var -> /private/var on
-	// macOS, or a symlinked project directory).
-	if resolved, err := filepath.EvalSymlinks(cwdPath); err == nil {
+		if t.restrictToWorkspace {
+			return blockedBySafetyGuard("working directory cannot be resolved")
+		}
+		cwdPath = in.cwd
+	} else if resolved, resolveErr := filepath.EvalSymlinks(cwdPath); resolveErr == nil {
+		// Resolve symlinks in the workspace root too. Candidate paths are
+		// resolved with EvalSymlinks before the containment check, so comparing
+		// them against an unresolved root reports every relative path as an
+		// escape whenever the workspace path contains a symlink (for example
+		// /var -> /private/var on macOS, or a symlinked project directory).
 		cwdPath = resolved
 	}
 
-	return t.checkWorkspacePaths(in, cwdPath)
+	if t.restrictToWorkspace {
+		// The AST pass understands ... components, but these dotted variants are
+		// still caught byte-wise for the platform-independent cases and for
+		// commands the parser cannot inspect.
+		if pathTraversalPattern.MatchString(in.command) {
+			return blockedBySafetyGuard("path traversal detected")
+		}
+		return t.checkWorkspacePaths(in, cwdPath)
+	}
+	return t.checkProtectedPaths(in, cwdPath)
 }
 
 // guardRisk is the last built-in layer: it sees commands that the byte-level

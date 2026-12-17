@@ -589,6 +589,9 @@
     "append_file": {
       "enabled": true
     },
+    "delete_file": {
+      "enabled": true
+    },
     "edit_file": {
       "enabled": true
     },

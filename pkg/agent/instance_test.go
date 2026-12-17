@@ -1677,6 +1677,51 @@ func TestInitSessionStore_ReturnsErrorWhenPathIsFile(t *testing.T) {
 	}
 }
 
+func TestNewAgentInstance_DeleteFileToolRegisteredAndProtectsMemory(t *testing.T) {
+	ws := t.TempDir()
+	memFile := filepath.Join(ws, "memory", "MEMORY.md")
+	if err := os.MkdirAll(filepath.Dir(memFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(memFile, []byte("fact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tempFile := filepath.Join(ws, "temp.txt")
+	if err := os.WriteFile(tempFile, []byte("temporary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{Agents: config.AgentsConfig{Defaults: config.AgentDefaults{
+		Workspace: ws,
+		ModelName: "test-model",
+		Memory:    config.MemoryConfig{Enabled: true},
+	}}}
+	cfg.Tools.DeleteFile.Enabled = true
+	agent := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
+
+	tool, ok := agent.Tools.Get("delete_file")
+	if !ok {
+		t.Fatal("delete_file not registered")
+	}
+	res := tool.Execute(context.Background(), map[string]any{"path": memFile})
+	if !res.IsError || !strings.Contains(res.ForLLM, "memory tool") {
+		t.Fatalf("delete_file on MEMORY.md refused = %v (%s)", res.IsError, res.ForLLM)
+	}
+	res = tool.Execute(context.Background(), map[string]any{"path": tempFile})
+	if res.IsError {
+		t.Fatalf("delete_file on temp file failed: %s", res.ForLLM)
+	}
+	if _, err := os.Lstat(tempFile); !os.IsNotExist(err) {
+		t.Fatalf("temp file still exists: %v", err)
+	}
+
+	cfg.Tools.DeleteFile.Enabled = false
+	disabled := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
+	if _, ok := disabled.Tools.Get("delete_file"); ok {
+		t.Fatal("delete_file registered while disabled")
+	}
+}
+
 func TestNewAgentInstance_FileToolsLeaveMemoryFilesToTheMemoryTool(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		for name, args := range map[string]map[string]any{

@@ -44,7 +44,7 @@ func execDescriptionFor(goos string) string {
 	return strings.Join([]string{
 		fmt.Sprintf("Executes shell commands (PicoClaw safety guards). OS: %s; shell: %s.", osName, shell),
 		"",
-		"Each foreground call starts a fresh shell in the remembered cwd (use `cwd`, not `cd`). Prefer `list_dir`/`search_files`/`read_file`/`edit_file`/`write_file` over shell equivalents. Env is sanitized to safe allowlisted vars; set extras inline (`FOO=bar cmd`).",
+		"Each foreground call starts a fresh shell in the remembered cwd (use `cwd`, not `cd`). Prefer `list_dir`/`search_files`/`read_file`/`edit_file`/`write_file`/`delete_file` over shell equivalents. Env is sanitized to safe allowlisted vars; set extras inline (`FOO=bar cmd`).",
 		"",
 		"Result: `[exec]` metadata (exitCode, timedOut, truncated, durationMs, error), then stdout/stderr with ANSI stripped. Null exitCode = signal termination; 128+N may also signal (137=SIGKILL, 143=SIGTERM): treat as failure. Normal non-zero: grep 1=no match, diff 1=differences. Truncated output is saved to an artifact; read its path with `read_file`.",
 		"",

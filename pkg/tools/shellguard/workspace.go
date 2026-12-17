@@ -27,6 +27,13 @@ type WorkspacePolicy struct {
 	// covered by an operator allowlist. It is responsible for resolving
 	// symlinks; the workspace check only joins and cleans paths.
 	AllowPath func(string) bool
+	// ProtectedPath reports whether an absolute path is denied even when it is
+	// inside the workspace or covered by AllowPath. It is checked before
+	// AllowPath and is enforced regardless of workspace restriction.
+	ProtectedPath func(string) bool
+	// ProtectedOnly disables workspace containment checks and only enforces
+	// ProtectedPath. It is used when workspace restriction is off.
+	ProtectedOnly bool
 }
 
 // WorkspaceError reports a command that cannot be proven to stay inside
@@ -73,6 +80,23 @@ func CheckWorkspaceFile(command string, file *syntax.File, policy WorkspacePolic
 	return checkWorkspaceFile(file, policy, 0)
 }
 
+// CheckProtectedPathsFile validates only ProtectedPath denials without
+// enforcing workspace containment. Commands that cannot be parsed are allowed:
+// the text-level hardline guard still covers literal references.
+func CheckProtectedPathsFile(command string, file *syntax.File, policy WorkspacePolicy) error {
+	if file == nil {
+		return nil
+	}
+	policy.ProtectedOnly = true
+	if normalized := normalizeWorkspace(command); normalized != command {
+		if normalizedFile, err := Parse(normalized); err == nil {
+			return checkWorkspaceFile(normalizedFile, policy, 0)
+		}
+		return nil
+	}
+	return checkWorkspaceFile(file, policy, 0)
+}
+
 // checkWorkspaceScript parses command and applies the workspace policy. The
 // fixed shell rewrites run before parsing, including for scripts reached
 // through sh -c, eval and heredocs.
@@ -87,6 +111,9 @@ func checkWorkspaceText(command string, policy WorkspacePolicy, depth int) error
 
 	file, err := Parse(command)
 	if err != nil {
+		if policy.ProtectedOnly {
+			return nil
+		}
 		// Block scripts this parser cannot inspect rather than leaving a
 		// parser-differential gap. The exec shell does not run syntax it
 		// rejects either, so legitimate commands are unaffected.
@@ -299,7 +326,7 @@ func (s *workspaceState) checkSimple(
 // shell would otherwise be free to change the value without this pass seeing
 // it, and the child environment is shared with nested scripts.
 func (s *workspaceState) checkUnset(args []word) error {
-	if len(args) == 0 || baseCommand(args[0].text) != "unset" {
+	if len(args) == 0 || baseCommand(args[0].text) != "unset" || s.policy.ProtectedOnly {
 		return nil
 	}
 	for _, arg := range args[1:] {
@@ -314,7 +341,7 @@ func (s *workspaceState) checkAssignment(assign *syntax.Assign) error {
 	if assign == nil {
 		return nil
 	}
-	if assign.Name != nil && isPathEnvName(assign.Name.Value) {
+	if assign.Name != nil && isPathEnvName(assign.Name.Value) && !s.policy.ProtectedOnly {
 		return newWorkspaceError("path environment override cannot be validated under workspace restriction")
 	}
 	if assign.Array != nil {
@@ -371,12 +398,15 @@ func (s *workspaceState) checkRedirects(redirs []*syntax.Redirect) error {
 func (s *workspaceState) checkWord(w word, pathPosition bool) error {
 	if w.homePath {
 		if w.dynamic || w.text == "" {
+			if s.policy.ProtectedOnly {
+				return nil
+			}
 			return newWorkspaceError("path outside working dir")
 		}
 		return s.checkPath(w.text)
 	}
 	if w.dynamic {
-		if pathPosition {
+		if pathPosition && !s.policy.ProtectedOnly {
 			return newWorkspaceError("dynamic path cannot be validated under workspace restriction")
 		}
 		return nil
@@ -385,7 +415,7 @@ func (s *workspaceState) checkWord(w word, pathPosition bool) error {
 		return nil
 	}
 	if pathPosition {
-		if !isWorkspaceURL(w.text) && hasParentComponent(w.text) {
+		if !s.policy.ProtectedOnly && !isWorkspaceURL(w.text) && hasParentComponent(w.text) {
 			return newWorkspaceError("path traversal detected")
 		}
 		return s.checkPath(w.text)
@@ -406,6 +436,21 @@ func (s *workspaceState) checkWord(w word, pathPosition bool) error {
 	// remain harmless.
 	if s.hasCwdCandidates() && plainPathOperand(w.text) {
 		return s.checkPath(w.text)
+	}
+	if s.policy.ProtectedPath != nil && !strings.HasPrefix(w.text, "-") && !isAssignment(w.text) {
+		cwds := s.cwds
+		if len(cwds) == 0 && s.policy.Cwd != "" {
+			cwds = []string{s.policy.Cwd}
+		}
+		for _, cwd := range cwds {
+			if cwd == "" {
+				continue
+			}
+			if abs, err := filepath.Abs(filepath.Join(cwd, w.text)); err == nil &&
+				s.policy.ProtectedPath(abs) {
+				return newWorkspaceError("path targets protected workspace trash")
+			}
+		}
 	}
 	return nil
 }
@@ -452,6 +497,9 @@ func relativePathCandidate(text string) (string, bool) {
 // changed into. A path that escapes from any candidate cwd is rejected.
 func (s *workspaceState) checkPath(path string) error {
 	if isFileURL(path) {
+		if s.policy.ProtectedOnly {
+			return nil
+		}
 		return newWorkspaceError("file URL cannot be validated under workspace restriction")
 	}
 	if isWorkspaceURL(path) {
@@ -487,6 +535,12 @@ func (s *workspaceState) checkPathFrom(path, cwd string) error {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return newWorkspaceError("path outside working dir")
+	}
+	if s.policy.ProtectedPath != nil && s.policy.ProtectedPath(absolute) {
+		return newWorkspaceError("path targets protected workspace trash")
+	}
+	if s.policy.ProtectedOnly {
+		return nil
 	}
 	if s.policy.AllowPath == nil || !s.policy.AllowPath(absolute) {
 		return newWorkspaceError("path outside working dir")
