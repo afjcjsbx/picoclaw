@@ -402,6 +402,7 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		ts.opts.Dispatch.SessionScope,
 	)
 	pc.execCtx = toolshared.WithToolSubTurn(pc.execCtx, ts.parentTurnState != nil)
+	pc.execCtx = toolshared.WithToolInboundOrigin(pc.execCtx, ts.opts.Dispatch.InboundContext)
 	pc.execCtx = toolshared.WithToolResultBudget(pc.execCtx, b.exec.toolResultBudgetRunes)
 	if ts.channel == "pico" && ts.opts.AllowInterimPicoPublish && strings.TrimSpace(pc.tc.ID) != "" {
 		toolCallID := pc.tc.ID

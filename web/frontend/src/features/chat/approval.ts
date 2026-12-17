@@ -3,18 +3,26 @@ const EXEC_APPROVAL_TOKEN = /^[0-9a-f]{32}$/i
 
 // isExecApprovalReply mirrors the agent loop's approval-reply parser. It lets
 // the composer send these messages immediately instead of queueing them behind
-// the running turn that is waiting for the approval.
+// the running turn that is waiting for the approval. MCP elicitation replies
+// may carry field=value or JSON payload lines around the token line.
 export function isExecApprovalReply(content: string): boolean {
-  const parts = content.trim().split(/\s+/).filter(Boolean)
-  if (parts.length === 0) {
+  const trimmed = content.trim()
+  if (!trimmed) {
     return false
   }
-  if (parts.length === 1) {
-    return EXEC_APPROVAL_ACTION.test(parts[0])
+  const lines = trimmed.split(/\r?\n/)
+  for (const line of lines) {
+    const parts = line.split(/\s+/).filter(Boolean)
+    for (let index = 0; index + 1 < parts.length; index += 1) {
+      if (
+        EXEC_APPROVAL_ACTION.test(parts[index]) &&
+        EXEC_APPROVAL_TOKEN.test(parts[index + 1])
+      ) {
+        return true
+      }
+    }
   }
 
-  return (
-    EXEC_APPROVAL_ACTION.test(parts[parts.length - 2]) &&
-    EXEC_APPROVAL_TOKEN.test(parts[parts.length - 1])
-  )
+  const parts = trimmed.split(/\s+/).filter(Boolean)
+  return parts.length === 1 && EXEC_APPROVAL_ACTION.test(parts[0])
 }

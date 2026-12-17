@@ -2252,17 +2252,32 @@ type MCPConfig struct {
 	Discovery  ToolDiscoveryConfig `                                json:"discovery"`
 	// MaxInlineTextChars controls how much MCP text stays inline before it is saved as an artifact.
 	MaxInlineTextChars int `json:"max_inline_text_chars,omitempty" env:"PICOCLAW_TOOLS_MCP_MAX_INLINE_TEXT_CHARS"`
+	// ElicitationTimeoutSeconds is how long a server input request waits for
+	// the originating user before it is automatically declined. 0 means 300s.
+	ElicitationTimeoutSeconds int `json:"elicitation_timeout_seconds,omitempty" env:"PICOCLAW_TOOLS_MCP_ELICITATION_TIMEOUT_SECONDS"`
 	// Servers is a map of server name to server configuration
 	Servers map[string]MCPServerConfig `json:"servers,omitempty"`
 }
 
-const DefaultMCPMaxInlineTextChars = 16 * 1024
+const (
+	DefaultMCPMaxInlineTextChars = 16 * 1024
+	// DefaultMCPElicitationTimeoutSeconds is how long an MCP elicitation
+	// request waits for user input when no timeout is configured.
+	DefaultMCPElicitationTimeoutSeconds = 300
+)
 
 func (c *MCPConfig) GetMaxInlineTextChars() int {
 	if c.MaxInlineTextChars > 0 {
 		return c.MaxInlineTextChars
 	}
 	return DefaultMCPMaxInlineTextChars
+}
+
+func (c *MCPConfig) GetElicitationTimeoutSeconds() int {
+	if c.ElicitationTimeoutSeconds > 0 {
+		return c.ElicitationTimeoutSeconds
+	}
+	return DefaultMCPElicitationTimeoutSeconds
 }
 
 func LoadConfig(path string) (*Config, error) {

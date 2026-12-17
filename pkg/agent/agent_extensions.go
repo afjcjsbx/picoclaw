@@ -265,6 +265,7 @@ func (al *AgentLoop) removeMCPServerTools(serverName string, tools []*sdkmcp.Too
 		if agent.ContextBuilder != nil {
 			agent.ContextBuilder.UnregisterPromptContributor("mcp:" + serverName)
 		}
+		al.syncMCPResourceToolsForAgent(id, agent, al.mcp.getManager())
 	}
 }
 

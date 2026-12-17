@@ -105,7 +105,12 @@
       "deny": "拒绝",
       "approved": "已批准",
       "denied": "已拒绝",
-      "sendFailed": "发送审批响应失败"
+      "sendFailed": "发送审批响应失败",
+      "mcpTitle": "需要 MCP 服务器输入",
+      "mcpDescription": "MCP 服务器请求提供信息以继续。",
+      "server": "服务器",
+      "fields": "请求字段",
+      "submit": "提交"
     },
     "toolCallExplanationLabel": "调用提示",
     "toolCallFunctionLabel": "调用摘要",

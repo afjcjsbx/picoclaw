@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -17,32 +20,86 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
-// dialedServer is a completed MCP handshake: the live session plus the tools
+// dialSetup carries optional client features for one connection. Roots expose
+// the workspace to the server; elicitation wires the origin-aware handler.
+type dialSetup struct {
+	workspace   string
+	elicitation *elicitationState
+}
+
+// dialedServer is a completed MCP handshake: the live session plus the metadata
 // the server advertised during initialization.
 type dialedServer struct {
-	Session *mcp.ClientSession
-	Tools   []*mcp.Tool
+	Session            *mcp.ClientSession
+	Tools              []*mcp.Tool
+	Prompts            []*mcp.Prompt
+	ResourcesSupported bool
 }
 
 // dialServer performs the handshake shared by native and plugin servers:
-// create the client, connect the transport and list the server tools.
+// create the client, connect the transport and list the server tools/prompts.
 func dialServer(
 	ctx context.Context,
 	clientName string,
 	transport mcp.Transport,
 	serverName string,
+	setups ...dialSetup,
 ) (dialedServer, error) {
-	client := mcp.NewClient(&mcp.Implementation{Name: clientName, Version: "1.0.0"}, nil)
+	var setup dialSetup
+	if len(setups) > 0 {
+		setup = setups[0]
+	}
+	client := newMCPClient(clientName, setup)
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
 		return dialedServer{}, err
 	}
-	tools, err := listServerTools(ctx, serverName, session, session.InitializeResult())
+	initResult := session.InitializeResult()
+	tools, err := listServerTools(ctx, serverName, session, initResult)
 	if err != nil {
 		_ = session.Close()
 		return dialedServer{}, err
 	}
-	return dialedServer{Session: session, Tools: tools}, nil
+	prompts := listServerPrompts(ctx, serverName, session, initResult)
+	resourcesSupported := initResult != nil && initResult.Capabilities.Resources != nil
+	return dialedServer{
+		Session:            session,
+		Tools:              tools,
+		Prompts:            prompts,
+		ResourcesSupported: resourcesSupported,
+	}, nil
+}
+
+func newMCPClient(clientName string, setup dialSetup) *mcp.Client {
+	opts := &mcp.ClientOptions{}
+	if setup.elicitation != nil {
+		opts.ElicitationHandler = setup.elicitation.handle
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: clientName, Version: "1.0.0"}, opts)
+	if root, ok := workspaceRoot(setup.workspace); ok {
+		client.AddRoots(root)
+	}
+	return client
+}
+
+// workspaceRoot converts the configured workspace into the file:// root
+// advertised to MCP servers. Roots are deprecated in newer protocol versions,
+// but still understood by existing servers and cost only a few bytes.
+func workspaceRoot(workspace string) (*mcp.Root, bool) {
+	workspace = strings.TrimSpace(workspace)
+	if workspace == "" {
+		return nil, false
+	}
+	abs, err := filepath.Abs(fileutil.ExpandHome(workspace))
+	if err != nil {
+		return nil, false
+	}
+	path := filepath.ToSlash(filepath.Clean(abs))
+	if runtime.GOOS == "windows" && !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	uri := (&url.URL{Scheme: "file", Path: path}).String()
+	return &mcp.Root{URI: uri, Name: "workspace"}, true
 }
 
 // httpTransportMode selects which HTTP stack buildHTTPTransport returns.

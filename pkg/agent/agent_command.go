@@ -50,6 +50,15 @@ func (al *AgentLoop) handleCommand(
 		return reply, handled
 	}
 
+	// MCP prompts are fetched from the server only when invoked and continue
+	// through the regular turn as an expanded user message.
+	if matched, reply := al.expandMCPPromptCommand(ctx, msg, agent, opts); matched {
+		if reply != "" {
+			return reply, true
+		}
+		return "", false
+	}
+
 	// Custom commands expand into a normal user prompt and continue through the
 	// regular agent turn instead of replying directly. A command that expands to
 	// an empty prompt replies with a clear error instead of falling through to
@@ -406,6 +415,9 @@ func (al *AgentLoop) buildCommandsRuntime(
 				return toolInfos[i].Name < toolInfos[j].Name
 			})
 			return toolInfos, nil
+		},
+		ListMCPPrompts: func(serverName string) ([]commands.MCPServerPrompts, error) {
+			return al.listMCPPromptsForAgent(ctx, agent, serverName)
 		},
 		GetEnabledChannels: func() []string {
 			if al.channelManager == nil {

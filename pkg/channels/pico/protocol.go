@@ -72,6 +72,11 @@ const (
 	ApprovalKeyCommand   = "command"
 	ApprovalKeyReason    = "reason"
 	ApprovalKeyExpiresAt = "expires_at"
+	// ApprovalKeyKind distinguishes exec approvals from MCP elicitation forms.
+	ApprovalKeyKind = "kind"
+	// ApprovalKeyServer and ApprovalKeyFields describe an MCP elicitation.
+	ApprovalKeyServer = "server"
+	ApprovalKeyFields = "fields"
 )
 
 // PicoMessage is the wire format for all Pico Protocol messages.
