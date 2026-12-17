@@ -128,6 +128,67 @@ func TestHandleWebSocket_RejectsBrowserOriginWhenAllowOriginsEmpty(t *testing.T)
 	_ = resp.Body.Close()
 }
 
+func TestHandleWebSocket_OriginAllowlistEnforcement(t *testing.T) {
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{AllowOrigins: []string{"https://allowed.example"}}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(bc, cfg, bus.NewMessageBus())
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	server := httptest.NewServer(ch)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/pico/ws"
+
+	for _, tc := range []struct {
+		name    string
+		origin  string
+		set     bool
+		wantErr bool
+	}{
+		{name: "configured_origin", origin: "https://allowed.example", set: true, wantErr: false},
+		{name: "non_browser_missing_origin", set: false, wantErr: false},
+		{name: "foreign_origin", origin: "https://evil.example", set: true, wantErr: true},
+		{name: "null_origin", origin: "null", set: true, wantErr: true},
+		{name: "empty_origin", origin: "", set: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			header := http.Header{"Authorization": {"Bearer test-token"}}
+			if tc.set {
+				header.Set("Origin", tc.origin)
+			}
+			conn, resp, err := websocket.DefaultDialer.Dial(wsURL, header)
+			if tc.wantErr {
+				if err == nil {
+					_ = conn.Close()
+					t.Fatal("Dial() succeeded, want origin rejection")
+				}
+				if resp == nil || resp.StatusCode != http.StatusForbidden {
+					status := 0
+					if resp != nil {
+						status = resp.StatusCode
+					}
+					t.Fatalf("status = %d, want %d", status, http.StatusForbidden)
+				}
+				_ = resp.Body.Close()
+				return
+			}
+			if err != nil {
+				t.Fatalf("Dial() error = %v", err)
+			}
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			_ = conn.Close()
+		})
+	}
+}
+
 func TestHandleMessageSend_ForwardsMessageMetadata(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
