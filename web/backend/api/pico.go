@@ -5,8 +5,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
@@ -43,6 +47,11 @@ func (h *Handler) createWsProxy(
 			if upstreamProtocol != "" {
 				r.Out.Header.Set(protocolKey, upstreamProtocol)
 			}
+			// The launcher has already validated the browser Origin before
+			// proxying. Treat this as a trusted non-browser client so the
+			// gateway's allow_origins setting governs direct browser
+			// connections without mirroring the launcher's dynamic origins.
+			r.Out.Header.Del("Origin")
 		},
 		ModifyResponse: func(r *http.Response) error {
 			if prot := r.Header.Values(protocolKey); len(prot) > 0 {
@@ -149,11 +158,147 @@ func (h *Handler) writePicoInfoResponse(
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+func canonicalPicoOrigin(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return "", false
+	}
+
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil || u.Opaque != "" || u.User != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	if u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", false
+	}
+	port := u.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	} else {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", false
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), true
+}
+
+func requestPicoOrigin(r *http.Request) (string, bool) {
+	values := r.Header.Values("Origin")
+	if len(values) != 1 {
+		return "", false
+	}
+	return canonicalPicoOrigin(values[0])
+}
+
+func requestFromTrustedProxy(r *http.Request, trustedProxyCIDRs []string) bool {
+	if len(trustedProxyCIDRs) == 0 {
+		return false
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	peer := net.ParseIP(host)
+	if peer == nil {
+		return false
+	}
+	for _, raw := range trustedProxyCIDRs {
+		_, network, err := net.ParseCIDR(strings.TrimSpace(raw))
+		if err == nil && network != nil && network.Contains(peer) {
+			return true
+		}
+	}
+	return false
+}
+
+func hostWithForwardedPort(host, port string) string {
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		return host
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		return net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"), port)
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func (h *Handler) expectedPicoProxyOrigin(r *http.Request, trustForwarded bool) (string, bool) {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	host := strings.TrimSpace(r.Host)
+	if trustForwarded {
+		if proto := forwardedProtoFirst(r); proto != "" {
+			switch proto {
+			case "https", "wss":
+				scheme = "https"
+			case "http", "ws":
+				scheme = "http"
+			}
+		}
+		if forwardedHost := forwardedHostFirst(r); forwardedHost != "" {
+			host = forwardedHost
+		}
+		if forwardedPort := forwardedPortFirst(r); forwardedPort != "" && host != "" {
+			host = hostWithForwardedPort(host, forwardedPort)
+		}
+	}
+	if host == "" || strings.ContainsAny(host, " \t\r\n") {
+		return "", false
+	}
+	return canonicalPicoOrigin(scheme + "://" + host)
+}
+
+func (h *Handler) validPicoProxyOrigin(r *http.Request) bool {
+	got, ok := requestPicoOrigin(r)
+	if !ok {
+		return false
+	}
+
+	cfg, err := h.loadLauncherConfig()
+	if err != nil {
+		cfg = h.launcherFallbackConfig()
+	}
+	trustForwarded := requestFromTrustedProxy(r, cfg.TrustedProxyCIDRs)
+	if want, ok := h.expectedPicoProxyOrigin(r, trustForwarded); ok && got == want {
+		return true
+	}
+	for _, allowed := range cfg.AllowedOrigins {
+		allowed = strings.TrimSpace(allowed)
+		if allowed == "*" {
+			return true
+		}
+		if canonical, ok := canonicalPicoOrigin(allowed); ok && canonical == got {
+			return true
+		}
+	}
+	return false
+}
+
 // handleWebSocketProxy wraps a reverse proxy to handle WebSocket connections.
-// It relies on launcher dashboard auth, then injects the raw pico token only
-// on the upstream gateway request.
+// It relies on launcher dashboard auth, validates the browser Origin, then
+// injects the raw pico token only on the upstream gateway request.
 func (h *Handler) handleWebSocketProxy() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !h.validPicoProxyOrigin(r) {
+			logger.Warnf("Rejected Pico WebSocket proxy request with invalid Origin: %q", r.Header.Get("Origin"))
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+
 		pidData := h.gatewayPIDForProxy()
 		if pidData == nil {
 			logger.Warnf("Gateway not available for WebSocket proxy")

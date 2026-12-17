@@ -91,6 +91,7 @@ That file currently stores:
 - `allowed_cidrs`
 - `allow_localhost_bypass`
 - `trusted_proxy_cidrs`
+- `allowed_origins` (extra browser origins allowed to open the launcher-proxied Pico WebSocket `/pico/ws`; the launcher origin itself is always allowed)
 
 If `-port` or `-public` are passed explicitly, the CLI flag wins for that run.
 If they are omitted, stored launcher settings are used.
@@ -163,7 +164,8 @@ When public access is enabled:
 - the launcher still protects the dashboard with password login
 - optional `allowed_cidrs` can restrict which client IP ranges may connect
 - `allow_localhost_bypass` defaults to `true`; set it to `false` when same-host proxies or tunnels should not bypass `allowed_cidrs`
-- optional `trusted_proxy_cidrs` can trust specific reverse proxies to supply the original client IP through headers such as `X-Forwarded-For`
+- optional `trusted_proxy_cidrs` can trust specific reverse proxies to supply the original client IP through headers such as `X-Forwarded-For`; the launcher also accepts `X-Forwarded-Proto`/`X-Forwarded-Host` for Pico WebSocket origin checks only from these peers
+- optional `allowed_origins` lists extra browser origins allowed to connect through the launcher-proxied `/pico/ws` endpoint; the launcher's own origin is always accepted and missing or foreign `Origin` headers are rejected
 - trusted proxy deployments should overwrite or sanitize forwarding headers such as `X-Forwarded-For` and `X-Real-IP` instead of passing through user-supplied values
 - the gateway host is overridden so remote clients can still use the launcher-managed proxy paths
 
