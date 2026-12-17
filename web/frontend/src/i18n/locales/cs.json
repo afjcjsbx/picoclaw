@@ -1048,7 +1048,8 @@
           "requires_skills": "Nejprve aktivujte `tools.skills`, aby byl tento nástroj registru dovedností dostupný.",
           "requires_subagent": "Nejprve aktivujte `tools.subagent`, aby nástroj spawn mohl delegovat práci.",
           "requires_web_search_provider": "Nakonfigurujte alespoň jednoho připraveného externího providera webového vyhledávání.",
-          "requires_spawn": "Před spuštěním nástroje subagent povolte `tools.spawn` nebo `tools.spawn_status`."
+          "requires_spawn": "Před spuštěním nástroje subagent povolte `tools.spawn` nebo `tools.spawn_status`.",
+          "requires_legacy_context_manager": "Vyhledávání v minulých relacích vyžaduje legacy správce kontextu; seahorse místo toho nabízí `short_grep`."
         },
         "automatic": "Automatické",
         "self_write": {
