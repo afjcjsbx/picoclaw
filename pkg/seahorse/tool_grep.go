@@ -26,7 +26,7 @@ func (t *GrepTool) Name() string {
 func (t *GrepTool) Description() string {
 	return `Search session summaries and messages for matching content.
 
-Pattern syntax: words ("authentication"); AND/OR/NOT ("auth AND login"); wildcard %auth% (substring match).
+Pattern syntax: words ("authentication"); AND ("auth AND login"); OR ("auth OR signin"); NOT ("bug NOT fixed", excludes fixed); wildcard %auth% (substring match).
 Summary depth: 0 = created from messages, most detailed; 1+ = created from summaries, more compressed but covers longer time.
 
 Parameters: pattern (required); scope: both (default), summary, or message; role: user or assistant (omit for all); last: time shortcut like 6h, 7d, 2w, 1m (h/d/w/m = hours/days/weeks/months; 1m = 30 days); all_conversations (default: current only); since/before: ISO8601 timestamp; limit (default: 20).
