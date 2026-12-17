@@ -430,7 +430,7 @@ func (hm *HookManager) AfterLLM(ctx context.Context, resp *LLMHookResponse) (*LL
 		func(reg HookRegistration, current *LLMHookResponse) (*LLMHookResponse, HookDecision, error) {
 			interceptor, ok := reg.Hook.(LLMInterceptor)
 			if !ok {
-				return nil, HookDecision{}, errHookNotApplicable
+				return nil, HookDecision{Action: HookActionContinue}, nil
 			}
 			return hm.callAfterLLM(ctx, reg.Name, interceptor, current.Clone())
 		},
@@ -438,8 +438,6 @@ func (hm *HookManager) AfterLLM(ctx context.Context, resp *LLMHookResponse) (*LL
 		hm.logUnsupportedAction,
 	)
 }
-
-var errHookNotApplicable = errors.New("hook does not implement stage")
 
 // runAfterHooks applies after-stage interceptors in order. It clones the
 // original value only when at least one hook is mounted.
@@ -460,9 +458,6 @@ func runAfterHooks[T any](
 	for _, reg := range hooks {
 		next, decision, err := run(reg, current)
 		if err != nil {
-			if errors.Is(err, errHookNotApplicable) {
-				continue
-			}
 			// After-stage hooks are observational/post-processing: a failure
 			// leaves the current value untouched instead of blocking the turn.
 			logger.WarnCF("hooks", "After-stage hook failed; continuing without modification", map[string]any{
@@ -692,7 +687,7 @@ func (hm *HookManager) AfterTool(
 		func(reg HookRegistration, current *ToolResultHookResponse) (*ToolResultHookResponse, HookDecision, error) {
 			interceptor, ok := reg.Hook.(ToolInterceptor)
 			if !ok {
-				return nil, HookDecision{}, errHookNotApplicable
+				return nil, HookDecision{Action: HookActionContinue}, nil
 			}
 			return hm.callAfterTool(ctx, reg.Name, interceptor, current.Clone())
 		},
