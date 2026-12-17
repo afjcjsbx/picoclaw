@@ -819,30 +819,8 @@ func readMessages(path string, skip int) ([]providers.Message, error) {
 // readMessagesFile is readMessages plus whether the file exists, so callers
 // can distinguish a cleared session (empty file) from a missing one.
 func readMessagesFile(path string, skip int) ([]providers.Message, bool, error) {
-	f, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return []providers.Message{}, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("memory: open jsonl: %w", err)
-	}
-	defer f.Close()
-
-	var msgs []providers.Message
-	scanner := bufio.NewScanner(f)
-	// Allow large lines for tool results (read_file, web search, etc.).
-	scanner.Buffer(make([]byte, 0, 64*1024), maxLineSize)
-
-	lineNum := 0
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		lineNum++
-		if lineNum <= skip {
-			continue
-		}
+	msgs := []providers.Message{}
+	found, err := EachSessionLine(path, skip, func(i int, line []byte) bool {
 		var msg providers.Message
 		if err := json.Unmarshal(line, &msg); err != nil {
 			// Corrupt line — likely a partial write from a crash.
@@ -850,22 +828,18 @@ func readMessagesFile(path string, skip int) ([]providers.Message, bool, error) 
 			// fail the entire read; this is the standard JSONL
 			// recovery pattern.
 			log.Printf("memory: skipping corrupt line %d in %s: %v",
-				lineNum, filepath.Base(path), err)
-			continue
+				skip+i+1, filepath.Base(path), err)
+			return true
 		}
-		if messageutil.IsTransientAssistantThoughtMessage(msg) {
-			continue
+		if !messageutil.IsTransientAssistantThoughtMessage(msg) {
+			msgs = append(msgs, msg)
 		}
-		msgs = append(msgs, msg)
+		return true
+	})
+	if err != nil {
+		return nil, found, err
 	}
-	if scanner.Err() != nil {
-		return nil, true, fmt.Errorf("memory: scan jsonl: %w", scanner.Err())
-	}
-
-	if msgs == nil {
-		msgs = []providers.Message{}
-	}
-	return msgs, true, nil
+	return msgs, found, nil
 }
 
 // scanRetainedMessageLines returns the total number of non-empty raw JSONL

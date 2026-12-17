@@ -169,10 +169,12 @@ func isPruneCandidate(msg providers.Message) bool {
 // source instead of an eviction archive. read_file and search_files format
 // their output with line numbers, so archiving it would persist a numbered copy;
 // a stub that names the file or search is smaller and keeps the artifact
-// directory free of presentation text.
+// directory free of presentation text. session_search and session_history are
+// source-backed too: their output is a copy of private transcripts that the
+// session files already hold, so it is not archived to disk a second time.
 func sourceBackedTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "read_file", "search_files":
+	case "read_file", "search_files", "session_search", "session_history":
 		return true
 	default:
 		return false

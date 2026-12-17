@@ -261,37 +261,16 @@ func sortForUsage(files []sessionFile) {
 // readSessionFiles lists the sessions of a directory from their metadata files.
 // A missing directory holds no sessions.
 func readSessionFiles(dir string) ([]sessionFile, error) {
-	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("memory: read session directory: %w", err)
-	}
-
 	var files []sessionFile
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".meta.json") {
-			continue
-		}
-		metaPath := filepath.Join(dir, entry.Name())
-		data, readErr := os.ReadFile(metaPath)
-		if readErr != nil {
-			log.Printf("memory: skipping unreadable meta %s: %v", entry.Name(), readErr)
-			continue
-		}
-		var meta SessionMeta
-		if err := json.Unmarshal(data, &meta); err != nil || meta.Key == "" {
-			log.Printf("memory: skipping corrupt meta %s", entry.Name())
-			continue
-		}
+	err := EachSessionMeta(dir, func(stem string, meta SessionMeta) bool {
 		files = append(files, sessionFile{
 			key:       meta.Key,
 			meta:      meta,
-			jsonlPath: strings.TrimSuffix(metaPath, ".meta.json") + ".jsonl",
+			jsonlPath: filepath.Join(dir, stem+".jsonl"),
 		})
-	}
-	return files, nil
+		return true
+	})
+	return files, err
 }
 
 // backfillUsage initializes the counters of the sessions that lack them. It
