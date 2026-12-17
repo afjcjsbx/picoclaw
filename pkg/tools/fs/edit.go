@@ -125,7 +125,7 @@ func (t *AppendFileTool) Name() string {
 }
 
 func (t *AppendFileTool) Description() string {
-	return "Append content to the end of a file. Standard JSON escaping applies: \\n for newline and \\\\n for literal backslash-n."
+	return "Append content to the end of a file. JSON escaping: \\n newline, \\\\n literal backslash-n."
 }
 
 func (t *AppendFileTool) Parameters() map[string]any {
