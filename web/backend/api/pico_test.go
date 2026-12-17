@@ -751,6 +751,38 @@ func TestCreatePicoHTTPProxyInjectsGatewayAuth(t *testing.T) {
 	}
 }
 
+func TestCreateWsProxyStripsValidatedOrigin(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	h := NewHandler(configPath)
+
+	var capturedOrigin string
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		capturedOrigin = req.Header.Get("Origin")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("ok")),
+			Request:    req,
+		}, nil
+	})
+	target, err := url.Parse("http://gateway.local")
+	if err != nil {
+		t.Fatalf("url.Parse() error = %v", err)
+	}
+	proxy := h.createWsProxy(gatewayEndpoint{url: target, transport: transport}, "", "token.test")
+	req := httptest.NewRequest(http.MethodGet, "http://launcher.local:18800/pico/ws", nil)
+	req.Header.Set("Origin", "http://launcher.local:18800")
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if capturedOrigin != "" {
+		t.Fatalf("forwarded Origin = %q, want empty", capturedOrigin)
+	}
+}
+
 func TestHandlePicoMediaProxyUsesRawBearerToken(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("PICOCLAW_HOME", home)

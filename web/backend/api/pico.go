@@ -47,6 +47,11 @@ func (h *Handler) createWsProxy(
 			if upstreamProtocol != "" {
 				r.Out.Header.Set(protocolKey, upstreamProtocol)
 			}
+			// The launcher has already validated the browser Origin before
+			// proxying. Treat this as a trusted non-browser client so the
+			// gateway's allow_origins setting governs direct browser
+			// connections without mirroring the launcher's dynamic origins.
+			r.Out.Header.Del("Origin")
 		},
 		ModifyResponse: func(r *http.Response) error {
 			if prot := r.Header.Values(protocolKey); len(prot) > 0 {
