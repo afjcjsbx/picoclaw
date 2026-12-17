@@ -51,7 +51,11 @@ func TestPicoChannel_CheckOriginFailsClosedWhenAllowOriginsEmpty(t *testing.T) {
 		{name: "foreign_browser_origin", origins: []string{"http://evil.example"}, want: false},
 		{name: "same_origin_browser", origins: []string{"http://launcher.local:18800"}, want: false},
 		{name: "empty_origin_header", origins: []string{""}, want: false},
-		{name: "multiple_origin_headers", origins: []string{"http://localhost:18800", "http://evil.example"}, want: false},
+		{
+			name:    "multiple_origin_headers",
+			origins: []string{"http://localhost:18800", "http://evil.example"},
+			want:    false,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

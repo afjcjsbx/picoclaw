@@ -15,7 +15,7 @@ func TestHandleWebSocketProxyRejectsForeignAndMissingOriginAfterDashboardAuth(t 
 	h := NewHandler(configPath)
 	auth := middleware.LauncherDashboardAuth(middleware.LauncherDashboardAuthConfig{
 		ExpectedCookie: "valid-session-cookie",
-	}, http.HandlerFunc(h.handleWebSocketProxy()))
+	}, h.handleWebSocketProxy())
 
 	for _, tc := range []struct {
 		name   string
