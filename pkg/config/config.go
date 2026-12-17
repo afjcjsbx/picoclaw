@@ -56,6 +56,11 @@ type Config struct {
 	// BuildInfo contains build-time version information
 	BuildInfo BuildInfo `json:"build_info,omitempty" yaml:"-"`
 
+	// EphemeralSessions is a runtime-only flag used by headless CLI runs
+	// (--no-session). When true agents keep conversation state in memory and
+	// no session or context-manager store is created or written to disk.
+	EphemeralSessions bool `json:"-" yaml:"-"`
+
 	// cache for sensitive values and compiled regex (computed once)
 	sensitiveCache *SensitiveDataCache
 }

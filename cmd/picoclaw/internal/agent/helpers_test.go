@@ -24,3 +24,13 @@ func TestConfigureExecSessionPersistenceCreatesStore(t *testing.T) {
 	require.True(t, info.IsDir(), "exec session store should be a directory")
 	require.Zero(t, info.Mode().Perm()&0o077, "exec session store must not be group/world accessible")
 }
+
+func TestInteractiveReadlineConfigHistoryPersistence(t *testing.T) {
+	persistent := interactiveReadlineConfig("You: ", true)
+	require.NotEmpty(t, persistent.HistoryFile)
+	require.Equal(t, 100, persistent.HistoryLimit)
+
+	ephemeral := interactiveReadlineConfig("You: ", false)
+	require.Empty(t, ephemeral.HistoryFile)
+	require.Equal(t, -1, ephemeral.HistoryLimit)
+}
