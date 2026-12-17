@@ -188,8 +188,10 @@ func registerSharedTools(
 		// Past-session recall exists for the legacy context manager, whose
 		// compaction deletes what it summarizes; seahorse has short_grep. The
 		// runtime type is checked, not the config string: seahorse falls back to
-		// legacy when it cannot start.
-		if _, legacy := al.contextManager.(*legacyContextManager); legacy && cfg.Tools.IsToolEnabled("session_search") {
+		// legacy when it cannot start. Ephemeral sessions never read persisted
+		// transcripts, so they must not expose tools backed by workspace/sessions.
+		if _, legacy := al.contextManager.(*legacyContextManager); legacy &&
+			!cfg.EphemeralSessions && cfg.Tools.IsToolEnabled("session_search") {
 			search, history := recalltools.NewSessionTools(
 				filepath.Join(agent.Workspace, "sessions"), cfg.Tools.SessionSearch.Visibility)
 			agent.Tools.Register(search)
