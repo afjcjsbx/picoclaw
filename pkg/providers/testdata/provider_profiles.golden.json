@@ -1,0 +1,3456 @@
+{
+  "alibaba-coding": {
+    "id": "alibaba-coding",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://coding-intl.dashscope.aliyuncs.com/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "alibaba-coding/qwen-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "alibaba-coding/qwen-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "alibaba-coding/qwen-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "alibaba-coding-anthropic": {
+    "id": "alibaba-coding-anthropic",
+    "transport": "anthropic-messages",
+    "default_api_base": "https://coding-intl.dashscope.aliyuncs.com/apps/anthropic",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/v1/messages",
+        "auth_headers": {
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "cache_control": {
+            "type": "ephemeral"
+          },
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-test",
+          "system": "You are terse."
+        }
+      },
+      "tool_call": {
+        "path": "/v1/messages",
+        "auth_headers": {
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "cache_control": {
+            "type": "ephemeral"
+          },
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-test",
+          "system": "You are terse.",
+          "tools": [
+            {
+              "description": "Get the current weather for a city.",
+              "input_schema": {
+                "properties": {
+                  "city": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city"
+                ],
+                "type": "object"
+              },
+              "name": "get_weather"
+            }
+          ]
+        }
+      },
+      "stream_unsupported": "provider does not implement StreamingProvider"
+    }
+  },
+  "anthropic": {
+    "id": "anthropic",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.anthropic.com/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/v1/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-test"
+        }
+      },
+      "tool_call": {
+        "path": "/v1/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/v1/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "anthropic-messages": {
+    "id": "anthropic-messages",
+    "transport": "anthropic-messages",
+    "default_api_base": "https://api.anthropic.com/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/v1/messages",
+        "auth_headers": {
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "cache_control": {
+            "type": "ephemeral"
+          },
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-test",
+          "system": "You are terse."
+        }
+      },
+      "tool_call": {
+        "path": "/v1/messages",
+        "auth_headers": {
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "cache_control": {
+            "type": "ephemeral"
+          },
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-test",
+          "system": "You are terse.",
+          "tools": [
+            {
+              "description": "Get the current weather for a city.",
+              "input_schema": {
+                "properties": {
+                  "city": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city"
+                ],
+                "type": "object"
+              },
+              "name": "get_weather"
+            }
+          ]
+        }
+      },
+      "stream_unsupported": "provider does not implement StreamingProvider"
+    }
+  },
+  "antigravity": {
+    "id": "antigravity",
+    "transport": "antigravity-oauth",
+    "http_api": false,
+    "empty_api_key_allowed": true,
+    "unsupported": "provider does not expose an HTTP chat wire (CLI, OAuth, or cloud SDK)"
+  },
+  "avian": {
+    "id": "avian",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.avian.io/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "avian/model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "avian/model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "avian/model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "azure": {
+    "id": "azure",
+    "transport": "azure-responses",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/openai/v1/responses",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "input": [
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "instructions": "You are terse.",
+          "max_output_tokens": 64,
+          "model": "azure-deployment",
+          "store": false
+        }
+      },
+      "tool_call": {
+        "path": "/openai/v1/responses",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "input": [
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "instructions": "You are terse.",
+          "max_output_tokens": 64,
+          "model": "azure-deployment",
+          "store": false,
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "description": "Get the current weather for a city.",
+              "name": "get_weather",
+              "parameters": {
+                "properties": {
+                  "city": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city"
+                ],
+                "type": "object"
+              },
+              "strict": false,
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream_unsupported": "provider does not implement StreamingProvider"
+    }
+  },
+  "bedrock": {
+    "id": "bedrock",
+    "transport": "bedrock-converse",
+    "http_api": false,
+    "empty_api_key_allowed": true,
+    "unsupported": "AWS Bedrock uses the Converse API and is unavailable without the bedrock build tag"
+  },
+  "byteplus": {
+    "id": "byteplus",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://ark.ap-southeast.bytepluses.com/api/v3",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "byteplus/model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "byteplus/model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "byteplus/model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "cerebras": {
+    "id": "cerebras",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.cerebras.ai/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "cerebras/gpt-oss-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "cerebras/gpt-oss-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "cerebras/gpt-oss-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "claude-cli": {
+    "id": "claude-cli",
+    "transport": "claude-cli",
+    "http_api": false,
+    "empty_api_key_allowed": true,
+    "unsupported": "provider does not expose an HTTP chat wire (CLI, OAuth, or cloud SDK)"
+  },
+  "codex-cli": {
+    "id": "codex-cli",
+    "transport": "codex-cli",
+    "http_api": false,
+    "empty_api_key_allowed": true,
+    "unsupported": "provider does not expose an HTTP chat wire (CLI, OAuth, or cloud SDK)"
+  },
+  "deepseek": {
+    "id": "deepseek",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.deepseek.com/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "deepseek-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "deepseek-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "deepseek-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "elevenlabs": {
+    "id": "elevenlabs",
+    "transport": "asr-only",
+    "default_api_base": "https://api.elevenlabs.io",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "unsupported": "ElevenLabs is exposed in the model catalog for speech-to-text, not chat"
+  },
+  "gemini": {
+    "id": "gemini",
+    "transport": "gemini-generate-content",
+    "default_api_base": "https://generativelanguage.googleapis.com/v1beta",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/models/gemini-test:generateContent",
+        "auth_headers": {
+          "X-Goog-Api-Key": "test-key"
+        },
+        "body": {
+          "contents": [
+            {
+              "parts": [
+                {
+                  "text": "Say hello."
+                }
+              ],
+              "role": "user"
+            }
+          ],
+          "generationConfig": {
+            "maxOutputTokens": 64
+          },
+          "systemInstruction": {
+            "parts": [
+              {
+                "text": "You are terse."
+              }
+            ]
+          }
+        }
+      },
+      "tool_call": {
+        "path": "/models/gemini-test:generateContent",
+        "auth_headers": {
+          "X-Goog-Api-Key": "test-key"
+        },
+        "body": {
+          "contents": [
+            {
+              "parts": [
+                {
+                  "text": "Say hello."
+                }
+              ],
+              "role": "user"
+            }
+          ],
+          "generationConfig": {
+            "maxOutputTokens": 64
+          },
+          "systemInstruction": {
+            "parts": [
+              {
+                "text": "You are terse."
+              }
+            ]
+          },
+          "tools": [
+            {
+              "functionDeclarations": [
+                {
+                  "description": "Get the current weather for a city.",
+                  "name": "get_weather",
+                  "parameters": {
+                    "properties": {
+                      "city": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "city"
+                    ],
+                    "type": "object"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/models/gemini-test:streamGenerateContent?alt=sse",
+        "auth_headers": {
+          "X-Goog-Api-Key": "test-key"
+        },
+        "body": {
+          "contents": [
+            {
+              "parts": [
+                {
+                  "text": "Say hello."
+                }
+              ],
+              "role": "user"
+            }
+          ],
+          "generationConfig": {
+            "maxOutputTokens": 64
+          },
+          "systemInstruction": {
+            "parts": [
+              {
+                "text": "You are terse."
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "github-copilot": {
+    "id": "github-copilot",
+    "transport": "github-copilot-rpc",
+    "default_api_base": "localhost:4321",
+    "http_api": false,
+    "empty_api_key_allowed": true,
+    "unsupported": "GitHub Copilot requires a locally running Copilot gRPC server"
+  },
+  "gpt4free": {
+    "id": "gpt4free",
+    "transport": "openai-chat-completions",
+    "default_api_base": "http://localhost:1337/v1",
+    "http_api": true,
+    "empty_api_key_allowed": true,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "gpt4free/model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "gpt4free/model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "gpt4free/model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "groq": {
+    "id": "groq",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.groq.com/openai/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "llama-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "llama-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "llama-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "litellm": {
+    "id": "litellm",
+    "transport": "openai-chat-completions",
+    "default_api_base": "http://localhost:4000/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "lmstudio": {
+    "id": "lmstudio",
+    "transport": "openai-chat-completions",
+    "default_api_base": "http://localhost:1234/v1",
+    "http_api": true,
+    "empty_api_key_allowed": true,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "openai/gpt-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "openai/gpt-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "openai/gpt-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "longcat": {
+    "id": "longcat",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.longcat.chat/openai",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "longcat/model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "longcat/model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "longcat/model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "mimo": {
+    "id": "mimo",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.xiaomimimo.com/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "mimo/model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "mimo/model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "mimo/model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "minimax": {
+    "id": "minimax",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.minimaxi.com/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "reasoning_split": true
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "reasoning_split": true,
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "reasoning_split": true,
+          "stream": true
+        }
+      }
+    }
+  },
+  "mistral": {
+    "id": "mistral",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.mistral.ai/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "mistral-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "mistral-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "mistral-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "modelscope": {
+    "id": "modelscope",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api-inference.modelscope.cn/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "modelscope/model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "modelscope/model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "modelscope/model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "moonshot": {
+    "id": "moonshot",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.moonshot.cn/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "kimi-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "kimi-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "kimi-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "nearai": {
+    "id": "nearai",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://cloud-api.near.ai/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "novita": {
+    "id": "novita",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.novita.ai/openai",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "nvidia": {
+    "id": "nvidia",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://integrate.api.nvidia.com/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_completion_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "nvidia/z-ai/glm-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_completion_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "nvidia/z-ai/glm-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_completion_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "nvidia/z-ai/glm-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "ollama": {
+    "id": "ollama",
+    "transport": "openai-chat-completions",
+    "default_api_base": "http://localhost:11434/v1",
+    "http_api": true,
+    "empty_api_key_allowed": true,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "llama-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "llama-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "llama-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "openai": {
+    "id": "openai",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.openai.com/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "gpt-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "gpt-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "gpt-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "opencode-go": {
+    "id": "opencode-go",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://opencode.ai/inference/go",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/openai/v1/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_completion_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "glm-5.3-flash"
+        }
+      },
+      "tool_call": {
+        "path": "/openai/v1/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_completion_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "glm-5.3-flash",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/openai/v1/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_completion_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "glm-5.3-flash",
+          "stream": true
+        }
+      }
+    }
+  },
+  "openrouter": {
+    "id": "openrouter",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://openrouter.ai/api/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "auto"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "auto",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "auto",
+          "stream": true
+        }
+      }
+    }
+  },
+  "qwen-intl": {
+    "id": "qwen-intl",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "qwen/qwen-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "qwen/qwen-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "qwen/qwen-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "qwen-portal": {
+    "id": "qwen-portal",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "qwen/qwen-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "qwen/qwen-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "qwen/qwen-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "qwen-us": {
+    "id": "qwen-us",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://dashscope-us.aliyuncs.com/compatible-mode/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "qwen/qwen-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "qwen/qwen-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "qwen/qwen-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "shengsuanyun": {
+    "id": "shengsuanyun",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://router.shengsuanyun.com/api/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "shengsuanyun/model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "shengsuanyun/model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "shengsuanyun/model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "siliconflow": {
+    "id": "siliconflow",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.siliconflow.cn/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "venice": {
+    "id": "venice",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.venice.ai/api/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "vivgrid": {
+    "id": "vivgrid",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.vivgrid.com/v1",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "auto"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "auto",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "auto",
+          "stream": true
+        }
+      }
+    }
+  },
+  "vllm": {
+    "id": "vllm",
+    "transport": "openai-chat-completions",
+    "default_api_base": "http://localhost:8000/v1",
+    "http_api": true,
+    "empty_api_key_allowed": true,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "vllm/model-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "vllm/model-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "vllm/model-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "volcengine": {
+    "id": "volcengine",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://ark.cn-beijing.volces.com/api/v3",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "doubao-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "doubao-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "doubao-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "zai": {
+    "id": "zai",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://api.z.ai/api/coding/paas/v4",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_completion_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "zai/glm-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_completion_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "zai/glm-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_completion_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "zai/glm-test",
+          "stream": true
+        }
+      }
+    }
+  },
+  "zhipu": {
+    "id": "zhipu",
+    "transport": "openai-chat-completions",
+    "default_api_base": "https://open.bigmodel.cn/api/paas/v4",
+    "http_api": true,
+    "empty_api_key_allowed": false,
+    "wire": {
+      "chat": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_completion_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "glm-test"
+        }
+      },
+      "tool_call": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_completion_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "glm-test",
+          "tool_choice": "auto",
+          "tools": [
+            {
+              "function": {
+                "description": "Get the current weather for a city.",
+                "name": "get_weather",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "function"
+            }
+          ]
+        }
+      },
+      "stream": {
+        "path": "/chat/completions",
+        "auth_headers": {
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "max_completion_tokens": 64,
+          "messages": [
+            {
+              "content": "You are terse.",
+              "role": "system"
+            },
+            {
+              "content": "Say hello.",
+              "role": "user"
+            }
+          ],
+          "model": "glm-test",
+          "stream": true
+        }
+      }
+    }
+  }
+}
