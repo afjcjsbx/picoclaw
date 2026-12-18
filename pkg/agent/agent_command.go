@@ -85,6 +85,22 @@ func (al *AgentLoop) handleCommand(
 		if result.Err != nil {
 			return mapCommandError(result), true
 		}
+		if opts != nil && opts.goalKickoff != "" {
+			if commandReply != "" {
+				agentID := ""
+				if agent != nil {
+					agentID = agent.ID
+				}
+				al.publishGoalAck(ctx, msg, opts.Dispatch.SessionKey, agentID, commandReply)
+			}
+			if !opts.goalKickoffKeepMedia {
+				opts.Dispatch.Media = nil
+			}
+			opts.Dispatch.UserMessage = opts.goalKickoff
+			opts.goalKickoff = ""
+			opts.goalKickoffKeepMedia = false
+			return "", false
+		}
 		if commandReply != "" {
 			return commandReply, true
 		}
@@ -290,6 +306,12 @@ func (al *AgentLoop) buildCommandsRuntime(
 		Config:       cfg,
 		VoiceMode:    al.voiceMode(opts.Dispatch.SessionKey),
 		ListAgentIDs: registry.ListAgentIDs,
+		GoalCommand: func(ctx context.Context, arg string) (string, error) {
+			if opts == nil || agent == nil {
+				return "", fmt.Errorf("goal command unavailable")
+			}
+			return al.handleGoalCommand(ctx, agent, opts, arg)
+		},
 		ListDefinitions: func() []commands.Definition {
 			return al.commandDefinitions(agent, channel)
 		},
@@ -566,6 +588,12 @@ func (al *AgentLoop) buildCommandsRuntime(
 				}
 			}
 			agent.ContextBuilder.ForgetMemorySnapshot(opts.Dispatch.SessionKey)
+			if err := al.clearGoalForSession(agent, opts.Dispatch.SessionKey); err != nil {
+				logger.WarnCF("goal", "Failed to clear goal on /clear", map[string]any{
+					"session_key": opts.Dispatch.SessionKey,
+					"error":       err.Error(),
+				})
+			}
 			return nil
 		}
 

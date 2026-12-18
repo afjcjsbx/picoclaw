@@ -116,6 +116,7 @@ func NewAgentLoop(
 			opt(al)
 		}
 	}
+	al.goals = newGoalRuntime(al)
 	if al.runtimeEvents == nil {
 		al.runtimeEvents = runtimeevents.NewBus()
 		al.ownsRuntimeEvents = true

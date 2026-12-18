@@ -102,4 +102,5 @@ type Runtime struct {
 	TriggerEvolution   func(focus string) error
 	ReloadConfig       func() error
 	StopActiveTurn     func() (StopResult, error)
+	GoalCommand        func(ctx context.Context, arg string) (string, error)
 }

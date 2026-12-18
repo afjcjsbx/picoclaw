@@ -47,6 +47,9 @@ type AgentLoop struct {
 	runtimeEventLogSub runtimeevents.Subscription
 	hooks              *HookManager
 
+	// Persistent /goal loop runtime (no goroutines while idle).
+	goals *goalRuntime
+
 	// Runtime state
 	running        atomic.Bool
 	stopCh         chan struct{}
@@ -120,6 +123,11 @@ type processOptions struct {
 	SeedHistory              []providers.Message // Optional history used when NoHistory is set (SubTurn continuation)
 	SkipInitialSteeringPoll  bool                // If true, skip the steering poll at loop start (used by Continue)
 	JoinSubTurns             bool                // Root turn waits for spawned children before answering (CLI)
+
+	// /goal command kickoff state: when set by the command handler, the
+	// normal command reply becomes a notice and this prompt becomes the turn.
+	goalKickoff          string
+	goalKickoffKeepMedia bool
 }
 
 type continuationTarget struct {
@@ -259,6 +267,14 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				phase:  TurnPhaseSetup,
 			}
 			if _, loaded := al.activeTurnStates.LoadOrStore(sessionKey, placeholder); loaded {
+				if msg.GoalContinuation {
+					// Never inject a goal continuation into an active turn's
+					// steering queue; replay it after the current turn ends.
+					if al.goals != nil {
+						al.goals.deferContinuation(sessionKey, msg)
+					}
+					continue
+				}
 				if msg.Channel == "system" {
 					// Producer text is not a command or a media upload: it
 					// joins the running turn as-is.
@@ -332,6 +348,13 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 			// slot. The goroutine is spawned immediately so the main loop keeps
 			// draining the inbound channel. The goroutine blocks on the semaphore.
 			go func(m bus.InboundMessage, ph *turnState) {
+				// Runs last (after the placeholder cleanup) so a deferred
+				// continuation sees the session idle.
+				defer func() {
+					if al.goals != nil {
+						al.goals.flushDeferred(sessionKey)
+					}
+				}()
 				var releaseSession bool
 				// Acquire semaphore slot (blocks if at capacity)
 				select {
@@ -447,6 +470,9 @@ func (al *AgentLoop) Stop() {
 // Close releases resources held by agent session stores. Call after Stop.
 func (al *AgentLoop) Close() {
 	al.tokenBudget.Flush()
+	if al.goals != nil {
+		al.goals.Close()
+	}
 	al.clearSessionModelOverrides()
 	// Drain runtime-event observers before closing plugin/MCP servers. A
 	// turn_completed capture hook still needs its MCP connection; closing the
@@ -706,15 +732,29 @@ var audioAnnotationRe = regexp.MustCompile(`\[(voice|audio)(?::[^\]]*)?\]`)
 
 // runAgentLoop remains the top-level shell that starts a turn and publishes
 // any post-turn work. runTurn owns the full turn lifecycle.
+type turnRunOutcome struct {
+	status       TurnEndStatus
+	finalContent string
+}
+
 func (al *AgentLoop) runAgentLoop(
 	ctx context.Context,
 	agent *AgentInstance,
 	opts processOptions,
 ) (string, error) {
+	resp, _, err := al.runAgentLoopWithOutcome(ctx, agent, opts)
+	return resp, err
+}
+
+func (al *AgentLoop) runAgentLoopWithOutcome(
+	ctx context.Context,
+	agent *AgentInstance,
+	opts processOptions,
+) (string, turnRunOutcome, error) {
 	var err error
 	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)
 	if err != nil {
-		return "", err
+		return "", turnRunOutcome{}, err
 	}
 	if agent != nil && opts.Dispatch.SessionKey != "" {
 		if override := al.acquireSessionModelOverride(sessionModelKey{
@@ -766,10 +806,10 @@ func (al *AgentLoop) runAgentLoop(
 	pipeline := NewPipeline(al)
 	result, err := al.runTurn(ctx, ts, pipeline)
 	if err != nil {
-		return "", err
+		return "", turnRunOutcome{status: TurnEndStatusError}, err
 	}
 	if result.status == TurnEndStatusAborted {
-		return "", nil
+		return "", turnRunOutcome{status: TurnEndStatusAborted}, nil
 	}
 
 	for _, followUp := range result.followUps {
@@ -827,5 +867,8 @@ func (al *AgentLoop) runAgentLoop(
 			})
 	}
 
-	return result.finalContent, nil
+	return result.finalContent, turnRunOutcome{
+		status:       result.status,
+		finalContent: result.finalContent,
+	}, nil
 }
