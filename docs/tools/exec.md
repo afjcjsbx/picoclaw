@@ -364,6 +364,7 @@ When `agents.defaults.restrict_to_workspace` is `true` (the default), exec on Un
 - Assignments or unsets of `HOME`, `PWD`, `OLDPWD` and `CDPATH` are rejected under workspace restriction, so `$HOME`/`$PWD` always resolve against the policy values instead of a value the static pass did not see.
 - Dynamic redirection targets (`> "$OUT"`) and dynamic nested scripts.
 - Commands nested in `sh -c`/`bash -c`, shell heredoc scripts, `exec`, `find -exec`, common wrappers (`command`, `builtin`, `env`, `timeout`, `xargs`, and similar) and the command strings of `flock -c`, `runuser -c` and `capsh --`. Backslash escapes are resolved first, so `cat \/etc/passwd` is checked as `/etc/passwd`. `eval` and `trap` are rejected because their command string cannot be followed reliably.
+- The program operand of `sed` and `awk` (`-e`/`--expression`/`--source` and the first positional program) is not a path, so a script that starts with `/` stays usable: `sed -i -e '/^\n*$/{$d;N;ba' -e '}' file.go` and `awk '/^x$/{print}' file.go`. The script file of `-f`/`--file` and the operands those tools edit are still checked as paths.
 
 Expansion uses the child shell's `HOME`. Quoted literals such as `echo '$HOME'` and `echo '~'` are not treated as paths, and web URLs are exempt from local path checks. `file:` URIs are rejected fail-closed because they name local files that the static pass cannot validate.
 

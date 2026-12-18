@@ -336,3 +336,21 @@ func TestShellTool_WorkspaceEffectiveCwdEscapeBlocked(t *testing.T) {
 	_, err = os.Stat(filepath.Join(outside, "pwn.txt"))
 	require.True(t, os.IsNotExist(err), "a blocked command created a file outside the workspace")
 }
+
+// TestShellTool_WorkspaceScriptOperandAllowed covers a sed program that starts
+// with '/': it is a program, not a path, so the workspace layer must not reject
+// it.
+func TestShellTool_WorkspaceScriptOperandAllowed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX AST workspace guard")
+	}
+
+	workspace := t.TempDir()
+	target := filepath.Join(workspace, "payment_required.go")
+	require.NoError(t, os.WriteFile(target, []byte("package x402\n\n\n"), 0o600))
+
+	tool := newWorkspaceGuardTestTool(t, workspace)
+	result := runWorkspaceGuardCommand(t, tool,
+		`sed -i -e '/^\n*$/{$d;N;ba' -e '}' payment_required.go`)
+	require.NotContains(t, result.ForLLM, "path outside working dir")
+}
