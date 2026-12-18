@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/prompts"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 	"github.com/afjcjsbx/picoclaw/pkg/tokenizer"
@@ -988,12 +989,7 @@ func withFocus(prompt, instructions string) string {
 		"All output requirements above still apply."
 }
 
-func buildLeafSummaryPrompt(sourceText, previousSummary string, targetTokens int) string {
-	prev := "(none)"
-	if previousSummary != "" {
-		prev = previousSummary
-	}
-	return fmt.Sprintf(`You summarize a SEGMENT of a conversation for future model turns.
+const defaultLeafSummaryPrompt = `You summarize a SEGMENT of a conversation for future model turns.
 Treat this as incremental memory compaction input, not a full-conversation summary.
 
 Normal summary policy:
@@ -1007,19 +1003,17 @@ Output requirements:
 - Track file operations (created, modified, deleted, renamed) with file paths and current status.
 - If no file operations appear, include exactly: "Files: none".
 - End with exactly: "Expand for details about: <comma-separated list of what was dropped or compressed>".
-- Target length: about %d tokens or less.
+- Target length: about {{target_tokens}} tokens or less.
 
 <previous_context>
-%s
+{{previous_context}}
 </previous_context>
 
 <conversation_segment>
-%s
-</conversation_segment>`, targetTokens, prev, sourceText)
-}
+{{conversation_segment}}
+</conversation_segment>`
 
-func buildCondensedSummaryPrompt(sourceText string, targetTokens int) string {
-	return fmt.Sprintf(`You condense multiple summaries into a single higher-level summary.
+const defaultCondensedSummaryPrompt = `You condense multiple summaries into a single higher-level summary.
 Preserve all important decisions, constraints, and outcomes.
 Merge overlapping topics. Keep technical details intact.
 
@@ -1027,19 +1021,13 @@ Output requirements:
 - Plain text only.
 - No preamble, headings, or markdown formatting.
 - End with exactly: "Expand for details about: <comma-separated list>".
-- Target length: about %d tokens or less.
+- Target length: about {{target_tokens}} tokens or less.
 
 <summaries>
-%s
-</summaries>`, targetTokens, sourceText)
-}
+{{summaries}}
+</summaries>`
 
-func buildAggressiveLeafSummaryPrompt(sourceText, previousSummary string, targetTokens int) string {
-	prev := "(none)"
-	if previousSummary != "" {
-		prev = previousSummary
-	}
-	return fmt.Sprintf(`You summarize a SEGMENT of a conversation for future model turns.
+const defaultAggressiveLeafSummaryPrompt = `You summarize a SEGMENT of a conversation for future model turns.
 Aggressive summary policy:
 - Keep only durable facts and current task state.
 - Remove examples, repetition, and low-value narrative details.
@@ -1051,15 +1039,45 @@ Output requirements:
 - Track file operations (created, modified, deleted, renamed) with file paths and current status.
 - If no file operations appear, include exactly: "Files: none".
 - End with exactly: "Expand for details about: <comma-separated list of what was dropped or compressed>".
-- Target length: about %d tokens or less.
+- Target length: about {{target_tokens}} tokens or less.
 
 <previous_context>
-%s
+{{previous_context}}
 </previous_context>
 
 <conversation_segment>
-%s
-</conversation_segment>`, targetTokens, prev, sourceText)
+{{conversation_segment}}
+</conversation_segment>`
+
+func buildLeafSummaryPrompt(sourceText, previousSummary string, targetTokens int) string {
+	prev := "(none)"
+	if previousSummary != "" {
+		prev = previousSummary
+	}
+	return prompts.Render("seahorse_leaf", defaultLeafSummaryPrompt, map[string]string{
+		"target_tokens":        fmt.Sprintf("%d", targetTokens),
+		"previous_context":     prev,
+		"conversation_segment": sourceText,
+	})
+}
+
+func buildCondensedSummaryPrompt(sourceText string, targetTokens int) string {
+	return prompts.Render("seahorse_condensed", defaultCondensedSummaryPrompt, map[string]string{
+		"target_tokens": fmt.Sprintf("%d", targetTokens),
+		"summaries":     sourceText,
+	})
+}
+
+func buildAggressiveLeafSummaryPrompt(sourceText, previousSummary string, targetTokens int) string {
+	prev := "(none)"
+	if previousSummary != "" {
+		prev = previousSummary
+	}
+	return prompts.Render("seahorse_leaf_aggressive", defaultAggressiveLeafSummaryPrompt, map[string]string{
+		"target_tokens":        fmt.Sprintf("%d", targetTokens),
+		"previous_context":     prev,
+		"conversation_segment": sourceText,
+	})
 }
 
 // maxTruncatedSummaryBytes bounds the deterministic fallback summary size.
