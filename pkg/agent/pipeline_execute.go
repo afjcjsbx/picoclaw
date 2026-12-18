@@ -191,7 +191,7 @@ toolLoop:
 	}
 	if loopDetectionStatus == loopStatusWarning {
 		warningText := fmt.Sprintf(
-			"[Loop Warning] Tool %q was called %d consecutive times with identical arguments. If you are stuck, try a different approach.",
+			"[Loop Warning] Tool %q was called %d times in the recent window with identical arguments and results. If you are stuck, try a different approach.",
 			loopDetectionTool,
 			loopDetectionCount,
 		)
