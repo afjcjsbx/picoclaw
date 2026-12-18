@@ -423,6 +423,91 @@ func TestSumUsageFileReadsRecordsLargerThanTheOldLineLimit(t *testing.T) {
 	}
 }
 
+func TestStartupRepairRecoversUncheckpointedUsage(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewJSONLStore(dir, WithDurableWrites(false))
+	if err != nil {
+		t.Fatalf("NewJSONLStore: %v", err)
+	}
+	ctx := context.Background()
+	const key = "uncheckpointed"
+	if err = store.UpsertSessionMeta(ctx, key, json.RawMessage(`{"version":1}`), nil); err != nil {
+		t.Fatalf("UpsertSessionMeta: %v", err)
+	}
+
+	// Checkpoint after the first usage-bearing message, then leave the second
+	// one only in the JSONL file (simulating a crash before metadata flush).
+	store.metaCheckpointEvery = 1
+	if err = store.AddFullMessage(ctx, key, usageMessage("m", 100, 10)); err != nil {
+		t.Fatalf("AddFullMessage(1): %v", err)
+	}
+	store.metaCheckpointEvery = 1000
+	if err = store.AddFullMessage(ctx, key, usageMessage("m", 200, 20)); err != nil {
+		t.Fatalf("AddFullMessage(2): %v", err)
+	}
+
+	recovered, err := NewJSONLStore(dir, WithDurableWrites(false))
+	if err != nil {
+		t.Fatalf("NewJSONLStore(recover): %v", err)
+	}
+	defer recovered.Close()
+
+	meta, err := recovered.GetSessionMeta(ctx, key)
+	if err != nil {
+		t.Fatalf("GetSessionMeta: %v", err)
+	}
+	if meta.Count != 2 {
+		t.Fatalf("Count = %d, want 2", meta.Count)
+	}
+	if !meta.UsageTracked {
+		t.Fatal("UsageTracked = false after recovery")
+	}
+	if meta.Usage == nil || meta.Usage.Turns != 2 || meta.Usage.InputTokens != 300 {
+		t.Fatalf("Usage = %+v, want both messages", meta.Usage)
+	}
+	if meta.UsageLines == nil || *meta.UsageLines != 2 {
+		t.Fatalf("UsageLines = %v, want 2", meta.UsageLines)
+	}
+}
+
+func TestReadSessionUsageIncludesUncheckpointedMessages(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewJSONLStore(dir, WithDurableWrites(false))
+	if err != nil {
+		t.Fatalf("NewJSONLStore: %v", err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	const key = "fresh-usage"
+	if err = store.UpsertSessionMeta(ctx, key, json.RawMessage(`{"version":1}`), nil); err != nil {
+		t.Fatalf("UpsertSessionMeta: %v", err)
+	}
+
+	store.metaCheckpointEvery = 1
+	if err = store.AddFullMessage(ctx, key, usageMessage("m", 100, 10)); err != nil {
+		t.Fatalf("AddFullMessage(1): %v", err)
+	}
+	store.metaCheckpointEvery = 1000
+	if err = store.AddFullMessage(ctx, key, usageMessage("m", 200, 20)); err != nil {
+		t.Fatalf("AddFullMessage(2): %v", err)
+	}
+
+	entries, err := ReadSessionUsage(dir)
+	if err != nil {
+		t.Fatalf("ReadSessionUsage: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Usage.Turns != 2 || entries[0].Usage.InputTokens != 300 {
+		t.Fatalf("entries = %+v, want both messages including the uncheckpointed one", entries)
+	}
+	summary, err := SessionUsageFor(dir, key)
+	if err != nil {
+		t.Fatalf("SessionUsageFor: %v", err)
+	}
+	if summary.Turns != 2 || summary.InputTokens != 300 {
+		t.Fatalf("SessionUsageFor = %+v, want both messages", summary)
+	}
+}
+
 func TestDeleteSessionRemovesUsageEntry(t *testing.T) {
 	store := newTestStore(t)
 	if err := store.AddFullMessage(context.Background(), "gone", usageMessage("m", 1, 1)); err != nil {

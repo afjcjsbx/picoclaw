@@ -190,19 +190,27 @@ The files store:
 - `Aliases`
 - `Usage`
 - `UsageTracked`
+- `UsageLines` (JSONL records already included in `Usage`)
 
 ## Write And Crash Semantics
 
 The JSONL store is designed around append-first durability and stale-over-loss recovery:
 
-- `AddMessage` and `AddFullMessage` append one JSON line, `fsync`, then update metadata.
+- `AddMessage` and `AddFullMessage` append one JSON line and `fsync` it (when durable writes
+  are enabled). Metadata fields derived from the file (`Count`, `UpdatedAt`, `Usage`) are
+  coalesced in memory and checkpointed to `.meta.json` every 32 messages or 30 seconds,
+  and on `Close` or structural metadata changes, instead of rewriting metadata on every
+  message. A crash before a checkpoint is repaired from the JSONL file at startup.
   Setting `session.durable_writes` to `false` (or `PICOCLAW_SESSION_DURABLE_WRITES=false`)
-  skips the `fsync` calls while keeping the writes atomic (temp file + rename): files are
-  never left torn, but a power failure may lose the most recent writes. This trades crash
-  durability for lower write latency and less flash wear on constrained devices.
+  skips the `fsync` calls on message appends, metadata checkpoints, and JSONL rewrites
+  (`SetHistory`/`Compact`) while keeping atomic replacement (temp file + rename): files
+  are never left torn, but a power failure may lose the most recent writes. This trades
+  crash durability for lower write latency and less flash wear on constrained devices.
 - `TruncateHistory` is logical first: it only advances `meta.Skip`.
 - `Compact` physically rewrites the JSONL file to remove skipped lines.
-- `SetHistory` and `Compact` write metadata before rewriting JSONL so a crash may temporarily expose old data, but should not lose data.
+- `SetHistory` and `Compact` checkpoint metadata before rewriting JSONL and record the new
+  line count afterwards, so a crash may temporarily expose old data, but should not lose
+  data or double-count cumulative usage.
 - Corrupt JSONL lines are skipped during reads instead of failing the entire session.
 - Cumulative usage counters only grow when a usage-bearing message is appended. Truncation, compaction, and history replacement leave them unchanged, and an alias promotion moves them to the canonical session.
 

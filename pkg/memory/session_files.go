@@ -84,7 +84,7 @@ func SessionUsageFor(dir, sessionKey string) (usage.Summary, error) {
 			return usage.Summary{}, nil
 		}
 	}
-	return usageOf(jsonlPath, meta), nil
+	return usageOfDisk(jsonlPath, meta), nil
 }
 
 var lineBufPool = sync.Pool{New: func() any {

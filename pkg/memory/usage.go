@@ -100,9 +100,7 @@ func ReadSessionUsage(dir string) ([]SessionUsageEntry, error) {
 	for _, f := range files {
 		var summary usage.Summary
 		if f.meta.UsageTracked {
-			if f.meta.Usage != nil {
-				summary = *f.meta.Usage
-			}
+			summary = usageOfDisk(f.jsonlPath, f.meta)
 		} else {
 			summary = sums[f.key]
 		}
@@ -158,14 +156,53 @@ func usageOf(jsonlPath string, meta SessionMeta) usage.Summary {
 	return sum
 }
 
+// usageOfDisk is the read-only counterpart used outside a live store (CLI,
+// web and session-file helpers). For tracked metadata written with UsageLines,
+// it adds usage appended after the last metadata checkpoint so external
+// readers see fresh totals while the store coalesces metadata writes.
+func usageOfDisk(jsonlPath string, meta SessionMeta) usage.Summary {
+	if !meta.UsageTracked {
+		return usageOf(jsonlPath, meta)
+	}
+	if meta.UsageLines == nil {
+		// Legacy metadata: counters are authoritative and cover Count.
+		if meta.Usage == nil {
+			return usage.Summary{}
+		}
+		return *meta.Usage
+	}
+	var sum usage.Summary
+	if meta.Usage != nil {
+		sum = *cloneUsageSummary(meta.Usage)
+	}
+	delta, _, err := sumUsageFileFrom(jsonlPath, *meta.UsageLines)
+	if err != nil {
+		log.Printf("memory: cannot sum usage of %s: %v", filepath.Base(jsonlPath), err)
+		return sum
+	}
+	sum.Merge(delta)
+	return sum
+}
+
 // sumUsageFile adds up every usage-bearing record of one session file. The
 // counters describe spend, so truncated records count too.
 func sumUsageFile(path string) (usage.Summary, error) {
-	var sum usage.Summary
-	err := eachUsageRecord(path, func(rec usageRecord) {
-		sum.AddMessage(rec.ModelName, *rec.Usage)
-	})
+	sum, _, err := sumUsageFileFrom(path, 0)
 	return sum, err
+}
+
+// sumUsageFileFrom adds up usage-bearing records after the first `after`
+// non-empty raw lines of a session file, and also returns the file's total
+// non-empty raw line count. Dashboard readers use it to include records
+// appended after the last metadata checkpoint.
+func sumUsageFileFrom(path string, after int) (usage.Summary, int, error) {
+	var sum usage.Summary
+	lines, err := walkUsageRecords(path, func(line int, rec usageRecord) {
+		if line > after {
+			sum.AddMessage(rec.ModelName, *rec.Usage)
+		}
+	})
+	return sum, lines, err
 }
 
 // eachUsageRecord calls visit for every record of a session file that carries
@@ -173,39 +210,50 @@ func sumUsageFile(path string) (usage.Summary, error) {
 // holds one line at a time. A malformed line, such as a partial write after a
 // crash, is skipped and logged; the records around it still count.
 func eachUsageRecord(path string, visit func(usageRecord)) error {
+	_, err := walkUsageRecords(path, func(_ int, rec usageRecord) {
+		visit(rec)
+	})
+	return err
+}
+
+// walkUsageRecords visits every usage-bearing record and returns the number
+// of non-empty lines seen, including malformed or usage-less ones.
+func walkUsageRecords(path string, visit func(line int, rec usageRecord)) (int, error) {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
-		return nil
+		return 0, nil
 	}
 	if err != nil {
-		return fmt.Errorf("memory: open jsonl: %w", err)
+		return 0, fmt.Errorf("memory: open jsonl: %w", err)
 	}
 	defer f.Close()
 
 	reader := bufio.NewReader(f)
 	malformed := 0
+	lines := 0
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		if line = bytes.TrimSpace(line); len(line) > 0 {
+			lines++
 			var rec usageRecord
 			if err := json.Unmarshal(line, &rec); err != nil {
 				malformed++
 			} else if rec.Usage != nil {
-				visit(rec)
+				visit(lines, rec)
 			}
 		}
 		if readErr == io.EOF {
 			break
 		}
 		if readErr != nil {
-			return fmt.Errorf("memory: read jsonl: %w", readErr)
+			return lines, fmt.Errorf("memory: read jsonl: %w", readErr)
 		}
 	}
 	if malformed > 0 {
 		log.Printf("memory: skipped %d malformed record(s) in %s while summing usage",
 			malformed, filepath.Base(path))
 	}
-	return nil
+	return lines, nil
 }
 
 // legacyUsage sums sessions that have no counters yet, counting each message
@@ -295,6 +343,7 @@ func (s *JSONLStore) backfillUsage(files []sessionFile) {
 		meta := f.meta
 		meta.Usage = nonEmptyUsage(sum)
 		meta.UsageTracked = true
+		meta.setUsageLines(meta.Count)
 		if err := s.writeMeta(f.key, meta); err != nil {
 			log.Printf("memory: save usage counters of %q: %v", f.key, err)
 		}
@@ -310,13 +359,14 @@ func (s *JSONLStore) ensureUsageTracked(sessionKey string, meta *SessionMeta) {
 	if meta.UsageTracked {
 		return
 	}
-	sum, err := sumUsageFile(s.jsonlPath(sessionKey))
+	sum, lines, err := sumUsageFileFrom(s.jsonlPath(sessionKey), 0)
 	if err != nil {
 		log.Printf("memory: cannot initialize usage counters of %q: %v", sessionKey, err)
 		return
 	}
 	meta.Usage = nonEmptyUsage(sum)
 	meta.UsageTracked = true
+	meta.setUsageLines(lines)
 }
 
 // recordUsage folds a message that was just appended into the session counters.
@@ -348,6 +398,7 @@ func (s *JSONLStore) resetUsageCounters(sessionKey string) error {
 	}
 	meta.Usage = nil
 	meta.UsageTracked = false
+	meta.UsageLines = nil
 	return s.writeMeta(sessionKey, meta)
 }
 
