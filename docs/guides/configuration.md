@@ -343,7 +343,7 @@ For step-by-step recipes and isolation patterns, see the [Session Guide](session
 
 ### Session Write Durability
 
-`session.durable_writes` (default `true`, env `PICOCLAW_SESSION_DURABLE_WRITES`) controls whether session writes are fsynced before they are acknowledged. When `true`, each message append and metadata update is fsynced, so the session file survives a power failure without data loss. When `false`, PicoClaw still uses atomic temp-and-rename writes so session files stay consistent after a crash, but the most recent writes may be lost on power failure. Disabling durability trades some crash safety for lower write latency and reduced flash wear on constrained devices.
+`session.durable_writes` (default `true`, env `PICOCLAW_SESSION_DURABLE_WRITES`) controls whether session writes are fsynced before they are acknowledged. When `true`, each appended message and metadata checkpoint is fsynced, so the session survives a power failure without data loss. Per-message metadata changes are coalesced and checkpointed periodically (every 32 messages, 30 seconds after the first uncheckpointed message, on close, or on structural changes), and any uncheckpointed derived metadata is rebuilt from the JSONL file at startup. When `false`, PicoClaw still uses atomic temp-and-rename writes for metadata checkpoints and JSONL rewrites so session files stay consistent after a crash, but the most recent writes may be lost on power failure. Disabling durability trades some crash safety for lower write latency and reduced flash wear on constrained devices.
 
 ### Context Manager (Seahorse)
 

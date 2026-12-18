@@ -107,6 +107,119 @@ func TestAddMessage_NonDurableWritesRoundtrip(t *testing.T) {
 	}
 }
 
+func TestAddMessage_CoalescesMetadataCheckpoints(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	key := "coalesce"
+
+	// Create the metadata file first so AddMessage has something to defer.
+	if err := store.UpsertSessionMeta(ctx, key, json.RawMessage(`{"version":1}`), nil); err != nil {
+		t.Fatalf("UpsertSessionMeta: %v", err)
+	}
+	old := time.Unix(1000, 0)
+	if err := os.Chtimes(store.metaPath(key), old, old); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+
+	if err := store.AddMessage(ctx, key, "user", "hello"); err != nil {
+		t.Fatalf("AddMessage: %v", err)
+	}
+	info, err := os.Stat(store.metaPath(key))
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if !info.ModTime().Equal(old) {
+		t.Fatalf("metadata was rewritten on AddMessage: modtime = %v, want %v", info.ModTime(), old)
+	}
+
+	meta, err := store.GetSessionMeta(ctx, key)
+	if err != nil {
+		t.Fatalf("GetSessionMeta: %v", err)
+	}
+	if meta.Count != 1 {
+		t.Fatalf("Count = %d, want 1 from the in-memory checkpoint", meta.Count)
+	}
+
+	if err = store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	flushInfo, err := os.Stat(store.metaPath(key))
+	if err != nil {
+		t.Fatalf("Stat after Close: %v", err)
+	}
+	if flushInfo.ModTime().Equal(old) {
+		t.Fatal("Close did not checkpoint pending metadata")
+	}
+	data, err := os.ReadFile(store.metaPath(key))
+	if err != nil {
+		t.Fatalf("ReadFile(meta): %v", err)
+	}
+	var persisted SessionMeta
+	if unmarshalErr := json.Unmarshal(data, &persisted); unmarshalErr != nil {
+		t.Fatalf("Unmarshal(meta): %v", unmarshalErr)
+	}
+	if persisted.Count != 1 {
+		t.Fatalf("persisted Count = %d, want 1", persisted.Count)
+	}
+}
+
+func TestAddMessage_CheckpointsEveryN(t *testing.T) {
+	store := newTestStore(t)
+	store.metaCheckpointEvery = 3
+	ctx := context.Background()
+	key := "threshold"
+	if err := store.UpsertSessionMeta(ctx, key, json.RawMessage(`{"version":1}`), nil); err != nil {
+		t.Fatalf("UpsertSessionMeta: %v", err)
+	}
+
+	for i := 0; i < 3; i++ {
+		if err := store.AddMessage(ctx, key, "user", "msg"); err != nil {
+			t.Fatalf("AddMessage(%d): %v", i, err)
+		}
+	}
+	data, err := os.ReadFile(store.metaPath(key))
+	if err != nil {
+		t.Fatalf("ReadFile(meta): %v", err)
+	}
+	var persisted SessionMeta
+	if unmarshalErr := json.Unmarshal(data, &persisted); unmarshalErr != nil {
+		t.Fatalf("Unmarshal(meta): %v", unmarshalErr)
+	}
+	if persisted.Count != 3 {
+		t.Fatalf("persisted Count = %d, want 3", persisted.Count)
+	}
+}
+
+func TestAddMessage_CheckpointsIdleSessionAfterInterval(t *testing.T) {
+	store := newTestStore(t)
+	store.metaCheckpointInterval = 20 * time.Millisecond
+	ctx := context.Background()
+	key := "idle"
+	if err := store.UpsertSessionMeta(ctx, key, json.RawMessage(`{"version":1}`), nil); err != nil {
+		t.Fatalf("UpsertSessionMeta: %v", err)
+	}
+
+	if err := store.AddMessage(ctx, key, "user", "hello"); err != nil {
+		t.Fatalf("AddMessage: %v", err)
+	}
+
+	// No further appends and no Close: only the timer can persist the count.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		meta, ok, err := ReadSessionMeta(store.dir, key)
+		if err != nil || !ok {
+			t.Fatalf("ReadSessionMeta: ok=%v err=%v", ok, err)
+		}
+		if meta.Count == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("persisted Count = %d, want 1 after the checkpoint interval", meta.Count)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestAddMessage_BasicRoundtrip(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
