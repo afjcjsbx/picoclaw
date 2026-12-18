@@ -73,7 +73,7 @@ func (t *SearchFilesTool) Name() string { return "search_files" }
 func (t *SearchFilesTool) Description() string {
 	return "Search file contents or filenames; use instead of grep/rg/find/ls. " +
 		"target='content': regex search, files_only/count/context output. target='files': glob/substring names (empty pattern lists files). " +
-		"Skips .gitignore/.ignore paths, .git, and binary files (NUL in first 8 KiB); other encodings are searched. " +
+		"Skips .gitignore/.ignore paths, system files and folders, and binary files (NUL in first 8 KiB); other encodings are searched. " +
 		"Credential-like tokens are replaced with [FILTERED]. Supports pagination. " +
 		"On macOS, searches above your home directory skip TCC-protected folders; target one directly to include it. Searches the configured readable sandbox."
 }
@@ -887,8 +887,13 @@ func relativeSearchPath(root, path string) string {
 	return rel
 }
 
+// shouldSkipSearchDir reports directory names skipped by default during a
+// search walk: runtime data owned by the agent (sessions, artifacts, browser
+// profile, Go build cache), common generated or temporary trees, and .git. An
+// explicitly targeted path is still searched.
 func shouldSkipSearchDir(root, path, name string) bool {
-	if name == ".git" {
+	switch name {
+	case "sessions", ".artifacts", "browser", ".gocache", "tmp", "node_modules", ".git":
 		return true
 	}
 	if runtime.GOOS != "darwin" || !isAncestorOfHome(root) {
