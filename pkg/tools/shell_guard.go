@@ -170,7 +170,23 @@ func (t *ExecTool) guardRisk(in *guardInput) error {
 	if t.commandMatchesCommandAllowPattern(in.lower) {
 		return nil
 	}
-	if blocked := t.riskGuard.Check(in.command, in.analysis.RiskFile); blocked != nil {
+	var ctx shellguard.GuardContext
+	if t.workingDir != "" {
+		cwd := in.cwd
+		if cwd == "" {
+			cwd = t.workingDir
+		}
+		if abs, err := filepath.Abs(cwd); err == nil {
+			cwd = abs
+		}
+		ctx = shellguard.GuardContext{
+			Cwd: cwd,
+			AllowPath: func(p string) bool {
+				return t.workspacePathAllowed(p, cwd)
+			},
+		}
+	}
+	if blocked := t.riskGuard.CheckWithContext(in.command, in.analysis.RiskFile, ctx); blocked != nil {
 		return blocked
 	}
 	return nil

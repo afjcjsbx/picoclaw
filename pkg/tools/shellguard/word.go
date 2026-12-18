@@ -167,6 +167,11 @@ func (wb *wordBuilder) param(p *syntax.ParamExp) {
 	var value string
 	switch name {
 	case "HOME":
+		// Only HOME is a home-directory path. PWD expands to the tracked
+		// working directory, which is validated like any other path.
+		if wb.atPathStart() {
+			wb.out.homePath = true
+		}
 		value = wb.x.home
 	case "PWD":
 		value = wb.x.cwd
@@ -175,9 +180,6 @@ func (wb *wordBuilder) param(p *syntax.ParamExp) {
 	default:
 		wb.out.dynamic = true
 		return
-	}
-	if wb.atPathStart() {
-		wb.out.homePath = true
 	}
 	if value == "" {
 		wb.out.dynamic = true

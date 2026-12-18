@@ -115,25 +115,6 @@ func (t *ExecTool) checkProtectedPaths(in *guardInput, cwdPath string) error {
 	return nil
 }
 
-// workspacePathAllowed reports whether p stays inside cwdPath or is covered by
-// the operator allowlist. Symlinks are resolved against the nearest existing
-// ancestor so a new file behind a symlinked directory is still checked.
-func (t *ExecTool) workspacePathAllowed(p, cwdPath string) bool {
-	if resolved, err := fstools.ResolvePathAgainstExistingAncestor(p); err == nil {
-		p = resolved
-	}
-	if fstools.IsTrashPath(p) {
-		return false
-	}
-	if safePaths[p] {
-		return true
-	}
-	if fstools.IsAllowedPath(p, t.allowedPathPatterns) {
-		return true
-	}
-	return fstools.IsWithinWorkspace(p, cwdPath)
-}
-
 // execHomeDir returns the home directory the child shell will see. A HOME
 // present in the cached base environment (config env_set or inherited) wins,
 // even when it is not absolute; tilde expansion is then unresolvable and

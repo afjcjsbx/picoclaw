@@ -19,6 +19,10 @@ var absolutePathPattern = regexp.MustCompile(`[A-Za-z]:\\[^\\\"']+|/[^\s\"']+`)
 // PowerShell commands. The POSIX AST pass cannot parse this shell, so Windows
 // keeps the regex scanner as its workspace boundary layer.
 func (t *ExecTool) guardWindowsWorkspacePaths(command, cwdPath string) string {
+	root := cwdPath
+	if t.workingDir != "" {
+		root = t.resolvedWorkspace()
+	}
 	return t.scanWindowsPaths(command, cwdPath, func(p string) string {
 		if fstools.IsTrashPath(p) {
 			return "Command blocked by safety guard (path targets protected workspace trash)"
@@ -29,7 +33,7 @@ func (t *ExecTool) guardWindowsWorkspacePaths(command, cwdPath string) string {
 		if fstools.IsAllowedPath(p, t.allowedPathPatterns) {
 			return ""
 		}
-		if !fstools.IsWithinWorkspace(p, cwdPath) {
+		if !fstools.IsWithinWorkspace(p, root) {
 			return "Command blocked by safety guard (path outside working dir)"
 		}
 		return ""

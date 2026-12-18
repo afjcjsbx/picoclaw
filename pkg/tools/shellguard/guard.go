@@ -1,6 +1,7 @@
 package shellguard
 
 import (
+	"path/filepath"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -83,15 +84,37 @@ func (a Assessment) BlockedError(threshold RiskLevel) *BlockedError {
 	}
 }
 
+// GuardContext supplies optional filesystem context to the risk classifier.
+// It lets commands whose safety depends on a workspace, such as sourcing a
+// script inside it, be classified against that workspace. A zero value leaves
+// them at their standalone risk level.
+type GuardContext struct {
+	// Cwd is the absolute directory relative source operands resolve against.
+	Cwd string
+	// AllowPath reports whether an absolute path is an allowed source target.
+	// A nil function disables the workspace source exemption.
+	AllowPath func(string) bool
+}
+
 // Check applies the default policy to a parsed command and returns nil when it
 // may run. A rejected construct always blocks, a known command blocks above
 // the threshold, and a command that cannot be classified is allowed: the
 // caller's other layers still apply to it.
 func (g *Guard) Check(command string, file *syntax.File) *BlockedError {
+	return g.CheckWithContext(command, file, GuardContext{})
+}
+
+// CheckWithContext is Check with optional filesystem context for commands
+// whose risk depends on a workspace path, such as sourcing an internal script.
+func (g *Guard) CheckWithContext(
+	command string,
+	file *syntax.File,
+	ctx GuardContext,
+) *BlockedError {
 	if g == nil {
 		return nil
 	}
-	assessment := g.AssessFile(command, file)
+	assessment := g.AssessFileWithContext(command, file, ctx)
 	switch assessment.Verdict {
 	case VerdictUnknown:
 		return nil
@@ -116,13 +139,23 @@ func (g *Guard) Threshold() RiskLevel {
 // is allowed, so callers can apply their own threshold or approval policy. A
 // nil file is treated as a parse failure.
 func (g *Guard) AssessFile(command string, file *syntax.File) Assessment {
+	return g.AssessFileWithContext(command, file, GuardContext{})
+}
+
+// AssessFileWithContext is AssessFile with optional filesystem context for
+// commands whose risk depends on a workspace path.
+func (g *Guard) AssessFileWithContext(
+	command string,
+	file *syntax.File,
+	ctx GuardContext,
+) Assessment {
 	if g == nil {
 		return Assessment{}
 	}
 	if file == nil {
 		return parseAssessment(command)
 	}
-	return g.assessFile(file, 0)
+	return g.assessFile(file, 0, ctx)
 }
 
 func parseAssessment(command string) Assessment {
@@ -135,6 +168,14 @@ func parseAssessment(command string) Assessment {
 // assessScript parses and walks a literal shell script (sh -c, eval, trap or a
 // wrapper command string).
 func (g *Guard) assessScript(command string, depth int) Assessment {
+	return g.assessScriptWithContext(command, depth, GuardContext{})
+}
+
+func (g *Guard) assessScriptWithContext(
+	command string,
+	depth int,
+	ctx GuardContext,
+) Assessment {
 	if depth > maxShellNesting {
 		return unknownAssessment(
 			[]string{"<nested shell>"}, "shell nesting limit exceeded",
@@ -148,10 +189,10 @@ func (g *Guard) assessScript(command string, depth int) Assessment {
 			"command could not be parsed for risk classification",
 		)
 	}
-	return g.assessFile(file, depth)
+	return g.assessFile(file, depth, ctx)
 }
 
-func (g *Guard) assessFile(file *syntax.File, depth int) Assessment {
+func (g *Guard) assessFile(file *syntax.File, depth int, ctx GuardContext) Assessment {
 	var result Assessment
 	syntax.Walk(file, func(node syntax.Node) bool {
 		if node == nil {
@@ -161,29 +202,35 @@ func (g *Guard) assessFile(file *syntax.File, depth int) Assessment {
 		if !ok {
 			return true
 		}
-		result = preferAssessment(result, g.assessCall(call, depth))
+		result = preferAssessment(result, g.assessCall(call, depth, ctx))
 		return true
 	})
 	return result
 }
 
-func (g *Guard) assessCall(call *syntax.CallExpr, depth int) Assessment {
+func (g *Guard) assessCall(call *syntax.CallExpr, depth int, ctx GuardContext) Assessment {
 	if len(call.Args) == 0 {
 		return Assessment{}
 	}
 
 	words := make([]word, len(call.Args))
 	for i, arg := range call.Args {
-		words[i] = literalWord(arg)
+		if ctx.Cwd != "" {
+			// Resolve $PWD so a sourced script can be located inside the
+			// workspace without making other unknown expansions dynamic-safe.
+			words[i] = buildWord(arg, &wordExpander{cwd: ctx.Cwd}, false)
+		} else {
+			words[i] = literalWord(arg)
+		}
 	}
-	return g.assessArgv(words, depth)
+	return g.assessArgv(words, depth, ctx)
 }
 
 // assessArgv classifies one argument vector. It is shared by AST calls and by
 // commands launched from find -exec/-ok, which are argv slices rather than
 // CallExpr nodes. What the command launches comes from resolveLaunch; a
 // launcher is rated by its own risk plus the highest risk of what it runs.
-func (g *Guard) assessArgv(words []word, depth int) Assessment {
+func (g *Guard) assessArgv(words []word, depth int, ctx GuardContext) Assessment {
 	if len(words) == 0 {
 		return Assessment{}
 	}
@@ -197,7 +244,7 @@ func (g *Guard) assessArgv(words []word, depth int) Assessment {
 
 	var result Assessment
 	if !l.transparent {
-		result = g.classify(words)
+		result = g.classify(words, ctx)
 	}
 	if l.opaque != "" {
 		return preferAssessment(result, unknownFor(words, l.opaque))
@@ -217,24 +264,30 @@ func (g *Guard) assessArgv(words []word, depth int) Assessment {
 		if script.dynamic {
 			return preferAssessment(result, unknownFor(words, "script argument of "+l.name+" is dynamic"))
 		}
-		result = preferAssessment(result, g.assessScript(script.text, depth+1))
+		result = preferAssessment(result, g.assessScriptWithContext(script.text, depth+1, ctx))
 	}
 	for _, argv := range l.argvs {
 		if l.name == "xargs" && len(argv) > 0 && isShellCommand(baseCommand(argv[0].text)) {
 			return unknownFor(words, "xargs launching a shell cannot be inspected")
 		}
-		result = preferAssessment(result, g.assessArgv(argv, depth+1))
+		result = preferAssessment(result, g.assessArgv(argv, depth+1, ctx))
 	}
 	return result
 }
 
-func (g *Guard) classify(words []word) Assessment {
+func (g *Guard) classify(words []word, ctx GuardContext) Assessment {
 	if assessment, rejected := dynamicDestructiveOperand(words); rejected {
 		return assessment
 	}
 	args := wordTexts(words)
 	if assessment, ok := g.overrideAssessment(args); ok {
 		return assessment
+	}
+	if sourcedScriptAllowed(words, ctx) {
+		return Assessment{
+			Level:   RiskLow,
+			Command: formatCommand(args),
+		}
 	}
 	level, known := classifyCommand(args)
 	if !known {
@@ -244,6 +297,38 @@ func (g *Guard) classify(words []word) Assessment {
 		Level:   level,
 		Command: formatCommand(args),
 	}
+}
+
+// sourcedScriptAllowed reports whether words invoke source/. on a literal
+// script path that the workspace policy allows. Sourcing an internal script is
+// treated like running workspace code directly; external and dynamic source
+// targets remain critical.
+func sourcedScriptAllowed(words []word, ctx GuardContext) bool {
+	if len(words) < 2 || ctx.AllowPath == nil {
+		return false
+	}
+	if words[0].dynamic || words[1].dynamic {
+		return false
+	}
+	name := baseCommand(words[0].text)
+	if name != "source" && name != "." {
+		return false
+	}
+	target := words[1].text
+	if target == "" || strings.HasPrefix(target, "-") {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		if ctx.Cwd == "" {
+			return false
+		}
+		target = filepath.Join(ctx.Cwd, target)
+	}
+	absolute, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	return ctx.AllowPath(absolute)
 }
 
 // overrideAssessment returns the most severe matching override for a command.
