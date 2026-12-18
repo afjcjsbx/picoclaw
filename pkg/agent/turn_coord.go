@@ -26,6 +26,34 @@ func (al *AgentLoop) runTurn(
 	defer turnCancel()
 	ts.setTurnCancel(turnCancel)
 
+	// A configured wall-clock run budget is enforced by canceling the turn
+	// context at its deadline, not merely warning the model. Every model call,
+	// tool call (including MCP) and sub-operation derived from turnCtx then
+	// observes cancellation instead of letting one hung call consume the budget.
+	if ts.hasRunBudget() {
+		startedAt := ts.startedAt
+		if startedAt.IsZero() {
+			startedAt = time.Now()
+		}
+		remaining := time.Until(startedAt.Add(ts.agent.RunBudget))
+		if remaining <= 0 {
+			ts.markRunBudgetExceeded()
+			turnCancel()
+		} else {
+			timer := time.AfterFunc(remaining, func() {
+				if ts.markRunBudgetExceeded() {
+					logger.WarnCF("agent", "Run time budget exhausted; canceling active turn", map[string]any{
+						"agent_id": ts.agentID,
+						"turn_id":  ts.turnID,
+						"budget":   ts.agent.RunBudget.String(),
+					})
+				}
+				turnCancel()
+			})
+			defer timer.Stop()
+		}
+	}
+
 	// Steering and graceful interrupts may extend a turn past MaxIterations so
 	// the user can redirect a long task. Keep that extension bounded: without
 	// an absolute cap a steering message can keep a degenerate loop alive
@@ -148,6 +176,9 @@ func (al *AgentLoop) runTurn(
 			turnStatus = TurnEndStatusAborted
 			return al.abortTurn(ts)
 		}
+		if ts.runBudgetExceeded() {
+			return pipeline.finalizeRunBudget(ctx, turnCtx, ts, exec)
+		}
 
 		iteration := ts.currentIteration() + 1
 		ts.setIteration(iteration)
@@ -243,6 +274,9 @@ func (al *AgentLoop) runTurn(
 		// Compact synchronously when the prompt reached the summarize threshold,
 		// at turn start or mid tool loop, so the turn continues from there.
 		pipeline.CompactBeforeLLM(turnCtx, ts, exec)
+		if ts.runBudgetExceeded() {
+			return pipeline.finalizeRunBudget(ctx, turnCtx, ts, exec)
+		}
 
 		logger.DebugCF("agent", "LLM iteration",
 			map[string]any{
@@ -255,6 +289,9 @@ func (al *AgentLoop) runTurn(
 		ts.setPhase(TurnPhaseRunning)
 		ctrl, callErr := pipeline.CallLLM(ctx, turnCtx, ts, exec, iteration)
 		if callErr != nil {
+			if ts.runBudgetExceeded() && !ts.hardAbortRequested() {
+				return pipeline.finalizeRunBudget(ctx, turnCtx, ts, exec)
+			}
 			turnStatus = TurnEndStatusError
 			return turnResult{}, callErr
 		}
@@ -292,6 +329,9 @@ func (al *AgentLoop) runTurn(
 			toolCtrl := pipeline.ExecuteTools(ctx, turnCtx, ts, exec, iteration)
 			switch toolCtrl {
 			case ToolControlContinue:
+				if ts.runBudgetExceeded() {
+					return pipeline.finalizeRunBudget(ctx, turnCtx, ts, exec)
+				}
 				// Re-read exec.messages since ExecuteTools may have updated it
 				// (added tool results/skipped messages) before returning ControlContinue
 				messages = exec.messages
@@ -306,6 +346,12 @@ func (al *AgentLoop) runTurn(
 				if exec.abortedByHook {
 					turnStatus = TurnEndStatusError
 					return turnResult{}, fmt.Errorf("hook requested turn abort")
+				}
+				// The budget fired while tools were finishing. Keep a terminal
+				// response produced by the batch (for example a loop guard),
+				// otherwise close the turn with the budget notice.
+				if ts.runBudgetExceeded() && exec.finalContent == "" && !exec.allResponsesHandled {
+					return pipeline.finalizeRunBudget(ctx, turnCtx, ts, exec)
 				}
 				// ExecuteTools may provide a terminal response (for example when
 				// repeated tool-call loop detection stops the turn).
@@ -343,6 +389,9 @@ func (al *AgentLoop) runTurn(
 		iteration := ts.currentIteration() + 1
 		ts.setIteration(iteration)
 		if _, graceErr := pipeline.CallLLM(ctx, turnCtx, ts, exec, iteration); graceErr != nil {
+			if ts.runBudgetExceeded() {
+				return pipeline.finalizeRunBudget(ctx, turnCtx, ts, exec)
+			}
 			logger.WarnCF("agent", "Wrap-up summary call failed", map[string]any{
 				"agent_id": ts.agent.ID,
 				"error":    graceErr.Error(),
@@ -366,6 +415,9 @@ func (al *AgentLoop) runTurn(
 	if ts.hardAbortRequested() {
 		turnStatus = TurnEndStatusAborted
 		return al.abortTurn(ts)
+	}
+	if ts.runBudgetExceeded() && finalContent == "" {
+		return pipeline.finalizeRunBudget(ctx, turnCtx, ts, exec)
 	}
 
 	if finalContent == "" {

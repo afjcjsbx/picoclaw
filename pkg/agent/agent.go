@@ -176,8 +176,13 @@ const iterationBudgetWarningTemplate = budgetNoticePrefix + " You have used %d o
 
 // runBudgetNotice is appended (as plain text, not a system message) to the last
 // tool result of the first batch that finishes after run_budget_warning_threshold
-// of the wall-clock run budget has elapsed. Nothing is interrupted.
+// of the wall-clock run budget has elapsed. It warns the model before the turn
+// context is canceled at the budget deadline.
 const runBudgetNotice = "SYSTEM NOTICE — Run time budget nearly exhausted. Stop new discovery/verification work now. Produce the required final answer from the state you already have, completing only mandatory writes."
+
+// runBudgetExceededResponse is the user-facing final response when the
+// wall-clock run budget expires before the turn produced a final answer.
+const runBudgetExceededResponse = "I stopped because the run time budget (`run_budget_seconds`) was exhausted before I could finish. Increase `run_budget_seconds` in config.json if this task needs more time."
 
 // maxIterationsSummaryRequest is the user message sent on the one tool-less
 // grace call granted when the iteration budget runs out.
@@ -639,6 +644,9 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	if reuseMCP {
 		logger.InfoCF("agent", "Reusing existing MCP server connections after reload",
 			map[string]any{"servers": len(mcpCfg.Servers)})
+		if oldMCPManager != nil {
+			oldMCPManager.ApplyCallTimeouts(mcpCfg)
+		}
 		if err := al.registerMCPTools(oldMCPManager, mcpCfg); err != nil {
 			logger.WarnCF("agent", "Failed to re-register MCP tools after reload",
 				map[string]any{"error": err.Error()})

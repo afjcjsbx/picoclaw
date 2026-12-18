@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,5 +142,164 @@ func TestImplicitCallTimeout(t *testing.T) {
 	sub.parentTurnState = &turnState{}
 	if got := sub.implicitCallTimeout(nil); got != 0 {
 		t.Errorf("sub-turn: %v, want 0", got)
+	}
+}
+
+func shortenRunBudget(t *testing.T, al *AgentLoop, budget time.Duration) {
+	t.Helper()
+	agent := al.GetRegistry().GetDefaultAgent()
+	if agent == nil {
+		t.Fatal("default agent is nil")
+	}
+	agent.RunBudget = budget
+	agent.RunBudgetWarnAfter = budget / 2
+}
+
+type budgetHangTool struct {
+	toolLimitTestTool
+	calls    atomic.Int32
+	started  chan struct{}
+	canceled chan error
+}
+
+func (t *budgetHangTool) Execute(ctx context.Context, _ map[string]any) *toolshared.ToolResult {
+	if t.calls.Add(1) == 1 {
+		close(t.started)
+	}
+	<-ctx.Done()
+	t.canceled <- ctx.Err()
+	return toolshared.ErrorResult("tool canceled: " + ctx.Err().Error()).WithError(ctx.Err())
+}
+
+type budgetTwoCallProvider struct {
+	calls atomic.Int32
+}
+
+func (p *budgetTwoCallProvider) Chat(
+	_ context.Context,
+	_ []providers.Message,
+	_ []providers.ToolDefinition,
+	_ string,
+	_ map[string]any,
+) (*providers.LLMResponse, error) {
+	p.calls.Add(1)
+	return &providers.LLMResponse{ToolCalls: []providers.ToolCall{
+		{
+			ID:        "call_1",
+			Type:      "function",
+			Name:      "tool_limit_test_tool",
+			Arguments: map[string]any{"value": "first"},
+		},
+		{
+			ID:        "call_2",
+			Type:      "function",
+			Name:      "tool_limit_test_tool",
+			Arguments: map[string]any{"value": "second"},
+		},
+	}}, nil
+}
+
+func (p *budgetTwoCallProvider) GetDefaultModel() string { return "budget-two-call-model" }
+
+func TestAgentLoop_RunBudgetCancelsInFlightToolAndSkipsRemaining(t *testing.T) {
+	provider := &budgetTwoCallProvider{}
+	al := NewAgentLoop(runBudgetCfg(t, 1), bus.NewMessageBus(), provider)
+	shortenRunBudget(t, al, 150*time.Millisecond)
+	tool := &budgetHangTool{
+		started:  make(chan struct{}),
+		canceled: make(chan error, 2),
+	}
+	al.RegisterTool(tool)
+
+	start := time.Now()
+	response, err := al.ProcessDirectWithChannel(context.Background(), "hi", "rb-cancel", "test", "chat1")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ProcessDirectWithChannel error: %v", err)
+	}
+	if response != runBudgetExceededResponse {
+		t.Fatalf("response = %q, want budget-exhausted response", response)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("turn took %v, want the 150ms budget to cancel it promptly", elapsed)
+	}
+	select {
+	case <-tool.started:
+	default:
+		t.Fatal("hanging tool never started")
+	}
+	select {
+	case ctxErr := <-tool.canceled:
+		if !errors.Is(ctxErr, context.Canceled) {
+			t.Fatalf("tool context error = %v, want context.Canceled", ctxErr)
+		}
+	default:
+		t.Fatal("hanging tool did not observe context cancellation")
+	}
+	if got := tool.calls.Load(); got != 1 {
+		t.Fatalf("tool calls = %d, want 1 (queued call must be skipped after budget)", got)
+	}
+	if got := provider.calls.Load(); got != 1 {
+		t.Fatalf("LLM calls = %d, want 1 (no iteration after budget)", got)
+	}
+}
+
+type budgetHangProvider struct {
+	calls    atomic.Int32
+	started  chan struct{}
+	canceled chan error
+}
+
+func (p *budgetHangProvider) Chat(
+	ctx context.Context,
+	_ []providers.Message,
+	_ []providers.ToolDefinition,
+	_ string,
+	_ map[string]any,
+) (*providers.LLMResponse, error) {
+	if p.calls.Add(1) == 1 {
+		close(p.started)
+	}
+	<-ctx.Done()
+	p.canceled <- ctx.Err()
+	return nil, ctx.Err()
+}
+
+func (p *budgetHangProvider) GetDefaultModel() string { return "budget-hang-model" }
+
+func TestAgentLoop_RunBudgetCancelsHungModelCall(t *testing.T) {
+	provider := &budgetHangProvider{
+		started:  make(chan struct{}),
+		canceled: make(chan error, 1),
+	}
+	al := NewAgentLoop(runBudgetCfg(t, 1), bus.NewMessageBus(), provider)
+	shortenRunBudget(t, al, 150*time.Millisecond)
+
+	start := time.Now()
+	response, err := al.ProcessDirectWithChannel(context.Background(), "hi", "rb-hang-llm", "test", "chat1")
+	if err != nil {
+		t.Fatalf("ProcessDirectWithChannel error: %v", err)
+	}
+	if response != runBudgetExceededResponse {
+		t.Fatalf("response = %q, want budget-exhausted response", response)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("turn took %v, want the 150ms budget to cancel the hung model call", elapsed)
+	}
+	select {
+	case <-provider.started:
+	default:
+		t.Fatal("model call never started")
+	}
+	select {
+	case ctxErr := <-provider.canceled:
+		if !errors.Is(ctxErr, context.Canceled) {
+			t.Fatalf("provider context error = %v, want context.Canceled", ctxErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("provider did not observe context cancellation")
+	}
+	if got := provider.calls.Load(); got != 1 {
+		t.Fatalf("LLM calls = %d, want 1", got)
 	}
 }

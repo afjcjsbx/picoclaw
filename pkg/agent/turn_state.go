@@ -287,6 +287,7 @@ type turnState struct {
 	gracefulTerminalUsed  bool
 	gracefulPrompt        string // overrides the default interrupt hint text
 	hardAbort             bool
+	runBudgetSpent        bool
 	providerCancel        context.CancelFunc
 	turnCancel            context.CancelFunc
 
@@ -861,6 +862,30 @@ func (ts *turnState) hardAbortRequested() bool {
 	ts.mu.RLock()
 	defer ts.mu.RUnlock()
 	return ts.hardAbort
+}
+
+// hasRunBudget reports whether this turn is a root turn with a wall-clock run
+// budget. Sub-turns are not budgeted on their own; a root budget is enforced by
+// canceling the root turn context at its deadline.
+func (ts *turnState) hasRunBudget() bool {
+	return ts != nil && ts.agent != nil && ts.agent.RunBudget > 0 && ts.parentTurnState == nil
+}
+
+// markRunBudgetExceeded records that the turn's wall-clock budget expired.
+func (ts *turnState) markRunBudgetExceeded() bool {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.runBudgetSpent {
+		return false
+	}
+	ts.runBudgetSpent = true
+	return true
+}
+
+func (ts *turnState) runBudgetExceeded() bool {
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+	return ts.runBudgetSpent
 }
 
 func (ts *turnState) eventMeta(source, tracePath string) HookMeta {

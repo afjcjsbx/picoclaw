@@ -146,6 +146,9 @@ type Manager struct {
 	reconnectMu sync.Mutex
 	// lazyDir is the tool-schema cache directory; empty keeps every server eager.
 	lazyDir string
+	// callTimeout is the default per-call timeout for native MCP tools, stored
+	// as a duration in nanoseconds. Zero means use the config default.
+	callTimeout atomic.Int64
 }
 
 var connectServerFunc = connectServer
@@ -158,6 +161,37 @@ func WithRuntimeEvents(eventBus runtimeevents.Bus) ManagerOption {
 	return func(m *Manager) {
 		m.runtimeEvents = eventBus
 	}
+}
+
+// WithCallTimeout overrides the default per-call timeout for native MCP tool
+// calls. A non-positive duration keeps the default; per-server
+// call_timeout_seconds still takes precedence.
+func WithCallTimeout(timeout time.Duration) ManagerOption {
+	return func(m *Manager) {
+		if timeout > 0 {
+			m.callTimeout.Store(int64(timeout))
+		}
+	}
+}
+
+// ApplyCallTimeouts updates the per-call timeout settings for live
+// connections without redialing them. It is used when a config reload keeps
+// existing MCP connections.
+func (m *Manager) ApplyCallTimeouts(mcpCfg config.MCPConfig) {
+	if m == nil {
+		return
+	}
+	m.callTimeout.Store(int64(mcpCfg.GetCallTimeout()))
+	m.mu.Lock()
+	for name, conn := range m.servers {
+		if conn == nil {
+			continue
+		}
+		if cfg, ok := mcpCfg.Servers[name]; ok {
+			conn.Config.CallTimeoutSeconds = cfg.CallTimeoutSeconds
+		}
+	}
+	m.mu.Unlock()
 }
 
 // serverEventPayload describes MCP server connection events.
@@ -177,6 +211,7 @@ func NewManager(opts ...ManagerOption) *Manager {
 		servers:  make(map[string]*ServerConnection),
 		statuses: make(map[string]ServerStatus),
 	}
+	m.callTimeout.Store(int64(time.Duration(config.DefaultMCPCallTimeoutSeconds) * time.Second))
 	for _, opt := range opts {
 		if opt != nil {
 			opt(m)
@@ -192,6 +227,7 @@ func (m *Manager) LoadFromMCPConfig(
 	mcpCfg config.MCPConfig,
 	workspacePath string,
 ) error {
+	m.ApplyCallTimeouts(mcpCfg)
 	for name, serverCfg := range mcpCfg.Servers {
 		m.setServerStatus(name, serverCfg, initialServerState(mcpCfg.Enabled, serverCfg), nil, nil)
 	}
@@ -570,6 +606,49 @@ func (m *Manager) GetServer(name string) (*ServerConnection, bool) {
 	return conn, ok
 }
 
+// callTimeoutFor returns the effective per-call timeout for conn. Plugin
+// servers have their own call_timeout_ms guard and keep it unless the server
+// config sets an explicit per-server timeout.
+func (m *Manager) callTimeoutFor(conn *ServerConnection) time.Duration {
+	if conn == nil {
+		return 0
+	}
+	if timeout := conn.Config.GetCallTimeout(); timeout > 0 {
+		return timeout
+	}
+	if conn.plugin {
+		return 0
+	}
+	if timeout := time.Duration(m.callTimeout.Load()); timeout > 0 {
+		return timeout
+	}
+	return time.Duration(config.DefaultMCPCallTimeoutSeconds) * time.Second
+}
+
+// callToolError wraps a timeout that belongs to the per-call guard (not a
+// caller cancellation or deadline) so callers can detect context.DeadlineExceeded
+// and see which call exceeded its budget.
+func callToolError(
+	parent, callCtx context.Context,
+	serverName, toolName string,
+	timeout time.Duration,
+	err error,
+) error {
+	if err == nil || timeout <= 0 {
+		return err
+	}
+	if parent.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf(
+			"MCP tool %s on server %s timed out after %s: %w",
+			toolName,
+			serverName,
+			timeout,
+			context.DeadlineExceeded,
+		)
+	}
+	return err
+}
+
 // CallTool calls a tool on a specific server
 func (m *Manager) CallTool(
 	ctx context.Context,
@@ -581,6 +660,7 @@ func (m *Manager) CallTool(
 		return nil, fmt.Errorf("manager is closed")
 	}
 
+	var timeout time.Duration
 	m.mu.RLock()
 	// Double-check after acquiring lock to prevent TOCTOU race
 	if m.closed.Load() {
@@ -589,6 +669,7 @@ func (m *Manager) CallTool(
 	}
 	conn, ok := m.servers[serverName]
 	if ok {
+		timeout = m.callTimeoutFor(conn)
 		m.wg.Add(1) // Add to WaitGroup while holding the lock
 		// Pin under the same lock park uses to swap, so a call can never lose
 		// its connection to an idle stop between lookup and use.
@@ -604,10 +685,17 @@ func (m *Manager) CallTool(
 	// exactly one pin, on the current conn.
 	defer func() { conn.release() }()
 
+	callCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
 	// A nil Session is a lazy placeholder: start the server on first use.
 	var err error
-	if conn, err = m.ensureStarted(ctx, serverName, conn); err != nil {
-		return nil, err
+	if conn, err = m.ensureStarted(callCtx, serverName, conn); err != nil {
+		return nil, callToolError(ctx, callCtx, serverName, toolName, timeout, err)
 	}
 
 	params := &mcp.CallToolParams{
@@ -616,7 +704,7 @@ func (m *Manager) CallTool(
 	}
 	replaySafe := mcpToolIsReadOnly(conn, toolName)
 
-	result, err := conn.Session.CallTool(ctx, params)
+	result, err := conn.Session.CallTool(callCtx, params)
 	if err != nil {
 		if !conn.plugin && shouldReconnectCallError(err, conn.Config) {
 			logger.WarnCF("mcp", "MCP server session was lost during tool call, reconnecting",
@@ -627,9 +715,12 @@ func (m *Manager) CallTool(
 					"error":  err.Error(),
 				})
 
-			reconnectedConn, reconnectErr := m.reconnectServer(ctx, serverName, conn)
+			reconnectedConn, reconnectErr := m.reconnectServer(callCtx, serverName, conn)
 			if reconnectErr != nil {
-				return nil, fmt.Errorf("failed to recover lost MCP session: %w", reconnectErr)
+				return nil, callToolError(
+					ctx, callCtx, serverName, toolName, timeout,
+					fmt.Errorf("failed to recover lost MCP session: %w", reconnectErr),
+				)
 			}
 			if !replaySafe {
 				reconnectedConn.release()
@@ -642,15 +733,19 @@ func (m *Manager) CallTool(
 
 			conn.release()
 			var startErr error
-			if conn, startErr = m.ensureStarted(ctx, serverName, reconnectedConn); startErr != nil {
-				return nil, fmt.Errorf("failed to call tool: %w", startErr)
+			if conn, startErr = m.ensureStarted(callCtx, serverName, reconnectedConn); startErr != nil {
+				return nil, callToolError(
+					ctx, callCtx, serverName, toolName, timeout,
+					fmt.Errorf("failed to call tool: %w", startErr),
+				)
 			}
-			result, err = conn.Session.CallTool(ctx, params)
+			result, err = conn.Session.CallTool(callCtx, params)
 			if err == nil {
 				return result, nil
 			}
 		}
 
+		err = callToolError(ctx, callCtx, serverName, toolName, timeout, err)
 		return nil, fmt.Errorf("failed to call tool: %w", err)
 	}
 

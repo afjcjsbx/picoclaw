@@ -170,6 +170,24 @@ func (b *toolBatch) skipRemainingForLoop(start int) {
 	}
 }
 
+// skipRemainingForBudget marks every call from start onward as skipped after
+// the wall-clock budget canceled the turn, so no queued tool starts on a
+// canceled context and every tool_call ID still gets a tool message.
+func (b *toolBatch) skipRemainingForBudget(start int) {
+	if start < 0 {
+		start = 0
+	}
+	if start >= len(b.calls) {
+		return
+	}
+	b.exec.allResponsesHandled = false
+	const reason = "run time budget exhausted"
+	const message = "Skipped because the run time budget was exhausted."
+	for j := start; j < len(b.calls); j++ {
+		b.persistSkippedToolCall(b.calls[j], reason, message)
+	}
+}
+
 // appendToolMessage adds msg to the turn and, unless the turn is history-less,
 // to the session store. ingest also hands it to the context manager.
 func (b *toolBatch) appendToolMessage(msg providers.Message, ingest bool) {
@@ -216,7 +234,7 @@ func (b *toolBatch) budgetNotice() string {
 func (b *toolBatch) runBudgetNotice() string {
 	a := b.ts.agent
 	if a.RunBudget <= 0 || b.ts.parentTurnState != nil || b.exec.runBudgetWarned ||
-		time.Since(b.ts.startedAt) < a.RunBudgetWarnAfter {
+		b.ts.runBudgetExceeded() || time.Since(b.ts.startedAt) < a.RunBudgetWarnAfter {
 		return ""
 	}
 	b.exec.runBudgetWarned = true
@@ -562,6 +580,10 @@ func (b *toolBatch) stillParallel(pcs []*preparedCall) bool {
 
 // runOne prepares, runs and finishes a single call.
 func (b *toolBatch) runOne(i int) toolStep {
+	if b.ts.runBudgetExceeded() {
+		b.skipRemainingForBudget(i)
+		return toolStepStop
+	}
 	pc, step := b.prepare(i)
 	if step != toolStepContinue {
 		return step
@@ -577,6 +599,10 @@ func (b *toolBatch) runOne(i int) toolStep {
 // runParallel prepares every call of a parallel segment in order, runs them
 // concurrently and finishes them in order.
 func (b *toolBatch) runParallel(indexes []int, maxParallel int) toolStep {
+	if len(indexes) > 0 && b.ts.runBudgetExceeded() {
+		b.skipRemainingForBudget(indexes[0])
+		return toolStepStop
+	}
 	pcs := make([]*preparedCall, 0, len(indexes))
 	for _, i := range indexes {
 		pc, step := b.prepare(i)
@@ -740,6 +766,10 @@ func (b *toolBatch) conclude(pcs []*preparedCall) toolStep {
 	last := pcs[len(pcs)-1].index
 	if critical {
 		b.skipRemainingForLoop(last + 1)
+		return toolStepStop
+	}
+	if b.ts.runBudgetExceeded() {
+		b.skipRemainingForBudget(last + 1)
 		return toolStepStop
 	}
 	if checkpoint && b.checkpoint(last) {

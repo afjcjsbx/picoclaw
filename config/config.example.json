@@ -490,6 +490,7 @@
     },
     "mcp": {
       "enabled": false,
+      "call_timeout_seconds": 120,
       "discovery": {
         "enabled": false,
         "ttl": 5,

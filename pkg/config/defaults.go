@@ -463,6 +463,7 @@ func DefaultConfig() *Config {
 					MaxSearchResults: 5,
 				},
 				MaxInlineTextChars: DefaultMCPMaxInlineTextChars,
+				CallTimeoutSeconds: DefaultMCPCallTimeoutSeconds,
 				Servers:            map[string]MCPServerConfig{},
 			},
 			AppendFile: ToolConfig{

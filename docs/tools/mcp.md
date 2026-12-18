@@ -45,6 +45,7 @@ sentence such as `how can I create an issue` is matched on `create` and `issue` 
 | `enabled`              | bool   | false   | Enable MCP integration globally              |
 | `discovery`            | object | `{}`    | Configuration for Tool Discovery (see below) |
 | `max_inline_text_chars`| int    | 16384   | Head+tail budget for MCP text: beyond this, the model keeps the first 40% and the last 60% of the sanitized text (with an omission notice) and the full payload is saved as a workspace artifact |
+| `call_timeout_seconds` | int    | 120     | Per-call timeout for every native MCP tool call, including a lazy server start and session recovery. A per-server `call_timeout_seconds` overrides it; plugin MCP calls keep using `plugins.call_timeout_ms` |
 | `servers`              | object | `{}`    | Map of server name to server config          |
 
 Oversized MCP text results are bounded, not dropped: the model keeps the first 40% and the last 60% of the sanitized text around an `[MCP RESULT TRUNCATED - N chars omitted out of T total]` notice, while the full raw payload is saved to `<workspace>/.artifacts/mcp/` and exposed via a `[file:...]` artifact path. When the text result is a JSON object shaped `{"result": <text>, ...}` with only known keys and a non-empty string `result`, it is unwrapped before the write: the artifact holds the wrapped text with real newlines plus a `<mcp-result-metadata>` block carrying siblings embedded in that text object, so `read_file`/`search_files` can page it instead of reading one escaped JSON line; anything unrecognized stays verbatim. The protocol-level `structuredContent` and `_meta` fields of `CallToolResult` are separate from the text content and are not included by this rewrite. If the artifact write fails, the bounded view stays inline and the payload is handed to the generic large-result spillover, which saves it under `<workspace>/.artifacts/tool/` instead (using the same pageable text for an unwrapped payload).
@@ -88,6 +89,7 @@ new tool-definition cache entry.
 | `inherit_env` | bool | no | Pass the full PicoClaw process environment to this stdio server. Defaults to `false`. |
 | `lazy` | bool | no | stdio only. Do not start the server process until its first tool call; tool schemas come from an on-disk cache. Defaults to `false`. See [Lazy start and idle shutdown](#lazy-start-and-idle-shutdown). |
 | `idle_timeout_seconds` | int | no | With `lazy`, stop the process after this many seconds without a tool call; the next call starts it again. `0` (default) never stops it. Server state held in memory is lost when it stops. |
+| `call_timeout_seconds` | int | no | Per-server override of `tools.mcp.call_timeout_seconds` for each tool call. `0` or omitted inherits the global value. |
 | `supports_parallel_tool_calls` | bool | no | Allow this server's tool calls to run concurrently when the model emits several in one response (up to `agents.defaults.max_parallel_tool_calls`). Defaults to `false`: calls run one by one. Per server, not global. |
 | `allow_tools` | array | no | If non-empty, only register the listed raw MCP tool names for this server (case-insensitive); every other tool the server exposes is ignored. Empty/unset means "allow all". |
 | `exclude_tools` | array | no | Do not register the listed raw MCP tool names for this server (case-insensitive). Applied after `allow_tools`, so an exclude always wins over an allow on the same name. |
@@ -135,6 +137,10 @@ The CLI supports the same filters: `picoclaw mcp add github --allow-tools search
 - `oauth: {}` enables browser login with dynamic client registration. Optional
   fields are `client_id`, `issuer`, `scopes`, and `callback_port`. See
   [MCP Server CLI](../reference/mcp-cli.md#picoclaw-mcp-login-and-logout).
+
+## Per-call timeout
+
+Every native MCP tool call is bounded by `tools.mcp.call_timeout_seconds` (default `120`) or the calling server's `call_timeout_seconds`. The timer covers the whole call, including starting a `lazy` stdio process and any reconnect or replay after session loss. When it expires the call returns a timeout error to the model instead of hanging, and the live session remains available for the next call. A server that legitimately needs longer can raise its `call_timeout_seconds`; plugin MCP calls keep using `plugins.call_timeout_ms`.
 
 ## Lazy start and idle shutdown
 

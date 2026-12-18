@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -2225,6 +2226,9 @@ type MCPServerConfig struct {
 	// without a tool call; the next call starts it again. <= 0 never stops it.
 	// Server state held in the process is lost when it stops.
 	IdleTimeoutSeconds int `json:"idle_timeout_seconds,omitempty"`
+	// CallTimeoutSeconds overrides tools.mcp.call_timeout_seconds for this
+	// server. Zero or negative inherits the global value.
+	CallTimeoutSeconds int `json:"call_timeout_seconds,omitempty"`
 	// Type is "stdio", "sse", "http", or "streamable-http".
 	// "http" and "streamable-http" both select streamable HTTP request-response
 	// mode, while "sse" keeps the standalone SSE listener enabled for
@@ -2274,17 +2278,66 @@ type MCPConfig struct {
 	Discovery  ToolDiscoveryConfig `                                json:"discovery"`
 	// MaxInlineTextChars controls how much MCP text stays inline before it is saved as an artifact.
 	MaxInlineTextChars int `json:"max_inline_text_chars,omitempty" env:"PICOCLAW_TOOLS_MCP_MAX_INLINE_TEXT_CHARS"`
+	// CallTimeoutSeconds bounds one MCP tool call, including a lazy start and
+	// any session recovery. A per-server call_timeout_seconds overrides it.
+	// Zero or negative selects DefaultMCPCallTimeoutSeconds.
+	CallTimeoutSeconds int `json:"call_timeout_seconds,omitempty" env:"PICOCLAW_TOOLS_MCP_CALL_TIMEOUT_SECONDS"`
 	// Servers is a map of server name to server configuration
 	Servers map[string]MCPServerConfig `json:"servers,omitempty"`
 }
 
-const DefaultMCPMaxInlineTextChars = 16 * 1024
+const (
+	DefaultMCPMaxInlineTextChars = 16 * 1024
+	// DefaultMCPCallTimeoutSeconds bounds one MCP tool call when neither the
+	// server nor tools.mcp sets call_timeout_seconds.
+	DefaultMCPCallTimeoutSeconds = 120
+)
 
 func (c *MCPConfig) GetMaxInlineTextChars() int {
 	if c.MaxInlineTextChars > 0 {
 		return c.MaxInlineTextChars
 	}
 	return DefaultMCPMaxInlineTextChars
+}
+
+// GetCallTimeoutSeconds returns the configured global per-call MCP timeout
+// in seconds, falling back to DefaultMCPCallTimeoutSeconds.
+func (c *MCPConfig) GetCallTimeoutSeconds() int {
+	if c != nil && c.CallTimeoutSeconds > 0 {
+		return c.CallTimeoutSeconds
+	}
+	return DefaultMCPCallTimeoutSeconds
+}
+
+func mcpCallTimeoutDuration(seconds int) time.Duration {
+	if seconds <= 0 {
+		return 0
+	}
+	const maxSeconds = int64(math.MaxInt64 / time.Second)
+	if int64(seconds) > maxSeconds {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// GetCallTimeout returns the server's own per-call timeout override, or 0
+// when it inherits tools.mcp.call_timeout_seconds.
+func (c MCPServerConfig) GetCallTimeout() time.Duration {
+	return mcpCallTimeoutDuration(c.CallTimeoutSeconds)
+}
+
+// GetCallTimeout returns the global per-call MCP timeout as a duration.
+func (c *MCPConfig) GetCallTimeout() time.Duration {
+	return mcpCallTimeoutDuration(c.GetCallTimeoutSeconds())
+}
+
+// EffectiveCallTimeout returns the per-call timeout for server: a positive
+// server call_timeout_seconds wins, otherwise the global MCP timeout applies.
+func (c *MCPConfig) EffectiveCallTimeout(server MCPServerConfig) time.Duration {
+	if timeout := server.GetCallTimeout(); timeout > 0 {
+		return timeout
+	}
+	return c.GetCallTimeout()
 }
 
 func LoadConfig(path string) (*Config, error) {

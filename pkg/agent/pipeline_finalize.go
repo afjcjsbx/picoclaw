@@ -116,3 +116,15 @@ func (p *Pipeline) Finalize(
 		followUps:    append([]bus.InboundMessage(nil), ts.followUps...),
 	}, nil
 }
+
+// finalizeRunBudget closes a turn whose wall-clock budget expired. The turn
+// context is already canceled, so persistence and delivery run on a context
+// detached from that cancellation while still carrying its values.
+func (p *Pipeline) finalizeRunBudget(
+	ctx, turnCtx context.Context,
+	ts *turnState,
+	exec *turnExecution,
+) (turnResult, error) {
+	finalCtx := context.WithoutCancel(turnCtx)
+	return p.Finalize(ctx, finalCtx, ts, exec, TurnEndStatusCompleted, runBudgetExceededResponse)
+}
