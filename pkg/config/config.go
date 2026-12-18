@@ -698,10 +698,10 @@ const (
 	DefaultRunBudgetWarningThreshold = 0.8
 )
 
-// LoopDetectionConfig controls detection of consecutive identical tool calls
-// (same arguments and same result) and of one tool failing over and over,
-// whatever its arguments. It also caps the web searches and subagent spawns of
-// a single turn (0 disables a cap).
+// LoopDetectionConfig controls detection of repeated identical tool calls
+// (same arguments and same result) anywhere in the sliding window, and of one
+// tool failing over and over, whatever its arguments. It also caps the web
+// searches and subagent spawns of a single turn (0 disables a cap).
 // It is enabled by default; set enabled to false to turn every check off.
 type LoopDetectionConfig struct {
 	Enabled                  bool `json:"enabled"                    env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_ENABLED"`
