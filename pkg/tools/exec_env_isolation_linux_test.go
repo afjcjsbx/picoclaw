@@ -17,7 +17,7 @@ func TestSetPicoclawEnv_OmitsConfigOnLinuxWithIsolation(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Isolation.Enabled = true
 	isolation.Configure(cfg)
-	t.Cleanup(func() { isolation.Configure(config.DefaultConfig()) })
+	t.Cleanup(disableIsolationForTests)
 
 	env := make(map[string]string)
 	setPicoclawEnv(env, "")
@@ -39,7 +39,7 @@ func TestSetPicoclawEnv_IncludesConfigWhenIsolationDisabled(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Isolation.Enabled = false
 	isolation.Configure(cfg)
-	t.Cleanup(func() { isolation.Configure(config.DefaultConfig()) })
+	t.Cleanup(disableIsolationForTests)
 
 	env := make(map[string]string)
 	setPicoclawEnv(env, "")

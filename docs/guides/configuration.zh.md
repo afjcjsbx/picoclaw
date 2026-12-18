@@ -350,7 +350,7 @@ PicoClaw 默认在沙箱环境中运行。Agent 只能访问配置的工作区�
 
 #### 子进程隔离
 
-工作区限制只控制路径。要在操作系统层面约束子进程，请启用顶层的可选 `isolation` 配置块：
+工作区限制只控制路径。默认通过顶层 `isolation` 配置块在操作系统层面约束子进程：
 
 ```json
 {
@@ -366,7 +366,7 @@ PicoClaw 默认在沙箱环境中运行。Agent 只能访问配置的工作区�
 
 | 配置键 | 类型 | 默认值 | 描述 |
 |--------|------|--------|------|
-| `isolation.enabled` | bool | `false` | 对子进程启用沙箱：`exec`、CLI provider、进程 hooks、MCP `stdio` server 和插件 |
+| `isolation.enabled` | bool | `true` | 对子进程启用沙箱：`exec`、CLI provider、进程 hooks、MCP `stdio` server 和插件。隔离初始化失败时会记录警告并回退为无隔离运行 |
 | `isolation.expose_paths` | array | `[]` | 带入沙箱的宿主路径，格式为 `{source, target, mode}`，`mode` 为 `ro` 或 `rw` |
 | `isolation.block_network` | bool | `false` | 将子进程与宿主网络命名空间隔离；仅支持 Linux。为 `false` 时，沙箱内命令仍可访问宿主回环、局域网和云元数据端点 |
 

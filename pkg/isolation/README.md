@@ -45,7 +45,7 @@ Isolation lives under:
 ```json
 {
   "isolation": {
-    "enabled": false,
+    "enabled": true,
     "expose_paths": [],
     "block_network": false
   }
@@ -54,7 +54,7 @@ Isolation lives under:
 
 Field meanings:
 
-- `enabled`: enables or disables subprocess isolation. Default: `false`.
+- `enabled`: enables or disables subprocess isolation. Default: `true`. Set it to `false` to opt out explicitly. If isolation setup fails at runtime, it falls back to unisolated execution for the current configuration generation with a warning; `Configure` resets the fallback.
 - `expose_paths`: explicitly exposes host paths inside the isolated environment. It only matters when `enabled=true`. Linux supports path remapping; macOS supports same-path access only.
 - `block_network`: drops child processes into an isolated network namespace so they cannot reach loopback services, cloud-metadata endpoints (e.g. `169.254.169.254`), sidecar daemons, or other host-local services. Default: `false` (host network shared). **Linux only**; preflight returns an error on macOS and Windows.
 
@@ -117,7 +117,7 @@ Rules for `expose_paths`:
 Platform note:
 
 - Linux uses a real `source -> target` mount view.
-- Linux probes bubblewrap namespace flags once at startup. Mount namespace and filesystem view stay active when the kernel rejects optional namespace flags (`--unshare-pid`, `--unshare-user`, `--unshare-ipc`, `--unshare-net`) with `Creating new namespace failed`; each omitted flag is logged with a warning and its security tradeoff. Non-namespace failures (for example, in a Docker container whose `/proc` is masked by default) still fail with a clear error naming the fix (`--security-opt systempaths=unconfined` for Docker, `procMount: Unmasked` for Kubernetes). To opt out entirely, set `"isolation.enabled": false in config.json` (risk: no filesystem isolation).
+- Linux probes bubblewrap namespace flags once at startup. Mount namespace and filesystem view stay active when the kernel rejects optional namespace flags (`--unshare-pid`, `--unshare-user`, `--unshare-ipc`, `--unshare-net`) with `Creating new namespace failed`; each omitted flag is logged with a warning and its security tradeoff. Non-namespace failures (for example, in a Docker container whose `/proc` is masked by default) trigger the unisolated fallback with a warning naming the fix (`--security-opt systempaths=unconfined` for Docker, `procMount: Unmasked` for Kubernetes). To opt out entirely, set `"isolation.enabled": false in config.json` (risk: no filesystem isolation).
 - Linux rejects any `expose_paths` rule whose `target` passes through a symlink
   that sits inside an earlier writable mount. This prevents a sandboxed agent
   from planting a symlink in its workspace and redirecting a mount to an
@@ -137,7 +137,7 @@ The instance root follows `config.GetHome()`:
 - If `PICOCLAW_HOME` is set, use it.
 - Otherwise use the default `.picoclaw` directory under the user home.
 
-If `config.GetHome()` falls back to `.` while isolation is enabled, startup should fail.
+If `config.GetHome()` falls back to `.` while isolation is enabled, isolation setup fails and triggers the unisolated fallback.
 
 Default instance directories include:
 
@@ -275,7 +275,7 @@ That rule merges in after the defaults and restores the full root view. The sand
 
 Weixin SILK voice decoder uses the OS temp dir (`/tmp`), not the instance root; no extra rule is needed.
 
-There is no automatic fallback when `bwrap` is missing.
+When `bwrap` is missing, isolation setup fails and PicoClaw falls back to running child processes without isolation with a warning.
 
 Install examples:
 
@@ -311,7 +311,7 @@ Disabling isolation increases the risk that child processes can access or modify
 
 Windows isolation currently supports process-level restrictions such as restricted tokens, low integrity, job objects, and redirected user-environment directories.
 
-`expose_paths` is not currently supported on Windows. If it is configured, startup should fail instead of pretending the paths were exposed.
+`expose_paths` is not currently supported on Windows. If it is configured, preflight fails and triggers the unisolated fallback instead of pretending the paths were exposed.
 
 The Windows backend currently uses:
 
@@ -332,11 +332,12 @@ instance root is rejected: Seatbelt rules are additive, so a later read-only
 allow cannot revoke the root's write access. Network access remains available,
 matching Linux behavior.
 Because Apple deprecated `sandbox-exec`, macOS may remove it in a future release;
-when it is missing, isolation fails closed.
+when it is missing, isolation setup fails and child processes fall back to running
+without isolation with a warning.
 
 ### Other Platforms
 
-When isolation is explicitly enabled on an unsupported platform, the higher-level runtime should surface that as an unsupported configuration instead of pretending isolation succeeded.
+When isolation is enabled on an unsupported platform, isolation setup fails and the higher-level runtime falls back to running child processes without isolation with a warning.
 
 ## Logging And Debugging
 

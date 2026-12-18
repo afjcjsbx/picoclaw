@@ -261,6 +261,127 @@ func TestExistingExposePaths_SkipsMissingPaths(t *testing.T) {
 	}
 }
 
+func TestPrepareCommand_FallsBackOnPreflightError(t *testing.T) {
+	t.Setenv(config.EnvHome, filepath.Join(t.TempDir(), "home"))
+	t.Cleanup(func() { Configure(config.DefaultConfig()) })
+
+	cfg := config.DefaultConfig()
+	cfg.Isolation.Enabled = true
+	cfg.Isolation.ExposePaths = []config.ExposePath{
+		{Source: "/src-a", Target: "/dup", Mode: "ro"},
+		{Source: "/src-b", Target: "/dup", Mode: "ro"},
+	}
+	Configure(cfg)
+
+	cmd := exec.Command("/bin/sh", "-c", "true")
+	cmd.Env = []string{"ORIGINAL=1"}
+	origPath := cmd.Path
+	origArgs := append([]string(nil), cmd.Args...)
+	origDir := cmd.Dir
+
+	if err := PrepareCommand(cmd); err != nil {
+		t.Fatalf("PrepareCommand() error = %v, want fallback without error", err)
+	}
+	if CurrentConfig().Enabled {
+		t.Fatal("CurrentConfig().Enabled = true after fallback, want false")
+	}
+	if cmd.Path != origPath || cmd.Dir != origDir {
+		t.Fatalf("command mutated during fallback: path=%q dir=%q", cmd.Path, cmd.Dir)
+	}
+	if len(cmd.Args) != len(origArgs) {
+		t.Fatalf("args mutated during fallback: %v", cmd.Args)
+	}
+	if len(cmd.Env) != 1 || cmd.Env[0] != "ORIGINAL=1" {
+		t.Fatalf("Env mutated during fallback: %v", cmd.Env)
+	}
+
+	// Configure resets the fallback so a fixed configuration can retry isolation.
+	Configure(config.DefaultConfig())
+	if !CurrentConfig().Enabled {
+		t.Fatal("Configure() should reset the unisolated fallback")
+	}
+}
+
+func TestPrepareCommand_FallsBackWhenBackendMissing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /bin/sh and POSIX PATH lookup")
+	}
+	t.Setenv(config.EnvHome, filepath.Join(t.TempDir(), "home"))
+	t.Setenv("PATH", t.TempDir())
+	t.Cleanup(func() { Configure(config.DefaultConfig()) })
+
+	Configure(config.DefaultConfig())
+
+	cmd := exec.Command("/bin/sh", "-c", "true")
+	cmd.Env = []string{"ORIGINAL=1"}
+	if err := PrepareCommand(cmd); err != nil {
+		t.Fatalf("PrepareCommand() error = %v, want fallback without error", err)
+	}
+	if CurrentConfig().Enabled {
+		t.Fatal("CurrentConfig().Enabled = true after missing backend, want false")
+	}
+	if cmd.Path != "/bin/sh" {
+		t.Fatalf("cmd.Path = %q after fallback, want /bin/sh", cmd.Path)
+	}
+	if len(cmd.Env) != 1 || cmd.Env[0] != "ORIGINAL=1" {
+		t.Fatalf("Env mutated during fallback: %v", cmd.Env)
+	}
+
+	runCmd := exec.Command("/bin/sh", "-c", "exit 0")
+	if err := Run(runCmd); err != nil {
+		t.Fatalf("Run() after fallback error = %v", err)
+	}
+}
+
+func TestRun_FallsBackOnIsolationError(t *testing.T) {
+	t.Setenv(config.EnvHome, filepath.Join(t.TempDir(), "home"))
+	t.Cleanup(func() { Configure(config.DefaultConfig()) })
+
+	cfg := config.DefaultConfig()
+	cfg.Isolation.Enabled = true
+	cfg.Isolation.ExposePaths = []config.ExposePath{
+		{Source: "/src-a", Target: "/dup", Mode: "ro"},
+		{Source: "/src-b", Target: "/dup", Mode: "ro"},
+	}
+	Configure(cfg)
+
+	if err := Run(exec.Command("/bin/sh", "-c", "exit 0")); err != nil {
+		t.Fatalf("Run() error = %v, want unisolated fallback success", err)
+	}
+	if CurrentConfig().Enabled {
+		t.Fatal("CurrentConfig().Enabled = true after Run fallback, want false")
+	}
+}
+
+func TestInheritedEnv_AfterFallbackUsesFullEnv(t *testing.T) {
+	t.Setenv(config.EnvHome, filepath.Join(t.TempDir(), "home"))
+	t.Setenv("FALLBACK_SECRET_MARKER", "visible-after-fallback")
+	t.Cleanup(func() { Configure(config.DefaultConfig()) })
+
+	cfg := config.DefaultConfig()
+	cfg.Isolation.Enabled = true
+	cfg.Isolation.ExposePaths = []config.ExposePath{
+		{Source: "/src-a", Target: "/dup", Mode: "ro"},
+		{Source: "/src-b", Target: "/dup", Mode: "ro"},
+	}
+	Configure(cfg)
+
+	if err := PrepareCommand(exec.Command("/bin/sh", "-c", "true")); err != nil {
+		t.Fatalf("PrepareCommand() error = %v", err)
+	}
+
+	found := false
+	for _, entry := range InheritedEnv() {
+		if entry == "FALLBACK_SECRET_MARKER=visible-after-fallback" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("InheritedEnv() after fallback should include the full parent environment")
+	}
+}
+
 func TestPrepareCommand_AppliesUserEnv(t *testing.T) {
 	if !isSupportedOn(runtime.GOOS) {
 		t.Skipf("isolation not supported on %s", runtime.GOOS)
