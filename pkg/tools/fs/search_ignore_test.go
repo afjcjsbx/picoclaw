@@ -173,3 +173,54 @@ func TestLoadSearchIgnoreSetOnlyTouchesListedFiles(t *testing.T) {
 		t.Fatalf("only the listed .gitignore should be stat'ed, got %v", counting.stats)
 	}
 }
+
+func TestSearchFilesSkipsDefaultExcludedDirs(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"keep.txt":           "needle\n",
+		"nested/keep.txt":    "needle\n",
+		"downloads/keep.txt": "needle\n",
+	}
+	for _, dir := range []string{"sessions", ".artifacts", "browser", ".gocache", "tmp", "node_modules", ".git"} {
+		files[dir+"/ignored.txt"] = "needle\n"
+		files["nested/"+dir+"/ignored.txt"] = "needle\n"
+	}
+	writeIgnoreTestFile(t, root, files)
+	tool := NewSearchFilesTool(root, true)
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"content", map[string]any{"pattern": "needle"}},
+		{"files", map[string]any{"pattern": "*.txt", "target": "files"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := tool.Execute(context.Background(), tc.args)
+			if result.IsError {
+				t.Fatalf("search failed: %s", result.ForLLM)
+			}
+			if strings.Contains(result.ForLLM, "ignored.txt") {
+				t.Fatalf("default excluded directories must be skipped:\n%s", result.ForLLM)
+			}
+			for _, want := range []string{"keep.txt", "nested/keep.txt", "downloads/keep.txt"} {
+				if !strings.Contains(result.ForLLM, want) {
+					t.Fatalf("expected %s in output:\n%s", want, result.ForLLM)
+				}
+			}
+		})
+	}
+}
+
+func TestSearchFilesSearchesExplicitlyTargetedDefaultExcludedDir(t *testing.T) {
+	root := t.TempDir()
+	writeIgnoreTestFile(t, root, map[string]string{"sessions/chat.jsonl": "needle\n"})
+	tool := NewSearchFilesTool(root, true)
+	result := tool.Execute(context.Background(), map[string]any{"pattern": "needle", "path": "sessions"})
+	if result.IsError {
+		t.Fatalf("search failed: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "chat.jsonl:1: needle") {
+		t.Fatalf("an explicitly targeted directory should be searched:\n%s", result.ForLLM)
+	}
+}
