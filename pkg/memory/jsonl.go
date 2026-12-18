@@ -265,7 +265,10 @@ type JSONLStore struct {
 	// repairSessionMetadata on startup. They are coalesced in memory and
 	// checkpointed to .meta.json periodically instead of being rewritten on
 	// every message. Structural changes (summary, skip, scope, aliases,
-	// history rewrites) still call writeMeta immediately.
+	// history rewrites) still call writeMeta immediately. A pending entry is
+	// flushed after metaCheckpointEvery appends or, via a one-shot timer armed
+	// by its first append, after metaCheckpointInterval, so an idle session
+	// does not stay stale for readers of the metadata file.
 	metaCheckpointEvery    int
 	metaCheckpointInterval time.Duration
 
@@ -275,7 +278,7 @@ type JSONLStore struct {
 
 type pendingMetaEntry struct {
 	meta    SessionMeta
-	since   time.Time
+	timer   *time.Timer
 	appends int
 }
 
@@ -539,23 +542,52 @@ func (s *JSONLStore) pendingMeta(key string) (SessionMeta, bool) {
 	return cloneSessionMeta(entry.meta), true
 }
 
-func (s *JSONLStore) storePendingMeta(key string, meta SessionMeta, now time.Time) (int, time.Time) {
+// storePendingMeta records meta as the coalesced state of key and returns how
+// many appends it now covers. The first append arms the time-based checkpoint.
+func (s *JSONLStore) storePendingMeta(key string, meta SessionMeta) int {
 	cloned := cloneSessionMeta(meta)
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	entry, ok := s.pending[key]
 	if !ok {
-		entry = &pendingMetaEntry{since: now}
+		entry = &pendingMetaEntry{}
 		s.pending[key] = entry
+		s.armPendingTimerLocked(key, entry)
 	}
 	entry.meta = cloned
 	entry.appends++
-	return entry.appends, entry.since
+	return entry.appends
+}
+
+// armPendingTimerLocked schedules the time-based checkpoint of entry. Callers
+// hold pendingMu. The timer is one-shot, so an idle store runs no goroutine.
+func (s *JSONLStore) armPendingTimerLocked(key string, entry *pendingMetaEntry) {
+	entry.timer = time.AfterFunc(s.metaCheckpointInterval, func() {
+		s.checkpointOnTimer(key, entry)
+	})
+}
+
+// checkpointOnTimer flushes key when its checkpoint interval elapsed without a
+// count-based flush. On failure it retries after another interval.
+func (s *JSONLStore) checkpointOnTimer(key string, entry *pendingMetaEntry) {
+	err := s.flushPendingMeta(key)
+	if err == nil {
+		return
+	}
+	log.Printf("memory: checkpoint metadata of %q: %v", key, err)
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.pending[key] == entry {
+		s.armPendingTimerLocked(key, entry)
+	}
 }
 
 func (s *JSONLStore) clearPendingMeta(key string) {
 	s.pendingMu.Lock()
-	delete(s.pending, key)
+	if entry, ok := s.pending[key]; ok {
+		entry.timer.Stop()
+		delete(s.pending, key)
+	}
 	s.pendingMu.Unlock()
 }
 
@@ -1183,8 +1215,7 @@ func (s *JSONLStore) addMsg(sessionKey string, msg providers.Message) error {
 		return s.writeMeta(sessionKey, meta)
 	}
 
-	appends, since := s.storePendingMeta(sessionKey, meta, now)
-	if appends < s.metaCheckpointEvery && now.Sub(since) < s.metaCheckpointInterval {
+	if s.storePendingMeta(sessionKey, meta) < s.metaCheckpointEvery {
 		return nil
 	}
 	if flushErr := s.flushPendingMetaLocked(sessionKey); flushErr != nil {

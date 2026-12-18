@@ -198,9 +198,10 @@ The JSONL store is designed around append-first durability and stale-over-loss r
 
 - `AddMessage` and `AddFullMessage` append one JSON line and `fsync` it (when durable writes
   are enabled). Metadata fields derived from the file (`Count`, `UpdatedAt`, `Usage`) are
-  coalesced in memory and checkpointed to `.meta.json` every 32 messages or 30 seconds,
-  and on `Close` or structural metadata changes, instead of rewriting metadata on every
-  message. A crash before a checkpoint is repaired from the JSONL file at startup.
+  coalesced in memory and checkpointed to `.meta.json` every 32 messages or 30 seconds
+  after the first uncheckpointed message (a one-shot timer, so an idle session is still
+  flushed), and on `Close` or structural metadata changes, instead of rewriting metadata
+  on every message. A crash before a checkpoint is repaired from the JSONL file at startup.
   Setting `session.durable_writes` to `false` (or `PICOCLAW_SESSION_DURABLE_WRITES=false`)
   skips the `fsync` calls on message appends, metadata checkpoints, and JSONL rewrites
   (`SetHistory`/`Compact`) while keeping atomic replacement (temp file + rename): files

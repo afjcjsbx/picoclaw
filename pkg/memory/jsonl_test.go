@@ -190,6 +190,36 @@ func TestAddMessage_CheckpointsEveryN(t *testing.T) {
 	}
 }
 
+func TestAddMessage_CheckpointsIdleSessionAfterInterval(t *testing.T) {
+	store := newTestStore(t)
+	store.metaCheckpointInterval = 20 * time.Millisecond
+	ctx := context.Background()
+	key := "idle"
+	if err := store.UpsertSessionMeta(ctx, key, json.RawMessage(`{"version":1}`), nil); err != nil {
+		t.Fatalf("UpsertSessionMeta: %v", err)
+	}
+
+	if err := store.AddMessage(ctx, key, "user", "hello"); err != nil {
+		t.Fatalf("AddMessage: %v", err)
+	}
+
+	// No further appends and no Close: only the timer can persist the count.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		meta, ok, err := ReadSessionMeta(store.dir, key)
+		if err != nil || !ok {
+			t.Fatalf("ReadSessionMeta: ok=%v err=%v", ok, err)
+		}
+		if meta.Count == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("persisted Count = %d, want 1 after the checkpoint interval", meta.Count)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestAddMessage_BasicRoundtrip(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
