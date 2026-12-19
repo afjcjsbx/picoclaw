@@ -203,6 +203,22 @@ func TestServiceHandoffPageAndViewer(t *testing.T) {
 	if !strings.Contains(html, "Example Film, 18:45") || !strings.Contains(html, "17.00 EUR") {
 		t.Fatalf("page missing summary/amount")
 	}
+	for _, marker := range []string{
+		`class="pc-frame"`,
+		`class="pc-head"`,
+		`class="pc-eyebrow"`,
+		`class="pc-title title"`,
+		`--pc-bg:#fbfbf8`,
+		`prefers-color-scheme: dark`,
+		`class="pc-btn pc-btn--primary" id="paid"`,
+		`class="pc-btn pc-btn--danger" id="cancel"`,
+		`class="pc-btn__arrow"`,
+		`I paid`,
+	} {
+		if !strings.Contains(html, marker) {
+			t.Fatalf("page missing design marker %q", marker)
+		}
+	}
 
 	// Second page for an unknown token is 404.
 	notFound, err := http.Get(httpServer.URL + HandoffPathPrefix + testToken(9))
