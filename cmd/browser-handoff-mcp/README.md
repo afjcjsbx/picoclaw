@@ -101,6 +101,7 @@ only page protection is the one-time token.
 | `--public-url` | `BROWSER_HANDOFF_PUBLIC_URL` | derived from `--listen` | Externally reachable `http`/`https` origin used in returned links. No path, query, or fragment. |
 | `--source-cdp` | `BROWSER_HANDOFF_SOURCE_CDP` | empty | Loopback CDP endpoint of the agent browser. |
 | `--browser-path` | `BROWSER_HANDOFF_BROWSER_PATH` | auto-detect | Chromium/Chrome executable for the isolated browser. |
+| `--browser-arg` | `BROWSER_HANDOFF_BROWSER_ARGS` | empty | Extra Chromium/Chrome argument for the isolated browser. Repeatable; the env variable is whitespace-separated. Use `--browser-arg --no-sandbox` when PicoClaw runs as root on Linux or in a container. |
 | `--allowed-hosts` | `BROWSER_HANDOFF_ALLOWED_HOSTS` | empty (any HTTPS host) | Comma-separated allowlist for `page_url`. |
 | `--timeout-seconds` | `BROWSER_HANDOFF_TIMEOUT_SECONDS` | `300` | How long a handoff stays pending before expiring. |
 | `--max-sessions` | `BROWSER_HANDOFF_MAX_SESSIONS` | `2` | Maximum concurrent isolated browsers. |

@@ -306,6 +306,7 @@ func TestToolStartUsesPageURLWithoutSourceCDP(t *testing.T) {
 	t.Parallel()
 	cfg := serverConfig{
 		AllowedHosts: []string{"cinema.example.test"},
+		BrowserArgs:  []string{"--no-sandbox", "--disable-gpu"},
 		Timeout:      30 * time.Second,
 		MaxSessions:  1,
 	}
@@ -328,6 +329,9 @@ func TestToolStartUsesPageURLWithoutSourceCDP(t *testing.T) {
 	}
 	if len(opts.AllowedHosts) != 1 || opts.AllowedHosts[0] != "cinema.example.test" {
 		t.Fatalf("AllowedHosts = %v", opts.AllowedHosts)
+	}
+	if len(opts.BrowserArgs) != 2 || opts.BrowserArgs[0] != "--no-sandbox" || opts.BrowserArgs[1] != "--disable-gpu" {
+		t.Fatalf("BrowserArgs = %v", opts.BrowserArgs)
 	}
 	if out.Kind != handoff.KindConsent {
 		t.Fatalf("kind = %q", out.Kind)

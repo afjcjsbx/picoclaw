@@ -293,6 +293,7 @@ func (s *handoffToolServer) startHandoff(ctx context.Context, input toolInput) (
 		TargetURL:         targetURL,
 		SourceCDPEndpoint: sourceCDP,
 		BrowserPath:       s.cfg.BrowserPath,
+		BrowserArgs:       append([]string(nil), s.cfg.BrowserArgs...),
 		AllowedHosts:      append([]string(nil), s.cfg.AllowedHosts...),
 		BaseURL:           s.baseURL,
 		Timeout:           s.cfg.Timeout,

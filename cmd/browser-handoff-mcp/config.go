@@ -26,9 +26,23 @@ type serverConfig struct {
 	PublicURL         string
 	SourceCDPEndpoint string
 	BrowserPath       string
+	BrowserArgs       []string
 	AllowedHosts      []string
 	Timeout           time.Duration
 	MaxSessions       int
+}
+
+type stringListFlag []string
+
+func (f *stringListFlag) String() string { return strings.Join(*f, ",") }
+
+func (f *stringListFlag) Set(value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return errors.New("argument must not be empty")
+	}
+	*f = append(*f, value)
+	return nil
 }
 
 func parseConfig(args []string, getenv func(string) string, output io.Writer) (serverConfig, error) {
@@ -55,6 +69,7 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (s
 		timeoutSecs  int
 		maxSessions  int
 	)
+	browserArgs := stringListFlag(strings.Fields(getenv("BROWSER_HANDOFF_BROWSER_ARGS")))
 	fs.StringVar(&cfg.ListenAddr, "listen", envOr(getenv, "BROWSER_HANDOFF_LISTEN", defaultListenAddr),
 		"loopback HTTP listen address for handoff pages and the live view WebSocket")
 	fs.StringVar(&cfg.PublicURL, "public-url", strings.TrimSpace(getenv("BROWSER_HANDOFF_PUBLIC_URL")),
@@ -63,6 +78,8 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (s
 		"loopback CDP endpoint of the agent browser (for example http://127.0.0.1:9222)")
 	fs.StringVar(&cfg.BrowserPath, "browser-path", strings.TrimSpace(getenv("BROWSER_HANDOFF_BROWSER_PATH")),
 		"Chromium/Chrome executable used for isolated handoff browsers")
+	fs.Var(&browserArgs, "browser-arg",
+		"extra Chromium/Chrome argument for isolated handoff browsers (repeatable; env is whitespace-separated)")
 	fs.StringVar(&allowedHosts, "allowed-hosts", strings.TrimSpace(getenv("BROWSER_HANDOFF_ALLOWED_HOSTS")),
 		"comma-separated allowed target hosts (empty allows any HTTPS host)")
 	fs.IntVar(&timeoutSecs, "timeout-seconds", timeoutDefault,
@@ -102,6 +119,7 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (s
 	}
 	cfg.SourceCDPEndpoint = strings.TrimSpace(cfg.SourceCDPEndpoint)
 	cfg.BrowserPath = strings.TrimSpace(cfg.BrowserPath)
+	cfg.BrowserArgs = append([]string(nil), browserArgs...)
 	cfg.AllowedHosts = splitHostList(allowedHosts)
 	cfg.Timeout = time.Duration(timeoutSecs) * time.Second
 	cfg.MaxSessions = maxSessions

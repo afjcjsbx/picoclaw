@@ -91,6 +91,32 @@ func TestParseConfigEnvAndFlagOverrides(t *testing.T) {
 	}
 }
 
+func TestParseConfigBrowserArgs(t *testing.T) {
+	t.Parallel()
+	cfg, err := parseConfig(nil, envMap(map[string]string{
+		"BROWSER_HANDOFF_BROWSER_ARGS": "--no-sandbox --disable-gpu",
+	}), io.Discard)
+	if err != nil {
+		t.Fatalf("parseConfig(env browser args) error = %v", err)
+	}
+	if len(cfg.BrowserArgs) != 2 || cfg.BrowserArgs[0] != "--no-sandbox" || cfg.BrowserArgs[1] != "--disable-gpu" {
+		t.Fatalf("env BrowserArgs = %v", cfg.BrowserArgs)
+	}
+	cfg, err = parseConfig([]string{
+		"--browser-arg", "--no-sandbox",
+		"--browser-arg=--disable-gpu",
+	}, envMap(nil), io.Discard)
+	if err != nil {
+		t.Fatalf("parseConfig(flag browser args) error = %v", err)
+	}
+	if len(cfg.BrowserArgs) != 2 || cfg.BrowserArgs[0] != "--no-sandbox" || cfg.BrowserArgs[1] != "--disable-gpu" {
+		t.Fatalf("flag BrowserArgs = %v", cfg.BrowserArgs)
+	}
+	if _, err = parseConfig([]string{"--browser-arg", "  "}, envMap(nil), io.Discard); err == nil {
+		t.Fatal("empty browser arg was accepted")
+	}
+}
+
 func TestParseConfigRejectsInvalidInput(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
