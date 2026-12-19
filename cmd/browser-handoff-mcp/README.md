@@ -1,0 +1,176 @@
+# browser-handoff-mcp
+
+A standalone MCP server that exposes one tool, `browser_handoff`, for handing a
+browser step that requires a human (payment/3-D Secure, sign-in/2FA/OTP,
+CAPTCHA, identity verification, consent, or similar) to the user through an
+isolated browser with a live one-time view.
+
+It does not change PicoClaw core or any channel: PicoClaw launches it as a
+regular stdio MCP server from `tools.mcp.servers`.
+
+## How it works
+
+1. The model calls `browser_handoff` with `action=start` (the default) and the
+   step details. The server launches a separate Chromium/Chrome process with a
+   fresh temporary profile, minimal environment, and loopback CDP.
+2. When `--source-cdp` is configured, the server reads the current page URL and
+   origin-scoped session state from the agent browser over CDP. Otherwise the
+   model supplies `page_url` (HTTPS, or HTTP on loopback).
+3. The tool returns immediately with `action="forward_url"`, a one-time `url`,
+   and `handoff_id`. The model sends that URL to the user in the chat, as it
+   would any other link.
+4. The handoff page streams JPEG frames of the isolated browser over WebSocket
+   and forwards mouse, touch, scroll, text/IME, and key input. The user types
+   credentials, OTP codes, or card data only inside that isolated view.
+5. The page has Done/Cancel buttons. When the user confirms, session changes
+   made in the isolated browser are copied back to the agent browser (when
+   `--source-cdp` was used) and the isolated browser is closed. The model can
+   call `browser_handoff` with `action=status` (or `confirm`/`cancel` to record
+   a decision from the chat) using the `handoff_id`.
+
+## Build
+
+```bash
+go build -o bin/browser-handoff-mcp ./cmd/browser-handoff-mcp
+```
+
+## PicoClaw configuration
+
+Add the server under `tools.mcp.servers` in your PicoClaw configuration. No core
+or channel changes are required.
+
+```json
+{
+  "tools": {
+    "mcp": {
+      "enabled": true,
+      "servers": {
+        "handoff": {
+          "enabled": true,
+          "type": "stdio",
+          "command": "/usr/local/bin/browser-handoff-mcp",
+          "args": [
+            "--listen", "127.0.0.1:18791",
+            "--source-cdp", "http://127.0.0.1:19222"
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+The tool is exposed to the model as `mcp_handoff_browser_handoff` when the
+server key is `handoff`. Use `browser_handoff` with `page_url` when no source
+CDP endpoint is configured (for example if the agent browser is not shared over
+CDP).
+
+### Source browser CDP
+
+`--source-cdp` must be a loopback CDP endpoint (for example
+`http://127.0.0.1:9222`). When using Playwright MCP with
+`--cdp-endpoint http://127.0.0.1:19222`, pass the same endpoint here so the tool
+can read the current page and copy confirmed session changes back without the
+model supplying URLs or cookies.
+
+### Remote access
+
+By default the handoff HTTP server listens on `127.0.0.1:18791` and links are
+`http://127.0.0.1:18791/browser/handoff/<token>`. For a remote PicoClaw host,
+expose that listener through a tunnel or reverse proxy and set `--public-url`
+to the externally reachable origin, for example:
+
+```bash
+tailscale serve --bg http://127.0.0.1:18791
+browser-handoff-mcp --listen 127.0.0.1:18791 \
+  --public-url https://host.tailXXXX.ts.net \
+  --source-cdp http://127.0.0.1:19222
+```
+
+The returned link becomes
+`https://host.tailXXXX.ts.net/browser/handoff/<token>`. The proxy must support
+WebSocket upgrades on `/browser/handoff/<token>/ws`. Keep the endpoint
+restricted to the intended user (`tailscale serve`, not public Funnel); the
+only page protection is the one-time token.
+
+## Flags and environment
+
+| Flag | Environment | Default | Description |
+|------|-------------|---------|-------------|
+| `--listen` | `BROWSER_HANDOFF_LISTEN` | `127.0.0.1:18791` | Loopback host:port for handoff pages and the live view WebSocket. |
+| `--public-url` | `BROWSER_HANDOFF_PUBLIC_URL` | derived from `--listen` | Externally reachable `http`/`https` origin used in returned links. No path, query, or fragment. |
+| `--source-cdp` | `BROWSER_HANDOFF_SOURCE_CDP` | empty | Loopback CDP endpoint of the agent browser. |
+| `--browser-path` | `BROWSER_HANDOFF_BROWSER_PATH` | auto-detect | Chromium/Chrome executable for the isolated browser. |
+| `--allowed-hosts` | `BROWSER_HANDOFF_ALLOWED_HOSTS` | empty (any HTTPS host) | Comma-separated allowlist for `page_url`. |
+| `--timeout-seconds` | `BROWSER_HANDOFF_TIMEOUT_SECONDS` | `300` | How long a handoff stays pending before expiring. |
+| `--max-sessions` | `BROWSER_HANDOFF_MAX_SESSIONS` | `2` | Maximum concurrent isolated browsers. |
+
+Flags override environment variables.
+
+## Tool input
+
+All fields are optional at the schema level; required fields are validated per
+action.
+
+| Field | Description |
+|-------|-------------|
+| `action` | `start` (default), `status`, `confirm`, or `cancel`. |
+| `handoff_id` | Token returned by `start`; required for `status`, `confirm`, and `cancel`. |
+| `kind` | Required for `start`: `payment`, `login`, `verification`, `consent`, or `other`. |
+| `service` | Required for `start`: site, merchant, or organization shown in the handoff header. |
+| `summary` | Required for `start`: concise description of the order/step. No secrets or card data. |
+| `instructions` | Optional short instructions shown in the handoff view. |
+| `amount`, `currency` | Optional payment total and three-letter ISO code; both required when `kind=payment`. |
+| `page_url` | Optional HTTPS target page; required when `--source-cdp` is not configured. Ignored when `--source-cdp` is set. |
+
+Never pass passwords, OTP codes, card numbers, CVV, expiry dates, or banking
+credentials in any tool argument. They must only be entered in the isolated
+browser view.
+
+## Tool output
+
+Every successful call returns a JSON object as MCP text content. `action`
+describes what the model should do next:
+
+| Situation | `status` | `action` | `url` |
+|-----------|----------|----------|-------|
+| `start` | `pending` | `forward_url` | One-time handoff link to send to the user. |
+| `status` while pending | `pending` | `wait_for_user` | Handoff link. |
+| `status`/`confirm` after user confirmed | `confirmed` | `continue` | Handoff link (now closed). |
+| `cancel` or page cancel button | `canceled` | `stop` | Handoff link (now closed). |
+| Timeout without confirmation | `expired` | `stop` | Handoff link (now closed). |
+
+Other fields include `handoff_id`, `kind`, `service`, `summary`,
+`instructions`, `amount`, `currency`, `expires_at` (RFC3339), and a short
+`message` with usage guidance. `confirm` and `cancel` are idempotent for
+already-finished handoffs and let the model reflect a decision the user sent in
+chat instead of clicking the page button.
+
+## Security model
+
+- The model receives the one-time URL and `handoff_id` by design so it can
+  forward the link through any channel; send it only to the intended user in a
+  private conversation. The URL is a bearer capability for the duration of the
+  handoff.
+- The isolated browser uses a fresh temporary profile, no saved cards,
+  passwords, or extensions, a minimal environment that excludes PicoClaw
+  secrets, loopback-only CDP, and process-group cleanup on exit. Handoff frames
+  and input are memory-only; nothing is logged or persisted.
+- Session state is copied only between loopback CDP browsers after explicit
+  confirmation and never through tool arguments. Cookies and storage are read
+  and written directly over CDP.
+- On confirmation the origin-scoped cookie and storage changes from the
+  isolated browser are applied to the source browser before the isolated
+  browser is destroyed, so login/verification handoffs can continue. The result
+  is user attestation, not a merchant/PSP webhook: verify the outcome with the
+  service before claiming success.
+- Expiry, cancellation, and failures never trigger automatic retries or
+  charges. The handoff page is served with a strict CSP, `no-store`,
+  `no-referrer`, and single-viewer enforcement.
+
+## Test
+
+```bash
+go test ./pkg/handoff ./cmd/browser-handoff-mcp
+PICOCLAW_REAL_BROWSER_TEST=1 go test ./pkg/handoff -run TestDefaultLauncherRealBrowserHandoff -count=1
+```

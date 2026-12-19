@@ -1,0 +1,959 @@
+package handoff
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type fakeHandoffBrowser struct {
+	frameCh chan []byte
+	urlCh   chan string
+	closed  chan struct{}
+
+	mu         sync.Mutex
+	mouse      []MouseEvent
+	wheels     int
+	texts      []string
+	keys       []string
+	screencast bool
+
+	exportedState *SourceState
+	exportErr     error
+	exportTarget  string
+}
+
+func newFakeHandoffBrowser() *fakeHandoffBrowser {
+	return &fakeHandoffBrowser{
+		frameCh: make(chan []byte, 1),
+		urlCh:   make(chan string, 1),
+		closed:  make(chan struct{}),
+	}
+}
+
+func (f *fakeHandoffBrowser) StartScreencast() error {
+	f.mu.Lock()
+	f.screencast = true
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeHandoffBrowser) StopScreencast() {
+	f.mu.Lock()
+	f.screencast = false
+	f.mu.Unlock()
+}
+
+func (f *fakeHandoffBrowser) Frames() <-chan []byte     { return f.frameCh }
+func (f *fakeHandoffBrowser) URLUpdates() <-chan string { return f.urlCh }
+func (f *fakeHandoffBrowser) CurrentURL() string        { return "https://shop.example.test/checkout" }
+
+func (f *fakeHandoffBrowser) Mouse(_ context.Context, ev MouseEvent) error {
+	f.mu.Lock()
+	f.mouse = append(f.mouse, ev)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeHandoffBrowser) Wheel(context.Context, float64, float64, float64, float64) error {
+	f.mu.Lock()
+	f.wheels++
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeHandoffBrowser) Text(_ context.Context, text string) error {
+	f.mu.Lock()
+	f.texts = append(f.texts, text)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeHandoffBrowser) Key(_ context.Context, key string) error {
+	f.mu.Lock()
+	f.keys = append(f.keys, key)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeHandoffBrowser) Close() {
+	select {
+	case <-f.closed:
+	default:
+		close(f.closed)
+	}
+}
+
+func (f *fakeHandoffBrowser) ExportState(_ context.Context, targetURL string) (*SourceState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.exportTarget = targetURL
+	if f.exportErr != nil {
+		return nil, f.exportErr
+	}
+	if f.exportedState == nil {
+		return &SourceState{}, nil
+	}
+	return f.exportedState, nil
+}
+
+type fakeLauncher struct {
+	mu      sync.Mutex
+	browser *fakeHandoffBrowser
+	opts    LaunchOptions
+	calls   int
+}
+
+func (l *fakeLauncher) Start(_ context.Context, opts LaunchOptions) (Browser, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls++
+	l.opts = opts
+	if l.browser == nil {
+		l.browser = newFakeHandoffBrowser()
+	}
+	return l.browser, nil
+}
+
+func testToken(seed byte) string {
+	raw := make([]byte, 16)
+	for i := range raw {
+		raw[i] = seed + byte(i)
+	}
+	const hexdigits = "0123456789abcdef"
+	out := make([]byte, 32)
+	for i, b := range raw {
+		out[i*2] = hexdigits[b>>4]
+		out[i*2+1] = hexdigits[b&0x0f]
+	}
+	return string(out)
+}
+
+func dialTestWebSocket(t *testing.T, url string) *websocket.Conn {
+	t.Helper()
+	conn, resp, err := websocket.DefaultDialer.Dial(url, nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("dial %s: %v", url, err)
+	}
+	return conn
+}
+
+func TestServiceHandoffPageAndViewer(t *testing.T) {
+	launcher := &fakeLauncher{}
+	svc := NewService(WithLauncher(launcher))
+	handler := svc.Handler()
+	httpServer := httptest.NewServer(handler)
+	defer httpServer.Close()
+
+	token := testToken(1)
+	decisions := make(chan bool, 1)
+	handoffURL, err := svc.Start(context.Background(), StartOptions{
+		Token:      token,
+		Kind:       KindPayment,
+		Service:    "Example <Cinema>",
+		Summary:    "Example Film, 18:45",
+		Amount:     "17.00",
+		Currency:   "EUR",
+		TargetURL:  "https://shop.example.test/checkout",
+		BaseURL:    httpServer.URL,
+		Timeout:    30 * time.Second,
+		OnDecision: func(ok bool) { decisions <- ok },
+	})
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if handoffURL != httpServer.URL+HandoffPathPrefix+token {
+		t.Fatalf("handoffURL = %q", handoffURL)
+	}
+	if launcher.opts.URL != "https://shop.example.test/checkout" {
+		t.Fatalf("launch target = %q", launcher.opts.URL)
+	}
+
+	resp, err := http.Get(handoffURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("page status = %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Security-Policy"); !strings.Contains(got, "default-src 'none'") {
+		t.Fatalf("missing CSP: %q", got)
+	}
+	if got := resp.Header.Get("Cache-Control"); !strings.Contains(got, "no-store") {
+		t.Fatalf("missing no-store: %q", got)
+	}
+	html := string(body)
+	if !strings.Contains(html, "Example &lt;Cinema&gt;") {
+		t.Fatalf("page did not escape service: %q", html)
+	}
+	if !strings.Contains(html, "Example Film, 18:45") || !strings.Contains(html, "17.00 EUR") {
+		t.Fatalf("page missing summary/amount")
+	}
+
+	// Second page for an unknown token is 404.
+	notFound, err := http.Get(httpServer.URL + HandoffPathPrefix + testToken(9))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = notFound.Body.Close()
+	if notFound.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown token status = %d", notFound.StatusCode)
+	}
+
+	// Connect the live viewer.
+	wsURL := "ws" + strings.TrimPrefix(handoffURL, "http") + "/ws"
+	conn := dialTestWebSocket(t, wsURL)
+	defer conn.Close()
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var gotURL string
+	for i := 0; i < 2; i++ {
+		var msg []byte
+		_, msg, err = conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read initial URL: %v", err)
+		}
+		if strings.HasPrefix(string(msg), "{") {
+			var event struct {
+				T    string `json:"t"`
+				URL  string `json:"url"`
+				Data string `json:"data"`
+			}
+			if json.Unmarshal(msg, &event) == nil && event.T == "url" {
+				gotURL = event.URL
+				break
+			}
+		}
+	}
+	if gotURL != "https://shop.example.test/checkout" {
+		t.Fatalf("initial URL event = %q", gotURL)
+	}
+
+	// A frame arrives as binary.
+	launcher.browser.frameCh <- []byte{0xff, 0xd8, 0x01}
+	msgType, frame, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read frame: %v", err)
+	}
+	if msgType != websocket.BinaryMessage || len(frame) != 3 || frame[0] != 0xff || frame[1] != 0xd8 {
+		t.Fatalf("frame = (%d, %v)", msgType, frame)
+	}
+
+	// Input messages reach the fake browser.
+	if err = conn.WriteJSON(map[string]any{"t": "m", "a": "down", "x": 12, "y": 34, "b": "left", "c": 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.WriteJSON(map[string]any{"t": "text", "text": "4242"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.WriteJSON(map[string]any{"t": "key", "key": "Enter"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.WriteJSON(map[string]any{"t": "confirm"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ok := <-decisions:
+		if !ok {
+			t.Fatal("confirm resolved as false")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("confirm was not delivered")
+	}
+	// Give the viewer read loop a moment to handle earlier messages.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		launcher.browser.mu.Lock()
+		gotText := len(launcher.browser.texts) == 1
+		gotKey := len(launcher.browser.keys) == 1
+		launcher.browser.mu.Unlock()
+		if gotText && gotKey {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	launcher.browser.mu.Lock()
+	if len(launcher.browser.mouse) != 1 || launcher.browser.texts[0] != "4242" || launcher.browser.keys[0] != "Enter" {
+		t.Fatalf(
+			"browser inputs = mouse %+v texts %v keys %v",
+			launcher.browser.mouse,
+			launcher.browser.texts,
+			launcher.browser.keys,
+		)
+	}
+	launcher.browser.mu.Unlock()
+
+	svc.Close(token)
+	select {
+	case <-launcher.browser.closed:
+	case <-time.After(time.Second):
+		t.Fatal("browser was not closed with session")
+	}
+	afterClose, err := http.Get(handoffURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = afterClose.Body.Close()
+	if afterClose.StatusCode != http.StatusNotFound {
+		t.Fatalf("closed session status = %d, want 404", afterClose.StatusCode)
+	}
+}
+
+func TestServiceResolveTriggersDecisionOnce(t *testing.T) {
+	launcher := &fakeLauncher{}
+	svc := NewService(WithLauncher(launcher))
+	defer svc.CloseAll()
+	token := testToken(70)
+	decisions := make(chan bool, 2)
+	if _, err := svc.Start(context.Background(), StartOptions{
+		Token:      token,
+		Kind:       KindOther,
+		Service:    "Shop",
+		Summary:    "Complete the step",
+		TargetURL:  "https://shop.example.test/checkout",
+		BaseURL:    "http://localhost:18790",
+		Timeout:    30 * time.Second,
+		OnDecision: func(ok bool) { decisions <- ok },
+	}); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if !svc.Resolve(token, true) {
+		t.Fatal("Resolve() returned false for active session")
+	}
+	select {
+	case ok := <-decisions:
+		if !ok {
+			t.Fatal("Resolve(confirmed) delivered false")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Resolve(confirmed) did not call OnDecision")
+	}
+	// A second resolution is ignored by the session's sync.Once.
+	_ = svc.Resolve(token, false)
+	select {
+	case ok := <-decisions:
+		t.Fatalf("second Resolve delivered unexpected decision %v", ok)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if svc.Resolve("not-a-token", true) {
+		t.Fatal("Resolve() accepted a malformed token")
+	}
+	if svc.Resolve(testToken(71), true) {
+		t.Fatal("Resolve() accepted an unknown token")
+	}
+}
+
+func TestServiceRejectsConcurrentSessionsAndBadTokens(t *testing.T) {
+	launcher := &fakeLauncher{}
+	svc := NewService(WithLauncher(launcher))
+	base := StartOptions{
+		Kind: KindOther, Service: "M", Summary: "S", Amount: "1.00", Currency: "EUR",
+		TargetURL:   "https://shop.example.test/checkout",
+		BaseURL:     "http://localhost:18790",
+		Timeout:     30 * time.Second,
+		MaxSessions: 2,
+	}
+	for i, token := range []string{testToken(10), testToken(20)} {
+		opts := base
+		opts.Token = token
+		if _, err := svc.Start(context.Background(), opts); err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+	}
+	third := base
+	third.Token = testToken(30)
+	if _, err := svc.Start(context.Background(), third); err == nil {
+		t.Fatal("expected max session rejection")
+	}
+	svc.Close(testToken(10))
+	third.Token = testToken(31)
+	if _, err := svc.Start(context.Background(), third); err != nil {
+		t.Fatalf("start after close: %v", err)
+	}
+	svc.CloseAll()
+
+	bad := base
+	bad.Token = "not-a-token"
+	if _, err := svc.Start(context.Background(), bad); err == nil {
+		t.Fatal("accepted malformed token")
+	}
+	bad.Token = testToken(40)
+	bad.BaseURL = "http://user:pass@localhost:1"
+	if _, err := svc.Start(context.Background(), bad); err == nil {
+		t.Fatal("accepted base URL with credentials")
+	}
+	bad.BaseURL = "http://localhost:18790"
+	bad.TargetURL = "http://example.com/checkout"
+	if _, err := svc.Start(context.Background(), bad); err == nil {
+		t.Fatal("accepted non-loopback HTTP target")
+	}
+}
+
+func TestServiceExpiredSessionIsUnavailable(t *testing.T) {
+	launcher := &fakeLauncher{}
+	svc := NewService(WithLauncher(launcher))
+	token := testToken(50)
+	_, err := svc.Start(context.Background(), StartOptions{
+		Token: token, Kind: KindOther, Service: "M", Summary: "S", Amount: "1.00", Currency: "EUR",
+		TargetURL: "https://shop.example.test/checkout",
+		BaseURL:   "http://localhost:18790",
+		Timeout:   time.Nanosecond,
+	})
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, HandoffPathPrefix+token, nil)
+	rec := httptest.NewRecorder()
+	svc.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expired session status = %d, want 404", rec.Code)
+	}
+	svc.CloseAll()
+}
+
+func TestValidateTargetURL(t *testing.T) {
+	valid := []string{
+		"https://cinema.example.test/checkout",
+		"https://sub.cinema.example.test/pay",
+		"http://127.0.0.1:8080/pay",
+		"http://localhost:8080/pay",
+	}
+	for _, raw := range valid {
+		if _, err := ValidateTargetURL(raw, nil); err != nil {
+			t.Errorf("ValidateTargetURL(%q) error = %v", raw, err)
+		}
+	}
+	invalid := []string{
+		"",
+		"http://cinema.example.test/checkout",
+		"http://192.168.1.2/pay",
+		"javascript:alert(1)",
+		"https://user:pass@cinema.example.test/checkout",
+		"https://cinema.example.test/checkout with space",
+		"https://cinema.example.test\\@evil.test/checkout",
+	}
+	for _, raw := range invalid {
+		if _, err := ValidateTargetURL(raw, nil); err == nil {
+			t.Errorf("ValidateTargetURL(%q) accepted invalid URL", raw)
+		}
+	}
+	if _, err := ValidateTargetURL("https://evil.test/pay", []string{"cinema.example.test"}); err == nil {
+		t.Error("host allowlist did not reject unrelated host")
+	}
+	if _, err := ValidateTargetURL(
+		"https://checkout.cinema.example.test/pay",
+		[]string{"cinema.example.test"},
+	); err != nil {
+		t.Errorf("allowed subdomain rejected: %v", err)
+	}
+}
+
+func TestLoopbackWSURL(t *testing.T) {
+	if _, ok := loopbackWSURL("ws://127.0.0.1:9222/devtools/page/1"); !ok {
+		t.Fatal("loopback ws URL rejected")
+	}
+	for _, raw := range []string{"ws://example.com/devtools/page/1", "http://127.0.0.1:9222", ""} {
+		if _, ok := loopbackWSURL(raw); ok {
+			t.Fatalf("non-loopback/non-ws %q accepted", raw)
+		}
+	}
+}
+
+func TestReadSourceStateCopiesCookiesAndStorage(t *testing.T) {
+	var wsURL string
+	sourceURL := "https://shop.example.test/checkout/session-9"
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	mux.HandleFunc("/json/list", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]sourcePageTarget{{
+			Type:                 "page",
+			URL:                  sourceURL,
+			WebSocketDebuggerURL: wsURL,
+		}})
+	})
+	upgrader := websocket.Upgrader{}
+	mux.HandleFunc("/devtools/page/1", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     int64           `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			var result any
+			switch req.Method {
+			case "Network.getCookies":
+				result = map[string]any{
+					"cookies": []map[string]any{{
+						"name": "cart", "value": "abc", "domain": "shop.example.test",
+						"path": "/", "secure": true, "httpOnly": true, "size": 12, "session": true,
+					}},
+				}
+			case "Runtime.evaluate":
+				payload, _ := json.Marshal(sourceStorageState{
+					Origin: "https://shop.example.test",
+					LS:     map[string]string{"cartId": "c-1"},
+					SS:     map[string]string{"step": "2"},
+				})
+				result = map[string]any{"result": map[string]any{"type": "string", "value": string(payload)}}
+			default:
+				result = map[string]any{}
+			}
+			_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": result})
+		}
+	})
+	wsURL = "ws" + strings.TrimPrefix(server.URL, "http") + "/devtools/page/1"
+
+	state, err := ReadSourceState(context.Background(), server.URL)
+	if err != nil {
+		t.Fatalf("ReadSourceState() error = %v", err)
+	}
+	if state.URL != sourceURL {
+		t.Fatalf("URL = %q", state.URL)
+	}
+	if len(state.Cookies) != 1 {
+		t.Fatalf("cookies = %d, want 1", len(state.Cookies))
+	}
+	var cookie map[string]any
+	if err := json.Unmarshal(state.Cookies[0], &cookie); err != nil {
+		t.Fatal(err)
+	}
+	if cookie["name"] != "cart" || cookie["value"] != "abc" {
+		t.Fatalf("cookie = %#v", cookie)
+	}
+	if _, leaked := cookie["size"]; leaked {
+		t.Fatalf("cookie response fields were not filtered: %#v", cookie)
+	}
+	if !strings.Contains(state.StorageScript, "cartId") || !strings.Contains(state.StorageScript, "c-1") {
+		t.Fatalf("storage script missing localStorage: %q", state.StorageScript)
+	}
+	if !strings.Contains(state.StorageScript, "sessionStorage") {
+		t.Fatalf("storage script missing sessionStorage: %q", state.StorageScript)
+	}
+}
+
+func TestServiceStartsFromSourceCDPState(t *testing.T) {
+	var wsURL string
+	sourceURL := "https://shop.example.test/checkout/session-3"
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	mux.HandleFunc("/json/list", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]sourcePageTarget{{
+			Type:                 "page",
+			URL:                  sourceURL,
+			WebSocketDebuggerURL: wsURL,
+		}})
+	})
+	upgrader := websocket.Upgrader{}
+	mux.HandleFunc("/devtools/page/1", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			result := map[string]any{}
+			switch req.Method {
+			case "Network.getCookies":
+				result["cookies"] = []map[string]any{{
+					"name": "cart", "value": "abc", "domain": "shop.example.test",
+					"path": "/", "secure": true,
+				}}
+			case "Runtime.evaluate":
+				payload, _ := json.Marshal(sourceStorageState{
+					Origin: "https://shop.example.test",
+					LS:     map[string]string{"cartId": "c-3"},
+				})
+				result["result"] = map[string]any{"type": "string", "value": string(payload)}
+			}
+			_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": result})
+		}
+	})
+	wsURL = "ws" + strings.TrimPrefix(server.URL, "http") + "/devtools/page/1"
+
+	launcher := &fakeLauncher{}
+	svc := NewService(WithLauncher(launcher))
+	token := testToken(60)
+	_, err := svc.Start(context.Background(), StartOptions{
+		Token: token, Kind: KindOther, Service: "M", Summary: "S", Amount: "1.00", Currency: "EUR",
+		TargetURL:         "https://ignored.example/wrong",
+		SourceCDPEndpoint: server.URL,
+		BaseURL:           "http://localhost:18790",
+		Timeout:           30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer svc.CloseAll()
+	if launcher.opts.URL != sourceURL {
+		t.Fatalf("launched URL = %q, want %q", launcher.opts.URL, sourceURL)
+	}
+	if len(launcher.opts.Cookies) != 1 {
+		t.Fatalf("launched cookies = %d, want 1", len(launcher.opts.Cookies))
+	}
+	if !strings.Contains(launcher.opts.StorageScript, "cartId") {
+		t.Fatalf("storage script = %q", launcher.opts.StorageScript)
+	}
+}
+
+func TestServiceSyncsStateBackOnConfirm(t *testing.T) {
+	var wsURL string
+	sourceURL := "https://shop.example.test/checkout/session-9"
+	var mu sync.Mutex
+	var setCookies []json.RawMessage
+	var evalExprs []string
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	mux.HandleFunc("/json/list", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]sourcePageTarget{{
+			Type:                 "page",
+			URL:                  sourceURL,
+			WebSocketDebuggerURL: wsURL,
+		}})
+	})
+	upgrader := websocket.Upgrader{}
+	mux.HandleFunc("/devtools/page/1", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     int64           `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			mu.Lock()
+			switch req.Method {
+			case "Network.setCookies":
+				var p struct {
+					Cookies []json.RawMessage `json:"cookies"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				setCookies = append(setCookies, p.Cookies...)
+			case "Runtime.evaluate":
+				var p struct {
+					Expression string `json:"expression"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				evalExprs = append(evalExprs, p.Expression)
+			}
+			mu.Unlock()
+			_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
+		}
+	})
+	wsURL = "ws" + strings.TrimPrefix(server.URL, "http") + "/devtools/page/1"
+
+	browser := newFakeHandoffBrowser()
+	browser.exportedState = &SourceState{
+		Cookies: []json.RawMessage{
+			json.RawMessage(
+				`{"name":"session","value":"fresh","domain":"shop.example.test","path":"/","secure":true,"httpOnly":true}`,
+			),
+		},
+		StorageScript: buildStorageScript(sourceStorageState{
+			Origin: "https://shop.example.test",
+			LS:     map[string]string{"auth": "yes"},
+		}),
+	}
+	launcher := &fakeLauncher{browser: browser}
+	svc := NewService(WithLauncher(launcher))
+	handlerServer := httptest.NewServer(svc.Handler())
+	defer handlerServer.Close()
+
+	token := testToken(61)
+	decisions := make(chan bool, 1)
+	handoffURL, err := svc.Start(context.Background(), StartOptions{
+		Token:             token,
+		Kind:              KindLogin,
+		Service:           "Shop",
+		Summary:           "Sign in",
+		SourceCDPEndpoint: server.URL,
+		BaseURL:           handlerServer.URL,
+		Timeout:           30 * time.Second,
+		OnDecision:        func(ok bool) { decisions <- ok },
+	})
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer svc.CloseAll()
+
+	viewerURL := "ws" + strings.TrimPrefix(handoffURL, "http") + "/ws"
+	conn := dialTestWebSocket(t, viewerURL)
+	defer conn.Close()
+	if err := conn.WriteJSON(map[string]any{"t": "confirm"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ok := <-decisions:
+		if !ok {
+			t.Fatal("confirm resolved false")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("confirm not delivered")
+	}
+	if err := svc.SyncBack(context.Background(), token); err != nil {
+		t.Fatalf("SyncBack() error = %v", err)
+	}
+
+	browser.mu.Lock()
+	exportTarget := browser.exportTarget
+	browser.mu.Unlock()
+	if exportTarget != sourceURL {
+		t.Fatalf("ExportState target = %q, want %q", exportTarget, sourceURL)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(setCookies) != 1 {
+		t.Fatalf("synced cookies = %d, want 1", len(setCookies))
+	}
+	var cookie map[string]any
+	if err := json.Unmarshal(setCookies[0], &cookie); err != nil {
+		t.Fatal(err)
+	}
+	if cookie["name"] != "session" || cookie["value"] != "fresh" {
+		t.Fatalf("synced cookie = %#v", cookie)
+	}
+	foundStorage := false
+	for _, expr := range evalExprs {
+		if strings.Contains(expr, "auth") && strings.Contains(expr, "localStorage.setItem") {
+			foundStorage = true
+			break
+		}
+	}
+	if !foundStorage {
+		t.Fatalf("storage sync script was not evaluated: %v", evalExprs)
+	}
+}
+
+func TestFilterCookiesForRelatedHost(t *testing.T) {
+	raw := []json.RawMessage{
+		json.RawMessage(`{"name":"parent","value":"1","domain":".shop.example.test","path":"/","size":12}`),
+		json.RawMessage(`{"name":"sub","value":"2","domain":"web.shop.example.test","path":"/","httpOnly":true}`),
+		json.RawMessage(`{"name":"bare","value":"3","domain":"shop.example.test","path":"/"}`),
+		json.RawMessage(`{"name":"evil","value":"4","domain":"evil-shop.example.test","path":"/"}`),
+		json.RawMessage(`{"name":"other","value":"5","domain":"other.test","path":"/"}`),
+	}
+	got := filterCookiesForRelatedHost(raw, "https://shop.example.test/film/1")
+	if len(got) != 3 {
+		t.Fatalf("related cookies = %d, want 3: %s", len(got), got)
+	}
+	names := map[string]bool{}
+	for _, item := range got {
+		var fields map[string]any
+		if err := json.Unmarshal(item, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, leaked := fields["size"]; leaked {
+			t.Fatalf("cookie kept unsupported field: %#v", fields)
+		}
+		names[fields["name"].(string)] = true
+	}
+	for _, want := range []string{"parent", "sub", "bare"} {
+		if !names[want] {
+			t.Fatalf("missing related cookie %q in %v", want, names)
+		}
+	}
+	subGot := filterCookiesForRelatedHost(raw, "https://www.shop.example.test/film/1")
+	subNames := map[string]bool{}
+	for _, item := range subGot {
+		var fields map[string]any
+		if err := json.Unmarshal(item, &fields); err != nil {
+			t.Fatal(err)
+		}
+		subNames[fields["name"].(string)] = true
+	}
+	if !subNames["parent"] || !subNames["bare"] || subNames["sub"] || subNames["evil"] || subNames["other"] {
+		t.Fatalf("www host related cookies = %v", subNames)
+	}
+}
+
+func TestNormalizeLoopbackEndpoint(t *testing.T) {
+	if got, err := normalizeLoopbackEndpoint("127.0.0.1:9222"); err != nil || got != "http://127.0.0.1:9222" {
+		t.Fatalf("endpoint = (%q, %v)", got, err)
+	}
+	for _, raw := range []string{
+		"", "http://example.com:9222", "https://127.0.0.1:9222",
+		"http://127.0.0.1", "http://user:pass@127.0.0.1:9222",
+		"http://127.0.0.1:9222/path", "http://127.0.0.1:9222?x=1",
+	} {
+		if _, err := normalizeLoopbackEndpoint(raw); err == nil {
+			t.Fatalf("accepted invalid endpoint %q", raw)
+		}
+	}
+}
+
+func TestDefaultLauncherRealBrowserHandoff(t *testing.T) {
+	if os.Getenv("PICOCLAW_REAL_BROWSER_TEST") != "1" {
+		t.Skip("set PICOCLAW_REAL_BROWSER_TEST=1 to run the real Chromium handoff test")
+	}
+	if _, err := findBrowserBinary(""); err != nil {
+		t.Skipf("no browser available: %v", err)
+	}
+
+	pageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<!doctype html><title>pay test</title>
+<input id="card" autofocus autocomplete="off">
+<script>document.getElementById('card').focus()</script>`)
+	}))
+	defer pageServer.Close()
+
+	svc := NewService()
+	server := httptest.NewServer(svc.Handler())
+	defer server.Close()
+	token := testToken(77)
+	decisions := make(chan bool, 1)
+	handoffURL, err := svc.Start(context.Background(), StartOptions{
+		Token: token, Kind: KindPayment, Service: "Test", Summary: "Test order", Amount: "1.00", Currency: "EUR",
+		TargetURL: pageServer.URL + "/pay", BaseURL: server.URL,
+		Timeout: 20 * time.Second, MaxSessions: 1,
+		OnDecision: func(ok bool) { decisions <- ok },
+	})
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer svc.Close(token)
+
+	svc.mu.Lock()
+	session := svc.sessions[token]
+	svc.mu.Unlock()
+	if session == nil {
+		t.Fatal("session not registered")
+	}
+	realBrowser, ok := session.browser.(*browserSession)
+	if !ok {
+		t.Fatalf("browser type = %T", session.browser)
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(handoffURL, "http") + "/ws"
+	conn := dialTestWebSocket(t, wsURL)
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	sawFrame := false
+	for !sawFrame {
+		msgType, msg, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("waiting for screencast frame: %v", err)
+		}
+		if msgType == websocket.BinaryMessage && len(msg) > 2 && msg[0] == 0xff && msg[1] == 0xd8 {
+			sawFrame = true
+		}
+	}
+
+	if err := conn.WriteJSON(map[string]any{"t": "text", "text": "4242"}); err != nil {
+		t.Fatal(err)
+	}
+	// The input element is focused by the test page; verify insertText reached it.
+	deadline := time.Now().Add(5 * time.Second)
+	var got string
+	for time.Now().Before(deadline) {
+		var res struct {
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
+		}
+		if err := realBrowser.cdp.Call(context.Background(), "Runtime.evaluate", map[string]any{
+			"expression":    "document.getElementById('card').value",
+			"returnByValue": true,
+		}, &res); err == nil {
+			got = res.Result.Value
+			if got == "4242" {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got != "4242" {
+		t.Fatalf("input value = %q, want 4242", got)
+	}
+	if err := conn.WriteJSON(map[string]any{"t": "key", "key": "Backspace"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var res struct {
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
+		}
+		if err := realBrowser.cdp.Call(context.Background(), "Runtime.evaluate", map[string]any{
+			"expression":    "document.getElementById('card').value",
+			"returnByValue": true,
+		}, &res); err == nil {
+			got = res.Result.Value
+			if got == "424" {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got != "424" {
+		t.Fatalf("input value after Backspace = %q, want 424", got)
+	}
+
+	if err := conn.WriteJSON(map[string]any{"t": "confirm"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ok := <-decisions:
+		if !ok {
+			t.Fatal("confirm resolved false")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("confirm not delivered")
+	}
+	svc.Close(token)
+	select {
+	case <-realBrowser.waitDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("browser process did not exit after close")
+	}
+}
