@@ -76,7 +76,7 @@ Debug logs are server-side only. If you want the agent to send a visible notific
 }
 ```
 
-When `enabled` is `true`, every tool call sends a short message to the chat before the tool result is returned to the model. The message looks like:
+When `enabled` is `true`, the tool calls of a model response are sent to the chat as a single short message before the tool results are returned to the model. A response with one call looks like:
 
 ```bash
 🔧 `web_search`
@@ -85,7 +85,7 @@ When `enabled` is `true`, every tool call sends a short message to the chat befo
 
 The optional line between the tool name and the argument block is the model's visible prelude for the response that requested the tool—the same text it would show in the chat. It is not the provider's hidden reasoning: PicoClaw keeps `reasoning_content` separate and never uses it for tool feedback.
 
-On channels that cannot edit messages (for example Weixin, QQ, Slack or WhatsApp), every feedback is a new chat message. To keep the chat readable there, the tool calls of one model response are merged into a single message that lists every tool with its arguments, and an explanation that repeats the previous feedback of the same turn is left out. Channels that update one progress message in place (Telegram, Discord, Feishu, Matrix) are unchanged.
+The tool calls of one model response are merged into a single feedback message that lists every tool with its arguments, and an explanation that repeats the previous feedback of the same turn is left out. This applies to every channel: channels that edit messages update one progress message per model response instead of one per tool call, and channels without editing post a single message per response.
 
 Weixin also limits how many messages a bot may send after each user message (about 10). The Weixin channel counts every message it sends after the latest user message, of any kind. Tool feedback is only sent while fewer than 6 messages have gone out; the next one is replaced by a single "⏳ More steps are running …" notice, and later feedback is dropped until the user writes again. This keeps at least 3 messages for the final reply. A reply long enough to be split into more than 3 parts, or extra media sent in the same turn, can still run past the limit.
 
@@ -94,7 +94,7 @@ Weixin also limits how many messages a bot may send after each user message (abo
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | bool | `false` | Send a chat notification for each tool call |
+| `enabled` | bool | `false` | Send a chat notification for each model response with tool calls |
 | `separate_messages` | bool | `false` | Keep every tool feedback update as a separate chat message instead of reusing a single placeholder/progress message |
 | `max_args_length` | int | `300` | Maximum characters of the serialised arguments included in the notification |
 
