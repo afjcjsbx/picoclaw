@@ -71,8 +71,8 @@ func migrateLegacyAgentDefaultsModel(m map[string]any) {
 // loadConfigV1 loads a version 1 config (current schema)
 func loadConfig(data []byte) (*Config, error) {
 	cfg := DefaultConfig()
-	evolutionModeExplicit := configObjectHasField(data, "evolution", "mode")
-	evolutionExplicitWithoutMode := configObjectHasTopLevelField(data, "evolution") && !evolutionModeExplicit
+	evolutionModeExplicit := configObjectHasPath(data, "evolution", "mode")
+	evolutionExplicitWithoutMode := configObjectHasPath(data, "evolution") && !evolutionModeExplicit
 
 	// Pre-scan the JSON to check how many model_list entries the user provided.
 	// Go's JSON decoder reuses existing slice backing-array elements rather than
@@ -94,36 +94,28 @@ func loadConfig(data []byte) (*Config, error) {
 	if evolutionExplicitWithoutMode {
 		cfg.Evolution.Mode = ""
 	}
-	for _, warning := range DeprecatedConfigWarnings(data) {
+	for _, warning := range deprecatedConfigWarnings(data) {
 		logger.Warn(warning)
 	}
 	return cfg, nil
 }
 
-func configObjectHasTopLevelField(data []byte, field string) bool {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+func configObjectHasPath(data []byte, path ...string) bool {
+	var current any
+	if err := json.Unmarshal(data, &current); err != nil {
 		return false
 	}
-	_, ok := raw[field]
-	return ok
-}
-
-func configObjectHasField(data []byte, objectField, nestedField string) bool {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return false
+	for _, key := range path {
+		obj, ok := current.(map[string]any)
+		if !ok {
+			return false
+		}
+		current, ok = obj[key]
+		if !ok {
+			return false
+		}
 	}
-	objectData, ok := raw[objectField]
-	if !ok {
-		return false
-	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(objectData, &object); err != nil {
-		return false
-	}
-	_, ok = object[nestedField]
-	return ok
+	return true
 }
 
 func compareInt(v any, expected int) bool {
