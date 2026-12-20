@@ -760,27 +760,21 @@ func (e *CompactionEngine) generateLeafSummary(
 		buildLeafSummaryPrompt(sourceText, previousSummary, targetTokens),
 		instructions,
 	)
-	opts := &CompleteOptions{
+	content, model, err := e.complete(ctx, prompt, CompleteOptions{
 		MaxTokens:   LeafTargetTokens * 2,
 		Temperature: 0.3,
-	}
-	content, err := e.complete(ctx, prompt, opts)
+	})
 	if err != nil {
 		return "", "", err
 	}
-	model := opts.Model
 	if content == "" {
 		// Retry with temperature=0
-		retryOpts := &CompleteOptions{
+		content, model, err = e.complete(ctx, prompt, CompleteOptions{
 			MaxTokens:   LeafTargetTokens * 2,
 			Temperature: 0,
-		}
-		content, err = e.complete(ctx, prompt, retryOpts)
+		})
 		if err != nil {
 			return "", "", err
-		}
-		if retryOpts.Model != "" {
-			model = retryOpts.Model
 		}
 	}
 
@@ -796,29 +790,21 @@ func (e *CompactionEngine) generateLeafSummary(
 		buildAggressiveLeafSummaryPrompt(sourceText, previousSummary, aggressiveTarget),
 		instructions,
 	)
-	aggressiveOpts := &CompleteOptions{
+	content, model, err = e.complete(ctx, aggressivePrompt, CompleteOptions{
 		MaxTokens:   aggressiveTarget * 2,
 		Temperature: 0.3,
-	}
-	content, err = e.complete(ctx, aggressivePrompt, aggressiveOpts)
+	})
 	if err != nil {
 		return "", "", err
 	}
-	if aggressiveOpts.Model != "" {
-		model = aggressiveOpts.Model
-	}
 	if content == "" {
 		// Retry with temperature=0
-		retryOpts := &CompleteOptions{
+		content, model, err = e.complete(ctx, aggressivePrompt, CompleteOptions{
 			MaxTokens:   aggressiveTarget * 2,
 			Temperature: 0,
-		}
-		content, err = e.complete(ctx, aggressivePrompt, retryOpts)
+		})
 		if err != nil {
 			return "", "", err
-		}
-		if retryOpts.Model != "" {
-			model = retryOpts.Model
 		}
 	}
 	if content != "" &&
@@ -847,26 +833,20 @@ func (e *CompactionEngine) generateCondensedSummary(
 
 	// Level 1: normal prompt
 	prompt := withFocus(buildCondensedSummaryPrompt(sourceText, targetTokens), instructions)
-	opts := &CompleteOptions{
+	content, model, err := e.complete(ctx, prompt, CompleteOptions{
 		MaxTokens:   CondensedTargetTokens * 2,
 		Temperature: 0.3,
-	}
-	content, err := e.complete(ctx, prompt, opts)
+	})
 	if err != nil {
 		return "", "", err
 	}
-	model := opts.Model
 	if content == "" {
-		retryOpts := &CompleteOptions{
+		content, model, err = e.complete(ctx, prompt, CompleteOptions{
 			MaxTokens:   CondensedTargetTokens * 2,
 			Temperature: 0,
-		}
-		content, err = e.complete(ctx, prompt, retryOpts)
+		})
 		if err != nil {
 			return "", "", err
-		}
-		if retryOpts.Model != "" {
-			model = retryOpts.Model
 		}
 	}
 	if content != "" {
@@ -879,16 +859,12 @@ func (e *CompactionEngine) generateCondensedSummary(
 		buildCondensedSummaryPrompt(sourceText, aggressiveTarget),
 		instructions,
 	)
-	aggressiveOpts := &CompleteOptions{
+	content, model, err = e.complete(ctx, aggressivePrompt, CompleteOptions{
 		MaxTokens:   aggressiveTarget * 2,
 		Temperature: 0.3,
-	}
-	content, err = e.complete(ctx, aggressivePrompt, aggressiveOpts)
+	})
 	if err != nil {
 		return "", "", err
-	}
-	if aggressiveOpts.Model != "" {
-		model = aggressiveOpts.Model
 	}
 	if content != "" {
 		return content, model, nil

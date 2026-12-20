@@ -77,8 +77,8 @@ func newTestCompactionEngineWithStore(
 }
 
 // mockCompleteFn returns a simple summary for testing
-var mockCompleteFn CompleteFn = func(ctx context.Context, prompt string, opts *CompleteOptions) (string, error) {
-	return "Mock summary of the conversation segment.", nil
+var mockCompleteFn CompleteFn = func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
+	return "Mock summary of the conversation segment.", "", nil
 }
 
 func TestNeedsCompaction(t *testing.T) {
@@ -388,10 +388,10 @@ func TestCompactCondensedDoesNotOrphanSummaryWhenCandidatesRemovedConcurrently(t
 	barrier1.Add(1) // CompleteFn signals when called
 	barrier2.Add(1) // test signals when context_items removed
 
-	slowComplete := func(ctx context.Context, prompt string, opts *CompleteOptions) (string, error) {
+	slowComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
 		barrier1.Done() // signal: LLM called, candidates selected
 		barrier2.Wait() // wait: test removes context_items
-		return "Condensed summary.", nil
+		return "Condensed summary.", "", nil
 	}
 
 	ce, cancel := newTestCompactionEngineWithStore(s, slowComplete)
@@ -764,8 +764,8 @@ func TestCompactCondensedDiscardsNonShrinkingSummary(t *testing.T) {
 		}
 	}
 
-	largeComplete := func(ctx context.Context, prompt string, opts *CompleteOptions) (string, error) {
-		return strings.Repeat("x", 10000), nil
+	largeComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
+		return strings.Repeat("x", 10000), "", nil
 	}
 	ce, cancel := newTestCompactionEngineWithStore(s, largeComplete)
 	defer cancel()
@@ -909,10 +909,10 @@ func TestGenerateLeafSummary(t *testing.T) {
 func TestGenerateLeafSummaryEscalationToAggressive(t *testing.T) {
 	// Level 1 returns summary that's too large (tokens >= input), should escalate to level 2
 	var calls []string
-	escalateComplete := func(ctx context.Context, prompt string, opts *CompleteOptions) (string, error) {
+	escalateComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
 		if contains(prompt, "Aggressive summary policy") {
 			calls = append(calls, "aggressive")
-			return "Short aggressive summary.", nil
+			return "Short aggressive summary.", "", nil
 		}
 		calls = append(calls, "normal")
 		// Return a very long summary to trigger escalation
@@ -920,7 +920,7 @@ func TestGenerateLeafSummaryEscalationToAggressive(t *testing.T) {
 		for i := range longContent {
 			longContent[i] = 'x'
 		}
-		return string(longContent), nil
+		return string(longContent), "", nil
 	}
 
 	s := openTestStore(t)
@@ -961,13 +961,13 @@ func TestGenerateLeafSummaryEscalatesWhenLevel1MissesTarget(t *testing.T) {
 	var calls []string
 	normalContent := strings.Repeat("n", 1000)    // ~404 tokens: below input, above target
 	aggressiveContent := strings.Repeat("a", 450) // ~184 tokens: within aggressive target
-	escalateComplete := func(ctx context.Context, prompt string, opts *CompleteOptions) (string, error) {
+	escalateComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
 		if contains(prompt, "Aggressive summary policy") {
 			calls = append(calls, "aggressive")
-			return aggressiveContent, nil
+			return aggressiveContent, "", nil
 		}
 		calls = append(calls, "normal")
-		return normalContent, nil
+		return normalContent, "", nil
 	}
 
 	s := openTestStore(t)
@@ -993,11 +993,11 @@ func TestGenerateLeafSummaryEscalatesWhenLevel1MissesTarget(t *testing.T) {
 func TestGenerateLeafSummaryAcceptsContentAtTargetBoundary(t *testing.T) {
 	exactTargetContent := strings.Repeat("x", 488) // (488 + 12) * 2 / 5 = 200 tokens
 	var aggressiveCalled bool
-	complete := func(ctx context.Context, prompt string, opts *CompleteOptions) (string, error) {
+	complete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
 		if contains(prompt, "Aggressive summary policy") {
 			aggressiveCalled = true
 		}
-		return exactTargetContent, nil
+		return exactTargetContent, "", nil
 	}
 
 	s := openTestStore(t)
@@ -1022,8 +1022,8 @@ func TestGenerateLeafSummaryAcceptsContentAtTargetBoundary(t *testing.T) {
 
 func TestGenerateLeafSummaryEscalationToTruncation(t *testing.T) {
 	// Both normal and aggressive return empty, should escalate to level 3 truncation
-	emptyComplete := func(ctx context.Context, prompt string, opts *CompleteOptions) (string, error) {
-		return "", nil
+	emptyComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
+		return "", "", nil
 	}
 
 	s := openTestStore(t)
@@ -1067,8 +1067,8 @@ func TestGenerateCondensedSummary(t *testing.T) {
 
 func TestGenerateCondensedSummaryEscalation(t *testing.T) {
 	// When LLM returns empty, should fall back to deterministic concatenation
-	emptyComplete := func(ctx context.Context, prompt string, opts *CompleteOptions) (string, error) {
-		return "", nil
+	emptyComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
+		return "", "", nil
 	}
 
 	s := openTestStore(t)
@@ -1090,9 +1090,8 @@ func TestGenerateCondensedSummaryEscalation(t *testing.T) {
 }
 
 func TestCompactionPersistsSummarizerModel(t *testing.T) {
-	complete := func(_ context.Context, _ string, opts *CompleteOptions) (string, error) {
-		opts.Model = "qwen-low"
-		return "short summary", nil
+	complete := func(_ context.Context, _ string, _ CompleteOptions) (string, string, error) {
+		return "short summary", "qwen-low", nil
 	}
 
 	t.Run("leaf", func(t *testing.T) {
@@ -1178,10 +1177,10 @@ func TestCompactionPersistsSummarizerModel(t *testing.T) {
 func TestCompactAsyncReturnsBeforeCondensed(t *testing.T) {
 	// Use a slow CompleteFn to verify Compact returns before condensed finishes
 	var callCount int32
-	slowComplete := func(ctx context.Context, prompt string, opts *CompleteOptions) (string, error) {
+	slowComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
 		atomic.AddInt32(&callCount, 1)
 		time.Sleep(500 * time.Millisecond) // simulate slow LLM
-		return "Slow condensed summary.", nil
+		return "Slow condensed summary.", "", nil
 	}
 
 	s := openTestStore(t)
@@ -1250,10 +1249,10 @@ func TestCompactAsyncReturnsBeforeCondensed(t *testing.T) {
 
 func TestCompactAsyncDedup(t *testing.T) {
 	var callCount int32
-	slowComplete := func(ctx context.Context, prompt string, opts *CompleteOptions) (string, error) {
+	slowComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
 		atomic.AddInt32(&callCount, 1)
 		time.Sleep(300 * time.Millisecond)
-		return "Slow condensed summary.", nil
+		return "Slow condensed summary.", "", nil
 	}
 
 	s := openTestStore(t)
@@ -1385,11 +1384,11 @@ func TestCompactNow_FocusReachesSummaryPrompt(t *testing.T) {
 		mu      sync.Mutex
 		prompts []string
 	)
-	record := func(_ context.Context, prompt string, _ *CompleteOptions) (string, error) {
+	record := func(_ context.Context, prompt string, _ CompleteOptions) (string, string, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		prompts = append(prompts, prompt)
-		return "short summary", nil
+		return "short summary", "", nil
 	}
 	ce, s, convID := newTestCompactionEngine(t)
 	ce.complete = record
@@ -1421,9 +1420,9 @@ func TestCompactNow_FocusReachesSummaryPrompt(t *testing.T) {
 func TestCompactNow_NoFocusLeavesPromptUntouched(t *testing.T) {
 	var prompt string
 	ce, s, convID := newTestCompactionEngine(t)
-	ce.complete = func(_ context.Context, p string, _ *CompleteOptions) (string, error) {
+	ce.complete = func(_ context.Context, p string, _ CompleteOptions) (string, string, error) {
 		prompt = p
-		return "short summary", nil
+		return "short summary", "", nil
 	}
 	ctx := context.Background()
 	for i := 0; i < FreshTailCount+LeafMinFanout+2; i++ {

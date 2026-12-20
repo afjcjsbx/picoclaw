@@ -465,11 +465,11 @@ func TestProviderToCompleteFn(t *testing.T) {
 	}
 
 	completeFn := providerToCompleteFnWithOptions(mp, "test-model-v1", llmRetry{}, nil)
-	opts := &seahorse.CompleteOptions{
+	opts := seahorse.CompleteOptions{
 		MaxTokens:   500,
 		Temperature: 0.3,
 	}
-	result, err := completeFn(context.Background(), "Summarize this text", opts)
+	result, model, err := completeFn(context.Background(), "Summarize this text", opts)
 	if err != nil {
 		t.Fatalf("completeFn: %v", err)
 	}
@@ -503,8 +503,8 @@ func TestProviderToCompleteFn(t *testing.T) {
 	if capturedOptions["prompt_cache_key"] != "seahorse" {
 		t.Errorf("prompt_cache_key = %v, want 'seahorse'", capturedOptions["prompt_cache_key"])
 	}
-	if opts.Model != "test-model-v1" {
-		t.Errorf("reported model = %q, want 'test-model-v1'", opts.Model)
+	if model != "test-model-v1" {
+		t.Errorf("reported model = %q, want 'test-model-v1'", model)
 	}
 }
 
@@ -540,7 +540,7 @@ func TestProviderToCompleteFnError(t *testing.T) {
 	}
 
 	completeFn := providerToCompleteFnWithOptions(mp, "test-model", llmRetry{}, nil)
-	_, err := completeFn(context.Background(), "test prompt", &seahorse.CompleteOptions{})
+	_, _, err := completeFn(context.Background(), "test prompt", seahorse.CompleteOptions{})
 	if err == nil {
 		t.Error("expected error from canceled context")
 	}
@@ -1602,9 +1602,9 @@ func TestSeahorsePruneReachesEveryAgentStore(t *testing.T) {
 func TestSeahorseCompact_Manual(t *testing.T) {
 	var prompts []string
 	engine, err := seahorse.NewEngine(seahorse.Config{DBPath: t.TempDir() + "/test.db"},
-		func(_ context.Context, prompt string, _ *seahorse.CompleteOptions) (string, error) {
+		func(_ context.Context, prompt string, _ seahorse.CompleteOptions) (string, string, error) {
 			prompts = append(prompts, prompt)
-			return "short summary", nil
+			return "short summary", "", nil
 		})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
@@ -1845,8 +1845,8 @@ func TestSeahorseAssemble_IgnoredSession(t *testing.T) {
 			DBPath:                t.TempDir() + "/test.db",
 			IgnoreSessionPatterns: []string{"ignored:*"},
 		},
-		func(context.Context, string, *seahorse.CompleteOptions) (string, error) {
-			return "summary", nil
+		func(context.Context, string, seahorse.CompleteOptions) (string, string, error) {
+			return "summary", "", nil
 		},
 	)
 	if err != nil {

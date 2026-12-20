@@ -25,14 +25,14 @@ type Config struct {
 	StatelessSessionPatterns []string `json:"statelessSessionPatterns,omitempty"`
 }
 
-// CompleteFn is the LLM completion function type.
-type CompleteFn func(ctx context.Context, prompt string, opts *CompleteOptions) (string, error)
+// CompleteFn is the LLM completion function type. It returns the completion
+// text and the model that served the request, so callers can record the served
+// model (for example in summaries.model) without knowing which backend was
+// selected upstream.
+type CompleteFn func(ctx context.Context, prompt string, opts CompleteOptions) (content, model string, err error)
 
-// CompleteOptions holds LLM completion parameters. CompleteFn sets Model to
-// the model that served the request, so callers can record it (for example in
-// summaries.model) without knowing which backend was selected upstream.
+// CompleteOptions holds LLM completion parameters.
 type CompleteOptions struct {
-	Model       string
 	MaxTokens   int
 	Temperature float64
 }

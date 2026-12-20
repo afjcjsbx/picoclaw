@@ -214,17 +214,17 @@ func (m *seahorseContextManager) Close() error {
 // live registry and config on each call, so config reloads that change the
 // primary model or auxiliary.compaction take effect without a restart.
 func newSeahorseCompleteFn(al *AgentLoop) seahorse.CompleteFn {
-	return func(ctx context.Context, prompt string, opts *seahorse.CompleteOptions) (string, error) {
+	return func(ctx context.Context, prompt string, opts seahorse.CompleteOptions) (string, string, error) {
 		if al == nil {
-			return "", fmt.Errorf("seahorse: AgentLoop is required")
+			return "", "", fmt.Errorf("seahorse: AgentLoop is required")
 		}
 		agent, cfg := al.seahorseCompactionSource()
 		if agent == nil {
-			return "", fmt.Errorf("seahorse: no default agent available")
+			return "", "", fmt.Errorf("seahorse: no default agent available")
 		}
 		target := agent.compactionTarget(cfg)
 		if target.provider == nil {
-			return "", fmt.Errorf("seahorse: no summarizer provider for model %q", target.model)
+			return "", "", fmt.Errorf("seahorse: no summarizer provider for model %q", target.model)
 		}
 		// seahorse chooses its own output budget per call, so only thinking applies.
 		extraOpts := map[string]any{}
@@ -294,10 +294,7 @@ func providerToCompleteFnWithOptions(
 	retry llmRetry,
 	extra map[string]any,
 ) seahorse.CompleteFn {
-	return func(ctx context.Context, prompt string, opts *seahorse.CompleteOptions) (string, error) {
-		if opts == nil {
-			opts = &seahorse.CompleteOptions{}
-		}
+	return func(ctx context.Context, prompt string, opts seahorse.CompleteOptions) (string, string, error) {
 		callOpts := map[string]any{
 			"max_tokens":       opts.MaxTokens,
 			"temperature":      opts.Temperature,
@@ -316,10 +313,9 @@ func providerToCompleteFnWithOptions(
 			retry,
 		)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
-		opts.Model = model
-		return resp.Content, nil
+		return resp.Content, model, nil
 	}
 }
 
