@@ -328,7 +328,8 @@
     "modelGroup": {
       "apikey": "Klíč API",
       "oauth": "OAuth",
-      "local": "Lokální"
+      "local": "Lokální",
+      "unknownProvider": "Neznámý poskytovatel"
     }
   },
   "header": {

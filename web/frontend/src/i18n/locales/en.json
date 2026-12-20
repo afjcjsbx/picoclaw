@@ -328,7 +328,8 @@
     "modelGroup": {
       "apikey": "API Key",
       "oauth": "OAuth",
-      "local": "Local"
+      "local": "Local",
+      "unknownProvider": "Unknown provider"
     }
   },
   "header": {

@@ -995,6 +995,7 @@ export function ChatPage() {
     apiKeyModels,
     oauthModels,
     localModels,
+    providerOptions,
     settingDefault,
     handleSetDefault,
   } = useChatModels({ isConnected: isGatewayRunning })
@@ -1878,6 +1879,7 @@ export function ChatPage() {
                   apiKeyModels={apiKeyModels}
                   oauthModels={oauthModels}
                   localModels={localModels}
+                  providerOptions={providerOptions}
                   disabled={settingDefault}
                   onValueChange={handleSetDefault}
                 />
