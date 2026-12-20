@@ -27,7 +27,7 @@ export function ProviderIcon({ provider }: ProviderIconProps) {
 
   if (!iconUrl || loadFailed) {
     return (
-      <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm border border-black/10 bg-white text-[9px] font-semibold text-black/70 dark:border-white/20 dark:text-white/70">
+      <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm border border-black/10 bg-white text-[9px] font-medium text-black/70 dark:border-white/20 dark:text-white/70">
         {initial}
       </span>
     )

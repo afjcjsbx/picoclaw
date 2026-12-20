@@ -84,7 +84,7 @@
     },
     "compacting": "Compacting...",
     "contextCompacted": "Context compacted",
-    "reasoningLabel": "Reasoning",
+    "reasoningLabel": "Thinking",
     "toolCallsLabel": "Tool calls",
     "modelFailoverLabel": "Model fallback",
     "modelFailover": {

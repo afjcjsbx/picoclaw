@@ -79,7 +79,7 @@ const RootLayout = () => {
   return (
     <>
       {authError && (
-        <div className="bg-destructive text-destructive-foreground fixed inset-x-0 top-0 z-[100] flex items-center justify-between px-4 py-2 text-sm shadow-md">
+        <div className="bg-destructive text-destructive-foreground fixed inset-x-0 top-0 z-[100] flex items-center justify-between px-4 py-2 text-sm">
           <span>Auth service error: {authError}</span>
           <button
             className="ml-4 opacity-70 hover:opacity-100"

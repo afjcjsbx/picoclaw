@@ -84,7 +84,7 @@ export function ScrollToBottomButton({
       title={label}
       onClick={scrollToBottom}
       className={cn(
-        "bg-background/90 text-muted-foreground hover:text-foreground border-border focus-visible:ring-ring absolute bottom-4 left-1/2 z-30 flex size-9 -translate-x-1/2 items-center justify-center rounded-full border shadow-lg backdrop-blur transition-colors outline-none focus-visible:ring-2",
+        "bg-background text-muted-foreground hover:text-foreground border-border-strong focus-visible:ring-ring absolute bottom-4 left-1/2 z-30 flex size-9 -translate-x-1/2 items-center justify-center rounded-lg border shadow-none transition-colors outline-none focus-visible:ring-2",
         className,
       )}
     >

@@ -56,7 +56,7 @@ function ConfigSectionCard({
         {description && <CardDescription>{description}</CardDescription>}
       </CardHeader>
       <CardContent className="pt-0">
-        <div className="divide-border/70 divide-y">{children}</div>
+        <div className="divide-border divide-y">{children}</div>
       </CardContent>
     </Card>
   )
@@ -773,9 +773,9 @@ export function ExecSection({ form, onFieldChange }: ExecSectionProps) {
                 <div
                   className={`rounded-md p-2 text-sm ${
                     testResult.allowed
-                      ? "bg-green-500/10 text-green-600"
+                      ? "bg-emerald-500/10 text-[#2d8a61] dark:text-[#62c79a]"
                       : testResult.blocked
-                        ? "bg-red-500/10 text-red-600"
+                        ? "bg-destructive/10 text-destructive"
                         : "bg-muted text-muted-foreground"
                   }`}
                 >

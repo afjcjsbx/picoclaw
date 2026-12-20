@@ -47,7 +47,7 @@ export function TurnStats({
         <span className="flex max-w-52 items-center justify-end gap-1.5 text-right">
           <span className="min-w-0 break-all">{modelName}</span>
           {isDefaultModel && (
-            <span className="shrink-0 text-zinc-500">
+            <span className="text-muted-foreground shrink-0">
               {t("chat.turnStats.defaultModel", {
                 defaultValue: "(default)",
               })}
@@ -115,7 +115,7 @@ export function TurnStats({
       cacheRate === undefined ? (
         "—"
       ) : (
-        <span className="text-emerald-400">
+        <span className="text-pc-yellow">
           {Math.round(Math.min(100, Math.max(0, cacheRate)))}%
         </span>
       ),
@@ -139,8 +139,8 @@ export function TurnStats({
         <TooltipContent
           side="top"
           align="end"
-          arrowClassName="bg-zinc-900 fill-zinc-900"
-          className="w-80 max-w-[calc(100vw-2rem)] border border-zinc-700 bg-zinc-900 p-4 text-left text-zinc-100 shadow-xl"
+          arrowClassName="bg-[#101013] fill-[#101013]"
+          className="w-80 max-w-[calc(100vw-2rem)] border border-[#2a2a33] bg-[#101013] p-4 text-left font-sans text-[#f2f1e8]"
         >
           <p className="mb-3 text-sm font-medium">
             {t("chat.turnStats.title")}
@@ -148,7 +148,7 @@ export function TurnStats({
           <dl className="grid grid-cols-[1fr_auto] items-center gap-x-6 gap-y-1.5 text-xs">
             {rows.map(([label, value]) => (
               <div key={label} className="contents">
-                <dt className="text-zinc-400">{label}</dt>
+                <dt className="text-[#a1a1aa]">{label}</dt>
                 <dd className="text-right tabular-nums">{value}</dd>
               </div>
             ))}

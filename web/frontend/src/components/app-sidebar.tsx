@@ -156,13 +156,10 @@ function SessionStatusIndicator({
       {isRunning ? (
         <IconLoader2
           aria-hidden="true"
-          className="dark:text-brand size-3.5 animate-spin text-violet-500"
+          className="text-pc-orange size-3.5 animate-spin"
         />
       ) : (
-        <span
-          aria-hidden="true"
-          className="size-2 rounded-full bg-emerald-500"
-        />
+        <span aria-hidden="true" className="bg-pc-orange size-2" />
       )}
     </span>
   )
@@ -460,21 +457,19 @@ export function AppSidebar({
           to="/"
           onClick={handleNavItemClick}
           aria-label="PicoClaw"
-          className="flex h-8 w-full items-center overflow-hidden"
+          className="flex h-8 w-full items-center justify-center overflow-hidden md:justify-start"
         >
-          <img
-            className="h-auto w-36 shrink-0 object-left group-data-[collapsible=icon]:h-6 group-data-[collapsible=icon]:w-[115px] group-data-[collapsible=icon]:max-w-none"
-            src="/logo_with_text.png"
-            alt="PicoClaw"
-          />
+          <span className="font-display text-[17px] font-medium tracking-[-0.02em] group-data-[collapsible=icon]:hidden">
+            PicoClaw
+          </span>
         </Link>
       </SidebarHeader>
       <SidebarContent className="bg-sidebar">
         <div className="px-4 pb-3 group-data-[collapsible=icon]:px-1">
           <Button
             asChild
-            variant="outline"
-            className="bg-background h-10 w-full justify-start gap-2.5 rounded-xl shadow-none group-data-[collapsible=icon]:size-10 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+            variant="default"
+            className="h-10 w-full justify-start gap-2.5 rounded-lg shadow-none group-data-[collapsible=icon]:size-10 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
           >
             <Link
               to="/"
@@ -496,7 +491,7 @@ export function AppSidebar({
           <Collapsible defaultOpen className="group/collapsible mb-1">
             <SidebarGroup className="px-2 py-0">
               <SidebarGroupLabel asChild>
-                <CollapsibleTrigger className="text-muted-foreground/80 hover:text-foreground hover:bg-sidebar-accent/70 flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-[11px] font-semibold tracking-wide uppercase transition-colors">
+                <CollapsibleTrigger className="text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/70 font-label flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-[10px] font-normal tracking-[0.07em] uppercase transition-colors">
                   <span>{t("navigation.chat")}</span>
                   <IconChevronRight className="size-3.5 opacity-50 transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
                 </CollapsibleTrigger>
@@ -513,7 +508,7 @@ export function AppSidebar({
                       }
                       placeholder={t("chat.searchPlaceholder")}
                       aria-label={t("chat.searchPlaceholder")}
-                      className="bg-background/60 border-border/60 focus-visible:ring-ring h-8 w-full rounded-lg border pr-7 pl-7 text-xs outline-none focus-visible:ring-1"
+                      className="bg-background border-border focus-visible:border-ring focus-visible:ring-ring/20 h-8 w-full rounded-lg border pr-7 pl-7 text-xs outline-none focus-visible:ring-2"
                     />
                     {sessionSearch.query !== "" && (
                       <button
@@ -776,7 +771,7 @@ export function AppSidebar({
           >
             <SidebarGroup className="px-2 py-0">
               <SidebarGroupLabel asChild>
-                <CollapsibleTrigger className="text-muted-foreground/80 hover:text-foreground hover:bg-sidebar-accent/70 flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-[11px] font-semibold tracking-wide uppercase transition-colors">
+                <CollapsibleTrigger className="text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/70 font-label flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-[10px] font-normal tracking-[0.07em] uppercase transition-colors">
                   <span>{t(group.label)}</span>
                   <IconChevronRight className="size-3.5 opacity-50 transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
                 </CollapsibleTrigger>

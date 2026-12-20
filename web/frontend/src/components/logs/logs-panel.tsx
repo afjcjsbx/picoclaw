@@ -148,7 +148,7 @@ export function LogsPanel({
   const virtualItems = virtualizer.getVirtualItems()
 
   return (
-    <div className="relative flex-1 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-100">
+    <div className="relative flex-1 overflow-hidden rounded-lg border border-[#2a2a33] bg-[#101013] text-[#f2f1e8]">
       <ScrollArea ref={scrollAreaRef} className="h-full">
         <div
           ref={contentRef}
@@ -162,7 +162,7 @@ export function LogsPanel({
             0
           </span>
           {logs.length === 0 ? (
-            <div className="text-zinc-500 italic">{emptyMessage}</div>
+            <div className="text-[#a1a1aa] italic">{emptyMessage}</div>
           ) : (
             <div
               className="relative w-full"
@@ -195,7 +195,7 @@ export function LogsPanel({
             type="button"
             size="sm"
             variant="secondary"
-            className="pointer-events-auto shadow-lg"
+            className="pointer-events-auto"
             onClick={onResume}
           >
             <IconPlayerPlay className="size-4" />

@@ -29,10 +29,8 @@ export function ConfigChangeNotice({
   return (
     <div
       className={cn(
-        "flex items-start gap-3 rounded-lg border px-3 py-2 text-sm",
-        kind === "restart"
-          ? "border-amber-200 bg-amber-50 text-amber-900"
-          : "border-yellow-200 bg-yellow-50 text-yellow-900",
+        "border-border bg-surface flex items-start gap-3 rounded-lg border border-l-[3px] px-3 py-2 text-sm",
+        kind === "restart" ? "border-l-pc-yellow" : "border-l-pc-orange",
         className,
       )}
     >

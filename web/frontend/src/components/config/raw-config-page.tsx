@@ -156,7 +156,7 @@ export function RawConfigPage() {
                   className="shrink-0"
                 />
               )}
-              <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg border shadow-sm">
+              <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg border">
                 <Textarea
                   value={effectiveEditorValue}
                   onChange={(e) => {

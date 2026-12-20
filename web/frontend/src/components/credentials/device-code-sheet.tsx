@@ -45,7 +45,7 @@ export function DeviceCodeSheet({
             <p className="text-muted-foreground text-xs uppercase">
               {t("credentials.device.code")}
             </p>
-            <p className="mt-1 rounded-md border px-3 py-2 font-mono text-lg font-semibold tracking-wide">
+            <p className="mt-1 rounded-md border px-3 py-2 font-mono text-lg font-medium tracking-wide">
               {flow?.user_code || "-"}
             </p>
           </div>

@@ -78,14 +78,14 @@ export function A2AForm({
 
   return (
     <div className="space-y-6">
-      <Card className="shadow-sm">
-        <CardHeader className="border-border/60 border-b px-6 py-4">
+      <Card>
+        <CardHeader className="border-border border-b px-6 py-4">
           <CardTitle className="text-foreground text-sm font-medium">
             {t("channels.a2a.listenerTitle")}
           </CardTitle>
           <CardDescription>{t("channels.a2a.listenerDesc")}</CardDescription>
         </CardHeader>
-        <CardContent className="divide-border/60 divide-y px-6 py-0 [&>div]:py-5">
+        <CardContent className="divide-border divide-y px-6 py-0 [&>div]:py-5">
           <Field
             label={t("channels.a2a.host")}
             required
@@ -135,14 +135,14 @@ export function A2AForm({
         </CardContent>
       </Card>
 
-      <Card className="shadow-sm">
-        <CardHeader className="border-border/60 border-b px-6 py-4">
+      <Card>
+        <CardHeader className="border-border border-b px-6 py-4">
           <CardTitle className="text-foreground text-sm font-medium">
             {t("channels.a2a.agentCardTitle")}
           </CardTitle>
           <CardDescription>{t("channels.a2a.agentCardDesc")}</CardDescription>
         </CardHeader>
-        <CardContent className="divide-border/60 divide-y px-6 py-0 [&>div]:py-5">
+        <CardContent className="divide-border divide-y px-6 py-0 [&>div]:py-5">
           <Field
             label={t("channels.a2a.name")}
             hint={t("channels.a2a.nameHint")}
@@ -170,8 +170,8 @@ export function A2AForm({
         </CardContent>
       </Card>
 
-      <Card className="shadow-sm">
-        <CardHeader className="border-border/60 border-b px-6 py-4">
+      <Card>
+        <CardHeader className="border-border border-b px-6 py-4">
           <CardTitle className="text-foreground text-sm font-medium">
             {t("channels.a2a.authenticationTitle")}
           </CardTitle>
@@ -179,7 +179,7 @@ export function A2AForm({
             {t("channels.a2a.authenticationDesc")}
           </CardDescription>
         </CardHeader>
-        <CardContent className="divide-border/60 divide-y px-6 py-0 [&>div]:py-5">
+        <CardContent className="divide-border divide-y px-6 py-0 [&>div]:py-5">
           {tokensConfigured && !tokensCleared && (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-muted-foreground text-sm">
@@ -215,14 +215,14 @@ export function A2AForm({
         </CardContent>
       </Card>
 
-      <Card className="shadow-sm">
-        <CardHeader className="border-border/60 border-b px-6 py-4">
+      <Card>
+        <CardHeader className="border-border border-b px-6 py-4">
           <CardTitle className="text-foreground text-sm font-medium">
             {t("channels.a2a.limitsTitle")}
           </CardTitle>
           <CardDescription>{t("channels.a2a.limitsDesc")}</CardDescription>
         </CardHeader>
-        <CardContent className="divide-border/60 divide-y px-6 py-0 [&>div]:py-5">
+        <CardContent className="divide-border divide-y px-6 py-0 [&>div]:py-5">
           <Field
             label={t("channels.a2a.maxBodyBytes")}
             hint={t("channels.a2a.maxBodyBytesHint")}
@@ -330,7 +330,7 @@ export function A2AForm({
         </CardContent>
       </Card>
 
-      <Card className="shadow-sm">
+      <Card>
         <CardContent className="px-6 py-0 [&>div]:py-5">
           <StreamingConfigField
             value={config.streaming}
