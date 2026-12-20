@@ -2039,9 +2039,11 @@ type ToolsConfig struct {
 	DeleteFile          ToolConfig              `json:"delete_file"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_DELETE_FILE_"`
 	EditFile            ToolConfig              `json:"edit_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_EDIT_FILE_"`
 	FindSkills          ToolConfig              `json:"find_skills"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_FIND_SKILLS_"`
+	Fork                ToolConfig              `json:"fork"                   yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_FORK_"`
 	I2C                 ToolConfig              `json:"i2c"                    yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_I2C_"`
 	ImageGenerate       ImageGenerateToolConfig `json:"image_generate"         yaml:"-"`
 	InstallSkill        ToolConfig              `json:"install_skill"          yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_INSTALL_SKILL_"`
+	Kill                ToolConfig              `json:"kill"                   yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_KILL_"`
 	ListDir             ToolConfig              `json:"list_dir"               yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_LIST_DIR_"`
 	LoadImage           ToolConfig              `json:"load_image"             yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_LOAD_IMAGE_"`
 	LoadVideo           LoadVideoToolConfig     `json:"load_video"             yaml:"-"`

@@ -23,6 +23,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/cron"
 	"github.com/afjcjsbx/picoclaw/pkg/devices"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/fork"
 	"github.com/afjcjsbx/picoclaw/pkg/gatewayipc"
 	"github.com/afjcjsbx/picoclaw/pkg/health"
 	"github.com/afjcjsbx/picoclaw/pkg/heartbeat"
@@ -165,6 +166,10 @@ func (l *gatewayReloadLoop) start(ctx context.Context, cfg *config.Config) *gate
 // RunOptions selects the listener for one gateway process.
 type RunOptions struct {
 	IPC bool
+	// ForkChild, when set, runs an A2A-only child gateway launched by the fork
+	// tool. It uses the same config file but overrides the listener ports, A2A
+	// channel, and background services so it can run beside its parent.
+	ForkChild *fork.ChildOptions
 }
 
 // Run starts the gateway runtime with its default TCP listener.
@@ -192,19 +197,36 @@ func run(
 	allowEmptyStartup bool,
 	opts RunOptions,
 ) (runErr error) {
+	if opts.ForkChild != nil {
+		if opts.IPC {
+			return fmt.Errorf("fork child mode cannot use --ipc")
+		}
+		if opts.ForkChild.ParentPID > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			go watchParentProcess(ctx, opts.ForkChild.ParentPID, cancel)
+		}
+	}
 	startedAt := time.Now()
 	logSizeMB, logBackups := config.ResolveGatewayLogRotation(configPath)
 	if err := logger.SetFileRotation(int64(logSizeMB)<<20, logBackups); err != nil {
 		return fmt.Errorf("invalid log rotation settings: %w", err)
 	}
 	panicPath := filepath.Join(homePath, logPath, panicFile)
+	logFilePath := filepath.Join(homePath, logPath, logFile)
+	if opts.ForkChild != nil {
+		runtimeDir := fork.RuntimeDir(homePath, opts.ForkChild.ID)
+		panicPath = filepath.Join(runtimeDir, "panic.log")
+		logFilePath = filepath.Join(runtimeDir, "gateway.log")
+	}
 	panicFunc, err := logger.InitPanic(panicPath)
 	if err != nil {
 		return fmt.Errorf("error initializing panic log: %w", err)
 	}
 	defer panicFunc()
 
-	if err = logger.EnableFileLogging(filepath.Join(homePath, logPath, logFile)); err != nil {
+	if err = logger.EnableFileLogging(logFilePath); err != nil {
 		return fmt.Errorf("error enabling file logging: %w", err)
 	}
 	defer logger.DisableFileLogging()
@@ -229,6 +251,11 @@ func run(
 	cfg, err := config.LoadConfig(configPath)
 	if err != nil {
 		return fmt.Errorf("error loading config: %w", err)
+	}
+	if opts.ForkChild != nil {
+		if err = applyForkChildConfig(cfg, opts.ForkChild); err != nil {
+			return err
+		}
 	}
 
 	if !opts.IPC {
@@ -277,7 +304,11 @@ func run(
 		}
 	}()
 
-	if opts.IPC {
+	if opts.ForkChild != nil {
+		// A forked child shares the parent's home directory but must not touch
+		// the parent's singleton PID file.
+		pidData = &pid.PidFileData{PID: os.Getpid(), Token: pid.NewToken()}
+	} else if opts.IPC {
 		pidData, err = pid.WriteIPCPidFile(homePath)
 	} else {
 		pidData, err = pid.WritePidFile(homePath, listenResult.ProbeHost, cfg.Gateway.Port)
@@ -285,12 +316,18 @@ func run(
 	if err != nil {
 		return fmt.Errorf("singleton check failed: %w", err)
 	}
-	defer pid.RemovePidFileIfMatch(homePath, pidData.PID, pidData.Token)
+	if opts.ForkChild == nil {
+		defer pid.RemovePidFileIfMatch(homePath, pidData.PID, pidData.Token)
+	}
 
-	if storeErr := tools.ConfigureExecSessionStore(tools.ExecSessionStorePath(homePath)); storeErr != nil {
+	execSessionHome := homePath
+	if opts.ForkChild != nil {
+		execSessionHome = fork.RuntimeDir(homePath, opts.ForkChild.ID)
+	}
+	if storeErr := tools.ConfigureExecSessionStore(tools.ExecSessionStorePath(execSessionHome)); storeErr != nil {
 		logger.WarnCF("tools", "Exec session persistence is disabled", map[string]any{
 			"error": storeErr.Error(),
-			"store": tools.ExecSessionStorePath(homePath),
+			"store": tools.ExecSessionStorePath(execSessionHome),
 		})
 	}
 	provider, modelID, err := createStartupProvider(cfg, allowEmptyStartup)
@@ -312,7 +349,9 @@ func run(
 
 	logger.InfoCF("agent", "Agent initialized", startupStatus.logFields)
 
-	runningServices, err := setupAndStartServices(ctx, cfg, agentLoop, msgBus, pidData.Token, listenResult, opts.IPC)
+	runningServices, err := setupAndStartServices(
+		ctx, cfg, agentLoop, msgBus, pidData.Token, listenResult, opts.IPC, opts.ForkChild != nil,
+	)
 	if err != nil {
 		shutdownGateway(&services{}, agentLoop, provider, msgBus, true)
 		return err
@@ -366,6 +405,9 @@ func run(
 	defer stopWatch()
 
 	reload := func(reloadCtx context.Context, newCfg *config.Config) error {
+		if opts.ForkChild != nil {
+			return fmt.Errorf("config reload is disabled for forked child instances")
+		}
 		manual := newCfg == nil
 		if manual {
 			logger.Info("Manual reload triggered via /reload endpoint")
@@ -536,6 +578,7 @@ func setupAndStartServices(
 	authToken string,
 	listenResult netbind.OpenResult,
 	ipc bool,
+	forkChild bool,
 ) (_ *services, startErr error) {
 	runningServices := &services{ipc: ipc}
 	defer func() {
@@ -558,11 +601,15 @@ func setupAndStartServices(
 		return nil, fmt.Errorf("error setting up cron service: %w", err)
 	}
 	runningServices.setCronService(cronService)
-	if cronEnabled {
+	if cronEnabled && !forkChild {
 		if err = startCronService(cronService); err != nil {
 			return nil, fmt.Errorf("error starting cron service: %w", err)
 		}
 		fmt.Println("✓ Cron service started")
+	} else if forkChild {
+		// Forked children share the parent's workspace: only the parent runs
+		// workspace-scoped schedulers.
+		fmt.Println("⚠ Fork child: cron scheduler left stopped")
 	} else {
 		fmt.Println("⚠ Cron tool disabled; scheduler left stopped so pending jobs are not consumed")
 	}
@@ -570,7 +617,7 @@ func setupAndStartServices(
 	runningServices.HeartbeatService = heartbeat.NewHeartbeatService(
 		cfg.WorkspacePath(),
 		cfg.Power.EffectiveHeartbeatInterval(cfg.Heartbeat.Interval),
-		cfg.Heartbeat.Enabled,
+		cfg.Heartbeat.Enabled && !forkChild,
 	)
 	runningServices.HeartbeatService.SetBus(msgBus)
 	runningServices.HeartbeatService.SetHandler(createHeartbeatHandler(agentLoop))
@@ -662,7 +709,7 @@ func setupAndStartServices(
 
 	stateManager := state.NewManager(cfg.WorkspacePath())
 	runningServices.DeviceService = devices.NewService(devices.Config{
-		Enabled:    cfg.Devices.Enabled,
+		Enabled:    cfg.Devices.Enabled && !forkChild,
 		MonitorUSB: cfg.Devices.MonitorUSB,
 	}, stateManager)
 	runningServices.DeviceService.SetBus(msgBus)

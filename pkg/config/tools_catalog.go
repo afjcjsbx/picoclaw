@@ -132,6 +132,16 @@ var toolCatalog = []ToolSpec{
 		Description: "Install a skill into the current workspace from a registry.",
 	},
 	{
+		Name:        "fork",
+		Category:    "agents",
+		Description: "Spawn a new PicoClaw gateway process configured identically and controllable over A2A.",
+	},
+	{
+		Name:        "kill",
+		Category:    "agents",
+		Description: "Stop a PicoClaw child process previously spawned with the fork tool.",
+	},
+	{
 		Name:        "spawn",
 		Category:    "agents",
 		Description: "Launch one or more background subagents for long-running or delegated work.",
@@ -295,12 +305,16 @@ func (t *ToolsConfig) toolEnabledFlag(name string) *bool {
 		return &t.Exec.Enabled
 	case "find_skills":
 		return &t.FindSkills.Enabled
+	case "fork":
+		return &t.Fork.Enabled
 	case "i2c":
 		return &t.I2C.Enabled
 	case "image_generate":
 		return &t.ImageGenerate.Enabled
 	case "install_skill":
 		return &t.InstallSkill.Enabled
+	case "kill":
+		return &t.Kill.Enabled
 	case "list_dir":
 		return &t.ListDir.Enabled
 	case "load_image":
