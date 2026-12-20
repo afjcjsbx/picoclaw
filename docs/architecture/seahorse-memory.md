@@ -928,7 +928,8 @@ every call: the primary provider/model or, when configured, the
 summarized with that default-agent target. Because the target is read from the
 live registry and configuration, a hot reload swaps the summarizer provider and
 model immediately instead of leaving it pinned to the objects captured at
-startup. The adapter logs the refreshed model when a reload updates the target.
+startup. The reload path logs the resolved summarizer target after every
+reload, including when the target is unchanged or unavailable.
 
 The adapter sends a single user message containing the prompt, with no tools,
 `MaxTokens` and `Temperature` from the compaction level, and
