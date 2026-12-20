@@ -30,10 +30,8 @@ func NewForkTool(manager *fork.Manager, hub *A2AHub) *ForkTool {
 func (t *ForkTool) Name() string { return "fork" }
 
 func (t *ForkTool) Description() string {
-	return "Spawn a new PicoClaw process (not a subagent) with the same configuration as this instance. " +
-		"The child runs its own gateway and exposes an A2A endpoint on loopback. " +
-		"After fork, use the returned agent name with a2a_call to delegate tasks, a2a_discover to inspect it, " +
-		"and kill with the returned child_id to stop it. Call fork again for more children."
+	return "Spawn a new PicoClaw process (not a subagent) with the same configuration. " +
+		"The child is controllable over A2A."
 }
 
 func (t *ForkTool) Parameters() map[string]any {
