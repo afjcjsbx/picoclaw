@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
 
 // sessionResponse fills the fields every action reports for a session. Callers
@@ -84,6 +86,27 @@ func sessionIDArg(args map[string]any) (string, *toolshared.ToolResult) {
 		return "", toolshared.ErrorResult("sessionId is required")
 	}
 	return sessionID, nil
+}
+
+// guardSessionInput applies the command guard to input written into a session.
+// A background or PTY session may be an interactive shell, so write and
+// send-keys must not bypass the deny patterns and risk checks enforced for
+// action=run. Control-only input such as Enter has no command text and passes.
+func (t *ExecTool) guardSessionInput(ctx context.Context, input string) *toolshared.ToolResult {
+	command := strings.TrimSpace(input)
+	if command == "" {
+		return nil
+	}
+	cwd := t.workingDir
+	if cwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			cwd = wd
+		}
+	}
+	if guardErr := t.guardCommandWithAnalysis(command, cwd, shellguard.Analyze(command)); guardErr != nil {
+		return t.blockedResult(ctx, command, guardErr.Error())
+	}
+	return nil
 }
 
 // lookupSession resolves a session while enforcing the caller's ownership.
@@ -343,6 +366,10 @@ func (t *ExecTool) executeWrite(ctx context.Context, args map[string]any) *tools
 		return toolshared.ErrorResult(sessionEndedMessage(session))
 	}
 
+	if guardResult := t.guardSessionInput(ctx, data); guardResult != nil {
+		return guardResult
+	}
+
 	if err := session.Write(data); err != nil {
 		if errors.Is(err, ErrSessionDone) {
 			return toolshared.ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
@@ -574,6 +601,10 @@ func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *to
 
 	if session.IsDone() {
 		return toolshared.ErrorResult(sessionEndedMessage(session))
+	}
+
+	if guardResult := t.guardSessionInput(ctx, data); guardResult != nil {
+		return guardResult
 	}
 
 	if err = session.Write(data); err != nil {
