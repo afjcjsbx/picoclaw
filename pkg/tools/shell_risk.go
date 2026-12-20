@@ -120,7 +120,7 @@ func AssessExecCommand(command string, cfg *config.Config) (ExecRiskAssessment, 
 	}
 
 	analysis := shellguard.Analyze(command)
-	assessment := guard.AssessFile(command, analysis.RiskFile)
+	assessment := guard.AssessFile(command, analysis.RiskFile, shellguard.GuardContext{})
 	result := ExecRiskAssessment{
 		Unknown: assessment.Verdict == shellguard.VerdictUnknown,
 		Reject:  assessment.Verdict == shellguard.VerdictReject,

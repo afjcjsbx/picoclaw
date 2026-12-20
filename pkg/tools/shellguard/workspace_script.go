@@ -1,199 +1,174 @@
 package shellguard
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
-// operandToolSpec describes where a text-processing command takes its
-// program or pattern operand and which options consume a following value.
+// operandToolSpec lists, per text-processing tool, which options consume a
+// program/pattern value (not a path), a script/pattern file (checked as a
+// path), or an unrelated value that must be skipped to find the positional
+// operand.
 type operandToolSpec struct {
-	// expressionFlags take the program/pattern as their value (for example
-	// sed -e or grep --regexp). That value is not a path.
-	expressionFlags map[string]bool
-	// fileFlags take a script or pattern file as their value (for example
-	// sed -f or grep --file). The value is a real path and is checked normally.
-	fileFlags map[string]bool
-	// valueFlags consume an unrelated option value while the positional
-	// operand is located (for example grep -A 2).
-	valueFlags map[string]bool
-	// positionalProgram reports whether the first positional operand is the
-	// program/pattern when no expression or file flag supplied one.
-	positionalProgram bool
+	expr  []string
+	file  []string
+	value []string
 }
 
-func flagSet(names ...string) map[string]bool {
-	set := make(map[string]bool, len(names))
-	for _, name := range names {
-		set[name] = true
-	}
-	return set
+type operandFlag uint8
+
+const (
+	operandNone operandFlag = iota
+	operandExpr
+	operandFile
+	operandValue
+)
+
+var sedOperandSpec = operandToolSpec{
+	expr:  []string{"-e", "--expression", "--source"},
+	file:  []string{"-f", "--file"},
+	value: []string{"-l", "--line-length"},
 }
 
-// scriptOperandTools are the text-processing commands whose program or pattern
-// operand is not a file. sed and awk read the program from -e/--expression (or
-// from the first operand) and the files to edit from the remaining operands.
-// grep and ripgrep read the pattern from -e/--regexp (or the first operand);
-// their pattern may contain a leading '/' and regex escapes such as '\|'.
-var scriptOperandTools = map[string]operandToolSpec{
-	"sed": {
-		expressionFlags:   flagSet("-e", "--expression", "--source"),
-		fileFlags:         flagSet("-f", "--file"),
-		valueFlags:        flagSet("-l", "--line-length"),
-		positionalProgram: true,
+var awkOperandSpec = operandToolSpec{
+	expr:  []string{"-e", "--source"},
+	file:  []string{"-f", "--file", "-i", "--include", "-l", "--load", "-E", "--exec"},
+	value: []string{"-F", "-v", "--field-separator", "--assign"},
+}
+
+var grepOperandSpec = operandToolSpec{
+	expr: []string{"-e", "--regexp"},
+	file: []string{"-f", "--file"},
+	value: []string{
+		"-A", "-B", "-C", "-m", "-d", "-D",
+		"--after-context", "--before-context", "--context",
+		"--max-count", "--directories", "--devices",
+		"--include", "--exclude", "--exclude-dir", "--exclude-from",
+		"--label",
 	},
-	"awk":     awkOperandSpec(),
-	"gawk":    awkOperandSpec(),
-	"mawk":    awkOperandSpec(),
-	"nawk":    awkOperandSpec(),
-	"grep":    grepOperandSpec(),
-	"egrep":   grepOperandSpec(),
-	"fgrep":   grepOperandSpec(),
-	"rg":      ripgrepOperandSpec(),
-	"ripgrep": ripgrepOperandSpec(),
 }
 
-func awkOperandSpec() operandToolSpec {
-	return operandToolSpec{
-		expressionFlags: flagSet("-e", "--source"),
-		fileFlags: flagSet(
-			"-f", "--file", "-i", "--include", "-l", "--load", "-E", "--exec",
-		),
-		valueFlags:        flagSet("-F", "-v", "--field-separator", "--assign"),
-		positionalProgram: true,
+var ripgrepOperandSpec = operandToolSpec{
+	expr: []string{"-e", "--regexp"},
+	file: []string{"-f", "--file"},
+	value: []string{
+		"-A", "-B", "-C", "-m", "-M", "-j", "-g", "-t", "-T", "-r", "-E", "-d",
+		"--after-context", "--before-context", "--context",
+		"--max-count", "--max-columns", "--threads", "--glob",
+		"--type", "--type-not", "--type-add", "--type-clear",
+		"--replace", "--encoding", "--max-depth", "--max-filesize",
+		"--ignore-file", "--path-separator", "--pre", "--pre-glob",
+	},
+}
+
+// scriptOperandTools maps the commands whose program/pattern operand may start
+// with '/' (as in `sed -e '/^\n*$/{$d;N;ba' file`) and therefore must not be
+// treated as an absolute path. Their -f/--file operands stay checked normally.
+var scriptOperandTools = map[string]operandToolSpec{
+	"sed":     sedOperandSpec,
+	"awk":     awkOperandSpec,
+	"gawk":    awkOperandSpec,
+	"mawk":    awkOperandSpec,
+	"nawk":    awkOperandSpec,
+	"grep":    grepOperandSpec,
+	"egrep":   grepOperandSpec,
+	"fgrep":   grepOperandSpec,
+	"rg":      ripgrepOperandSpec,
+	"ripgrep": ripgrepOperandSpec,
+}
+
+func (s operandToolSpec) flagKind(flag string) operandFlag {
+	switch {
+	case slices.Contains(s.expr, flag):
+		return operandExpr
+	case slices.Contains(s.file, flag):
+		return operandFile
+	case slices.Contains(s.value, flag):
+		return operandValue
+	default:
+		return operandNone
 	}
 }
 
-func grepOperandSpec() operandToolSpec {
-	return operandToolSpec{
-		expressionFlags: flagSet("-e", "--regexp"),
-		fileFlags:       flagSet("-f", "--file"),
-		valueFlags: flagSet(
-			"-A", "-B", "-C", "-m", "-d", "-D",
-			"--after-context", "--before-context", "--context",
-			"--max-count", "--directories", "--devices",
-			"--include", "--exclude", "--exclude-dir", "--exclude-from",
-			"--label",
-		),
-		positionalProgram: true,
+// operandOption reports whether text is an option that consumes a value, how
+// that value is classified, and whether it is attached to the same token (as
+// in --regexp=PATTERN or -ePATTERN).
+func operandOption(text string, spec operandToolSpec) (operandFlag, bool, bool) {
+	if strings.HasPrefix(text, "--") {
+		name, _, attached := strings.Cut(text, "=")
+		kind := spec.flagKind(name)
+		return kind, attached, kind != operandNone
 	}
+	for k := 1; k < len(text); k++ {
+		if kind := spec.flagKind("-" + text[k:k+1]); kind != operandNone {
+			return kind, k+1 < len(text), true
+		}
+	}
+	return operandNone, false, false
 }
 
-func ripgrepOperandSpec() operandToolSpec {
-	return operandToolSpec{
-		expressionFlags: flagSet("-e", "--regexp"),
-		fileFlags:       flagSet("-f", "--file"),
-		valueFlags: flagSet(
-			"-A", "-B", "-C", "-m", "-M", "-j", "-g", "-t", "-T", "-r",
-			"-E", "-d",
-			"--after-context", "--before-context", "--context",
-			"--max-count", "--max-columns", "--threads", "--glob",
-			"--type", "--type-not", "--type-add", "--type-clear",
-			"--replace", "--encoding", "--max-depth", "--max-filesize",
-			"--ignore-file", "--path-separator", "--pre", "--pre-glob",
-		),
-		positionalProgram: true,
-	}
-}
-
-// scriptOperand reports whether args[i] is a program/pattern operand rather
-// than a path. A sed or awk program and a grep/ripgrep pattern may legitimately
-// start with '/', as in `sed -i -e '/^\n*$/{$d;N;ba' -e '}' file`, so treating
-// it as an absolute path rejects a valid command. The script or pattern file
-// passed to -f/--file stays a path and is checked normally.
-func scriptOperand(args []word, i int) bool {
-	if i <= 0 || len(args) == 0 {
-		return false
+// scriptOperands marks program/pattern operands in args. The mask is computed
+// once per command; from the first dynamic word onward the operand position is
+// unreliable, so the regular path checks apply.
+func scriptOperands(args []word) []bool {
+	if len(args) == 0 {
+		return nil
 	}
 	spec, ok := scriptOperandTools[baseCommand(args[0].text)]
 	if !ok {
-		return false
+		return nil
 	}
-	// A dynamic word before or at the queried index makes the operand
-	// classification unreliable; leave it to the regular checks.
-	for j := 1; j <= i && j < len(args); j++ {
-		if args[j].dynamic {
-			return false
-		}
-	}
-	if i >= len(args) || args[i].dynamic {
-		return false
-	}
-
-	expressionWords := make(map[int]bool)
-	positionalIndex := -1
-	supplied := false
-	stopOptions := false
-
-	for j := 1; j < len(args); j++ {
-		if j > i && args[j].dynamic {
+	limit := len(args)
+	for i := 1; i < len(args); i++ {
+		if args[i].dynamic {
+			limit = i
 			break
 		}
-		text := args[j].text
+	}
+	if limit <= 1 {
+		return nil
+	}
+
+	skip := make([]bool, limit)
+	positional := -1
+	supplied := false
+	stopOptions := false
+	for i := 1; i < len(args); i++ {
+		if args[i].dynamic {
+			break
+		}
+		text := args[i].text
 		if !stopOptions && text == "--" {
 			stopOptions = true
 			continue
 		}
 		if stopOptions || text == "-" || !strings.HasPrefix(text, "-") {
-			if positionalIndex < 0 {
-				positionalIndex = j
+			if positional < 0 {
+				positional = i
 			}
 			continue
 		}
-
-		if strings.HasPrefix(text, "--") {
-			name, _, hasValue := strings.Cut(text, "=")
-			switch {
-			case spec.expressionFlags[name]:
-				supplied = true
-				if hasValue {
-					expressionWords[j] = true
-				} else if j+1 < len(args) {
-					expressionWords[j+1] = true
-					j++
-				}
-			case spec.fileFlags[name]:
-				supplied = true
-				if !hasValue {
-					j++
-				}
-			case spec.valueFlags[name]:
-				if !hasValue {
-					j++
-				}
-			}
+		kind, attached, ok := operandOption(text, spec)
+		if !ok {
 			continue
 		}
-
-		// A single-dash option may be a cluster such as -rn or carry an
-		// attached value such as -e'/foo' or -A3.
-		for k := 1; k < len(text); k++ {
-			name := "-" + text[k:k+1]
+		if kind != operandValue {
+			supplied = true
+		}
+		if kind == operandExpr {
 			switch {
-			case spec.expressionFlags[name]:
-				supplied = true
-				rest := text[k+1:]
-				if rest != "" {
-					expressionWords[j] = true
-				} else if j+1 < len(args) {
-					expressionWords[j+1] = true
-					j++
-				}
-				k = len(text)
-			case spec.fileFlags[name]:
-				supplied = true
-				if k+1 >= len(text) && j+1 < len(args) {
-					j++
-				}
-				k = len(text)
-			case spec.valueFlags[name]:
-				if k+1 >= len(text) && j+1 < len(args) {
-					j++
-				}
-				k = len(text)
+			case attached && i < limit:
+				skip[i] = true
+			case !attached && i+1 < limit:
+				skip[i+1] = true
 			}
 		}
+		if !attached && i+1 < len(args) {
+			i++
+		}
 	}
-
-	if expressionWords[i] {
-		return true
+	if !supplied && positional > 0 && positional < limit {
+		skip[positional] = true
 	}
-	return !supplied && spec.positionalProgram && positionalIndex == i
+	return skip
 }

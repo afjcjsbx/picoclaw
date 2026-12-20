@@ -86,13 +86,14 @@ func denyFormsOf(cmd string, analysis shellguard.Analysis) []string {
 
 // checkWorkspacePaths applies the AST workspace guard to the command.
 func (t *ExecTool) checkWorkspacePaths(in *guardInput, cwdPath string) error {
+	root := t.workspaceRoot(cwdPath)
 	policy := shellguard.WorkspacePolicy{
 		Cwd:           cwdPath,
 		Home:          t.execHomeDir(),
 		CDPath:        t.baseEnv["CDPATH"] != "",
 		ProtectedPath: fstools.IsTrashPath,
 		AllowPath: func(p string) bool {
-			return t.workspacePathAllowed(p, cwdPath)
+			return t.workspacePathAllowed(p, root)
 		},
 	}
 	if err := shellguard.CheckWorkspaceFile(in.command, in.analysis.File, policy); err != nil {

@@ -50,6 +50,9 @@ type guardInput struct {
 	command string
 	lower   string
 	cwd     string
+	// cwdPath is the absolute, symlink-resolved working directory computed by
+	// guardWorkspace for the later guard layers.
+	cwdPath string
 	// analysis is the shared parse of the command.
 	analysis shellguard.Analysis
 	// denyForms are the text forms the deny patterns match: the command with
@@ -149,6 +152,7 @@ func (t *ExecTool) guardWorkspace(in *guardInput) error {
 		// /var -> /private/var on macOS, or a symlinked project directory).
 		cwdPath = resolved
 	}
+	in.cwdPath = cwdPath
 
 	if t.restrictToWorkspace {
 		// The AST pass understands ... components, but these dotted variants are
@@ -172,21 +176,15 @@ func (t *ExecTool) guardRisk(in *guardInput) error {
 	}
 	var ctx shellguard.GuardContext
 	if t.workingDir != "" {
-		cwd := in.cwd
-		if cwd == "" {
-			cwd = t.workingDir
-		}
-		if abs, err := filepath.Abs(cwd); err == nil {
-			cwd = abs
-		}
+		root := t.workspaceRoot(in.cwdPath)
 		ctx = shellguard.GuardContext{
-			Cwd: cwd,
+			Cwd: in.cwdPath,
 			AllowPath: func(p string) bool {
-				return t.workspacePathAllowed(p, cwd)
+				return t.workspacePathAllowed(p, root)
 			},
 		}
 	}
-	if blocked := t.riskGuard.CheckWithContext(in.command, in.analysis.RiskFile, ctx); blocked != nil {
+	if blocked := t.riskGuard.Check(in.command, in.analysis.RiskFile, ctx); blocked != nil {
 		return blocked
 	}
 	return nil

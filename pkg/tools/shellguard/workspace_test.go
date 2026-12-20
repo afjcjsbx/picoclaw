@@ -618,14 +618,14 @@ func TestGuardSourceInternalWorkspace(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse(%q): %v", command, err)
 			}
-			assessment := guard.AssessFileWithContext(command, file, ctx)
+			assessment := guard.AssessFile(command, file, ctx)
 			if assessment.Verdict != VerdictKnown || assessment.Level != RiskLow {
-				t.Fatalf("AssessFileWithContext(%q) = %+v, want known low", command, assessment)
+				t.Fatalf("AssessFile(%q, ctx) = %+v, want known low", command, assessment)
 			}
-			if blocked := guard.CheckWithContext(command, file, ctx); blocked != nil {
-				t.Fatalf("CheckWithContext(%q) = %v, want nil", command, blocked)
+			if blocked := guard.Check(command, file, ctx); blocked != nil {
+				t.Fatalf("Check(%q, ctx) = %v, want nil", command, blocked)
 			}
-			if blocked := guard.Check(command, file); blocked == nil {
+			if blocked := guard.Check(command, file, GuardContext{}); blocked == nil {
 				t.Fatalf("standalone Check(%q) = nil, want critical", command)
 			}
 		})
@@ -642,8 +642,8 @@ func TestGuardSourceInternalWorkspace(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse(%q): %v", command, err)
 			}
-			if blocked := guard.CheckWithContext(command, file, ctx); blocked == nil {
-				t.Fatalf("CheckWithContext(%q) = nil, want blocked", command)
+			if blocked := guard.Check(command, file, ctx); blocked == nil {
+				t.Fatalf("Check(%q, ctx) = nil, want blocked", command)
 			}
 		})
 	}
