@@ -53,6 +53,31 @@ func TestProbeOpenAICompatibleModel_SupportsBareArrayModels(t *testing.T) {
 	}
 }
 
+func TestProbeModelConnectivity_AllowsSlowRemoteModelsEndpoint(t *testing.T) {
+	const delay = 900 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(delay)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":[{"id":"gpt-4o-mini"}]}`)
+	}))
+	defer srv.Close()
+
+	model := &config.ModelConfig{
+		ModelName: "slow-remote",
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		APIBase:   srv.URL + "/v1",
+	}
+	model.SetAPIKey("test-key")
+
+	if !probeModelConnectivity(model) {
+		t.Fatal("probeModelConnectivity() = false, want true when endpoint takes longer than local probe timeout")
+	}
+	if probeOpenAICompatibleModel(srv.URL+"/v1", "gpt-4o-mini", "test-key") {
+		t.Fatal("probeOpenAICompatibleModel() = true, want local probe to keep the short timeout")
+	}
+}
+
 func TestRequiresRuntimeProbe_LMStudio(t *testing.T) {
 	if !requiresRuntimeProbe(&config.ModelConfig{
 		Model: "lmstudio/openai/gpt-oss-20b",
