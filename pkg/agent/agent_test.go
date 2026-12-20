@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -7479,6 +7480,109 @@ func TestResolveMediaRefs_AudioInjectsAudioPath(t *testing.T) {
 	expected := "voice.ogg [audio:" + oggPath + "]"
 	if result[0].Content != expected {
 		t.Fatalf("expected content %q, got %q", expected, result[0].Content)
+	}
+}
+
+func TestResolveMediaRefs_CurrentUserAudioInlinedWhenEnabled(t *testing.T) {
+	store := media.NewFileMediaStore()
+	dir := t.TempDir()
+
+	oggPath := filepath.Join(dir, "voice.ogg")
+	if err := os.WriteFile(oggPath, []byte("fake audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := store.Store(oggPath, media.MediaMeta{
+		Filename:    "voice.ogg",
+		ContentType: "audio/ogg",
+	}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	messages := []providers.Message{
+		{Role: "user", Content: "[audio: voice.ogg]", Media: []string{ref}},
+	}
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{
+		maxSize:      config.DefaultMaxMediaSize,
+		includeAudio: true,
+	}, 0)
+
+	if len(result[0].Media) != 1 {
+		t.Fatalf("expected 1 inline audio, got %d", len(result[0].Media))
+	}
+	want := "data:audio/ogg;base64," + base64.StdEncoding.EncodeToString([]byte("fake audio"))
+	if result[0].Media[0] != want {
+		t.Fatalf("inline audio = %q, want %q", result[0].Media[0], want)
+	}
+	expectedContent := "[audio:" + oggPath + "]"
+	if result[0].Content != expectedContent {
+		t.Fatalf("expected content %q, got %q", expectedContent, result[0].Content)
+	}
+}
+
+func TestResolveMediaRefs_HistoricalAudioKeepsPathTagOnly(t *testing.T) {
+	store := media.NewFileMediaStore()
+	dir := t.TempDir()
+
+	oggPath := filepath.Join(dir, "voice.ogg")
+	if err := os.WriteFile(oggPath, []byte("fake audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := store.Store(oggPath, media.MediaMeta{
+		Filename:    "voice.ogg",
+		ContentType: "audio/ogg",
+	}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	messages := []providers.Message{
+		{Role: "user", Content: "[voice]", Media: []string{ref}},
+		{Role: "assistant", Content: "I heard it."},
+		{Role: "user", Content: "what did I say?"},
+	}
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{
+		maxSize:      config.DefaultMaxMediaSize,
+		includeAudio: true,
+	}, 2)
+
+	if len(result[0].Media) != 0 {
+		t.Fatalf("historical audio should not be inlined, got %d media", len(result[0].Media))
+	}
+	if !strings.Contains(result[0].Content, "[audio:"+oggPath+"]") {
+		t.Fatalf("historical audio content = %q, want path tag", result[0].Content)
+	}
+}
+
+func TestResolveMediaRefs_AudioOversizedSkippedWhenEnabled(t *testing.T) {
+	store := media.NewFileMediaStore()
+	dir := t.TempDir()
+
+	oggPath := filepath.Join(dir, "voice.ogg")
+	if err := os.WriteFile(oggPath, []byte("fake audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := store.Store(oggPath, media.MediaMeta{
+		Filename:    "voice.ogg",
+		ContentType: "audio/ogg",
+	}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	messages := []providers.Message{
+		{Role: "user", Content: "[audio]", Media: []string{ref}},
+	}
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{
+		maxSize:      4,
+		includeAudio: true,
+	}, 0)
+
+	if len(result[0].Media) != 0 {
+		t.Fatalf("expected oversized audio to be skipped, got %v", result[0].Media)
+	}
+	if result[0].Content != "[audio:"+oggPath+"]" {
+		t.Fatalf("content = %q, want audio path tag", result[0].Content)
 	}
 }
 

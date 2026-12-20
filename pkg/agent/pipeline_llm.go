@@ -29,7 +29,7 @@ func (p *Pipeline) CallLLM(
 	iteration int,
 ) (Control, error) {
 	al := p.al
-	mediaOpts := mediaResolveOptionsFor(p.Cfg)
+	mediaOpts := mediaResolveOptionsForActiveModel(p.Cfg, ts, exec)
 
 	if notice, exceeded := al.tokenBudgetBlockedNoticeForTurn(ts); notice != "" {
 		meta := ts.eventMeta("runTurn", "token_budget.blocked")

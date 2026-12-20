@@ -137,6 +137,13 @@ PicoClaw currently supports three main ASR routes:
 
 If you are unsure which one to pick, choose Groq Whisper or ElevenLabs first.
 
+> **Native audio passthrough:** when the active chat model accepts audio input
+> natively (detected for known audio-capable families such as
+> `openai/gpt-4o-audio-preview` and `gemini/gemini-2.5-flash`, or declared with
+> `input_modalities`), PicoClaw sends the recorded clip straight to that model
+> and does not call the transcriber. `voice.model_name` is used for models that
+> only accept text.
+
 ## How PicoClaw Chooses a Transcriber
 
 `DetectTranscriber` resolves ASR in this order:

@@ -45,6 +45,10 @@ func NormalizeStoredModelConfig(mc *config.ModelConfig, defaultProvider string) 
 		mc.ProviderSort = providerSort
 		changed = true
 	}
+	if normalized := normalizeInputModalities(mc.InputModalities); !equalStringSlices(normalized, mc.InputModalities) {
+		mc.InputModalities = normalized
+		changed = true
+	}
 
 	if provider != "" {
 		normalizedProvider := NormalizeProvider(provider)
@@ -96,6 +100,7 @@ func NormalizeIncomingModelConfig(mc *config.ModelConfig, defaultProvider string
 	mc.Provider = strings.TrimSpace(mc.Provider)
 	mc.AuthMethod = strings.ToLower(strings.TrimSpace(mc.AuthMethod))
 	mc.ProviderSort = strings.ToLower(strings.TrimSpace(mc.ProviderSort))
+	mc.InputModalities = normalizeInputModalities(mc.InputModalities)
 	if mc.Provider == "" {
 		mc.Provider, mc.Model = SplitModelProviderAndID(mc.Model, defaultProvider)
 	} else {

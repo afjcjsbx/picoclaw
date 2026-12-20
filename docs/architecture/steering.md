@@ -201,6 +201,7 @@ messages.
 - The original `media://` refs are preserved in session history via `AddFullMessage`
 - Before the next provider call, steering messages go through the normal media resolution pipeline
 - Image refs are converted to data URLs for multimodal providers; non-image refs are resolved the same way as standard inbound media
+- Audio refs are converted to data URLs when the active model accepts audio input natively; otherwise they are transcribed before steering injection
 
 This applies both to in-turn steering and to idle-session continuation through
 `Continue()`.

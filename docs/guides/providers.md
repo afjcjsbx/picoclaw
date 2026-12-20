@@ -253,6 +253,8 @@ Examples:
 
 You can configure a dedicated model for audio transcription with `voice.model_name`. This lets you reuse existing multimodal providers that support audio input instead of relying only on Groq.
 
+If the active chat model itself accepts audio input natively (known audio-capable model families such as `openai/gpt-4o-audio-preview` or `gemini/gemini-2.5-flash`, or a model entry with `"input_modalities": ["text", "audio"]`), PicoClaw sends recorded audio clips directly to that model and skips transcription. Otherwise, audio is transcribed with `voice.model_name`.
+
 If `voice.model_name` is not configured, PicoClaw will continue to fall back to Groq transcription when a Groq API key is available.
 
 > **ElevenLabs ASR:** The `elevenlabs` provider (`https://api.elevenlabs.io`) is a dedicated speech-to-text provider. It is not a chat model and cannot be used in `model_list` for general agent inference. Use it only as the `voice.model_name` for audio transcription.

@@ -84,10 +84,14 @@ func sameCandidateSet(a, b []providers.FallbackCandidate) bool {
 	return true
 }
 
-func messagesContainCurrentTurnMediaTurn(messages []providers.Message) bool {
+func messagesContainCurrentTurnImageMedia(messages []providers.Message) bool {
 	for _, msg := range messages {
-		if len(msg.Media) > 0 {
-			return true
+		for _, media := range msg.Media {
+			// Inline audio belongs to an audio-capable model; only image
+			// content (or other non-audio media) routes to the vision model.
+			if !strings.HasPrefix(media, "data:audio/") {
+				return true
+			}
 		}
 		if resolvedImagePathTagRegex.MatchString(msg.Content) {
 			return true
@@ -97,8 +101,11 @@ func messagesContainCurrentTurnMediaTurn(messages []providers.Message) bool {
 }
 
 func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
-	if p == nil || ts == nil || ts.agent == nil || exec == nil || exec.imageRouteDisabled ||
-		!messagesContainCurrentTurnMediaTurn(currentTurnMessages(exec.callMessages, exec.currentTurnStart)) {
+	if p == nil || ts == nil || ts.agent == nil || exec == nil || exec.imageRouteDisabled {
+		return nil
+	}
+	currentTurn := currentTurnMessages(exec.callMessages, exec.currentTurnStart)
+	if !messagesContainCurrentTurnImageMedia(currentTurn) {
 		return nil
 	}
 
@@ -124,6 +131,23 @@ func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
 	}
 
 	targetModel := resolvedCandidateModel(targetCandidates, targetModelName)
+	if currentTurnHasInlineAudio(currentTurn) {
+		targetModelCfg := resolveActiveModelConfig(
+			p.Cfg,
+			ts.agent.Workspace,
+			targetCandidates,
+			targetModel,
+			p.Cfg.Agents.Defaults.Provider,
+		)
+		if targetModelCfg == nil {
+			targetModelCfg = fallbackModelConfigForAudioCheck(targetCandidates, targetModel)
+		}
+		if !providers.ModelSupportsAudioInput(targetModelCfg) {
+			// Keep the turn on the audio-capable model instead of sending an
+			// inline audio clip to a vision model that cannot process it.
+			return nil
+		}
+	}
 	targetProvider := exec.activeProvider
 	firstCandidate := targetCandidates[0]
 	if provider, err := providerForFallbackCandidate(
@@ -200,13 +224,24 @@ func (p *Pipeline) degradeFromImageModel(ts *turnState, exec *turnExecution, cau
 	return baseModelName
 }
 
-// dropInlineMedia returns a copy of messages with inline media removed.
+// dropInlineMedia returns a copy of messages with inline images removed while
+// preserving inline audio for an audio-capable base model.
 func dropInlineMedia(messages []providers.Message) []providers.Message {
 	out := make([]providers.Message, len(messages))
 	for i, msg := range messages {
 		if len(msg.Media) > 0 {
-			msg.Media = nil
-			if msg.Content == toolImageFollowUpContent {
+			kept := make([]string, 0, len(msg.Media))
+			for _, media := range msg.Media {
+				if strings.HasPrefix(media, "data:audio/") {
+					kept = append(kept, media)
+				}
+			}
+			if len(kept) == 0 {
+				msg.Media = nil
+			} else {
+				msg.Media = kept
+			}
+			if len(kept) == 0 && msg.Content == toolImageFollowUpContent {
 				msg.Content = imageUnavailableNote
 			}
 		}

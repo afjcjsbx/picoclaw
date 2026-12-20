@@ -90,6 +90,20 @@ Configuration summary: `tools.image_generate.enabled` (default `false`) and `too
 
 A user image is sent inline on the turn that carries it. In later turns the image is represented by an `[image:/path]` tag in the session history, and the model can call `load_image` to load the file again. Inbound files stay in the media store until the cleanup window below expires them, so a follow-up question about a recent image can still reopen it.
 
+## Audio in conversation
+
+When the model handling the turn accepts audio input natively, inbound voice notes and recorded clips are sent directly to that model as inline audio content instead of being transcribed first. This applies to known audio-capable model families (for example `openai/gpt-4o-audio-preview` and `gemini/gemini-2.5-flash`) and to any model entry that declares audio in `input_modalities`:
+
+```json
+{
+  "model_name": "my-audio-model",
+  "model": "openai/my-audio-model",
+  "input_modalities": ["text", "audio"]
+}
+```
+
+`input_modalities` is authoritative when set; omitting it uses the built-in detection. Providers that cannot serialize audio (Anthropic, Bedrock, CLI, and managed OAuth transports) always fall back to transcription. When the active model is text-only, PicoClaw transcribes the clip with `voice.model_name` (or the legacy ASR fallback) and sends the transcript instead; audio clips above `agents.defaults.max_media_size` are not inlined. Like images, audio is only inlined on the turn that carries it, and later turns keep the `[audio:/path]` tag.
+
 ## Media cleanup
 
 Inbound and outbound media files are stored in a shared media directory (`picoclaw_media` under the system temporary directory). A background cleaner deletes stale files so long-running gateways do not accumulate data.

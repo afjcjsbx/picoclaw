@@ -1,0 +1,115 @@
+package providers
+
+import (
+	"testing"
+
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+)
+
+func TestModelSupportsAudioInput(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  *config.ModelConfig
+		want bool
+	}{
+		{
+			name: "openai audio preview model detected",
+			cfg:  &config.ModelConfig{Model: "openai/gpt-4o-audio-preview"},
+			want: true,
+		},
+		{
+			name: "gemini native model detected",
+			cfg:  &config.ModelConfig{Model: "gemini/gemini-2.5-flash"},
+			want: true,
+		},
+		{
+			name: "openrouter gemini model detected",
+			cfg:  &config.ModelConfig{Model: "openrouter/google/gemini-2.5-flash"},
+			want: true,
+		},
+		{
+			name: "plain text model not audio capable",
+			cfg:  &config.ModelConfig{Model: "openai/gpt-5.4"},
+			want: false,
+		},
+		{
+			name: "explicit audio modality on custom model",
+			cfg: &config.ModelConfig{
+				Model:           "openai/custom-model",
+				InputModalities: []string{"text", "audio"},
+			},
+			want: true,
+		},
+		{
+			name: "explicit modalities without audio are authoritative",
+			cfg: &config.ModelConfig{
+				Model:           "openai/custom-model",
+				InputModalities: []string{"text", "image"},
+			},
+			want: false,
+		},
+		{
+			name: "explicit modalities can opt out of audio detection",
+			cfg: &config.ModelConfig{
+				Model:           "openai/gpt-4o-audio-preview",
+				InputModalities: []string{"text"},
+			},
+			want: false,
+		},
+		{
+			name: "anthropic protocol does not carry audio",
+			cfg: &config.ModelConfig{
+				Model:           "anthropic/claude-sonnet-4.6",
+				InputModalities: []string{"text", "audio"},
+			},
+			want: false,
+		},
+		{
+			name: "antigravity gemini does not serialize audio",
+			cfg:  &config.ModelConfig{Model: "antigravity/gemini-2.5-flash"},
+			want: false,
+		},
+		{
+			name: "opencode-go gemini route supports audio",
+			cfg:  &config.ModelConfig{Model: "opencode-go/gemini-2.5-flash"},
+			want: true,
+		},
+		{
+			name: "opencode-go anthropic route does not support audio",
+			cfg:  &config.ModelConfig{Model: "opencode-go/qwen3-omni"},
+			want: false,
+		},
+		{
+			name: "nil config is unsupported",
+			cfg:  nil,
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ModelSupportsAudioInput(tc.cfg); got != tc.want {
+				t.Fatalf("ModelSupportsAudioInput() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeInputModalities(t *testing.T) {
+	mc := &config.ModelConfig{
+		ModelName:       "voice",
+		Model:           "openai/custom-voice",
+		InputModalities: []string{" Text ", "AUDIO", "audio", ""},
+	}
+	NormalizeIncomingModelConfig(mc, "openai")
+	got := mc.InputModalities
+	want := []string{"text", "audio"}
+	if len(got) != len(want) {
+		t.Fatalf("InputModalities = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("InputModalities = %v, want %v", got, want)
+		}
+	}
+}

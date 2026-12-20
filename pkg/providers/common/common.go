@@ -337,12 +337,28 @@ func ParseDataAudioURL(mediaURL string) (format, data string, ok bool) {
 	}
 
 	format, _, _ = strings.Cut(meta, ";")
-	format = strings.TrimSpace(format)
+	format = normalizeAudioFormat(format)
 	data = strings.TrimSpace(data)
 	if format == "" || data == "" {
 		return "", "", false
 	}
 	return format, data, true
+}
+
+// normalizeAudioFormat maps MIME subtypes to the short format names expected
+// by OpenAI-compatible input_audio parts.
+func normalizeAudioFormat(format string) string {
+	format = strings.ToLower(strings.TrimSpace(format))
+	switch format {
+	case "mpeg", "mp3":
+		return "mp3"
+	case "x-wav", "wave", "x-pcm-wav", "vnd.wave":
+		return "wav"
+	case "x-m4a":
+		return "m4a"
+	default:
+		return format
+	}
 }
 
 // --- Response parsing ---

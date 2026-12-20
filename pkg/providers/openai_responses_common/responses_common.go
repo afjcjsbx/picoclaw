@@ -92,10 +92,14 @@ type imageContent struct {
 	Type     string `json:"type"`
 }
 
-type fileContent struct {
-	FileData string `json:"file_data"`
-	Filename string `json:"filename"`
-	Type     string `json:"type"`
+type inputAudio struct {
+	Data   string `json:"data"`
+	Format string `json:"format"`
+}
+
+type inputAudioContent struct {
+	InputAudio inputAudio `json:"input_audio"`
+	Type       string     `json:"type"`
 }
 
 // Tool types.
@@ -279,14 +283,14 @@ func BuildMultipartContent(text string, media []string) []any {
 				ImageURL: mediaURL,
 				Type:     "input_image",
 			})
-		} else if strings.HasPrefix(mediaURL, "data:audio/") {
-			if format, data, ok := common.ParseDataAudioURL(mediaURL); ok {
-				parts = append(parts, fileContent{
-					FileData: data,
-					Filename: "audio." + format,
-					Type:     "input_file",
-				})
-			}
+		} else if format, data, ok := common.ParseDataAudioURL(mediaURL); ok {
+			parts = append(parts, inputAudioContent{
+				InputAudio: inputAudio{
+					Data:   data,
+					Format: format,
+				},
+				Type: "input_audio",
+			})
 		}
 	}
 

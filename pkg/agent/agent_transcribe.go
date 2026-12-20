@@ -12,6 +12,17 @@ import (
 )
 
 func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.InboundMessage) (bus.InboundMessage, bool) {
+	if al.hasAudioMedia(msg) && al.supportsNativeAudioInput(msg) {
+		// The selected model accepts audio input natively: leave the media
+		// attachment in place so media resolution inlines the clip for the
+		// model instead of calling the transcriber.
+		logger.InfoCF("voice", "Passing audio directly to audio-capable model", map[string]any{
+			"channel": msg.Channel,
+			"chat_id": msg.ChatID,
+			"media":   len(msg.Media),
+		})
+		return msg, true
+	}
 	if al.transcriber == nil || al.mediaStore == nil || len(msg.Media) == 0 {
 		return msg, false
 	}
