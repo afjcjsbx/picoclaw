@@ -282,9 +282,11 @@ func (s *workspaceState) checkCall(
 		args[i] = s.expandWord(arg, false)
 	}
 
+	skipOperand := scriptOperands(args)
 	for i, arg := range args {
-		// A sed or awk program is not a path, even when it starts with '/'.
-		if scriptOperand(args, i) {
+		// A sed/awk program or grep/ripgrep pattern is not a path, even when
+		// it starts with '/'.
+		if i < len(skipOperand) && skipOperand[i] {
 			continue
 		}
 		if err := s.checkWord(arg, false); err != nil {
