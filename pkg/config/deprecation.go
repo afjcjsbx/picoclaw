@@ -16,8 +16,10 @@ func DeprecatedConfigWarnings(data []byte) []string {
 	var warnings []string
 	if jsonObjectHasPath(data, "agents", "defaults", "summarize_message_threshold") ||
 		strings.TrimSpace(os.Getenv("PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD")) != "" {
-		warnings = append(warnings,
-			deprecatedSummarizeMessageThreshold+" is deprecated and ignored; use agents.defaults.summarize_token_percent instead")
+		warnings = append(
+			warnings,
+			deprecatedSummarizeMessageThreshold+" is deprecated and ignored; use agents.defaults.summarize_token_percent instead",
+		)
 	}
 	return warnings
 }

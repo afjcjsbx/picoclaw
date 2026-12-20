@@ -1132,7 +1132,7 @@ func TestCompactionPersistsSummarizerModel(t *testing.T) {
 		convID := conv.ConversationID
 		for i := 0; i < CondensedMinFanout; i++ {
 			now := time.Now().UTC()
-			sum, err := s.CreateSummary(ctx, CreateSummaryInput{
+			sum, sumErr := s.CreateSummary(ctx, CreateSummaryInput{
 				ConversationID: convID,
 				Kind:           SummaryKindLeaf,
 				Depth:          0,
@@ -1141,8 +1141,8 @@ func TestCompactionPersistsSummarizerModel(t *testing.T) {
 				EarliestAt:     &now,
 				LatestAt:       &now,
 			})
-			if err != nil {
-				t.Fatalf("CreateSummary: %v", err)
+			if sumErr != nil {
+				t.Fatalf("CreateSummary: %v", sumErr)
 			}
 			s.AppendContextSummary(ctx, convID, sum.SummaryID)
 		}
@@ -1150,8 +1150,8 @@ func TestCompactionPersistsSummarizerModel(t *testing.T) {
 			m, _ := s.AddMessage(ctx, convID, "user", "fresh message", 10)
 			s.AppendContextMessage(ctx, convID, m.ID)
 		}
-		if _, err := ce.compactCondensed(ctx, convID, "", false); err != nil {
-			t.Fatalf("compactCondensed: %v", err)
+		if _, compactErr := ce.compactCondensed(ctx, convID, "", false); compactErr != nil {
+			t.Fatalf("compactCondensed: %v", compactErr)
 		}
 		summaries, err := s.GetSummariesByConversation(ctx, convID)
 		if err != nil {

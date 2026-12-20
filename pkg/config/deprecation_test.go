@@ -31,7 +31,10 @@ func TestDeprecatedSummarizeMessageThresholdNotSerializedByDefault(t *testing.T)
 
 	cfg := DefaultConfig()
 	if cfg.Agents.Defaults.SummarizeMessageThreshold != 0 {
-		t.Fatalf("default SummarizeMessageThreshold = %d, want 0 (unset)", cfg.Agents.Defaults.SummarizeMessageThreshold)
+		t.Fatalf(
+			"default SummarizeMessageThreshold = %d, want 0 (unset)",
+			cfg.Agents.Defaults.SummarizeMessageThreshold,
+		)
 	}
 	encoded, err := json.Marshal(cfg)
 	if err != nil {
