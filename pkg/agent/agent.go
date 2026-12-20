@@ -600,9 +600,7 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.fallback = providers.NewFallbackChain(providers.NewCooldownTracker(), newRateLimiterRegistry(registry))
 
 	al.mu.Unlock()
-	if aware, ok := contextManager.(ConfigReloadAware); ok {
-		aware.OnConfigReload(cfg)
-	}
+	logSummarizerReloadTarget(contextManager, registry, cfg)
 	// The reloaded config is live: swap the exact-masking set with it, so a
 	// rotated key is masked and a retired one is dropped.
 	redact.SetSecrets(cfg.SensitiveValues())

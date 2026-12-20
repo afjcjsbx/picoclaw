@@ -1697,8 +1697,8 @@ manager keeps:
 
 The summarizer target is *not* pinned: the completion function reads the
 current default agent and config on every call, so changes to the primary model
-or `auxiliary.compaction` take effect on the next compaction. `OnConfigReload`
-logs the refreshed summarizer model, and an in-flight summarization is tracked
+or `auxiliary.compaction` take effect on the next compaction. The reload path
+logs the resolved summarizer model, and an in-flight summarization is tracked
 as an active request so reload waits for it before closing the old stateful
 provider.
 

@@ -257,23 +257,26 @@ func (al *AgentLoop) seahorseCompactionSource() (*AgentInstance, *config.Config)
 	return al.registry.GetDefaultAgent(), al.cfg
 }
 
-// OnConfigReload reports the summarizer target that the next compaction will
-// resolve. The completion function itself reads the live registry/config, so
-// this is purely an operator-visible confirmation that the reload took effect.
-func (m *seahorseContextManager) OnConfigReload(cfg *config.Config) {
-	if m == nil || m.al == nil {
+// logSummarizerReloadTarget reports the compaction target that the next
+// Seahorse compaction will resolve after ReloadProviderAndConfig. The
+// completion function itself reads the live registry/config; this is only an
+// operator-visible confirmation that the reload took effect.
+func logSummarizerReloadTarget(contextManager ContextManager, registry *AgentRegistry, cfg *config.Config) {
+	if _, ok := contextManager.(*seahorseContextManager); !ok {
 		return
 	}
-	agent, currentCfg := m.al.seahorseCompactionSource()
-	if cfg != nil {
-		currentCfg = cfg
+	if registry == nil {
+		logger.WarnCF("seahorse", "Summarizer target unavailable after config reload",
+			map[string]any{"reason": "no default agent"})
+		return
 	}
+	agent := registry.GetDefaultAgent()
 	if agent == nil {
 		logger.WarnCF("seahorse", "Summarizer target unavailable after config reload",
 			map[string]any{"reason": "no default agent"})
 		return
 	}
-	target := agent.compactionTarget(currentCfg)
+	target := agent.compactionTarget(cfg)
 	if target.provider == nil {
 		logger.WarnCF("seahorse", "Summarizer target unavailable after config reload",
 			map[string]any{"agent_id": agent.ID, "model": target.model, "reason": "no provider"})
