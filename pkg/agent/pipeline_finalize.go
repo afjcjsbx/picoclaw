@@ -87,12 +87,27 @@ func (p *Pipeline) Finalize(
 	}
 
 	contextUsage, _ := al.currentContextUsage(ts.agent, ts.sessionKey)
-	streamErr := finalizeConfiguredStreamingLLM(turnCtx, ts, exec, finalContent, contextUsage)
+	// A group turn that ends in a silence marker must not stream or publish its
+	// final text. Cancel the stream (clearing a visible draft) and leave the
+	// placeholder cleanup to the delivery path. A real reply that merely ends
+	// with a trailing marker is delivered without the marker.
+	deliveryContent := finalContent
+	silent := false
+	if ts.allowsSilentReply() {
+		deliveryContent, silent = silentReplyState(ts.opts.Dispatch.InboundContext, finalContent)
+	}
+	var streamErr error
+	if silent {
+		cancelConfiguredStreamingLLM(turnCtx, exec)
+	} else {
+		streamErr = finalizeConfiguredStreamingLLM(turnCtx, ts, exec, deliveryContent, contextUsage)
+	}
 	// If streaming never became visible, keep the legacy Pico interim publish path
 	// so the final answer is still delivered outside normal SendResponse.
-	if ((streamErr != nil && !isConfiguredStreamingVisibleError(streamErr)) || exec.streamingFallback) &&
-		!ts.opts.SendResponse && ts.opts.AllowInterimPicoPublish && finalContent != "" {
-		msg := outboundMessageForTurnWithOptions(ts, finalContent, outboundTurnMessageOptions{
+	if !silent &&
+		((streamErr != nil && !isConfiguredStreamingVisibleError(streamErr)) || exec.streamingFallback) &&
+		!ts.opts.SendResponse && ts.opts.AllowInterimPicoPublish && deliveryContent != "" {
+		msg := outboundMessageForTurnWithOptions(ts, deliveryContent, outboundTurnMessageOptions{
 			modelName: exec.llmModelName,
 		})
 		msg.ContextUsage = contextUsage

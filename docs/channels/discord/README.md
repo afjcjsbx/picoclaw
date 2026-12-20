@@ -60,7 +60,7 @@ Discord is a free voice, video, and text chat application designed for communiti
 | allow_from                 | array  | No       | Allowlist of user IDs; empty means all users are allowed                                                                                               |
 | commands_enabled           | bool   | No       | Whether slash commands are enabled on this channel; set to `false` to clear the Discord command menu and reject all slash commands. Defaults to `true` |
 | placeholder                | object | No       | Placeholder message config shown while the agent is working                                                                                            |
-| group_trigger              | object | No       | Group trigger settings (example: { "mention_only": false })                                                                                            |
+| group_trigger              | object | No       | Group trigger settings (example: { "mention_only": false, "observe_unmentioned_group_messages": false })                                                            |
 | reasoning_channel_id       | string | No       | Optional target channel ID for reasoning/thinking output                                                                                               |
 | settings.proxy             | string | No       | HTTP/SOCKS5 proxy URL for the Discord connection (e.g. `http://127.0.0.1:7890`). Env: `PICOCLAW_CHANNELS_DISCORD_PROXY`                                |
 | settings.allow_dm          | bool   | No       | Whether the bot accepts direct messages and DM slash commands. Defaults to `true`. Env: `PICOCLAW_CHANNELS_DISCORD_ALLOW_DM`                           |
@@ -116,7 +116,30 @@ With this configuration, PicoClaw responds only in the two listed channels and r
 - Direct messages are unaffected by `channel_ids`; `settings.allow_dm` controls whether they are accepted.
 - An empty or omitted `channel_ids` list allows all server channels; `group_trigger` still applies.
 
+## Observe group messages without replying
+
+Set `group_trigger.observe_unmentioned_group_messages` to `true` together with `mention_only: true` (or `prefixes`) to let PicoClaw read guild chatter without replying:
+
+```json
+{
+  "group_trigger": {
+    "mention_only": true,
+    "observe_unmentioned_group_messages": true
+  }
+}
+```
+
+Unmentioned messages are kept as ephemeral context and injected into the next turn that mentions the bot. They are not stored as separate history entries, and observed messages never produce typing indicators, reactions, placeholders, or download attachments. Only text and attachment filenames are kept.
+
+The buffer keeps the most recent 20 messages per channel for up to one hour; older chatter is dropped automatically.
+
 Use Discord channel IDs, not channel names. Enable Developer Mode in Discord, then right-click a channel and choose **Copy Channel ID**. The list can also be set with `PICOCLAW_CHANNELS_DISCORD_CHANNEL_IDS` as comma-separated IDs.
+
+## Silent replies in guild channels
+
+In Discord guild channels the model can decide that a message does not need an answer from it. When its final response is exactly `[SILENT]` (or `NO_REPLY`), PicoClaw suppresses the outbound message: the placeholder, acknowledgement reaction, and typing indicator are cleaned up, and nothing is posted.
+
+Silence is a delivery decision only: the assistant turn is still stored in the conversation history, so the next message continues normally. The marker is recognized only in guild channels; in direct messages it is delivered as ordinary text. Whitespace, case, invisible format characters, code formatting, and padding inside the brackets are ignored, so `[ SILENT ]` and `` `[SILENT]` `` work too. Prose that merely mentions the marker is delivered, and a real reply that ends with the marker on its own line is delivered without the marker.
 
 ## Server event notifications
 

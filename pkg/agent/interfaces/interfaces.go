@@ -54,4 +54,9 @@ type ChannelManager interface {
 	// outboundCtx carries topic/thread info needed for channels that use
 	// scoped tracker keys (e.g., Telegram forum topics); may be nil.
 	DismissToolFeedback(ctx context.Context, channel, chatID string, outboundCtx *bus.InboundContext)
+
+	// DismissPendingReply removes the transient working state of a turn that
+	// produced no visible reply: typing, acknowledgement reaction, tool
+	// feedback, and the placeholder message.
+	DismissPendingReply(ctx context.Context, channel, chatID string, outboundCtx *bus.InboundContext)
 }
