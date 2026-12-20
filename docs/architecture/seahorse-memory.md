@@ -922,10 +922,13 @@ Important edge cases:
 
 ### Summarizer model and retries
 
-The summarizer uses the **default agent's** provider and resolved candidate
-model, captured when the context manager is built. Routed agents' sessions are
-summarized with that model, not with their own model. After a hot reload the
-captured provider and model are stale.
+The summarizer resolves the **current default agent's** compaction target on
+every call: the primary provider/model or, when configured, the
+`agents.defaults.auxiliary.compaction` entry. Routed agents' sessions are still
+summarized with that default-agent target. Because the target is read from the
+live registry and configuration, a hot reload swaps the summarizer provider and
+model immediately instead of leaving it pinned to the objects captured at
+startup. The adapter logs the refreshed model when a reload updates the target.
 
 The adapter sends a single user message containing the prompt, with no tools,
 `MaxTokens` and `Temperature` from the compaction level, and
@@ -1688,9 +1691,15 @@ manager keeps:
 - the original database path and SQLite handles;
 - the original default agent's session store used for startup bootstrap
   (`Clear` resolves the owning agent dynamically and may use a newer store);
-- the original provider object and model captured by `providerToCompleteFn`;
 - the original pruning configuration and loop;
 - the original conversation lock manager and dedup state.
+
+The summarizer target is *not* pinned: the completion function reads the
+current default agent and config on every call, so changes to the primary model
+or `auxiliary.compaction` take effect on the next compaction. `OnConfigReload`
+logs the refreshed summarizer model, and an in-flight summarization is tracked
+as an active request so reload waits for it before closing the old stateful
+provider.
 
 The new registry does not get `short_grep` and `short_expand`, because they were
 registered directly on the previous registry's agents and are not part of
@@ -1699,10 +1708,10 @@ registered directly on the previous registry's agents and are not part of
 Practical consequences after a reload:
 
 - Retrieval tools disappear from the model's tool list.
-- Automatic compaction may fail if the old provider was closed or its
-  credentials changed.
-- Changing `context_manager`, `context_manager_config`, workspace, pruning
-  settings, or the summarizer model has no effect until a full gateway restart.
+- Changing `model_name` or `auxiliary.compaction` refreshes the summarizer
+  provider/model for the next compaction.
+- Changing `context_manager`, `context_manager_config`, workspace, or pruning
+  settings has no effect until a full gateway restart.
 - Newly added agents use the shared manager for assembly and ingestion, but
   their startup history is not bootstrapped.
 
@@ -1813,8 +1822,10 @@ can decide whether they matter for a deployment.
 27. **A factory failure falls back to legacy with only a warning.**
     Corrupt or unreadable databases do not stop the gateway.
 28. **Hot reload does not rebuild the manager.**
-    Provider, model, config, and session-store references stay stale, and the
-    retrieval tools disappear from the new registry.
+    The summarizer provider/model is re-resolved dynamically, but the database,
+    pruning configuration, session-store references, and retrieval-tool
+    registrations stay stale, and the retrieval tools disappear from the new
+    registry.
 29. **Async compaction outlives the turn.**
     It uses `shutdownCtx`. `Close` cancels but does not wait, so a database close
     can race with a running condensed loop.

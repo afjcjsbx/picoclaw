@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
@@ -74,6 +75,14 @@ type CompactRequest struct {
 // threshold and with the provider-reported prompt size.
 type ContextTokenReporter interface {
 	ContextTokens(ctx context.Context, sessionKey string) (int, error)
+}
+
+// ConfigReloadAware is an optional extension for context managers that need to
+// react when the gateway hot-reloads the provider and configuration. The
+// manager itself is not rebuilt; implementations should drop any references
+// that would otherwise stay pinned to the previous config.
+type ConfigReloadAware interface {
+	OnConfigReload(cfg *config.Config)
 }
 
 // ErrNothingToCompact is returned by Compact for a manual request when the

@@ -1870,3 +1870,146 @@ func TestSeahorseAssemble_IgnoredSession(t *testing.T) {
 		)
 	}
 }
+
+func auxiliaryModelsConfig(t *testing.T, defaultModel, auxiliaryCompaction string) *config.Config {
+	t.Helper()
+	return &config.Config{
+		Agents: config.AgentsConfig{Defaults: config.AgentDefaults{
+			Workspace:         t.TempDir(),
+			ModelName:         defaultModel,
+			MaxTokens:         1000,
+			ContextWindow:     100000,
+			MaxToolIterations: 10,
+			ContextManager:    "seahorse",
+			Auxiliary:         config.AuxiliaryModels{Compaction: auxiliaryCompaction},
+		}},
+		ModelList: []*config.ModelConfig{
+			{ModelName: "old-model", Model: "openai/gpt-old", APIKeys: config.SimpleSecureStrings("k")},
+			{ModelName: "new-model", Model: "openai/gpt-new", APIKeys: config.SimpleSecureStrings("k")},
+			{ModelName: "old-cheap", Model: "openai/gpt-old-cheap", APIKeys: config.SimpleSecureStrings("k")},
+			{ModelName: "new-cheap", Model: "openai/gpt-new-cheap", APIKeys: config.SimpleSecureStrings("k")},
+		},
+	}
+}
+
+func recordedModels(p *auxRecorder) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.models...)
+}
+
+func ingestSeahorseReloadSession(t *testing.T, mgr *seahorseContextManager, sessionKey string) {
+	t.Helper()
+	ctx := context.Background()
+	for i := 0; i < 40; i++ {
+		for _, role := range []string{"user", "assistant"} {
+			if err := mgr.Ingest(ctx, &IngestRequest{
+				SessionKey: sessionKey,
+				Message: protocoltypes.Message{
+					Role:    role,
+					Content: fmt.Sprintf("%s reload message %d with some body text", role, i),
+				},
+			}); err != nil {
+				t.Fatalf("Ingest: %v", err)
+			}
+		}
+	}
+}
+
+func compactSeahorseReloadSession(t *testing.T, mgr *seahorseContextManager, sessionKey string) {
+	t.Helper()
+	outcome := &commands.CompactOutcome{}
+	if err := mgr.Compact(context.Background(), &CompactRequest{
+		SessionKey: sessionKey,
+		Reason:     ContextCompressReasonManual,
+		Force:      true,
+		Outcome:    outcome,
+	}); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if outcome.LeafSummaries+outcome.CondensedSummaries == 0 {
+		t.Fatalf("Compact created no summaries: %+v", outcome)
+	}
+}
+
+func TestSeahorseSummarizerResolvesNewModelAfterHotReload(t *testing.T) {
+	cfg1 := auxiliaryModelsConfig(t, "old-model", "")
+	oldProvider := &auxRecorder{}
+	al := NewAgentLoop(cfg1, bus.NewMessageBus(), oldProvider)
+	mgr, ok := al.contextManager.(*seahorseContextManager)
+	if !ok {
+		t.Fatalf("context manager = %T, want *seahorseContextManager", al.contextManager)
+	}
+
+	ingestSeahorseReloadSession(t, mgr, "reload-primary-before")
+	compactSeahorseReloadSession(t, mgr, "reload-primary-before")
+	if got := recordedModels(oldProvider); len(got) == 0 || got[0] != "gpt-old" {
+		t.Fatalf("old provider models = %v, want gpt-old", got)
+	}
+	before := len(recordedModels(oldProvider))
+
+	cfg2 := auxiliaryModelsConfig(t, "new-model", "")
+	newProvider := &auxRecorder{}
+	if err := al.ReloadProviderAndConfig(context.Background(), newProvider, cfg2); err != nil {
+		t.Fatalf("ReloadProviderAndConfig: %v", err)
+	}
+
+	ingestSeahorseReloadSession(t, mgr, "reload-primary-after")
+	compactSeahorseReloadSession(t, mgr, "reload-primary-after")
+	if got := recordedModels(oldProvider); len(got) != before {
+		t.Fatalf("old provider models after reload = %v, want %d calls", got, before)
+	}
+	if got := recordedModels(newProvider); len(got) == 0 || got[0] != "gpt-new" {
+		t.Fatalf("new provider models = %v, want gpt-new", got)
+	}
+}
+
+func TestSeahorseSummarizerResolvesNewAuxiliaryCompactionAfterHotReload(t *testing.T) {
+	cfg1 := auxiliaryModelsConfig(t, "old-model", "old-cheap")
+	primary := &auxRecorder{}
+	al := NewAgentLoop(cfg1, bus.NewMessageBus(), primary)
+	mgr, ok := al.contextManager.(*seahorseContextManager)
+	if !ok {
+		t.Fatalf("context manager = %T, want *seahorseContextManager", al.contextManager)
+	}
+	oldAgent := al.registry.GetDefaultAgent()
+	if len(oldAgent.CompactionCandidates) != 1 {
+		t.Fatalf("CompactionCandidates = %d, want 1", len(oldAgent.CompactionCandidates))
+	}
+	oldAux := &auxRecorder{}
+	oldAgent.CandidateProviders[candidateProviderKey(oldAgent.CompactionCandidates[0])] = oldAux
+
+	ingestSeahorseReloadSession(t, mgr, "reload-aux-before")
+	compactSeahorseReloadSession(t, mgr, "reload-aux-before")
+	if got := recordedModels(oldAux); len(got) == 0 || got[0] != "gpt-old-cheap" {
+		t.Fatalf("old auxiliary models = %v, want gpt-old-cheap", got)
+	}
+	if got := recordedModels(primary); len(got) != 0 {
+		t.Fatalf("primary models = %v, want none", got)
+	}
+	oldAuxCalls := len(recordedModels(oldAux))
+
+	cfg2 := auxiliaryModelsConfig(t, "old-model", "new-cheap")
+	newPrimary := &auxRecorder{}
+	if err := al.ReloadProviderAndConfig(context.Background(), newPrimary, cfg2); err != nil {
+		t.Fatalf("ReloadProviderAndConfig: %v", err)
+	}
+	newAgent := al.registry.GetDefaultAgent()
+	if len(newAgent.CompactionCandidates) != 1 {
+		t.Fatalf("CompactionCandidates after reload = %d, want 1", len(newAgent.CompactionCandidates))
+	}
+	newAux := &auxRecorder{}
+	newAgent.CandidateProviders[candidateProviderKey(newAgent.CompactionCandidates[0])] = newAux
+
+	ingestSeahorseReloadSession(t, mgr, "reload-aux-after")
+	compactSeahorseReloadSession(t, mgr, "reload-aux-after")
+	if got := recordedModels(oldAux); len(got) != oldAuxCalls {
+		t.Fatalf("old auxiliary models after reload = %v, want %d calls", got, oldAuxCalls)
+	}
+	if got := recordedModels(newAux); len(got) == 0 || got[0] != "gpt-new-cheap" {
+		t.Fatalf("new auxiliary models = %v, want gpt-new-cheap", got)
+	}
+	if got := recordedModels(newPrimary); len(got) != 0 {
+		t.Fatalf("new primary models = %v, want none", got)
+	}
+}

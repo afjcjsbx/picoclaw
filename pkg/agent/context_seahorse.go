@@ -47,17 +47,11 @@ func newSeahorseContextManager(al *AgentLoop) (ContextManager, error) {
 	agent := al.registry.GetDefaultAgent()
 	dbPath := agent.Workspace + "/sessions/seahorse.db"
 
-	// Create CompleteFn from provider
-	target := agent.compactionTarget(al.cfg)
-	// seahorse chooses its own output budget per call, so only thinking applies.
-	extraOpts := map[string]any{}
-	target.applyThinking(extraOpts, agent.ID)
-	completeFn := providerToCompleteFnWithOptions(
-		target.provider,
-		target.model,
-		llmRetryFromConfig(al.cfg),
-		extraOpts,
-	)
+	// Create a completion function that resolves the current default agent's
+	// compaction target on every call. Reading the live registry and config
+	// means a hot reload swaps the summarizer provider/model immediately
+	// instead of leaving Seahorse pinned to the objects captured at startup.
+	completeFn := newSeahorseCompleteFn(al)
 
 	// Create engine
 	engine, err := seahorse.NewEngine(seahorse.Config{
@@ -213,6 +207,80 @@ func (m *seahorseContextManager) Close() error {
 		}
 	})
 	return m.closeErr
+}
+
+// newSeahorseCompleteFn builds the completion function used by Seahorse
+// summarization. It resolves the default agent's compaction target from the
+// live registry and config on each call, so config reloads that change the
+// primary model or auxiliary.compaction take effect without a restart.
+func newSeahorseCompleteFn(al *AgentLoop) seahorse.CompleteFn {
+	return func(ctx context.Context, prompt string, opts seahorse.CompleteOptions) (string, error) {
+		if al == nil {
+			return "", fmt.Errorf("seahorse: AgentLoop is required")
+		}
+		agent, cfg := al.seahorseCompactionSource()
+		if agent == nil {
+			return "", fmt.Errorf("seahorse: no default agent available")
+		}
+		target := agent.compactionTarget(cfg)
+		if target.provider == nil {
+			return "", fmt.Errorf("seahorse: no summarizer provider for model %q", target.model)
+		}
+		// seahorse chooses its own output budget per call, so only thinking applies.
+		extraOpts := map[string]any{}
+		target.applyThinking(extraOpts, agent.ID)
+		complete := providerToCompleteFnWithOptions(
+			target.provider,
+			target.model,
+			llmRetryFromConfig(cfg),
+			extraOpts,
+		)
+		if al.activeReqCond != nil {
+			al.activeRequestsInc()
+			defer al.activeRequestsDec()
+		}
+		return complete(ctx, prompt, opts)
+	}
+}
+
+// seahorseCompactionSource returns the current default agent and config under
+// one read lock so they cannot come from opposite sides of a reload.
+func (al *AgentLoop) seahorseCompactionSource() (*AgentInstance, *config.Config) {
+	if al == nil {
+		return nil, nil
+	}
+	al.mu.RLock()
+	defer al.mu.RUnlock()
+	if al.registry == nil {
+		return nil, al.cfg
+	}
+	return al.registry.GetDefaultAgent(), al.cfg
+}
+
+// OnConfigReload reports the summarizer target that the next compaction will
+// resolve. The completion function itself reads the live registry/config, so
+// this is purely an operator-visible confirmation that the reload took effect.
+func (m *seahorseContextManager) OnConfigReload(cfg *config.Config) {
+	if m == nil || m.al == nil {
+		return
+	}
+	agent, currentCfg := m.al.seahorseCompactionSource()
+	if cfg != nil {
+		currentCfg = cfg
+	}
+	if agent == nil {
+		logger.WarnCF("seahorse", "Summarizer target unavailable after config reload",
+			map[string]any{"reason": "no default agent"})
+		return
+	}
+	target := agent.compactionTarget(currentCfg)
+	if target.provider == nil {
+		logger.WarnCF("seahorse", "Summarizer target unavailable after config reload",
+			map[string]any{"agent_id": agent.ID, "model": target.model, "reason": "no provider"})
+		return
+	}
+	logger.InfoCF("seahorse", "Summarizer target refreshed after config reload",
+		map[string]any{"agent_id": agent.ID, "model": target.model})
 }
 
 // providerToCompleteFnWithOptions is providerToCompleteFn with extra request
