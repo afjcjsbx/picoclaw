@@ -1290,6 +1290,8 @@
       "auxiliary_compaction_hint": "用于摘要旧对话历史的模型。保留为“继承”则使用智能体自身的模型。",
       "auxiliary_vision": "视觉模型",
       "auxiliary_vision_hint": "用于处理包含图片的轮次的模型。优先于旧的 image_model 设置。保留为“继承”则使用智能体自身的模型。",
+      "auxiliary_subagent": "子代理模型",
+      "auxiliary_subagent_hint": "PicoClaw 派生的子代理所使用的模型。保留为“继承”则使用智能体自身的模型。",
       "auxiliary_inherit": "继承智能体模型",
       "auxiliary_primary_warning": "这是智能体自身的模型；此槽位将被忽略。",
       "auxiliary_missing_warning": "该模型不在 model_list 中；此槽位将被忽略。",

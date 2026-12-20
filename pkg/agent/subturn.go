@@ -328,6 +328,8 @@ func spawnSubTurn(
 		ephemeralStore = newEphemeralSession()
 	}
 	agent := *baseAgent // shallow copy
+	// auxiliary.subagent overrides the model for every spawned child turn.
+	applySubagentModel(al.cfg, baseAgent, &agent)
 	agent.Sessions = ephemeralStore
 	// Clone the tool registry so child turn's tool registrations
 	// don't pollute the parent's registry.

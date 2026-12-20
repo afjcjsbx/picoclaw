@@ -135,6 +135,9 @@ Which peers are visible and spawnable is controlled by the multi-agent configura
 |--------|------|---------|-------------|
 | `agents.list[].subagents.allow_agents` | string[] | unset (none) | Peer agent IDs this agent may spawn; `["*"]` allows all peers |
 | `agents.list[].subagents.model` | object | — | Optional model override (`primary` / `fallbacks`) when this agent runs as a subagent |
+| `agents.defaults.auxiliary.subagent` | string | — | Optional `model_list` entry used by every spawned SubTurn instead of the agent's own model |
+
+When `agents.defaults.auxiliary.subagent` is set, each child SubTurn runs on that model (with the entry's own `max_tokens`, `thinking_level`, `api_base` and related settings) and ignores light-model routing. If the slot names a model that is not in `model_list`, matches the agent's primary model, or has no initialized provider, the child falls back to the agent's own model with a warning.
 
 Each peer's identity comes from its `AGENT.md` frontmatter (`name`, `description`, `tools`, `skills`, and optional model overrides). When an agent has `spawn` and at least one allowed peer, PicoClaw injects the eligible peers into the system prompt automatically, so `spawn(..., agent_id="research")` works without a separate discovery call.
 

@@ -872,6 +872,9 @@ type AuxiliaryModels struct {
 	// Vision handles turns that carry images. It takes precedence over
 	// agents.defaults.image_model, which keeps working when this is empty.
 	Vision string `json:"vision,omitempty"`
+	// Subagent overrides the model used by SubTurns spawned by PicoClaw.
+	// Empty keeps the base agent's own model.
+	Subagent string `json:"subagent,omitempty"`
 }
 
 // GetImageModel returns the model that handles image turns: auxiliary.vision,
