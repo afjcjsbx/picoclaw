@@ -760,22 +760,9 @@ func (e *CompactionEngine) generateLeafSummary(
 		buildLeafSummaryPrompt(sourceText, previousSummary, targetTokens),
 		instructions,
 	)
-	content, model, err := e.complete(ctx, prompt, CompleteOptions{
-		MaxTokens:   LeafTargetTokens * 2,
-		Temperature: 0.3,
-	})
+	content, model, err := e.completeSummaryWithRetry(ctx, prompt, LeafTargetTokens*2)
 	if err != nil {
 		return "", "", err
-	}
-	if content == "" {
-		// Retry with temperature=0
-		content, model, err = e.complete(ctx, prompt, CompleteOptions{
-			MaxTokens:   LeafTargetTokens * 2,
-			Temperature: 0,
-		})
-		if err != nil {
-			return "", "", err
-		}
 	}
 
 	// Level 1 only succeeds if it actually reaches the requested target size.
@@ -790,22 +777,9 @@ func (e *CompactionEngine) generateLeafSummary(
 		buildAggressiveLeafSummaryPrompt(sourceText, previousSummary, aggressiveTarget),
 		instructions,
 	)
-	content, model, err = e.complete(ctx, aggressivePrompt, CompleteOptions{
-		MaxTokens:   aggressiveTarget * 2,
-		Temperature: 0.3,
-	})
+	content, model, err = e.completeSummaryWithRetry(ctx, aggressivePrompt, aggressiveTarget*2)
 	if err != nil {
 		return "", "", err
-	}
-	if content == "" {
-		// Retry with temperature=0
-		content, model, err = e.complete(ctx, aggressivePrompt, CompleteOptions{
-			MaxTokens:   aggressiveTarget * 2,
-			Temperature: 0,
-		})
-		if err != nil {
-			return "", "", err
-		}
 	}
 	if content != "" &&
 		tokenizer.EstimateMessageTokens(providers.Message{Content: content}) <= aggressiveTarget {
@@ -833,21 +807,9 @@ func (e *CompactionEngine) generateCondensedSummary(
 
 	// Level 1: normal prompt
 	prompt := withFocus(buildCondensedSummaryPrompt(sourceText, targetTokens), instructions)
-	content, model, err := e.complete(ctx, prompt, CompleteOptions{
-		MaxTokens:   CondensedTargetTokens * 2,
-		Temperature: 0.3,
-	})
+	content, model, err := e.completeSummaryWithRetry(ctx, prompt, CondensedTargetTokens*2)
 	if err != nil {
 		return "", "", err
-	}
-	if content == "" {
-		content, model, err = e.complete(ctx, prompt, CompleteOptions{
-			MaxTokens:   CondensedTargetTokens * 2,
-			Temperature: 0,
-		})
-		if err != nil {
-			return "", "", err
-		}
 	}
 	if content != "" {
 		return content, model, nil
@@ -859,10 +821,7 @@ func (e *CompactionEngine) generateCondensedSummary(
 		buildCondensedSummaryPrompt(sourceText, aggressiveTarget),
 		instructions,
 	)
-	content, model, err = e.complete(ctx, aggressivePrompt, CompleteOptions{
-		MaxTokens:   aggressiveTarget * 2,
-		Temperature: 0.3,
-	})
+	content, model, err = e.completeSummaryWithRetry(ctx, aggressivePrompt, aggressiveTarget*2)
 	if err != nil {
 		return "", "", err
 	}
@@ -872,6 +831,27 @@ func (e *CompactionEngine) generateCondensedSummary(
 
 	// Level 3: deterministic fallback
 	return truncateCondensedSummaries(summaries), "", nil
+}
+
+// completeSummaryWithRetry calls the summarizer and retries once at temperature
+// zero when the model returns empty content. It returns the served model for
+// whichever call produced the accepted content.
+func (e *CompactionEngine) completeSummaryWithRetry(
+	ctx context.Context,
+	prompt string,
+	maxTokens int,
+) (string, string, error) {
+	content, model, err := e.complete(ctx, prompt, CompleteOptions{
+		MaxTokens:   maxTokens,
+		Temperature: 0.3,
+	})
+	if err != nil || content != "" {
+		return content, model, err
+	}
+	return e.complete(ctx, prompt, CompleteOptions{
+		MaxTokens:   maxTokens,
+		Temperature: 0,
+	})
 }
 
 // runCondensedLoop runs condensed compaction in a loop until:
