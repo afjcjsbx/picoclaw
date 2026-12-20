@@ -594,11 +594,13 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.cfg = cfg
 	al.registry = registry
 	al.evolution = newEvolution
+	contextManager := al.contextManager
 
 	// Also update fallback chain with new config; rebuild rate limiter registry.
 	al.fallback = providers.NewFallbackChain(providers.NewCooldownTracker(), newRateLimiterRegistry(registry))
 
 	al.mu.Unlock()
+	logSummarizerReloadTarget(contextManager, registry, cfg)
 	// The reloaded config is live: swap the exact-masking set with it, so a
 	// rotated key is masked and a retired one is dropped.
 	redact.SetSecrets(cfg.SensitiveValues())

@@ -56,6 +56,7 @@ func (al *AgentLoop) newSessionModelOverride(
 		agent.ImageCandidates,
 		agent.LightCandidates,
 		agent.CompactionCandidates,
+		agent.SummarizerCandidates,
 	)
 	if err != nil {
 		return nil, err

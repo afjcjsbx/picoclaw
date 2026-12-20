@@ -34,6 +34,12 @@ func (p *auxRecorder) Chat(
 
 func (p *auxRecorder) GetDefaultModel() string { return "recording-mock" }
 
+func (p *auxRecorder) recordedOptions() []map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]map[string]any(nil), p.opts...)
+}
+
 func auxTestConfig(t *testing.T, aux config.AuxiliaryModels) *config.Config {
 	t.Helper()
 	return &config.Config{
@@ -239,7 +245,7 @@ func TestProviderToCompleteFnWithOptions_MergesExtraOptions(t *testing.T) {
 	rec := &auxRecorder{}
 	complete := providerToCompleteFnWithOptions(rec, "m", llmRetry{}, map[string]any{"thinking_level": "off"})
 
-	if _, err := complete(context.Background(), "summarize", seahorse.CompleteOptions{MaxTokens: 512}); err != nil {
+	if _, _, err := complete(context.Background(), "summarize", seahorse.CompleteOptions{MaxTokens: 512}); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 
