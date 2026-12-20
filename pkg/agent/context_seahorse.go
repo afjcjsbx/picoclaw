@@ -229,6 +229,16 @@ func newSeahorseCompleteFn(al *AgentLoop) seahorse.CompleteFn {
 		// seahorse chooses its own output budget per call, so only thinking applies.
 		extraOpts := map[string]any{}
 		target.applyThinking(extraOpts, agent.ID)
+		if target.cfg != nil && target.cfg.MaxTokens > 0 &&
+			(opts.MaxTokens <= 0 || target.cfg.MaxTokens < opts.MaxTokens) {
+			opts.MaxTokens = target.cfg.MaxTokens
+		}
+		if summarizer := agent.SummarizerOptions; summarizer.SummarizerMaxTokens > 0 {
+			opts.MaxTokens = summarizer.SummarizerMaxTokens
+		}
+		if summarizer := agent.SummarizerOptions; summarizer.SummarizerTemperature != nil {
+			opts.Temperature = *summarizer.SummarizerTemperature
+		}
 		complete := providerToCompleteFnWithOptions(
 			target.provider,
 			target.model,

@@ -2404,6 +2404,9 @@ func LoadConfig(path string) (*Config, error) {
 	if err = env.Parse(cfg); err != nil {
 		return nil, err
 	}
+	if err = applyContextManagerConfigEnv(cfg); err != nil {
+		return nil, err
+	}
 	applySkillsRegistryEnvCompat(cfg)
 
 	if err = InitChannelList(cfg.Channels); err != nil {

@@ -34,6 +34,12 @@ func (p *auxRecorder) Chat(
 
 func (p *auxRecorder) GetDefaultModel() string { return "recording-mock" }
 
+func (p *auxRecorder) recordedOptions() []map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]map[string]any(nil), p.opts...)
+}
+
 func auxTestConfig(t *testing.T, aux config.AuxiliaryModels) *config.Config {
 	t.Helper()
 	return &config.Config{

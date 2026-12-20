@@ -115,9 +115,10 @@ binary-size measurements, and the Matrix and WhatsApp Native exceptions.
 
 ### What is not configurable
 
-`agents.defaults.context_manager_config` is accepted by the config schema and
-passed to the factory, but `newSeahorseContextManager` ignores it. The engine
-always receives only `DBPath`:
+`agents.defaults.context_manager_config` supports the summarizer settings
+described above (`summarizer_model`, `summarizer_max_tokens`,
+`summarizer_temperature`), but `newSeahorseContextManager` still passes only
+`DBPath` to the engine:
 
 ```go
 engine, err := seahorse.NewEngine(seahorse.Config{
@@ -541,9 +542,9 @@ and the adapter turns that into an empty `AssembleResponse`.
 The pattern compiler supports `*` (any run of non-colon characters) and `**`
 (any run, including colons), anchors the pattern at both ends, and treats
 everything else literally. Patterns are matched against the full session key, so
-`heartbeat` does not match `heartbeat:foo`; `heartbeat*` would. Because
-`context_manager_config` is ignored, users cannot add patterns.
-`StatelessSessionPatterns` is compiled but never populated.
+`heartbeat` does not match `heartbeat:foo`; `heartbeat*` would. Ignore and
+stateless session patterns are not exposed in `context_manager_config`, so
+users cannot add patterns. `StatelessSessionPatterns` is compiled but never populated.
 
 Heartbeat turns also set `NoHistory`, so they do not assemble or ingest in the
 first place. The hardcoded ignore is a second layer.
@@ -923,13 +924,25 @@ Important edge cases:
 ### Summarizer model and retries
 
 The summarizer resolves the **current default agent's** compaction target on
-every call: the primary provider/model or, when configured, the
-`agents.defaults.auxiliary.compaction` entry. Routed agents' sessions are still
-summarized with that default-agent target. Because the target is read from the
-live registry and configuration, a hot reload swaps the summarizer provider and
-model immediately instead of leaving it pinned to the objects captured at
-startup. The reload path logs the resolved summarizer target after every
-reload, including when the target is unchanged or unavailable.
+every call. In precedence order it uses:
+
+1. `agents.defaults.context_manager_config.summarizer_model`, a `model_list`
+   entry name (or its `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_MODEL`
+   environment override). An unknown name logs a warning and falls back to the
+   default agent's own model.
+2. `agents.defaults.auxiliary.compaction` when configured and usable.
+3. the primary provider/model.
+
+Routed agents' sessions are still summarized with that default-agent target.
+`context_manager_config.summarizer_max_tokens` overrides the per-level output
+budget, and `summarizer_temperature` overrides the sampling temperature; both
+also accept environment overrides. Without them, the auxiliary or configured
+model entry's own `max_tokens` caps the request budget. Because the target is
+read from the live registry and configuration, a hot reload swaps the
+summarizer provider, model, and sampling settings immediately instead of
+leaving them pinned to the objects captured at startup. The reload path logs
+the resolved summarizer target after every reload, including when the target is
+unchanged or unavailable.
 
 The adapter sends a single user message containing the prompt, with no tools,
 `MaxTokens` and `Temperature` from the compaction level, and
@@ -1399,7 +1412,9 @@ in.
 | --- | --- | --- |
 | `agents.defaults.context_manager` | `""` (legacy) | Set to `seahorse` to enable |
 | `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER` | unset | Environment override for the above |
-| `agents.defaults.context_manager_config` | unset | Accepted, ignored by Seahorse |
+| `agents.defaults.context_manager_config.summarizer_model` | unset | Optional `model_list` entry used for summarization; falls back to `auxiliary.compaction` or the agent model. Env `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_MODEL` |
+| `agents.defaults.context_manager_config.summarizer_max_tokens` | `0` (unset) | Overrides the summarizer output token budget. Env `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_MAX_TOKENS` |
+| `agents.defaults.context_manager_config.summarizer_temperature` | unset | Overrides the summarizer sampling temperature. Env `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_TEMPERATURE` |
 | `agents.defaults.context_window` | `max_tokens * 4` | Assembly budget and compaction trigger base |
 | `agents.defaults.max_tokens` | `32768` | Output reserve subtracted from the assembly budget |
 | `agents.defaults.summarize_token_percent` | `75` | Agent-level threshold for pre-LLM compaction |
@@ -1697,8 +1712,9 @@ manager keeps:
 - the original conversation lock manager and dedup state.
 
 The summarizer target is *not* pinned: the completion function reads the
-current default agent and config on every call, so changes to the primary model
-or `auxiliary.compaction` take effect on the next compaction. The reload path
+current default agent and config on every call, so changes to the primary model,
+`auxiliary.compaction`, or the summarizer settings under
+`context_manager_config` take effect on the next compaction. The reload path
 logs the resolved summarizer model, and an in-flight summarization is tracked
 as an active request so reload waits for it before closing the old stateful
 provider.
@@ -1710,10 +1726,11 @@ registered directly on the previous registry's agents and are not part of
 Practical consequences after a reload:
 
 - Retrieval tools disappear from the model's tool list.
-- Changing `model_name` or `auxiliary.compaction` refreshes the summarizer
-  provider/model for the next compaction.
-- Changing `context_manager`, `context_manager_config`, workspace, or pruning
-  settings has no effect until a full gateway restart.
+- Changing `model_name`, `auxiliary.compaction`, or the summarizer settings
+  under `context_manager_config` refreshes the summarizer provider/model for the
+  next compaction.
+- Changing `context_manager`, other `context_manager_config` keys, workspace, or
+  pruning settings has no effect until a full gateway restart.
 - Newly added agents use the shared manager for assembly and ingestion, but
   their startup history is not bootstrapped.
 
@@ -1819,7 +1836,7 @@ can decide whether they matter for a deployment.
     Pre-existing history of routed agents is never imported.
 25. **The database lives in the default agent's workspace.**
     Changing the default agent or its workspace changes the database location.
-26. **`context_manager_config` is ignored.**
+26. **`context_manager_config` only exposes summarizer settings.**
     Database path, ignore patterns, and stateless patterns cannot be configured.
 27. **A factory failure falls back to legacy with only a warning.**
     Corrupt or unreadable databases do not stop the gateway.
