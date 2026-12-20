@@ -294,7 +294,8 @@
     "modelGroup": {
       "apikey": "API Key",
       "oauth": "OAuth",
-      "local": "本地模型"
+      "local": "本地模型",
+      "unknownProvider": "未知提供商"
     }
   },
   "header": {
