@@ -1402,7 +1402,7 @@ in.
 | `agents.defaults.context_window` | `max_tokens * 4` | Assembly budget and compaction trigger base |
 | `agents.defaults.max_tokens` | `32768` | Output reserve subtracted from the assembly budget |
 | `agents.defaults.summarize_token_percent` | `75` | Agent-level threshold for pre-LLM compaction |
-| `agents.defaults.summarize_message_threshold` | `20` | Deprecated and ignored |
+| `agents.defaults.summarize_message_threshold` | `0` (unset) | Deprecated and ignored; logs a warning when present |
 | `session.prune.enabled` | `false` | Master switch for pruning |
 | `session.prune.max_age_days` | `0` | Age threshold, disabled |
 | `session.prune.max_sessions` | `0` | Session-count cap, disabled |

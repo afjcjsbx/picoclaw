@@ -2420,9 +2420,9 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
 func TestDefaultConfig_SummarizationThresholds(t *testing.T) {
 	cfg := DefaultConfig()
 
-	if cfg.Agents.Defaults.SummarizeMessageThreshold != 20 {
+	if cfg.Agents.Defaults.SummarizeMessageThreshold != 0 {
 		t.Errorf(
-			"SummarizeMessageThreshold = %d, want 20",
+			"SummarizeMessageThreshold = %d, want 0 (deprecated and unset)",
 			cfg.Agents.Defaults.SummarizeMessageThreshold,
 		)
 	}

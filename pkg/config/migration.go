@@ -94,6 +94,9 @@ func loadConfig(data []byte) (*Config, error) {
 	if evolutionExplicitWithoutMode {
 		cfg.Evolution.Mode = ""
 	}
+	for _, warning := range DeprecatedConfigWarnings(data) {
+		logger.Warn(warning)
+	}
 	return cfg, nil
 }
 
