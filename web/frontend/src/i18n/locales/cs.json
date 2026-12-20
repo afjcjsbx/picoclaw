@@ -1355,6 +1355,8 @@
       "auxiliary_compaction_hint": "Model používaný k shrnutí staré historie konverzace. Ponechte na Zdědit pro použití modelu agenta.",
       "auxiliary_vision": "Model pro obrázky",
       "auxiliary_vision_hint": "Model používaný pro tahy obsahující obrázky. Má přednost před starším nastavením image_model. Ponechte na Zdědit pro použití modelu agenta.",
+      "auxiliary_subagent": "Model pro subagenty",
+      "auxiliary_subagent_hint": "Model používaný subagenty spuštěnými PicoClaw. Ponechte na Zdědit pro použití modelu agenta.",
       "auxiliary_inherit": "Zdědit model agenta",
       "auxiliary_primary_warning": "Toto je primární model agenta; tento slot bude ignorován.",
       "auxiliary_missing_warning": "Tento model není v model_list; tento slot bude ignorován.",
