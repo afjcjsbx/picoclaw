@@ -17,6 +17,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/commands"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	forkpkg "github.com/afjcjsbx/picoclaw/pkg/fork"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/redact"
@@ -410,9 +411,24 @@ func registerSharedTools(
 			logger.WarnCF("agent", "spawn/spawn_status tools require subagent to be enabled", nil)
 		}
 
-		// A2A tools exist only when remote agents are configured (a2a_agents).
-		for _, tool := range integrationtools.NewA2ATools(cfg.A2AAgents) {
-			agent.Tools.Register(tool)
+		// A2A tools call configured remote agents and forked child processes
+		// registered dynamically at runtime.
+		a2aHub := integrationtools.NewA2AHub(cfg.A2AAgents)
+		forkEnabled := cfg.Tools.IsToolEnabled("fork")
+		killEnabled := cfg.Tools.IsToolEnabled("kill")
+		if a2aHub.HasPeers() || forkEnabled {
+			for _, tool := range a2aHub.Tools() {
+				agent.Tools.Register(tool)
+			}
+		}
+		if forkEnabled || killEnabled {
+			forkManager := forkpkg.NewManager(forkpkg.Config{})
+			if forkEnabled {
+				agent.Tools.Register(integrationtools.NewForkTool(forkManager, a2aHub))
+			}
+			if killEnabled {
+				agent.Tools.Register(integrationtools.NewKillTool(forkManager, a2aHub))
+			}
 		}
 
 		warnOnUnknownAgentToolDeclarations(agentID, agent.Workspace, agent.Definition, agent.Tools)

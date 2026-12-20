@@ -29,69 +29,168 @@ type a2aPeer struct {
 	cfg     config.A2AAgentConfig
 	cl      *a2a.Client
 	timeout time.Duration
+	dynamic bool
 }
 
-// a2aHub is the state shared by the a2a_* tools: the configured peers and the
-// async watcher slots. Nothing is persisted.
-type a2aHub struct {
+// A2AHub is the state shared by the a2a_* tools: the configured peers, peers
+// registered at runtime (forked PicoClaw children), and the async watcher
+// slots. Nothing is persisted.
+type A2AHub struct {
+	mu    sync.RWMutex
 	peers map[string]*a2aPeer
 	watch chan struct{}
+	http  *http.Client // per-call deadlines come from contexts
+}
+
+// NewA2AHub builds the hub for the configured remote agents. Invalid entries
+// are skipped with a warning; the hub still exists so runtime peers can be
+// added later.
+func NewA2AHub(agents config.A2AAgents) *A2AHub {
+	h := &A2AHub{
+		peers: map[string]*a2aPeer{},
+		watch: make(chan struct{}, a2aMaxWatch),
+		http:  &http.Client{},
+	}
+	for name, c := range agents {
+		if c == nil {
+			continue
+		}
+		peer, err := newA2APeer(name, *c, h.http)
+		if err != nil {
+			logger.WarnCF("a2a", "Skipping agent", map[string]any{"agent": name, "reason": err.Error()})
+			continue
+		}
+		h.peers[name] = peer
+	}
+	return h
+}
+
+func newA2APeer(name string, c config.A2AAgentConfig, hc *http.Client) (*a2aPeer, error) {
+	if u, err := url.Parse(c.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("url must be http(s)")
+	}
+	if t := strings.ToLower(c.Auth.Type); t != "" && t != "bearer" {
+		return nil, fmt.Errorf("only bearer auth is supported")
+	}
+	timeout := a2aDefaultTimeout
+	if c.Timeout > 0 {
+		timeout = time.Duration(c.Timeout) * time.Second
+	}
+	return &a2aPeer{
+		name: name, cfg: c, timeout: timeout,
+		cl: &a2a.Client{HTTP: hc, BaseURL: c.URL, Token: c.Auth.Token.String()},
+	}, nil
 }
 
 // NewA2ATools builds the a2a_* tools for the configured remote agents, or nil
 // when none are usable.
 func NewA2ATools(agents config.A2AAgents) []toolshared.Tool {
-	h := &a2aHub{peers: map[string]*a2aPeer{}, watch: make(chan struct{}, a2aMaxWatch)}
-	hc := &http.Client{} // per-call deadlines come from contexts
-	for name, c := range agents {
-		if c == nil {
-			continue
-		}
-		if u, err := url.Parse(c.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			logger.WarnCF("a2a", "Skipping agent: url must be http(s)", map[string]any{"agent": name})
-			continue
-		}
-		if t := strings.ToLower(c.Auth.Type); t != "" && t != "bearer" {
-			logger.WarnCF("a2a", "Skipping agent: only bearer auth is supported", map[string]any{"agent": name})
-			continue
-		}
-		timeout := a2aDefaultTimeout
-		if c.Timeout > 0 {
-			timeout = time.Duration(c.Timeout) * time.Second
-		}
-		h.peers[name] = &a2aPeer{
-			name: name, cfg: *c, timeout: timeout,
-			cl: &a2a.Client{HTTP: hc, BaseURL: c.URL, Token: c.Auth.Token.String()},
-		}
-	}
-	if len(h.peers) == 0 {
+	h := NewA2AHub(agents)
+	if !h.HasPeers() {
 		return nil
 	}
+	return h.Tools()
+}
+
+// Tools returns the four a2a_* tools backed by this hub.
+func (h *A2AHub) Tools() []toolshared.Tool {
 	return []toolshared.Tool{
 		&a2aDiscoverTool{h}, &a2aCallTool{h}, &a2aPollTool{h}, &a2aCancelTool{h},
 	}
 }
 
-func (h *a2aHub) names() string {
+// HasPeers reports whether the hub currently knows at least one peer.
+func (h *A2AHub) HasPeers() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.peers) > 0
+}
+
+// AddPeer registers a runtime A2A peer (for example a forked child). It fails
+// when the name is already in use or the URL/auth is invalid.
+func (h *A2AHub) AddPeer(name, peerURL, token string, timeout time.Duration) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("a2a peer name is required")
+	}
+	cfg := config.A2AAgentConfig{URL: strings.TrimSpace(peerURL)}
+	if token != "" {
+		cfg.Auth = config.A2AAuthConfig{Type: "bearer", Token: *config.NewSecureString(token)}
+	}
+	if timeout > 0 {
+		secs := int(timeout / time.Second)
+		if secs <= 0 {
+			secs = 1
+		}
+		cfg.Timeout = secs
+	}
+	peer, err := newA2APeer(name, cfg, h.http)
+	if err != nil {
+		return err
+	}
+	peer.dynamic = true
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, exists := h.peers[name]; exists {
+		return fmt.Errorf("a2a peer %q already exists", name)
+	}
+	h.peers[name] = peer
+	return nil
+}
+
+// RemovePeer removes a runtime peer previously added with AddPeer. Static
+// configured peers cannot be removed.
+func (h *A2AHub) RemovePeer(name string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	peer, ok := h.peers[name]
+	if !ok || !peer.dynamic {
+		return false
+	}
+	delete(h.peers, name)
+	return true
+}
+
+func (h *A2AHub) names() string {
+	h.mu.RLock()
 	names := make([]string, 0, len(h.peers))
 	for n := range h.peers {
 		names = append(names, n)
+	}
+	h.mu.RUnlock()
+	if len(names) == 0 {
+		return "(none)"
 	}
 	sort.Strings(names)
 	return strings.Join(names, ", ")
 }
 
-func (h *a2aHub) peer(args map[string]any) (*a2aPeer, *toolshared.ToolResult) {
+func (h *A2AHub) peer(args map[string]any) (*a2aPeer, *toolshared.ToolResult) {
 	name, _ := args["agent"].(string)
-	p := h.peers[strings.TrimSpace(name)]
+	name = strings.TrimSpace(name)
+	h.mu.RLock()
+	p := h.peers[name]
+	h.mu.RUnlock()
 	if p == nil {
-		return nil, toolshared.ErrorResult(fmt.Sprintf("unknown agent %q; configured agents: %s", name, h.names()))
+		return nil, toolshared.ErrorResult(fmt.Sprintf("unknown agent %q; available agents: %s", name, h.names()))
 	}
 	return p, nil
 }
 
+func (h *A2AHub) snapshotPeers() []*a2aPeer {
+	h.mu.RLock()
+	out := make([]*a2aPeer, 0, len(h.peers))
+	for _, p := range h.peers {
+		out = append(out, p)
+	}
+	h.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out
+}
+
 // target resolves the agent and task_id arguments shared by poll and cancel.
-func (h *a2aHub) target(args map[string]any) (*a2aPeer, string, *toolshared.ToolResult) {
+func (h *A2AHub) target(args map[string]any) (*a2aPeer, string, *toolshared.ToolResult) {
 	p, errRes := h.peer(args)
 	if errRes != nil {
 		return nil, "", errRes
@@ -104,7 +203,7 @@ func (h *a2aHub) target(args map[string]any) (*a2aPeer, string, *toolshared.Tool
 }
 
 // ask runs one blocking exchange under the peer's deadline.
-func (h *a2aHub) ask(ctx context.Context, p *a2aPeer, contextID, msg string) (*a2a.Task, error) {
+func (h *A2AHub) ask(ctx context.Context, p *a2aPeer, contextID, msg string) (*a2a.Task, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return p.cl.Ask(ctx, contextID, msg)
@@ -113,7 +212,7 @@ func (h *a2aHub) ask(ctx context.Context, p *a2aPeer, contextID, msg string) (*a
 // startAsync submits a task and returns at once; a watcher reports the outcome
 // through cb. Cost per pending task: one goroutine and one idle SSE socket (or
 // a 1-5 s poll against peers that cannot stream), capped at a2aMaxWatch.
-func (h *a2aHub) startAsync(
+func (h *A2AHub) startAsync(
 	ctx context.Context,
 	p *a2aPeer,
 	cid, msg string,
@@ -228,12 +327,13 @@ var (
 
 // ---- a2a_discover ----
 
-type a2aDiscoverTool struct{ h *a2aHub }
+type a2aDiscoverTool struct{ h *A2AHub }
 
 func (t *a2aDiscoverTool) Name() string { return "a2a_discover" }
 func (t *a2aDiscoverTool) Description() string {
 	return "Fetch the Agent Card of remote A2A agents to learn their skills before delegating. " +
-		"Omit agent to inspect all. Configured agents: " + t.h.names()
+		"Omit agent to inspect all. Configured agents: " + t.h.names() +
+		". Forked children are added at runtime; use the agent name returned by fork."
 }
 
 func (t *a2aDiscoverTool) Parameters() map[string]any {
@@ -249,10 +349,7 @@ func (t *a2aDiscoverTool) Execute(ctx context.Context, args map[string]any) *too
 		}
 		peers = []*a2aPeer{p}
 	} else {
-		for _, p := range t.h.peers {
-			peers = append(peers, p)
-		}
-		sort.Slice(peers, func(i, j int) bool { return peers[i].name < peers[j].name })
+		peers = t.h.snapshotPeers()
 	}
 	out := make([]string, len(peers))
 	a2aFanOut(len(peers), func(i int) {
@@ -286,7 +383,7 @@ func (t *a2aDiscoverTool) Execute(ctx context.Context, args map[string]any) *too
 
 // ---- a2a_call ----
 
-type a2aCallTool struct{ h *a2aHub }
+type a2aCallTool struct{ h *A2AHub }
 
 var _ toolshared.AsyncExecutor = (*a2aCallTool)(nil)
 
@@ -294,7 +391,8 @@ func (t *a2aCallTool) Name() string { return "a2a_call" }
 func (t *a2aCallTool) Description() string {
 	return "Send a task to a remote A2A agent and wait for its answer. Pass the context_id from a previous " +
 		"answer to continue that conversation. For long tasks set async=true: it returns a task_id at once and " +
-		"the answer arrives later as a new message. Configured agents: " + t.h.names()
+		"the answer arrives later as a new message. Configured agents: " + t.h.names() +
+		". Forked children are added at runtime; use the agent name returned by fork."
 }
 
 func (t *a2aCallTool) Parameters() map[string]any {
@@ -340,7 +438,7 @@ func (t *a2aCallTool) ExecuteAsync(
 
 // ---- a2a_poll ----
 
-type a2aPollTool struct{ h *a2aHub }
+type a2aPollTool struct{ h *A2AHub }
 
 func (t *a2aPollTool) Name() string { return "a2a_poll" }
 func (t *a2aPollTool) Description() string {
@@ -372,7 +470,7 @@ func (t *a2aPollTool) Execute(ctx context.Context, args map[string]any) *toolsha
 
 // ---- a2a_cancel ----
 
-type a2aCancelTool struct{ h *a2aHub }
+type a2aCancelTool struct{ h *A2AHub }
 
 func (t *a2aCancelTool) Name() string { return "a2a_cancel" }
 func (t *a2aCancelTool) Description() string {

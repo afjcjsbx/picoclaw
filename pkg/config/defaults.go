@@ -477,8 +477,14 @@ func DefaultConfig() *Config {
 			FindSkills: ToolConfig{
 				Enabled: true,
 			},
+			Fork: ToolConfig{
+				Enabled: true,
+			},
 			I2C: ToolConfig{},
 			InstallSkill: ToolConfig{
+				Enabled: true,
+			},
+			Kill: ToolConfig{
 				Enabled: true,
 			},
 			ListDir: ToolConfig{

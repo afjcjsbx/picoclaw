@@ -16,6 +16,7 @@ PicoClaw registers its tools dynamically at runtime. Each one can be enabled or 
 | Messaging | `message`, `reaction` | [Messaging tools](messaging.md) |
 | Media | `load_image`, `load_video`, `send_file`, `send_tts`, `image_generate` | [Media tools](media.md), [Image generation](image-generation.md) |
 | Subagents | `spawn`, `spawn_status` | [Subagent tools](subagents.md) |
+| Forked processes | `fork`, `kill` | [Forked PicoClaw processes](fork.md) |
 | Skills registry | `find_skills`, `install_skill` | [Skills tools](skills.md) |
 | MCP | `mcp_<server>_<tool>`, `tool_search`, `tool_describe`, `tool_call` | [MCP tools](mcp.md) |
 | Browser automation (MCP) | `mcp_playwright_browser_*` (navigate, snapshot, click, type, screenshot, …) | [Browser automation](browser-automation.md) |

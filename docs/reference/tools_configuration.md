@@ -34,6 +34,8 @@ Every built-in tool is enabled or disabled individually through `tools.<key>.ena
 | `spawn` | `tools.spawn.enabled` | `true` | Async by default; `wait=true` for synchronous work. Requires `tools.subagent.enabled`; see [Subagent tools](../tools/subagents.md) |
 | subagent runtime | `tools.subagent.enabled` | `true` | Legacy runtime switch required by `spawn`; no standalone `subagent` tool |
 | `spawn_status` | `tools.spawn_status.enabled` | `false` | Control plane for live subagents (`list`/`stop`/`steer`); requires `tools.subagent.enabled` |
+| `fork` | `tools.fork.enabled` | `true` | Spawns a separate PicoClaw gateway process with the same config, controllable over A2A; see [Forked PicoClaw processes](../tools/fork.md) |
+| `kill` | `tools.kill.enabled` | `true` | Stops a child process previously spawned by `fork`; see [Forked PicoClaw processes](../tools/fork.md) |
 | `find_skills` | `tools.find_skills.enabled` | `true` | Requires `tools.skills.enabled`; see [Skills tools](../tools/skills.md) |
 | `install_skill` | `tools.install_skill.enabled` | `true` | Requires `tools.skills.enabled`; see [Skills tools](../tools/skills.md) |
 | `i2c`, `spi`, `serial` | `tools.i2c.enabled`, `tools.spi.enabled`, `tools.serial.enabled` | `false` | Platform-specific; see [Hardware tools](../tools/hardware.md) |

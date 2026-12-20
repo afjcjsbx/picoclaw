@@ -8,6 +8,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/fork"
 	"github.com/afjcjsbx/picoclaw/pkg/gateway"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/netbind"
@@ -71,9 +72,18 @@ func NewGatewayCommand() *cobra.Command {
 				}()
 			}
 
+			runOpts := gateway.RunOptions{IPC: ipc}
+			if childOpts, ok, childErr := fork.ChildOptionsFromEnv(); childErr != nil {
+				return childErr
+			} else if ok {
+				if ipc {
+					return fmt.Errorf("--ipc cannot be used in fork child mode")
+				}
+				runOpts.ForkChild = childOpts
+			}
 			return gateway.RunWithOptions(
 				cmd.Context(), debug, internal.GetPicoclawHome(), internal.GetConfigPath(), allowEmpty,
-				gateway.RunOptions{IPC: ipc},
+				runOpts,
 			)
 		},
 	}

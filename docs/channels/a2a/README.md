@@ -7,7 +7,7 @@ description: "Let other agents discover and call PicoClaw over the A2A protocol 
 [A2A](https://a2a-protocol.org/latest/specification/) lets agents discover each other and exchange tasks. PicoClaw speaks **A2A 1.0, JSON-RPC binding**, in both directions:
 
 - **Inbound** — the `a2a` channel serves an Agent Card and accepts tasks from other agents.
-- **Outbound** — four tools (`a2a_discover`, `a2a_call`, `a2a_poll`, `a2a_cancel`) call agents you list in `a2a_agents`.
+- **Outbound** — four tools (`a2a_discover`, `a2a_call`, `a2a_poll`, `a2a_cancel`) call agents you list in `a2a_agents` and forked child processes started with the [`fork` tool](../tools/fork.md).
 
 > Only the **1.0.0** wire format is supported (PascalCase methods such as `SendMessage`, parts without `kind`, `TASK_STATE_*` states). Slash-style method names such as `message/send` get error `-32009`, and so does an `A2A-Version` header other than `1.0` (or `1.0.x`).
 

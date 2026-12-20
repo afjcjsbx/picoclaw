@@ -51,6 +51,12 @@ func generateToken() string {
 	return hex.EncodeToString(b)
 }
 
+// NewToken returns a fresh random gateway token for runtimes that do not
+// publish a PID file (for example forked A2A-only child processes).
+func NewToken() string {
+	return generateToken()
+}
+
 // WritePidFile creates (or overwrites) the PID file atomically.
 // It returns an error if another gateway instance appears to be running
 // (a valid PID file exists with a live process).

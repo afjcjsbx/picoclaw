@@ -636,6 +636,12 @@
     "spawn": {
       "enabled": true
     },
+    "fork": {
+      "enabled": true
+    },
+    "kill": {
+      "enabled": true
+    },
     "spi": {
       "enabled": false
     },

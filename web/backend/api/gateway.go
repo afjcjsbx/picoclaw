@@ -522,6 +522,8 @@ func computeConfigSignature(cfg *config.Config) string {
 		{cfg.Tools.InstallSkill.Enabled, "install_skill"},
 		{cfg.Tools.Spawn.Enabled, "spawn"},
 		{cfg.Tools.SpawnStatus.Enabled, "spawn_status"},
+		{cfg.Tools.Fork.Enabled, "fork"},
+		{cfg.Tools.Kill.Enabled, "kill"},
 		{cfg.Tools.I2C.Enabled, "i2c"},
 		{cfg.Tools.SPI.Enabled, "spi"},
 		{cfg.Tools.MCP.Enabled, "mcp"},
