@@ -239,7 +239,7 @@ func TestProviderToCompleteFnWithOptions_MergesExtraOptions(t *testing.T) {
 	rec := &auxRecorder{}
 	complete := providerToCompleteFnWithOptions(rec, "m", llmRetry{}, map[string]any{"thinking_level": "off"})
 
-	if _, err := complete(context.Background(), "summarize", seahorse.CompleteOptions{MaxTokens: 512}); err != nil {
+	if _, err := complete(context.Background(), "summarize", &seahorse.CompleteOptions{MaxTokens: 512}); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 

@@ -26,9 +26,11 @@ type Config struct {
 }
 
 // CompleteFn is the LLM completion function type.
-type CompleteFn func(ctx context.Context, prompt string, opts CompleteOptions) (string, error)
+type CompleteFn func(ctx context.Context, prompt string, opts *CompleteOptions) (string, error)
 
-// CompleteOptions holds LLM completion parameters.
+// CompleteOptions holds LLM completion parameters. CompleteFn sets Model to
+// the model that served the request, so callers can record it (for example in
+// summaries.model) without knowing which backend was selected upstream.
 type CompleteOptions struct {
 	Model       string
 	MaxTokens   int

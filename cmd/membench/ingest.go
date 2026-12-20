@@ -20,7 +20,7 @@ type SeahorseIngestResult struct {
 // IngestSeahorse loads all LOCOMO samples into a seahorse Engine.
 // Returns the engine and a mapping from sampleID to conversationID for scoped retrieval.
 func IngestSeahorse(ctx context.Context, samples []LocomoSample, dbPath string) (*SeahorseIngestResult, error) {
-	noopFn := func(ctx context.Context, prompt string, opts seahorse.CompleteOptions) (string, error) {
+	noopFn := func(ctx context.Context, prompt string, opts *seahorse.CompleteOptions) (string, error) {
 		return "", nil
 	}
 

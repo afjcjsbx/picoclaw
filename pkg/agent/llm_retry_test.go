@@ -212,7 +212,7 @@ func TestSeahorseCompleteFn_RetriesOverloadedUpstream(t *testing.T) {
 		)(
 			context.Background(),
 			"summarize",
-			seahorse.CompleteOptions{},
+			&seahorse.CompleteOptions{},
 		)
 	}
 

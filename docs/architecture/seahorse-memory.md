@@ -1147,10 +1147,11 @@ Updated:
 
 - `conversations.updated_at` is refreshed when a message is inserted and when a
   context rewrite or compaction apply bumps the conversation version.
+- `summaries.model` records the model that served the summary LLM call; it is
+  empty when the deterministic truncation fallback produced the summary.
 
 Not updated:
 
-- `summaries.model` is never populated; the summarizer model name is not stored.
 - The JSONL summary field. Seahorse summaries exist only in SQLite.
 
 ### Clearing a session
@@ -1829,24 +1830,22 @@ can decide whether they matter for a deployment.
 29. **Async compaction outlives the turn.**
     It uses `shutdownCtx`. `Close` cancels but does not wait, so a database close
     can race with a running condensed loop.
-30. **`summaries.model` is never populated.**
-    There is no record of which model produced a summary.
-31. **The compaction event miscounts.**
+30. **The compaction event miscounts.**
     `agent.session.summarize` sets `SummarizedMessages` to the number of
     summaries, not messages.
 
 ### Storage and maintenance
 
-32. **Compaction does not reclaim disk.**
+31. **Compaction does not reclaim disk.**
     Raw messages and all summaries are retained. Only pruning deletes data.
-33. **Trigram availability is effectively required.**
+32. **Trigram availability is effectively required.**
     A missing trigram tokenizer logs a warning, then schema creation fails and
     the runtime falls back to legacy.
-34. **No encryption and no restrictive file mode.**
+33. **No encryption and no restrictive file mode.**
     The database is readable by anyone who can read the workspace.
-35. **`DBFileSize` ignores `-shm`.**
+34. **`DBFileSize` ignores `-shm`.**
     Size reports can undercount transient shared-memory files.
-36. **Empty conversation rows are never pruned.**
+35. **Empty conversation rows are never pruned.**
     `Assemble` and `Compact` create a `conversations` row before any message
     exists. The row has no timestamp for pruning to use, so it is treated as
     undated, is never selected, and still counts toward `max_sessions`.
