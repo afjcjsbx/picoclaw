@@ -2,6 +2,7 @@ package handoff
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -211,5 +212,123 @@ func TestStartScreencastDoesNotRetryOtherErrors(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+}
+
+// newFramePumpSession is a browserSession wired to an in-memory CDP transport.
+func newFramePumpSession(t *testing.T) (*browserSession, *fakeTransport) {
+	t.Helper()
+	tr := newFakeTransport()
+	s := &browserSession{
+		cdp:     newCDPClient(tr),
+		closed:  make(chan struct{}),
+		frameIn: make(chan screencastFrame, 1),
+		frameCh: make(chan []byte),
+	}
+	s.cdp.onEvent("Page.screencastFrame", s.handleScreencastFrame)
+	go s.pumpFrames()
+	t.Cleanup(func() {
+		close(s.closed)
+		s.cdp.Close()
+	})
+	return s, tr
+}
+
+func sendFrame(t *testing.T, tr *fakeTransport, ackID int, payload string) {
+	t.Helper()
+	msg, _ := json.Marshal(map[string]any{
+		"method": "Page.screencastFrame",
+		"params": map[string]any{
+			"data":      base64.StdEncoding.EncodeToString([]byte(payload)),
+			"sessionId": ackID,
+		},
+	})
+	tr.in <- msg
+}
+
+// nextAck returns the sessionId of the next Page.screencastFrameAck.
+func nextAck(t *testing.T, tr *fakeTransport) int {
+	t.Helper()
+	select {
+	case raw := <-tr.out:
+		var msg struct {
+			Method string `json:"method"`
+			Params struct {
+				SessionID int `json:"sessionId"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &msg); err != nil || msg.Method != "Page.screencastFrameAck" {
+			t.Fatalf("unexpected CDP message %s (%v)", raw, err)
+		}
+		return msg.Params.SessionID
+	case <-time.After(2 * time.Second):
+		t.Fatal("no frame acknowledgement")
+		return 0
+	}
+}
+
+func noAck(t *testing.T, tr *fakeTransport) {
+	t.Helper()
+	select {
+	case raw := <-tr.out:
+		t.Fatalf("unexpected CDP message %s", raw)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func nextFrame(t *testing.T, s *browserSession) string {
+	t.Helper()
+	select {
+	case frame := <-s.Frames():
+		return string(frame)
+	case <-time.After(2 * time.Second):
+		t.Fatal("no frame delivered")
+		return ""
+	}
+}
+
+// With nobody watching, or a slow viewer, the browser must not be told to keep
+// encoding frames that will be thrown away: nothing is acknowledged, not even
+// a frame dropped for a newer one, until the viewer takes a frame.
+func TestScreencastFramesAreAckedOnlyWhenTheViewerTakesThem(t *testing.T) {
+	s, tr := newFramePumpSession(t)
+
+	sendFrame(t, tr, 1, "frame-1") // taken by the pump, waits for a viewer
+	sendFrame(t, tr, 2, "frame-2") // queued behind it
+	sendFrame(t, tr, 3, "frame-3") // replaces frame 2, whose ack is now owed
+	noAck(t, tr)
+
+	if got := nextFrame(t, s); got != "frame-1" {
+		t.Fatalf("first frame = %q", got)
+	}
+	// Taking a frame releases the held one and the one dropped for a newer.
+	if got, want := nextAck(t, tr), 1; got != want {
+		t.Fatalf("first ack = %d, want %d", got, want)
+	}
+	if got, want := nextAck(t, tr), 2; got != want {
+		t.Fatalf("second ack = %d, want the dropped frame %d", got, want)
+	}
+	noAck(t, tr)
+	if got := nextFrame(t, s); got != "frame-3" {
+		t.Fatalf("second frame = %q, want the newest (frame-3), not the dropped one", got)
+	}
+	if got := nextAck(t, tr); got != 3 {
+		t.Fatalf("ack after viewer took frame 3 = %d", got)
+	}
+}
+
+func TestScreencastIgnoresUndecodableFramesButStillAcksThem(t *testing.T) {
+	s, tr := newFramePumpSession(t)
+	msg, _ := json.Marshal(map[string]any{
+		"method": "Page.screencastFrame",
+		"params": map[string]any{"data": "!!not base64!!", "sessionId": 7},
+	})
+	tr.in <- msg
+	if got := nextAck(t, tr); got != 7 {
+		t.Fatalf("ack = %d, want 7 (the browser must not stall on a bad frame)", got)
+	}
+	sendFrame(t, tr, 8, "good")
+	if got := nextFrame(t, s); got != "good" {
+		t.Fatalf("frame after a bad one = %q", got)
 	}
 }

@@ -26,6 +26,7 @@ const (
 	browserReadyTimeout   = 10 * time.Second
 	browserStopTimeout    = 3 * time.Second
 	maxTextInputRunes     = 4096
+	minFrameGap           = 33 * time.Millisecond
 )
 
 // MouseEvent is a normalized pointer event from the handoff view.
@@ -97,10 +98,16 @@ type browserSession struct {
 	waitDone  chan struct{}
 	waitErr   error
 	tempDir   string
-	frameCh   chan []byte
+	frameIn   chan screencastFrame // newest frame from the browser, still encoded
+	frameCh   chan []byte          // decoded frame, handed to the viewer
 	urlCh     chan string
 	closed    chan struct{}
 	closeOnce sync.Once
+
+	// owedAcks are frames dropped for a newer one: the browser keeps waiting for
+	// their acknowledgement, which is sent with the next hand-off to the viewer.
+	ackMu    sync.Mutex
+	owedAcks []int
 
 	urlMu      sync.Mutex
 	currentURL string
@@ -169,7 +176,8 @@ func startChromium(ctx context.Context, opts LaunchOptions) (*browserSession, er
 		cancel:   procCancel,
 		waitDone: waitDone,
 		tempDir:  tempDir,
-		frameCh:  make(chan []byte, 1),
+		frameIn:  make(chan screencastFrame, 1),
+		frameCh:  make(chan []byte),
 		urlCh:    make(chan string, 1),
 		closed:   make(chan struct{}),
 	}
@@ -189,6 +197,7 @@ func startChromium(ctx context.Context, opts LaunchOptions) (*browserSession, er
 	session.cdp = cdp
 	session.currentURL = opts.URL
 	cdp.onEvent("Page.screencastFrame", session.handleScreencastFrame)
+	go session.pumpFrames()
 	cdp.onEvent("Page.frameNavigated", session.handleFrameNavigated)
 	cdp.onEvent("Page.navigatedWithinDocument", session.handleNavigatedWithinDocument)
 
@@ -430,32 +439,86 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+type screencastFrame struct {
+	Data      string `json:"data"`
+	SessionID int    `json:"sessionId"` // the ack id, not the target session
+}
+
+// handleScreencastFrame runs on the CDP read loop, so it must not block. It
+// queues the newest frame for pumpFrames. If the pump is still busy with the
+// previous one, the queued frame is replaced by this newer one; the browser
+// keeps waiting for that dropped frame's acknowledgement, which is owed until
+// the viewer takes a frame (see pumpFrames).
 func (s *browserSession) handleScreencastFrame(params json.RawMessage) {
-	var frame struct {
-		Data      string `json:"data"`
-		SessionID int    `json:"sessionId"`
-	}
+	var frame screencastFrame
 	if err := json.Unmarshal(params, &frame); err != nil || frame.Data == "" {
 		return
 	}
-	s.cdp.notify("Page.screencastFrameAck", map[string]any{"sessionId": frame.SessionID})
-	decoded, err := base64.StdEncoding.DecodeString(frame.Data)
-	if err != nil || len(decoded) == 0 {
-		return
-	}
-	// Keep only the newest frame for a slow viewer.
-	select {
-	case s.frameCh <- decoded:
-	default:
+	for {
 		select {
-		case <-s.frameCh:
+		case s.frameIn <- frame:
+			return
 		default:
 		}
 		select {
-		case s.frameCh <- decoded:
+		case old := <-s.frameIn:
+			s.oweAck(old.SessionID)
 		default:
 		}
 	}
+}
+
+func (s *browserSession) oweAck(id int) {
+	s.ackMu.Lock()
+	s.owedAcks = append(s.owedAcks, id)
+	s.ackMu.Unlock()
+}
+
+// pumpFrames decodes queued frames and hands them to the viewer. Frames are
+// acknowledged only once the viewer has taken one, and the acknowledgement
+// covers any frames dropped meanwhile. The browser stops encoding while it has
+// a few unacknowledged frames, so a slow viewer, or none at all, throttles the
+// browser's JPEG encoding instead of the server decoding and discarding frames
+// at up to 60fps.
+func (s *browserSession) pumpFrames() {
+	for {
+		select {
+		case <-s.closed:
+			return
+		case frame := <-s.frameIn:
+			if decoded, err := base64.StdEncoding.DecodeString(frame.Data); err == nil && len(decoded) > 0 {
+				select {
+				case s.frameCh <- decoded:
+				case <-s.closed:
+					return
+				}
+			}
+			s.ackFrame(frame.SessionID)
+			s.ackAllOwed()
+			// Cap the stream at about 30fps. The browser would otherwise repaint a
+			// spinner at 60fps for a viewer that can drain every frame, and each
+			// JPEG costs CPU on what may be a small host.
+			select {
+			case <-time.After(minFrameGap):
+			case <-s.closed:
+				return
+			}
+		}
+	}
+}
+
+func (s *browserSession) ackAllOwed() {
+	s.ackMu.Lock()
+	owed := s.owedAcks
+	s.owedAcks = nil
+	s.ackMu.Unlock()
+	for _, id := range owed {
+		s.ackFrame(id)
+	}
+}
+
+func (s *browserSession) ackFrame(id int) {
+	s.cdp.notify("Page.screencastFrameAck", map[string]any{"sessionId": id})
 }
 
 func (s *browserSession) updateURL(raw string) {
@@ -521,6 +584,15 @@ const (
 // that is transient, so a viewer that connects right after the handoff starts
 // would otherwise be closed for nothing.
 func (s *browserSession) StartScreencast() error {
+	// Frames held for the previous viewer belong to the previous screencast, whose
+	// acknowledgements the browser no longer expects.
+	select {
+	case <-s.frameCh:
+	default:
+	}
+	s.ackMu.Lock()
+	s.owedAcks = nil
+	s.ackMu.Unlock()
 	params := map[string]any{
 		"format":        "jpeg",
 		"quality":       55,

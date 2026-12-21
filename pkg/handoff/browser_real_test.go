@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -91,9 +92,14 @@ localStorage.setItem('k', 'fresh');
 
 func startRealBrowser(t *testing.T) *browserSession {
 	t.Helper()
+	return startRealBrowserPage(t, "<!doctype html><title>x</title>")
+}
+
+func startRealBrowserPage(t *testing.T, html string) *browserSession {
+	t.Helper()
 	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = io.WriteString(w, "<!doctype html><title>x</title>")
+		_, _ = io.WriteString(w, html)
 	}))
 	t.Cleanup(page.Close)
 	browser, err := DefaultLauncher{}.Start(context.Background(), LaunchOptions{URL: page.URL})
@@ -227,5 +233,51 @@ func TestStartScreencastRightAfterLaunch(t *testing.T) {
 		}
 		session.StopScreencast()
 		session.Close()
+	}
+}
+
+// A 3-D Secure spinner repaints continuously. With no viewer the browser must
+// stop encoding after a couple of frames, and with a fast viewer it must stay
+// well under the display rate: every JPEG costs CPU on what may be a small host.
+func TestScreencastIsThrottledByTheViewer(t *testing.T) {
+	requireRealBrowser(t)
+	session := startRealBrowserPage(t, `<!doctype html><title>spin</title>
+<script>let n = 0;
+(function tick() { document.documentElement.style.background = 'hsl(' + (n++ * 7 % 360) + ',80%,50%)'; requestAnimationFrame(tick); })();
+</script>`)
+
+	var browserFrames atomic.Int64
+	session.cdp.onEvent("Page.screencastFrame", func(params json.RawMessage) {
+		browserFrames.Add(1)
+		session.handleScreencastFrame(params)
+	})
+	if err := session.StartScreencast(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(session.StopScreencast)
+
+	time.Sleep(time.Second) // nobody is watching
+	t.Logf("no viewer: browser produced %d frames in 1s", browserFrames.Load())
+	if got := browserFrames.Load(); got > 3 {
+		t.Fatalf("browser produced %d frames in 1s with no viewer, want at most the ones in flight", got)
+	}
+
+	// A viewer that drains as fast as it can still gets a steady stream, capped.
+	received := 0
+	start := time.Now()
+	for time.Since(start) < 2*time.Second {
+		select {
+		case frame := <-session.Frames():
+			if len(frame) < 2 || frame[0] != 0xff || frame[1] != 0xd8 {
+				t.Fatalf("frame is not a JPEG: % x", frame[:min(len(frame), 4)])
+			}
+			received++
+		case <-time.After(time.Second):
+			t.Fatalf("stream stalled after %d frames", received)
+		}
+	}
+	t.Logf("fast viewer: %d frames in 2s", received)
+	if received < 20 || received > 80 {
+		t.Fatalf("%d frames in 2s, want a steady stream capped well under 60fps (20..80)", received)
 	}
 }
