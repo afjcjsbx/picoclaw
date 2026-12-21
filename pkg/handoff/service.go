@@ -12,9 +12,12 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/afjcjsbx/picoclaw/pkg/wsutil"
 )
 
 const (
@@ -87,6 +90,9 @@ type Service struct {
 	launching   int
 	maxSessions int
 	launcher    Launcher
+
+	viewerPingPeriod time.Duration
+	viewerPongWait   time.Duration
 }
 
 type ServiceOption func(*Service)
@@ -100,11 +106,22 @@ func WithLauncher(launcher Launcher) ServiceOption {
 	}
 }
 
+// withViewerTiming shortens the viewer keepalive (used by tests).
+func withViewerTiming(ping, pongWait time.Duration) ServiceOption {
+	return func(s *Service) {
+		s.viewerPingPeriod = ping
+		s.viewerPongWait = pongWait
+	}
+}
+
 func NewService(opts ...ServiceOption) *Service {
 	s := &Service{
 		sessions:    make(map[string]*handoffSession),
 		maxSessions: DefaultMaxSessions,
 		launcher:    DefaultLauncher{},
+
+		viewerPingPeriod: defaultViewerPingPeriod,
+		viewerPongWait:   defaultViewerPongWait,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -153,7 +170,7 @@ type handoffSession struct {
 	onDecide     func(bool)
 	done         chan struct{}
 	closeOnce    sync.Once
-	decide       sync.Once
+	decided      atomic.Bool
 
 	targetURL         string
 	sourceCDPEndpoint string
@@ -365,12 +382,21 @@ func (s *Service) session(token string) *handoffSession {
 	return session
 }
 
+// claim reserves the session's single decision. Only the caller that gets true
+// may report it; everyone else (a second click, the model canceling at the same
+// moment) is told the handoff is already decided without waiting for it.
+func (sess *handoffSession) claim() bool { return sess.decided.CompareAndSwap(false, true) }
+
+func (sess *handoffSession) notify(confirmed bool) {
+	if sess.onDecide != nil {
+		sess.onDecide(confirmed)
+	}
+}
+
 func (sess *handoffSession) resolve(confirmed bool) {
-	sess.decide.Do(func() {
-		if sess.onDecide != nil {
-			sess.onDecide(confirmed)
-		}
-	})
+	if sess.claim() {
+		sess.notify(confirmed)
+	}
 }
 
 // Resolve confirms or cancels a pending handoff as if the user had pressed the
@@ -525,6 +551,18 @@ const (
 	viewerWriteTimeout = 5 * time.Second
 	viewerInputTimeout = 5 * time.Second
 	viewerMaxMessage   = 64 << 10
+	// viewerMaxInputFailures bounds consecutive failed input dispatches. A single
+	// slow CDP call on a busy page must not end the session, but a browser that
+	// keeps failing is gone.
+	viewerMaxInputFailures = 3
+)
+
+// A viewer that vanishes without a close frame (a phone switching to the SMS app
+// for an OTP, a proxy dropping an idle connection) is detected by missing
+// pongs, which frees the single viewer slot so the page can reconnect.
+const (
+	defaultViewerPingPeriod = 10 * time.Second
+	defaultViewerPongWait   = 25 * time.Second
 )
 
 func (s *Service) handleViewer(w http.ResponseWriter, r *http.Request, token string) {
@@ -555,12 +593,17 @@ func (s *Service) handleViewer(w http.ResponseWriter, r *http.Request, token str
 		session.viewerMu.Unlock()
 	}()
 
-	conn, err := handoffUpgrader.Upgrade(w, r, nil)
+	ws, err := handoffUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
+	conn := wsutil.New(ws)
+	conn.SetWriteTimeout(viewerWriteTimeout)
 	defer conn.Close()
 	conn.SetReadLimit(viewerMaxMessage)
+	extendReadDeadline := func() error { return conn.SetReadDeadline(time.Now().Add(s.viewerPongWait)) }
+	_ = extendReadDeadline()
+	conn.SetPongHandler(func(string) error { return extendReadDeadline() })
 
 	if err := session.browser.StartScreencast(); err != nil {
 		log.Printf("handoff: failed to start screencast: %v", err)
@@ -574,23 +617,30 @@ func (s *Service) handleViewer(w http.ResponseWriter, r *http.Request, token str
 	go func() {
 		defer close(writeDone)
 		if current := session.browser.CurrentURL(); current != "" {
-			if err := writeViewerJSON(conn, map[string]any{"t": "url", "url": current}); err != nil {
+			if err := conn.WriteJSON(map[string]any{"t": "url", "url": current}); err != nil {
 				return
 			}
 		}
 		frames := session.browser.Frames()
 		updates := session.browser.URLUpdates()
+		ping := time.NewTicker(s.viewerPingPeriod)
+		defer ping.Stop()
 		for {
 			select {
 			case <-viewCtx.Done():
 				return
 			case <-session.done:
 				return
+			case <-ping.C:
+				if err := conn.WriteControl(
+					websocket.PingMessage, nil, time.Now().Add(viewerWriteTimeout),
+				); err != nil {
+					return
+				}
 			case frame := <-frames:
 				if frame == nil {
 					continue
 				}
-				_ = conn.SetWriteDeadline(time.Now().Add(viewerWriteTimeout))
 				if err := conn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
 					return
 				}
@@ -598,7 +648,7 @@ func (s *Service) handleViewer(w http.ResponseWriter, r *http.Request, token str
 				if pageURL == "" {
 					continue
 				}
-				if err := writeViewerJSON(conn, map[string]any{"t": "url", "url": pageURL}); err != nil {
+				if err := conn.WriteJSON(map[string]any{"t": "url", "url": pageURL}); err != nil {
 					return
 				}
 			}
@@ -613,15 +663,18 @@ func (s *Service) handleViewer(w http.ResponseWriter, r *http.Request, token str
 		}
 	}()
 
+	failures := 0
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
 			return
 		}
+		_ = extendReadDeadline()
 		var input viewerInput
 		if err := json.Unmarshal(data, &input); err != nil {
 			continue
 		}
+		var run func(context.Context) error
 		switch input.T {
 		case "m":
 			ev := MouseEvent{
@@ -632,36 +685,49 @@ func (s *Service) handleViewer(w http.ResponseWriter, r *http.Request, token str
 				Buttons:    input.Buttons,
 				ClickCount: input.C,
 			}
-			if err := dispatchViewerInput(viewCtx, func(ctx context.Context) error {
-				return session.browser.Mouse(ctx, ev)
-			}); err != nil {
-				return
-			}
+			run = func(ctx context.Context) error { return session.browser.Mouse(ctx, ev) }
 		case "w":
-			if err := dispatchViewerInput(viewCtx, func(ctx context.Context) error {
+			run = func(ctx context.Context) error {
 				return session.browser.Wheel(ctx, input.X, input.Y, input.DX, input.DY)
-			}); err != nil {
-				return
 			}
 		case "text":
-			if err := dispatchViewerInput(viewCtx, func(ctx context.Context) error {
-				return session.browser.Text(ctx, input.Text)
-			}); err != nil {
-				return
-			}
+			run = func(ctx context.Context) error { return session.browser.Text(ctx, input.Text) }
 		case "key":
-			if err := dispatchViewerInput(viewCtx, func(ctx context.Context) error {
-				return session.browser.Key(ctx, input.Key)
-			}); err != nil {
-				return
-			}
+			run = func(ctx context.Context) error { return session.browser.Key(ctx, input.Key) }
 		case "confirm":
-			session.resolve(true)
+			session.decideFromViewer(conn, true)
 			return
 		case "cancel":
-			session.resolve(false)
+			session.decideFromViewer(conn, false)
 			return
 		}
+		if run == nil {
+			continue
+		}
+		if err := dispatchViewerInput(viewCtx, run); err != nil {
+			if failures++; failures >= viewerMaxInputFailures {
+				log.Printf("handoff: closing viewer after repeated input failures: %v", err)
+				return
+			}
+			continue
+		}
+		failures = 0
+	}
+}
+
+// decideFromViewer records the user's Done/Cancel press. The page is told the
+// message arrived before the decision runs, because finishing the handoff
+// closes the session and with it this connection; until the page sees that
+// acknowledgement it does not claim the step was completed.
+func (sess *handoffSession) decideFromViewer(conn *wsutil.Conn, confirmed bool) {
+	accepted := sess.claim()
+	decision := "cancel"
+	if confirmed {
+		decision = "confirm"
+	}
+	_ = conn.WriteJSON(map[string]any{"t": "received", "d": decision, "accepted": accepted})
+	if accepted {
+		sess.notify(confirmed)
 	}
 }
 
@@ -669,11 +735,6 @@ func dispatchViewerInput(parent context.Context, fn func(context.Context) error)
 	ctx, cancel := context.WithTimeout(parent, viewerInputTimeout)
 	defer cancel()
 	return fn(ctx)
-}
-
-func writeViewerJSON(conn *websocket.Conn, v any) error {
-	_ = conn.SetWriteDeadline(time.Now().Add(viewerWriteTimeout))
-	return conn.WriteJSON(v)
 }
 
 type viewerInput struct {

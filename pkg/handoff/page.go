@@ -196,19 +196,28 @@ main.pc-frame{position:relative;width:min(1200px,calc(100% - 2rem));margin:0 aut
   const wsUrl = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + path + '/ws';
   let ws = null;
   let frameUrl = null;
-  let decided = false;
+  let decided = false;  // the server acknowledged the decision
+  let pending = false;  // Done/Cancel sent, acknowledgement not received yet
+  let attempts = 0;
+  let retryTimer = null;
+
+  function setControls(disabled, text) {
+    paidBtn.disabled = disabled;
+    cancelBtn.disabled = disabled;
+    input.disabled = disabled;
+    statusEl.textContent = text;
+  }
 
   function setDecided(text) {
     decided = true;
-    paidBtn.disabled = true;
-    cancelBtn.disabled = true;
-    statusEl.textContent = text;
-    input.disabled = true;
+    pending = false;
+    setControls(true, text);
   }
 
+  // send reports whether the message went out; a closed socket drops it.
   function send(obj) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    try { ws.send(JSON.stringify(obj)); } catch (_) {}
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try { ws.send(JSON.stringify(obj)); return true; } catch (_) { return false; }
   }
 
   function frameDims() {
@@ -228,26 +237,26 @@ main.pc-frame{position:relative;width:min(1200px,calc(100% - 2rem));margin:0 aut
   }
 
   img.addEventListener('pointerdown', (e) => {
-    if (decided) return;
+    if (decided || pending) return;
     if (img.setPointerCapture) { try { img.setPointerCapture(e.pointerId); } catch (_) {} }
     const c = coords(e);
     send({ t: 'm', a: 'down', x: c.x, y: c.y, b: buttonName(e.button), c: 1, buttons: e.buttons });
     e.preventDefault();
   });
   img.addEventListener('pointermove', (e) => {
-    if (decided) return;
+    if (decided || pending) return;
     const c = coords(e);
     send({ t: 'm', a: 'move', x: c.x, y: c.y, buttons: e.buttons });
   });
   img.addEventListener('pointerup', (e) => {
-    if (decided) return;
+    if (decided || pending) return;
     const c = coords(e);
     send({ t: 'm', a: 'up', x: c.x, y: c.y, b: buttonName(e.button), c: 1 });
     e.preventDefault();
   });
   img.addEventListener('contextmenu', (e) => e.preventDefault());
   img.addEventListener('wheel', (e) => {
-    if (decided) return;
+    if (decided || pending) return;
     const c = coords(e);
     send({ t: 'w', x: c.x, y: c.y, dx: e.deltaX, dy: e.deltaY });
     e.preventDefault();
@@ -265,7 +274,7 @@ main.pc-frame{position:relative;width:min(1200px,calc(100% - 2rem));margin:0 aut
   input.addEventListener('compositionend', () => { composing = false; flushInput(); });
   input.addEventListener('input', () => { if (!composing) flushInput(); });
   input.addEventListener('keydown', (e) => {
-    if (decided) return;
+    if (decided || pending) return;
     if (e.isComposing) return;
     if (e.key === 'Enter' || e.key === 'Tab' || e.key === 'Backspace' || e.key === 'Escape' ||
         e.key === 'Delete' || e.key.indexOf('Arrow') === 0 || e.key === 'Home' || e.key === 'End' ||
@@ -280,38 +289,32 @@ main.pc-frame{position:relative;width:min(1200px,calc(100% - 2rem));margin:0 aut
   });
   document.querySelectorAll('[data-key]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (decided) return;
+      if (decided || pending) return;
       send({ t: 'key', key: btn.getAttribute('data-key') });
       input.focus();
     });
   });
   document.querySelectorAll('[data-scroll]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (decided) return;
+      if (decided || pending) return;
       const dims = frameDims();
       send({ t: 'w', x: Math.round(dims.w / 2), y: Math.round(dims.h / 2), dx: 0, dy: Number(btn.getAttribute('data-scroll')) });
     });
   });
-  paidBtn.addEventListener('click', () => {
-    if (decided) return;
-    setDecided('Step marked as completed. Returning control…');
-    send({ t: 'confirm' });
-  });
-  cancelBtn.addEventListener('click', () => {
-    if (decided) return;
-    setDecided('Browser handoff canceled.');
-    send({ t: 'cancel' });
-  });
-
-  try {
-    ws = new WebSocket(wsUrl);
-  } catch (_) {
-    msg.textContent = 'Could not open the handoff view.';
-    return;
+  // Nothing is claimed until the server confirms it received the decision.
+  function decide(kind) {
+    if (decided || pending) return;
+    if (!send({ t: kind })) {
+      statusEl.textContent = 'Not connected. Wait for the view to reconnect, then try again.';
+      return;
+    }
+    pending = true;
+    setControls(true, 'Sending…');
   }
-  ws.binaryType = 'blob';
-  ws.onopen = () => { msg.textContent = 'Waiting for the remote page…'; };
-  ws.onmessage = (ev) => {
+  paidBtn.addEventListener('click', () => decide('confirm'));
+  cancelBtn.addEventListener('click', () => decide('cancel'));
+
+  function handleMessage(ev) {
     if (typeof ev.data === 'string') {
       try {
         const m = JSON.parse(ev.data);
@@ -319,6 +322,10 @@ main.pc-frame{position:relative;width:min(1200px,calc(100% - 2rem));margin:0 aut
           pageUrl.textContent = m.url || 'Loading page…';
         } else if (m.t === 'status' && typeof m.status === 'string') {
           statusEl.textContent = m.status;
+        } else if (m.t === 'received') {
+          if (!m.accepted) setDecided('This handoff was already closed. You can close this page.');
+          else if (m.d === 'confirm') setDecided('Step marked as completed. Returning control…');
+          else setDecided('Browser handoff canceled.');
         }
       } catch (_) {}
       return;
@@ -328,11 +335,58 @@ main.pc-frame{position:relative;width:min(1200px,calc(100% - 2rem));margin:0 aut
     img.src = frameUrl;
     img.style.display = 'block';
     msg.style.display = 'none';
-  };
-  ws.onclose = () => {
-    if (!decided) statusEl.textContent = 'Handoff view closed.';
-  };
-  ws.onerror = () => { msg.textContent = 'Handoff connection error.'; };
+  }
+
+  // The socket dies when the phone switches apps or a proxy drops an idle
+  // connection. Reconnect instead of leaving a dead view; the server keeps the
+  // handoff alive until it is decided or expires.
+  function retry() {
+    if (decided) return;
+    if (attempts >= 8) {
+      statusEl.textContent = 'Connection lost. Reload this page to retry.';
+      return;
+    }
+    statusEl.textContent = 'Connection lost. Reconnecting…';
+    retryTimer = setTimeout(connect, Math.min(8000, 500 * Math.pow(2, attempts++)));
+  }
+
+  function connect() {
+    clearTimeout(retryTimer);
+    let sock;
+    try {
+      sock = new WebSocket(wsUrl);
+    } catch (_) {
+      retry();
+      return;
+    }
+    ws = sock;
+    sock.binaryType = 'blob';
+    sock.onopen = () => {
+      attempts = 0;
+      if (!decided && !pending) statusEl.textContent = '';
+      if (!frameUrl) msg.textContent = 'Waiting for the remote page…';
+    };
+    sock.onmessage = handleMessage;
+    sock.onclose = () => {
+      if (sock !== ws || decided) return;
+      if (pending) {
+        // No acknowledgement arrived, so the decision may be lost: let the user retry.
+        pending = false;
+        setControls(false, '');
+      }
+      retry();
+    };
+    sock.onerror = () => { if (!frameUrl) msg.textContent = 'Handoff connection error.'; };
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || decided) return;
+    if (!ws || ws.readyState > WebSocket.OPEN) {
+      attempts = 0;
+      connect();
+    }
+  });
+  connect();
 })();
 </script>
 </body>

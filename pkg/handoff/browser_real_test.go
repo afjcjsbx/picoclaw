@@ -130,3 +130,58 @@ func TestIsolatedBrowserExitsWhenControlPipeCloses(t *testing.T) {
 		t.Fatal("isolated browser kept running after its control pipe closed")
 	}
 }
+
+// wsSpy records every WebSocket the page opens so a test can drop one the way a
+// phone switching apps or an idle proxy would.
+const wsSpy = `window.__socks = [];
+(() => { const W = WebSocket;
+  window.WebSocket = function (...a) { const s = new W(...a); window.__socks.push(s); return s; };
+  Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+})();`
+
+func TestHandoffPageReconnectsAndOnlyClaimsAcknowledgedDecisions(t *testing.T) {
+	requireRealBrowser(t)
+	h := startViewerHarness(t, 90)
+
+	browser, err := DefaultLauncher{}.Start(context.Background(), LaunchOptions{
+		URL: h.pageURL, StorageScript: wsSpy,
+	})
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(browser.Close)
+	page := browser.(*browserSession)
+
+	waitForEval(t, page, "String(window.__socks.length)+':'+window.__socks[0].readyState", "1:1")
+
+	// The connection drops. Done pressed meanwhile must not claim success.
+	// Read the status in the same task: the close event soon replaces it with the
+	// reconnecting notice.
+	status := evalString(t, page, `window.__socks[0].close();
+document.getElementById('paid').click();
+document.getElementById('status').textContent`)
+	if !strings.Contains(status, "Not connected") {
+		t.Fatalf("status after Done on a dead socket = %q, want a not-connected notice", status)
+	}
+	select {
+	case ok := <-h.decisions:
+		t.Fatalf("decision %v reached the server without a connection", ok)
+	default:
+	}
+
+	// The page reconnects by itself.
+	waitForEval(t, page, "String(window.__socks.length)+':'+window.__socks[1].readyState", "2:1")
+
+	// Now Done goes through, and the page only claims it after the ack.
+	evalString(t, page, "document.getElementById('paid').click(); ''")
+	waitForEval(t, page, "document.getElementById('status').textContent",
+		"Step marked as completed. Returning control…")
+	select {
+	case ok := <-h.decisions:
+		if !ok {
+			t.Fatal("decision = canceled, want confirmed")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("decision not delivered after reconnect")
+	}
+}

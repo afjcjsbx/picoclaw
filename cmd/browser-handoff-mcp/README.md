@@ -22,7 +22,10 @@ regular stdio MCP server from `tools.mcp.servers`.
    would any other link.
 4. The handoff page streams JPEG frames of the isolated browser over WebSocket
    and forwards mouse, touch, scroll, text/IME, and key input. The user types
-   credentials, OTP codes, or card data only inside that isolated view.
+   credentials, OTP codes, or card data only inside that isolated view. The page
+   reconnects by itself if the connection drops (for example when the user
+   switches to the SMS app for a code), and the server drops a viewer that stops
+   answering pings so the reconnect is not refused.
 5. The page has Done/Cancel buttons. When the user confirms, session changes
    made in the isolated browser are copied back to the agent browser (when
    `--source-cdp` was used) and the isolated browser is closed. The model can

@@ -3,6 +3,7 @@ package handoff
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,8 @@ type fakeHandoffBrowser struct {
 	texts      []string
 	keys       []string
 	screencast bool
+
+	mouseFailures int // next N Mouse calls fail, like a CDP call timing out
 
 	exportedState *SourceState
 	exportErr     error
@@ -59,8 +62,12 @@ func (f *fakeHandoffBrowser) CurrentURL() string        { return "https://shop.e
 
 func (f *fakeHandoffBrowser) Mouse(_ context.Context, ev MouseEvent) error {
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mouseFailures > 0 {
+		f.mouseFailures--
+		return errors.New("CDP Input.dispatchMouseEvent: context deadline exceeded")
+	}
 	f.mouse = append(f.mouse, ev)
-	f.mu.Unlock()
 	return nil
 }
 
@@ -360,7 +367,7 @@ func TestServiceResolveTriggersDecisionOnce(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Resolve(confirmed) did not call OnDecision")
 	}
-	// A second resolution is ignored by the session's sync.Once.
+	// A second resolution is ignored: the session decides once.
 	_ = svc.Resolve(token, false)
 	select {
 	case ok := <-decisions:
@@ -994,5 +1001,187 @@ func TestDefaultLauncherRealBrowserHandoff(t *testing.T) {
 	case <-realBrowser.waitDone:
 	case <-time.After(5 * time.Second):
 		t.Fatal("browser process did not exit after close")
+	}
+}
+
+// viewerHarness serves a handoff backed by a fake browser and reports the
+// user's decisions.
+type viewerHarness struct {
+	svc       *Service
+	launcher  *fakeLauncher
+	token     string
+	pageURL   string
+	wsURL     string
+	decisions chan bool
+}
+
+func startViewerHarness(t *testing.T, seed byte, opts ...ServiceOption) *viewerHarness {
+	t.Helper()
+	launcher := &fakeLauncher{}
+	svc := NewService(append([]ServiceOption{WithLauncher(launcher)}, opts...)...)
+	httpServer := httptest.NewServer(svc.Handler())
+	t.Cleanup(func() {
+		svc.CloseAll()
+		httpServer.Close()
+	})
+	h := &viewerHarness{svc: svc, launcher: launcher, token: testToken(seed), decisions: make(chan bool, 4)}
+	handoffURL, err := svc.Start(context.Background(), StartOptions{
+		Token: h.token, Kind: KindOther, Service: "Shop", Summary: "Finish the step",
+		TargetURL:    "https://shop.example.test/checkout",
+		AllowedHosts: []string{"shop.example.test"},
+		BaseURL:      httpServer.URL,
+		Timeout:      30 * time.Second,
+		OnDecision:   func(ok bool) { h.decisions <- ok },
+	})
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	h.pageURL = handoffURL
+	h.wsURL = "ws" + strings.TrimPrefix(handoffURL, "http") + "/ws"
+	return h
+}
+
+// readReceived reads until the server's decision acknowledgement.
+func readReceived(t *testing.T, conn *websocket.Conn) (decision string, accepted bool) {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		msgType, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("waiting for decision acknowledgement: %v", err)
+		}
+		if msgType != websocket.TextMessage {
+			continue
+		}
+		var ack struct {
+			T        string `json:"t"`
+			D        string `json:"d"`
+			Accepted bool   `json:"accepted"`
+		}
+		if json.Unmarshal(data, &ack) == nil && ack.T == "received" {
+			return ack.D, ack.Accepted
+		}
+	}
+}
+
+func TestViewerAcknowledgesDecisionBeforeItRuns(t *testing.T) {
+	h := startViewerHarness(t, 80)
+	conn := dialTestWebSocket(t, h.wsURL)
+	defer conn.Close()
+
+	if err := conn.WriteJSON(map[string]any{"t": "confirm"}); err != nil {
+		t.Fatal(err)
+	}
+	decision, accepted := readReceived(t, conn)
+	if decision != "confirm" || !accepted {
+		t.Fatalf("ack = (%q, %v), want (confirm, true)", decision, accepted)
+	}
+	select {
+	case ok := <-h.decisions:
+		if !ok {
+			t.Fatal("decision = canceled, want confirmed")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("decision was not delivered")
+	}
+}
+
+func TestViewerReportsAlreadyDecidedHandoff(t *testing.T) {
+	h := startViewerHarness(t, 81)
+	conn := dialTestWebSocket(t, h.wsURL)
+	defer conn.Close()
+
+	// The agent canceled an instant before the user pressed Done.
+	if !h.svc.Resolve(h.token, false) {
+		t.Fatal("Resolve() reported no active session")
+	}
+	if ok := <-h.decisions; ok {
+		t.Fatal("decision = confirmed, want canceled")
+	}
+	if err := conn.WriteJSON(map[string]any{"t": "confirm"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, accepted := readReceived(t, conn); accepted {
+		t.Fatal("late confirm was reported as accepted")
+	}
+	select {
+	case ok := <-h.decisions:
+		t.Fatalf("late confirm delivered a second decision %v", ok)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestViewerSlotFreedWhenPeerStopsAnswering(t *testing.T) {
+	h := startViewerHarness(t, 82, withViewerTiming(20*time.Millisecond, 150*time.Millisecond))
+	// This client never reads, so it never answers the server's pings: a phone
+	// that went to the background or a proxy that silently dropped the stream.
+	dead := dialTestWebSocket(t, h.wsURL)
+	defer dead.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		conn, resp, err := websocket.DefaultDialer.Dial(h.wsURL, nil)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		if resp == nil || resp.StatusCode != http.StatusConflict {
+			t.Fatalf("reconnect error = %v (response %v), want 409 until the old viewer is dropped", err, resp)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("dead viewer never released the viewer slot")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestViewerSurvivesIsolatedInputFailures(t *testing.T) {
+	h := startViewerHarness(t, 83)
+	conn := dialTestWebSocket(t, h.wsURL)
+	defer conn.Close()
+	browser := h.launcher.browser
+	browser.mu.Lock()
+	browser.mouseFailures = viewerMaxInputFailures - 1
+	browser.mu.Unlock()
+
+	for i := 0; i < viewerMaxInputFailures; i++ {
+		if err := conn.WriteJSON(map[string]any{"t": "m", "a": "move", "x": 1, "y": 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.WriteJSON(map[string]any{"t": "confirm"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, accepted := readReceived(t, conn); !accepted {
+		t.Fatal("viewer was closed by transient input failures")
+	}
+}
+
+func TestViewerClosesAfterRepeatedInputFailures(t *testing.T) {
+	h := startViewerHarness(t, 84)
+	conn := dialTestWebSocket(t, h.wsURL)
+	defer conn.Close()
+	browser := h.launcher.browser
+	browser.mu.Lock()
+	browser.mouseFailures = 100
+	browser.mu.Unlock()
+
+	for i := 0; i < viewerMaxInputFailures; i++ {
+		if err := conn.WriteJSON(map[string]any{"t": "m", "a": "move", "x": 1, "y": 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			if websocket.IsCloseError(err, websocket.CloseAbnormalClosure, websocket.CloseNormalClosure) ||
+				errors.Is(err, io.EOF) || strings.Contains(err.Error(), "close") {
+				return
+			}
+			t.Fatalf("read error = %v, want the viewer to be closed", err)
+		}
 	}
 }
