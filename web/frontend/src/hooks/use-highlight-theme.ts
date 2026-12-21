@@ -24,6 +24,14 @@ const CHAT_CODE_BLOCK_OVERRIDES = `
   padding: 0 !important;
   background: transparent !important;
 }
+
+[data-picoclaw-json-editor] .hljs {
+  display: block;
+  overflow: visible;
+  padding: 0 !important;
+  background: transparent !important;
+  color: var(--foreground);
+}
 `
 
 function getOrCreateThemeStyleElement(): HTMLStyleElement {
