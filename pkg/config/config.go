@@ -439,11 +439,15 @@ type SessionConfig struct {
 	Prune         SessionPruneConfig  `json:"prune"`
 
 	// DurableWrites controls whether session writes are fsynced before they
-	// are acknowledged. When disabled, message appends and metadata updates
-	// use atomic (temp + rename) writes without fsync: files stay consistent
-	// after a crash, but the most recent writes may be lost on power
-	// failure. Disabling it trades crash durability for lower latency and
-	// less flash wear on constrained devices. Defaults to true.
+	// are acknowledged. When enabled, each appended message is fsynced and
+	// metadata checkpoints use atomic temp + fsync + rename; per-message
+	// derived metadata is coalesced and checkpointed periodically instead of
+	// being rewritten on every message. When disabled, message appends,
+	// metadata checkpoints, and JSONL rewrites use atomic writes without
+	// fsync: files stay consistent after a crash, but the most recent writes
+	// may be lost on power failure. Disabling it trades crash durability for
+	// lower latency and less flash wear on constrained devices. Defaults to
+	// true.
 	DurableWrites *bool `json:"durable_writes,omitempty" env:"PICOCLAW_SESSION_DURABLE_WRITES"`
 }
 
