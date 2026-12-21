@@ -275,30 +275,117 @@ func formatExecApprovalCommand(command string) (string, bool) {
 	return fmt.Sprintf("%q", command), true
 }
 
+type parsedApprovalReply struct {
+	action    string
+	token     string
+	payload   string
+	shortForm bool
+}
+
+func normalizeApprovalAction(token string) string {
+	action := strings.ToLower(strings.TrimSpace(token))
+	action = strings.TrimPrefix(action, "/")
+	if action == "approve" || action == "deny" {
+		return action
+	}
+	return ""
+}
+
+func validApprovalToken(token string) bool {
+	if len(token) != execApprovalTokenBytes*2 {
+		return false
+	}
+	decoded, err := hex.DecodeString(token)
+	return err == nil && len(decoded) == execApprovalTokenBytes
+}
+
+// parseApprovalReply recognizes both the classic exec approval formats
+// ("approve <token>", a leading @mention, or the bare short form) and MCP
+// elicitation answers, which may carry field=value lines or a JSON object
+// alongside the approve/deny token line.
+func parseApprovalReply(content string) (parsedApprovalReply, bool) {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return parsedApprovalReply{}, false
+	}
+	lines := strings.Split(trimmed, "\n")
+	foundLine := -1
+	foundActionIdx := -1
+	action, token := "", ""
+	for i := len(lines) - 1; i >= 0; i-- {
+		fields := strings.Fields(strings.TrimSpace(lines[i]))
+		for j := 0; j+1 < len(fields); j++ {
+			candidate := normalizeApprovalAction(fields[j])
+			if candidate == "" {
+				continue
+			}
+			candidateToken := strings.ToLower(strings.TrimSpace(fields[j+1]))
+			if validApprovalToken(candidateToken) {
+				action, token = candidate, candidateToken
+				foundLine, foundActionIdx = i, j
+				break
+			}
+		}
+		if foundLine >= 0 {
+			break
+		}
+	}
+	if foundLine >= 0 {
+		payloadLines := make([]string, 0, len(lines))
+		for i, line := range lines {
+			if i == foundLine {
+				continue
+			}
+			if line = strings.TrimSpace(line); line != "" {
+				payloadLines = append(payloadLines, line)
+			}
+		}
+		fields := strings.Fields(strings.TrimSpace(lines[foundLine]))
+		extras := make([]string, 0, len(fields))
+		for j, field := range fields {
+			if j == foundActionIdx || j == foundActionIdx+1 {
+				continue
+			}
+			if j < foundActionIdx && strings.HasPrefix(field, "@") {
+				continue
+			}
+			extras = append(extras, field)
+		}
+		if len(extras) > 0 {
+			payloadLines = append(payloadLines, strings.Join(extras, " "))
+		}
+		return parsedApprovalReply{
+			action:  action,
+			token:   token,
+			payload: strings.Join(payloadLines, "\n"),
+		}, true
+	}
+
+	fields := strings.Fields(trimmed)
+	if len(fields) == 1 {
+		if short := normalizeApprovalAction(fields[0]); short != "" {
+			return parsedApprovalReply{action: short, shortForm: true}, true
+		}
+	}
+	return parsedApprovalReply{}, false
+}
+
 // tryHandleExecApproval consumes approval replies before they can enter
 // steering or the LLM, including while the original turn is blocked in the
 // approval hook. It reports whether the message was an approval reply.
 func (al *AgentLoop) tryHandleExecApproval(ctx context.Context, msg bus.InboundMessage) bool {
 	msg = bus.NormalizeInboundMessage(msg)
-	parts := strings.Fields(strings.TrimSpace(msg.Content))
-	if len(parts) == 0 {
+	reply, ok := parseApprovalReply(msg.Content)
+	if !ok {
 		return false
 	}
-	// Channel group triggers may leave a leading @mention in the text, so match
-	// the trailing pair instead of requiring exactly two words. A lone word is
-	// the short form, which avoids retyping the token on a phone.
-	action, token := strings.ToLower(parts[0]), ""
-	if len(parts) > 1 {
-		action, token = strings.ToLower(parts[len(parts)-2]), strings.ToLower(parts[len(parts)-1])
-	}
-	if action != "approve" && action != "deny" && action != "/approve" && action != "/deny" {
-		return false
-	}
-	if token == "" {
+	action, token := reply.action, reply.token
+	if reply.shortForm {
 		// The short form answers the only live request addressed to this user.
 		// With none it is ordinary chat; with several the user must pick one.
+		var kindIsElicitation bool
 		var pending int
-		token, pending = al.soleExecApprovalToken(msg.Context)
+		token, kindIsElicitation, pending = al.solePendingApprovalToken(msg.Context)
 		if pending == 0 {
 			return false
 		}
@@ -313,12 +400,33 @@ func (al *AgentLoop) tryHandleExecApproval(ctx context.Context, msg bus.InboundM
 			)
 			return true
 		}
+		if kindIsElicitation {
+			handled, response := al.handleMCPElicitationReply(ctx, msg.Context, token, action, "")
+			if handled {
+				al.sendExecApprovalReply(ctx, msg.Context, response)
+				return true
+			}
+		}
 	}
 	if len(token) != execApprovalTokenBytes*2 {
 		return false
 	}
 	if decoded, err := hex.DecodeString(token); err != nil || len(decoded) != execApprovalTokenBytes {
 		return false
+	}
+
+	if value, found := al.pendingMCPElicitations.Load(token); found {
+		pending, _ := value.(*pendingMCPElicitation)
+		if pending == nil {
+			al.pendingMCPElicitations.Delete(token)
+			al.sendExecApprovalReply(ctx, msg.Context, "No pending approval for that token.")
+			return true
+		}
+		handled, response := al.handleMCPElicitationReply(ctx, msg.Context, token, action, reply.payload)
+		if handled {
+			al.sendExecApprovalReply(ctx, msg.Context, response)
+			return true
+		}
 	}
 
 	response := "No pending approval for that token."
@@ -338,7 +446,7 @@ func (al *AgentLoop) tryHandleExecApproval(ctx context.Context, msg bus.InboundM
 			response = "Only the requesting user can answer this approval."
 		default:
 			if _, loaded := al.pendingExecApprovals.LoadAndDelete(token); loaded {
-				approved := action == "approve" || action == "/approve"
+				approved := action == "approve"
 				pending.decision <- approved
 				response = "Approval response received."
 				logger.InfoCF("agent", "Unknown-command approval answered", map[string]any{
@@ -354,6 +462,34 @@ func (al *AgentLoop) tryHandleExecApproval(ctx context.Context, msg bus.InboundM
 	return true
 }
 
+// solePendingApprovalToken returns the token and kind of the only live request
+// addressed to requester across exec and MCP elicitation requests.
+func (al *AgentLoop) solePendingApprovalToken(requester bus.InboundContext) (string, bool, int) {
+	var token string
+	var elicitation bool
+	var count int
+	now := time.Now()
+	al.pendingExecApprovals.Range(func(key, value any) bool {
+		pending, _ := value.(*pendingExecApproval)
+		if pending != nil && now.Before(pending.expires) && sameExecRequester(pending.origin, requester) {
+			token, _ = key.(string)
+			elicitation = false
+			count++
+		}
+		return true
+	})
+	al.pendingMCPElicitations.Range(func(key, value any) bool {
+		pending, _ := value.(*pendingMCPElicitation)
+		if pending != nil && now.Before(pending.expires) && sameExecRequester(pending.origin, requester) {
+			token, _ = key.(string)
+			elicitation = true
+			count++
+		}
+		return true
+	})
+	return token, elicitation, count
+}
+
 // sameExecRequester reports whether both contexts identify the same user in the
 // same conversation.
 func sameExecRequester(a, b bus.InboundContext) bool {
@@ -363,24 +499,6 @@ func sameExecRequester(a, b bus.InboundContext) bool {
 		a.TopicID == b.TopicID &&
 		a.SpaceID == b.SpaceID &&
 		a.SenderID == b.SenderID
-}
-
-// soleExecApprovalToken returns the token of a live request addressed to
-// requester and how many such requests exist. The token is only meaningful when
-// the count is exactly one.
-func (al *AgentLoop) soleExecApprovalToken(requester bus.InboundContext) (string, int) {
-	var token string
-	var count int
-	now := time.Now()
-	al.pendingExecApprovals.Range(func(key, value any) bool {
-		pending, _ := value.(*pendingExecApproval)
-		if pending != nil && now.Before(pending.expires) && sameExecRequester(pending.origin, requester) {
-			token, _ = key.(string)
-			count++
-		}
-		return true
-	})
-	return token, count
 }
 
 // sendExecApprovalReply delivers a short operational reply to the requester

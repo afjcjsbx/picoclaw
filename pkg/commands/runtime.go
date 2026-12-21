@@ -28,6 +28,23 @@ type MCPToolInfo struct {
 	Parameters  []MCPToolParameterInfo
 }
 
+type MCPPromptArgumentInfo struct {
+	Name        string
+	Description string
+	Required    bool
+}
+
+type MCPPromptInfo struct {
+	Name        string
+	Description string
+	Arguments   []MCPPromptArgumentInfo
+}
+
+type MCPServerPrompts struct {
+	Server  string
+	Prompts []MCPPromptInfo
+}
+
 // PluginInfo describes an installed plugin package or configured plugin entry.
 type PluginInfo struct {
 	ID          string
@@ -90,6 +107,7 @@ type Runtime struct {
 	ListSkillNames     func() []string
 	ListMCPServers     func(ctx context.Context) []MCPServerInfo
 	ListMCPTools       func(ctx context.Context, serverName string) ([]MCPToolInfo, error)
+	ListMCPPrompts     func(serverName string) ([]MCPServerPrompts, error)
 	ListPlugins        func(ctx context.Context) []PluginInfo
 	GetEnabledChannels func() []string
 	GetActiveTurnTree  func() []TurnInfo // Active root turn of the session followed by its subagents

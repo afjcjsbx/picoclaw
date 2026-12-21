@@ -132,28 +132,71 @@ func absEnvFile(envFile, workspace string) string {
 	return filepath.Join(workspace, envFile)
 }
 
-// loadToolCache returns nil on a missing, corrupt or empty cache.
-func (m *Manager) loadToolCache(name string, cfg config.MCPServerConfig) []*mcp.Tool {
+// toolCacheFile is the on-disk metadata snapshot for a lazy server. Version 2
+// stores prompts and the resources capability alongside the tools. Files from
+// older builds containing a bare tool array are still accepted.
+type toolCacheFile struct {
+	Version            int           `json:"version"`
+	Tools              []*mcp.Tool   `json:"tools"`
+	Prompts            []*mcp.Prompt `json:"prompts,omitempty"`
+	ResourcesSupported bool          `json:"resources_supported,omitempty"`
+}
+
+const toolCacheVersion = 2
+
+func validCachedTools(tools []*mcp.Tool) bool {
+	if len(tools) == 0 {
+		return false
+	}
+	for _, tool := range tools {
+		if tool == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Manager) loadServerCache(name string, cfg config.MCPServerConfig) *toolCacheFile {
 	data, err := os.ReadFile(m.toolCachePath(name, cfg))
 	if err != nil {
 		return nil
 	}
-	var tools []*mcp.Tool
-	if json.Unmarshal(data, &tools) != nil {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
 		return nil
 	}
-	for _, tool := range tools {
-		if tool == nil {
+	if trimmed[0] == '[' {
+		var tools []*mcp.Tool
+		if json.Unmarshal(trimmed, &tools) != nil || !validCachedTools(tools) {
+			return nil
+		}
+		return &toolCacheFile{Version: 1, Tools: tools}
+	}
+	var cache toolCacheFile
+	if json.Unmarshal(trimmed, &cache) != nil || !validCachedTools(cache.Tools) {
+		return nil
+	}
+	for _, prompt := range cache.Prompts {
+		if prompt == nil {
 			return nil
 		}
 	}
-	return tools
+	return &cache
+}
+
+// loadToolCache returns nil on a missing, corrupt or empty cache.
+func (m *Manager) loadToolCache(name string, cfg config.MCPServerConfig) []*mcp.Tool {
+	cache := m.loadServerCache(name, cfg)
+	if cache == nil {
+		return nil
+	}
+	return cache.Tools
 }
 
 // saveToolCache refreshes the cache after a real dial. It only writes when the
-// bytes change, so steady state costs no flash writes. Tools are stored sorted by
-// name: a server that lists them in map order would otherwise rewrite the file on
-// every start.
+// bytes change, so steady state costs no flash writes. Tools and prompts are
+// stored sorted by name: a server that lists them in map order would otherwise
+// rewrite the file on every start.
 func (m *Manager) saveToolCache(name string, conn *ServerConnection) {
 	if !m.lazyEnabled(conn.Config) || len(conn.Tools) == 0 {
 		return
@@ -165,7 +208,23 @@ func (m *Manager) saveToolCache(name string, conn *ServerConnection) {
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
-	data, err := json.Marshal(tools)
+	var prompts []*mcp.Prompt
+	if len(conn.Prompts) > 0 {
+		prompts = slices.Clone(conn.Prompts)
+		slices.SortStableFunc(prompts, func(a, b *mcp.Prompt) int {
+			if a == nil || b == nil {
+				return 0
+			}
+			return strings.Compare(a.Name, b.Name)
+		})
+	}
+	cache := toolCacheFile{
+		Version:            toolCacheVersion,
+		Tools:              tools,
+		Prompts:            prompts,
+		ResourcesSupported: conn.ResourcesSupported,
+	}
+	data, err := json.Marshal(cache)
 	if err != nil {
 		return
 	}
@@ -188,8 +247,8 @@ func (m *Manager) saveToolCache(name string, conn *ServerConnection) {
 // installFromCache registers a lazy server without starting it. It reports
 // false on a cache miss so the caller discovers the tools with a real dial.
 func (m *Manager) installFromCache(name string, cfg config.MCPServerConfig) bool {
-	tools := m.loadToolCache(name, cfg)
-	if len(tools) == 0 {
+	cache := m.loadServerCache(name, cfg)
+	if cache == nil || len(cache.Tools) == 0 {
 		return false
 	}
 	m.mu.Lock()
@@ -197,16 +256,27 @@ func (m *Manager) installFromCache(name string, cfg config.MCPServerConfig) bool
 	if m.closed.Load() {
 		return false
 	}
-	m.setIdleLocked(name, cfg, tools)
+	m.setIdleLocked(name, cfg, cache.Tools, cache.Prompts, cache.ResourcesSupported)
 	logger.InfoCF("mcp", "MCP server registered lazily from tool cache",
-		map[string]any{"server": name, "tool_count": len(tools)})
+		map[string]any{"server": name, "tool_count": len(cache.Tools)})
 	return true
 }
 
 // setIdleLocked installs a placeholder with no process. Callers hold m.mu and
 // pass the returned connection to closeReplacedConnection after unlocking.
-func (m *Manager) setIdleLocked(name string, cfg config.MCPServerConfig, tools []*mcp.Tool) *ServerConnection {
-	replaced := m.replaceConnection(name, &ServerConnection{Config: cfg, Tools: tools})
+func (m *Manager) setIdleLocked(
+	name string,
+	cfg config.MCPServerConfig,
+	tools []*mcp.Tool,
+	prompts []*mcp.Prompt,
+	resourcesSupported bool,
+) *ServerConnection {
+	replaced := m.replaceConnection(name, &ServerConnection{
+		Config:             cfg,
+		Tools:              tools,
+		Prompts:            prompts,
+		ResourcesSupported: resourcesSupported,
+	})
 	m.setServerStatusLocked(name, cfg, ConnectionIdle, nil, tools)
 	return replaced
 }
@@ -229,7 +299,7 @@ func (m *Manager) park(name string, conn *ServerConnection) {
 		conn.touchIdle()
 		return
 	}
-	replaced := m.setIdleLocked(name, conn.Config, conn.Tools)
+	replaced := m.setIdleLocked(name, conn.Config, conn.Tools, conn.Prompts, conn.ResourcesSupported)
 	m.mu.Unlock()
 	closeReplacedConnection(replaced)
 	logger.InfoCF("mcp", "Stopped idle MCP server; it restarts on the next call",

@@ -113,12 +113,19 @@ func inheritedMCPEnv(environ []string, inheritAll bool) map[string]string {
 
 // ServerConnection represents a connection to an MCP server
 type ServerConnection struct {
-	plugin      bool // Plugin calls are never automatically replayed after disconnect.
-	cancel      context.CancelFunc
-	forceClose  func() error // kills a stdio child when a graceful close exceeds the deadline
-	Config      config.MCPServerConfig
-	Session     *mcp.ClientSession
-	Tools       []*mcp.Tool
+	plugin     bool // Plugin calls are never automatically replayed after disconnect.
+	cancel     context.CancelFunc
+	forceClose func() error // kills a stdio child when a graceful close exceeds the deadline
+	Config     config.MCPServerConfig
+	Session    *mcp.ClientSession
+	Tools      []*mcp.Tool
+	// Prompts caches prompt metadata (name/description/arguments). Full prompt
+	// content is fetched only when invoked.
+	Prompts []*mcp.Prompt
+	// ResourcesSupported records that the server advertised resources.
+	ResourcesSupported bool
+	// elicitation correlates server input requests with the active tool call.
+	elicitation *elicitationState
 	reconnectMu sync.Mutex
 
 	// Lazy stdio servers only (see lazy.go). A nil Session marks a placeholder
@@ -146,6 +153,36 @@ type Manager struct {
 	reconnectMu sync.Mutex
 	// lazyDir is the tool-schema cache directory; empty keeps every server eager.
 	lazyDir string
+	// workspace is the file:// root advertised to native MCP servers.
+	workspace string
+	// elicitationHandler handles server input requests; nil leaves elicitation
+	// unsupported for that client.
+	elicitationHandler ElicitationHandler
+}
+
+type dialOptions struct {
+	workspace   string
+	elicitation ElicitationHandler
+}
+
+type dialOptionsKey struct{}
+
+func withDialOptions(ctx context.Context, opts dialOptions) context.Context {
+	return context.WithValue(ctx, dialOptionsKey{}, opts)
+}
+
+func dialOptionsFromContext(ctx context.Context) dialOptions {
+	opts, _ := ctx.Value(dialOptionsKey{}).(dialOptions)
+	return opts
+}
+
+func (m *Manager) dialOptions() dialOptions {
+	if m == nil {
+		return dialOptions{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return dialOptions{workspace: m.workspace, elicitation: m.elicitationHandler}
 }
 
 var connectServerFunc = connectServer
@@ -157,6 +194,14 @@ type ManagerOption func(*Manager)
 func WithRuntimeEvents(eventBus runtimeevents.Bus) ManagerOption {
 	return func(m *Manager) {
 		m.runtimeEvents = eventBus
+	}
+}
+
+// WithElicitationHandler installs the callback that forwards MCP elicitation
+// requests to the originating user.
+func WithElicitationHandler(handler ElicitationHandler) ManagerOption {
+	return func(m *Manager) {
+		m.elicitationHandler = handler
 	}
 }
 
@@ -192,6 +237,9 @@ func (m *Manager) LoadFromMCPConfig(
 	mcpCfg config.MCPConfig,
 	workspacePath string,
 ) error {
+	m.mu.Lock()
+	m.workspace = workspacePath
+	m.mu.Unlock()
 	for name, serverCfg := range mcpCfg.Servers {
 		m.setServerStatus(name, serverCfg, initialServerState(mcpCfg.Enabled, serverCfg), nil, nil)
 	}
@@ -350,6 +398,7 @@ func (m *Manager) ConnectServer(
 ) error {
 	m.setServerStatus(name, cfg, ConnectionConnecting, nil, nil)
 	m.publishServerEvent(runtimeevents.KindMCPServerConnecting, name, cfg, 0, nil)
+	ctx = withDialOptions(ctx, m.dialOptions())
 	conn, err := connectServerFunc(ctx, name, cfg)
 	if err != nil {
 		m.setServerStatus(name, cfg, ConnectionError, err, nil)
@@ -439,7 +488,7 @@ func (m *Manager) watchServerConnection(name string, conn *ServerConnection) {
 		// before closing it, so it never lands here). Leave a placeholder so the
 		// next call starts the server cleanly instead of failing on a dead
 		// session and reporting the call's outcome as uncertain.
-		replaced := m.setIdleLocked(name, conn.Config, conn.Tools)
+		replaced := m.setIdleLocked(name, conn.Config, conn.Tools, conn.Prompts, conn.ResourcesSupported)
 		m.setServerStatusLocked(name, conn.Config, ConnectionIdle, err, conn.Tools)
 		m.mu.Unlock()
 		closeReplacedConnection(replaced)
@@ -521,7 +570,12 @@ func connectServerWithOAuth(
 		forceClose = fc.ForceClose
 	}
 
-	dialed, err := dialServer(ctx, "picoclaw", transport, name)
+	dialOpts := dialOptionsFromContext(ctx)
+	tracker := newElicitationState(name, dialOpts.elicitation)
+	dialed, err := dialServer(ctx, "picoclaw", transport, name, dialSetup{
+		workspace:   dialOpts.workspace,
+		elicitation: tracker,
+	})
 	if err != nil {
 		// A canceled or failed handshake can leave a stdio child behind; kill
 		// it before returning so failed reloads do not leak MCP processes.
@@ -542,10 +596,13 @@ func connectServerWithOAuth(
 		})
 
 	return &ServerConnection{
-		Config:     cfg,
-		Session:    dialed.Session,
-		Tools:      dialed.Tools,
-		forceClose: forceClose,
+		Config:             cfg,
+		Session:            dialed.Session,
+		Tools:              dialed.Tools,
+		Prompts:            dialed.Prompts,
+		ResourcesSupported: dialed.ResourcesSupported,
+		elicitation:        tracker,
+		forceClose:         forceClose,
 	}, nil
 }
 
@@ -616,7 +673,7 @@ func (m *Manager) CallTool(
 	}
 	replaySafe := mcpToolIsReadOnly(conn, toolName)
 
-	result, err := conn.Session.CallTool(ctx, params)
+	result, err := callSessionTool(ctx, conn, params)
 	if err != nil {
 		if !conn.plugin && shouldReconnectCallError(err, conn.Config) {
 			logger.WarnCF("mcp", "MCP server session was lost during tool call, reconnecting",
@@ -645,7 +702,7 @@ func (m *Manager) CallTool(
 			if conn, startErr = m.ensureStarted(ctx, serverName, reconnectedConn); startErr != nil {
 				return nil, fmt.Errorf("failed to call tool: %w", startErr)
 			}
-			result, err = conn.Session.CallTool(ctx, params)
+			result, err = callSessionTool(ctx, conn, params)
 			if err == nil {
 				return result, nil
 			}
@@ -655,6 +712,17 @@ func (m *Manager) CallTool(
 	}
 
 	return result, nil
+}
+
+// callSessionTool marks the call as active for elicitation correlation.
+func callSessionTool(
+	ctx context.Context,
+	conn *ServerConnection,
+	params *mcp.CallToolParams,
+) (*mcp.CallToolResult, error) {
+	endCall := conn.elicitation.begin(ctx)
+	defer endCall()
+	return conn.Session.CallTool(ctx, params)
 }
 
 // listServerTools lists the tools exposed by a session. A single listing error
@@ -864,6 +932,7 @@ func (m *Manager) reconnectServer(
 	m.setServerStatus(serverName, staleConn.Config, ConnectionConnecting, nil, staleConn.Tools)
 	m.publishServerEvent(runtimeevents.KindMCPServerConnecting, serverName, staleConn.Config, len(staleConn.Tools), nil)
 	dialCtx, linked := detachedDialContext(ctx)
+	dialCtx = withDialOptions(dialCtx, m.dialOptions())
 	freshConn, err := connectServerFunc(dialCtx, serverName, staleConn.Config)
 	linked()
 	if err != nil {

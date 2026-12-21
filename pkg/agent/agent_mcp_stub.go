@@ -5,6 +5,8 @@ package agent
 import (
 	"context"
 
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
@@ -57,3 +59,22 @@ func (al *AgentLoop) ReconnectMCPServer(context.Context, string) error { return 
 func (al *AgentLoop) MCPServerStatuses() map[string]mcp.ServerStatus { return nil }
 
 func agentHasDiscoverableMCPServers(*config.Config, map[string]struct{}) bool { return false }
+
+// expandMCPPromptCommand is a no-op without MCP support.
+func (al *AgentLoop) expandMCPPromptCommand(
+	context.Context,
+	bus.InboundMessage,
+	*AgentInstance,
+	*processOptions,
+) (bool, string) {
+	return false, ""
+}
+
+// listMCPPromptsForAgent returns no prompts without MCP support.
+func (al *AgentLoop) listMCPPromptsForAgent(
+	context.Context,
+	*AgentInstance,
+	string,
+) ([]commands.MCPServerPrompts, error) {
+	return nil, nil
+}

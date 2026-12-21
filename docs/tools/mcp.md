@@ -45,9 +45,49 @@ sentence such as `how can I create an issue` is matched on `create` and `issue` 
 | `enabled`              | bool   | false   | Enable MCP integration globally              |
 | `discovery`            | object | `{}`    | Configuration for Tool Discovery (see below) |
 | `max_inline_text_chars`| int    | 16384   | Head+tail budget for MCP text: beyond this, the model keeps the first 40% and the last 60% of the sanitized text (with an omission notice) and the full payload is saved as a workspace artifact |
+| `elicitation_timeout_seconds` | int | 300 | How long an MCP server input request waits for the originating user before it is automatically declined |
 | `servers`              | object | `{}`    | Map of server name to server config          |
 
 Oversized MCP text results are bounded, not dropped: the model keeps the first 40% and the last 60% of the sanitized text around an `[MCP RESULT TRUNCATED - N chars omitted out of T total]` notice, while the full raw payload is saved to `<workspace>/.artifacts/mcp/` and exposed via a `[file:...]` artifact path. When the text result is a JSON object shaped `{"result": <text>, ...}` with only known keys and a non-empty string `result`, it is unwrapped before the write: the artifact holds the wrapped text with real newlines plus a `<mcp-result-metadata>` block carrying siblings embedded in that text object, so `read_file`/`search_files` can page it instead of reading one escaped JSON line; anything unrecognized stays verbatim. The protocol-level `structuredContent` and `_meta` fields of `CallToolResult` are separate from the text content and are not included by this rewrite. If the artifact write fails, the bounded view stays inline and the payload is handed to the generic large-result spillover, which saves it under `<workspace>/.artifacts/tool/` instead (using the same pageable text for an unwrapped payload).
+
+## Prompts, resources, roots and elicitation
+
+Beyond tools, PicoClaw uses the MCP prompts, resources, roots and elicitation features without keeping extra processes or idle memory.
+
+### Workspace roots
+
+Native MCP connections advertise the agent workspace as a `file://` root (`name: "workspace"`). Servers that still use the roots feature can discover the project directory without an extra configuration field. Roots are deprecated in newer protocol versions, so servers may ignore them.
+
+### Prompts
+
+Prompt metadata (name, description and arguments) is cached alongside the tool schemas, including for lazy servers. Full prompt content is downloaded only when invoked:
+
+```text
+/mcp-prompts                 # list prompts across connected servers
+/mcp-prompts github          # list prompts for one server
+/mcp-prompt github review_pr pr_number=42 style=concise
+```
+
+`/mcp-prompt` expands into a normal user turn, just like a custom Markdown command. Arguments are `key=value` pairs; quote a value containing spaces (for example `title="Fix bug"`). Required prompt arguments are checked from the cached metadata before contacting the server. The prompt text is sanitized and bounded by `tools.mcp.max_inline_text_chars`; lazy stdio servers start on the first invocation.
+
+### Resources
+
+When at least one connected server allowed for an agent advertises the resources capability, PicoClaw registers two tools for that agent:
+
+- `list_resources` — optional `server` argument; lists resources and resource templates.
+- `read_resource` — required `server` and `uri` arguments; reads a resource.
+
+Results are textual; binary resource contents are summarized instead of inlined. Large text is saved under `<workspace>/.artifacts/mcp/` with the same head+tail preview and `[file:...]` artifact path used by MCP tool results. If the last resource-capable server is disabled, the tools are removed.
+
+### Elicitation
+
+When a server asks the user for form input during a tool call, PicoClaw routes the request to the originating conversation:
+
+- The Web UI receives an approval card with the server's message and form fields; submitting it sends the values back to the server.
+- Other channels receive a text prompt listing the fields. Reply with one `field=value` line per field followed by `approve <token>`, or reply `deny <token>` to decline. A request with no fields accepts `approve <token>` directly. In the Web UI, values are sent as a JSON object after the `approve <token>` line.
+- Input is validated against the requested schema (types, required fields, enum choices) and bounded (at most 32 fields, 4,000 characters per value and 32 KiB per reply). Invalid input is rejected with a notice and the request stays pending so the user can retry.
+- The request waits `tools.mcp.elicitation_timeout_seconds` (default `300`). A timeout, a missing or stopped channel, an automated sender (`cron`, `heartbeat`), a headless/CLI origin or any non-interactive origin automatically declines the request. Only the requesting channel/account/chat/topic/space/sender can answer it.
+- Approval replies are consumed by the agent loop before steering or the LLM, so they never enter the conversation history.
 
 ## Discovery Config (`discovery`)
 
@@ -150,7 +190,7 @@ By default every enabled stdio server is spawned when PicoClaw starts, even if t
 }
 ```
 
-- The model still sees the server's tools from the first turn. The first start of a lazy server (or any change to its `command`, `args`, `env`, `env_file` or `inherit_env`) runs it once to discover the tools, saves them under `<picoclaw home>/cache/mcp/`, and stops it. Later starts read that file and spawn nothing.
+- The model still sees the server's tools from the first turn. The first start of a lazy server (or any change to its `command`, `args`, `env`, `env_file` or `inherit_env`) runs it once to discover the tools and prompt metadata plus the resources capability, saves them under `<picoclaw home>/cache/mcp/`, and stops it. Later starts read that file and spawn nothing.
 - The cache is refreshed whenever the server really starts. If its tool list changed, the new list is saved and takes effect for the model after a restart.
 - The first call to a cold server is slower: it includes the spawn, the MCP handshake and, for `npx -y`, any package download, all counted against that tool call. Cancelling the turn during the start kills the process; the next call retries.
 - With `idle_timeout_seconds`, the process is stopped after that long without a call and restarted by the next one. In-memory state (an open browser page, a scratch database) is lost, so leave it at `0` for stateful servers.

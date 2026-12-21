@@ -77,7 +77,10 @@ type AgentLoop struct {
 	// pendingExecApprovals maps approval tokens to the user waiting for an
 	// answer when exec cannot classify a command.
 	pendingExecApprovals sync.Map
-	mu                   sync.RWMutex
+	// pendingMCPElicitations maps approval tokens to an MCP server input
+	// request waiting for the originating user's answer.
+	pendingMCPElicitations sync.Map
+	mu                     sync.RWMutex
 
 	// workerSem limits concurrent turn processing workers.
 	workerSem chan struct{}
