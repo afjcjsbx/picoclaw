@@ -25,6 +25,11 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 		return msg, false
 	}
 
+	maxSize := 0
+	if nativeCfg != nil {
+		maxSize = al.GetConfig().Agents.Defaults.GetMaxMediaSize()
+	}
+
 	// Walk the audio media refs in order. Every audio clip takes one slot, so a
 	// transcript lines up with the annotation it belongs to even when a clip
 	// before it is passed on natively or could not be transcribed.
@@ -42,7 +47,7 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 			keptMedia = append(keptMedia, ref)
 			continue
 		}
-		if nativeCfg != nil && audioClipInlinable(nativeCfg, path, meta) {
+		if nativeCfg != nil && audioClipInlinable(nativeCfg, path, meta, maxSize) {
 			// The selected model takes this clip as audio input: leave the
 			// attachment in place so media resolution inlines it instead of
 			// calling the transcriber.
@@ -50,6 +55,12 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 			slots = append(slots, "")
 			keptMedia = append(keptMedia, ref)
 			continue
+		}
+		if nativeCfg != nil {
+			logger.InfoCF("voice", "Audio clip cannot be sent inline, transcribing instead", map[string]any{
+				"ref":      ref,
+				"max_size": maxSize,
+			})
 		}
 		if al.transcriber == nil {
 			slots = append(slots, "")

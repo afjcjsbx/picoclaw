@@ -6,6 +6,7 @@
 package agent
 
 import (
+	"os"
 	"strings"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
@@ -117,8 +118,15 @@ func (al *AgentLoop) nativeAudioModelConfig(msg bus.InboundMessage) *config.Mode
 }
 
 // audioClipInlinable reports whether the stored clip can be sent inline to
-// modelCfg, so the caller can keep it as media instead of transcribing it.
-func audioClipInlinable(modelCfg *config.ModelConfig, localPath string, meta media.MediaMeta) bool {
+// modelCfg, so the caller can keep it as media instead of transcribing it. It
+// mirrors what media resolution will do: the container must be one the model's
+// wire format accepts and the file must fit in maxSize bytes, otherwise the
+// clip would be dropped there and the model would never hear it.
+func audioClipInlinable(modelCfg *config.ModelConfig, localPath string, meta media.MediaMeta, maxSize int) bool {
+	info, err := os.Stat(localPath)
+	if err != nil || info.Size() > int64(maxSize) {
+		return false
+	}
 	mime, ok := canonicalAudioMIME(localPath, detectMIME(localPath, meta), meta)
 	return ok && providers.ModelAcceptsAudioMIME(modelCfg, mime)
 }

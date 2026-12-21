@@ -368,3 +368,30 @@ func TestPrepareInboundMessageForAgent_MixedClipsKeepAnnotationAlignment(t *test
 		t.Fatalf("media = %v, want only the wav clip kept for the model", got.Media)
 	}
 }
+
+func TestPrepareInboundMessageForAgent_TranscribesClipAboveMaxMediaSize(t *testing.T) {
+	cfg, store, ref := audioNativeTestConfig(t, &config.ModelConfig{
+		ModelName: "audio-model",
+		Model:     "openai/gpt-4o-audio-preview",
+	})
+	// "fake audio" is 10 bytes: too big to be inlined, so the model would never
+	// hear it unless the transcriber picks the clip up.
+	cfg.Agents.Defaults.MaxMediaSize = 4
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "ok"})
+	al.SetMediaStore(store)
+	transcriber := &countingTranscriber{text: "hello there"}
+	al.SetTranscriber(transcriber)
+
+	got := al.prepareInboundMessageForAgent(context.Background(), testInboundMessage(bus.InboundMessage{
+		Channel:  "telegram",
+		ChatID:   "chat-1",
+		SenderID: "user-1",
+		Content:  "[voice]",
+		Media:    []string{ref},
+	}))
+
+	if transcriber.calls.Load() != 1 || got.Content != "[voice: hello there]" || len(got.Media) != 0 {
+		t.Fatalf("calls = %d content = %q media = %v, want the oversized clip transcribed",
+			transcriber.calls.Load(), got.Content, got.Media)
+	}
+}
