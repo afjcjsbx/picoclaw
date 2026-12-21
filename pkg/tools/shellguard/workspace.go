@@ -1,11 +1,17 @@
 package shellguard
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
 )
+
+// protectedPathReason is the only workspace-policy error protected-only mode
+// is allowed to surface: the path is a protected trash location, which stays
+// forbidden even when workspace containment is disabled.
+const protectedPathReason = "path targets protected workspace trash"
 
 // WorkspacePolicy describes the static context used to decide whether a
 // command can reach outside the workspace.
@@ -88,13 +94,32 @@ func CheckProtectedPathsFile(command string, file *syntax.File, policy Workspace
 		return nil
 	}
 	policy.ProtectedOnly = true
+	var err error
 	if normalized := normalizeWorkspace(command); normalized != command {
-		if normalizedFile, err := Parse(normalized); err == nil {
-			return checkWorkspaceFile(normalizedFile, policy, 0)
+		normalizedFile, parseErr := Parse(normalized)
+		if parseErr != nil {
+			return protectedOnlyError(parseErr)
 		}
+		err = checkWorkspaceFile(normalizedFile, policy, 0)
+	} else {
+		err = checkWorkspaceFile(file, policy, 0)
+	}
+	return protectedOnlyError(err)
+}
+
+// protectedOnlyError filters checkWorkspaceFile errors down to protected-path
+// denials. Other workspace errors (for example a punctuation-only token that
+// trims to an empty path) belong to workspace containment and must never turn
+// into false positives when workspace restriction is disabled.
+func protectedOnlyError(err error) error {
+	if err == nil {
 		return nil
 	}
-	return checkWorkspaceFile(file, policy, 0)
+	var wsErr *WorkspaceError
+	if errors.As(err, &wsErr) && wsErr.Reason == protectedPathReason {
+		return err
+	}
+	return nil
 }
 
 // checkWorkspaceScript parses command and applies the workspace policy. The
@@ -517,6 +542,9 @@ func (s *workspaceState) checkPath(path string) error {
 	// usable.
 	path = strings.TrimRight(path, ",)]}:")
 	if path == "" {
+		if s.policy.ProtectedOnly {
+			return nil
+		}
 		return newWorkspaceError("path outside working dir")
 	}
 	if filepath.IsAbs(path) {
@@ -540,10 +568,13 @@ func (s *workspaceState) checkPathFrom(path, cwd string) error {
 	}
 	absolute, err := filepath.Abs(path)
 	if err != nil {
+		if s.policy.ProtectedOnly {
+			return nil
+		}
 		return newWorkspaceError("path outside working dir")
 	}
 	if s.policy.ProtectedPath != nil && s.policy.ProtectedPath(absolute) {
-		return newWorkspaceError("path targets protected workspace trash")
+		return newWorkspaceError(protectedPathReason)
 	}
 	if s.policy.ProtectedOnly {
 		return nil
