@@ -15,7 +15,8 @@ regular stdio MCP server from `tools.mcp.servers`.
    fresh temporary profile, minimal environment, and a private CDP channel.
 2. When `--source-cdp` is configured, the server reads the current page URL and
    origin-scoped session state from the agent browser over CDP. Otherwise the
-   model supplies `page_url` (HTTPS, or HTTP on loopback).
+   model supplies `page_url` (HTTPS, or HTTP on a loopback host you listed).
+   Either way the page host must match `--allowed-hosts`.
 3. The tool returns immediately with `action="forward_url"`, a one-time `url`,
    and `handoff_id`. The model sends that URL to the user in the chat, as it
    would any other link.
@@ -52,7 +53,8 @@ or channel changes are required.
           "command": "/usr/local/bin/browser-handoff-mcp",
           "args": [
             "--listen", "127.0.0.1:18791",
-            "--source-cdp", "http://127.0.0.1:19222"
+            "--source-cdp", "http://127.0.0.1:19222",
+            "--allowed-hosts", "cinema.example.com"
           ]
         }
       }
@@ -85,7 +87,8 @@ to the externally reachable origin, for example:
 tailscale serve --bg http://127.0.0.1:18791
 browser-handoff-mcp --listen 127.0.0.1:18791 \
   --public-url https://host.tailXXXX.ts.net \
-  --source-cdp http://127.0.0.1:19222
+  --source-cdp http://127.0.0.1:19222 \
+  --allowed-hosts cinema.example.com
 ```
 
 The returned link becomes
@@ -103,7 +106,7 @@ only page protection is the one-time token.
 | `--source-cdp` | `BROWSER_HANDOFF_SOURCE_CDP` | empty | Loopback CDP endpoint of the agent browser. |
 | `--browser-path` | `BROWSER_HANDOFF_BROWSER_PATH` | auto-detect | Chromium/Chrome executable for the isolated browser. |
 | `--browser-arg` | `BROWSER_HANDOFF_BROWSER_ARGS` | empty | Extra Chromium/Chrome argument for the isolated browser. Repeatable; the env variable is whitespace-separated. Use `--browser-arg --no-sandbox` when PicoClaw runs as root on Linux or in a container. |
-| `--allowed-hosts` | `BROWSER_HANDOFF_ALLOWED_HOSTS` | empty (any HTTPS host) | Comma-separated allowlist for `page_url`. |
+| `--allowed-hosts` | `BROWSER_HANDOFF_ALLOWED_HOSTS` | **required** | Comma-separated hosts a handoff may target, subdomains included. Applies to `page_url` and to the page read from `--source-cdp`. `*` allows any HTTPS host (never plain-HTTP loopback). Plain-HTTP loopback hosts such as `127.0.0.1` work only when listed by name. |
 | `--timeout-seconds` | `BROWSER_HANDOFF_TIMEOUT_SECONDS` | `300` | How long a handoff stays pending before expiring. |
 | `--max-sessions` | `BROWSER_HANDOFF_MAX_SESSIONS` | `2` | Maximum concurrent isolated browsers. |
 
@@ -123,7 +126,7 @@ action.
 | `summary` | Required for `start`: concise description of the order/step. No secrets or card data. |
 | `instructions` | Optional short instructions shown in the handoff view. |
 | `amount`, `currency` | Optional payment total and three-letter ISO code; both required when `kind=payment`. |
-| `page_url` | Optional HTTPS target page; required when `--source-cdp` is not configured. Ignored when `--source-cdp` is set. |
+| `page_url` | Optional HTTPS target page on an allowed host; required when `--source-cdp` is not configured. Ignored when `--source-cdp` is set. |
 
 Never pass passwords, OTP codes, card numbers, CVV, expiry dates, or banking
 credentials in any tool argument. They must only be entered in the isolated
@@ -156,6 +159,13 @@ and the agent should not have untrusted code execution on the same host.)
   forward the link through any channel; send it only to the intended user in a
   private conversation. The URL is a bearer capability for the duration of the
   handoff.
+- `--allowed-hosts` is required and fails closed. The handoff page is shown to
+  the user under a trusted origin, so a prompt-injected model must not be able
+  to wrap an arbitrary site in it. `service`, `summary`, `amount` and
+  `instructions` are written by the model and cannot be verified against the
+  remote page; the handoff page says so and shows the real page address, and
+  bidi/zero-width characters are rejected so the text cannot be visually
+  reordered. Prefer a short, specific allowlist over `*`.
 - The isolated browser uses a fresh temporary profile, no saved cards,
   passwords, or extensions, a minimal environment that excludes PicoClaw
   secrets, and process-group cleanup on exit. On Linux and macOS it is

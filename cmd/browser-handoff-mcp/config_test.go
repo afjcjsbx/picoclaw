@@ -12,9 +12,13 @@ func envMap(values map[string]string) func(string) string {
 	return func(key string) string { return values[key] }
 }
 
+// allowedHostsArgs satisfies the required --allowed-hosts so a test can focus
+// on one other setting.
+var allowedHostsArgs = []string{"--allowed-hosts", "example.test"}
+
 func TestParseConfigDefaults(t *testing.T) {
 	t.Parallel()
-	cfg, err := parseConfig(nil, envMap(nil), io.Discard)
+	cfg, err := parseConfig(allowedHostsArgs, envMap(nil), io.Discard)
 	if err != nil {
 		t.Fatalf("parseConfig() error = %v", err)
 	}
@@ -30,8 +34,29 @@ func TestParseConfigDefaults(t *testing.T) {
 	if cfg.MaxSessions != defaultMaxSessions {
 		t.Fatalf("MaxSessions = %d", cfg.MaxSessions)
 	}
-	if len(cfg.AllowedHosts) != 0 {
+	if len(cfg.AllowedHosts) != 1 || cfg.AllowedHosts[0] != "example.test" {
 		t.Fatalf("AllowedHosts = %v", cfg.AllowedHosts)
+	}
+}
+
+func TestParseConfigRequiresAllowedHosts(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		args []string
+		env  map[string]string
+	}{
+		"unset":      {},
+		"empty flag": {args: []string{"--allowed-hosts", " , "}},
+		"empty env":  {env: map[string]string{"BROWSER_HANDOFF_ALLOWED_HOSTS": " "}},
+	} {
+		if _, err := parseConfig(tc.args, envMap(tc.env), io.Discard); err == nil ||
+			!strings.Contains(err.Error(), "allowed-hosts") {
+			t.Errorf("%s: error = %v, want allowed-hosts requirement", name, err)
+		}
+	}
+	cfg, err := parseConfig([]string{"--allowed-hosts", "*"}, envMap(nil), io.Discard)
+	if err != nil || len(cfg.AllowedHosts) != 1 || cfg.AllowedHosts[0] != "*" {
+		t.Fatalf("wildcard config = %+v, err = %v", cfg, err)
 	}
 }
 
@@ -93,7 +118,7 @@ func TestParseConfigEnvAndFlagOverrides(t *testing.T) {
 
 func TestParseConfigBrowserArgs(t *testing.T) {
 	t.Parallel()
-	cfg, err := parseConfig(nil, envMap(map[string]string{
+	cfg, err := parseConfig(allowedHostsArgs, envMap(map[string]string{
 		"BROWSER_HANDOFF_BROWSER_ARGS": "--no-sandbox --disable-gpu",
 	}), io.Discard)
 	if err != nil {
@@ -102,17 +127,19 @@ func TestParseConfigBrowserArgs(t *testing.T) {
 	if len(cfg.BrowserArgs) != 2 || cfg.BrowserArgs[0] != "--no-sandbox" || cfg.BrowserArgs[1] != "--disable-gpu" {
 		t.Fatalf("env BrowserArgs = %v", cfg.BrowserArgs)
 	}
-	cfg, err = parseConfig([]string{
+	cfg, err = parseConfig(append([]string{
 		"--browser-arg", "--no-sandbox",
 		"--browser-arg=--disable-gpu",
-	}, envMap(nil), io.Discard)
+	}, allowedHostsArgs...), envMap(nil), io.Discard)
 	if err != nil {
 		t.Fatalf("parseConfig(flag browser args) error = %v", err)
 	}
 	if len(cfg.BrowserArgs) != 2 || cfg.BrowserArgs[0] != "--no-sandbox" || cfg.BrowserArgs[1] != "--disable-gpu" {
 		t.Fatalf("flag BrowserArgs = %v", cfg.BrowserArgs)
 	}
-	if _, err = parseConfig([]string{"--browser-arg", "  "}, envMap(nil), io.Discard); err == nil {
+	if _, err = parseConfig(
+		append([]string{"--browser-arg", "  "}, allowedHostsArgs...), envMap(nil), io.Discard,
+	); err == nil {
 		t.Fatal("empty browser arg was accepted")
 	}
 }
@@ -143,7 +170,8 @@ func TestParseConfigRejectsInvalidInput(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			env := envMap(tc.env)
-			if _, err := parseConfig(tc.args, env, io.Discard); err == nil {
+			args := append(append([]string(nil), tc.args...), allowedHostsArgs...)
+			if _, err := parseConfig(args, env, io.Discard); err == nil {
 				t.Fatalf("parseConfig(%v, %v) succeeded, want error", tc.args, tc.env)
 			}
 		})
@@ -177,7 +205,9 @@ func TestHandoffBaseURL(t *testing.T) {
 
 func TestConfigErrorsMentionUsefulContext(t *testing.T) {
 	t.Parallel()
-	_, err := parseConfig([]string{"--public-url", "https://example.test/path"}, envMap(nil), io.Discard)
+	_, err := parseConfig(
+		append([]string{"--public-url", "https://example.test/path"}, allowedHostsArgs...), envMap(nil), io.Discard,
+	)
 	if err == nil || !strings.Contains(err.Error(), "public-url") {
 		t.Fatalf("error = %v, want public-url context", err)
 	}

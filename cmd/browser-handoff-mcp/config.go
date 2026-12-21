@@ -81,7 +81,7 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (s
 	fs.Var(&browserArgs, "browser-arg",
 		"extra Chromium/Chrome argument for isolated handoff browsers (repeatable; env is whitespace-separated)")
 	fs.StringVar(&allowedHosts, "allowed-hosts", strings.TrimSpace(getenv("BROWSER_HANDOFF_ALLOWED_HOSTS")),
-		"comma-separated allowed target hosts (empty allows any HTTPS host)")
+		"comma-separated hosts a handoff may target, subdomains included (required; * allows any HTTPS host)")
 	fs.IntVar(&timeoutSecs, "timeout-seconds", timeoutDefault,
 		"how long a handoff stays available before expiring")
 	fs.IntVar(&maxSessions, "max-sessions", maxSessionsDefault,
@@ -121,6 +121,11 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (s
 	cfg.BrowserPath = strings.TrimSpace(cfg.BrowserPath)
 	cfg.BrowserArgs = append([]string(nil), browserArgs...)
 	cfg.AllowedHosts = splitHostList(allowedHosts)
+	if len(cfg.AllowedHosts) == 0 {
+		return serverConfig{}, errors.New(
+			"allowed-hosts is required: list the hosts a handoff may target " +
+				"(comma-separated, subdomains included), or * to allow any HTTPS host")
+	}
 	cfg.Timeout = time.Duration(timeoutSecs) * time.Second
 	cfg.MaxSessions = maxSessions
 	return cfg, nil

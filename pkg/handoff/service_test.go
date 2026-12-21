@@ -160,16 +160,17 @@ func TestServiceHandoffPageAndViewer(t *testing.T) {
 	token := testToken(1)
 	decisions := make(chan bool, 1)
 	handoffURL, err := svc.Start(context.Background(), StartOptions{
-		Token:      token,
-		Kind:       KindPayment,
-		Service:    "Example <Cinema>",
-		Summary:    "Example Film, 18:45",
-		Amount:     "17.00",
-		Currency:   "EUR",
-		TargetURL:  "https://shop.example.test/checkout",
-		BaseURL:    httpServer.URL,
-		Timeout:    30 * time.Second,
-		OnDecision: func(ok bool) { decisions <- ok },
+		Token:        token,
+		Kind:         KindPayment,
+		Service:      "Example <Cinema>",
+		Summary:      "Example Film, 18:45",
+		Amount:       "17.00",
+		Currency:     "EUR",
+		TargetURL:    "https://shop.example.test/checkout",
+		AllowedHosts: []string{"shop.example.test"},
+		BaseURL:      httpServer.URL,
+		Timeout:      30 * time.Second,
+		OnDecision:   func(ok bool) { decisions <- ok },
 	})
 	if err != nil {
 		t.Fatalf("Start() error = %v", err)
@@ -336,14 +337,15 @@ func TestServiceResolveTriggersDecisionOnce(t *testing.T) {
 	token := testToken(70)
 	decisions := make(chan bool, 2)
 	if _, err := svc.Start(context.Background(), StartOptions{
-		Token:      token,
-		Kind:       KindOther,
-		Service:    "Shop",
-		Summary:    "Complete the step",
-		TargetURL:  "https://shop.example.test/checkout",
-		BaseURL:    "http://localhost:18790",
-		Timeout:    30 * time.Second,
-		OnDecision: func(ok bool) { decisions <- ok },
+		Token:        token,
+		Kind:         KindOther,
+		Service:      "Shop",
+		Summary:      "Complete the step",
+		TargetURL:    "https://shop.example.test/checkout",
+		AllowedHosts: []string{"shop.example.test"},
+		BaseURL:      "http://localhost:18790",
+		Timeout:      30 * time.Second,
+		OnDecision:   func(ok bool) { decisions <- ok },
 	}); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
@@ -378,10 +380,11 @@ func TestServiceRejectsConcurrentSessionsAndBadTokens(t *testing.T) {
 	svc := NewService(WithLauncher(launcher))
 	base := StartOptions{
 		Kind: KindOther, Service: "M", Summary: "S", Amount: "1.00", Currency: "EUR",
-		TargetURL:   "https://shop.example.test/checkout",
-		BaseURL:     "http://localhost:18790",
-		Timeout:     30 * time.Second,
-		MaxSessions: 2,
+		TargetURL:    "https://shop.example.test/checkout",
+		AllowedHosts: []string{"shop.example.test"},
+		BaseURL:      "http://localhost:18790",
+		Timeout:      30 * time.Second,
+		MaxSessions:  2,
 	}
 	for i, token := range []string{testToken(10), testToken(20)} {
 		opts := base
@@ -425,9 +428,10 @@ func TestServiceExpiredSessionIsUnavailable(t *testing.T) {
 	token := testToken(50)
 	_, err := svc.Start(context.Background(), StartOptions{
 		Token: token, Kind: KindOther, Service: "M", Summary: "S", Amount: "1.00", Currency: "EUR",
-		TargetURL: "https://shop.example.test/checkout",
-		BaseURL:   "http://localhost:18790",
-		Timeout:   time.Nanosecond,
+		TargetURL:    "https://shop.example.test/checkout",
+		AllowedHosts: []string{"shop.example.test"},
+		BaseURL:      "http://localhost:18790",
+		Timeout:      time.Nanosecond,
 	})
 	if err != nil {
 		t.Fatalf("Start() error = %v", err)
@@ -442,6 +446,7 @@ func TestServiceExpiredSessionIsUnavailable(t *testing.T) {
 }
 
 func TestValidateTargetURL(t *testing.T) {
+	allowed := []string{"cinema.example.test", "127.0.0.1", "localhost"}
 	valid := []string{
 		"https://cinema.example.test/checkout",
 		"https://sub.cinema.example.test/pay",
@@ -449,7 +454,7 @@ func TestValidateTargetURL(t *testing.T) {
 		"http://localhost:8080/pay",
 	}
 	for _, raw := range valid {
-		if _, err := ValidateTargetURL(raw, nil); err != nil {
+		if _, err := ValidateTargetURL(raw, allowed); err != nil {
 			t.Errorf("ValidateTargetURL(%q) error = %v", raw, err)
 		}
 	}
@@ -461,20 +466,36 @@ func TestValidateTargetURL(t *testing.T) {
 		"https://user:pass@cinema.example.test/checkout",
 		"https://cinema.example.test/checkout with space",
 		"https://cinema.example.test\\@evil.test/checkout",
+		"https://evil.test/pay",
+		"https://notcinema.example.test/pay",
 	}
 	for _, raw := range invalid {
-		if _, err := ValidateTargetURL(raw, nil); err == nil {
+		if _, err := ValidateTargetURL(raw, allowed); err == nil {
 			t.Errorf("ValidateTargetURL(%q) accepted invalid URL", raw)
 		}
 	}
-	if _, err := ValidateTargetURL("https://evil.test/pay", []string{"cinema.example.test"}); err == nil {
-		t.Error("host allowlist did not reject unrelated host")
+}
+
+func TestValidateTargetURLFailsClosed(t *testing.T) {
+	// No allowlist means no handoff, not "any host".
+	for _, allowed := range [][]string{nil, {}, {" ", ""}} {
+		if _, err := ValidateTargetURL("https://cinema.example.test/pay", allowed); err == nil {
+			t.Errorf("ValidateTargetURL accepted a URL with allowlist %q", allowed)
+		}
 	}
-	if _, err := ValidateTargetURL(
-		"https://checkout.cinema.example.test/pay",
-		[]string{"cinema.example.test"},
-	); err != nil {
-		t.Errorf("allowed subdomain rejected: %v", err)
+	// Loopback HTTP exposes local services (including the agent browser's own
+	// CDP port) through the public link, so it must be listed by name.
+	if _, err := ValidateTargetURL("http://127.0.0.1:9222/", []string{"cinema.example.test"}); err == nil {
+		t.Error("loopback http accepted without being listed")
+	}
+	if _, err := ValidateTargetURL("http://127.0.0.1:9222/", []string{AllowAnyHost}); err == nil {
+		t.Error("wildcard allowed plain-http loopback")
+	}
+	if _, err := ValidateTargetURL("https://anything.example.test/pay", []string{AllowAnyHost}); err != nil {
+		t.Errorf("wildcard rejected an https host: %v", err)
+	}
+	if _, err := ValidateTargetURL("http://127.0.0.1:8080/", []string{"127.0.0.1"}); err != nil {
+		t.Errorf("listed loopback http rejected: %v", err)
 	}
 }
 
@@ -632,6 +653,7 @@ func TestServiceStartsFromSourceCDPState(t *testing.T) {
 		Token: token, Kind: KindOther, Service: "M", Summary: "S", Amount: "1.00", Currency: "EUR",
 		TargetURL:         "https://ignored.example/wrong",
 		SourceCDPEndpoint: server.URL,
+		AllowedHosts:      []string{"shop.example.test"},
 		BaseURL:           "http://localhost:18790",
 		Timeout:           30 * time.Second,
 	})
@@ -732,6 +754,7 @@ func TestServiceSyncsStateBackOnConfirm(t *testing.T) {
 		Service:           "Shop",
 		Summary:           "Sign in",
 		SourceCDPEndpoint: server.URL,
+		AllowedHosts:      []string{"shop.example.test"},
 		BaseURL:           handlerServer.URL,
 		Timeout:           30 * time.Second,
 		OnDecision:        func(ok bool) { decisions <- ok },
@@ -869,7 +892,7 @@ func TestDefaultLauncherRealBrowserHandoff(t *testing.T) {
 	decisions := make(chan bool, 1)
 	handoffURL, err := svc.Start(context.Background(), StartOptions{
 		Token: token, Kind: KindPayment, Service: "Test", Summary: "Test order", Amount: "1.00", Currency: "EUR",
-		TargetURL: pageServer.URL + "/pay", BaseURL: server.URL,
+		TargetURL: pageServer.URL + "/pay", AllowedHosts: []string{"127.0.0.1"}, BaseURL: server.URL,
 		Timeout: 20 * time.Second, MaxSessions: 1,
 		OnDecision: func(ok bool) { decisions <- ok },
 	})

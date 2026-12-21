@@ -292,9 +292,18 @@ func buildStorageScript(state sourceStorageState) string {
 		`}catch(e){}})();`
 }
 
+// AllowAnyHost is the allowedHosts entry that accepts any HTTPS host. It never
+// covers plain-HTTP loopback hosts, which must be listed by name.
+const AllowAnyHost = "*"
+
 // ValidateTargetURL checks that a handoff page URL is HTTPS (or loopback HTTP)
-// and, when allowedHosts is non-empty, matches one of its hosts/subdomains.
+// and matches one of allowedHosts or its subdomains. It fails closed: the page
+// is shown to the user under a trusted origin, so an empty allowlist is an
+// error rather than "any host".
 func ValidateTargetURL(raw string, allowedHosts []string) (string, error) {
+	if len(allowedHosts) == 0 {
+		return "", errors.New("no allowed hosts configured (set --allowed-hosts, or * to allow any HTTPS host)")
+	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len([]rune(raw)) > 2048 {
 		return "", errors.New("page URL must be a non-empty URL of at most 2048 characters")
@@ -320,18 +329,26 @@ func ValidateTargetURL(raw string, allowedHosts []string) (string, error) {
 	default:
 		return "", errors.New("page URL must use https")
 	}
-	if len(allowedHosts) > 0 && !handoffHostAllowed(host, allowedHosts) {
-		return "", errors.New("page URL host is not in tools.browser_handoff.allowed_hosts")
+	if !handoffHostAllowed(host, allowedHosts, scheme == "https") {
+		return "", errors.New("page URL host is not in --allowed-hosts")
 	}
 	return raw, nil
 }
 
-func handoffHostAllowed(host string, allowedHosts []string) bool {
+// handoffHostAllowed reports whether host is listed (or a subdomain of a listed
+// host). The AllowAnyHost wildcard only counts when anyHost is true.
+func handoffHostAllowed(host string, allowedHosts []string, anyHost bool) bool {
 	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	for _, entry := range allowedHosts {
 		entry = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(entry), "."))
 		entry = strings.TrimPrefix(entry, ".")
 		if entry == "" {
+			continue
+		}
+		if entry == AllowAnyHost {
+			if anyHost {
+				return true
+			}
 			continue
 		}
 		if host == entry || strings.HasSuffix(host, "."+entry) {

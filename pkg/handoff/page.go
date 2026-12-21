@@ -153,7 +153,7 @@ main.pc-frame{position:relative;width:min(1200px,calc(100% - 2rem));margin:0 aut
       <div class="pageurl" id="page-url">Loading page…</div>
     </div>
   </div>
-  <div class="pc-notice"><span class="pc-notice__mark" aria-hidden="true"></span><span>Verify service, details and address. Enter credentials, payment or verification data only on this isolated page, never in chat.</span></div>
+  <div class="pc-notice"><span class="pc-notice__mark" aria-hidden="true"></span><span>The service, summary and amount above are written by the AI agent and are not verified. Check them against the remote page address, and enter credentials, payment or verification data only on this isolated page, never in chat.</span></div>
 </header>
 <section class="pc-stage-wrap" aria-label="Live isolated browser view">
   <div class="view" id="view">

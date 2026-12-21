@@ -43,7 +43,8 @@ const (
 )
 
 var (
-	handoffAmountPattern   = regexp.MustCompile(`^[0-9]{1,9}([.,][0-9]{1,2})?$`)
+	// Up to three decimals: KWD, BHD, OMR, JOD and TND are minor-unit 1/1000.
+	handoffAmountPattern   = regexp.MustCompile(`^[0-9]{1,9}([.,][0-9]{1,3})?$`)
 	handoffCurrencyPattern = regexp.MustCompile(`^[A-Za-z]{3}$`)
 )
 
@@ -514,7 +515,7 @@ func cleanHandoffText(raw string, maxRunes int) (string, bool) {
 		if r == utf8.RuneError || r == unicode.ReplacementChar {
 			continue
 		}
-		if (r < 0x20 && r != '\n' && r != '\r' && r != '\t') || r == 0x7f {
+		if (unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t') || isInvisibleFormatRune(r) {
 			return "", false
 		}
 	}
@@ -523,4 +524,19 @@ func cleanHandoffText(raw string, maxRunes int) (string, bool) {
 		return "", false
 	}
 	return s, true
+}
+
+// isInvisibleFormatRune reports bidi controls and zero-width characters that
+// let model-supplied text render as something other than what it contains (for
+// example a right-to-left override reordering a merchant name or amount). The
+// joiners U+200C/U+200D stay allowed: they are part of Persian, Indic and emoji
+// text.
+func isInvisibleFormatRune(r rune) bool {
+	switch {
+	case r == 0x200B, r == 0x200E, r == 0x200F, r == 0x061C, r == 0x2060, r == 0xFEFF:
+		return true
+	case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
+		return true
+	}
+	return false
 }
