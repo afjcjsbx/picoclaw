@@ -67,15 +67,15 @@ export function ApprovalMessage({
   })()
 
   return (
-    <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 shadow-sm">
+    <div className="border-pc-yellow/50 bg-surface rounded-lg border border-l-[3px] p-4 shadow-none">
       <div className="flex items-start gap-3">
-        <span className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400">
+        <span className="border-border bg-background text-pc-orange mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md border">
           <IconTerminal2 className="size-4" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold">
+              <h3 className="font-display text-sm font-medium">
                 {t("chat.approval.title")}
               </h3>
               <p className="text-muted-foreground mt-0.5 text-xs">
@@ -83,7 +83,7 @@ export function ApprovalMessage({
               </p>
             </div>
             {status ? (
-              <span className="text-muted-foreground inline-flex shrink-0 items-center gap-1 text-xs">
+              <span className="text-muted-foreground inline-flex shrink-0 items-center gap-1 font-mono text-[11px]">
                 <IconClockHour4 className="size-3.5" aria-hidden="true" />
                 {status}
               </span>
@@ -104,7 +104,7 @@ export function ApprovalMessage({
               <p className="text-muted-foreground mb-1 text-xs font-medium">
                 {t("chat.approval.command")}
               </p>
-              <pre className="border-border/60 bg-background/70 max-h-48 overflow-auto rounded-lg border px-3 py-2 text-xs break-all whitespace-pre-wrap">
+              <pre className="border-border bg-background max-h-48 overflow-auto rounded-md border px-3 py-2 font-mono text-xs break-all whitespace-pre-wrap">
                 <code>{approval.command}</code>
               </pre>
             </div>

@@ -41,7 +41,7 @@ export function MCPCatalogIcon({
     return (
       <div
         className={cn(
-          "bg-muted/60 flex shrink-0 items-center justify-center rounded-xl",
+          "bg-muted/60 flex shrink-0 items-center justify-center rounded-lg",
           className,
         )}
       >
@@ -53,7 +53,7 @@ export function MCPCatalogIcon({
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-center overflow-hidden rounded-xl border border-black/5 bg-white p-1.5 shadow-xs dark:border-white/10",
+        "flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-black/5 bg-white p-1.5 dark:border-white/10",
         className,
       )}
     >

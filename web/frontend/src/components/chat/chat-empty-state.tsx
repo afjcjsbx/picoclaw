@@ -1,5 +1,6 @@
 import { IconPlugConnectedX, IconRobotOff, IconStar } from "@tabler/icons-react"
 import { Link } from "@tanstack/react-router"
+import type { ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
@@ -8,6 +9,33 @@ interface ChatEmptyStateProps {
   hasAvailableModels: boolean
   defaultModelName: string
   isConnected: boolean
+}
+
+function EmptyNotice({
+  icon,
+  title,
+  description,
+  children,
+}: {
+  icon: ReactNode
+  title: string
+  description: string
+  children?: ReactNode
+}) {
+  return (
+    <div className="pc-frame-corners border-border bg-surface relative mx-auto flex w-full max-w-2xl flex-col items-center border px-6 py-14 text-center sm:px-12">
+      <div className="text-pc-orange border-border bg-background mb-6 flex size-14 items-center justify-center rounded-lg border">
+        {icon}
+      </div>
+      <h3 className="font-display mb-2 text-2xl leading-tight font-medium tracking-[-0.02em]">
+        {title}
+      </h3>
+      <p className="text-muted-foreground max-w-md text-sm leading-relaxed">
+        {description}
+      </p>
+      {children}
+    </div>
+  )
 }
 
 export function ChatEmptyState({
@@ -19,58 +47,45 @@ export function ChatEmptyState({
 
   if (!hasAvailableModels) {
     return (
-      <div className="flex flex-col items-center justify-center px-4 py-20 text-center">
-        <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-500/10 text-amber-500">
-          <IconRobotOff className="h-8 w-8" />
-        </div>
-        <h3 className="mb-2 text-xl font-medium">
-          {t("chat.empty.noConfiguredModel")}
-        </h3>
-        <p className="text-muted-foreground mb-4 text-center text-sm">
-          {t("chat.empty.noConfiguredModelDescription")}
-        </p>
-        <Button asChild variant="outline" size="sm" className="px-4">
+      <EmptyNotice
+        icon={<IconRobotOff className="size-7" />}
+        title={t("chat.empty.noConfiguredModel")}
+        description={t("chat.empty.noConfiguredModelDescription")}
+      >
+        <Button asChild variant="outline" size="sm" className="mt-5 px-4">
           <Link to="/models">{t("chat.empty.goToModels")}</Link>
         </Button>
-      </div>
+      </EmptyNotice>
     )
   }
 
   if (!defaultModelName) {
     return (
-      <div className="flex flex-col items-center justify-center px-4 py-20 text-center">
-        <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-500/10 text-amber-500">
-          <IconStar className="h-8 w-8" />
-        </div>
-        <h3 className="mb-2 text-xl font-medium">
-          {t("chat.empty.noSelectedModel")}
-        </h3>
-        <p className="text-muted-foreground mb-4 text-center text-sm">
-          {t("chat.empty.noSelectedModelDescription")}
-        </p>
-      </div>
+      <EmptyNotice
+        icon={<IconStar className="size-7" />}
+        title={t("chat.empty.noSelectedModel")}
+        description={t("chat.empty.noSelectedModelDescription")}
+      />
     )
   }
 
   if (!isConnected) {
     return (
-      <div className="flex flex-col items-center justify-center px-4 py-20 text-center">
-        <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-500/10 text-amber-500">
-          <IconPlugConnectedX className="h-8 w-8" />
-        </div>
-        <h3 className="mb-2 text-xl font-medium">
-          {t("chat.empty.notRunning")}
-        </h3>
-        <p className="text-muted-foreground mb-4 text-center text-sm">
-          {t("chat.empty.notRunningDescription")}
-        </p>
-      </div>
+      <EmptyNotice
+        icon={<IconPlugConnectedX className="size-7" />}
+        title={t("chat.empty.notRunning")}
+        description={t("chat.empty.notRunningDescription")}
+      />
     )
   }
 
   return (
-    <div className="flex flex-col items-center justify-center px-4 py-20 text-center">
-      <h3 className="mb-3 text-3xl font-medium tracking-tight sm:text-4xl">
+    <div className="pc-frame-corners border-border bg-surface relative mx-auto flex w-full max-w-3xl flex-col items-center border px-6 py-14 text-center sm:px-12 sm:py-16">
+      <div className="border-border bg-background text-muted-foreground font-label inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-[10px] tracking-[0.08em] uppercase">
+        <span aria-hidden="true" className="bg-pc-orange size-1.5" />
+        PicoClaw Web UI · Open source · Written in Go
+      </div>
+      <h3 className="font-display mt-6 mb-3 max-w-xl text-3xl leading-[1.05] font-medium tracking-[-0.03em] sm:text-4xl">
         {t("chat.welcome")}
       </h3>
       <p className="text-muted-foreground max-w-lg text-[15px] leading-relaxed">

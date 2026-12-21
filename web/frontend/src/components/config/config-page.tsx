@@ -632,7 +632,7 @@ export function ConfigPage() {
         </div>
       </div>
       {isDirty && (
-        <div className="border-border/70 bg-background/95 supports-backdrop-filter:bg-background/80 shrink-0 border-t px-3 py-3 shadow-[0_-12px_30px_rgba(15,23,42,0.10)] backdrop-blur lg:px-6">
+        <div className="border-border bg-background/95 supports-backdrop-filter:bg-background/80 shrink-0 border-t px-3 py-3 backdrop-blur lg:px-6">
           <div className="mx-auto flex w-full max-w-[1000px] flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex-1">
               <ConfigChangeNotice

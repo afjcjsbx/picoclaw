@@ -30,7 +30,7 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
     >
       <DialogContent
         showCloseButton
-        className="[&_[data-slot=dialog-close]]:bg-background/80 block w-auto max-w-[calc(100vw-2rem)] bg-transparent p-0 ring-0 sm:max-w-[min(92vw,72rem)] [&_[data-slot=dialog-close]]:shadow-md [&_[data-slot=dialog-close]]:backdrop-blur"
+        className="[&_[data-slot=dialog-close]]:bg-background/80 [&_[data-slot=dialog-close]]: block w-auto max-w-[calc(100vw-2rem)] bg-transparent p-0 ring-0 sm:max-w-[min(92vw,72rem)] [&_[data-slot=dialog-close]]:backdrop-blur"
       >
         <DialogTitle className="sr-only">{title}</DialogTitle>
         <DialogDescription className="sr-only">{title}</DialogDescription>
@@ -38,7 +38,7 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
           <img
             src={image.url}
             alt={title}
-            className="max-h-[85vh] max-w-full rounded-xl object-contain shadow-2xl"
+            className="max-h-[85vh] max-w-full rounded-lg object-contain"
           />
         )}
       </DialogContent>

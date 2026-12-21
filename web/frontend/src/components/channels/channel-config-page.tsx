@@ -744,7 +744,7 @@ export function ChannelConfigPage({ channelName }: ChannelConfigPageProps) {
         ) : (
           <div className="w-full max-w-4xl space-y-6 pt-5">
             {!hidesPageLevelEnableToggle && (
-              <div className="bg-card text-card-foreground border-border/60 flex items-center justify-between rounded-xl border px-6 py-4 shadow-sm">
+              <div className="bg-card text-card-foreground border-border flex items-center justify-between rounded-lg border px-6 py-4">
                 <p className="text-sm font-medium">
                   {t("channels.page.enableLabel")}
                 </p>
@@ -754,7 +754,7 @@ export function ChannelConfigPage({ channelName }: ChannelConfigPageProps) {
 
             {renderForm()}
 
-            <Card className="shadow-sm">
+            <Card>
               <CardContent className="flex items-center justify-between gap-6 px-6 py-5">
                 <div>
                   <p className="text-sm font-medium">
@@ -786,7 +786,7 @@ export function ChannelConfigPage({ channelName }: ChannelConfigPageProps) {
               />
             )}
 
-            <div className="border-border/60 flex justify-end gap-2 border-t py-4">
+            <div className="border-border flex justify-end gap-2 border-t py-4">
               <Button
                 variant="outline"
                 onClick={handleReset}

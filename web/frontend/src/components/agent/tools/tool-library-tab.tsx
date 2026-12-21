@@ -58,7 +58,7 @@ export function ToolLibraryTab({
     <div className="animate-in fade-in slide-in-from-bottom-2 space-y-12 duration-500">
       <div className="flex flex-col gap-6 pt-2 sm:flex-row sm:items-end sm:justify-between">
         <div className="hidden max-w-sm space-y-2 md:block">
-          <h1 className="text-foreground/90 text-2xl font-semibold tracking-tight">
+          <h1 className="text-foreground/90 text-2xl font-medium tracking-tight">
             {t("pages.agent.tools.library_title", "Tool Library")}
           </h1>
           <p className="text-muted-foreground/80 text-[14px] leading-relaxed">
@@ -78,7 +78,7 @@ export function ToolLibraryTab({
                 "pages.agent.tools.search_placeholder",
                 "Search tools...",
               )}
-              className="bg-muted/40 hover:bg-muted/60 focus-visible:bg-background focus-visible:border-border/80 focus-visible:ring-foreground/5 h-11 w-full rounded-xl border-transparent pl-10 shadow-none transition-all duration-300"
+              className="bg-surface focus-visible:bg-background h-10 w-full rounded-lg pl-10"
               value={searchQuery}
               onChange={(event) => onSearchQueryChange(event.target.value)}
             />
@@ -90,12 +90,12 @@ export function ToolLibraryTab({
               onStatusFilterChange(value as ToolStatusFilter)
             }
           >
-            <SelectTrigger className="bg-muted/40 hover:bg-muted/60 focus:ring-foreground/5 focus:border-border/80 h-11 w-full rounded-xl border-transparent shadow-none transition-all duration-300 sm:w-36">
+            <SelectTrigger className="bg-surface h-10 w-full rounded-lg sm:w-36">
               <SelectValue
                 placeholder={t("pages.agent.tools.filter.all", "All Status")}
               />
             </SelectTrigger>
-            <SelectContent className="border-border/40 rounded-xl shadow-lg">
+            <SelectContent className="border-border rounded-lg">
               <SelectItem value="all">
                 {t("pages.agent.tools.filter.all", "All Status")}
               </SelectItem>
@@ -128,7 +128,7 @@ export function ToolLibraryTab({
           {groupedTools.map(([category, items]) => (
             <section key={category} className="space-y-6">
               <div className="flex items-center">
-                <h3 className="text-foreground/90 text-lg font-semibold tracking-tight capitalize">
+                <h3 className="font-display text-foreground text-xl font-medium tracking-[-0.02em] capitalize">
                   {t(`pages.agent.tools.categories.${category}`, category)}
                 </h3>
               </div>
@@ -181,17 +181,17 @@ function ToolCard({
   return (
     <Card
       className={cn(
-        "group bg-card border-border/40 flex flex-col shadow-none transition-all duration-300 sm:rounded-2xl",
+        "group bg-card border-border flex flex-col transition-colors",
         isBlocked
-          ? "border-amber-500/30 bg-amber-50/20 dark:border-amber-900/40 dark:bg-amber-950/20"
-          : "hover:border-border/80 hover:-translate-y-[2px] hover:shadow-[0_4px_20px_-4px_rgba(0,0,0,0.05)] dark:hover:shadow-[0_4px_20px_-4px_rgba(255,255,255,0.02)]",
+          ? "border-l-pc-yellow bg-surface border-l-[3px]"
+          : "hover:border-border-strong",
         isDisabled && "opacity-[0.80] hover:opacity-100",
       )}
     >
       <CardContent className="flex h-full flex-col px-5 py-1">
         <div className="mb-0.5 flex items-start justify-between gap-4">
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            <h4 className="text-foreground/90 min-w-0 font-mono text-sm font-semibold tracking-tight break-all">
+            <h4 className="text-foreground/90 min-w-0 font-mono text-sm font-medium tracking-tight break-all">
               {tool.name}
             </h4>
             <ToolStatusBadge status={tool.status} />
@@ -213,7 +213,7 @@ function ToolCard({
               </Button>
             )}
             {tool.read_only ? (
-              <span className="text-muted-foreground/70 bg-muted/50 rounded-full px-2.5 py-1 text-[11px] font-medium">
+              <span className="border-border bg-surface text-muted-foreground font-label rounded-md border px-2.5 py-1 text-[10px] font-medium tracking-wide uppercase">
                 {t("pages.agent.tools.automatic", "Automatic")}
               </span>
             ) : (
@@ -223,7 +223,7 @@ function ToolCard({
                 onCheckedChange={(checked) => onToggleTool(tool.name, checked)}
                 className={cn(
                   "shrink-0",
-                  isEnabled && "shadow-xs ring-1 ring-emerald-500/20",
+                  isEnabled && "ring-pc-orange/20 ring-1",
                 )}
               />
             )}
@@ -235,7 +235,7 @@ function ToolCard({
         </p>
 
         {tool.name === "self" && (
-          <div className="border-border/40 mt-4 flex items-start justify-between gap-4 border-t pt-4">
+          <div className="border-border mt-4 flex items-start justify-between gap-4 border-t pt-4">
             <div className="min-w-0 space-y-1">
               <p className="text-foreground/90 text-sm font-medium">
                 {t("pages.agent.tools.self_write.label", "Allow model changes")}
@@ -262,8 +262,8 @@ function ToolCard({
         )}
 
         {reasonText && (
-          <div className="border-border/40 mt-4 border-t pt-4">
-            <div className="inline-flex rounded-lg border border-amber-200/50 bg-amber-50/80 px-3 py-2 text-[13px] font-medium text-amber-600 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-400">
+          <div className="border-border mt-4 border-t pt-4">
+            <div className="border-border bg-background text-muted-foreground border-l-pc-yellow rounded-lg border border-l-[3px] px-3 py-2 text-[13px] font-medium">
               {reasonText}
             </div>
           </div>
@@ -281,7 +281,7 @@ function LibraryLoadingState() {
           <Skeleton className="h-6 w-32 rounded-md" />
           <div className="grid gap-5 lg:grid-cols-2">
             {[1, 2].map((itemIndex) => (
-              <Skeleton key={itemIndex} className="h-36 rounded-2xl" />
+              <Skeleton key={itemIndex} className="h-36 rounded-lg" />
             ))}
           </div>
         </div>
@@ -295,10 +295,10 @@ function LibraryEmptyState({ allToolsCount }: { allToolsCount: number }) {
 
   return (
     <div className="flex flex-col items-center justify-center py-32 text-center">
-      <div className="bg-muted/30 ring-border/10 mb-6 rounded-full p-6 shadow-xs ring-1">
+      <div className="border-border bg-surface mb-6 rounded-lg border p-6">
         <IconSearch className="text-muted-foreground/60 size-10" />
       </div>
-      <h3 className="text-foreground/80 mb-2 text-xl font-semibold tracking-tight">
+      <h3 className="font-display text-foreground mb-2 text-2xl font-medium tracking-[-0.02em]">
         {allToolsCount === 0
           ? t("pages.agent.tools.empty", "No tools found")
           : t("pages.agent.tools.no_results", "No matching tools")}

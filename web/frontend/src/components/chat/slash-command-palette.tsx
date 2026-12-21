@@ -73,7 +73,7 @@ export function SlashCommandPalette({
       aria-label={t("chat.slash.ariaLabel")}
       style={{ maxHeight: PALETTE_MAX_HEIGHT_PX }}
       className={cn(
-        "rounded-floating bg-popover text-popover-foreground absolute bottom-full left-1/2 z-30 mb-2 w-[calc(100%-0.5rem)] -translate-x-1/2 overflow-hidden p-1.5 shadow-[0_8px_24px_rgba(15,23,42,0.10)] dark:shadow-[0_12px_28px_rgba(0,0,0,0.32)]",
+        "border-border bg-popover text-popover-foreground absolute bottom-full left-1/2 z-30 mb-2 w-[calc(100%-0.5rem)] -translate-x-1/2 overflow-hidden rounded-lg border p-1.5 shadow-none",
       )}
     >
       <div
@@ -98,10 +98,10 @@ export function SlashCommandPalette({
                 onChoose(item)
               }}
               className={cn(
-                "rounded-control flex min-h-[44px] w-full items-start gap-3 px-3 py-2 text-left text-[13px] transition-colors outline-none select-none",
+                "flex min-h-[44px] w-full items-start gap-3 rounded-md px-3 py-2 text-left text-[13px] transition-colors outline-none select-none",
                 selected
-                  ? "bg-foreground/[0.065] text-foreground dark:bg-white/[0.09]"
-                  : "text-foreground/90 hover:bg-foreground/[0.045] dark:hover:bg-white/[0.065]",
+                  ? "bg-accent text-foreground"
+                  : "text-foreground/90 hover:bg-muted",
               )}
             >
               <span
@@ -114,11 +114,11 @@ export function SlashCommandPalette({
               </span>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="text-foreground min-w-0 text-[13.5px] font-semibold tracking-normal break-words">
+                  <span className="text-foreground min-w-0 text-[13.5px] font-medium tracking-normal break-words">
                     {item.title}
                   </span>
                   {item.recent ? (
-                    <span className="bg-foreground/[0.055] text-muted-foreground hidden shrink-0 rounded-full px-2 py-1 text-[11px] font-medium sm:inline-flex">
+                    <span className="bg-muted text-muted-foreground font-label hidden shrink-0 rounded-md px-2 py-1 text-[10px] tracking-wide uppercase sm:inline-flex">
                       {t("chat.slash.recent")}
                     </span>
                   ) : null}

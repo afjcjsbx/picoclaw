@@ -21,13 +21,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 
 type BindingState =
-  | "idle"
-  | "loading"
-  | "waiting"
-  | "scaned"
-  | "confirmed"
-  | "expired"
-  | "error"
+  "idle" | "loading" | "waiting" | "scaned" | "confirmed" | "expired" | "error"
 
 interface WecomFormProps {
   config: ChannelConfig
@@ -183,7 +177,7 @@ export function WecomForm({
       if (isBound) {
         return (
           <div className="flex flex-col items-center gap-3 py-6">
-            <div className="flex items-center gap-2 rounded-full bg-emerald-500/10 px-4 py-2 text-sm font-medium text-emerald-600 dark:text-emerald-400">
+            <div className="border-border bg-surface flex items-center gap-2 rounded-lg border border-l-[3px] border-l-emerald-500 px-4 py-2 text-sm font-medium">
               <IconCheck size={16} />
               {t("channels.wecom.bound")}
             </div>
@@ -238,10 +232,10 @@ export function WecomForm({
             <img
               src={qrDataURI}
               alt="WeCom QR Code"
-              className="border-border/60 h-48 w-48 rounded-xl border bg-white p-2 shadow-sm"
+              className="border-border h-48 w-48 rounded-lg border bg-white p-2"
             />
           ) : (
-            <div className="border-border/60 bg-muted flex h-48 w-48 items-center justify-center rounded-xl border">
+            <div className="border-border bg-muted flex h-48 w-48 items-center justify-center rounded-lg border">
               <IconLoader2
                 className="text-muted-foreground animate-spin"
                 size={32}
@@ -249,7 +243,7 @@ export function WecomForm({
             </div>
           )}
           {bindState === "scaned" ? (
-            <div className="flex items-center gap-2 rounded-full bg-amber-500/10 px-4 py-2 text-sm font-medium text-amber-600 dark:text-amber-400">
+            <div className="border-border bg-surface border-l-pc-yellow flex items-center gap-2 rounded-lg border border-l-[3px] px-4 py-2 text-sm font-medium">
               <IconLoader2 size={14} className="animate-spin" />
               {t("channels.wecom.scanned")}
             </div>
@@ -274,13 +268,13 @@ export function WecomForm({
     if (bindState === "confirmed") {
       return (
         <div className="flex flex-col items-center gap-3 py-6">
-          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500/10">
+          <div className="border-border bg-surface flex h-14 w-14 items-center justify-center rounded-lg border">
             <IconCheck
               size={28}
-              className="text-emerald-600 dark:text-emerald-400"
+              className="text-[#2d8a61] dark:text-[#62c79a]"
             />
           </div>
-          <p className="text-sm font-medium text-emerald-600 dark:text-emerald-400">
+          <p className="text-sm font-medium text-[#2d8a61] dark:text-[#62c79a]">
             {t("channels.wecom.bound")}
           </p>
           {botID && (
@@ -302,12 +296,10 @@ export function WecomForm({
     if (bindState === "expired") {
       return (
         <div className="flex flex-col items-center gap-4 py-6">
-          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-amber-500/10">
-            <IconX size={28} className="text-amber-600 dark:text-amber-400" />
+          <div className="border-border bg-surface flex h-14 w-14 items-center justify-center rounded-lg border">
+            <IconX size={28} className="text-brand" />
           </div>
-          <p className="text-sm text-amber-600 dark:text-amber-400">
-            {t("channels.wecom.expired")}
-          </p>
+          <p className="text-brand text-sm">{t("channels.wecom.expired")}</p>
           <Button onClick={handleRebind} className="gap-2">
             <IconRefresh size={14} />
             {t("channels.wecom.retry")}
@@ -319,7 +311,7 @@ export function WecomForm({
     if (bindState === "error") {
       return (
         <div className="flex flex-col items-center gap-4 py-6">
-          <div className="bg-destructive/10 flex h-14 w-14 items-center justify-center rounded-full">
+          <div className="bg-destructive/10 border-destructive/30 flex h-14 w-14 items-center justify-center rounded-lg border">
             <IconX size={28} className="text-destructive" />
           </div>
           <p className="text-destructive text-sm">
@@ -338,7 +330,7 @@ export function WecomForm({
 
   return (
     <div className="space-y-6">
-      <div className="bg-card text-card-foreground border-border/60 flex items-center justify-between rounded-xl border px-6 py-4 shadow-sm">
+      <div className="bg-card text-card-foreground border-border flex items-center justify-between rounded-lg border px-6 py-4">
         <p className="text-sm font-medium">{t("channels.page.enableLabel")}</p>
         <div className="flex flex-col items-end gap-2">
           <Switch
@@ -354,8 +346,8 @@ export function WecomForm({
         </div>
       </div>
 
-      <Card className="shadow-sm">
-        <CardHeader className="border-border/60 border-b px-6">
+      <Card>
+        <CardHeader className="border-border border-b px-6">
           <CardTitle className="text-foreground text-sm font-medium">
             {t("channels.wecom.bindTitle")}
           </CardTitle>

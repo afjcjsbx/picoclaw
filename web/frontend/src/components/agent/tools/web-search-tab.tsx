@@ -53,7 +53,7 @@ export function WebSearchTab({
         <>
           <div className="flex flex-col gap-6 sm:flex-row sm:items-start sm:justify-between">
             <div className="max-w-xl space-y-3">
-              <h1 className="text-foreground/90 text-2xl font-semibold tracking-tight">
+              <h1 className="text-foreground/90 text-2xl font-medium tracking-tight">
                 {t(
                   "pages.agent.tools.web_search.title",
                   "Web Search Configuration",
@@ -70,7 +70,7 @@ export function WebSearchTab({
             <Button
               onClick={onSave}
               disabled={!isDirty || isSaving}
-              className="h-10 shrink-0 rounded-xl px-6 shadow-sm transition-all active:scale-95"
+              className="h-10 shrink-0 rounded-lg px-6 transition-all active:scale-95"
             >
               {t("pages.agent.tools.web_search.save", "Save Changes")}
             </Button>
@@ -106,8 +106,8 @@ export function WebSearchTab({
 function LoadingState() {
   return (
     <div className="space-y-8">
-      <Skeleton className="h-24 rounded-2xl" />
-      <Skeleton className="h-64 rounded-2xl" />
+      <Skeleton className="h-24 rounded-lg" />
+      <Skeleton className="h-64 rounded-lg" />
     </div>
   )
 }

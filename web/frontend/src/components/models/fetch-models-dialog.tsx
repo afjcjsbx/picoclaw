@@ -52,7 +52,8 @@ export function FetchModelsDialog({
   const [filter, setFilter] = useState("")
 
   const canonicalProvider = getCanonicalProviderKey(provider, backendOptions)
-  const providerDef = getProviderCatalogMap(backendOptions).get(canonicalProvider)
+  const providerDef =
+    getProviderCatalogMap(backendOptions).get(canonicalProvider)
   const needsKey = providerDef?.requiresApiKey !== false
   const hasKey = !!apiKey || modelIndex !== undefined
 
@@ -136,7 +137,7 @@ export function FetchModelsDialog({
             {t("models.fetch.description")}
             {provider && (
               <span className="mt-1 block font-mono text-xs">
-                 {t("models.fetch.providerLabel")} {canonicalProvider}
+                {t("models.fetch.providerLabel")} {canonicalProvider}
                 {apiBase && ` | ${apiBase}`}
               </span>
             )}
@@ -145,7 +146,7 @@ export function FetchModelsDialog({
 
         <div className="space-y-3">
           {needsKey && !hasKey && (
-            <div className="rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm text-yellow-700 dark:text-yellow-400">
+            <div className="border-border bg-surface border-l-pc-yellow rounded-lg border border-l-[3px] p-3 text-sm">
               {t("models.fetch.needApiKey")}
             </div>
           )}

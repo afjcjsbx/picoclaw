@@ -166,16 +166,16 @@ function AssistantActivityGroup({
     <Collapsible
       open={isActive || open}
       onOpenChange={setOpen}
-      className="group/activity bg-card/30 w-full overflow-hidden rounded-xl border"
+      className="group/activity bg-card/30 w-full overflow-hidden rounded-lg border"
     >
       {hasDetails ? (
-        <CollapsibleTrigger className="text-muted-foreground hover:text-foreground focus-visible:ring-ring flex w-full min-w-0 items-center gap-2 rounded-xl px-3 py-2.5 text-left text-[13px] focus-visible:ring-2 focus-visible:outline-none">
+        <CollapsibleTrigger className="text-muted-foreground hover:text-foreground focus-visible:ring-ring flex w-full min-w-0 items-center gap-2 rounded-lg px-3 py-2.5 text-left text-[13px] focus-visible:ring-2 focus-visible:outline-none">
           {status ?? (
             <span className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-[12px] leading-4">
               {hasModelFailover ? (
                 <IconAlertTriangle
                   aria-hidden="true"
-                  className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                  className="text-pc-orange size-3.5 shrink-0"
                 />
               ) : (
                 <IconActivity
@@ -1713,7 +1713,7 @@ export function ChatPage() {
                 size="icon"
                 aria-label={t("chat.paneLayout")}
                 title={t("chat.paneLayout")}
-                className="text-muted-foreground hover:text-foreground h-8 w-8 rounded-full"
+                className="text-muted-foreground hover:text-foreground h-8 w-8 rounded-lg"
               >
                 <ActiveSplitLayoutIcon className="size-4" />
               </Button>
@@ -1742,7 +1742,7 @@ export function ChatPage() {
             aria-label={t("chat.addSplitPane")}
             title={t("chat.addSplitPane")}
             onClick={() => void handleAddSplitPane()}
-            className="text-muted-foreground hover:text-foreground h-8 w-8 rounded-full"
+            className="text-muted-foreground hover:text-foreground h-8 w-8 rounded-lg"
           >
             <IconPlus className="size-4" />
           </Button>
@@ -1916,7 +1916,7 @@ export function ChatPage() {
               aria-valuemax={900}
               aria-valuenow={Math.round(filePreviewWidth)}
               tabIndex={0}
-              className="group border-border/70 hover:border-primary focus-visible:border-primary focus-visible:ring-ring relative z-10 hidden w-2 shrink-0 cursor-col-resize touch-none items-center justify-center border-l outline-none focus-visible:ring-2 focus-visible:ring-inset sm:flex"
+              className="group border-border hover:border-primary focus-visible:border-primary focus-visible:ring-ring relative z-10 hidden w-2 shrink-0 cursor-col-resize touch-none items-center justify-center border-l outline-none focus-visible:ring-2 focus-visible:ring-inset sm:flex"
               onPointerDown={(event) => {
                 if (event.button !== 0) return
                 event.preventDefault()

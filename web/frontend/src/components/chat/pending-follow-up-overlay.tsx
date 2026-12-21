@@ -70,7 +70,7 @@ export function PendingFollowUpOverlay({
 
   return (
     <div
-      className="border-border/50 bg-background/40 divide-border/40 -mx-3 -mt-3 mb-2 flex flex-col divide-y overflow-hidden rounded-t-3xl border-b"
+      className="border-border bg-surface divide-border -mx-3 -mt-3 mb-2 flex flex-col divide-y overflow-hidden rounded-t-lg border-b"
       aria-live="polite"
       title={t("chat.queuedFollowUpHint")}
     >
@@ -106,7 +106,7 @@ export function PendingFollowUpOverlay({
               size="sm"
               onClick={() => onSteer(followUp.id)}
               disabled={!canSteer}
-              className="dark:hover:bg-brand/10 h-6 shrink-0 gap-1 rounded-full px-2 text-[11px] font-medium text-violet-600 hover:bg-violet-500/10 hover:text-violet-700 dark:text-[#8fb39a] dark:hover:text-[#a6c5af]"
+              className="text-brand hover:bg-accent h-6 shrink-0 gap-1 rounded-md px-2 text-[11px] font-medium"
               aria-label={t("chat.steerNow")}
               title={t("chat.steerNow")}
             >
@@ -116,7 +116,7 @@ export function PendingFollowUpOverlay({
             <button
               type="button"
               onClick={() => onRemove(followUp.id)}
-              className="text-muted-foreground hover:text-foreground inline-flex size-6 shrink-0 items-center justify-center rounded-full"
+              className="text-muted-foreground hover:text-foreground inline-flex size-6 shrink-0 items-center justify-center rounded-md"
               aria-label={t("chat.removeQueuedMessage")}
               title={t("chat.removeQueuedMessage")}
             >

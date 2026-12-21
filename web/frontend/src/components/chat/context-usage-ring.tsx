@@ -144,14 +144,14 @@ export function ContextUsageRing({
 
       {visible && (
         <div
-          className={`bg-popover text-popover-foreground absolute right-0 bottom-full z-50 mb-3 w-[272px] max-w-[calc(100vw-2rem)] rounded-2xl border p-4 shadow-xl transition-all duration-150 ${
+          className={`bg-popover text-popover-foreground border-border absolute right-0 bottom-full z-50 mb-3 w-[272px] max-w-[calc(100vw-2rem)] rounded-lg border p-4 shadow-none transition-all duration-150 ${
             animated
               ? "scale-100 opacity-100"
               : "pointer-events-none scale-95 opacity-0"
           }`}
         >
           <div className="text-base font-medium">{t("chat.contextWindow")}</div>
-          <div className="mt-1 text-lg font-semibold tabular-nums">
+          <div className="mt-1 text-lg font-medium tabular-nums">
             {percent}% {t("chat.contextUsed")}
           </div>
           <div className="text-muted-foreground mt-1 text-sm tabular-nums">
@@ -171,9 +171,7 @@ export function ContextUsageRing({
               <dt className="text-muted-foreground">
                 {t("chat.contextCacheLastReply")}
               </dt>
-              <dd className="text-emerald-600 tabular-nums dark:text-emerald-400">
-                {cacheLabel}
-              </dd>
+              <dd className="text-brand tabular-nums">{cacheLabel}</dd>
             </div>
             <div className="flex items-center justify-between gap-4">
               <dt className="text-muted-foreground">{t("chat.contextCost")}</dt>

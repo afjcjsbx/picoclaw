@@ -26,7 +26,7 @@ export function SearchPanel({
   return (
     <div className="flex flex-col items-center justify-center space-y-6 py-8 text-center sm:py-12">
       <div className="space-y-2">
-        <h2 className="text-2xl font-bold tracking-tight md:text-3xl">
+        <h2 className="font-display text-3xl font-medium tracking-[-0.025em] md:text-4xl">
           {t("pages.agent.skills.marketplace_title", {
             defaultValue: "Discover Skills",
           })}
@@ -48,12 +48,12 @@ export function SearchPanel({
             value={marketQuery}
             onChange={(event) => onMarketQueryChange(event.target.value)}
             placeholder={t("pages.agent.skills.marketplace_search_placeholder")}
-            className="border-border/60 bg-background/50 hover:bg-background focus-visible:ring-primary/20 h-12 w-full rounded-full pr-20 pl-5 text-sm shadow-sm backdrop-blur-sm transition-all focus-visible:ring-2 md:min-w-[520px]"
+            className="border-border-strong bg-surface focus-visible:border-ring h-12 w-full rounded-lg pr-20 pl-5 text-sm transition-colors md:min-w-[520px]"
             disabled={!canSearchMarketplace}
           />
           <Button
             type="submit"
-            className="absolute top-1/2 right-1.5 h-9 -translate-y-1/2 rounded-full px-4 font-medium shadow-sm transition-all"
+            className="absolute top-1/2 right-1.5 h-9 -translate-y-1/2 rounded-md px-4 font-medium transition-colors"
             disabled={
               !canSearchMarketplace ||
               isMarketSearchInitialLoading ||
@@ -78,9 +78,9 @@ export function SearchPanel({
           {unavailableToolMessages.map((item) => (
             <div
               key={item.key}
-              className="rounded-xl border border-amber-200/80 bg-amber-50/70 px-4 py-3 text-left text-sm text-amber-900"
+              className="border-border bg-surface border-l-pc-yellow rounded-lg border border-l-[3px] px-4 py-3 text-left text-sm"
             >
-              <div className="font-semibold">{item.label}</div>
+              <div className="font-medium">{item.label}</div>
               <div className="mt-1 leading-6">{item.message}</div>
             </div>
           ))}

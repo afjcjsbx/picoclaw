@@ -75,7 +75,8 @@ export function useHighlightTheme() {
       const nextThemeCss = root.classList.contains("dark")
         ? githubDarkCss
         : githubLightCss
-      styleElement.textContent = `${nextThemeCss}\n${CHAT_CODE_BLOCK_OVERRIDES}`
+      // Chat code blocks stay dark in both themes, like the docs site.
+      styleElement.textContent = `${nextThemeCss}\n[data-picoclaw-code-block] {\n${githubDarkCss}\n}\n${CHAT_CODE_BLOCK_OVERRIDES}`
     }
 
     applyTheme()
