@@ -62,6 +62,7 @@ _STATE_HOME = "/tmp/picoclaw-home"
 _SESSION_KEY = "bench"
 _USAGE_FILE = "picoclaw-usage.json"
 _LOG_FILE = "picoclaw.txt"
+_SESSIONS_DIR = "picoclaw-sessions"
 _CONFIG_TEMPLATE = "benchmark_config.json"
 _PLACEHOLDER = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
 
@@ -88,6 +89,29 @@ def _json_value(raw: str | None) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         return None
     return value if isinstance(value, dict) else None
+
+
+def _usage_from_agent_log(text: str) -> tuple[int, int] | None:
+    """Sum input/output tokens from streamed agent.llm.response events.
+
+    Used as a partial-usage fallback when a timed-out trial never reaches the
+    post-run `picoclaw usage` command. The runtime event log line contains
+    ``input_tokens=N ... output_tokens=M`` for every completed LLM response.
+    """
+    input_tokens = 0
+    output_tokens = 0
+    seen = False
+    for line in text.splitlines():
+        if "Runtime event: agent.llm.response" not in line:
+            continue
+        input_match = re.search(r"\binput_tokens=(\d+)", line)
+        output_match = re.search(r"\boutput_tokens=(\d+)", line)
+        if not input_match or not output_match:
+            continue
+        input_tokens += int(input_match.group(1))
+        output_tokens += int(output_match.group(1))
+        seen = True
+    return (input_tokens, output_tokens) if seen else None
 
 
 class PicoClawAgent(BaseInstalledAgent):
@@ -370,10 +394,37 @@ set -o pipefail
 export PICOCLAW_HOME={shlex.quote(_STATE_HOME)}
 export PICOCLAW_CONFIG={shlex.quote(_STATE_HOME + "/config.json")}
 mkdir -p /logs/agent
+snapshot_sessions() {{
+  if [ -d "$PWD/sessions" ]; then
+    rm -rf /logs/agent/{_SESSIONS_DIR}.next
+    if cp -R "$PWD/sessions" /logs/agent/{_SESSIONS_DIR}.next 2>/dev/null; then
+      rm -rf /logs/agent/{_SESSIONS_DIR}
+      mv /logs/agent/{_SESSIONS_DIR}.next /logs/agent/{_SESSIONS_DIR}
+    fi
+  fi
+}}
+snapshot_pid=""
+stop_snapshot() {{
+  if [ -n "$snapshot_pid" ]; then
+    kill "$snapshot_pid" 2>/dev/null || true
+  fi
+}}
+trap stop_snapshot EXIT
+(
+  while :; do
+    snapshot_sessions
+    sleep 2
+  done
+) &
+snapshot_pid=$!
 picoclaw agent --session {shlex.quote(_SESSION_KEY)} \\
   -m "$(cat {shlex.quote(_STATE_HOME + "/instruction.txt")})" \\
   2>&1 </dev/null | tee /logs/agent/{_LOG_FILE}
 status=${{PIPESTATUS[0]}}
+stop_snapshot
+wait "$snapshot_pid" 2>/dev/null || true
+snapshot_pid=""
+snapshot_sessions
 picoclaw usage --json --session {shlex.quote(_SESSION_KEY)} \\
   > /logs/agent/{_USAGE_FILE} 2>/dev/null || true
 {cleanup}
@@ -381,19 +432,50 @@ exit "$status"
 """
         await self.exec_as_agent(environment, command.strip())
 
+    def _actual_model_name(self) -> str:
+        if self.model_name:
+            return self._parse_model_name(self.model_name)[1] or self.model_name
+        return "unknown"
+
+    def _populate_partial_usage(self, context: AgentContext) -> None:
+        log_path = self.logs_dir / _LOG_FILE
+        try:
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        usage = _usage_from_agent_log(text)
+        if usage is None:
+            return
+        input_tokens, output_tokens = usage
+        actual_model = self._actual_model_name()
+        context.n_input_tokens = input_tokens
+        context.n_output_tokens = output_tokens
+        context.n_cache_tokens = 0
+        context.model_usage = {
+            actual_model: ModelUsage(
+                n_input_tokens=input_tokens,
+                n_cache_tokens=0,
+                n_output_tokens=output_tokens,
+                cost_usd=None,
+            )
+        }
+
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
         usage_path = self.logs_dir / _USAGE_FILE
         if not usage_path.exists():
+            self._populate_partial_usage(context)
             return
         try:
             report = json.loads(usage_path.read_text())
         except (OSError, json.JSONDecodeError) as exc:
             self.logger.debug(f"Could not parse PicoClaw usage: {exc}")
+            self._populate_partial_usage(context)
             return
 
         totals = report.get("totals") if isinstance(report, dict) else None
         if not isinstance(totals, dict):
+            self._populate_partial_usage(context)
             return
 
         def number(key: str) -> int:
@@ -411,10 +493,7 @@ exit "$status"
         if isinstance(cost, (int, float)) and cost > 0:
             context.cost_usd = float(cost)
 
-        actual_model = "unknown"
-        if self.model_name:
-            actual_model = self._parse_model_name(self.model_name)[1] or self.model_name
-
+        actual_model = self._actual_model_name()
         model_usage: dict[str, ModelUsage] = {}
         for session in report.get("sessions") or []:
             if not isinstance(session, dict):
