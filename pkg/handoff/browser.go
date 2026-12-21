@@ -771,7 +771,13 @@ func (s *browserSession) Close() {
 		if s.cancel != nil {
 			s.cancel()
 		}
-		killProcessTree(s.cmd)
+		select {
+		case <-s.waitDone:
+			// Already reaped (the browser crashed or was OOM-killed): its pid, and
+			// so its process group id, may belong to an unrelated process by now.
+		default:
+			killProcessTree(s.cmd)
+		}
 		if s.waitDone != nil {
 			select {
 			case <-s.waitDone:

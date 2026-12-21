@@ -187,7 +187,10 @@ and the agent should not have untrusted code execution on the same host.)
   this server is killed. On Windows pipe handles cannot be passed to the
   browser, so it falls back to a loopback-only CDP port that other processes of
   the same machine can reach. Handoff frames and input are memory-only; nothing
-  is logged or persisted.
+  is logged or persisted. If this server is killed (SIGKILL, OOM) it cannot
+  clean up: on Linux and macOS the browser exits by itself, but its disposable
+  profile (`picoclaw-handoff-*` in the system temp directory) stays until
+  removed, and on Windows the browser keeps running.
 - Session state is copied only between loopback CDP browsers after explicit
   confirmation and never through tool arguments. Cookies and storage are read
   and written directly over CDP.
