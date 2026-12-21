@@ -12,7 +12,7 @@ regular stdio MCP server from `tools.mcp.servers`.
 
 1. The model calls `browser_handoff` with `action=start` (the default) and the
    step details. The server launches a separate Chromium/Chrome process with a
-   fresh temporary profile, minimal environment, and loopback CDP.
+   fresh temporary profile, minimal environment, and a private CDP channel.
 2. When `--source-cdp` is configured, the server reads the current page URL and
    origin-scoped session state from the agent browser over CDP. Otherwise the
    model supplies `page_url` (HTTPS, or HTTP on loopback).
@@ -155,8 +155,13 @@ chat instead of clicking the page button.
   handoff.
 - The isolated browser uses a fresh temporary profile, no saved cards,
   passwords, or extensions, a minimal environment that excludes PicoClaw
-  secrets, loopback-only CDP, and process-group cleanup on exit. Handoff frames
-  and input are memory-only; nothing is logged or persisted.
+  secrets, and process-group cleanup on exit. On Linux and macOS it is
+  controlled over a private pipe (`--remote-debugging-pipe`): no TCP port exists,
+  so no other local process can attach to it, and the browser exits on its own if
+  this server is killed. On Windows pipe handles cannot be passed to the
+  browser, so it falls back to a loopback-only CDP port that other processes of
+  the same machine can reach. Handoff frames and input are memory-only; nothing
+  is logged or persisted.
 - Session state is copied only between loopback CDP browsers after explicit
   confirmation and never through tool arguments. Cookies and storage are read
   and written directly over CDP.

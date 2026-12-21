@@ -44,13 +44,39 @@ func (e *cdpError) Error() string {
 	return fmt.Sprintf("CDP error %d: %s", e.Code, e.Message)
 }
 
+// cdpTransport moves whole CDP messages. Implementations are WebSocket (the
+// agent browser, and the isolated browser where pipes are unavailable) and a
+// stdio-style pipe pair (the isolated browser).
+type cdpTransport interface {
+	ReadMessage() ([]byte, error)
+	WriteMessage(data []byte) error
+	Close() error
+}
+
+type wsTransport struct{ conn *websocket.Conn }
+
+func (t wsTransport) ReadMessage() ([]byte, error) {
+	_, data, err := t.conn.ReadMessage()
+	return data, err
+}
+
+func (t wsTransport) WriteMessage(data []byte) error {
+	_ = t.conn.SetWriteDeadline(time.Now().Add(cdpCallTimeout))
+	err := t.conn.WriteMessage(websocket.TextMessage, data)
+	_ = t.conn.SetWriteDeadline(time.Time{})
+	return err
+}
+
+func (t wsTransport) Close() error { return t.conn.Close() }
+
 type cdpClient struct {
-	conn *websocket.Conn
+	transport cdpTransport
 
 	writeMu sync.Mutex
 	nextID  atomic.Int64
 
 	mu      sync.Mutex
+	session string
 	pending map[int64]chan cdpEnvelope
 	events  map[string]func(json.RawMessage)
 	waiters map[string][]chan json.RawMessage
@@ -72,21 +98,46 @@ func dialCDP(ctx context.Context, wsURL string) (*cdpClient, error) {
 		return nil, fmt.Errorf("connect CDP websocket: %w", err)
 	}
 	conn.SetReadLimit(cdpReadLimitBytes)
+	return newCDPClient(wsTransport{conn}), nil
+}
+
+func newCDPClient(transport cdpTransport) *cdpClient {
 	c := &cdpClient{
-		conn:    conn,
-		pending: make(map[int64]chan cdpEnvelope),
-		events:  make(map[string]func(json.RawMessage)),
-		waiters: make(map[string][]chan json.RawMessage),
-		closed:  make(chan struct{}),
+		transport: transport,
+		pending:   make(map[int64]chan cdpEnvelope),
+		events:    make(map[string]func(json.RawMessage)),
+		waiters:   make(map[string][]chan json.RawMessage),
+		closed:    make(chan struct{}),
 	}
 	go c.readLoop()
-	return c, nil
+	return c
+}
+
+// setSession routes every later command to a flattened target session. A
+// browser-level connection (pipe) has no page endpoint of its own.
+func (c *cdpClient) setSession(id string) {
+	c.mu.Lock()
+	c.session = id
+	c.mu.Unlock()
+}
+
+func (c *cdpClient) envelope(id int64, method string, params any) map[string]any {
+	env := map[string]any{"id": id, "method": method}
+	if params != nil {
+		env["params"] = params
+	}
+	c.mu.Lock()
+	if c.session != "" {
+		env["sessionId"] = c.session
+	}
+	c.mu.Unlock()
+	return env
 }
 
 func (c *cdpClient) readLoop() {
 	defer c.Close()
 	for {
-		_, data, err := c.conn.ReadMessage()
+		data, err := c.transport.ReadMessage()
 		if err != nil {
 			return
 		}
@@ -176,19 +227,15 @@ func (c *cdpClient) writeJSON(v any) error {
 		return errors.New("CDP connection closed")
 	default:
 	}
-	_ = c.conn.SetWriteDeadline(time.Now().Add(cdpCallTimeout))
-	err := c.conn.WriteJSON(v)
-	_ = c.conn.SetWriteDeadline(time.Time{})
-	return err
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return c.transport.WriteMessage(data)
 }
 
 func (c *cdpClient) notify(method string, params any) {
-	id := c.nextID.Add(1)
-	env := map[string]any{"id": id, "method": method}
-	if params != nil {
-		env["params"] = params
-	}
-	_ = c.writeJSON(env)
+	_ = c.writeJSON(c.envelope(c.nextID.Add(1), method, params))
 }
 
 func (c *cdpClient) Call(ctx context.Context, method string, params any, result any) error {
@@ -199,10 +246,7 @@ func (c *cdpClient) Call(ctx context.Context, method string, params any, result 
 	defer cancel()
 
 	id := c.nextID.Add(1)
-	env := map[string]any{"id": id, "method": method}
-	if params != nil {
-		env["params"] = params
-	}
+	env := c.envelope(id, method, params)
 	ch := make(chan cdpEnvelope, 1)
 	c.mu.Lock()
 	select {
@@ -246,7 +290,7 @@ func (c *cdpClient) Call(ctx context.Context, method string, params any, result 
 func (c *cdpClient) Close() {
 	c.closeOnce.Do(func() {
 		close(c.closed)
-		_ = c.conn.Close()
+		_ = c.transport.Close()
 		c.mu.Lock()
 		c.pending = make(map[int64]chan cdpEnvelope)
 		c.mu.Unlock()

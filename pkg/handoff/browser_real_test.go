@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -84,4 +86,47 @@ localStorage.setItem('k', 'fresh');
 		t.Fatal(err)
 	}
 	waitForEval(t, session, "document.title", "/b:fresh")
+}
+
+func startRealBrowser(t *testing.T) *browserSession {
+	t.Helper()
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<!doctype html><title>x</title>")
+	}))
+	t.Cleanup(page.Close)
+	browser, err := DefaultLauncher{}.Start(context.Background(), LaunchOptions{URL: page.URL})
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(browser.Close)
+	return browser.(*browserSession)
+}
+
+func TestIsolatedBrowserHasNoNetworkDebugPort(t *testing.T) {
+	requireRealBrowser(t)
+	session := startRealBrowser(t)
+
+	for _, arg := range session.cmd.Args {
+		if strings.HasPrefix(arg, "--remote-debugging-port") {
+			t.Fatalf("browser started with network debugging: %s", arg)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(session.tempDir, "DevToolsActivePort")); err == nil {
+		t.Fatal("browser published a DevTools TCP port")
+	}
+}
+
+func TestIsolatedBrowserExitsWhenControlPipeCloses(t *testing.T) {
+	requireRealBrowser(t)
+	session := startRealBrowser(t)
+
+	// This is what the browser sees when the MCP server is killed: no cleanup
+	// runs, the pipe just closes.
+	session.cdp.Close()
+	select {
+	case <-session.waitDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("isolated browser kept running after its control pipe closed")
+	}
 }

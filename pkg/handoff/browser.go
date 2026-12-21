@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +24,6 @@ const (
 	handoffViewportWidth  = 1280
 	handoffViewportHeight = 720
 	browserReadyTimeout   = 10 * time.Second
-	browserPollInterval   = 50 * time.Millisecond
 	browserStopTimeout    = 3 * time.Second
 	maxTextInputRunes     = 4096
 )
@@ -78,6 +76,20 @@ func (DefaultLauncher) Start(ctx context.Context, opts LaunchOptions) (Browser, 
 
 var _ Launcher = DefaultLauncher{}
 
+// debugChannel is how this process speaks CDP to the isolated browser: a
+// private pipe on Unix, loopback TCP on Windows.
+type debugChannel interface {
+	flags() []string
+	// extraFiles are inherited by the browser process (cmd.ExtraFiles).
+	extraFiles() []*os.File
+	// started is called once the browser process has started.
+	started()
+	// abort releases everything when the browser could not be started.
+	abort()
+	// connect returns a client attached to the browser's initial page.
+	connect(ctx context.Context, waitDone <-chan struct{}) (*cdpClient, error)
+}
+
 type browserSession struct {
 	cdp       *cdpClient
 	cmd       *exec.Cmd
@@ -111,10 +123,15 @@ func startChromium(ctx context.Context, opts LaunchOptions) (*browserSession, er
 		}
 	}
 
+	debug, err := newDebugChannel(tempDir)
+	if err != nil {
+		cleanupDir()
+		return nil, err
+	}
 	args := make([]string, 0, len(opts.BrowserArgs)+16)
-	args = append(args, "--headless=new",
-		"--remote-debugging-port=0",
-		"--remote-debugging-address=127.0.0.1",
+	args = append(args, "--headless=new")
+	args = append(args, debug.flags()...)
+	args = append(args,
 		"--user-data-dir="+tempDir,
 		"--no-first-run",
 		"--no-default-browser-check",
@@ -137,12 +154,15 @@ func startChromium(ctx context.Context, opts LaunchOptions) (*browserSession, er
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	cmd.Stdin = nil
+	cmd.ExtraFiles = debug.extraFiles()
 	setProcessGroup(cmd)
 	if err = cmd.Start(); err != nil {
 		procCancel()
+		debug.abort()
 		cleanupDir()
 		return nil, fmt.Errorf("start isolated browser: %w", err)
 	}
+	debug.started()
 	waitDone := make(chan struct{})
 	session := &browserSession{
 		cmd:      cmd,
@@ -161,18 +181,7 @@ func startChromium(ctx context.Context, opts LaunchOptions) (*browserSession, er
 		session.Close()
 	}
 
-	port, err := waitDevToolsPort(ctx, tempDir, browserReadyTimeout, waitDone)
-	if err != nil {
-		abort()
-		return nil, err
-	}
-	targetURL, wsURL, err := findPageTarget(ctx, port)
-	if err != nil {
-		abort()
-		return nil, err
-	}
-	_ = targetURL
-	cdp, err := dialCDP(ctx, wsURL)
+	cdp, err := debug.connect(ctx, waitDone)
 	if err != nil {
 		abort()
 		return nil, err
@@ -371,38 +380,6 @@ func findBrowserBinary(configured string) (string, error) {
 	return "", errors.New("no Chromium/Chrome binary found; set tools.browser_handoff.browser_path")
 }
 
-func waitDevToolsPort(
-	ctx context.Context,
-	tempDir string,
-	timeout time.Duration,
-	waitDone <-chan struct{},
-) (int, error) {
-	portFile := filepath.Join(tempDir, "DevToolsActivePort")
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	ticker := time.NewTicker(browserPollInterval)
-	defer ticker.Stop()
-	for {
-		if data, err := os.ReadFile(portFile); err == nil {
-			lines := strings.Split(string(data), "\n")
-			if len(lines) > 0 {
-				if port, err := strconv.Atoi(strings.TrimSpace(lines[0])); err == nil && port > 0 && port <= 65535 {
-					return port, nil
-				}
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-waitDone:
-			return 0, errors.New("isolated browser exited before exposing CDP")
-		case <-timer.C:
-			return 0, errors.New("isolated browser did not start in time")
-		case <-ticker.C:
-		}
-	}
-}
-
 func directHTTPClient(timeout time.Duration) *http.Client {
 	transport := &http.Transport{
 		Proxy: nil,
@@ -412,52 +389,6 @@ func directHTTPClient(timeout time.Duration) *http.Client {
 		}).DialContext,
 	}
 	return &http.Client{Timeout: timeout, Transport: transport}
-}
-
-type cdpTarget struct {
-	ID                   string `json:"id"`
-	Type                 string `json:"type"`
-	URL                  string `json:"url"`
-	Title                string `json:"title"`
-	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
-}
-
-func listCDPTargets(ctx context.Context, port int) ([]cdpTarget, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"http://127.0.0.1:"+strconv.Itoa(port)+"/json/list", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := directHTTPClient(5 * time.Second).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("query isolated browser targets: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("isolated browser targets: HTTP %d", resp.StatusCode)
-	}
-	var targets []cdpTarget
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&targets); err != nil {
-		return nil, fmt.Errorf("decode isolated browser targets: %w", err)
-	}
-	return targets, nil
-}
-
-func findPageTarget(ctx context.Context, port int) (string, string, error) {
-	targets, err := listCDPTargets(ctx, port)
-	if err != nil {
-		return "", "", err
-	}
-	for _, target := range targets {
-		if target.Type != "page" || target.WebSocketDebuggerURL == "" {
-			continue
-		}
-		if _, ok := loopbackWSURL(target.WebSocketDebuggerURL); !ok {
-			return "", "", errors.New("isolated browser exposed a non-loopback CDP websocket")
-		}
-		return target.URL, target.WebSocketDebuggerURL, nil
-	}
-	return "", "", errors.New("isolated browser has no page target")
 }
 
 func loopbackWSURL(raw string) (string, bool) {
