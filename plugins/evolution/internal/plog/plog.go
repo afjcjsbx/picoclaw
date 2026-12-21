@@ -57,7 +57,3 @@ func InfoCF(component, message string, fields map[string]any) {
 func WarnCF(component, message string, fields map[string]any) {
 	logFields("WARN", component, message, fields)
 }
-
-func ErrorCF(component, message string, fields map[string]any) {
-	logFields("ERROR", component, message, fields)
-}
