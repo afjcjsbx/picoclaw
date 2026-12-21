@@ -581,3 +581,35 @@ func TestProcessMessage_ImageTurnWithAudioReachesImageModelWithoutTheClip(t *tes
 		t.Fatalf("image model saw images=%d audio=%d note=%v, want 1 image, no audio and a note", images, audio, note)
 	}
 }
+
+func TestTranscribeUninlinableAudio_SteeringFollowsTheActiveModel(t *testing.T) {
+	cfg, store, ref := audioNativeTestConfig(t, &config.ModelConfig{
+		ModelName: "audio-model",
+		Model:     "openai/gpt-4o-audio-preview",
+	})
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "ok"})
+	al.SetMediaStore(store)
+	transcriber := &countingTranscriber{text: "hello there"}
+	al.SetTranscriber(transcriber)
+
+	// The message arrived while an audio model was active, so its clip was left
+	// attached. The model that picks it up decides whether it can be inlined.
+	pending := providers.Message{Role: "user", Content: "[voice]", Media: []string{ref}}
+
+	audioOpts := mediaResolveOptionsFor(cfg)
+	audioOpts.withAudioModels(&config.ModelConfig{Model: "openai/gpt-4o-audio-preview"})
+	if got := al.transcribeUninlinableAudio(context.Background(), pending, audioOpts); transcriber.calls.Load() != 0 ||
+		got.Content != "[voice]" || len(got.Media) != 1 {
+		t.Fatalf("audio model: calls = %d, got %+v, want the clip left for inlining", transcriber.calls.Load(), got)
+	}
+
+	textOpts := mediaResolveOptionsFor(cfg)
+	textOpts.withAudioModels(&config.ModelConfig{Model: "openai/gpt-5.4"})
+	got := al.transcribeUninlinableAudio(context.Background(), pending, textOpts)
+	if transcriber.calls.Load() != 1 || got.Content != "[voice: hello there]" || len(got.Media) != 0 {
+		t.Fatalf("text model: calls = %d, got %+v, want the clip transcribed", transcriber.calls.Load(), got)
+	}
+	if len(pending.Media) != 1 || pending.Content != "[voice]" {
+		t.Fatalf("original steering message mutated: %+v", pending)
+	}
+}

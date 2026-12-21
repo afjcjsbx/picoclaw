@@ -113,42 +113,42 @@ func (al *AgentLoop) nativeAudioModels(msg bus.InboundMessage) []*config.ModelCo
 	return models
 }
 
-// audioClipInlinable reports whether the stored clip can be sent inline to every
-// model in modelCfgs, so the caller can keep it as media instead of
-// transcribing it. It mirrors what media resolution will do: the container must
-// be one each model's wire format accepts and the file must fit in maxSize
-// bytes, otherwise the clip would be dropped there and the model would never
-// hear it.
-func audioClipInlinable(
-	modelCfgs []*config.ModelConfig,
-	localPath string,
-	meta media.MediaMeta,
-	maxSize int,
-) bool {
+// withAudioModels enables inline audio when every model in modelCfgs takes
+// audio natively, limited to the containers each of their wire formats accepts.
+func (o *mediaResolveOptions) withAudioModels(modelCfgs ...*config.ModelConfig) {
+	if len(modelCfgs) == 0 {
+		return
+	}
+	for _, modelCfg := range modelCfgs {
+		if !providers.ModelSupportsAudioInput(modelCfg) {
+			return
+		}
+	}
+	o.includeAudio = true
+	o.audioMIMEOK = func(mime string) bool {
+		for _, modelCfg := range modelCfgs {
+			if !providers.ModelAcceptsAudioMIME(modelCfg, mime) {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// inlinesAudio reports whether media resolution under o sends the stored clip
+// inline: audio is enabled, the container is one the wire format accepts and the
+// file fits in maxSize bytes. Callers use it to transcribe the clips that would
+// otherwise be dropped there, leaving the model with a bare path tag.
+func (o mediaResolveOptions) inlinesAudio(localPath string, meta media.MediaMeta) bool {
+	if !o.includeAudio {
+		return false
+	}
 	info, err := os.Stat(localPath)
-	if err != nil || info.Size() > int64(maxSize) {
+	if err != nil || info.Size() > int64(o.maxSize) {
 		return false
 	}
 	mime, ok := canonicalAudioMIME(localPath, detectMIME(localPath, meta), meta)
-	if !ok {
-		return false
-	}
-	for _, modelCfg := range modelCfgs {
-		if !providers.ModelAcceptsAudioMIME(modelCfg, mime) {
-			return false
-		}
-	}
-	return true
-}
-
-// withAudioModel enables inline audio for modelCfg when it takes audio natively,
-// limited to the containers its wire format accepts.
-func (o *mediaResolveOptions) withAudioModel(modelCfg *config.ModelConfig) {
-	if !providers.ModelSupportsAudioInput(modelCfg) {
-		return
-	}
-	o.includeAudio = true
-	o.audioMIMEOK = func(mime string) bool { return providers.ModelAcceptsAudioMIME(modelCfg, mime) }
+	return ok && (o.audioMIMEOK == nil || o.audioMIMEOK(mime))
 }
 
 // hasAudioMedia reports whether msg carries a resolvable audio attachment.
@@ -194,7 +194,7 @@ func mediaResolveOptionsForTurn(cfg *config.Config, agent *AgentInstance) mediaR
 	opts := mediaResolveOptionsFor(cfg)
 	if agent != nil {
 		modelName, candidates, workspace := agentModelSnapshot(agent)
-		opts.withAudioModel(audioModelConfig(cfg, workspace, candidates, modelName))
+		opts.withAudioModels(audioModelConfig(cfg, workspace, candidates, modelName))
 	}
 	return opts
 }
@@ -209,7 +209,7 @@ func mediaResolveOptionsForActiveModel(
 ) mediaResolveOptions {
 	opts := mediaResolveOptionsFor(cfg)
 	if exec != nil && exec.activeModelConfig != nil {
-		opts.withAudioModel(exec.activeModelConfig)
+		opts.withAudioModels(exec.activeModelConfig)
 		return opts
 	}
 	if ts != nil && ts.agent != nil {
@@ -222,7 +222,7 @@ func mediaResolveOptionsForActiveModel(
 		if len(candidates) == 0 {
 			modelName, candidates, _ = agentModelSnapshot(ts.agent)
 		}
-		opts.withAudioModel(audioModelConfig(cfg, ts.agent.Workspace, candidates, modelName))
+		opts.withAudioModels(audioModelConfig(cfg, ts.agent.Workspace, candidates, modelName))
 	}
 	return opts
 }
