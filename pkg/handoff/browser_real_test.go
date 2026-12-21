@@ -214,3 +214,18 @@ func TestSetCookiesKeepsValidCookiesAndCountsRejections(t *testing.T) {
 		t.Fatalf("stored cookies = %+v, want only good", got.Cookies)
 	}
 }
+
+// A viewer can connect the moment the handoff starts; the first
+// Page.startScreencast must not fail while the committed page is still
+// attaching.
+func TestStartScreencastRightAfterLaunch(t *testing.T) {
+	requireRealBrowser(t)
+	for i := 0; i < 8; i++ {
+		session := startRealBrowser(t)
+		if err := session.StartScreencast(); err != nil {
+			t.Fatalf("launch %d: StartScreencast() error = %v", i, err)
+		}
+		session.StopScreencast()
+		session.Close()
+	}
+}

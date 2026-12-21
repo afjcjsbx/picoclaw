@@ -510,15 +510,37 @@ func (s *browserSession) handleNavigatedWithinDocument(params json.RawMessage) {
 	}
 }
 
+const (
+	errNotAttached      = "Not attached to an active page"
+	screencastRetries   = 40
+	screencastRetryWait = 50 * time.Millisecond
+)
+
+// StartScreencast starts the frame stream. For a few tens of milliseconds after
+// a navigation commits the browser answers "Not attached to an active page";
+// that is transient, so a viewer that connects right after the handoff starts
+// would otherwise be closed for nothing.
 func (s *browserSession) StartScreencast() error {
-	ctx := context.Background()
-	return s.cdp.Call(ctx, "Page.startScreencast", map[string]any{
+	params := map[string]any{
 		"format":        "jpeg",
 		"quality":       55,
 		"maxWidth":      handoffViewportWidth,
 		"maxHeight":     handoffViewportHeight,
 		"everyNthFrame": 1,
-	}, nil)
+	}
+	var err error
+	for range screencastRetries {
+		err = s.cdp.Call(context.Background(), "Page.startScreencast", params, nil)
+		if err == nil || !strings.Contains(err.Error(), errNotAttached) {
+			return err
+		}
+		select {
+		case <-time.After(screencastRetryWait):
+		case <-s.closed:
+			return err
+		}
+	}
+	return err
 }
 
 func (s *browserSession) StopScreencast() {

@@ -151,3 +151,65 @@ func TestBrowserEnvKeepsSecretsOutAndHomesInsideProfile(t *testing.T) {
 		t.Error("linux environment carries Windows system variables")
 	}
 }
+
+// serveCDP answers every command with handler's result, or with a CDP error
+// when it returns one.
+func serveCDP(t *testing.T, tr *fakeTransport, handler func(method string) (any, *cdpError)) {
+	t.Helper()
+	go func() {
+		for raw := range tr.out {
+			var req struct {
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
+			}
+			if json.Unmarshal(raw, &req) != nil {
+				continue
+			}
+			reply := map[string]any{"id": req.ID}
+			if result, cdpErr := handler(req.Method); cdpErr != nil {
+				reply["error"] = cdpErr
+			} else {
+				reply["result"] = result
+			}
+			msg, _ := json.Marshal(reply)
+			tr.in <- msg
+		}
+	}()
+}
+
+func TestStartScreencastRetriesWhilePageIsStillAttaching(t *testing.T) {
+	tr := newFakeTransport()
+	s := &browserSession{cdp: newCDPClient(tr), closed: make(chan struct{})}
+	t.Cleanup(func() { s.cdp.Close() })
+	attempts := 0
+	serveCDP(t, tr, func(method string) (any, *cdpError) {
+		attempts++
+		if attempts <= 2 {
+			return nil, &cdpError{Code: -32000, Message: errNotAttached}
+		}
+		return map[string]any{}, nil
+	})
+	if err := s.StartScreencast(); err != nil {
+		t.Fatalf("StartScreencast() error = %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+}
+
+func TestStartScreencastDoesNotRetryOtherErrors(t *testing.T) {
+	tr := newFakeTransport()
+	s := &browserSession{cdp: newCDPClient(tr), closed: make(chan struct{})}
+	t.Cleanup(func() { s.cdp.Close() })
+	attempts := 0
+	serveCDP(t, tr, func(string) (any, *cdpError) {
+		attempts++
+		return nil, &cdpError{Code: -32601, Message: "'Page.startScreencast' wasn't found"}
+	})
+	if err := s.StartScreencast(); err == nil {
+		t.Fatal("StartScreencast() hid a real error")
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+}
