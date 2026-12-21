@@ -13,43 +13,16 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
 )
 
-// openAICompatibleAudioInputProtocols lists the protocols whose provider is
-// built on the OpenAI-compatible chat-completions wire format and can carry
-// inline audio content parts. Anthropic, Bedrock, CLI, and managed OAuth
-// providers are intentionally not part of this set because their transports
-// do not serialize audio media.
+// openAICompatibleAudioInputProtocols lists the OpenAI-compatible protocols
+// that forward an OpenAI-style input_audio {data, format} content part to the
+// model. Most OpenAI-compatible backends reject audio parts outright, and some
+// use another shape (Mistral/Voxtral takes input_audio as a bare base64
+// string), so a protocol belongs here only when the wire shape is verified.
+// Anthropic, Bedrock, CLI, and managed OAuth providers do not serialize audio.
 var openAICompatibleAudioInputProtocols = map[string]struct{}{
-	"litellm":        {},
-	"lmstudio":       {},
-	"gpt4free":       {},
-	"openrouter":     {},
-	"groq":           {},
-	"zhipu":          {},
-	"nvidia":         {},
-	"venice":         {},
-	"nearai":         {},
-	"ollama":         {},
-	"moonshot":       {},
-	"shengsuanyun":   {},
-	"siliconflow":    {},
-	"deepseek":       {},
-	"cerebras":       {},
-	"vivgrid":        {},
-	"volcengine":     {},
-	"vllm":           {},
-	"qwen-portal":    {},
-	"qwen-intl":      {},
-	"qwen-us":        {},
-	"mistral":        {},
-	"avian":          {},
-	"minimax":        {},
-	"longcat":        {},
-	"modelscope":     {},
-	"novita":         {},
-	"byteplus":       {},
-	"alibaba-coding": {},
-	"zai":            {},
-	"mimo":           {},
+	"litellm":    {},
+	"openrouter": {},
+	"vllm":       {},
 }
 
 // ModelSupportsAudioInput reports whether modelCfg can receive audio content

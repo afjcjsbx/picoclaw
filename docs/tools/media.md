@@ -102,7 +102,7 @@ When the model handling the turn accepts audio input natively, inbound voice not
 }
 ```
 
-`input_modalities` is authoritative when set; omitting it uses the built-in detection. Providers that cannot serialize audio (Anthropic, Bedrock, CLI, and managed OAuth transports) always fall back to transcription. When the active model is text-only, PicoClaw transcribes the clip with `voice.model_name` (or the legacy ASR fallback) and sends the transcript instead; audio clips above `agents.defaults.max_media_size` are not inlined. Like images, audio is only inlined on the turn that carries it, and later turns keep the `[audio:/path]` tag.
+`input_modalities` is authoritative when set; omitting it uses the built-in detection. Only providers that forward OpenAI-style `input_audio` parts (OpenAI, OpenRouter, LiteLLM, vLLM, and OpenCode Go chat routes) or Gemini inline data carry audio natively. Every other provider, including Anthropic, Bedrock, CLI, Mistral, and managed OAuth transports, always falls back to transcription. When the active model is text-only, PicoClaw transcribes the clip with `voice.model_name` (or the legacy ASR fallback) and sends the transcript instead; audio clips above `agents.defaults.max_media_size` are not inlined. Like images, audio is only inlined on the turn that carries it, and later turns keep the `[audio:/path]` tag.
 
 ## Media cleanup
 

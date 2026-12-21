@@ -80,6 +80,27 @@ func TestModelSupportsAudioInput(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "vllm accepts an explicit audio declaration",
+			cfg: &config.ModelConfig{
+				Model:           "vllm/qwen2-audio",
+				InputModalities: []string{"text", "audio"},
+			},
+			want: true,
+		},
+		{
+			name: "openai-compatible backends that reject audio parts are unsupported",
+			cfg: &config.ModelConfig{
+				Model:           "deepseek/deepseek-v4-flash",
+				InputModalities: []string{"text", "audio"},
+			},
+			want: false,
+		},
+		{
+			name: "mistral voxtral uses a different input_audio shape",
+			cfg:  &config.ModelConfig{Model: "mistral/voxtral-small-latest"},
+			want: false,
+		},
+		{
 			name: "nil config is unsupported",
 			cfg:  nil,
 			want: false,
