@@ -122,23 +122,41 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Restore base size cache
+        id: size-cache-base
+        uses: actions/cache/restore@v6
+        with:
+          path: size-cache/base.json
+          key: picoclaw-size-v1-${{ runner.os }}-${{ matrix.slug }}-base-${{ needs.resolve.outputs.base }}-${{ hashFiles('scripts/binary-size-diff.sh', 'go.mod') }}
+
+      - name: Restore head size cache
+        id: size-cache-head
+        uses: actions/cache/restore@v6
+        with:
+          path: size-cache/head.json
+          key: picoclaw-size-v1-${{ runner.os }}-${{ matrix.slug }}-head-${{ needs.resolve.outputs.head }}-${{ hashFiles('scripts/binary-size-diff.sh', 'go.mod') }}
+
       - name: Setup Go
+        if: steps.size-cache-base.outputs.cache-hit != 'true' || steps.size-cache-head.outputs.cache-hit != 'true'
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
       - name: Restore Go caches
+        if: steps.size-cache-base.outputs.cache-hit != 'true' || steps.size-cache-head.outputs.cache-hit != 'true'
         uses: actions/cache@v6
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-binary-size-${{ runner.os }}-${{ matrix.slug }}-${{ hashFiles('go.sum') }}
+          # Same cache key as the regular PR/build cross-build jobs: the script
+          # compiles with matching Go flags, so both workflows share objects.
+          key: go-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('go.sum') }}
           restore-keys: |
-            go-binary-size-${{ runner.os }}-${{ matrix.slug }}-
             go-${{ runner.os }}-${{ matrix.target }}-
 
       - name: Fetch base and head commits
+        if: steps.size-cache-base.outputs.cache-hit != 'true' || steps.size-cache-head.outputs.cache-hit != 'true'
         env:
           BASE_SHA: ${{ needs.resolve.outputs.base }}
           HEAD_SHA: ${{ needs.resolve.outputs.head }}
@@ -161,7 +179,25 @@ jobs:
           HEAD_SHA: ${{ needs.resolve.outputs.head }}
           TARGET: ${{ matrix.target }}
           SLUG: ${{ matrix.slug }}
+          BASE_SIZE_CACHE: size-cache/base.json
+          HEAD_SIZE_CACHE: size-cache/head.json
         run: bash ./scripts/binary-size-diff.sh "$BASE_SHA" "$HEAD_SHA" "$TARGET" "binary-size-result/${SLUG}.json"
+
+      - name: Save base size cache
+        if: steps.size-cache-base.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: size-cache/base.json
+          key: ${{ steps.size-cache-base.outputs.cache-primary-key }}
+
+      - name: Save head size cache
+        if: steps.size-cache-head.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: size-cache/head.json
+          key: ${{ steps.size-cache-head.outputs.cache-primary-key }}
 
       - name: Upload size result
         uses: actions/upload-artifact@v7
