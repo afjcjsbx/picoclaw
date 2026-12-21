@@ -130,7 +130,7 @@ const testBaseURL = "http://127.0.0.1:18791"
 
 func testToolServer(cfg serverConfig) (*handoffToolServer, *fakeController) {
 	fake := newFakeController()
-	return newHandoffToolServer(fake, cfg, testBaseURL, nil), fake
+	return newHandoffToolServer(fake, cfg, func() (string, error) { return testBaseURL, nil }, nil), fake
 }
 
 func defaultTestConfig() serverConfig {

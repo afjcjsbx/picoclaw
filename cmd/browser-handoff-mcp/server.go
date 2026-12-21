@@ -158,8 +158,10 @@ func (r *handoffRecord) snapshot() recordSnapshot {
 type handoffToolServer struct {
 	controller handoffController
 	cfg        serverConfig
-	baseURL    string
-	logf       func(format string, args ...any)
+	// baseURL returns the origin handoff links are built on. It binds the page
+	// server on first use, so it can fail.
+	baseURL func() (string, error)
+	logf    func(format string, args ...any)
 
 	mu      sync.Mutex
 	records map[string]*handoffRecord
@@ -168,7 +170,7 @@ type handoffToolServer struct {
 func newHandoffToolServer(
 	controller handoffController,
 	cfg serverConfig,
-	baseURL string,
+	baseURL func() (string, error),
 	logf func(format string, args ...any),
 ) *handoffToolServer {
 	if logf == nil {
@@ -177,7 +179,7 @@ func newHandoffToolServer(
 	return &handoffToolServer{
 		controller: controller,
 		cfg:        cfg,
-		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		baseURL:    baseURL,
 		logf:       logf,
 		records:    make(map[string]*handoffRecord),
 	}
@@ -284,6 +286,10 @@ func (s *handoffToolServer) startHandoff(ctx context.Context, input toolInput) (
 		}
 	}
 
+	baseURL, err := s.baseURL()
+	if err != nil {
+		return toolOutput{}, fmt.Errorf("start browser handoff: %w", err)
+	}
 	token, err := s.newToken()
 	if err != nil {
 		return toolOutput{}, err
@@ -302,7 +308,7 @@ func (s *handoffToolServer) startHandoff(ctx context.Context, input toolInput) (
 		BrowserPath:       s.cfg.BrowserPath,
 		BrowserArgs:       append([]string(nil), s.cfg.BrowserArgs...),
 		AllowedHosts:      append([]string(nil), s.cfg.AllowedHosts...),
-		BaseURL:           s.baseURL,
+		BaseURL:           baseURL,
 		Timeout:           s.cfg.Timeout,
 		MaxSessions:       s.cfg.MaxSessions,
 		OnDecision: func(confirmed bool) {

@@ -71,6 +71,16 @@ server key is `handoff`. Use `browser_handoff` with `page_url` when no source
 CDP endpoint is configured (for example if the agent browser is not shared over
 CDP).
 
+The handoff page server binds `--listen` when the first handoff starts, not at
+launch, so `picoclaw mcp list`/`show` probes and restarts never collide on the
+port. A bind error is returned to the model as the tool error and is retried on
+the next `start`.
+
+`lazy: true` is fine, but do not set `idle_timeout_seconds` on this server (or
+set it above `--timeout-seconds`): a pending handoff lives in this process, and
+PicoClaw's idle stop does not count it as an in-flight call, so it would close
+the isolated browser while the user is still typing.
+
 ### Source browser CDP
 
 `--source-cdp` must be a loopback CDP endpoint (for example
