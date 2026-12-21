@@ -254,7 +254,7 @@ func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaRe
 
 // canonicalAudioMIME normalizes audio metadata to an audio/* MIME type for
 // inline data URLs. It accepts common application/ogg aliases and falls back
-// to the filename extension when metadata is missing.
+// to the filename extension when metadata is missing or generic.
 func canonicalAudioMIME(localPath, mime string, meta media.MediaMeta) (string, bool) {
 	lower := strings.ToLower(strings.TrimSpace(mime))
 	switch lower {
@@ -269,6 +269,12 @@ func canonicalAudioMIME(localPath, mime string, meta media.MediaMeta) (string, b
 		return lower, true
 	}
 
+	// The extension only disambiguates missing or generic metadata. A stored
+	// type that says something else (a video/webm screen recording) wins over
+	// a filename that merely shares an audio container extension.
+	if lower != "" && lower != "application/octet-stream" && lower != "binary/octet-stream" {
+		return "", false
+	}
 	if !utils.IsAudioFile(meta.Filename, "") && !utils.IsAudioFile(localPath, "") {
 		return "", false
 	}

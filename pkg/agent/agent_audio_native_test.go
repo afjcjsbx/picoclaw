@@ -235,3 +235,30 @@ func TestProcessMessage_SendsInlineAudioToAudioCapableModel(t *testing.T) {
 		t.Fatalf("provider messages did not include the audio path tag for %s: %#v", localPath, provider.messages)
 	}
 }
+
+func TestCanonicalAudioMIME(t *testing.T) {
+	cases := []struct {
+		name     string
+		path     string
+		mime     string
+		filename string
+		want     string
+		wantOK   bool
+	}{
+		{"audio type kept", "/tmp/a.ogg", "audio/ogg", "a.ogg", "audio/ogg", true},
+		{"ogg application alias", "/tmp/a.ogg", "application/ogg", "a.ogg", "audio/ogg", true},
+		{"missing type uses extension", "/tmp/a.mp3", "", "a.mp3", "audio/mpeg", true},
+		{"generic type uses extension", "/tmp/a.webm", "application/octet-stream", "a.webm", "audio/webm", true},
+		{"video webm is not audio", "/tmp/screen.webm", "video/webm", "screen.webm", "", false},
+		{"video ogg is not audio", "/tmp/clip.ogg", "video/ogg", "clip.ogg", "", false},
+		{"non audio extension", "/tmp/a.txt", "", "a.txt", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := canonicalAudioMIME(tc.path, tc.mime, media.MediaMeta{Filename: tc.filename})
+			if got != tc.want || ok != tc.wantOK {
+				t.Fatalf("canonicalAudioMIME() = (%q, %v), want (%q, %v)", got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
