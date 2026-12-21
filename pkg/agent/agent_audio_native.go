@@ -150,7 +150,7 @@ func (o *mediaResolveOptions) withAudioModels(cfg *config.Config, modelCfgs ...*
 // inline: audio is enabled, the container is one the wire format accepts and the
 // file fits in maxSize bytes. Callers use it to transcribe the clips that would
 // otherwise be dropped there, leaving the model with a bare path tag.
-func (o mediaResolveOptions) inlinesAudio(localPath string, meta media.MediaMeta) bool {
+func (o *mediaResolveOptions) inlinesAudio(localPath string, meta media.MediaMeta) bool {
 	if !o.includeAudio {
 		return false
 	}
