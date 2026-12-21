@@ -27,10 +27,12 @@ import (
 
 // genericPlaceholderRegex matches generic media placeholders emitted by various
 // channels: [image], [image: photo], [image: filename.jpg] — but NOT path tags
-// like [image:/path/to/file] (path tags have no space after the colon).
+// like [image:/path/to/file] (path tags have no space after the colon). A bare
+// [voice] is the pending placeholder of an untranscribed clip; [voice: text] is
+// a finished transcript and must not be replaced.
 var (
 	imagePlaceholderRegex = regexp.MustCompile(`\[image(:\s+[^\]]*)?\]`)
-	audioPlaceholderRegex = regexp.MustCompile(`\[(?:audio|voice)(:\s+[^\]]*)?\]`)
+	audioPlaceholderRegex = regexp.MustCompile(`\[(?:audio(:\s+[^\]]*)?|voice)\]`)
 	videoPlaceholderRegex = regexp.MustCompile(`\[video(:\s+[^\]]*)?\]`)
 	filePlaceholderRegex  = regexp.MustCompile(`\[file(:\s+[^\]]*)?\]`)
 )

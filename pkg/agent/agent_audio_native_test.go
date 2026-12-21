@@ -262,3 +262,34 @@ func TestCanonicalAudioMIME(t *testing.T) {
 		})
 	}
 }
+
+func TestInjectPathTagsKeepsVoiceTranscript(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			"pending placeholder is replaced",
+			"[voice]",
+			"[audio:/p2.ogg]",
+		},
+		{
+			"transcript of another clip survives",
+			"[voice: hi there] [voice]",
+			"[voice: hi there] [audio:/p2.ogg]",
+		},
+		{
+			"transcript only appends the tag",
+			"[voice: hi there]",
+			"[voice: hi there] [audio:/p2.ogg]",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := injectPathTags(tc.content, []string{"[audio:/p2.ogg]"}); got != tc.want {
+				t.Fatalf("injectPathTags(%q) = %q, want %q", tc.content, got, tc.want)
+			}
+		})
+	}
+}
