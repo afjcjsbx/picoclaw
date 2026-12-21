@@ -25,9 +25,16 @@ func GetConfigPath() string {
 }
 
 func LoadConfig() (*config.Config, error) {
-	cfg, err := config.LoadConfig(GetConfigPath())
+	configPath := GetConfigPath()
+	cfg, err := config.LoadConfig(configPath)
 	if err != nil {
 		return nil, err
+	}
+	if syncErr := config.SyncBuildInfo(configPath); syncErr != nil {
+		logger.WarnF(
+			"Failed to refresh build_info in config file: "+syncErr.Error(),
+			map[string]any{"path": configPath},
+		)
 	}
 	logger.SetLevelFromString(cfg.Gateway.LogLevel)
 	return cfg, nil
