@@ -11,6 +11,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -554,5 +555,270 @@ func TestWorkerPumpsExitOnShutdown(t *testing.T) {
 	}
 	if err := w.pendingMedia.push(bus.OutboundMediaMessage{}); !errors.Is(err, errPendingQueueClosed) {
 		t.Fatalf("media push after shutdown error = %v, want errPendingQueueClosed", err)
+	}
+}
+
+func TestWorkerStopWaitsForPumpsBeforeExit(t *testing.T) {
+	m := newTestManager()
+	received := make(chan string, 2)
+	ch := &dispatchTestChannel{
+		sendMessageFn: func(_ context.Context, msg bus.OutboundMessage) ([]string, error) {
+			received <- msg.Content
+			return nil, nil
+		},
+	}
+
+	w := newChannelWorker(context.Background(), "stop-wait", ch, "stop-wait")
+	w.limiter = rate.NewLimiter(rate.Inf, 1)
+	defer w.cancel()
+	w.pumpsDone = make(chan struct{})
+	go m.runWorker(w.ctx, "stop-wait", w)
+
+	// Warm up the worker so it is blocked waiting on its queue.
+	w.queue <- testOutboundMessage(bus.OutboundMessage{
+		Channel: "stop-wait",
+		ChatID:  "1",
+		Content: "warmup",
+	})
+	select {
+	case got := <-received:
+		if got != "warmup" {
+			t.Fatalf("received %q, want warmup", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not process warmup message")
+	}
+
+	w.shutdown()
+	select {
+	case <-w.done:
+		t.Fatal("worker exited while pumps were still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// A pump may select the send branch after stop is closed. The worker must
+	// still be around to drain that handoff instead of leaving it stranded.
+	w.queue <- testOutboundMessage(bus.OutboundMessage{
+		Channel: "stop-wait",
+		ChatID:  "1",
+		Content: "late-handoff",
+	})
+	close(w.pumpsDone)
+
+	select {
+	case got := <-received:
+		if got != "late-handoff" {
+			t.Fatalf("received %q, want late-handoff", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not drain message handed off after stop")
+	}
+	select {
+	case <-w.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not exit after pumps finished")
+	}
+}
+
+func TestWorkerCancelReportsQueuedMessages(t *testing.T) {
+	m := newTestManager()
+	started := make(chan struct{})
+	var startedOnce sync.Once
+	ch := &dispatchTestChannel{
+		sendMessageFn: func(ctx context.Context, _ bus.OutboundMessage) ([]string, error) {
+			startedOnce.Do(func() { close(started) })
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+
+	w := newChannelWorker(context.Background(), "cancel-drop", ch, "cancel-drop")
+	w.limiter = rate.NewLimiter(rate.Inf, 1)
+	dropped := make(chan string, 2)
+	w.onOutboundDrop = func(msg bus.OutboundMessage, err error) {
+		if !errors.Is(err, errPendingQueueClosed) {
+			t.Errorf("drop error = %v, want errPendingQueueClosed", err)
+		}
+		dropped <- msg.Content
+	}
+	go m.runWorker(w.ctx, "cancel-drop", w)
+
+	w.queue <- testOutboundMessage(bus.OutboundMessage{
+		Channel: "cancel-drop",
+		ChatID:  "1",
+		Content: "in-flight",
+	})
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not start sending first message")
+	}
+	w.queue <- testOutboundMessage(bus.OutboundMessage{
+		Channel: "cancel-drop",
+		ChatID:  "1",
+		Content: "queued",
+	})
+
+	w.cancel()
+	select {
+	case got := <-dropped:
+		if got != "queued" {
+			t.Fatalf("dropped message = %q, want queued", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued message was not reported as dropped on worker cancellation")
+	}
+	select {
+	case <-w.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not exit after cancellation")
+	}
+}
+
+func TestWorkerLifecycleCancelDrainsQueuedMessages(t *testing.T) {
+	m := newTestManager()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startedOnce sync.Once
+	var releaseOnce sync.Once
+	releaseBlocker := func() {
+		releaseOnce.Do(func() { close(release) })
+	}
+	var sent atomic.Int32
+	ch := &dispatchTestChannel{
+		sendMessageFn: func(_ context.Context, msg bus.OutboundMessage) ([]string, error) {
+			if msg.Content == "blocker" {
+				startedOnce.Do(func() { close(started) })
+				<-release
+			}
+			sent.Add(1)
+			return nil, nil
+		},
+	}
+
+	w := addStartedDispatchTestWorker(t, m, ctx, "signal-drain", ch, 4)
+	defer func() {
+		releaseBlocker()
+		w.forceStop()
+	}()
+
+	if err := w.pendingOutbound.push(testOutboundMessage(bus.OutboundMessage{
+		Channel: "signal-drain",
+		ChatID:  "1",
+		Content: "blocker",
+	})); err != nil {
+		t.Fatalf("blocker push() error = %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not start blocker")
+	}
+
+	if err := w.pendingOutbound.push(testOutboundMessage(bus.OutboundMessage{
+		Channel: "signal-drain",
+		ChatID:  "1",
+		Content: "queued",
+	})); err != nil {
+		t.Fatalf("queued push() error = %v", err)
+	}
+	eventually(t, "queued message handed off to worker queue", func() bool {
+		return len(w.queue) == 1
+	})
+
+	// Canceling the lifecycle context (as gateway shutdown does) must request
+	// a graceful worker shutdown without aborting the in-flight send context.
+	cancel()
+	releaseBlocker()
+
+	select {
+	case <-w.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not drain and exit after lifecycle cancellation")
+	}
+	if got := sent.Load(); got != 2 {
+		t.Fatalf("sent messages = %d, want 2", got)
+	}
+}
+
+func TestMediaWorkerCancelReportsQueuedMessages(t *testing.T) {
+	m := newTestManager()
+	started := make(chan struct{})
+	var startedOnce sync.Once
+	ch := &dispatchTestChannel{
+		sendMediaFn: func(ctx context.Context, _ bus.OutboundMediaMessage) ([]string, error) {
+			startedOnce.Do(func() { close(started) })
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+
+	w := newChannelWorker(context.Background(), "media-cancel-drop", ch, "media-cancel-drop")
+	w.limiter = rate.NewLimiter(rate.Inf, 1)
+	dropped := make(chan string, 2)
+	w.onMediaDrop = func(msg bus.OutboundMediaMessage, err error) {
+		if !errors.Is(err, errPendingQueueClosed) {
+			t.Errorf("media drop error = %v, want errPendingQueueClosed", err)
+		}
+		dropped <- msg.Parts[0].Ref
+	}
+	go m.runMediaWorker(w.ctx, "media-cancel-drop", w)
+
+	w.mediaQueue <- testOutboundMediaMessage(bus.OutboundMediaMessage{
+		Channel: "media-cancel-drop",
+		ChatID:  "1",
+		Parts:   []bus.MediaPart{{Ref: "media://in-flight"}},
+	})
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("media worker did not start sending first message")
+	}
+	w.mediaQueue <- testOutboundMediaMessage(bus.OutboundMediaMessage{
+		Channel: "media-cancel-drop",
+		ChatID:  "1",
+		Parts:   []bus.MediaPart{{Ref: "media://queued"}},
+	})
+
+	w.cancel()
+	select {
+	case got := <-dropped:
+		if got != "media://queued" {
+			t.Fatalf("dropped media = %q, want media://queued", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued media was not reported as dropped on worker cancellation")
+	}
+	select {
+	case <-w.mediaDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("media worker did not exit after cancellation")
+	}
+}
+
+func TestWorkerFallbackEnqueueRejectsAfterShutdown(t *testing.T) {
+	ch := &dispatchTestChannel{}
+	w := newChannelWorker(context.Background(), "fallback", ch, "fallback")
+	w.pendingOutbound = nil
+	w.pendingMedia = nil
+	defer w.cancel()
+
+	w.shutdown()
+	if err := w.enqueueOutbound(testOutboundMessage(bus.OutboundMessage{
+		Channel: "fallback",
+		ChatID:  "1",
+		Content: "late",
+	})); !errors.Is(err, errPendingQueueClosed) {
+		t.Fatalf("enqueueOutbound() error = %v, want errPendingQueueClosed", err)
+	}
+	if err := w.enqueueMedia(testOutboundMediaMessage(bus.OutboundMediaMessage{
+		Channel: "fallback",
+		ChatID:  "1",
+		Parts:   []bus.MediaPart{{Ref: "media://late"}},
+	})); !errors.Is(err, errPendingQueueClosed) {
+		t.Fatalf("enqueueMedia() error = %v, want errPendingQueueClosed", err)
 	}
 }
