@@ -1,11 +1,20 @@
 import { describe, expect, it } from "vitest"
 
+import type { DailyRow } from "@/api/usage"
+
 import {
+  OTHER,
+  axisTokens,
+  bucketTitle,
+  buildBuckets,
   compactTokens,
-  fillDays,
   fmtInt,
   formatCost,
+  latestDay,
+  niceScale,
+  rankModels,
   sharePercent,
+  stackSegments,
   tokenCategories,
 } from "./usage"
 
@@ -119,62 +128,142 @@ describe("fmtInt", () => {
   })
 })
 
-describe("fillDays", () => {
-  it("fills missing days between since and entries", () => {
-    const rows = fillDays(
-      [{ date: "2024-01-03", total_tokens: 100 }],
-      "2024-01-01T00:00:00Z",
-    )
-    expect(rows[0].date).toBe("2024-01-01")
-    expect(rows[0].total_tokens).toBeUndefined()
-    expect(rows[1].date).toBe("2024-01-02")
-    expect(rows[1].total_tokens).toBeUndefined()
-    expect(rows[2].date).toBe("2024-01-03")
-    expect(rows[2].total_tokens).toBe(100)
-  })
+const row = (date: string, ...models: [string, number][]): DailyRow => ({
+  date,
+  models: models.map(([model, total_tokens]) => ({ model, total_tokens })),
+})
 
-  it("includes today as the last entry", () => {
-    const d = new Date()
-    const y = d.getFullYear()
-    const mo = String(d.getMonth() + 1).padStart(2, "0")
-    const dy = String(d.getDate()).padStart(2, "0")
-    const today = `${y}-${mo}-${dy}`
-
-    const rows = fillDays([], `${today}T00:00:00Z`)
-    expect(rows.length).toBeGreaterThanOrEqual(1)
-    expect(rows[rows.length - 1].date).toBe(today)
-  })
-
+describe("latestDay", () => {
   it("keeps a reported day that is ahead of the browser's today", () => {
-    const rows = fillDays(
-      [{ date: "2999-01-02", total_tokens: 5 }],
-      "2999-01-01T00:00:00Z",
-    )
-    expect(rows.map((r) => r.date)).toEqual(["2999-01-01", "2999-01-02"])
-    expect(rows[1].total_tokens).toBe(5)
+    expect(latestDay([row("2999-01-02")])).toBe("2999-01-02")
   })
 
-  it("handles month and year rollover", () => {
-    const rows = fillDays(
-      [{ date: "2024-01-01", total_tokens: 1 }],
-      "2023-12-31T00:00:00Z",
-    )
-    expect(rows[0].date).toBe("2023-12-31")
-    expect(rows[1].date).toBe("2024-01-01")
+  it("falls back to today", () => {
+    const d = new Date()
+    const today = [
+      d.getFullYear(),
+      String(d.getMonth() + 1).padStart(2, "0"),
+      String(d.getDate()).padStart(2, "0"),
+    ].join("-")
+    expect(latestDay([])).toBe(today)
+  })
+})
+
+describe("buildBuckets", () => {
+  // 2026-12-02 is a Wednesday.
+  const today = "2026-12-02"
+
+  it("makes one continuous bucket per day, ending today", () => {
+    const b = buildBuckets([row("2026-12-01", ["a", 5])], "daily", today)
+    expect(b).toHaveLength(30)
+    expect(b[29].start).toBe("2026-12-02")
+    expect(b[28]).toMatchObject({ start: "2026-12-01", total: 5 })
+    expect(b[0].start).toBe("2026-11-03")
   })
 
-  it("preserves existing rows", () => {
-    const rows = fillDays(
+  it("groups weeks from Monday and drops rows before the window", () => {
+    const b = buildBuckets(
       [
-        { date: "2024-03-01", total_tokens: 10 },
-        { date: "2024-03-03", total_tokens: 20 },
+        row("2026-11-29", ["a", 1]), // Sunday, previous week
+        row("2026-11-30", ["a", 2], ["b", 4]), // Monday
+        row("2026-12-02", ["a", 8]),
+        row("2025-01-01", ["a", 99]), // far before 12 weeks
       ],
-      "2024-03-01T00:00:00Z",
+      "weekly",
+      today,
     )
-    expect(rows.find((r) => r.date === "2024-03-01")?.total_tokens).toBe(10)
-    expect(
-      rows.find((r) => r.date === "2024-03-02")?.total_tokens,
-    ).toBeUndefined()
-    expect(rows.find((r) => r.date === "2024-03-03")?.total_tokens).toBe(20)
+    expect(b).toHaveLength(12)
+    expect(b[11]).toMatchObject({
+      start: "2026-11-30",
+      total: 14,
+      models: { a: 10, b: 4 },
+    })
+    expect(b[10]).toMatchObject({ start: "2026-11-23", total: 1 })
+    expect(b.reduce((n, x) => n + x.total, 0)).toBe(15)
+  })
+
+  it("groups months across a year boundary", () => {
+    const b = buildBuckets(
+      [row("2026-01-31", ["a", 3]), row("2025-12-31", ["a", 100])],
+      "monthly",
+      "2026-12-02",
+    )
+    expect(b).toHaveLength(12)
+    expect(b[0]).toMatchObject({ start: "2026-01-01", total: 3 })
+    expect(b[11].start).toBe("2026-12-01")
+    expect(buildBuckets([], "monthly", "2026-02-10")[0].start).toBe(
+      "2025-03-01",
+    )
+  })
+})
+
+describe("rankModels", () => {
+  it("sums across buckets, biggest first, without empty models", () => {
+    const b = buildBuckets(
+      [
+        row("2026-12-01", ["a", 1], ["b", 5], ["z", 0]),
+        row("2026-12-02", ["a", 7]),
+      ],
+      "daily",
+      "2026-12-02",
+    )
+    expect(rankModels(b)).toEqual([
+      { model: "a", tokens: 8 },
+      { model: "b", tokens: 5 },
+    ])
+  })
+})
+
+describe("stackSegments", () => {
+  it("orders by palette slot and folds models past the palette", () => {
+    const order = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10"]
+    const bucket = {
+      start: "2026-12-02",
+      total: 0,
+      models: { m2: 2, m1: 1, m9: 4, m10: 8 },
+    }
+    expect(stackSegments(bucket, order)).toEqual([
+      { model: "m1", tokens: 1, color: "var(--usage-series-1)" },
+      { model: "m2", tokens: 2, color: "var(--usage-series-2)" },
+      { model: OTHER, tokens: 12, color: "var(--usage-series-other)" },
+    ])
+  })
+
+  it("puts a model missing from the order in other", () => {
+    const bucket = { start: "x", total: 0, models: { new: 3 } }
+    expect(stackSegments(bucket, ["old"])).toEqual([
+      { model: OTHER, tokens: 3, color: "var(--usage-series-other)" },
+    ])
+  })
+})
+
+describe("niceScale", () => {
+  it("rounds the top up to a round tick", () => {
+    expect(niceScale(32_000_000)).toEqual({
+      max: 40_000_000,
+      ticks: [0, 10_000_000, 20_000_000, 30_000_000, 40_000_000],
+    })
+    expect(niceScale(7).ticks).toEqual([0, 2, 4, 6, 8])
+  })
+
+  it("survives an empty chart", () => {
+    expect(niceScale(0)).toEqual({ max: 1, ticks: [0] })
+  })
+})
+
+describe("axisTokens", () => {
+  it("drops a trailing .0", () => {
+    expect(axisTokens(8_000_000)).toBe("8M")
+    expect(axisTokens(1_500)).toBe("1.5K")
+    expect(axisTokens(0)).toBe("0")
+  })
+})
+
+describe("bucketTitle", () => {
+  it("names a week by its first and last day", () => {
+    const [b] = buildBuckets([], "weekly", "2026-12-02").slice(-1)
+    expect(bucketTitle(b, "weekly", "en-US")).toBe("Nov 30, 2026 – Dec 6, 2026")
+    expect(bucketTitle(b, "daily", "en-US")).toBe("November 30, 2026")
+    expect(bucketTitle(b, "monthly", "en-US")).toBe("November 2026")
   })
 })
