@@ -131,22 +131,11 @@ func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
 	}
 
 	targetModel := resolvedCandidateModel(targetCandidates, targetModelName)
-	if currentTurnHasInlineAudio(currentTurn) {
-		targetModelCfg := resolveActiveModelConfig(
-			p.Cfg,
-			ts.agent.Workspace,
-			targetCandidates,
-			targetModel,
-			p.Cfg.Agents.Defaults.Provider,
-		)
-		if targetModelCfg == nil {
-			targetModelCfg = fallbackModelConfigForAudioCheck(targetCandidates, targetModel)
-		}
-		if !providers.ModelSupportsAudioInput(targetModelCfg) {
-			// Keep the turn on the audio-capable model instead of sending an
-			// inline audio clip to a vision model that cannot process it.
-			return nil
-		}
+	// Keep the turn on the audio-capable model instead of sending an inline
+	// audio clip to a vision model that cannot process it.
+	if currentTurnHasInlineAudio(currentTurn) &&
+		!modelConfigSupportsNativeAudio(p.Cfg, ts.agent.Workspace, targetCandidates, targetModel) {
+		return nil
 	}
 	targetProvider := exec.activeProvider
 	firstCandidate := targetCandidates[0]

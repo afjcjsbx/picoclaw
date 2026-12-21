@@ -49,6 +49,27 @@ func fallbackModelConfigForAudioCheck(
 	return nil
 }
 
+// audioModelConfig resolves the config of the model that serves a call,
+// falling back to a synthesized one when it has no model_list entry.
+func audioModelConfig(
+	cfg *config.Config,
+	workspace string,
+	candidates []providers.FallbackCandidate,
+	modelName string,
+) *config.ModelConfig {
+	modelCfg := resolveActiveModelConfig(
+		cfg,
+		workspace,
+		candidates,
+		modelName,
+		cfg.Agents.Defaults.Provider,
+	)
+	if modelCfg == nil {
+		modelCfg = fallbackModelConfigForAudioCheck(candidates, modelName)
+	}
+	return modelCfg
+}
+
 // modelConfigSupportsNativeAudio reports whether the resolved model config for
 // the active candidate supports native audio input.
 func modelConfigSupportsNativeAudio(
@@ -60,17 +81,7 @@ func modelConfigSupportsNativeAudio(
 	if cfg == nil {
 		return false
 	}
-	modelCfg := resolveActiveModelConfig(
-		cfg,
-		workspace,
-		candidates,
-		modelName,
-		cfg.Agents.Defaults.Provider,
-	)
-	if modelCfg == nil {
-		modelCfg = fallbackModelConfigForAudioCheck(candidates, modelName)
-	}
-	return providers.ModelSupportsAudioInput(modelCfg)
+	return providers.ModelSupportsAudioInput(audioModelConfig(cfg, workspace, candidates, modelName))
 }
 
 // supportsNativeAudioInput reports whether the model that will handle msg can
@@ -147,10 +158,6 @@ func mediaResolveOptionsForActiveModel(
 		return opts
 	}
 	if ts != nil && ts.agent != nil {
-		defaultProvider := ""
-		if cfg != nil {
-			defaultProvider = cfg.Agents.Defaults.Provider
-		}
 		var modelName string
 		var candidates []providers.FallbackCandidate
 		if exec != nil {
@@ -160,17 +167,7 @@ func mediaResolveOptionsForActiveModel(
 		if len(candidates) == 0 {
 			modelName, candidates, _ = agentModelSnapshot(ts.agent)
 		}
-		modelCfg := resolveActiveModelConfig(
-			cfg,
-			ts.agent.Workspace,
-			candidates,
-			modelName,
-			defaultProvider,
-		)
-		if modelCfg == nil {
-			modelCfg = fallbackModelConfigForAudioCheck(candidates, modelName)
-		}
-		opts.includeAudio = providers.ModelSupportsAudioInput(modelCfg)
+		opts.includeAudio = modelConfigSupportsNativeAudio(cfg, ts.agent.Workspace, candidates, modelName)
 	}
 	return opts
 }
