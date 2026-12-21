@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
 )
 
 type DraftReviewResult struct {
@@ -14,8 +14,13 @@ type DraftReviewResult struct {
 }
 
 func ReviewDraft(draft SkillDraft) DraftReviewResult {
+	return ReviewDraftWithContext(draft, DraftReviewContext{})
+}
+
+func ReviewDraftWithContext(draft SkillDraft, reviewCtx DraftReviewContext) DraftReviewResult {
 	findings := append([]string(nil), ValidateDraft(draft)...)
 	findings = append(findings, scanDraftContent(draft)...)
+	findings = append(findings, scanDraftCapturePolicy(draft, reviewCtx)...)
 
 	result := DraftReviewResult{
 		Status:      DraftStatusCandidate,

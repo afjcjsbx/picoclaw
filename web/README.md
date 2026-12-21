@@ -33,6 +33,14 @@ At runtime the launcher and the main PicoClaw engine are separate processes:
 4. The frontend talks only to the launcher backend.
 5. The launcher proxies chat traffic to the gateway through `/pico/ws`.
 
+The launcher starts the gateway with TCP by default. To use local IPC, start
+`picoclaw gateway --ipc` before starting the launcher. Both processes must use
+the same PicoClaw data directory (`PICOCLAW_HOME`) and operating system account.
+The launcher detects the running gateway from its PID file and uses IPC for
+gateway health, management requests, and chat. Starting the gateway again from
+the same launcher process, including Restart, preserves the detected transport.
+The dashboard continues to use its usual browser URL and authentication.
+
 ## Dashboard Capabilities
 
 The current frontend exposes these major pages and flows:
@@ -83,6 +91,7 @@ That file currently stores:
 - `allowed_cidrs`
 - `allow_localhost_bypass`
 - `trusted_proxy_cidrs`
+- `allowed_origins` (extra browser origins allowed to open the launcher-proxied Pico WebSocket `/pico/ws`; the launcher origin itself is always allowed)
 
 If `-port` or `-public` are passed explicitly, the CLI flag wins for that run.
 If they are omitted, stored launcher settings are used.
@@ -155,7 +164,8 @@ When public access is enabled:
 - the launcher still protects the dashboard with password login
 - optional `allowed_cidrs` can restrict which client IP ranges may connect
 - `allow_localhost_bypass` defaults to `true`; set it to `false` when same-host proxies or tunnels should not bypass `allowed_cidrs`
-- optional `trusted_proxy_cidrs` can trust specific reverse proxies to supply the original client IP through headers such as `X-Forwarded-For`
+- optional `trusted_proxy_cidrs` can trust specific reverse proxies to supply the original client IP through headers such as `X-Forwarded-For`; the launcher also accepts `X-Forwarded-Proto`/`X-Forwarded-Host` for Pico WebSocket origin checks only from these peers
+- optional `allowed_origins` lists extra browser origins allowed to connect through the launcher-proxied `/pico/ws` endpoint; the launcher's own origin is always accepted and missing or foreign `Origin` headers are rejected
 - trusted proxy deployments should overwrite or sanitize forwarding headers such as `X-Forwarded-For` and `X-Real-IP` instead of passing through user-supplied values
 - the gateway host is overridden so remote clients can still use the launcher-managed proxy paths
 
@@ -163,7 +173,7 @@ When public access is enabled:
 
 ### Prerequisites
 
-- Go `1.27.4+`
+- Go `1.27.5+`
 - Node.js 20.19+ or 22.13+
 - `pnpm`
 

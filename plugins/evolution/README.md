@@ -11,8 +11,11 @@ enable, and allow its hook**.
 - Listens for `agent.turn.end` runtime events.
 - Writes a slim learning record when a turn completes.
 - In `draft` mode, groups repeated successful patterns and prepares reviewable
-  skill drafts.
-- In `apply` mode, applies drafts that pass review to the workspace skills.
+  skill drafts shaped as reusable procedural memory.
+- In `apply` mode, applies drafts that pass review and the deterministic
+  capture/credential policy to the workspace skills.
+- Supports on-demand focused reviews with `/learn [focus]` and the manual
+  `--cold-path` CLI.
 
 State lives in `PLUGIN_DATA`, not in the agent workspace.
 
@@ -84,6 +87,13 @@ booleans in `config.json`. Unknown keys are ignored.
 | `min_success_ratio` | `0.7` | Minimum cluster success ratio, between 0 and 1. |
 | `cold_path_trigger` | `after_turn` | `after_turn`, `scheduled`, or `manual`. |
 | `cold_path_times` | empty | Comma-separated `HH:MM` times for `scheduled`. |
+| `review_every_turns` | `10` | After-turn cadence: completed turns required before a cold path. `0` disables the threshold. |
+| `review_every_tool_calls` | `10` | After-turn cadence: tool executions required before a cold path. `0` disables the threshold. |
+| `min_idle_minutes` | `15` | After-turn cadence: minutes the workspace must stay idle before the cold path runs. |
+| `interval_hours` | `24` | Minimum hours between two after-turn cold paths. `0` disables the interval. |
+| `max_input_chars` | `64000` | Maximum characters sent to the LLM per request. `0` disables the bound. |
+| `max_calls_per_run` | `64` | Maximum LLM calls in one cold path. `0` disables the cap. |
+| `skip_when_busy` | `true` | Fall back to heuristics while another cold path is already using the LLM instead of queueing. |
 | `llm_base_url` | empty | OpenAI-compatible base URL, for example `https://api.openai.com/v1`. |
 | `llm_api_key` | empty | Bearer token. Prefer `llm_api_key_file` so the secret stays out of `config.json`. |
 | `llm_api_key_file` | empty | File inside `PLUGIN_DATA` containing the bearer token. Must be `0600`; relative paths are resolved from `PLUGIN_DATA`. |
@@ -106,9 +116,15 @@ previous in-core implementation. A custom `evolution.state_dir` from the old
 config is not known to the plugin; copy that directory manually into the new
 location if you used one.
 
-## Manual cold path
+## Manual and focused cold path
 
-For `cold_path_trigger: manual` (or for testing), run one pass:
+An explicit review can be requested at any time with `/learn [focus]` in chat
+(for a one-shot CLI invocation, `picoclaw agent -m "/learn <focus>"`). The focus
+prioritizes task records that mention it and is included in the clustering and
+draft prompts. Explicit reviews require `draft` or `apply` mode and bypass the
+after-turn cadence. The plugin entry id must be `evolution`.
+
+For `cold_path_trigger: manual` (or for testing), run one pass from the CLI:
 
 ```bash
 PLUGIN_DATA=~/.picoclaw/plugin-data/evolution \
@@ -116,6 +132,12 @@ PLUGIN_DATA=~/.picoclaw/plugin-data/evolution \
   --config ~/.picoclaw/evolution-plugin.json \
   --cold-path /path/to/workspace
 ```
+
+In `after_turn` mode the plugin waits until `review_every_turns` completed turns
+or `review_every_tool_calls` tool executions accumulate, then until the
+workspace has been idle for `min_idle_minutes`, and never more often than
+`interval_hours`. Cadence state is stored next to the other plugin state as
+`cadence.json`, so a plugin restart does not trigger an immediate review.
 
 ## Resource trade-offs
 

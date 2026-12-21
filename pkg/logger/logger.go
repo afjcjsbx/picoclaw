@@ -14,7 +14,7 @@ import (
 	"github.com/rs/zerolog"
 	"golang.org/x/term"
 
-	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
 )
 
 type LogLevel = zerolog.Level
@@ -430,10 +430,6 @@ func ErrorF(message string, fields map[string]any) {
 
 func ErrorCF(component string, message string, fields map[string]any) {
 	logMessage(ERROR, component, message, fields)
-}
-
-func Fatal(message string) {
-	logMessage(FATAL, "", message, nil)
 }
 
 func Fatalf(message string, ss ...any) {

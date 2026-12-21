@@ -211,7 +211,7 @@ dammi le ultime news
 
 ### Session 隔离
 
-Session scope 决定了聊天、用户、线程和 space 之间共享多少上下文。
+Session scope 决定了聊天、用户、线程、会话和 space 之间共享多少上下文。
 
 - 全局默认值使用 `session.dimensions`
 - 如果只想让某条路由例外，使用 dispatch rule 上的 `session_dimensions`
@@ -322,6 +322,7 @@ PicoClaw 默认在沙箱环境中运行。Agent 只能访问配置的工作区�
 | `list_dir`    | 列出目录     | 仅限工作区内的目录             |
 | `edit_file`   | 编辑文件     | 仅限工作区内的文件             |
 | `append_file` | 追加文件     | 仅限工作区内的文件             |
+| `delete_file` | 删除文件     | 仅限工作区内的常规文件         |
 | `exec`        | 执行命令     | 命令路径必须在工作区内         |
 
 #### 子进程隔离

@@ -3,12 +3,12 @@
 package agent
 
 import (
-	"github.com/sipeed/picoclaw/pkg/audio/asr"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/media"
-	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/audio/asr"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	integrationtools "github.com/afjcjsbx/picoclaw/pkg/tools/integration"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func (al *AgentLoop) RegisterTool(tool toolshared.Tool) {

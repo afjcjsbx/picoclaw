@@ -21,7 +21,7 @@ func checkGuard(g *Guard, command string) *BlockedError {
 		return nil
 	}
 	file, _ := Parse(command)
-	assessment := g.AssessFile(command, file)
+	assessment := g.AssessFile(command, file, GuardContext{})
 	if assessment.Verdict != VerdictKnown ||
 		!IsAllowed(assessment.Level, g.Threshold()) {
 		return assessment.BlockedError(g.Threshold())
@@ -317,7 +317,7 @@ func TestGuardRejectsParseFailure(t *testing.T) {
 	if file != nil {
 		t.Fatalf("Parse returned a partial tree with the error: %#v", file)
 	}
-	assessment := guard.AssessFile("echo )", file)
+	assessment := guard.AssessFile("echo )", file, GuardContext{})
 	if assessment.Verdict != VerdictUnknown {
 		t.Fatalf("AssessFile did not mark the parse failure unknown: %#v", assessment)
 	}
@@ -449,10 +449,18 @@ func TestGuardNestingLimit(t *testing.T) {
 	t.Parallel()
 
 	guard := mustGuard(t, "medium")
-	if assessment := guard.assessScript("echo ok", maxShellNesting+1); assessment.Verdict != VerdictUnknown {
+	if assessment := guard.assessScript(
+		"echo ok",
+		maxShellNesting+1,
+		GuardContext{},
+	); assessment.Verdict != VerdictUnknown {
 		t.Fatal("depth beyond the nesting limit should be unknown")
 	}
-	if assessment := guard.assessScript("echo ok", maxShellNesting); assessment.Verdict == VerdictUnknown {
+	if assessment := guard.assessScript(
+		"echo ok",
+		maxShellNesting,
+		GuardContext{},
+	); assessment.Verdict == VerdictUnknown {
 		t.Fatalf("depth at the nesting limit should pass: %+v", assessment)
 	}
 }
@@ -537,13 +545,13 @@ func TestGuardCheckPolicy(t *testing.T) {
 	}
 	for _, tt := range tests {
 		file, _ := Parse(tt.command)
-		if got := guard.Check(tt.command, file) != nil; got != tt.blocked {
+		if got := guard.Check(tt.command, file, GuardContext{}) != nil; got != tt.blocked {
 			t.Errorf("Check(%q) blocked = %v, want %v", tt.command, got, tt.blocked)
 		}
 	}
 
 	var nilGuard *Guard
-	if nilGuard.Check("rm -rf /", nil) != nil {
+	if nilGuard.Check("rm -rf /", nil, GuardContext{}) != nil {
 		t.Error("a nil guard must allow everything")
 	}
 }

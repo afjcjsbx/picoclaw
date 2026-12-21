@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // pathSafety is the ParallelSafety of a call that touches a single path. The
@@ -40,15 +40,10 @@ func pathArg(args map[string]any) string {
 }
 
 func (t *ReadFileTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
-	return pathSafety(t.workspace, pathArg(args), false)
-}
-
-func (t *ReadFileLinesTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
-	return pathSafety(t.workspace, pathArg(args), false)
-}
-
-func (t *ReadFileAutoTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
-	return pathSafety(t.workspace, pathArg(args), false)
+	if t.limits == nil {
+		return toolshared.ParallelSafety{}
+	}
+	return pathSafety(t.limits.workspace, pathArg(args), false)
 }
 
 func (t *ListDirTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
@@ -81,6 +76,13 @@ func (t *EditFileTool) ParallelSafety(args map[string]any) toolshared.ParallelSa
 }
 
 func (t *AppendFileTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
+	return pathSafety(t.workspace, pathArg(args), true)
+}
+
+// ParallelSafety reports the source path. Concurrent deletions also create
+// unique entries in the protected workspace trash, which other tools cannot
+// access and whose names cannot collide.
+func (t *DeleteFileTool) ParallelSafety(args map[string]any) toolshared.ParallelSafety {
 	return pathSafety(t.workspace, pathArg(args), true)
 }
 

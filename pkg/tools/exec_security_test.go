@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -9,8 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func newSecurityExecTool(t *testing.T, allowRemote bool) (*ExecTool, *SessionManager) {
@@ -197,4 +198,71 @@ func TestExecTool_SessionOwnershipIsolation(t *testing.T) {
 
 	kill := tool.Execute(ownerA, map[string]any{"action": "kill", "sessionId": idA})
 	require.False(t, kill.IsError, kill.ForLLM)
+}
+
+// TestExecTool_SessionInputGuard verifies write input cannot bypass the
+// command guard by injecting a denied command into an active session, while
+// ordinary input and control keys still reach the session.
+func TestExecTool_SessionInputGuard(t *testing.T) {
+	for _, allowRemote := range []bool{false, true} {
+		name := "internal"
+		channel, chatID := "cli", "direct"
+		if allowRemote {
+			name = "remote_owner"
+			channel, chatID = "telegram", "chat-a"
+		}
+		t.Run(name, func(t *testing.T) {
+			tool, sm := newSecurityExecTool(t, allowRemote)
+			ctx := toolshared.WithToolContext(context.Background(), channel, chatID)
+			if allowRemote {
+				ctx = toolshared.WithToolSessionContext(ctx, "", "session-a", nil)
+			}
+
+			var stdin bytes.Buffer
+			const sessionID = "pty-shell-1"
+			sm.Add(&ProcessSession{
+				ID:           sessionID,
+				Command:      "sh",
+				PTY:          true,
+				Status:       "running",
+				ownerChannel: channel,
+				ownerChatID:  chatID,
+				stdinWriter:  &stdin,
+				outputBuffer: &bytes.Buffer{},
+				ptyKeyMode:   PtyKeyModeCSI,
+			})
+
+			for _, data := range []string{
+				"rm -rf /tmp/demo",
+				"rm -rf /tmp/demo\n",
+				"rm -rf /",
+				"chmod +x script.sh",
+			} {
+				result := tool.Execute(ctx, map[string]any{
+					"action":    "write",
+					"sessionId": sessionID,
+					"data":      data,
+				})
+				require.True(t, result.IsError, "data %q: %s", data, result.ForLLM)
+				require.Contains(t, result.ForLLM, "blocked", "data %q: %s", data, result.ForLLM)
+				require.Empty(t, stdin.String(), "blocked input %q must not reach the session", data)
+			}
+
+			allowed := tool.Execute(ctx, map[string]any{
+				"action":    "write",
+				"sessionId": sessionID,
+				"data":      "echo safe\n",
+			})
+			require.False(t, allowed.IsError, allowed.ForLLM)
+			require.Equal(t, "echo safe\n", stdin.String())
+
+			keys := tool.Execute(ctx, map[string]any{
+				"action":    "send-keys",
+				"sessionId": sessionID,
+				"keys":      "enter",
+			})
+			require.False(t, keys.IsError, keys.ForLLM)
+			require.Equal(t, "echo safe\n\r", stdin.String())
+		})
+	}
 }

@@ -14,15 +14,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
 )
 
 const (
-	anthropicAPIVersion = "2023-06-01"
-	modelProbeTimeout   = 800 * time.Millisecond
-	modelProbeCacheTTL  = 30 * time.Second
+	anthropicAPIVersion           = "2023-06-01"
+	modelProbeTimeout             = 800 * time.Millisecond
+	modelConnectivityProbeTimeout = 10 * time.Second
+	modelProbeCacheTTL            = 30 * time.Second
 )
 
 const (
@@ -57,12 +58,6 @@ type modelProbeCacheState struct {
 
 func newModelProbeCacheState() *modelProbeCacheState {
 	return &modelProbeCacheState{entries: map[string]modelProbeCacheEntry{}}
-}
-
-func resetModelProbeCache() {
-	modelProbeState.mu.Lock()
-	modelProbeState.entries = map[string]modelProbeCacheEntry{}
-	modelProbeState.mu.Unlock()
 }
 
 func hasModelConfiguration(m *config.ModelConfig) bool {
@@ -354,13 +349,16 @@ func hasLocalAPIBase(raw string) bool {
 }
 
 func probeTCPService(raw string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), modelProbeTimeout)
+	defer cancel()
+	return probeTCPServiceContext(ctx, raw)
+}
+
+func probeTCPServiceContext(ctx context.Context, raw string) bool {
 	hostPort, err := hostPortFromAPIBase(raw)
 	if err != nil {
 		return false
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), modelProbeTimeout)
-	defer cancel()
 
 	dialer := &net.Dialer{}
 	conn, err := dialer.DialContext(ctx, "tcp", hostPort)
@@ -372,6 +370,12 @@ func probeTCPService(raw string) bool {
 }
 
 func probeOllamaModel(apiBase, modelID string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), modelProbeTimeout)
+	defer cancel()
+	return probeOllamaModelContext(ctx, apiBase, modelID)
+}
+
+func probeOllamaModelContext(ctx context.Context, apiBase, modelID string) bool {
 	root, err := apiRootFromAPIBase(apiBase)
 	if err != nil {
 		return false
@@ -383,7 +387,7 @@ func probeOllamaModel(apiBase, modelID string) bool {
 			Model string `json:"model"`
 		} `json:"models"`
 	}
-	if err := getJSON(root+"/api/tags", &resp, nil); err != nil {
+	if err := getJSONContext(ctx, root+"/api/tags", &resp, nil); err != nil {
 		return false
 	}
 
@@ -396,12 +400,16 @@ func probeOllamaModel(apiBase, modelID string) bool {
 }
 
 func probeOpenAICompatibleModel(apiBase, modelID, apiKey string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), modelProbeTimeout)
+	defer cancel()
+	return probeOpenAICompatibleModelContext(ctx, apiBase, modelID, apiKey)
+}
+
+func probeOpenAICompatibleModelContext(ctx context.Context, apiBase, modelID, apiKey string) bool {
 	if strings.TrimSpace(apiBase) == "" {
 		return false
 	}
 	fetchURL := strings.TrimRight(strings.TrimSpace(apiBase), "/") + "/models"
-	ctx, cancel := context.WithTimeout(context.Background(), modelProbeTimeout)
-	defer cancel()
 	h := http.Header{}
 	if k := strings.TrimSpace(apiKey); k != "" {
 		h.Set("Authorization", "Bearer "+k)
@@ -421,7 +429,7 @@ func probeOpenAICompatibleModel(apiBase, modelID, apiKey string) bool {
 // probeAnthropicModel verifies an Anthropic-compatible endpoint with the
 // headers the native API expects. The OpenAI-style Bearer probe is rejected by
 // Anthropic.
-func probeAnthropicModel(apiBase, modelID, apiKey string) bool {
+func probeAnthropicModelContext(ctx context.Context, apiBase, modelID, apiKey string) bool {
 	apiKey = strings.TrimSpace(apiKey)
 	if strings.TrimSpace(apiBase) == "" || apiKey == "" {
 		return false
@@ -437,7 +445,7 @@ func probeAnthropicModel(apiBase, modelID, apiKey string) bool {
 		"X-Api-Key":         apiKey,
 		"Anthropic-Version": anthropicAPIVersion,
 	}
-	if err := getJSON(base+"/models?limit=1000", &respEnvelope, headers); err != nil {
+	if err := getJSONContext(ctx, base+"/models?limit=1000", &respEnvelope, headers); err != nil {
 		return false
 	}
 
@@ -450,6 +458,12 @@ func probeAnthropicModel(apiBase, modelID, apiKey string) bool {
 }
 
 func probeGeminiModel(apiBase, modelID, apiKey string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), modelProbeTimeout)
+	defer cancel()
+	return probeGeminiModelContext(ctx, apiBase, modelID, apiKey)
+}
+
+func probeGeminiModelContext(ctx context.Context, apiBase, modelID, apiKey string) bool {
 	if strings.TrimSpace(apiBase) == "" {
 		return false
 	}
@@ -468,7 +482,7 @@ func probeGeminiModel(apiBase, modelID, apiKey string) bool {
 		} `json:"models"`
 	}
 	fetchURL := baseURL + "/models"
-	if err := getJSON(fetchURL, &respEnvelope, map[string]string{"X-Goog-Api-Key": apiKey}); err == nil {
+	if err := getJSONContext(ctx, fetchURL, &respEnvelope, map[string]string{"X-Goog-Api-Key": apiKey}); err == nil {
 		for _, model := range respEnvelope.Models {
 			if strings.EqualFold(strings.TrimSpace(model.Name), modelID) ||
 				strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(model.Name, "models/")), modelID) {
@@ -480,7 +494,7 @@ func probeGeminiModel(apiBase, modelID, apiKey string) bool {
 
 	// Fallback: try with key as query parameter
 	fetchURL = baseURL + "/models?key=" + url.QueryEscape(apiKey)
-	if err := getJSON(fetchURL, &respEnvelope, nil); err == nil {
+	if err := getJSONContext(ctx, fetchURL, &respEnvelope, nil); err == nil {
 		for _, model := range respEnvelope.Models {
 			if strings.EqualFold(strings.TrimSpace(model.Name), modelID) ||
 				strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(model.Name, "models/")), modelID) {
@@ -493,12 +507,9 @@ func probeGeminiModel(apiBase, modelID, apiKey string) bool {
 	return false
 }
 
-// getJSON performs a GET request to rawURL, sets headers from the headers map,
-// and JSON-decodes a 200 response into out.
-func getJSON(rawURL string, out any, headers map[string]string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), modelProbeTimeout)
-	defer cancel()
-
+// getJSONContext performs a GET request to rawURL, sets headers from the
+// headers map, and JSON-decodes a 200 response into out.
+func getJSONContext(ctx context.Context, rawURL string, out any, headers map[string]string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err

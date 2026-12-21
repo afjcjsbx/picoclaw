@@ -5,6 +5,8 @@ description: "PicoClaw includes an mcp CLI command group for managing MCP server
 
 > Back to [Reference](./)
 
+> **Build note:** in builds made with the `no_mcp` tag, `picoclaw mcp` is a hidden placeholder that reports that MCP is excluded. See [Omit MCP and Plugins](../guides/custom-builds.md#omit-mcp-and-plugins).
+
 PicoClaw includes an `mcp` CLI command group for managing MCP server entries in `config.json`.
 
 This CLI acts as a **configuration manager**:
@@ -375,7 +377,7 @@ picoclaw mcp edit
 
 This opens the config file in the editor pointed to by `$EDITOR`.
 
-Use it when you need to configure MCP fields that are not exposed directly by `picoclaw mcp add`.
+Use it when you need to configure MCP fields that are not exposed directly by `picoclaw mcp add`, such as `lazy` and `idle_timeout_seconds` (see [MCP tools](../tools/mcp.md#lazy-start-and-idle-shutdown)). `picoclaw mcp add --force` replaces the whole entry, so it drops fields that `add` has no flag for.
 
 If `$EDITOR` is not set, the command fails with an explicit error.
 

@@ -11,6 +11,7 @@
     "subagents": "Subagents",
     "mcp": "MCP",
     "cron": "Cron",
+    "usage": "Usage",
     "services": "Services",
     "channels_group": "Channels",
     "show_more_channels": "More",
@@ -328,7 +329,8 @@
     "modelGroup": {
       "apikey": "API Key",
       "oauth": "OAuth",
-      "local": "Local"
+      "local": "Local",
+      "unknownProvider": "Unknown provider"
     }
   },
   "header": {
@@ -1047,9 +1049,9 @@
           "requires_serial_platform": "This tool currently supports Linux, macOS, and Windows hosts with accessible serial ports.",
           "requires_skills": "Enable `tools.skills` before this skill-registry tool can be used.",
           "requires_subagent": "Enable `tools.subagent` before the spawn tool can delegate work.",
-          "requires_mcp_discovery": "Enable `tools.mcp.discovery` before MCP discovery tools become available.",
           "requires_web_search_provider": "Configure at least one ready external web-search provider.",
-          "requires_spawn": "Enable `tools.spawn` or `tools.spawn_status` before the subagent tool can run."
+          "requires_spawn": "Enable `tools.spawn` or `tools.spawn_status` before the subagent tool can run.",
+          "requires_legacy_context_manager": "Past-session search needs the legacy context manager; seahorse provides `short_grep` instead."
         },
         "automatic": "Automatic",
         "self_write": {
@@ -1108,7 +1110,7 @@
           "title": "Runtime limits",
           "description": "Global bounds applied to every sub-turn. Zero keeps the built-in default.",
           "max_depth": "Max depth",
-          "max_depth_hint": "Default: 3",
+          "max_depth_hint": "Default: 1",
           "max_concurrent": "Max concurrent",
           "max_concurrent_hint": "Default: 3, capped at 32",
           "concurrency_timeout_sec": "Concurrency wait (seconds)",
@@ -1170,10 +1172,75 @@
         "delete_success": "Cron job deleted.",
         "delete_error": "Could not delete the cron job."
       },
+      "usage": {
+        "title": "Token Usage",
+        "description": "All-time and recent token consumption across sessions, models, and time.",
+        "refresh": "Refresh",
+        "retry": "Retry",
+        "load_error": "Failed to load usage data.",
+        "empty": "No token usage recorded yet.",
+        "section_alltime": "All-time totals",
+        "section_models": "By model",
+        "section_sessions": "Sessions",
+        "history_since": "History is recorded since {{date}}; earlier usage is only in the all-time totals.",
+        "no_history": "No daily history yet.",
+        "stats": {
+          "total_tokens": "Total tokens",
+          "input": "Input",
+          "output": "Output",
+          "cost": "Cost",
+          "llm_calls": "LLM calls",
+          "tracked_since": "Tracked since",
+          "models_used": "Models used"
+        },
+        "categories": {
+          "title": "Token categories",
+          "fresh_input": "Fresh input",
+          "cache_read": "Cache read",
+          "cache_write": "Cache write",
+          "answer": "Answer",
+          "reasoning": "Reasoning",
+          "cache_hit_rate": "Cache hit rate:"
+        },
+        "table": {
+          "model": "Model",
+          "session": "Session",
+          "calls": "Calls",
+          "input": "Input",
+          "output": "Output",
+          "cache_read": "Cache read",
+          "total": "Total",
+          "cost": "Cost",
+          "show_all": "Show all ({{count}})",
+          "show_less": "Show fewer"
+        },
+        "chart": {
+          "title": "Token usage by model",
+          "daily": "Daily",
+          "weekly": "Weekly",
+          "monthly": "Monthly",
+          "total": "Total",
+          "other": "Other",
+          "empty": "No token usage in this period."
+        },
+        "section_history": "Usage over time",
+        "ranking": {
+          "daily": "Top models, last 30 days",
+          "weekly": "Top models, last 12 weeks",
+          "monthly": "Top models, last 12 months",
+          "tokens": "tokens"
+        }
+      },
       "mcp": {
         "title": "MCP Servers",
         "description": "Monitor configured Model Context Protocol servers and inspect their exposed tools.",
         "refresh": "Refresh",
+        "reconnect": "Reconnect",
+        "reconnect_all": "Reconnect all",
+        "reconnect_success": "MCP server reconnected.",
+        "reconnect_all_success": "MCP servers reconnected.",
+        "reconnect_all_idle": "All enabled MCP servers are idle; they start on the next tool call.",
+        "reconnect_error": "Could not reconnect the MCP server.",
         "search_placeholder": "Search servers or tools...",
         "load_error": "Failed to load MCP status.",
         "empty": "No MCP servers found",
@@ -1229,6 +1296,7 @@
           "connecting": "Connecting",
           "error": "Error",
           "disconnected": "Disconnected",
+          "idle": "Idle",
           "disabled": "Disabled"
         },
         "transport_label": "Transport",
@@ -1250,15 +1318,11 @@
           "enabled": "Enable MCP",
           "enabled_hint": "Turn MCP server integration on or off.",
           "discovery_enabled": "Enable MCP Discovery",
-          "discovery_enabled_hint": "Allow MCP discovery tools to search registered MCP servers.",
+          "discovery_enabled_hint": "Allow the `tool_search` tool to search registered MCP servers by keyword (BM25).",
           "discovery_ttl": "Discovered tool unlock TTL",
           "discovery_ttl_hint": "How many tool-execution TTL ticks discovered tools remain available after search.",
           "discovery_max_results": "Discovery Max Results",
           "discovery_max_results_hint": "Maximum MCP discovery matches returned per query.",
-          "discovery_use_bm25": "Use BM25 Ranking",
-          "discovery_use_bm25_hint": "Use BM25 lexical scoring for MCP discovery results.",
-          "discovery_use_regex": "Enable Regex Search",
-          "discovery_use_regex_hint": "Allow regex-based matching in MCP discovery.",
           "title": "MCP Settings",
           "integration": "Integration",
           "integration_hint": "Turn the MCP runtime on or off for the gateway.",
@@ -1351,6 +1415,8 @@
       "auxiliary_compaction_hint": "Model used to summarize old conversation history. Leave on Inherit to use the agent's own model.",
       "auxiliary_vision": "Vision Model",
       "auxiliary_vision_hint": "Model used for turns that carry images. Takes precedence over the legacy image_model setting. Leave on Inherit to use the agent's own model.",
+      "auxiliary_subagent": "Subagent Model",
+      "auxiliary_subagent_hint": "Model used by subagents spawned by PicoClaw. Leave on Inherit to use the agent's own model.",
       "auxiliary_inherit": "Inherit agent model",
       "auxiliary_primary_warning": "This is the agent's primary model; this slot will be ignored.",
       "auxiliary_missing_warning": "This model is not in model_list; this slot will be ignored.",

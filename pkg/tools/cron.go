@@ -10,12 +10,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/constants"
-	"github.com/sipeed/picoclaw/pkg/cron"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	"github.com/afjcjsbx/picoclaw/pkg/cron"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 // JobExecutor is the interface for executing cron jobs through the agent
@@ -90,12 +90,12 @@ func (t *CronTool) Name() string {
 
 // Description returns the tool description
 func (t *CronTool) Description() string {
-	return `Schedule, inspect, and update reminders, tasks, or system commands. 
-IMPORTANT: When user asks to be reminded or scheduled, you MUST call this tool. 
-Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → at_seconds=600). 
-Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → every_seconds=7200). 
-Use 'cron_expr' for complex recurring schedules. 
-Use 'command' to execute shell commands directly.`
+	return "Schedule, inspect, and update reminders, tasks, or shell commands. " +
+		"IMPORTANT: when the user asks to be reminded or scheduled, you MUST call this tool. " +
+		"Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → 600). " +
+		"Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → 7200). " +
+		"Use 'cron_expr' for complex recurring schedules, with optional 'timezone' IANA zone (e.g., 'Europe/Rome'; omit for process zone). " +
+		"'command' runs a shell command directly."
 }
 
 // Parameters returns the tool parameters schema
@@ -106,39 +106,43 @@ func (t *CronTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"add", "list", "get", "update", "remove", "enable", "disable", "run"},
-				"description": "Action to perform. Use 'get' before editing and 'update' to change existing jobs without losing their payload. Use 'run' to execute an existing job right now, on demand, without changing its schedule. Remote channels can only list/get/update/run jobs for the current channel/chat_id; on single-owner channels such as the Pico WebUI, jobs are scoped to the whole channel.",
+				"description": "Action. Use 'get' before editing and 'update' to change jobs without losing payload. 'run' executes now without changing schedule. Remote channels scope list/get/update/run to current channel/chat_id; single-owner channels (e.g., Pico WebUI) scope to the whole channel.",
 			},
 			"name": map[string]any{
 				"type":        "string",
-				"description": "Optional job display name for update or add.",
+				"description": "Optional display name (add/update).",
 			},
 			"message": map[string]any{
 				"type":        "string",
-				"description": "The reminder/task message to display when triggered. If 'command' is used, this describes what the command does.",
+				"description": "Reminder/task message shown when triggered; if 'command' is set, describes what it does.",
 			},
 			"command": map[string]any{
 				"type":        "string",
-				"description": "Optional: Shell command to execute directly (e.g., 'df -h'). If set, the agent will run this command and report output instead of just showing the message. For update, omit to preserve the command or pass an empty string to clear it.",
+				"description": "Optional shell command to execute and report output instead of showing the message (e.g., 'df -h'). For update: omit to preserve, empty string to clear.",
 			},
 			"command_confirm": map[string]any{
 				"type":        "boolean",
-				"description": "Optional explicit confirmation flag for scheduling a shell command. Command execution must also be enabled via tools.cron.allow_command.",
+				"description": "Deprecated compatibility field. It cannot override tools.cron.allow_command, which must be enabled before a shell command can be scheduled or run.",
 			},
 			"at_seconds": map[string]any{
 				"type":        "integer",
-				"description": "One-time reminder: seconds from now when to trigger (e.g., 600 for 10 minutes later). Use this for one-time reminders like 'remind me in 10 minutes'.",
+				"description": "One-time reminder: seconds from now (e.g., 600 for 'remind me in 10 minutes').",
 			},
 			"every_seconds": map[string]any{
 				"type":        "integer",
-				"description": "Recurring interval in seconds (e.g., 3600 for every hour). Use this ONLY for recurring tasks like 'every 2 hours' or 'daily reminder'.",
+				"description": "Recurring interval in seconds (e.g., 3600 = hourly). Use ONLY for recurring tasks like 'every 2 hours' (7200) or 'daily reminder'.",
 			},
 			"cron_expr": map[string]any{
 				"type":        "string",
-				"description": "Cron expression for complex recurring schedules (e.g., '0 9 * * *' for daily at 9am). Use this for complex recurring schedules.",
+				"description": "Cron expression for complex recurring schedules (e.g., '0 9 * * *' = daily at 9am).",
+			},
+			"timezone": map[string]any{
+				"type":        "string",
+				"description": "Optional IANA time zone for cron_expr (e.g., 'Europe/Rome'); omit for process time zone. For update, empty string clears it.",
 			},
 			"job_id": map[string]any{
 				"type":        "string",
-				"description": "Job ID (for get/update/remove/enable/disable/run)",
+				"description": "Job ID (get/update/remove/enable/disable/run)",
 			},
 		},
 		"required": []string{"action"},
@@ -224,22 +228,32 @@ func (t *CronTool) addJob(ctx context.Context, args map[string]any) *toolshared.
 		return toolshared.ErrorResult("one of at_seconds, every_seconds, or cron_expr is required")
 	}
 
-	// GHSA-pv8c-p6jf-3fpp: command scheduling requires internal channel. When
-	// allow_command is disabled, explicit confirmation is required as an override.
-	// Non-command reminders remain open to all channels.
+	timezone, _, timezoneErr := parseCronTimezone(args)
+	if timezoneErr != nil {
+		return timezoneErr
+	}
+	if timezone != "" {
+		if schedule.Kind != "cron" {
+			return toolshared.ErrorResult("timezone is only supported with cron_expr")
+		}
+		schedule.TZ = timezone
+	}
+
+	// GHSA-pv8c-p6jf-3fpp: command scheduling is controlled by the config and
+	// cannot be enabled by a model-provided confirmation flag. Non-command
+	// reminders remain open to all channels.
 	command, _ := args["command"].(string)
-	commandConfirm, _ := args["command_confirm"].(bool)
 	if command != "" {
 		if !t.execEnabled {
 			return toolshared.ErrorResult("command execution is disabled")
+		}
+		if !t.allowCommand {
+			return toolshared.ErrorResult("command execution is disabled by tools.cron.allow_command")
 		}
 		if !constants.IsInternalChannel(channel) && !isCommandAllowedRemote(channel, chatID, t.commandAllowedRemotes) {
 			return toolshared.ErrorResult(
 				"scheduling command execution is restricted to internal channels or configured remote channels",
 			)
-		}
-		if !t.allowCommand && !commandConfirm {
-			return toolshared.ErrorResult("command_confirm=true is required when allow_command is disabled")
 		}
 	}
 
@@ -297,6 +311,9 @@ func (t *CronTool) listJobs(ctx context.Context) *toolshared.ToolResult {
 			scheduleInfo = fmt.Sprintf("every %ds", *j.Schedule.EveryMS/1000)
 		} else if j.Schedule.Kind == "cron" {
 			scheduleInfo = j.Schedule.Expr
+			if j.Schedule.TZ != "" {
+				scheduleInfo += " (" + j.Schedule.TZ + ")"
+			}
 		} else if j.Schedule.Kind == "at" {
 			scheduleInfo = "one-time"
 			if at := formatLocalTimeMS(j.Schedule.AtMS); at != "" {
@@ -373,13 +390,40 @@ func (t *CronTool) updateJob(ctx context.Context, args map[string]any) *toolshar
 		patches++
 	}
 
+	timezone, timezonePresent, timezoneErr := parseCronTimezone(args)
+	if timezoneErr != nil {
+		return timezoneErr
+	}
+
 	schedule, hasSchedule, errResult := schedulePatch(args)
 	if errResult != nil {
 		return errResult
 	}
 	if hasSchedule {
+		if timezone != "" && schedule.Kind != "cron" {
+			return toolshared.ErrorResult("timezone is only supported with cron_expr")
+		}
+		switch {
+		case schedule.Kind != "cron":
+			// A time zone is meaningless for an interval or one-time schedule.
+		case timezone != "":
+			schedule.TZ = timezone
+		case !timezonePresent:
+			// Preserve the zone of an existing cron job when only its
+			// expression changes; rescheduling to another kind clears it.
+			schedule.TZ = job.Schedule.TZ
+		}
 		job.Schedule = schedule
 		job.DeleteAfterRun = schedule.Kind == "at"
+		patches++
+	} else if timezonePresent {
+		// A time zone is meaningful only for cron expressions. Clearing it with
+		// an empty string is allowed; rescheduling to a non-cron kind while
+		// passing a zone is rejected above.
+		if job.Schedule.Kind != "cron" {
+			return toolshared.ErrorResult("timezone is only supported with cron_expr")
+		}
+		job.Schedule.TZ = timezone
 		patches++
 	}
 
@@ -463,6 +507,27 @@ func optionalString(args map[string]any, key string) (string, bool, *toolshared.
 	return text, true, nil
 }
 
+// parseCronTimezone reads and validates the optional IANA time zone argument.
+// An absent or blank value yields "" (the process time zone); present reports
+// whether the caller supplied the argument at all, so update can distinguish
+// "preserve" from an explicit clear.
+func parseCronTimezone(args map[string]any) (timezone string, present bool, errResult *toolshared.ToolResult) {
+	value, present, errResult := optionalString(args, "timezone")
+	if errResult != nil {
+		return "", false, errResult
+	}
+	timezone = strings.TrimSpace(value)
+	if timezone == "" {
+		return "", present, nil
+	}
+	if _, err := time.LoadLocation(timezone); err != nil {
+		return "", false, toolshared.ErrorResult(
+			fmt.Sprintf("timezone %q is not a valid IANA location (for example 'Europe/Rome'): %v", timezone, err),
+		)
+	}
+	return timezone, true, nil
+}
+
 func schedulePatch(args map[string]any) (cron.CronSchedule, bool, *toolshared.ToolResult) {
 	var schedule cron.CronSchedule
 	patches := 0
@@ -540,9 +605,8 @@ func (t *CronTool) validateCommandMutation(ctx context.Context, args map[string]
 			"updating command execution is restricted to internal channels or configured remote channels",
 		)
 	}
-	commandConfirm, _ := args["command_confirm"].(bool)
-	if !t.allowCommand && !commandConfirm {
-		return toolshared.ErrorResult("command_confirm=true is required when allow_command is disabled")
+	if !t.allowCommand {
+		return toolshared.ErrorResult("command execution is disabled by tools.cron.allow_command")
 	}
 	return nil
 }
@@ -628,12 +692,15 @@ func formatTimeMSInLocation(ms *int64, loc *time.Location) string {
 	return time.UnixMilli(*ms).In(loc).Format(cronLocalTimeLayout)
 }
 
-// localTimesForJob renders the last and next run of a job in the process time
-// zone. Missing or non-positive timestamps render as empty strings.
+// localTimesForJob renders the last and next run of a job in the time zone
+// used to evaluate its schedule: the job's own IANA zone for cron expressions,
+// otherwise the process zone. Missing or non-positive timestamps render as
+// empty strings.
 func localTimesForJob(job *cron.CronJob) cronJobLocalTimes {
+	loc := job.Schedule.Location()
 	return cronJobLocalTimes{
-		LastRun: formatLocalTimeMS(job.State.LastRunAtMS),
-		NextRun: formatLocalTimeMS(job.State.NextRunAtMS),
+		LastRun: formatTimeMSInLocation(job.State.LastRunAtMS, loc),
+		NextRun: formatTimeMSInLocation(job.State.NextRunAtMS, loc),
 	}
 }
 
@@ -705,9 +772,9 @@ func (t *CronTool) enableJob(ctx context.Context, args map[string]any, enable bo
 		return errResult
 	}
 
-	updatedJob := t.cronService.EnableJob(jobID, enable)
-	if updatedJob == nil {
-		return toolshared.ErrorResult(fmt.Sprintf("Job %s not found", jobID))
+	updatedJob, err := t.cronService.EnableJob(jobID, enable)
+	if err != nil {
+		return toolshared.ErrorResult(fmt.Sprintf("Error updating job %s: %v", jobID, err))
 	}
 
 	status := "enabled"
@@ -739,6 +806,37 @@ func (t *CronTool) runJob(ctx context.Context, args map[string]any) *toolshared.
 	)
 }
 
+// isSilentCronResponse reports whether a cron result is a silence marker: an
+// empty/whitespace-only response, constants.CronSilentMarker alone, or the
+// marker as its own first or last line (so a short note around it still stays
+// quiet). The check is case-insensitive; a marker buried in a sentence is real
+// content and is delivered.
+func isSilentCronResponse(response string) bool {
+	trimmed := strings.TrimSpace(response)
+	if trimmed == "" {
+		return true
+	}
+	marker := constants.CronSilentMarker
+	if len(trimmed) >= len(marker) &&
+		strings.EqualFold(trimmed[:len(marker)], marker) {
+		return true
+	}
+
+	firstLine, lastLine := "", ""
+	for _, line := range strings.Split(trimmed, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if firstLine == "" {
+			firstLine = line
+		}
+		lastLine = line
+	}
+	return strings.EqualFold(firstLine, marker) ||
+		strings.EqualFold(lastLine, marker)
+}
+
 // ExecuteJob runs a cron job through the agent (or through the exec tool for
 // command jobs) and reports its outcome. A non-nil error means the job did not
 // do its work; the cron service stores it in the job state, so a failed run no
@@ -758,6 +856,13 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 
 	// Execute command if present
 	if job.Payload.Command != "" {
+		if !t.allowCommand {
+			output := "Error executing scheduled command: command execution is disabled by tools.cron.allow_command"
+			return output, errors.Join(
+				fmt.Errorf("scheduled command not executed: command execution is disabled by tools.cron.allow_command"),
+				t.publishJobOutput(channel, chatID, output),
+			)
+		}
 		if !t.execEnabled || t.execTool == nil {
 			output := "Error executing scheduled command: command execution is disabled"
 			return output, errors.Join(
@@ -806,6 +911,12 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 			)
 		}
 
+		// A monitor command can print the silence marker, or nothing at all, to
+		// acknowledge a run that found nothing worth reporting.
+		if isSilentCronResponse(result.ForUser) || strings.TrimSpace(result.ForUser) == execNoOutputText {
+			return "ok", nil
+		}
+
 		output := fmt.Sprintf("Scheduled command '%s' executed:\n%s", job.Payload.Command, result.ForUser)
 		if err := t.publishJobOutput(channel, chatID, output); err != nil {
 			return "", fmt.Errorf("cron job %s: %w", job.ID, err)
@@ -825,6 +936,12 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 	)
 	if err != nil {
 		return "", fmt.Errorf("cron job %s: %w", job.ID, err)
+	}
+
+	// A monitor turn that found nothing to report returns the silence marker
+	// (or an empty reply); skip the channel send entirely.
+	if isSilentCronResponse(response) {
+		return "ok", nil
 	}
 
 	deliverCtx, deliverCancel := context.WithTimeout(ctx, cronDeliveryTimeout)

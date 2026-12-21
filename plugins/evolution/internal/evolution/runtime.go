@@ -13,17 +13,21 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/textutil"
-	logger "github.com/sipeed/picoclaw/plugins/evolution/internal/plog"
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	logger "github.com/afjcjsbx/picoclaw/plugins/evolution/internal/plog"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/skills"
 )
 
 var ErrApplyDraftFailed = errors.New("apply draft failed")
 
-// maxColdPathTaskRecords bounds how many pending task records one cold path
-// evaluates. Without it a long-lived installation can feed an unbounded prompt
-// and an unbounded number of success-judge calls.
-const maxColdPathTaskRecords = 200
+const (
+	// maxColdPathTaskRecords bounds how many pending task records one cold
+	// path evaluates. Without it a long-lived installation can feed an
+	// unbounded prompt and an unbounded number of success-judge calls.
+	maxColdPathTaskRecords        = 200
+	taskRecordSummaryMaxRunes     = 160
+	taskRecordFinalOutputMaxRunes = 1200
+)
 
 type RuntimeOptions struct {
 	Config              Config
@@ -41,6 +45,9 @@ type RuntimeOptions struct {
 	// workspace. The plugin uses this to keep state outside the agent
 	// workspace under PLUGIN_DATA.
 	StateDirForWorkspace func(workspace string) string
+	// MaxLLMCallsPerRun bounds the LLM calls in one cold-path run. Zero
+	// leaves the budget unlimited.
+	MaxLLMCallsPerRun int
 }
 
 type Runtime struct {
@@ -58,6 +65,7 @@ type Runtime struct {
 	applier              *Applier
 	applierFactory       func(workspace string) *Applier
 	stateDirForWorkspace func(workspace string) string
+	maxLLMCallsPerRun    int
 }
 
 type TurnCaseInput struct {
@@ -100,6 +108,7 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 		applier:              opts.Applier,
 		applierFactory:       opts.ApplierFactory,
 		stateDirForWorkspace: opts.StateDirForWorkspace,
+		maxLLMCallsPerRun:    opts.MaxLLMCallsPerRun,
 	}, nil
 }
 
@@ -120,7 +129,7 @@ func (rt *Runtime) FinalizeTurn(ctx context.Context, input TurnCaseInput) error 
 		CreatedAt:      createdAt,
 		SessionKey:     input.SessionKey,
 		Summary:        buildRecordSummary(input),
-		FinalOutput:    summarizeText(input.FinalContent, 1200),
+		FinalOutput:    summarizeText(input.FinalContent, taskRecordFinalOutputMaxRunes),
 		Status:         RecordStatus("new"),
 		Success:        &success,
 		UsedSkillNames: append([]string(nil), usedSkillNames...),
@@ -173,7 +182,7 @@ func buildTaskRecordID(input TurnCaseInput, createdAt time.Time) string {
 }
 
 func buildRecordSummary(input TurnCaseInput) string {
-	if goal := summarizeText(input.UserMessage, 160); goal != "" {
+	if goal := summarizeText(input.UserMessage, taskRecordSummaryMaxRunes); goal != "" {
 		return goal
 	}
 	return fmt.Sprintf("turn %s finished with status=%s", input.TurnID, input.Status)
@@ -226,11 +235,19 @@ func uniqueTrimmedNames(values []string) []string {
 	return out
 }
 
+// RunColdPathOnceWithFocus runs one cold path with an explicit user focus. The
+// focus prioritizes related task records and is included in the LLM prompts; it
+// does not change which records are eligible.
+func (rt *Runtime) RunColdPathOnceWithFocus(ctx context.Context, workspace, focus string) error {
+	return rt.RunColdPathOnce(WithFocus(ctx, focus), workspace)
+}
+
 func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error {
 	if rt == nil || !rt.cfg.Enabled || workspace == "" {
 		return nil
 	}
 
+	ctx = WithLLMRunBudget(ctx, rt.maxLLMCallsPerRun)
 	mode := rt.cfg.EffectiveMode()
 	runID := fmt.Sprintf("%d", rt.now().UnixNano())
 	if mode == "" || mode == "observe" {
@@ -252,6 +269,9 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 	taskRecords, err := store.LoadTaskRecords()
 	if err != nil {
 		return err
+	}
+	if focus := FocusFromContext(ctx); focus != "" {
+		taskRecords = prioritizeTaskRecordsByFocus(taskRecords, focus)
 	}
 	patternRecords, err := store.LoadPatternRecords()
 	if err != nil {
@@ -409,7 +429,7 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 		var normalizationNotes []string
 		evidence := draftEvidenceForRule(rule, taskRecords)
 		draft, normalizationNotes = rt.normalizeDraftForWorkspace(workspace, rule, matches, evidence, draft)
-		review := ReviewDraft(draft)
+		review := ReviewDraftWithContext(draft, DraftReviewContext{Rule: rule, Evidence: evidence})
 		draft.Status = review.Status
 		draft.ReviewNotes = appendUniqueStrings(draft.ReviewNotes, append(review.ReviewNotes, normalizationNotes...)...)
 		draft.ScanFindings = appendUniqueStrings(draft.ScanFindings, review.Findings...)
@@ -787,7 +807,7 @@ func (rt *Runtime) finalizeDraft(
 	draft.MatchedSkillRefs = collectSkillRefs(matches)
 
 	draft, normalizationNotes := rt.normalizeDraftForWorkspace(workspace, rule, matches, evidence, draft)
-	review := ReviewDraft(draft)
+	review := ReviewDraftWithContext(draft, DraftReviewContext{Rule: rule, Evidence: evidence})
 	draft.Status = review.Status
 	draft.ReviewNotes = append([]string(nil), review.ReviewNotes...)
 	draft.ReviewNotes = append(draft.ReviewNotes, normalizationNotes...)
@@ -976,14 +996,21 @@ func synthesizeCombinedSkillAppendBody(
 }
 
 func synthesizedStartHereLine(rule LearningRecord, target string) string {
+	summary := deployableSummary(rule.Summary)
 	if len(rule.WinningPath) > 0 {
+		if summary != "" {
+			return fmt.Sprintf(
+				"Start with `%s` for tasks like `%s`.",
+				strings.Join(rule.WinningPath, " -> "),
+				summary,
+			)
+		}
 		return fmt.Sprintf(
-			"Start with `%s` for tasks like `%s`.",
+			"Start with `%s` for the learned task pattern.",
 			strings.Join(rule.WinningPath, " -> "),
-			strings.TrimSpace(rule.Summary),
 		)
 	}
-	if summary := strings.TrimSpace(rule.Summary); summary != "" {
+	if summary != "" {
 		return fmt.Sprintf("Use `%s` when the task matches `%s`.", target, summary)
 	}
 	return fmt.Sprintf("Use `%s` for the learned task pattern.", target)
@@ -1067,6 +1094,12 @@ func synthesizedCombinedLearnedContent(body string, rule LearningRecord) string 
 		)
 	}
 	content = trimAtReadableBoundary(content, 1200)
+	if content == "" {
+		return fmt.Sprintf(
+			"Learned from `%s`; use this shortcut directly when the same task pattern appears again.",
+			fallbackEvolutionSummary(rule),
+		)
+	}
 	return "- Learned task: " + fallbackEvolutionSummary(rule) + "\n- Reusable guidance: " + content
 }
 
@@ -1109,7 +1142,7 @@ func removeVerboseCombinedSections(content string) string {
 }
 
 func fallbackEvolutionSummary(rule LearningRecord) string {
-	if summary := strings.TrimSpace(rule.Summary); summary != "" {
+	if summary := deployableSummary(rule.Summary); summary != "" {
 		return summary
 	}
 	if len(rule.WinningPath) > 0 {

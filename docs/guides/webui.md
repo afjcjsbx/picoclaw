@@ -58,10 +58,10 @@ Sessions last about 31 days but are invalidated when the launcher restarts, so a
 | `/credentials` | Manage provider credentials (OpenAI, Anthropic, Google Antigravity) |
 | `/channels` | Configure any supported channel from a shared catalog; QR-based binding for WeChat and WeCom |
 | `/agent/hub`, `/agent/skills`, `/agent/tools` | Browse and import skills; view and toggle agent tools |
-| `/agent/subagents` | Review the agent roster, configure spawn/delegate permissions and subagent model overrides, tune global sub-turn limits, and watch active subagent tasks live |
+| `/agent/subagents` | Review the agent roster, configure spawn permissions and subagent model overrides, tune global sub-turn limits, and watch active subagent tasks live |
 | `/agent/cron` | View scheduled jobs with their last-run status and stats; trigger a job immediately, enable/disable, or remove it |
 | `/agent/mcp` | View MCP server connection status and tool lists; add, edit, enable/disable, and remove MCP servers |
-| `/config` | Edit agent defaults, exec/cron controls, heartbeat, device monitoring, launcher networking/autostart, and auxiliary model assignments (compaction, vision) |
+| `/config` | Edit agent defaults, exec/cron controls, heartbeat, device monitoring, launcher networking/autostart, and auxiliary model assignments (compaction, vision, subagent) |
 | `/config/raw` | Edit `config.json` as raw JSON in a text area; useful for settings the form UI does not expose |
 | `/logs` | Follow the in-memory Gateway log buffer and clear it |
 
@@ -96,7 +96,8 @@ Remote-facing deployments are controlled by the launcher config (also editable f
 | --- | --- |
 | `allowed_cidrs` | IP allowlist for non-local clients |
 | `allow_localhost_bypass` | Allow localhost without restriction (default `true`) |
-| `trusted_proxy_cidrs` | CIDRs whose forwarding headers are trusted (for reverse proxies) |
+| `trusted_proxy_cidrs` | CIDRs whose forwarding headers are trusted (for reverse proxies), including `X-Forwarded-Proto`/`X-Forwarded-Host` for Pico WebSocket origin checks |
+| `allowed_origins` | Extra browser origins allowed to open the launcher-proxied Pico WebSocket (`/pico/ws`). The launcher origin is always allowed; missing or foreign `Origin` headers are rejected. Use `["*"]` to explicitly allow all origins |
 
 > [!WARNING]
 > Never expose the launcher directly to the public internet. The dashboard is protected by its password and the IP allowlist; if you need public access, put it behind a reverse proxy with TLS. The session cookie is only marked `Secure` when TLS is terminated in front of the launcher (or `X-Forwarded-Proto: https` is trusted).

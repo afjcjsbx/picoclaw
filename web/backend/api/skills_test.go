@@ -17,7 +17,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	picomcp "github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
 func setClawHubBaseURL(cfg *config.Config, baseURL string) {
@@ -255,6 +256,9 @@ func TestHandleGetSkillUsesResolvedPath(t *testing.T) {
 }
 
 func TestHandleListSkillsIncludesPluginSkills(t *testing.T) {
+	if !picomcp.Supported {
+		t.Skip("plugins are not part of builds with the no_mcp tag")
+	}
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()
 
@@ -702,6 +706,57 @@ func TestHandleDeleteSkill(t *testing.T) {
 	}
 	if _, err := os.Stat(skillDir); !os.IsNotExist(err) {
 		t.Fatalf("skill directory should be removed, stat err=%v", err)
+	}
+}
+
+func TestHandleDeleteSkillSymlinkRemovesOnlyLink(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	cfg.Agents.Defaults.Workspace = workspace
+	if err := config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig() error = %v", err)
+	}
+
+	target := filepath.Join(t.TempDir(), "external-skill")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(target, "SKILL.md"),
+		[]byte("---\nname: linked-skill\ndescription: linked\n---\n"),
+		0o644,
+	); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(workspace, "skills"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	link := filepath.Join(workspace, "skills", "linked-skill")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/skills/linked-skill", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Fatalf("symlink should be removed, lstat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "SKILL.md")); err != nil {
+		t.Fatalf("symlink target must survive delete: %v", err)
 	}
 }
 

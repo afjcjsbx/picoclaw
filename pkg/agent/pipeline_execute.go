@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 func toolErrorSummary(result *toolshared.ToolResult) string {
@@ -174,15 +174,24 @@ toolLoop:
 				"repeats":  loopDetectionCount,
 			})
 		exec.allResponsesHandled = false
-		exec.finalContent = loopDetectionResponse
-		if batch.loopFailure {
+		switch {
+		case batch.loopDenied:
+			exec.finalContent = deniedToolStopMessage(
+				loopDetectionTool,
+				loopDetectionCount,
+				batch.loopDenyReason,
+				batch.loopDenyHint,
+			)
+		case batch.loopFailure:
 			exec.finalContent = loopFailureResponse
+		default:
+			exec.finalContent = loopDetectionResponse
 		}
 		return ToolControlBreak
 	}
 	if loopDetectionStatus == loopStatusWarning {
 		warningText := fmt.Sprintf(
-			"[Loop Warning] Tool %q was called %d consecutive times with identical arguments. If you are stuck, try a different approach.",
+			"[Loop Warning] Tool %q was called %d times in the recent window with identical arguments and results. If you are stuck, try a different approach.",
 			loopDetectionTool,
 			loopDetectionCount,
 		)
@@ -281,8 +290,7 @@ toolLoop:
 	// makes another LLM call. The tool result is in messages and the LLM will
 	// return it as finalContent in the next iteration.
 	//
-	// Discovery TTL is intentionally NOT ticked here: it advances once per
-	// conversational turn in runTurn, so a tool discovered in this turn stays
-	// callable across the remaining tool-loop iterations of the same turn.
+	// Deferred discovery is stable across the turn: deferred tools are invoked
+	// through the tool_call bridge and never promoted into the provider list.
 	return ToolControlContinue
 }

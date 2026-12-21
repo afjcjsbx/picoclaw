@@ -1,11 +1,12 @@
 ---
-description: "Build PicoClaw yourself: channel selection tags, the seahorse and sqlite build options, and the measured binary size for each configuration."
+description: "Build PicoClaw yourself: channel selection tags, the seahorse, sqlite and no_mcp build options, and the measured binary size for each configuration."
 ---
 # Custom Builds
 
-PicoClaw's standard builds keep the full built-in channel set and Seahorse
-support. Go build tags let you produce a smaller `picoclaw` executable when
-you know at build time which channels and context manager you will use.
+PicoClaw's standard builds keep the full built-in channel set, Seahorse,
+MCP and plugin support. Go build tags let you produce a smaller `picoclaw`
+executable when you know at build time which channels, context manager and
+integrations you will use.
 
 These tags affect the executable being built. They do not remove packages from
 the source tree or from `go.mod`, and they do not change other binaries such as
@@ -32,6 +33,7 @@ The regular Makefile targets use `GO_BUILD_TAGS=goolm,stdjson`. Without
 
 - All channel drivers supported by the target are registered.
 - Seahorse is included on supported targets.
+- MCP and plugin support are included.
 - Matrix may be unavailable on targets where its SQLite/crypto dependencies
   do not build.
 - The native WhatsApp implementation is not included unless the separate
@@ -167,25 +169,88 @@ go list -deps -tags 'goolm,stdjson,custom_channels,channel_telegram,no_seahorse'
 For the example above, the command should produce no output. `go.mod` still
 declares SQLite because the default build and other repository targets need it.
 
+## Omit MCP and Plugins
+
+The `no_mcp` tag builds `picoclaw` without MCP and without Agent Plugins. The
+two are removed together because plugins deliver their tools and hooks through
+MCP servers. The tag removes:
+
+- the MCP client SDK (`github.com/modelcontextprotocol/go-sdk`) and the JSON,
+  schema and OAuth code it pulls in, together with the MCP runtime: server
+  connections, `mcp_<server>_<tool>` tools, tool discovery for deferred
+  servers, lazy start, reconnect and MCP OAuth;
+- the plugin runtime, including plugin MCP tools, hooks and published skills;
+- the working `picoclaw mcp` and `picoclaw plugin` commands. Both stay as
+  hidden placeholders that fail with a message saying the build excludes them,
+  and the `/list plugins` chat command replies that it is unavailable.
+
+What stays the same:
+
+- `tools.mcp` and `plugins` remain valid in `config.json`, so one configuration
+  file works with both kinds of build. The agent logs a single warning at
+  startup when MCP servers or plugins are enabled but ignored.
+- The gateway still serves `/internal/mcp/status` and `/internal/mcp/reconnect`.
+  The status endpoint reports the MCP runtime as unavailable, and the Web UI
+  lists configured servers as not running. A reconnect request fails with an
+  explanatory error.
+- Workspace and global skills work as before. Only skills published by plugins
+  are missing.
+
+For a Telegram-only build without MCP and plugins:
+
+```bash
+make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_mcp'
+```
+
+The tag combines with `custom_channels` and `no_seahorse`; the three are
+independent. As with the other tags, the packages stay in the source tree and
+the modules stay in `go.mod`. To confirm the SDK and plugin runtime are not
+linked into a given build profile:
+
+```bash
+go list -deps -tags 'goolm,stdjson,no_mcp' ./cmd/picoclaw \
+  | rg 'modelcontextprotocol/go-sdk|pkg/plugins'
+```
+
+The command should produce no output. Tests that exercise MCP servers or
+plugins are excluded from `no_mcp` test runs.
+
 ## Measured Binary Sizes
 
-These reference measurements use Go 1.27.4 on macOS ARM64, with
+These reference measurements use Go 1.27.5 on macOS ARM64, with
 `CGO_ENABLED=0`, `-trimpath`, and linker flags `-s -w` to strip symbols and
-DWARF debug data. All builds used the same target and linker settings:
+DWARF debug data. All profiles were built from the same revision. The
+`custom_channels` profiles select only the listed channel tags; "No channels"
+uses `custom_channels` without any `channel_<name>` tag and is the smallest
+profile the documented tags can produce.
 
-| Profile | Build tags | Size |
-| --- | --- | ---: |
-| Full default channels and Seahorse | `goolm,stdjson` | 35,310,242 bytes (33.67 MiB) |
-| Telegram only, with Seahorse | `goolm,stdjson,custom_channels,channel_telegram` | 26,512,146 bytes (25.28 MiB) |
-| Telegram only, without Seahorse | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse` | 22,308,130 bytes (21.27 MiB) |
+| Profile | Build tags | Size | Saved vs full |
+| --- | --- | ---: | ---: |
+| Full default (all channels, Seahorse, MCP and plugins) | `goolm,stdjson` | 32,862,642 bytes (31.34 MiB) | — |
+| Full default, without Seahorse | `goolm,stdjson,no_seahorse` | 32,476,466 bytes (30.97 MiB) | 386,176 bytes (0.37 MiB, 1.2%) |
+| Full default, without MCP and plugins | `goolm,stdjson,no_mcp` | 30,368,578 bytes (28.96 MiB) | 2,494,064 bytes (2.38 MiB, 7.6%) |
+| Full default, without Seahorse, MCP and plugins | `goolm,stdjson,no_seahorse,no_mcp` | 29,965,778 bytes (28.58 MiB) | 2,896,864 bytes (2.76 MiB, 8.8%) |
+| Telegram only, with Seahorse, MCP and plugins | `goolm,stdjson,custom_channels,channel_telegram` | 24,743,970 bytes (23.60 MiB) | 8,118,672 bytes (7.74 MiB, 24.7%) |
+| Telegram only, without Seahorse | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse` | 20,538,882 bytes (19.59 MiB) | 12,323,760 bytes (11.75 MiB, 37.5%) |
+| Telegram only, without MCP and plugins | `goolm,stdjson,custom_channels,channel_telegram,no_mcp` | 22,221,122 bytes (21.19 MiB) | 10,641,520 bytes (10.15 MiB, 32.4%) |
+| Telegram only, without Seahorse, MCP and plugins | `goolm,stdjson,custom_channels,channel_telegram,no_seahorse,no_mcp` | 18,001,458 bytes (17.17 MiB) | 14,861,184 bytes (14.17 MiB, 45.2%) |
+| No channels, without Seahorse, MCP and plugins | `goolm,stdjson,custom_channels,no_seahorse,no_mcp` | 16,801,874 bytes (16.02 MiB) | 16,060,768 bytes (15.32 MiB, 48.9%) |
 
-In this measurement, selecting Telegram alone reduced the binary by 8.39 MiB
-(24.9%). Omitting Seahorse from that profile saved a further 4.01 MiB (15.9%).
-The final profile was 12.40 MiB (36.8%) smaller than the full default build.
+Selecting Telegram alone reduces the binary by 7.74 MiB (24.7%). Omitting
+Seahorse from that profile saves a further 4.01 MiB (17.0% of the Telegram
+build), and adding `no_mcp` on top saves another 2.42 MiB (12.4%), bringing the
+Telegram-only build to 17.17 MiB — 14.17 MiB (45.2%) smaller than the full
+default build. Dropping channels entirely reaches the floor at 16.02 MiB,
+15.32 MiB (48.9%) below the default; Telegram adds only 1.14 MiB over that
+floor.
 
-The full profile is about 4.4 MiB smaller than the previous reference
-measurement because the OpenAI and Anthropic provider SDKs were replaced by the
-existing raw HTTP clients.
+In the full default profile, `no_seahorse` alone saves only 0.37 MiB (1.2%)
+because Matrix still links SQLite. `no_mcp` saves 2.38 MiB (7.6%) there, and
+both together save 2.76 MiB (8.8%).
+
+The full profile is about 2.0 MiB smaller than the same revision built with
+`github.com/github/copilot-sdk/go`, because the GitHub Copilot provider now
+uses a built-in JSON-RPC client.
 
 `-trimpath` keeps local filesystem paths out of the binary and is a prerequisite
 for reproducible builds. On the full profile it saves about 0.20 MiB compared
@@ -196,7 +261,8 @@ Sizes vary with Go version, operating system, architecture, linker settings,
 and selected features. Use these figures as a reproducible reference, not as a
 size guarantee for other targets.
 
-The profiles can be reproduced with these commands:
+Every profile can be reproduced with the same command by changing the tags from
+the table. For example:
 
 ```bash
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
@@ -204,10 +270,43 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
   -o /tmp/picoclaw-full ./cmd/picoclaw
 
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
-  -trimpath -tags 'goolm,stdjson,custom_channels,channel_telegram' -ldflags '-s -w' \
-  -o /tmp/picoclaw-telegram ./cmd/picoclaw
-
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
   -trimpath -tags 'goolm,stdjson,custom_channels,channel_telegram,no_seahorse' -ldflags '-s -w' \
   -o /tmp/picoclaw-telegram-no-seahorse ./cmd/picoclaw
+
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
+  -trimpath -tags 'goolm,stdjson,custom_channels,channel_telegram,no_seahorse,no_mcp' -ldflags '-s -w' \
+  -o /tmp/picoclaw-telegram-no-seahorse-no-mcp ./cmd/picoclaw
+
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
+  -trimpath -tags 'goolm,stdjson,custom_channels,no_seahorse,no_mcp' -ldflags '-s -w' \
+  -o /tmp/picoclaw-no-channels ./cmd/picoclaw
+```
+
+### MCP and plugin support (Linux ARM64)
+
+The `no_mcp` measurements use Go 1.27.5 on Linux ARM64 (`GOOS=linux
+GOARCH=arm64`), with `CGO_ENABLED=0`, `-trimpath` and `-ldflags '-s -w'`. Both
+pairs were built from the same revision, so each pair differs only in `no_mcp`.
+The "No channels" profile uses `custom_channels` without any `channel_<name>`
+tag.
+
+| Profile | Build tags | Size |
+| --- | --- | ---: |
+| Full default | `goolm,stdjson` | 32,112,800 bytes (30.63 MiB) |
+| Full default, without MCP and plugins | `goolm,stdjson,no_mcp` | 29,687,968 bytes (28.31 MiB) |
+| No channels, without Seahorse | `goolm,stdjson,custom_channels,no_seahorse` | 18,874,528 bytes (18.00 MiB) |
+| No channels, without Seahorse, MCP and plugins | `goolm,stdjson,custom_channels,no_seahorse,no_mcp` | 16,449,696 bytes (15.69 MiB) |
+
+In both pairs `no_mcp` saves 2,424,832 bytes (2.31 MiB): 7.6% of the full
+default build and 12.8% of the build without channels and Seahorse. Reproduce
+a pair with:
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
+  -trimpath -tags 'goolm,stdjson' -ldflags '-s -w' \
+  -o /tmp/picoclaw-full ./cmd/picoclaw
+
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
+  -trimpath -tags 'goolm,stdjson,no_mcp' -ldflags '-s -w' \
+  -o /tmp/picoclaw-full-no-mcp ./cmd/picoclaw
 ```

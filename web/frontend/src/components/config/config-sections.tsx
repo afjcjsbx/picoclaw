@@ -474,6 +474,41 @@ export function AuxiliaryModelFields({
           </SelectContent>
         </Select>
       </Field>
+
+      <Field
+        label={t("pages.config.auxiliary_subagent")}
+        hint={hintFor("pages.config.auxiliary_subagent_hint")}
+        error={slotError(form.auxiliarySubagent)}
+        layout="setting-row"
+      >
+        <Select
+          value={form.auxiliarySubagent || AUXILIARY_INHERIT_VALUE}
+          onValueChange={(next) =>
+            onFieldChange(
+              "auxiliarySubagent",
+              next === AUXILIARY_INHERIT_VALUE ? "" : next,
+            )
+          }
+          disabled={disabled}
+        >
+          <SelectTrigger
+            className="h-9"
+            aria-label={t("pages.config.auxiliary_subagent")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={AUXILIARY_INHERIT_VALUE}>
+              {t("pages.config.auxiliary_inherit")}
+            </SelectItem>
+            {slotOptions(form.auxiliarySubagent).map((name) => (
+              <SelectItem key={name} value={name}>
+                {name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Field>
     </>
   )
 }

@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
-	"github.com/sipeed/picoclaw/pkg/usage"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/messageutil"
+	"github.com/afjcjsbx/picoclaw/pkg/usage"
 )
 
 const (
@@ -37,6 +37,11 @@ const (
 	// only as needed up to this cap.
 	maxLineSize = 10 * 1024 * 1024 // 10 MB
 )
+
+// MaxSessionJSONLLineSize is the maximum size of a single JSONL record. Web
+// readers that stream session files themselves use it so their limit matches
+// the store instead of keeping a second copy.
+const MaxSessionJSONLLineSize = maxLineSize
 
 // SessionMeta holds per-session metadata stored in a .meta.json file.
 //
@@ -209,6 +214,10 @@ type JSONLStore struct {
 	// power failure. Intended for flash-constrained devices where the
 	// per-message fsync cost and flash wear are not acceptable.
 	durableWrites bool
+
+	// ledgerMu serializes appends to the usage ledger, which every session
+	// shares. See usage_ledger.go.
+	ledgerMu sync.Mutex
 }
 
 // StoreOption configures a JSONLStore created by NewJSONLStore.
@@ -333,11 +342,11 @@ func (s *JSONLStore) sessionLock(key string) *sync.Mutex {
 }
 
 func (s *JSONLStore) jsonlPath(key string) string {
-	return filepath.Join(s.dir, sanitizeKey(key)+".jsonl")
+	return sessionBasePath(s.dir, key) + ".jsonl"
 }
 
 func (s *JSONLStore) metaPath(key string) string {
-	return filepath.Join(s.dir, sanitizeKey(key)+".meta.json")
+	return sessionBasePath(s.dir, key) + ".meta.json"
 }
 
 // sanitizeKey converts a session key to a safe filename component.
@@ -807,30 +816,15 @@ func (s *JSONLStore) restoreRawJSONL(sessionKey string, data []byte, existed boo
 // cost of json.Unmarshal on logically truncated messages.
 // Malformed trailing lines (e.g. from a crash) are silently skipped.
 func readMessages(path string, skip int) ([]providers.Message, error) {
-	f, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return []providers.Message{}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("memory: open jsonl: %w", err)
-	}
-	defer f.Close()
+	msgs, _, err := readMessagesFile(path, skip)
+	return msgs, err
+}
 
-	var msgs []providers.Message
-	scanner := bufio.NewScanner(f)
-	// Allow large lines for tool results (read_file, web search, etc.).
-	scanner.Buffer(make([]byte, 0, 64*1024), maxLineSize)
-
-	lineNum := 0
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		lineNum++
-		if lineNum <= skip {
-			continue
-		}
+// readMessagesFile is readMessages plus whether the file exists, so callers
+// can distinguish a cleared session (empty file) from a missing one.
+func readMessagesFile(path string, skip int) ([]providers.Message, bool, error) {
+	msgs := []providers.Message{}
+	found, err := EachSessionLine(path, skip, func(i int, line []byte) bool {
 		var msg providers.Message
 		if err := json.Unmarshal(line, &msg); err != nil {
 			// Corrupt line — likely a partial write from a crash.
@@ -838,22 +832,18 @@ func readMessages(path string, skip int) ([]providers.Message, error) {
 			// fail the entire read; this is the standard JSONL
 			// recovery pattern.
 			log.Printf("memory: skipping corrupt line %d in %s: %v",
-				lineNum, filepath.Base(path), err)
-			continue
+				skip+i+1, filepath.Base(path), err)
+			return true
 		}
-		if messageutil.IsTransientAssistantThoughtMessage(msg) {
-			continue
+		if !messageutil.IsTransientAssistantThoughtMessage(msg) {
+			msgs = append(msgs, msg)
 		}
-		msgs = append(msgs, msg)
+		return true
+	})
+	if err != nil {
+		return nil, found, err
 	}
-	if scanner.Err() != nil {
-		return nil, fmt.Errorf("memory: scan jsonl: %w", scanner.Err())
-	}
-
-	if msgs == nil {
-		msgs = []providers.Message{}
-	}
-	return msgs, nil
+	return msgs, found, nil
 }
 
 // scanRetainedMessageLines returns the total number of non-empty raw JSONL
@@ -973,6 +963,7 @@ func (s *JSONLStore) addMsg(sessionKey string, msg providers.Message) error {
 	meta.Count++
 	meta.UpdatedAt = now
 	s.recordUsage(sessionKey, &meta, msg)
+	s.recordLedger(sessionKey, msg)
 
 	return s.writeMeta(sessionKey, meta)
 }

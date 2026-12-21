@@ -20,6 +20,23 @@ type Config struct {
 	ColdPathTrigger string
 	ColdPathTimes   []string
 
+	// Cadence for the after_turn trigger. The cold path waits for enough
+	// turns or tool calls, then for the workspace to stay idle, and never
+	// more often than IntervalHours. Zero disables a threshold.
+	ReviewEveryTurns     int
+	ReviewEveryToolCalls int
+	MinIdleMinutes       int
+	IntervalHours        int
+
+	// MaxInputChars bounds the characters sent to the LLM per evolution
+	// request. Zero disables the bound.
+	MaxInputChars int
+	// MaxCallsPerRun bounds LLM calls in one cold path. Zero disables the cap.
+	MaxCallsPerRun int
+	// SkipWhenBusy makes a cold path fall back to heuristics while another
+	// cold path is already waiting on the LLM.
+	SkipWhenBusy bool
+
 	parseErr error
 }
 
@@ -27,11 +44,18 @@ type Config struct {
 // plugin itself is explicitly enabled, observe-only, and no automatic cold path.
 func DefaultConfig() Config {
 	return Config{
-		Enabled:         true,
-		Mode:            "observe",
-		MinTaskCount:    2,
-		MinSuccessRatio: 0.7,
-		ColdPathTrigger: "after_turn",
+		Enabled:              true,
+		Mode:                 "observe",
+		MinTaskCount:         2,
+		MinSuccessRatio:      0.7,
+		ColdPathTrigger:      "after_turn",
+		ReviewEveryTurns:     10,
+		ReviewEveryToolCalls: 10,
+		MinIdleMinutes:       15,
+		IntervalHours:        24,
+		MaxInputChars:        64_000,
+		MaxCallsPerRun:       64,
+		SkipWhenBusy:         true,
 	}
 }
 
@@ -107,7 +131,49 @@ func ParseConfig(values map[string]string) Config {
 	if raw, ok := values["cold_path_times"]; ok {
 		cfg.ColdPathTimes = parseCSV(raw)
 	}
+	if raw, ok := values["review_every_turns"]; ok {
+		cfg.ReviewEveryTurns = parseIntField(raw, "review_every_turns", setErr, cfg.ReviewEveryTurns)
+	}
+	if raw, ok := values["review_every_tool_calls"]; ok {
+		cfg.ReviewEveryToolCalls = parseIntField(raw, "review_every_tool_calls", setErr, cfg.ReviewEveryToolCalls)
+	}
+	if raw, ok := values["min_idle_minutes"]; ok {
+		cfg.MinIdleMinutes = parseIntField(raw, "min_idle_minutes", setErr, cfg.MinIdleMinutes)
+	}
+	if raw, ok := values["interval_hours"]; ok {
+		cfg.IntervalHours = parseIntField(raw, "interval_hours", setErr, cfg.IntervalHours)
+	}
+	if raw, ok := values["max_input_chars"]; ok {
+		cfg.MaxInputChars = parseIntField(raw, "max_input_chars", setErr, cfg.MaxInputChars)
+	}
+	if raw, ok := values["max_calls_per_run"]; ok {
+		cfg.MaxCallsPerRun = parseIntField(raw, "max_calls_per_run", setErr, cfg.MaxCallsPerRun)
+	}
+	if raw, ok := values["skip_when_busy"]; ok {
+		raw = strings.TrimSpace(raw)
+		if raw != "" {
+			parsed, err := strconv.ParseBool(raw)
+			if err != nil {
+				setErr("skip_when_busy must be a boolean: %q", raw)
+			} else {
+				cfg.SkipWhenBusy = parsed
+			}
+		}
+	}
 	return cfg
+}
+
+func parseIntField(raw, name string, setErr func(string, ...any), current int) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return current
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil {
+		setErr("%s must be an integer: %q", name, raw)
+		return current
+	}
+	return parsed
 }
 
 func parseCSV(value string) []string {
@@ -204,6 +270,30 @@ func (c Config) EffectiveMinSuccessRatio() float64 {
 		return c.MinSuccessRatio
 	}
 	return 0.7
+}
+
+func (c Config) EffectiveReviewEveryTurns() int {
+	return max(0, c.ReviewEveryTurns)
+}
+
+func (c Config) EffectiveReviewEveryToolCalls() int {
+	return max(0, c.ReviewEveryToolCalls)
+}
+
+func (c Config) EffectiveMinIdleMinutes() int {
+	return max(0, c.MinIdleMinutes)
+}
+
+func (c Config) EffectiveIntervalHours() int {
+	return max(0, c.IntervalHours)
+}
+
+func (c Config) EffectiveMaxInputChars() int {
+	return max(0, c.MaxInputChars)
+}
+
+func (c Config) EffectiveMaxCallsPerRun() int {
+	return max(0, c.MaxCallsPerRun)
 }
 
 func (c Config) EffectiveColdPathTimes() []string {

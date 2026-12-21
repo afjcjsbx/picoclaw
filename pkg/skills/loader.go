@@ -11,13 +11,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/gomarkdown/markdown"
-	"github.com/gomarkdown/markdown/ast"
-	"github.com/gomarkdown/markdown/parser"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/textutil"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$`)
@@ -182,9 +179,8 @@ func (sl *SkillsLoader) ListSkills() []SkillInfo {
 			return
 		}
 		for _, d := range dirs {
-			if !d.IsDir() {
-				continue
-			}
+			// No d.IsDir() check: it is false for symlinked skill dirs. Stat follows
+			// symlinks and already fails (ENOTDIR) for non-directories.
 			skillFile := filepath.Join(dir, d.Name(), "SKILL.md")
 			if _, err := os.Stat(skillFile); err != nil {
 				continue
@@ -236,7 +232,7 @@ func (sl *SkillsLoader) LoadSkill(name string) (string, bool) {
 	if sl.workspaceSkills != "" {
 		skillFile := filepath.Join(sl.workspaceSkills, name, "SKILL.md")
 		if content, err := os.ReadFile(skillFile); err == nil {
-			return sl.stripFrontmatter(string(content)), true
+			return stripFrontmatter(string(content)), true
 		}
 	}
 
@@ -244,7 +240,7 @@ func (sl *SkillsLoader) LoadSkill(name string) (string, bool) {
 	if sl.globalSkills != "" {
 		skillFile := filepath.Join(sl.globalSkills, name, "SKILL.md")
 		if content, err := os.ReadFile(skillFile); err == nil {
-			return sl.stripFrontmatter(string(content)), true
+			return stripFrontmatter(string(content)), true
 		}
 	}
 
@@ -252,7 +248,7 @@ func (sl *SkillsLoader) LoadSkill(name string) (string, bool) {
 	if sl.builtinSkills != "" {
 		skillFile := filepath.Join(sl.builtinSkills, name, "SKILL.md")
 		if content, err := os.ReadFile(skillFile); err == nil {
-			return sl.stripFrontmatter(string(content)), true
+			return stripFrontmatter(string(content)), true
 		}
 	}
 
@@ -312,7 +308,7 @@ func (sl *SkillsLoader) getSkillMetadata(skillPath string) *SkillMetadata {
 		return nil
 	}
 
-	frontmatter, bodyContent := splitFrontmatter(string(content))
+	frontmatter, bodyContent, _ := textutil.SplitFrontmatter(string(content))
 	dirName := filepath.Base(filepath.Dir(skillPath))
 	title, bodyDescription := extractMarkdownMetadata(bodyContent)
 
@@ -328,139 +324,100 @@ func (sl *SkillsLoader) getSkillMetadata(skillPath string) *SkillMetadata {
 		return metadata
 	}
 
-	// Try JSON first (for backward compatibility)
-	var jsonMeta struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-	}
-	if err := json.Unmarshal([]byte(frontmatter), &jsonMeta); err == nil {
-		if jsonMeta.Name != "" {
-			metadata.Name = jsonMeta.Name
-		}
-		if jsonMeta.Description != "" {
-			metadata.Description = jsonMeta.Description
-		}
-		return metadata
-	}
-
-	// Fall back to simple YAML parsing
-	yamlMeta := sl.parseSimpleYAML(frontmatter)
-	if name := yamlMeta["name"]; name != "" {
+	name, description := parseSkillFrontmatter(frontmatter)
+	if name != "" {
 		metadata.Name = name
 	}
-	if description := yamlMeta["description"]; description != "" {
+	if description != "" {
 		metadata.Description = description
 	}
 	return metadata
 }
 
+var (
+	mdLinkPattern    = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	mdInlineReplacer = strings.NewReplacer("`", "", "*", "")
+)
+
+// extractMarkdownMetadata returns the first H1 and the first paragraph of a
+// markdown body. It is a line scanner, not a parser: fenced code and HTML
+// lines are skipped, while setext headings, lists and blockquotes are not
+// recognized.
 func extractMarkdownMetadata(content string) (title, description string) {
-	p := parser.NewWithExtensions(parser.CommonExtensions)
-	doc := markdown.Parse([]byte(content), p)
-	if doc == nil {
-		return "", ""
+	var para []string
+	fence := ""
+	inComment := false
+	flush := func() {
+		if description == "" && len(para) > 0 {
+			description = mdInlineText(strings.Join(para, " "))
+		}
+		para = para[:0]
 	}
 
-	ast.WalkFunc(doc, func(node ast.Node, entering bool) ast.WalkStatus {
-		if !entering {
-			return ast.GoToNext
+	for _, line := range strings.Split(textutil.NormalizeNewlines(content), "\n") {
+		if title != "" && description != "" {
+			break
+		}
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case fence != "":
+			if strings.HasPrefix(trimmed, fence) {
+				fence = ""
+			}
+			continue
+		case inComment:
+			inComment = !strings.Contains(trimmed, "-->")
+			continue
+		case strings.HasPrefix(trimmed, "```"), strings.HasPrefix(trimmed, "~~~"):
+			flush()
+			fence = trimmed[:3]
+			continue
+		case strings.HasPrefix(trimmed, "<"):
+			flush()
+			inComment = strings.HasPrefix(trimmed, "<!--") && !strings.Contains(trimmed, "-->")
+			continue
+		case trimmed == "":
+			flush()
+			continue
 		}
 
-		switch n := node.(type) {
-		case *ast.Heading:
-			if title == "" && n.Level == 1 {
-				title = nodeText(n)
-				if title != "" && description != "" {
-					return ast.Terminate
-				}
+		if hashes := len(trimmed) - len(strings.TrimLeft(trimmed, "#")); hashes > 0 && hashes <= 6 &&
+			strings.HasPrefix(trimmed[hashes:], " ") {
+			flush()
+			if hashes == 1 && title == "" {
+				title = mdInlineText(trimmed[hashes:])
 			}
-		case *ast.Paragraph:
-			if description == "" {
-				description = nodeText(n)
-				if title != "" && description != "" {
-					return ast.Terminate
-				}
-			}
+			continue
 		}
-		return ast.GoToNext
-	})
-
+		para = append(para, trimmed)
+	}
+	flush()
 	return title, description
 }
 
-func nodeText(n ast.Node) string {
-	var b strings.Builder
-	ast.WalkFunc(n, func(node ast.Node, entering bool) ast.WalkStatus {
-		if !entering {
-			return ast.GoToNext
-		}
-
-		switch t := node.(type) {
-		case *ast.Text:
-			b.Write(t.Literal)
-		case *ast.Code:
-			b.Write(t.Literal)
-		case *ast.Softbreak, *ast.Hardbreak, *ast.NonBlockingSpace:
-			b.WriteByte(' ')
-		}
-		return ast.GoToNext
-	})
-	return strings.Join(strings.Fields(b.String()), " ")
+// mdInlineText strips the inline markup the metadata fallback cares about
+// (links, emphasis, code spans) and collapses whitespace.
+func mdInlineText(s string) string {
+	s = mdInlineReplacer.Replace(mdLinkPattern.ReplaceAllString(s, "$1"))
+	return strings.Join(strings.Fields(s), " ")
 }
 
-// parseSimpleYAML parses YAML frontmatter and extracts known metadata fields.
-func (sl *SkillsLoader) parseSimpleYAML(content string) map[string]string {
-	result := make(map[string]string)
-
-	var meta struct {
-		Name        string `yaml:"name"`
-		Description string `yaml:"description"`
-	}
-	if err := yaml.Unmarshal([]byte(content), &meta); err != nil {
-		return result
-	}
-	if meta.Name != "" {
-		result["name"] = meta.Name
-	}
-	if meta.Description != "" {
-		result["description"] = meta.Description
-	}
-
-	return result
-}
-
-func (sl *SkillsLoader) extractFrontmatter(content string) string {
-	frontmatter, _ := splitFrontmatter(content)
-	return frontmatter
-}
-
-func (sl *SkillsLoader) stripFrontmatter(content string) string {
-	_, body := splitFrontmatter(content)
+func stripFrontmatter(content string) string {
+	_, body, _ := textutil.SplitFrontmatter(content)
 	return body
 }
 
-func splitFrontmatter(content string) (frontmatter, body string) {
-	normalized := string(parser.NormalizeNewlines([]byte(content)))
-	lines := strings.Split(normalized, "\n")
-	if len(lines) == 0 || lines[0] != "---" {
-		return "", content
+// parseSkillFrontmatter reads the name and description of a skill frontmatter
+// block. JSON is tried first for backward compatibility, then YAML.
+func parseSkillFrontmatter(frontmatter string) (name, description string) {
+	var meta struct {
+		Name        string `json:"name"        yaml:"name"`
+		Description string `json:"description" yaml:"description"`
 	}
-
-	end := -1
-	for i := 1; i < len(lines); i++ {
-		if lines[i] == "---" {
-			end = i
-			break
-		}
+	if json.Unmarshal([]byte(frontmatter), &meta) != nil && yaml.Unmarshal([]byte(frontmatter), &meta) != nil {
+		return "", ""
 	}
-	if end == -1 {
-		return "", content
-	}
-
-	frontmatter = strings.Join(lines[1:end], "\n")
-	body = strings.Join(lines[end+1:], "\n")
-	body = strings.TrimLeft(body, "\n")
-	return frontmatter, body
+	return meta.Name, meta.Description
 }
 
 var xmlReplacer = strings.NewReplacer(

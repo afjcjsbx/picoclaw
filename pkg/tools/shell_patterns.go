@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 var (
@@ -57,6 +57,9 @@ var (
 		regexp.MustCompile(`\bkill\s+(?:-9|-KILL|-SIGKILL)\s+1(?:[\s;&|<>()]|$)`),
 		// Host power state changes.
 		regexp.MustCompile(`\b(?:shutdown|reboot|poweroff)\b`),
+		// Access to the protected workspace trash directory. The trash holds
+		// deleted files that the agent must not read or modify.
+		regexp.MustCompile(`\.picoclaw-trash(?:[^a-z0-9_]|$)`),
 	}
 
 	// windowsDenyPatterns contains the Windows-only regex floor. The AST risk

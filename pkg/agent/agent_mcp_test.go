@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 // PicoClaw - Ultra-lightweight personal AI agent
 // Inspired by and based on nanobot: https://github.com/HKUDS/nanobot
 // License: MIT
@@ -16,12 +18,12 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/mcp"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	agenttools "github.com/sipeed/picoclaw/pkg/tools"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	agenttools "github.com/afjcjsbx/picoclaw/pkg/tools"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func TestMCPRuntimeResetClearsState(t *testing.T) {
@@ -142,7 +144,7 @@ func TestMCPConnectionSignatureIgnoresRegistrationOnlyChanges(t *testing.T) {
 
 	deferred := true
 	registrationOnly := newMCPConfig()
-	registrationOnly.Discovery = config.ToolDiscoveryConfig{Enabled: true, UseBM25: true}
+	registrationOnly.Discovery = config.ToolDiscoveryConfig{Enabled: true}
 	registrationOnly.MaxInlineTextChars = 4096
 	server := registrationOnly.Servers["github"]
 	server.Deferred = &deferred
@@ -160,6 +162,19 @@ func TestMCPConnectionSignatureIgnoresRegistrationOnlyChanges(t *testing.T) {
 	connectionChanged.Servers["github"] = server
 	if got := mcpConnectionSignature(cfg, connectionChanged, workspace); got == base {
 		t.Fatal("command change must invalidate the MCP connection signature")
+	}
+
+	for name, mutate := range map[string]func(*config.MCPServerConfig){
+		"lazy":                 func(s *config.MCPServerConfig) { s.Lazy = true },
+		"idle_timeout_seconds": func(s *config.MCPServerConfig) { s.IdleTimeoutSeconds = 60 },
+	} {
+		lazyChanged := newMCPConfig()
+		server = lazyChanged.Servers["github"]
+		mutate(&server)
+		lazyChanged.Servers["github"] = server
+		if got := mcpConnectionSignature(cfg, lazyChanged, workspace); got == base {
+			t.Fatalf("%s change must invalidate the MCP connection signature", name)
+		}
 	}
 
 	isolationChanged := *cfg
@@ -244,9 +259,7 @@ func TestAgentHasDiscoverableMCPServers(t *testing.T) {
 			MCP: config.MCPConfig{
 				ToolConfig: config.ToolConfig{Enabled: true},
 				Discovery: config.ToolDiscoveryConfig{
-					Enabled:  true,
-					UseBM25:  true,
-					UseRegex: false,
+					Enabled: true,
 				},
 				Servers: map[string]config.MCPServerConfig{
 					"github":     {Enabled: true},
@@ -386,15 +399,18 @@ func (p *discoveryScriptProvider) Chat(
 		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
 			ID:        "call_search",
 			Type:      "function",
-			Name:      agenttools.RegexSearchToolName,
-			Arguments: map[string]any{"pattern": "discovery_probe"},
+			Name:      agenttools.ToolSearchName,
+			Arguments: map[string]any{"query": "discovery_probe"},
 		}}}, nil
 	case 2:
 		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
-			ID:        "call_probe",
-			Type:      "function",
-			Name:      "discovery_probe",
-			Arguments: map[string]any{},
+			ID:   "call_probe",
+			Type: "function",
+			Name: agenttools.ToolCallName,
+			Arguments: map[string]any{
+				"name":      "discovery_probe",
+				"arguments": map[string]any{},
+			},
 		}}}, nil
 	default:
 		return &providers.LLMResponse{Content: "done", ToolCalls: []providers.ToolCall{}}, nil
@@ -403,11 +419,10 @@ func (p *discoveryScriptProvider) Chat(
 
 func (p *discoveryScriptProvider) GetDefaultModel() string { return "discovery-script" }
 
-// TestDiscoveryToolTTLOneUsableWithinDiscoveryTurn verifies that a tool unlocked
-// with ttl=1 is still callable in the same conversational turn, i.e. the TTL is
-// not decremented between tool-loop iterations. Ticking per iteration used to
-// drop ttl=1 to zero before the model could call the discovered tool.
-func TestDiscoveryToolTTLOneUsableWithinDiscoveryTurn(t *testing.T) {
+// TestDiscoveryToolStableBridgeWithinDiscoveryTurn verifies that the stable
+// tool_search/tool_call bridge can discover and invoke a deferred tool in the
+// same conversational turn without mutating provider tool definitions.
+func TestDiscoveryToolStableBridgeWithinDiscoveryTurn(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = t.TempDir()
 
@@ -419,7 +434,9 @@ func TestDiscoveryToolTTLOneUsableWithinDiscoveryTurn(t *testing.T) {
 		t.Fatal("expected default agent")
 	}
 	agent.Tools.RegisterHidden(probe)
-	agent.Tools.Register(agenttools.NewRegexSearchTool(agent.Tools, 1, 5))
+	agent.Tools.Register(agenttools.NewBM25SearchTool(agent.Tools, 1, 5))
+	agent.Tools.Register(agenttools.NewToolDescribeTool(agent.Tools))
+	agent.Tools.Register(agenttools.NewToolCallTool(agent.Tools))
 
 	if _, err := al.ProcessDirect(t.Context(), "find and run the hidden tool", "session-ttl-one"); err != nil {
 		t.Fatalf("ProcessDirect error = %v", err)
@@ -427,7 +444,7 @@ func TestDiscoveryToolTTLOneUsableWithinDiscoveryTurn(t *testing.T) {
 
 	if got := atomic.LoadInt32(&probe.calls); got != 1 {
 		t.Fatalf(
-			"hidden tool executed %d times, want 1: ttl=1 must remain callable within the discovery turn",
+			"hidden tool executed %d times, want 1: tool_call must reach it without promotion",
 			got,
 		)
 	}
@@ -567,4 +584,10 @@ func TestFilterMCPToolsByConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (r *mcpRuntime) setInitErr(err error) {
+	r.mu.Lock()
+	r.initErr = err
+	r.mu.Unlock()
 }

@@ -80,8 +80,8 @@
 云实例元数据端点（如 `http://169.254.169.254/`）、旁路服务和本地数据库。
 具备网络能力的运行时（`curl`、`python`、`node` 等）均可用于数据外泄；exec 工具的命令级防护不足以充当网络边界。
 
-启用 `block_network: true` 后，bubblewrap 会添加 `--unshare-net` 标志，将子进程放入仅含回环接口（`lo`）的全新网络命名空间。
-对宿主服务或公网的连接将以"连接被拒绝"/"网络不可达"失败。
+启用 `block_network: true` 后，若内核支持网络命名空间，bubblewrap 会添加 `--unshare-net` 标志，将子进程放入仅含回环接口（`lo`）的全新网络命名空间。
+对宿主服务或公网的连接将以"连接被拒绝"/"网络不可达"失败；若内核拒绝 `--unshare-net`，PicoClaw 会记录警告并省略该标志，子进程将继续共享宿主机网络。
 
 **启用 `block_network: true` 后会受影响的功能：**
 
@@ -104,7 +104,7 @@
 
 平台说明：
 
-- Linux 会真实使用 `source -> target` 挂载视图。Linux 在启动时探测 bubblewrap 命名空间支持情况。PID namespace（`--unshare-pid`）为必需项：若探测失败（例如 Docker 容器默认屏蔽了 `/proc`），启动会失败并给出明确提示（Docker 修复：添加 `--security-opt systempaths=unconfined`；Kubernetes 修复：设置 `procMount: Unmasked`）。如需完全关闭隔离，在 `config.json` 中设置 `"isolation.enabled": false`（风险：无文件系统隔离）。可选 flag（如 `--unshare-ipc`）若被内核以 EINVAL 拒绝，会以警告形式丢弃，挂载命名空间、文件系统视图和用户环境重定向仍然有效。
+- Linux 会真实使用 `source -> target` 挂载视图。Linux 在启动时探测 bubblewrap 命名空间支持情况。挂载命名空间和文件系统视图始终保持启用；当内核以 `Creating new namespace failed` 拒绝可选 flag（`--unshare-pid`、`--unshare-user`、`--unshare-ipc`、`--unshare-net`）时，会记录警告并省略该 flag（同时说明安全权衡）。非命名空间错误（例如 Docker 容器默认屏蔽 `/proc`）仍会失败并给出明确提示（Docker 修复：添加 `--security-opt systempaths=unconfined`；Kubernetes 修复：设置 `procMount: Unmasked`）。如需完全关闭隔离，在 `config.json` 中设置 `"isolation.enabled": false`（风险：无文件系统隔离）。
 - Linux 会拒绝 `expose_paths` 中 `target` 路径经过位于可写挂载点内的符号链接的规则。
   这可防止沙箱内的 agent 在工作区植入符号链接并将挂载目标重定向到宿主机的任意路径
   （bwrap < 0.12.0 的 CVE-2026-87766）。系统级符号链接（如 Debian 的 `/bin -> usr/bin`）
@@ -199,7 +199,7 @@ Linux 后端当前依赖 `bwrap`（`bubblewrap`）。
 - 每次沙箱独立的临时 `/tmp` tmpfs，供硬编码 `/tmp` 的工具使用；不会暴露宿主 `/tmp`
 - 可选网络命名空间隔离（`block_network: true`）
 
-**不建议以 root 运行 PicoClaw。** 当有效 uid 为 0 时，bwrap 不会自动创建 user namespace，沙箱进程在 `--cap-drop` 之后仍会保留完整的宿主特权集。PicoClaw 会在 root 模式下额外传入 `--unshare-user`，在新的 user namespace 中将 CapEff 清零。以 root 运行的风险面仍大于使用专用非特权用户。
+**不建议以 root 运行 PicoClaw。** 当有效 uid 为 0 时，bwrap 不会自动创建 user namespace，沙箱进程在 `--cap-drop` 之后仍会保留完整的宿主特权集。PicoClaw 会在内核支持 user namespace 时于 root 模式下额外传入 `--unshare-user`，在新的 user namespace 中将 CapEff 清零；若内核不支持，则会记录警告并省略该 flag，`--cap-drop ALL` 仍会清空能力集。以 root 运行的风险面仍大于使用专用非特权用户。
 
 实例根目录内的默认挂载范围刻意收窄：
 

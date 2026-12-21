@@ -1,6 +1,6 @@
 package bus
 
-import "github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+import "github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
 
 // SenderInfo provides structured sender identity information.
 type SenderInfo struct {
@@ -18,9 +18,10 @@ type InboundContext struct {
 	Channel string `json:"channel"`
 	Account string `json:"account,omitempty"`
 
-	ChatID   string `json:"chat_id"`
-	ChatType string `json:"chat_type,omitempty"` // direct / group / channel
-	TopicID  string `json:"topic_id,omitempty"`
+	ChatID         string `json:"chat_id"`
+	ChatType       string `json:"chat_type,omitempty"` // direct / group / channel
+	TopicID        string `json:"topic_id,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"` // channel-specific conversation root
 
 	SpaceID   string `json:"space_id,omitempty"`
 	SpaceType string `json:"space_type,omitempty"` // guild / team / workspace / tenant

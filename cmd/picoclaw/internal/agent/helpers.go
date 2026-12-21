@@ -11,16 +11,62 @@ import (
 
 	"github.com/ergochat/readline"
 
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
-	"github.com/sipeed/picoclaw/pkg/agent"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
+	"github.com/afjcjsbx/picoclaw/pkg/agent"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
 )
 
-func agentCmd(message, sessionKey, model string, debug bool) error {
-	if sessionKey == "" {
-		sessionKey = "cli:default"
+// configureExecSessionPersistence enables the durable exec session store for
+// the CLI. Without it, a background command started by an agent (including a
+// subagent) is only tracked in memory and becomes an untracked orphan when the
+// one-shot process exits. The gateway configures the same store at startup.
+func configureExecSessionPersistence() {
+	home := internal.GetPicoclawHome()
+	storePath := tools.ExecSessionStorePath(home)
+	if err := tools.ConfigureExecSessionStore(storePath); err != nil {
+		logger.WarnCF("tools", "Exec session persistence is disabled", map[string]any{
+			"error": err.Error(),
+			"store": storePath,
+		})
+	}
+}
+
+// configureMediaStore creates and starts the media store used by the CLI's
+// agent loop. The gateway injects the same store at startup; without it tools
+// such as load_image fail with "media store not configured" and inline media
+// cannot be resolved for the model.
+func configureMediaStore(cfg *config.Config) *media.FileMediaStore {
+	store := media.NewFileMediaStoreFromConfig(cfg)
+	store.Start()
+	return store
+}
+
+func agentCmd(opts runOptions, in io.Reader, out io.Writer) error {
+	if opts.sessionKey == "" {
+		opts.sessionKey = "cli:default"
+	}
+	if out == nil {
+		out = os.Stdout
+	}
+	format, err := normalizeOutputFormat(opts.outputFormat)
+	if err != nil {
+		return err
+	}
+	opts.outputFormat = format
+	machineOutput := isMachineOutputFormat(format)
+	if machineOutput {
+		// Keep stdout reserved for JSON/NDJSON output.
+		logger.RedirectConsole(os.Stderr)
+	}
+
+	message, err := resolveHeadlessMessage(opts.message, opts.input, in)
+	if err != nil {
+		return err
 	}
 
 	cfg, err := internal.LoadConfig()
@@ -29,14 +75,25 @@ func agentCmd(message, sessionKey, model string, debug bool) error {
 	}
 
 	logger.ConfigureFromEnv()
+	configureExecSessionPersistence()
 
-	if debug {
+	if opts.debug {
 		logger.SetLevel(logger.DEBUG)
-		fmt.Println("🔍 Debug mode enabled")
+		if machineOutput {
+			fmt.Fprintln(os.Stderr, "🔍 Debug mode enabled")
+		} else {
+			fmt.Fprintln(out, "🔍 Debug mode enabled")
+		}
 	}
 
-	if model != "" {
-		cfg.Agents.Defaults.ModelName = model
+	if opts.model != "" {
+		cfg.Agents.Defaults.ModelName = opts.model
+	}
+	if opts.maxTurns > 0 {
+		cfg.Agents.Defaults.MaxToolIterations = opts.maxTurns
+	}
+	if opts.noSession {
+		cfg.EphemeralSessions = true
 	}
 
 	provider, modelID, err := providers.CreateProvider(cfg)
@@ -51,6 +108,10 @@ func agentCmd(message, sessionKey, model string, debug bool) error {
 	defer msgBus.Close()
 	agentLoop := agent.NewAgentLoop(cfg, msgBus, provider)
 	defer agentLoop.Close()
+
+	mediaStore := configureMediaStore(cfg)
+	defer mediaStore.Stop()
+	agentLoop.SetMediaStore(mediaStore)
 
 	// Print agent startup info (only for interactive mode)
 	startupInfo := agentLoop.GetStartupInfo()
@@ -74,30 +135,35 @@ func agentCmd(message, sessionKey, model string, debug bool) error {
 
 	if message != "" {
 		ctx := context.Background()
-		response, err := agentLoop.ProcessDirect(ctx, message, sessionKey)
-		if err != nil {
-			return fmt.Errorf("error processing message: %w", err)
-		}
-		fmt.Printf("\n%s %s\n", internal.Logo, response)
-		return nil
+		return runHeadless(ctx, agentLoop, message, opts.sessionKey, cfg.Agents.Defaults.ModelName, format, out)
 	}
 
-	fmt.Printf("%s Interactive mode (Ctrl+C to exit)\n\n", internal.Logo)
-	interactiveMode(agentLoop, sessionKey)
+	fmt.Fprintf(out, "%s Interactive mode (Ctrl+C to exit)\n\n", internal.Logo)
+	interactiveMode(agentLoop, opts.sessionKey, !cfg.EphemeralSessions)
 
 	return nil
 }
 
-func interactiveMode(agentLoop *agent.AgentLoop, sessionKey string) {
-	prompt := fmt.Sprintf("%s You: ", internal.Logo)
-
-	rl, err := readline.NewEx(&readline.Config{
+func interactiveReadlineConfig(prompt string, persistHistory bool) *readline.Config {
+	cfg := &readline.Config{
 		Prompt:          prompt,
-		HistoryFile:     filepath.Join(os.TempDir(), ".picoclaw_history"),
-		HistoryLimit:    100,
 		InterruptPrompt: "^C",
 		EOFPrompt:       "exit",
-	})
+	}
+	if persistHistory {
+		cfg.HistoryFile = filepath.Join(os.TempDir(), ".picoclaw_history")
+		cfg.HistoryLimit = 100
+	} else {
+		// --no-session must not load or persist input history.
+		cfg.HistoryLimit = -1
+	}
+	return cfg
+}
+
+func interactiveMode(agentLoop *agent.AgentLoop, sessionKey string, persistHistory bool) {
+	prompt := fmt.Sprintf("%s You: ", internal.Logo)
+
+	rl, err := readline.NewEx(interactiveReadlineConfig(prompt, persistHistory))
 	if err != nil {
 		fmt.Printf("Error initializing readline: %v\n", err)
 		fmt.Println("Falling back to simple input mode...")

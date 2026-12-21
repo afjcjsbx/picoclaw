@@ -9,15 +9,17 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/evolution"
-	logger "github.com/sipeed/picoclaw/plugins/evolution/internal/plog"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/evolution"
+	logger "github.com/afjcjsbx/picoclaw/plugins/evolution/internal/plog"
 )
 
 const (
@@ -58,6 +60,7 @@ type Server struct {
 	cfg     evolution.Config
 	runtime *evolution.Runtime
 	runner  *evolution.ColdPathRunner
+	cadence *evolutionCadence
 
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -124,6 +127,9 @@ func (s *Server) Configure(values map[string]string) error {
 			llm = client
 		}
 	}
+	if llm != nil {
+		llm = evolution.NewBoundedProvider(llm, cfg)
+	}
 
 	stateDir := s.stateDirForWorkspace
 	var patternClusterer evolution.PatternClusterer = evolution.NewHeuristicPatternClusterer(
@@ -153,6 +159,7 @@ func (s *Server) Configure(values map[string]string) error {
 			return evolution.NewApplier(evolution.NewPaths(workspace, stateDir(workspace)), nil)
 		},
 		StateDirForWorkspace: stateDir,
+		MaxLLMCallsPerRun:    cfg.EffectiveMaxCallsPerRun(),
 	})
 	if err != nil {
 		s.mu.Unlock()
@@ -160,13 +167,20 @@ func (s *Server) Configure(values map[string]string) error {
 	}
 
 	oldRunner := s.runner
+	oldCadence := s.cadence
 	s.cfg = cfg
 	s.runtime = runtime
 	s.runner = nil
+	s.cadence = nil
 	if cfg.RunsColdPathAutomatically() {
 		s.runner = evolution.NewColdPathRunnerWithErrorHandler(runtime, func(err error) {
 			logger.WarnCF("evolution", "Cold path run failed", map[string]any{"error": err.Error()})
 		})
+	}
+	if s.runner != nil && cfg.RunsColdPathAfterTurn() {
+		s.cadence = newEvolutionCadence(cfg, s.stateDirForWorkspace, func(workspace string) {
+			s.triggerColdPath(workspace)
+		}, s.opts.Now)
 	}
 	s.stopSchedulerLocked()
 	s.loadKnownWorkspaces()
@@ -175,10 +189,24 @@ func (s *Server) Configure(values map[string]string) error {
 	}
 	s.mu.Unlock()
 
+	if oldCadence != nil {
+		oldCadence.Close()
+	}
 	if oldRunner != nil {
 		_ = oldRunner.Close()
 	}
 	return nil
+}
+
+func (s *Server) triggerColdPath(workspace string) {
+	s.mu.Lock()
+	runner := s.runner
+	closed := s.closed
+	s.mu.Unlock()
+	if closed || runner == nil {
+		return
+	}
+	runner.Trigger(workspace)
 }
 
 func (s *Server) stateDirForWorkspace(workspace string) string {
@@ -296,6 +324,70 @@ func (s *Server) RunColdPathOnce(ctx context.Context, workspace string) error {
 	return runtime.RunColdPathOnce(ctx, workspace)
 }
 
+func (s *Server) handleTriggerColdPath(id uint64, params json.RawMessage) {
+	var request struct {
+		Workspace string `json:"workspace"`
+		Focus     string `json:"focus"`
+	}
+	if len(params) > 0 {
+		_ = json.Unmarshal(params, &request)
+	}
+	workspace := strings.TrimSpace(request.Workspace)
+	focus := strings.TrimSpace(request.Focus)
+	if runes := []rune(focus); len(runes) > 2000 {
+		focus = string(runes[:2000])
+	}
+	if workspace == "" {
+		s.respondError(id, -32602, "workspace is required")
+		return
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		s.respondError(id, -32000, "server is closed")
+		return
+	}
+	cfg := s.cfg
+	runtime := s.runtime
+	if runtime == nil {
+		s.mu.Unlock()
+		s.respondError(id, -32000, "evolution runtime is not configured")
+		return
+	}
+	if !cfg.Enabled {
+		s.mu.Unlock()
+		s.respondError(id, -32000, "evolution is disabled")
+		return
+	}
+	mode := cfg.EffectiveMode()
+	if mode != "draft" && mode != "apply" {
+		s.mu.Unlock()
+		s.respondError(
+			id,
+			-32000,
+			fmt.Sprintf("evolution is in %s mode; set mode to draft or apply", mode),
+		)
+		return
+	}
+	s.workers.Add(1)
+	s.mu.Unlock()
+
+	go func() {
+		defer s.workers.Done()
+		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Minute)
+		defer cancel()
+		if err := runtime.RunColdPathOnceWithFocus(ctx, workspace, focus); err != nil &&
+			!errors.Is(err, context.Canceled) {
+			logger.WarnCF("evolution", "Evolution learn run failed", map[string]any{
+				"error":     err.Error(),
+				"workspace": workspace,
+			})
+		}
+	}()
+	s.respond(id, map[string]any{"ok": true})
+}
+
 func (s *Server) handleLine(line []byte) {
 	var msg rpcMessage
 	if err := json.Unmarshal(line, &msg); err != nil {
@@ -317,6 +409,8 @@ func (s *Server) handleLine(line []byte) {
 		s.respond(msg.ID, map[string]any{"ok": true, "name": "evolution"})
 	case "hook.runtime_event":
 		s.handleRuntimeEvent(msg.Params)
+	case "hook.trigger_cold_path":
+		s.handleTriggerColdPath(msg.ID, msg.Params)
 	case "hook.before_llm", "hook.after_llm", "hook.before_tool", "hook.after_tool":
 		s.respond(msg.ID, map[string]any{"action": "continue"})
 	case "hook.approve_tool":
@@ -380,6 +474,7 @@ func (s *Server) process(input evolution.TurnCaseInput) {
 	s.mu.Lock()
 	runtime := s.runtime
 	runner := s.runner
+	cadence := s.cadence
 	cfg := s.cfg
 	s.mu.Unlock()
 	if runtime == nil {
@@ -395,7 +490,11 @@ func (s *Server) process(input evolution.TurnCaseInput) {
 		return
 	}
 	if runner != nil && cfg.RunsColdPathAfterTurn() {
-		runner.Trigger(input.Workspace)
+		if cadence != nil {
+			cadence.RecordTurn(input.Workspace, len(input.ToolExecutions))
+		} else {
+			runner.Trigger(input.Workspace)
+		}
 	}
 }
 
@@ -410,8 +509,13 @@ func (s *Server) Close() {
 		close(s.events)
 		runner := s.runner
 		s.runner = nil
+		cadence := s.cadence
+		s.cadence = nil
 		s.mu.Unlock()
 		s.cancel()
+		if cadence != nil {
+			cadence.Close()
+		}
 		if runner != nil {
 			_ = runner.Close()
 		}

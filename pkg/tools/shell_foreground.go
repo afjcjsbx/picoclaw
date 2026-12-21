@@ -13,10 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/isolation"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
 
 // cwdProbeDir is where the probe file lives. Under isolation the host temp dir
@@ -83,6 +83,10 @@ type execRunMeta struct {
 }
 
 const execRunMetaPrefix = "[exec] "
+
+// execNoOutputText is the placeholder shown when a foreground command
+// succeeded without producing output.
+const execNoOutputText = "(no output)"
 
 func formatExecRunMeta(meta execRunMeta) string {
 	var buf bytes.Buffer
@@ -229,10 +233,10 @@ func (t *ExecTool) runSync(
 	outcome := classifyRun(waitErr, interrupted, cmdCtx.Err(), output, timeout)
 	forUser := outcome.forUser
 	if output == "" {
-		output = "(no output)"
+		output = execNoOutputText
 	}
 	if forUser == "" {
-		forUser = "(no output)"
+		forUser = execNoOutputText
 	}
 
 	if observedCwd != "" && t.acceptObservedCwd(observedCwd) {

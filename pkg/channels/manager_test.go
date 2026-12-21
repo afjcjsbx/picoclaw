@@ -12,11 +12,11 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 // mockChannel is a test double that delegates Send to a configurable function.
@@ -329,6 +329,149 @@ func TestStartAll_PartialFailure_StartsSuccessfulWorkers(t *testing.T) {
 	defer stopCancel()
 	if err := m.StopAll(stopCtx); err != nil {
 		t.Fatalf("StopAll() error = %v", err)
+	}
+}
+
+func TestStartAll_DoesNotHoldLockWhileStarting(t *testing.T) {
+	m := newTestManager()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	m.channels["slow"] = &mockChannel{
+		startFn: func(ctx context.Context) error {
+			close(started)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+
+	startedAll := make(chan error, 1)
+	go func() { startedAll <- m.StartAll(context.Background()) }()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartAll did not start the channel")
+	}
+
+	// Channel.Start is still running: outbound routing must not be blocked by
+	// the manager lock.
+	locked := make(chan struct{})
+	go func() {
+		m.mu.RLock()
+		m.mu.RUnlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("StartAll holds m.mu while starting a channel")
+	}
+
+	close(release)
+	select {
+	case err := <-startedAll:
+		if err != nil {
+			t.Fatalf("StartAll() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartAll did not return after the channel started")
+	}
+
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stopCancel()
+	if err := m.StopAll(stopCtx); err != nil {
+		t.Fatalf("StopAll() error = %v", err)
+	}
+}
+
+func TestStopAll_DoesNotHoldLockWhileDraining(t *testing.T) {
+	m := newTestManager()
+	slow := &channelWorker{
+		done:      make(chan struct{}),
+		mediaDone: make(chan struct{}),
+		stop:      make(chan struct{}),
+	}
+	m.workers["slow"] = slow
+	m.channels["slow"] = &mockChannel{}
+
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() {
+			close(slow.done)
+			close(slow.mediaDone)
+		})
+	}
+	defer release()
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.StopAll(context.Background()) }()
+
+	select {
+	case <-slow.stop:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll did not start shutting down the worker")
+	}
+
+	// The worker is still draining: routing must not be blocked by the
+	// manager lock.
+	locked := make(chan struct{})
+	go func() {
+		m.mu.RLock()
+		m.mu.RUnlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll holds m.mu while waiting for the worker to drain")
+	}
+
+	release()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("StopAll() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll did not return after the worker drained")
+	}
+}
+
+func TestStopAll_BoundsWorkerDrainByContext(t *testing.T) {
+	m := newTestManager()
+	canceled := make(chan struct{})
+	slow := &channelWorker{
+		done:      make(chan struct{}),
+		mediaDone: make(chan struct{}),
+		stop:      make(chan struct{}),
+		cancel:    func() { close(canceled) },
+	}
+	m.workers["slow"] = slow
+	m.channels["slow"] = &mockChannel{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.StopAll(ctx) }()
+
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll did not cancel a worker that exceeded the drain deadline")
+	}
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("StopAll() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopAll did not return after the drain deadline")
 	}
 }
 
@@ -902,7 +1045,7 @@ func TestWorkerRateLimiter(t *testing.T) {
 
 func TestNewChannelWorker_DefaultRate(t *testing.T) {
 	ch := &mockChannel{}
-	w := newChannelWorker("unknown_channel", ch, "unknown_channel")
+	w := newChannelWorker(context.Background(), "unknown_channel", ch, "unknown_channel")
 
 	if w.limiter == nil {
 		t.Fatal("expected limiter to be non-nil")
@@ -916,7 +1059,7 @@ func TestNewChannelWorker_ConfiguredRate(t *testing.T) {
 	ch := &mockChannel{}
 
 	for channelType, expectedRate := range channelRateConfig {
-		w := newChannelWorker(channelType, ch, channelType)
+		w := newChannelWorker(context.Background(), channelType, ch, channelType)
 		if w.limiter.Limit() != rate.Limit(expectedRate) {
 			t.Fatalf("channel %s: expected rate %v, got %v", channelType, expectedRate, w.limiter.Limit())
 		}
@@ -3328,7 +3471,7 @@ func TestManager_PlaceholderConsumedByResponse(t *testing.T) {
 			return nil
 		},
 	}
-	worker := newChannelWorker("mock", mockCh, "mock")
+	worker := newChannelWorker(context.Background(), "mock", mockCh, "mock")
 	mgr.channels["mock"] = mockCh
 	mgr.workers["mock"] = worker
 

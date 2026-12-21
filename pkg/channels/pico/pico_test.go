@@ -17,10 +17,11 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/wsutil"
 )
 
 func newTestPicoChannel(t *testing.T) *PicoChannel {
@@ -36,6 +37,160 @@ func newTestPicoChannel(t *testing.T) *PicoChannel {
 
 	ch.ctx = context.Background()
 	return ch
+}
+
+func TestPicoChannel_CheckOriginFailsClosedWhenAllowOriginsEmpty(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	tests := []struct {
+		name    string
+		origins []string
+		want    bool
+	}{
+		{name: "no_origin_non_browser", want: true},
+		{name: "foreign_browser_origin", origins: []string{"http://evil.example"}, want: false},
+		{name: "same_origin_browser", origins: []string{"http://launcher.local:18800"}, want: false},
+		{name: "empty_origin_header", origins: []string{""}, want: false},
+		{
+			name:    "multiple_origin_headers",
+			origins: []string{"http://localhost:18800", "http://evil.example"},
+			want:    false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://launcher.local:18800/pico/ws", nil)
+			for _, origin := range tc.origins {
+				req.Header.Add("Origin", origin)
+			}
+			if got := ch.upgrader.CheckOrigin(req); got != tc.want {
+				t.Fatalf("CheckOrigin() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPicoChannel_CheckOriginUsesAllowOrigins(t *testing.T) {
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{AllowOrigins: []string{"https://allowed.example"}}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(bc, cfg, bus.NewMessageBus())
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+
+	allowed := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18790/pico/ws", nil)
+	allowed.Header.Set("Origin", "https://allowed.example")
+	if !ch.upgrader.CheckOrigin(allowed) {
+		t.Fatal("CheckOrigin() = false for configured origin")
+	}
+
+	denied := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18790/pico/ws", nil)
+	denied.Header.Set("Origin", "https://evil.example")
+	if ch.upgrader.CheckOrigin(denied) {
+		t.Fatal("CheckOrigin() = true for unlisted origin")
+	}
+
+	wildcardCfg := &config.PicoSettings{AllowOrigins: []string{"*"}}
+	wildcardCfg.SetToken("test-token")
+	wildcardCh, err := NewPicoChannel(bc, wildcardCfg, bus.NewMessageBus())
+	if err != nil {
+		t.Fatalf("NewPicoChannel wildcard: %v", err)
+	}
+	wildcard := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18790/pico/ws", nil)
+	wildcard.Header.Set("Origin", "https://any.example")
+	if !wildcardCh.upgrader.CheckOrigin(wildcard) {
+		t.Fatal("CheckOrigin() = false for wildcard allow_origins")
+	}
+}
+
+func TestHandleWebSocket_RejectsBrowserOriginWhenAllowOriginsEmpty(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	server := httptest.NewServer(ch)
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/pico/ws"
+	_, resp, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization": {"Bearer test-token"},
+		"Origin":        {"http://evil.example"},
+	})
+	if err == nil {
+		t.Fatal("Dial() succeeded for browser origin with empty allow_origins")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("status = %d, want %d", status, http.StatusForbidden)
+	}
+	_ = resp.Body.Close()
+}
+
+func TestHandleWebSocket_OriginAllowlistEnforcement(t *testing.T) {
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{AllowOrigins: []string{"https://allowed.example"}}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(bc, cfg, bus.NewMessageBus())
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	server := httptest.NewServer(ch)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/pico/ws"
+
+	for _, tc := range []struct {
+		name    string
+		origin  string
+		set     bool
+		wantErr bool
+	}{
+		{name: "configured_origin", origin: "https://allowed.example", set: true, wantErr: false},
+		{name: "non_browser_missing_origin", set: false, wantErr: false},
+		{name: "foreign_origin", origin: "https://evil.example", set: true, wantErr: true},
+		{name: "null_origin", origin: "null", set: true, wantErr: true},
+		{name: "empty_origin", origin: "", set: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			header := http.Header{"Authorization": {"Bearer test-token"}}
+			if tc.set {
+				header.Set("Origin", tc.origin)
+			}
+			conn, resp, err := websocket.DefaultDialer.Dial(wsURL, header)
+			if tc.wantErr {
+				if err == nil {
+					_ = conn.Close()
+					t.Fatal("Dial() succeeded, want origin rejection")
+				}
+				if resp == nil || resp.StatusCode != http.StatusForbidden {
+					status := 0
+					if resp != nil {
+						status = resp.StatusCode
+					}
+					t.Fatalf("status = %d, want %d", status, http.StatusForbidden)
+				}
+				_ = resp.Body.Close()
+				return
+			}
+			if err != nil {
+				t.Fatalf("Dial() error = %v", err)
+			}
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			_ = conn.Close()
+		})
+	}
 }
 
 func TestHandleMessageSend_ForwardsMessageMetadata(t *testing.T) {
@@ -1761,7 +1916,7 @@ func (c *PicoChannel) addConnForTest(pc *picoConn) {
 	bySession[pc.id] = pc
 }
 
-func newTestPicoWebSocket(t *testing.T) (*websocket.Conn, <-chan PicoMessage, func()) {
+func newTestPicoWebSocket(t *testing.T) (*wsutil.Conn, <-chan PicoMessage, func()) {
 	t.Helper()
 
 	received := make(chan PicoMessage, 4)
@@ -1783,16 +1938,15 @@ func newTestPicoWebSocket(t *testing.T) (*websocket.Conn, <-chan PicoMessage, fu
 	}))
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	clientConn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	clientConn, err := wsutil.Dial(context.Background(), wsURL, nil, 0)
 	if err != nil {
 		server.Close()
 		t.Fatalf("Dial() error = %v", err)
 	}
 
 	cleanup := func() {
-		clientConn.Close()
+		_ = clientConn.Close()
 		server.Close()
 	}
-	defer resp.Body.Close()
 	return clientConn, received, cleanup
 }

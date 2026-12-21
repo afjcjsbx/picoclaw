@@ -8,17 +8,17 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/plugins"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/usage"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/usage"
 )
 
 func (al *AgentLoop) handleCommand(
@@ -33,6 +33,18 @@ func (al *AgentLoop) handleCommand(
 
 	if !al.commandsEnabledForChannel(msg.Channel) {
 		return commandsDisabledReply, true
+	}
+
+	// Commands that perform their own LLM work must respect the daily token
+	// budgets too; administrative and read-only commands stay available.
+	if name, ok := commands.CommandName(msg.Content); ok && (name == "compact" || name == "learn") {
+		if notice, _ := al.tokenBudgetBlockedNotice(
+			opts.Dispatch.SessionKey,
+			opts.Dispatch.Channel(),
+			opts.Dispatch.SenderID(),
+		); notice != "" {
+			return notice, true
+		}
 	}
 
 	if matched, handled, reply := al.applyExplicitSkillCommand(msg.Content, agent, opts); matched {
@@ -402,25 +414,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 			}
 			return al.channelManager.GetEnabledChannels()
 		},
-		ListPlugins: func(ctx context.Context) []commands.PluginInfo {
-			if cfg == nil {
-				return nil
-			}
-
-			al.waitPlugins(ctx)
-			items := plugins.Inventory(cfg.Plugins, cfg.WorkspacePath(), al.PluginStatuses())
-			infos := make([]commands.PluginInfo, 0, len(items))
-			for _, item := range items {
-				infos = append(infos, commands.PluginInfo{
-					ID:          item.ID,
-					Name:        item.Name,
-					Root:        item.Root,
-					State:       item.State,
-					Diagnostics: item.Diagnostics,
-				})
-			}
-			return infos
-		},
+		ListPlugins: al.listPluginsFunc(cfg),
 		GetActiveTurnTree: func() []commands.TurnInfo {
 			if opts == nil {
 				return nil
@@ -433,6 +427,9 @@ func (al *AgentLoop) buildCommandsRuntime(
 			for _, info := range tree {
 				turns = append(turns, commands.TurnInfo{
 					TurnID:       info.TurnID,
+					ChildID:      info.ChildID,
+					Label:        info.Label,
+					Goal:         info.Goal,
 					ParentTurnID: info.ParentTurnID,
 					AgentID:      info.AgentID,
 					UserMessage:  info.UserMessage,
@@ -460,6 +457,15 @@ func (al *AgentLoop) buildCommandsRuntime(
 			return commands.StopResult{}, fmt.Errorf("process options not available")
 		}
 		return al.stopActiveTurnForSession(opts.Dispatch.SessionKey)
+	}
+	rt.TriggerEvolution = func(focus string) error {
+		workspace := ""
+		if agent != nil {
+			workspace = agent.Workspace
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return al.TriggerEvolutionReview(ctx, workspace, focus)
 	}
 	if agent != nil && agent.ContextBuilder != nil {
 		rt.ListSkillNames = agent.ContextBuilder.ListSkillNames

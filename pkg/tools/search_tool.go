@@ -4,92 +4,40 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
+// ToolSearchName is the stable discovery bridge tool. It ranks deferred tools
+// with BM25 over their names and descriptions, then returns the matching JSON
+// parameter schemas inside the tool result. It never mutates the provider tool
+// list: the model invokes a match through ToolCallName (or by exact name).
+// ToolDescribeName reloads a schema by exact name when the model no longer has
+// it in context.
 const (
-	MaxRegexPatternLength = 200
-	RegexSearchToolName   = "tool_search_tool_regex"
-	BM25SearchToolName    = "tool_search_tool_bm25"
+	ToolSearchName   = "tool_search"
+	ToolDescribeName = "tool_describe"
+	ToolCallName     = "tool_call"
 )
 
-type RegexSearchTool struct {
-	registry         *ToolRegistry
-	ttl              int
-	maxSearchResults int
-}
-
-func NewRegexSearchTool(r *ToolRegistry, ttl int, maxSearchResults int) *RegexSearchTool {
-	return &RegexSearchTool{registry: r, ttl: ttl, maxSearchResults: maxSearchResults}
-}
-
-func (t *RegexSearchTool) Name() string {
-	return RegexSearchToolName
-}
-
-func (t *RegexSearchTool) Description() string {
-	return "Search available hidden tools on-demand using a regex pattern. Returns JSON schemas of discovered tools."
-}
-
-func (t *RegexSearchTool) PromptMetadata() toolshared.PromptMetadata {
-	return toolshared.PromptMetadata{
-		Layer:  toolshared.ToolPromptLayerCapability,
-		Slot:   toolshared.ToolPromptSlotTooling,
-		Source: toolshared.ToolPromptSourceDiscovery,
-	}
-}
-
-func (t *RegexSearchTool) Parameters() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"pattern": map[string]any{
-				"type":        "string",
-				"description": "Regex pattern to match tool name or description",
-			},
-		},
-		"required": []string{"pattern"},
-	}
-}
-
-func (t *RegexSearchTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
-	pattern, ok := args["pattern"].(string)
-	if !ok || strings.TrimSpace(pattern) == "" {
-		// An empty string regex (?i) will match every hidden tool,
-		// dumping massive payloads into the context and burning tokens.
-		return toolshared.ErrorResult("Missing or invalid 'pattern' argument. Must be a non-empty string.")
-	}
-
-	if len(pattern) > MaxRegexPatternLength {
-		logger.WarnCF("discovery", "Regex pattern rejected (too long)", map[string]any{"len": len(pattern)})
-		return toolshared.ErrorResult(fmt.Sprintf("Pattern too long: max %d characters allowed", MaxRegexPatternLength))
-	}
-
-	logger.DebugCF("discovery", "Regex search", map[string]any{"pattern": pattern})
-
-	res, err := t.registry.SearchRegex(pattern, t.maxSearchResults)
-	if err != nil {
-		logger.WarnCF("discovery", "Invalid regex pattern", map[string]any{"pattern": pattern, "error": err.Error()})
-		return toolshared.ErrorResult(
-			fmt.Sprintf("Invalid regex pattern syntax: %v. Please fix your regex and try again.", err),
-		)
-	}
-
-	logger.InfoCF("discovery", "Regex search completed", map[string]any{"pattern": pattern, "results": len(res)})
-	return formatDiscoveryResponse(t.registry, res, t.ttl)
+// IsDiscoveryToolName reports whether name belongs to the stable discovery
+// control plane. These tools stay available even when an agent allowlist or a
+// turn profile restricts the ordinary tool surface.
+func IsDiscoveryToolName(name string) bool {
+	name = strings.TrimSpace(name)
+	return isToolDiscoveryToolName(name) ||
+		strings.EqualFold(name, ToolDescribeName) ||
+		strings.EqualFold(name, ToolCallName)
 }
 
 type BM25SearchTool struct {
 	registry         *ToolRegistry
-	ttl              int
 	maxSearchResults int
 
 	// Cache: rebuilt only when the registry version changes. The fast path is
@@ -100,16 +48,19 @@ type BM25SearchTool struct {
 	cacheVersion atomic.Uint64
 }
 
-func NewBM25SearchTool(r *ToolRegistry, ttl int, maxSearchResults int) *BM25SearchTool {
-	return &BM25SearchTool{registry: r, ttl: ttl, maxSearchResults: maxSearchResults}
+// NewBM25SearchTool builds the stable tool_search bridge. The ttl parameter is
+// accepted for source compatibility with the old promotion-based design; it is
+// intentionally ignored because deferred tools are never promoted.
+func NewBM25SearchTool(r *ToolRegistry, _ int, maxSearchResults int) *BM25SearchTool {
+	return &BM25SearchTool{registry: r, maxSearchResults: maxSearchResults}
 }
 
 func (t *BM25SearchTool) Name() string {
-	return BM25SearchToolName
+	return ToolSearchName
 }
 
 func (t *BM25SearchTool) Description() string {
-	return "Search available hidden tools on-demand using natural language query describing the action you need to perform. Returns JSON schemas of discovered tools."
+	return "Search available hidden tools on-demand using a natural language query describing the action you need to perform. Returns matching tool names, descriptions, and JSON parameter schemas. Use tool_describe to reload a schema, then invoke with tool_call using the exact name and arguments."
 }
 
 func (t *BM25SearchTool) PromptMetadata() toolshared.PromptMetadata {
@@ -157,73 +108,31 @@ func (t *BM25SearchTool) Execute(ctx context.Context, args map[string]any) *tool
 
 	results := make([]ToolSearchResult, len(ranked))
 	for i, r := range ranked {
+		parameters, _ := t.registry.DeferredToolSchema(r.Document.Name)
 		results[i] = ToolSearchResult{
 			Name:        r.Document.Name,
-			Description: r.Document.Description,
+			Description: compactToolDescription(r.Document.Description),
+			Parameters:  compactToolSchema(parameters),
 		}
 	}
 
 	logger.InfoCF("discovery", "BM25 search completed", map[string]any{"query": query, "results": len(results)})
-	return formatDiscoveryResponse(t.registry, results, t.ttl)
+	return formatDiscoveryResponse(results)
 }
 
-// ToolSearchResult represents the result returned to the LLM.
-// Parameters are omitted from the JSON response to save context tokens;
-// the LLM will see full schemas via ToProviderDefs after promotion.
+// ToolSearchResult represents one matched deferred tool returned to the LLM.
+// The full parameter schema travels in the tool result, not in provider tool
+// definitions, so discovery cannot invalidate the cached tools prefix.
 type ToolSearchResult struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
 }
 
-func (r *ToolRegistry) SearchRegex(pattern string, maxSearchResults int) ([]ToolSearchResult, error) {
-	if maxSearchResults <= 0 {
-		return nil, nil
-	}
-
-	regex, err := regexp.Compile("(?i)" + pattern)
-	if err != nil {
-		return nil, fmt.Errorf("failed to compile regex pattern %q: %w", pattern, err)
-	}
-
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	var results []ToolSearchResult
-
-	// Iterate in sorted order for deterministic results across calls.
-	for _, name := range r.sortedToolNames() {
-		entry := r.tools[name]
-		// Search only among the hidden tools (Core tools are already visible)
-		if !entry.IsCore {
-			// Directly call interface methods! No reflection/unmarshalling needed.
-			desc := entry.Tool.Description()
-
-			if regex.MatchString(name) || regex.MatchString(desc) {
-				results = append(results, ToolSearchResult{
-					Name:        name,
-					Description: desc,
-				})
-				if len(results) >= maxSearchResults {
-					break // Stop searching once we hit the max! Saves CPU.
-				}
-			}
-		}
-	}
-
-	return results, nil
-}
-
-func formatDiscoveryResponse(registry *ToolRegistry, results []ToolSearchResult, ttl int) *toolshared.ToolResult {
+func formatDiscoveryResponse(results []ToolSearchResult) *toolshared.ToolResult {
 	if len(results) == 0 {
 		return toolshared.SilentResult("No tools found matching the query.")
 	}
-
-	names := make([]string, len(results))
-	for i, r := range results {
-		names[i] = r.Name
-	}
-	registry.PromoteTools(names, ttl)
-	logger.InfoCF("discovery", "Promoted tools", map[string]any{"tools": names, "ttl": ttl})
 
 	b, err := json.Marshal(results)
 	if err != nil {
@@ -231,12 +140,15 @@ func formatDiscoveryResponse(registry *ToolRegistry, results []ToolSearchResult,
 	}
 
 	msg := fmt.Sprintf(
-		"Found %d tools:\n%s\n\nSUCCESS: These tools have been temporarily UNLOCKED as native tools! In your next response, you can call them directly just like any normal tool",
+		"Found %d tools:\n%s\n\nInvoke with tool_call using the exact name and arguments. Call tool_describe to reload a parameter schema.",
 		len(results),
 		string(b),
 	)
 
-	return toolshared.SilentResult(msg)
+	result := toolshared.SilentResult(msg)
+	// The schema is the payload: never replace it with a preview + artifact.
+	result.NoSpill = true
+	return result
 }
 
 // Lightweight internal type used as corpus document for BM25.
@@ -329,10 +241,5 @@ func (t *BM25SearchTool) getOrBuildEngine() *bm25CachedEngine {
 }
 
 func isToolDiscoveryToolName(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case BM25SearchToolName, RegexSearchToolName:
-		return true
-	default:
-		return false
-	}
+	return strings.EqualFold(strings.TrimSpace(name), ToolSearchName)
 }

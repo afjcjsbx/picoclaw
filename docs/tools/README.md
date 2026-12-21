@@ -9,20 +9,21 @@ PicoClaw registers its tools dynamically at runtime. Each one can be enabled or 
 
 | Family | Tools | Documentation |
 |--------|-------|---------------|
-| Filesystem | `read_file`, `write_file`, `edit_file`, `append_file`, `list_dir`, `search_files` | [Filesystem tools](filesystem.md) |
+| Filesystem | `read_file`, `write_file`, `edit_file`, `append_file`, `delete_file`, `list_dir`, `search_files` | [Filesystem tools](filesystem.md) |
 | Web | `web_search`, `web_fetch` | [Web tools](web.md) |
 | Command execution | `exec` | [Exec tool](exec.md) |
 | Scheduling | `cron` | [Cron tool](cron.md), [Scheduled tasks and cron jobs](../reference/cron.md) |
 | Messaging | `message`, `reaction` | [Messaging tools](messaging.md) |
 | Media | `load_image`, `load_video`, `send_file`, `send_tts`, `image_generate` | [Media tools](media.md), [Image generation](image-generation.md) |
-| Subagents | `spawn`, `subagent`, `spawn_status`, `delegate` | [Subagent tools](subagents.md) |
+| Subagents | `spawn`, `spawn_status` | [Subagent tools](subagents.md) |
 | Skills registry | `find_skills`, `install_skill` | [Skills tools](skills.md) |
-| MCP | `mcp_<server>_<tool>`, `tool_search_tool_bm25`, `tool_search_tool_regex` | [MCP tools](mcp.md) |
+| MCP | `mcp_<server>_<tool>`, `tool_search`, `tool_describe`, `tool_call` | [MCP tools](mcp.md) |
 | Browser automation (MCP) | `mcp_playwright_browser_*` (navigate, snapshot, click, type, screenshot, …) | [Browser automation](browser-automation.md) |
 | Hardware | `i2c`, `spi`, `serial` | [Hardware tools](hardware.md) |
 | Planning | `todo` | [Todo planning tool](todo.md) |
 | Introspection | `self` | [Self tool](self.md) |
 | Memory | `memory` | [Memory tool](memory.md) |
+| Session recall | `session_search`, `session_history` | [Session recall tools](session-recall.md); registered only when the legacy context manager is active |
 | Seahorse retrieval | `short_grep`, `short_expand` | [Seahorse memory](../architecture/seahorse-memory.md); registered automatically when Seahorse is the active context manager |
 
 ## Global settings

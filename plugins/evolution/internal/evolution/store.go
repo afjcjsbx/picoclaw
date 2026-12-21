@@ -14,9 +14,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	logger "github.com/sipeed/picoclaw/plugins/evolution/internal/plog"
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	logger "github.com/afjcjsbx/picoclaw/plugins/evolution/internal/plog"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/skills"
 )
 
 type Store struct {

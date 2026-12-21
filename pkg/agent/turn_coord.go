@@ -7,12 +7,16 @@ import (
 	"fmt"
 	"time"
 
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
-func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipeline) (turnResult, error) {
+func (al *AgentLoop) runTurn(
+	ctx context.Context,
+	ts *turnState,
+	pipeline *Pipeline,
+) (result turnResult, err error) {
 	if ts != nil && ts.agent != nil {
 		modelMu := ts.agent.modelStateMutex()
 		modelMu.RLock()
@@ -38,6 +42,16 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 	if al.takePendingStop(ts.sessionKey) {
 		_ = ts.requestHardAbort()
 	}
+
+	var exec *turnExecution
+	defer func() {
+		// Only child turns need their final conversation retained for a later
+		// continuation; root turns must not pay the extra slice.
+		if exec == nil || ts.parentTurnState == nil {
+			return
+		}
+		result.messages = turnHistoryMessages(exec.messages, result.finalContent)
+	}()
 
 	turnStatus := TurnEndStatusCompleted
 	defer func() {
@@ -105,17 +119,12 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 		},
 	)
 
-	// Discovery tools stay unlocked for a configured number of conversational
-	// turns. Tick once per turn, at the start, so a tool discovered during a
-	// turn remains callable for that entire turn (including later tool-loop
-	// iterations). Ticking per iteration would decrement it before the model
-	// could use it, making ttl=1 unusable.
-	if ts.agent != nil && ts.agent.Tools != nil {
-		ts.agent.Tools.TickTTL()
-	}
+	// Discovery tools stay stable: deferred tools live behind the tool_search /
+	// tool_describe / tool_call bridge and never enter the provider tool list,
+	// so there is no per-turn promotion TTL to advance here.
 
 	// SetupTurn extracts the one-time initialization phase.
-	exec, err := pipeline.SetupTurn(turnCtx, ts)
+	exec, err = pipeline.SetupTurn(turnCtx, ts)
 	if err != nil {
 		return turnResult{}, err
 	}
@@ -272,7 +281,8 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 			if finalContent == "" {
 				finalContent = emptyResponseFallback(ts)
 			}
-			result, finalizeErr := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
+			var finalizeErr error
+			result, finalizeErr = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 			if finalizeErr != nil {
 				turnStatus = TurnEndStatusError
 			}
@@ -308,7 +318,8 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 				if exec.allResponsesHandled {
 					finalContent = ""
 				}
-				result, finalizeErr := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
+				var finalizeErr error
+				result, finalizeErr = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 				if finalizeErr != nil {
 					turnStatus = TurnEndStatusError
 				}
@@ -344,7 +355,11 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 	// The hard cap can end the turn with steering already pulled off the
 	// queue. Hand it back so the post-turn continuation still delivers it.
 	if ts.parentTurnState == nil {
-		al.requeueSteeringMessagesForScope(ts.sessionKey, exec.pendingMessages)
+		al.requeueSteeringMessagesForScopeFrom(
+			ts.sessionKey,
+			exec.pendingMessages,
+			ts.opts.Dispatch.SenderID(),
+		)
 		exec.pendingMessages = nil
 	}
 
@@ -367,7 +382,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 		return al.abortTurn(ts)
 	}
 
-	result, err := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
+	result, err = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 	if err != nil {
 		turnStatus = TurnEndStatusError
 	}
@@ -433,6 +448,10 @@ func (al *AgentLoop) selectCandidates(
 
 // resolveContextManager selects the ContextManager implementation based on config.
 func (al *AgentLoop) resolveContextManager() ContextManager {
+	if al.cfg != nil && al.cfg.EphemeralSessions {
+		// Ephemeral sessions must not touch the Seahorse SQLite database.
+		return &legacyContextManager{al: al}
+	}
 	name := al.cfg.Agents.Defaults.ContextManager
 	switch name {
 	case "seahorse":
@@ -468,4 +487,20 @@ func steeringIterationHardCap(maxIterations int) int {
 		hardCap = floor
 	}
 	return hardCap
+}
+
+// turnHistoryMessages copies the child conversation and makes sure the final
+// assistant answer is included even when NoHistory skipped session persistence.
+func turnHistoryMessages(messages []providers.Message, finalContent string) []providers.Message {
+	out := append([]providers.Message(nil), messages...)
+	if finalContent == "" {
+		return out
+	}
+	if len(out) > 0 {
+		last := out[len(out)-1]
+		if last.Role == "assistant" && last.Content == finalContent {
+			return out
+		}
+	}
+	return append(out, providers.Message{Role: "assistant", Content: finalContent})
 }

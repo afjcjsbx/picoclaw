@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/memory"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/memory"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 func sessionsTestDir(t *testing.T, configPath string) string {
@@ -247,7 +247,7 @@ func TestHandleListSessions_TransientThoughtDoesNotInflateMessageCount(t *testin
 
 	dir := sessionsTestDir(t, configPath)
 	sessionKey := legacyPicoSessionPrefix + "history-jsonl-transient"
-	base := filepath.Join(dir, sanitizeSessionKey(sessionKey))
+	base := filepath.Join(dir, memory.SessionFileBase(sessionKey))
 	now := time.Now().UTC()
 
 	rawJSONL := strings.Join([]string{
@@ -767,6 +767,65 @@ func TestHandleSessions_JSONLScopeDiscovery(t *testing.T) {
 	mux.ServeHTTP(deleteRec, deleteReq)
 	if deleteRec.Code != http.StatusNoContent {
 		t.Fatalf("delete status = %d, want %d, body=%s", deleteRec.Code, http.StatusNoContent, deleteRec.Body.String())
+	}
+}
+
+func TestHandleSessions_ExcludesNonPicoScopedSessions(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	dir := sessionsTestDir(t, configPath)
+	store, storeErr := memory.NewJSONLStore(dir)
+	if storeErr != nil {
+		t.Fatalf("NewJSONLStore() error = %v", storeErr)
+	}
+
+	addScoped := func(key, channel, chat, content string) {
+		t.Helper()
+		if err := store.AddFullMessage(nil, key, providers.Message{
+			Role:    "user",
+			Content: content,
+		}); err != nil {
+			t.Fatalf("AddFullMessage(%s) error = %v", key, err)
+		}
+		scopeData, err := json.Marshal(session.SessionScope{
+			Version:    session.ScopeVersionV1,
+			AgentID:    "main",
+			Channel:    channel,
+			Account:    "default",
+			Dimensions: []string{"chat"},
+			Values:     map[string]string{"chat": chat},
+		})
+		if err != nil {
+			t.Fatalf("Marshal(scope) error = %v", err)
+		}
+		if err := store.UpsertSessionMeta(nil, key, scopeData, nil); err != nil {
+			t.Fatalf("UpsertSessionMeta(%s) error = %v", key, err)
+		}
+	}
+
+	addScoped("sk_v1_telegram_scoped", "telegram", "group:-100123", "telegram message")
+	addScoped("sk_v1_pico_scoped", "pico", "direct:pico:pico-chat", "pico message")
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sessions", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	var items []sessionListItem
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items = %#v, want only the Pico session", items)
+	}
+	if items[0].ID != "pico-chat" || items[0].Title != "pico message" {
+		t.Fatalf("items[0] = %#v, want Pico chat pico-chat", items[0])
 	}
 }
 
@@ -1962,7 +2021,7 @@ func TestHandleDeleteSession_JSONLStorage(t *testing.T) {
 		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusNoContent, rec.Body.String())
 	}
 
-	base := filepath.Join(dir, sanitizeSessionKey(sessionKey))
+	base := filepath.Join(dir, memory.SessionFileBase(sessionKey))
 	for _, path := range []string{base + ".jsonl", base + ".meta.json"} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("expected %s to be removed, stat err = %v", path, err)
@@ -1975,7 +2034,7 @@ func TestHandleSessions_FiltersEmptyJSONLFiles(t *testing.T) {
 	defer cleanup()
 
 	dir := sessionsTestDir(t, configPath)
-	base := filepath.Join(dir, sanitizeSessionKey(legacyPicoSessionPrefix+"empty-jsonl"))
+	base := filepath.Join(dir, memory.SessionFileBase(legacyPicoSessionPrefix+"empty-jsonl"))
 	if err := os.WriteFile(base+".jsonl", []byte{}, 0o644); err != nil {
 		t.Fatalf("WriteFile(jsonl) error = %v", err)
 	}
@@ -2015,7 +2074,7 @@ func TestHandleSessions_ListsClearedSession(t *testing.T) {
 
 	dir := sessionsTestDir(t, configPath)
 	sessionKey := "sk_v1_cleared_session"
-	base := filepath.Join(dir, sanitizeSessionKey(sessionKey))
+	base := filepath.Join(dir, memory.SessionFileBase(sessionKey))
 	if err := os.WriteFile(base+".jsonl", []byte{}, 0o644); err != nil {
 		t.Fatalf("WriteFile(jsonl) error = %v", err)
 	}
@@ -2095,7 +2154,7 @@ func TestHandleSessions_ListsLegacyJSONLWithoutMeta(t *testing.T) {
 
 	dir := sessionsTestDir(t, configPath)
 	sessionKey := legacyPicoSessionPrefix + "missing-meta"
-	base := filepath.Join(dir, sanitizeSessionKey(sessionKey))
+	base := filepath.Join(dir, memory.SessionFileBase(sessionKey))
 	line, err := json.Marshal(providers.Message{Role: "user", Content: "recover me"})
 	if err != nil {
 		t.Fatalf("Marshal(message) error = %v", err)
@@ -2166,4 +2225,11 @@ func TestHandleSessions_IgnoresMetaJSONInLegacyFallback(t *testing.T) {
 	if len(items) != 0 {
 		t.Fatalf("len(items) = %d, want 0", len(items))
 	}
+}
+
+func visibleAssistantToolArgsPreview(
+	tc providers.ToolCall,
+	toolFeedbackMaxArgsLength int,
+) string {
+	return utils.VisibleToolCallArgumentsPreview(tc, toolFeedbackMaxArgsLength)
 }

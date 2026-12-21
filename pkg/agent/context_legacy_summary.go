@@ -5,9 +5,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/textutil"
-	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	fstools "github.com/afjcjsbx/picoclaw/pkg/tools/fs"
 )
 
 const (

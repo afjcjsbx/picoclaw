@@ -10,14 +10,14 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/constants"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 // toolStep tells the batch driver what to do after a call was handled.
@@ -40,6 +40,7 @@ const (
 	preparedRun     preparedKind = iota // execute the tool
 	preparedRespond                     // a BeforeTool hook answered instead of the tool
 	preparedDenied                      // the turn profile, a hook or an approval refused the call
+	preparedFail                        // the tool_call bridge payload could not be resolved
 )
 
 // preparedCall is one tool call after the prepare phase. Only run touches the
@@ -56,11 +57,19 @@ type preparedCall struct {
 	args     map[string]any
 	loopArgs map[string]any
 
-	denyContent   string                 // preparedDenied
-	hookResult    *toolshared.ToolResult // preparedRespond
-	execCtx       context.Context        // preparedRun
-	outputRelay   *toolOutputStreamRelay // preparedRun, pico only
-	asyncCallback toolshared.AsyncCallback
+	// deferred marks a tool_call bridge call rewritten to its underlying
+	// deferred tool. The execution path then bypasses the provider-visible
+	// tool list but keeps the normal approval and validation pipeline.
+	deferred bool
+
+	denyContent     string                 // preparedDenied
+	denyHint        string                 // preparedDenied: what would unblock the action
+	denyHookOutcome HookOutcome            // preparedDenied: policy hook decision outcome
+	failContent     string                 // preparedFail: tool_call resolution error
+	hookResult      *toolshared.ToolResult // preparedRespond
+	execCtx         context.Context        // preparedRun
+	outputRelay     *toolOutputStreamRelay // preparedRun, pico only
+	asyncCallback   toolshared.AsyncCallback
 
 	result   *toolshared.ToolResult // set by run
 	duration time.Duration
@@ -86,14 +95,20 @@ type toolBatch struct {
 	feedback           *toolFeedbackBatch
 	toolMessages       int // tool messages appended so far; the last one carries the budget notice
 
-	loopStatus  loopStatus
-	loopCount   int
-	loopTool    string
-	loopFailure bool // the loop is a tool failing, not an identical call repeated
+	loopStatus     loopStatus
+	loopCount      int
+	loopTool       string
+	loopFailure    bool   // the loop is a tool failing, not an identical call repeated
+	loopDenied     bool   // the loop is a tool denied by approval or policy
+	loopDenyReason string // last denial of the tool that ended the turn
+	loopDenyHint   string // unblock step for the last denial
 }
 
 func (b *toolBatch) recordLoopCall(toolName string, toolArgs map[string]any, result string, failed bool) bool {
 	status, count := b.ts.recordToolCall(toolName, toolArgs, result)
+	if !failed {
+		b.ts.clearToolDenial(toolName)
+	}
 	failure := false
 	if fStatus, fCount := b.ts.recordToolFailure(toolName, failed); fStatus > status {
 		status, count, failure = fStatus, fCount, true
@@ -103,6 +118,23 @@ func (b *toolBatch) recordLoopCall(toolName string, toolArgs map[string]any, res
 		b.loopCount = count
 		b.loopTool = toolName
 		b.loopFailure = failure
+		b.loopDenied = false
+	}
+	return status == loopStatusCritical
+}
+
+// recordDeniedCall counts a denied call and reports a critical block once the
+// same tool has been denied too many times in this turn.
+func (b *toolBatch) recordDeniedCall(pc *preparedCall) bool {
+	status, count := b.ts.recordToolDenial(pc.name)
+	if status > b.loopStatus {
+		b.loopStatus = status
+		b.loopCount = count
+		b.loopTool = pc.name
+		b.loopFailure = false
+		b.loopDenied = true
+		b.loopDenyReason = pc.denyContent
+		b.loopDenyHint = pc.denyHint
 	}
 	return status == loopStatusCritical
 }
@@ -191,19 +223,46 @@ func (b *toolBatch) runBudgetNotice() string {
 	return "\n\n" + runBudgetNotice
 }
 
+// refreshDeferredTarget reclassifies a call after a BeforeTool hook rewrote its
+// name. A hook may legitimately redirect a tool_call to another deferred tool
+// or to a core tool; redirecting a normal call into the tool_call bridge would
+// bypass the per-underlying approval pipeline, so it is rejected.
+func (b *toolBatch) refreshDeferredTarget(pc *preparedCall) bool {
+	if tools.IsToolCallName(pc.name) {
+		pc.kind = preparedFail
+		pc.failContent = "tool_call cannot be selected by a tool hook; call a concrete tool instead"
+		return false
+	}
+	if _, ok := b.ts.agent.Tools.Get(pc.name); ok {
+		pc.deferred = false
+		return true
+	}
+	if _, ok := b.ts.agent.Tools.GetDeferred(pc.name); ok {
+		pc.deferred = true
+		return true
+	}
+	// Unknown names keep the normal not-found execution path.
+	pc.deferred = false
+	return true
+}
+
 // denyByProfile marks pc denied when the active turn profile forbids the tool.
 func (b *toolBatch) denyByProfile(pc *preparedCall) bool {
 	if turnProfileToolAllowed(b.ts.profile, pc.name) {
 		return false
 	}
-	pc.kind = preparedDenied
-	pc.denyContent = fmt.Sprintf("Tool %q is not allowed by the active turn profile.", pc.name)
+	b.deny(
+		pc,
+		fmt.Sprintf("Tool %q is not allowed by the active turn profile.", pc.name),
+		profileDeniedHint,
+	)
 	return true
 }
 
-func (b *toolBatch) deny(pc *preparedCall, content string) {
+func (b *toolBatch) deny(pc *preparedCall, content, hint string) {
 	pc.kind = preparedDenied
 	pc.denyContent = content
+	pc.denyHint = hint
 }
 
 // prepare runs everything that must happen before the tool executes: turn
@@ -218,6 +277,22 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 
 	tc := b.calls[i]
 	pc := &preparedCall{index: i, tc: tc, name: tc.Name, args: cloneStringAnyMap(tc.Arguments)}
+
+	// The tool_call bridge is resolved before the profile/approval/hook phases,
+	// so every downstream check sees the real deferred tool name and arguments.
+	// The provider tool list stays unchanged; this is the read path that makes
+	// discovery cache-neutral.
+	if tools.IsToolCallName(pc.name) {
+		name, callArgs, _, err := ts.agent.Tools.ResolveDeferredToolCall(pc.args)
+		if err != nil {
+			pc.kind = preparedFail
+			pc.failContent = err.Error()
+			return pc, toolStepContinue
+		}
+		pc.deferred = true
+		pc.name = name
+		pc.args = callArgs
+	}
 
 	if b.denyByProfile(pc) {
 		return pc, toolStepContinue
@@ -235,6 +310,9 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 			if toolReq != nil {
 				pc.name = toolReq.Tool
 				pc.args = toolReq.Arguments
+				if !b.refreshDeferredTarget(pc) {
+					return pc, toolStepContinue
+				}
 			}
 		case HookActionRespond:
 			if toolReq != nil && toolReq.HookResult != nil {
@@ -250,7 +328,12 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 					"action":   "respond",
 				})
 		case HookActionDenyTool:
-			b.deny(pc, hookDeniedToolContent("Tool execution denied by hook", decision.Reason))
+			pc.denyHookOutcome = decision.Outcome
+			b.deny(
+				pc,
+				hookDeniedToolContent("Tool execution denied by hook", decision.Reason),
+				hookDeniedHint,
+			)
 			return pc, toolStepContinue
 		case HookActionAbortTurn:
 			exec.abortedByHook = true
@@ -270,7 +353,11 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 			Arguments: pc.args,
 		})
 		if !approval.Approved {
-			b.deny(pc, hookDeniedToolContent("Tool execution denied by approval hook", approval.Reason))
+			b.deny(
+				pc,
+				hookDeniedToolContent("Tool execution denied by approval hook", approval.Reason),
+				approvalDeniedHint,
+			)
 			return pc, toolStepContinue
 		}
 	}
@@ -279,7 +366,7 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		return pc, toolStepContinue
 	}
 	if refusal := ts.loopCapRefusal(pc.name); refusal != "" {
-		b.deny(pc, refusal)
+		b.deny(pc, refusal, loopCapDeniedHint)
 		return pc, toolStepContinue
 	}
 
@@ -435,14 +522,25 @@ func (b *toolBatch) run(pc *preparedCall) {
 		// late snapshot can never overwrite it.
 		defer pc.outputRelay.close()
 	}
-	pc.result = b.ts.agent.Tools.ExecuteAuthorizedWithContext(
-		pc.execCtx,
-		pc.name,
-		pc.args,
-		b.ts.channel,
-		b.ts.chatID,
-		pc.asyncCallback,
-	)
+	if pc.deferred {
+		pc.result = b.ts.agent.Tools.ExecuteDeferredWithContext(
+			pc.execCtx,
+			pc.name,
+			pc.args,
+			b.ts.channel,
+			b.ts.chatID,
+			pc.asyncCallback,
+		)
+	} else {
+		pc.result = b.ts.agent.Tools.ExecuteAuthorizedWithContext(
+			pc.execCtx,
+			pc.name,
+			pc.args,
+			b.ts.channel,
+			b.ts.chatID,
+			pc.asyncCallback,
+		)
+	}
 	pc.duration = time.Since(start)
 }
 
@@ -711,30 +809,58 @@ func (b *toolBatch) checkpoint(i int) bool {
 func (b *toolBatch) finish(pc *preparedCall) (toolStep, bool) {
 	switch pc.kind {
 	case preparedDenied:
-		b.finishDenied(pc)
-		return toolStepContinue, false
+		return toolStepContinue, b.finishDenied(pc)
 	case preparedRespond:
 		return toolStepContinue, b.finishRespond(pc)
+	case preparedFail:
+		return toolStepContinue, b.finishFail(pc)
 	default:
 		return b.finishRun(pc)
 	}
 }
 
-func (b *toolBatch) finishDenied(pc *preparedCall) {
+// finishFail records a tool_call bridge payload that could not be resolved.
+// It is a normal failed tool result, not a policy denial: the model gets the
+// correction and can retry with a valid name from tool_search.
+func (b *toolBatch) finishFail(pc *preparedCall) bool {
+	b.exec.allResponsesHandled = false
+	content := pc.failContent
+	if strings.TrimSpace(content) == "" {
+		content = "tool_call could not be resolved"
+	}
+	b.al.emitEvent(
+		runtimeevents.KindAgentToolExecSkipped,
+		b.ts.eventMeta("runTurn", "turn.tool.skipped"),
+		ToolExecSkippedPayload{
+			Tool:   pc.tc.Name,
+			Reason: content,
+		},
+	)
+	b.appendToolMessage(providers.Message{
+		Role:       "tool",
+		Content:    content,
+		ToolCallID: pc.tc.ID,
+	}, false)
+	return b.recordLoopCall(pc.tc.Name, cloneStringAnyMap(pc.tc.Arguments), content, true)
+}
+
+func (b *toolBatch) finishDenied(pc *preparedCall) bool {
 	b.exec.allResponsesHandled = false
 	b.al.emitEvent(
 		runtimeevents.KindAgentToolExecSkipped,
 		b.ts.eventMeta("runTurn", "turn.tool.skipped"),
 		ToolExecSkippedPayload{
-			Tool:   pc.name,
-			Reason: pc.denyContent,
+			Tool:        pc.name,
+			Reason:      pc.denyContent,
+			HookOutcome: pc.denyHookOutcome,
 		},
 	)
 	b.appendToolMessage(providers.Message{
 		Role:       "tool",
-		Content:    pc.denyContent,
+		Content:    pc.denyContent + deniedToolNotice(pc.name, pc.denyHint),
 		ToolCallID: pc.tc.ID,
 	}, false)
+	return b.recordDeniedCall(pc)
 }
 
 // outboundMediaMessage builds the channel message that delivers refs to the

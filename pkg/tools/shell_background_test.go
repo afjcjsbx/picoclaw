@@ -9,9 +9,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
 
 func TestNormalizeTrailingBackgroundAmpersand(t *testing.T) {

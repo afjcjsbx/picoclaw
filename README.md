@@ -9,7 +9,7 @@
 _Small on purpose. Small is not lesser. Small is enough._
 
 <p>
-  <img src="https://img.shields.io/badge/Go-1.27.4+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.27.4+">
+  <img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.27.5+">
   <img src="https://img.shields.io/badge/Platforms-x86__64%20%7C%20ARM64%20%7C%20MIPS%20%7C%20RISC--V%20%7C%20LoongArch-blue" alt="Supported platforms">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
   <img src="https://img.shields.io/github/v/release/afjcjsbx/picoclaw?style=flat&label=release" alt="Latest release">
@@ -131,7 +131,7 @@ Download the binary for your platform from [GitHub Releases](https://github.com/
 
 Prerequisites:
 
-- Go 1.27.4+
+- Go 1.27.5+
 - Node.js 22+ and pnpm 10.33.0+ for Web UI and launcher builds
 
 ```bash
@@ -181,6 +181,14 @@ make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_seah
 ```
 
 That is the right choice when an external system provides memory instead, for example the [Mem0 plugin](docs/guides/plugins.md#mem0). In the measured macOS ARM64 Telegram-only build, adding `no_seahorse` reduced the binary by 4.00 MiB (10.0%). See the guide for full measurement details and the cases where Matrix or WhatsApp Native still require SQLite.
+
+If you use neither MCP servers nor [Agent Plugins](docs/guides/plugins.md), the `no_mcp` tag removes both, together with the MCP client SDK:
+
+```bash
+make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_mcp'
+```
+
+On Linux ARM64 it saved 2.25 MiB (7.3% of the full default build, 12.2% of a build without channels and Seahorse). Configuration files stay compatible: enabled MCP servers and plugins are ignored with a startup warning. See [Omit MCP and Plugins](docs/guides/custom-builds.md#omit-mcp-and-plugins).
 
 </details>
 
@@ -368,7 +376,7 @@ Talk to your PicoClaw through 19+ messaging platforms:
 | **Slack Webhook** | Easy (Incoming Webhook URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#slack_webhook) |
 | **Teams Webhook** | Easy (Power Automate URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#teams_webhook) |
 
-> All webhook-based channels share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Feishu uses WebSocket/SDK mode and does not use the shared HTTP server.
+> All webhook-based channels share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Feishu uses WebSocket long-connection mode and does not use the shared HTTP server.
 
 > Log verbosity is controlled by `gateway.log_level` (default: `warn`). Supported values: `debug`, `info`, `warn`, `error`, `fatal`. It can also be set via `PICOCLAW_LOG_LEVEL`. See [Configuration](docs/guides/configuration.md#gateway-log-level) for details.
 
@@ -505,6 +513,8 @@ Connect PicoClaw to the Agent Social Network by sending a single message via the
 | `picoclaw gateway`        | Start the gateway                    |
 | `picoclaw status`         | Show status                          |
 | `picoclaw usage`          | Show session token usage and cost    |
+| `picoclaw backup`         | Snapshot config, sessions, and skills |
+| `picoclaw restore <file>` | Restore a PicoClaw snapshot           |
 | `picoclaw version`        | Show version info                    |
 | `picoclaw model`          | View or switch the default model     |
 | `picoclaw mcp list`       | List configured MCP servers          |

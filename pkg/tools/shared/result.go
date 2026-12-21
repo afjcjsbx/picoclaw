@@ -3,7 +3,7 @@ package toolshared
 import (
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 const (
@@ -35,6 +35,12 @@ type ToolResult struct {
 	// Async indicates whether the tool is running asynchronously.
 	// When true, the tool will complete later and notify via callback.
 	Async bool `json:"async"`
+
+	// SuppressDelivery marks a result that must not be delivered as a
+	// follow-up. It is used when the parent explicitly stopped a subagent: the
+	// stop acknowledgement is the only result the parent needs, while the
+	// canceled child stays visible in spawn_status.
+	SuppressDelivery bool `json:"-"`
 
 	// Err is the underlying error (not JSON serialized).
 	// Used for internal error handling and logging.
@@ -81,6 +87,14 @@ type ToolResult struct {
 	// on its own output, so a result that a hook builds instead does not carry it
 	// and is bounded like any other.
 	SelfPaged bool `json:"-"`
+
+	// NoSpill exempts a result from the large-result artifact spill. It is for
+	// machine-consumed discovery payloads (tool_search/tool_describe) whose
+	// schema must stay inline to be usable; a preview plus an artifact path
+	// would force an extra read and can hide the exact parameters the model
+	// needs to call the tool. The producing tool is responsible for bounding
+	// the payload itself.
+	NoSpill bool `json:"-"`
 
 	// FullTextHeadEnd and FullTextTailStart are byte offsets into FullText: the
 	// tool's own preview shows FullText[:FullTextHeadEnd] and

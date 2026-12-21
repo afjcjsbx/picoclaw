@@ -17,10 +17,22 @@ executions, attempt-trail snapshots, and tool kinds are used only to derive the
 used skill names and are not persisted.
 
 The cold path groups related task records, checks the configured success
-threshold, and prepares skill drafts. Drafts can target new skills or
-append/replace/merge existing workspace skills. The apply path validates
-generated `SKILL.md` content before writing; invalid drafts are rejected before
-a skill directory or file is created.
+threshold, and prepares skill drafts for patterns that have enough evidence.
+Drafts can target new skills or append/replace/merge existing workspace skills.
+
+Drafts are shaped as reusable procedural memory, not as session logs: they
+prefer class-level umbrella skills, put the procedure first, state each pitfall
+as a generalizable rule plus its mechanism, omit PR/issue numbers and dates,
+merge repeated lessons into one rule, and fix existing guidance in place instead
+of appending corrections. Deterministic draft review quarantines credentials,
+negative tool claims, environment failures captured without their fix, and
+incident narration.
+
+The apply path validates generated `SKILL.md` content before writing. Invalid
+drafts are rejected before a skill directory or file is created. LLM use is
+bounded by `max_input_chars`, `max_calls_per_run`, and `skip_when_busy`; when
+the plugin has no OpenAI-compatible endpoint configured it uses the heuristic
+clusterer, judge, and template draft generator.
 
 ## Modes
 
@@ -40,10 +52,14 @@ When `enabled` is false inside the plugin, `mode` is treated as disabled.
 |---------|----------|
 | `after_turn` | Run the cold path after eligible turns. |
 | `scheduled` | Run the cold path at configured `cold_path_times` using one timer, not a poll loop. |
-| `manual` | Do not run automatically. Use `evolution-hook --cold-path <workspace>` for a one-shot run. |
+| `manual` | Do not run automatically. Use `/learn [focus]` in chat, or `evolution-hook --cold-path <workspace>` for a one-shot CLI run. |
 
 `cold_path_times` uses `HH:MM` strings and is ignored unless the trigger is
 `scheduled`.
+
+In `after_turn` mode the cold path no longer runs after every turn. It waits until `review_every_turns` completed turns or `review_every_tool_calls` tool executions have accumulated, then until the workspace has been idle for `min_idle_minutes`, and never more often than `interval_hours`. Setting a threshold to `0` disables that threshold; setting both to `0` restores a run on every eligible turn, still subject to the idle window and interval. Cadence state is stored with the evolution state as `cadence.json`, so a restart does not trigger an immediate review.
+
+An explicit review can be requested at any time with `/learn [focus]` in chat (for a one-shot CLI invocation, `picoclaw agent -m "/learn <focus>"`). The focus prioritizes task records that mention it and is included in the clustering and draft prompts; it does not change which records are eligible. Explicit reviews require `draft` or `apply` mode and bypass the after-turn cadence.
 
 ## State
 

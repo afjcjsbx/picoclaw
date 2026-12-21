@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/isolation"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 func mountProcessHookForTest(ctx context.Context, al *AgentLoop, name string, opts ProcessHookOptions) error {
@@ -187,8 +187,8 @@ func TestAgentLoop_MountProcessHook_ApprovalDeny(t *testing.T) {
 	}
 
 	expected := "Tool execution denied by approval hook: blocked by ipc hook"
-	if resp != expected {
-		t.Fatalf("expected %q, got %q", expected, resp)
+	if !strings.HasPrefix(resp, expected) || !strings.Contains(resp, "[Denied]") {
+		t.Fatalf("expected %q with a denial notice, got %q", expected, resp)
 	}
 
 	events := collectRuntimeEventStream(runtimeCh)
@@ -382,6 +382,11 @@ func runProcessHookHelper() error {
 			continue
 		}
 
+		if mode == "hang_before_tool" && msg.Method == "hook.before_tool" {
+			// Simulate an unresponsive external policy hook: never reply so the
+			// host must enforce its interceptor timeout.
+			continue
+		}
 		result, rpcErr := handleProcessHookRequest(mode, msg)
 		resp := processHookRPCMessage{
 			JSONRPC: processHookJSONRPCVersion,
@@ -438,6 +443,9 @@ func handleProcessHookRequest(mode string, msg processHookRPCMessage) (any, *pro
 			"response": resp,
 		}, nil
 	case "hook.before_tool":
+		if mode == "error_before_tool" {
+			return nil, &processHookRPCError{Code: -32000, Message: "boom"}
+		}
 		if mode != "rewrite" {
 			return map[string]any{"action": HookActionContinue}, nil
 		}

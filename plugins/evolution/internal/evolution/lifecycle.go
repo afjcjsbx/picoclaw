@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/skills"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/skills"
 )
 
 type LifecycleRunSummary struct {

@@ -3,15 +3,13 @@ package evolution
 import (
 	"path/filepath"
 	"testing"
-
-	"github.com/sipeed/picoclaw/pkg/config"
 )
 
 func TestSkillDirsUseHostEnvironment(t *testing.T) {
 	builtin := t.TempDir()
 	home := t.TempDir()
-	t.Setenv(config.EnvBuiltinSkills, builtin)
-	t.Setenv(config.EnvHome, home)
+	t.Setenv(envBuiltinSkills, builtin)
+	t.Setenv(envPicoclawHome, home)
 
 	if got := builtinSkillsDir(); got != builtin {
 		t.Fatalf("builtinSkillsDir() = %q, want %q", got, builtin)

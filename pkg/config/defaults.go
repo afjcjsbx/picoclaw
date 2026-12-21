@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 
-	"github.com/sipeed/picoclaw/pkg"
+	"github.com/afjcjsbx/picoclaw/pkg"
 )
 
 // DefaultConfig returns the default configuration for PicoClaw.
@@ -29,7 +29,6 @@ func DefaultConfig() *Config {
 				MaxToolIterations:         50,
 				MaxToolBudgetWarningRatio: DefaultMaxToolBudgetWarningRatio,
 				RunBudgetWarningThreshold: DefaultRunBudgetWarningThreshold,
-				SummarizeMessageThreshold: 20,
 				SummarizeTokenPercent:     75,
 				SteeringMode:              "one-at-a-time",
 				MaxParallelTurns:          5,
@@ -402,6 +401,7 @@ func DefaultConfig() *Config {
 				},
 				ExecTimeoutMinutes: 5,
 				AllowCommand:       true,
+				MaxConcurrent:      DefaultCronMaxConcurrent,
 			},
 			Exec: ExecConfig{
 				ToolConfig: ToolConfig{
@@ -438,17 +438,23 @@ func DefaultConfig() *Config {
 				Enabled: true,
 			},
 			SendTTS: ToolConfig{},
+			SessionSearch: SessionSearchToolConfig{
+				ToolConfig: ToolConfig{Enabled: true},
+				Visibility: SessionVisibilityChat,
+			},
 			MCP: MCPConfig{
 				ToolConfig: ToolConfig{},
 				Discovery: ToolDiscoveryConfig{
 					TTL:              5,
 					MaxSearchResults: 5,
-					UseBM25:          true,
 				},
 				MaxInlineTextChars: DefaultMCPMaxInlineTextChars,
 				Servers:            map[string]MCPServerConfig{},
 			},
 			AppendFile: ToolConfig{
+				Enabled: true,
+			},
+			DeleteFile: ToolConfig{
 				Enabled: true,
 			},
 			EditFile: ToolConfig{
@@ -513,13 +519,8 @@ func DefaultConfig() *Config {
 		Devices: DevicesConfig{
 			MonitorUSB: true,
 		},
-		Voice: VoiceConfig{},
-		BuildInfo: BuildInfo{
-			Version:   Version,
-			GitCommit: GitCommit,
-			BuildTime: BuildTime,
-			GoVersion: GoVersion,
-		},
+		Voice:     VoiceConfig{},
+		BuildInfo: CurrentBuildInfo(),
 	}
 }
 

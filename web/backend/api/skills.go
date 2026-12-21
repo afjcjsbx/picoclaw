@@ -16,11 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/plugins"
-	"github.com/sipeed/picoclaw/pkg/skills"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 const defaultInstallSkillRegistry = "github"
@@ -506,7 +505,13 @@ func (h *Handler) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 		}
 		dirPath := filepath.Clean(filepath.Dir(skill.Path))
 		workspaceDir := filepath.Clean(cfg.WorkspacePath())
-		if !isWithinDir(dirPath, workspaceDir) {
+		// A symlinked skill dir is unlinked, never followed: RemoveAll leaves the
+		// target alone, so only its parent needs to stay inside the workspace.
+		guardPath := dirPath
+		if fi, lerr := os.Lstat(dirPath); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			guardPath = filepath.Dir(dirPath)
+		}
+		if !isWithinDir(guardPath, workspaceDir) {
 			http.Error(w, "path escapes workspace directory", http.StatusBadRequest)
 			return
 		}
@@ -580,50 +585,16 @@ func buildSkillSupportItems(cfg *config.Config) ([]skillSupportItem, error) {
 		items = append(items, item)
 	}
 
-	// Plugin skills live in plugin packages outside the workspace skill roots,
-	// so the filesystem loader above never sees them. Discover them statically
-	// from the enabled plugin entries instead of requiring a running gateway.
-	packages, _ := plugins.PublishedSkills(cfg.Plugins, cfg.WorkspacePath())
-	for _, pkg := range packages {
-		for _, skill := range pkg.Skills {
-			items = append(items, skillSupportItem{
-				Name:        skill.Info.Name,
-				Path:        pluginSkillRelativePath(pkg.Root, skill.Info.Path),
-				Source:      skill.Info.Source,
-				Description: skill.Info.Description,
-				OriginKind:  "plugin",
-				PluginID:    pkg.ID,
-			})
-		}
-	}
+	items = append(items, pluginSkillItems(cfg)...)
 	return items, nil
-}
-
-// pluginSkillRelativePath returns a package-relative, slash-separated skill
-// path. Host paths are never exposed to the dashboard, matching how the agent
-// skill catalog handles plugin skills.
-func pluginSkillRelativePath(root, path string) string {
-	rel, err := filepath.Rel(root, path)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return ""
-	}
-	return filepath.ToSlash(rel)
 }
 
 func loadSkillContentForItem(cfg *config.Config, item skillSupportItem) (string, error) {
 	if item.PluginID == "" {
 		return loadSkillContent(item.Path)
 	}
-	packages, _ := plugins.PublishedSkills(cfg.Plugins, cfg.WorkspacePath())
-	for _, pkg := range packages {
-		if pkg.ID != item.PluginID {
-			continue
-		}
-		for _, skill := range pkg.Skills {
-			if skill.Info.Name == item.Name {
-				return skill.Body, nil
-			}
-		}
+	if body, ok := pluginSkillBody(cfg, item); ok {
+		return body, nil
 	}
 	return "", fs.ErrNotExist
 }

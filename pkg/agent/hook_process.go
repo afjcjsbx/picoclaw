@@ -12,10 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/isolation"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -298,6 +298,23 @@ func (ph *ProcessHook) AfterTool(
 	return resp.Result, HookDecision{Action: resp.Action, Reason: resp.Reason}, nil
 }
 
+// TriggerEvolutionReview asks an observing evolution plugin to run an explicit
+// cold path for one workspace, optionally focused on a task or correction.
+func (ph *ProcessHook) TriggerEvolutionReview(
+	ctx context.Context,
+	workspace string,
+	focus string,
+) error {
+	if ph == nil {
+		return fmt.Errorf("process hook is not initialized")
+	}
+	var result map[string]any
+	return ph.call(ctx, "hook.trigger_cold_path", map[string]string{
+		"workspace": workspace,
+		"focus":     focus,
+	}, &result)
+}
+
 func (ph *ProcessHook) ApproveTool(ctx context.Context, req *ToolApprovalRequest) (ApprovalDecision, error) {
 	if ph == nil || !ph.opts.ApproveTool {
 		return ApprovalDecision{Approved: true}, nil
@@ -557,4 +574,29 @@ func newProcessHookObserveKinds(kinds []string) map[string]struct{} {
 		return nil
 	}
 	return normalized
+}
+
+func hookJSONValue(value any) any {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	var result any
+	if json.Unmarshal(data, &result) != nil {
+		return nil
+	}
+	return result
+}
+
+func hookMapValue(value any, key string) any {
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	for name, item := range fields {
+		if strings.EqualFold(name, key) {
+			return item
+		}
+	}
+	return nil
 }

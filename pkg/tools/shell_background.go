@@ -5,7 +5,7 @@ import (
 
 	"mvdan.cc/sh/v3/syntax"
 
-	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
+	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
 
 // normalizeTrailingBackgroundAmpersand converts a final, unquoted background

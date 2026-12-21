@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/evolution"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/evolution"
 )
 
 func TestRuntime_FinalizeTurnDisabledDoesNothing(t *testing.T) {

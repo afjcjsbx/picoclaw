@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	fstools "github.com/afjcjsbx/picoclaw/pkg/tools/fs"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // parRecorder tracks overlapping tool executions and their start/end order.
@@ -428,7 +428,7 @@ func TestExecuteTools_HookDenyInsideParallelSegmentKeepsOrder(t *testing.T) {
 
 	assertToolMessages(t, h.toolMessages(),
 		toolMsg{"c1", "done:a"},
-		toolMsg{"c2", "Tool execution denied by hook: tool denied by hook"},
+		toolMsg{"c2", "Tool execution denied by hook: tool denied by hook" + deniedToolNotice("par_b", hookDeniedHint)},
 		toolMsg{"c3", "done:c"},
 	)
 }

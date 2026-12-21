@@ -162,19 +162,19 @@ pkg/identity/
 package channels
 
 import (
-    "github.com/sipeed/picoclaw/pkg/bus"
-    "github.com/sipeed/picoclaw/pkg/config"
+    "github.com/afjcjsbx/picoclaw/pkg/bus"
+    "github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // 新代码（重构分支）
 package telegram
 
 import (
-    "github.com/sipeed/picoclaw/pkg/bus"
-    "github.com/sipeed/picoclaw/pkg/channels"     // 引用父包
-    "github.com/sipeed/picoclaw/pkg/config"
-    "github.com/sipeed/picoclaw/pkg/identity"      // 新增
-    "github.com/sipeed/picoclaw/pkg/media"          // 新增（如需媒体）
+    "github.com/afjcjsbx/picoclaw/pkg/bus"
+    "github.com/afjcjsbx/picoclaw/pkg/channels"     // 引用父包
+    "github.com/afjcjsbx/picoclaw/pkg/config"
+    "github.com/afjcjsbx/picoclaw/pkg/identity"      // 新增
+    "github.com/afjcjsbx/picoclaw/pkg/media"          // 新增（如需媒体）
 )
 ```
 
@@ -321,9 +321,9 @@ c.HandleMessage(ctx, peer, messageID, senderID, chatID, content, mediaRefs, meta
 package telegram
 
 import (
-    "github.com/sipeed/picoclaw/pkg/bus"
-    "github.com/sipeed/picoclaw/pkg/channels"
-    "github.com/sipeed/picoclaw/pkg/config"
+    "github.com/afjcjsbx/picoclaw/pkg/bus"
+    "github.com/afjcjsbx/picoclaw/pkg/channels"
+    "github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func init() {
@@ -343,9 +343,9 @@ func init() {
 ```go
 // cmd/picoclaw/internal/gateway/helpers.go
 import (
-    _ "github.com/sipeed/picoclaw/pkg/channels/telegram"   // 触发 init() 注册
-    _ "github.com/sipeed/picoclaw/pkg/channels/discord"
-    _ "github.com/sipeed/picoclaw/pkg/channels/your_new_channel"  // 新增
+    _ "github.com/afjcjsbx/picoclaw/pkg/channels/telegram"   // 触发 init() 注册
+    _ "github.com/afjcjsbx/picoclaw/pkg/channels/discord"
+    _ "github.com/afjcjsbx/picoclaw/pkg/channels/your_new_channel"  // 新增
 )
 ```
 
@@ -426,9 +426,9 @@ Agent Loop 的主要变化：
 package matrix
 
 import (
-    "github.com/sipeed/picoclaw/pkg/bus"
-    "github.com/sipeed/picoclaw/pkg/channels"
-    "github.com/sipeed/picoclaw/pkg/config"
+    "github.com/afjcjsbx/picoclaw/pkg/bus"
+    "github.com/afjcjsbx/picoclaw/pkg/channels"
+    "github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func init() {
@@ -452,11 +452,11 @@ import (
     "context"
     "fmt"
 
-    "github.com/sipeed/picoclaw/pkg/bus"
-    "github.com/sipeed/picoclaw/pkg/channels"
-    "github.com/sipeed/picoclaw/pkg/config"
-    "github.com/sipeed/picoclaw/pkg/identity"
-    "github.com/sipeed/picoclaw/pkg/logger"
+    "github.com/afjcjsbx/picoclaw/pkg/bus"
+    "github.com/afjcjsbx/picoclaw/pkg/channels"
+    "github.com/afjcjsbx/picoclaw/pkg/config"
+    "github.com/afjcjsbx/picoclaw/pkg/identity"
+    "github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 // MatrixChannel implements channels.Channel for the Matrix protocol.
@@ -867,7 +867,7 @@ Manager 使用 `InitChannelList()` 来验证类型和解码设置，
 ```go
 // cmd/picoclaw/internal/gateway/helpers.go
 import (
-    _ "github.com/sipeed/picoclaw/pkg/channels/matrix"
+    _ "github.com/afjcjsbx/picoclaw/pkg/channels/matrix"
 )
 ```
 
@@ -1328,7 +1328,7 @@ make test                                       # 全量测试
 | `pkg/channels/line/` | `"line"` | TypingCapable, MediaSender, WebhookHandler |
 | `pkg/channels/onebot/` | `"onebot"` | ReactionCapable, MediaSender |
 | `pkg/channels/dingtalk/` | `"dingtalk"` | — |
-| `pkg/channels/feishu/` | `"feishu"` | — (架构特定 build tags: `feishu_32.go` / `feishu_64.go`) |
+| `pkg/channels/feishu/` | `"feishu"` | — |
 | `pkg/channels/wecom/` | `"wecom"` | MediaSender |
 | `pkg/channels/qq/` | `"qq"` | — |
 | `pkg/channels/whatsapp/` | `"whatsapp"` | — (Bridge 模式) |
@@ -1443,7 +1443,7 @@ agentLoop.Stop()               // 停止 Agent
 
 1. **媒体清理暂时禁用**：Agent loop 中的 `ReleaseAll` 调用被注释掉了（`refactor(loop): disable media cleanup to prevent premature file deletion`），因为会话边界尚未明确定义。TTL 清理仍然有效。
 
-2. **Feishu 架构特定编译**：Feishu channel 使用 build tags 区分 32 位和 64 位架构（`feishu_32.go` / `feishu_64.go`）。Feishu 使用 SDK 的 WebSocket 模式（非 HTTP webhook），因此不实现 `WebhookHandler`。
+2. **Feishu 长连接模式**：Feishu channel 使用内置的 WebSocket 长连接客户端（非 HTTP webhook），因此不实现 `WebhookHandler`。它不再需要架构特定的 build tags，并可在 32 位目标上运行。
 
 3. **WeCom 现在只有一个 channel**：`"wecom"` 采用 WebSocket AI Bot 实现，带路由持久化；访问控制走统一的 channel 白名单机制，不再保留旧的 webhook/app 双分支。
 

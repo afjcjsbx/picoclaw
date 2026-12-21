@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/evolution"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/evolution"
 )
 
 func TestApplier_CreateDraftWritesSkillFile(t *testing.T) {
@@ -106,6 +106,42 @@ func TestApplier_CreateDraftRendersDeployableSkillWithoutLearningTrace(t *testin
 		"description: Perform mathematical calculations by applying specific theorems and their associated rules.",
 	) {
 		t.Fatalf("deployed skill did not clean description:\n%s", content)
+	}
+}
+
+func TestApplier_CreateDraftNormalizesMultilineDescriptionYAML(t *testing.T) {
+	workspace := t.TempDir()
+	applier := evolution.NewApplier(evolution.NewPaths(workspace, ""), func() time.Time {
+		return time.Unix(1700000000, 0).UTC()
+	})
+
+	draft := evolution.SkillDraft{
+		ID:              "draft-multiline-description",
+		WorkspaceID:     workspace,
+		SourceRecordID:  "rule-multiline-description",
+		TargetSkillName: "weather",
+		DraftType:       evolution.DraftTypeShortcut,
+		ChangeKind:      evolution.ChangeKindCreate,
+		HumanSummary:    "weather helper",
+		BodyOrPatch: "---\nname: weather\ndescription: |-\n" +
+			"  Use this skill to check weather.\n" +
+			"  Prefer city names.\n" +
+			"---\n# Weather\nUse city names.\n",
+	}
+
+	if err := applier.ApplyDraft(context.Background(), workspace, draft); err != nil {
+		t.Fatalf("ApplyDraft: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(workspace, "skills", "weather", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	content := string(data)
+	if strings.Contains(content, "|-\n") {
+		t.Fatalf("deployed skill kept block scalar indicator:\n%s", content)
+	}
+	if !strings.Contains(content, "description: Use this skill to check weather. Prefer city names.") {
+		t.Fatalf("deployed skill did not flatten multiline description:\n%s", content)
 	}
 }
 

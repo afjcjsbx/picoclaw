@@ -5,8 +5,8 @@ import (
 	"runtime"
 	"time"
 
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
 
 // maxTimeoutSeconds is the largest timeout that still fits a time.Duration.

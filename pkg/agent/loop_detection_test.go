@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 func TestHashToolCallCanonicalizesMapOrder(t *testing.T) {
@@ -70,6 +70,60 @@ func TestTurnStateRecordToolCallThresholds(t *testing.T) {
 	}
 	if len(ts.loopDetectionHistory) != 5 {
 		t.Fatalf("bounded history length = %d, want 5", len(ts.loopDetectionHistory))
+	}
+}
+
+func TestTurnStateRecordToolCallCountsRepeatsInWindow(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{
+		Enabled: true, RepeatThreshold: 3, CriticalThreshold: 5, WindowSize: 10,
+	}}
+	args := map[string]any{"query": "same"}
+	other := map[string]any{"query": "other"}
+
+	// Interleave two calls: each one accumulates independently in the window.
+	wantA := []loopStatus{
+		loopStatusNone,
+		loopStatusNone,
+		loopStatusWarning,
+		loopStatusNone,
+		loopStatusCritical,
+	}
+	for i, expected := range wantA {
+		if i > 0 {
+			ts.recordToolCall("read_file", other, "")
+		}
+		status, count := ts.recordToolCall("search", args, "")
+		if status != expected || count != i+1 {
+			t.Fatalf(
+				"search repeat %d: status=%v count=%d, want %v/%d",
+				i+1,
+				status,
+				count,
+				expected,
+				i+1,
+			)
+		}
+	}
+}
+
+func TestTurnStateRecordToolCallExpiresRepeatsOutsideWindow(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{
+		Enabled: true, RepeatThreshold: 2, CriticalThreshold: 3, WindowSize: 4,
+	}}
+	args := map[string]any{"query": "same"}
+
+	if status, count := ts.recordToolCall("search", args, ""); status != loopStatusNone || count != 1 {
+		t.Fatalf("first call: status=%v count=%d", status, count)
+	}
+	for _, name := range []string{"read_file", "write_file", "list_dir"} {
+		ts.recordToolCall(name, map[string]any{"path": name}, "")
+	}
+	// The first search has fallen out of the four-call window.
+	if status, count := ts.recordToolCall("search", args, ""); status != loopStatusNone || count != 1 {
+		t.Fatalf("repeat after window expired: status=%v count=%d", status, count)
+	}
+	if status, count := ts.recordToolCall("search", args, ""); status != loopStatusWarning || count != 2 {
+		t.Fatalf("repeat within window: status=%v count=%d", status, count)
 	}
 }
 
@@ -315,6 +369,36 @@ func TestTurnStateRecordToolFailureThresholds(t *testing.T) {
 	}
 }
 
+func TestTurnStateRecordToolDenialStopsOnSecondDenial(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{Enabled: true}}
+
+	if status, count := ts.recordToolDenial("exec"); status != loopStatusNone || count != 1 {
+		t.Fatalf("first denial: status=%v count=%d, want none/1", status, count)
+	}
+	// Counting is per tool: denying another one does not advance this streak.
+	if status, count := ts.recordToolDenial("read_file"); status != loopStatusNone || count != 1 {
+		t.Fatalf("other tool denial: status=%v count=%d, want none/1", status, count)
+	}
+	if status, count := ts.recordToolDenial("exec"); status != loopStatusCritical || count != 2 {
+		t.Fatalf("second denial: status=%v count=%d, want critical/2", status, count)
+	}
+}
+
+func TestTurnStateRecordToolDenialResetsAfterSameToolSucceeds(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{Enabled: true}}
+
+	ts.recordToolDenial("exec")
+	ts.clearToolDenial("exec")
+	if status, count := ts.recordToolDenial("exec"); status != loopStatusNone || count != 1 {
+		t.Fatalf("denial after success: status=%v count=%d, want none/1", status, count)
+	}
+
+	off := &turnState{}
+	if status, count := off.recordToolDenial("exec"); status != loopStatusNone || count != 0 {
+		t.Fatalf("disabled detection reported %v/%d", status, count)
+	}
+}
+
 type failingToolProvider struct{ callCount int }
 
 func (p *failingToolProvider) Chat(
@@ -374,14 +458,15 @@ func TestLoopCapRefusal(t *testing.T) {
 	if got := ts.loopCapRefusal("web_search"); !strings.Contains(got, "Blocked web_search") {
 		t.Fatalf("third web_search not refused: %q", got)
 	}
-	// spawn, subagent and delegate share one cap; other tools are never capped.
+	// spawn has its own cap; other tools are never capped.
 	if got := ts.loopCapRefusal("spawn"); got != "" {
 		t.Fatalf("first spawn refused: %s", got)
 	}
-	for _, name := range []string{"spawn", "subagent", "delegate"} {
-		if got := ts.loopCapRefusal(name); got == "" {
-			t.Fatalf("%s past the cap was not refused", name)
-		}
+	if got := ts.loopCapRefusal("spawn"); got == "" {
+		t.Fatal("spawn past the cap was not refused")
+	}
+	if got := ts.loopCapRefusal("subagent"); got != "" {
+		t.Fatalf("removed subagent alias should not be capped: %s", got)
 	}
 	if got := ts.loopCapRefusal("read_file"); got != "" {
 		t.Fatalf("uncapped tool refused: %s", got)
@@ -498,6 +583,29 @@ func TestTurnStateRecordToolCallExemptsPollers(t *testing.T) {
 			); status != loopStatusNone ||
 				count != 0 {
 				t.Fatalf("%s poll %d: status=%v count=%d", name, i+1, status, count)
+			}
+		}
+	}
+}
+
+func TestTurnStateRecordToolCallExemptsVariableResultPollers(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{
+		Enabled: true, RepeatThreshold: 2, CriticalThreshold: 3, WindowSize: 20,
+		ExemptTools: []string{"wait_job"},
+	}}
+	for _, name := range []string{"spawn_status", "a2a_poll", "wait_job"} {
+		for i := 0; i < 8; i++ {
+			result := "running"
+			if i%2 == 0 {
+				result = "queued"
+			}
+			if status, count := ts.recordToolCall(
+				name,
+				map[string]any{"id": "1"},
+				result,
+			); status != loopStatusNone ||
+				count != 0 {
+				t.Fatalf("%s variable poll %d: status=%v count=%d", name, i+1, status, count)
 			}
 		}
 	}

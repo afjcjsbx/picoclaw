@@ -9,16 +9,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
-	"github.com/sipeed/picoclaw/pkg/seahorse"
-	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/session/pruner"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
+	"github.com/afjcjsbx/picoclaw/pkg/seahorse"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	"github.com/afjcjsbx/picoclaw/pkg/session/pruner"
 )
 
 // seahorseContextManager adapts seahorse.Engine to agent.ContextManager.
@@ -47,17 +47,11 @@ func newSeahorseContextManager(al *AgentLoop) (ContextManager, error) {
 	agent := al.registry.GetDefaultAgent()
 	dbPath := agent.Workspace + "/sessions/seahorse.db"
 
-	// Create CompleteFn from provider
-	target := agent.compactionTarget(al.cfg)
-	// seahorse chooses its own output budget per call, so only thinking applies.
-	extraOpts := map[string]any{}
-	target.applyThinking(extraOpts, agent.ID)
-	completeFn := providerToCompleteFnWithOptions(
-		target.provider,
-		target.model,
-		llmRetryFromConfig(al.cfg),
-		extraOpts,
-	)
+	// Create a completion function that resolves the current default agent's
+	// compaction target on every call. Reading the live registry and config
+	// means a hot reload swaps the summarizer provider/model immediately
+	// instead of leaving Seahorse pinned to the objects captured at startup.
+	completeFn := newSeahorseCompleteFn(al)
 
 	// Create engine
 	engine, err := seahorse.NewEngine(seahorse.Config{
@@ -215,6 +209,93 @@ func (m *seahorseContextManager) Close() error {
 	return m.closeErr
 }
 
+// newSeahorseCompleteFn builds the completion function used by Seahorse
+// summarization. It resolves the default agent's compaction target from the
+// live registry and config on each call, so config reloads that change the
+// primary model or auxiliary.compaction take effect without a restart.
+func newSeahorseCompleteFn(al *AgentLoop) seahorse.CompleteFn {
+	return func(ctx context.Context, prompt string, opts seahorse.CompleteOptions) (string, string, error) {
+		if al == nil {
+			return "", "", fmt.Errorf("seahorse: AgentLoop is required")
+		}
+		agent, cfg := al.seahorseCompactionSource()
+		if agent == nil {
+			return "", "", fmt.Errorf("seahorse: no default agent available")
+		}
+		target := agent.compactionTarget(cfg)
+		if target.provider == nil {
+			return "", "", fmt.Errorf("seahorse: no summarizer provider for model %q", target.model)
+		}
+		// seahorse chooses its own output budget per call, so only thinking applies.
+		extraOpts := map[string]any{}
+		target.applyThinking(extraOpts, agent.ID)
+		if target.cfg != nil && target.cfg.MaxTokens > 0 &&
+			(opts.MaxTokens <= 0 || target.cfg.MaxTokens < opts.MaxTokens) {
+			opts.MaxTokens = target.cfg.MaxTokens
+		}
+		if summarizer := agent.SummarizerOptions; summarizer.SummarizerMaxTokens > 0 {
+			opts.MaxTokens = summarizer.SummarizerMaxTokens
+		}
+		if summarizer := agent.SummarizerOptions; summarizer.SummarizerTemperature != nil {
+			opts.Temperature = *summarizer.SummarizerTemperature
+		}
+		complete := providerToCompleteFnWithOptions(
+			target.provider,
+			target.model,
+			llmRetryFromConfig(cfg),
+			extraOpts,
+		)
+		if al.activeReqCond != nil {
+			al.activeRequestsInc()
+			defer al.activeRequestsDec()
+		}
+		return complete(ctx, prompt, opts)
+	}
+}
+
+// seahorseCompactionSource returns the current default agent and config under
+// one read lock so they cannot come from opposite sides of a reload.
+func (al *AgentLoop) seahorseCompactionSource() (*AgentInstance, *config.Config) {
+	if al == nil {
+		return nil, nil
+	}
+	al.mu.RLock()
+	defer al.mu.RUnlock()
+	if al.registry == nil {
+		return nil, al.cfg
+	}
+	return al.registry.GetDefaultAgent(), al.cfg
+}
+
+// logSummarizerReloadTarget reports the compaction target that the next
+// Seahorse compaction will resolve after ReloadProviderAndConfig. The
+// completion function itself reads the live registry/config; this is only an
+// operator-visible confirmation that the reload took effect.
+func logSummarizerReloadTarget(contextManager ContextManager, registry *AgentRegistry, cfg *config.Config) {
+	if _, ok := contextManager.(*seahorseContextManager); !ok {
+		return
+	}
+	if registry == nil {
+		logger.WarnCF("seahorse", "Summarizer target unavailable after config reload",
+			map[string]any{"reason": "no default agent"})
+		return
+	}
+	agent := registry.GetDefaultAgent()
+	if agent == nil {
+		logger.WarnCF("seahorse", "Summarizer target unavailable after config reload",
+			map[string]any{"reason": "no default agent"})
+		return
+	}
+	target := agent.compactionTarget(cfg)
+	if target.provider == nil {
+		logger.WarnCF("seahorse", "Summarizer target unavailable after config reload",
+			map[string]any{"agent_id": agent.ID, "model": target.model, "reason": "no provider"})
+		return
+	}
+	logger.InfoCF("seahorse", "Summarizer target refreshed after config reload",
+		map[string]any{"agent_id": agent.ID, "model": target.model})
+}
+
 // providerToCompleteFnWithOptions is providerToCompleteFn with extra request
 // options (for example thinking_level) merged into every call.
 func providerToCompleteFnWithOptions(
@@ -223,7 +304,7 @@ func providerToCompleteFnWithOptions(
 	retry llmRetry,
 	extra map[string]any,
 ) seahorse.CompleteFn {
-	return func(ctx context.Context, prompt string, opts seahorse.CompleteOptions) (string, error) {
+	return func(ctx context.Context, prompt string, opts seahorse.CompleteOptions) (string, string, error) {
 		callOpts := map[string]any{
 			"max_tokens":       opts.MaxTokens,
 			"temperature":      opts.Temperature,
@@ -242,9 +323,9 @@ func providerToCompleteFnWithOptions(
 			retry,
 		)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
-		return resp.Content, nil
+		return resp.Content, model, nil
 	}
 }
 

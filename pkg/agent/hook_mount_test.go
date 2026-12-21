@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func newHookLoopConfig(workspace string, hooks config.HooksConfig) *config.Config {
@@ -183,6 +183,48 @@ func TestProcessHookOptionsFromConfigMarksCompletedOnly(t *testing.T) {
 	}
 	if raw.CompletedOnly {
 		t.Fatal("did not expect CompletedOnly for raw agent.turn.end")
+	}
+}
+
+func TestBuildConfiguredHooksPropagatesFailOpen(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	al := newConfiguredHookLoop(t, provider, config.HooksConfig{
+		Enabled: true,
+		Processes: map[string]config.ProcessHookConfig{
+			"ipc-fail-open": {
+				Enabled:   true,
+				Command:   processHookHelperCommand(),
+				Env:       map[string]string{"PICOCLAW_HOOK_HELPER": "1"},
+				Intercept: []string{"before_tool"},
+				FailOpen:  true,
+			},
+			"ipc-fail-closed": {
+				Enabled:   true,
+				Command:   processHookHelperCommand(),
+				Env:       map[string]string{"PICOCLAW_HOOK_HELPER": "1"},
+				Intercept: []string{"before_tool"},
+			},
+		},
+	})
+	defer al.Close()
+
+	regs, err := al.buildConfiguredHooks(context.Background(), al.cfg)
+	if err != nil {
+		t.Fatalf("buildConfiguredHooks() error = %v", err)
+	}
+	defer closeHookRegistrations(regs)
+	if len(regs) != 2 {
+		t.Fatalf("buildConfiguredHooks() returned %d registrations, want 2", len(regs))
+	}
+	byName := make(map[string]HookRegistration, len(regs))
+	for _, reg := range regs {
+		byName[reg.Name] = reg
+	}
+	if !byName["ipc-fail-open"].FailOpen {
+		t.Fatal("ipc-fail-open registration FailOpen = false, want true")
+	}
+	if byName["ipc-fail-closed"].FailOpen {
+		t.Fatal("ipc-fail-closed registration FailOpen = true, want false (fail-closed default)")
 	}
 }
 

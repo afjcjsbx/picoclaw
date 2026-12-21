@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestHandleGetChannelConfig_ReturnsSecretPresenceWithoutLeakingSecrets(t *testing.T) {
@@ -385,5 +385,61 @@ func TestHandleGetChannelConfig_ReturnsDefaultShapeForMissingChannel(t *testing.
 	}
 	if got := resp.Config["enabled"]; got != false {
 		t.Fatalf("config.enabled = %#v, want false", got)
+	}
+}
+
+func TestHandleGetChannelConfig_ReturnsInboundRateLimit(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	bc := cfg.Channels[config.ChannelTelegram]
+	if bc == nil {
+		t.Fatal("missing telegram channel")
+	}
+	bc.InboundRateLimit = config.InboundRateLimitConfig{
+		Enabled:           true,
+		MessagesPerMinute: 2,
+		Burst:             2,
+	}
+	if err := config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig() error = %v", err)
+	}
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/channels/telegram/config", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf(
+			"GET /api/channels/telegram/config status = %d, want %d, body=%s",
+			rec.Code,
+			http.StatusOK,
+			rec.Body.String(),
+		)
+	}
+
+	var resp struct {
+		Config map[string]any `json:"config"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+	rateLimit, ok := resp.Config["inbound_rate_limit"].(map[string]any)
+	if !ok {
+		t.Fatalf("config.inbound_rate_limit = %#v, want an object", resp.Config["inbound_rate_limit"])
+	}
+	if rateLimit["enabled"] != true {
+		t.Fatalf("inbound_rate_limit.enabled = %#v, want true", rateLimit["enabled"])
+	}
+	if rateLimit["messages_per_minute"] != float64(2) || rateLimit["burst"] != float64(2) {
+		t.Fatalf("inbound_rate_limit = %#v, want 2/2", rateLimit)
 	}
 }

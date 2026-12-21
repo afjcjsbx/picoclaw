@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
 )
 
 // Type aliases for Gemini wire types defined in pkg/providers/common.
@@ -424,8 +424,9 @@ func parseGeminiResponse(resp *geminiGenerateContentResponse) *LLMResponse {
 	if resp.UsageMetadata.TotalTokenCount > 0 {
 		usage = &UsageInfo{
 			PromptTokens:     resp.UsageMetadata.PromptTokenCount,
-			CompletionTokens: resp.UsageMetadata.CandidatesTokenCount,
+			CompletionTokens: resp.UsageMetadata.CandidatesTokenCount + resp.UsageMetadata.ThoughtsTokenCount,
 			TotalTokens:      resp.UsageMetadata.TotalTokenCount,
+			ReasoningTokens:  resp.UsageMetadata.ThoughtsTokenCount,
 		}
 	}
 

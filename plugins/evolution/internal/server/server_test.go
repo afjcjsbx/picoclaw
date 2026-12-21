@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/evolution"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/evolution"
 )
 
 func TestServer_RecordsCompletedTurn(t *testing.T) {
@@ -403,6 +403,52 @@ func TestRuntimeEventDecodesPayloadFieldNames(t *testing.T) {
 	}
 	if len(evt.Payload.ToolExecutions) != 1 || evt.Payload.ToolExecutions[0].Name != "weather" {
 		t.Fatalf("tool executions = %+v", evt.Payload.ToolExecutions)
+	}
+}
+
+func TestServer_TriggerColdPathValidation(t *testing.T) {
+	srv := New(Options{DataDir: t.TempDir(), Config: evolution.DefaultConfig()})
+	defer srv.Close()
+	if err := srv.Configure(map[string]string{"mode": "observe"}); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	out := &safeBuffer{}
+	srv.out = out
+
+	srv.handleLine([]byte(
+		`{"jsonrpc":"2.0","id":1,"method":"hook.trigger_cold_path","params":{"workspace":"/tmp/ws"}}`,
+	))
+	if !strings.Contains(out.String(), `"evolution is in observe mode`) {
+		t.Fatalf("observe trigger response = %s, want mode error", out.String())
+	}
+
+	out2 := &safeBuffer{}
+	srv.out = out2
+	srv.handleLine([]byte(
+		`{"jsonrpc":"2.0","id":2,"method":"hook.trigger_cold_path","params":{"workspace":""}}`,
+	))
+	if !strings.Contains(out2.String(), `"workspace is required"`) {
+		t.Fatalf("empty workspace response = %s", out2.String())
+	}
+}
+
+func TestServer_TriggerColdPathRunsInDraftMode(t *testing.T) {
+	dataDir := t.TempDir()
+	workspace := t.TempDir()
+	srv := New(Options{DataDir: dataDir, Config: evolution.DefaultConfig()})
+	defer srv.Close()
+	if err := srv.Configure(map[string]string{"mode": "draft", "min_task_count": "100"}); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	out := &safeBuffer{}
+	srv.out = out
+
+	srv.handleLine([]byte(
+		`{"jsonrpc":"2.0","id":3,"method":"hook.trigger_cold_path","params":{"workspace":` +
+			fmt.Sprintf("%q", workspace) + `,"focus":"release tag"}}`,
+	))
+	if !strings.Contains(out.String(), `"ok":true`) || strings.Contains(out.String(), `"error"`) {
+		t.Fatalf("trigger response = %s, want ok", out.String())
 	}
 }
 

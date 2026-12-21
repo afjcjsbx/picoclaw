@@ -12,13 +12,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
-// TestBuildLinuxBwrapArgs_IncludesPIDNamespaceFlag verifies that the generated
-// bwrap command line always includes --unshare-pid regardless of which optional
-// namespace flags are active.
-func TestBuildLinuxBwrapArgs_IncludesPIDNamespaceFlag(t *testing.T) {
+// TestBuildLinuxBwrapArgs_IncludesPIDNamespaceFlagWhenSupported verifies that
+// --unshare-pid is emitted only when the namespace probe reported support, and
+// that the fallback command omits the flag while retaining a fresh /proc.
+func TestBuildLinuxBwrapArgs_IncludesPIDNamespaceFlagWhenSupported(t *testing.T) {
 	root := t.TempDir()
 	binaryDir := filepath.Join(root, "bin")
 	if err := os.MkdirAll(binaryDir, 0o755); err != nil {
@@ -30,40 +30,52 @@ func TestBuildLinuxBwrapArgs_IncludesPIDNamespaceFlag(t *testing.T) {
 	}
 	plan := BuildLinuxMountPlan(root, []config.ExposePath{{Source: binaryDir, Target: binaryDir, Mode: "ro"}})
 	for _, tc := range []struct {
-		name  string
-		flags map[string]bool
+		name    string
+		flags   map[string]bool
+		wantPID bool
 	}{
-		{name: "no optional flags", flags: nil},
-		{name: "with ipc", flags: map[string]bool{"--unshare-ipc": true}},
-		{name: "without ipc", flags: map[string]bool{"--unshare-ipc": false}},
+		{name: "pid supported", flags: map[string]bool{"--unshare-pid": true}, wantPID: true},
+		{name: "pid unsupported", flags: map[string]bool{"--unshare-pid": false}, wantPID: false},
+		{name: "nil flags fallback", flags: nil, wantPID: false},
+		{
+			name:    "pid supported with ipc",
+			flags:   map[string]bool{"--unshare-pid": true, "--unshare-ipc": true},
+			wantPID: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args, err := buildLinuxBwrapArgs(binaryPath, binaryPath, []string{binaryPath}, root, plan, tc.flags)
 			if err != nil {
 				t.Fatalf("buildLinuxBwrapArgs() error = %v", err)
 			}
-			if !contains(args, "--unshare-pid") {
-				t.Errorf("bwrap args missing --unshare-pid: %v", args)
+			if got := contains(args, "--unshare-pid"); got != tc.wantPID {
+				t.Errorf("bwrap args --unshare-pid present=%t, want %t: %v", got, tc.wantPID, args)
 			}
-			// --unshare-pid must appear before --proc so bwrap sets up the
-			// new PID namespace before mounting the fresh procfs.
-			pidIdx, procIdx := -1, -1
-			for i, a := range args {
-				switch a {
-				case "--unshare-pid":
-					pidIdx = i
-				case "--proc":
-					procIdx = i
+			if !contains(args, "--proc") {
+				t.Errorf("bwrap args missing --proc: %v", args)
+			}
+			if tc.wantPID {
+				// --unshare-pid must appear before --proc so bwrap sets up the
+				// new PID namespace before mounting the fresh procfs.
+				pidIdx, procIdx := -1, -1
+				for i, a := range args {
+					switch a {
+					case "--unshare-pid":
+						pidIdx = i
+					case "--proc":
+						procIdx = i
+					}
 				}
-			}
-			if pidIdx < 0 || procIdx < 0 || pidIdx > procIdx {
-				t.Errorf("--unshare-pid (%d) must appear before --proc (%d): %v", pidIdx, procIdx, args)
+				if pidIdx < 0 || procIdx < 0 || pidIdx > procIdx {
+					t.Errorf("--unshare-pid (%d) must appear before --proc (%d): %v", pidIdx, procIdx, args)
+				}
 			}
 		})
 	}
 }
 
-// TestProbeLinuxPIDNamespace_Success verifies that a passing probe returns nil.
+// TestProbeLinuxPIDNamespace_Success verifies that a passing probe returns
+// supported=true and a nil error.
 func TestProbeLinuxPIDNamespace_Success(t *testing.T) {
 	run := func(path string, args ...string) ([]byte, error) {
 		if !contains(args, "--unshare-pid") || !contains(args, "--proc") {
@@ -71,8 +83,12 @@ func TestProbeLinuxPIDNamespace_Success(t *testing.T) {
 		}
 		return nil, nil
 	}
-	if err := probeLinuxPIDNamespace("/usr/bin/bwrap", run); err != nil {
+	supported, err := probeLinuxPIDNamespace("/usr/bin/bwrap", run)
+	if err != nil {
 		t.Fatalf("probeLinuxPIDNamespace() unexpected error = %v", err)
+	}
+	if !supported {
+		t.Fatal("probeLinuxPIDNamespace() supported = false, want true")
 	}
 }
 
@@ -83,11 +99,14 @@ func TestProbeLinuxPIDNamespace_ProcMountFailure(t *testing.T) {
 	wantErr := errors.New("exit status 1")
 	output := []byte("bwrap: Can't mount proc on /proc: Operation not permitted")
 
-	err := probeLinuxPIDNamespace("/usr/bin/bwrap", func(string, ...string) ([]byte, error) {
+	supported, err := probeLinuxPIDNamespace("/usr/bin/bwrap", func(string, ...string) ([]byte, error) {
 		return output, wantErr
 	})
 	if err == nil {
 		t.Fatal("probeLinuxPIDNamespace() expected error, got nil")
+	}
+	if supported {
+		t.Fatal("probeLinuxPIDNamespace() supported = true, want false")
 	}
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("error should wrap the underlying error; got: %v", err)
@@ -101,6 +120,35 @@ func TestProbeLinuxPIDNamespace_ProcMountFailure(t *testing.T) {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error message missing %q; got: %s", want, msg)
 		}
+	}
+}
+
+// TestProbeLinuxPIDNamespace_KernelWithoutNamespacesFallsBack verifies that a
+// kernel rejecting --unshare-pid with the namespace-unsupported error falls
+// back to a probe without the flag, as long as /proc can still be mounted.
+func TestProbeLinuxPIDNamespace_KernelWithoutNamespacesFallsBack(t *testing.T) {
+	sawFallback := false
+	supported, err := probeLinuxPIDNamespace("/usr/bin/bwrap", func(_ string, args ...string) ([]byte, error) {
+		if contains(args, "--unshare-pid") {
+			if !contains(args, "--proc") {
+				t.Fatalf("PID namespace probe missing --proc: %v", args)
+			}
+			return []byte("bwrap: Creating new namespace failed: Invalid argument"), errors.New("exit status 1")
+		}
+		if !contains(args, "--proc") || !contains(args, "--dev") {
+			t.Fatalf("fallback probe missing --proc or --dev: %v", args)
+		}
+		sawFallback = true
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatalf("probeLinuxPIDNamespace() unexpected error = %v", err)
+	}
+	if supported {
+		t.Fatal("probeLinuxPIDNamespace() supported = true, want false on kernel without namespaces")
+	}
+	if !sawFallback {
+		t.Fatal("probeLinuxPIDNamespace() did not run the no-namespace fallback probe")
 	}
 }
 
@@ -127,8 +175,12 @@ func TestPIDNamespaceSandboxIsolation(t *testing.T) {
 		e := cmd.Run()
 		return stderr.Bytes(), e
 	}
-	if probeErr := probeLinuxPIDNamespace(bwrapPath, run); probeErr != nil {
+	supported, probeErr := probeLinuxPIDNamespace(bwrapPath, run)
+	if probeErr != nil {
 		t.Skipf("PID namespace probe unavailable (run with --security-opt systempaths=unconfined): %v", probeErr)
+	}
+	if !supported {
+		t.Skip("kernel does not support PID namespaces; skipping PID namespace isolation test")
 	}
 
 	// Start a victim sleep that must not be visible from inside the sandbox.

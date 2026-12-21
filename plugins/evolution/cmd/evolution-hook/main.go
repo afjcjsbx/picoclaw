@@ -16,9 +16,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/evolution"
-	logger "github.com/sipeed/picoclaw/plugins/evolution/internal/plog"
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/server"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/evolution"
+	logger "github.com/afjcjsbx/picoclaw/plugins/evolution/internal/plog"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/server"
 )
 
 func main() {

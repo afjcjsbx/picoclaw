@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/textutil"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // GrepTool searches summaries and messages for matching content.
@@ -24,49 +24,16 @@ func (t *GrepTool) Name() string {
 }
 
 func (t *GrepTool) Description() string {
-	return `Search summaries and messages for matching content.
+	return `Search session summaries and messages for matching content.
 
-Pattern syntax:
-- Words: "authentication" - matches content containing this word
-- AND: "auth AND login" - matches content with both words
-- OR: "auth OR signin" - matches content with either word
-- NOT: "bug NOT fixed" - matches "bug" but excludes "fixed"
-- Wildcard: "%auth%" - matches any text containing "auth" (e.g., "auth", "authentication")
+Pattern syntax: words ("authentication"); AND ("auth AND login"); OR ("auth OR signin"); NOT ("bug NOT fixed", excludes fixed); wildcard %auth% (substring match).
+Summary depth: 0 = created from messages, most detailed; 1+ = created from summaries, more compressed but covers longer time.
 
-Each summary has a "depth" field:
-- depth 0: Created from messages, most detailed
-- depth 1+: Created from other summaries, more compressed but covers longer time
+Parameters: pattern (required); scope: both (default), summary, or message; role: user or assistant (omit for all); last: time shortcut like 6h, 7d, 2w, 1m (h/d/w/m = hours/days/weeks/months; 1m = 30 days); all_conversations (default: current only); since/before: ISO8601 timestamp; limit (default: 20).
 
-Parameters:
-- pattern (required): Search pattern
-- scope: "both" (default), "summary", or "message" - what to search
-- role: "user", "assistant", or omit for all - filter by message role
-- last: Time shortcut like "6h", "7d", "2w", "1m" (hours/days/weeks/months)
-- all_conversations: Search all conversations (default: current only)
-- since: ISO8601 timestamp, content after this time
-- before: ISO8601 timestamp, content before this time
-- limit: Max results (default: 20)
+Returns JSON: success, summaries [{id, content, depth, kind, conversationId, rank}], messages [{id, snippet, role, conversationId, rank}], totalSummaries, totalMessages, hint (e.g., no matches suggests %keyword%). FTS5 rank is BM25 (more negative = higher relevance; e.g., -5 excellent, -2 good, -0.5 partial); LIKE mode (%pattern%) has no rank.
 
-Returns:
-{
-  "success": true,
-  "summaries": [{"id": "sum_abc", "content": "...", "depth": 0, "kind": "leaf", "conversationId": 1, "rank": -0.5}],
-  "messages": [{"id": "10", "snippet": "...matched...", "role": "user", "conversationId": 1, "rank": -1.2}],
-  "totalSummaries": 5,
-  "totalMessages": 10,
-  "hint": "No matches. Try: %keyword% for fuzzy search"
-}
-
-Rank field (FTS5 mode only): bm25 relevance score, negative value where more negative = higher relevance.
-Examples: -5=excellent, -2=good, -0.5=partial. LIKE mode (%pattern%) has no rank.
-
-Examples:
-  {"pattern": "authentication"}
-  {"pattern": "bug AND login"}
-  {"pattern": "%snake%"}
-  {"pattern": "project", "scope": "summary"}
-  {"pattern": "error", "role": "assistant", "last": "7d"}
-  {"pattern": "error", "all_conversations": true}`
+Examples: {"pattern":"authentication"}, {"pattern":"bug AND login"}, {"pattern":"%snake%"}, {"pattern":"project","scope":"summary"}, {"pattern":"error","role":"assistant","last":"7d"}, {"pattern":"error","all_conversations":true}`
 }
 
 func (t *GrepTool) Parameters() map[string]any {
@@ -75,37 +42,37 @@ func (t *GrepTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"pattern": map[string]any{
 				"type":        "string",
-				"description": "Search pattern. Supports: words, AND/OR/NOT operators, % wildcard",
+				"description": "Search pattern: words, AND/OR/NOT operators, % wildcard",
 			},
 			"scope": map[string]any{
 				"type":        "string",
 				"enum":        []string{"both", "summary", "message"},
-				"description": "What to search: 'both' (default), 'summary', or 'message'",
+				"description": "both (default), summary, or message",
 			},
 			"role": map[string]any{
 				"type":        "string",
 				"enum":        []string{"user", "assistant"},
-				"description": "Filter by message role (default: all roles)",
+				"description": "Filter by message role (default: all)",
 			},
 			"last": map[string]any{
 				"type":        "string",
-				"description": "Time shortcut: '6h' (6 hours), '7d' (7 days), '2w' (2 weeks), '1m' (1 month)",
+				"description": "Time shortcut: 6h, 7d, 2w, 1m (h/d/w/m = hours/days/weeks/months; 1m = 30 days)",
 			},
 			"all_conversations": map[string]any{
 				"type":        "boolean",
-				"description": "Search across all conversations (default: searches current conversation only)",
+				"description": "Search all conversations (default: current only)",
 			},
 			"since": map[string]any{
 				"type":        "string",
-				"description": "ISO8601 timestamp, only return content after this time",
+				"description": "ISO8601 timestamp; only content after this time",
 			},
 			"before": map[string]any{
 				"type":        "string",
-				"description": "ISO8601 timestamp, only return content before this time",
+				"description": "ISO8601 timestamp; only content before this time",
 			},
 			"limit": map[string]any{
 				"type":        "integer",
-				"description": "Maximum number of results (default: 20)",
+				"description": "Maximum results (default: 20)",
 			},
 		},
 		"required": []string{"pattern"},

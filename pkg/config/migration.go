@@ -9,11 +9,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 type legacyDiagnosticConfig struct {
@@ -30,6 +29,7 @@ type legacyDiagnosticConfig struct {
 	Heartbeat   HeartbeatConfig        `json:"heartbeat,omitempty"`
 	Devices     DevicesConfig          `json:"devices,omitempty"`
 	Voice       VoiceConfig            `json:"voice,omitempty"`
+	BuildInfo   BuildInfo              `json:"build_info,omitempty"`
 	Bindings    json.RawMessage        `json:"bindings,omitempty"`
 	Providers   json.RawMessage        `json:"providers,omitempty"`
 }
@@ -90,30 +90,28 @@ func loadConfig(data []byte) (*Config, error) {
 	if err := decodeJSONWithDiagnostics(data, cfg, "config.json"); err != nil {
 		return nil, err
 	}
+	for _, warning := range deprecatedConfigWarnings(data) {
+		logger.Warn(warning)
+	}
 	return cfg, nil
 }
 
-func mergeAPIKeys(apiKey string, apiKeys []string) []string {
-	seen := make(map[string]struct{})
-	var all []string
-
-	if k := strings.TrimSpace(apiKey); k != "" {
-		if _, exists := seen[k]; !exists {
-			seen[k] = struct{}{}
-			all = append(all, k)
+func configObjectHasPath(data []byte, path ...string) bool {
+	var current any
+	if err := json.Unmarshal(data, &current); err != nil {
+		return false
+	}
+	for _, key := range path {
+		obj, ok := current.(map[string]any)
+		if !ok {
+			return false
+		}
+		current, ok = obj[key]
+		if !ok {
+			return false
 		}
 	}
-
-	for _, k := range apiKeys {
-		if trimmed := strings.TrimSpace(k); trimmed != "" {
-			if _, exists := seen[trimmed]; !exists {
-				seen[trimmed] = struct{}{}
-				all = append(all, trimmed)
-			}
-		}
-	}
-
-	return all
+	return true
 }
 
 func compareInt(v any, expected int) bool {

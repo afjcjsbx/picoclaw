@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // resultSeed keys the cheap hash of tool results; the history never outlives the process.
@@ -54,7 +54,7 @@ func (ts *turnState) loopCapRefusal(toolName string) string {
 	switch toolName {
 	case "web_search":
 		used, limit, what = &ts.loopWebSearches, cfg.MaxWebSearches, "web searches"
-	case "spawn", "subagent", "delegate":
+	case "spawn":
 		used, limit, what = &ts.loopSubagents, cfg.MaxSubagents, "subagents"
 	default:
 		return ""
@@ -103,6 +103,38 @@ func (ts *turnState) recordToolFailure(toolName string, failed bool) (loopStatus
 	}
 }
 
+// deniedToolCriticalThreshold is the number of denials of one tool in a single
+// turn that stops the turn. A denial is a decision the model cannot overturn by
+// retrying, so unlike a failing tool it gets one chance to adapt.
+const deniedToolCriticalThreshold = 2
+
+// recordToolDenial counts denied calls per tool for the turn. Counts survive
+// other tools' successes: an approval or policy that rejected a tool once is
+// unlikely to allow the same tool later in the same turn, and a retry can
+// re-prompt the user. A successful call of the same tool clears its count.
+func (ts *turnState) recordToolDenial(toolName string) (loopStatus, int) {
+	if ts == nil || !ts.loopDetectionConfig.Enabled {
+		return loopStatusNone, 0
+	}
+	if ts.deniedToolCounts == nil {
+		ts.deniedToolCounts = make(map[string]int, 1)
+	}
+	count := ts.deniedToolCounts[toolName] + 1
+	ts.deniedToolCounts[toolName] = count
+	if count >= deniedToolCriticalThreshold {
+		return loopStatusCritical, count
+	}
+	return loopStatusNone, count
+}
+
+// clearToolDenial forgets a tool's denial count after the same tool succeeds.
+func (ts *turnState) clearToolDenial(toolName string) {
+	if ts == nil || ts.deniedToolCounts == nil {
+		return
+	}
+	delete(ts.deniedToolCounts, toolName)
+}
+
 // loopExempt reports whether a tool may repeat an identical call: pollers
 // (spawn_status, anything ending in _poll, plus exempt_tools) wait on a state
 // that has not changed yet, which is not a loop.
@@ -113,7 +145,9 @@ func loopExempt(cfg config.LoopDetectionConfig, toolName string) bool {
 
 // recordToolCall adds a call to the bounded history and reports a transition.
 // A call is the tool, its arguments and its result: repeating it for a new
-// result (re-reading a file after an edit) is progress, not a loop.
+// result (re-reading a file after an edit) is progress, not a loop. Every
+// occurrence of the same call in the window counts, so interleaving other tools
+// does not hide a loop.
 // Warning is emitted once, when the repeat threshold is first reached.
 // ponytail: output that embeds a timestamp or duration never repeats, so such a
 // call is only caught by recordToolFailure; normalize the result if that bites.
@@ -141,19 +175,10 @@ func (ts *turnState) recordToolCall(toolName string, args map[string]any, result
 	}
 
 	count := 0
-	latest := len(ts.loopDetectionHistory) - 1
-	if len(ts.loopDetectionHistory) == cfg.WindowSize {
-		latest = (ts.loopDetectionNext - 1 + cfg.WindowSize) % cfg.WindowSize
-	}
-	for offset := 0; offset < len(ts.loopDetectionHistory); offset++ {
-		i := latest - offset
-		if i < 0 {
-			i += cfg.WindowSize
+	for _, entry := range ts.loopDetectionHistory {
+		if entry == h {
+			count++
 		}
-		if ts.loopDetectionHistory[i] != h {
-			break
-		}
-		count++
 	}
 
 	switch {

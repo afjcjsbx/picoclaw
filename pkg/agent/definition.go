@@ -6,12 +6,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gomarkdown/markdown/parser"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 // AgentDefinitionSource identifies which agent bootstrap file produced the definition.
@@ -199,7 +199,7 @@ func bootstrapFileReadable(path string) bool {
 }
 
 func parseAgentPromptDefinition(path, content string) AgentPromptDefinition {
-	frontmatter, body := splitAgentFrontmatter(content)
+	frontmatter, body, _ := textutil.SplitFrontmatter(content)
 	parsedFrontmatter, err := parseAgentFrontmatter(path, frontmatter)
 	return AgentPromptDefinition{
 		Path:           path,
@@ -253,30 +253,6 @@ func parseAgentFrontmatter(path, frontmatter string) (AgentFrontmatter, error) {
 		MCPServers:  append([]string(nil), typed.MCPServers...),
 		Fields:      rawFields,
 	}, nil
-}
-
-func splitAgentFrontmatter(content string) (frontmatter, body string) {
-	normalized := string(parser.NormalizeNewlines([]byte(content)))
-	lines := strings.Split(normalized, "\n")
-	if len(lines) == 0 || lines[0] != "---" {
-		return "", content
-	}
-
-	end := -1
-	for i := 1; i < len(lines); i++ {
-		if lines[i] == "---" {
-			end = i
-			break
-		}
-	}
-	if end == -1 {
-		return "", content
-	}
-
-	frontmatter = strings.Join(lines[1:end], "\n")
-	body = strings.Join(lines[end+1:], "\n")
-	body = strings.TrimLeft(body, "\n")
-	return frontmatter, body
 }
 
 func relativeWorkspacePath(workspace, path string) string {

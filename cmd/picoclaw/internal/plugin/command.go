@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package plugin
 
 import "github.com/spf13/cobra"

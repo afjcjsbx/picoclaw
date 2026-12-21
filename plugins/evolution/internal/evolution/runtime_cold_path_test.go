@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/evolution"
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/skills"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/evolution"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/skills"
 )
 
 type stubDraftGenerator struct {

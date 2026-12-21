@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/textutil"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 // toolResultDetails renders the per-tool part of an archive stub: the command,
@@ -21,7 +21,7 @@ func toolResultDetails(toolName, toolArgs, content string) string {
 	switch name {
 	case "exec":
 		return execToolResultDetails(toolArgs, content, size)
-	case "read_file", "write_file", "edit_file", "append_file", "list_dir":
+	case "read_file", "write_file", "edit_file", "append_file", "delete_file", "list_dir":
 		return pathToolResultDetails(name, toolArgs, size)
 	case "web_fetch":
 		return argToolResultDetails("web_fetch", toolArgs, "url", size)

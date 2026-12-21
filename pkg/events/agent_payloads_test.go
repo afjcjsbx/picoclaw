@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/events"
 )
 
 func TestTurnEndPayloadWireContract(t *testing.T) {

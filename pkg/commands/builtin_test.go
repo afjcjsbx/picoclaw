@@ -30,6 +30,7 @@ func TestBuiltinDefinitions_ReadOnlyClassification(t *testing.T) {
 		"stop":      false,
 		"clear":     false,
 		"compact":   false,
+		"learn":     false,
 		"switch":    false,
 		"reload":    false,
 		"use":       false,

@@ -3,7 +3,7 @@ package channels
 import (
 	"reflect"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // compareChannelConfigs returns the channels that must be added (started) and

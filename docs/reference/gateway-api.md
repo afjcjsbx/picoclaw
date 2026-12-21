@@ -10,6 +10,16 @@ PicoClaw exposes two HTTP servers:
 
 There are no generic REST chat endpoints — chat traffic uses the Pico protocol described below.
 
+## Private local transport / 本机私有传输
+
+Run `picoclaw gateway --ipc` to serve the gateway over a local socket or pipe. Start the bundled launcher with the same OS account and PicoClaw home. It reads the PID record to discover the transport and keeps its normal browser URL. Keep the usual TCP mode for deployments that need inbound requests from other machines.
+
+On Linux the socket is placed in a per-user directory with mode 0700 and the socket has mode 0600. On Windows the endpoint is a local named pipe restricted to the current user. Clients check the owner of the connected pipe. Protected routes still require the gateway bearer token.
+
+启动 `picoclaw gateway --ipc` 后，网关使用本机套接字或命名管道。同一系统用户下的启动器根据同一数据目录内的 PID 记录发现网关，浏览器继续使用原来的面板地址。需要接收其他机器入站请求的部署可沿用默认 TCP 模式。
+
+Linux 使用权限为 0700 的用户目录，套接字权限为 0600。Windows 只向当前用户开放本机命名管道，客户端在已连接的句柄上核对所有者。管理接口继续校验网关令牌。
+
 ## Gateway Endpoints
 
 | Method | Path | Purpose | Auth |
@@ -34,6 +44,7 @@ Notes:
 `/pico/ws` is the JSON protocol used by the Web UI chat, the `pico` channel clients, and channel proxies. When the `pico` channel is enabled:
 
 - **Authentication**: `Authorization: Bearer <pico-token>`, or `Sec-WebSocket-Protocol: token.<token>` (echoed back on upgrade), or `?token=` only when `allow_token_query` is enabled.
+- **Browser origins**: browser WebSocket handshakes include an `Origin` header and are accepted only when it matches an entry in the `pico` channel's `allow_origins` setting (or when `allow_origins` contains `*`). With `allow_origins` empty, browser origins are denied; non-browser clients that omit `Origin` remain accepted when authenticated.
 - **Session**: pass `?session_id=<id>` on the URL to continue an existing session; otherwise the server generates one. The channel treats the conversation as `pico:<sessionID>`.
 - **All-session observer**: pass `?all_sessions=1` to open a read-only observer connection that receives lightweight `session.activity` events for every session. Observer connections do not receive message content and reject `message.send`/`media.send` frames.
 - **Limits**: the endpoint returns 503 when the channel is not running or the connection limit (`max_connections`, default 100) is exceeded.

@@ -6,8 +6,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 // maxCompactionPasses bounds the compactions chained before one LLM call. One
@@ -201,7 +201,7 @@ func (p *Pipeline) reassembleActiveTurn(
 		MaxTokens:  exec.maxTokens,
 	}); asmErr == nil && asmResp != nil {
 		exec.history = asmResp.History
-		exec.summary = asmResp.Summary
+		exec.summary = p.al.augmentSummaryWithSubagents(ts.sessionKey, asmResp.Summary)
 	} else if asmErr != nil {
 		warnSessionStoreError(ts.sessionKey, "assemble", asmErr)
 		assembled = false

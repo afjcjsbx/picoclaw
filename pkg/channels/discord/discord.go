@@ -16,16 +16,16 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"github.com/gorilla/websocket"
 
-	"github.com/sipeed/picoclaw/pkg/audio"
-	"github.com/sipeed/picoclaw/pkg/audio/tts"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/identity"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/audio"
+	"github.com/afjcjsbx/picoclaw/pkg/audio/tts"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/identity"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 const (
@@ -96,6 +96,20 @@ func NewDiscordChannel(
 	if err := applyDiscordProxy(session, cfg.Proxy); err != nil {
 		return nil, err
 	}
+	if cfg.Events.MemberEventsEnabled() {
+		// Guild members is a privileged intent: it must also be enabled in the
+		// Discord Developer Portal for the bot application.
+		session.Identify.Intents |= discordgo.IntentsGuildMembers
+	}
+	if cfg.Events.MessageEventsEnabled() && session.State != nil {
+		// Message content is a privileged intent needed to read edited and
+		// deleted bodies in guild channels. It must also be enabled in the
+		// Discord Developer Portal.
+		session.Identify.Intents |= discordgo.IntentsMessageContent
+		// Keep a bounded per-channel message cache so gateway updates expose
+		// the previous revision and deleted content to the event handlers.
+		session.State.MaxMessageCount = discordEventMessageCacheSize
+	}
 	channelName := bc.Name()
 	if channelName == "" {
 		channelName = "discord"
@@ -143,10 +157,30 @@ func (c *DiscordChannel) Start(ctx context.Context) error {
 
 	c.session.AddHandler(c.handleMessage)
 	c.session.AddHandler(c.handleInteractionCreate)
+	c.session.AddHandler(c.handleGuildMemberAdd)
+	c.session.AddHandler(c.handleGuildMemberRemove)
+	c.session.AddHandler(c.handleMessageUpdate)
+	c.session.AddHandler(c.handleMessageDelete)
 
 	go c.listenVoiceControl(c.ctx)
 
 	if err := c.session.Open(); err != nil {
+		if c.config != nil {
+			var privilegedIntents []string
+			if c.config.Events.MemberEventsEnabled() {
+				privilegedIntents = append(privilegedIntents, "Server Members Intent")
+			}
+			if c.config.Events.MessageEventsEnabled() {
+				privilegedIntents = append(privilegedIntents, "Message Content Intent")
+			}
+			if len(privilegedIntents) > 0 {
+				return fmt.Errorf(
+					"failed to open discord session (enabled event notifications require the %s in the Discord Developer Portal): %w",
+					strings.Join(privilegedIntents, " and "),
+					err,
+				)
+			}
+		}
 		return fmt.Errorf("failed to open discord session: %w", err)
 	}
 
@@ -485,22 +519,25 @@ func appendContent(content, suffix string) string {
 	return content + "\n" + suffix
 }
 
+func (c *DiscordChannel) channelAllowed(channelID string) bool {
+	if c.config == nil || len(c.config.ChannelIDs) == 0 {
+		return true
+	}
+	for _, id := range c.config.ChannelIDs {
+		if strings.TrimSpace(id) == channelID {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *DiscordChannel) shouldRespondInGuildChannel(
 	channelID string,
 	isMentioned bool,
 	content string,
 ) (bool, string) {
-	if c.config != nil && len(c.config.ChannelIDs) > 0 {
-		allowed := false
-		for _, id := range c.config.ChannelIDs {
-			if strings.TrimSpace(id) == channelID {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return false, content
-		}
+	if !c.channelAllowed(channelID) {
+		return false, content
 	}
 	return c.ShouldRespondInGroup(isMentioned, content)
 }
@@ -654,6 +691,7 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 		peerKind = "direct"
 	}
 
+	conversationID := c.conversationID(s, m.Message)
 	metadata := map[string]string{
 		"user_id":      senderID,
 		"username":     m.Author.Username,
@@ -662,14 +700,18 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 		"channel_id":   m.ChannelID,
 		"is_dm":        fmt.Sprintf("%t", m.GuildID == ""),
 	}
+	if conversationID != "" {
+		metadata["conversation_id"] = conversationID
+	}
 	inboundCtx := bus.InboundContext{
-		Channel:   c.Name(),
-		ChatID:    m.ChannelID,
-		ChatType:  peerKind,
-		SenderID:  senderID,
-		MessageID: m.ID,
-		Mentioned: isMentioned,
-		Raw:       metadata,
+		Channel:        c.Name(),
+		ChatID:         m.ChannelID,
+		ChatType:       peerKind,
+		ConversationID: conversationID,
+		SenderID:       senderID,
+		MessageID:      m.ID,
+		Mentioned:      isMentioned,
+		Raw:            metadata,
 	}
 	if m.GuildID != "" {
 		inboundCtx.SpaceID = m.GuildID

@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 const (
@@ -70,6 +70,12 @@ func (m *legacyContextManager) currentTime() time.Time {
 		return m.now()
 	}
 	return time.Now()
+}
+
+// ephemeralSessions reports whether conversation state must stay in memory
+// (CLI --no-session) and therefore must not write compaction artifacts.
+func (m *legacyContextManager) ephemeralSessions() bool {
+	return m != nil && m.al != nil && m.al.cfg != nil && m.al.cfg.EphemeralSessions
 }
 
 func compactionHealthKey(agent *AgentInstance, sessionKey string) string {
@@ -570,9 +576,15 @@ func (m *legacyContextManager) pruneSessionToolResults(
 	}
 
 	protection := computeHistoryProtectionWith(history, compactableEnd, agent, protectionOverride)
-	pruned := pruneProtectedHistory(history, protection, agent)
+	workspace := agent.Workspace
+	if m.ephemeralSessions() {
+		// Ephemeral sessions keep pruned tool outputs in memory instead of
+		// writing them to workspace/.artifacts/evicted.
+		workspace = ""
+	}
+	pruned := pruneProtectedHistoryWithWorkspace(history, protection, agent, workspace)
 	if activeEnd > compactableEnd {
-		if pruneToolResultsInRange(history, compactableEnd, activeEnd, agent.Workspace) {
+		if pruneToolResultsInRange(history, compactableEnd, activeEnd, workspace) {
 			pruned = true
 		}
 	}
@@ -731,6 +743,12 @@ func (m *legacyContextManager) forceCompressionLocked(
 		return compressionResult{}, false
 	}
 	if len(history) <= 2 {
+		return compressionResult{}, false
+	}
+	if m.ephemeralSessions() {
+		// Ephemeral sessions must not persist transcripts. The destructive
+		// fallback requires a durable archive, so skip it entirely and leave
+		// the in-memory history intact.
 		return compressionResult{}, false
 	}
 

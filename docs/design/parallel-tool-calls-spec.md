@@ -76,8 +76,8 @@ Initial assignment:
 | `read_file`, `load_image` | path-scoped | read `path` |
 | `list_dir` | path-scoped | read `path` (a directory covers its whole subtree) |
 | `search_files` | path-scoped | read `path` (defaults to the workspace root, whole subtree) |
-| `write_file`, `edit_file`, `append_file` | path-scoped | write `path` |
-| `exec`, process sessions, `cron`, `todo`, `spawn`, `spawn_status`, `subagent`, `delegate`, `install_skill`, `clawhub`, hardware (`i2c`, `spi`, `serial`) | sequential | — (side effects, shared state or hardware) |
+| `write_file`, `edit_file`, `append_file`, `delete_file` | path-scoped | write `path` |
+| `exec`, process sessions, `cron`, `todo`, `spawn`, `spawn_status`, `install_skill`, `clawhub`, hardware (`i2c`, `spi`, `serial`) | sequential | — (side effects, shared state or hardware) |
 | `message`, `reaction`, `send_file`, `send_tts` | sequential | — (delivery order to the user is observable) |
 | MCP tools (`mcp_*`) | sequential | — |
 | unknown / unregistered tool | sequential | — (the error shows up in order) |
@@ -152,7 +152,7 @@ Examples (names are PicoClaw tools):
 → S[1,2]                            // group of 1 + group of 1 → merged into sequential
 ```
 
-A write is allowed to run in parallel with non-conflicting calls (scaffolding several files in one response is a common model pattern). For a more conservative variant it is enough to make `write_file`/`edit_file`/`append_file` return `Safe: false`: no change to the planner.
+A write is allowed to run in parallel with non-conflicting calls (scaffolding several files in one response is a common model pattern). For a more conservative variant it is enough to make `write_file`/`edit_file`/`append_file`/`delete_file` return `Safe: false`: no change to the planner.
 
 The planner knows nothing about hooks or runtime state: it works on the raw calls of the model. Revalidation after hooks is described in §3.4.
 
@@ -194,7 +194,7 @@ Why this shape: `messages`, the session, `loopDetectionHistory` (not protected b
 
 **Hard abort.** Checked after the segment; if active, `ToolControlBreak` as before (results discarded).
 
-**Async tools** (`AsyncExecutor`: `spawn`, `subagent`, …) are classified as sequential: they return immediately with `AsyncResult`, so there is nothing to gain, and callbacks stay per-call as before.
+**Async tools** (`AsyncExecutor`: `spawn`, …) are classified as sequential: they return immediately with `AsyncResult`, so there is nothing to gain, and callbacks stay per-call as before.
 
 **Tool feedback.** No change to `toolFeedbackBatch`: it is invoked in `prepare`, in order; compact mode (one message per response) keeps working.
 
@@ -259,6 +259,6 @@ Documentation to update: `docs/architecture/steering.md` (poll at segment bounda
 
 ## 7. Open questions
 
-1. Parallel writes on different paths in v1 (recommended) or `write_file`/`edit_file`/`append_file` always a barrier (more conservative, no planner change)?
+1. Parallel writes on different paths in v1 (recommended) or `write_file`/`edit_file`/`append_file`/`delete_file` always a barrier (more conservative, no planner change)?
 2. Default of `max_parallel_tool_calls`: decided as `4` (not tied to `runtime.NumCPU()`).
 3. Steering: wait for the segment (v1, recommended) or, in the future, do not start the members still queued on the semaphore?

@@ -3,7 +3,7 @@ package evolution_test
 import (
 	"testing"
 
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/evolution"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/evolution"
 )
 
 func TestParseConfig_Defaults(t *testing.T) {
@@ -19,6 +19,15 @@ func TestParseConfig_Defaults(t *testing.T) {
 	}
 	if cfg.RunsColdPathAutomatically() {
 		t.Fatal("observe mode must not run the cold path automatically")
+	}
+	if cfg.EffectiveReviewEveryTurns() != 10 || cfg.EffectiveReviewEveryToolCalls() != 10 {
+		t.Fatalf("cadence defaults = %d/%d", cfg.EffectiveReviewEveryTurns(), cfg.EffectiveReviewEveryToolCalls())
+	}
+	if cfg.EffectiveMinIdleMinutes() != 15 || cfg.EffectiveIntervalHours() != 24 {
+		t.Fatalf("idle/interval defaults = %d/%d", cfg.EffectiveMinIdleMinutes(), cfg.EffectiveIntervalHours())
+	}
+	if cfg.EffectiveMaxInputChars() != 64_000 || cfg.EffectiveMaxCallsPerRun() != 64 || !cfg.SkipWhenBusy {
+		t.Fatalf("LLM budget defaults = %d/%d/%v", cfg.EffectiveMaxInputChars(), cfg.EffectiveMaxCallsPerRun(), cfg.SkipWhenBusy)
 	}
 }
 
@@ -68,6 +77,67 @@ func TestParseConfig_RejectsInvalidValues(t *testing.T) {
 		if err := cfg.Validate(); err == nil {
 			t.Fatalf("%s: Validate accepted invalid config %v", name, values)
 		}
+	}
+}
+
+func TestParseConfig_CadenceAndLLMBudget(t *testing.T) {
+	cfg := evolution.ParseConfig(map[string]string{
+		"review_every_turns":      "4",
+		"review_every_tool_calls": "12",
+		"min_idle_minutes":        "0",
+		"interval_hours":          "8",
+		"max_input_chars":         "1024",
+		"max_calls_per_run":       "7",
+		"skip_when_busy":          "false",
+	})
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if cfg.EffectiveReviewEveryTurns() != 4 || cfg.EffectiveReviewEveryToolCalls() != 12 {
+		t.Fatalf("cadence = %d/%d", cfg.EffectiveReviewEveryTurns(), cfg.EffectiveReviewEveryToolCalls())
+	}
+	if cfg.EffectiveMinIdleMinutes() != 0 || cfg.EffectiveIntervalHours() != 8 {
+		t.Fatalf("idle/interval = %d/%d", cfg.EffectiveMinIdleMinutes(), cfg.EffectiveIntervalHours())
+	}
+	if cfg.EffectiveMaxInputChars() != 1024 || cfg.EffectiveMaxCallsPerRun() != 7 || cfg.SkipWhenBusy {
+		t.Fatalf("budget = %d/%d/%v", cfg.EffectiveMaxInputChars(), cfg.EffectiveMaxCallsPerRun(), cfg.SkipWhenBusy)
+	}
+}
+
+func TestParseConfig_InvalidCadenceAndBudgetValues(t *testing.T) {
+	for name, values := range map[string]map[string]string{
+		"turns":          {"review_every_turns": "many"},
+		"tool_calls":     {"review_every_tool_calls": "many"},
+		"idle":           {"min_idle_minutes": "soon"},
+		"interval":       {"interval_hours": "daily"},
+		"max_input":      {"max_input_chars": "large"},
+		"max_calls":      {"max_calls_per_run": "all"},
+		"skip_when_busy": {"skip_when_busy": "maybe"},
+	} {
+		cfg := evolution.ParseConfig(values)
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("%s: Validate accepted invalid config %v", name, values)
+		}
+	}
+}
+
+func TestConfigEffectiveCadenceClampsNegativeValues(t *testing.T) {
+	cfg := evolution.Config{
+		ReviewEveryTurns:     -1,
+		ReviewEveryToolCalls: 4,
+		MinIdleMinutes:       -2,
+		IntervalHours:        8,
+		MaxInputChars:        -1,
+		MaxCallsPerRun:       12,
+	}
+	if cfg.EffectiveReviewEveryTurns() != 0 || cfg.EffectiveReviewEveryToolCalls() != 4 {
+		t.Fatalf("cadence = %d/%d", cfg.EffectiveReviewEveryTurns(), cfg.EffectiveReviewEveryToolCalls())
+	}
+	if cfg.EffectiveMinIdleMinutes() != 0 || cfg.EffectiveIntervalHours() != 8 {
+		t.Fatalf("idle/interval = %d/%d", cfg.EffectiveMinIdleMinutes(), cfg.EffectiveIntervalHours())
+	}
+	if cfg.EffectiveMaxInputChars() != 0 || cfg.EffectiveMaxCallsPerRun() != 12 {
+		t.Fatalf("budget = %d/%d", cfg.EffectiveMaxInputChars(), cfg.EffectiveMaxCallsPerRun())
 	}
 }
 

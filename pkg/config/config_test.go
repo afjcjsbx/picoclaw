@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sipeed/picoclaw/pkg/credential"
+	"github.com/afjcjsbx/picoclaw/pkg/credential"
 )
 
 // mustSetupSSHKey generates a temporary Ed25519 SSH key in t.TempDir() and sets
@@ -1585,6 +1585,44 @@ func TestLoadConfig_AcceptsRemovedMaxInlineResultChars(t *testing.T) {
 	}
 }
 
+func TestLoadConfig_AcceptsRemovedMCPDiscoverySwitches(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	raw := `{
+		"version": 3,
+		"tools": {
+			"mcp": {
+				"enabled": true,
+				"discovery": {
+					"enabled": true,
+					"ttl": 5,
+					"max_search_results": 5,
+					"use_bm25": true,
+					"use_regex": false
+				}
+			}
+		}
+	}`
+	if err := os.WriteFile(configPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want a config that still loads", err)
+	}
+	if !cfg.Tools.MCP.Discovery.Enabled {
+		t.Fatal("known fields around the removed keys were not loaded")
+	}
+	if cfg.Tools.MCP.Discovery.TTL != 5 || cfg.Tools.MCP.Discovery.MaxSearchResults != 5 {
+		t.Fatalf(
+			"discovery settings around the removed keys were not loaded: ttl=%d max_search_results=%d",
+			cfg.Tools.MCP.Discovery.TTL,
+			cfg.Tools.MCP.Discovery.MaxSearchResults,
+		)
+	}
+}
+
 func TestDefaultConfig_ExecAllowRemoteDisabled(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Tools.Exec.AllowRemote {
@@ -1743,6 +1781,50 @@ func TestDefaultConfig_CronCommandAllowedRemotesEmpty(t *testing.T) {
 	}
 }
 
+func TestDefaultConfig_CronMaxConcurrent(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Tools.Cron.MaxConcurrent != DefaultCronMaxConcurrent {
+		t.Fatalf(
+			"DefaultConfig().Tools.Cron.MaxConcurrent = %d, want %d",
+			cfg.Tools.Cron.MaxConcurrent, DefaultCronMaxConcurrent,
+		)
+	}
+}
+
+func TestLoadConfig_CronMaxConcurrentDefaultsAndOverride(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+
+	if err := os.WriteFile(configPath, []byte(`{"version":3}`), 0o600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if cfg.Tools.Cron.MaxConcurrent != DefaultCronMaxConcurrent {
+		t.Fatalf(
+			"tools.cron.max_concurrent = %d when unset, want %d",
+			cfg.Tools.Cron.MaxConcurrent, DefaultCronMaxConcurrent,
+		)
+	}
+
+	if err = os.WriteFile(
+		configPath,
+		[]byte(`{"version":3,"tools":{"cron":{"max_concurrent":0}}}`),
+		0o600,
+	); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+	cfg, err = LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if cfg.Tools.Cron.MaxConcurrent != 0 {
+		t.Fatalf("tools.cron.max_concurrent = %d, want 0 (unlimited)", cfg.Tools.Cron.MaxConcurrent)
+	}
+}
+
 func TestDefaultConfig_HooksDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	if !cfg.Hooks.Enabled {
@@ -1895,7 +1977,8 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
           "HOOK_MODE": "rewrite"
         },
         "observe": ["turn_start", "turn_end"],
-        "intercept": ["before_tool", "approve_tool"]
+        "intercept": ["before_tool", "approve_tool"],
+        "fail_open": true
       }
     },
     "builtins": {
@@ -1943,6 +2026,9 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
 	if len(processCfg.Intercept) != 2 || processCfg.Intercept[1] != "approve_tool" {
 		t.Fatalf("Intercept = %v", processCfg.Intercept)
 	}
+	if !processCfg.FailOpen {
+		t.Fatal("expected fail_open to be true")
+	}
 
 	builtinCfg, ok := cfg.Hooks.Builtins["audit"]
 	if !ok {
@@ -1967,12 +2053,6 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
 func TestDefaultConfig_SummarizationThresholds(t *testing.T) {
 	cfg := DefaultConfig()
 
-	if cfg.Agents.Defaults.SummarizeMessageThreshold != 20 {
-		t.Errorf(
-			"SummarizeMessageThreshold = %d, want 20",
-			cfg.Agents.Defaults.SummarizeMessageThreshold,
-		)
-	}
 	if cfg.Agents.Defaults.SummarizeTokenPercent != 75 {
 		t.Errorf("SummarizeTokenPercent = %d, want 75", cfg.Agents.Defaults.SummarizeTokenPercent)
 	}
@@ -3748,5 +3828,39 @@ func TestConfigExample_LoadVideoMatchesDefaults(t *testing.T) {
 		got.TimeoutSeconds != want.TimeoutSeconds ||
 		got.Temperature == nil || *got.Temperature != *want.Temperature {
 		t.Fatalf("config.example.json tools.load_video = %+v, defaults = %+v", got, want)
+	}
+}
+
+func TestDefaultConfig_SessionSearchEnabled(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, name := range []string{"session_search", "session_history"} {
+		if !cfg.Tools.IsToolEnabled(name) {
+			t.Fatalf("%s must be on by default", name)
+		}
+	}
+	if got := cfg.Tools.SessionSearch.Visibility; got != SessionVisibilityChat {
+		t.Fatalf("visibility = %q, want %q", got, SessionVisibilityChat)
+	}
+
+	// One switch governs both tools: session_history must not fail open.
+	if err := cfg.Tools.SetToolEnabled("session_search", false); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools.IsToolEnabled("session_history") {
+		t.Fatal("session_history must follow tools.session_search.enabled")
+	}
+}
+
+func TestConfigExample_SessionSearchMatchesDefaults(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "config.example.json"))
+	if err != nil {
+		t.Fatalf("ReadFile(config.example.json) error: %v", err)
+	}
+	var example Config
+	if err := json.Unmarshal(data, &example); err != nil {
+		t.Fatalf("Unmarshal(config.example.json) error: %v", err)
+	}
+	if got, want := example.Tools.SessionSearch, DefaultConfig().Tools.SessionSearch; got != want {
+		t.Fatalf("config.example.json tools.session_search = %+v, defaults = %+v", got, want)
 	}
 }

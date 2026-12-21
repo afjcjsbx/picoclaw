@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 func promptBuildRequestForTurn(
@@ -28,6 +28,8 @@ func promptBuildRequestForTurn(
 		SessionKey:        ts.sessionKey,
 		ActiveSkills:      activeSkillNames(ts.agent, ts.opts),
 		Overlays:          promptOverlaysForOptions(ts.opts),
+
+		SuppressSubagentGuidance: ts.opts.SuppressSubagentGuidance,
 	}
 	hasCallableTools := true
 	if ts.profile.Enabled {

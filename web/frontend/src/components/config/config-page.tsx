@@ -357,6 +357,7 @@ export function ConfigPage() {
               auxiliary: {
                 compaction: form.auxiliaryCompaction.trim(),
                 vision: form.auxiliaryVision.trim(),
+                subagent: form.auxiliarySubagent.trim(),
               },
               max_tool_iterations: maxToolIterations,
               summarize_message_threshold: summarizeMessageThreshold,

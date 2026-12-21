@@ -285,6 +285,19 @@ You can configure a dedicated text-to-speech model with `voice.tts_model_name`.
 When the provider needs model-specific TTS request fields, put them in
 `model_list[].extra_body`.
 
+Set `voice.mode` to choose the default automatic TTS behavior:
+
+| Value | Behavior |
+| ----- | -------- |
+| `off` (default) | Text replies only |
+| `on` | Synthesize audio only when the incoming message contains audio |
+| `tts` | Synthesize audio for every reply |
+
+The in-chat `/voice off|on|tts` command overrides `voice.mode` for the current
+session only; after a restart the configured default applies again. Voice
+replies require `tools.send_tts.enabled` and a resolvable TTS model; otherwise
+PicoClaw keeps the mode off and logs a startup warning.
+
 Example with OpenRouter `microsoft/mai-voice-2`:
 
 ```json
@@ -417,7 +430,7 @@ For direct Anthropic API access or custom endpoints that only support Anthropic'
 >
 > **Note:** The `anthropic` protocol uses OpenAI-compatible format (`/v1/chat/completions`), while `anthropic-messages` uses Anthropic's native format (`/v1/messages`). Choose based on your endpoint's supported format.
 >
-> Requests to Claude models enable Anthropic automatic prompt caching with a top-level `cache_control: {"type": "ephemeral"}`. The cache covers tool definitions and the system prompt, and the breakpoint advances with the conversation. Anthropic applies its normal minimum-prefix rules, so short prompts are processed uncached without an error.
+> Requests to Claude models use Anthropic `cache_control` breakpoints with a bounded four-slot plan: one marker on the static system prefix, one on the last tool definition, and the remaining slots on the newest completed conversation endpoints. The volatile system suffix (memory, active skills, discovery/MCP notices, runtime context) is covered by the rolling conversation marker instead of consuming one slot per block. When a request has no explicit system or tool marker, PicoClaw falls back to Anthropic's top-level automatic caching. Requests never exceed Anthropic's four-breakpoint limit, and short prompts are processed uncached without an error.
 
 **OpenCode Go**
 
@@ -450,6 +463,13 @@ picks the endpoint from the model ID prefix, so just name the model:
 > PicoClaw always sends it: the conversation session key during a chat turn, or
 > `picoclaw-<model_name>` for background calls such as summarization. An
 > explicit `custom_headers` entry for that header takes precedence.
+>
+> DeepSeek models (`deepseek-*`) on the chat route follow DeepSeek's native
+> thinking contract: PicoClaw sets `thinking` explicitly (including when
+> `thinking_level` is unset), replays `reasoning_content` on tool rounds, and,
+> if the endpoint rejects those fields, retries once without them and remembers
+> the rejection for that model. Other OpenCode Go models keep the previous
+> behavior of stripping assistant reasoning.
 >
 > The Responses endpoint is called without `temperature` (reasoning models
 > reject it). For a model PicoClaw routes wrongly, use `provider: "openai"` or

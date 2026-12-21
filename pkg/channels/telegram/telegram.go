@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -24,14 +25,14 @@ import (
 	th "github.com/mymmrac/telego/telegohandler"
 	tu "github.com/mymmrac/telego/telegoutil"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/identity"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/identity"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 var (
@@ -807,7 +808,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 	}
 
 	for _, part := range msg.Parts {
-		localPath, err := store.Resolve(part.Ref)
+		localPath, meta, err := store.ResolveWithMeta(part.Ref)
 		if err != nil {
 			logger.ErrorCF("telegram", "Failed to resolve media ref", map[string]any{
 				"ref":   part.Ref,
@@ -854,10 +855,13 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 				tgResult, err = c.bot.SendDocument(ctx, docParams)
 			}
 		case "audio":
-			// Send OGG files with "voice" in the filename as Telegram voice
+			// Deliver TTS replies and files explicitly named "voice" as voice
 			// bubbles (SendVoice) instead of audio attachments (SendAudio).
-			fn := strings.ToLower(part.Filename)
-			if strings.Contains(fn, "voice") && (strings.HasSuffix(fn, ".ogg") || strings.HasSuffix(fn, ".oga")) {
+			filename := part.Filename
+			if filename == "" {
+				filename = meta.Filename
+			}
+			if telegramShouldSendVoice(filename, meta.ContentType, meta.Source) {
 				vparams := &telego.SendVoiceParams{
 					ChatID:          tu.ID(chatID),
 					MessageThreadID: threadID,
@@ -865,14 +869,22 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 					Caption:         part.Caption,
 				}
 				tgResult, err = c.bot.SendVoice(ctx, vparams)
-			} else {
-				params := &telego.SendAudioParams{
-					ChatID:          tu.ID(chatID),
-					MessageThreadID: threadID,
-					Audio:           telego.InputFile{File: file},
-					Caption:         part.Caption,
+				if err != nil && telegramCanFallbackToAudio(err) {
+					logger.WarnCF("telegram", "Voice delivery rejected, retrying as audio", map[string]any{
+						"error": err.Error(),
+					})
+					if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+						file.Close()
+						return nil, fmt.Errorf(
+							"telegram rewind media after voice failure: %w: %w",
+							channels.ErrTemporary,
+							seekErr,
+						)
+					}
+					tgResult, err = c.sendAudioFile(ctx, chatID, threadID, file, part.Caption)
 				}
-				tgResult, err = c.bot.SendAudio(ctx, params)
+			} else {
+				tgResult, err = c.sendAudioFile(ctx, chatID, threadID, file, part.Caption)
 			}
 		case "video":
 			params := &telego.SendVideoParams{
@@ -911,6 +923,73 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 	}
 
 	return messageIDs, nil
+}
+
+// sendAudioFile delivers an audio part as a regular Telegram audio attachment.
+func (c *TelegramChannel) sendAudioFile(
+	ctx context.Context,
+	chatID int64,
+	threadID int,
+	file *os.File,
+	caption string,
+) (*telego.Message, error) {
+	return c.bot.SendAudio(ctx, &telego.SendAudioParams{
+		ChatID:          tu.ID(chatID),
+		MessageThreadID: threadID,
+		Audio:           telego.InputFile{File: file},
+		Caption:         caption,
+	})
+}
+
+// telegramCanFallbackToAudio reports whether a failed SendVoice call should be
+// retried as a regular audio attachment. Telegram replies with 400 Bad Request
+// when the recipient disabled voice messages or when the uploaded container
+// cannot be rendered as a voice note; in both cases the same file can still be
+// delivered as audio. Other 400s, such as an unknown chat, would fail the same
+// way and are surfaced unchanged.
+func telegramCanFallbackToAudio(err error) bool {
+	var apiErr *ta.Error
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode != http.StatusBadRequest {
+		return false
+	}
+	description := strings.ToLower(apiErr.Description)
+	return strings.Contains(description, "voice_messages_forbidden") ||
+		strings.Contains(description, "file type")
+}
+
+// telegramShouldSendVoice reports whether an audio part should be delivered as
+// a Telegram voice note instead of an audio attachment. TTS replies (source
+// "tool:send_tts") and files explicitly named "voice" become voice notes when
+// their container is one Telegram accepts for sendVoice: OGG/OPUS, MP3, or M4A.
+func telegramShouldSendVoice(filename, contentType, source string) bool {
+	if source != "tool:send_tts" && !strings.Contains(strings.ToLower(filename), "voice") {
+		return false
+	}
+
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == "" {
+		ext = telegramAudioExtensionForContentType(contentType)
+	}
+
+	switch ext {
+	case ".ogg", ".oga", ".mp3", ".m4a":
+		return true
+	default:
+		return false
+	}
+}
+
+func telegramAudioExtensionForContentType(contentType string) string {
+	switch strings.ToLower(strings.TrimSpace(contentType)) {
+	case "audio/ogg", "application/ogg":
+		return ".ogg"
+	case "audio/mpeg", "audio/mp3":
+		return ".mp3"
+	case "audio/mp4", "audio/m4a", "audio/x-m4a":
+		return ".m4a"
+	default:
+		return ""
+	}
 }
 
 func telegramCanSendMediaGroup(parts []bus.MediaPart) bool {
@@ -1547,6 +1626,34 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 	c.chatIDs[platformID] = chatID
 	c.chatIDsMu.Unlock()
 
+	// In group chats, apply the unified group trigger filter before downloading
+	// any attachment. Otherwise an allowed user could post media in a group
+	// without addressing the bot and the channel would download it only to drop
+	// the message afterwards: wasted bandwidth and disk, and a privacy concern
+	// for attachments the bot was never meant to fetch.
+	isMentioned := false
+	if message.Chat.Type != "private" {
+		isMentioned = c.isBotMentioned(message)
+		// Replying directly to one of the bot's own messages is an implicit
+		// mention: users expect the conversation to continue without having
+		// to @mention the bot on every follow-up.
+		if !isMentioned && c.isReplyToSelf(message) {
+			isMentioned = true
+		}
+		triggerContent := telegramMessagesTextContent(messages)
+		if isMentioned {
+			triggerContent = c.stripBotMention(triggerContent)
+		}
+		if respond, _ := c.ShouldRespondInGroup(isMentioned, triggerContent); !respond {
+			logger.DebugCF("telegram", "Group message ignored before media download", map[string]any{
+				"chat_id":    chatID,
+				"message_id": message.MessageID,
+				"mentioned":  isMentioned,
+			})
+			return nil
+		}
+	}
+
 	content := ""
 	mediaPaths := []string{}
 	failedMedia := []string{}
@@ -1594,16 +1701,11 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 		content = "[media only]"
 	}
 
-	// In group chats, apply unified group trigger filtering
-	isMentioned := false
+	// Re-apply the group trigger filter to the complete content (which now
+	// includes media markers) so configured prefixes are stripped from what the
+	// agent receives. The check before the download loop already discarded the
+	// messages the bot must ignore.
 	if message.Chat.Type != "private" {
-		isMentioned = c.isBotMentioned(message)
-		// Replying directly to one of the bot's own messages is an implicit
-		// mention: users expect the conversation to continue without having
-		// to @mention the bot on every follow-up.
-		if !isMentioned && c.isReplyToSelf(message) {
-			isMentioned = true
-		}
 		if isMentioned {
 			content = c.stripBotMention(content)
 		}
@@ -1758,6 +1860,47 @@ func (c *TelegramChannel) notifyMediaDownloadFailure(
 	}
 }
 
+// telegramMessagesTextContent joins the textual portions (text, caption,
+// location) of messages without downloading any attachment. It mirrors the
+// textual part of collectTelegramMessageParts so that the group trigger filter
+// can run before attachments are fetched.
+func telegramMessagesTextContent(messages []*telego.Message) string {
+	content := ""
+	for _, msg := range messages {
+		for _, part := range telegramMessageTextParts(msg) {
+			if content != "" {
+				content += "\n"
+			}
+			content += part
+		}
+	}
+	return content
+}
+
+// telegramMessageTextParts returns the textual portions of a message without
+// touching its attachments.
+func telegramMessageTextParts(msg *telego.Message) []string {
+	if msg == nil {
+		return nil
+	}
+
+	var parts []string
+	if text := strings.TrimSpace(msg.Text); text != "" {
+		parts = append(parts, text)
+	}
+	if caption := strings.TrimSpace(msg.Caption); caption != "" {
+		parts = append(parts, caption)
+	}
+	if msg.Location != nil {
+		parts = append(parts, fmt.Sprintf(
+			"[User location: lat=%.6f, lng=%.6f]",
+			msg.Location.Latitude,
+			msg.Location.Longitude,
+		))
+	}
+	return parts
+}
+
 func (c *TelegramChannel) collectTelegramMessageParts(
 	ctx context.Context,
 	msg *telego.Message,
@@ -1765,22 +1908,9 @@ func (c *TelegramChannel) collectTelegramMessageParts(
 	total int,
 	storeMedia func(localPath, filename string) string,
 ) telegramMessageParts {
-	parts := telegramMessageParts{}
+	parts := telegramMessageParts{content: telegramMessageTextParts(msg)}
 	if msg == nil {
 		return parts
-	}
-	if text := strings.TrimSpace(msg.Text); text != "" {
-		parts.content = append(parts.content, text)
-	}
-	if caption := strings.TrimSpace(msg.Caption); caption != "" {
-		parts.content = append(parts.content, caption)
-	}
-	if msg.Location != nil {
-		parts.content = append(parts.content, fmt.Sprintf(
-			"[User location: lat=%.6f, lng=%.6f]",
-			msg.Location.Latitude,
-			msg.Location.Longitude,
-		))
 	}
 	if len(msg.Photo) > 0 {
 		photo := msg.Photo[len(msg.Photo)-1]

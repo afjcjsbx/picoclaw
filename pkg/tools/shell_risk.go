@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
 
 // newRiskGuard builds the AST-based command classifier. It is controlled by
@@ -120,7 +120,7 @@ func AssessExecCommand(command string, cfg *config.Config) (ExecRiskAssessment, 
 	}
 
 	analysis := shellguard.Analyze(command)
-	assessment := guard.AssessFile(command, analysis.RiskFile)
+	assessment := guard.AssessFile(command, analysis.RiskFile, shellguard.GuardContext{})
 	result := ExecRiskAssessment{
 		Unknown: assessment.Verdict == shellguard.VerdictUnknown,
 		Reject:  assessment.Verdict == shellguard.VerdictReject,

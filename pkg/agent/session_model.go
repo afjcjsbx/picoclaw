@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // sessionModelKey identifies the session that owns a runtime model override.
@@ -56,6 +56,8 @@ func (al *AgentLoop) newSessionModelOverride(
 		agent.ImageCandidates,
 		agent.LightCandidates,
 		agent.CompactionCandidates,
+		agent.SummarizerCandidates,
+		agent.SubagentCandidates,
 	)
 	if err != nil {
 		return nil, err

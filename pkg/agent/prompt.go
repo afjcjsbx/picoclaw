@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 type PromptLayer string
@@ -56,6 +56,7 @@ const (
 	PromptSourceAgentDiscovery PromptSourceID = "agent:discovery"
 	PromptSourceToolRegistry   PromptSourceID = "tool_registry:native"
 	PromptSourceToolDiscovery  PromptSourceID = "tool_registry:discovery"
+	PromptSourceSubagent       PromptSourceID = "tool_registry:subagent"
 	PromptSourceOutputPolicy   PromptSourceID = "runtime.output"
 	PromptSourceSubTurnProfile PromptSourceID = "subturn.profile"
 	PromptSourceUserMessage    PromptSourceID = "turn:user_message"
@@ -110,6 +111,7 @@ type PromptBuildRequest struct {
 	SuppressDefaultSystemPrompt bool
 	SuppressSkillContext        bool
 	SuppressToolUseRule         bool
+	SuppressSubagentGuidance    bool
 	AllowedSkills               []string
 	AllowedTools                []string
 	ToolUseFallback             bool

@@ -10,8 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func newWorkspaceGuardTestTool(t *testing.T, workspace string) *ExecTool {
@@ -335,4 +335,99 @@ func TestShellTool_WorkspaceEffectiveCwdEscapeBlocked(t *testing.T) {
 	require.NoError(t, err, "outside canary was deleted")
 	_, err = os.Stat(filepath.Join(outside, "pwn.txt"))
 	require.True(t, os.IsNotExist(err), "a blocked command created a file outside the workspace")
+}
+
+// TestShellTool_WorkspaceScriptOperandAllowed covers a sed program that starts
+// with '/': it is a program, not a path, so the workspace layer must not reject
+// it.
+func TestShellTool_WorkspaceScriptOperandAllowed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX AST workspace guard")
+	}
+
+	workspace := t.TempDir()
+	target := filepath.Join(workspace, "payment_required.go")
+	require.NoError(t, os.WriteFile(target, []byte("package x402\n\n\n"), 0o600))
+
+	tool := newWorkspaceGuardTestTool(t, workspace)
+	result := runWorkspaceGuardCommand(t, tool,
+		`sed -i -e '/^\n*$/{$d;N;ba' -e '}' payment_required.go`)
+	require.NotContains(t, result.ForLLM, "path outside working dir")
+}
+
+// TestShellTool_WorkspaceRootFromSubdirCwd checks that absolute paths inside
+// the workspace root are allowed even when the call starts in a subdirectory.
+func TestShellTool_WorkspaceRootFromSubdirCwd(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX workspace guard")
+	}
+
+	workspace := t.TempDir()
+	sub := filepath.Join(workspace, "sub")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+	rootFile := filepath.Join(workspace, "root.txt")
+	require.NoError(t, os.WriteFile(rootFile, []byte("root-ok\n"), 0o600))
+
+	tool, err := newTestExecTool(workspace, true)
+	require.NoError(t, err)
+	result := tool.Execute(context.Background(), map[string]any{
+		"action":  "run",
+		"command": `cat "` + rootFile + `"`,
+		"cwd":     sub,
+	})
+	require.False(t, result.IsError, "expected workspace-root file to be allowed: %s", result.ForLLM)
+	require.Contains(t, result.ForLLM, "root-ok")
+}
+
+// TestShellTool_SourceInternalWorkspaceAllowed allows sourcing scripts inside
+// the workspace while keeping external and dynamic source targets blocked.
+func TestShellTool_SourceInternalWorkspaceAllowed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX source builtin")
+	}
+
+	workspace := t.TempDir()
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(workspace, "env.sh"), []byte("echo sourced-ok\n"), 0o600),
+	)
+
+	tool, err := newTestExecTool(workspace, true)
+	require.NoError(t, err)
+	for _, command := range []string{
+		"source ./env.sh",
+		"source $PWD/env.sh",
+		". ./env.sh",
+	} {
+		if guarded := tool.guardCommand(command, workspace); guarded != "" {
+			t.Fatalf("expected %q to be allowed, got: %s", command, guarded)
+		}
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"action":  "run",
+		"command": ". ./env.sh",
+	})
+	require.False(t, result.IsError, result.ForLLM)
+	require.Contains(t, result.ForLLM, "sourced-ok")
+
+	blocked := []string{
+		"source /etc/passwd",
+		". ../outside.sh",
+		`source "$SCRIPT"`,
+	}
+	for _, command := range blocked {
+		if guarded := tool.guardCommand(command, workspace); guarded == "" {
+			t.Fatalf("expected %q to be blocked", command)
+		}
+	}
+
+	unrestricted, err := newTestExecTool(workspace, false)
+	require.NoError(t, err)
+	if guarded := unrestricted.guardCommand("source ./env.sh", workspace); guarded != "" {
+		t.Fatalf("expected internal source to be allowed without workspace restriction, got: %s", guarded)
+	}
+	if guarded := unrestricted.guardCommand("source /etc/passwd", workspace); guarded == "" {
+		t.Fatal("expected external source to remain blocked without workspace restriction")
+	}
 }

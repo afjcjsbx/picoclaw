@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/providers/common"
-	"github.com/sipeed/picoclaw/pkg/seahorse"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg/seahorse"
 )
 
 // overloadProvider fails with errs in order, then answers "summary".
@@ -119,6 +119,31 @@ func TestChatRetryingTransient(t *testing.T) {
 	})
 }
 
+func TestLLMRetryShouldRetry(t *testing.T) {
+	retry := llmRetry{max: 2}
+	cases := []struct {
+		name       string
+		err        error
+		attempt    int
+		wantReason string
+		wantOK     bool
+	}{
+		{"first transient", httpStatusError(429), 0, "rate_limit", true},
+		{"last allowed attempt", httpStatusError(503), 1, "server_error", true},
+		{"budget exhausted", httpStatusError(503), 2, "", false},
+		{"non-transient", httpStatusError(400), 0, "", false},
+		{"success", nil, 0, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reason, ok := retry.shouldRetry(tc.err, tc.attempt)
+			if ok != tc.wantOK || reason != tc.wantReason {
+				t.Fatalf("shouldRetry() = (%q, %v), want (%q, %v)", reason, ok, tc.wantReason, tc.wantOK)
+			}
+		})
+	}
+}
+
 func TestLLMRetryWait(t *testing.T) {
 	retry := llmRetry{max: 3, backoff: 2 * time.Second}
 	for n, want := range []time.Duration{2 * time.Second, 4 * time.Second, 6 * time.Second} {
@@ -178,7 +203,7 @@ func TestLegacySummarizer_RetriesOverloadedUpstream(t *testing.T) {
 }
 
 func TestSeahorseCompleteFn_RetriesOverloadedUpstream(t *testing.T) {
-	complete := func(p providers.LLMProvider, retry llmRetry) (string, error) {
+	complete := func(p providers.LLMProvider, retry llmRetry) (string, string, error) {
 		return providerToCompleteFnWithOptions(
 			p,
 			"m",
@@ -192,13 +217,13 @@ func TestSeahorseCompleteFn_RetriesOverloadedUpstream(t *testing.T) {
 	}
 
 	p := &overloadProvider{errs: []error{httpStatusError(503)}}
-	got, err := complete(p, llmRetry{max: 2, backoff: time.Millisecond})
-	if err != nil || got != "summary" || p.calls != 2 {
-		t.Fatalf("got %q, err %v after %d calls; want the summary after one retry", got, err, p.calls)
+	got, model, err := complete(p, llmRetry{max: 2, backoff: time.Millisecond})
+	if err != nil || got != "summary" || model != "m" || p.calls != 2 {
+		t.Fatalf("got %q (model %q), err %v after %d calls; want the summary after one retry", got, model, err, p.calls)
 	}
 
 	p = &overloadProvider{errs: []error{httpStatusError(503)}}
-	if _, err := complete(p, llmRetry{}); err == nil || p.calls != 1 {
+	if _, _, err := complete(p, llmRetry{}); err == nil || p.calls != 1 {
 		t.Fatalf("without retries the first failure must surface (err=%v, calls=%d)", err, p.calls)
 	}
 }

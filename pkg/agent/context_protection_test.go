@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 func TestAutoTailTokenBudget(t *testing.T) {
@@ -590,4 +590,14 @@ func TestContextProtectionConfig_ExplicitZeroAndOmitted(t *testing.T) {
 		omitted.MinTailUserMessages != nil || omitted.TailTokenBudget != nil {
 		t.Fatal("omitted protection fields must stay nil so agent defaults apply")
 	}
+}
+
+// computeHistoryProtection resolves the protected head and tail for
+// history[:compactableEnd] using the agent's configured protection policy.
+func computeHistoryProtection(
+	history []providers.Message,
+	compactableEnd int,
+	agent *AgentInstance,
+) historyProtection {
+	return computeHistoryProtectionWith(history, compactableEnd, agent, nil)
 }

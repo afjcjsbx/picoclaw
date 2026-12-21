@@ -19,14 +19,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/identity"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	mediastore "github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/textutil"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/identity"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	mediastore "github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/wsutil"
 )
 
 // allSessionsSessionID identifies observer connections that receive
@@ -36,9 +37,8 @@ const allSessionsSessionID = "*"
 // picoConn represents a single WebSocket connection.
 type picoConn struct {
 	id        string
-	conn      *websocket.Conn
+	conn      *wsutil.Conn
 	sessionID string
-	writeMu   sync.Mutex
 	closed    atomic.Bool
 	cancel    context.CancelFunc // cancels per-connection goroutines (e.g. pingLoop)
 }
@@ -199,18 +199,22 @@ func (pc *picoConn) writeJSON(v any) error {
 	if pc.closed.Load() {
 		return fmt.Errorf("connection closed")
 	}
-	pc.writeMu.Lock()
-	defer pc.writeMu.Unlock()
+	if pc.conn == nil {
+		return fmt.Errorf("connection not established")
+	}
 	return pc.conn.WriteJSON(v)
 }
 
 // close closes the connection.
 func (pc *picoConn) close() {
-	if pc.closed.CompareAndSwap(false, true) {
-		if pc.cancel != nil {
-			pc.cancel()
-		}
-		pc.conn.Close()
+	if !pc.closed.CompareAndSwap(false, true) {
+		return
+	}
+	if pc.cancel != nil {
+		pc.cancel()
+	}
+	if pc.conn != nil {
+		_ = pc.conn.Close()
 	}
 }
 
@@ -251,11 +255,22 @@ func NewPicoChannel(
 
 	allowOrigins := cfg.AllowOrigins
 	checkOrigin := func(r *http.Request) bool {
-		if len(allowOrigins) == 0 {
-			return true // allow all if not configured
+		origins := r.Header.Values("Origin")
+		if len(origins) == 0 {
+			// Non-browser clients do not send Origin and still must authenticate
+			// with the channel token.
+			return true
 		}
-		origin := r.Header.Get("Origin")
+		if len(origins) != 1 {
+			return false
+		}
+		origin := strings.TrimSpace(origins[0])
+		if origin == "" || len(allowOrigins) == 0 {
+			// Fail closed: browser origins require an explicit allow_origins entry.
+			return false
+		}
 		for _, allowed := range allowOrigins {
+			allowed = strings.TrimSpace(allowed)
 			if allowed == "*" || allowed == origin {
 				return true
 			}
@@ -300,9 +315,15 @@ func (c *PicoChannel) createAndAddConnection(conn *websocket.Conn, sessionID str
 		}
 	}
 
+	var wrapped *wsutil.Conn
+	if conn != nil {
+		wrapped = wsutil.New(conn)
+		// Large inline media payloads can take longer than the shared default.
+		wrapped.SetWriteTimeout(0)
+	}
 	pc := &picoConn{
 		id:        connID,
-		conn:      conn,
+		conn:      wrapped,
 		sessionID: sessionID,
 	}
 
@@ -1486,9 +1507,7 @@ func (c *PicoChannel) pingLoop(pc *picoConn, interval time.Duration) {
 			if pc.closed.Load() {
 				return
 			}
-			pc.writeMu.Lock()
 			err := pc.conn.WriteMessage(websocket.PingMessage, nil)
-			pc.writeMu.Unlock()
 			if err != nil {
 				return
 			}

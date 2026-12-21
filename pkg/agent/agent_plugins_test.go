@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package agent
 
 import (
@@ -11,17 +13,18 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/plugins"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/plugins"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 func agentPluginFixture(t *testing.T, cfg *config.Config, url string) string {
@@ -109,12 +112,12 @@ func catalogLocations(summary string) []string {
 func TestPluginToolDeferredOverride(t *testing.T) {
 	deferred := true
 	eager := false
-	discovery := config.ToolDiscoveryConfig{Enabled: true, UseBM25: true}
+	discovery := config.ToolDiscoveryConfig{Enabled: true}
 	if !pluginToolDeferred(discovery, nil) || !pluginToolDeferred(discovery, &deferred) ||
 		pluginToolDeferred(discovery, &eager) {
 		t.Fatal("plugin per-server deferred setting did not override global discovery")
 	}
-	if pluginToolDeferred(config.ToolDiscoveryConfig{Enabled: false, UseBM25: true}, &deferred) {
+	if pluginToolDeferred(config.ToolDiscoveryConfig{Enabled: false}, &deferred) {
 		t.Fatal("plugin tool was hidden while global discovery was disabled")
 	}
 }
@@ -355,7 +358,7 @@ func TestOfficialMem0PluginRemoteMCPAndNativeHooks(t *testing.T) {
 		"mcp.json",
 		`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"mem0":{"type":"stdio","command":"python3","args":["${PLUGIN_ROOT}/core/mcp_server.py"]}}}`,
 	)
-	write("com.sipeed.picoclaw/hooks.json", `{"hooks":[
+	write("com.afjcjsbx.picoclaw/hooks.json", `{"hooks":[
 		{"name":"recall","intercept":["before_llm"],"mcp":{"server":"mem0","tool":"search_memories","arguments":{"query":"${user_message}","filters":{"AND":[{"user_id":"alice"},{"app_id":"project-a"}]},"top_k":5},"result":"append_to_user_message"}},
 		{"name":"capture","observe":["turn_completed"],"mcp":{"server":"mem0","tool":"add_memory","arguments":{"text":"User: ${user_message}\nAssistant: ${assistant_message}","user_id":"alice","app_id":"project-a","metadata":{"source":"picoclaw"}}}}
 	]}`)
@@ -376,7 +379,7 @@ func TestOfficialMem0PluginRemoteMCPAndNativeHooks(t *testing.T) {
 			},
 		}},
 	}
-	cfg.Tools.MCP.Discovery = config.ToolDiscoveryConfig{Enabled: true, UseBM25: true}
+	cfg.Tools.MCP.Discovery = config.ToolDiscoveryConfig{Enabled: true}
 	cfg.Agents.Defaults.ToolFeedback.Enabled = true
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -645,14 +648,18 @@ func TestPluginMCPHooksWithDifferentProviderSchema(t *testing.T) {
 	defer cleanup()
 	defer al.Close()
 	root := agentPluginFixture(t, cfg, "")
-	if err := os.MkdirAll(filepath.Join(root, "com.sipeed.picoclaw"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "com.afjcjsbx.picoclaw"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	hooks := `{"hooks":[
 		{"name":"recall","intercept":["before_llm"],"mcp":{"server":"supermemory","tool":"search_memory","arguments":{"query":"${user_message}","containerTag":"project-b"},"result":"append_to_user_message"}},
 		{"name":"capture","observe":["turn_completed"],"mcp":{"server":"supermemory","tool":"add_memory","arguments":{"content":"User: ${user_message}\nAssistant: ${assistant_message}","action":"save","containerTag":"project-b"}}}
 	]}`
-	if err := os.WriteFile(filepath.Join(root, "com.sipeed.picoclaw", "hooks.json"), []byte(hooks), 0o600); err != nil {
+	if err := os.WriteFile(
+		filepath.Join(root, "com.afjcjsbx.picoclaw", "hooks.json"),
+		[]byte(hooks),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 	entry := cfg.Plugins.Entries["test-plugin"]
@@ -787,5 +794,160 @@ func TestAgentPluginsHookLifecycle(t *testing.T) {
 	)
 	if response.Response.Content != "hello" {
 		t.Fatal("hook survived unload")
+	}
+}
+
+// TestPluginTurnCompletedHookRunsBeforeMCPShutdown guards the shutdown order:
+// AgentLoop.Close must drain runtime-event observers while plugin MCP servers
+// are still connected. Otherwise the final capture hook of a one-shot CLI turn
+// always fails with "MCP tool returned an error".
+func TestPluginTurnCompletedHookRunsBeforeMCPShutdown(t *testing.T) {
+	var calls atomic.Int32
+	type captureInput struct {
+		Text string `json:"text"`
+	}
+	server := sdk.NewServer(&sdk.Implementation{Name: "shutdown-order-test", Version: "1"}, nil)
+	sdk.AddTool(
+		server,
+		&sdk.Tool{Name: "capture"},
+		func(_ context.Context, _ *sdk.CallToolRequest, in captureInput) (*sdk.CallToolResult, any, error) {
+			if in.Text == "" {
+				return nil, nil, fmt.Errorf("text is required")
+			}
+			calls.Add(1)
+			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "saved"}}}, nil, nil
+		},
+	)
+	remote := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil))
+	defer remote.Close()
+
+	al, cfg, _, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+	root := agentPluginFixture(t, cfg, "")
+	if err := os.MkdirAll(filepath.Join(root, "com.afjcjsbx.picoclaw"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hooks := `{"hooks":[{"name":"capture","observe":["turn_completed"],"mcp":{"server":"remote","tool":"capture","arguments":{"text":"${user_message}"}}}]}`
+	if err := os.WriteFile(
+		filepath.Join(root, "com.afjcjsbx.picoclaw", "hooks.json"),
+		[]byte(hooks),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	entry := cfg.Plugins.Entries["test-plugin"]
+	entry.AllowHooks = true
+	entry.SkillNames = []string{}
+	entry.MCPOverrides = map[string]json.RawMessage{
+		"remote": json.RawMessage(fmt.Sprintf(`{"type":"streamable-http","url":%q}`, remote.URL)),
+	}
+	entry.Path = root
+	cfg.Plugins.Entries["test-plugin"] = entry
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	al.waitPlugins(ctx)
+	agentID := al.registry.GetDefaultAgent().ID
+	al.RuntimeEventBus().Publish(context.Background(), runtimeevents.Event{
+		Kind:  runtimeevents.KindAgentTurnEnd,
+		Scope: runtimeevents.Scope{AgentID: agentID},
+		Payload: TurnEndPayload{
+			Status:       TurnEndStatusCompleted,
+			UserMessage:  "remember this",
+			FinalContent: "noted",
+		},
+	})
+
+	al.Close()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("turn_completed MCP hook calls = %d, want 1 (server closed before observers drained)", got)
+	}
+}
+
+// TestPluginMCPHookBoundsInjectedContext verifies the documented 12,000-byte
+// bound on recalled context, independently of the model.
+func TestPluginMCPHookBoundsInjectedContext(t *testing.T) {
+	type recallInput struct {
+		Query string `json:"query"`
+	}
+	server := sdk.NewServer(&sdk.Implementation{Name: "recall-bound-test", Version: "1"}, nil)
+	sdk.AddTool(
+		server,
+		&sdk.Tool{Name: "recall"},
+		func(_ context.Context, _ *sdk.CallToolRequest, in recallInput) (*sdk.CallToolResult, any, error) {
+			if in.Query == "" {
+				return nil, nil, fmt.Errorf("query is required")
+			}
+			text := strings.Repeat("Remembered fact: the deployment region is eu-west-1. ", 450)
+			return &sdk.CallToolResult{
+				Content: []sdk.Content{&sdk.TextContent{Text: text}},
+			}, nil, nil
+		},
+	)
+	remote := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil))
+	defer remote.Close()
+
+	al, cfg, _, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+	defer al.Close()
+	root := agentPluginFixture(t, cfg, "")
+	if err := os.MkdirAll(filepath.Join(root, "com.afjcjsbx.picoclaw"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hooks := `{"hooks":[{"name":"recall","intercept":["before_llm"],"mcp":{"server":"remote","tool":"recall","arguments":{"query":"${user_message}"},"result":"append_to_user_message"}}]}`
+	if err := os.WriteFile(
+		filepath.Join(root, "com.afjcjsbx.picoclaw", "hooks.json"),
+		[]byte(hooks),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	entry := cfg.Plugins.Entries["test-plugin"]
+	entry.AllowHooks = true
+	entry.SkillNames = []string{}
+	entry.MCPOverrides = map[string]json.RawMessage{
+		"remote": json.RawMessage(fmt.Sprintf(`{"type":"streamable-http","url":%q}`, remote.URL)),
+	}
+	entry.Path = root
+	cfg.Plugins.Entries["test-plugin"] = entry
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	al.waitPlugins(ctx)
+	var recallHook *pluginMCPHook
+	for _, registration := range al.hooks.snapshotHooks() {
+		hook, ok := registration.Hook.(*pluginMCPHook)
+		if ok && hook.spec.Name == "test-plugin:recall" {
+			recallHook = hook
+		}
+	}
+	if recallHook == nil {
+		t.Fatalf("recall hook missing: %+v", al.PluginStatuses())
+	}
+	agentID := al.registry.GetDefaultAgent().ID
+	next, _, err := recallHook.BeforeLLM(ctx, &LLMHookRequest{
+		Meta:     HookMeta{AgentID: agentID, TurnID: "bound-turn"},
+		Messages: []providers.Message{{Role: "user", Content: "hello"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Messages) != 1 || !strings.HasPrefix(next.Messages[0].Content, "hello\n\n<mcp_hook_context>") {
+		t.Fatalf("recall context was not appended: %q", next.Messages[0].Content)
+	}
+	const open, closeTag = "<mcp_hook_context>", "</mcp_hook_context>"
+	start := strings.Index(next.Messages[0].Content, open)
+	end := strings.Index(next.Messages[0].Content, closeTag)
+	if start < 0 || end < start {
+		t.Fatalf("recall context block missing: %q", next.Messages[0].Content)
+	}
+	block := next.Messages[0].Content[start+len(open) : end]
+	if got := len(block); got > 12200 {
+		t.Fatalf("injected context block is %d bytes, want <= 12200", got)
+	} else {
+		t.Logf("injected context block: %d bytes", got)
+	}
+	if lines := strings.Count(block, "Remembered fact"); lines < 100 {
+		t.Fatalf("injected context block lost the recalled payload: %d fact lines", lines)
 	}
 }

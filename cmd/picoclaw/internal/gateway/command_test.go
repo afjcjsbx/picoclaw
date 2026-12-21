@@ -30,6 +30,13 @@ func TestNewGatewayCommand(t *testing.T) {
 	assert.NotNil(t, cmd.Flags().Lookup("debug"))
 	assert.NotNil(t, cmd.Flags().Lookup("allow-empty"))
 	assert.NotNil(t, cmd.Flags().Lookup("host"))
+	assert.Equal(t, "false", cmd.Flags().Lookup("ipc").DefValue)
+}
+
+func TestGatewayCommandRejectsIPCWithHost(t *testing.T) {
+	cmd := NewGatewayCommand()
+	cmd.SetArgs([]string{"--ipc", "--host", "127.0.0.1"})
+	require.ErrorContains(t, cmd.Execute(), "--host cannot be used with --ipc")
 }
 
 func TestResolveGatewayHostOverride(t *testing.T) {

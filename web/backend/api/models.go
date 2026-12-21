@@ -12,10 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/audio/asr"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 // registerModelRoutes binds model list management endpoints to the ServeMux.
@@ -80,107 +79,6 @@ type defaultChainRequest struct {
 	FallbackChain []string `json:"fallback_chain"`
 }
 
-func normalizeStoredModelConfig(mc *config.ModelConfig, defaultProvider string) bool {
-	if mc == nil {
-		return false
-	}
-
-	changed := false
-	modelName := strings.TrimSpace(mc.ModelName)
-	if modelName != mc.ModelName {
-		mc.ModelName = modelName
-		changed = true
-	}
-	model := strings.TrimSpace(mc.Model)
-	if model != mc.Model {
-		mc.Model = model
-		changed = true
-	}
-	provider := strings.TrimSpace(mc.Provider)
-	if provider != mc.Provider {
-		mc.Provider = provider
-		changed = true
-	}
-	authMethod := strings.ToLower(strings.TrimSpace(mc.AuthMethod))
-	if authMethod != mc.AuthMethod {
-		mc.AuthMethod = authMethod
-		changed = true
-	}
-	providerSort := strings.ToLower(strings.TrimSpace(mc.ProviderSort))
-	if providerSort != mc.ProviderSort {
-		mc.ProviderSort = providerSort
-		changed = true
-	}
-
-	if provider != "" {
-		normalizedProvider := providers.NormalizeProvider(provider)
-		if providers.IsSupportedModelProvider(normalizedProvider) && normalizedProvider != provider {
-			mc.Provider = normalizedProvider
-			changed = true
-		}
-		if mc.Provider == "elevenlabs" {
-			if _, strippedModel, found := strings.Cut(
-				model,
-				"/",
-			); found &&
-				providers.NormalizeProvider(strings.TrimSpace(provider)) == "elevenlabs" {
-				strippedModel = strings.TrimSpace(strippedModel)
-				if strippedModel != "" && strippedModel != mc.Model {
-					mc.Model = strippedModel
-					changed = true
-				}
-			}
-			if strings.TrimSpace(mc.Model) != asr.ElevenLabsSupportedModelID() {
-				mc.Model = asr.ElevenLabsSupportedModelID()
-				changed = true
-			}
-		}
-		return changed
-	}
-
-	effectiveProvider, modelID := providers.SplitModelProviderAndID(model, defaultProvider)
-	if effectiveProvider == "" {
-		return changed
-	}
-	if mc.Provider != effectiveProvider {
-		mc.Provider = effectiveProvider
-		changed = true
-	}
-	if mc.Model != modelID {
-		mc.Model = modelID
-		changed = true
-	}
-	return changed
-}
-
-func normalizeIncomingModelConfig(mc *config.ModelConfig, defaultProvider string) {
-	if mc == nil {
-		return
-	}
-
-	mc.ModelName = strings.TrimSpace(mc.ModelName)
-	mc.Model = strings.TrimSpace(mc.Model)
-	mc.Provider = strings.TrimSpace(mc.Provider)
-	mc.AuthMethod = strings.ToLower(strings.TrimSpace(mc.AuthMethod))
-	mc.ProviderSort = strings.ToLower(strings.TrimSpace(mc.ProviderSort))
-	if mc.Provider == "" {
-		mc.Provider, mc.Model = providers.SplitModelProviderAndID(mc.Model, defaultProvider)
-	} else {
-		mc.Provider = providers.NormalizeProvider(mc.Provider)
-		if mc.Provider == "elevenlabs" {
-			if _, strippedModel, found := strings.Cut(mc.Model, "/"); found {
-				strippedModel = strings.TrimSpace(strippedModel)
-				if strippedModel != "" {
-					mc.Model = strippedModel
-				}
-			}
-		}
-	}
-	if mc.Provider == "antigravity" && mc.AuthMethod == "" {
-		mc.AuthMethod = "oauth"
-	}
-}
-
 func createAllowedForProvider(provider string) bool {
 	normalized := providers.NormalizeProvider(provider)
 	switch normalized {
@@ -235,8 +133,8 @@ func validateIncomingModelConfig(mc *config.ModelConfig, existing *config.ModelC
 	if !providers.IsSupportedModelProvider(mc.Provider) {
 		return fmt.Errorf("provider %q is not supported", mc.Provider)
 	}
-	if mc.Provider == "elevenlabs" && strings.TrimSpace(mc.Model) != asr.ElevenLabsSupportedModelID() {
-		return fmt.Errorf("provider %q only supports model %q", mc.Provider, asr.ElevenLabsSupportedModelID())
+	if mc.Provider == "elevenlabs" && strings.TrimSpace(mc.Model) != providers.ElevenLabsTranscriptionModelID {
+		return fmt.Errorf("provider %q only supports model %q", mc.Provider, providers.ElevenLabsTranscriptionModelID)
 	}
 	if !createAllowedForProvider(mc.Provider) {
 		if existing == nil {
@@ -258,7 +156,7 @@ func normalizeStoredModelProviders(cfg *config.Config) bool {
 	changed := false
 	defaultProvider := defaultChainProvider(cfg)
 	for _, model := range cfg.ModelList {
-		if normalizeStoredModelConfig(model, defaultProvider) {
+		if providers.NormalizeStoredModelConfig(model, defaultProvider) {
 			changed = true
 		}
 	}
@@ -375,7 +273,7 @@ func validateDefaultChainModelSet(
 		effectiveModelCfg := modelCfg
 		if strings.TrimSpace(modelCfg.Provider) == "" {
 			clone := *modelCfg
-			normalizeStoredModelConfig(&clone, defaultProvider)
+			providers.NormalizeStoredModelConfig(&clone, defaultProvider)
 			effectiveModelCfg = &clone
 		}
 		if !hasModelConfiguration(effectiveModelCfg) {
@@ -727,7 +625,7 @@ func (h *Handler) handleAddModel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Failed to load config: %v", err), http.StatusInternalServerError)
 		return
 	}
-	normalizeIncomingModelConfig(&mc.ModelConfig, defaultChainProvider(cfg))
+	providers.NormalizeIncomingModelConfig(&mc.ModelConfig, defaultChainProvider(cfg))
 	if err = validateIncomingModelConfig(&mc.ModelConfig, nil); err != nil {
 		http.Error(w, fmt.Sprintf("Validation error: %v", err), http.StatusBadRequest)
 		return
@@ -882,7 +780,7 @@ func (h *Handler) handleUpdateModel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	normalizeIncomingModelConfig(&mc.ModelConfig, defaultChainProvider(cfg))
+	providers.NormalizeIncomingModelConfig(&mc.ModelConfig, defaultChainProvider(cfg))
 	if err = validateIncomingModelConfig(&mc.ModelConfig, cfg.ModelList[idx]); err != nil {
 		http.Error(w, fmt.Sprintf("Validation error: %v", err), http.StatusBadRequest)
 		return
@@ -1582,36 +1480,45 @@ func (h *Handler) handleTestInlineModel(w http.ResponseWriter, r *http.Request) 
 	json.NewEncoder(w).Encode(result)
 }
 
-// probeModelConnectivity performs a real network probe to verify model endpoint reachability.
+// probeModelConnectivity performs a real network probe to verify model endpoint
+// reachability. Explicit user-triggered tests use a longer timeout than the
+// local availability probes because remote endpoints may need a fresh TLS
+// handshake and return large /models catalogs.
 func probeModelConnectivity(m *config.ModelConfig) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), modelConnectivityProbeTimeout)
+	defer cancel()
+	return probeModelConnectivityContext(ctx, m)
+}
+
+func probeModelConnectivityContext(ctx context.Context, m *config.ModelConfig) bool {
 	apiBase := modelProbeAPIBase(m)
 	protocol, modelID := splitModel(m)
 
 	switch protocol {
 	case "ollama":
-		return probeOllamaModel(apiBase, modelID)
+		return probeOllamaModelContext(ctx, apiBase, modelID)
 	case "vllm", "lmstudio", "gpt4free":
-		return probeOpenAICompatibleModel(apiBase, modelID, m.APIKey())
+		return probeOpenAICompatibleModelContext(ctx, apiBase, modelID, m.APIKey())
 	case "github-copilot":
-		return probeTCPService(apiBase)
+		return probeTCPServiceContext(ctx, apiBase)
 	case "anthropic", "anthropic-messages", "alibaba-coding-anthropic":
 		if hasLocalAPIBase(apiBase) {
 			// Local Anthropic-compatible endpoint (for example a proxy): the
 			// model listing contract may not be implemented, so only check TCP.
-			return probeTCPService(apiBase)
+			return probeTCPServiceContext(ctx, apiBase)
 		}
-		return probeAnthropicModel(apiBase, modelID, m.APIKey())
+		return probeAnthropicModelContext(ctx, apiBase, modelID, m.APIKey())
 	case "claude-cli":
 		return probeCommandAvailable("claude")
 	case "codex-cli":
 		return probeCommandAvailable("codex")
 	case "gemini":
-		return probeGeminiModel(apiBase, modelID, m.APIKey())
+		return probeGeminiModelContext(ctx, apiBase, modelID, m.APIKey())
 	default:
 		// For remote providers (OpenAI, Anthropic, DeepSeek, etc.),
 		// make a real GET /models request to verify connectivity and credentials.
 		if apiBase != "" {
-			return probeOpenAICompatibleModel(apiBase, modelID, m.APIKey())
+			return probeOpenAICompatibleModelContext(ctx, apiBase, modelID, m.APIKey())
 		}
 		return false
 	}

@@ -17,19 +17,17 @@ import (
 	"time"
 	"unicode"
 
-	kagiopenapi "github.com/kagisearch/kagi-openapi-golang"
-
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/textutil"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 const (
 	userAgent       = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 	sogouUserAgent  = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
-	userAgentHonest = "picoclaw/%s (+https://github.com/sipeed/picoclaw; AI assistant bot)"
+	userAgentHonest = "picoclaw/%s (+https://github.com/afjcjsbx/picoclaw; AI assistant bot)"
 
 	// HTTP client timeouts for web tool providers.
 	searchTimeout     = 10 * time.Second // Brave, Tavily, DuckDuckGo
@@ -344,21 +342,25 @@ func mapKeenablePublishedAfter(rangeCode string, now time.Time) string {
 	return since.UTC().Format(time.DateOnly)
 }
 
-func mapKagiLensTimeFilter(rangeCode string, now time.Time) *kagiopenapi.SearchRequestLens {
-	lens := kagiopenapi.NewSearchRequestLens()
+// kagiLens is the time filter of a Kagi search request.
+type kagiLens struct {
+	TimeRelative string `json:"time_relative,omitempty"`
+	TimeAfter    string `json:"time_after,omitempty"`
+}
+
+func mapKagiLensTimeFilter(rangeCode string, now time.Time) *kagiLens {
 	switch rangeCode {
 	case "d":
-		lens.SetTimeRelative("day")
+		return &kagiLens{TimeRelative: "day"}
 	case "w":
-		lens.SetTimeRelative("week")
+		return &kagiLens{TimeRelative: "week"}
 	case "m":
-		lens.SetTimeRelative("month")
+		return &kagiLens{TimeRelative: "month"}
 	case "y":
-		lens.SetTimeAfter(now.AddDate(-1, 0, 0).Format("2006-01-02"))
+		return &kagiLens{TimeAfter: now.AddDate(-1, 0, 0).Format(time.DateOnly)}
 	default:
 		return nil
 	}
-	return lens
 }
 
 // retryableSearchStatus reports whether a failed search response is worth
@@ -655,12 +657,18 @@ func (p *KagiSearchProvider) Search(
 		client = &http.Client{Timeout: searchTimeout}
 	}
 
-	apiClient := newKagiAPIClient(client, p.baseURL)
-	searchReq := kagiopenapi.NewSearchRequest(query)
-	searchReq.SetLimit(int32(count))
-	if lens := mapKagiLensTimeFilter(rangeCode, time.Now().UTC()); lens != nil {
-		searchReq.SetLens(*lens)
+	payload, err := json.Marshal(struct {
+		Query      string    `json:"query"`
+		Workflow   string    `json:"workflow"`
+		Format     string    `json:"format"`
+		Limit      int       `json:"limit"`
+		SafeSearch bool      `json:"safe_search"`
+		Lens       *kagiLens `json:"lens,omitempty"`
+	}{query, "search", "json", count, true, mapKagiLensTimeFilter(rangeCode, time.Now().UTC())})
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal payload: %w", err)
 	}
+	searchURL := kagiServerURL(p.baseURL) + "/search"
 
 	var lastErr error
 	iter := p.keyPool.NewIterator()
@@ -671,38 +679,33 @@ func (p *KagiSearchProvider) Search(
 			break
 		}
 
-		authCtx := context.WithValue(ctx, kagiopenapi.ContextAccessToken, apiKey)
-		searchResp, httpResp, err := apiClient.SearchAPI.Search(authCtx).SearchRequest(*searchReq).Execute()
-		if httpResp != nil && httpResp.Body != nil {
-			defer httpResp.Body.Close()
-		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, bytes.NewReader(payload))
 		if err != nil {
-			if httpResp != nil {
-				if httpResp.StatusCode >= 200 && httpResp.StatusCode < 300 {
-					results, parseErr := fallbackKagiSearchResults(httpResp, count)
-					if parseErr != nil {
-						return "", parseErr
-					}
-					return formatKagiSearchResults(query, results), nil
-				}
-				lastErr = kagiStatusError(httpResp.StatusCode)
-				if httpResp.StatusCode == http.StatusTooManyRequests ||
-					httpResp.StatusCode == http.StatusUnauthorized ||
-					httpResp.StatusCode == http.StatusForbidden ||
-					httpResp.StatusCode >= 500 {
-					continue
-				}
-				return "", lastErr
-			}
-			lastErr = fmt.Errorf("request failed: %w", err)
+			return "", fmt.Errorf("failed to create request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("User-Agent", fmt.Sprintf(userAgentHonest, config.Version))
+
+		body, status, err := sendSearchRequest(client, req)
+		if err != nil {
+			lastErr = err
 			continue
 		}
 
-		results := kagiSearchResults(searchResp, count)
-		if len(results) == 0 {
-			return fmt.Sprintf("No results for: %s", query), nil
+		if status < 200 || status > 299 {
+			lastErr = kagiStatusError(status)
+			if retryableSearchStatus(status) {
+				continue
+			}
+			return "", lastErr
 		}
 
+		results, err := parseKagiSearchResults(body, count)
+		if err != nil {
+			return "", err
+		}
 		return formatKagiSearchResults(query, results), nil
 	}
 
@@ -843,17 +846,6 @@ func (p *KeenableSearchProvider) Search(
 	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
 }
 
-func newKagiAPIClient(client *http.Client, baseURL string) *kagiopenapi.APIClient {
-	cfg := kagiopenapi.NewConfiguration()
-	cfg.UserAgent = fmt.Sprintf(userAgentHonest, config.Version)
-	cfg.HTTPClient = client
-	cfg.Servers = kagiopenapi.ServerConfigurations{{
-		URL:         kagiServerURL(baseURL),
-		Description: "Kagi Search API endpoint",
-	}}
-	return kagiopenapi.NewAPIClient(cfg)
-}
-
 func formatKagiSearchResults(query string, results []SearchResultItem) string {
 	if len(results) == 0 {
 		return fmt.Sprintf("No results for: %s", query)
@@ -910,7 +902,7 @@ func kagiStatusError(statusCode int) error {
 	}
 }
 
-type kagiFallbackResult struct {
+type kagiResult struct {
 	Type      int    `json:"t"`
 	URL       string `json:"url"`
 	Title     string `json:"title"`
@@ -919,18 +911,7 @@ type kagiFallbackResult struct {
 	Published string `json:"published"`
 }
 
-func fallbackKagiSearchResults(resp *http.Response, count int) ([]SearchResultItem, error) {
-	if resp == nil || resp.Body == nil {
-		return nil, fmt.Errorf("failed to parse response: empty response body")
-	}
-	body, err := readSearchBody(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-	return parseFallbackKagiSearchResults(body, count)
-}
-
-func parseFallbackKagiSearchResults(body []byte, count int) ([]SearchResultItem, error) {
+func parseKagiSearchResults(body []byte, count int) ([]SearchResultItem, error) {
 	if count <= 0 {
 		count = 10
 	}
@@ -949,27 +930,27 @@ func parseFallbackKagiSearchResults(body []byte, count int) ([]SearchResultItem,
 	switch data[0] {
 	case '{':
 		var modern struct {
-			Search []kagiFallbackResult `json:"search"`
+			Search []kagiResult `json:"search"`
 		}
 		if err := json.Unmarshal(data, &modern); err != nil {
 			return nil, fmt.Errorf("failed to parse response: %w", err)
 		}
-		appendFallbackKagiResults(&results, modern.Search, count, false)
+		appendKagiResults(&results, modern.Search, count, false)
 	case '[':
-		var legacy []kagiFallbackResult
+		var legacy []kagiResult
 		if err := json.Unmarshal(data, &legacy); err != nil {
 			return nil, fmt.Errorf("failed to parse response: %w", err)
 		}
-		appendFallbackKagiResults(&results, legacy, count, true)
+		appendKagiResults(&results, legacy, count, true)
 	default:
 		return nil, fmt.Errorf("failed to parse response: unexpected data shape")
 	}
 	return results, nil
 }
 
-func appendFallbackKagiResults(
+func appendKagiResults(
 	results *[]SearchResultItem,
-	items []kagiFallbackResult,
+	items []kagiResult,
 	count int,
 	requireLegacyType bool,
 ) {
@@ -995,33 +976,6 @@ func appendFallbackKagiResults(
 			Published: published,
 		})
 	}
-}
-
-func kagiSearchResults(searchResp *kagiopenapi.Search200Response, count int) []SearchResultItem {
-	if count <= 0 {
-		count = 10
-	}
-	if searchResp == nil || searchResp.Data == nil {
-		return nil
-	}
-
-	results := make([]SearchResultItem, 0, count)
-	for _, item := range searchResp.Data.Search {
-		if len(results) >= count {
-			break
-		}
-		urlStr := strings.TrimSpace(item.GetUrl())
-		if urlStr == "" {
-			continue
-		}
-		results = append(results, SearchResultItem{
-			Title:     cleanSearchText(item.GetTitle()),
-			URL:       urlStr,
-			Snippet:   cleanSearchText(item.GetSnippet()),
-			Published: strings.TrimSpace(item.GetTime()),
-		})
-	}
-	return results
 }
 
 func cleanSearchText(content string) string {
@@ -1822,19 +1776,7 @@ func ResolveWebSearchProviderName(opts WebSearchToolOptions, query string) (stri
 }
 
 var (
-	knownWebSearchProviders = []string{
-		"sogou",
-		"duckduckgo",
-		"gemini",
-		"brave",
-		"tavily",
-		"kagi",
-		"keenable",
-		"perplexity",
-		"searxng",
-		"glm_search",
-		"baidu_search",
-	}
+	knownWebSearchProviders        = config.WebSearchProviderNames()
 	autoPrimaryWebSearchProviders  = []string{"perplexity", "brave", "kagi", "searxng", "tavily", "gemini", "keenable"}
 	autoFallbackWebSearchProviders = []string{"baidu_search", "glm_search"}
 )

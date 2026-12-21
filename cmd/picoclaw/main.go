@@ -16,25 +16,26 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/agent"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/auth"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/cliui"
-	configcmd "github.com/sipeed/picoclaw/cmd/picoclaw/internal/config"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/cron"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/gateway"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/mcp"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/model"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/onboard"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/plugin"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/skills"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/status"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/usage"
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal/version"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/memlimit"
-	"github.com/sipeed/picoclaw/pkg/updater"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/agent"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/auth"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/backupcmd"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/cliui"
+	configcmd "github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/config"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/cron"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/gateway"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/mcp"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/model"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/onboard"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/plugin"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/skills"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/status"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/usage"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal/version"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/memlimit"
+	"github.com/afjcjsbx/picoclaw/pkg/updater"
 )
 
 var rootNoColor bool
@@ -87,7 +88,7 @@ func syncCliUIColor(root *cobra.Command) {
 	cliui.Init(no || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb")
 }
 
-// earlyColorDisabled matches lipgloss/banner behavior from env and argv before Cobra parses flags.
+// earlyColorDisabled reports from env and argv, before Cobra parses flags, whether colors are off.
 func earlyColorDisabled() bool {
 	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
 		return true
@@ -116,7 +117,7 @@ picoclaw onboard
 picoclaw --no-color status`,
 		SilenceErrors: true,
 		// Avoid plain UsageString() on stderr/stdout when a command fails; cliui
-		// renders matching panels on stderr instead.
+		// appends the help to the error on stderr only for usage errors.
 		SilenceUsage: true,
 		PersistentPreRun: func(c *cobra.Command, _ []string) {
 			syncCliUIColor(c.Root())
@@ -124,7 +125,7 @@ picoclaw --no-color status`,
 	}
 
 	cmd.PersistentFlags().BoolVar(&rootNoColor, "no-color", false,
-		"Disable colors (boxed layout unchanged)")
+		"Disable colors")
 
 	cmd.SetHelpFunc(func(c *cobra.Command, _ []string) {
 		syncCliUIColor(c.Root())
@@ -142,6 +143,8 @@ picoclaw --no-color status`,
 		cron.NewCronCommand(),
 		mcp.NewMCPCommand(),
 		plugin.NewPluginCommand(),
+		backupcmd.NewBackupCommand(),
+		backupcmd.NewRestoreCommand(),
 		skills.NewSkillsCommand(),
 		model.NewModelCommand(),
 		updater.NewUpdateCommand("picoclaw"),
@@ -182,14 +185,28 @@ const machineOutputFlag = "json"
 // tree, so the command that runs keeps unparsed flags.
 func machineOutputRequested(args []string) bool {
 	cmd, rest, err := NewPicoclawCommand().Find(args)
-	if err != nil || cmd.Flags().Lookup(machineOutputFlag) == nil {
+	if err != nil {
 		return false
 	}
 	if cmd.ParseFlags(rest) != nil {
 		return false
 	}
-	enabled, err := cmd.Flags().GetBool(machineOutputFlag)
-	return err == nil && enabled
+	if cmd.Flags().Lookup(machineOutputFlag) != nil {
+		enabled, err := cmd.Flags().GetBool(machineOutputFlag)
+		if err == nil && enabled {
+			return true
+		}
+	}
+	if cmd.Flags().Lookup("output-format") != nil {
+		format, err := cmd.Flags().GetString("output-format")
+		if err == nil {
+			switched := strings.ToLower(strings.TrimSpace(format))
+			if switched == "json" || switched == "stream-json" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func main() {

@@ -15,21 +15,21 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/agent/interfaces"
-	"github.com/sipeed/picoclaw/pkg/audio/asr"
-	"github.com/sipeed/picoclaw/pkg/audio/tts"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/constants"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/redact"
-	"github.com/sipeed/picoclaw/pkg/state"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/agent/interfaces"
+	"github.com/afjcjsbx/picoclaw/pkg/audio/asr"
+	"github.com/afjcjsbx/picoclaw/pkg/audio/tts"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/state"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 type AgentLoop struct {
@@ -55,6 +55,7 @@ type AgentLoop struct {
 	// usageAnchors keeps the last provider-reported prompt size per session so
 	// compaction can use real usage instead of re-estimating history.
 	usageAnchors   *usageAnchorStore
+	tokenBudget    *dailyTokenBudget
 	fallback       *providers.FallbackChain
 	channelManager interfaces.ChannelManager
 	mediaStore     media.MediaStore
@@ -83,6 +84,7 @@ type AgentLoop struct {
 	// activeTurnStates tracks active turns per session to prevent duplicates.
 	activeTurnStates sync.Map
 	subTurnCounter   atomic.Int64
+	recentSubTurns   *subagentRecentStore
 
 	turnSeq atomic.Uint64
 
@@ -100,20 +102,23 @@ type AgentLoop struct {
 
 // processOptions configures how a message is processed
 type processOptions struct {
-	Dispatch                DispatchRequest // Normalized routed request boundary for this turn
-	SenderDisplayName       string          // Current sender display name for dynamic context
-	ForcedSkills            []string        // Skills explicitly requested for this message
-	TurnProfile             config.EffectiveTurnProfile
-	SystemPromptOverride    string              // Override the default system prompt (Used by SubTurns)
-	InitialSteeringMessages []providers.Message // Steering messages from refactor/agent
-	DefaultResponse         string              // Response when LLM returns empty
-	EnableSummary           bool                // Whether to trigger summarization
-	SendResponse            bool                // Whether to send response via bus
-	AllowInterimPicoPublish bool                // Whether pico tool-call interim text can be published when SendResponse is false
-	SuppressToolFeedback    bool                // Whether to suppress inline tool feedback messages
-	NoHistory               bool                // If true, don't load session history (for heartbeat)
-	SkipInitialSteeringPoll bool                // If true, skip the steering poll at loop start (used by Continue)
-	JoinSubTurns            bool                // Root turn waits for spawned children before answering (CLI)
+	Dispatch                 DispatchRequest // Normalized routed request boundary for this turn
+	SenderDisplayName        string          // Current sender display name for dynamic context
+	ForcedSkills             []string        // Skills explicitly requested for this message
+	TurnProfile              config.EffectiveTurnProfile
+	SystemPromptOverride     string              // Override the default system prompt (Used by SubTurns)
+	InitialSteeringMessages  []providers.Message // Steering messages from refactor/agent
+	DefaultResponse          string              // Response when LLM returns empty
+	EnableSummary            bool                // Whether to trigger summarization
+	SendResponse             bool                // Whether to send response via bus
+	AllowInterimPicoPublish  bool                // Whether pico tool-call interim text can be published when SendResponse is false
+	SuppressToolFeedback     bool                // Whether to suppress inline tool feedback messages
+	SuppressSubagentGuidance bool                // Whether to omit the "when to delegate" prompt block (leaf sub-turns)
+	NoHistory                bool                // If true, don't load session history (for heartbeat)
+	TokenBudgetExempt        bool                // If true, neither charge nor block daily token budgets (heartbeat)
+	SeedHistory              []providers.Message // Optional history used when NoHistory is set (SubTurn continuation)
+	SkipInitialSteeringPoll  bool                // If true, skip the steering poll at loop start (used by Continue)
+	JoinSubTurns             bool                // Root turn waits for spawned children before answering (CLI)
 }
 
 type continuationTarget struct {
@@ -280,12 +285,37 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					continue
 				}
 
+				// A running turn cannot be interrupted by the pre-turn budget
+				// check in processMessage, so enforce the sender's budget before
+				// admitting more work into its steering queue.
+				if msg.Channel != "system" {
+					if notice, exceeded := al.tokenBudgetBlockedNotice(
+						sessionKey,
+						msg.Channel,
+						msg.SenderID,
+					); notice != "" {
+						meta := HookMeta{
+							AgentID:    agentID,
+							SessionKey: sessionKey,
+							Source:     "token_budget",
+							turnContext: newTurnContext(
+								&msg.Context,
+								nil,
+								nil,
+							),
+						}
+						al.emitTokenBudgetExceeded(meta, exceeded)
+						al.publishActiveTurnCommandReply(ctx, msg, sessionKey, notice)
+						continue
+					}
+				}
+
 				// Another turn is already active (or reserved) for this session — enqueue
-				if err := al.enqueueSteeringMessage(sessionKey, agentID, providers.Message{
+				if err := al.enqueueSteeringMessageFrom(sessionKey, agentID, providers.Message{
 					Role:    "user",
 					Content: msg.Content,
 					Media:   append([]string(nil), msg.Media...),
-				}); err != nil {
+				}, msg.SenderID); err != nil {
 					logger.WarnCF("agent", "Failed to enqueue steering message",
 						map[string]any{
 							"error":       err.Error(),
@@ -384,20 +414,10 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					return
 				}
 
-				if al.mediaStore != nil && m.MediaScope != "" {
-					// Release inbound media only after the turn that consumes it
-					// completes. The previous TODO placed this in the dispatch
-					// loop, where it ran before the worker read the files.
-					defer func() {
-						if releaseErr := al.mediaStore.ReleaseAll(m.MediaScope); releaseErr != nil {
-							logger.WarnCF("agent", "Failed to release media", map[string]any{
-								"scope": m.MediaScope,
-								"error": releaseErr.Error(),
-							})
-						}
-					}()
-				}
-
+				// Inbound media is intentionally left to the media-store TTL
+				// cleaner. Releasing the per-message scope here deleted files
+				// that later turns still reference from session history, so a
+				// follow-up could not reload the image with load_image.
 				al.runTurnWithSteering(ctx, m)
 			}(msg, placeholder)
 		}
@@ -425,11 +445,11 @@ func (al *AgentLoop) Stop() {
 
 // Close releases resources held by agent session stores. Call after Stop.
 func (al *AgentLoop) Close() {
+	al.tokenBudget.Flush()
 	al.clearSessionModelOverrides()
-	// Drain runtime-event observers before unmounting plugin hooks. Turn-end
-	// events are published asynchronously, so closing the plugins first can
-	// discard the final event (notably in `picoclaw agent -m`, where Close
-	// follows ProcessDirect immediately).
+	// Drain runtime-event observers before closing plugin/MCP servers. A
+	// turn_completed capture hook still needs its MCP connection; closing the
+	// servers first makes the final hook of a one-shot CLI turn fail.
 	if al.hooks != nil {
 		al.hooks.Close()
 	}
@@ -542,11 +562,13 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	// Store new values
 	al.cfg = cfg
 	al.registry = registry
+	contextManager := al.contextManager
 
 	// Also update fallback chain with new config; rebuild rate limiter registry.
 	al.fallback = providers.NewFallbackChain(providers.NewCooldownTracker(), newRateLimiterRegistry(registry))
 
 	al.mu.Unlock()
+	logSummarizerReloadTarget(contextManager, registry, cfg)
 	// The reloaded config is live: swap the exact-masking set with it, so a
 	// rotated key is masked and a retired one is dropped.
 	redact.SetSecrets(cfg.SensitiveValues())

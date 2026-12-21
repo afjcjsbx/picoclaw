@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 func TestRuntimeEventLogFieldsSummarizeAgentPayload(t *testing.T) {
@@ -68,6 +68,37 @@ func TestRuntimeEventLogFieldsSummarizeLLMTokenUsage(t *testing.T) {
 		fields["output_tokens"] != 30 ||
 		fields["total_tokens"] != 150 {
 		t.Fatalf("missing LLM token usage summary fields: %#v", fields)
+	}
+}
+
+func TestRuntimeEventLogFieldsSummarizeSkippedToolHookOutcome(t *testing.T) {
+	fields := runtimeEventLogFields(runtimeevents.Event{
+		Kind:     runtimeevents.KindAgentToolExecSkipped,
+		Severity: runtimeevents.SeverityWarn,
+		Payload: ToolExecSkippedPayload{
+			Tool:        "bash",
+			Reason:      "Tool execution denied by hook: policy timeout",
+			HookOutcome: HookOutcomeHookTimeout,
+		},
+	})
+
+	if fields["tool"] != "bash" || fields["reason"] != "Tool execution denied by hook: policy timeout" {
+		t.Fatalf("missing skipped tool summary fields: %#v", fields)
+	}
+	if fields["hook_outcome"] != HookOutcomeHookTimeout {
+		t.Fatalf("hook_outcome = %#v, want %q", fields["hook_outcome"], HookOutcomeHookTimeout)
+	}
+
+	fields = runtimeEventLogFields(runtimeevents.Event{
+		Kind:     runtimeevents.KindAgentToolExecSkipped,
+		Severity: runtimeevents.SeverityWarn,
+		Payload: ToolExecSkippedPayload{
+			Tool:   "bash",
+			Reason: "turn aborted",
+		},
+	})
+	if _, ok := fields["hook_outcome"]; ok {
+		t.Fatalf("non-hook skip should not include hook_outcome: %#v", fields)
 	}
 }
 

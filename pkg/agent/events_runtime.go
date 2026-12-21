@@ -1,8 +1,8 @@
 package agent
 
 import (
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/redact"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
 )
 
 func (al *AgentLoop) publishRuntimeEvent(evt runtimeevents.Event) {
@@ -66,6 +66,7 @@ func runtimeSeverityForAgentEvent(kind runtimeevents.Kind, payload any) runtimee
 		return runtimeevents.SeverityError
 	case runtimeevents.KindAgentLLMRetry,
 		runtimeevents.KindAgentContextCompress,
+		runtimeevents.KindAgentTokenBudgetExceeded,
 		runtimeevents.KindAgentToolExecSkipped:
 		return runtimeevents.SeverityWarn
 	case runtimeevents.KindAgentTurnEnd:

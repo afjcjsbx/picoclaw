@@ -130,7 +130,7 @@ export function SubagentLimitsCard({
         <LimitField
           id="subagent-limit-depth"
           label={t("pages.agent.subagents.limits.max_depth", "Max depth")}
-          hint={t("pages.agent.subagents.limits.max_depth_hint", "Default: 3")}
+          hint={t("pages.agent.subagents.limits.max_depth_hint", "Default: 1")}
           value={limits.max_depth}
           min={0}
           onChange={(value) => onChange({ max_depth: value })}

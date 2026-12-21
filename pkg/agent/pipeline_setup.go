@@ -6,8 +6,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 // SetupTurn extracts the one-time initialization phase, returning a
@@ -19,7 +19,11 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 
 	var history []providers.Message
 	var summary string
-	if !ts.opts.NoHistory {
+	if ts.opts.NoHistory {
+		if len(ts.opts.SeedHistory) > 0 {
+			history = append([]providers.Message(nil), ts.opts.SeedHistory...)
+		}
+	} else {
 		if resp, err := p.ContextManager.Assemble(ctx, &AssembleRequest{
 			SessionKey: ts.sessionKey,
 			Budget:     ts.agent.ContextWindow,
@@ -31,6 +35,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			warnSessionStoreError(ts.sessionKey, "assemble", err)
 		}
 	}
+	summary = p.al.augmentSummaryWithSubagents(ts.sessionKey, summary)
 	ts.captureRestorePoint(history, summary)
 
 	contextualSkills := ts.activeSkills
@@ -83,6 +88,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			} else if err != nil {
 				warnSessionStoreError(ts.sessionKey, "assemble", err)
 			}
+			summary = p.al.augmentSummaryWithSubagents(ts.sessionKey, summary)
 			originalHistoryCount := len(history)
 			var fit bool
 			history, messages, fit = trimHistoryToFitContextWindowForProvider(

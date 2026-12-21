@@ -5,9 +5,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/evolution"
-	logger "github.com/sipeed/picoclaw/plugins/evolution/internal/plog"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/evolution"
+	logger "github.com/afjcjsbx/picoclaw/plugins/evolution/internal/plog"
 )
 
 // runtimeEvent mirrors the subset of pkg/events.Event that the evolution

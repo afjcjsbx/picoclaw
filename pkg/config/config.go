@@ -16,10 +16,10 @@ import (
 	"github.com/caarlos0/env/v11"
 	"golang.org/x/net/http/httpguts"
 
-	"github.com/sipeed/picoclaw/pkg"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	providercommon "github.com/sipeed/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	providercommon "github.com/afjcjsbx/picoclaw/pkg/providers/common"
 )
 
 // rrCounter is a global counter for round-robin load balancing across models.
@@ -58,6 +58,11 @@ type Config struct {
 	A2AAgents A2AAgents `json:"a2a_agents,omitempty" yaml:"a2a_agents,omitempty"`
 	// BuildInfo contains build-time version information
 	BuildInfo BuildInfo `json:"build_info,omitempty" yaml:"-"`
+
+	// EphemeralSessions is a runtime-only flag used by headless CLI runs
+	// (--no-session). When true agents keep conversation state in memory and
+	// no session or context-manager store is created or written to disk.
+	EphemeralSessions bool `json:"-" yaml:"-"`
 
 	// cache for sensitive values and compiled regex (computed once)
 	sensitiveCache *SensitiveDataCache
@@ -133,6 +138,10 @@ type ProcessHookConfig struct {
 	Env       map[string]string `json:"env,omitempty"`
 	Observe   []string          `json:"observe,omitempty"`
 	Intercept []string          `json:"intercept,omitempty"`
+	// FailOpen opts this process hook out of fail-closed before_tool /
+	// before_llm handling. Default false denies tools or aborts turns when the
+	// hook errors or times out.
+	FailOpen bool `json:"fail_open,omitempty"`
 }
 
 // BuildInfo contains build-time version information
@@ -510,10 +519,10 @@ const (
 	DefaultRunBudgetWarningThreshold = 0.8
 )
 
-// LoopDetectionConfig controls detection of consecutive identical tool calls
-// (same arguments and same result) and of one tool failing over and over,
-// whatever its arguments. It also caps the web searches and subagent spawns of
-// a single turn (0 disables a cap).
+// LoopDetectionConfig controls detection of repeated identical tool calls
+// (same arguments and same result) anywhere in the sliding window, and of one
+// tool failing over and over, whatever its arguments. It also caps the web
+// searches and subagent spawns of a single turn (0 disables a cap).
 // It is enabled by default; set enabled to false to turn every check off.
 type LoopDetectionConfig struct {
 	Enabled                  bool `json:"enabled"                    env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_ENABLED"`
@@ -552,6 +561,27 @@ func (c *Config) ValidateBudgetWarningRatio() error {
 	return nil
 }
 
+// ValidateTokenBudgets checks the daily token budgets in agents.defaults.
+// Zero disables a budget; negative values are invalid.
+func (c *Config) ValidateTokenBudgets() error {
+	if c == nil {
+		return nil
+	}
+	d := &c.Agents.Defaults
+	for _, f := range []struct {
+		name  string
+		value int
+	}{
+		{"daily_session_token_budget", d.DailySessionTokenBudget},
+		{"daily_sender_token_budget", d.DailySenderTokenBudget},
+	} {
+		if f.value < 0 {
+			return fmt.Errorf("agents.defaults.%s must be >= 0", f.name)
+		}
+	}
+	return nil
+}
+
 // Normalized returns a safe, internally consistent loop-detection config.
 // Zero or invalid values fall back to defaults so programmatically constructed
 // configs behave the same way as configs loaded from DefaultConfig.
@@ -581,43 +611,49 @@ func (c LoopDetectionConfig) Normalized() LoopDetectionConfig {
 }
 
 type AgentDefaults struct {
-	Workspace                 string              `json:"workspace"                            env:"PICOCLAW_AGENTS_DEFAULTS_WORKSPACE"`
-	RestrictToWorkspace       bool                `json:"restrict_to_workspace"                env:"PICOCLAW_AGENTS_DEFAULTS_RESTRICT_TO_WORKSPACE"`
-	AllowReadOutsideWorkspace bool                `json:"allow_read_outside_workspace"         env:"PICOCLAW_AGENTS_DEFAULTS_ALLOW_READ_OUTSIDE_WORKSPACE"`
-	Provider                  string              `json:"provider"                             env:"PICOCLAW_AGENTS_DEFAULTS_PROVIDER"`
-	ModelName                 string              `json:"model_name"                           env:"PICOCLAW_AGENTS_DEFAULTS_MODEL_NAME"`
-	ModelFallbacks            []string            `json:"model_fallbacks,omitempty"`
-	ImageModel                string              `json:"image_model,omitempty"                env:"PICOCLAW_AGENTS_DEFAULTS_IMAGE_MODEL"`
-	ImageModelFallbacks       []string            `json:"image_model_fallbacks,omitempty"`
-	Auxiliary                 AuxiliaryModels     `json:"auxiliary,omitzero"`
-	MaxTokens                 int                 `json:"max_tokens"                           env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOKENS"`
-	ContextWindow             int                 `json:"context_window,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_WINDOW"`
-	Temperature               *float64            `json:"temperature,omitempty"                env:"PICOCLAW_AGENTS_DEFAULTS_TEMPERATURE"`
-	MaxToolIterations         int                 `json:"max_tool_iterations"                  env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOOL_ITERATIONS"`
-	MaxToolBudgetWarningRatio float64             `json:"max_tool_budget_warning_ratio"        env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOOL_BUDGET_WARNING_RATIO"`
-	RunBudgetSeconds          int                 `json:"run_budget_seconds"                   env:"PICOCLAW_AGENTS_DEFAULTS_RUN_BUDGET_SECONDS"`
-	RunBudgetWarningThreshold float64             `json:"run_budget_warning_threshold"         env:"PICOCLAW_AGENTS_DEFAULTS_RUN_BUDGET_WARNING_THRESHOLD"`
-	SummarizeMessageThreshold int                 `json:"summarize_message_threshold"          env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD"` // Deprecated: ignored; summarization is driven by SummarizeTokenPercent
-	SummarizeTokenPercent     int                 `json:"summarize_token_percent"              env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_TOKEN_PERCENT"`
-	MaxMediaSize              int                 `json:"max_media_size,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_MAX_MEDIA_SIZE"`
-	MaxBootstrapChars         int                 `json:"max_bootstrap_chars,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_CHARS"`       // Caps AGENT.md/AGENTS.md, SOUL.md and IDENTITY.md; USER.md uses Memory.UserCharLimit.
-	MaxBootstrapTotalChars    int                 `json:"max_bootstrap_total_chars,omitempty"  env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_TOTAL_CHARS"` // Caps the rendered bootstrap block, headings included.
-	VisionMaxImageDimension   int                 `json:"vision_max_image_dimension,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_VISION_MAX_IMAGE_DIMENSION"`
-	VisionJPEGQuality         int                 `json:"vision_jpeg_quality,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_VISION_JPEG_QUALITY"`
+	Workspace                 string          `json:"workspace"                       env:"PICOCLAW_AGENTS_DEFAULTS_WORKSPACE"`
+	RestrictToWorkspace       bool            `json:"restrict_to_workspace"           env:"PICOCLAW_AGENTS_DEFAULTS_RESTRICT_TO_WORKSPACE"`
+	AllowReadOutsideWorkspace bool            `json:"allow_read_outside_workspace"    env:"PICOCLAW_AGENTS_DEFAULTS_ALLOW_READ_OUTSIDE_WORKSPACE"`
+	Provider                  string          `json:"provider"                        env:"PICOCLAW_AGENTS_DEFAULTS_PROVIDER"`
+	ModelName                 string          `json:"model_name"                      env:"PICOCLAW_AGENTS_DEFAULTS_MODEL_NAME"`
+	ModelFallbacks            []string        `json:"model_fallbacks,omitempty"`
+	ImageModel                string          `json:"image_model,omitempty"           env:"PICOCLAW_AGENTS_DEFAULTS_IMAGE_MODEL"`
+	ImageModelFallbacks       []string        `json:"image_model_fallbacks,omitempty"`
+	Auxiliary                 AuxiliaryModels `json:"auxiliary,omitzero"`
+	MaxTokens                 int             `json:"max_tokens"                      env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOKENS"`
+	ContextWindow             int             `json:"context_window,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_WINDOW"`
+	Temperature               *float64        `json:"temperature,omitempty"           env:"PICOCLAW_AGENTS_DEFAULTS_TEMPERATURE"`
+	MaxToolIterations         int             `json:"max_tool_iterations"             env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOOL_ITERATIONS"`
+	MaxToolBudgetWarningRatio float64         `json:"max_tool_budget_warning_ratio"   env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOOL_BUDGET_WARNING_RATIO"`
+	RunBudgetSeconds          int             `json:"run_budget_seconds"              env:"PICOCLAW_AGENTS_DEFAULTS_RUN_BUDGET_SECONDS"`
+	RunBudgetWarningThreshold float64         `json:"run_budget_warning_threshold"    env:"PICOCLAW_AGENTS_DEFAULTS_RUN_BUDGET_WARNING_THRESHOLD"`
+	// DailySessionTokenBudget caps the provider-reported tokens a single
+	// session may spend per local calendar day. 0 disables the budget.
+	DailySessionTokenBudget int `json:"daily_session_token_budget,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_DAILY_SESSION_TOKEN_BUDGET"`
+	// DailySenderTokenBudget caps the provider-reported tokens a single
+	// sender may spend per local calendar day across a channel. 0 disables it.
+	DailySenderTokenBudget    int                 `json:"daily_sender_token_budget,omitempty"   env:"PICOCLAW_AGENTS_DEFAULTS_DAILY_SENDER_TOKEN_BUDGET"`
+	SummarizeMessageThreshold int                 `json:"summarize_message_threshold,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD"` // Deprecated: ignored; summarization is driven by SummarizeTokenPercent
+	SummarizeTokenPercent     int                 `json:"summarize_token_percent"               env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_TOKEN_PERCENT"`
+	MaxMediaSize              int                 `json:"max_media_size,omitempty"              env:"PICOCLAW_AGENTS_DEFAULTS_MAX_MEDIA_SIZE"`
+	MaxBootstrapChars         int                 `json:"max_bootstrap_chars,omitempty"         env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_CHARS"`       // Caps AGENT.md/AGENTS.md, SOUL.md and IDENTITY.md; USER.md uses Memory.UserCharLimit.
+	MaxBootstrapTotalChars    int                 `json:"max_bootstrap_total_chars,omitempty"   env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_TOTAL_CHARS"` // Caps the rendered bootstrap block, headings included.
+	VisionMaxImageDimension   int                 `json:"vision_max_image_dimension,omitempty"  env:"PICOCLAW_AGENTS_DEFAULTS_VISION_MAX_IMAGE_DIMENSION"`
+	VisionJPEGQuality         int                 `json:"vision_jpeg_quality,omitempty"         env:"PICOCLAW_AGENTS_DEFAULTS_VISION_JPEG_QUALITY"`
 	Routing                   *RoutingConfig      `json:"routing,omitempty"`
-	SteeringMode              string              `json:"steering_mode,omitempty"              env:"PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE"`           // "one-at-a-time" (default) or "all"
-	MaxParallelTurns          int                 `json:"max_parallel_turns,omitempty"         env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TURNS"`      // Max concurrent turns (0 or 1 = sequential)
-	MaxParallelToolCalls      int                 `json:"max_parallel_tool_calls,omitempty"    env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TOOL_CALLS"` // Max concurrent tool calls of one LLM response (0 or 1 = sequential)
-	SubTurn                   SubTurnConfig       `json:"subturn"                                                                                           envPrefix:"PICOCLAW_AGENTS_DEFAULTS_SUBTURN_"`
+	SteeringMode              string              `json:"steering_mode,omitempty"               env:"PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE"`           // "one-at-a-time" (default) or "all"
+	MaxParallelTurns          int                 `json:"max_parallel_turns,omitempty"          env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TURNS"`      // Max concurrent turns (0 or 1 = sequential)
+	MaxParallelToolCalls      int                 `json:"max_parallel_tool_calls,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TOOL_CALLS"` // Max concurrent tool calls of one LLM response (0 or 1 = sequential)
+	SubTurn                   SubTurnConfig       `json:"subturn"                                                                                          envPrefix:"PICOCLAW_AGENTS_DEFAULTS_SUBTURN_"`
 	ToolFeedback              ToolFeedbackConfig  `json:"tool_feedback,omitempty"`
 	LoopDetection             LoopDetectionConfig `json:"loop_detection,omitempty"`
-	SplitOnMarker             bool                `json:"split_on_marker"                      env:"PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER"` // split messages on <|[SPLIT]|> marker
-	ContextManager            string              `json:"context_manager,omitempty"            env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER"`
-	ContextManagerConfig      json.RawMessage     `json:"context_manager_config,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG"`
+	SplitOnMarker             bool                `json:"split_on_marker"                       env:"PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER"` // split messages on <|[SPLIT]|> marker
+	ContextManager            string              `json:"context_manager,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER"`
+	ContextManagerConfig      json.RawMessage     `json:"context_manager_config,omitempty"      env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG"`
 	TurnProfile               TurnProfileConfig   `json:"turn_profile,omitempty"`
 	Memory                    MemoryConfig        `json:"memory,omitempty"`
-	MaxLLMRetries             int                 `json:"max_llm_retries,omitempty"            env:"PICOCLAW_AGENTS_DEFAULTS_MAX_LLM_RETRIES"`
-	LLMRetryBackoffSecs       int                 `json:"llm_retry_backoff_secs,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_LLM_RETRY_BACKOFF_SECS"`
+	MaxLLMRetries             int                 `json:"max_llm_retries,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_MAX_LLM_RETRIES"`
+	LLMRetryBackoffSecs       int                 `json:"llm_retry_backoff_secs,omitempty"      env:"PICOCLAW_AGENTS_DEFAULTS_LLM_RETRY_BACKOFF_SECS"`
 	// LLMRetryOnEmptyContent retries a successful response that carries no
 	// assistant text and no tool calls instead of surfacing it as the final
 	// answer. LLMRetryOnFinishReasons lists finish_reason values that are also
@@ -657,6 +693,9 @@ type AuxiliaryModels struct {
 	// Vision handles turns that carry images. It takes precedence over
 	// agents.defaults.image_model, which keeps working when this is empty.
 	Vision string `json:"vision,omitempty"`
+	// Subagent overrides the model used by SubTurns spawned by PicoClaw.
+	// Empty keeps the base agent's own model.
+	Subagent string `json:"subagent,omitempty"`
 }
 
 // GetImageModel returns the model that handles image turns: auxiliary.vision,
@@ -776,6 +815,53 @@ type PlaceholderConfig struct {
 	Text    FlexibleStringSlice `json:"text,omitempty"`
 }
 
+// Defaults for the per-sender inbound rate limit. They apply when the limit is
+// enabled but messages_per_minute or burst is omitted (zero).
+const (
+	DefaultInboundRateLimitPerMinute = 2
+	DefaultInboundRateLimitBurst     = 2
+)
+
+// InboundRateLimitConfig limits how many messages a single sender may deliver
+// to a channel instance per minute. Messages over the limit are dropped before
+// they reach the agent.
+type InboundRateLimitConfig struct {
+	Enabled           bool `json:"enabled,omitempty"`
+	MessagesPerMinute int  `json:"messages_per_minute,omitempty"`
+	Burst             int  `json:"burst,omitempty"`
+}
+
+// Effective returns the rate and burst to apply. Omitted or zero values fall
+// back to the package defaults.
+func (c InboundRateLimitConfig) Effective() (perMinute, burst int) {
+	perMinute = c.MessagesPerMinute
+	if perMinute <= 0 {
+		perMinute = DefaultInboundRateLimitPerMinute
+	}
+	burst = c.Burst
+	if burst <= 0 {
+		burst = DefaultInboundRateLimitBurst
+	}
+	return perMinute, burst
+}
+
+// IsZero reports whether the configuration is completely unset.
+func (c InboundRateLimitConfig) IsZero() bool {
+	return !c.Enabled && c.MessagesPerMinute == 0 && c.Burst == 0
+}
+
+// Validate rejects impossible rate limits. Zero values are valid and fall back
+// to the defaults.
+func (c InboundRateLimitConfig) Validate() error {
+	if c.MessagesPerMinute < 0 {
+		return fmt.Errorf("messages_per_minute must be >= 0")
+	}
+	if c.Burst < 0 {
+		return fmt.Errorf("burst must be >= 0")
+	}
+	return nil
+}
+
 // GetRandomText returns a random placeholder text, or default if none set.
 func (p *PlaceholderConfig) GetRandomText() string {
 	if len(p.Text) == 0 {
@@ -835,11 +921,38 @@ type FeishuSettings struct {
 }
 
 type DiscordSettings struct {
-	Token            SecureString        `json:"token,omitzero"              yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_DISCORD_TOKEN"`
-	Proxy            string              `json:"proxy"                       yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_PROXY"`
-	AllowDM          *bool               `json:"allow_dm,omitempty"          yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_DM"`
-	AllowAttachments *bool               `json:"allow_attachments,omitempty" yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_ATTACHMENTS"`
-	ChannelIDs       FlexibleStringSlice `json:"channel_ids,omitempty"       yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_CHANNEL_IDS"`
+	Token            SecureString         `json:"token,omitzero"              yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_DISCORD_TOKEN"`
+	Proxy            string               `json:"proxy"                       yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_PROXY"`
+	AllowDM          *bool                `json:"allow_dm,omitempty"          yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_DM"`
+	AllowAttachments *bool                `json:"allow_attachments,omitempty" yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_ATTACHMENTS"`
+	ChannelIDs       FlexibleStringSlice  `json:"channel_ids,omitempty"       yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_CHANNEL_IDS"`
+	Events           DiscordEventSettings `json:"events,omitzero"             yaml:"-"`
+}
+
+// DiscordEventSettings selects which Discord server events are forwarded to
+// the agent as system messages. Every event is disabled by default.
+type DiscordEventSettings struct {
+	// MemberJoin forwards new server members to the agent.
+	MemberJoin bool `json:"member_join,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_JOIN"`
+	// MemberLeave forwards members who left the server to the agent.
+	MemberLeave bool `json:"member_leave,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_LEAVE"`
+	// MessageUpdate forwards edited user messages to the agent.
+	MessageUpdate bool `json:"message_update,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_UPDATE"`
+	// MessageDelete forwards deleted user messages to the agent.
+	MessageDelete bool `json:"message_delete,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_DELETE"`
+	// MemberChannelID is the destination channel for member join/leave
+	// notices. When empty, the guild system channel is used.
+	MemberChannelID string `json:"member_channel_id,omitempty" yaml:"-" env:"PICOCLAW_CHANNELS_DISCORD_EVENTS_MEMBER_CHANNEL_ID"`
+}
+
+// MemberEventsEnabled reports whether any member lifecycle event is forwarded.
+func (c DiscordEventSettings) MemberEventsEnabled() bool {
+	return c.MemberJoin || c.MemberLeave
+}
+
+// MessageEventsEnabled reports whether any message lifecycle event is forwarded.
+func (c DiscordEventSettings) MessageEventsEnabled() bool {
+	return c.MessageUpdate || c.MessageDelete
 }
 
 // DMAllowed reports whether the Discord channel accepts direct messages.
@@ -1071,10 +1184,45 @@ type DevicesConfig struct {
 }
 
 type VoiceConfig struct {
+	Mode              string `json:"mode,omitempty"               env:"PICOCLAW_VOICE_MODE"`
 	ModelName         string `json:"model_name,omitempty"         env:"PICOCLAW_VOICE_MODEL_NAME"`
 	TTSModelName      string `json:"tts_model_name,omitempty"     env:"PICOCLAW_VOICE_TTS_MODEL_NAME"`
 	EchoTranscription bool   `json:"echo_transcription"           env:"PICOCLAW_VOICE_ECHO_TRANSCRIPTION"`
 	ElevenLabsAPIKey  string `json:"elevenlabs_api_key,omitempty" env:"PICOCLAW_VOICE_ELEVENLABS_API_KEY"`
+}
+
+// NormalizeVoiceMode validates a default voice mode and returns its canonical
+// form. An empty value means "off".
+func NormalizeVoiceMode(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "off":
+		return "off", nil
+	case "on":
+		return "on", nil
+	case "tts":
+		return "tts", nil
+	default:
+		return "", fmt.Errorf("voice.mode %q is invalid: expected off, on, or tts", mode)
+	}
+}
+
+// EffectiveMode returns the normalized default voice mode. Invalid values fall
+// back to "off"; LoadConfig rejects them before the config is used.
+func (v VoiceConfig) EffectiveMode() string {
+	mode, err := NormalizeVoiceMode(v.Mode)
+	if err != nil {
+		return "off"
+	}
+	return mode
+}
+
+// ValidateVoiceMode checks the configured default voice mode.
+func (c *Config) ValidateVoiceMode() error {
+	if c == nil {
+		return nil
+	}
+	_, err := NormalizeVoiceMode(c.Voice.Mode)
+	return err
 }
 
 type ModelStreamingConfig struct {
@@ -1150,12 +1298,7 @@ type ModelConfig struct {
 }
 
 // APIKey returns the first API key from apiKeys
-func (c *ModelConfig) APIKey() string {
-	if len(c.APIKeys) > 0 {
-		return c.APIKeys[0].String()
-	}
-	return ""
-}
+func (c *ModelConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // IsVirtual returns true if this model was generated from multi-key expansion.
 func (c *ModelConfig) IsVirtual() bool {
@@ -1235,8 +1378,6 @@ type ToolDiscoveryConfig struct {
 	Enabled          bool `json:"enabled"            env:"PICOCLAW_TOOLS_DISCOVERY_ENABLED"`
 	TTL              int  `json:"ttl"                env:"PICOCLAW_TOOLS_DISCOVERY_TTL"`
 	MaxSearchResults int  `json:"max_search_results" env:"PICOCLAW_MAX_SEARCH_RESULTS"`
-	UseBM25          bool `json:"use_bm25"           env:"PICOCLAW_TOOLS_DISCOVERY_USE_BM25"`
-	UseRegex         bool `json:"use_regex"          env:"PICOCLAW_TOOLS_DISCOVERY_USE_REGEX"`
 }
 
 type ToolConfig struct {
@@ -1256,21 +1397,13 @@ type BraveConfig struct {
 }
 
 // APIKey returns the Brave API key
-func (c *BraveConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *BraveConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Brave API key
-func (c *BraveConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *BraveConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
-func (c *BraveConfig) SetAPIKeys(keys []string) {
-	c.APIKeys = SimpleSecureStrings(keys...)
-}
+// SetAPIKeys sets the Brave API keys
+func (c *BraveConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 type TavilyConfig struct {
 	Enabled    bool          `json:"enabled"           yaml:"-"                  env:"PICOCLAW_TOOLS_WEB_TAVILY_ENABLED"`
@@ -1280,25 +1413,13 @@ type TavilyConfig struct {
 }
 
 // APIKey returns the Tavily API key
-func (c *TavilyConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *TavilyConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Tavily API key
-func (c *TavilyConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *TavilyConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
 // SetAPIKeys sets the Tavily API keys
-func (c *TavilyConfig) SetAPIKeys(keys []string) {
-	c.APIKeys = make(SecureStrings, len(keys))
-	for i, k := range keys {
-		c.APIKeys[i] = NewSecureString(k)
-	}
-}
+func (c *TavilyConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 type KagiConfig struct {
 	Enabled    bool          `json:"enabled"           yaml:"-"                  env:"PICOCLAW_TOOLS_WEB_KAGI_ENABLED"`
@@ -1308,22 +1429,13 @@ type KagiConfig struct {
 }
 
 // APIKey returns the Kagi API key
-func (c *KagiConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *KagiConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Kagi API key
-func (c *KagiConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *KagiConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
 // SetAPIKeys sets the Kagi API keys
-func (c *KagiConfig) SetAPIKeys(keys []string) {
-	c.APIKeys = SimpleSecureStrings(keys...)
-}
+func (c *KagiConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 // KeenableConfig configures the Keenable web search provider. An API key is
 // optional: without one, requests go to Keenable's public endpoint, which is
@@ -1336,22 +1448,13 @@ type KeenableConfig struct {
 }
 
 // APIKey returns the Keenable API key
-func (c *KeenableConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *KeenableConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Keenable API key
-func (c *KeenableConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *KeenableConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
 // SetAPIKeys sets the Keenable API keys
-func (c *KeenableConfig) SetAPIKeys(keys []string) {
-	c.APIKeys = SimpleSecureStrings(keys...)
-}
+func (c *KeenableConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 type DuckDuckGoConfig struct {
 	Enabled    bool `json:"enabled"     env:"PICOCLAW_TOOLS_WEB_DUCKDUCKGO_ENABLED"`
@@ -1377,17 +1480,10 @@ type PerplexityConfig struct {
 }
 
 // APIKey returns the Perplexity API key
-func (c *PerplexityConfig) APIKey() string {
-	if len(c.APIKeys) == 0 {
-		return ""
-	}
-	return c.APIKeys[0].String()
-}
+func (c *PerplexityConfig) APIKey() string { return firstKey(c.APIKeys) }
 
 // SetAPIKey sets the Perplexity API key
-func (c *PerplexityConfig) SetAPIKey(key string) {
-	c.APIKeys = SimpleSecureStrings(key)
-}
+func (c *PerplexityConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 
 type SearXNGConfig struct {
 	Enabled    bool   `json:"enabled"     env:"PICOCLAW_TOOLS_WEB_SEARXNG_ENABLED"`
@@ -1443,12 +1539,20 @@ type WebToolsConfig struct {
 	PrivateHostWhitelist FlexibleStringSlice `yaml:"-" json:"private_host_whitelist,omitempty" env:"PICOCLAW_TOOLS_WEB_PRIVATE_HOST_WHITELIST"`
 }
 
+// DefaultCronMaxConcurrent is the default number of cron jobs that may execute
+// at the same time.
+const DefaultCronMaxConcurrent = 5
+
 type CronToolsConfig struct {
 	ToolConfig `envPrefix:"PICOCLAW_TOOLS_CRON_"`
 	// 0 means no timeout.
 	ExecTimeoutMinutes    int      `json:"exec_timeout_minutes"    env:"PICOCLAW_TOOLS_CRON_EXEC_TIMEOUT_MINUTES"`
 	AllowCommand          bool     `json:"allow_command"           env:"PICOCLAW_TOOLS_CRON_ALLOW_COMMAND"`
 	CommandAllowedRemotes []string `json:"command_allowed_remotes" env:"PICOCLAW_TOOLS_CRON_COMMAND_ALLOWED_REMOTES"`
+	// MaxConcurrent caps how many jobs run at the same time. A due occurrence
+	// that finds every slot busy is skipped and recorded with lastStatus
+	// "skipped". 0 disables the cap.
+	MaxConcurrent int `json:"max_concurrent" env:"PICOCLAW_TOOLS_CRON_MAX_CONCURRENT"`
 }
 
 // ExecConfig configures shell command execution.
@@ -1690,6 +1794,26 @@ type LoadVideoToolConfig struct {
 }
 
 const (
+	// SessionVisibilityChat isolates session_search and session_history to
+	// sessions of the caller's account and chat. It is the default.
+	SessionVisibilityChat = "chat"
+	// SessionVisibilityChannel limits them to sessions of the calling channel,
+	// including other users' chats on that channel. It is opt-in.
+	SessionVisibilityChannel = "channel"
+	// SessionVisibilityAgent lets session_search and session_history read every
+	// session of the agent. It is opt-in and only safe for a trusted
+	// single-user deployment.
+	SessionVisibilityAgent = "agent"
+)
+
+// SessionSearchToolConfig configures session_search and session_history, which
+// share one switch. They exist only under the legacy context manager.
+type SessionSearchToolConfig struct {
+	ToolConfig `       yaml:"-" envPrefix:"PICOCLAW_TOOLS_SESSION_SEARCH_"`
+	Visibility string `                                                    json:"visibility,omitempty" env:"PICOCLAW_TOOLS_SESSION_SEARCH_VISIBILITY"`
+}
+
+const (
 	// ReadFileModeAuto returns line-numbered output for text files and falls
 	// back to raw byte output for binary files.
 	ReadFileModeAuto  = "auto"
@@ -1736,6 +1860,7 @@ type ToolsConfig struct {
 	MediaCleanup        MediaCleanupConfig      `json:"media_cleanup"          yaml:"-"`
 	MCP                 MCPConfig               `json:"mcp"                    yaml:"-"`
 	AppendFile          ToolConfig              `json:"append_file"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_APPEND_FILE_"`
+	DeleteFile          ToolConfig              `json:"delete_file"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_DELETE_FILE_"`
 	EditFile            ToolConfig              `json:"edit_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_EDIT_FILE_"`
 	FindSkills          ToolConfig              `json:"find_skills"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_FIND_SKILLS_"`
 	I2C                 ToolConfig              `json:"i2c"                    yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_I2C_"`
@@ -1751,6 +1876,7 @@ type ToolsConfig struct {
 	Serial              ToolConfig              `json:"serial"                 yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SERIAL_"`
 	SendFile            ToolConfig              `json:"send_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SEND_FILE_"`
 	SendTTS             ToolConfig              `json:"send_tts"               yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SEND_TTS_"`
+	SessionSearch       SessionSearchToolConfig `json:"session_search"         yaml:"-"`
 	Spawn               ToolConfig              `json:"spawn"                  yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SPAWN_"`
 	SpawnStatus         ToolConfig              `json:"spawn_status"           yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SPAWN_STATUS_"`
 	SPI                 ToolConfig              `json:"spi"                    yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SPI_"`
@@ -1915,6 +2041,14 @@ type MCPServerConfig struct {
 	// InheritEnv passes the full parent environment to the stdio process when explicitly enabled.
 	// By default, only basic process variables and explicitly configured variables are passed.
 	InheritEnv bool `json:"inherit_env,omitempty"`
+	// Lazy defers spawning a stdio server until its first tool call. Tool
+	// schemas come from an on-disk cache so the model still sees the tools.
+	// Ignored for sse/http (no process to save).
+	Lazy bool `json:"lazy,omitempty"`
+	// IdleTimeoutSeconds stops a lazy stdio server after this many seconds
+	// without a tool call; the next call starts it again. <= 0 never stops it.
+	// Server state held in the process is lost when it stops.
+	IdleTimeoutSeconds int `json:"idle_timeout_seconds,omitempty"`
 	// Type is "stdio", "sse", "http", or "streamable-http".
 	// "http" and "streamable-http" both select streamable HTTP request-response
 	// mode, while "sse" keeps the standalone SSE listener enabled for
@@ -2094,6 +2228,9 @@ func LoadConfig(path string) (*Config, error) {
 	if err = env.Parse(cfg); err != nil {
 		return nil, err
 	}
+	if err = applyContextManagerConfigEnv(cfg); err != nil {
+		return nil, err
+	}
 	applySkillsRegistryEnvCompat(cfg)
 
 	if err = InitChannelList(cfg.Channels); err != nil {
@@ -2103,6 +2240,12 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	if err = cfg.ValidateBudgetWarningRatio(); err != nil {
+		return nil, err
+	}
+	if err = cfg.ValidateTokenBudgets(); err != nil {
+		return nil, err
+	}
+	if err = cfg.ValidateVoiceMode(); err != nil {
 		return nil, err
 	}
 	cfg.Gateway.Host, err = resolveGatewayHostFromEnv(gatewayHostBeforeEnv)
@@ -2134,6 +2277,10 @@ func LoadConfig(path string) (*Config, error) {
 
 	cfg.Session.ApplyDmScope()
 	cfg.Session.DeriveDmScope()
+	// Build metadata belongs to the running binary, not to the config file.
+	// Always refresh it in memory so stale or empty values saved by older
+	// builds or partial config writers do not survive a load.
+	cfg.BuildInfo = CurrentBuildInfo()
 
 	return cfg, nil
 }
@@ -2260,6 +2407,7 @@ func SaveConfig(path string, cfg *Config) error {
 	if cfg.Version < CurrentVersion {
 		cfg.Version = CurrentVersion
 	}
+	cfg.BuildInfo = CurrentBuildInfo()
 	// Filter out virtual models and the fallbacks generated for them before
 	// serializing to config file
 	nonVirtualModels := make([]*ModelConfig, 0, len(cfg.ModelList))
@@ -2409,71 +2557,4 @@ func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
 	}
 
 	return expanded
-}
-
-func (t *ToolsConfig) IsToolEnabled(name string) bool {
-	switch name {
-	case "todo":
-		return t.Todo.Enabled
-	case "web":
-		return t.Web.Enabled
-	case "cron":
-		return t.Cron.Enabled
-	case "exec":
-		return t.Exec.Enabled
-	case "skills":
-		return t.Skills.Enabled
-	case "media_cleanup":
-		return t.MediaCleanup.Enabled
-	case "append_file":
-		return t.AppendFile.Enabled
-	case "edit_file":
-		return t.EditFile.Enabled
-	case "find_skills":
-		return t.FindSkills.Enabled
-	case "i2c":
-		return t.I2C.Enabled
-	case "image_generate":
-		return t.ImageGenerate.Enabled
-	case "install_skill":
-		return t.InstallSkill.Enabled
-	case "list_dir":
-		return t.ListDir.Enabled
-	case "load_image":
-		return t.LoadImage.Enabled
-	case "load_video":
-		return t.LoadVideo.Enabled
-	case "message":
-		return t.Message.Enabled
-	case "reaction":
-		return t.Reaction.Enabled
-	case "read_file":
-		return t.ReadFile.Enabled
-	case "search_files":
-		return t.SearchFiles.Enabled
-	case "self":
-		return t.Self.Enabled
-	case "serial":
-		return t.Serial.Enabled
-	case "spawn":
-		return t.Spawn.Enabled
-	case "spawn_status":
-		return t.SpawnStatus.Enabled
-	case "spi":
-		return t.SPI.Enabled
-	case "subagent":
-		return t.Subagent.Enabled
-	case "web_fetch":
-		return t.WebFetch.Enabled
-	case "send_file":
-		return t.SendFile.Enabled
-	case "send_tts":
-		return t.SendTTS.Enabled
-	case "write_file":
-		return t.WriteFile.Enabled
-	case "mcp":
-		return t.MCP.Enabled
-	default:
-		return true
-	}
 }

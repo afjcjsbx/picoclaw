@@ -18,7 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // TestFilesystemTool_ReadFile_Success verifies successful file reading
@@ -2392,16 +2392,28 @@ func TestClampReadPageBudgetKeepsSmallBudgetsUsable(t *testing.T) {
 }
 
 func TestReadFileToolsAdvertiseByteRangeSupport(t *testing.T) {
-	// The spill guidance names offset/length only for a read_file that takes
-	// them; the line-only mode rejects both.
-	if _, ok := any(&ReadFileTool{}).(toolshared.ByteRangeReader); !ok {
-		t.Error("the bytes tool reads byte ranges")
+	// The spill guidance names offset/length only for a read_file mode that
+	// takes them; the line-only mode rejects both.
+	tests := []struct {
+		name string
+		mode ReadMode
+		want bool
+	}{
+		{name: "bytes", mode: ReadModeBytes, want: true},
+		{name: "auto", mode: ReadModeAuto, want: true},
+		{name: "lines", mode: ReadModeLines, want: false},
 	}
-	if _, ok := any(&ReadFileAutoTool{}).(toolshared.ByteRangeReader); !ok {
-		t.Error("the auto tool reads byte ranges")
-	}
-	if _, ok := any(&ReadFileLinesTool{}).(toolshared.ByteRangeReader); ok {
-		t.Error("the line tool rejects offset and length")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tool := &ReadFileTool{mode: tt.mode}
+			reader, ok := any(tool).(toolshared.ByteRangeReader)
+			if !ok {
+				t.Fatal("read_file must implement ByteRangeReader so the registry can query the mode")
+			}
+			if got := reader.ReadsByteRange(); got != tt.want {
+				t.Fatalf("ReadsByteRange() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -2447,5 +2459,48 @@ func TestReadFileTools_MarkSelfPagedPages(t *testing.T) {
 					failed.IsError, failed.SelfPaged)
 			}
 		})
+	}
+}
+
+// countingOpenFS counts Open calls so a test can pin the number of passes a
+// read_file mode makes over the file.
+type countingOpenFS struct {
+	fileSystem
+	opens int
+}
+
+func (c *countingOpenFS) Open(path string) (fs.File, error) {
+	c.opens++
+	return c.fileSystem.Open(path)
+}
+
+func TestReadFileAutoTool_TextReadOpensFileOnce(t *testing.T) {
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "notes.txt")
+	if err := os.WriteFile(path, []byte("alpha\nbeta\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	counter := &countingOpenFS{fileSystem: buildFs(workspace, true, nil)}
+	limits := &readLimits{
+		fs:        counter,
+		workspace: workspace,
+		maxSize:   MaxReadFileSize,
+		dedup:     newReadDedup(),
+	}
+	tool := newReadFileTool(
+		ReadModeAuto, limits,
+		DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+	)
+
+	result := tool.Execute(context.Background(), map[string]any{"path": path})
+	if result.IsError {
+		t.Fatalf("Execute() error = %s", result.ForLLM)
+	}
+	if counter.opens != 1 {
+		t.Fatalf("auto text read opened the file %d times, want 1", counter.opens)
+	}
+	if tool.bytes.readLimits != tool.lines.readLimits {
+		t.Fatal("both read engines must share one limits/state block")
 	}
 }

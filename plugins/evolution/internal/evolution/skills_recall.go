@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sipeed/picoclaw/plugins/evolution/internal/skills"
+	"github.com/afjcjsbx/picoclaw/plugins/evolution/internal/skills"
 )
 
 type SkillsRecaller struct {

@@ -100,7 +100,7 @@ PICOCLAW_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `agent.session.summarize` | 会话历史异步摘要完成时 | `summarized_messages`, `kept_messages`, `summary_len`, `omitted_oversized` |
 | `agent.tool.exec_start` | agent 准备执行一个工具调用前 | `tool`, `args_count`; 默认不打印完整参数 |
 | `agent.tool.exec_end` | 工具调用完成后，包括成功、工具错误和 async 结果 | `tool`, `duration_ms`, `for_llm_len`, `for_user_len`, `is_error`, `async` |
-| `agent.tool.exec_skipped` | 工具调用被跳过时，例如工具不可用、参数无效或 turn 控制逻辑要求跳过 | `tool`, `reason` |
+| `agent.tool.exec_skipped` | 工具调用被跳过时，例如工具不可用、参数无效或 turn 控制逻辑要求跳过 | `tool`, `reason`, 当策略 hook 拒绝调用时为 `hook_outcome` |
 | `agent.steering.injected` | queued steering message 被注入下一轮 LLM 上下文时 | `count`, `total_content_len` |
 | `agent.follow_up.queued` | async 工具结果被重新排入 inbound/follow-up 流程时 | `source_tool`, `content_len` |
 | `agent.interrupt.received` | turn 接受 steering、graceful interrupt 或 hard abort 指令时 | `interrupt_kind`, `role`, `content_len`, `queue_depth`, `hint_len` |
@@ -109,6 +109,7 @@ PICOCLAW_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `agent.subturn.result_delivered` | 子 turn 结果成功投递到目标 channel/chat 时 | `target_channel`, `target_chat_id`, `content_len` |
 | `agent.subturn.orphan` | 子 turn 结果无法投递或无法关联回父 turn 时 | `parent_turn_id`, `child_turn_id`, `reason` |
 | `agent.error` | agent 执行流程报告错误时 | `stage`, `error` |
+| `agent.token_budget_exceeded` | 每日 token 预算阻止新 turn 或 LLM 调用时 | `scope`（`session` 或 `sender`）, `used_tokens`, `limit_tokens`, `channel`, `sender_id`; severity 为 `warn` |
 
 `agent.llm.response` 的 token 数量来自 provider 返回的 usage 信息；如果 provider 未返回 usage，这些字段保持为 `0`。
 
@@ -122,10 +123,11 @@ PICOCLAW_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `channel.lifecycle.stopped` | channel `Stop()` 成功后 | `type` |
 | `channel.webhook.registered` | channel 的 webhook handler 被注册到共享 HTTP mux 时 | `type`; scope 包含 `channel` |
 | `channel.webhook.unregistered` | channel 的 webhook handler 从共享 HTTP mux 移除时 | `type`; scope 包含 `channel` |
-| `channel.message.outbound_queued` | outbound 文本或媒体消息被放入对应 channel worker 队列时 | `media`, `content_len`, `reply_to_message_id`; scope 来自原 inbound context |
+| `channel.message.outbound_queued` | outbound 文本或媒体消息被放入对应 channel 的待发送缓冲区时 | `media`, `content_len`, `reply_to_message_id`; scope 来自原 inbound context |
 | `channel.message.outbound_sent` | outbound 文本或媒体消息成功发送，或 placeholder edit 已处理响应时 | `media`, `content_len`, `message_ids`, `reply_to_message_id` |
-| `channel.message.outbound_failed` | outbound 文本或媒体消息重试耗尽或遇到永久失败时 | `media`, `content_len`, `retries`, `error`, `reply_to_message_id`; severity 为 `error` |
+| `channel.message.outbound_failed` | outbound 文本或媒体消息重试耗尽或遇到永久失败，或在发送前因 channel pending queue 已满（`reason=queue_full`）或 worker 正在停止（`reason=worker_stopping`）而被丢弃时 | `media`, `content_len`, `error`, `reply_to_message_id`; 丢弃时包含 `reason`（`queue_full`/`worker_stopping`）；发送失败时包含 `retries`；severity 为 `error` |
 | `channel.rate_limited` | channel worker 等待 rate limiter token 时被 context 取消，导致本次发送被限流/中断 | `media`, `content_len`, `error`, `reply_to_message_id`; severity 为 `warn` |
+| `channel.inbound_rate_limited` | 每发送者入站限流在消息到达 agent 前丢弃消息时 | `sender_id`, `messages_per_minute`, `burst`; severity 为 `warn`; scope 包含 `channel` 和 `sender_id` |
 
 ### Message Bus
 
@@ -155,6 +157,7 @@ PICOCLAW_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `mcp.server.connecting` | MCP manager 准备连接某个 server 前 | `server`, `type`, `url`, `command` |
 | `mcp.server.connected` | MCP server 连接成功并完成工具列表初始化后 | `server`, `type`, `url`, `command`, `tool_count` |
 | `mcp.server.failed` | MCP server 连接失败，或 manager 已关闭导致无法连接时 | `server`, `type`, `url`, `command`, `error`; severity 为 `error` |
+| `mcp.server.idle` | lazy MCP server 的进程被停止时（空闲超时、仅用于发现工具、或进程自行退出）；下一次工具调用会重新启动它 | `server`, `type`, `url`, `command`, `tool_count` |
 | `mcp.tool.discovered` | MCP server 的某个工具被发现并注册时 | `server`, `type`, `url`, `command`, `tool` |
 | `mcp.tool.call.start` | MCP tool wrapper 开始执行一次远端工具调用前 | `server`, `tool`; 如果在 agent turn 内触发，scope 会带上对应 turn/chat 信息 |
 | `mcp.tool.call.end` | MCP tool wrapper 完成一次远端工具调用后，包括失败结果 | `server`, `tool`, `duration_ms`, `is_error`, `error` |
@@ -200,7 +203,7 @@ agent 事件还会追加 payload 摘要字段：
 | `agent.session.summarize` | `summarized_messages`, `kept_messages`, `summary_len`, `omitted_oversized` |
 | `agent.tool.exec_start` | `tool`, `args_count` |
 | `agent.tool.exec_end` | `tool`, `duration_ms`, `for_llm_len`, `for_user_len`, `is_error`, `async` |
-| `agent.tool.exec_skipped` | `tool`, `reason` |
+| `agent.tool.exec_skipped` | `tool`, `reason`, `hook_outcome` |
 | `agent.steering.injected` | `count`, `total_content_len` |
 | `agent.follow_up.queued` | `source_tool`, `content_len` |
 | `agent.interrupt.received` | `interrupt_kind`, `role`, `content_len`, `queue_depth`, `hint_len` |
@@ -215,7 +218,7 @@ agent 事件还会追加 payload 摘要字段：
 当前 runtime event kind 定义在 `pkg/events/kind.go`。事件日志配置可以选择这些域：
 
 - `agent.*`：agent turn、LLM、tool、context、steering、interrupt、subturn、error。
-- `channel.*`：channel lifecycle、webhook 注册、outbound queued/sent/failed、rate limited。
+- `channel.*`：channel lifecycle、webhook 注册、outbound queued/sent/failed（含丢弃）、rate limited。
 - `bus.*`：publish failed、背压消息丢弃、close started/drained/completed。
 - `gateway.*`：start、ready、shutdown、reload started/completed/failed。
 - `mcp.*`：server connecting/connected/failed、tool discovered、tool call start/end。

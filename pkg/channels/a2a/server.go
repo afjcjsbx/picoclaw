@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	proto "github.com/sipeed/picoclaw/pkg/a2a"
-	"github.com/sipeed/picoclaw/pkg/config"
+	proto "github.com/afjcjsbx/picoclaw/pkg/a2a"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // codeContextBusy is a JSON-RPC server error (-32000..-32099 is implementation
@@ -40,6 +40,20 @@ func (c *Channel) routes() http.Handler {
 	mux.HandleFunc("GET "+proto.WellKnownPath, c.handleCard)
 	mux.HandleFunc("POST "+proto.RPCPath, c.handleRPC)
 	return mux
+}
+
+func (c *Channel) GatewayIPCRoutes() map[string]http.Handler {
+	routes := c.routes()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !c.IsRunning() {
+			http.Error(w, "A2A channel not running", http.StatusServiceUnavailable)
+			return
+		}
+		// As on the standalone listener, tasks and SSE own their deadline.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		routes.ServeHTTP(w, r)
+	})
+	return map[string]http.Handler{proto.WellKnownPath: handler, proto.RPCPath: handler}
 }
 
 // handleCard is public by design (discovery); it is rebuilt per request, never cached.

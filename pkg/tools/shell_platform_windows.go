@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
+	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
 
 // Platform behavior of the exec tool. The posix and windows files define the
@@ -46,6 +46,15 @@ func denyFormsOf(_ string, analysis shellguard.Analysis) []string {
 // Windows because the AST pass is unavailable.
 func (t *ExecTool) checkWorkspacePaths(in *guardInput, cwdPath string) error {
 	if blocked := t.guardWindowsWorkspacePaths(in.command, cwdPath); blocked != "" {
+		return guardBlockedError(blocked)
+	}
+	return nil
+}
+
+// checkProtectedPaths applies the protected-path scanner when workspace
+// restriction is disabled.
+func (t *ExecTool) checkProtectedPaths(in *guardInput, cwdPath string) error {
+	if blocked := t.guardWindowsProtectedPaths(in.command, cwdPath); blocked != "" {
 		return guardBlockedError(blocked)
 	}
 	return nil
