@@ -38,7 +38,6 @@ func ModelDeprecatesTemperature(model string) bool {
 	if model == "" {
 		return false
 	}
-	model = strings.ReplaceAll(model, ".", "-")
 
 	for _, marker := range temperatureDeprecatedModelMarkers {
 		if strings.Contains(model, marker) {
@@ -68,7 +67,6 @@ func ModelSupportsAudioInput(model string) bool {
 	if model == "" {
 		return false
 	}
-	model = strings.ReplaceAll(model, ".", "-")
 	for _, marker := range audioInputModelMarkers {
 		if strings.Contains(model, marker) {
 			return true

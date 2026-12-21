@@ -6,6 +6,7 @@
 package providers
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
@@ -67,7 +68,7 @@ func ModelSupportsAudioInput(modelCfg *config.ModelConfig) bool {
 	}
 
 	if modalities := normalizeInputModalities(modelCfg.InputModalities); len(modalities) > 0 {
-		return containsInputModality(modalities, "audio")
+		return slices.Contains(modalities, "audio")
 	}
 	return common.ModelSupportsAudioInput(modelID)
 }
@@ -106,25 +107,4 @@ func normalizeInputModalities(values []string) []string {
 		return nil
 	}
 	return out
-}
-
-func containsInputModality(modalities []string, want string) bool {
-	for _, modality := range modalities {
-		if modality == want {
-			return true
-		}
-	}
-	return false
-}
-
-func equalStringSlices(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
@@ -45,7 +46,7 @@ func NormalizeStoredModelConfig(mc *config.ModelConfig, defaultProvider string) 
 		mc.ProviderSort = providerSort
 		changed = true
 	}
-	if normalized := normalizeInputModalities(mc.InputModalities); !equalStringSlices(normalized, mc.InputModalities) {
+	if normalized := normalizeInputModalities(mc.InputModalities); !slices.Equal(normalized, mc.InputModalities) {
 		mc.InputModalities = normalized
 		changed = true
 	}
