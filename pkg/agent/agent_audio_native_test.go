@@ -395,3 +395,67 @@ func TestPrepareInboundMessageForAgent_TranscribesClipAboveMaxMediaSize(t *testi
 			transcriber.calls.Load(), got.Content, got.Media)
 	}
 }
+
+func TestHideUnsupportedAudio(t *testing.T) {
+	p := &Pipeline{Cfg: &config.Config{}}
+	ts := &turnState{agent: &AgentInstance{Workspace: t.TempDir()}}
+	wav := "data:audio/wav;base64,AAAA"
+	messages := []providers.Message{
+		{Role: "user", Content: "[audio:/tmp/voice.wav]", Media: []string{wav}},
+	}
+
+	cases := []struct {
+		name      string
+		candidate providers.FallbackCandidate
+		keep      bool
+	}{
+		{
+			"audio model keeps the clip",
+			providers.FallbackCandidate{Provider: "openai", Model: "gpt-4o-audio-preview"},
+			true,
+		},
+		{"text model loses the clip", providers.FallbackCandidate{Provider: "openai", Model: "gpt-5.4"}, false},
+		{
+			"anthropic loses the clip",
+			providers.FallbackCandidate{Provider: "anthropic", Model: "claude-sonnet-4.6"},
+			false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := p.hideUnsupportedAudio(ts, []providers.FallbackCandidate{tc.candidate}, tc.candidate.Model, messages)
+			if tc.keep {
+				if len(got[0].Media) != 1 || got[0].Content != messages[0].Content {
+					t.Fatalf("got %+v, want the clip kept", got[0])
+				}
+				return
+			}
+			if len(got[0].Media) != 0 || !strings.Contains(got[0].Content, audioUnavailableNote) {
+				t.Fatalf("got %+v, want the clip replaced by a note", got[0])
+			}
+		})
+	}
+	if len(messages[0].Media) != 1 || messages[0].Content != "[audio:/tmp/voice.wav]" {
+		t.Fatalf("original message mutated: %+v", messages[0])
+	}
+
+	if hasImageMedia(messages) {
+		t.Fatal("an audio-only turn must not count as image media")
+	}
+	if !hasImageMedia([]providers.Message{{Media: []string{wav, "data:image/png;base64,AAAA"}}}) {
+		t.Fatal("inline image must count as image media")
+	}
+}
+
+func TestHideUnsupportedAudioRejectsContainerTheModelCannotTake(t *testing.T) {
+	p := &Pipeline{Cfg: &config.Config{}}
+	ts := &turnState{agent: &AgentInstance{Workspace: t.TempDir()}}
+	messages := []providers.Message{{Role: "user", Content: "hi", Media: []string{"data:audio/webm;base64,AAAA"}}}
+
+	// Gemini takes audio, but not webm: the clip must not reach it.
+	candidate := providers.FallbackCandidate{Provider: "gemini", Model: "gemini-2.5-flash"}
+	got := p.hideUnsupportedAudio(ts, []providers.FallbackCandidate{candidate}, candidate.Model, messages)
+	if len(got[0].Media) != 0 {
+		t.Fatalf("media = %v, want the webm clip hidden", got[0].Media)
+	}
+}

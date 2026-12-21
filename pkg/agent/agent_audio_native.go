@@ -7,6 +7,7 @@ package agent
 
 import (
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
@@ -203,13 +204,52 @@ func mediaResolveOptionsForActiveModel(
 	return opts
 }
 
+func isInlineAudio(media string) bool {
+	return strings.HasPrefix(media, "data:audio/")
+}
+
+func messageHasInlineAudio(msg providers.Message) bool {
+	return slices.ContainsFunc(msg.Media, isInlineAudio)
+}
+
 func currentTurnHasInlineAudio(messages []providers.Message) bool {
+	return slices.ContainsFunc(messages, messageHasInlineAudio)
+}
+
+// inlineAudioAccepted reports whether modelCfg can take every inline audio
+// clip in messages, both as a model and in the container each clip uses.
+func inlineAudioAccepted(modelCfg *config.ModelConfig, messages []providers.Message) bool {
 	for _, msg := range messages {
-		for _, media := range msg.Media {
-			if strings.HasPrefix(media, "data:audio/") {
-				return true
+		for _, item := range msg.Media {
+			if !isInlineAudio(item) {
+				continue
+			}
+			header, _, _ := strings.Cut(strings.TrimPrefix(item, "data:"), ",")
+			mime, _, _ := strings.Cut(header, ";")
+			if !providers.ModelAcceptsAudioMIME(modelCfg, mime) {
+				return false
 			}
 		}
 	}
-	return false
+	return true
+}
+
+const audioUnavailableNote = "[Audio omitted: the model serving this call cannot process audio]"
+
+// stripInlineAudio returns messages with inline audio removed and a note in its
+// place, for a model that cannot take the clip. The original messages stay as
+// they are so the next call still sends the clip to a model that can.
+func stripInlineAudio(messages []providers.Message) []providers.Message {
+	out := make([]providers.Message, len(messages))
+	for i, msg := range messages {
+		if messageHasInlineAudio(msg) {
+			msg.Media = slices.DeleteFunc(slices.Clone(msg.Media), isInlineAudio)
+			if len(msg.Media) == 0 {
+				msg.Media = nil
+			}
+			msg.Content = strings.TrimSpace(msg.Content + " " + audioUnavailableNote)
+		}
+		out[i] = msg
+	}
+	return out
 }

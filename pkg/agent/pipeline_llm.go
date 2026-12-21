@@ -240,6 +240,10 @@ func (p *Pipeline) CallLLM(
 			}
 		}
 
+		if len(exec.activeCandidates) <= 1 {
+			messagesForCall = p.hideUnsupportedAudio(ts, exec.activeCandidates, exec.activeModel, messagesForCall)
+		}
+
 		if response, handled, streamErr := p.tryConfiguredStreamingLLM(
 			providerCtx,
 			ts,
@@ -309,7 +313,7 @@ func (p *Pipeline) CallLLM(
 				ts,
 				iteration,
 				candidateProvider,
-				messagesForCall,
+				p.hideUnsupportedAudio(ts, []providers.FallbackCandidate{candidate}, candidate.Model, messagesForCall),
 				candidateTools,
 				candidate.Model,
 				callOpts,
@@ -357,7 +361,7 @@ func (p *Pipeline) CallLLM(
 				fbResult *providers.FallbackResult
 				fbErr    error
 			)
-			if hasMediaRefs(messagesForCall) {
+			if hasImageMedia(messagesForCall) {
 				fbResult, fbErr = p.Fallback.ExecuteImageCandidate(
 					providerCtx,
 					exec.activeCandidates,
@@ -475,7 +479,7 @@ func (p *Pipeline) CallLLM(
 				break
 			}
 
-			if hasMediaRefs(exec.callMessages) && isVisionUnsupportedError(err) {
+			if hasImageMedia(exec.callMessages) && isVisionUnsupportedError(err) {
 				return ControlBreak, visionUnsupportedModelError(
 					exec.llmModelName,
 					len(ts.agent.ImageCandidates) > 0,

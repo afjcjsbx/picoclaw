@@ -100,6 +100,24 @@ func messagesContainCurrentTurnImageMedia(messages []providers.Message) bool {
 	return false
 }
 
+// hideUnsupportedAudio keeps inline audio away from a model that cannot take it
+// (a fallback candidate, or an image model the turn was routed to) instead of
+// letting the provider reject the whole request.
+func (p *Pipeline) hideUnsupportedAudio(
+	ts *turnState,
+	candidates []providers.FallbackCandidate,
+	model string,
+	messages []providers.Message,
+) []providers.Message {
+	if !currentTurnHasInlineAudio(messages) {
+		return messages
+	}
+	if inlineAudioAccepted(audioModelConfig(p.Cfg, ts.agent.Workspace, candidates, model), messages) {
+		return messages
+	}
+	return stripInlineAudio(messages)
+}
+
 func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
 	if p == nil || ts == nil || ts.agent == nil || exec == nil || exec.imageRouteDisabled {
 		return nil
