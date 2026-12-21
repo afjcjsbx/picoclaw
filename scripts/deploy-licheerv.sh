@@ -6,6 +6,7 @@
 # Targets:
 #   lichee   LicheeRV Nano (SG2002, riscv64)  - init.d, SSH as root
 #   rpi2     Raspberry Pi 2 Model B (armv7)   - systemd, SSH + sudo
+#   rpi5     Raspberry Pi 5 (aarch64)         - systemd, SSH + sudo
 #
 # The script stops every picoclaw process on the board, installs the new
 # binaries atomically (keeping .prev backups), starts the launcher (which
@@ -15,7 +16,7 @@
 #   scripts/deploy-licheerv.sh [options]
 #
 # Options:
-#   -t, --target NAME     deployment target: lichee (default) or rpi2
+#   -t, --target NAME     deployment target: lichee (default), rpi2 or rpi5
 #   -H, --host HOST       SSH host (default: per target, or PICOCLAW_DEPLOY_HOST)
 #   -u, --user USER       SSH user (default: per target, or PICOCLAW_DEPLOY_USER)
 #   -p, --password PASS   SSH/sudo password (default: per target, env
@@ -33,10 +34,23 @@
 # password is supplied through SSH_ASKPASS (fallback: sshpass). On systemd
 # targets the same password is used for remote sudo.
 #
+# On systemd targets (rpi2, rpi5) the script bootstraps a missing /opt/picoclaw
+# directory and a missing picoclaw-launcher.service unit (running as the SSH
+# user, or as the unit's existing User= if a unit is already installed). If a
+# launcher unit already exists, its ExecStart binary directory is used for
+# installation and a co-installed picoclaw.service gateway unit is stopped and
+# restarted alongside the launcher.
+#
 # Per-target defaults can be overridden in ~/.config/picoclaw/deploy.env:
 #   PICOCLAW_DEPLOY_RPI2_HOST=board.example
 #   PICOCLAW_DEPLOY_RPI2_USER=pi
 #   PICOCLAW_DEPLOY_RPI2_PASSWORD=...
+# Systemd targets also honor:
+#   PICOCLAW_DEPLOY_BIN_DIR     binary directory (default: unit ExecStart dir,
+#                               else /opt/picoclaw)
+#   PICOCLAW_DEPLOY_PICO_HOME   PicoClaw home (default: service user's ~/.picoclaw)
+#   PICOCLAW_DEPLOY_GW_PORT     gateway ready port (default: read from config,
+#                               else 18790)
 # Keep that file chmod 600 (it is outside the repository on purpose).
 
 set -euo pipefail
@@ -50,6 +64,8 @@ BUILD_GOARCH=""
 BUILD_GOARM=""
 SERVICE_MODE=""
 SERVICE_NAME="picoclaw-launcher"
+SERVICE_USER=""
+SERVICE_HOME=""
 
 HOST=""
 USER=""
@@ -66,8 +82,9 @@ CHECK_ONLY=0
 TIMEOUT=300
 
 REMOTE_DIR=/opt/picoclaw
-PICO_HOME=/root/.picoclaw
-GW_PORT=18791
+BIN_DIR=""
+PICO_HOME=""
+GW_PORT=""
 
 die() { echo "error: $*" >&2; exit 1; }
 usage() {
@@ -77,12 +94,13 @@ Build PicoClaw for a supported board and deploy it over SSH, then restart the ga
 Targets:
   lichee   LicheeRV Nano (SG2002, riscv64)  - init.d, SSH as root
   rpi2     Raspberry Pi 2 Model B (armv7)   - systemd, SSH + sudo
+  rpi5     Raspberry Pi 5 (aarch64)         - systemd, SSH + sudo
 
 Usage:
   scripts/deploy-licheerv.sh [options]
 
 Options:
-  -t, --target NAME     deployment target: lichee (default) or rpi2
+  -t, --target NAME     deployment target: lichee (default), rpi2 or rpi5
   -H, --host HOST       SSH host (default: per target, or PICOCLAW_DEPLOY_HOST)
   -u, --user USER       SSH user (default: per target, or PICOCLAW_DEPLOY_USER)
   -p, --password PASS   SSH/sudo password (default: per target, env
@@ -152,7 +170,17 @@ rpi | rpi2 | pi | pi2 | raspberry | raspberrypi | raspberry-pi)
 	BUILD_GOARM=7
 	SERVICE_MODE=systemd
 	;;
-*) die "unknown target: $TARGET_NAME (choose lichee or rpi2)" ;;
+rpi5 | rpi-5 | pi5 | pi-5 | raspberrypi5 | raspberry-pi-5)
+	TARGET_NAME=rpi5
+	DEF_HOST=""
+	DEF_USER=""
+	DEF_PASSWORD=""
+	EXPECTED_ARCH=aarch64
+	BUILD_GOARCH=arm64
+	BUILD_GOARM=""
+	SERVICE_MODE=systemd
+	;;
+*) die "unknown target: $TARGET_NAME (choose lichee, rpi2 or rpi5)" ;;
 esac
 
 TARGET_UPPER=$(printf '%s' "$TARGET_NAME" | tr '[:lower:]' '[:upper:]')
@@ -196,6 +224,27 @@ fi
 
 if [[ $GOMAXPROCS_SET -eq 0 && -n "${PICOCLAW_DEPLOY_GOMAXPROCS:-}" ]]; then
 	GOMAXPROCS_VALUE="$PICOCLAW_DEPLOY_GOMAXPROCS"
+fi
+
+if [[ -n "${PICOCLAW_DEPLOY_BIN_DIR:-}" ]]; then
+	BIN_DIR="$PICOCLAW_DEPLOY_BIN_DIR"
+fi
+
+pico_home_var=$(target_var PICO_HOME)
+gw_port_var=$(target_var GW_PORT)
+if [[ -n "${PICOCLAW_DEPLOY_PICO_HOME:-}" ]]; then
+	PICO_HOME="$PICOCLAW_DEPLOY_PICO_HOME"
+elif [[ -n "${!pico_home_var:-}" ]]; then
+	PICO_HOME="${!pico_home_var}"
+fi
+if [[ -n "${PICOCLAW_DEPLOY_GW_PORT:-}" ]]; then
+	GW_PORT="$PICOCLAW_DEPLOY_GW_PORT"
+elif [[ -n "${!gw_port_var:-}" ]]; then
+	GW_PORT="${!gw_port_var}"
+fi
+if [[ -n "$GW_PORT" ]]; then
+	[[ "$GW_PORT" =~ ^[0-9]+$ ]] && [[ "$GW_PORT" -ge 1 ]] && [[ "$GW_PORT" -le 65535 ]] ||
+		die "invalid gateway port: $GW_PORT"
 fi
 
 [[ "$GOMAXPROCS_VALUE" =~ ^[0-9]+$ ]] && [[ "$GOMAXPROCS_VALUE" -ge 1 ]] ||
@@ -335,9 +384,11 @@ READY_TIMEOUT=${READY_TIMEOUT:-300}
 GOMAXPROCS=${GOMAXPROCS:-4}
 BIN_DIR=${BIN_DIR:-/opt/picoclaw}
 PICO_HOME=${PICO_HOME:-/root/.picoclaw}
-GW_PORT=${GW_PORT:-18791}
+GW_PORT=${GW_PORT:-}
 SERVICE_MODE=${SERVICE_MODE:-initd}
 SERVICE_NAME=${SERVICE_NAME:-picoclaw-launcher}
+SERVICE_USER=${SERVICE_USER:-root}
+SERVICE_HOME=${SERVICE_HOME:-/root}
 STAGE=${STAGE:-$BIN_DIR}
 
 note() { echo "[remote] $*"; }
@@ -355,7 +406,7 @@ proc_list() {
 	for e in /proc/[0-9]*/exe; do
 		t=$(readlink "$e" 2>/dev/null) || continue
 		case "$t" in
-		"$BIN_DIR"/*)
+		"$BIN_DIR"/* | */picoclaw | */picoclaw-launcher | */picoclaw\ \(deleted\) | */picoclaw-launcher\ \(deleted\))
 			p=${e#/proc/}
 			p=${p%/exe}
 			echo "$p $t"
@@ -369,6 +420,9 @@ stop_all() {
 	case "$SERVICE_MODE" in
 	systemd)
 		systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
+		if command -v systemctl >/dev/null 2>&1 && systemctl cat picoclaw.service >/dev/null 2>&1; then
+			systemctl stop picoclaw.service >/dev/null 2>&1 || true
+		fi
 		;;
 	initd)
 		if [ -x /etc/init.d/S98picoclaw_launcher ]; then
@@ -383,26 +437,12 @@ stop_all() {
 		;;
 	esac
 	sleep 1
-	for e in /proc/[0-9]*/exe; do
-		t=$(readlink "$e" 2>/dev/null) || continue
-		case "$t" in
-		"$BIN_DIR"/*)
-			p=${e#/proc/}
-			p=${p%/exe}
-			kill "$p" 2>/dev/null || true
-			;;
-		esac
+	proc_list | while read -r p t; do
+		kill "$p" 2>/dev/null || true
 	done
 	sleep 2
-	for e in /proc/[0-9]*/exe; do
-		t=$(readlink "$e" 2>/dev/null) || continue
-		case "$t" in
-		"$BIN_DIR"/*)
-			p=${e#/proc/}
-			p=${p%/exe}
-			kill -9 "$p" 2>/dev/null || true
-			;;
-		esac
+	proc_list | while read -r p t; do
+		kill -9 "$p" 2>/dev/null || true
 	done
 	sleep 1
 	left=$(proc_list)
@@ -411,6 +451,42 @@ stop_all() {
 		die "instances still running after stop"
 	fi
 	note "no picoclaw process running"
+}
+
+ensure_layout() {
+	[ -d "$BIN_DIR" ] && return 0
+	mkdir -p "$BIN_DIR" || die "failed to create $BIN_DIR"
+	chmod 755 "$BIN_DIR"
+	note "created $BIN_DIR"
+}
+
+ensure_systemd_unit() {
+	[ "$SERVICE_MODE" = "systemd" ] || return 0
+	unit_file="/etc/systemd/system/$SERVICE_NAME.service"
+	[ -f "$unit_file" ] && return 0
+	cat >"$unit_file" <<EOF
+[Unit]
+Description=PicoClaw Launcher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$SERVICE_USER
+Environment=HOME=$SERVICE_HOME
+Environment=PICOCLAW_HOME=$PICO_HOME
+WorkingDirectory=$SERVICE_HOME
+ExecStart=$BIN_DIR/picoclaw-launcher -console -no-browser
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+	chmod 644 "$unit_file" || die "failed to chmod $unit_file"
+	systemctl daemon-reload || die "systemctl daemon-reload failed"
+	systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || die "failed to enable $SERVICE_NAME"
+	note "installed systemd unit $unit_file (user=$SERVICE_USER, pico_home=$PICO_HOME)"
 }
 
 install_bin() {
@@ -445,6 +521,7 @@ start_all() {
 	export GOMAXPROCS
 	case "$SERVICE_MODE" in
 	systemd)
+		ensure_systemd_unit
 		unit_dir="/etc/systemd/system/$SERVICE_NAME.service.d"
 		mkdir -p "$unit_dir" || die "failed to create $unit_dir"
 		cat >"$unit_dir/gomaxprocs.conf" <<EOF
@@ -452,6 +529,10 @@ start_all() {
 Environment=GOMAXPROCS=$GOMAXPROCS
 EOF
 		systemctl daemon-reload || die "systemctl daemon-reload failed"
+		if command -v systemctl >/dev/null 2>&1 && systemctl cat picoclaw.service >/dev/null 2>&1; then
+			note "starting picoclaw.service"
+			systemctl start picoclaw.service >/dev/null 2>&1 || die "failed to start picoclaw.service"
+		fi
 		note "starting $SERVICE_NAME with GOMAXPROCS=$GOMAXPROCS"
 		systemctl start "$SERVICE_NAME" >/dev/null 2>&1 || die "failed to start $SERVICE_NAME"
 		;;
@@ -465,29 +546,71 @@ EOF
 	esac
 }
 
+gw_port_now() {
+	[ -n "$GW_PORT" ] && { echo "$GW_PORT"; return; }
+	unit_file="/etc/systemd/system/$SERVICE_NAME.service"
+	if [ "$SERVICE_MODE" = "systemd" ] && [ -f "$unit_file" ]; then
+		p=$(grep -o 'PICOCLAW_GATEWAY_PORT=[0-9]*' "$unit_file" 2>/dev/null | tail -n 1 | cut -d= -f2)
+		[ -n "$p" ] && { echo "$p"; return; }
+	fi
+	cfg="$PICO_HOME/config.json"
+	if [ -f "$cfg" ]; then
+		p=$(awk '
+			/"gateway"[[:space:]]*:[[:space:]]*\{/ { ingw=1; next }
+			ingw && /^[[:space:]]*\}/ { ingw=0 }
+			ingw && /"port"[[:space:]]*:[[:space:]]*[0-9]+/ {
+				line=$0
+				sub(/.*"port"[[:space:]]*:[[:space:]]*/, "", line)
+				sub(/[^0-9].*/, "", line)
+				print line
+				exit
+			}
+		' "$cfg" 2>/dev/null)
+		[ -n "$p" ] && { echo "$p"; return; }
+	fi
+	pidf="$PICO_HOME/.picoclaw.pid"
+	if [ -f "$pidf" ]; then
+		p=$(grep -o '"port"[[:space:]]*:[[:space:]]*[0-9]*' "$pidf" 2>/dev/null | grep -o '[0-9]*$' | head -n 1)
+		[ -n "$p" ] && { echo "$p"; return; }
+	fi
+	echo 18790
+}
+
 wait_ready() {
 	i=0
 	while [ "$i" -lt "$READY_TIMEOUT" ]; do
-		resp=$(http_get "http://127.0.0.1:$GW_PORT/ready")
+		port=$(gw_port_now)
+		resp=$(http_get "http://127.0.0.1:$port/ready")
 		case "$resp" in
 		*'"ready"'*)
-			note "gateway ready after ${i}s"
+			note "gateway ready on port $port after ${i}s"
 			return 0
 			;;
 		esac
 		sleep 5
 		i=$((i + 5))
-		note "waiting for gateway... ${i}s"
+		note "waiting for gateway on port $port... ${i}s"
 	done
 	return 1
 }
 
 verify_running() {
-	procs=$(proc_list)
+	i=0
+	gw=0
+	lc=0
+	procs=""
+	while [ "$i" -lt 15 ]; do
+		procs=$(proc_list)
+		gw=$(printf '%s\n' "$procs" | grep -c "$BIN_DIR/picoclaw\$" || true)
+		lc=$(printf '%s\n' "$procs" | grep -c "$BIN_DIR/picoclaw-launcher\$" || true)
+		if [ "$gw" = "1" ] && [ "$lc" = "1" ]; then
+			break
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
 	note "running instances:"
-	echo "$procs" | sed 's/^/[remote]   /'
-	gw=$(echo "$procs" | grep -c "$BIN_DIR/picoclaw\$")
-	lc=$(echo "$procs" | grep -c "$BIN_DIR/picoclaw-launcher\$")
+	printf '%s\n' "$procs" | sed 's/^/[remote]   /'
 	[ "$gw" = "1" ] || die "expected exactly 1 gateway, found $gw"
 	[ "$lc" = "1" ] || die "expected exactly 1 launcher, found $lc"
 }
@@ -505,6 +628,10 @@ tail_logs() {
 	tail -n 25 "$PICO_HOME/logs/gateway.log" 2>/dev/null || true
 	note "last launcher log lines:"
 	tail -n 15 "$PICO_HOME/logs/launcher.log" 2>/dev/null || true
+	if [ "$SERVICE_MODE" = "systemd" ] && command -v journalctl >/dev/null 2>&1; then
+		note "last $SERVICE_NAME journal lines:"
+		journalctl -u "$SERVICE_NAME" -n 20 --no-pager 2>/dev/null || true
+	fi
 }
 
 cleanup_uploads() {
@@ -514,6 +641,8 @@ cleanup_uploads() {
 
 case "$MODE" in
 deploy)
+	ensure_layout
+	ensure_systemd_unit
 	stop_all
 	install_bin "$STAGE/picoclaw.new" "$BIN_DIR/picoclaw" "$CORE_SHA"
 	if [ "$INSTALL_LAUNCHER" = "1" ]; then
@@ -548,13 +677,22 @@ check)
 	note "host: $(uname -n) ($(uname -m))"
 	note "user: $(id -un)"
 	note "service mode: $SERVICE_MODE ($SERVICE_NAME)"
+	note "bin dir: $BIN_DIR"
+	note "pico home: $PICO_HOME"
+	note "gateway port: $(gw_port_now)"
 	if [ "$SERVICE_MODE" = "systemd" ]; then
+		note "service user: $SERVICE_USER (home: $SERVICE_HOME)"
 		note "service enabled: $(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null || echo unknown)"
 		note "service active: $(systemctl is-active "$SERVICE_NAME" 2>/dev/null || echo unknown)"
 	fi
-	[ -d "$BIN_DIR" ] || die "$BIN_DIR not found"
-	ls -l "$BIN_DIR" | sed 's/^/[remote]   /'
-	note "installed version: $("$BIN_DIR/picoclaw" version 2>/dev/null | grep -E 'picoclaw v' | head -n 1 | sed 's/^ *//')"
+	if [ ! -d "$BIN_DIR" ]; then
+		note "$BIN_DIR not found (will be created on deploy)"
+	else
+		ls -l "$BIN_DIR" | sed 's/^/[remote]   /'
+		if [ -x "$BIN_DIR/picoclaw" ]; then
+			note "installed version: $("$BIN_DIR/picoclaw" version 2>/dev/null | grep -E 'picoclaw v' | head -n 1 | sed 's/^ *//')"
+		fi
+	fi
 	note "configured version: $(grep -o '"version": "[^"]*"' "$PICO_HOME/.picoclaw.pid" 2>/dev/null | cut -d'"' -f4)"
 	note "running instances:"
 	proc_list | sed 's/^/[remote]   /'
@@ -573,27 +711,71 @@ arch=$(run_ssh "uname -m" | tail -n 1)
 if [[ "$arch" != "$EXPECTED_ARCH" ]]; then
 	die "remote arch is '$arch', expected $EXPECTED_ARCH for target $TARGET_NAME"
 fi
-run_ssh "test -d '$REMOTE_DIR'" || die "$REMOTE_DIR not found on the board"
 if [[ "$SERVICE_MODE" == "systemd" ]]; then
 	ensure_sudo
 	remote_home=$(run_ssh 'printf %s "$HOME"')
 	[[ -n "$remote_home" ]] || die "cannot determine remote HOME for $USER@$HOST"
+	SERVICE_USER="$USER"
+	SERVICE_HOME="$remote_home"
+	unit_file="/etc/systemd/system/$SERVICE_NAME.service"
+	unit_txt=$(run_ssh_stdin "$PASSWORD" "sudo -H -S -p '' cat '$unit_file' 2>/dev/null" 2>/dev/null || true)
+	unit_pico_home=""
+	unit_bin_dir=""
+	if [[ -n "$unit_txt" ]]; then
+		unit_svc_user=$(printf '%s\n' "$unit_txt" | awk -F= '/^[[:space:]]*User[[:space:]]*=/{gsub(/[[:space:]"]/, "", $2); print $2}' | tail -n 1)
+		if [[ -n "$unit_svc_user" ]]; then
+			SERVICE_USER="$unit_svc_user"
+		else
+			SERVICE_USER=root
+		fi
+		if [[ "$SERVICE_USER" != "$USER" ]]; then
+			SERVICE_HOME=$(run_ssh "getent passwd '$SERVICE_USER' 2>/dev/null | cut -d: -f6" | tail -n 1 || true)
+			if [[ -z "$SERVICE_HOME" ]]; then
+				SERVICE_HOME=$(run_ssh "awk -F: -v u='$SERVICE_USER' '\$1==u {print \$6}' /etc/passwd" | tail -n 1 || true)
+			fi
+			[[ -n "$SERVICE_HOME" ]] || die "cannot determine home directory for service user $SERVICE_USER"
+		fi
+		unit_pico_home=$(printf '%s\n' "$unit_txt" | awk '/^[[:space:]]*Environment[[:space:]]*=/ { if (match($0, /PICOCLAW_HOME=[^[:space:]"]+/)) { s=substr($0, RSTART, RLENGTH); sub(/^PICOCLAW_HOME=/, "", s); print s } }' | tail -n 1)
+		unit_exec_start=$(printf '%s\n' "$unit_txt" | awk '
+			/^[[:space:]]*ExecStart[[:space:]]*=/ {
+				line=$0
+				sub(/^[[:space:]]*ExecStart[[:space:]]*=[[:space:]]*/, "", line)
+				sub(/^[-@+!:]+/, "", line)
+				split(line, parts, /[[:space:]]+/)
+				print parts[1]
+			}' | tail -n 1)
+		if [[ -n "$unit_exec_start" && "$unit_exec_start" == /* ]]; then
+			unit_bin_dir=$(dirname "$unit_exec_start")
+		fi
+	fi
+	if [[ -z "$BIN_DIR" ]]; then
+		BIN_DIR="${unit_bin_dir:-$REMOTE_DIR}"
+	fi
+	if [[ -z "$PICO_HOME" ]]; then
+		PICO_HOME="${unit_pico_home:-$SERVICE_HOME/.picoclaw}"
+	fi
 	REMOTE_STAGE="$remote_home/.picoclaw-deploy-$$"
 else
+	run_ssh "test -d '$REMOTE_DIR'" || die "$REMOTE_DIR not found on the board"
+	BIN_DIR="${BIN_DIR:-$REMOTE_DIR}"
+	PICO_HOME="${PICO_HOME:-/root/.picoclaw}"
 	REMOTE_STAGE="$REMOTE_DIR"
 fi
 REMOTE_SCRIPT="$REMOTE_STAGE/deploy-$$.sh"
 
 echo "target: $TARGET_NAME ($USER@$HOST, $arch)"
+if [[ "$SERVICE_MODE" == "systemd" ]]; then
+	echo "service: $SERVICE_NAME (user: $SERVICE_USER, pico home: $PICO_HOME)"
+fi
 
 run_ssh "mkdir -p '$REMOTE_STAGE'" >/dev/null || die "cannot create staging dir $REMOTE_STAGE"
 upload "$TMP/remote.sh" "$REMOTE_SCRIPT" || die "failed to upload remote script"
 
 remote_env() {
 	local mode="$1"
-	printf "MODE='%s' VER='%s' INSTALL_LAUNCHER='%s' CORE_SHA='%s' LAUNCHER_SHA='%s' READY_TIMEOUT='%s' GOMAXPROCS='%s' SERVICE_MODE='%s' SERVICE_NAME='%s' BIN_DIR='%s' PICO_HOME='%s' GW_PORT='%s' STAGE='%s'" \
+	printf "MODE='%s' VER='%s' INSTALL_LAUNCHER='%s' CORE_SHA='%s' LAUNCHER_SHA='%s' READY_TIMEOUT='%s' GOMAXPROCS='%s' SERVICE_MODE='%s' SERVICE_NAME='%s' SERVICE_USER='%s' SERVICE_HOME='%s' BIN_DIR='%s' PICO_HOME='%s' GW_PORT='%s' STAGE='%s'" \
 		"$mode" "$VERSION" "$DO_LAUNCHER" "$CORE_SHA" "$LAUNCHER_SHA" "$TIMEOUT" "$GOMAXPROCS_VALUE" \
-		"$SERVICE_MODE" "$SERVICE_NAME" "$REMOTE_DIR" "$PICO_HOME" "$GW_PORT" "$REMOTE_STAGE"
+		"$SERVICE_MODE" "$SERVICE_NAME" "$SERVICE_USER" "$SERVICE_HOME" "$BIN_DIR" "$PICO_HOME" "$GW_PORT" "$REMOTE_STAGE"
 }
 
 run_remote() {
