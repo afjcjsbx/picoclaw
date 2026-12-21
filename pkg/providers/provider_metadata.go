@@ -226,7 +226,6 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Priority:    61,
 		Aliases:     []string{"azure-openai"},
 		httpAPI:     true,
-		audioInput:  true,
 	},
 	"bedrock": {
 		DisplayName:        "AWS Bedrock",

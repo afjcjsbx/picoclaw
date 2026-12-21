@@ -101,6 +101,38 @@ func TestModelSupportsAudioInput(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "openai oauth builds the Codex backend which only speaks Responses",
+			cfg: &config.ModelConfig{
+				Model:      "openai/gpt-4o-audio-preview",
+				AuthMethod: "oauth",
+			},
+			want: false,
+		},
+		{
+			name: "openai api key audio goes through chat completions",
+			cfg: &config.ModelConfig{
+				Model:      "openai/gpt-4o-audio-preview",
+				AuthMethod: "api_key",
+			},
+			want: true,
+		},
+		{
+			name: "azure only speaks the Responses API",
+			cfg: &config.ModelConfig{
+				Model:           "azure/gpt-4o-audio-preview",
+				InputModalities: []string{"text", "audio"},
+			},
+			want: false,
+		},
+		{
+			name: "opencode-go responses route has no audio part",
+			cfg: &config.ModelConfig{
+				Model:           "opencode-go/gpt-5.4",
+				InputModalities: []string{"text", "audio"},
+			},
+			want: false,
+		},
+		{
 			name: "nil config is unsupported",
 			cfg:  nil,
 			want: false,

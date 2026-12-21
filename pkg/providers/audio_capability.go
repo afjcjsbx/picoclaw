@@ -24,7 +24,7 @@ func ModelSupportsAudioInput(modelCfg *config.ModelConfig) bool {
 	}
 
 	protocol, modelID := ExtractProtocol(modelCfg)
-	if !protocolSupportsAudioInput(protocol, modelID) {
+	if !protocolSupportsAudioInput(protocol, modelID, modelCfg.AuthMethod) {
 		return false
 	}
 
@@ -62,14 +62,23 @@ func ModelAcceptsAudioMIME(modelCfg *config.ModelConfig, mime string) bool {
 	return slices.Contains(accepted, strings.ToLower(strings.TrimSpace(mime)))
 }
 
-func protocolSupportsAudioInput(protocol, modelID string) bool {
+// protocolSupportsAudioInput reports whether the transport built for a model
+// serializes inline audio. That is the Chat Completions input_audio part (or
+// Gemini inline data): the OpenAI Responses API has no audio input part, which
+// rules out Azure OpenAI and the OpenCode Go Responses routes, and OpenAI
+// OAuth/token auth builds the Codex backend, which only speaks Responses.
+func protocolSupportsAudioInput(protocol, modelID, authMethod string) bool {
 	option, ok := modelProviderOptionForName(protocol)
 	if !ok || !option.audioInput {
 		return false
 	}
-	if NormalizeProvider(protocol) == "opencode-go" {
+	switch NormalizeProvider(protocol) {
+	case "openai":
+		authMethod = strings.ToLower(strings.TrimSpace(authMethod))
+		return authMethod != "oauth" && authMethod != "token"
+	case "opencode-go":
 		family, _ := opencodeGoRoute(modelID)
-		return family == opencodeGoChat || family == opencodeGoResponses || family == opencodeGoGoogle
+		return family == opencodeGoChat || family == opencodeGoGoogle
 	}
 	return true
 }

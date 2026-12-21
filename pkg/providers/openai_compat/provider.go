@@ -816,7 +816,9 @@ func (p *Provider) Chat(
 	if p.apiBase == "" {
 		return nil, fmt.Errorf("API base not configured")
 	}
-	if p.usesResponsesAPI() {
+	// Inline audio stays on Chat Completions: the Responses API has no audio
+	// input part, and input_audio is a Chat Completions feature.
+	if p.usesResponsesAPI() && !common.HasInlineAudio(messages) {
 		return p.responsesChat(ctx, messages, tools, model, options)
 	}
 
@@ -1064,7 +1066,7 @@ func (p *Provider) ChatStreamEvents(
 	if p.apiBase == "" {
 		return nil, fmt.Errorf("API base not configured")
 	}
-	if p.usesResponsesAPI() {
+	if p.usesResponsesAPI() && !common.HasInlineAudio(messages) {
 		return p.responsesStream(ctx, messages, tools, model, options, onChunk)
 	}
 

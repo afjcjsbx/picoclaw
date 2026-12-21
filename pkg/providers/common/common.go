@@ -324,6 +324,18 @@ func serializeToolCalls(toolCalls []ToolCall, opts SerializeOptions) []openaiToo
 	return out
 }
 
+// HasInlineAudio reports whether any message carries an inline audio part.
+func HasInlineAudio(messages []Message) bool {
+	for _, m := range messages {
+		for _, mediaURL := range m.Media {
+			if strings.HasPrefix(mediaURL, "data:audio/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ParseDataAudioURL extracts the format and base64 data from a data:audio/... URL.
 func ParseDataAudioURL(mediaURL string) (format, data string, ok bool) {
 	if !strings.HasPrefix(mediaURL, "data:audio/") {

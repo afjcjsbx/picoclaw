@@ -106,7 +106,7 @@ When the model handling the turn accepts audio input natively, inbound voice not
 
 How a clip is delivered:
 
-- Only providers that forward OpenAI-style `input_audio` parts (OpenAI, OpenRouter, LiteLLM, vLLM, and OpenCode Go chat routes) or Gemini inline data carry audio natively. Every other provider, including Anthropic, Bedrock, CLI, Mistral, and managed OAuth transports, always falls back to transcription.
+- Only providers that forward `input_audio` parts on Chat Completions (OpenAI with an API key, OpenRouter, LiteLLM, vLLM, and OpenCode Go chat routes) or Gemini inline data carry audio natively. OpenAI requests that carry audio use Chat Completions instead of the Responses API, which has no audio input. Every other provider, including Anthropic, Bedrock, CLI, Mistral, Azure OpenAI, OpenCode Go Responses routes, and OpenAI OAuth (Codex), always falls back to transcription.
 - A clip is only inlined in a container the model's wire format accepts: wav and mp3 for OpenAI-style models, plus aac, ogg, flac and aiff for Gemini. Any other clip (for example a Telegram ogg voice note sent to an OpenAI model) is transcribed instead, clip by clip, so a message can mix both.
 - When the active model is text-only, PicoClaw transcribes the clip with `voice.model_name` (or the legacy ASR fallback) and sends the transcript instead. Clips above `agents.defaults.max_media_size` are not inlined and are transcribed too; without a transcriber the model only sees the `[audio:/path]` tag.
 - A turn that carries an image still goes to `agents.defaults.image_model`: a voice clip in the same message stays inline only when that model takes audio too, and is transcribed otherwise.
