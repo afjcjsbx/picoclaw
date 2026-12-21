@@ -2,7 +2,7 @@
 //
 // It launches a dedicated headless Chromium/Chrome process with a fresh
 // temporary profile, copies only the current page origin's session state into it,
-// and streams the page to the user over a one-time WebSocket view. The agent
+// and streams the page to the user over a private per-handoff WebSocket view. The agent
 // browser (the CDP source) is never used to display or capture the handoff
 // page, and credentials or payment data never enter the model context.
 package handoff

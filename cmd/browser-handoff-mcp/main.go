@@ -34,7 +34,7 @@ func run(args []string, stderr *os.File) int {
 		return 2
 	}
 
-	service := handoff.NewService()
+	service := handoff.NewService(handoff.WithPublicURL(cfg.PublicURL))
 	defer service.CloseAll()
 	pages := &pageServer{cfg: cfg, handler: service.Handler(), logf: logger.Printf}
 	toolSrv := newHandoffToolServer(service, cfg, pages.ensure, logger.Printf)

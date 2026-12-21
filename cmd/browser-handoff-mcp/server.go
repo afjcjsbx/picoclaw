@@ -49,9 +49,9 @@ var (
 )
 
 const toolDescription = "Hand off a browser step that requires the user (payment/3-D Secure, sign-in/2FA/OTP, " +
-	"CAPTCHA, identity verification, consent, or similar) to an isolated browser with a live one-time view.\n" +
+	"CAPTCHA, identity verification, consent, or similar) to an isolated browser with a live private view.\n" +
 	"action=start (default) requires kind, service, summary and optional instructions, amount, currency, page_url. " +
-	"It launches a separate isolated browser, returns action=forward_url with a one-time url and handoff_id, " +
+	"It launches a separate isolated browser, returns action=forward_url with a private url (valid until the handoff is decided or expires) and handoff_id, " +
 	"and keeps the browser alive until confirmed, canceled, or expired.\n" +
 	"Send the returned url to the intended user in the chat (do not post it in group chats). The handoff page streams " +
 	"the isolated browser and provides Done/Cancel buttons. Only the user can confirm, with the Done button on that " +

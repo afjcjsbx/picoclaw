@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -1224,5 +1225,51 @@ func TestErrorMessagesNameFlagsNotConfigKeys(t *testing.T) {
 				t.Errorf("%s: %q mentions the nonexistent config key %s", name, msg, stale)
 			}
 		}
+	}
+}
+
+func TestViewerOriginCheck(t *testing.T) {
+	const publicOrigin = "https://handoff.example.test"
+	for _, tc := range []struct {
+		name   string
+		opts   []ServiceOption
+		origin string
+		want   bool
+	}{
+		{"no origin header", nil, "", true},
+		{"same host", nil, "SELF", true},
+		{"foreign page", nil, "https://evil.example.test", false},
+		// A proxy that rewrites Host: the browser's Origin is the public origin,
+		// the request's Host is the upstream address.
+		{"public origin behind a host-rewriting proxy", []ServiceOption{WithPublicURL(publicOrigin)}, publicOrigin, true},
+		{"public origin without the option", nil, publicOrigin, false},
+		{"foreign page with a public url set", []ServiceOption{WithPublicURL(publicOrigin)}, "https://evil.example.test", false},
+		{"public host on another port", []ServiceOption{WithPublicURL(publicOrigin)}, "https://handoff.example.test:8443", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startViewerHarness(t, 96, tc.opts...)
+			header := http.Header{}
+			switch tc.origin {
+			case "":
+			case "SELF":
+				self, _ := url.Parse(h.wsURL)
+				header.Set("Origin", "http://"+self.Host)
+			default:
+				header.Set("Origin", tc.origin)
+			}
+			conn, resp, err := websocket.DefaultDialer.Dial(h.wsURL, header)
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			if err == nil {
+				_ = conn.Close()
+			}
+			if (err == nil) != tc.want {
+				t.Fatalf("origin %q accepted = %v, want %v (err %v)", tc.origin, err == nil, tc.want, err)
+			}
+			if err != nil && (resp == nil || resp.StatusCode != http.StatusForbidden) {
+				t.Fatalf("rejected with %v, want 403", resp)
+			}
+		})
 	}
 }

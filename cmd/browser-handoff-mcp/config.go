@@ -69,7 +69,7 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (s
 		timeoutSecs  int
 		maxSessions  int
 	)
-	browserArgs := stringListFlag(strings.Fields(getenv("BROWSER_HANDOFF_BROWSER_ARGS")))
+	var browserArgs stringListFlag
 	fs.StringVar(&cfg.ListenAddr, "listen", envOr(getenv, "BROWSER_HANDOFF_LISTEN", defaultListenAddr),
 		"loopback HTTP listen address for handoff pages and the live view WebSocket")
 	fs.StringVar(&cfg.PublicURL, "public-url", strings.TrimSpace(getenv("BROWSER_HANDOFF_PUBLIC_URL")),
@@ -78,8 +78,12 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (s
 		"loopback CDP endpoint of the agent browser (for example http://127.0.0.1:9222)")
 	fs.StringVar(&cfg.BrowserPath, "browser-path", strings.TrimSpace(getenv("BROWSER_HANDOFF_BROWSER_PATH")),
 		"Chromium/Chrome executable used for isolated handoff browsers")
-	fs.Var(&browserArgs, "browser-arg",
-		"extra Chromium/Chrome argument for isolated handoff browsers (repeatable; env is whitespace-separated)")
+	fs.Var(
+		&browserArgs,
+		"browser-arg",
+		"extra Chromium/Chrome argument for isolated handoff browsers (repeatable; replaces BROWSER_HANDOFF_BROWSER_ARGS, "+
+			"which is whitespace-separated)",
+	)
 	fs.StringVar(&allowedHosts, "allowed-hosts", strings.TrimSpace(getenv("BROWSER_HANDOFF_ALLOWED_HOSTS")),
 		"comma-separated hosts a handoff may target, subdomains included (required; * allows any HTTPS host)")
 	fs.IntVar(&timeoutSecs, "timeout-seconds", timeoutDefault,
@@ -119,7 +123,14 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (s
 	}
 	cfg.SourceCDPEndpoint = strings.TrimSpace(cfg.SourceCDPEndpoint)
 	cfg.BrowserPath = strings.TrimSpace(cfg.BrowserPath)
-	cfg.BrowserArgs = append([]string(nil), browserArgs...)
+	// Like every other setting, the flag wins over the environment: any
+	// --browser-arg replaces the environment list instead of adding to it, so a
+	// flag can drop an argument such as --no-sandbox that the environment sets.
+	if len(browserArgs) > 0 {
+		cfg.BrowserArgs = append([]string(nil), browserArgs...)
+	} else {
+		cfg.BrowserArgs = strings.Fields(getenv("BROWSER_HANDOFF_BROWSER_ARGS"))
+	}
 	cfg.AllowedHosts = splitHostList(allowedHosts)
 	if len(cfg.AllowedHosts) == 0 {
 		return serverConfig{}, errors.New(

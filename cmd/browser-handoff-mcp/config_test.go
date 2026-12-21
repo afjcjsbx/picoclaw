@@ -144,6 +144,24 @@ func TestParseConfigBrowserArgs(t *testing.T) {
 	}
 }
 
+// Flags override the environment, including --browser-arg: it replaces the
+// environment list, so a flag can drop an argument such as --no-sandbox.
+func TestParseConfigBrowserArgFlagReplacesEnvironment(t *testing.T) {
+	t.Parallel()
+	env := envMap(map[string]string{"BROWSER_HANDOFF_BROWSER_ARGS": "--no-sandbox --disable-gpu"})
+	cfg, err := parseConfig(append([]string{"--browser-arg", "--lang=de"}, allowedHostsArgs...), env, io.Discard)
+	if err != nil {
+		t.Fatalf("parseConfig() error = %v", err)
+	}
+	if len(cfg.BrowserArgs) != 1 || cfg.BrowserArgs[0] != "--lang=de" {
+		t.Fatalf("BrowserArgs = %v, want only the flag's value", cfg.BrowserArgs)
+	}
+	cfg, err = parseConfig(allowedHostsArgs, env, io.Discard)
+	if err != nil || len(cfg.BrowserArgs) != 2 || cfg.BrowserArgs[0] != "--no-sandbox" {
+		t.Fatalf("without the flag BrowserArgs = %v, %v; want the environment list", cfg.BrowserArgs, err)
+	}
+}
+
 func TestParseConfigRejectsInvalidInput(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

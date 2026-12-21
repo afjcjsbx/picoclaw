@@ -180,7 +180,7 @@ main.pc-frame{position:relative;width:min(1200px,calc(100% - 2rem));margin:0 aut
     <button type="button" class="pc-btn pc-btn--danger" id="cancel">Cancel</button>
   </div>
   <div class="status" id="status"></div>
-  <div class="hint">This is a one-time isolated browser view. Closing or canceling ends the handoff.</div>
+  <div class="hint">This is a private isolated browser view for this handoff only. Pressing Cancel or the confirm button ends it; closing this page does not, so you can come back until it expires.</div>
 </section>
 </main>
 <script>

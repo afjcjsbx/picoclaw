@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	// HandoffPathPrefix is the HTTP path that serves the one-time browser
+	// HandoffPathPrefix is the HTTP path that serves the per-handoff browser
 	// handoff page and its live view WebSocket.
 	HandoffPathPrefix = "/browser/handoff/"
 	// DefaultMaxSessions bounds concurrent isolated browser sessions.
@@ -83,7 +83,7 @@ func ConfirmLabelForKind(kind string) string {
 var handoffTemplate = template.Must(template.New("browser-handoff").Parse(handoffPageTemplate))
 
 // Service owns live isolated browser sessions and serves their
-// one-time handoff pages.
+// per-handoff pages.
 type Service struct {
 	mu          sync.Mutex
 	sessions    map[string]*handoffSession
@@ -93,6 +93,10 @@ type Service struct {
 
 	viewerPingPeriod time.Duration
 	viewerPongWait   time.Duration
+
+	// publicHost is the host (and port) of the externally reachable URL, accepted
+	// as a WebSocket origin besides the request's own host.
+	publicHost string
 }
 
 type ServiceOption func(*Service)
@@ -102,6 +106,19 @@ func WithLauncher(launcher Launcher) ServiceOption {
 	return func(s *Service) {
 		if launcher != nil {
 			s.launcher = launcher
+		}
+	}
+}
+
+// WithPublicURL names the externally reachable origin the handoff pages are
+// served from. A reverse proxy that rewrites the Host header (nginx's default
+// forwards the upstream address) would otherwise make the viewer WebSocket's
+// origin check fail, because the browser's Origin is this public origin while
+// the request arrives with the rewritten Host.
+func WithPublicURL(raw string) ServiceOption {
+	return func(s *Service) {
+		if parsed, err := url.Parse(strings.TrimSpace(raw)); err == nil && parsed != nil {
+			s.publicHost = parsed.Host
 		}
 	}
 }
@@ -189,7 +206,7 @@ func validHandoffToken(token string) bool {
 }
 
 // Start launches an isolated browser for the current page, registers the
-// one-time handoff URL and returns it. The caller owns the session and must
+// private handoff URL and returns it. The caller owns the session and must
 // call Close(token) when done.
 func (s *Service) Start(ctx context.Context, opts StartOptions) (string, error) {
 	if s == nil {
@@ -534,21 +551,20 @@ func (s *Service) handlePage(w http.ResponseWriter, r *http.Request, token strin
 	}
 }
 
-var handoffUpgrader = websocket.Upgrader{
-	ReadBufferSize:    4096,
-	WriteBufferSize:   32 << 10,
-	EnableCompression: false,
-	CheckOrigin: func(r *http.Request) bool {
-		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		if origin == "" {
-			return true
-		}
-		parsed, err := url.Parse(origin)
-		if err != nil || parsed == nil || parsed.Host == "" {
-			return false
-		}
-		return strings.EqualFold(parsed.Host, r.Host)
-	},
+// checkOrigin rejects WebSocket upgrades started by another site's page. A
+// request with no Origin (not a browser page) is allowed; otherwise the origin
+// must be this server's own host or the configured public origin.
+func (s *Service) checkOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed == nil || parsed.Host == "" {
+		return false
+	}
+	return strings.EqualFold(parsed.Host, r.Host) ||
+		(s.publicHost != "" && strings.EqualFold(parsed.Host, s.publicHost))
 }
 
 const (
@@ -597,7 +613,12 @@ func (s *Service) handleViewer(w http.ResponseWriter, r *http.Request, token str
 		session.viewerMu.Unlock()
 	}()
 
-	ws, err := handoffUpgrader.Upgrade(w, r, nil)
+	upgrader := websocket.Upgrader{
+		ReadBufferSize:  4096,
+		WriteBufferSize: 32 << 10,
+		CheckOrigin:     s.checkOrigin,
+	}
+	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}

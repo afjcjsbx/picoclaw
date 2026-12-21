@@ -3,7 +3,7 @@
 A standalone MCP server that exposes one tool, `browser_handoff`, for handing a
 browser step that requires a human (payment/3-D Secure, sign-in/2FA/OTP,
 CAPTCHA, identity verification, consent, or similar) to the user through an
-isolated browser with a live one-time view.
+isolated browser with a live private view.
 
 It does not change PicoClaw core or any channel: PicoClaw launches it as a
 regular stdio MCP server from `tools.mcp.servers`.
@@ -17,7 +17,7 @@ regular stdio MCP server from `tools.mcp.servers`.
    origin-scoped session state from the agent browser over CDP. Otherwise the
    model supplies `page_url` (HTTPS, or HTTP on a loopback host you listed).
    Either way the page host must match `--allowed-hosts`.
-3. The tool returns immediately with `action="forward_url"`, a one-time `url`,
+3. The tool returns immediately with `action="forward_url"`, a private `url`,
    and `handoff_id`. The model sends that URL to the user in the chat, as it
    would any other link.
 4. The handoff page streams JPEG frames of the isolated browser over WebSocket
@@ -108,7 +108,14 @@ The returned link becomes
 `https://host.tailXXXX.ts.net/browser/handoff/<token>`. The proxy must support
 WebSocket upgrades on `/browser/handoff/<token>/ws`. Keep the endpoint
 restricted to the intended user (`tailscale serve`, not public Funnel); the
-only page protection is the one-time token.
+only page protection is the secret token in the link. The link is not
+single-use: it works until the handoff is confirmed, canceled or expires, but
+only one viewer can be connected at a time.
+
+The proxy may rewrite the `Host` header: the WebSocket origin check accepts the
+`--public-url` origin as well as the request's own host. (Without `--public-url`
+the proxy must preserve `Host`, because the check compares the page's `Origin`
+with it.)
 
 ## Flags and environment
 
@@ -118,7 +125,7 @@ only page protection is the one-time token.
 | `--public-url` | `BROWSER_HANDOFF_PUBLIC_URL` | derived from `--listen` | Externally reachable `http`/`https` origin used in returned links. No path, query, or fragment. |
 | `--source-cdp` | `BROWSER_HANDOFF_SOURCE_CDP` | empty | Loopback CDP endpoint of the agent browser. |
 | `--browser-path` | `BROWSER_HANDOFF_BROWSER_PATH` | auto-detect | Chromium/Chrome executable for the isolated browser. |
-| `--browser-arg` | `BROWSER_HANDOFF_BROWSER_ARGS` | empty | Extra Chromium/Chrome argument for the isolated browser. Repeatable; the env variable is whitespace-separated. Use `--browser-arg --no-sandbox` when PicoClaw runs as root on Linux or in a container. |
+| `--browser-arg` | `BROWSER_HANDOFF_BROWSER_ARGS` | empty | Extra Chromium/Chrome argument for the isolated browser. Repeatable; the env variable is whitespace-separated. Any `--browser-arg` replaces the environment list rather than adding to it. Use `--browser-arg --no-sandbox` when PicoClaw runs as root on Linux or in a container. |
 | `--allowed-hosts` | `BROWSER_HANDOFF_ALLOWED_HOSTS` | **required** | Comma-separated hosts a handoff may target, subdomains included. Applies to `page_url` and to the page read from `--source-cdp`. `*` allows any HTTPS host (never plain-HTTP loopback). Plain-HTTP loopback hosts such as `127.0.0.1` work only when listed by name. |
 | `--timeout-seconds` | `BROWSER_HANDOFF_TIMEOUT_SECONDS` | `300` | How long a handoff stays pending before expiring. |
 | `--max-sessions` | `BROWSER_HANDOFF_MAX_SESSIONS` | `2` | Maximum concurrent isolated browsers. |
@@ -152,7 +159,7 @@ describes what the model should do next:
 
 | Situation | `status` | `action` | `url` |
 |-----------|----------|----------|-------|
-| `start` | `pending` | `forward_url` | One-time handoff link to send to the user. |
+| `start` | `pending` | `forward_url` | Private handoff link to send to the user. |
 | `status` while pending | `pending` | `wait_for_user` | Handoff link. |
 | `status` after user confirmed | `confirmed` | `continue` | Handoff link (now closed). |
 | `cancel` or page cancel button | `canceled` | `stop` | Handoff link (now closed). |
@@ -168,7 +175,7 @@ and the agent should not have untrusted code execution on the same host.)
 
 ## Security model
 
-- The model receives the one-time URL and `handoff_id` by design so it can
+- The model receives the private URL and `handoff_id` by design so it can
   forward the link through any channel; send it only to the intended user in a
   private conversation. The URL is a bearer capability for the duration of the
   handoff.
