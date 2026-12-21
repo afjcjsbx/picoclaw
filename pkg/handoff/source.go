@@ -31,31 +31,31 @@ type sourcePageTarget struct {
 func normalizeLoopbackEndpoint(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", errors.New("source_cdp_endpoint is empty")
+		return "", errors.New("--source-cdp is empty")
 	}
 	if !strings.Contains(raw, "://") {
 		raw = "http://" + raw
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed == nil || parsed.Host == "" {
-		return "", errors.New("source_cdp_endpoint is not a valid URL")
+		return "", errors.New("--source-cdp is not a valid URL")
 	}
 	if !strings.EqualFold(parsed.Scheme, "http") {
-		return "", errors.New("source_cdp_endpoint must use http on loopback")
+		return "", errors.New("--source-cdp must use http on loopback")
 	}
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", errors.New("source_cdp_endpoint must not contain credentials, query or fragment")
+		return "", errors.New("--source-cdp must not contain credentials, query or fragment")
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if !isLoopbackHost(host) {
-		return "", errors.New("source_cdp_endpoint must be a loopback address")
+		return "", errors.New("--source-cdp must be a loopback address")
 	}
 	if parsed.Port() == "" {
-		return "", errors.New("source_cdp_endpoint must include a port")
+		return "", errors.New("--source-cdp must include a port")
 	}
 	basePath := strings.TrimRight(parsed.Path, "/")
 	if basePath != "" {
-		return "", errors.New("source_cdp_endpoint must not include a path")
+		return "", errors.New("--source-cdp must not include a path")
 	}
 	return "http://" + parsed.Host, nil
 }

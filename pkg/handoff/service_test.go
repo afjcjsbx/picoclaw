@@ -1184,3 +1184,45 @@ func TestViewerClosesAfterRepeatedInputFailures(t *testing.T) {
 		}
 	}
 }
+
+// The errors reach the model and the operator. This is a standalone server
+// configured by flags, so they must name flags, not config keys that do not
+// exist here.
+func TestErrorMessagesNameFlagsNotConfigKeys(t *testing.T) {
+	svc := NewService(WithLauncher(&fakeLauncher{}))
+	_, noSource := svc.Start(context.Background(), StartOptions{
+		Token: testToken(95), Kind: KindOther, Service: "S", Summary: "S",
+		AllowedHosts: []string{"shop.example.test"}, BaseURL: "http://localhost:18790", Timeout: time.Second,
+	})
+	_, emptyEndpoint := normalizeLoopbackEndpoint("")
+	_, remoteEndpoint := normalizeLoopbackEndpoint("http://example.com:9222")
+	_, missingBrowser := findBrowserBinary("/nonexistent/chrome")
+	_, hostDenied := ValidateTargetURL("https://x.example.test/", []string{"y.example.test"})
+	_, noAllowlist := ValidateTargetURL("https://x.example.test/", nil)
+
+	for name, tc := range map[string]struct {
+		err  error
+		flag string
+	}{
+		"no page source":   {noSource, "--source-cdp"},
+		"empty endpoint":   {emptyEndpoint, "--source-cdp"},
+		"remote endpoint":  {remoteEndpoint, "--source-cdp"},
+		"missing browser":  {missingBrowser, "--browser-path"},
+		"host not allowed": {hostDenied, "--allowed-hosts"},
+		"no allowed hosts": {noAllowlist, "--allowed-hosts"},
+	} {
+		if tc.err == nil {
+			t.Errorf("%s: no error", name)
+			continue
+		}
+		msg := tc.err.Error()
+		if !strings.Contains(msg, tc.flag) {
+			t.Errorf("%s: %q does not name %s", name, msg, tc.flag)
+		}
+		for _, stale := range []string{"tools.browser_handoff", "source_cdp_endpoint", "browser_path", "allowed_hosts"} {
+			if strings.Contains(msg, stale) {
+				t.Errorf("%s: %q mentions the nonexistent config key %s", name, msg, stale)
+			}
+		}
+	}
+}

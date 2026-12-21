@@ -231,7 +231,7 @@ func (s *Service) Start(ctx context.Context, opts StartOptions) (string, error) 
 		targetURL = strings.TrimSpace(opts.TargetURL)
 	} else {
 		return "", errors.New(
-			"no handoff page source configured (set tools.browser_handoff.source_cdp_endpoint or provide page_url)",
+			"no handoff page source configured (set --source-cdp or provide page_url)",
 		)
 	}
 	targetURL, err = ValidateTargetURL(targetURL, opts.AllowedHosts)

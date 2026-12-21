@@ -350,7 +350,7 @@ func findBrowserBinary(configured string) (string, error) {
 		if info, err := os.Stat(configured); err == nil && !info.IsDir() {
 			return configured, nil
 		}
-		return "", fmt.Errorf("browser_path %q is not executable", configured)
+		return "", fmt.Errorf("--browser-path %q is not executable", configured)
 	}
 	for _, name := range []string{
 		"chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
@@ -398,7 +398,7 @@ func findBrowserBinary(configured string) (string, error) {
 			return candidate, nil
 		}
 	}
-	return "", errors.New("no Chromium/Chrome binary found; set tools.browser_handoff.browser_path")
+	return "", errors.New("no Chromium/Chrome binary found; set --browser-path (BROWSER_HANDOFF_BROWSER_PATH)")
 }
 
 const directHTTPTimeout = 5 * time.Second
