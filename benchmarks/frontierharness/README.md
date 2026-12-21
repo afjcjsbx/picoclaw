@@ -164,7 +164,7 @@ attempts per task.
 | `PICOCLAW_SESSION_HEADER` | `x-opencode-session` for OpenCode Go | Session header |
 | `PICOCLAW_MAX_TOKENS` | `32768` | Max output tokens per request |
 | `PICOCLAW_CONTEXT_WINDOW` | `200000` | Context window override |
-| `PICOCLAW_EXEC_TIMEOUT` | `600` | Foreground exec timeout (seconds) |
+| `PICOCLAW_EXEC_TIMEOUT` | `120` | Foreground exec timeout (seconds) |
 | `PICOCLAW_THINKING_LEVEL` | empty | Optional thinking level |
 | `PICOCLAW_EXTRA_BODY` | empty | JSON object merged into model `extra_body` |
 

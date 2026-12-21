@@ -33,7 +33,7 @@ Environment variables understood by the adapter:
     PICOCLAW_SESSION_HEADER   Session header (default: x-opencode-session for opencode-go)
     PICOCLAW_MAX_TOKENS       Max output tokens per request (default: 32768)
     PICOCLAW_CONTEXT_WINDOW   Context window override (default: 200000)
-    PICOCLAW_EXEC_TIMEOUT     Foreground exec timeout in seconds (default: 600)
+    PICOCLAW_EXEC_TIMEOUT     Foreground exec timeout in seconds (default: 120)
     PICOCLAW_THINKING_LEVEL   Optional thinking level (off|low|medium|high|xhigh|adaptive)
     PICOCLAW_EXTRA_BODY       Optional JSON object merged into model extra_body
 """
@@ -324,7 +324,7 @@ picoclaw version 2>/dev/null | head -n 1 || true
             "SESSION_HEADER": session_header or None,
             "MAX_TOKENS": self._int_env("PICOCLAW_MAX_TOKENS", 32768),
             "CONTEXT_WINDOW": self._int_env("PICOCLAW_CONTEXT_WINDOW", 200000),
-            "EXEC_TIMEOUT": self._int_env("PICOCLAW_EXEC_TIMEOUT", 600),
+            "EXEC_TIMEOUT": self._int_env("PICOCLAW_EXEC_TIMEOUT", 120),
             "THINKING_LEVEL": self._env("PICOCLAW_THINKING_LEVEL") or None,
             "EXTRA_BODY": self._json_env("PICOCLAW_EXTRA_BODY"),
         }
