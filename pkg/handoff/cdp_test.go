@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -71,5 +74,80 @@ func TestCDPClientRoutesCommandsToSession(t *testing.T) {
 	c.setSession("S1")
 	if got := call("Page.enable")["sessionId"]; got != "S1" {
 		t.Fatalf("sessionId = %v, want S1", got)
+	}
+}
+
+func envMap(entries []string) map[string]string {
+	out := map[string]string{}
+	for _, entry := range entries {
+		key, value, _ := strings.Cut(entry, "=")
+		out[key] = value
+	}
+	return out
+}
+
+func TestBrowserEnvKeepsSecretsOutAndHomesInsideProfile(t *testing.T) {
+	parent := map[string]string{
+		"PATH":                    "/usr/bin",
+		"HOME":                    "/Users/real",
+		"USER":                    "alice",
+		"__CF_USER_TEXT_ENCODING": "0x1F5:0:0",
+		"ANTHROPIC_API_KEY":       "sk-secret",
+		"AWS_SECRET_ACCESS_KEY":   "secret",
+		"SystemRoot":              `C:\Windows`,
+		"windir":                  `C:\Windows`,
+		"ComSpec":                 `C:\Windows\system32\cmd.exe`,
+		"PATHEXT":                 ".EXE;.CMD",
+		"ProgramData":             `C:\ProgramData`,
+		"USERPROFILE":             `C:\Users\real`,
+		"APPDATA":                 `C:\Users\real\AppData\Roaming`,
+		"LOCALAPPDATA":            `C:\Users\real\AppData\Local`,
+		"TEMP":                    `C:\Users\real\AppData\Local\Temp`,
+	}
+	getenv := func(key string) string { return parent[key] }
+	tempDir := filepath.Join(os.TempDir(), "picoclaw-handoff-test")
+
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		raw := browserEnv(goos, tempDir, getenv)
+		env := envMap(raw)
+		for _, entry := range raw {
+			if strings.Contains(entry, "secret") {
+				t.Errorf("%s: environment leaks %q", goos, entry)
+			}
+		}
+		for _, key := range []string{"TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"} {
+			if !strings.HasPrefix(env[key], tempDir) {
+				t.Errorf("%s: %s = %q, want it inside the disposable profile", goos, key, env[key])
+			}
+		}
+		// macOS keeps the real HOME (headless Chromium hangs without it).
+		wantHome := tempDir
+		if goos == "darwin" {
+			wantHome = "/Users/real"
+		}
+		if !strings.HasPrefix(env["HOME"], wantHome) {
+			t.Errorf("%s: HOME = %q, want %q", goos, env["HOME"], wantHome)
+		}
+		if env["__CF_USER_TEXT_ENCODING"] != "0x1F5:0:0" || env["PATH"] != "/usr/bin" {
+			t.Errorf("%s: missing PATH/CF variables: %v", goos, env)
+		}
+	}
+
+	win := envMap(browserEnv("windows", tempDir, getenv))
+	for _, key := range []string{"TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"} {
+		if !strings.HasPrefix(win[key], tempDir) {
+			t.Errorf("windows: %s = %q, want it inside the disposable profile", key, win[key])
+		}
+	}
+	for key, want := range map[string]string{
+		"SystemRoot": `C:\Windows`, "windir": `C:\Windows`, "PATHEXT": ".EXE;.CMD", "ProgramData": `C:\ProgramData`,
+		"ComSpec": `C:\Windows\system32\cmd.exe`,
+	} {
+		if win[key] != want {
+			t.Errorf("windows: %s = %q, want %q", key, win[key], want)
+		}
+	}
+	if _, ok := envMap(browserEnv("linux", tempDir, getenv))["SystemRoot"]; ok {
+		t.Error("linux environment carries Windows system variables")
 	}
 }

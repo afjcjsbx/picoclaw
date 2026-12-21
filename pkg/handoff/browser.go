@@ -283,33 +283,49 @@ func startChromium(ctx context.Context, opts LaunchOptions) (*browserSession, er
 }
 
 func isolatedBrowserEnv(tempDir string) []string {
-	// Never inherit PicoClaw's API keys or secrets. Keep only the minimal
-	// environment Chromium needs, with every writable home redirected to the
-	// disposable profile.
-	path := os.Getenv("PATH")
-	browserHome := tempDir
-	if runtime.GOOS == "darwin" {
-		// macOS Chromium needs the real user home to bring up its headless
-		// DevTools listener, even with a disposable --user-data-dir.
-		if realHome := strings.TrimSpace(os.Getenv("HOME")); realHome != "" {
-			browserHome = realHome
+	return browserEnv(runtime.GOOS, tempDir, os.Getenv)
+}
+
+// browserEnv builds the environment of the isolated browser. It never inherits
+// PicoClaw's API keys or secrets: only what Chromium needs to start, with every
+// writable home redirected to the disposable profile.
+func browserEnv(goos, tempDir string, getenv func(string) string) []string {
+	config, cache := filepath.Join(tempDir, "config"), filepath.Join(tempDir, "cache")
+	home := tempDir
+	if goos == "darwin" {
+		// The one writable home that is not redirected. Measured: with HOME inside
+		// the disposable profile about one in ten headless starts on macOS hangs
+		// before its first navigation, while the real HOME never does. The
+		// profile (--user-data-dir), cache and temp files still live in tempDir.
+		if realHome := getenv("HOME"); realHome != "" {
+			home = realHome
 		}
 	}
 	env := []string{
-		"HOME=" + browserHome,
+		"HOME=" + home,
 		"TMPDIR=" + tempDir,
-		"XDG_CONFIG_HOME=" + filepath.Join(tempDir, "config"),
-		"XDG_CACHE_HOME=" + filepath.Join(tempDir, "cache"),
+		"XDG_CONFIG_HOME=" + config,
+		"XDG_CACHE_HOME=" + cache,
 		"XDG_RUNTIME_DIR=" + filepath.Join(tempDir, "run"),
 		"LANG=C.UTF-8",
 	}
-	if path != "" {
-		env = append(env, "PATH="+path)
+	// __CF_USER_TEXT_ENCODING is macOS locale metadata, not a secret; without it
+	// (and USER/LOGNAME) headless Chromium hangs before its first navigation.
+	keep := []string{"PATH", "__CF_USER_TEXT_ENCODING", "USER", "LOGNAME"}
+	if goos == "windows" {
+		// Windows has no HOME/XDG: Chromium needs the system variables to load its
+		// DLLs and find a shell, and takes its writable locations from these.
+		env = append(env,
+			"TEMP="+tempDir,
+			"TMP="+tempDir,
+			"USERPROFILE="+tempDir,
+			"APPDATA="+config,
+			"LOCALAPPDATA="+cache,
+		)
+		keep = append(keep, "SystemRoot", "windir", "ComSpec", "PATHEXT", "ProgramData")
 	}
-	// macOS Chromium needs the CoreFoundation text encoding variable to bring
-	// up its headless DevTools listener; it is locale metadata, not a secret.
-	for _, key := range []string{"__CF_USER_TEXT_ENCODING", "USER", "LOGNAME"} {
-		if value := os.Getenv(key); value != "" {
+	for _, key := range keep {
+		if value := getenv(key); value != "" {
 			env = append(env, key+"="+value)
 		}
 	}
