@@ -25,8 +25,9 @@ regular stdio MCP server from `tools.mcp.servers`.
 5. The page has Done/Cancel buttons. When the user confirms, session changes
    made in the isolated browser are copied back to the agent browser (when
    `--source-cdp` was used) and the isolated browser is closed. The model can
-   call `browser_handoff` with `action=status` (or `confirm`/`cancel` to record
-   a decision from the chat) using the `handoff_id`.
+   call `browser_handoff` with `action=status` or `action=cancel` using the
+   `handoff_id`. There is deliberately no `confirm` action: only the user, with
+   the Done button on the page, can confirm.
 
 ## Build
 
@@ -115,8 +116,8 @@ action.
 
 | Field | Description |
 |-------|-------------|
-| `action` | `start` (default), `status`, `confirm`, or `cancel`. |
-| `handoff_id` | Token returned by `start`; required for `status`, `confirm`, and `cancel`. |
+| `action` | `start` (default), `status`, or `cancel`. |
+| `handoff_id` | Token returned by `start`; required for `status` and `cancel`. |
 | `kind` | Required for `start`: `payment`, `login`, `verification`, `consent`, or `other`. |
 | `service` | Required for `start`: site, merchant, or organization shown in the handoff header. |
 | `summary` | Required for `start`: concise description of the order/step. No secrets or card data. |
@@ -137,15 +138,17 @@ describes what the model should do next:
 |-----------|----------|----------|-------|
 | `start` | `pending` | `forward_url` | One-time handoff link to send to the user. |
 | `status` while pending | `pending` | `wait_for_user` | Handoff link. |
-| `status`/`confirm` after user confirmed | `confirmed` | `continue` | Handoff link (now closed). |
+| `status` after user confirmed | `confirmed` | `continue` | Handoff link (now closed). |
 | `cancel` or page cancel button | `canceled` | `stop` | Handoff link (now closed). |
 | Timeout without confirmation | `expired` | `stop` | Handoff link (now closed). |
 
 Other fields include `handoff_id`, `kind`, `service`, `summary`,
 `instructions`, `amount`, `currency`, `expires_at` (RFC3339), and a short
-`message` with usage guidance. `confirm` and `cancel` are idempotent for
-already-finished handoffs and let the model reflect a decision the user sent in
-chat instead of clicking the page button.
+`message` with usage guidance. `cancel` is idempotent for already-finished
+handoffs. Confirmation only ever comes from the page button: a model that has
+the `handoff_id` cannot attest for the user. (An agent with shell access could
+still open the link itself, which is why the link must only be sent to the user
+and the agent should not have untrusted code execution on the same host.)
 
 ## Security model
 

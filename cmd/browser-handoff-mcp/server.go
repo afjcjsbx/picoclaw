@@ -53,16 +53,17 @@ const toolDescription = "Hand off a browser step that requires the user (payment
 	"It launches a separate isolated browser, returns action=forward_url with a one-time url and handoff_id, " +
 	"and keeps the browser alive until confirmed, canceled, or expired.\n" +
 	"Send the returned url to the intended user in the chat (do not post it in group chats). The handoff page streams " +
-	"the isolated browser and provides Done/Cancel buttons. Use action=status with handoff_id to check the outcome, " +
-	"or action=confirm/cancel with handoff_id to record the user's decision from chat. On confirmation, session " +
-	"state changes in the isolated browser are copied back to the source browser when one is configured.\n" +
+	"the isolated browser and provides Done/Cancel buttons. Only the user can confirm, with the Done button on that " +
+	"page; there is no way to confirm from here. Use action=status with handoff_id to check the outcome, or " +
+	"action=cancel with handoff_id to cancel. On confirmation, session state changes in the isolated browser are " +
+	"copied back to the source browser when one is configured.\n" +
 	"Never put passwords, OTP codes, card numbers, CVV, expiry dates, or other secrets in tool arguments; " +
 	"the user enters them only in the isolated browser view."
 
 // toolInput is the MCP input schema for browser_handoff.
 type toolInput struct {
-	Action       string `json:"action,omitempty"       jsonschema:"Action to perform: start (default), status, confirm, or cancel."`
-	HandoffID    string `json:"handoff_id,omitempty"   jsonschema:"Handoff id returned by action=start; required for status, confirm, and cancel."`
+	Action       string `json:"action,omitempty"       jsonschema:"Action to perform: start (default), status, or cancel."`
+	HandoffID    string `json:"handoff_id,omitempty"   jsonschema:"Handoff id returned by action=start; required for status and cancel."`
 	Kind         string `json:"kind,omitempty"         jsonschema:"Required for action=start: payment, login, verification, consent, or other."`
 	Service      string `json:"service,omitempty"      jsonschema:"Required for action=start: site, merchant, or organization shown in the handoff header."`
 	Summary      string `json:"summary,omitempty"      jsonschema:"Required for action=start: concise description of the order or step; never include secrets or card data."`
@@ -208,12 +209,6 @@ func (s *handoffToolServer) executeTool(ctx context.Context, input toolInput) (t
 			return toolOutput{}, err
 		}
 		return s.statusHandoff(id)
-	case "confirm":
-		id, err := requireHandoffID(input)
-		if err != nil {
-			return toolOutput{}, err
-		}
-		return s.confirmHandoff(id)
 	case "cancel":
 		id, err := requireHandoffID(input)
 		if err != nil {
@@ -221,7 +216,7 @@ func (s *handoffToolServer) executeTool(ctx context.Context, input toolInput) (t
 		}
 		return s.cancelHandoff(id)
 	default:
-		return toolOutput{}, fmt.Errorf("unknown action %q (use start, status, confirm, or cancel)", input.Action)
+		return toolOutput{}, fmt.Errorf("unknown action %q (use start, status, or cancel)", input.Action)
 	}
 }
 
@@ -349,8 +344,9 @@ func (s *handoffToolServer) startHandoff(ctx context.Context, input toolInput) (
 		Currency:     currency,
 		ExpiresAt:    deadline.UTC().Format(time.RFC3339),
 		Message: "Send url to the user in the chat, then wait for them to complete the step in the isolated browser view. " +
-			"Call browser_handoff with action=status and this handoff_id to check the outcome, or action=confirm/cancel " +
-			"when the user tells you they are done or want to stop.",
+			"Call browser_handoff with action=status and this handoff_id to check the outcome; if the user says they are " +
+			"done but the status is still pending, ask them to press the Done button on the page. Use action=cancel " +
+			"when the user wants to stop.",
 	}, nil
 }
 
@@ -360,28 +356,6 @@ func (s *handoffToolServer) statusHandoff(token string) (toolOutput, error) {
 		return toolOutput{}, fmt.Errorf("unknown handoff_id %q", token)
 	}
 	return stateOutput(snap), nil
-}
-
-func (s *handoffToolServer) confirmHandoff(token string) (toolOutput, error) {
-	snap, ok := s.currentStatus(token)
-	if !ok {
-		return toolOutput{}, fmt.Errorf("unknown handoff_id %q", token)
-	}
-	if snap.status == statusPending {
-		if !s.controller.Resolve(token, true) {
-			s.finishHandoff(token, statusExpired)
-		}
-		snap, ok = s.currentStatus(token)
-		if !ok {
-			return toolOutput{}, fmt.Errorf("unknown handoff_id %q", token)
-		}
-	}
-	out := stateOutput(snap)
-	if snap.status == statusConfirmed {
-		out.Action = actionContinue
-		out.Message = "The browser handoff is confirmed. Continue the task; if the source browser still shows the previous state, reload the page."
-	}
-	return out, nil
 }
 
 func (s *handoffToolServer) cancelHandoff(token string) (toolOutput, error) {
@@ -526,7 +500,7 @@ func stateOutput(snap recordSnapshot) toolOutput {
 func requireHandoffID(input toolInput) (string, error) {
 	id := strings.TrimSpace(input.HandoffID)
 	if id == "" {
-		return "", errors.New("handoff_id is required for action status, confirm, or cancel")
+		return "", errors.New("handoff_id is required for action status or cancel")
 	}
 	return id, nil
 }

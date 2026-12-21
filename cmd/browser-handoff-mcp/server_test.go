@@ -359,7 +359,7 @@ func TestToolUnknownActionAndMissingID(t *testing.T) {
 		!strings.Contains(err.Error(), "unknown action") {
 		t.Fatalf("unknown action error = %v", err)
 	}
-	for _, action := range []string{"status", "confirm", "cancel"} {
+	for _, action := range []string{"status", "cancel"} {
 		if _, err := toolSrv.executeTool(
 			context.Background(),
 			toolInput{Action: action},
@@ -406,20 +406,38 @@ func TestPageDecisionConfirmsSyncsAndCloses(t *testing.T) {
 	if statusOut.Status != statusConfirmed || statusOut.Action != actionContinue {
 		t.Fatalf("status output = %+v", statusOut)
 	}
-	// A second confirmation attempt is idempotent and does not re-sync or re-close.
-	confirmOut, err := toolSrv.executeTool(
-		context.Background(),
-		toolInput{Action: "confirm", HandoffID: start.HandoffID},
-	)
-	if err != nil {
-		t.Fatalf("confirm error = %v", err)
-	}
-	if confirmOut.Status != statusConfirmed || confirmOut.Action != actionContinue {
-		t.Fatalf("confirm output = %+v", confirmOut)
-	}
 	syncCalls, closed, _ = fake.snapshotCalls()
 	if len(syncCalls) != 1 || len(closed) != 1 {
-		t.Fatalf("second confirm changed calls: sync=%v closed=%v", syncCalls, closed)
+		t.Fatalf("status changed calls: sync=%v closed=%v", syncCalls, closed)
+	}
+}
+
+// Confirmation must come from a human pressing the page button. The model holds
+// the handoff_id, so a tool action that confirmed would let it attest for the
+// user.
+func TestToolCannotConfirm(t *testing.T) {
+	t.Parallel()
+	toolSrv, fake := testToolServer(defaultTestConfig())
+	start, err := toolSrv.executeTool(context.Background(), toolInput{
+		Kind: "payment", Service: "Example Cinema", Summary: "Pay 17.00 EUR", Amount: "17.00", Currency: "EUR",
+	})
+	if err != nil {
+		t.Fatalf("start error = %v", err)
+	}
+	_, err = toolSrv.executeTool(context.Background(), toolInput{Action: "confirm", HandoffID: start.HandoffID})
+	if err == nil || !strings.Contains(err.Error(), "unknown action") {
+		t.Fatalf("confirm error = %v, want unknown action", err)
+	}
+	if !strings.Contains(toolDescription, "Only the user can confirm") {
+		t.Fatalf("tool description does not say confirmation is user-only: %q", toolDescription)
+	}
+	syncCalls, closed, resolveCalls := fake.snapshotCalls()
+	if len(syncCalls) != 0 || len(closed) != 0 || len(resolveCalls) != 0 {
+		t.Fatalf("confirm attempt had effects: sync=%v closed=%v resolve=%+v", syncCalls, closed, resolveCalls)
+	}
+	status, err := toolSrv.executeTool(context.Background(), toolInput{Action: "status", HandoffID: start.HandoffID})
+	if err != nil || status.Status != statusPending {
+		t.Fatalf("status = %+v, %v; want pending", status, err)
 	}
 }
 
@@ -451,7 +469,7 @@ func TestPageDecisionCancelDoesNotSync(t *testing.T) {
 	}
 }
 
-func TestToolConfirmAndCancelActions(t *testing.T) {
+func TestToolCancelAction(t *testing.T) {
 	t.Parallel()
 	toolSrv, fake := testToolServer(defaultTestConfig())
 	start, err := toolSrv.executeTool(context.Background(), toolInput{
@@ -460,27 +478,10 @@ func TestToolConfirmAndCancelActions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start error = %v", err)
 	}
-	confirmOut, err := toolSrv.executeTool(
-		context.Background(),
-		toolInput{Action: "confirm", HandoffID: start.HandoffID},
-	)
-	if err != nil {
-		t.Fatalf("confirm error = %v", err)
+	if !fake.pageDecision(start.HandoffID, true) {
+		t.Fatal("page confirm was not delivered")
 	}
-	if confirmOut.Status != statusConfirmed || confirmOut.Action != actionContinue {
-		t.Fatalf("confirm output = %+v", confirmOut)
-	}
-	syncCalls, closed, resolveCalls := fake.snapshotCalls()
-	if len(resolveCalls) != 1 || !resolveCalls[0].confirmed {
-		t.Fatalf("resolveCalls = %+v", resolveCalls)
-	}
-	if len(syncCalls) != 1 || syncCalls[0] != start.HandoffID {
-		t.Fatalf("syncCalls = %v", syncCalls)
-	}
-	if len(closed) != 1 || closed[0] != start.HandoffID {
-		t.Fatalf("closed = %v", closed)
-	}
-	// Canceling after confirmation keeps the confirmed status.
+	// Canceling after the user confirmed keeps the confirmed status.
 	cancelAfterConfirm, err := toolSrv.executeTool(
 		context.Background(),
 		toolInput{Action: "cancel", HandoffID: start.HandoffID},
@@ -511,7 +512,7 @@ func TestToolConfirmAndCancelActions(t *testing.T) {
 	if cancelOut.Status != statusCanceled || cancelOut.Action != actionStop {
 		t.Fatalf("cancel output = %+v", cancelOut)
 	}
-	syncCalls, closed, _ = fake.snapshotCalls()
+	syncCalls, closed, _ := fake.snapshotCalls()
 	if len(syncCalls) != 1 {
 		t.Fatalf("cancel affected sync calls: %v", syncCalls)
 	}
@@ -520,7 +521,7 @@ func TestToolConfirmAndCancelActions(t *testing.T) {
 	}
 }
 
-func TestToolConfirmMissingSessionExpires(t *testing.T) {
+func TestToolCancelMissingSession(t *testing.T) {
 	t.Parallel()
 	toolSrv, fake := testToolServer(defaultTestConfig())
 	start, err := toolSrv.executeTool(context.Background(), toolInput{
@@ -532,12 +533,12 @@ func TestToolConfirmMissingSessionExpires(t *testing.T) {
 	fake.mu.Lock()
 	fake.active[start.HandoffID] = false
 	fake.mu.Unlock()
-	out, err := toolSrv.executeTool(context.Background(), toolInput{Action: "confirm", HandoffID: start.HandoffID})
+	out, err := toolSrv.executeTool(context.Background(), toolInput{Action: "cancel", HandoffID: start.HandoffID})
 	if err != nil {
-		t.Fatalf("confirm error = %v", err)
+		t.Fatalf("cancel error = %v", err)
 	}
-	if out.Status != statusExpired || out.Action != actionStop {
-		t.Fatalf("confirm output = %+v", out)
+	if out.Status != statusCanceled || out.Action != actionStop {
+		t.Fatalf("cancel output = %+v", out)
 	}
 	syncCalls, closed, _ := fake.snapshotCalls()
 	if len(syncCalls) != 0 || len(closed) != 1 {
