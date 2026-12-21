@@ -320,8 +320,6 @@ main.pc-frame{position:relative;width:min(1200px,calc(100% - 2rem));margin:0 aut
         const m = JSON.parse(ev.data);
         if (m.t === 'url' && typeof m.url === 'string') {
           pageUrl.textContent = m.url || 'Loading page…';
-        } else if (m.t === 'status' && typeof m.status === 'string') {
-          statusEl.textContent = m.status;
         } else if (m.t === 'received') {
           if (!m.accepted) setDecided('This handoff was already closed. You can close this page.');
           else if (m.d === 'confirm') setDecided('Step marked as completed. Returning control…');

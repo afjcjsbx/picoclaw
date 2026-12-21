@@ -36,6 +36,8 @@ type fakeHandoffBrowser struct {
 	exportTarget  string
 }
 
+var _ Browser = (*fakeHandoffBrowser)(nil)
+
 func newFakeHandoffBrowser() *fakeHandoffBrowser {
 	return &fakeHandoffBrowser{
 		frameCh: make(chan []byte, 1),

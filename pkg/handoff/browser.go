@@ -39,17 +39,31 @@ type MouseEvent struct {
 	ClickCount int
 }
 
-// Browser is one isolated browser controlled by PicoClaw.
-type Browser interface {
+// Display is the live view of an isolated browser.
+type Display interface {
 	StartScreencast() error
 	StopScreencast()
 	Frames() <-chan []byte
 	URLUpdates() <-chan string
 	CurrentURL() string
+}
+
+// Input forwards the user's pointer and keyboard input to an isolated browser.
+type Input interface {
 	Mouse(ctx context.Context, ev MouseEvent) error
 	Wheel(ctx context.Context, x, y, dx, dy float64) error
 	Text(ctx context.Context, text string) error
 	Key(ctx context.Context, key string) error
+}
+
+// Browser is one isolated browser controlled by PicoClaw.
+type Browser interface {
+	Display
+	Input
+	// ExportState reads the origin-scoped cookies for targetURL and the current
+	// page's storage, so they can be copied back to the agent browser after the
+	// user confirms.
+	ExportState(ctx context.Context, targetURL string) (*SourceState, error)
 	Close()
 }
 
@@ -75,7 +89,10 @@ func (DefaultLauncher) Start(ctx context.Context, opts LaunchOptions) (Browser, 
 	return startChromium(ctx, opts)
 }
 
-var _ Launcher = DefaultLauncher{}
+var (
+	_ Launcher = DefaultLauncher{}
+	_ Browser  = (*browserSession)(nil)
+)
 
 // debugChannel is how this process speaks CDP to the isolated browser: a
 // private pipe on Unix, loopback TCP on Windows.
@@ -96,7 +113,6 @@ type browserSession struct {
 	cmd       *exec.Cmd
 	cancel    context.CancelFunc
 	waitDone  chan struct{}
-	waitErr   error
 	tempDir   string
 	frameIn   chan screencastFrame // newest frame from the browser, still encoded
 	frameCh   chan []byte          // decoded frame, handed to the viewer
@@ -182,7 +198,7 @@ func startChromium(ctx context.Context, opts LaunchOptions) (*browserSession, er
 		closed:   make(chan struct{}),
 	}
 	go func() {
-		session.waitErr = cmd.Wait()
+		_ = cmd.Wait()
 		close(waitDone)
 	}()
 	abort := func() {

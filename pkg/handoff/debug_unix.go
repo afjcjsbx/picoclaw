@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -116,7 +117,9 @@ func attachFirstPage(ctx context.Context, c *cdpClient) error {
 type pipeTransport struct {
 	reader *bufio.Reader
 	read   *os.File
-	write  *os.File
+
+	writeMu sync.Mutex
+	write   *os.File
 }
 
 func (t *pipeTransport) ReadMessage() ([]byte, error) {
@@ -137,6 +140,8 @@ func (t *pipeTransport) ReadMessage() ([]byte, error) {
 }
 
 func (t *pipeTransport) WriteMessage(data []byte) error {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
 	_ = t.write.SetWriteDeadline(time.Now().Add(cdpCallTimeout))
 	_, err := t.write.Write(append(data, 0))
 	_ = t.write.SetWriteDeadline(time.Time{})

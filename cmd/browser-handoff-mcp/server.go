@@ -7,12 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -21,11 +18,6 @@ import (
 
 const (
 	handoffToolName = "browser_handoff"
-
-	maxServiceRunes      = 120
-	maxSummaryRunes      = 500
-	maxInstructionsRunes = 320
-	maxAmountRunes       = 32
 
 	tokenBytes = 16
 
@@ -40,12 +32,6 @@ const (
 	actionStop       = "stop"
 
 	recordRetention = 10 * time.Minute
-)
-
-var (
-	// Up to three decimals: KWD, BHD, OMR, JOD and TND are minor-unit 1/1000.
-	handoffAmountPattern   = regexp.MustCompile(`^[0-9]{1,9}([.,][0-9]{1,3})?$`)
-	handoffCurrencyPattern = regexp.MustCompile(`^[A-Za-z]{3}$`)
 )
 
 const toolDescription = "Hand off a browser step that requires the user (payment/3-D Secure, sign-in/2FA/OTP, " +
@@ -238,41 +224,22 @@ func (s *handoffToolServer) startHandoff(ctx context.Context, input toolInput) (
 	if strings.TrimSpace(input.Kind) == "" {
 		return toolOutput{}, errors.New("kind is required (payment, login, verification, consent, or other)")
 	}
-	kind, err := handoff.NormalizeHandoffKind(input.Kind)
+	// The field rules live in pkg/handoff, which enforces them for every caller
+	// of Start; this only reports their errors early and echoes the normalized
+	// values.
+	fields, err := handoff.StartOptions{
+		Kind:         input.Kind,
+		Service:      input.Service,
+		Summary:      input.Summary,
+		Instructions: input.Instructions,
+		Amount:       input.Amount,
+		Currency:     input.Currency,
+	}.NormalizeFields()
 	if err != nil {
 		return toolOutput{}, err
 	}
-	service, ok := cleanHandoffText(input.Service, maxServiceRunes)
-	if !ok {
-		return toolOutput{}, errors.New("service must be a non-empty single-line string of at most 120 characters")
-	}
-	summary, ok := cleanHandoffText(input.Summary, maxSummaryRunes)
-	if !ok {
-		return toolOutput{}, errors.New("summary must be a non-empty single-line string of at most 500 characters")
-	}
-	instructions := ""
-	if strings.TrimSpace(input.Instructions) != "" {
-		instructions, ok = cleanHandoffText(input.Instructions, maxInstructionsRunes)
-		if !ok {
-			return toolOutput{}, errors.New("instructions must be a single-line string of at most 320 characters")
-		}
-	}
-	amount := strings.TrimSpace(input.Amount)
-	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
-	if (amount == "") != (currency == "") {
-		return toolOutput{}, errors.New("amount and currency must be provided together")
-	}
-	if amount != "" {
-		if len(amount) > maxAmountRunes || !handoffAmountPattern.MatchString(amount) {
-			return toolOutput{}, errors.New(`amount must be a simple decimal value such as "17.00"`)
-		}
-		if !handoffCurrencyPattern.MatchString(currency) {
-			return toolOutput{}, errors.New("currency must be a three-letter ISO code such as EUR")
-		}
-	}
-	if kind == handoff.KindPayment && amount == "" {
-		return toolOutput{}, errors.New("payment handoffs require amount and currency")
-	}
+	kind, service, summary := fields.Kind, fields.Service, fields.Summary
+	instructions, amount, currency := fields.Instructions, fields.Amount, fields.Currency
 
 	sourceCDP := strings.TrimSpace(s.cfg.SourceCDPEndpoint)
 	targetURL := ""
@@ -540,41 +507,6 @@ func requireHandoffID(input toolInput) (string, error) {
 		return "", errors.New("handoff_id is required for action status or cancel")
 	}
 	return id, nil
-}
-
-func cleanHandoffText(raw string, maxRunes int) (string, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", false
-	}
-	for _, r := range s {
-		if r == utf8.RuneError || r == unicode.ReplacementChar {
-			continue
-		}
-		if (unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t') || isInvisibleFormatRune(r) {
-			return "", false
-		}
-	}
-	s = strings.Join(strings.Fields(s), " ")
-	if s == "" || utf8.RuneCountInString(s) > maxRunes {
-		return "", false
-	}
-	return s, true
-}
-
-// isInvisibleFormatRune reports bidi controls and zero-width characters that
-// let model-supplied text render as something other than what it contains (for
-// example a right-to-left override reordering a merchant name or amount). The
-// joiners U+200C/U+200D stay allowed: they are part of Persian, Indic and emoji
-// text.
-func isInvisibleFormatRune(r rune) bool {
-	switch {
-	case r == 0x200B, r == 0x200E, r == 0x200F, r == 0x061C, r == 0x2060, r == 0xFEFF:
-		return true
-	case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
-		return true
-	}
-	return false
 }
 
 // syncWarningMessage tells the model that confirmed session state did not

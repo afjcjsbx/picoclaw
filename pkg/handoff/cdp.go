@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/afjcjsbx/picoclaw/pkg/wsutil"
 )
 
 const (
@@ -53,7 +55,9 @@ type cdpTransport interface {
 	Close() error
 }
 
-type wsTransport struct{ conn *websocket.Conn }
+// wsTransport carries CDP over a wsutil.Conn, which serializes writes and gives
+// each one a deadline.
+type wsTransport struct{ conn *wsutil.Conn }
 
 func (t wsTransport) ReadMessage() ([]byte, error) {
 	_, data, err := t.conn.ReadMessage()
@@ -61,10 +65,7 @@ func (t wsTransport) ReadMessage() ([]byte, error) {
 }
 
 func (t wsTransport) WriteMessage(data []byte) error {
-	_ = t.conn.SetWriteDeadline(time.Now().Add(cdpCallTimeout))
-	err := t.conn.WriteMessage(websocket.TextMessage, data)
-	_ = t.conn.SetWriteDeadline(time.Time{})
-	return err
+	return t.conn.WriteMessage(websocket.TextMessage, data)
 }
 
 func (t wsTransport) Close() error { return t.conn.Close() }
@@ -72,8 +73,7 @@ func (t wsTransport) Close() error { return t.conn.Close() }
 type cdpClient struct {
 	transport cdpTransport
 
-	writeMu sync.Mutex
-	nextID  atomic.Int64
+	nextID atomic.Int64
 
 	mu      sync.Mutex
 	session string
@@ -86,17 +86,13 @@ type cdpClient struct {
 }
 
 func dialCDP(ctx context.Context, wsURL string) (*cdpClient, error) {
-	dialer := websocket.Dialer{
-		HandshakeTimeout: 5 * time.Second,
-		Proxy:            nil,
-	}
-	conn, resp, err := dialer.DialContext(ctx, wsURL, nil)
+	// wsURL is always a loopback address (loopbackWSURL), which the default
+	// dialer's proxy-from-environment lookup never proxies.
+	conn, err := wsutil.Dial(ctx, wsURL, nil, 5*time.Second)
 	if err != nil {
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
-		}
 		return nil, fmt.Errorf("connect CDP websocket: %w", err)
 	}
+	conn.SetWriteTimeout(cdpCallTimeout)
 	conn.SetReadLimit(cdpReadLimitBytes)
 	return newCDPClient(wsTransport{conn}), nil
 }
@@ -219,9 +215,8 @@ func (c *cdpClient) cancelWait(method string, ch chan json.RawMessage) {
 	c.mu.Unlock()
 }
 
+// writeJSON may be called concurrently: the transports serialize their writes.
 func (c *cdpClient) writeJSON(v any) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
 	select {
 	case <-c.closed:
 		return errors.New("CDP connection closed")

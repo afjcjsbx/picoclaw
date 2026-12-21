@@ -165,13 +165,9 @@ type StartOptions struct {
 	BrowserArgs       []string
 	AllowedHosts      []string
 	BaseURL           string
-	// RelativeHandoff returns a same-origin path instead of an absolute URL
-	// (for callers that proxy /browser/handoff/ under their own origin).
-	// BaseURL is ignored when this is true.
-	RelativeHandoff bool
-	Timeout         time.Duration
-	MaxSessions     int
-	OnDecision      func(bool)
+	Timeout           time.Duration
+	MaxSessions       int
+	OnDecision        func(bool)
 }
 
 type handoffSession struct {
@@ -215,18 +211,16 @@ func (s *Service) Start(ctx context.Context, opts StartOptions) (string, error) 
 	if !validHandoffToken(opts.Token) {
 		return "", errors.New("invalid browser handoff token")
 	}
-	var (
-		handoffBase string
-		err         error
-	)
-	if !opts.RelativeHandoff {
-		handoffBase, err = normalizeBaseURL(opts.BaseURL)
-		if err != nil {
-			return "", err
-		}
+	handoffBase, err := normalizeBaseURL(opts.BaseURL)
+	if err != nil {
+		return "", err
 	}
 	if opts.Timeout <= 0 {
 		return "", errors.New("browser handoff timeout must be positive")
+	}
+	opts, err = opts.NormalizeFields()
+	if err != nil {
+		return "", err
 	}
 
 	var (
@@ -255,32 +249,12 @@ func (s *Service) Start(ctx context.Context, opts StartOptions) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	kind, err := NormalizeHandoffKind(opts.Kind)
-	if err != nil {
-		return "", err
-	}
-	service := strings.TrimSpace(opts.Service)
-	summary := strings.TrimSpace(opts.Summary)
-	if service == "" || summary == "" {
-		return "", errors.New("handoff service and summary are required")
-	}
-	amount := strings.TrimSpace(opts.Amount)
-	currency := strings.TrimSpace(opts.Currency)
-	if (amount == "") != (currency == "") {
-		return "", errors.New("handoff amount and currency must be provided together")
-	}
-	if kind == KindPayment && amount == "" {
-		return "", errors.New("payment handoffs require amount and currency")
-	}
 
 	limit := opts.MaxSessions
 	if limit <= 0 {
 		limit = DefaultMaxSessions
 	}
 	s.mu.Lock()
-	if s.launcher == nil {
-		s.launcher = DefaultLauncher{}
-	}
 	s.maxSessions = limit
 	if len(s.sessions)+s.launching >= s.maxSessions {
 		s.mu.Unlock()
@@ -311,12 +285,12 @@ func (s *Service) Start(ctx context.Context, opts StartOptions) (string, error) 
 	}
 	session := &handoffSession{
 		token:             opts.Token,
-		kind:              kind,
-		service:           service,
-		summary:           summary,
-		instructions:      strings.TrimSpace(opts.Instructions),
-		amount:            amount,
-		currency:          currency,
+		kind:              opts.Kind,
+		service:           opts.Service,
+		summary:           opts.Summary,
+		instructions:      opts.Instructions,
+		amount:            opts.Amount,
+		currency:          opts.Currency,
 		expires:           time.Now().Add(opts.Timeout),
 		browser:           browser,
 		onDecide:          opts.OnDecision,
@@ -450,12 +424,6 @@ func (s *Service) SyncBack(ctx context.Context, token string) error {
 	return sess.syncBack(ctx)
 }
 
-// stateExporter is implemented by isolated browsers that can return their
-// origin-scoped session state to the agent browser.
-type stateExporter interface {
-	ExportState(ctx context.Context, targetURL string) (*SourceState, error)
-}
-
 // syncBack copies session state changed during the handoff (for example a
 // login cookie set in the isolated view) back into the agent browser. It is
 // best-effort; failures never leak state to the model or block confirmation.
@@ -463,13 +431,9 @@ func (sess *handoffSession) syncBack(ctx context.Context) error {
 	if sess == nil || sess.sourceCDPEndpoint == "" || sess.targetURL == "" {
 		return nil
 	}
-	exporter, ok := sess.browser.(stateExporter)
-	if !ok {
-		return nil
-	}
 	syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	state, err := exporter.ExportState(syncCtx, sess.targetURL)
+	state, err := sess.browser.ExportState(syncCtx, sess.targetURL)
 	if err != nil {
 		return err
 	}

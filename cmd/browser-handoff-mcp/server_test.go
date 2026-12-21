@@ -673,28 +673,6 @@ func TestMCPServerExposesAndCallsTool(t *testing.T) {
 	}
 }
 
-func TestCleanHandoffTextRejectsSpoofingCharacters(t *testing.T) {
-	t.Parallel()
-	for name, raw := range map[string]string{
-		"right-to-left override": "Pay \u202eEUR 1.00",
-		"bidi isolate":           "Example \u2066Bank",
-		"zero-width space":       "Exam\u200bple",
-		"byte order mark":        "\ufeffExample",
-		"C1 control":             "Example\u0085Bank",
-		"NUL":                    "Example\x00Bank",
-	} {
-		if got, ok := cleanHandoffText(raw, 100); ok {
-			t.Errorf("%s: accepted %q", name, got)
-		}
-	}
-	// Joiners are part of Persian, Indic and emoji text.
-	for _, raw := range []string{"\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\U0001F469\u200d\U0001F4BB Cafe", "  Example   Cinema  "} {
-		if _, ok := cleanHandoffText(raw, 100); !ok {
-			t.Errorf("rejected legitimate text %q", raw)
-		}
-	}
-}
-
 func TestToolStartAcceptsThreeDecimalAmounts(t *testing.T) {
 	t.Parallel()
 	toolSrv, _ := testToolServer(defaultTestConfig())
