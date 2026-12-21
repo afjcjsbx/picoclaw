@@ -708,11 +708,7 @@ func stopAndCleanupServices(runningServices *services, shutdownTimeout time.Dura
 }
 
 func mediaCleanerConfig(cfg *config.Config) media.MediaCleanerConfig {
-	return media.MediaCleanerConfig{
-		Enabled:  cfg.Tools.MediaCleanup.Enabled,
-		MaxAge:   time.Duration(cfg.Tools.MediaCleanup.MaxAge) * time.Minute,
-		Interval: cfg.Power.ScalePollInterval(time.Duration(cfg.Tools.MediaCleanup.Interval) * time.Minute),
-	}
+	return media.CleanerConfigFromConfig(cfg)
 }
 
 // ensureMediaStore creates the media store on first use and reconfigures the
