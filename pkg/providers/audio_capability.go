@@ -13,18 +13,6 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
 )
 
-// openAICompatibleAudioInputProtocols lists the OpenAI-compatible protocols
-// that forward an OpenAI-style input_audio {data, format} content part to the
-// model. Most OpenAI-compatible backends reject audio parts outright, and some
-// use another shape (Mistral/Voxtral takes input_audio as a bare base64
-// string), so a protocol belongs here only when the wire shape is verified.
-// Anthropic, Bedrock, CLI, and managed OAuth providers do not serialize audio.
-var openAICompatibleAudioInputProtocols = map[string]struct{}{
-	"litellm":    {},
-	"openrouter": {},
-	"vllm":       {},
-}
-
 // ModelSupportsAudioInput reports whether modelCfg can receive audio content
 // natively. A model must both declare audio input and use a provider transport
 // that can serialize it. An explicit input_modalities list on the model entry
@@ -47,16 +35,15 @@ func ModelSupportsAudioInput(modelCfg *config.ModelConfig) bool {
 }
 
 func protocolSupportsAudioInput(protocol, modelID string) bool {
-	protocol = NormalizeProvider(protocol)
-	switch protocol {
-	case "openai", "azure", "gemini":
-		return true
-	case "opencode-go":
+	option, ok := modelProviderOptionForName(protocol)
+	if !ok || !option.audioInput {
+		return false
+	}
+	if NormalizeProvider(protocol) == "opencode-go" {
 		family, _ := opencodeGoRoute(modelID)
 		return family == opencodeGoChat || family == opencodeGoResponses || family == opencodeGoGoogle
 	}
-	_, ok := openAICompatibleAudioInputProtocols[protocol]
-	return ok
+	return true
 }
 
 func normalizeInputModalities(values []string) []string {
