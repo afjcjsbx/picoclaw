@@ -21,6 +21,12 @@ that token usage is recorded before spending on a full Arena or v1.1 run.
 5. Removes `sessions/` and `.artifacts/` that PicoClaw created in the task
    workspace, so the verifier sees the repository, not the agent state.
 
+The benchmark profile sets a 600s wall-clock run budget with a 75% checkpoint
+and caps a session at 500k reported tokens. At the ~75% iteration and time
+checkpoints PicoClaw appends a notice asking the model to write or update every
+required output file with its best current result before further exploration
+or verification.
+
 ## Benchmark config template
 
 `benchmark_config.json` is the auditable profile. The adapter loads it and
