@@ -230,6 +230,12 @@ func run(
 	if err != nil {
 		return fmt.Errorf("error loading config: %w", err)
 	}
+	if syncErr := config.SyncBuildInfo(configPath); syncErr != nil {
+		logger.WarnF(
+			"Failed to refresh build_info in config file: "+syncErr.Error(),
+			map[string]any{"path": configPath},
+		)
+	}
 
 	if !opts.IPC {
 		if err = preCheckConfig(cfg); err != nil {
@@ -708,11 +714,7 @@ func stopAndCleanupServices(runningServices *services, shutdownTimeout time.Dura
 }
 
 func mediaCleanerConfig(cfg *config.Config) media.MediaCleanerConfig {
-	return media.MediaCleanerConfig{
-		Enabled:  cfg.Tools.MediaCleanup.Enabled,
-		MaxAge:   time.Duration(cfg.Tools.MediaCleanup.MaxAge) * time.Minute,
-		Interval: cfg.Power.ScalePollInterval(time.Duration(cfg.Tools.MediaCleanup.Interval) * time.Minute),
-	}
+	return media.CleanerConfigFromConfig(cfg)
 }
 
 // ensureMediaStore creates the media store on first use and reconfigures the

@@ -11,6 +11,7 @@
     "subagents": "Subagents",
     "mcp": "MCP",
     "cron": "Cron",
+    "usage": "Usage",
     "services": "Services",
     "channels_group": "Channels",
     "show_more_channels": "More",
@@ -1171,6 +1172,65 @@
         "delete_success": "Cron job deleted.",
         "delete_error": "Could not delete the cron job."
       },
+      "usage": {
+        "title": "Token Usage",
+        "description": "All-time and recent token consumption across sessions, models, and time.",
+        "refresh": "Refresh",
+        "retry": "Retry",
+        "load_error": "Failed to load usage data.",
+        "empty": "No token usage recorded yet.",
+        "section_alltime": "All-time totals",
+        "section_models": "By model",
+        "section_sessions": "Sessions",
+        "history_since": "History is recorded since {{date}}; earlier usage is only in the all-time totals.",
+        "no_history": "No daily history yet.",
+        "stats": {
+          "total_tokens": "Total tokens",
+          "input": "Input",
+          "output": "Output",
+          "cost": "Cost",
+          "llm_calls": "LLM calls",
+          "tracked_since": "Tracked since",
+          "models_used": "Models used"
+        },
+        "categories": {
+          "title": "Token categories",
+          "fresh_input": "Fresh input",
+          "cache_read": "Cache read",
+          "cache_write": "Cache write",
+          "answer": "Answer",
+          "reasoning": "Reasoning",
+          "cache_hit_rate": "Cache hit rate:"
+        },
+        "table": {
+          "model": "Model",
+          "session": "Session",
+          "calls": "Calls",
+          "input": "Input",
+          "output": "Output",
+          "cache_read": "Cache read",
+          "total": "Total",
+          "cost": "Cost",
+          "show_all": "Show all ({{count}})",
+          "show_less": "Show fewer"
+        },
+        "chart": {
+          "title": "Token usage by model",
+          "daily": "Daily",
+          "weekly": "Weekly",
+          "monthly": "Monthly",
+          "total": "Total",
+          "other": "Other",
+          "empty": "No token usage in this period."
+        },
+        "section_history": "Usage over time",
+        "ranking": {
+          "daily": "Top models, last 30 days",
+          "weekly": "Top models, last 12 weeks",
+          "monthly": "Top models, last 12 months",
+          "tokens": "tokens"
+        }
+      },
       "mcp": {
         "title": "MCP Servers",
         "description": "Monitor configured Model Context Protocol servers and inspect their exposed tools.",
@@ -1355,6 +1415,8 @@
       "auxiliary_compaction_hint": "Model used to summarize old conversation history. Leave on Inherit to use the agent's own model.",
       "auxiliary_vision": "Vision Model",
       "auxiliary_vision_hint": "Model used for turns that carry images. Takes precedence over the legacy image_model setting. Leave on Inherit to use the agent's own model.",
+      "auxiliary_subagent": "Subagent Model",
+      "auxiliary_subagent_hint": "Model used by subagents spawned by PicoClaw. Leave on Inherit to use the agent's own model.",
       "auxiliary_inherit": "Inherit agent model",
       "auxiliary_primary_warning": "This is the agent's primary model; this slot will be ignored.",
       "auxiliary_missing_warning": "This model is not in model_list; this slot will be ignored.",

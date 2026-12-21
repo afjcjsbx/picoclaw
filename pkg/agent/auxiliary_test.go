@@ -9,6 +9,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/seahorse"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // auxRecorder answers "summary" and remembers what it was asked.
@@ -213,6 +214,115 @@ func TestAuxiliaryCompaction_MissingProviderFallsBackToAgentModel(t *testing.T) 
 	}
 	if _, ok := primary.opts[0]["thinking_level"]; ok {
 		t.Error("a missing auxiliary provider must not leak its thinking_level to the agent's own model")
+	}
+}
+
+func TestAuxiliarySubagent_RoutesSpawnedSubTurnToConfiguredModel(t *testing.T) {
+	primary, aux := &auxRecorder{}, &auxRecorder{}
+	cfg := auxTestConfig(t, config.AuxiliaryModels{Subagent: "cheap"})
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), primary)
+	agent := al.registry.GetDefaultAgent()
+	if len(agent.SubagentCandidates) != 1 {
+		t.Fatalf("SubagentCandidates = %d, want 1", len(agent.SubagentCandidates))
+	}
+	agent.CandidateProviders[candidateProviderKey(agent.SubagentCandidates[0])] = aux
+
+	parent := &turnState{
+		ctx:            context.Background(),
+		turnID:         "parent",
+		agent:          agent,
+		pendingResults: make(chan *toolshared.ToolResult, 4),
+	}
+	if _, err := spawnSubTurn(context.Background(), al, parent, SubTurnConfig{Goal: "delegate work"}); err != nil {
+		t.Fatalf("spawnSubTurn: %v", err)
+	}
+
+	if len(primary.models) != 0 {
+		t.Fatalf("primary model was called %d times, want 0", len(primary.models))
+	}
+	if len(aux.models) == 0 || aux.models[0] != "gpt-4o-mini" {
+		t.Fatalf("subagent models = %v, want gpt-4o-mini", aux.models)
+	}
+	if got := aux.opts[0]["max_tokens"]; got != 300 {
+		t.Errorf("max_tokens = %v, want the auxiliary entry's own 300", got)
+	}
+	if got := aux.opts[0]["thinking_level"]; got != "off" {
+		t.Errorf("thinking_level = %v, want the auxiliary entry's own off", got)
+	}
+	if agent.Model != "primary" {
+		t.Errorf("base agent model = %q, want unchanged primary", agent.Model)
+	}
+}
+
+func TestAuxiliarySubagent_UnsetOrUnusableKeepsAgentModel(t *testing.T) {
+	tests := []struct {
+		name string
+		slot string
+	}{
+		{name: "unset", slot: ""},
+		{name: "unknown model", slot: "does-not-exist"},
+		{name: "the primary self", slot: "primary"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			primary := &auxRecorder{}
+			cfg := auxTestConfig(t, config.AuxiliaryModels{Subagent: tt.slot})
+			al := NewAgentLoop(cfg, bus.NewMessageBus(), primary)
+			agent := al.registry.GetDefaultAgent()
+			if n := len(agent.SubagentCandidates); n != 0 {
+				t.Fatalf("SubagentCandidates = %d, want 0", n)
+			}
+
+			parent := &turnState{
+				ctx:            context.Background(),
+				turnID:         "parent",
+				agent:          agent,
+				pendingResults: make(chan *toolshared.ToolResult, 4),
+			}
+			if _, err := spawnSubTurn(
+				context.Background(), al, parent, SubTurnConfig{Goal: "delegate work"},
+			); err != nil {
+				t.Fatalf("spawnSubTurn: %v", err)
+			}
+
+			if len(primary.models) == 0 || primary.models[0] != "gpt-4o" {
+				t.Fatalf("subagent models = %v, want the agent's own gpt-4o", primary.models)
+			}
+			if got := primary.opts[0]["max_tokens"]; got != 1000 {
+				t.Errorf("max_tokens = %v, want the agent default 1000", got)
+			}
+			if _, ok := primary.opts[0]["thinking_level"]; ok {
+				t.Error("an unavailable auxiliary slot must not leak thinking_level to the agent's own model")
+			}
+		})
+	}
+}
+
+func TestAuxiliarySubagent_MissingProviderFallsBackToAgentModel(t *testing.T) {
+	primary := &auxRecorder{}
+	cfg := auxTestConfig(t, config.AuxiliaryModels{Subagent: "cheap"})
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), primary)
+	agent := al.registry.GetDefaultAgent()
+	if len(agent.SubagentCandidates) != 1 {
+		t.Fatalf("SubagentCandidates = %d, want 1", len(agent.SubagentCandidates))
+	}
+	delete(agent.CandidateProviders, candidateProviderKey(agent.SubagentCandidates[0]))
+
+	parent := &turnState{
+		ctx:            context.Background(),
+		turnID:         "parent",
+		agent:          agent,
+		pendingResults: make(chan *toolshared.ToolResult, 4),
+	}
+	if _, err := spawnSubTurn(context.Background(), al, parent, SubTurnConfig{Goal: "delegate work"}); err != nil {
+		t.Fatalf("spawnSubTurn: %v", err)
+	}
+
+	if len(primary.models) == 0 || primary.models[0] != "gpt-4o" {
+		t.Fatalf("subagent models = %v, want the agent's own gpt-4o", primary.models)
+	}
+	if _, ok := primary.opts[0]["thinking_level"]; ok {
+		t.Error("a missing auxiliary provider must not leak thinking_level to the agent's own model")
 	}
 }
 

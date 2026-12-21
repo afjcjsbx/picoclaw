@@ -872,6 +872,9 @@ type AuxiliaryModels struct {
 	// Vision handles turns that carry images. It takes precedence over
 	// agents.defaults.image_model, which keeps working when this is empty.
 	Vision string `json:"vision,omitempty"`
+	// Subagent overrides the model used by SubTurns spawned by PicoClaw.
+	// Empty keeps the base agent's own model.
+	Subagent string `json:"subagent,omitempty"`
 }
 
 // GetImageModel returns the model that handles image turns: auxiliary.vision,
@@ -2453,6 +2456,10 @@ func LoadConfig(path string) (*Config, error) {
 
 	cfg.Session.ApplyDmScope()
 	cfg.Session.DeriveDmScope()
+	// Build metadata belongs to the running binary, not to the config file.
+	// Always refresh it in memory so stale or empty values saved by older
+	// builds or partial config writers do not survive a load.
+	cfg.BuildInfo = CurrentBuildInfo()
 
 	return cfg, nil
 }
@@ -2579,6 +2586,7 @@ func SaveConfig(path string, cfg *Config) error {
 	if cfg.Version < CurrentVersion {
 		cfg.Version = CurrentVersion
 	}
+	cfg.BuildInfo = CurrentBuildInfo()
 	// Filter out virtual models and the fallbacks generated for them before
 	// serializing to config file
 	nonVirtualModels := make([]*ModelConfig, 0, len(cfg.ModelList))

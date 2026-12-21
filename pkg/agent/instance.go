@@ -69,6 +69,9 @@ type AgentInstance struct {
 	// configured name was invalid and summarization falls back to the agent's
 	// own model.
 	SummarizerCandidates []providers.FallbackCandidate
+	// SubagentCandidates is the resolved auxiliary.subagent model; empty means
+	// spawned SubTurns use the agent's own model.
+	SubagentCandidates []providers.FallbackCandidate
 	// SummarizerOptions holds the parsed context_manager_config summarizer knobs.
 	SummarizerOptions config.ContextManagerConfigValues
 
@@ -354,6 +357,10 @@ func NewAgentInstance(
 		summarizerOptions.SummarizerModel, workspace,
 		candidates, provider, candidateProviders,
 	)
+	subagentCandidates := resolveAuxiliaryCandidates(
+		cfg, defaults, "subagent", defaults.Auxiliary.Subagent, workspace,
+		candidates, provider, candidateProviders,
+	)
 
 	// Model routing setup: pre-resolve light model candidates at creation time
 	// to avoid repeated model_list lookups on every incoming message.
@@ -420,6 +427,7 @@ func NewAgentInstance(
 		ImageCandidates:       imageCandidates,
 		CompactionCandidates:  compactionCandidates,
 		SummarizerCandidates:  summarizerCandidates,
+		SubagentCandidates:    subagentCandidates,
 		SummarizerOptions:     summarizerOptions,
 		Router:                router,
 		LightCandidates:       lightCandidates,

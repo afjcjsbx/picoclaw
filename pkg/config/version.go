@@ -38,6 +38,24 @@ func FormatBuildInfo() (string, string) {
 	return build, goVer
 }
 
+// CurrentBuildInfo returns the build metadata compiled into this binary.
+// It is the source of truth for the build_info block written to config files.
+func CurrentBuildInfo() BuildInfo {
+	return BuildInfo{
+		Version:   Version,
+		GitCommit: GitCommit,
+		BuildTime: BuildTime,
+		GoVersion: effectiveGoVersion(),
+	}
+}
+
+func effectiveGoVersion() string {
+	if GoVersion != "" {
+		return GoVersion
+	}
+	return runtime.Version()
+}
+
 // GetVersion returns the version string
 func GetVersion() string {
 	return Version
