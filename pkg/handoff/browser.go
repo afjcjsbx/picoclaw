@@ -376,15 +376,19 @@ func findBrowserBinary(configured string) (string, error) {
 	return "", errors.New("no Chromium/Chrome binary found; set tools.browser_handoff.browser_path")
 }
 
-func directHTTPClient(timeout time.Duration) *http.Client {
-	transport := &http.Transport{
-		Proxy: nil,
-		DialContext: (&net.Dialer{
-			Timeout:   timeout,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-	}
-	return &http.Client{Timeout: timeout, Transport: transport}
+const directHTTPTimeout = 5 * time.Second
+
+// directHTTPClient talks to loopback CDP endpoints: no proxy, and no connection
+// reuse. A handoff makes a few requests minutes apart, and the Transport it
+// used to build per call kept every connection (and its goroutines) idle with
+// no timeout, leaking a few per call against the long-lived source browser.
+var directHTTPClient = &http.Client{
+	Timeout: directHTTPTimeout,
+	Transport: &http.Transport{
+		Proxy:             nil,
+		DialContext:       (&net.Dialer{Timeout: directHTTPTimeout}).DialContext,
+		DisableKeepAlives: true,
+	},
 }
 
 func loopbackWSURL(raw string) (string, bool) {

@@ -93,7 +93,7 @@ func listCDPTargets(ctx context.Context, port int) ([]cdpTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := directHTTPClient(5 * time.Second).Do(req)
+	resp, err := directHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("query isolated browser targets: %w", err)
 	}

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
 // SourceState is the page session state read from the agent browser.
@@ -79,8 +78,7 @@ func listSourceTargets(ctx context.Context, base string) ([]sourcePageTarget, er
 	if err != nil {
 		return nil, err
 	}
-	client := directHTTPClient(5 * time.Second)
-	resp, err := client.Do(req)
+	resp, err := directHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("query source browser: %w", err)
 	}

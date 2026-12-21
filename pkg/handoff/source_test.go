@@ -3,11 +3,13 @@ package handoff
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -213,5 +215,46 @@ func TestApplySourceStateReportsStorageWriteFailure(t *testing.T) {
 	err := ApplySourceState(context.Background(), src.server.URL, "tab-1", state)
 	if err == nil || !strings.Contains(err.Error(), "could not be written") {
 		t.Fatalf("error = %v, want a storage write failure", err)
+	}
+}
+
+// Every handoff makes several loopback HTTP calls to the long-lived source
+// browser. They must not leave pooled connections (and their goroutines)
+// behind.
+func TestListSourceTargetsDoesNotLeaveConnectionsOpen(t *testing.T) {
+	var mu sync.Mutex
+	open := map[net.Conn]bool{}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("[]"))
+	}))
+	server.Config.ConnState = func(c net.Conn, state http.ConnState) {
+		mu.Lock()
+		defer mu.Unlock()
+		if state == http.StateClosed || state == http.StateHijacked {
+			delete(open, c)
+		} else {
+			open[c] = true
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	for i := 0; i < 5; i++ {
+		if _, err := listSourceTargets(context.Background(), server.URL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		n := len(open)
+		mu.Unlock()
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d connections still open after the calls finished", n)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
