@@ -34,6 +34,34 @@ func ModelSupportsAudioInput(modelCfg *config.ModelConfig) bool {
 	return common.ModelSupportsAudioInput(modelID)
 }
 
+// Containers each audio wire format accepts. OpenAI-style input_audio parts
+// carry only wav and mp3; Gemini inline data also takes aac, ogg, flac and aiff.
+// Anything else (Telegram's ogg/opus voice notes, browser webm recordings, m4a)
+// has to be transcribed, since this process does no transcoding.
+var (
+	inputAudioMIMEs  = []string{"audio/mpeg", "audio/wav"}
+	geminiAudioMIMEs = []string{"audio/mpeg", "audio/wav", "audio/aac", "audio/ogg", "audio/flac", "audio/aiff"}
+)
+
+// ModelAcceptsAudioMIME reports whether modelCfg can receive an audio clip of
+// the given canonical MIME type inline, in addition to supporting audio input
+// at all.
+func ModelAcceptsAudioMIME(modelCfg *config.ModelConfig, mime string) bool {
+	if !ModelSupportsAudioInput(modelCfg) {
+		return false
+	}
+	protocol, modelID := ExtractProtocol(modelCfg)
+	accepted := inputAudioMIMEs
+	if NormalizeProvider(protocol) == "gemini" {
+		accepted = geminiAudioMIMEs
+	} else if NormalizeProvider(protocol) == "opencode-go" {
+		if family, _ := opencodeGoRoute(modelID); family == opencodeGoGoogle {
+			accepted = geminiAudioMIMEs
+		}
+	}
+	return slices.Contains(accepted, strings.ToLower(strings.TrimSpace(mime)))
+}
+
 func protocolSupportsAudioInput(protocol, modelID string) bool {
 	option, ok := modelProviderOptionForName(protocol)
 	if !ok || !option.audioInput {

@@ -94,6 +94,9 @@ type mediaResolveOptions struct {
 	// with native audio input receives the clip directly. It stays false for
 	// text-only models, which keep the transcription/path-tag path.
 	includeAudio bool
+	// audioMIMEOK reports whether the serving model's wire format can carry a
+	// clip of the given canonical MIME type. Nil accepts every audio type.
+	audioMIMEOK func(mime string) bool
 }
 
 // resolveMediaRefsWithOptions is resolveMediaRefs with explicit vision options.
@@ -211,7 +214,8 @@ func resolveMediaRefsWithOptions(
 				continue
 			}
 
-			if opts.includeAudio && m.Role == "user" && isAudio {
+			if opts.includeAudio && m.Role == "user" && isAudio &&
+				(opts.audioMIMEOK == nil || opts.audioMIMEOK(audioMIME)) {
 				dataURL, ok := encoded[localPath]
 				if !ok {
 					dataURL = encodeFileToDataURL(localPath, audioMIME, info, opts.maxSize)
@@ -258,14 +262,25 @@ func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaRe
 // inline data URLs. It accepts common application/ogg aliases and falls back
 // to the filename extension when metadata is missing or generic.
 func canonicalAudioMIME(localPath, mime string, meta media.MediaMeta) (string, bool) {
-	lower := strings.ToLower(strings.TrimSpace(mime))
+	// Drop parameters such as ";codecs=opus": they are not part of the type and
+	// would end up inside the data URL's media type.
+	lower, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(mime)), ";")
+	lower = strings.TrimSpace(lower)
 	switch lower {
 	case "application/ogg", "application/x-ogg":
 		return "audio/ogg", true
 	case "audio/x-wav", "audio/wave", "audio/vnd.wave":
 		return "audio/wav", true
+	case "audio/mp3", "audio/x-mp3", "audio/mpeg3":
+		return "audio/mpeg", true
 	case "audio/x-m4a":
 		return "audio/mp4", true
+	case "audio/x-aac":
+		return "audio/aac", true
+	case "audio/x-flac":
+		return "audio/flac", true
+	case "audio/x-aiff":
+		return "audio/aiff", true
 	}
 	if strings.HasPrefix(lower, "audio/") {
 		return lower, true

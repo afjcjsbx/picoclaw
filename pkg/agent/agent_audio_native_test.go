@@ -45,6 +45,24 @@ func (p *nativeAudioCaptureProvider) Chat(
 
 func (p *nativeAudioCaptureProvider) GetDefaultModel() string { return "capture-model" }
 
+// storeTestAudio stores a small fake clip and returns its media ref.
+func storeTestAudio(t *testing.T, store *media.FileMediaStore, name, contentType string) string {
+	t.Helper()
+	audioPath := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(audioPath, []byte("fake audio"), 0o600); err != nil {
+		t.Fatalf("write audio fixture: %v", err)
+	}
+	ref, err := store.Store(audioPath, media.MediaMeta{
+		Filename:      name,
+		ContentType:   contentType,
+		CleanupPolicy: media.CleanupPolicyForgetOnly,
+	}, "scope-audio")
+	if err != nil {
+		t.Fatalf("store audio fixture: %v", err)
+	}
+	return ref
+}
+
 func audioNativeTestConfig(
 	t *testing.T,
 	modelEntry *config.ModelConfig,
@@ -63,18 +81,7 @@ func audioNativeTestConfig(
 		ModelList: []*config.ModelConfig{modelEntry},
 	}
 	store := media.NewFileMediaStore()
-	audioPath := filepath.Join(t.TempDir(), "voice.ogg")
-	if err := os.WriteFile(audioPath, []byte("fake audio"), 0o600); err != nil {
-		t.Fatalf("write audio fixture: %v", err)
-	}
-	ref, err := store.Store(audioPath, media.MediaMeta{
-		Filename:      "voice.ogg",
-		ContentType:   "audio/ogg",
-		CleanupPolicy: media.CleanupPolicyForgetOnly,
-	}, "scope-audio")
-	if err != nil {
-		t.Fatalf("store audio fixture: %v", err)
-	}
+	ref := storeTestAudio(t, store, "voice.wav", "audio/wav")
 	return cfg, store, ref
 }
 
@@ -131,7 +138,7 @@ func TestPrepareInboundMessageForAgent_ExplicitAudioModalitySkipsTranscription(t
 		Channel:  "pico",
 		ChatID:   "chat-1",
 		SenderID: "user-1",
-		Content:  "[audio: voice.ogg]",
+		Content:  "[audio: voice.wav]",
 		Media:    []string{ref},
 	})
 	got := al.prepareInboundMessageForAgent(context.Background(), msg)
@@ -215,12 +222,12 @@ func TestProcessMessage_SendsInlineAudioToAudioCapableModel(t *testing.T) {
 			continue
 		}
 		for _, item := range message.Media {
-			if strings.HasPrefix(item, "data:audio/ogg;base64,") {
+			if strings.HasPrefix(item, "data:audio/wav;base64,") {
 				audioURL = item
 			}
 		}
 	}
-	wantData := "data:audio/ogg;base64," + base64.StdEncoding.EncodeToString([]byte("fake audio"))
+	wantData := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString([]byte("fake audio"))
 	if audioURL != wantData {
 		t.Fatalf("inline audio = %q, want %q", audioURL, wantData)
 	}
@@ -247,6 +254,8 @@ func TestCanonicalAudioMIME(t *testing.T) {
 	}{
 		{"audio type kept", "/tmp/a.ogg", "audio/ogg", "a.ogg", "audio/ogg", true},
 		{"ogg application alias", "/tmp/a.ogg", "application/ogg", "a.ogg", "audio/ogg", true},
+		{"codec parameters are dropped", "/tmp/a.webm", "audio/webm;codecs=opus", "a.webm", "audio/webm", true},
+		{"mp3 alias", "/tmp/a.mp3", "audio/mp3", "a.mp3", "audio/mpeg", true},
 		{"missing type uses extension", "/tmp/a.mp3", "", "a.mp3", "audio/mpeg", true},
 		{"generic type uses extension", "/tmp/a.webm", "application/octet-stream", "a.webm", "audio/webm", true},
 		{"video webm is not audio", "/tmp/screen.webm", "video/webm", "screen.webm", "", false},
@@ -291,5 +300,71 @@ func TestInjectPathTagsKeepsVoiceTranscript(t *testing.T) {
 				t.Fatalf("injectPathTags(%q) = %q, want %q", tc.content, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPrepareInboundMessageForAgent_TranscribesClipsTheModelCannotTake(t *testing.T) {
+	cases := []struct {
+		name      string
+		model     string
+		wantCalls int32
+	}{
+		{"openai rejects ogg", "openai/gpt-4o-audio-preview", 1},
+		{"gemini takes ogg", "gemini/gemini-2.5-flash", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, store, _ := audioNativeTestConfig(t, &config.ModelConfig{ModelName: "audio-model", Model: tc.model})
+			oggRef := storeTestAudio(t, store, "voice.ogg", "audio/ogg")
+			al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "ok"})
+			al.SetMediaStore(store)
+			transcriber := &countingTranscriber{text: "hello there"}
+			al.SetTranscriber(transcriber)
+
+			got := al.prepareInboundMessageForAgent(context.Background(), testInboundMessage(bus.InboundMessage{
+				Channel:  "telegram",
+				ChatID:   "chat-1",
+				SenderID: "user-1",
+				Content:  "[voice]",
+				Media:    []string{oggRef},
+			}))
+
+			if transcriber.calls.Load() != tc.wantCalls {
+				t.Fatalf("transcriber calls = %d, want %d", transcriber.calls.Load(), tc.wantCalls)
+			}
+			if tc.wantCalls == 1 && (got.Content != "[voice: hello there]" || len(got.Media) != 0) {
+				t.Fatalf("content = %q media = %v, want the transcript and no media", got.Content, got.Media)
+			}
+			if tc.wantCalls == 0 && (got.Content != "[voice]" || len(got.Media) != 1) {
+				t.Fatalf("content = %q media = %v, want the clip passed through", got.Content, got.Media)
+			}
+		})
+	}
+}
+
+func TestPrepareInboundMessageForAgent_MixedClipsKeepAnnotationAlignment(t *testing.T) {
+	cfg, store, wavRef := audioNativeTestConfig(t, &config.ModelConfig{
+		ModelName: "audio-model",
+		Model:     "openai/gpt-4o-audio-preview",
+	})
+	oggRef := storeTestAudio(t, store, "voice.ogg", "audio/ogg")
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "ok"})
+	al.SetMediaStore(store)
+	transcriber := &countingTranscriber{text: "hello there"}
+	al.SetTranscriber(transcriber)
+
+	got := al.prepareInboundMessageForAgent(context.Background(), testInboundMessage(bus.InboundMessage{
+		Channel:  "telegram",
+		ChatID:   "chat-1",
+		SenderID: "user-1",
+		Content:  "[voice] [voice]",
+		Media:    []string{wavRef, oggRef},
+	}))
+
+	if got.Content != "[voice] [voice: hello there]" {
+		t.Fatalf("content = %q, want only the ogg clip transcribed in its own slot", got.Content)
+	}
+	if len(got.Media) != 1 || got.Media[0] != wavRef {
+		t.Fatalf("media = %v, want only the wav clip kept for the model", got.Media)
 	}
 }

@@ -134,3 +134,41 @@ func TestNormalizeInputModalities(t *testing.T) {
 		}
 	}
 }
+
+func TestModelAcceptsAudioMIME(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  *config.ModelConfig
+		mime string
+		want bool
+	}{
+		{"openai takes wav", &config.ModelConfig{Model: "openai/gpt-4o-audio-preview"}, "audio/wav", true},
+		{"openai takes mp3", &config.ModelConfig{Model: "openai/gpt-4o-audio-preview"}, "audio/mpeg", true},
+		{"openai rejects ogg", &config.ModelConfig{Model: "openai/gpt-4o-audio-preview"}, "audio/ogg", false},
+		{"openai rejects webm", &config.ModelConfig{Model: "openai/gpt-4o-audio-preview"}, "audio/webm", false},
+		{
+			"openrouter rejects m4a",
+			&config.ModelConfig{Model: "openrouter/google/gemini-2.5-flash"},
+			"audio/mp4",
+			false,
+		},
+		{"gemini takes ogg", &config.ModelConfig{Model: "gemini/gemini-2.5-flash"}, "audio/ogg", true},
+		{"gemini takes flac", &config.ModelConfig{Model: "gemini/gemini-2.5-flash"}, "AUDIO/FLAC", true},
+		{"gemini rejects webm", &config.ModelConfig{Model: "gemini/gemini-2.5-flash"}, "audio/webm", false},
+		{
+			"opencode-go gemini route takes ogg",
+			&config.ModelConfig{Model: "opencode-go/gemini-2.5-flash"},
+			"audio/ogg",
+			true,
+		},
+		{"text model takes nothing", &config.ModelConfig{Model: "openai/gpt-5.4"}, "audio/wav", false},
+		{"nil config takes nothing", nil, "audio/wav", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ModelAcceptsAudioMIME(tc.cfg, tc.mime); got != tc.want {
+				t.Fatalf("ModelAcceptsAudioMIME(%q) = %v, want %v", tc.mime, got, tc.want)
+			}
+		})
+	}
+}

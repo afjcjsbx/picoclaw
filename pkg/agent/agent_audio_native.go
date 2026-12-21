@@ -10,6 +10,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
@@ -84,19 +85,20 @@ func modelConfigSupportsNativeAudio(
 	return providers.ModelSupportsAudioInput(audioModelConfig(cfg, workspace, candidates, modelName))
 }
 
-// supportsNativeAudioInput reports whether the model that will handle msg can
-// receive the audio clip directly instead of going through transcription.
-func (al *AgentLoop) supportsNativeAudioInput(msg bus.InboundMessage) bool {
+// nativeAudioModelConfig returns the config of the model that will handle msg
+// when that model can receive audio clips directly, and nil when it cannot (the
+// clips then go through transcription).
+func (al *AgentLoop) nativeAudioModelConfig(msg bus.InboundMessage) *config.ModelConfig {
 	if al == nil {
-		return false
+		return nil
 	}
 	cfg := al.GetConfig()
 	if cfg == nil {
-		return false
+		return nil
 	}
 	route, agent, err := al.resolveMessageRoute(msg)
 	if err != nil || agent == nil {
-		return false
+		return nil
 	}
 	sessionKey := resolveScopeKey(
 		al.allocateRouteSession(route, msg).SessionKey,
@@ -107,7 +109,28 @@ func (al *AgentLoop) supportsNativeAudioInput(msg bus.InboundMessage) bool {
 		modelName = override.model
 		candidates = append([]providers.FallbackCandidate(nil), override.candidates...)
 	}
-	return modelConfigSupportsNativeAudio(cfg, workspace, candidates, modelName)
+	modelCfg := audioModelConfig(cfg, workspace, candidates, modelName)
+	if !providers.ModelSupportsAudioInput(modelCfg) {
+		return nil
+	}
+	return modelCfg
+}
+
+// audioClipInlinable reports whether the stored clip can be sent inline to
+// modelCfg, so the caller can keep it as media instead of transcribing it.
+func audioClipInlinable(modelCfg *config.ModelConfig, localPath string, meta media.MediaMeta) bool {
+	mime, ok := canonicalAudioMIME(localPath, detectMIME(localPath, meta), meta)
+	return ok && providers.ModelAcceptsAudioMIME(modelCfg, mime)
+}
+
+// withAudioModel enables inline audio for modelCfg when it takes audio natively,
+// limited to the containers its wire format accepts.
+func (o *mediaResolveOptions) withAudioModel(modelCfg *config.ModelConfig) {
+	if !providers.ModelSupportsAudioInput(modelCfg) {
+		return
+	}
+	o.includeAudio = true
+	o.audioMIMEOK = func(mime string) bool { return providers.ModelAcceptsAudioMIME(modelCfg, mime) }
 }
 
 // hasAudioMedia reports whether msg carries a resolvable audio attachment.
@@ -139,7 +162,7 @@ func mediaResolveOptionsForTurn(cfg *config.Config, agent *AgentInstance) mediaR
 	opts := mediaResolveOptionsFor(cfg)
 	if agent != nil {
 		modelName, candidates, workspace := agentModelSnapshot(agent)
-		opts.includeAudio = modelConfigSupportsNativeAudio(cfg, workspace, candidates, modelName)
+		opts.withAudioModel(audioModelConfig(cfg, workspace, candidates, modelName))
 	}
 	return opts
 }
@@ -154,7 +177,7 @@ func mediaResolveOptionsForActiveModel(
 ) mediaResolveOptions {
 	opts := mediaResolveOptionsFor(cfg)
 	if exec != nil && exec.activeModelConfig != nil {
-		opts.includeAudio = providers.ModelSupportsAudioInput(exec.activeModelConfig)
+		opts.withAudioModel(exec.activeModelConfig)
 		return opts
 	}
 	if ts != nil && ts.agent != nil {
@@ -167,7 +190,7 @@ func mediaResolveOptionsForActiveModel(
 		if len(candidates) == 0 {
 			modelName, candidates, _ = agentModelSnapshot(ts.agent)
 		}
-		opts.includeAudio = modelConfigSupportsNativeAudio(cfg, ts.agent.Workspace, candidates, modelName)
+		opts.withAudioModel(audioModelConfig(cfg, ts.agent.Workspace, candidates, modelName))
 	}
 	return opts
 }

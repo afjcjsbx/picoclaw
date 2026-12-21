@@ -12,24 +12,25 @@ import (
 )
 
 func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.InboundMessage) (bus.InboundMessage, bool) {
-	if al.hasAudioMedia(msg) && al.supportsNativeAudioInput(msg) {
-		// The selected model accepts audio input natively: leave the media
-		// attachment in place so media resolution inlines the clip for the
-		// model instead of calling the transcriber.
-		logger.InfoCF("voice", "Passing audio directly to audio-capable model", map[string]any{
-			"channel": msg.Channel,
-			"chat_id": msg.ChatID,
-			"media":   len(msg.Media),
-		})
-		return msg, true
+	if !al.hasAudioMedia(msg) {
+		return msg, false
 	}
-	if al.transcriber == nil || al.mediaStore == nil || len(msg.Media) == 0 {
+	nativeCfg := al.nativeAudioModelConfig(msg)
+	if al.mediaStore == nil {
+		// Refs are not resolved without a store, so inline audio reaches a
+		// native model untouched.
+		return msg, nativeCfg != nil
+	}
+	if nativeCfg == nil && al.transcriber == nil {
 		return msg, false
 	}
 
-	// Transcribe each audio media ref in order.
-	var transcriptions []string
+	// Walk the audio media refs in order. Every audio clip takes one slot, so a
+	// transcript lines up with the annotation it belongs to even when a clip
+	// before it is passed on natively or could not be transcribed.
+	var slots, attempted []string
 	var keptMedia []string
+	native := 0
 	for _, ref := range msg.Media {
 		path, meta, err := al.mediaStore.ResolveWithMeta(ref)
 		if err != nil {
@@ -41,29 +42,52 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 			keptMedia = append(keptMedia, ref)
 			continue
 		}
-		result, err := al.transcriber.Transcribe(ctx, path)
-		if err != nil {
-			logger.WarnCF("voice", "Transcription failed", map[string]any{"ref": ref, "error": err})
-			transcriptions = append(transcriptions, "")
+		if nativeCfg != nil && audioClipInlinable(nativeCfg, path, meta) {
+			// The selected model takes this clip as audio input: leave the
+			// attachment in place so media resolution inlines it instead of
+			// calling the transcriber.
+			native++
+			slots = append(slots, "")
 			keptMedia = append(keptMedia, ref)
 			continue
 		}
-		transcriptions = append(transcriptions, result.Text)
+		if al.transcriber == nil {
+			slots = append(slots, "")
+			keptMedia = append(keptMedia, ref)
+			continue
+		}
+		result, err := al.transcriber.Transcribe(ctx, path)
+		if err != nil {
+			logger.WarnCF("voice", "Transcription failed", map[string]any{"ref": ref, "error": err})
+			slots = append(slots, "")
+			attempted = append(attempted, "")
+			keptMedia = append(keptMedia, ref)
+			continue
+		}
+		slots = append(slots, result.Text)
+		attempted = append(attempted, result.Text)
 	}
 
-	if len(transcriptions) == 0 {
-		return msg, false
+	if native > 0 {
+		logger.InfoCF("voice", "Passing audio directly to audio-capable model", map[string]any{
+			"channel": msg.Channel,
+			"chat_id": msg.ChatID,
+			"media":   native,
+		})
+	}
+	if len(attempted) == 0 {
+		return msg, native > 0
 	}
 
-	al.sendTranscriptionFeedback(ctx, msg.Channel, msg.ChatID, msg.MessageID, transcriptions)
+	al.sendTranscriptionFeedback(ctx, msg.Channel, msg.ChatID, msg.MessageID, attempted)
 
 	// Replace audio annotations sequentially with transcriptions.
 	idx := 0
 	newContent := audioAnnotationRe.ReplaceAllStringFunc(msg.Content, func(match string) string {
-		if idx >= len(transcriptions) {
+		if idx >= len(slots) {
 			return match
 		}
-		text := transcriptions[idx]
+		text := slots[idx]
 		idx++
 		if text == "" {
 			return match
@@ -72,9 +96,9 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 	})
 
 	// Append any remaining transcriptions not matched by an annotation.
-	for ; idx < len(transcriptions); idx++ {
-		if transcriptions[idx] != "" {
-			newContent += "\n[voice: " + transcriptions[idx] + "]"
+	for ; idx < len(slots); idx++ {
+		if slots[idx] != "" {
+			newContent += "\n[voice: " + slots[idx] + "]"
 		}
 	}
 

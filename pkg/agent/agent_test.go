@@ -7520,6 +7520,39 @@ func TestResolveMediaRefs_CurrentUserAudioInlinedWhenEnabled(t *testing.T) {
 	}
 }
 
+func TestResolveMediaRefs_AudioSkippedWhenWireFormatRejectsMIME(t *testing.T) {
+	store := media.NewFileMediaStore()
+	dir := t.TempDir()
+
+	oggPath := filepath.Join(dir, "voice.ogg")
+	if err := os.WriteFile(oggPath, []byte("fake audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := store.Store(oggPath, media.MediaMeta{
+		Filename:    "voice.ogg",
+		ContentType: "audio/ogg",
+	}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	messages := []providers.Message{
+		{Role: "user", Content: "[audio]", Media: []string{ref}},
+	}
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{
+		maxSize:      config.DefaultMaxMediaSize,
+		includeAudio: true,
+		audioMIMEOK:  func(mime string) bool { return mime == "audio/wav" },
+	}, 0)
+
+	if len(result[0].Media) != 0 {
+		t.Fatalf("expected a clip the wire format rejects to stay out of Media, got %v", result[0].Media)
+	}
+	if result[0].Content != "[audio:"+oggPath+"]" {
+		t.Fatalf("content = %q, want audio path tag", result[0].Content)
+	}
+}
+
 func TestResolveMediaRefs_HistoricalAudioKeepsPathTagOnly(t *testing.T) {
 	store := media.NewFileMediaStore()
 	dir := t.TempDir()
