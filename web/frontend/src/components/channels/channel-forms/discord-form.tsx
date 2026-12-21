@@ -54,8 +54,8 @@ export function DiscordForm({
 
   return (
     <div className="space-y-6">
-      <Card className="shadow-sm">
-        <CardContent className="divide-border/60 divide-y px-6 py-0 [&>div]:py-5">
+      <Card>
+        <CardContent className="divide-border divide-y px-6 py-0 [&>div]:py-5">
           <Field
             label={t("channels.field.token")}
             required
@@ -76,8 +76,8 @@ export function DiscordForm({
         </CardContent>
       </Card>
 
-      <Card className="shadow-sm">
-        <CardContent className="divide-border/60 divide-y px-6 py-0 [&>div]:py-5">
+      <Card>
+        <CardContent className="divide-border divide-y px-6 py-0 [&>div]:py-5">
           <Field
             label={t("channels.field.proxy")}
             hint={t("channels.form.desc.proxy")}

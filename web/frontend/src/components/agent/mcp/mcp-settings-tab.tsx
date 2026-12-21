@@ -92,7 +92,7 @@ export function MCPSettingsTab() {
     <div className="flex-1 overflow-auto px-6 py-6 pb-20">
       <div className="animate-in fade-in mx-auto w-full max-w-4xl space-y-6 pt-2 duration-300">
         <div className="max-w-2xl space-y-2">
-          <h1 className="text-foreground/90 text-2xl font-semibold tracking-tight">
+          <h1 className="text-foreground/90 text-2xl font-medium tracking-tight">
             {t("pages.agent.mcp.settings.title", "MCP Settings")}
           </h1>
           <p className="text-muted-foreground/80 text-[14px] leading-relaxed">
@@ -106,7 +106,7 @@ export function MCPSettingsTab() {
         {query.isLoading ? (
           <p className="text-muted-foreground text-sm">{t("labels.loading")}</p>
         ) : query.error ? (
-          <div className="border-destructive/20 bg-destructive/5 text-destructive rounded-2xl border p-8 text-center text-sm">
+          <div className="border-destructive/20 bg-destructive/5 text-destructive rounded-lg border p-8 text-center text-sm">
             {t(
               "pages.agent.mcp.settings.load_error",
               "Failed to load MCP settings.",
@@ -127,7 +127,7 @@ export function MCPSettingsTab() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="pt-0">
-                <div className="divide-border/70 divide-y">
+                <div className="divide-border divide-y">
                   <SwitchCardField
                     label={t("pages.agent.mcp.settings.enabled", "Enable MCP")}
                     hint={t(

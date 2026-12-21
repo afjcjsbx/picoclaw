@@ -444,9 +444,8 @@ export function ChatComposer({
         <div
           ref={surfaceRef}
           className={cn(
-            "bg-muted/60 dark:bg-muted border-border relative flex w-full flex-col rounded-3xl border p-3 shadow-none transition-colors",
-            isDragActive &&
-              "dark:border-brand/70 dark:bg-brand/10 border-violet-400/70 bg-violet-500/10",
+            "bg-surface border-border-strong focus-within:border-border-strong relative flex w-full flex-col rounded-lg border p-3 shadow-none transition-colors",
+            isDragActive && "border-pc-orange bg-pc-orange/10",
           )}
           onDragEnter={onDragEnter}
           onDragLeave={onDragLeave}
@@ -454,8 +453,8 @@ export function ChatComposer({
           onDrop={onDrop}
         >
           {isDragActive && (
-            <div className="dark:border-brand/70 dark:bg-brand/10 pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-violet-400/70 bg-violet-500/10">
-              <div className="bg-background/95 text-foreground rounded-full px-4 py-2 text-sm font-medium shadow-sm">
+            <div className="border-pc-orange bg-pc-orange/10 pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-lg border-2 border-dashed">
+              <div className="border-border bg-background text-foreground rounded-lg border px-4 py-2 text-sm font-medium shadow-none">
                 {t("chat.dropFilesActive")}
               </div>
             </div>
@@ -474,7 +473,7 @@ export function ChatComposer({
                 <div
                   key={`${attachment.url}-${attachment.filename}-${index}`}
                   className={cn(
-                    "bg-background relative overflow-hidden rounded-xl border",
+                    "bg-background relative overflow-hidden rounded-lg border",
                     attachment.type === "image"
                       ? "h-20 w-20"
                       : "flex h-14 max-w-56 min-w-36 items-center gap-2 px-3 pr-8",
@@ -497,7 +496,7 @@ export function ChatComposer({
                   <button
                     type="button"
                     onClick={() => onRemoveAttachment(index)}
-                    className="bg-background/85 text-foreground dark:hover:bg-accent absolute top-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded-full border shadow-sm transition hover:bg-white"
+                    className="bg-background text-foreground hover:bg-accent absolute top-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded-md border shadow-none transition"
                     aria-label={t("chat.removeAttachment")}
                     title={t("chat.removeAttachment")}
                   >
@@ -533,7 +532,7 @@ export function ChatComposer({
             disabled={!canInput}
             title={disabledMessage || undefined}
             className={cn(
-              "placeholder:text-muted-foreground/65 dark:placeholder:text-muted-foreground/80 max-h-[160px] min-h-[40px] resize-none border-0 bg-transparent px-1 py-1.5 text-[15px] shadow-none transition-colors focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent",
+              "placeholder:text-muted-foreground max-h-[160px] min-h-[40px] resize-none border-0 bg-transparent px-1 py-1.5 text-[15px] shadow-none transition-colors focus-visible:ring-0 focus-visible:outline-none",
               !canInput && "cursor-not-allowed",
             )}
             minRows={1}
@@ -543,10 +542,10 @@ export function ChatComposer({
           <div className="mt-2 flex items-center justify-between px-1">
             <div className="flex min-w-0 items-center gap-1">
               {isRecording ? (
-                <div className="flex items-center gap-2 rounded-full border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs text-red-600 dark:text-red-400">
+                <div className="border-destructive/30 bg-destructive/10 text-destructive flex items-center gap-2 rounded-md border px-2.5 py-1 text-xs">
                   <span
                     aria-hidden="true"
-                    className="size-2 animate-pulse rounded-full bg-red-500"
+                    className="bg-pc-red size-2 animate-pulse"
                   />
                   <span className="tabular-nums">
                     {formatRecordingDuration(recordingElapsedMs)}
@@ -558,7 +557,7 @@ export function ChatComposer({
                     type="button"
                     onClick={cancelRecording}
                     disabled={isFinishingRecording}
-                    className="text-muted-foreground hover:text-foreground inline-flex size-4 items-center justify-center rounded-full"
+                    className="text-muted-foreground hover:text-foreground inline-flex size-4 items-center justify-center rounded-sm"
                     aria-label={t("chat.cancelRecording")}
                     title={t("chat.cancelRecording")}
                   >
@@ -570,7 +569,7 @@ export function ChatComposer({
                   type="button"
                   variant="ghost"
                   size="icon"
-                  className="text-muted-foreground hover:text-foreground h-8 w-8 rounded-full"
+                  className="text-muted-foreground hover:text-foreground h-8 w-8 rounded-lg"
                   onClick={onAddFiles}
                   disabled={!canInput}
                   aria-label={t("chat.attachFiles")}
@@ -598,9 +597,9 @@ export function ChatComposer({
                   variant="ghost"
                   size="icon"
                   className={cn(
-                    "h-8 w-8 rounded-full",
+                    "h-8 w-8 rounded-lg",
                     isRecording
-                      ? "bg-red-500 text-white hover:bg-red-600"
+                      ? "bg-destructive text-destructive-foreground hover:bg-destructive/90"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                   onClick={() => void handleMicrophoneClick()}
@@ -629,7 +628,7 @@ export function ChatComposer({
                 <Button
                   type="button"
                   size="icon"
-                  className="size-8 rounded-full bg-red-500 text-white transition-transform hover:bg-red-600 active:scale-95"
+                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90 size-8 rounded-lg transition-transform active:scale-95"
                   onClick={onStop}
                   disabled={!canInput}
                   aria-label={t("chat.stopGeneration")}
@@ -642,7 +641,7 @@ export function ChatComposer({
                   <Button
                     type="button"
                     size="icon"
-                    className="bg-send text-send-foreground hover:bg-send-hover size-8 rounded-full transition-transform active:scale-95"
+                    className="bg-send text-send-foreground hover:bg-send-hover size-8 rounded-lg transition-transform active:scale-95"
                     onClick={onSend}
                     disabled={!canSend || isRecording}
                     aria-label={t("chat.sendMessage")}
@@ -656,7 +655,7 @@ export function ChatComposer({
         </div>
 
         {hasInput && (
-          <div className="border-border/50 bg-muted/55 text-muted-foreground dark:bg-muted/45 mt-2 inline-flex items-center rounded-md border px-3 py-1 text-[11px] shadow-sm">
+          <div className="border-border bg-muted text-muted-foreground mt-2 inline-flex items-center rounded-md border px-3 py-1 font-mono text-[11px] shadow-none">
             {t("chat.composeHint")}
           </div>
         )}

@@ -30,13 +30,7 @@ import {
 import { Input } from "@/components/ui/input"
 
 type BindingState =
-  | "idle"
-  | "loading"
-  | "waiting"
-  | "scaned"
-  | "confirmed"
-  | "expired"
-  | "error"
+  "idle" | "loading" | "waiting" | "scaned" | "confirmed" | "expired" | "error"
 
 interface WeixinFormProps {
   config: ChannelConfig
@@ -162,7 +156,7 @@ export function WeixinForm({
       if (isBound) {
         return (
           <div className="flex flex-col items-center gap-3 py-6">
-            <div className="flex items-center gap-2 rounded-full bg-emerald-500/10 px-4 py-2 text-sm font-medium text-emerald-600 dark:text-emerald-400">
+            <div className="border-border bg-surface flex items-center gap-2 rounded-lg border border-l-[3px] border-l-emerald-500 px-4 py-2 text-sm font-medium">
               <IconCheck size={16} />
               {t("channels.weixin.bound")}
             </div>
@@ -217,10 +211,10 @@ export function WeixinForm({
             <img
               src={qrDataURI}
               alt="WeChat QR Code"
-              className="border-border/60 h-48 w-48 rounded-xl border bg-white p-2 shadow-sm"
+              className="border-border h-48 w-48 rounded-lg border bg-white p-2"
             />
           ) : (
-            <div className="border-border/60 bg-muted flex h-48 w-48 items-center justify-center rounded-xl border">
+            <div className="border-border bg-muted flex h-48 w-48 items-center justify-center rounded-lg border">
               <IconLoader2
                 className="text-muted-foreground animate-spin"
                 size={32}
@@ -228,7 +222,7 @@ export function WeixinForm({
             </div>
           )}
           {bindState === "scaned" ? (
-            <div className="flex items-center gap-2 rounded-full bg-amber-500/10 px-4 py-2 text-sm font-medium text-amber-600 dark:text-amber-400">
+            <div className="border-border bg-surface border-l-pc-yellow flex items-center gap-2 rounded-lg border border-l-[3px] px-4 py-2 text-sm font-medium">
               <IconLoader2 size={14} className="animate-spin" />
               {t("channels.weixin.scanned")}
             </div>
@@ -253,13 +247,13 @@ export function WeixinForm({
     if (bindState === "confirmed") {
       return (
         <div className="flex flex-col items-center gap-3 py-6">
-          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500/10">
+          <div className="border-border bg-surface flex h-14 w-14 items-center justify-center rounded-lg border">
             <IconCheck
               size={28}
-              className="text-emerald-600 dark:text-emerald-400"
+              className="text-[#2d8a61] dark:text-[#62c79a]"
             />
           </div>
-          <p className="text-sm font-medium text-emerald-600 dark:text-emerald-400">
+          <p className="text-sm font-medium text-[#2d8a61] dark:text-[#62c79a]">
             {t("channels.weixin.bound")}
           </p>
           {accountID && (
@@ -283,12 +277,10 @@ export function WeixinForm({
     if (bindState === "expired") {
       return (
         <div className="flex flex-col items-center gap-4 py-6">
-          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-amber-500/10">
-            <IconX size={28} className="text-amber-600 dark:text-amber-400" />
+          <div className="border-border bg-surface flex h-14 w-14 items-center justify-center rounded-lg border">
+            <IconX size={28} className="text-brand" />
           </div>
-          <p className="text-sm text-amber-600 dark:text-amber-400">
-            {t("channels.weixin.expired")}
-          </p>
+          <p className="text-brand text-sm">{t("channels.weixin.expired")}</p>
           <Button onClick={handleRebind} className="gap-2">
             <IconRefresh size={14} />
             {t("channels.weixin.retry")}
@@ -300,7 +292,7 @@ export function WeixinForm({
     if (bindState === "error") {
       return (
         <div className="flex flex-col items-center gap-4 py-6">
-          <div className="bg-destructive/10 flex h-14 w-14 items-center justify-center rounded-full">
+          <div className="bg-destructive/10 border-destructive/30 flex h-14 w-14 items-center justify-center rounded-lg border">
             <IconX size={28} className="text-destructive" />
           </div>
           <p className="text-destructive text-sm">
@@ -319,8 +311,8 @@ export function WeixinForm({
 
   return (
     <div className="space-y-6">
-      <Card className="shadow-sm">
-        <CardHeader className="border-border/60 border-b px-6">
+      <Card>
+        <CardHeader className="border-border border-b px-6">
           <CardTitle className="text-foreground text-sm font-medium">
             {t("channels.weixin.bindTitle")}
           </CardTitle>
@@ -329,8 +321,8 @@ export function WeixinForm({
         <CardContent className="p-0">{renderBindSection()}</CardContent>
       </Card>
 
-      <Card className="shadow-sm">
-        <CardContent className="divide-border/60 divide-y px-6 py-0 [&>div]:py-5">
+      <Card>
+        <CardContent className="divide-border divide-y px-6 py-0 [&>div]:py-5">
           <ChannelArrayListField
             label={t("channels.field.allowFrom")}
             hint={t("channels.form.desc.allowFrom")}

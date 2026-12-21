@@ -103,7 +103,7 @@ export function SubagentsPage() {
       <div className="flex-1 overflow-auto px-6 py-6 pb-20">
         <div className="animate-in fade-in mx-auto w-full max-w-6xl space-y-8 pt-2 duration-300">
           <div className="max-w-2xl space-y-2">
-            <h1 className="text-foreground/90 text-2xl font-semibold tracking-tight">
+            <h1 className="font-display text-foreground text-2xl font-medium tracking-[-0.025em]">
               {t("pages.agent.subagents.title", "Subagents")}
             </h1>
             <p className="text-muted-foreground/80 text-[14px] leading-relaxed">
@@ -170,7 +170,7 @@ export function SubagentsPage() {
               </div>
 
               {!configured && (
-                <div className="border-border/50 bg-muted/30 flex flex-col gap-3 rounded-2xl border px-4 py-3 text-[13px] sm:flex-row sm:items-center sm:justify-between">
+                <div className="border-border bg-surface flex flex-col gap-3 rounded-lg border px-4 py-3 text-[13px] sm:flex-row sm:items-center sm:justify-between">
                   <p className="text-muted-foreground">
                     {t(
                       "pages.agent.subagents.agents.only_agent_hint",
@@ -203,7 +203,7 @@ export function SubagentsPage() {
 
               <section className="space-y-4">
                 <div className="space-y-1">
-                  <h2 className="text-lg font-semibold tracking-tight">
+                  <h2 className="text-lg font-medium tracking-tight">
                     {t("pages.agent.subagents.agents.title", "Agent roster")}
                   </h2>
                   <p className="text-muted-foreground text-[13px]">
@@ -247,12 +247,12 @@ function StatCard({
   return (
     <Card className="shadow-none">
       <CardContent className="flex items-center gap-3 py-4">
-        <div className="bg-muted/60 text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-xl">
+        <div className="border-border bg-surface text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-lg border">
           <Icon className="size-4.5" />
         </div>
         <div className="min-w-0">
           <p className="text-muted-foreground truncate text-[12px]">{label}</p>
-          <p className="text-foreground/90 text-lg font-semibold tracking-tight">
+          <p className="text-foreground/90 text-lg font-medium tracking-tight">
             {value}
           </p>
         </div>
@@ -266,14 +266,14 @@ function SubagentsLoadingState() {
     <div className="space-y-6">
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[1, 2, 3, 4].map((item) => (
-          <Skeleton key={item} className="h-20 rounded-xl" />
+          <Skeleton key={item} className="h-20 rounded-lg" />
         ))}
       </div>
       <div className="grid gap-6 xl:grid-cols-2">
-        <Skeleton className="h-72 rounded-xl" />
-        <Skeleton className="h-72 rounded-xl" />
+        <Skeleton className="h-72 rounded-lg" />
+        <Skeleton className="h-72 rounded-lg" />
       </div>
-      <Skeleton className="h-64 rounded-xl" />
+      <Skeleton className="h-64 rounded-lg" />
     </div>
   )
 }

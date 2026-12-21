@@ -152,7 +152,7 @@ export function MCPCatalogTab({
         <div className="animate-in fade-in mx-auto w-full max-w-6xl space-y-6 pt-2 duration-300 md:duration-500">
           <div className="flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
             <div className="hidden max-w-sm space-y-2 md:block">
-              <h1 className="text-foreground/90 text-2xl font-semibold tracking-tight">
+              <h1 className="text-foreground/90 text-2xl font-medium tracking-tight">
                 {t("pages.agent.mcp.catalog.title", "MCP Catalog")}
               </h1>
               <p className="text-muted-foreground/80 text-[14px] leading-relaxed">
@@ -172,17 +172,17 @@ export function MCPCatalogTab({
                     "pages.agent.mcp.catalog.search_placeholder",
                     "Search the MCP catalog...",
                   )}
-                  className="bg-muted/40 hover:bg-muted/60 focus-visible:bg-background focus-visible:border-border/80 focus-visible:ring-foreground/5 h-11 w-full rounded-xl border-transparent pl-10 shadow-none transition-all duration-300"
+                  className="bg-surface focus-visible:bg-background h-10 w-full rounded-lg pl-10"
                 />
               </div>
               <Select
                 value={category}
                 onValueChange={(value) => setCategory(value as CategoryFilter)}
               >
-                <SelectTrigger className="bg-muted/40 hover:bg-muted/60 focus:ring-foreground/5 focus:border-border/80 h-11 w-full rounded-xl border-transparent shadow-none transition-all duration-300 sm:w-44">
+                <SelectTrigger className="bg-surface h-10 w-full rounded-lg sm:w-44">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent className="border-border/40 rounded-xl shadow-lg">
+                <SelectContent className="border-border rounded-lg">
                   <SelectItem value="all">
                     {t(
                       "pages.agent.mcp.catalog.categories.all",
@@ -200,11 +200,11 @@ export function MCPCatalogTab({
           </div>
 
           {entries.length === 0 ? (
-            <div className="border-border/40 flex flex-col items-center justify-center rounded-2xl border border-dashed px-6 py-16 text-center">
-              <div className="bg-muted/30 ring-border/10 mb-6 rounded-full p-6 shadow-xs ring-1">
+            <div className="border-border flex flex-col items-center justify-center rounded-lg border border-dashed px-6 py-16 text-center">
+              <div className="border-border bg-surface mb-6 rounded-lg border p-6">
                 <IconSearch className="text-muted-foreground/60 size-8" />
               </div>
-              <h3 className="text-foreground/80 mb-2 text-xl font-semibold tracking-tight">
+              <h3 className="font-display text-foreground mb-2 text-2xl font-medium tracking-[-0.02em]">
                 {t(
                   "pages.agent.mcp.catalog.no_results",
                   "No MCP servers match your search",
@@ -268,7 +268,7 @@ function CatalogCard({
   const CategoryIcon = CATEGORY_ICONS[entry.category]
 
   return (
-    <Card className="border-border/40 hover:border-border/80 gap-0 py-0 shadow-none transition-all duration-300 hover:-translate-y-[2px] hover:shadow-[0_4px_20px_-4px_rgba(0,0,0,0.05)] sm:rounded-2xl dark:hover:shadow-[0_4px_20px_-4px_rgba(255,255,255,0.02)]">
+    <Card className="border-border hover:border-border-strong gap-0 py-0 transition-colors">
       <CardContent className="flex h-full flex-col gap-4 px-5 py-5">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
@@ -279,7 +279,7 @@ function CatalogCard({
               className="size-11"
             />
             <div className="min-w-0">
-              <h3 className="text-foreground/90 truncate font-semibold tracking-tight">
+              <h3 className="font-display text-foreground truncate font-medium tracking-[-0.015em]">
                 {entry.displayName}
               </h3>
               <Badge
@@ -296,7 +296,7 @@ function CatalogCard({
           {installed && (
             <Badge
               variant="secondary"
-              className="shrink-0 border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+              className="border-pc-orange/30 bg-pc-orange/10 text-brand shrink-0"
             >
               <IconCheck />
               {t("pages.agent.mcp.catalog.installed", "Installed")}

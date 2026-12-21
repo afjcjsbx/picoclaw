@@ -234,7 +234,7 @@ function LimitField({
               : Math.min(max, Math.max(min, parsed)),
           )
         }}
-        className="h-10 rounded-xl"
+        className="h-10 rounded-lg"
       />
       <p className="text-muted-foreground text-[12px]">{hint}</p>
     </div>

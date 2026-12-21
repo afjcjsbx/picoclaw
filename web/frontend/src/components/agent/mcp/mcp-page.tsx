@@ -231,10 +231,7 @@ export function MCPPage() {
       }
       void queryClient.invalidateQueries({ queryKey: ["agents", "mcp"] })
       toast.success(
-        t(
-          "pages.agent.mcp.reconnect_all_success",
-          "MCP servers reconnected.",
-        ),
+        t("pages.agent.mcp.reconnect_all_success", "MCP servers reconnected."),
       )
     } catch (error) {
       toast.error(
@@ -314,7 +311,7 @@ export function MCPPage() {
           <div className="animate-in fade-in mx-auto w-full max-w-6xl space-y-6 pt-2 duration-300 md:duration-500">
             <div className="flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
               <div className="hidden max-w-sm space-y-2 md:block">
-                <h1 className="text-foreground/90 text-2xl font-semibold tracking-tight">
+                <h1 className="text-foreground/90 text-2xl font-medium tracking-tight">
                   {t("pages.agent.mcp.title", "MCP Servers")}
                 </h1>
                 <p className="text-muted-foreground/80 text-[14px] leading-relaxed">
@@ -334,7 +331,7 @@ export function MCPPage() {
                       "pages.agent.mcp.search_placeholder",
                       "Search servers or tools...",
                     )}
-                    className="bg-muted/40 hover:bg-muted/60 focus-visible:bg-background focus-visible:border-border/80 focus-visible:ring-foreground/5 h-11 w-full rounded-xl border-transparent pl-10 shadow-none transition-all duration-300"
+                    className="bg-surface focus-visible:bg-background h-10 w-full rounded-lg pl-10"
                   />
                 </div>
                 <Select
@@ -343,10 +340,10 @@ export function MCPPage() {
                     setStatusFilter(value as StatusFilter)
                   }
                 >
-                  <SelectTrigger className="bg-muted/40 hover:bg-muted/60 focus:ring-foreground/5 focus:border-border/80 h-11 w-full rounded-xl border-transparent shadow-none transition-all duration-300 sm:w-40">
+                  <SelectTrigger className="bg-surface h-10 w-full rounded-lg sm:w-40">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent className="border-border/40 rounded-xl shadow-lg">
+                  <SelectContent className="border-border rounded-lg">
                     {(
                       [
                         "all",
@@ -399,15 +396,15 @@ export function MCPPage() {
             {query.isLoading ? (
               <LoadingState />
             ) : query.error ? (
-              <div className="border-destructive/20 bg-destructive/5 text-destructive rounded-2xl border p-8 text-center text-sm">
+              <div className="border-destructive/30 bg-destructive/5 text-destructive rounded-lg border p-8 text-center text-sm">
                 {t("pages.agent.mcp.load_error", "Failed to load MCP status.")}
               </div>
             ) : servers.length === 0 ? (
-              <div className="border-border/40 flex flex-col items-center justify-center rounded-2xl border border-dashed px-6 py-16 text-center">
-                <div className="bg-muted/30 ring-border/10 mb-6 rounded-full p-6 shadow-xs ring-1">
+              <div className="border-border bg-surface flex flex-col items-center justify-center rounded-lg border border-dashed px-6 py-16 text-center">
+                <div className="border-border bg-surface mb-6 rounded-lg border p-6">
                   <IconServer className="text-muted-foreground/60 size-8" />
                 </div>
-                <h3 className="text-foreground/80 mb-2 text-xl font-semibold tracking-tight">
+                <h3 className="font-display text-foreground mb-2 text-2xl font-medium tracking-[-0.02em]">
                   {t("pages.agent.mcp.empty", "No MCP servers found")}
                 </h3>
                 <p className="text-muted-foreground max-w-sm text-sm leading-relaxed">
@@ -523,8 +520,8 @@ function RuntimeNotice({
 }) {
   const { t } = useTranslation()
   return (
-    <div className="flex items-start gap-3 rounded-2xl border border-amber-500/20 bg-amber-500/5 p-4 text-sm">
-      <IconAlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600 dark:text-amber-400" />
+    <div className="border-border bg-surface border-l-pc-yellow flex items-start gap-3 rounded-lg border border-l-[3px] p-4 text-sm">
+      <IconAlertTriangle className="text-pc-orange mt-0.5 size-5 shrink-0" />
       <div className="space-y-1">
         <p className="font-medium">
           {!enabled
@@ -553,7 +550,7 @@ function RuntimeNotice({
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="text-primary underline underline-offset-4"
+                className="text-brand underline underline-offset-4"
               >
                 {t("pages.agent.mcp.open_settings", "Open Settings")}
               </button>
@@ -577,14 +574,14 @@ function SummaryCard({
   return (
     <Card
       size="sm"
-      className="border-border/40 gap-2 shadow-none transition-all duration-300 sm:rounded-2xl"
+      className="border-border gap-2 shadow-none transition-all duration-300 sm:rounded-lg"
     >
       <CardContent className="flex items-center gap-3">
-        <div className="bg-muted/60 flex size-9 items-center justify-center rounded-lg">
+        <div className="border-border bg-surface flex size-9 items-center justify-center rounded-lg border">
           <Icon className="text-muted-foreground size-4" />
         </div>
         <div>
-          <div className="text-xl font-semibold tabular-nums">{value}</div>
+          <div className="text-xl font-medium tabular-nums">{value}</div>
           <div className="text-muted-foreground text-xs">{label}</div>
         </div>
       </CardContent>
@@ -618,11 +615,11 @@ function ServerCard({
 }) {
   const { t } = useTranslation()
   return (
-    <Card className="border-border/40 hover:border-border/80 gap-4 py-5 shadow-none transition-all duration-300 hover:shadow-[0_4px_20px_-4px_rgba(0,0,0,0.05)] sm:rounded-2xl dark:hover:shadow-[0_4px_20px_-4px_rgba(255,255,255,0.02)]">
+    <Card className="border-border hover:border-border-strong gap-4 py-5 transition-colors">
       <CardHeader className="grid-cols-[1fr_auto] px-5">
         <div className="min-w-0 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-mono text-base font-semibold break-all">
+            <h2 className="font-mono text-base font-medium break-all">
               {server.name}
             </h2>
             <MCPStatusBadge status={server.status} />
@@ -656,9 +653,7 @@ function ServerCard({
             type="button"
             variant="outline"
             size="sm"
-            disabled={
-              actionsDisabled || reconnectDisabled || reconnecting
-            }
+            disabled={actionsDisabled || reconnectDisabled || reconnecting}
             onClick={() => onReconnect(server)}
           >
             {reconnecting ? (
@@ -746,7 +741,7 @@ function ServerCard({
         )}
         {server.error && (
           <div className="border-destructive/20 bg-destructive/5 text-destructive rounded-lg border p-3 text-xs leading-relaxed break-words">
-            <div className="mb-1 flex items-center gap-2 font-semibold">
+            <div className="mb-1 flex items-center gap-2 font-medium">
               <IconAlertTriangle className="size-4" />
               {t("pages.agent.mcp.error_details", "Connection error")}
             </div>
@@ -833,7 +828,7 @@ function ToolList({ tools }: { tools: MCPTool[] }) {
     )
   }
   return (
-    <Collapsible className="group/tools border-border/50 rounded-lg border">
+    <Collapsible className="group/tools border-border rounded-lg border">
       <CollapsibleTrigger className="hover:bg-muted/40 flex w-full items-center justify-between gap-4 px-4 py-3 text-left">
         <div className="flex items-center gap-2 text-sm font-medium">
           <IconTool className="text-muted-foreground size-4" />
@@ -845,11 +840,11 @@ function ToolList({ tools }: { tools: MCPTool[] }) {
         <IconChevronDown className="text-muted-foreground size-4 shrink-0 transition-transform group-data-[state=open]/tools:rotate-180" />
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <div className="border-border/50 space-y-2 border-t p-3">
+        <div className="border-border space-y-2 border-t p-3">
           {tools.map((tool) => (
             <Collapsible
               key={tool.name}
-              className="group/tool border-border/50 rounded-lg border"
+              className="group/tool border-border rounded-lg border"
             >
               <CollapsibleTrigger className="hover:bg-muted/40 flex w-full items-center justify-between gap-4 px-4 py-3 text-left">
                 <div className="min-w-0">
@@ -865,7 +860,7 @@ function ToolList({ tools }: { tools: MCPTool[] }) {
                 <IconChevronDown className="text-muted-foreground size-4 shrink-0 transition-transform group-data-[state=open]/tool:rotate-180" />
               </CollapsibleTrigger>
               <CollapsibleContent>
-                <div className="border-border/50 border-t px-4 py-3">
+                <div className="border-border border-t px-4 py-3">
                   {tool.parameters.length === 0 ? (
                     <p className="text-muted-foreground text-xs">
                       {t("pages.agent.mcp.no_parameters", "No parameters")}
@@ -896,7 +891,7 @@ function ToolList({ tools }: { tools: MCPTool[] }) {
                           {tool.parameters.map((parameter) => (
                             <tr
                               key={parameter.name}
-                              className="border-border/40 border-t align-top"
+                              className="border-border border-t align-top"
                             >
                               <td className="py-2 pr-4 font-mono font-medium break-all">
                                 {parameter.name}
@@ -940,7 +935,7 @@ function LoadingState() {
       {[0, 1].map((item) => (
         <Card
           key={item}
-          className="border-border/40 gap-4 py-5 shadow-none sm:rounded-2xl"
+          className="border-border gap-4 py-5 shadow-none sm:rounded-lg"
         >
           <CardContent className="space-y-4 px-5">
             <div className="flex gap-3">
