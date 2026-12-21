@@ -183,9 +183,13 @@ and the agent should not have untrusted code execution on the same host.)
   and written directly over CDP.
 - On confirmation the origin-scoped cookie and storage changes from the
   isolated browser are applied to the source browser before the isolated
-  browser is destroyed, so login/verification handoffs can continue. The result
-  is user attestation, not a merchant/PSP webhook: verify the outcome with the
-  service before claiming success.
+  browser is destroyed, so login/verification handoffs can continue. State goes
+  back to the tab it was read from, cookies are applied one by one, and the
+  copy is best-effort: if a cookie is rejected, the tab was closed, or the user
+  finished on a different origin than the one that was opened, the
+  confirmed result carries a warning so the model does not assume it is signed
+  in. The result is user attestation, not a merchant/PSP webhook: verify the
+  outcome with the service before claiming success.
 - Expiry, cancellation, and failures never trigger automatic retries or
   charges. The handoff page is served with a strict CSP, `no-store`,
   `no-referrer`, and single-viewer enforcement.

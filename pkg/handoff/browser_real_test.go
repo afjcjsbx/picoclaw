@@ -2,6 +2,7 @@ package handoff
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -183,5 +184,33 @@ document.getElementById('status').textContent`)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("decision not delivered after reconnect")
+	}
+}
+
+func TestSetCookiesKeepsValidCookiesAndCountsRejections(t *testing.T) {
+	requireRealBrowser(t)
+	session := startRealBrowser(t)
+
+	// Network.setCookies fails the whole batch on one bad cookie ("Invalid
+	// cookie fields"); a __Host- cookie without Secure is such a cookie.
+	failed := setCookies(context.Background(), session.cdp, []json.RawMessage{
+		json.RawMessage(`{"name":"good","value":"1","domain":"127.0.0.1","path":"/"}`),
+		json.RawMessage(`{"name":"__Host-bad","value":"2","domain":"127.0.0.1","path":"/"}`),
+	})
+	if failed != 1 {
+		t.Fatalf("failed = %d, want 1", failed)
+	}
+	var got struct {
+		Cookies []struct {
+			Name string `json:"name"`
+		} `json:"cookies"`
+	}
+	if err := session.cdp.Call(context.Background(), "Network.getCookies", map[string]any{
+		"urls": []string{"http://127.0.0.1/"},
+	}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Cookies) != 1 || got.Cookies[0].Name != "good" {
+		t.Fatalf("stored cookies = %+v, want only good", got.Cookies)
 	}
 }

@@ -14,12 +14,16 @@ import (
 
 // SourceState is the page session state read from the agent browser.
 type SourceState struct {
-	URL           string
+	URL string
+	// TargetID identifies the source tab the state was read from, so a later
+	// sync-back writes to that tab and not to whichever one is active by then.
+	TargetID      string
 	Cookies       []json.RawMessage
 	StorageScript string
 }
 
 type sourcePageTarget struct {
+	ID                   string `json:"id"`
 	Type                 string `json:"type"`
 	URL                  string `json:"url"`
 	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
@@ -95,7 +99,9 @@ func listSourceTargets(ctx context.Context, base string) ([]sourcePageTarget, er
 	return targets, nil
 }
 
-func dialSourcePage(ctx context.Context, endpoint string) (*cdpClient, *sourcePageTarget, error) {
+// dialSourcePage connects to the source tab with the given target id, or to the
+// first http(s) tab (most recently active) when targetID is empty.
+func dialSourcePage(ctx context.Context, endpoint, targetID string) (*cdpClient, *sourcePageTarget, error) {
 	base, err := normalizeLoopbackEndpoint(endpoint)
 	if err != nil {
 		return nil, nil, err
@@ -110,6 +116,13 @@ func dialSourcePage(ctx context.Context, endpoint string) (*cdpClient, *sourcePa
 		if t.Type != "page" || t.WebSocketDebuggerURL == "" {
 			continue
 		}
+		if targetID != "" {
+			if t.ID == targetID {
+				chosen = &t
+				break
+			}
+			continue
+		}
 		parsed, parseErr := url.Parse(t.URL)
 		if parseErr != nil || parsed == nil || parsed.Host == "" {
 			continue
@@ -121,6 +134,9 @@ func dialSourcePage(ctx context.Context, endpoint string) (*cdpClient, *sourcePa
 		break
 	}
 	if chosen == nil {
+		if targetID != "" {
+			return nil, nil, errors.New("the source page is no longer open in the source browser")
+		}
 		return nil, nil, errors.New("no active web page found in source CDP browser")
 	}
 	wsURL, ok := loopbackWSURL(chosen.WebSocketDebuggerURL)
@@ -138,13 +154,13 @@ func dialSourcePage(ctx context.Context, endpoint string) (*cdpClient, *sourcePa
 // and origin-scoped localStorage/sessionStorage from the agent's browser over
 // CDP. The browser must be reachable on loopback.
 func ReadSourceState(ctx context.Context, endpoint string) (*SourceState, error) {
-	pageCDP, chosen, err := dialSourcePage(ctx, endpoint)
+	pageCDP, chosen, err := dialSourcePage(ctx, endpoint, "")
 	if err != nil {
 		return nil, err
 	}
 	defer pageCDP.Close()
 
-	state := &SourceState{URL: chosen.URL}
+	state := &SourceState{URL: chosen.URL, TargetID: chosen.ID}
 	var cookiesResult struct {
 		Cookies []json.RawMessage `json:"cookies"`
 	}
@@ -172,37 +188,70 @@ func ReadSourceState(ctx context.Context, endpoint string) (*SourceState, error)
 }
 
 // ApplySourceState copies origin-scoped cookies and storage from a confirmed
-// handoff back into the agent's browser over loopback CDP. It is called only
-// after the user explicitly confirms the handoff step.
-func ApplySourceState(ctx context.Context, endpoint string, state *SourceState) error {
+// handoff back into the source tab (targetID, as returned by ReadSourceState)
+// over loopback CDP. It is called only after the user explicitly confirms the
+// handoff step. Cookies are applied one by one so a single rejected cookie does
+// not block the rest, and anything that could not be copied is reported in the
+// returned error, because the caller would otherwise tell the model it is
+// signed in when it is not.
+func ApplySourceState(ctx context.Context, endpoint, targetID string, state *SourceState) error {
 	if state == nil || (len(state.Cookies) == 0 && strings.TrimSpace(state.StorageScript) == "") {
 		return nil
 	}
-	pageCDP, _, err := dialSourcePage(ctx, endpoint)
+	pageCDP, _, err := dialSourcePage(ctx, endpoint, targetID)
 	if err != nil {
 		return err
 	}
 	defer pageCDP.Close()
+	var problems []string
 	if len(state.Cookies) > 0 {
-		_ = pageCDP.Call(ctx, "Network.enable", nil, nil)
-		if err := pageCDP.Call(ctx, "Network.setCookies", map[string]any{
-			"cookies": state.Cookies,
-		}, nil); err != nil {
-			return fmt.Errorf("copy handoff cookies to source browser: %w", err)
+		if failed := setCookies(ctx, pageCDP, state.Cookies); failed > 0 {
+			problems = append(problems, fmt.Sprintf(
+				"%d of %d cookies were rejected by the source browser", failed, len(state.Cookies)))
 		}
 	}
 	if script := strings.TrimSpace(state.StorageScript); script != "" {
 		var result struct {
-			ExceptionDetails any `json:"exceptionDetails"`
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
 		}
 		if err := pageCDP.Call(ctx, "Runtime.evaluate", map[string]any{
 			"expression":    script,
 			"returnByValue": true,
 		}, &result); err != nil {
-			return fmt.Errorf("copy handoff storage to source browser: %w", err)
+			problems = append(problems, fmt.Sprintf("storage was not copied: %v", err))
+		} else {
+			switch result.Result.Value {
+			case storageApplied:
+			case storageOriginMismatch:
+				problems = append(problems,
+					"storage was not copied because the source page is on a different origin than the handoff page")
+			default:
+				problems = append(problems, "storage could not be written in the source page")
+			}
 		}
 	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
 	return nil
+}
+
+// setCookies installs cookies in the page's browser one at a time and returns
+// how many were rejected. Network.setCookies is all-or-nothing: one odd cookie
+// fails the whole batch.
+func setCookies(ctx context.Context, c *cdpClient, cookies []json.RawMessage) (failed int) {
+	_ = c.Call(ctx, "Network.enable", nil, nil)
+	for _, cookie := range cookies {
+		var result struct {
+			Success bool `json:"success"`
+		}
+		if err := c.Call(ctx, "Network.setCookie", cookie, &result); err != nil || !result.Success {
+			failed++
+		}
+	}
+	return failed
 }
 
 func filterCookiesForSetCookies(raw []json.RawMessage) []json.RawMessage {
@@ -273,6 +322,13 @@ func filterCookiesForRelatedHost(raw []json.RawMessage, targetURL string) []json
 	return filterCookiesForSetCookies(related)
 }
 
+// Results of the storage seed script, returned by value when it is evaluated.
+const (
+	storageApplied        = "ok"
+	storageOriginMismatch = "origin"
+	storageWriteFailed    = "error"
+)
+
 func buildStorageScript(state sourceStorageState) string {
 	if state.Origin == "" || (len(state.LS) == 0 && len(state.SS) == 0) {
 		return ""
@@ -286,10 +342,10 @@ func buildStorageScript(state sourceStorageState) string {
 		return ""
 	}
 	return `(function(){try{var d=` + string(encoded) +
-		`;if(location.origin!==d.origin)return;` +
-		`try{for(var k in d.ls){if(Object.prototype.hasOwnProperty.call(d.ls,k))localStorage.setItem(k,d.ls[k]);}}catch(e){}` +
-		`try{for(var k in d.ss){if(Object.prototype.hasOwnProperty.call(d.ss,k))sessionStorage.setItem(k,d.ss[k]);}}catch(e){}` +
-		`}catch(e){}})();`
+		`;if(location.origin!==d.origin)return '` + storageOriginMismatch + `';var bad=false;` +
+		`try{for(var k in d.ls){if(Object.prototype.hasOwnProperty.call(d.ls,k))localStorage.setItem(k,d.ls[k]);}}catch(e){bad=true}` +
+		`try{for(var k in d.ss){if(Object.prototype.hasOwnProperty.call(d.ss,k))sessionStorage.setItem(k,d.ss[k]);}}catch(e){bad=true}` +
+		`return bad?'` + storageWriteFailed + `':'` + storageApplied + `';}catch(e){return '` + storageWriteFailed + `';}})();`
 }
 
 // AllowAnyHost is the allowedHosts entry that accepts any HTTPS host. It never

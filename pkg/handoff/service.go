@@ -174,6 +174,7 @@ type handoffSession struct {
 
 	targetURL         string
 	sourceCDPEndpoint string
+	sourceTargetID    string
 
 	viewerMu     sync.Mutex
 	viewerActive bool
@@ -212,9 +213,10 @@ func (s *Service) Start(ctx context.Context, opts StartOptions) (string, error) 
 	}
 
 	var (
-		targetURL     string
-		cookies       []json.RawMessage
-		storageScript string
+		targetURL      string
+		sourceTargetID string
+		cookies        []json.RawMessage
+		storageScript  string
 	)
 	if strings.TrimSpace(opts.SourceCDPEndpoint) != "" {
 		state, readErr := ReadSourceState(ctx, opts.SourceCDPEndpoint)
@@ -222,6 +224,7 @@ func (s *Service) Start(ctx context.Context, opts StartOptions) (string, error) 
 			return "", fmt.Errorf("read current page from agent browser: %w", readErr)
 		}
 		targetURL = state.URL
+		sourceTargetID = state.TargetID
 		cookies = state.Cookies
 		storageScript = state.StorageScript
 	} else if strings.TrimSpace(opts.TargetURL) != "" {
@@ -303,6 +306,7 @@ func (s *Service) Start(ctx context.Context, opts StartOptions) (string, error) 
 		done:              make(chan struct{}),
 		targetURL:         targetURL,
 		sourceCDPEndpoint: strings.TrimSpace(opts.SourceCDPEndpoint),
+		sourceTargetID:    sourceTargetID,
 	}
 	s.mu.Lock()
 	if _, exists := s.sessions[opts.Token]; exists {
@@ -452,7 +456,7 @@ func (sess *handoffSession) syncBack(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return ApplySourceState(syncCtx, sess.sourceCDPEndpoint, state)
+	return ApplySourceState(syncCtx, sess.sourceCDPEndpoint, sess.sourceTargetID, state)
 }
 
 func (sess *handoffSession) close() {

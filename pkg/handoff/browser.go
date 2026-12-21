@@ -206,13 +206,9 @@ func startChromium(ctx context.Context, opts LaunchOptions) (*browserSession, er
 		return nil, err
 	}
 	if len(opts.Cookies) > 0 {
-		_ = cdp.Call(ctx, "Network.enable", nil, nil)
-		if err := cdp.Call(ctx, "Network.setCookies", map[string]any{
-			"cookies": opts.Cookies,
-		}, nil); err != nil {
-			abort()
-			return nil, fmt.Errorf("copy page session cookies: %w", err)
-		}
+		// A cookie the browser rejects only means the user may have to sign in
+		// again in the handoff view; it must not fail the whole handoff.
+		_ = setCookies(ctx, cdp, opts.Cookies)
 	}
 	seedID := ""
 	if strings.TrimSpace(opts.StorageScript) != "" {

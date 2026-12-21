@@ -716,22 +716,21 @@ func TestServiceSyncsStateBackOnConfirm(t *testing.T) {
 				continue
 			}
 			mu.Lock()
+			result := map[string]any{}
 			switch req.Method {
-			case "Network.setCookies":
-				var p struct {
-					Cookies []json.RawMessage `json:"cookies"`
-				}
-				_ = json.Unmarshal(req.Params, &p)
-				setCookies = append(setCookies, p.Cookies...)
+			case "Network.setCookie":
+				setCookies = append(setCookies, req.Params)
+				result["success"] = true
 			case "Runtime.evaluate":
 				var p struct {
 					Expression string `json:"expression"`
 				}
 				_ = json.Unmarshal(req.Params, &p)
 				evalExprs = append(evalExprs, p.Expression)
+				result["result"] = map[string]any{"type": "string", "value": storageApplied}
 			}
 			mu.Unlock()
-			_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
+			_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": result})
 		}
 	})
 	wsURL = "ws" + strings.TrimPrefix(server.URL, "http") + "/devtools/page/1"

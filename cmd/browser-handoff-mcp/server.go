@@ -112,6 +112,13 @@ type handoffRecord struct {
 	expiresAt    time.Time
 	status       string
 	timer        *time.Timer
+	// finishing is set while the outcome is being applied (syncing session state
+	// back and closing the browser can take several seconds). Status stays
+	// pending until then, but callers must not wait on it or race it.
+	finishing bool
+	// syncWarning is why session state could not be fully copied back to the
+	// source browser after a confirmation.
+	syncWarning string
 }
 
 type recordSnapshot struct {
@@ -125,6 +132,8 @@ type recordSnapshot struct {
 	url          string
 	expiresAt    time.Time
 	status       string
+	finishing    bool
+	syncWarning  string
 }
 
 func (r *handoffRecord) snapshot() recordSnapshot {
@@ -141,6 +150,8 @@ func (r *handoffRecord) snapshot() recordSnapshot {
 		url:          r.url,
 		expiresAt:    r.expiresAt,
 		status:       r.status,
+		finishing:    r.finishing,
+		syncWarning:  r.syncWarning,
 	}
 }
 
@@ -364,7 +375,7 @@ func (s *handoffToolServer) cancelHandoff(token string) (toolOutput, error) {
 	if !ok {
 		return toolOutput{}, fmt.Errorf("unknown handoff_id %q", token)
 	}
-	if snap.status == statusPending {
+	if snap.status == statusPending && !snap.finishing {
 		if !s.controller.Resolve(token, false) {
 			s.finishHandoff(token, statusCanceled)
 		}
@@ -377,7 +388,8 @@ func (s *handoffToolServer) cancelHandoff(token string) (toolOutput, error) {
 	switch snap.status {
 	case statusConfirmed:
 		out.Action = actionContinue
-		out.Message = "The browser handoff was already confirmed and cannot be canceled."
+		out.Message = "The browser handoff was already confirmed and cannot be canceled." +
+			syncWarningMessage(snap.syncWarning)
 	case statusCanceled:
 		out.Action = actionStop
 		out.Message = "The browser handoff was canceled and the isolated browser was closed."
@@ -393,7 +405,7 @@ func (s *handoffToolServer) currentStatus(token string) (recordSnapshot, bool) {
 		return recordSnapshot{}, false
 	}
 	snap := record.snapshot()
-	if snap.status == statusPending && !time.Now().Before(snap.expiresAt) {
+	if snap.status == statusPending && !snap.finishing && !time.Now().Before(snap.expiresAt) {
 		s.finishHandoff(token, statusExpired)
 		snap = record.snapshot()
 	}
@@ -408,23 +420,35 @@ func (s *handoffToolServer) finishHandoff(token, outcome string) {
 		return
 	}
 	record.mu.Lock()
-	if record.status != statusPending {
+	if record.status != statusPending || record.finishing {
 		record.mu.Unlock()
 		return
 	}
+	record.finishing = true
+	record.mu.Unlock()
+
+	// The lock is not held while syncing and closing: both can take seconds, and
+	// status or cancel calls from the model must keep answering meanwhile.
+	var syncErr error
 	if outcome == statusConfirmed {
 		syncCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := s.controller.SyncBack(syncCtx, token); err != nil {
-			s.logf("handoff %s: failed to sync session state back: %v", token, err)
+		if syncErr = s.controller.SyncBack(syncCtx, token); syncErr != nil {
+			s.logf("handoff %s: failed to sync session state back: %v", token, syncErr)
 		}
 		cancel()
 	}
 	s.controller.Close(token)
+
+	record.mu.Lock()
 	if record.timer != nil {
 		record.timer.Stop()
 		record.timer = nil
 	}
 	record.status = outcome
+	record.finishing = false
+	if syncErr != nil {
+		record.syncWarning = syncErr.Error()
+	}
 	record.mu.Unlock()
 	time.AfterFunc(recordRetention, func() {
 		s.deleteRecord(token, record)
@@ -483,9 +507,15 @@ func stateOutput(snap recordSnapshot) toolOutput {
 	case statusPending:
 		out.Action = actionWait
 		out.Message = "The handoff is still pending. Make sure the user has the url and is completing the step in the isolated browser view."
+		if snap.finishing {
+			out.Message = "The user responded and the handoff is being finalized. Check the status again in a few seconds."
+		}
 	case statusConfirmed:
 		out.Action = actionContinue
-		out.Message = "The user confirmed completing the step. Continue the task; if the source browser still shows the previous state, reload the page."
+		out.Message = "The user confirmed completing the step. Continue the task; if the source browser still shows the previous state, reload the page." +
+			syncWarningMessage(
+				snap.syncWarning,
+			)
 	case statusCanceled:
 		out.Action = actionStop
 		out.Message = "The user canceled the browser handoff. Do not retry or repeat the step automatically."
@@ -539,4 +569,14 @@ func isInvisibleFormatRune(r rune) bool {
 		return true
 	}
 	return false
+}
+
+// syncWarningMessage tells the model that confirmed session state did not
+// (fully) reach the source browser, so it does not assume it is signed in.
+func syncWarningMessage(warning string) string {
+	if warning == "" {
+		return ""
+	}
+	return " Warning: the session state from the handoff could not be fully copied back to the source browser (" +
+		warning + "), so it may not be signed in; check before continuing and ask the user if it is not."
 }

@@ -25,6 +25,11 @@ type fakeController struct {
 	resolveCalls []fakeResolveCall
 	syncCalls    []string
 	closed       []string
+
+	// syncGate, when set, holds SyncBack until it is closed; syncEntered is
+	// closed as soon as SyncBack starts.
+	syncGate    chan struct{}
+	syncEntered chan struct{}
 }
 
 type fakeResolveCall struct {
@@ -53,9 +58,16 @@ func (f *fakeController) Start(_ context.Context, opts handoff.StartOptions) (st
 
 func (f *fakeController) SyncBack(_ context.Context, token string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.syncCalls = append(f.syncCalls, token)
-	return f.syncErr
+	gate, entered, err := f.syncGate, f.syncEntered, f.syncErr
+	f.mu.Unlock()
+	if entered != nil {
+		close(entered)
+	}
+	if gate != nil {
+		<-gate
+	}
+	return err
 }
 
 func (f *fakeController) Resolve(token string, confirmed bool) bool {
@@ -697,5 +709,86 @@ func TestToolStartAcceptsThreeDecimalAmounts(t *testing.T) {
 		Kind: "payment", Service: "Example", Summary: "Pay", Amount: "1.2345", Currency: "KWD",
 	}); err == nil {
 		t.Error("four decimals accepted")
+	}
+}
+
+// Syncing state back and closing the browser takes seconds. During that window
+// the model's status and cancel calls must answer immediately, not queue behind
+// the record lock or race the decision that is already running.
+func TestToolStatusAnswersWhileHandoffIsFinishing(t *testing.T) {
+	t.Parallel()
+	toolSrv, fake := testToolServer(defaultTestConfig())
+	start, err := toolSrv.executeTool(context.Background(), toolInput{
+		Kind: "login", Service: "Example Cinema", Summary: "Sign in",
+	})
+	if err != nil {
+		t.Fatalf("start error = %v", err)
+	}
+	gate, entered := make(chan struct{}), make(chan struct{})
+	fake.mu.Lock()
+	fake.syncGate, fake.syncEntered = gate, entered
+	fake.mu.Unlock()
+
+	decided := make(chan struct{})
+	go func() {
+		defer close(decided)
+		fake.pageDecision(start.HandoffID, true)
+	}()
+	<-entered
+
+	answered := make(chan toolOutput, 2)
+	go func() {
+		status, _ := toolSrv.executeTool(context.Background(), toolInput{Action: "status", HandoffID: start.HandoffID})
+		cancel, _ := toolSrv.executeTool(context.Background(), toolInput{Action: "cancel", HandoffID: start.HandoffID})
+		answered <- status
+		answered <- cancel
+	}()
+	for i := 0; i < 2; i++ {
+		select {
+		case out := <-answered:
+			if out.Status != statusPending || !strings.Contains(out.Message, "finalized") {
+				t.Fatalf("call %d during finalization = %+v", i, out)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("status/cancel blocked behind the finishing handoff")
+		}
+	}
+	if _, _, resolveCalls := fake.snapshotCalls(); len(resolveCalls) != 1 {
+		t.Fatalf("cancel raced the running decision: %+v", resolveCalls)
+	}
+
+	close(gate)
+	<-decided
+	out, err := toolSrv.executeTool(context.Background(), toolInput{Action: "status", HandoffID: start.HandoffID})
+	if err != nil || out.Status != statusConfirmed || out.Action != actionContinue {
+		t.Fatalf("final status = %+v, %v", out, err)
+	}
+	if strings.Contains(out.Message, "Warning") {
+		t.Fatalf("clean sync reported a warning: %q", out.Message)
+	}
+}
+
+func TestToolReportsIncompleteSessionSync(t *testing.T) {
+	t.Parallel()
+	toolSrv, fake := testToolServer(defaultTestConfig())
+	fake.syncErr = errors.New("1 of 2 cookies were rejected by the source browser")
+	start, err := toolSrv.executeTool(context.Background(), toolInput{
+		Kind: "login", Service: "Example Cinema", Summary: "Sign in",
+	})
+	if err != nil {
+		t.Fatalf("start error = %v", err)
+	}
+	fake.pageDecision(start.HandoffID, true)
+	for _, action := range []string{"status", "cancel"} {
+		out, err := toolSrv.executeTool(context.Background(), toolInput{Action: action, HandoffID: start.HandoffID})
+		if err != nil {
+			t.Fatalf("%s error = %v", action, err)
+		}
+		if out.Status != statusConfirmed || out.Action != actionContinue {
+			t.Fatalf("%s output = %+v", action, out)
+		}
+		if !strings.Contains(out.Message, "Warning") || !strings.Contains(out.Message, "1 of 2 cookies") {
+			t.Fatalf("%s message does not surface the failed sync: %q", action, out.Message)
+		}
 	}
 }
