@@ -14,7 +14,9 @@ import (
 	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
 	"github.com/afjcjsbx/picoclaw/pkg/agent"
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/tools"
 )
@@ -32,6 +34,16 @@ func configureExecSessionPersistence() {
 			"store": storePath,
 		})
 	}
+}
+
+// configureMediaStore creates and starts the media store used by the CLI's
+// agent loop. The gateway injects the same store at startup; without it tools
+// such as load_image fail with "media store not configured" and inline media
+// cannot be resolved for the model.
+func configureMediaStore(cfg *config.Config) *media.FileMediaStore {
+	store := media.NewFileMediaStoreFromConfig(cfg)
+	store.Start()
+	return store
 }
 
 func agentCmd(opts runOptions, in io.Reader, out io.Writer) error {
@@ -96,6 +108,10 @@ func agentCmd(opts runOptions, in io.Reader, out io.Writer) error {
 	defer msgBus.Close()
 	agentLoop := agent.NewAgentLoop(cfg, msgBus, provider)
 	defer agentLoop.Close()
+
+	mediaStore := configureMediaStore(cfg)
+	defer mediaStore.Stop()
+	agentLoop.SetMediaStore(mediaStore)
 
 	// Print agent startup info (only for interactive mode)
 	startupInfo := agentLoop.GetStartupInfo()
