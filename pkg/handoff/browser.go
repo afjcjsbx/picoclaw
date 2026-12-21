@@ -205,10 +205,15 @@ func startChromium(ctx context.Context, opts LaunchOptions) (*browserSession, er
 			return nil, fmt.Errorf("copy page session cookies: %w", err)
 		}
 	}
+	seedID := ""
 	if strings.TrimSpace(opts.StorageScript) != "" {
+		var added struct {
+			Identifier string `json:"identifier"`
+		}
 		_ = cdp.Call(ctx, "Page.addScriptToEvaluateOnNewDocument", map[string]any{
 			"source": opts.StorageScript,
-		}, nil)
+		}, &added)
+		seedID = added.Identifier
 	}
 	frameNav := cdp.waitEvent("Page.frameNavigated")
 	var navResult struct {
@@ -261,6 +266,14 @@ func startChromium(ctx context.Context, opts LaunchOptions) (*browserSession, er
 		}
 	}
 	navTimer.Stop()
+	if seedID != "" {
+		// Seed storage only into the first document. Left registered, the script
+		// would run on every later navigation and overwrite keys the page has
+		// updated since (auth, session or CSRF tokens after a login redirect).
+		_ = cdp.Call(ctx, "Page.removeScriptToEvaluateOnNewDocument", map[string]any{
+			"identifier": seedID,
+		}, nil)
+	}
 	return session, nil
 }
 
