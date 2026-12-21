@@ -142,7 +142,9 @@ If you are unsure which one to pick, choose Groq Whisper or ElevenLabs first.
 > `openai/gpt-4o-audio-preview` and `gemini/gemini-2.5-flash`, or declared with
 > `input_modalities`), PicoClaw sends the recorded clip straight to that model
 > and does not call the transcriber. `voice.model_name` is used for models that
-> only accept text.
+> only accept text. Name-based detection is skipped while `voice.model_name` is
+> set; declare `input_modalities` on the model entry to pass clips natively
+> anyway.
 
 ## How PicoClaw Chooses a Transcriber
 

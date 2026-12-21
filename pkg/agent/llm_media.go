@@ -112,7 +112,7 @@ func (p *Pipeline) hideUnsupportedAudio(
 	if !currentTurnHasInlineAudio(messages) {
 		return messages
 	}
-	if inlineAudioAccepted(audioModelConfig(p.Cfg, ts.agent.Workspace, candidates, model), messages) {
+	if inlineAudioAccepted(p.Cfg, audioModelConfig(p.Cfg, ts.agent.Workspace, candidates, model), messages) {
 		return messages
 	}
 	return stripInlineAudio(messages)

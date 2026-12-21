@@ -18,7 +18,7 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 		return msg, false
 	}
 	opts := mediaResolveOptionsFor(cfg)
-	opts.withAudioModels(al.nativeAudioModels(msg)...)
+	opts.withAudioModels(cfg, al.nativeAudioModels(msg)...)
 	if al.mediaStore == nil {
 		// Refs are not resolved without a store, so inline audio reaches a
 		// native model untouched.

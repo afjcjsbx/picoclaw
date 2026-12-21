@@ -597,19 +597,56 @@ func TestTranscribeUninlinableAudio_SteeringFollowsTheActiveModel(t *testing.T) 
 	pending := providers.Message{Role: "user", Content: "[voice]", Media: []string{ref}}
 
 	audioOpts := mediaResolveOptionsFor(cfg)
-	audioOpts.withAudioModels(&config.ModelConfig{Model: "openai/gpt-4o-audio-preview"})
+	audioOpts.withAudioModels(cfg, &config.ModelConfig{Model: "openai/gpt-4o-audio-preview"})
 	if got := al.transcribeUninlinableAudio(context.Background(), pending, audioOpts); transcriber.calls.Load() != 0 ||
 		got.Content != "[voice]" || len(got.Media) != 1 {
 		t.Fatalf("audio model: calls = %d, got %+v, want the clip left for inlining", transcriber.calls.Load(), got)
 	}
 
 	textOpts := mediaResolveOptionsFor(cfg)
-	textOpts.withAudioModels(&config.ModelConfig{Model: "openai/gpt-5.4"})
+	textOpts.withAudioModels(cfg, &config.ModelConfig{Model: "openai/gpt-5.4"})
 	got := al.transcribeUninlinableAudio(context.Background(), pending, textOpts)
 	if transcriber.calls.Load() != 1 || got.Content != "[voice: hello there]" || len(got.Media) != 0 {
 		t.Fatalf("text model: calls = %d, got %+v, want the clip transcribed", transcriber.calls.Load(), got)
 	}
 	if len(pending.Media) != 1 || pending.Content != "[voice]" {
 		t.Fatalf("original steering message mutated: %+v", pending)
+	}
+}
+
+func TestPrepareInboundMessageForAgent_ConfiguredTranscriberBeatsNameDetection(t *testing.T) {
+	cases := []struct {
+		name       string
+		modalities []string
+		wantCalls  int32
+	}{
+		{"detected by name only", nil, 1},
+		{"declared in input_modalities", []string{"text", "audio"}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, store, ref := audioNativeTestConfig(t, &config.ModelConfig{
+				ModelName:       "audio-model",
+				Model:           "openai/gpt-4o-audio-preview",
+				InputModalities: tc.modalities,
+			})
+			cfg.Voice.ModelName = "whisper"
+			al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "ok"})
+			al.SetMediaStore(store)
+			transcriber := &countingTranscriber{text: "hello there"}
+			al.SetTranscriber(transcriber)
+
+			al.prepareInboundMessageForAgent(context.Background(), testInboundMessage(bus.InboundMessage{
+				Channel:  "telegram",
+				ChatID:   "chat-1",
+				SenderID: "user-1",
+				Content:  "[voice]",
+				Media:    []string{ref},
+			}))
+
+			if transcriber.calls.Load() != tc.wantCalls {
+				t.Fatalf("transcriber calls = %d, want %d", transcriber.calls.Load(), tc.wantCalls)
+			}
+		})
 	}
 }

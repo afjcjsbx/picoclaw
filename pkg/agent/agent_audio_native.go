@@ -106,21 +106,32 @@ func (al *AgentLoop) nativeAudioModels(msg bus.InboundMessage) []*config.ModelCo
 		models = append(models, audioModelConfig(cfg, workspace, imageCandidates, imageModel))
 	}
 	for _, modelCfg := range models {
-		if !providers.ModelSupportsAudioInput(modelCfg) {
+		if !takesAudioNatively(cfg, modelCfg) {
 			return nil
 		}
 	}
 	return models
 }
 
+// takesAudioNatively reports whether modelCfg should receive audio clips
+// directly. A configured voice.model_name is an explicit transcription choice,
+// so a model that is only recognized by name (the implicit detection) does not
+// override it; declaring audio in the model entry's input_modalities does.
+func takesAudioNatively(cfg *config.Config, modelCfg *config.ModelConfig) bool {
+	if !providers.ModelSupportsAudioInput(modelCfg) {
+		return false
+	}
+	return len(modelCfg.InputModalities) > 0 || strings.TrimSpace(cfg.Voice.ModelName) == ""
+}
+
 // withAudioModels enables inline audio when every model in modelCfgs takes
 // audio natively, limited to the containers each of their wire formats accepts.
-func (o *mediaResolveOptions) withAudioModels(modelCfgs ...*config.ModelConfig) {
+func (o *mediaResolveOptions) withAudioModels(cfg *config.Config, modelCfgs ...*config.ModelConfig) {
 	if len(modelCfgs) == 0 {
 		return
 	}
 	for _, modelCfg := range modelCfgs {
-		if !providers.ModelSupportsAudioInput(modelCfg) {
+		if !takesAudioNatively(cfg, modelCfg) {
 			return
 		}
 	}
@@ -194,7 +205,7 @@ func mediaResolveOptionsForTurn(cfg *config.Config, agent *AgentInstance) mediaR
 	opts := mediaResolveOptionsFor(cfg)
 	if agent != nil {
 		modelName, candidates, workspace := agentModelSnapshot(agent)
-		opts.withAudioModels(audioModelConfig(cfg, workspace, candidates, modelName))
+		opts.withAudioModels(cfg, audioModelConfig(cfg, workspace, candidates, modelName))
 	}
 	return opts
 }
@@ -209,7 +220,7 @@ func mediaResolveOptionsForActiveModel(
 ) mediaResolveOptions {
 	opts := mediaResolveOptionsFor(cfg)
 	if exec != nil && exec.activeModelConfig != nil {
-		opts.withAudioModels(exec.activeModelConfig)
+		opts.withAudioModels(cfg, exec.activeModelConfig)
 		return opts
 	}
 	if ts != nil && ts.agent != nil {
@@ -222,7 +233,7 @@ func mediaResolveOptionsForActiveModel(
 		if len(candidates) == 0 {
 			modelName, candidates, _ = agentModelSnapshot(ts.agent)
 		}
-		opts.withAudioModels(audioModelConfig(cfg, ts.agent.Workspace, candidates, modelName))
+		opts.withAudioModels(cfg, audioModelConfig(cfg, ts.agent.Workspace, candidates, modelName))
 	}
 	return opts
 }
@@ -239,9 +250,12 @@ func currentTurnHasInlineAudio(messages []providers.Message) bool {
 	return slices.ContainsFunc(messages, messageHasInlineAudio)
 }
 
-// inlineAudioAccepted reports whether modelCfg can take every inline audio
-// clip in messages, both as a model and in the container each clip uses.
-func inlineAudioAccepted(modelCfg *config.ModelConfig, messages []providers.Message) bool {
+// inlineAudioAccepted reports whether modelCfg may receive the inline audio in
+// messages: it must take audio natively and accept the container of every clip.
+func inlineAudioAccepted(cfg *config.Config, modelCfg *config.ModelConfig, messages []providers.Message) bool {
+	if !takesAudioNatively(cfg, modelCfg) {
+		return false
+	}
 	for _, msg := range messages {
 		for _, item := range msg.Media {
 			if !isInlineAudio(item) {
