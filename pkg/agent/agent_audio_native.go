@@ -73,24 +73,12 @@ func audioModelConfig(
 	return modelCfg
 }
 
-// modelConfigSupportsNativeAudio reports whether the resolved model config for
-// the active candidate supports native audio input.
-func modelConfigSupportsNativeAudio(
-	cfg *config.Config,
-	workspace string,
-	candidates []providers.FallbackCandidate,
-	modelName string,
-) bool {
-	if cfg == nil {
-		return false
-	}
-	return providers.ModelSupportsAudioInput(audioModelConfig(cfg, workspace, candidates, modelName))
-}
-
-// nativeAudioModelConfig returns the config of the model that will handle msg
-// when that model can receive audio clips directly, and nil when it cannot (the
-// clips then go through transcription).
-func (al *AgentLoop) nativeAudioModelConfig(msg bus.InboundMessage) *config.ModelConfig {
+// nativeAudioModels returns the configs of the models that will serve msg when
+// every one of them can receive audio directly, and nil when any cannot (the
+// clips then go through transcription). A turn with an image goes to the image
+// model, so a clip may only stay inline if both the base model it is resolved
+// for and the image model it is routed to take it.
+func (al *AgentLoop) nativeAudioModels(msg bus.InboundMessage) []*config.ModelConfig {
 	if al == nil {
 		return nil
 	}
@@ -111,25 +99,46 @@ func (al *AgentLoop) nativeAudioModelConfig(msg bus.InboundMessage) *config.Mode
 		modelName = override.model
 		candidates = append([]providers.FallbackCandidate(nil), override.candidates...)
 	}
-	modelCfg := audioModelConfig(cfg, workspace, candidates, modelName)
-	if !providers.ModelSupportsAudioInput(modelCfg) {
-		return nil
+	models := []*config.ModelConfig{audioModelConfig(cfg, workspace, candidates, modelName)}
+	if len(agent.ImageCandidates) > 0 && al.hasImageAttachment(msg) {
+		imageCandidates := append([]providers.FallbackCandidate(nil), agent.ImageCandidates...)
+		imageModel := resolvedCandidateModel(imageCandidates, strings.TrimSpace(cfg.Agents.Defaults.GetImageModel()))
+		models = append(models, audioModelConfig(cfg, workspace, imageCandidates, imageModel))
 	}
-	return modelCfg
+	for _, modelCfg := range models {
+		if !providers.ModelSupportsAudioInput(modelCfg) {
+			return nil
+		}
+	}
+	return models
 }
 
-// audioClipInlinable reports whether the stored clip can be sent inline to
-// modelCfg, so the caller can keep it as media instead of transcribing it. It
-// mirrors what media resolution will do: the container must be one the model's
-// wire format accepts and the file must fit in maxSize bytes, otherwise the
-// clip would be dropped there and the model would never hear it.
-func audioClipInlinable(modelCfg *config.ModelConfig, localPath string, meta media.MediaMeta, maxSize int) bool {
+// audioClipInlinable reports whether the stored clip can be sent inline to every
+// model in modelCfgs, so the caller can keep it as media instead of
+// transcribing it. It mirrors what media resolution will do: the container must
+// be one each model's wire format accepts and the file must fit in maxSize
+// bytes, otherwise the clip would be dropped there and the model would never
+// hear it.
+func audioClipInlinable(
+	modelCfgs []*config.ModelConfig,
+	localPath string,
+	meta media.MediaMeta,
+	maxSize int,
+) bool {
 	info, err := os.Stat(localPath)
 	if err != nil || info.Size() > int64(maxSize) {
 		return false
 	}
 	mime, ok := canonicalAudioMIME(localPath, detectMIME(localPath, meta), meta)
-	return ok && providers.ModelAcceptsAudioMIME(modelCfg, mime)
+	if !ok {
+		return false
+	}
+	for _, modelCfg := range modelCfgs {
+		if !providers.ModelAcceptsAudioMIME(modelCfg, mime) {
+			return false
+		}
+	}
+	return true
 }
 
 // withAudioModel enables inline audio for modelCfg when it takes audio natively,
@@ -159,6 +168,20 @@ func (al *AgentLoop) hasAudioMedia(msg bus.InboundMessage) bool {
 			continue
 		}
 		if utils.IsAudioFile(meta.Filename, meta.ContentType) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasImageAttachment reports whether msg carries an image attachment.
+func (al *AgentLoop) hasImageAttachment(msg bus.InboundMessage) bool {
+	if al.mediaStore == nil {
+		return false
+	}
+	for _, ref := range msg.Media {
+		path, meta, err := al.mediaStore.ResolveWithMeta(ref)
+		if err == nil && strings.HasPrefix(detectMIME(path, meta), "image/") {
 			return true
 		}
 	}

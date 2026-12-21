@@ -459,3 +459,125 @@ func TestHideUnsupportedAudioRejectsContainerTheModelCannotTake(t *testing.T) {
 		t.Fatalf("media = %v, want the webm clip hidden", got[0].Media)
 	}
 }
+
+var tinyPNG = []byte{
+	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+	0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+	0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+	0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE,
+}
+
+// audioImageTestLoop builds a loop whose base model takes audio and whose
+// image model is imageModel, with a wav clip and a png in the media store.
+func audioImageTestLoop(
+	t *testing.T,
+	imageModel string,
+) (al *AgentLoop, wavRef, pngRef string) {
+	t.Helper()
+	cfg, store, wavRef := audioNativeTestConfig(t, &config.ModelConfig{
+		ModelName: "audio-model",
+		Model:     "openai/gpt-4o-audio-preview",
+	})
+	cfg.Agents.Defaults.ImageModel = "vision-model"
+	cfg.ModelList = append(cfg.ModelList, &config.ModelConfig{ModelName: "vision-model", Model: imageModel})
+
+	pngPath := filepath.Join(t.TempDir(), "photo.png")
+	if err := os.WriteFile(pngPath, tinyPNG, 0o600); err != nil {
+		t.Fatalf("write png fixture: %v", err)
+	}
+	pngRef, err := store.Store(pngPath, media.MediaMeta{
+		Filename:      "photo.png",
+		ContentType:   "image/png",
+		CleanupPolicy: media.CleanupPolicyForgetOnly,
+	}, "scope-audio")
+	if err != nil {
+		t.Fatalf("store png fixture: %v", err)
+	}
+	al = NewAgentLoop(cfg, bus.NewMessageBus(), &nativeAudioCaptureProvider{})
+	al.SetMediaStore(store)
+	return al, wavRef, pngRef
+}
+
+func TestPrepareInboundMessageForAgent_ImageModelDecidesNativeAudio(t *testing.T) {
+	cases := []struct {
+		name       string
+		imageModel string
+		wantCalls  int32
+	}{
+		{"image model without audio gets a transcript", "openai/vision-model", 1},
+		{"audio-capable image model gets the clip", "gemini/gemini-2.5-flash", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			al, wavRef, pngRef := audioImageTestLoop(t, tc.imageModel)
+			transcriber := &countingTranscriber{text: "hello there"}
+			al.SetTranscriber(transcriber)
+
+			got := al.prepareInboundMessageForAgent(context.Background(), testInboundMessage(bus.InboundMessage{
+				Channel:  "telegram",
+				ChatID:   "chat-1",
+				SenderID: "user-1",
+				Content:  "[voice]",
+				Media:    []string{wavRef, pngRef},
+			}))
+
+			if transcriber.calls.Load() != tc.wantCalls {
+				t.Fatalf("transcriber calls = %d, want %d", transcriber.calls.Load(), tc.wantCalls)
+			}
+			wantMedia := 2
+			if tc.wantCalls == 1 {
+				wantMedia = 1
+			}
+			if len(got.Media) != wantMedia {
+				t.Fatalf("media = %v, want %d refs", got.Media, wantMedia)
+			}
+		})
+	}
+}
+
+func TestProcessMessage_ImageTurnWithAudioReachesImageModelWithoutTheClip(t *testing.T) {
+	al, wavRef, pngRef := audioImageTestLoop(t, "openai/vision-model")
+	// No transcriber: the clip stays attached and must be hidden from the
+	// image model instead of keeping the turn on the base model.
+	agent := al.registry.GetDefaultAgent()
+	vision := &nativeAudioCaptureProvider{}
+	agent.CandidateProviders[candidateProviderKey(agent.ImageCandidates[0])] = vision
+
+	ctx, cancel := context.WithTimeout(context.Background(), responseTimeout)
+	defer cancel()
+	resp, err := al.processMessage(ctx, testInboundMessage(bus.InboundMessage{
+		Context: bus.InboundContext{
+			Channel:   "telegram",
+			ChatID:    "chat-1",
+			ChatType:  "direct",
+			SenderID:  "user-1",
+			MessageID: "m1",
+		},
+		Content:    "[voice] what is in this photo?",
+		Media:      []string{wavRef, pngRef},
+		SessionKey: "agent:main:telegram:direct:user-1",
+	}))
+	if err != nil {
+		t.Fatalf("processMessage() error = %v", err)
+	}
+	if resp != "heard it" {
+		t.Fatalf("response = %q, want the image model's answer", resp)
+	}
+
+	var images, audio int
+	var note bool
+	for _, m := range vision.messages {
+		for _, item := range m.Media {
+			if strings.HasPrefix(item, "data:image/") {
+				images++
+			}
+			if isInlineAudio(item) {
+				audio++
+			}
+		}
+		note = note || strings.Contains(m.Content, audioUnavailableNote)
+	}
+	if images != 1 || audio != 0 || !note {
+		t.Fatalf("image model saw images=%d audio=%d note=%v, want 1 image, no audio and a note", images, audio, note)
+	}
+}
