@@ -230,6 +230,12 @@ func run(
 	if err != nil {
 		return fmt.Errorf("error loading config: %w", err)
 	}
+	if syncErr := config.SyncBuildInfo(configPath); syncErr != nil {
+		logger.WarnF(
+			"Failed to refresh build_info in config file: "+syncErr.Error(),
+			map[string]any{"path": configPath},
+		)
+	}
 
 	if !opts.IPC {
 		if err = preCheckConfig(cfg); err != nil {

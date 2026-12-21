@@ -532,13 +532,8 @@ func DefaultConfig() *Config {
 		Devices: DevicesConfig{
 			MonitorUSB: true,
 		},
-		Voice: VoiceConfig{},
-		BuildInfo: BuildInfo{
-			Version:   Version,
-			GitCommit: GitCommit,
-			BuildTime: BuildTime,
-			GoVersion: GoVersion,
-		},
+		Voice:     VoiceConfig{},
+		BuildInfo: CurrentBuildInfo(),
 	}
 }
 

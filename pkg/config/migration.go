@@ -29,6 +29,7 @@ type legacyDiagnosticConfig struct {
 	Heartbeat   HeartbeatConfig        `json:"heartbeat,omitempty"`
 	Devices     DevicesConfig          `json:"devices,omitempty"`
 	Voice       VoiceConfig            `json:"voice,omitempty"`
+	BuildInfo   BuildInfo              `json:"build_info,omitempty"`
 	Bindings    json.RawMessage        `json:"bindings,omitempty"`
 	Providers   json.RawMessage        `json:"providers,omitempty"`
 }
