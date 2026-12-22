@@ -560,3 +560,50 @@ func TestApplyDockerIsolationMapsRemoteRoot(t *testing.T) {
 		t.Fatalf("local root path leaked into remote mount source: %v", cmd.Args)
 	}
 }
+
+func TestDockerCommandEntrypointUsesImagePathForBareCommands(t *testing.T) {
+	if got := dockerCommandEntrypoint("python3", "/opt/homebrew/bin/python3", ""); got != "python3" {
+		t.Fatalf("bare command entrypoint = %q, want python3", got)
+	}
+	if got := dockerCommandEntrypoint("sh", "/bin/sh", ""); got != "sh" {
+		t.Fatalf("bare shell entrypoint = %q, want sh", got)
+	}
+	if got := dockerCommandEntrypoint("/bin/sh", "/bin/sh", ""); got != "/bin/sh" {
+		t.Fatalf("absolute shell entrypoint = %q, want /bin/sh", got)
+	}
+	if got := dockerCommandEntrypoint("./run.sh", "./run.sh", "/workspace"); got != "/workspace/run.sh" {
+		t.Fatalf("relative script entrypoint = %q, want /workspace/run.sh", got)
+	}
+}
+
+func TestApplyDockerIsolationBareCommandDoesNotMountHostBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as a fake docker CLI")
+	}
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	root := t.TempDir()
+	cmd := exec.Command("/opt/host/bin/python3", "--version")
+	cmd.Path = "/opt/host/bin/python3"
+	cmd.Args = []string{"python3", "--version"}
+	cmd.Env = []string{"HOME=" + filepath.Join(root, "home")}
+	isolationCfg := config.IsolationConfig{
+		Enabled: true,
+		Backend: config.IsolationBackendDocker,
+		Docker:  config.DockerIsolationConfig{Image: "alpine:3.20"},
+	}
+	if err := applyDockerIsolation(cmd, isolationCfg, root); err != nil {
+		t.Fatalf("applyDockerIsolation() error = %v", err)
+	}
+	defer Release(cmd)
+	joined := strings.Join(cmd.Args, "\x00")
+	if !strings.Contains(joined, "--entrypoint\x00python3\x00") {
+		t.Fatalf("docker args missing image-PATH entrypoint: %v", cmd.Args)
+	}
+	if strings.Contains(joined, "/opt/host/bin/python3") {
+		t.Fatalf("host command path leaked into docker args: %v", cmd.Args)
+	}
+}

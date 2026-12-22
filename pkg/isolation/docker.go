@@ -74,7 +74,10 @@ func applyDockerIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root 
 		}
 		plan = ensureDockerMountRule(plan, execDir, execDir, mode)
 	}
-	plan = appendDockerCommandMountRules(plan, originalPath, execDir, root)
+	bareCommand := isBareDockerCommandName(originalArgs[0])
+	if !bareCommand {
+		plan = appendDockerCommandMountRules(plan, originalPath, execDir, root)
+	}
 	plan = appendDockerArgumentMounts(plan, originalArgs[1:])
 	if mountErr := validateDockerMountPlan(plan); mountErr != nil {
 		return mountErr
@@ -88,7 +91,7 @@ func applyDockerIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root 
 	dockerCfg := isolation.Docker
 	dockerCfg.Network = isolation.EffectiveDockerNetwork()
 	dockerArgs := buildDockerRunArgs(
-		dockerCommandEntrypoint(originalPath, execDir),
+		dockerCommandEntrypoint(originalArgs[0], originalPath, execDir),
 		originalArgs,
 		cmd.Env,
 		dockerCfg,
@@ -408,11 +411,22 @@ func dockerEnvRemove(env []string, key string) []string {
 	return out
 }
 
-func dockerCommandEntrypoint(originalPath, execDir string) string {
+func dockerCommandEntrypoint(commandName, originalPath, execDir string) string {
 	if isRelativeDockerCommandPath(originalPath) && execDir != "" {
 		return filepath.Join(execDir, originalPath)
 	}
+	// A command requested by bare name was resolved through the host PATH.
+	// Keep the name so Docker resolves the image binary with the image PATH;
+	// forwarding the host path would try to execute a host binary inside the
+	// container (for example a Mach-O python3 in a Linux image).
+	if isBareDockerCommandName(commandName) {
+		return commandName
+	}
 	return dockerEntrypoint(originalPath)
+}
+
+func isBareDockerCommandName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\`)
 }
 
 // dockerEntrypoint maps host shell paths such as /usr/bin/sh to the shell name
