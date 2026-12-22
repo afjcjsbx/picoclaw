@@ -170,7 +170,7 @@ sudo apk add bubblewrap       # Alpine
 
 ### Docker
 
-将 `backend` 设为 `docker` 后，每个隔离子进程都在容器中运行。镜像必须提供命令及其运行时依赖；`exec` 工具还需要镜像内有 `/bin/sh`（宿主 Unix shell 路径会映射到镜像的 `/bin/sh`、`bash`、`dash`、`zsh` 或 `ksh`）。仓库提供 `docker/Dockerfile.isolation`（Python 3.13、Go、`jq`、`ripgrep`、`fd`、`tmux`、`rsync`、`git`、`make`、`curl`），可用 `make docker-isolation` 构建。
+将 `backend` 设为 `docker` 后，每个隔离子进程都在容器中运行。镜像必须提供命令及其运行时依赖；`exec` 工具还需要镜像内有 `/bin/sh`（宿主 Unix shell 路径会映射到镜像的 `/bin/sh`、`bash`、`dash`、`zsh` 或 `ksh`）。仓库通过 `docker/Dockerfile.isolation` 提供极简 Alpine 镜像（BusyBox 工具加上 `bash`、`curl`、`jq`、`ripgrep`、`fd`，不含语言工具链），可用 `make docker-isolation` 构建。如果沙箱命令需要 Go、Python、Node 或其他运行时，请将 `isolation.docker.image` 设为自定义镜像。
 
 ```json
 {

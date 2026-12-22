@@ -457,7 +457,7 @@ docker-build:
 	@echo "Building minimal Docker image (Alpine-based)..."
 	docker compose -f docker/docker-compose.yml build picoclaw-agent picoclaw-gateway
 
-ISOLATION_IMAGE?=picoclaw-isolation:1.27.5
+ISOLATION_IMAGE?=picoclaw-isolation:latest
 
 ## docker-isolation: Build the Docker isolation runtime image
 docker-isolation:

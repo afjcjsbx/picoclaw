@@ -174,9 +174,11 @@ Set `backend` to `docker` to run every isolated child process in a
 container. The image must provide the command and its runtime dependencies;
 for the `exec` tool it must contain `/bin/sh` (the Unix host shell path is
 mapped to the image's `/bin/sh`, `bash`, `dash`, `zsh`, or `ksh`). The
-repository provides `docker/Dockerfile.isolation` (Python 3.13, Go, `jq`,
-`ripgrep`, `fd`, `tmux`, `rsync`, `git`, `make`, `curl`) and
-`make docker-isolation` builds it.
+repository provides a minimal Alpine image via `docker/Dockerfile.isolation`
+(busybox utilities plus `bash`, `curl`, `jq`, `ripgrep`, and `fd`; no language
+toolchains) and `make docker-isolation` builds it. Set `isolation.docker.image`
+to a custom image when sandboxed commands need Go, Python, Node, or other
+runtimes.
 
 ```json
 {
