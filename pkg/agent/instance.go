@@ -265,7 +265,8 @@ func NewAgentInstance(
 			cfg.Isolation,
 			defaults.RestrictToWorkspace,
 			defaults.AllowReadOutsideWorkspace,
-		)
+		).
+		WithConfiguredChannels(cfg.Channels)
 	spawnAllowedByDefinition := agentToolAllowlist == nil
 	for _, name := range agentToolAllowlist {
 		if strings.EqualFold(strings.TrimSpace(name), "spawn") {

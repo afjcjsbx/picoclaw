@@ -101,6 +101,43 @@ func TestSanitizedSnapshotRedactsSecrets(t *testing.T) {
 	}
 }
 
+func TestSanitizedSnapshotRedactsChannelIdentifiers(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Channels = ChannelsConfig{
+		"telegram": {
+			Enabled:   true,
+			Type:      "telegram",
+			AllowFrom: FlexibleStringSlice{"123456789"},
+			OutboundTargets: map[string]string{
+				"me":    "123456789",
+				"group": "-1001234567890/8",
+			},
+		},
+	}
+
+	snapshot := cfg.SanitizedSnapshot()
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatalf("Marshal(snapshot) error: %v", err)
+	}
+	text := string(encoded)
+
+	for _, raw := range []string{"123456789", "-1001234567890"} {
+		if strings.Contains(text, raw) {
+			t.Fatalf("snapshot leaked channel identifier %q: %s", raw, text)
+		}
+	}
+	for _, expected := range []string{
+		`"allow_from":["[REDACTED]"]`,
+		`"me":"[REDACTED]"`,
+		`"group":"[REDACTED]"`,
+	} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("snapshot missing %q: %s", expected, text)
+		}
+	}
+}
+
 func TestSanitizedSnapshotPreservesSafeTokenLikeFields(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Agents.Defaults.MaxTokens = 2048

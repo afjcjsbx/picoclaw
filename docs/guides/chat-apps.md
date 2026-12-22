@@ -90,7 +90,7 @@ From the control channel, ask the agent to use the `message` tool with the desti
 }
 ```
 
-`channel` is the key under `channel_list`, not necessarily the channel `type` (custom channel names can differ). `chat_id` is the platform-specific destination: a Discord channel ID, a Slack channel ID, a Telegram chat ID, or a webhook target name for native output-only webhook channels. The gateway must be running, and the `message` tool must be enabled (`tools.message.enabled`, default `true`). See [Messaging tools](../tools/messaging.md) for the full `message` tool reference.
+`channel` is the key under `channel_list`, not necessarily the channel `type` (custom channel names can differ). `chat_id` is the platform-specific destination: a Discord channel ID, a Slack channel ID, a Telegram chat ID, or a webhook target name for native output-only webhook channels. A channel can map model-safe aliases to destination IDs under `channel_list.<name>.outbound_targets`; passing an alias as `chat_id` resolves it server-side before sending without exposing the destination ID to the model (see [Messaging tools](../tools/messaging.md#message)). When `channel` differs from the current conversation, `chat_id` is required and the current conversation's chat ID is not reused. The gateway must be running, and the `message` tool must be enabled (`tools.message.enabled`, default `true`). See [Messaging tools](../tools/messaging.md) for the full `message` tool reference.
 
 ### Caveats
 

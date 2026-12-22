@@ -149,7 +149,8 @@ func isSensitiveConfigKey(name string) bool {
 
 func isCredentialContainerKey(name string) bool {
 	switch name {
-	case "env", "env_set", "environment", "headers", "custom_headers":
+	case "env", "env_set", "environment", "headers", "custom_headers",
+		"allow_from", "outbound_targets":
 		return true
 	default:
 		return false

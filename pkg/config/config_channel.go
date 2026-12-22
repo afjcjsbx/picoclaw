@@ -236,8 +236,12 @@ type Channel struct {
 	Typing             TypingConfig           `json:"typing,omitempty"            yaml:"-"`
 	Placeholder        PlaceholderConfig      `json:"placeholder,omitempty"       yaml:"-"`
 	InboundRateLimit   InboundRateLimitConfig `json:"inbound_rate_limit,omitzero" yaml:"-"`
-	Settings           RawNode                `json:"settings,omitzero"           yaml:"settings,omitempty"`
-	extend             any
+	// OutboundTargets maps an alias accepted as the message tool's chat_id
+	// argument to the real platform chat ID. Alias names are safe to show to
+	// the model; destination IDs stay in configuration.
+	OutboundTargets map[string]string `json:"outbound_targets,omitempty" yaml:"-"`
+	Settings        RawNode           `json:"settings,omitzero"          yaml:"settings,omitempty"`
+	extend          any
 }
 
 // CommandsAreEnabled reports whether slash commands are enabled for this
@@ -508,6 +512,31 @@ func (c *ChannelsConfig) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ResolveOutboundTarget resolves target against this channel's configured
+// outbound_targets aliases. It returns the original target and false when no
+// alias matches, so callers can accept raw platform chat IDs as before.
+func (b *Channel) ResolveOutboundTarget(target string) (string, bool) {
+	if b == nil || len(b.OutboundTargets) == 0 {
+		return target, false
+	}
+	target = strings.TrimSpace(target)
+	resolved, ok := b.OutboundTargets[target]
+	if !ok || strings.TrimSpace(resolved) == "" {
+		return target, false
+	}
+	return strings.TrimSpace(resolved), true
+}
+
+// ResolveOutboundTarget resolves a destination alias for the named channel
+// entry (the channel_list key used as the message tool's channel argument).
+func (c ChannelsConfig) ResolveOutboundTarget(channelName, target string) (string, bool) {
+	ch := c.Get(channelName)
+	if ch == nil {
+		return target, false
+	}
+	return ch.ResolveOutboundTarget(target)
+}
+
 // Get returns the Channel for the given channel name (map key), or nil if not found.
 func (c ChannelsConfig) Get(name string) *Channel {
 	if c == nil {
@@ -604,11 +633,39 @@ func validateSingletonChannels(channels ChannelsConfig) error {
 	return nil
 }
 
+func normalizeOutboundTargets(channelName string, ch *Channel) error {
+	if len(ch.OutboundTargets) == 0 {
+		ch.OutboundTargets = nil
+		return nil
+	}
+	normalized := make(map[string]string, len(ch.OutboundTargets))
+	for alias, target := range ch.OutboundTargets {
+		a := strings.TrimSpace(alias)
+		t := strings.TrimSpace(target)
+		if a == "" {
+			return fmt.Errorf("channel %q outbound_targets: alias must not be empty", channelName)
+		}
+		if strings.ContainsAny(a, " \t\r\n") {
+			return fmt.Errorf("channel %q outbound_targets: alias %q must not contain whitespace", channelName, alias)
+		}
+		if t == "" {
+			return fmt.Errorf("channel %q outbound_targets[%q]: destination must not be empty", channelName, a)
+		}
+		if _, exists := normalized[a]; exists {
+			return fmt.Errorf("channel %q outbound_targets: duplicate alias %q", channelName, a)
+		}
+		normalized[a] = t
+	}
+	ch.OutboundTargets = normalized
+	return nil
+}
+
 // BaseFieldNames are JSON keys that belong to Channel, not to channel-specific settings.
 var BaseFieldNames = map[string]struct{}{
 	"enabled":              {},
 	"type":                 {},
 	"allow_from":           {},
+	"outbound_targets":     {},
 	"commands_enabled":     {},
 	"reasoning_channel_id": {},
 	"group_trigger":        {},
@@ -754,6 +811,9 @@ func InitChannelList(channels ChannelsConfig) error {
 			if err := validateChannelStreamingConfig(name, target); err != nil {
 				return err
 			}
+		}
+		if err := normalizeOutboundTargets(name, bc); err != nil {
+			return err
 		}
 	}
 

@@ -11,6 +11,7 @@ type ReactionCallback func(ctx context.Context, channel, chatID, messageID strin
 
 type ReactionTool struct {
 	reactionCallback ReactionCallback
+	resolveTarget    OutboundTargetResolver
 }
 
 func NewReactionTool() *ReactionTool {
@@ -39,7 +40,7 @@ func (t *ReactionTool) Parameters() map[string]any {
 			},
 			"chat_id": map[string]any{
 				"type":        "string",
-				"description": "Optional: target chat/user ID",
+				"description": "Optional: target chat/user ID or a configured outbound_targets alias for the target channel. Defaults to the current conversation when channel is omitted or matches the current channel; required when targeting a different channel",
 			},
 		},
 	}
@@ -49,24 +50,27 @@ func (t *ReactionTool) SetReactionCallback(callback ReactionCallback) {
 	t.reactionCallback = callback
 }
 
+// SetOutboundTargetResolver configures alias-to-chat-ID resolution for the
+// reaction tool's chat_id argument.
+func (t *ReactionTool) SetOutboundTargetResolver(resolver OutboundTargetResolver) {
+	t.resolveTarget = resolver
+}
+
 func (t *ReactionTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	channel, _ := args["channel"].(string)
 	chatID, _ := args["chat_id"].(string)
 	messageID, _ := args["message_id"].(string)
 
-	if channel == "" {
-		channel = toolshared.ToolChannel(ctx)
+	channel, chatID, targetErr := resolveOutboundTarget(ctx, channel, chatID)
+	if targetErr != nil {
+		return &toolshared.ToolResult{ForLLM: targetErr.Error(), IsError: true}
 	}
-	if chatID == "" {
-		chatID = toolshared.ToolChatID(ctx)
-	}
+	requestedChatID := chatID
+	destinationChatID := resolveConfiguredChatID(t.resolveTarget, channel, chatID)
 	if messageID == "" {
 		messageID = toolshared.ToolMessageID(ctx)
 	}
 
-	if channel == "" || chatID == "" {
-		return &toolshared.ToolResult{ForLLM: "No target channel/chat specified", IsError: true}
-	}
 	if messageID == "" {
 		return &toolshared.ToolResult{ForLLM: "message_id is required", IsError: true}
 	}
@@ -74,16 +78,17 @@ func (t *ReactionTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		return &toolshared.ToolResult{ForLLM: "Reaction not configured", IsError: true}
 	}
 
-	if err := t.reactionCallback(ctx, channel, chatID, messageID); err != nil {
+	if err := t.reactionCallback(ctx, channel, destinationChatID, messageID); err != nil {
+		llmErr := sanitizeOutboundError(err, destinationChatID, requestedChatID)
 		return &toolshared.ToolResult{
-			ForLLM:  fmt.Sprintf("adding reaction: %v", err),
+			ForLLM:  fmt.Sprintf("adding reaction: %v", llmErr),
 			IsError: true,
-			Err:     err,
+			Err:     llmErr,
 		}
 	}
 
 	return &toolshared.ToolResult{
-		ForLLM: fmt.Sprintf("Reaction added to %s:%s message %s", channel, chatID, messageID),
+		ForLLM: fmt.Sprintf("Reaction added to %s:%s message %s", channel, requestedChatID, messageID),
 		Silent: true,
 	}
 }

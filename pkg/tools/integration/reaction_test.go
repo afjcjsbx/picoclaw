@@ -96,3 +96,83 @@ func TestReactionTool_Parameters(t *testing.T) {
 		t.Fatal("expected chat_id parameter")
 	}
 }
+
+func TestReactionTool_Execute_CrossChannelRequiresChatID(t *testing.T) {
+	tool := NewReactionTool()
+	called := false
+	tool.SetReactionCallback(func(ctx context.Context, channel, chatID, messageID string) error {
+		called = true
+		return nil
+	})
+
+	ctx := toolshared.WithToolInboundContext(context.Background(), "pico", "pico:session-1", "msg-1", "")
+	result := tool.Execute(ctx, map[string]any{
+		"channel":    "telegram",
+		"message_id": "42",
+	})
+	if !result.IsError {
+		t.Fatal("expected error when channel differs and chat_id is omitted")
+	}
+	if called {
+		t.Fatal("reaction callback must not run for an incomplete cross-channel target")
+	}
+	want := `chat_id is required when targeting channel "telegram" from a different conversation`
+	if result.ForLLM != want {
+		t.Fatalf("ForLLM = %q, want %q", result.ForLLM, want)
+	}
+}
+
+func TestReactionTool_Execute_CrossChannelWithChatID(t *testing.T) {
+	tool := NewReactionTool()
+	var gotChannel, gotChatID string
+	tool.SetReactionCallback(func(ctx context.Context, channel, chatID, messageID string) error {
+		gotChannel = channel
+		gotChatID = chatID
+		return nil
+	})
+
+	ctx := toolshared.WithToolInboundContext(context.Background(), "pico", "pico:session-1", "msg-1", "")
+	result := tool.Execute(ctx, map[string]any{
+		"channel":    "telegram",
+		"chat_id":    "123456789",
+		"message_id": "42",
+	})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if gotChannel != "telegram" || gotChatID != "123456789" {
+		t.Fatalf("reacted on %s:%s, want telegram:123456789", gotChannel, gotChatID)
+	}
+}
+
+func TestReactionTool_Execute_ResolvesOutboundTargetAlias(t *testing.T) {
+	tool := NewReactionTool()
+	var gotChannel, gotChatID string
+	tool.SetReactionCallback(func(ctx context.Context, channel, chatID, messageID string) error {
+		gotChannel = channel
+		gotChatID = chatID
+		return nil
+	})
+	tool.SetOutboundTargetResolver(func(channel, target string) (string, bool) {
+		if channel == "telegram" && target == "me" {
+			return "123456789", true
+		}
+		return target, false
+	})
+
+	ctx := toolshared.WithToolInboundContext(context.Background(), "pico", "pico:session-1", "msg-1", "")
+	result := tool.Execute(ctx, map[string]any{
+		"channel":    "telegram",
+		"chat_id":    "me",
+		"message_id": "42",
+	})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if gotChannel != "telegram" || gotChatID != "123456789" {
+		t.Fatalf("reacted on %s:%s, want telegram:123456789", gotChannel, gotChatID)
+	}
+	if result.ForLLM != "Reaction added to telegram:me message 42" {
+		t.Fatalf("ForLLM = %q, want alias target", result.ForLLM)
+	}
+}

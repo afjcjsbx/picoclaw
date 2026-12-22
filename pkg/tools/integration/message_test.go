@@ -490,3 +490,158 @@ func TestMessageTool_Execute_RejectsProtectedMedia(t *testing.T) {
 		t.Fatalf("protected media was sent: %+v, callback called: %v", result, called)
 	}
 }
+
+func TestMessageTool_Execute_CrossChannelRequiresChatID(t *testing.T) {
+	tool := NewMessageTool()
+	called := false
+	tool.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		called = true
+		return nil
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	result := tool.Execute(ctx, map[string]any{
+		"content": "Ciao",
+		"channel": "telegram",
+	})
+
+	if !result.IsError {
+		t.Fatal("expected error when channel differs and chat_id is omitted")
+	}
+	if called {
+		t.Fatal("send callback must not run for an incomplete cross-channel target")
+	}
+	want := `chat_id is required when targeting channel "telegram" from a different conversation`
+	if result.ForLLM != want {
+		t.Fatalf("ForLLM = %q, want %q", result.ForLLM, want)
+	}
+}
+
+func TestMessageTool_Execute_CrossChannelWithChatID(t *testing.T) {
+	tool := NewMessageTool()
+	var sentChannel, sentChatID string
+	tool.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		sentChannel = channel
+		sentChatID = chatID
+		return nil
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	result := tool.Execute(ctx, map[string]any{
+		"content": "Ciao",
+		"channel": "telegram",
+		"chat_id": "123456789",
+	})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if sentChannel != "telegram" || sentChatID != "123456789" {
+		t.Fatalf("sent to %s:%s, want telegram:123456789", sentChannel, sentChatID)
+	}
+}
+
+func TestMessageTool_Execute_SameChannelInheritsChatID(t *testing.T) {
+	tool := NewMessageTool()
+	var sentChannel, sentChatID string
+	tool.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		sentChannel = channel
+		sentChatID = chatID
+		return nil
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
+	result := tool.Execute(ctx, map[string]any{
+		"content": "Ciao",
+		"channel": "telegram",
+	})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if sentChannel != "telegram" || sentChatID != "chat-1" {
+		t.Fatalf("sent to %s:%s, want telegram:chat-1", sentChannel, sentChatID)
+	}
+}
+
+func TestMessageTool_Execute_ResolvesOutboundTargetAlias(t *testing.T) {
+	tool := NewMessageTool()
+	var sentChannel, sentChatID string
+	tool.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		sentChannel = channel
+		sentChatID = chatID
+		return nil
+	})
+	tool.SetOutboundTargetResolver(func(channel, target string) (string, bool) {
+		if channel == "telegram" && target == "me" {
+			return "123456789", true
+		}
+		return target, false
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	result := tool.Execute(ctx, map[string]any{
+		"content": "Ciao",
+		"channel": "telegram",
+		"chat_id": "me",
+	})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if sentChannel != "telegram" || sentChatID != "123456789" {
+		t.Fatalf("sent to %s:%s, want telegram:123456789", sentChannel, sentChatID)
+	}
+	if result.ForLLM != "Message sent to telegram:me" {
+		t.Fatalf("ForLLM = %q, want alias target", result.ForLLM)
+	}
+	if strings.Contains(result.ForLLM, "123456789") {
+		t.Fatalf("tool result leaked resolved chat ID: %q", result.ForLLM)
+	}
+}
+
+func TestMessageTool_Execute_AliasErrorDoesNotLeakDestination(t *testing.T) {
+	tool := NewMessageTool()
+	tool.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		return errors.New("send failed for chat 123456789")
+	})
+	tool.SetOutboundTargetResolver(func(channel, target string) (string, bool) {
+		if channel == "telegram" && target == "me" {
+			return "123456789", true
+		}
+		return target, false
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	result := tool.Execute(ctx, map[string]any{
+		"content": "Ciao",
+		"channel": "telegram",
+		"chat_id": "me",
+	})
+	if !result.IsError {
+		t.Fatal("expected send error")
+	}
+	if strings.Contains(result.ForLLM, "123456789") {
+		t.Fatalf("tool error leaked resolved chat ID: %q", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "telegram:me") && !strings.Contains(result.ForLLM, "chat me") {
+		t.Fatalf("tool error did not keep the alias target: %q", result.ForLLM)
+	}
+}

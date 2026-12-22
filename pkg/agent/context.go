@@ -31,6 +31,10 @@ type ContextBuilder struct {
 	splitOnMarker  bool
 	promptRegistry *PromptRegistry
 
+	// configuredChannels is the rendered "Configured Channels" section built
+	// from enabled channel_list entries when the agent instance is created.
+	configuredChannels string
+
 	isolationBoundary         *isolation.Boundary
 	restrictToWorkspace       bool
 	allowReadOutsideWorkspace bool
@@ -1030,6 +1034,9 @@ func (cb *ContextBuilder) buildDynamicContext(
 
 	if channel != "" && chatID != "" {
 		fmt.Fprintf(&sb, "\n\n## Current Session\nChannel: %s\nChat ID: %s", channel, chatID)
+	}
+	if cb.configuredChannels != "" {
+		fmt.Fprintf(&sb, "\n\n%s", cb.configuredChannels)
 	}
 	if senderLine := formatCurrentSenderLine(senderID, senderDisplayName); senderLine != "" {
 		fmt.Fprintf(&sb, "\n\n## Current Sender\n%s", senderLine)

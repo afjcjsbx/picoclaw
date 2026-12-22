@@ -1212,6 +1212,85 @@ func TestChannel_EncryptedToken_NoPassphrase(t *testing.T) {
 	assert.Contains(t, err.Error(), "passphrase required")
 }
 
+func TestChannelJSONOutboundTargetsAndResolution(t *testing.T) {
+	jsonData := `{
+		"enabled": true,
+		"type": "telegram",
+		"allow_from": ["123456789"],
+		"outbound_targets": {
+			"me": " 123456789 ",
+			"group": "-1001234567890/8"
+		}
+	}`
+
+	var ch Channel
+	require.NoError(t, json.Unmarshal([]byte(jsonData), &ch))
+	require.Equal(t, map[string]string{
+		"me":    " 123456789 ",
+		"group": "-1001234567890/8",
+	}, ch.OutboundTargets)
+
+	channels := ChannelsConfig{"telegram": &ch}
+	require.NoError(t, InitChannelList(channels))
+	assert.Equal(t, map[string]string{
+		"me":    "123456789",
+		"group": "-1001234567890/8",
+	}, ch.OutboundTargets)
+
+	resolved, ok := channels.ResolveOutboundTarget("telegram", "me")
+	assert.True(t, ok)
+	assert.Equal(t, "123456789", resolved)
+
+	resolved, ok = channels.ResolveOutboundTarget("telegram", "group")
+	assert.True(t, ok)
+	assert.Equal(t, "-1001234567890/8", resolved)
+
+	resolved, ok = channels.ResolveOutboundTarget("telegram", "raw-chat-id")
+	assert.False(t, ok)
+	assert.Equal(t, "raw-chat-id", resolved)
+
+	resolved, ok = channels.ResolveOutboundTarget("other", "me")
+	assert.False(t, ok)
+	assert.Equal(t, "me", resolved)
+}
+
+func TestInitChannelListRejectsInvalidOutboundTargets(t *testing.T) {
+	tests := []struct {
+		name    string
+		targets map[string]string
+		wantErr string
+	}{
+		{
+			name:    "empty alias",
+			targets: map[string]string{" ": "123456789"},
+			wantErr: "alias must not be empty",
+		},
+		{
+			name:    "alias with whitespace",
+			targets: map[string]string{"my chat": "123456789"},
+			wantErr: "must not contain whitespace",
+		},
+		{
+			name:    "empty destination",
+			targets: map[string]string{"me": " "},
+			wantErr: "destination must not be empty",
+		},
+		{
+			name:    "duplicate alias after trimming",
+			targets: map[string]string{"me": "1", " me ": "2"},
+			wantErr: "duplicate alias",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ch := &Channel{Enabled: true, Type: ChannelTelegram, OutboundTargets: tt.targets}
+			err := InitChannelList(ChannelsConfig{"telegram": ch})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
 // ─── helper ───
 
 func mustParseRawNode(s string) RawNode {

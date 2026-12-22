@@ -39,6 +39,7 @@ type sentTarget struct {
 
 type MessageTool struct {
 	sendCallback      SendCallbackWithContext
+	resolveTarget     OutboundTargetResolver
 	workspace         string
 	restrict          bool
 	maxFileSize       int
@@ -78,7 +79,7 @@ func (t *MessageTool) Parameters() map[string]any {
 		},
 		"chat_id": map[string]any{
 			"type":        "string",
-			"description": "Optional: target chat/user ID",
+			"description": "Optional: target chat/user ID or a configured outbound_targets alias for the target channel. Defaults to the current conversation when channel is omitted or matches the current channel; required when targeting a different channel",
 		},
 		"reply_to_message_id": map[string]any{
 			"type":        "string",
@@ -178,6 +179,12 @@ func (t *MessageTool) SetSendCallback(callback SendCallbackWithContext) {
 	t.sendCallback = callback
 }
 
+// SetOutboundTargetResolver configures alias-to-chat-ID resolution for the
+// message tool's chat_id argument.
+func (t *MessageTool) SetOutboundTargetResolver(resolver OutboundTargetResolver) {
+	t.resolveTarget = resolver
+}
+
 func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	content, _ := args["content"].(string)
 	content = strings.TrimSpace(content)
@@ -199,42 +206,42 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *toolsha
 	chatID, _ := args["chat_id"].(string)
 	replyToMessageID, _ := args["reply_to_message_id"].(string)
 
-	if channel == "" {
-		channel = toolshared.ToolChannel(ctx)
+	channel, chatID, targetErr := resolveOutboundTarget(ctx, channel, chatID)
+	if targetErr != nil {
+		return &toolshared.ToolResult{ForLLM: targetErr.Error(), IsError: true}
 	}
-	if chatID == "" {
-		chatID = toolshared.ToolChatID(ctx)
-	}
-
-	if channel == "" || chatID == "" {
-		return &toolshared.ToolResult{ForLLM: "No target channel/chat specified", IsError: true}
-	}
+	requestedChatID := chatID
+	destinationChatID := resolveConfiguredChatID(t.resolveTarget, channel, chatID)
 
 	if t.sendCallback == nil {
 		return &toolshared.ToolResult{ForLLM: "Message sending not configured", IsError: true}
 	}
 
-	parts, err := t.buildMediaParts(channel, chatID, content, mediaArgs)
+	parts, err := t.buildMediaParts(channel, destinationChatID, content, mediaArgs)
 	if err != nil {
 		return &toolshared.ToolResult{ForLLM: err.Error(), IsError: true, Err: err}
 	}
 
-	if err := t.sendCallback(ctx, channel, chatID, content, replyToMessageID, parts); err != nil {
+	if err := t.sendCallback(ctx, channel, destinationChatID, content, replyToMessageID, parts); err != nil {
+		llmErr := sanitizeOutboundError(err, destinationChatID, requestedChatID)
 		return &toolshared.ToolResult{
-			ForLLM:  fmt.Sprintf("sending message: %v", err),
+			ForLLM:  fmt.Sprintf("sending message: %v", llmErr),
 			IsError: true,
-			Err:     err,
+			Err:     llmErr,
 		}
 	}
 
 	sessionKey := toolshared.ToolSessionKey(ctx)
 	t.mu.Lock()
-	t.sentTargets[sessionKey] = append(t.sentTargets[sessionKey], sentTarget{Channel: channel, ChatID: chatID})
+	t.sentTargets[sessionKey] = append(
+		t.sentTargets[sessionKey],
+		sentTarget{Channel: channel, ChatID: destinationChatID},
+	)
 	t.mu.Unlock()
 
-	status := fmt.Sprintf("Message sent to %s:%s", channel, chatID)
+	status := fmt.Sprintf("Message sent to %s:%s", channel, requestedChatID)
 	if len(parts) > 0 {
-		status = fmt.Sprintf("Message with %d media attachment(s) sent to %s:%s", len(parts), channel, chatID)
+		status = fmt.Sprintf("Message with %d media attachment(s) sent to %s:%s", len(parts), channel, requestedChatID)
 	}
 
 	return &toolshared.ToolResult{

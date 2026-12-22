@@ -247,6 +247,7 @@ func registerSharedTools(
 					allowReadPaths,
 				)
 			}
+			messageTool.SetOutboundTargetResolver(cfg.Channels.ResolveOutboundTarget)
 			messageTool.SetSendCallback(func(
 				ctx context.Context,
 				channel, chatID, content, replyToMessageID string,
@@ -307,6 +308,7 @@ func registerSharedTools(
 		}
 		if cfg.Tools.IsToolEnabled("reaction") {
 			reactionTool := integrationtools.NewReactionTool()
+			reactionTool.SetOutboundTargetResolver(cfg.Channels.ResolveOutboundTarget)
 			reactionTool.SetReactionCallback(func(ctx context.Context, channel, chatID, messageID string) error {
 				if al.channelManager == nil {
 					return fmt.Errorf("channel manager not configured")
