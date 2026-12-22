@@ -31,7 +31,7 @@ func (t *ReactionTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"message_id": map[string]any{
 				"type":        "string",
-				"description": "Optional: target message ID; defaults to the current inbound message",
+				"description": "Optional: target message ID; defaults to the current inbound message when reacting in the current conversation",
 			},
 			"channel": map[string]any{
 				"type":        "string",
@@ -39,7 +39,7 @@ func (t *ReactionTool) Parameters() map[string]any {
 			},
 			"chat_id": map[string]any{
 				"type":        "string",
-				"description": "Optional: target chat/user ID",
+				"description": "Optional: target chat/user ID. Defaults to the current conversation; required when channel is a different channel",
 			},
 		},
 	}
@@ -54,13 +54,12 @@ func (t *ReactionTool) Execute(ctx context.Context, args map[string]any) *toolsh
 	chatID, _ := args["chat_id"].(string)
 	messageID, _ := args["message_id"].(string)
 
-	if channel == "" {
-		channel = toolshared.ToolChannel(ctx)
+	channel, chatID, destErr := resolveDestination(ctx, channel, chatID)
+	if destErr != nil {
+		return &toolshared.ToolResult{ForLLM: destErr.Error(), IsError: true}
 	}
-	if chatID == "" {
-		chatID = toolshared.ToolChatID(ctx)
-	}
-	if messageID == "" {
+	// The inbound message ID belongs to the current conversation only.
+	if messageID == "" && channel == toolshared.ToolChannel(ctx) && chatID == toolshared.ToolChatID(ctx) {
 		messageID = toolshared.ToolMessageID(ctx)
 	}
 
