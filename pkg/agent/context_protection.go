@@ -173,6 +173,22 @@ func pruneProtectedHistory(
 	protection historyProtection,
 	agent *AgentInstance,
 ) bool {
+	workspace := ""
+	if agent != nil {
+		workspace = agent.Workspace
+	}
+	return pruneProtectedHistoryWithWorkspace(history, protection, agent, workspace)
+}
+
+// pruneProtectedHistoryWithWorkspace is pruneProtectedHistory with an explicit
+// archive workspace. An empty workspace disables disk archives while keeping
+// in-memory pruning.
+func pruneProtectedHistoryWithWorkspace(
+	history []providers.Message,
+	protection historyProtection,
+	agent *AgentInstance,
+	workspace string,
+) bool {
 	// Prefer the snapped tail when it is a real protected boundary (a backward
 	// snap). When there is no safe Turn boundary, the unsnapped target still
 	// separates old outputs from the floors; pruning does not need a Turn cut
@@ -187,14 +203,14 @@ func pruneProtectedHistory(
 		history,
 		protection.headEnd,
 		tailStart,
-		agent.Workspace,
+		workspace,
 	)
 	if pruneToolResultsToBudget(
 		history,
 		tailStart,
 		protection.compactableEnd,
 		len(history),
-		agent.Workspace,
+		workspace,
 		agent.Provider,
 		protection.tailTokenBudget,
 	) {

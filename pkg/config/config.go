@@ -56,6 +56,11 @@ type Config struct {
 	// BuildInfo contains build-time version information
 	BuildInfo BuildInfo `json:"build_info,omitempty" yaml:"-"`
 
+	// EphemeralSessions is a runtime-only flag used by headless CLI runs
+	// (--no-session). When true agents keep conversation state in memory and
+	// no session or context-manager store is created or written to disk.
+	EphemeralSessions bool `json:"-" yaml:"-"`
+
 	// cache for sensitive values and compiled regex (computed once)
 	sensitiveCache *SensitiveDataCache
 }
@@ -312,6 +317,10 @@ type ProcessHookConfig struct {
 	Env       map[string]string `json:"env,omitempty"`
 	Observe   []string          `json:"observe,omitempty"`
 	Intercept []string          `json:"intercept,omitempty"`
+	// FailOpen opts this process hook out of fail-closed before_tool /
+	// before_llm handling. Default false denies tools or aborts turns when the
+	// hook errors or times out.
+	FailOpen bool `json:"fail_open,omitempty"`
 }
 
 // BuildInfo contains build-time version information
@@ -689,10 +698,10 @@ const (
 	DefaultRunBudgetWarningThreshold = 0.8
 )
 
-// LoopDetectionConfig controls detection of consecutive identical tool calls
-// (same arguments and same result) and of one tool failing over and over,
-// whatever its arguments. It also caps the web searches and subagent spawns of
-// a single turn (0 disables a cap).
+// LoopDetectionConfig controls detection of repeated identical tool calls
+// (same arguments and same result) anywhere in the sliding window, and of one
+// tool failing over and over, whatever its arguments. It also caps the web
+// searches and subagent spawns of a single turn (0 disables a cap).
 // It is enabled by default; set enabled to false to turn every check off.
 type LoopDetectionConfig struct {
 	Enabled                  bool `json:"enabled"                    env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_ENABLED"`
@@ -803,28 +812,28 @@ type AgentDefaults struct {
 	DailySessionTokenBudget int `json:"daily_session_token_budget,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_DAILY_SESSION_TOKEN_BUDGET"`
 	// DailySenderTokenBudget caps the provider-reported tokens a single
 	// sender may spend per local calendar day across a channel. 0 disables it.
-	DailySenderTokenBudget    int                 `json:"daily_sender_token_budget,omitempty"  env:"PICOCLAW_AGENTS_DEFAULTS_DAILY_SENDER_TOKEN_BUDGET"`
-	SummarizeMessageThreshold int                 `json:"summarize_message_threshold"          env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD"` // Deprecated: ignored; summarization is driven by SummarizeTokenPercent
-	SummarizeTokenPercent     int                 `json:"summarize_token_percent"              env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_TOKEN_PERCENT"`
-	MaxMediaSize              int                 `json:"max_media_size,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_MAX_MEDIA_SIZE"`
-	MaxBootstrapChars         int                 `json:"max_bootstrap_chars,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_CHARS"`       // Caps AGENT.md/AGENTS.md, SOUL.md and IDENTITY.md; USER.md uses Memory.UserCharLimit.
-	MaxBootstrapTotalChars    int                 `json:"max_bootstrap_total_chars,omitempty"  env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_TOTAL_CHARS"` // Caps the rendered bootstrap block, headings included.
-	VisionMaxImageDimension   int                 `json:"vision_max_image_dimension,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_VISION_MAX_IMAGE_DIMENSION"`
-	VisionJPEGQuality         int                 `json:"vision_jpeg_quality,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_VISION_JPEG_QUALITY"`
+	DailySenderTokenBudget    int                 `json:"daily_sender_token_budget,omitempty"   env:"PICOCLAW_AGENTS_DEFAULTS_DAILY_SENDER_TOKEN_BUDGET"`
+	SummarizeMessageThreshold int                 `json:"summarize_message_threshold,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD"` // Deprecated: ignored; summarization is driven by SummarizeTokenPercent
+	SummarizeTokenPercent     int                 `json:"summarize_token_percent"               env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_TOKEN_PERCENT"`
+	MaxMediaSize              int                 `json:"max_media_size,omitempty"              env:"PICOCLAW_AGENTS_DEFAULTS_MAX_MEDIA_SIZE"`
+	MaxBootstrapChars         int                 `json:"max_bootstrap_chars,omitempty"         env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_CHARS"`       // Caps AGENT.md/AGENTS.md, SOUL.md and IDENTITY.md; USER.md uses Memory.UserCharLimit.
+	MaxBootstrapTotalChars    int                 `json:"max_bootstrap_total_chars,omitempty"   env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_TOTAL_CHARS"` // Caps the rendered bootstrap block, headings included.
+	VisionMaxImageDimension   int                 `json:"vision_max_image_dimension,omitempty"  env:"PICOCLAW_AGENTS_DEFAULTS_VISION_MAX_IMAGE_DIMENSION"`
+	VisionJPEGQuality         int                 `json:"vision_jpeg_quality,omitempty"         env:"PICOCLAW_AGENTS_DEFAULTS_VISION_JPEG_QUALITY"`
 	Routing                   *RoutingConfig      `json:"routing,omitempty"`
-	SteeringMode              string              `json:"steering_mode,omitempty"              env:"PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE"`           // "one-at-a-time" (default) or "all"
-	MaxParallelTurns          int                 `json:"max_parallel_turns,omitempty"         env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TURNS"`      // Max concurrent turns (0 or 1 = sequential)
-	MaxParallelToolCalls      int                 `json:"max_parallel_tool_calls,omitempty"    env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TOOL_CALLS"` // Max concurrent tool calls of one LLM response (0 or 1 = sequential)
-	SubTurn                   SubTurnConfig       `json:"subturn"                                                                                         envPrefix:"PICOCLAW_AGENTS_DEFAULTS_SUBTURN_"`
+	SteeringMode              string              `json:"steering_mode,omitempty"               env:"PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE"`           // "one-at-a-time" (default) or "all"
+	MaxParallelTurns          int                 `json:"max_parallel_turns,omitempty"          env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TURNS"`      // Max concurrent turns (0 or 1 = sequential)
+	MaxParallelToolCalls      int                 `json:"max_parallel_tool_calls,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TOOL_CALLS"` // Max concurrent tool calls of one LLM response (0 or 1 = sequential)
+	SubTurn                   SubTurnConfig       `json:"subturn"                                                                                          envPrefix:"PICOCLAW_AGENTS_DEFAULTS_SUBTURN_"`
 	ToolFeedback              ToolFeedbackConfig  `json:"tool_feedback,omitempty"`
 	LoopDetection             LoopDetectionConfig `json:"loop_detection,omitempty"`
-	SplitOnMarker             bool                `json:"split_on_marker"                      env:"PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER"` // split messages on <|[SPLIT]|> marker
-	ContextManager            string              `json:"context_manager,omitempty"            env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER"`
-	ContextManagerConfig      json.RawMessage     `json:"context_manager_config,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG"`
+	SplitOnMarker             bool                `json:"split_on_marker"                       env:"PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER"` // split messages on <|[SPLIT]|> marker
+	ContextManager            string              `json:"context_manager,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER"`
+	ContextManagerConfig      json.RawMessage     `json:"context_manager_config,omitempty"      env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG"`
 	TurnProfile               TurnProfileConfig   `json:"turn_profile,omitempty"`
 	Memory                    MemoryConfig        `json:"memory,omitempty"`
-	MaxLLMRetries             int                 `json:"max_llm_retries,omitempty"            env:"PICOCLAW_AGENTS_DEFAULTS_MAX_LLM_RETRIES"`
-	LLMRetryBackoffSecs       int                 `json:"llm_retry_backoff_secs,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_LLM_RETRY_BACKOFF_SECS"`
+	MaxLLMRetries             int                 `json:"max_llm_retries,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_MAX_LLM_RETRIES"`
+	LLMRetryBackoffSecs       int                 `json:"llm_retry_backoff_secs,omitempty"      env:"PICOCLAW_AGENTS_DEFAULTS_LLM_RETRY_BACKOFF_SECS"`
 	// LLMRetryOnEmptyContent retries a successful response that carries no
 	// assistant text and no tool calls instead of surfacing it as the final
 	// answer. LLMRetryOnFinishReasons lists finish_reason values that are also
@@ -866,6 +875,9 @@ type AuxiliaryModels struct {
 	Vision string `json:"vision,omitempty"`
 	// GoalJudge evaluates /goal progress and contract drafting. Empty uses the agent model.
 	GoalJudge string `json:"goal_judge,omitempty"`
+	// Subagent overrides the model used by SubTurns spawned by PicoClaw.
+	// Empty keeps the base agent's own model.
+	Subagent string `json:"subagent,omitempty"`
 }
 
 // GoalConfig controls the persistent /goal loop.
@@ -2013,6 +2025,26 @@ type LoadVideoToolConfig struct {
 }
 
 const (
+	// SessionVisibilityChat isolates session_search and session_history to
+	// sessions of the caller's account and chat. It is the default.
+	SessionVisibilityChat = "chat"
+	// SessionVisibilityChannel limits them to sessions of the calling channel,
+	// including other users' chats on that channel. It is opt-in.
+	SessionVisibilityChannel = "channel"
+	// SessionVisibilityAgent lets session_search and session_history read every
+	// session of the agent. It is opt-in and only safe for a trusted
+	// single-user deployment.
+	SessionVisibilityAgent = "agent"
+)
+
+// SessionSearchToolConfig configures session_search and session_history, which
+// share one switch. They exist only under the legacy context manager.
+type SessionSearchToolConfig struct {
+	ToolConfig `       yaml:"-" envPrefix:"PICOCLAW_TOOLS_SESSION_SEARCH_"`
+	Visibility string `                                                    json:"visibility,omitempty" env:"PICOCLAW_TOOLS_SESSION_SEARCH_VISIBILITY"`
+}
+
+const (
 	// ReadFileModeAuto returns line-numbered output for text files and falls
 	// back to raw byte output for binary files.
 	ReadFileModeAuto  = "auto"
@@ -2059,6 +2091,7 @@ type ToolsConfig struct {
 	MediaCleanup        MediaCleanupConfig      `json:"media_cleanup"          yaml:"-"`
 	MCP                 MCPConfig               `json:"mcp"                    yaml:"-"`
 	AppendFile          ToolConfig              `json:"append_file"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_APPEND_FILE_"`
+	DeleteFile          ToolConfig              `json:"delete_file"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_DELETE_FILE_"`
 	EditFile            ToolConfig              `json:"edit_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_EDIT_FILE_"`
 	FindSkills          ToolConfig              `json:"find_skills"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_FIND_SKILLS_"`
 	I2C                 ToolConfig              `json:"i2c"                    yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_I2C_"`
@@ -2074,6 +2107,7 @@ type ToolsConfig struct {
 	Serial              ToolConfig              `json:"serial"                 yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SERIAL_"`
 	SendFile            ToolConfig              `json:"send_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SEND_FILE_"`
 	SendTTS             ToolConfig              `json:"send_tts"               yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SEND_TTS_"`
+	SessionSearch       SessionSearchToolConfig `json:"session_search"         yaml:"-"`
 	Spawn               ToolConfig              `json:"spawn"                  yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SPAWN_"`
 	SpawnStatus         ToolConfig              `json:"spawn_status"           yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SPAWN_STATUS_"`
 	SPI                 ToolConfig              `json:"spi"                    yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SPI_"`
@@ -2425,6 +2459,9 @@ func LoadConfig(path string) (*Config, error) {
 	if err = env.Parse(cfg); err != nil {
 		return nil, err
 	}
+	if err = applyContextManagerConfigEnv(cfg); err != nil {
+		return nil, err
+	}
 	applySkillsRegistryEnvCompat(cfg)
 
 	if err = InitChannelList(cfg.Channels); err != nil {
@@ -2471,6 +2508,10 @@ func LoadConfig(path string) (*Config, error) {
 
 	cfg.Session.ApplyDmScope()
 	cfg.Session.DeriveDmScope()
+	// Build metadata belongs to the running binary, not to the config file.
+	// Always refresh it in memory so stale or empty values saved by older
+	// builds or partial config writers do not survive a load.
+	cfg.BuildInfo = CurrentBuildInfo()
 
 	return cfg, nil
 }
@@ -2597,6 +2638,7 @@ func SaveConfig(path string, cfg *Config) error {
 	if cfg.Version < CurrentVersion {
 		cfg.Version = CurrentVersion
 	}
+	cfg.BuildInfo = CurrentBuildInfo()
 	// Filter out virtual models and the fallbacks generated for them before
 	// serializing to config file
 	nonVirtualModels := make([]*ModelConfig, 0, len(cfg.ModelList))

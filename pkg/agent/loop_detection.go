@@ -145,7 +145,9 @@ func loopExempt(cfg config.LoopDetectionConfig, toolName string) bool {
 
 // recordToolCall adds a call to the bounded history and reports a transition.
 // A call is the tool, its arguments and its result: repeating it for a new
-// result (re-reading a file after an edit) is progress, not a loop.
+// result (re-reading a file after an edit) is progress, not a loop. Every
+// occurrence of the same call in the window counts, so interleaving other tools
+// does not hide a loop.
 // Warning is emitted once, when the repeat threshold is first reached.
 // ponytail: output that embeds a timestamp or duration never repeats, so such a
 // call is only caught by recordToolFailure; normalize the result if that bites.
@@ -173,19 +175,10 @@ func (ts *turnState) recordToolCall(toolName string, args map[string]any, result
 	}
 
 	count := 0
-	latest := len(ts.loopDetectionHistory) - 1
-	if len(ts.loopDetectionHistory) == cfg.WindowSize {
-		latest = (ts.loopDetectionNext - 1 + cfg.WindowSize) % cfg.WindowSize
-	}
-	for offset := 0; offset < len(ts.loopDetectionHistory); offset++ {
-		i := latest - offset
-		if i < 0 {
-			i += cfg.WindowSize
+	for _, entry := range ts.loopDetectionHistory {
+		if entry == h {
+			count++
 		}
-		if ts.loopDetectionHistory[i] != h {
-			break
-		}
-		count++
 	}
 
 	switch {

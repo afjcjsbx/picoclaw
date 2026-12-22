@@ -56,7 +56,7 @@ channel_list:
 |-------|----------|---------|-------------|
 | `token` | Yes | — | Bearer token clients must supply in the `Authorization` header or the `token.<value>` WebSocket subprotocol. Stored in `.security.yml` |
 | `allow_token_query` | No | `false` | When `true`, also accepts the token via the `?token=` query parameter. Useful for browser WebSocket clients that cannot set headers |
-| `allow_origins` | No | `[]` | List of allowed `Origin` header values. Empty allows all origins. Use `["*"]` as an explicit wildcard |
+| `allow_origins` | No | `[]` | List of browser `Origin` header values allowed to connect. Empty denies browser WebSocket handshakes; non-browser clients that omit `Origin` are still accepted with a valid token. Use `["*"]` as an explicit wildcard |
 | `streaming.enabled` | No | `false` | Enable streaming replies over the WebSocket connection |
 | `streaming.throttle_seconds` | No | `0` | Minimum seconds between partial streaming updates |
 | `streaming.min_growth_chars` | No | `0` | Minimum character growth before a streaming update is sent |

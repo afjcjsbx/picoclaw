@@ -219,9 +219,9 @@ func (r *modelRuntime) closeProviders() {
 	closeUniqueStatefulProviders(providersToClose...)
 }
 
-// preserveExtraCandidateProviders keeps the image, light and compaction model
-// providers already initialized on an agent when its primary runtime is
-// replaced.
+// preserveExtraCandidateProviders keeps the image, light, compaction,
+// summarizer and subagent model providers already initialized on an agent when
+// its primary runtime is replaced.
 func preserveExtraCandidateProviders(agent *AgentInstance, runtime *modelRuntime) {
 	if agent == nil || runtime == nil {
 		return
@@ -230,6 +230,8 @@ func preserveExtraCandidateProviders(agent *AgentInstance, runtime *modelRuntime
 		agent.ImageCandidates,
 		agent.LightCandidates,
 		agent.CompactionCandidates,
+		agent.SummarizerCandidates,
+		agent.SubagentCandidates,
 	} {
 		copyInitializedCandidateProviders(agent.CandidateProviders, runtime.candidateProviders, candidates)
 	}

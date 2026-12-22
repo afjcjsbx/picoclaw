@@ -88,6 +88,7 @@ Reports the provider-reported token usage and cost recorded for each session und
 picoclaw usage                 # Top 20 sessions by total tokens
 picoclaw usage --limit 0       # All sessions
 picoclaw usage -s cli:default  # One session, with the per-model breakdown
+picoclaw usage --days 7        # Add the last 7 days, one row per day
 picoclaw usage --json          # Machine-readable output
 ```
 
@@ -95,28 +96,51 @@ picoclaw usage --json          # Machine-readable output
 | --- | --- |
 | `-s, --session` | Session key or alias to inspect. An alias must name one session; pass the key when several sessions share it. |
 | `-n, --limit` | Maximum sessions to list (default 20, `0` shows all). Also applies to `--json`. |
+| `--days` | Also report the last N calendar days (today included): totals, one row per day, and the per-model split. Not allowed with `-s`. In `--json` output this is the `period` object. |
 | `--json` | Emit JSON instead of a table. Log lines go to stderr, so stdout stays parseable. |
+
+The overview ends its totals with a per-model table, summed across all sessions.
 
 Each session keeps running totals in its metadata, updated as messages are written. Truncating, compacting, or clearing a session's history does not reduce its totals. The command only reads metadata, so it can run while the gateway is active. Pruning a session also deletes its totals. Sessions written before this version have no totals yet: the gateway counts them from their files when it starts, and `picoclaw usage` counts them on the fly until then.
 
-Input tokens are split into fresh prompt tokens, cache reads, and cache writes, each shown with its percentage of all input tokens. Percentages are rounded to one decimal and may not add up to exactly 100%. Costs are the amounts providers report; a session whose provider reports no cost shows `-` in tables.
+Input tokens are split into fresh prompt tokens, cache reads, and cache writes, each shown with its percentage of all input tokens. Percentages are rounded to one decimal and may not add up to exactly 100%. When a provider reports reasoning tokens (OpenAI-compatible and Responses APIs, Gemini), the output line splits them from the answer the same way. Providers that report no split, such as Anthropic, show the output count only. Costs are the amounts providers report; a session whose provider reports no cost shows `-` in tables.
+
+### Usage history
+
+Session totals carry no timestamps, so `--days` reads a separate usage ledger, `<workspace>/sessions/usage-ledger.ndjson`: one line per assistant message and model that reported usage, appended by the gateway. Unlike session totals, the ledger keeps the spend of sessions that were truncated, cleared, deleted, or pruned. It only holds usage recorded after it was introduced, so the report says when the history began; earlier usage appears in the all-time totals only. Days are calendar days in the local time zone of the machine running the command. The file is never rotated; delete it to reset the history.
+
+The same report is available in the web UI under **Usage**, backed by `GET /api/usage?days=N`.
 
 ## Agent
 
-Interact with the agent directly. Without `-m`, it starts an interactive terminal session.
+Interact with the agent directly. Without `-m` or `-i`, it starts an interactive terminal session.
 
 | Flag | Description |
 | --- | --- |
 | `-m, --message` | Send a single message (non-interactive mode) |
+| `-i, --input` | Read the message from a file; use `-` for stdin (mutually exclusive with `-m`) |
 | `--model` | Model to use for this run |
 | `-s, --session` | Session key (default `cli:default`) |
 | `-d, --debug` | Enable debug logging |
+| `--no-session` | Keep the session in memory only; nothing is read from or written to `<workspace>/sessions` |
+| `--max-turns` | Maximum tool/LLM iterations for this run (defaults to `agents.defaults.max_tool_iterations`) |
+| `--output-format` | `text` (default), `json`, or `stream-json` (headless modes require `-m` or `-i`) |
 
 ```bash
 picoclaw agent
 picoclaw agent -m "Summarize today's cron output" --model claude-sonnet-4.6
 picoclaw agent -s my-project -m "What changed in the workspace?"
+picoclaw agent --no-session -i instructions.md --output-format json
+cat prompt.txt | picoclaw agent --no-session -i - --max-turns 8 --output-format stream-json
 ```
+
+`json` writes one compact JSON line to stdout after the turn:
+
+```json
+{"type":"result","status":"completed","result":"...","session_id":"cli:default","model":"...","duration_ms":1234}
+```
+
+On failure it still writes the result line with `"status":"error"` and an `error` field, then exits non-zero. `stream-json` writes NDJSON: one `{"type":"event", ...}` line per runtime event (the same envelope documented in [Runtime Events](../architecture/runtime-events.md), plus `type`), followed by one `type: "result"` line. In both machine-readable modes log lines go to stderr and the startup banner is suppressed, so stdout stays parseable.
 
 ## Gateway
 

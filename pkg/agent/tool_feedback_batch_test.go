@@ -144,31 +144,87 @@ func TestToolFeedback_MergesCallsOnChannelWithoutEditing(t *testing.T) {
 	if got := strings.Count(feedback[0], "```json"); got != 3 {
 		t.Fatalf("tool feedback has %d argument blocks, want 3: %q", got, feedback[0])
 	}
-	if !strings.Contains(feedback[0], `"text": "c"`) {
-		t.Fatalf("tool feedback = %q, want the arguments of the last call", feedback[0])
-	}
-}
-
-func TestToolFeedback_KeepsOneMessagePerCallOnEditableChannel(t *testing.T) {
-	feedback := runToolFeedbackTurn(t, threeEchoCalls(), "telegram",
-		map[string]channels.Channel{"telegram": &fakeEditableChannel{}}, nil)
-
-	if len(feedback) != 3 {
-		t.Fatalf("published %d tool feedback messages, want 3: %q", len(feedback), feedback)
-	}
-	for _, msg := range feedback {
-		if want := "\U0001f527 `echo_text`\nEcho three things.\n"; !strings.HasPrefix(msg, want) {
-			t.Fatalf("tool feedback = %q, want prefix %q", msg, want)
+	for _, want := range []string{`"text": "a"`, `"text": "b"`, `"text": "c"`} {
+		if !strings.Contains(feedback[0], want) {
+			t.Fatalf("tool feedback = %q, want the arguments of every call (%s)", feedback[0], want)
 		}
 	}
 }
 
-func TestToolFeedback_KeepsOneMessagePerCallWhenChannelIsUnknown(t *testing.T) {
+func TestToolFeedback_MergesCallsOnEditableChannel(t *testing.T) {
+	feedback := runToolFeedbackTurn(t, threeEchoCalls(), "telegram",
+		map[string]channels.Channel{"telegram": &fakeEditableChannel{}}, nil)
+
+	if len(feedback) != 1 {
+		t.Fatalf("published %d tool feedback messages, want 1: %q", len(feedback), feedback)
+	}
+	if want := "\U0001f527 `echo_text` ×3\nEcho three things.\n"; !strings.HasPrefix(
+		feedback[0],
+		want,
+	) {
+		t.Fatalf("tool feedback = %q, want prefix %q", feedback[0], want)
+	}
+	if got := strings.Count(feedback[0], "```json"); got != 3 {
+		t.Fatalf("tool feedback has %d argument blocks, want 3: %q", got, feedback[0])
+	}
+	for _, want := range []string{`"text": "a"`, `"text": "b"`, `"text": "c"`} {
+		if !strings.Contains(feedback[0], want) {
+			t.Fatalf("tool feedback = %q, want the arguments of every call (%s)", feedback[0], want)
+		}
+	}
+}
+
+func TestToolFeedback_MergesCallsWhenChannelIsUnknown(t *testing.T) {
 	feedback := runToolFeedbackTurn(t, threeEchoCalls(), "weixin",
 		map[string]channels.Channel{"other": &fakeChannel{}}, nil)
 
-	if len(feedback) != 3 {
-		t.Fatalf("published %d tool feedback messages, want 3: %q", len(feedback), feedback)
+	if len(feedback) != 1 {
+		t.Fatalf("published %d tool feedback messages, want 1: %q", len(feedback), feedback)
+	}
+	if want := "\U0001f527 `echo_text` ×3\nEcho three things.\n"; !strings.HasPrefix(
+		feedback[0],
+		want,
+	) {
+		t.Fatalf("tool feedback = %q, want prefix %q", feedback[0], want)
+	}
+}
+
+func TestToolFeedback_PublishesOneMergedMessagePerResponseOnEditableChannel(t *testing.T) {
+	responses := []*providers.LLMResponse{
+		{
+			Content: "First step.",
+			ToolCalls: []providers.ToolCall{
+				echoCall("c1", "a"),
+				echoCall("c2", "b"),
+			},
+		},
+		{
+			Content: "Second step.",
+			ToolCalls: []providers.ToolCall{
+				echoCall("c3", "c"),
+				echoCall("c4", "d"),
+			},
+		},
+	}
+	feedback := runToolFeedbackTurn(t, responses, "telegram",
+		map[string]channels.Channel{"telegram": &fakeEditableChannel{}}, nil)
+
+	if len(feedback) != 2 {
+		t.Fatalf("published %d tool feedback messages, want 2: %q", len(feedback), feedback)
+	}
+	if want := "\U0001f527 `echo_text` ×2\nFirst step.\n"; !strings.HasPrefix(feedback[0], want) {
+		t.Fatalf("first tool feedback = %q, want prefix %q", feedback[0], want)
+	}
+	if want := "\U0001f527 `echo_text` ×2\nSecond step.\n"; !strings.HasPrefix(feedback[1], want) {
+		t.Fatalf("second tool feedback = %q, want prefix %q", feedback[1], want)
+	}
+	for i, wantValue := range []string{`"text": "b"`, `"text": "d"`} {
+		if got := strings.Count(feedback[i], "```json"); got != 2 {
+			t.Fatalf("tool feedback[%d] has %d argument blocks, want 2: %q", i, got, feedback[i])
+		}
+		if !strings.Contains(feedback[i], wantValue) {
+			t.Fatalf("tool feedback[%d] = %q, want %s", i, feedback[i], wantValue)
+		}
 	}
 }
 

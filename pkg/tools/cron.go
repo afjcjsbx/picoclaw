@@ -90,13 +90,12 @@ func (t *CronTool) Name() string {
 
 // Description returns the tool description
 func (t *CronTool) Description() string {
-	return `Schedule, inspect, and update reminders, tasks, or system commands. 
-IMPORTANT: When user asks to be reminded or scheduled, you MUST call this tool. 
-Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → at_seconds=600). 
-Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → every_seconds=7200). 
-Use 'cron_expr' for complex recurring schedules. 
-Use 'timezone' with 'cron_expr' to evaluate it in a specific IANA zone (e.g., 'Europe/Rome'); omit it to use the process time zone. 
-Use 'command' to execute shell commands directly.`
+	return "Schedule, inspect, and update reminders, tasks, or shell commands. " +
+		"IMPORTANT: when the user asks to be reminded or scheduled, you MUST call this tool. " +
+		"Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → 600). " +
+		"Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → 7200). " +
+		"Use 'cron_expr' for complex recurring schedules, with optional 'timezone' IANA zone (e.g., 'Europe/Rome'; omit for process zone). " +
+		"'command' runs a shell command directly."
 }
 
 // Parameters returns the tool parameters schema
@@ -107,43 +106,43 @@ func (t *CronTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"add", "list", "get", "update", "remove", "enable", "disable", "run"},
-				"description": "Action to perform. Use 'get' before editing and 'update' to change existing jobs without losing their payload. Use 'run' to execute an existing job right now, on demand, without changing its schedule. Remote channels can only list/get/update/run jobs for the current channel/chat_id; on single-owner channels such as the Pico WebUI, jobs are scoped to the whole channel.",
+				"description": "Action. Use 'get' before editing and 'update' to change jobs without losing payload. 'run' executes now without changing schedule. Remote channels scope list/get/update/run to current channel/chat_id; single-owner channels (e.g., Pico WebUI) scope to the whole channel.",
 			},
 			"name": map[string]any{
 				"type":        "string",
-				"description": "Optional job display name for update or add.",
+				"description": "Optional display name (add/update).",
 			},
 			"message": map[string]any{
 				"type":        "string",
-				"description": "The reminder/task message to display when triggered. If 'command' is used, this describes what the command does.",
+				"description": "Reminder/task message shown when triggered; if 'command' is set, describes what it does.",
 			},
 			"command": map[string]any{
 				"type":        "string",
-				"description": "Optional: Shell command to execute directly (e.g., 'df -h'). If set, the agent will run this command and report output instead of just showing the message. For update, omit to preserve the command or pass an empty string to clear it.",
+				"description": "Optional shell command to execute and report output instead of showing the message (e.g., 'df -h'). For update: omit to preserve, empty string to clear.",
 			},
 			"command_confirm": map[string]any{
 				"type":        "boolean",
-				"description": "Optional explicit confirmation flag for scheduling a shell command. Command execution must also be enabled via tools.cron.allow_command.",
+				"description": "Deprecated compatibility field. It cannot override tools.cron.allow_command, which must be enabled before a shell command can be scheduled or run.",
 			},
 			"at_seconds": map[string]any{
 				"type":        "integer",
-				"description": "One-time reminder: seconds from now when to trigger (e.g., 600 for 10 minutes later). Use this for one-time reminders like 'remind me in 10 minutes'.",
+				"description": "One-time reminder: seconds from now (e.g., 600 for 'remind me in 10 minutes').",
 			},
 			"every_seconds": map[string]any{
 				"type":        "integer",
-				"description": "Recurring interval in seconds (e.g., 3600 for every hour). Use this ONLY for recurring tasks like 'every 2 hours' or 'daily reminder'.",
+				"description": "Recurring interval in seconds (e.g., 3600 = hourly). Use ONLY for recurring tasks like 'every 2 hours' (7200) or 'daily reminder'.",
 			},
 			"cron_expr": map[string]any{
 				"type":        "string",
-				"description": "Cron expression for complex recurring schedules (e.g., '0 9 * * *' for daily at 9am). Use this for complex recurring schedules.",
+				"description": "Cron expression for complex recurring schedules (e.g., '0 9 * * *' = daily at 9am).",
 			},
 			"timezone": map[string]any{
 				"type":        "string",
-				"description": "Optional IANA time zone for cron_expr (e.g., 'Europe/Rome', 'America/New_York'). The expression is evaluated in this zone; omit it to use the process time zone. For update, pass an empty string to clear a previously set zone.",
+				"description": "Optional IANA time zone for cron_expr (e.g., 'Europe/Rome'); omit for process time zone. For update, empty string clears it.",
 			},
 			"job_id": map[string]any{
 				"type":        "string",
-				"description": "Job ID (for get/update/remove/enable/disable/run)",
+				"description": "Job ID (get/update/remove/enable/disable/run)",
 			},
 		},
 		"required": []string{"action"},
@@ -240,22 +239,21 @@ func (t *CronTool) addJob(ctx context.Context, args map[string]any) *toolshared.
 		schedule.TZ = timezone
 	}
 
-	// GHSA-pv8c-p6jf-3fpp: command scheduling requires internal channel. When
-	// allow_command is disabled, explicit confirmation is required as an override.
-	// Non-command reminders remain open to all channels.
+	// GHSA-pv8c-p6jf-3fpp: command scheduling is controlled by the config and
+	// cannot be enabled by a model-provided confirmation flag. Non-command
+	// reminders remain open to all channels.
 	command, _ := args["command"].(string)
-	commandConfirm, _ := args["command_confirm"].(bool)
 	if command != "" {
 		if !t.execEnabled {
 			return toolshared.ErrorResult("command execution is disabled")
+		}
+		if !t.allowCommand {
+			return toolshared.ErrorResult("command execution is disabled by tools.cron.allow_command")
 		}
 		if !constants.IsInternalChannel(channel) && !isCommandAllowedRemote(channel, chatID, t.commandAllowedRemotes) {
 			return toolshared.ErrorResult(
 				"scheduling command execution is restricted to internal channels or configured remote channels",
 			)
-		}
-		if !t.allowCommand && !commandConfirm {
-			return toolshared.ErrorResult("command_confirm=true is required when allow_command is disabled")
 		}
 	}
 
@@ -607,9 +605,8 @@ func (t *CronTool) validateCommandMutation(ctx context.Context, args map[string]
 			"updating command execution is restricted to internal channels or configured remote channels",
 		)
 	}
-	commandConfirm, _ := args["command_confirm"].(bool)
-	if !t.allowCommand && !commandConfirm {
-		return toolshared.ErrorResult("command_confirm=true is required when allow_command is disabled")
+	if !t.allowCommand {
+		return toolshared.ErrorResult("command execution is disabled by tools.cron.allow_command")
 	}
 	return nil
 }
@@ -859,6 +856,13 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 
 	// Execute command if present
 	if job.Payload.Command != "" {
+		if !t.allowCommand {
+			output := "Error executing scheduled command: command execution is disabled by tools.cron.allow_command"
+			return output, errors.Join(
+				fmt.Errorf("scheduled command not executed: command execution is disabled by tools.cron.allow_command"),
+				t.publishJobOutput(channel, chatID, output),
+			)
+		}
 		if !t.execEnabled || t.execTool == nil {
 			output := "Error executing scheduled command: command execution is disabled"
 			return output, errors.Join(

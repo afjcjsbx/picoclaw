@@ -76,6 +76,11 @@ var toolCatalog = []ToolSpec{
 		Description: "Apply targeted edits to existing files without rewriting everything.",
 	},
 	{Name: "append_file", Category: "filesystem", Description: "Append content to the end of an existing file."},
+	{
+		Name:        "delete_file",
+		Category:    "filesystem",
+		Description: "Move a single regular file within the writable workspace scope to the workspace trash.",
+	},
 	{Name: "exec", Category: "filesystem", Description: "Run shell commands inside the configured workspace sandbox."},
 	{
 		Name:        "cron",
@@ -166,6 +171,13 @@ var toolCatalog = []ToolSpec{
 		Category:    "memory",
 		Description: "Expand matches from compressed session history when the seahorse context manager is active.",
 		ReadOnly:    true,
+	},
+	{
+		Name:     "session_search",
+		Category: "memory",
+		Description: "Search and read past sessions (session_search, session_history) " +
+			"when the legacy context manager is active. Default visibility is chat; " +
+			"channel and agent expose other users' chats.",
 	},
 	{Name: "i2c", Category: "hardware", Description: "Interact with I2C hardware devices exposed on the host."},
 	{Name: "spi", Category: "hardware", Description: "Interact with SPI hardware devices exposed on the host."},
@@ -275,6 +287,8 @@ func (t *ToolsConfig) toolEnabledFlag(name string) *bool {
 		return &t.AppendFile.Enabled
 	case "cron":
 		return &t.Cron.Enabled
+	case "delete_file":
+		return &t.DeleteFile.Enabled
 	case "edit_file":
 		return &t.EditFile.Enabled
 	case "exec":
@@ -311,6 +325,8 @@ func (t *ToolsConfig) toolEnabledFlag(name string) *bool {
 		return &t.SendFile.Enabled
 	case "send_tts":
 		return &t.SendTTS.Enabled
+	case "session_search", "session_history":
+		return &t.SessionSearch.Enabled
 	case "serial":
 		return &t.Serial.Enabled
 	case "skills":

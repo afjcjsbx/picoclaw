@@ -47,7 +47,10 @@ func TestLauncherUsesGatewayIPC(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			upgrader := websocket.Upgrader{Subprotocols: []string{"token.pico-test"}}
+			upgrader := websocket.Upgrader{
+				Subprotocols: []string{"token.pico-test"},
+				CheckOrigin:  func(*http.Request) bool { return true },
+			}
 			conn, upgradeErr := upgrader.Upgrade(w, r, nil)
 			if upgradeErr == nil {
 				defer conn.Close()
@@ -144,7 +147,10 @@ func TestLauncherUsesGatewayIPC(t *testing.T) {
 	}
 
 	dialer := websocket.Dialer{Subprotocols: []string{"browser-test"}, HandshakeTimeout: 3 * time.Second}
-	conn, wsResp, err := dialer.Dial("ws"+strings.TrimPrefix(launcher.URL, "http")+"/pico/ws", nil)
+	conn, wsResp, err := dialer.Dial(
+		"ws"+strings.TrimPrefix(launcher.URL, "http")+"/pico/ws",
+		http.Header{"Origin": {launcher.URL}},
+	)
 	if wsResp != nil {
 		_ = wsResp.Body.Close()
 	}

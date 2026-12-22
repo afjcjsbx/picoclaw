@@ -115,9 +115,10 @@ binary-size measurements, and the Matrix and WhatsApp Native exceptions.
 
 ### What is not configurable
 
-`agents.defaults.context_manager_config` is accepted by the config schema and
-passed to the factory, but `newSeahorseContextManager` ignores it. The engine
-always receives only `DBPath`:
+`agents.defaults.context_manager_config` supports the summarizer settings
+described above (`summarizer_model`, `summarizer_max_tokens`,
+`summarizer_temperature`), but `newSeahorseContextManager` still passes only
+`DBPath` to the engine:
 
 ```go
 engine, err := seahorse.NewEngine(seahorse.Config{
@@ -541,9 +542,9 @@ and the adapter turns that into an empty `AssembleResponse`.
 The pattern compiler supports `*` (any run of non-colon characters) and `**`
 (any run, including colons), anchors the pattern at both ends, and treats
 everything else literally. Patterns are matched against the full session key, so
-`heartbeat` does not match `heartbeat:foo`; `heartbeat*` would. Because
-`context_manager_config` is ignored, users cannot add patterns.
-`StatelessSessionPatterns` is compiled but never populated.
+`heartbeat` does not match `heartbeat:foo`; `heartbeat*` would. Ignore and
+stateless session patterns are not exposed in `context_manager_config`, so
+users cannot add patterns. `StatelessSessionPatterns` is compiled but never populated.
 
 Heartbeat turns also set `NoHistory`, so they do not assemble or ingest in the
 first place. The hardcoded ignore is a second layer.
@@ -922,10 +923,26 @@ Important edge cases:
 
 ### Summarizer model and retries
 
-The summarizer uses the **default agent's** provider and resolved candidate
-model, captured when the context manager is built. Routed agents' sessions are
-summarized with that model, not with their own model. After a hot reload the
-captured provider and model are stale.
+The summarizer resolves the **current default agent's** compaction target on
+every call. In precedence order it uses:
+
+1. `agents.defaults.context_manager_config.summarizer_model`, a `model_list`
+   entry name (or its `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_MODEL`
+   environment override). An unknown name logs a warning and falls back to the
+   default agent's own model.
+2. `agents.defaults.auxiliary.compaction` when configured and usable.
+3. the primary provider/model.
+
+Routed agents' sessions are still summarized with that default-agent target.
+`context_manager_config.summarizer_max_tokens` overrides the per-level output
+budget, and `summarizer_temperature` overrides the sampling temperature; both
+also accept environment overrides. Without them, the auxiliary or configured
+model entry's own `max_tokens` caps the request budget. Because the target is
+read from the live registry and configuration, a hot reload swaps the
+summarizer provider, model, and sampling settings immediately instead of
+leaving them pinned to the objects captured at startup. The reload path logs
+the resolved summarizer target after every reload, including when the target is
+unchanged or unavailable.
 
 The adapter sends a single user message containing the prompt, with no tools,
 `MaxTokens` and `Temperature` from the compaction level, and
@@ -1144,10 +1161,11 @@ Updated:
 
 - `conversations.updated_at` is refreshed when a message is inserted and when a
   context rewrite or compaction apply bumps the conversation version.
+- `summaries.model` records the model that served the summary LLM call; it is
+  empty when the deterministic truncation fallback produced the summary.
 
 Not updated:
 
-- `summaries.model` is never populated; the summarizer model name is not stored.
 - The JSONL summary field. Seahorse summaries exist only in SQLite.
 
 ### Clearing a session
@@ -1394,11 +1412,13 @@ in.
 | --- | --- | --- |
 | `agents.defaults.context_manager` | `""` (legacy) | Set to `seahorse` to enable |
 | `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER` | unset | Environment override for the above |
-| `agents.defaults.context_manager_config` | unset | Accepted, ignored by Seahorse |
+| `agents.defaults.context_manager_config.summarizer_model` | unset | Optional `model_list` entry used for summarization; falls back to `auxiliary.compaction` or the agent model. Env `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_MODEL` |
+| `agents.defaults.context_manager_config.summarizer_max_tokens` | `0` (unset) | Overrides the summarizer output token budget. Env `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_MAX_TOKENS` |
+| `agents.defaults.context_manager_config.summarizer_temperature` | unset | Overrides the summarizer sampling temperature. Env `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_TEMPERATURE` |
 | `agents.defaults.context_window` | `max_tokens * 4` | Assembly budget and compaction trigger base |
 | `agents.defaults.max_tokens` | `32768` | Output reserve subtracted from the assembly budget |
 | `agents.defaults.summarize_token_percent` | `75` | Agent-level threshold for pre-LLM compaction |
-| `agents.defaults.summarize_message_threshold` | `20` | Deprecated and ignored |
+| `agents.defaults.summarize_message_threshold` | `0` (unset) | Deprecated and ignored; logs a warning when present |
 | `session.prune.enabled` | `false` | Master switch for pruning |
 | `session.prune.max_age_days` | `0` | Age threshold, disabled |
 | `session.prune.max_sessions` | `0` | Session-count cap, disabled |
@@ -1688,9 +1708,16 @@ manager keeps:
 - the original database path and SQLite handles;
 - the original default agent's session store used for startup bootstrap
   (`Clear` resolves the owning agent dynamically and may use a newer store);
-- the original provider object and model captured by `providerToCompleteFn`;
 - the original pruning configuration and loop;
 - the original conversation lock manager and dedup state.
+
+The summarizer target is *not* pinned: the completion function reads the
+current default agent and config on every call, so changes to the primary model,
+`auxiliary.compaction`, or the summarizer settings under
+`context_manager_config` take effect on the next compaction. The reload path
+logs the resolved summarizer model, and an in-flight summarization is tracked
+as an active request so reload waits for it before closing the old stateful
+provider.
 
 The new registry does not get `short_grep` and `short_expand`, because they were
 registered directly on the previous registry's agents and are not part of
@@ -1699,10 +1726,11 @@ registered directly on the previous registry's agents and are not part of
 Practical consequences after a reload:
 
 - Retrieval tools disappear from the model's tool list.
-- Automatic compaction may fail if the old provider was closed or its
-  credentials changed.
-- Changing `context_manager`, `context_manager_config`, workspace, pruning
-  settings, or the summarizer model has no effect until a full gateway restart.
+- Changing `model_name`, `auxiliary.compaction`, or the summarizer settings
+  under `context_manager_config` refreshes the summarizer provider/model for the
+  next compaction.
+- Changing `context_manager`, other `context_manager_config` keys, workspace, or
+  pruning settings has no effect until a full gateway restart.
 - Newly added agents use the shared manager for assembly and ingestion, but
   their startup history is not bootstrapped.
 
@@ -1808,34 +1836,34 @@ can decide whether they matter for a deployment.
     Pre-existing history of routed agents is never imported.
 25. **The database lives in the default agent's workspace.**
     Changing the default agent or its workspace changes the database location.
-26. **`context_manager_config` is ignored.**
+26. **`context_manager_config` only exposes summarizer settings.**
     Database path, ignore patterns, and stateless patterns cannot be configured.
 27. **A factory failure falls back to legacy with only a warning.**
     Corrupt or unreadable databases do not stop the gateway.
 28. **Hot reload does not rebuild the manager.**
-    Provider, model, config, and session-store references stay stale, and the
-    retrieval tools disappear from the new registry.
+    The summarizer provider/model is re-resolved dynamically, but the database,
+    pruning configuration, session-store references, and retrieval-tool
+    registrations stay stale, and the retrieval tools disappear from the new
+    registry.
 29. **Async compaction outlives the turn.**
     It uses `shutdownCtx`. `Close` cancels but does not wait, so a database close
     can race with a running condensed loop.
-30. **`summaries.model` is never populated.**
-    There is no record of which model produced a summary.
-31. **The compaction event miscounts.**
+30. **The compaction event miscounts.**
     `agent.session.summarize` sets `SummarizedMessages` to the number of
     summaries, not messages.
 
 ### Storage and maintenance
 
-32. **Compaction does not reclaim disk.**
+31. **Compaction does not reclaim disk.**
     Raw messages and all summaries are retained. Only pruning deletes data.
-33. **Trigram availability is effectively required.**
+32. **Trigram availability is effectively required.**
     A missing trigram tokenizer logs a warning, then schema creation fails and
     the runtime falls back to legacy.
-34. **No encryption and no restrictive file mode.**
+33. **No encryption and no restrictive file mode.**
     The database is readable by anyone who can read the workspace.
-35. **`DBFileSize` ignores `-shm`.**
+34. **`DBFileSize` ignores `-shm`.**
     Size reports can undercount transient shared-memory files.
-36. **Empty conversation rows are never pruned.**
+35. **Empty conversation rows are never pruned.**
     `Assemble` and `Compact` create a `conversations` row before any message
     exists. The row has no timestamp for pruning to use, so it is treated as
     undated, is never selected, and still counts toward `max_sessions`.

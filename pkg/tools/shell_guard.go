@@ -50,6 +50,9 @@ type guardInput struct {
 	command string
 	lower   string
 	cwd     string
+	// cwdPath is the absolute, symlink-resolved working directory computed by
+	// guardWorkspace for the later guard layers.
+	cwdPath string
 	// analysis is the shared parse of the command.
 	analysis shellguard.Analysis
 	// denyForms are the text forms the deny patterns match: the command with
@@ -135,30 +138,32 @@ func (t *ExecTool) guardDefaultDeny(in *guardInput) error {
 }
 
 func (t *ExecTool) guardWorkspace(in *guardInput) error {
-	if !t.restrictToWorkspace {
-		return nil
-	}
-	// The AST pass understands ... components, but these dotted variants are
-	// still caught byte-wise for the platform-independent cases and for
-	// commands the parser cannot inspect.
-	if pathTraversalPattern.MatchString(in.command) {
-		return blockedBySafetyGuard("path traversal detected")
-	}
-
 	cwdPath, err := filepath.Abs(in.cwd)
 	if err != nil {
-		return blockedBySafetyGuard("working directory cannot be resolved")
-	}
-	// Resolve symlinks in the workspace root too. Candidate paths are resolved
-	// with EvalSymlinks before the containment check, so comparing them against
-	// an unresolved root reports every relative path as an escape whenever the
-	// workspace path contains a symlink (for example /var -> /private/var on
-	// macOS, or a symlinked project directory).
-	if resolved, err := filepath.EvalSymlinks(cwdPath); err == nil {
+		if t.restrictToWorkspace {
+			return blockedBySafetyGuard("working directory cannot be resolved")
+		}
+		cwdPath = in.cwd
+	} else if resolved, resolveErr := filepath.EvalSymlinks(cwdPath); resolveErr == nil {
+		// Resolve symlinks in the workspace root too. Candidate paths are
+		// resolved with EvalSymlinks before the containment check, so comparing
+		// them against an unresolved root reports every relative path as an
+		// escape whenever the workspace path contains a symlink (for example
+		// /var -> /private/var on macOS, or a symlinked project directory).
 		cwdPath = resolved
 	}
+	in.cwdPath = cwdPath
 
-	return t.checkWorkspacePaths(in, cwdPath)
+	if t.restrictToWorkspace {
+		// The AST pass understands ... components, but these dotted variants are
+		// still caught byte-wise for the platform-independent cases and for
+		// commands the parser cannot inspect.
+		if pathTraversalPattern.MatchString(in.command) {
+			return blockedBySafetyGuard("path traversal detected")
+		}
+		return t.checkWorkspacePaths(in, cwdPath)
+	}
+	return t.checkProtectedPaths(in, cwdPath)
 }
 
 // guardRisk is the last built-in layer: it sees commands that the byte-level
@@ -169,7 +174,17 @@ func (t *ExecTool) guardRisk(in *guardInput) error {
 	if t.commandMatchesCommandAllowPattern(in.lower) {
 		return nil
 	}
-	if blocked := t.riskGuard.Check(in.command, in.analysis.RiskFile); blocked != nil {
+	var ctx shellguard.GuardContext
+	if t.workingDir != "" {
+		root := t.workspaceRoot(in.cwdPath)
+		ctx = shellguard.GuardContext{
+			Cwd: in.cwdPath,
+			AllowPath: func(p string) bool {
+				return t.workspacePathAllowed(p, root)
+			},
+		}
+	}
+	if blocked := t.riskGuard.Check(in.command, in.analysis.RiskFile, ctx); blocked != nil {
 		return blocked
 	}
 	return nil

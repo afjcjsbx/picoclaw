@@ -71,13 +71,13 @@ export const UserMessage = memo(function UserMessage({
             className={cn(
               "wrap-break-word whitespace-pre-wrap",
               isCommand
-                ? "rounded-xl border border-zinc-200 bg-transparent px-4 py-3 font-mono text-[14px] text-zinc-800 dark:border-zinc-800/60 dark:bg-[#121212] dark:text-zinc-200 dark:shadow-sm"
-                : "bg-muted text-foreground rounded-2xl rounded-tr-sm px-5 py-3 text-[17px] leading-[1.75]",
+                ? "rounded-lg border border-[#2a2a33] bg-[#101013] px-4 py-3 font-mono text-[14px] text-[#f2f1e8] shadow-none"
+                : "bg-surface text-foreground border-border rounded-lg rounded-tr-sm border px-4 py-3 text-[16px] leading-[1.7]",
             )}
           >
             {isCommand ? (
               <div className="flex items-start gap-2.5">
-                <span className="font-bold text-emerald-600 select-none dark:text-emerald-400">
+                <span className="text-pc-yellow font-medium select-none">
                   ❯
                 </span>
                 <span className="mt-[1px]">{content}</span>
@@ -102,7 +102,7 @@ export const UserMessage = memo(function UserMessage({
             .map((attachment, index) => {
               const card = (
                 <>
-                  <span className="bg-background/70 text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-lg">
+                  <span className="bg-background text-muted-foreground border-border flex size-9 shrink-0 items-center justify-center rounded-md border">
                     <IconFileText className="size-4" />
                   </span>
                   <span className="min-w-0">
@@ -117,14 +117,14 @@ export const UserMessage = memo(function UserMessage({
                 </>
               )
               const className =
-                "bg-muted/50 border-border/60 flex w-fit max-w-full items-center gap-2 rounded-xl border px-3 py-2"
+                "bg-surface border-border flex w-fit max-w-full items-center gap-2 rounded-lg border px-3 py-2"
 
               return attachment.url ? (
                 <a
                   key={`${attachment.url}-${index}`}
                   href={attachment.url}
                   download={attachment.filename}
-                  className={`${className} dark:hover:border-brand/40 hover:border-violet-500/40`}
+                  className={`${className} hover:border-border-strong`}
                 >
                   {card}
                 </a>
@@ -141,7 +141,7 @@ export const UserMessage = memo(function UserMessage({
       )}
 
       {(formattedTimestamp || hasText || attachments.length > 0) && (
-        <div className="flex items-center gap-1 px-1 text-[12px] text-zinc-400">
+        <div className="text-muted-foreground flex items-center gap-1 px-1 font-mono text-[11px]">
           {formattedTimestamp && <span>{formattedTimestamp}</span>}
           {hasText && (
             <Button
@@ -150,16 +150,14 @@ export const UserMessage = memo(function UserMessage({
               size="icon"
               className={cn(
                 "size-6",
-                isCommand
-                  ? "text-zinc-700 dark:text-zinc-200"
-                  : "text-foreground",
+                "text-muted-foreground hover:text-foreground",
               )}
               onClick={() => void copy(content)}
               aria-label={copyMessageLabel}
               title={copyMessageLabel}
             >
               {isCopied ? (
-                <IconCheck className="size-3.5 text-green-500" />
+                <IconCheck className="text-pc-orange size-3.5" />
               ) : (
                 <IconCopy className="size-3.5" />
               )}

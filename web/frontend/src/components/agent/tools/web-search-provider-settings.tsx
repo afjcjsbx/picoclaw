@@ -52,11 +52,11 @@ export function WebSearchProviderSettings({
 
   return (
     <div className="space-y-4">
-      <h3 className="text-foreground/80 text-[13px] font-bold tracking-widest uppercase">
+      <h3 className="text-muted-foreground font-label text-[10px] font-medium tracking-[0.08em] uppercase">
         {t("pages.agent.tools.web_search.providers_config", "Integrations")}
       </h3>
 
-      <div className="bg-card border-border/40 divide-border/40 divide-y overflow-hidden rounded-2xl border shadow-sm">
+      <div className="bg-card border-border divide-border divide-y overflow-hidden rounded-lg border">
         {Object.entries(settings).map(([providerId, providerSettings]) => (
           <ProviderCard
             key={providerId}
@@ -113,7 +113,7 @@ function ProviderCard({
     <div
       className={cn(
         "group flex flex-col transition-colors",
-        isExpanded ? "bg-muted/5" : "hover:bg-muted/20",
+        isExpanded ? "bg-surface" : "hover:bg-muted/40",
       )}
     >
       <div className="flex items-center justify-between gap-4 p-5">
@@ -133,15 +133,15 @@ function ProviderCard({
             <IconChevronDown className="size-[18px]" />
           </div>
           <div className="flex items-center gap-3">
-            <span className="text-foreground/90 text-[15px] font-semibold tracking-tight">
+            <span className="text-foreground/90 text-[15px] font-medium tracking-tight">
               {providerLabel}
             </span>
             {settings.enabled ? (
-              <span className="inline-block rounded-md bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold tracking-wider text-emerald-600 uppercase dark:text-emerald-400">
+              <span className="font-label inline-block rounded-md bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium tracking-wider text-[#2d8a61] uppercase dark:text-[#62c79a]">
                 {t("pages.agent.tools.filter.enabled", "Enabled")}
               </span>
             ) : (
-              <span className="bg-muted text-muted-foreground/70 inline-block rounded-md px-2 py-0.5 text-[10px] font-bold tracking-wider uppercase">
+              <span className="border-border bg-surface text-muted-foreground font-label inline-block rounded-md border px-2 py-0.5 text-[10px] font-medium tracking-wider uppercase">
                 {t("pages.agent.tools.filter.disabled", "Disabled")}
               </span>
             )}
@@ -167,7 +167,7 @@ function ProviderCard({
       {isExpanded && (
         <div
           id={`web-search-provider-${providerId}`}
-          className="animate-in fade-in slide-in-from-top-1 border-border/10 border-t px-6 pt-1 pb-6 duration-200"
+          className="animate-in fade-in slide-in-from-top-1 border-border border-t px-6 pt-1 pb-6 duration-200"
         >
           <div className="ml-8 flex max-w-xl flex-col gap-5">
             <ProviderField
@@ -187,7 +187,7 @@ function ProviderCard({
                     max_results: Number(event.target.value) || 0,
                   }))
                 }
-                className="bg-muted/40 hover:bg-muted/60 focus:bg-background focus:ring-primary/20 h-10 rounded-xl border-transparent shadow-none transition-colors"
+                className="bg-surface focus-visible:bg-background h-10 rounded-lg"
               />
             </ProviderField>
 
@@ -207,7 +207,7 @@ function ProviderCard({
                     "pages.agent.tools.web_search.base_url_placeholder",
                     "Optional endpoint override",
                   )}
-                  className="bg-muted/40 hover:bg-muted/60 focus:bg-background focus:ring-primary/20 h-10 rounded-xl border-transparent shadow-none transition-colors"
+                  className="bg-surface focus-visible:bg-background h-10 rounded-lg"
                 />
               </ProviderField>
             )}
@@ -229,7 +229,7 @@ function ProviderCard({
                     }))
                   }
                   placeholder={apiKeyPlaceholder}
-                  className="bg-muted/40 hover:bg-muted/60 focus:bg-background focus:ring-primary/20 h-10 rounded-xl border-transparent transition-colors"
+                  className="bg-surface focus-visible:bg-background h-10 rounded-lg"
                 />
               </ProviderField>
             )}
@@ -250,7 +250,7 @@ function ProviderCard({
                     "pages.agent.tools.web_search.model_placeholder",
                     "Optional model override",
                   )}
-                  className="bg-muted/40 hover:bg-muted/60 focus:bg-background focus:ring-primary/20 h-10 rounded-xl border-transparent shadow-none transition-colors"
+                  className="bg-surface focus-visible:bg-background h-10 rounded-lg"
                 />
               </ProviderField>
             )}
@@ -272,7 +272,7 @@ function ProviderField({
 }) {
   return (
     <div className={cn("space-y-1.5", className)}>
-      <label className="text-foreground/80 text-[13px] font-semibold">
+      <label className="text-foreground/80 text-[13px] font-medium">
         {label}
       </label>
       {children}

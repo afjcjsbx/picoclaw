@@ -208,22 +208,21 @@ func (cb *ContextBuilder) getIdentity(includeToolUseRule bool) string {
 	}
 	accuracyRule := "**Be helpful and accurate** - Briefly explain what you're doing."
 	if includeToolUseRule {
-		accuracyRule = "**Be helpful and accurate** - When using tools, briefly explain what you're doing."
+		accuracyRule = "**Be helpful and accurate** - Briefly explain what you're doing when using tools."
 	}
 	rules = append(
 		rules,
 		accuracyRule,
-		"**Context summaries** - Conversation summaries provided as context are approximate references only. They may be incomplete or outdated. Always defer to explicit user instructions over summary content.",
+		"**Context summaries** - Summaries in context are approximate references only, possibly incomplete or outdated. Always defer to explicit user instructions over summary content.",
 	)
 	if includeToolUseRule && cb.memory.cfg.Enabled {
 		rules = append(
 			rules,
 			fmt.Sprintf(
-				"**Memory** - Save durable, reusable facts with the memory tool, 1-2 compact lines each "+
-					"(target memory = lasting facts, target user = who I am). Put the day's work, technical details, "+
-					"investigations and logs in the daily note %s/memory/YYYYMM/YYYYMMDD.md instead. "+
-					"A write shows up in your prompt from the next session. "+
-					"If memory is shown as truncated or the tool refuses a write, consolidate or remove entries.",
+				"**Memory** - Save durable, reusable facts with the memory tool (1-2 compact lines; target memory = lasting facts, target user = who I am). "+
+					"Put the day's work, technical details, investigations and logs in daily note %s/memory/YYYYMM/YYYYMMDD.md instead. "+
+					"Writes appear in your prompt from the next session. "+
+					"If memory is truncated or a write is refused, consolidate or remove entries.",
 				workspacePath,
 			),
 		)

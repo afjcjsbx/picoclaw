@@ -38,10 +38,18 @@ func TestSpawnTool_DescriptionTeachesWhenToDelegate(t *testing.T) {
 	description := NewSpawnTool().Description()
 	for _, want := range []string{
 		"2+ independent parts",
-		"instead of doing them sequentially yourself",
+		"instead of doing those parts sequentially yourself",
 		"reasoning-heavy",
 		"one- or two-step mechanical work",
 	} {
+		if !strings.Contains(description, want) {
+			t.Fatalf("spawn description missing %q: %q", want, description)
+		}
+	}
+	if !strings.Contains(description, SubagentDelegationGuidance) {
+		t.Fatalf("spawn description does not reuse shared subagent guidance: %q", description)
+	}
+	for _, want := range []string{"child_id", "consolidated per group"} {
 		if !strings.Contains(description, want) {
 			t.Fatalf("spawn description missing %q: %q", want, description)
 		}

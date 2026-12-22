@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -465,10 +466,11 @@ func TestProviderToCompleteFn(t *testing.T) {
 	}
 
 	completeFn := providerToCompleteFnWithOptions(mp, "test-model-v1", llmRetry{}, nil)
-	result, err := completeFn(context.Background(), "Summarize this text", seahorse.CompleteOptions{
+	opts := seahorse.CompleteOptions{
 		MaxTokens:   500,
 		Temperature: 0.3,
-	})
+	}
+	result, model, err := completeFn(context.Background(), "Summarize this text", opts)
 	if err != nil {
 		t.Fatalf("completeFn: %v", err)
 	}
@@ -501,6 +503,9 @@ func TestProviderToCompleteFn(t *testing.T) {
 	}
 	if capturedOptions["prompt_cache_key"] != "seahorse" {
 		t.Errorf("prompt_cache_key = %v, want 'seahorse'", capturedOptions["prompt_cache_key"])
+	}
+	if model != "test-model-v1" {
+		t.Errorf("reported model = %q, want 'test-model-v1'", model)
 	}
 }
 
@@ -536,7 +541,7 @@ func TestProviderToCompleteFnError(t *testing.T) {
 	}
 
 	completeFn := providerToCompleteFnWithOptions(mp, "test-model", llmRetry{}, nil)
-	_, err := completeFn(context.Background(), "test prompt", seahorse.CompleteOptions{})
+	_, _, err := completeFn(context.Background(), "test prompt", seahorse.CompleteOptions{})
 	if err == nil {
 		t.Error("expected error from canceled context")
 	}
@@ -1598,9 +1603,9 @@ func TestSeahorsePruneReachesEveryAgentStore(t *testing.T) {
 func TestSeahorseCompact_Manual(t *testing.T) {
 	var prompts []string
 	engine, err := seahorse.NewEngine(seahorse.Config{DBPath: t.TempDir() + "/test.db"},
-		func(_ context.Context, prompt string, _ seahorse.CompleteOptions) (string, error) {
+		func(_ context.Context, prompt string, _ seahorse.CompleteOptions) (string, string, error) {
 			prompts = append(prompts, prompt)
-			return "short summary", nil
+			return "short summary", "", nil
 		})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
@@ -1841,8 +1846,8 @@ func TestSeahorseAssemble_IgnoredSession(t *testing.T) {
 			DBPath:                t.TempDir() + "/test.db",
 			IgnoreSessionPatterns: []string{"ignored:*"},
 		},
-		func(context.Context, string, seahorse.CompleteOptions) (string, error) {
-			return "summary", nil
+		func(context.Context, string, seahorse.CompleteOptions) (string, string, error) {
+			return "summary", "", nil
 		},
 	)
 	if err != nil {
@@ -1868,5 +1873,296 @@ func TestSeahorseAssemble_IgnoredSession(t *testing.T) {
 			len(resp.History),
 			resp.Summary,
 		)
+	}
+}
+
+func auxiliaryModelsConfig(t *testing.T, defaultModel, auxiliaryCompaction string) *config.Config {
+	t.Helper()
+	return &config.Config{
+		Agents: config.AgentsConfig{Defaults: config.AgentDefaults{
+			Workspace:         t.TempDir(),
+			ModelName:         defaultModel,
+			MaxTokens:         1000,
+			ContextWindow:     100000,
+			MaxToolIterations: 10,
+			ContextManager:    "seahorse",
+			Auxiliary:         config.AuxiliaryModels{Compaction: auxiliaryCompaction},
+		}},
+		ModelList: []*config.ModelConfig{
+			{ModelName: "old-model", Model: "openai/gpt-old", APIKeys: config.SimpleSecureStrings("k")},
+			{ModelName: "new-model", Model: "openai/gpt-new", APIKeys: config.SimpleSecureStrings("k")},
+			{ModelName: "old-cheap", Model: "openai/gpt-old-cheap", APIKeys: config.SimpleSecureStrings("k")},
+			{ModelName: "new-cheap", Model: "openai/gpt-new-cheap", APIKeys: config.SimpleSecureStrings("k")},
+		},
+	}
+}
+
+func recordedModels(p *auxRecorder) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.models...)
+}
+
+func ingestSeahorseReloadSession(t *testing.T, mgr *seahorseContextManager, sessionKey string) {
+	t.Helper()
+	ctx := context.Background()
+	for i := 0; i < 40; i++ {
+		for _, role := range []string{"user", "assistant"} {
+			if err := mgr.Ingest(ctx, &IngestRequest{
+				SessionKey: sessionKey,
+				Message: protocoltypes.Message{
+					Role:    role,
+					Content: fmt.Sprintf("%s reload message %d with some body text", role, i),
+				},
+			}); err != nil {
+				t.Fatalf("Ingest: %v", err)
+			}
+		}
+	}
+}
+
+func compactSeahorseReloadSession(t *testing.T, mgr *seahorseContextManager, sessionKey string) {
+	t.Helper()
+	outcome := &commands.CompactOutcome{}
+	if err := mgr.Compact(context.Background(), &CompactRequest{
+		SessionKey: sessionKey,
+		Reason:     ContextCompressReasonManual,
+		Force:      true,
+		Outcome:    outcome,
+	}); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if outcome.LeafSummaries+outcome.CondensedSummaries == 0 {
+		t.Fatalf("Compact created no summaries: %+v", outcome)
+	}
+}
+
+func TestSeahorseSummarizerUsesConfiguredModelAndSampling(t *testing.T) {
+	cfg := auxiliaryModelsConfig(t, "old-model", "old-cheap")
+	cfg.Agents.Defaults.ContextManagerConfig = json.RawMessage(`{
+		"summarizer_model": "new-cheap",
+		"summarizer_max_tokens": 444,
+		"summarizer_temperature": 0.15
+	}`)
+	primary := &auxRecorder{}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), primary)
+	mgr, ok := al.contextManager.(*seahorseContextManager)
+	if !ok {
+		t.Fatalf("context manager = %T, want *seahorseContextManager", al.contextManager)
+	}
+	agent := al.registry.GetDefaultAgent()
+	if len(agent.SummarizerCandidates) != 1 {
+		t.Fatalf("SummarizerCandidates = %d, want 1", len(agent.SummarizerCandidates))
+	}
+	explicit := &auxRecorder{}
+	agent.CandidateProviders[candidateProviderKey(agent.SummarizerCandidates[0])] = explicit
+
+	ingestSeahorseReloadSession(t, mgr, "configured-model")
+	compactSeahorseReloadSession(t, mgr, "configured-model")
+
+	if got := recordedModels(primary); len(got) != 0 {
+		t.Fatalf("primary models = %v, want none", got)
+	}
+	if got := recordedModels(explicit); len(got) == 0 || got[0] != "gpt-new-cheap" {
+		t.Fatalf("configured models = %v, want gpt-new-cheap", got)
+	}
+	opts := explicit.recordedOptions()
+	if len(opts) == 0 {
+		t.Fatal("configured model received no requests")
+	}
+	if got := opts[0]["max_tokens"]; got != 444 {
+		t.Errorf("max_tokens = %v, want 444", got)
+	}
+	if got := opts[0]["temperature"]; got != 0.15 {
+		t.Errorf("temperature = %v, want 0.15", got)
+	}
+}
+
+func TestSeahorseSummarizerInvalidConfiguredModelFallsBackToAgentModel(t *testing.T) {
+	cfg := auxiliaryModelsConfig(t, "old-model", "old-cheap")
+	cfg.Agents.Defaults.ContextManagerConfig = json.RawMessage(`{"summarizer_model":"missing-model"}`)
+	primary := &auxRecorder{}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), primary)
+	mgr, ok := al.contextManager.(*seahorseContextManager)
+	if !ok {
+		t.Fatalf("context manager = %T, want *seahorseContextManager", al.contextManager)
+	}
+	agent := al.registry.GetDefaultAgent()
+	if len(agent.SummarizerCandidates) != 0 {
+		t.Fatalf("SummarizerCandidates = %d, want 0 for an invalid name", len(agent.SummarizerCandidates))
+	}
+	if len(agent.CompactionCandidates) != 1 {
+		t.Fatalf("CompactionCandidates = %d, want 1", len(agent.CompactionCandidates))
+	}
+	aux := &auxRecorder{}
+	agent.CandidateProviders[candidateProviderKey(agent.CompactionCandidates[0])] = aux
+
+	ingestSeahorseReloadSession(t, mgr, "invalid-configured-model")
+	compactSeahorseReloadSession(t, mgr, "invalid-configured-model")
+
+	if got := recordedModels(aux); len(got) != 0 {
+		t.Fatalf("auxiliary models = %v, want none after invalid summarizer_model", got)
+	}
+	if got := recordedModels(primary); len(got) == 0 || got[0] != "gpt-old" {
+		t.Fatalf("primary models = %v, want gpt-old", got)
+	}
+}
+
+func TestSeahorseSummarizerHonorsAuxiliaryMaxTokens(t *testing.T) {
+	cfg := auxiliaryModelsConfig(t, "old-model", "old-cheap")
+	cfg.ModelList[2].MaxTokens = 321
+	primary := &auxRecorder{}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), primary)
+	mgr, ok := al.contextManager.(*seahorseContextManager)
+	if !ok {
+		t.Fatalf("context manager = %T, want *seahorseContextManager", al.contextManager)
+	}
+	agent := al.registry.GetDefaultAgent()
+	if len(agent.CompactionCandidates) != 1 {
+		t.Fatalf("CompactionCandidates = %d, want 1", len(agent.CompactionCandidates))
+	}
+	aux := &auxRecorder{}
+	agent.CandidateProviders[candidateProviderKey(agent.CompactionCandidates[0])] = aux
+
+	ingestSeahorseReloadSession(t, mgr, "auxiliary-max-tokens")
+	compactSeahorseReloadSession(t, mgr, "auxiliary-max-tokens")
+
+	opts := aux.recordedOptions()
+	if len(opts) == 0 {
+		t.Fatal("auxiliary model received no requests")
+	}
+	if got := opts[0]["max_tokens"]; got != 321 {
+		t.Errorf("max_tokens = %v, want 321 from the auxiliary model entry", got)
+	}
+}
+
+func TestSeahorseSummarizerResolvesNewConfiguredModelAfterHotReload(t *testing.T) {
+	cfg1 := auxiliaryModelsConfig(t, "old-model", "old-cheap")
+	cfg1.Agents.Defaults.ContextManagerConfig = json.RawMessage(`{"summarizer_model":"old-cheap"}`)
+	primary := &auxRecorder{}
+	al := NewAgentLoop(cfg1, bus.NewMessageBus(), primary)
+	mgr, ok := al.contextManager.(*seahorseContextManager)
+	if !ok {
+		t.Fatalf("context manager = %T, want *seahorseContextManager", al.contextManager)
+	}
+	oldAgent := al.registry.GetDefaultAgent()
+	if len(oldAgent.SummarizerCandidates) != 1 {
+		t.Fatalf("old SummarizerCandidates = %d, want 1", len(oldAgent.SummarizerCandidates))
+	}
+	oldConfigured := &auxRecorder{}
+	oldAgent.CandidateProviders[candidateProviderKey(oldAgent.SummarizerCandidates[0])] = oldConfigured
+
+	ingestSeahorseReloadSession(t, mgr, "reload-configured-before")
+	compactSeahorseReloadSession(t, mgr, "reload-configured-before")
+	if got := recordedModels(oldConfigured); len(got) == 0 || got[0] != "gpt-old-cheap" {
+		t.Fatalf("old configured models = %v, want gpt-old-cheap", got)
+	}
+	oldCalls := len(recordedModels(oldConfigured))
+
+	cfg2 := auxiliaryModelsConfig(t, "old-model", "old-cheap")
+	cfg2.Agents.Defaults.ContextManagerConfig = json.RawMessage(`{"summarizer_model":"new-cheap"}`)
+	newPrimary := &auxRecorder{}
+	if err := al.ReloadProviderAndConfig(context.Background(), newPrimary, cfg2); err != nil {
+		t.Fatalf("ReloadProviderAndConfig: %v", err)
+	}
+	newAgent := al.registry.GetDefaultAgent()
+	if len(newAgent.SummarizerCandidates) != 1 {
+		t.Fatalf("new SummarizerCandidates = %d, want 1", len(newAgent.SummarizerCandidates))
+	}
+	newConfigured := &auxRecorder{}
+	newAgent.CandidateProviders[candidateProviderKey(newAgent.SummarizerCandidates[0])] = newConfigured
+
+	ingestSeahorseReloadSession(t, mgr, "reload-configured-after")
+	compactSeahorseReloadSession(t, mgr, "reload-configured-after")
+	if got := recordedModels(oldConfigured); len(got) != oldCalls {
+		t.Fatalf("old configured models after reload = %v, want %d calls", got, oldCalls)
+	}
+	if got := recordedModels(newConfigured); len(got) == 0 || got[0] != "gpt-new-cheap" {
+		t.Fatalf("new configured models = %v, want gpt-new-cheap", got)
+	}
+	if got := recordedModels(newPrimary); len(got) != 0 {
+		t.Fatalf("new primary models = %v, want none", got)
+	}
+}
+
+func TestSeahorseSummarizerResolvesNewModelAfterHotReload(t *testing.T) {
+	cfg1 := auxiliaryModelsConfig(t, "old-model", "")
+	oldProvider := &auxRecorder{}
+	al := NewAgentLoop(cfg1, bus.NewMessageBus(), oldProvider)
+	mgr, ok := al.contextManager.(*seahorseContextManager)
+	if !ok {
+		t.Fatalf("context manager = %T, want *seahorseContextManager", al.contextManager)
+	}
+
+	ingestSeahorseReloadSession(t, mgr, "reload-primary-before")
+	compactSeahorseReloadSession(t, mgr, "reload-primary-before")
+	if got := recordedModels(oldProvider); len(got) == 0 || got[0] != "gpt-old" {
+		t.Fatalf("old provider models = %v, want gpt-old", got)
+	}
+	before := len(recordedModels(oldProvider))
+
+	cfg2 := auxiliaryModelsConfig(t, "new-model", "")
+	newProvider := &auxRecorder{}
+	if err := al.ReloadProviderAndConfig(context.Background(), newProvider, cfg2); err != nil {
+		t.Fatalf("ReloadProviderAndConfig: %v", err)
+	}
+
+	ingestSeahorseReloadSession(t, mgr, "reload-primary-after")
+	compactSeahorseReloadSession(t, mgr, "reload-primary-after")
+	if got := recordedModels(oldProvider); len(got) != before {
+		t.Fatalf("old provider models after reload = %v, want %d calls", got, before)
+	}
+	if got := recordedModels(newProvider); len(got) == 0 || got[0] != "gpt-new" {
+		t.Fatalf("new provider models = %v, want gpt-new", got)
+	}
+}
+
+func TestSeahorseSummarizerResolvesNewAuxiliaryCompactionAfterHotReload(t *testing.T) {
+	cfg1 := auxiliaryModelsConfig(t, "old-model", "old-cheap")
+	primary := &auxRecorder{}
+	al := NewAgentLoop(cfg1, bus.NewMessageBus(), primary)
+	mgr, ok := al.contextManager.(*seahorseContextManager)
+	if !ok {
+		t.Fatalf("context manager = %T, want *seahorseContextManager", al.contextManager)
+	}
+	oldAgent := al.registry.GetDefaultAgent()
+	if len(oldAgent.CompactionCandidates) != 1 {
+		t.Fatalf("CompactionCandidates = %d, want 1", len(oldAgent.CompactionCandidates))
+	}
+	oldAux := &auxRecorder{}
+	oldAgent.CandidateProviders[candidateProviderKey(oldAgent.CompactionCandidates[0])] = oldAux
+
+	ingestSeahorseReloadSession(t, mgr, "reload-aux-before")
+	compactSeahorseReloadSession(t, mgr, "reload-aux-before")
+	if got := recordedModels(oldAux); len(got) == 0 || got[0] != "gpt-old-cheap" {
+		t.Fatalf("old auxiliary models = %v, want gpt-old-cheap", got)
+	}
+	if got := recordedModels(primary); len(got) != 0 {
+		t.Fatalf("primary models = %v, want none", got)
+	}
+	oldAuxCalls := len(recordedModels(oldAux))
+
+	cfg2 := auxiliaryModelsConfig(t, "old-model", "new-cheap")
+	newPrimary := &auxRecorder{}
+	if err := al.ReloadProviderAndConfig(context.Background(), newPrimary, cfg2); err != nil {
+		t.Fatalf("ReloadProviderAndConfig: %v", err)
+	}
+	newAgent := al.registry.GetDefaultAgent()
+	if len(newAgent.CompactionCandidates) != 1 {
+		t.Fatalf("CompactionCandidates after reload = %d, want 1", len(newAgent.CompactionCandidates))
+	}
+	newAux := &auxRecorder{}
+	newAgent.CandidateProviders[candidateProviderKey(newAgent.CompactionCandidates[0])] = newAux
+
+	ingestSeahorseReloadSession(t, mgr, "reload-aux-after")
+	compactSeahorseReloadSession(t, mgr, "reload-aux-after")
+	if got := recordedModels(oldAux); len(got) != oldAuxCalls {
+		t.Fatalf("old auxiliary models after reload = %v, want %d calls", got, oldAuxCalls)
+	}
+	if got := recordedModels(newAux); len(got) == 0 || got[0] != "gpt-new-cheap" {
+		t.Fatalf("new auxiliary models = %v, want gpt-new-cheap", got)
+	}
+	if got := recordedModels(newPrimary); len(got) != 0 {
+		t.Fatalf("new primary models = %v, want none", got)
 	}
 }

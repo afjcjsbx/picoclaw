@@ -42,6 +42,8 @@ When spawning a SubTurn, you must provide a `SubTurnConfig`:
 
 > **Note:** The `Async` flag does **not** make the call non-blocking. It only controls whether the result is also delivered to the parent's `pendingResults` channel. Both modes block the caller until the sub-turn completes. For true non-blocking execution, the caller must spawn the sub-turn in a separate goroutine.
 
+When `agents.defaults.auxiliary.subagent` names a `model_list` entry, the child runs on that model with the entry's own settings instead of the base agent's model; light-model routing is bypassed for the child. An unset, unknown, primary or provider-less slot keeps the agent's model.
+
 ## Execution Modes
 
 ### Synchronous (`Async: false`)

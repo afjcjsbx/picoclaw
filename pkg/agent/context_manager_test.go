@@ -443,6 +443,112 @@ func TestLegacyCompact_Overflow_ArchivesTranscriptBeforeFallback(t *testing.T) {
 	}
 }
 
+func TestLegacyCompact_Overflow_EphemeralSessionsDoNotArchiveOrDrop(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.EphemeralSessions = true
+	al := newCMTestAgentLoop(cfg)
+	defer al.Close()
+	agent := al.registry.GetDefaultAgent()
+	if agent == nil {
+		t.Fatal("expected default agent")
+	}
+	if _, ok := al.contextManager.(*legacyContextManager); !ok {
+		t.Fatalf("context manager = %T, want legacy manager for ephemeral sessions", al.contextManager)
+	}
+
+	history := []providers.Message{
+		{Role: "user", Content: "first question"},
+		{Role: "assistant", Content: "first answer"},
+		{Role: "user", Content: "latest question"},
+	}
+	const sessionKey = "session-ephemeral-overflow"
+	if err := agent.Sessions.SetHistory(context.Background(), sessionKey, history); err != nil {
+		t.Fatalf("SetHistory: %v", err)
+	}
+
+	result, ok := al.contextManager.(*legacyContextManager).forceCompression(
+		context.Background(),
+		sessionKey,
+		nil,
+	)
+	if ok {
+		t.Fatalf("ephemeral sessions must not run the destructive fallback, got %+v", result)
+	}
+	if result.ArchivedPath != "" {
+		t.Fatalf("ephemeral sessions wrote a transcript archive: %q", result.ArchivedPath)
+	}
+
+	kept, err := agent.Sessions.GetHistory(context.Background(), sessionKey)
+	if err != nil {
+		t.Fatalf("GetHistory: %v", err)
+	}
+	if len(kept) != len(history) {
+		t.Fatalf("ephemeral history changed: got %d messages, want %d", len(kept), len(history))
+	}
+	summary, err := agent.Sessions.GetSummary(context.Background(), sessionKey)
+	if err != nil {
+		t.Fatalf("GetSummary: %v", err)
+	}
+	if summary != "" {
+		t.Fatalf("ephemeral summary changed: %q", summary)
+	}
+	if _, err := os.Stat(filepath.Join(agent.Workspace, ".artifacts")); !os.IsNotExist(err) {
+		t.Fatalf("ephemeral compaction created workspace artifacts, stat err = %v", err)
+	}
+}
+
+func TestLegacyCompact_Overflow_EphemeralPruningDoesNotWriteArtifacts(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.EphemeralSessions = true
+	al := newCMTestAgentLoop(cfg)
+	defer al.Close()
+	agent := al.registry.GetDefaultAgent()
+	if agent == nil {
+		t.Fatal("expected default agent")
+	}
+
+	largeOutput := strings.Repeat("tool output ", 30)
+	history := []providers.Message{
+		{Role: "user", Content: "read a file"},
+		{Role: "assistant", ToolCalls: []providers.ToolCall{{ID: "old-call"}}},
+		{Role: "tool", ToolCallID: "old-call", Content: largeOutput},
+		{Role: "assistant", Content: "file read"},
+		{Role: "user", Content: "run a command"},
+		{Role: "assistant", ToolCalls: []providers.ToolCall{{ID: "new-call"}}},
+		{Role: "tool", ToolCallID: "new-call", Content: "recent output"},
+		{Role: "assistant", Content: "done"},
+	}
+	const sessionKey = "session-ephemeral-prune"
+	if err := agent.Sessions.SetHistory(context.Background(), sessionKey, history); err != nil {
+		t.Fatalf("SetHistory: %v", err)
+	}
+
+	result, ok := al.contextManager.(*legacyContextManager).forceCompression(
+		context.Background(),
+		sessionKey,
+		nil,
+	)
+	if !ok {
+		t.Fatal("expected old tool output to be pruned")
+	}
+	if result.DroppedMessages != 0 || result.ArchivedPath != "" {
+		t.Fatalf("ephemeral pruning wrote or dropped history: %+v", result)
+	}
+	kept, err := agent.Sessions.GetHistory(context.Background(), sessionKey)
+	if err != nil {
+		t.Fatalf("GetHistory: %v", err)
+	}
+	if len(kept) != len(history) {
+		t.Fatalf("pruning dropped messages: got %d, want %d", len(kept), len(history))
+	}
+	if kept[2].Content != prunedToolResult {
+		t.Fatalf("pruned tool result = %q, want %q", kept[2].Content, prunedToolResult)
+	}
+	if _, err := os.Stat(filepath.Join(agent.Workspace, ".artifacts")); !os.IsNotExist(err) {
+		t.Fatalf("ephemeral pruning created workspace artifacts, stat err = %v", err)
+	}
+}
+
 func TestLegacyCompact_Overflow_CanceledTurnDoesNotDrop(t *testing.T) {
 	cfg := testConfig(t)
 	al := newCMTestAgentLoop(cfg)

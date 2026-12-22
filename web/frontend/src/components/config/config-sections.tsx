@@ -56,7 +56,7 @@ function ConfigSectionCard({
         {description && <CardDescription>{description}</CardDescription>}
       </CardHeader>
       <CardContent className="pt-0">
-        <div className="divide-border/70 divide-y">{children}</div>
+        <div className="divide-border divide-y">{children}</div>
       </CardContent>
     </Card>
   )
@@ -474,6 +474,41 @@ export function AuxiliaryModelFields({
           </SelectContent>
         </Select>
       </Field>
+
+      <Field
+        label={t("pages.config.auxiliary_subagent")}
+        hint={hintFor("pages.config.auxiliary_subagent_hint")}
+        error={slotError(form.auxiliarySubagent)}
+        layout="setting-row"
+      >
+        <Select
+          value={form.auxiliarySubagent || AUXILIARY_INHERIT_VALUE}
+          onValueChange={(next) =>
+            onFieldChange(
+              "auxiliarySubagent",
+              next === AUXILIARY_INHERIT_VALUE ? "" : next,
+            )
+          }
+          disabled={disabled}
+        >
+          <SelectTrigger
+            className="h-9"
+            aria-label={t("pages.config.auxiliary_subagent")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={AUXILIARY_INHERIT_VALUE}>
+              {t("pages.config.auxiliary_inherit")}
+            </SelectItem>
+            {slotOptions(form.auxiliarySubagent).map((name) => (
+              <SelectItem key={name} value={name}>
+                {name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Field>
     </>
   )
 }
@@ -773,9 +808,9 @@ export function ExecSection({ form, onFieldChange }: ExecSectionProps) {
                 <div
                   className={`rounded-md p-2 text-sm ${
                     testResult.allowed
-                      ? "bg-green-500/10 text-green-600"
+                      ? "bg-emerald-500/10 text-[#2d8a61] dark:text-[#62c79a]"
                       : testResult.blocked
-                        ? "bg-red-500/10 text-red-600"
+                        ? "bg-destructive/10 text-destructive"
                         : "bg-muted text-muted-foreground"
                   }`}
                 >

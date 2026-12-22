@@ -9,7 +9,7 @@ PicoClaw registers its tools dynamically at runtime. Each one can be enabled or 
 
 | Family | Tools | Documentation |
 |--------|-------|---------------|
-| Filesystem | `read_file`, `write_file`, `edit_file`, `append_file`, `list_dir`, `search_files` | [Filesystem tools](filesystem.md) |
+| Filesystem | `read_file`, `write_file`, `edit_file`, `append_file`, `delete_file`, `list_dir`, `search_files` | [Filesystem tools](filesystem.md) |
 | Web | `web_search`, `web_fetch` | [Web tools](web.md) |
 | Command execution | `exec` | [Exec tool](exec.md) |
 | Scheduling | `cron` | [Cron tool](cron.md), [Scheduled tasks and cron jobs](../reference/cron.md) |
@@ -23,6 +23,7 @@ PicoClaw registers its tools dynamically at runtime. Each one can be enabled or 
 | Planning | `todo` | [Todo planning tool](todo.md) |
 | Introspection | `self` | [Self tool](self.md) |
 | Memory | `memory` | [Memory tool](memory.md) |
+| Session recall | `session_search`, `session_history` | [Session recall tools](session-recall.md); registered only when the legacy context manager is active |
 | Seahorse retrieval | `short_grep`, `short_expand` | [Seahorse memory](../architecture/seahorse-memory.md); registered automatically when Seahorse is the active context manager |
 
 ## Global settings

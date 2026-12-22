@@ -104,6 +104,7 @@ type Hook struct {
 	Env       []string
 	Observe   []string
 	Intercept []string
+	FailOpen  bool
 	Config    map[string]string
 	MCP       *MCPHookAction
 }

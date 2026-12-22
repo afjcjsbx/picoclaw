@@ -363,9 +363,31 @@ optional SQLite-backed manager:
 
 Seahorse keeps `sessions/seahorse.db` in the default agent workspace, builds an
 FTS5 index over session history, compacts old turns into multi-level summaries,
-and registers the `short_grep` and `short_expand` retrieval tools. The
-`context_manager_config` field is accepted but ignored by Seahorse, so the
-database path and session filters are not configurable.
+and registers the `short_grep` and `short_expand` retrieval tools.
+
+The `context_manager_config` block configures the summarizer used by Seahorse compaction:
+
+```json
+{
+  "agents": {
+    "defaults": {
+      "context_manager": "seahorse",
+      "context_manager_config": {
+        "summarizer_model": "qwen-low",
+        "summarizer_max_tokens": 1200,
+        "summarizer_temperature": 0.2
+      }
+    }
+  }
+}
+```
+
+- `summarizer_model` references a `model_name` from `model_list`. When empty, summarization uses `agents.defaults.auxiliary.compaction` if set, otherwise the default agent's model. An unknown name logs a warning and falls back to the default agent's model.
+- `summarizer_max_tokens` overrides the output token budget chosen by the Seahorse compaction levels. Without it, an auxiliary or configured model entry's own `max_tokens` caps the request budget.
+- `summarizer_temperature` overrides the sampling temperature used by summarizer calls.
+- Environment overrides: `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_MODEL`, `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_MAX_TOKENS`, and `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_TEMPERATURE`.
+
+The database path and session filters remain non-configurable.
 
 Pruning under `session.prune` only runs when Seahorse is active. With the legacy
 manager the pruning configuration is accepted but does nothing.
@@ -570,6 +592,7 @@ When `restrict_to_workspace: true`, the following tools are sandboxed:
 | `search_files` | Search file contents or filenames | Uses the same read-path restrictions; paginated, bounded results |
 | `edit_file`   | Edit files       | Only files within workspace            |
 | `append_file` | Append to files  | Only files within workspace            |
+| `delete_file` | Delete files     | Only regular files within workspace    |
 | `exec`        | Execute commands | Command paths must be within workspace |
 
 > The workspace restriction is a static path policy, not an OS sandbox. It validates command paths, home expansion and directory changes, but child processes and script contents remain outside its reach. Use containers, VMs, or a dedicated user for untrusted workloads.
@@ -1379,7 +1402,7 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 >
 > **`max_parallel_tool_calls`**: Maximum number of tool calls from one model response that may run concurrently. `4` is the default; `0` or `1` = sequential. Only consecutive, compatible calls (read-only web tools and non-conflicting file operations) run together; see [Parallel tool calls](../architecture/parallel-tool-calls.md).
 >
-> **`memory`** (`agents.defaults.memory`): bounds the persistent memory injected into the system prompt. `memory_enabled` (default `true`) injects `memory/MEMORY.md` (`USER.md` is injected either way) and registers the `memory` tool (`add` / `replace` / `remove` on `MEMORY.md` or `USER.md`). `memory_char_limit` (`2200`) and `user_char_limit` (`1375`) cap those files; a write past the cap is refused with `success: false`, the characters to free and the current entries, and nothing is truncated or dropped silently. `daily_notes_enabled` (`true`) injects the last `recent_daily_notes_count` (`3`) daily notes (`memory/YYYYMM/YYYYMMDD.md`), each capped at `daily_notes_char_limit` (`1000`). A file that is already over its cap (for example a hand-edited `MEMORY.md`) is never rewritten: the prompt gets the newest sections whole, older ones reduced to their headings, and a footer pointing to the full file. The prompt carries a snapshot frozen when the session starts, so memory written mid-session reaches the file at once but shows up from the next session (or after `/clear`), which keeps the provider prompt cache warm. While memory is enabled, `write_file`, `edit_file` and `append_file` refuse any write to `MEMORY.md` and `USER.md` (reading them is fine), so the limits cannot be bypassed: only the `memory` tool changes them. The `exec` tool is not covered. Limits count characters, not bytes; a non-positive limit means the default.
+> **`memory`** (`agents.defaults.memory`): bounds the persistent memory injected into the system prompt. `memory_enabled` (default `true`) injects `memory/MEMORY.md` (`USER.md` is injected either way) and registers the `memory` tool (`add` / `replace` / `remove` on `MEMORY.md` or `USER.md`). `memory_char_limit` (`2200`) and `user_char_limit` (`1375`) cap those files; a write past the cap is refused with `success: false`, the characters to free and the current entries, and nothing is truncated or dropped silently. `daily_notes_enabled` (`true`) injects the last `recent_daily_notes_count` (`3`) daily notes (`memory/YYYYMM/YYYYMMDD.md`), each capped at `daily_notes_char_limit` (`1000`). A file that is already over its cap (for example a hand-edited `MEMORY.md`) is never rewritten: the prompt gets the newest sections whole, older ones reduced to their headings, and a footer pointing to the full file. The prompt carries a snapshot frozen when the session starts, so memory written mid-session reaches the file at once but shows up from the next session (or after `/clear`), which keeps the provider prompt cache warm. While memory is enabled, `write_file`, `edit_file`, `append_file` and `delete_file` refuse any write to or deletion of `MEMORY.md` and `USER.md` (reading them is fine), so the limits cannot be bypassed: only the `memory` tool changes them. The `exec` tool is not covered. Limits count characters, not bytes; a non-positive limit means the default.
 >
 > **`max_bootstrap_chars`** / **`max_bootstrap_total_chars`** (`agents.defaults`): cap the workspace bootstrap files injected into the system prompt (`AGENT.md` or legacy `AGENTS.md`, `SOUL.md`, and `IDENTITY.md`). Defaults are `20000` characters per file and `24000` characters for the rendered block as a whole, including headings. A file that exceeds its cap is cut on a UTF-8 boundary, and the prompt gets a short notice with the original size and a `read_file` hint for the full content. Files are read from disk with a 2 MiB hard limit regardless of these settings. `USER.md` is not part of the cached bootstrap block; it is injected through the memory block and is capped by `memory.user_char_limit`.
 >
@@ -1387,11 +1410,11 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 >
 > **`steering_mode`** (`agents.defaults`, default `"one-at-a-time"`, env `PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE`): controls how many queued steering messages are injected between tool calls. `"one-at-a-time"` injects one steering message per inter-tool check; `"all"` drains the whole steering queue at once. See [Steering](../architecture/steering.md) for the full injection model.
 >
-> **`auxiliary`** (`agents.defaults.auxiliary`): sends background LLM work to a dedicated `model_list` entry instead of the agent's own model. Each slot is a `model_name`; leave it empty to keep the agent's model. `compaction` is used when old history is summarized (so a cheap model can do it); `vision` handles turns with images and takes precedence over `image_model`, which keeps working on its own; `goal_judge` evaluates `/goal` progress (see the [Persistent Goals with /goal](goal-command.md) guide). The entry's own settings apply to the work routed to it: `api_base`, `request_timeout`, `extra_body`, `custom_headers`, `rpm`, `thinking_level` and `max_tokens`. A slot naming a model that is not in `model_list`, or the agent's own primary model, is ignored with a warning and the agent's model is used. Example: `"auxiliary": {"compaction": "gpt-4o-mini", "vision": "gemini-flash", "goal_judge": "cheap-judge-model"}`.
+> **`auxiliary`** (`agents.defaults.auxiliary`): sends background LLM work to a dedicated `model_list` entry instead of the agent's own model. Each slot is a `model_name`; leave it empty to keep the agent's model. `compaction` is used when old history is summarized (so a cheap model can do it) unless `agents.defaults.context_manager_config.summarizer_model` overrides it; `vision` handles turns with images and takes precedence over `image_model`, which keeps working on its own; `goal_judge` evaluates `/goal` progress (see the [Persistent Goals with /goal](goal-command.md) guide); `subagent` overrides the model used by every SubTurn spawned by PicoClaw (`spawn`, `subagent`, and `delegate`). The entry's own settings apply to the work routed to it: `api_base`, `request_timeout`, `extra_body`, `custom_headers`, `rpm`, `thinking_level` and `max_tokens`. A slot naming a model that is not in `model_list`, or the agent's own primary model, is ignored with a warning and the agent's model is used. Example: `"auxiliary": {"compaction": "gpt-4o-mini", "vision": "gemini-flash", "goal_judge": "cheap-judge-model", "subagent": "gpt-4o-mini"}`.
 >
 > **`split_on_marker`** (`agents.defaults`, default `false`, env `PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER`): when enabled, PicoClaw injects a system-prompt directive instructing the model to place `<|[SPLIT]|>` between distinct parts of its response. At runtime the assistant reply is split on that marker and delivered as multiple messages. This can improve readability on platforms that render long messages poorly, but it relies on the model following the instruction.
 >
-> **`summarize_message_threshold`** (`agents.defaults`): **Deprecated and ignored.** This field is accepted in config for compatibility but has no effect. Summarization is driven by `summarize_token_percent` instead.
+> **`summarize_message_threshold`** (`agents.defaults`): **Deprecated and ignored.** This field is accepted in config for compatibility but has no effect, and PicoClaw logs a warning when it is present in `config.json` or set through `PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD`. Summarization is driven by `summarize_token_percent` instead.
 >
 > **`llm_retry_on_empty_content`** (`agents.defaults`, default `true`): when the model returns a successful response with no text content and no tool calls, PicoClaw retries the request using the same budget as transient provider errors (see `max_llm_retries`). Responses that include tool calls are never retried on this condition; an empty text body is intentional when the model is requesting tools.
 >
@@ -1446,7 +1469,7 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 
 ### Tool Loop Detection
 
-Loop detection is a guard, on by default, within one turn against consecutive identical tool calls, one tool failing over and over, repeated denials of the same tool, and runaway web searches or subagent spawns:
+Loop detection is a guard, on by default, within one turn against repeated identical tool calls anywhere in the sliding window (not only consecutive ones), one tool failing over and over, repeated denials of the same tool, and runaway web searches or subagent spawns:
 
 ```json
 {
@@ -1471,16 +1494,16 @@ Loop detection is a guard, on by default, within one turn against consecutive id
 | Field | Default | Description |
 | --- | --- | --- |
 | `enabled` | `true` | Enable loop detection, including the failure thresholds and the per-turn caps. Set to `false` to turn every check off. |
-| `repeat_threshold` | `3` | Number of consecutive identical tool calls that triggers a turn-local warning message to the model. |
-| `critical_threshold` | `6` | Number of consecutive identical tool calls that stops the loop and returns a final response. Must be greater than `repeat_threshold`; if not, the default is used. |
-| `window_size` | `20` | Size of the per-turn call-hash ring buffer. Must be at least as large as `critical_threshold`. |
+| `repeat_threshold` | `3` | Number of identical tool calls within the window that triggers a turn-local warning message to the model. |
+| `critical_threshold` | `6` | Number of identical tool calls within the window that stops the loop and returns a final response. Must be greater than `repeat_threshold`; if not, the default is used. |
+| `window_size` | `20` | Size of the per-turn call-hash ring buffer. Repeats are counted across the whole window, so interleaved calls do not hide a loop. Must be at least as large as `critical_threshold`. |
 | `failure_repeat_threshold` | `3` | Number of consecutive failed calls of the same tool, with any arguments, that triggers a turn-local warning message to the model. |
 | `failure_critical_threshold` | `8` | Number of consecutive failed calls of the same tool that stops the turn. Must be greater than `failure_repeat_threshold`; if not, the default is used. A successful call, or a failure of another tool, restarts the count. |
 | `max_web_searches` | `50` | Per-turn ceiling on `web_search` calls. The next call is refused with a message telling the model to answer with what it has. `0` disables the cap. |
 | `max_subagents` | `50` | Per-turn ceiling on `spawn` calls (including `tasks[]` batches). `0` disables the cap. |
 | `exempt_tools` | `[]` | Extra tool names that may repeat an identical call (pollers). Added to the built-in `spawn_status` and `*_poll` exemptions. |
 
-Calls are compared using the tool name, the complete arguments and the result, so legitimate pagination, different paths or IDs, and a file re-read after an edit all remain distinct. Output that embeds a timestamp or duration never repeats, so such a call is only caught by the failure thresholds. Pollers are excluded because waiting on a state that has not changed yet is not a loop: `spawn_status`, every tool whose name ends in `_poll`, and the tools listed in `exempt_tools`. An excluded call also resets any preceding repeat streak. The feature is enabled by default and complements, rather than replaces, `max_tool_iterations`.
+Calls are compared using the tool name, the complete arguments and the result, so legitimate pagination, different paths or IDs, and a file re-read after an edit all remain distinct. Output that embeds a timestamp or duration never repeats, so such a call is only caught by the failure thresholds. Pollers are excluded because waiting on a state that has not changed yet is not a loop: `spawn_status`, every tool whose name ends in `_poll`, and the tools listed in `exempt_tools`. An excluded call is not recorded and resets the window. The feature is enabled by default and complements, rather than replaces, `max_tool_iterations`.
 
 Denied calls have their own rule. A call denied by the turn profile, a hook, an approval request or a per-turn cap counts as a denial: the tool result tells the model the action will not succeed if retried and names the change that would unblock it, and a second denial of the same tool stops the turn with a message naming the blocker and the unblock step. A successful call of the same tool clears its count. Denied calls do not use the failure thresholds above, so a policy rejection stops the turn sooner than a tool that merely failed, and retrying cannot re-prompt the user.
 

@@ -88,7 +88,7 @@ func syncCliUIColor(root *cobra.Command) {
 	cliui.Init(no || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb")
 }
 
-// earlyColorDisabled matches lipgloss/banner behavior from env and argv before Cobra parses flags.
+// earlyColorDisabled reports from env and argv, before Cobra parses flags, whether colors are off.
 func earlyColorDisabled() bool {
 	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
 		return true
@@ -117,7 +117,7 @@ picoclaw onboard
 picoclaw --no-color status`,
 		SilenceErrors: true,
 		// Avoid plain UsageString() on stderr/stdout when a command fails; cliui
-		// renders matching panels on stderr instead.
+		// appends the help to the error on stderr only for usage errors.
 		SilenceUsage: true,
 		PersistentPreRun: func(c *cobra.Command, _ []string) {
 			syncCliUIColor(c.Root())
@@ -125,7 +125,7 @@ picoclaw --no-color status`,
 	}
 
 	cmd.PersistentFlags().BoolVar(&rootNoColor, "no-color", false,
-		"Disable colors (boxed layout unchanged)")
+		"Disable colors")
 
 	cmd.SetHelpFunc(func(c *cobra.Command, _ []string) {
 		syncCliUIColor(c.Root())
@@ -185,14 +185,28 @@ const machineOutputFlag = "json"
 // tree, so the command that runs keeps unparsed flags.
 func machineOutputRequested(args []string) bool {
 	cmd, rest, err := NewPicoclawCommand().Find(args)
-	if err != nil || cmd.Flags().Lookup(machineOutputFlag) == nil {
+	if err != nil {
 		return false
 	}
 	if cmd.ParseFlags(rest) != nil {
 		return false
 	}
-	enabled, err := cmd.Flags().GetBool(machineOutputFlag)
-	return err == nil && enabled
+	if cmd.Flags().Lookup(machineOutputFlag) != nil {
+		enabled, err := cmd.Flags().GetBool(machineOutputFlag)
+		if err == nil && enabled {
+			return true
+		}
+	}
+	if cmd.Flags().Lookup("output-format") != nil {
+		format, err := cmd.Flags().GetString("output-format")
+		if err == nil {
+			switched := strings.ToLower(strings.TrimSpace(format))
+			if switched == "json" || switched == "stream-json" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func main() {

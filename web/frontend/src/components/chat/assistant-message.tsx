@@ -18,6 +18,7 @@ import {
   IconSearch,
   IconTerminal2,
   IconTool,
+  IconTrash,
   IconUsers,
   IconVolume,
   IconWorld,
@@ -101,6 +102,7 @@ const FILE_TOOLS = new Set([
   "write_file",
   "edit_file",
   "append_file",
+  "delete_file",
 ])
 
 const SEARCH_TOOLS_DISPLAY: ToolDisplay = {
@@ -119,6 +121,7 @@ const TOOL_DISPLAYS: Record<string, ToolDisplay> = {
     icon: IconFileText,
     fields: ["path"],
   },
+  delete_file: { label: "Delete file", icon: IconTrash, fields: ["path"] },
   send_file: { label: "Send file", icon: IconFileText, fields: ["path"] },
   list_dir: { label: "List directory", icon: IconFolder, fields: ["path"] },
   search_files: {
@@ -349,7 +352,7 @@ function FilePathText({
     return (
       <button
         type="button"
-        className="text-primary hover:text-primary/80 inline cursor-pointer bg-transparent p-0 align-baseline font-mono text-[inherit] underline decoration-current/40 underline-offset-2"
+        className="text-brand hover:text-brand-hover inline cursor-pointer bg-transparent p-0 align-baseline font-mono text-[inherit] underline decoration-current/40 underline-offset-2"
         title={resolvedPath}
         onClick={(event) => {
           event.stopPropagation()
@@ -372,7 +375,7 @@ function FilePathText({
       <button
         key={`${start}-${path}`}
         type="button"
-        className="text-primary hover:text-primary/80 inline cursor-pointer bg-transparent p-0 align-baseline font-mono text-[inherit] underline decoration-current/40 underline-offset-2"
+        className="text-brand hover:text-brand-hover inline cursor-pointer bg-transparent p-0 align-baseline font-mono text-[inherit] underline decoration-current/40 underline-offset-2"
         title={resolvedPath}
         onClick={(event) => {
           event.stopPropagation()
@@ -430,7 +433,7 @@ function MarkdownFileLink({
     return (
       <button
         type="button"
-        className="text-primary hover:text-primary/80 cursor-pointer bg-transparent p-0 underline decoration-current/40 underline-offset-2"
+        className="text-brand hover:text-brand-hover cursor-pointer bg-transparent p-0 underline decoration-current/40 underline-offset-2"
         onClick={() => onOpenFile(path)}
       >
         {children}
@@ -484,10 +487,10 @@ function ReasoningItem({
 
   return (
     <Collapsible className="group/reasoning min-w-0">
-      <CollapsibleTrigger className="hover:bg-muted/40 focus-visible:ring-ring flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] leading-5 focus-visible:ring-2 focus-visible:outline-none">
+      <CollapsibleTrigger className="hover:bg-muted focus-visible:ring-ring flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] leading-5 focus-visible:ring-2 focus-visible:outline-none">
         <IconChevronDown className="text-muted-foreground size-3.5 shrink-0 transition-transform group-data-[state=closed]/reasoning:-rotate-90" />
         <IconBrain className="text-muted-foreground size-3.5 shrink-0" />
-        <span className="text-foreground/80 text-[13px] leading-5 font-medium">
+        <span className="text-foreground/80 font-label text-[13px] leading-5 tracking-wide">
           {t("chat.reasoningLabel")}
         </span>
       </CollapsibleTrigger>
@@ -526,7 +529,7 @@ function ToolCallItem({
     <Collapsible className="group/tool min-w-0">
       <CollapsibleTrigger
         aria-label={triggerLabel}
-        className="hover:bg-muted/40 focus-visible:ring-ring flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left focus-visible:ring-2 focus-visible:outline-none"
+        className="hover:bg-muted focus-visible:ring-ring flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left focus-visible:ring-2 focus-visible:outline-none"
       >
         <IconChevronDown className="text-muted-foreground size-3.5 shrink-0 transition-transform group-data-[state=closed]/tool:-rotate-90" />
         {display.href && display.faviconUrl ? (
@@ -552,7 +555,7 @@ function ToolCallItem({
         <div className="ml-5 min-w-0 space-y-3 border-l py-2 pl-3">
           {toolCall.extraContent?.toolFeedbackExplanation && (
             <div className="text-muted-foreground text-[13px] leading-6 [overflow-wrap:anywhere] whitespace-pre-wrap">
-              <div className="text-foreground/70 mb-1 text-xs font-medium">
+              <div className="text-muted-foreground font-label mb-1 text-[10px] tracking-wider uppercase">
                 {t("chat.toolCallExplanationLabel")}
               </div>
               <FilePathText
@@ -563,18 +566,18 @@ function ToolCallItem({
             </div>
           )}
           <div className="min-w-0">
-            <div className="text-foreground/70 mb-1 text-xs font-medium">
+            <div className="text-muted-foreground font-label mb-1 text-[10px] tracking-wider uppercase">
               {t("chat.toolInputLabel")}
             </div>
-            <pre className="bg-muted/40 text-muted-foreground max-h-80 overflow-auto rounded-md border p-3 font-mono text-xs leading-5 [overflow-wrap:anywhere] whitespace-pre-wrap">
+            <pre className="bg-surface text-muted-foreground border-border max-h-80 overflow-auto rounded-md border p-3 font-mono text-xs leading-5 [overflow-wrap:anywhere] whitespace-pre-wrap">
               {input}
             </pre>
           </div>
           <div className="min-w-0">
-            <div className="text-foreground/70 mb-1 text-xs font-medium">
+            <div className="text-muted-foreground font-label mb-1 text-[10px] tracking-wider uppercase">
               {t("chat.toolOutputLabel")}
             </div>
-            <pre className="bg-muted/40 text-muted-foreground max-h-80 overflow-auto rounded-md border p-3 font-mono text-xs leading-5 [overflow-wrap:anywhere] whitespace-pre-wrap">
+            <pre className="bg-surface text-muted-foreground border-border max-h-80 overflow-auto rounded-md border p-3 font-mono text-xs leading-5 [overflow-wrap:anywhere] whitespace-pre-wrap">
               {output || t("chat.toolOutputEmpty")}
             </pre>
           </div>
@@ -623,10 +626,10 @@ function ModelFailoverItem({
       return null
     }
     return (
-      <div className="text-muted-foreground my-1 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[13px] leading-5">
+      <div className="border-pc-yellow/50 bg-surface text-muted-foreground my-1 flex items-start gap-2 rounded-lg border border-l-[3px] px-3 py-2 text-[13px] leading-5">
         <IconAlertTriangle
           aria-hidden="true"
-          className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+          className="text-pc-orange mt-0.5 size-3.5 shrink-0"
         />
         <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
       </div>
@@ -636,8 +639,8 @@ function ModelFailoverItem({
   const fallbackModel = modelFailoverFallbackLabel(failover)
 
   return (
-    <div className="my-1 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2.5 text-[13px] leading-5">
-      <div className="flex items-center gap-1.5 font-medium text-amber-700 dark:text-amber-400">
+    <div className="border-pc-yellow/50 bg-surface my-1 rounded-lg border border-l-[3px] px-3 py-2.5 text-[13px] leading-5">
+      <div className="text-foreground font-label flex items-center gap-1.5 text-[11px] font-medium uppercase">
         <IconAlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
         <span>{t("chat.modelFailover.title")}</span>
       </div>
@@ -747,7 +750,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         hasToolCalls) && (
         <div
           className={cn(
-            !isToolCalls && "relative overflow-hidden rounded-xl border",
+            !isToolCalls && "relative overflow-hidden rounded-lg border",
             "text-card-foreground border-transparent bg-transparent",
           )}
         >
@@ -769,8 +772,8 @@ export const AssistantMessage = memo(function AssistantMessage({
           {!isThought && !isToolCalls && !isToolFeedback && hasText && (
             <div
               className={cn(
-                "prose dark:prose-invert prose-pre:my-2 prose-pre:overflow-x-auto prose-pre:rounded-lg prose-pre:border prose-pre:bg-zinc-100 prose-pre:p-0 prose-pre:text-zinc-900 dark:prose-pre:bg-zinc-950 dark:prose-pre:text-zinc-100 max-w-none [overflow-wrap:anywhere] break-words",
-                "prose-p:my-2 prose-p:whitespace-pre-wrap py-1 text-[16px] leading-relaxed",
+                "prose dark:prose-invert prose-pre:my-2 prose-pre:overflow-x-auto prose-pre:rounded-lg prose-pre:border prose-pre:border-[#2a2a33] prose-pre:bg-[#101013] prose-pre:p-0 prose-pre:text-[#f2f1e8] max-w-none [overflow-wrap:anywhere] break-words",
+                "prose-p:my-2 prose-p:whitespace-pre-wrap py-1 text-[15px] leading-[1.7]",
               )}
             >
               <ReactMarkdown
@@ -840,7 +843,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                 }
                 aria-label={label}
                 title={label}
-                className="group/img border-border/50 bg-muted/30 hover:border-border/80 relative cursor-zoom-in overflow-hidden rounded-xl border shadow-sm transition-colors"
+                className="group/img border-border bg-muted/30 hover:border-border relative cursor-zoom-in overflow-hidden rounded-lg border transition-colors"
               >
                 <img
                   src={attachment.url}
@@ -861,13 +864,13 @@ export const AssistantMessage = memo(function AssistantMessage({
               key={`${attachment.url}-${index}`}
               href={attachment.url}
               download={attachment.filename}
-              className="group/file border-border/60 bg-card dark:hover:border-brand/40 flex w-fit max-w-sm min-w-[220px] items-center gap-3.5 rounded-xl border px-4 py-3 transition-all duration-300 hover:-translate-y-0.5 hover:border-violet-500/30 hover:shadow-sm"
+              className="group/file border-border bg-card hover:border-border-strong flex w-fit max-w-sm min-w-[220px] items-center gap-3.5 rounded-lg border px-4 py-3 transition-colors"
             >
-              <div className="dark:bg-brand/10 dark:text-brand dark:ring-brand/30 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-violet-400 ring-1 ring-violet-500/10">
+              <div className="bg-surface text-pc-orange border-border flex h-10 w-10 shrink-0 items-center justify-center rounded-md border">
                 <IconFileText className="h-5 w-5" />
               </div>
               <div className="flex min-w-0 flex-1 flex-col pr-1">
-                <span className="text-foreground/90 truncate text-[14px] leading-tight font-medium transition-colors group-hover/file:text-violet-600 dark:group-hover/file:text-[#8fb39a]">
+                <span className="text-foreground group-hover/file:text-brand truncate text-[14px] leading-tight font-medium transition-colors">
                   {attachment.filename || "Download file"}
                 </span>
                 <span className="text-muted-foreground/70 mt-1 text-[12px] font-medium">
@@ -875,7 +878,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                     "FILE"}
                 </span>
               </div>
-              <div className="bg-muted/60 text-muted-foreground/50 dark:bg-muted/20 dark:group-hover/file:bg-brand dark:group-hover/file:text-brand-foreground flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all duration-300 group-hover/file:bg-violet-400 group-hover/file:text-white group-hover/file:shadow-sm">
+              <div className="bg-surface text-muted-foreground border-border group-hover/file:bg-primary group-hover/file:text-primary-foreground flex h-8 w-8 shrink-0 items-center justify-center rounded-md border transition-colors">
                 <IconDownload className="h-4 w-4 transition-transform duration-300 group-hover/file:-translate-y-[1px]" />
               </div>
             </a>
@@ -888,7 +891,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         !isToolCalls &&
         !isModelFailover &&
         (formattedTimestamp || hasText || hasUsage) && (
-          <div className="text-muted-foreground/60 flex flex-wrap items-center gap-1 px-1 text-xs">
+          <div className="text-muted-foreground flex flex-wrap items-center gap-1 px-1 font-mono text-[11px]">
             {formattedTimestamp && <span>{formattedTimestamp}</span>}
             {hasText && (
               <>
@@ -901,7 +904,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                   title={copyMessageLabel}
                 >
                   {isCopied ? (
-                    <IconCheck className="size-3.5 text-green-500" />
+                    <IconCheck className="text-pc-orange size-3.5" />
                   ) : (
                     <IconCopy className="size-3.5" />
                   )}

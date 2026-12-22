@@ -770,6 +770,65 @@ func TestHandleSessions_JSONLScopeDiscovery(t *testing.T) {
 	}
 }
 
+func TestHandleSessions_ExcludesNonPicoScopedSessions(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	dir := sessionsTestDir(t, configPath)
+	store, storeErr := memory.NewJSONLStore(dir)
+	if storeErr != nil {
+		t.Fatalf("NewJSONLStore() error = %v", storeErr)
+	}
+
+	addScoped := func(key, channel, chat, content string) {
+		t.Helper()
+		if err := store.AddFullMessage(nil, key, providers.Message{
+			Role:    "user",
+			Content: content,
+		}); err != nil {
+			t.Fatalf("AddFullMessage(%s) error = %v", key, err)
+		}
+		scopeData, err := json.Marshal(session.SessionScope{
+			Version:    session.ScopeVersionV1,
+			AgentID:    "main",
+			Channel:    channel,
+			Account:    "default",
+			Dimensions: []string{"chat"},
+			Values:     map[string]string{"chat": chat},
+		})
+		if err != nil {
+			t.Fatalf("Marshal(scope) error = %v", err)
+		}
+		if err := store.UpsertSessionMeta(nil, key, scopeData, nil); err != nil {
+			t.Fatalf("UpsertSessionMeta(%s) error = %v", key, err)
+		}
+	}
+
+	addScoped("sk_v1_telegram_scoped", "telegram", "group:-100123", "telegram message")
+	addScoped("sk_v1_pico_scoped", "pico", "direct:pico:pico-chat", "pico message")
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sessions", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	var items []sessionListItem
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items = %#v, want only the Pico session", items)
+	}
+	if items[0].ID != "pico-chat" || items[0].Title != "pico message" {
+		t.Fatalf("items[0] = %#v, want Pico chat pico-chat", items[0])
+	}
+}
+
 func TestHandleSessions_CronRunListedSeparatelyFromPicoChat(t *testing.T) {
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()

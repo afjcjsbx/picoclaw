@@ -19,6 +19,7 @@ export interface CoreConfigForm {
   contextWindow: string
   auxiliaryCompaction: string
   auxiliaryVision: string
+  auxiliarySubagent: string
   maxToolIterations: string
   summarizeMessageThreshold: string
   summarizeTokenPercent: string
@@ -109,6 +110,7 @@ export const EMPTY_FORM: CoreConfigForm = {
   contextWindow: "",
   auxiliaryCompaction: "",
   auxiliaryVision: "",
+  auxiliarySubagent: "",
   maxToolIterations: "50",
   summarizeMessageThreshold: "20",
   summarizeTokenPercent: "75",
@@ -287,6 +289,7 @@ export function buildFormFromConfig(config: unknown): CoreConfigForm {
     ),
     auxiliaryCompaction: asString(auxiliary.compaction),
     auxiliaryVision: asString(auxiliary.vision),
+    auxiliarySubagent: asString(auxiliary.subagent),
     maxToolIterations: asNumberString(
       defaults.max_tool_iterations,
       EMPTY_FORM.maxToolIterations,

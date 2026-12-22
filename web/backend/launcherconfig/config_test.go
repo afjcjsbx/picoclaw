@@ -35,6 +35,7 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 		AllowedCIDRs:          []string{"192.168.1.0/24", "10.0.0.0/8"},
 		AllowLocalhostBypass:  false,
 		TrustedProxyCIDRs:     []string{"172.16.0.0/12"},
+		AllowedOrigins:        []string{"https://chat.example.com", "http://localhost:5173"},
 		DashboardPasswordHash: "$2a$12$saved-dashboard-password-hash",
 		LegacyLauncherToken:   "legacy-token-should-not-persist",
 	}
@@ -72,6 +73,14 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	for i := range want.TrustedProxyCIDRs {
 		if got.TrustedProxyCIDRs[i] != want.TrustedProxyCIDRs[i] {
 			t.Fatalf("trusted_proxy_cidrs[%d] = %q, want %q", i, got.TrustedProxyCIDRs[i], want.TrustedProxyCIDRs[i])
+		}
+	}
+	if len(got.AllowedOrigins) != len(want.AllowedOrigins) {
+		t.Fatalf("allowed_origins len = %d, want %d", len(got.AllowedOrigins), len(want.AllowedOrigins))
+	}
+	for i := range want.AllowedOrigins {
+		if got.AllowedOrigins[i] != want.AllowedOrigins[i] {
+			t.Fatalf("allowed_origins[%d] = %q, want %q", i, got.AllowedOrigins[i], want.AllowedOrigins[i])
 		}
 	}
 
@@ -201,6 +210,31 @@ func TestValidateRejectsInvalidTrustedProxyCIDR(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("Validate() expected error for invalid trusted proxy CIDR")
+	}
+}
+
+func TestValidateRejectsInvalidAllowedOrigin(t *testing.T) {
+	for _, origin := range []string{"example.com", "ftp://example.com", "https://example.com/path", "null"} {
+		err := Validate(Config{
+			Port:           18800,
+			AllowedOrigins: []string{origin},
+		})
+		if err == nil {
+			t.Fatalf("Validate() expected error for invalid origin %q", origin)
+		}
+	}
+}
+
+func TestNormalizeOrigins(t *testing.T) {
+	got := NormalizeOrigins([]string{" https://chat.example.com ", "", "*", "https://chat.example.com"})
+	want := []string{"https://chat.example.com", "*"}
+	if len(got) != len(want) {
+		t.Fatalf("len(got) = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got[%d] = %q, want %q", i, got[i], want[i])
+		}
 	}
 }
 

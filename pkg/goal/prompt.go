@@ -8,7 +8,7 @@ package goal
 import (
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/textutil"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 const continuationPromptTemplate = ContinuationPromptMarker + "\nGoal: %s\n\n" +

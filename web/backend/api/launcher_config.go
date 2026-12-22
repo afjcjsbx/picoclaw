@@ -14,14 +14,16 @@ type launcherConfigPayload struct {
 	AllowedCIDRs         []string `json:"allowed_cidrs"`
 	AllowLocalhostBypass bool     `json:"allow_localhost_bypass"`
 	TrustedProxyCIDRs    []string `json:"trusted_proxy_cidrs"`
+	AllowedOrigins       []string `json:"allowed_origins"`
 }
 
 type launcherConfigUpdatePayload struct {
-	Port                 int      `json:"port"`
-	Public               bool     `json:"public"`
-	AllowedCIDRs         []string `json:"allowed_cidrs"`
-	AllowLocalhostBypass *bool    `json:"allow_localhost_bypass"`
-	TrustedProxyCIDRs    []string `json:"trusted_proxy_cidrs"`
+	Port                 int       `json:"port"`
+	Public               bool      `json:"public"`
+	AllowedCIDRs         []string  `json:"allowed_cidrs"`
+	AllowLocalhostBypass *bool     `json:"allow_localhost_bypass"`
+	TrustedProxyCIDRs    []string  `json:"trusted_proxy_cidrs"`
+	AllowedOrigins       *[]string `json:"allowed_origins"`
 }
 
 func (h *Handler) registerLauncherConfigRoutes(mux *http.ServeMux) {
@@ -65,6 +67,7 @@ func (h *Handler) handleGetLauncherConfig(w http.ResponseWriter, r *http.Request
 		AllowedCIDRs:         append([]string(nil), cfg.AllowedCIDRs...),
 		AllowLocalhostBypass: cfg.AllowLocalhostBypass,
 		TrustedProxyCIDRs:    append([]string(nil), cfg.TrustedProxyCIDRs...),
+		AllowedOrigins:       append([]string(nil), cfg.AllowedOrigins...),
 	})
 }
 
@@ -87,6 +90,9 @@ func (h *Handler) handleUpdateLauncherConfig(w http.ResponseWriter, r *http.Requ
 		cfg.AllowLocalhostBypass = *payload.AllowLocalhostBypass
 	}
 	cfg.TrustedProxyCIDRs = append([]string(nil), payload.TrustedProxyCIDRs...)
+	if payload.AllowedOrigins != nil {
+		cfg.AllowedOrigins = append([]string(nil), (*payload.AllowedOrigins)...)
+	}
 	cfg.LegacyLauncherToken = ""
 	if err := launcherconfig.Validate(cfg); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -105,5 +111,6 @@ func (h *Handler) handleUpdateLauncherConfig(w http.ResponseWriter, r *http.Requ
 		AllowedCIDRs:         append([]string(nil), cfg.AllowedCIDRs...),
 		AllowLocalhostBypass: cfg.AllowLocalhostBypass,
 		TrustedProxyCIDRs:    append([]string(nil), cfg.TrustedProxyCIDRs...),
+		AllowedOrigins:       append([]string(nil), cfg.AllowedOrigins...),
 	})
 }

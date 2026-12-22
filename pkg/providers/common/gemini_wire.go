@@ -82,6 +82,7 @@ type GeminiGenerateContentResponse struct {
 	UsageMetadata struct {
 		PromptTokenCount     int `json:"promptTokenCount"`
 		CandidatesTokenCount int `json:"candidatesTokenCount"`
+		ThoughtsTokenCount   int `json:"thoughtsTokenCount"`
 		TotalTokenCount      int `json:"totalTokenCount"`
 	} `json:"usageMetadata"`
 }
@@ -363,8 +364,9 @@ func ParseGeminiSSEBody(
 		if chunk.UsageMetadata.TotalTokenCount > 0 {
 			usage = &UsageInfo{
 				PromptTokens:     chunk.UsageMetadata.PromptTokenCount,
-				CompletionTokens: chunk.UsageMetadata.CandidatesTokenCount,
+				CompletionTokens: chunk.UsageMetadata.CandidatesTokenCount + chunk.UsageMetadata.ThoughtsTokenCount,
 				TotalTokens:      chunk.UsageMetadata.TotalTokenCount,
+				ReasoningTokens:  chunk.UsageMetadata.ThoughtsTokenCount,
 			}
 		}
 	}

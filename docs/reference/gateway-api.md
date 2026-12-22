@@ -44,6 +44,7 @@ Notes:
 `/pico/ws` is the JSON protocol used by the Web UI chat, the `pico` channel clients, and channel proxies. When the `pico` channel is enabled:
 
 - **Authentication**: `Authorization: Bearer <pico-token>`, or `Sec-WebSocket-Protocol: token.<token>` (echoed back on upgrade), or `?token=` only when `allow_token_query` is enabled.
+- **Browser origins**: browser WebSocket handshakes include an `Origin` header and are accepted only when it matches an entry in the `pico` channel's `allow_origins` setting (or when `allow_origins` contains `*`). With `allow_origins` empty, browser origins are denied; non-browser clients that omit `Origin` remain accepted when authenticated.
 - **Session**: pass `?session_id=<id>` on the URL to continue an existing session; otherwise the server generates one. The channel treats the conversation as `pico:<sessionID>`.
 - **All-session observer**: pass `?all_sessions=1` to open a read-only observer connection that receives lightweight `session.activity` events for every session. Observer connections do not receive message content and reject `message.send`/`media.send` frames.
 - **Limits**: the endpoint returns 503 when the channel is not running or the connection limit (`max_connections`, default 100) is exceeded.

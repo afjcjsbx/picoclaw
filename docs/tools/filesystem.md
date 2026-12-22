@@ -11,6 +11,7 @@ PicoClaw ships a filesystem tool family for reading, writing, and searching file
 | `write_file` | Create a file; identical and append-shaped rewrites are safe, other replacements require `overwrite=true` | `tools.write_file.enabled` (`true`) |
 | `edit_file` | Replace one exact text occurrence in a file | `tools.edit_file.enabled` (`true`) |
 | `append_file` | Append content to a file (creates it if missing) | `tools.append_file.enabled` (`true`) |
+| `delete_file` | Move a single regular file inside the writable sandbox to the workspace trash | `tools.delete_file.enabled` (`true`) |
 | `list_dir` | List directory entries | `tools.list_dir.enabled` (`true`) |
 | `search_files` | Regex content search or glob file search | `tools.search_files.enabled` (`true`) |
 
@@ -23,7 +24,7 @@ The filesystem tools are always bound to the agent workspace and the readable/wr
 - `agents.defaults.restrict_to_workspace` (default `true`) keeps reads and writes inside the workspace.
 - `agents.defaults.allow_read_outside_workspace` (default `false`) lets read-only tools access paths outside the workspace while keeping the restriction for writes and for `exec`.
 - `tools.allow_read_paths` applies only to read-only filesystem tools; `exec` does not inherit it.
-- `tools.allow_write_paths` applies to write tools (`write_file`, `edit_file`, `append_file`) and to `exec`, which can read and modify every path it is granted.
+- `tools.allow_write_paths` applies to write tools (`write_file`, `edit_file`, `append_file`, `delete_file`) and to `exec`, which can read and modify every path it is granted.
 - The agent's media temporary directory remains available to `exec` for attachment processing as an internal exception; it is not part of the user-configured read allowlist.
 - The credential/protected-file policy always wins over allow paths. See [Protected local files](../reference/tools_configuration.md#protected-local-files) for the full deny list and symlink behavior.
 
@@ -156,6 +157,22 @@ The write is an in-place append (`O_APPEND`, then `fsync`), not an atomic rewrit
 | `path` | string | yes | Path of the file to append to |
 | `content` | string | yes | Content to append |
 
+## `delete_file`
+
+Moves a single regular file to the workspace-local trash (`.picoclaw-trash/`) instead of deleting it permanently. Use it to clean up temporary or generated files when `exec` is disabled, while keeping a manual recovery path.
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `path` | string | yes | Path of the file to delete (relative paths resolve from the workspace) |
+
+Precautions:
+
+- Only regular files are accepted. Directories, symbolic links, and special files (FIFOs, sockets, devices) are refused; there is no recursive or wildcard deletion.
+- Each deletion stores the file under `.picoclaw-trash/` with a unique name and writes `<name>.path` next to it containing the original absolute path. Recovery is manual: move the entry back to that path. The trash is hidden from `list_dir`/`search_files` and refused by the read and write filesystem tools.
+- The `exec` safety guard also blocks commands that reference the trash path (hardline pattern, AST path validation on Unix, Windows path scanning, and `cwd` validation). Like the workspace restriction, this is a static best-effort guard, not an OS sandbox; arbitrary scripts or child processes remain outside it.
+- The trash lives in the workspace, so the file and the workspace must be on the same filesystem; a cross-filesystem `allow_write_paths` target fails without being deleted. The trash is not pruned automatically.
+- The tool shares the write policy with `write_file`: `restrict_to_workspace`, `allow_write_paths`, protected credential and system paths, the workspace `sessions` directory, and memory files (`MEMORY.md`/`USER.md` while memory is enabled) are refused.
+
 ## `list_dir`
 
 Lists the entries of a directory. Protected entries (for example `.ssh` and credential files) are hidden by the policy.
@@ -196,4 +213,4 @@ Content searches are bounded by a scan budget (5,000 files and 64 MiB of file co
 
 Searches run inside the readable sandbox. On macOS, searches above your home directory skip TCC-protected folders; target one directly to include it.
 
-Like `ripgrep`, directory walks honor `.gitignore` and `.ignore` files, including nested ones: patterns are gitignore-style (`!` negation, trailing `/` for directories, a leading or embedded `/` anchors to the declaring directory), `.ignore` overrides `.gitignore`, and a deeper file overrides a shallower one. `.git` is always skipped. An explicitly targeted file or directory (via `path`) is searched even when its ancestors are ignored.
+Like `ripgrep`, directory walks honor `.gitignore` and `.ignore` files, including nested ones: patterns are gitignore-style (`!` negation, trailing `/` for directories, a leading or embedded `/` anchors to the declaring directory), `.ignore` overrides `.gitignore`, and a deeper file overrides a shallower one. `.git` is always skipped, along with these default directories at any depth: `sessions`, `.artifacts`, `browser`, `.gocache`, `tmp`, and `node_modules`. An explicitly targeted file or directory (via `path`) is searched even when its ancestors are ignored.

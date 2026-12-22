@@ -86,12 +86,14 @@ func denyFormsOf(cmd string, analysis shellguard.Analysis) []string {
 
 // checkWorkspacePaths applies the AST workspace guard to the command.
 func (t *ExecTool) checkWorkspacePaths(in *guardInput, cwdPath string) error {
+	root := t.workspaceRoot(cwdPath)
 	policy := shellguard.WorkspacePolicy{
-		Cwd:    cwdPath,
-		Home:   t.execHomeDir(),
-		CDPath: t.baseEnv["CDPATH"] != "",
+		Cwd:           cwdPath,
+		Home:          t.execHomeDir(),
+		CDPath:        t.baseEnv["CDPATH"] != "",
+		ProtectedPath: fstools.IsTrashPath,
 		AllowPath: func(p string) bool {
-			return t.workspacePathAllowed(p, cwdPath)
+			return t.workspacePathAllowed(p, root)
 		},
 	}
 	if err := shellguard.CheckWorkspaceFile(in.command, in.analysis.File, policy); err != nil {
@@ -100,20 +102,18 @@ func (t *ExecTool) checkWorkspacePaths(in *guardInput, cwdPath string) error {
 	return nil
 }
 
-// workspacePathAllowed reports whether p stays inside cwdPath or is covered by
-// the operator allowlist. Symlinks are resolved against the nearest existing
-// ancestor so a new file behind a symlinked directory is still checked.
-func (t *ExecTool) workspacePathAllowed(p, cwdPath string) bool {
-	if resolved, err := fstools.ResolvePathAgainstExistingAncestor(p); err == nil {
-		p = resolved
+// checkProtectedPaths blocks protected workspace paths even when workspace
+// restriction is disabled.
+func (t *ExecTool) checkProtectedPaths(in *guardInput, cwdPath string) error {
+	policy := shellguard.WorkspacePolicy{
+		Cwd:           cwdPath,
+		Home:          t.execHomeDir(),
+		ProtectedPath: fstools.IsTrashPath,
 	}
-	if safePaths[p] {
-		return true
+	if err := shellguard.CheckProtectedPathsFile(in.command, in.analysis.File, policy); err != nil {
+		return blockedBySafetyGuard(err.Error())
 	}
-	if fstools.IsAllowedPath(p, t.allowedPathPatterns) {
-		return true
-	}
-	return fstools.IsWithinWorkspace(p, cwdPath)
+	return nil
 }
 
 // execHomeDir returns the home directory the child shell will see. A HOME

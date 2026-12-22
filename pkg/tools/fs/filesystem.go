@@ -547,11 +547,11 @@ func (t *ReadFileTool) Name() string {
 func (t *ReadFileTool) Description() string {
 	switch t.mode {
 	case ReadModeLines:
-		return "Read a UTF-8 text file from the filesystem. Output always includes line numbers in the format `LINE_NUMBER|LINE_CONTENT` (1-indexed). Supports partial reads via `start_line` and `max_lines` for large text files."
+		return "Read a UTF-8 text file from the filesystem. Output includes line numbers as `LINE_NUMBER|LINE_CONTENT` (1-indexed). Supports partial reads via `start_line` and `max_lines`."
 	case ReadModeBytes:
 		return "Read the contents of a file. Supports pagination via `offset` and `length`."
 	default:
-		return "Read a file. Text files return line-numbered output in the format `LINE_NUMBER|LINE_CONTENT` (1-indexed) and support `start_line`/`max_lines`. Binary files automatically fall back to raw bytes: omit `offset` and `length` to read the default byte range, or pass them to paginate raw output. Passing `offset` or `length` forces raw byte mode for text files too."
+		return "Read a file. Text files return line-numbered output as `LINE_NUMBER|LINE_CONTENT` (1-indexed) and support `start_line`/`max_lines`. Binary files fall back to raw bytes: omit `offset` and `length` for the default byte range, or pass them to paginate. Passing either forces raw byte mode for text files too."
 	}
 }
 
@@ -624,21 +624,21 @@ func autoReadParameters(maxSize int64, inlineLimit int) map[string]any {
 			},
 			"start_line": map[string]any{
 				"type":        "integer",
-				"description": "Text files: line number to start reading from (1-indexed, inclusive).",
+				"description": "Text files: first line to read (1-indexed, inclusive).",
 				"default":     1,
 			},
 			"max_lines": map[string]any{
 				"type":        "integer",
-				"description": "Text files: maximum number of lines to read.",
+				"description": "Text files: maximum lines to read.",
 			},
 			"offset": map[string]any{
 				"type":        "integer",
-				"description": "Binary files or raw reads: byte offset to start reading from. Providing offset or length forces byte mode. Omit both to read the default byte range.",
+				"description": "Binary files or raw reads: byte offset. Providing offset or length forces byte mode; omit both to read the default byte range.",
 				"default":     0,
 			},
 			"length": map[string]any{
 				"type":        "integer",
-				"description": "Binary files or raw reads: maximum number of bytes to read. Omit to use the default read size.",
+				"description": "Binary files or raw reads: maximum bytes to read; omit to use the default read size.",
 				"default":     clampReadPageBudget(maxSize, inlineLimit),
 			},
 		},
@@ -1353,9 +1353,9 @@ func (t *WriteFileTool) Name() string {
 }
 
 func (t *WriteFileTool) Description() string {
-	desc := "Write content to a file, replacing any existing content. Content is written byte-for-byte after argument decoding. Standard JSON escaping applies: \\n for newline and \\\\n for a literal backslash-n sequence. " +
-		"If the file already exists, identical content is a no-op and content that only extends the existing file is accepted; any other replacement requires overwrite=true, which replaces the ENTIRE file. " +
-		"Returns JSON with the resolved absolute path, bytes_written, and verified (a byte-for-byte read-back)."
+	desc := "Write content to a file, replacing any existing content (written byte-for-byte after argument decoding). " +
+		"If the file exists, identical content is a no-op and content that only extends it is accepted; any other replacement requires overwrite=true, which replaces the ENTIRE file. " +
+		"Returns JSON with resolved_path, bytes_written, and verified (a byte-for-byte read-back). " + jsonEscapingNote
 	if phrase := t.altToolsPhrase(); phrase != "" {
 		desc += fmt.Sprintf(
 			" To add to or change part of an existing file without losing its current contents, use %s instead.",
@@ -1366,10 +1366,10 @@ func (t *WriteFileTool) Description() string {
 }
 
 func (t *WriteFileTool) Parameters() map[string]any {
-	overwriteDesc := "Set to true to replace an existing file in full, discarding its current contents. Omit it for new files, unchanged content, or content that only extends the existing file."
+	overwriteDesc := "Set true to replace an existing file in full, discarding its contents. Omit for new files, unchanged content, or content that only extends the file."
 	if phrase := t.altToolsPhrase(); phrase != "" {
 		overwriteDesc = fmt.Sprintf(
-			"Set to true to replace an existing file in full, discarding its current contents. Omit it for new files, unchanged content, or content that only extends the existing file; to preserve the current contents, use %s instead.",
+			"Set true to replace an existing file in full, discarding its contents. Omit for new files, unchanged content, or content that only extends the file; to preserve existing content, use %s instead.",
 			phrase,
 		)
 	}
@@ -1382,7 +1382,7 @@ func (t *WriteFileTool) Parameters() map[string]any {
 			},
 			"content": map[string]any{
 				"type":        "string",
-				"description": "Content to write to the file. Standard JSON escaping applies: \\n for newline and \\\\n for literal backslash-n.",
+				"description": "Content to write.",
 			},
 			"overwrite": map[string]any{
 				"type":        "boolean",
@@ -1732,7 +1732,9 @@ type fileSystem interface {
 }
 
 // hostFs is an unrestricted fileReadWriter that operates directly on the host filesystem.
-type hostFs struct{}
+type hostFs struct {
+	workspace string
+}
 
 func (h *hostFs) ReadFile(path string) ([]byte, error) {
 	content, err := os.ReadFile(path)
@@ -1754,6 +1756,35 @@ func (h *hostFs) ReadDir(path string) ([]os.DirEntry, error) {
 
 func (h *hostFs) Stat(path string) (fs.FileInfo, error) {
 	return os.Stat(path)
+}
+
+func (h *hostFs) MoveRegularFileToTrash(path, originalPath string) error {
+	if h.workspace == "" {
+		return fmt.Errorf("workspace is not defined")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return classifyTrashError(err, "stat file")
+	}
+	if err := checkTrashableRegularFile(info); err != nil {
+		return classifyTrashError(err, "trash file")
+	}
+	trashDir := trashDirPath(h.workspace)
+	if err := os.MkdirAll(trashDir, 0o700); err != nil {
+		return fmt.Errorf("failed to create trash directory: %w", err)
+	}
+	dest := filepath.Join(trashDir, newTrashEntryID())
+	meta := trashMetadataPath(dest)
+	if err := os.WriteFile(meta, []byte(originalPath+"\n"), 0o600); err != nil {
+		return fmt.Errorf("failed to write trash metadata: %w", err)
+	}
+	if err := os.Rename(path, dest); err != nil {
+		_ = os.Remove(meta)
+		return classifyTrashError(err, "trash file")
+	}
+	syncDirectory(filepath.Dir(path))
+	syncDirectory(trashDir)
+	return nil
 }
 
 func (h *hostFs) WriteFile(path string, data []byte) error {
@@ -1997,6 +2028,33 @@ func (r *sandboxFs) Stat(path string) (fs.FileInfo, error) {
 	return info, err
 }
 
+func (r *sandboxFs) MoveRegularFileToTrash(path, originalPath string) error {
+	return r.execute(path, func(root *os.Root, relPath string) error {
+		info, err := root.Lstat(relPath)
+		if err != nil {
+			return classifyTrashError(err, "stat file")
+		}
+		if err := checkTrashableRegularFile(info); err != nil {
+			return classifyTrashError(err, "trash file")
+		}
+		if err := root.MkdirAll(trashDirName, 0o700); err != nil {
+			return fmt.Errorf("failed to create trash directory: %w", err)
+		}
+		destRel := trashDirName + "/" + newTrashEntryID()
+		metaRel := destRel + ".path"
+		if err := root.WriteFile(metaRel, []byte(originalPath+"\n"), 0o600); err != nil {
+			return fmt.Errorf("failed to write trash metadata: %w", err)
+		}
+		if err := root.Rename(relPath, destRel); err != nil {
+			_ = root.Remove(metaRel)
+			return classifyTrashError(err, "trash file")
+		}
+		syncRootDirectory(root, filepath.Dir(relPath))
+		syncRootDirectory(root, trashDirName)
+		return nil
+	})
+}
+
 func (r *sandboxFs) Open(path string) (fs.File, error) {
 	var f fs.File
 	err := r.execute(path, func(root *os.Root, relPath string) error {
@@ -2086,6 +2144,13 @@ func (w *whitelistFs) Open(path string) (fs.File, error) {
 	return w.sandbox.Open(path)
 }
 
+func (w *whitelistFs) MoveRegularFileToTrash(path, originalPath string) error {
+	if w.matches(path) {
+		return w.host.MoveRegularFileToTrash(path, originalPath)
+	}
+	return w.sandbox.MoveRegularFileToTrash(path, originalPath)
+}
+
 // ResolvePath delegates to the backend that serves the path.
 func (w *whitelistFs) ResolvePath(path string) string {
 	if w.matches(path) {
@@ -2107,11 +2172,11 @@ func buildFs(workspace string, restrict bool, patterns []*regexp.Regexp) fileSys
 // at the individual tool boundaries.
 func buildBaseFs(workspace string, restrict bool, patterns []*regexp.Regexp) fileSystem {
 	if !restrict {
-		return &hostFs{}
+		return &hostFs{workspace: workspace}
 	}
 	sandbox := &sandboxFs{workspace: workspace}
 	if len(patterns) > 0 {
-		return &whitelistFs{sandbox: sandbox, patterns: patterns}
+		return &whitelistFs{sandbox: sandbox, host: hostFs{workspace: workspace}, patterns: patterns}
 	}
 	return sandbox
 }

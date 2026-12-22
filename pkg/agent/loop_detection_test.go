@@ -73,6 +73,60 @@ func TestTurnStateRecordToolCallThresholds(t *testing.T) {
 	}
 }
 
+func TestTurnStateRecordToolCallCountsRepeatsInWindow(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{
+		Enabled: true, RepeatThreshold: 3, CriticalThreshold: 5, WindowSize: 10,
+	}}
+	args := map[string]any{"query": "same"}
+	other := map[string]any{"query": "other"}
+
+	// Interleave two calls: each one accumulates independently in the window.
+	wantA := []loopStatus{
+		loopStatusNone,
+		loopStatusNone,
+		loopStatusWarning,
+		loopStatusNone,
+		loopStatusCritical,
+	}
+	for i, expected := range wantA {
+		if i > 0 {
+			ts.recordToolCall("read_file", other, "")
+		}
+		status, count := ts.recordToolCall("search", args, "")
+		if status != expected || count != i+1 {
+			t.Fatalf(
+				"search repeat %d: status=%v count=%d, want %v/%d",
+				i+1,
+				status,
+				count,
+				expected,
+				i+1,
+			)
+		}
+	}
+}
+
+func TestTurnStateRecordToolCallExpiresRepeatsOutsideWindow(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{
+		Enabled: true, RepeatThreshold: 2, CriticalThreshold: 3, WindowSize: 4,
+	}}
+	args := map[string]any{"query": "same"}
+
+	if status, count := ts.recordToolCall("search", args, ""); status != loopStatusNone || count != 1 {
+		t.Fatalf("first call: status=%v count=%d", status, count)
+	}
+	for _, name := range []string{"read_file", "write_file", "list_dir"} {
+		ts.recordToolCall(name, map[string]any{"path": name}, "")
+	}
+	// The first search has fallen out of the four-call window.
+	if status, count := ts.recordToolCall("search", args, ""); status != loopStatusNone || count != 1 {
+		t.Fatalf("repeat after window expired: status=%v count=%d", status, count)
+	}
+	if status, count := ts.recordToolCall("search", args, ""); status != loopStatusWarning || count != 2 {
+		t.Fatalf("repeat within window: status=%v count=%d", status, count)
+	}
+}
+
 func TestTurnStateRecordToolCallSkipsSpawnStatus(t *testing.T) {
 	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{
 		Enabled: true, RepeatThreshold: 3, CriticalThreshold: 6, WindowSize: 20,
@@ -529,6 +583,29 @@ func TestTurnStateRecordToolCallExemptsPollers(t *testing.T) {
 			); status != loopStatusNone ||
 				count != 0 {
 				t.Fatalf("%s poll %d: status=%v count=%d", name, i+1, status, count)
+			}
+		}
+	}
+}
+
+func TestTurnStateRecordToolCallExemptsVariableResultPollers(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{
+		Enabled: true, RepeatThreshold: 2, CriticalThreshold: 3, WindowSize: 20,
+		ExemptTools: []string{"wait_job"},
+	}}
+	for _, name := range []string{"spawn_status", "a2a_poll", "wait_job"} {
+		for i := 0; i < 8; i++ {
+			result := "running"
+			if i%2 == 0 {
+				result = "queued"
+			}
+			if status, count := ts.recordToolCall(
+				name,
+				map[string]any{"id": "1"},
+				result,
+			); status != loopStatusNone ||
+				count != 0 {
+				t.Fatalf("%s variable poll %d: status=%v count=%d", name, i+1, status, count)
 			}
 		}
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	ppid "github.com/afjcjsbx/picoclaw/pkg/pid"
+	"github.com/afjcjsbx/picoclaw/web/backend/launcherconfig"
 )
 
 func newPicoProxyRequest(method, path string) *http.Request {
@@ -750,6 +751,38 @@ func TestCreatePicoHTTPProxyInjectsGatewayAuth(t *testing.T) {
 	}
 }
 
+func TestCreateWsProxyStripsValidatedOrigin(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	h := NewHandler(configPath)
+
+	var capturedOrigin string
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		capturedOrigin = req.Header.Get("Origin")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("ok")),
+			Request:    req,
+		}, nil
+	})
+	target, err := url.Parse("http://gateway.local")
+	if err != nil {
+		t.Fatalf("url.Parse() error = %v", err)
+	}
+	proxy := h.createWsProxy(gatewayEndpoint{url: target, transport: transport}, "", "token.test")
+	req := httptest.NewRequest(http.MethodGet, "http://launcher.local:18800/pico/ws", nil)
+	req.Header.Set("Origin", "http://launcher.local:18800")
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if capturedOrigin != "" {
+		t.Fatalf("forwarded Origin = %q, want empty", capturedOrigin)
+	}
+}
+
 func TestHandlePicoMediaProxyUsesRawBearerToken(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("PICOCLAW_HOME", home)
@@ -882,75 +915,112 @@ func TestHandleWebSocketProxyRejectsStalePidDataAfterProcessExit(t *testing.T) {
 	}
 }
 
-func TestHandleWebSocketProxy_AllowsArbitraryOrigin(t *testing.T) {
-	origMatcher := gatewayProcessMatcher
-	gatewayProcessMatcher = func(int) (bool, bool) { return true, true }
-	t.Cleanup(func() { gatewayProcessMatcher = origMatcher })
-
-	home := t.TempDir()
-	t.Setenv("PICOCLAW_HOME", home)
-
+func TestHandleWebSocketProxy_RejectsForeignAndMissingOrigin(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	h := NewHandler(configPath)
 	handler := h.handleWebSocketProxy()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/pico/ws" {
-			t.Fatalf("path = %q, want %q", r.URL.Path, "/pico/ws")
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "proxied")
-	}))
-	defer server.Close()
+	for _, tc := range []struct {
+		name   string
+		origin string
+		set    bool
+	}{
+		{name: "foreign", origin: "http://evil.example", set: true},
+		{name: "same_site_sibling", origin: "http://evil.home.lan:3000", set: true},
+		{name: "null", origin: "null", set: true},
+		{name: "missing", set: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(
+				http.MethodGet,
+				"http://launcher.local:18800/pico/ws?session_id=test-session",
+				nil,
+			)
+			if tc.set {
+				req.Header.Set("Origin", tc.origin)
+			}
+			rec := httptest.NewRecorder()
+			handler(rec, req)
 
-	cfg := config.DefaultConfig()
-	cfg.Gateway.Host = "127.0.0.1"
-	cfg.Gateway.Port = mustGatewayTestPort(t, server.URL)
-	bc := cfg.Channels["pico"]
-	bc.Enabled = true
-	decoded, err := bc.GetDecoded()
-	if err != nil {
-		t.Fatalf("GetDecoded() error = %v", err)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
+			}
+		})
 	}
-	decoded.(*config.PicoSettings).SetToken("ui-token")
-	if err := config.SaveConfig(configPath, cfg); err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
+}
+
+func TestValidPicoProxyOrigin(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	h := NewHandler(configPath)
+
+	sameOrigin := httptest.NewRequest(http.MethodGet, "http://launcher.local:18800/pico/ws", nil)
+	sameOrigin.Header.Set("Origin", "http://launcher.local:18800")
+	if !h.validPicoProxyOrigin(sameOrigin) {
+		t.Fatal("validPicoProxyOrigin() = false for launcher origin")
 	}
 
-	cmd := startGatewayLikeProcess(t)
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		_ = cmd.Wait()
-	})
-	writeTestPidFile(t, ppid.PidFileData{
-		PID:   cmd.Process.Pid,
-		Token: "test-token",
-		Host:  cfg.Gateway.Host,
-		Port:  cfg.Gateway.Port,
-	})
-	t.Cleanup(func() {
-		ppid.RemovePidFile(globalConfigDir())
-	})
+	defaultPort := httptest.NewRequest(http.MethodGet, "http://launcher.local/pico/ws", nil)
+	defaultPort.Header.Set("Origin", "http://launcher.local:80")
+	if !h.validPicoProxyOrigin(defaultPort) {
+		t.Fatal("validPicoProxyOrigin() = false for launcher origin with explicit default port")
+	}
 
-	origPidData := gateway.pidData
-	origPicoToken := gateway.picoToken
-	t.Cleanup(func() {
-		gateway.pidData = origPidData
-		gateway.picoToken = origPicoToken
-	})
+	multipleOrigins := httptest.NewRequest(http.MethodGet, "http://launcher.local:18800/pico/ws", nil)
+	multipleOrigins.Header.Add("Origin", "http://launcher.local:18800")
+	multipleOrigins.Header.Add("Origin", "http://evil.example")
+	if h.validPicoProxyOrigin(multipleOrigins) {
+		t.Fatal("validPicoProxyOrigin() = true for multiple Origin headers")
+	}
+}
 
-	gateway.pidData = &ppid.PidFileData{}
-	gateway.picoToken = "ui-token"
+func TestValidPicoProxyOriginTrustedForwardedHeaders(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	launcherPath := launcherconfig.PathForAppConfig(configPath)
+	if err := launcherconfig.Save(launcherPath, launcherconfig.Config{
+		Port:              18800,
+		TrustedProxyCIDRs: []string{"127.0.0.1/32"},
+	}); err != nil {
+		t.Fatalf("launcherconfig.Save() error = %v", err)
+	}
+	h := NewHandler(configPath)
 
-	req := httptest.NewRequest(http.MethodGet, "http://launcher.local/pico/ws?session_id=test-session", nil)
-	req.Header.Set("Origin", "http://evil.example")
-	rec := httptest.NewRecorder()
-	handler(rec, req)
+	newReq := func(remoteAddr string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "http://internal.local:18800/pico/ws", nil)
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("Origin", "https://chat.example.com")
+		req.Header.Set("X-Forwarded-Host", "chat.example.com")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		return req
+	}
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	if !h.validPicoProxyOrigin(newReq("127.0.0.1:12345")) {
+		t.Fatal("validPicoProxyOrigin() = false for trusted proxy forwarded origin")
+	}
+	if h.validPicoProxyOrigin(newReq("192.0.2.1:12345")) {
+		t.Fatal("validPicoProxyOrigin() = true for untrusted peer spoofing forwarded headers")
+	}
+}
+
+func TestValidPicoProxyOriginAllowlist(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	launcherPath := launcherconfig.PathForAppConfig(configPath)
+	if err := launcherconfig.Save(launcherPath, launcherconfig.Config{
+		Port:           18800,
+		AllowedOrigins: []string{"https://allowed.example"},
+	}); err != nil {
+		t.Fatalf("launcherconfig.Save() error = %v", err)
+	}
+	h := NewHandler(configPath)
+
+	req := httptest.NewRequest(http.MethodGet, "http://launcher.local:18800/pico/ws", nil)
+	req.Header.Set("Origin", "https://allowed.example")
+	if !h.validPicoProxyOrigin(req) {
+		t.Fatal("validPicoProxyOrigin() = false for configured allowed origin")
+	}
+
+	req.Header.Set("Origin", "https://other.example")
+	if h.validPicoProxyOrigin(req) {
+		t.Fatal("validPicoProxyOrigin() = true for unlisted origin")
 	}
 }
 

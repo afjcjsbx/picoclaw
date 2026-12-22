@@ -131,6 +131,7 @@ func TestCheckWorkspaceBlocksEscapes(t *testing.T) {
 		},
 		{name: "array home", command: "arr=(~/.ssh/id_rsa)", want: "path outside working dir"},
 		{name: "array absolute", command: "arr=(/etc/passwd)", want: "path outside working dir"},
+		{name: "pwd parent", command: "cat $PWD/../outside", want: "path outside working dir"},
 		{name: "symlink parent", command: "ln -s .. escape", want: "path traversal detected"},
 		{
 			name:    "wrapped symlink parent",
@@ -221,6 +222,11 @@ func TestCheckWorkspaceAllowsInsideCommands(t *testing.T) {
 		"echo '~'",
 		"echo X=~/foo",
 		"echo ..",
+		"echo $PWD/file",
+		"echo ${PWD}/file",
+		"echo $OLDPWD",
+		"PATH=$PWD/bin:$PATH true",
+		"export PATH=$PWD/bin:$PATH",
 		"grep .. file",
 		"tar -C sub -cf out.tar .",
 		"bash script.sh <<'EOF'\ncd ~\nEOF",
@@ -529,6 +535,115 @@ func TestCheckWorkspaceFollowsCommandStrings(t *testing.T) {
 			t.Parallel()
 			if err := checkWorkspaceTest(command, policy); err != nil {
 				t.Fatalf("checkWorkspaceTest(%q) = %v, want nil", command, err)
+			}
+		})
+	}
+}
+
+// TestCheckWorkspaceScriptOperands covers sed and awk programs: the program is
+// not a path even when it starts with '/', while the script file of -f and the
+// edited files stay subject to the workspace boundary.
+func TestCheckWorkspaceScriptOperands(t *testing.T) {
+	t.Parallel()
+
+	policy, _, _ := testWorkspacePolicy(t)
+	allowed := []string{
+		`sed -i -e '/^\n*$/{$d;N;ba' -e '}' file.go`,
+		`sed -i -e '/^x$/d' file.go`,
+		`sed -e 's/x/y/' file.go`,
+		`sed --expression='/^x$/d' file.go`,
+		`awk '/^x$/{print}' file.go`,
+		`awk 'NF{last=NR} {a[NR]=$0} END{for(i=1;i<=last;i++) print a[i]}' file.go`,
+		`gawk --source='/^x$/{print}' file.go`,
+		`grep -E '/foo\|bar' file.go`,
+		`grep -n --include='*.go' '/foo\|/bar' .`,
+		`grep -e'/foo\|bar' file.go`,
+		`grep --regexp='/foo\|bar' file.go`,
+		`grep -A 2 '/foo\|bar' file.go`,
+		`rg -n '/foo\|bar' .`,
+		`rg --regexp='/foo\|bar' file.go`,
+	}
+	for _, command := range allowed {
+		t.Run("allowed "+command, func(t *testing.T) {
+			t.Parallel()
+			if err := checkWorkspaceTest(command, policy); err != nil {
+				t.Fatalf("checkWorkspaceTest(%q) = %v, want nil", command, err)
+			}
+		})
+	}
+
+	blocked := []string{
+		`sed -i -e 's/x/y/' /etc/passwd`,
+		`sed -i -f /tmp/script.sed file.go`,
+		`sed -f /etc/sed.sed /etc/passwd`,
+		`awk -f /tmp/prog.awk file.go`,
+		`awk -f prog.awk /etc/passwd`,
+		`awk '{print}' /etc/passwd`,
+		`grep '/foo\|bar' /etc/passwd`,
+		`grep -e '/foo\|bar' /etc/passwd`,
+		`grep -f /etc/passwd file.go`,
+		`grep --file=/etc/passwd file.go`,
+		`rg '/foo\|bar' /etc/passwd`,
+	}
+	for _, command := range blocked {
+		t.Run("blocked "+command, func(t *testing.T) {
+			t.Parallel()
+			if err := checkWorkspaceTest(command, policy); err == nil {
+				t.Fatalf("checkWorkspaceTest(%q) = nil, want a workspace violation", command)
+			}
+		})
+	}
+}
+
+// TestGuardSourceInternalWorkspace covers sourcing scripts through the risk
+// classifier: a literal script path allowed by the workspace policy is low
+// risk, while external, dynamic and context-free source commands stay critical.
+func TestGuardSourceInternalWorkspace(t *testing.T) {
+	t.Parallel()
+
+	policy, cwd, _ := testWorkspacePolicy(t)
+	guard := mustGuard(t, "medium")
+	ctx := GuardContext{Cwd: cwd, AllowPath: policy.AllowPath}
+
+	for _, command := range []string{
+		"source ./script.sh",
+		". ./script.sh",
+		"source script.sh",
+		"source $PWD/script.sh",
+		"source " + filepath.Join(cwd, "scripts", "env.sh"),
+	} {
+		t.Run("allowed "+command, func(t *testing.T) {
+			t.Parallel()
+			file, err := Parse(command)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", command, err)
+			}
+			assessment := guard.AssessFile(command, file, ctx)
+			if assessment.Verdict != VerdictKnown || assessment.Level != RiskLow {
+				t.Fatalf("AssessFile(%q, ctx) = %+v, want known low", command, assessment)
+			}
+			if blocked := guard.Check(command, file, ctx); blocked != nil {
+				t.Fatalf("Check(%q, ctx) = %v, want nil", command, blocked)
+			}
+			if blocked := guard.Check(command, file, GuardContext{}); blocked == nil {
+				t.Fatalf("standalone Check(%q) = nil, want critical", command)
+			}
+		})
+	}
+
+	for _, command := range []string{
+		"source /etc/passwd",
+		". ../outside.sh",
+		`source "$SCRIPT"`,
+	} {
+		t.Run("blocked "+command, func(t *testing.T) {
+			t.Parallel()
+			file, err := Parse(command)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", command, err)
+			}
+			if blocked := guard.Check(command, file, ctx); blocked == nil {
+				t.Fatalf("Check(%q, ctx) = nil, want blocked", command)
 			}
 		})
 	}

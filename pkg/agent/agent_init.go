@@ -26,12 +26,14 @@ import (
 	fstools "github.com/afjcjsbx/picoclaw/pkg/tools/fs"
 	hardwaretools "github.com/afjcjsbx/picoclaw/pkg/tools/hardware"
 	integrationtools "github.com/afjcjsbx/picoclaw/pkg/tools/integration"
+	recalltools "github.com/afjcjsbx/picoclaw/pkg/tools/recall"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // newRateLimiterRegistry registers rate limiters for every candidate set an
-// agent can send requests through (primary, light-routing and image models) so
-// that RPM limits configured in ModelConfig are enforced before each LLM call.
+// agent can send requests through (primary, light-routing, image and subagent
+// models) so that RPM limits configured in ModelConfig are enforced before
+// each LLM call.
 func newRateLimiterRegistry(registry *AgentRegistry) *providers.RateLimiterRegistry {
 	rl := providers.NewRateLimiterRegistry()
 	for _, agentID := range registry.ListAgentIDs() {
@@ -39,6 +41,7 @@ func newRateLimiterRegistry(registry *AgentRegistry) *providers.RateLimiterRegis
 			rl.RegisterCandidates(agent.Candidates)
 			rl.RegisterCandidates(agent.LightCandidates)
 			rl.RegisterCandidates(agent.ImageCandidates)
+			rl.RegisterCandidates(agent.SubagentCandidates)
 		}
 	}
 	return rl
@@ -184,6 +187,18 @@ func registerSharedTools(
 
 		if cfg.Tools.IsToolEnabled("self") {
 			agent.Tools.Register(newSelfTool(al, cfg.Tools.Self.Write))
+		}
+		// Past-session recall exists for the legacy context manager, whose
+		// compaction deletes what it summarizes; seahorse has short_grep. The
+		// runtime type is checked, not the config string: seahorse falls back to
+		// legacy when it cannot start. Ephemeral sessions never read persisted
+		// transcripts, so they must not expose tools backed by workspace/sessions.
+		if _, legacy := al.contextManager.(*legacyContextManager); legacy &&
+			!cfg.EphemeralSessions && cfg.Tools.IsToolEnabled("session_search") {
+			search, history := recalltools.NewSessionTools(
+				filepath.Join(agent.Workspace, "sessions"), cfg.Tools.SessionSearch.Visibility)
+			agent.Tools.Register(search)
+			agent.Tools.Register(history)
 		}
 		if cfg.Tools.IsToolEnabled("web") {
 			searchTool, err := integrationtools.NewWebSearchTool(integrationtools.WebSearchToolOptionsFromConfig(cfg))

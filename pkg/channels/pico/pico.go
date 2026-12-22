@@ -255,11 +255,22 @@ func NewPicoChannel(
 
 	allowOrigins := cfg.AllowOrigins
 	checkOrigin := func(r *http.Request) bool {
-		if len(allowOrigins) == 0 {
-			return true // allow all if not configured
+		origins := r.Header.Values("Origin")
+		if len(origins) == 0 {
+			// Non-browser clients do not send Origin and still must authenticate
+			// with the channel token.
+			return true
 		}
-		origin := r.Header.Get("Origin")
+		if len(origins) != 1 {
+			return false
+		}
+		origin := strings.TrimSpace(origins[0])
+		if origin == "" || len(allowOrigins) == 0 {
+			// Fail closed: browser origins require an explicit allow_origins entry.
+			return false
+		}
 		for _, allowed := range allowOrigins {
+			allowed = strings.TrimSpace(allowed)
 			if allowed == "*" || allowed == origin {
 				return true
 			}
