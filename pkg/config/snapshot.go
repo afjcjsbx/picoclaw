@@ -41,7 +41,32 @@ func (c *Config) SanitizedSnapshot() map[string]any {
 	if !ok {
 		return map[string]any{}
 	}
+	redactMessageTargets(snapshot)
 	return snapshot
+}
+
+// redactMessageTargets hides the destination chat IDs of tools.message.targets,
+// including the chat part of "<channel>:<chat_id>" entries in from, while
+// keeping the alias names and channels visible.
+func redactMessageTargets(snapshot map[string]any) {
+	tools, _ := snapshot["tools"].(map[string]any)
+	message, _ := tools["message"].(map[string]any)
+	targets, _ := message["targets"].(map[string]any)
+	for _, raw := range targets {
+		target, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		target["chat_id"] = redactedConfigValue
+		from, _ := target["from"].([]any)
+		for i, entry := range from {
+			if session, ok := entry.(string); ok {
+				if channel, _, found := strings.Cut(session, ":"); found {
+					from[i] = channel + ":" + redactedConfigValue
+				}
+			}
+		}
+	}
 }
 
 func sanitizeConfigValue(key string, value any) any {

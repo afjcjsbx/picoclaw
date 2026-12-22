@@ -1734,3 +1734,15 @@ func TestHandlePatchConfigRejectsAntiAbuseQuotas(t *testing.T) {
 		t.Fatalf("config was left invalid after rejected PATCH: %v", err)
 	}
 }
+
+func TestValidateConfig_MessageTargets(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Tools.Message.Targets = map[string]config.MessageTarget{
+		"me": {Channel: "no-such-channel", ChatID: "123"},
+	}
+
+	errs := validateConfig(cfg)
+	if !strings.Contains(strings.Join(errs, "; "), `"no-such-channel" is not in channel_list`) {
+		t.Fatalf("expected message target validation error, got %#v", errs)
+	}
+}

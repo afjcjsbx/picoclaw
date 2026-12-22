@@ -648,6 +648,7 @@ By default, the `exec` tool blocks these dangerous commands (the hardline subset
 | `tools.allow_write_paths` | string[] | `[]` | Additional paths allowed for writing outside workspace, including `exec` |
 | `tools.search_files.enabled` | bool | `true` | Enables regex content search and glob/substring filename search |
 | `tools.message.media_enabled` | bool | `false` | Allows the `message` tool to attach local media files by path. This is separate from `tools.send_file.enabled`; enable it only when unified text/media/caption delivery is intended. |
+| `tools.message.targets` | object | `{}` | Named destinations (`channel`, `chat_id`, optional `from`) the `message` tool can send to with its `target` argument, without exposing the chat ID to the model. See [Messaging tools](../tools/messaging.md#named-targets). |
 
 ### Read File Mode
 

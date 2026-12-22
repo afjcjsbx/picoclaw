@@ -12,11 +12,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/caarlos0/env/v11"
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/afjcjsbx/picoclaw/pkg"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
 	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	providercommon "github.com/afjcjsbx/picoclaw/pkg/providers/common"
@@ -1590,6 +1592,64 @@ type MessageToolsConfig struct {
 	ToolConfig `yaml:"-" envPrefix:"PICOCLAW_TOOLS_MESSAGE_"`
 
 	MediaEnabled bool `json:"media_enabled" yaml:"-" env:"PICOCLAW_TOOLS_MESSAGE_MEDIA_ENABLED"`
+
+	// Targets maps a model-facing alias to a fixed destination. The message
+	// tool's `target` argument accepts only these aliases, so the model never
+	// handles the platform chat ID.
+	Targets map[string]MessageTarget `json:"targets,omitempty" yaml:"-"`
+}
+
+// MessageTarget is a named destination for the message tool.
+type MessageTarget struct {
+	// Channel is the key of the channel_list entry that delivers the message.
+	Channel string `json:"channel"`
+	// ChatID is the platform chat ID, for example "-1001234567890/8" for a
+	// Telegram forum topic. It is never shown to the model.
+	ChatID FlexibleString `json:"chat_id"`
+	// From lists the sessions that may use the target, as "*", "<channel>" or
+	// "<channel>:<chat_id>". Internal channels and the destination chat itself
+	// may always use it.
+	From []string `json:"from,omitempty"`
+}
+
+// UsableFrom reports whether a session on channel and chatID may send to the
+// target.
+func (t MessageTarget) UsableFrom(channel, chatID string) bool {
+	if constants.IsInternalChannel(channel) {
+		return true
+	}
+	if channel == t.Channel && chatID == string(t.ChatID) {
+		return true
+	}
+	return constants.SessionListed(channel, chatID, t.From)
+}
+
+// ValidateMessageTargets checks tools.message.targets.
+func (c *Config) ValidateMessageTargets() error {
+	if c == nil {
+		return nil
+	}
+	for alias, target := range c.Tools.Message.Targets {
+		field := fmt.Sprintf("tools.message.targets[%q]", alias)
+		if alias == "" || strings.ContainsFunc(alias, unicode.IsSpace) {
+			return fmt.Errorf("%s: alias must be non-empty and contain no whitespace", field)
+		}
+		if target.Channel == "" || strings.TrimSpace(target.Channel) != target.Channel {
+			return fmt.Errorf("%s: channel must be a channel_list key without surrounding whitespace", field)
+		}
+		if c.Channels.Get(target.Channel) == nil {
+			return fmt.Errorf("%s: channel %q is not in channel_list", field, target.Channel)
+		}
+		if id := string(target.ChatID); id == "" || strings.TrimSpace(id) != id {
+			return fmt.Errorf("%s: chat_id must be non-empty without surrounding whitespace", field)
+		}
+		for _, entry := range target.From {
+			if strings.TrimSpace(entry) == "" {
+				return fmt.Errorf("%s: from must not contain empty entries", field)
+			}
+		}
+	}
+	return nil
 }
 
 type BraveConfig struct {
@@ -2448,6 +2508,9 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	if err = cfg.ValidateVoiceMode(); err != nil {
+		return nil, err
+	}
+	if err = cfg.ValidateMessageTargets(); err != nil {
 		return nil, err
 	}
 	cfg.Gateway.Host, err = resolveGatewayHostFromEnv(gatewayHostBeforeEnv)
