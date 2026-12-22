@@ -71,19 +71,6 @@ func DefaultConfig() *Config {
 			// Vacuum and the check interval fall back to their documented
 			// defaults through VacuumEnabled and EffectiveCheckIntervalMinutes.
 		},
-		Evolution: EvolutionConfig{
-			Mode:                 "observe",
-			MinTaskCount:         2,
-			MinSuccessRatio:      0.7,
-			ColdPathTrigger:      "after_turn",
-			ReviewEveryTurns:     10,
-			ReviewEveryToolCalls: 10,
-			MinIdleMinutes:       15,
-			IntervalHours:        24,
-			MaxInputChars:        64_000,
-			MaxCallsPerRun:       64,
-			SkipWhenBusy:         true,
-		},
 		Channels: defaultChannels(),
 		Hooks: HooksConfig{
 			Enabled: true,

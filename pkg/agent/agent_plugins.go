@@ -270,7 +270,12 @@ func (al *AgentLoop) publishPlugin(
 			report("hook:"+hook.Name, err)
 			continue
 		}
-		scoped := &pluginHook{ProcessHook: process, agents: capabilities.Entry.Agents, stages: hook.Intercept}
+		scoped := &pluginHook{
+			ProcessHook: process,
+			pluginID:    capabilities.ID,
+			agents:      capabilities.Entry.Agents,
+			stages:      hook.Intercept,
+		}
 		name := "plugin:" + hook.Name
 		if err := al.MountHook(
 			HookRegistration{Name: name, Source: HookSourceProcess, FailOpen: hook.FailOpen, Hook: scoped},

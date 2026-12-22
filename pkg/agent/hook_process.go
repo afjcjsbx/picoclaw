@@ -298,6 +298,23 @@ func (ph *ProcessHook) AfterTool(
 	return resp.Result, HookDecision{Action: resp.Action, Reason: resp.Reason}, nil
 }
 
+// TriggerEvolutionReview asks an observing evolution plugin to run an explicit
+// cold path for one workspace, optionally focused on a task or correction.
+func (ph *ProcessHook) TriggerEvolutionReview(
+	ctx context.Context,
+	workspace string,
+	focus string,
+) error {
+	if ph == nil {
+		return fmt.Errorf("process hook is not initialized")
+	}
+	var result map[string]any
+	return ph.call(ctx, "hook.trigger_cold_path", map[string]string{
+		"workspace": workspace,
+		"focus":     focus,
+	}, &result)
+}
+
 func (ph *ProcessHook) ApproveTool(ctx context.Context, req *ToolApprovalRequest) (ApprovalDecision, error) {
 	if ph == nil || !ph.opts.ApproveTool {
 		return ApprovalDecision{Approved: true}, nil
@@ -463,10 +480,41 @@ func (ph *ProcessHook) readStderr(stderr io.Reader) {
 	scanner := bufio.NewScanner(stderr)
 	scanner.Buffer(make([]byte, 0, 16*1024), processHookReadBufferSize)
 	for scanner.Scan() {
-		logger.WarnCF("hooks", "Process hook stderr", map[string]any{
-			"hook":   ph.name,
-			"stderr": scanner.Text(),
-		})
+		logProcessHookStderr(ph.name, scanner.Text())
+	}
+}
+
+func logProcessHookStderr(hook, line string) {
+	fields := map[string]any{"hook": hook, "stderr": line}
+	switch processHookStderrLevel(line) {
+	case "DEBUG":
+		logger.DebugCF("hooks", "Process hook stderr", fields)
+	case "INFO":
+		logger.InfoCF("hooks", "Process hook stderr", fields)
+	case "ERROR":
+		logger.ErrorCF("hooks", "Process hook stderr", fields)
+	default:
+		logger.WarnCF("hooks", "Process hook stderr", fields)
+	}
+}
+
+// processHookStderrLevel reads the conventional level=<LEVEL> prefix used by
+// out-of-process plugins. Unstructured stderr keeps the historical warning
+// level.
+func processHookStderrLevel(line string) string {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "level=") {
+		return "WARN"
+	}
+	level := strings.TrimPrefix(trimmed, "level=")
+	if end := strings.IndexAny(level, " \t"); end >= 0 {
+		level = level[:end]
+	}
+	switch strings.ToUpper(strings.TrimSpace(level)) {
+	case "DEBUG", "INFO", "WARN", "WARNING", "ERROR":
+		return strings.ToUpper(strings.TrimSpace(level))
+	default:
+		return "WARN"
 	}
 }
 

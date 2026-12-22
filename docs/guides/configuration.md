@@ -104,53 +104,13 @@ PicoClaw stores data in your configured workspace (default: `~/.picoclaw/workspa
 
 > **Note:** Changes to `AGENT.md`, `SOUL.md`, `USER.md` and `memory/MEMORY.md` are automatically detected at runtime via file modification time (mtime) tracking. You do **not** need to restart the gateway after editing these files — the agent picks up the new content on the next request.
 
-### Agent Self-Evolution
+### Agent Self-Evolution (plugin)
 
-The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, the agent records completed turns as learning records. In higher modes it can group repeated successful patterns, generate skill drafts, and optionally apply accepted drafts into workspace skills.
-
-```json
-{
-  "evolution": {
-    "enabled": false,
-    "mode": "observe",
-    "state_dir": "",
-    "min_task_count": 2,
-    "min_success_ratio": 0.7,
-    "cold_path_trigger": "after_turn",
-    "cold_path_times": [],
-    "review_every_turns": 10,
-    "review_every_tool_calls": 10,
-    "min_idle_minutes": 15,
-    "interval_hours": 24,
-    "model": "",
-    "max_input_chars": 64000,
-    "max_calls_per_run": 64,
-    "skip_when_busy": true
-  }
-}
-```
-
-| Field | Default | Description |
-|-------|---------|-------------|
-| `enabled` | `false` | Enables learning-record capture for completed agent turns. Heartbeat turns are ignored. |
-| `mode` | `observe` | `observe` records data only. `draft` can generate candidate skill drafts. `apply` can apply accepted drafts to workspace skills. |
-| `state_dir` | `""` | Optional directory for evolution state. Leave empty to use the default under the workspace. |
-| `min_task_count` | `2` | Minimum related task records required before a pattern is eligible for draft generation. |
-| `min_success_ratio` | `0.7` | Minimum success ratio for a task cluster. Use a value greater than `0` and up to `1`. |
-| `cold_path_trigger` | `after_turn` | Runs draft generation `after_turn`, on a `scheduled` cadence, or disables automatic cold-path runs when set to `manual`. There is no user-facing manual trigger yet. Applies only in `draft` and `apply` modes. |
-| `cold_path_times` | `[]` | Scheduled run times used when `cold_path_trigger` is `scheduled`, written as `HH:MM` strings. |
-| `review_every_turns` | `10` | After-turn cadence: completed turns required before a cold path. `0` disables the turn threshold. |
-| `review_every_tool_calls` | `10` | After-turn cadence: tool executions required before a cold path. `0` disables the tool threshold. |
-| `min_idle_minutes` | `15` | After-turn cadence: minutes the workspace must stay idle before the cold path starts. |
-| `interval_hours` | `24` | Minimum hours between two after-turn cold paths. `0` disables the interval. |
-| `model` | `""` | Optional auxiliary model for evolution clustering, judging, and drafting. Empty uses the agent's default model. |
-| `max_input_chars` | `64000` | Maximum characters sent to the provider per evolution request. `0` disables the bound. |
-| `max_calls_per_run` | `64` | Maximum LLM calls in one cold path. `0` disables the cap. |
-| `skip_when_busy` | `true` | When another cold path is already waiting on the provider, fall back to the heuristic clusterer/judge/draft generator instead of queueing. |
-
-> **Deprecated aliases**: `min_case_count` (replaced by `min_task_count`) and `min_success_rate` (replaced by `min_success_ratio`) are still accepted in `config.json` for backward compatibility but are deprecated. If both the new and the old name are set, the new name takes precedence. Use the new names for all new configuration.
-
-Use `observe` first if you want to inspect learning records without generating skill changes. Use `draft` when you want PicoClaw to prepare reviewable improvements. Use `apply` only when you are comfortable letting accepted drafts update workspace skills.
+Self-evolution is no longer part of the core binary. It ships as the optional
+[`plugins/evolution`](../../plugins/evolution/README.md) Agent Plugin. Enable it
+explicitly with `plugins.entries.evolution` and `allow_hooks: true`; see the
+plugin README for configuration keys and resource trade-offs. The previous
+top-level `evolution` block is ignored.
 
 ### Request Context Policy
 

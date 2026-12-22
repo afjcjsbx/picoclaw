@@ -13,8 +13,15 @@ import (
 // an external process. Global events are hidden from agent-restricted plugins.
 type pluginHook struct {
 	*ProcessHook
-	agents []string
-	stages []string
+	pluginID string
+	agents   []string
+	stages   []string
+}
+
+func (h *pluginHook) PluginID() string { return h.pluginID }
+
+func (h *pluginHook) TriggerEvolutionReview(ctx context.Context, workspace, focus string) error {
+	return h.ProcessHook.TriggerEvolutionReview(ctx, workspace, focus)
 }
 
 func (h *pluginHook) allowed(agent, stage string) bool {

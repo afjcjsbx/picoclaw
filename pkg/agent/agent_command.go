@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/channels"
@@ -480,15 +481,13 @@ func (al *AgentLoop) buildCommandsRuntime(
 		return al.stopActiveTurnForSession(opts.Dispatch.SessionKey)
 	}
 	rt.TriggerEvolution = func(focus string) error {
-		bridge := al.currentEvolutionBridge()
-		if bridge == nil {
-			return fmt.Errorf("evolution is not initialized")
-		}
 		workspace := ""
 		if agent != nil {
 			workspace = agent.Workspace
 		}
-		return bridge.TriggerLearn(workspace, focus)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return al.TriggerEvolutionReview(ctx, workspace, focus)
 	}
 	if agent != nil && agent.ContextBuilder != nil {
 		rt.ListSkillNames = agent.ContextBuilder.ListSkillNames

@@ -72,8 +72,6 @@ func migrateLegacyAgentDefaultsModel(m map[string]any) {
 // loadConfigV1 loads a version 1 config (current schema)
 func loadConfig(data []byte) (*Config, error) {
 	cfg := DefaultConfig()
-	evolutionModeExplicit := configObjectHasPath(data, "evolution", "mode")
-	evolutionExplicitWithoutMode := configObjectHasPath(data, "evolution") && !evolutionModeExplicit
 
 	// Pre-scan the JSON to check how many model_list entries the user provided.
 	// Go's JSON decoder reuses existing slice backing-array elements rather than
@@ -91,9 +89,6 @@ func loadConfig(data []byte) (*Config, error) {
 
 	if err := decodeJSONWithDiagnostics(data, cfg, "config.json"); err != nil {
 		return nil, err
-	}
-	if evolutionExplicitWithoutMode {
-		cfg.Evolution.Mode = ""
 	}
 	for _, warning := range deprecatedConfigWarnings(data) {
 		logger.Warn(warning)

@@ -30,6 +30,21 @@ func mountProcessHookForTest(ctx context.Context, al *AgentLoop, name string, op
 	return nil
 }
 
+func TestProcessHookStderrLevel(t *testing.T) {
+	for line, want := range map[string]string{
+		"level=INFO component=evolution msg=hello": "INFO",
+		"level=debug msg=hello":                    "DEBUG",
+		"level=ERROR msg=hello":                    "ERROR",
+		"level=WARN msg=hello":                     "WARN",
+		"unstructured diagnostic":                  "WARN",
+		"":                                         "WARN",
+	} {
+		if got := processHookStderrLevel(line); got != want {
+			t.Fatalf("processHookStderrLevel(%q) = %q, want %q", line, got, want)
+		}
+	}
+}
+
 func TestProcessHook_HelperProcess(t *testing.T) {
 	if os.Getenv("PICOCLAW_HOOK_HELPER") != "1" {
 		return
