@@ -472,11 +472,16 @@ func shallowCloneLLMOptions(opts map[string]any) map[string]any {
 	return maps.Clone(opts)
 }
 
-// hasMediaRefs checks if any message has media references.
-func hasMediaRefs(messages []providers.Message) bool {
+// hasImageMedia reports whether any message carries inline media other than
+// audio. Audio-only calls are ordinary text calls for failover purposes: the
+// image policy, which never benches a model, exists for request-specific image
+// failures.
+func hasImageMedia(messages []providers.Message) bool {
 	for _, msg := range messages {
-		if len(msg.Media) > 0 {
-			return true
+		for _, item := range msg.Media {
+			if !isInlineAudio(item) {
+				return true
+			}
 		}
 	}
 	return false

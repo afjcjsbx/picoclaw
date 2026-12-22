@@ -10,7 +10,6 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/channels"
 	"github.com/afjcjsbx/picoclaw/pkg/constants"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
-	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 func (al *AgentLoop) voiceMode(sessionKey string) string {
@@ -143,17 +142,5 @@ func (al *AgentLoop) startVoiceTypingIndicator(ctx context.Context, channel, cha
 }
 
 func (al *AgentLoop) hasAudioInput(msg bus.InboundMessage) bool {
-	if audioAnnotationRe.MatchString(msg.Content) {
-		return true
-	}
-	if al.mediaStore == nil {
-		return false
-	}
-	for _, ref := range msg.Media {
-		_, meta, err := al.mediaStore.ResolveWithMeta(ref)
-		if err == nil && utils.IsAudioFile(meta.Filename, meta.ContentType) {
-			return true
-		}
-	}
-	return false
+	return audioAnnotationRe.MatchString(msg.Content) || al.hasAudioMedia(msg)
 }

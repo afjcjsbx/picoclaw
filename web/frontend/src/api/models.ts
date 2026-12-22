@@ -24,6 +24,7 @@ export interface ModelInfo {
   context_window?: number
   thinking_level?: string
   tool_schema_transform?: string
+  input_modalities?: string[]
   streaming?: {
     enabled?: boolean
   }

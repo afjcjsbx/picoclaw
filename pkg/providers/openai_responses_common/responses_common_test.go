@@ -655,8 +655,15 @@ func TestBuildMultipartContent_AudioFile(t *testing.T) {
 	if len(parts) != 1 {
 		t.Fatalf("len(parts) = %d, want 1", len(parts))
 	}
-	if _, ok := parts[0].(fileContent); !ok {
-		t.Fatalf("expected file part for audio, got %T", parts[0])
+	audioPart, ok := parts[0].(inputAudioContent)
+	if !ok {
+		t.Fatalf("expected input_audio part for audio, got %T", parts[0])
+	}
+	if audioPart.Type != "input_audio" {
+		t.Fatalf("part type = %q, want input_audio", audioPart.Type)
+	}
+	if audioPart.InputAudio.Format != "wav" || audioPart.InputAudio.Data != "AAAA" {
+		t.Fatalf("input_audio = %+v, want format wav and data AAAA", audioPart.InputAudio)
 	}
 }
 

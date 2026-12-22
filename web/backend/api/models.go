@@ -56,6 +56,7 @@ type modelResponse struct {
 	ContextWindow       int                         `json:"context_window,omitempty"`
 	ThinkingLevel       string                      `json:"thinking_level,omitempty"`
 	ToolSchemaTransform string                      `json:"tool_schema_transform,omitempty"`
+	InputModalities     []string                    `json:"input_modalities,omitempty"`
 	Streaming           config.ModelStreamingConfig `json:"streaming,omitempty"`
 	ExtraBody           map[string]any              `json:"extra_body,omitempty"`
 	CustomHeaders       map[string]string           `json:"custom_headers,omitempty"`
@@ -546,6 +547,7 @@ func (h *Handler) handleListModels(w http.ResponseWriter, r *http.Request) {
 			ContextWindow:       m.ContextWindow,
 			ThinkingLevel:       m.ThinkingLevel,
 			ToolSchemaTransform: m.ToolSchemaTransform,
+			InputModalities:     m.InputModalities,
 			Streaming:           m.Streaming,
 			ExtraBody:           m.ExtraBody,
 			CustomHeaders:       m.CustomHeaders,
@@ -733,6 +735,9 @@ func (h *Handler) handleUpdateModel(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := rawFields["tool_schema_transform"]; !ok {
 		mc.ToolSchemaTransform = cfg.ModelList[idx].ToolSchemaTransform
+	}
+	if _, ok := rawFields["input_modalities"]; !ok {
+		mc.InputModalities = cfg.ModelList[idx].InputModalities
 	}
 	if _, ok := rawFields["provider_sort"]; !ok {
 		mc.ProviderSort = cfg.ModelList[idx].ProviderSort

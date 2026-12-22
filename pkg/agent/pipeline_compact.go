@@ -214,7 +214,7 @@ func (p *Pipeline) reassembleActiveTurn(
 	ts.recordSkillContextSnapshot(trigger, contextualSkills)
 
 	stable, protected := splitHistoryForActiveTurn(exec.history, ts.persistedMessagesSnapshot())
-	mediaOpts := mediaResolveOptionsFor(p.Cfg)
+	mediaOpts := mediaResolveOptionsForActiveModel(p.Cfg, ts, exec)
 	return activeTurnPrompt{
 		assembled: assembled,
 		stable:    stable,

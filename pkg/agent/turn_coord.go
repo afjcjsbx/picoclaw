@@ -133,7 +133,6 @@ func (al *AgentLoop) runTurn(
 	// Convenience references to exec fields used throughout the turn loop.
 	messages := exec.messages
 	pendingMessages := exec.pendingMessages
-	mediaOpts := mediaResolveOptionsFor(pipeline.Cfg)
 	finalContent := exec.finalContent
 
 	// The graceful terminal iteration runs without tools and only once, so it
@@ -206,7 +205,13 @@ func (al *AgentLoop) runTurn(
 
 		// Inject pending steering messages
 		if len(pendingMessages) > 0 {
-			resolvedPending := resolveMediaRefsWithOptions(pendingMessages, al.mediaStore, mediaOpts, 0)
+			pendingMediaOpts := mediaResolveOptionsForActiveModel(pipeline.Cfg, ts, exec)
+			// A message was prepared for the model that was active when it
+			// arrived; transcribe clips the model picking it up cannot take.
+			for i := range pendingMessages {
+				pendingMessages[i] = al.transcribeUninlinableAudio(turnCtx, pendingMessages[i], pendingMediaOpts)
+			}
+			resolvedPending := resolveMediaRefsWithOptions(pendingMessages, al.mediaStore, pendingMediaOpts, 0)
 			totalContentLen := 0
 			for i, pm := range pendingMessages {
 				messages = append(messages, resolvedPending[i])

@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -21,14 +22,17 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/media"
 	"github.com/afjcjsbx/picoclaw/pkg/memlimit"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 // genericPlaceholderRegex matches generic media placeholders emitted by various
 // channels: [image], [image: photo], [image: filename.jpg] — but NOT path tags
-// like [image:/path/to/file] (path tags have no space after the colon).
+// like [image:/path/to/file] (path tags have no space after the colon). A bare
+// [voice] is the pending placeholder of an untranscribed clip; [voice: text] is
+// a finished transcript and must not be replaced.
 var (
 	imagePlaceholderRegex = regexp.MustCompile(`\[image(:\s+[^\]]*)?\]`)
-	audioPlaceholderRegex = regexp.MustCompile(`\[audio(:\s+[^\]]*)?\]`)
+	audioPlaceholderRegex = regexp.MustCompile(`\[(?:audio(:\s+[^\]]*)?|voice)\]`)
 	videoPlaceholderRegex = regexp.MustCompile(`\[video(:\s+[^\]]*)?\]`)
 	filePlaceholderRegex  = regexp.MustCompile(`\[file(:\s+[^\]]*)?\]`)
 )
@@ -76,7 +80,7 @@ func mediaResolveOptionsFor(cfg *config.Config) mediaResolveOptions {
 
 // mediaResolveOptions controls how media references are turned into model input.
 type mediaResolveOptions struct {
-	// maxSize is the maximum size, in bytes, of an image payload that may be
+	// maxSize is the maximum size, in bytes, of a media payload that may be
 	// inlined. It applies after downscaling, so a large original that shrinks
 	// below it is still sent.
 	maxSize int
@@ -86,6 +90,13 @@ type mediaResolveOptions struct {
 	// jpegQuality is the JPEG quality used when an oversized image is
 	// recompressed. Ignored when maxImageDimension is 0.
 	jpegQuality int
+	// includeAudio inlines current-turn user audio as data URLs so a model
+	// with native audio input receives the clip directly. It stays false for
+	// text-only models, which keep the transcription/path-tag path.
+	includeAudio bool
+	// audioMIMEOK reports whether the serving model's wire format can carry a
+	// clip of the given canonical MIME type. Nil accepts every audio type.
+	audioMIMEOK func(mime string) bool
 }
 
 // resolveMediaRefsWithOptions is resolveMediaRefs with explicit vision options.
@@ -171,30 +182,52 @@ func resolveMediaRefsWithOptions(
 			}
 
 			mime := detectMIME(localPath, meta)
+			audioMIME, isAudio := canonicalAudioMIME(localPath, mime, meta)
+			if isAudio {
+				mime = audioMIME
+			}
 			pathTags = append(pathTags, buildPathTag(mime, localPath))
 
 			if m.Role != "user" && m.Role != "tool" {
 				continue
 			}
-			if idx < currentTurnStart || !strings.HasPrefix(mime, "image/") {
+			if idx < currentTurnStart {
 				continue
 			}
 
-			dataURL, ok := encoded[localPath]
-			if !ok {
-				dataURL = encodeImageToDataURL(localPath, mime, info, opts)
-				encoded[localPath] = dataURL
-			}
-			if dataURL == "" {
+			if strings.HasPrefix(mime, "image/") {
+				dataURL, ok := encoded[localPath]
+				if !ok {
+					dataURL = encodeImageToDataURL(localPath, mime, info, opts)
+					encoded[localPath] = dataURL
+				}
+				if dataURL == "" {
+					continue
+				}
+				if m.Role == "tool" {
+					pendingToolImages = append(pendingToolImages, dataURL)
+					continue
+				}
+				// Current-turn user image: keep it in Media so providers serialize
+				// it as an image part. The path tag above remains for tools.
+				resolved = append(resolved, dataURL)
 				continue
 			}
-			if m.Role == "tool" {
-				pendingToolImages = append(pendingToolImages, dataURL)
-				continue
+
+			if opts.includeAudio && m.Role == "user" && isAudio &&
+				(opts.audioMIMEOK == nil || opts.audioMIMEOK(audioMIME)) {
+				dataURL, ok := encoded[localPath]
+				if !ok {
+					dataURL = encodeFileToDataURL(localPath, audioMIME, info, opts.maxSize)
+					encoded[localPath] = dataURL
+				}
+				if dataURL == "" {
+					continue
+				}
+				// Current-turn user audio: send the clip inline so an
+				// audio-capable model hears the original recording.
+				resolved = append(resolved, dataURL)
 			}
-			// Current-turn user image: keep it in Media so providers serialize
-			// it as an image part. The path tag above remains for tools.
-			resolved = append(resolved, dataURL)
 		}
 
 		msg.Media = resolved
@@ -222,12 +255,81 @@ func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaRe
 	if dataURL, ok := downscaleToDataURL(localPath, mime, opts); ok {
 		return dataURL
 	}
+	return encodeFileToDataURL(localPath, mime, info, opts.maxSize)
+}
 
-	if info.Size() > int64(opts.maxSize) {
+// canonicalAudioMIME normalizes audio metadata to an audio/* MIME type for
+// inline data URLs. It accepts common application/ogg aliases and falls back
+// to the filename extension when metadata is missing or generic.
+func canonicalAudioMIME(localPath, mime string, meta media.MediaMeta) (string, bool) {
+	// Drop parameters such as ";codecs=opus": they are not part of the type and
+	// would end up inside the data URL's media type.
+	lower, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(mime)), ";")
+	lower = strings.TrimSpace(lower)
+	switch lower {
+	case "application/ogg", "application/x-ogg":
+		return "audio/ogg", true
+	case "audio/x-wav", "audio/wave", "audio/vnd.wave":
+		return "audio/wav", true
+	case "audio/mp3", "audio/x-mp3", "audio/mpeg3":
+		return "audio/mpeg", true
+	case "audio/x-m4a":
+		return "audio/mp4", true
+	case "audio/x-aac":
+		return "audio/aac", true
+	case "audio/x-flac":
+		return "audio/flac", true
+	case "audio/x-aiff":
+		return "audio/aiff", true
+	}
+	if strings.HasPrefix(lower, "audio/") {
+		return lower, true
+	}
+
+	// The extension only disambiguates missing or generic metadata. A stored
+	// type that says something else (a video/webm screen recording) wins over
+	// a filename that merely shares an audio container extension.
+	if lower != "" && lower != "application/octet-stream" && lower != "binary/octet-stream" {
+		return "", false
+	}
+	if !utils.IsAudioFile(meta.Filename, "") && !utils.IsAudioFile(localPath, "") {
+		return "", false
+	}
+	ext := strings.ToLower(filepath.Ext(meta.Filename))
+	if ext == "" {
+		ext = strings.ToLower(filepath.Ext(localPath))
+	}
+	switch ext {
+	case ".mp3":
+		return "audio/mpeg", true
+	case ".wav":
+		return "audio/wav", true
+	case ".ogg":
+		return "audio/ogg", true
+	case ".m4a":
+		return "audio/mp4", true
+	case ".flac":
+		return "audio/flac", true
+	case ".aac":
+		return "audio/aac", true
+	case ".webm":
+		return "audio/webm", true
+	case ".wma":
+		return "audio/x-ms-wma", true
+	default:
+		return "", false
+	}
+}
+
+// encodeFileToDataURL base64-encodes a media file into a data URL, refusing
+// payloads above maxSize bytes. Returns an empty string when the file is too
+// large or cannot be encoded.
+func encodeFileToDataURL(localPath, mime string, info os.FileInfo, maxSize int) string {
+	if info.Size() > int64(maxSize) {
 		logger.WarnCF("agent", "Media file too large, skipping", map[string]any{
 			"path":     localPath,
 			"size":     info.Size(),
-			"max_size": opts.maxSize,
+			"max_size": maxSize,
 		})
 		return ""
 	}
@@ -267,9 +369,9 @@ func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaRe
 	}
 
 	dataURL := buf.String()
-	// Encoding a large image produces a transient allocation roughly twice the
-	// data URL size; return it to the OS immediately so the resident set does
-	// not stay inflated until the next scheduled GC.
+	// Encoding a large media payload produces a transient allocation roughly
+	// twice the data URL size; return it to the OS immediately so the resident
+	// set does not stay inflated until the next scheduled GC.
 	memlimit.ReleaseToOS(len(dataURL))
 	return dataURL
 }

@@ -741,3 +741,70 @@ func TestLegacyCompact_ActiveTurnGateFollowsTheActiveModel(t *testing.T) {
 		})
 	}
 }
+
+// A voice turn on an audio-capable model keeps the clip inline when a mid-turn
+// compaction rebuilds the prompt: the rebuilt call must still hear the user.
+func TestCompactBeforeLLM_RebuiltPromptKeepsInlineAudio(t *testing.T) {
+	cfg, store, ref := audioNativeTestConfig(t, &config.ModelConfig{
+		ModelName: "audio-model",
+		Model:     "openai/gpt-4o-audio-preview",
+	})
+	cfg.Agents.Defaults.MaxTokens = 1000
+	cfg.Agents.Defaults.MaxToolIterations = 10
+	cfg.Agents.Defaults.SummarizeTokenPercent = 75
+	legacyProtectionOff(&cfg.Agents.Defaults)
+
+	provider := &midTurnProvider{toolRounds: 1}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	al.SetMediaStore(store)
+	al.RegisterTool(&bulkyTool{size: 12000})
+	agent := al.registry.GetDefaultAgent()
+	const sessionKey = "agent:main:telegram:direct:user-1"
+
+	var seed []providers.Message
+	for i := 0; i < 3; i++ {
+		seed = append(
+			seed,
+			providers.Message{Role: "user", Content: fmt.Sprintf("seed-question-%d %s", i, strings.Repeat("q", 300))},
+			providers.Message{
+				Role:    "assistant",
+				Content: fmt.Sprintf("seed-answer-%d %s", i, strings.Repeat("a", 300)),
+			},
+		)
+	}
+	if err := agent.Sessions.SetHistory(context.Background(), sessionKey, seed); err != nil {
+		t.Fatalf("SetHistory: %v", err)
+	}
+	setThresholdAbove(t, agent, sessionKey, 2000)
+
+	if _, err := al.processMessage(context.Background(), testInboundMessage(bus.InboundMessage{
+		Context: bus.InboundContext{
+			Channel:   "telegram",
+			ChatID:    "chat-1",
+			ChatType:  "direct",
+			SenderID:  "user-1",
+			MessageID: "m1",
+		},
+		Content:    "[voice]",
+		Media:      []string{ref},
+		SessionKey: sessionKey,
+	})); err != nil {
+		t.Fatalf("processMessage: %v", err)
+	}
+
+	if provider.summaryCalls == 0 || len(provider.loopRequests) != 2 {
+		t.Fatalf("summaryCalls = %d, loop calls = %d, want a mid-turn compaction and 2 loop calls",
+			provider.summaryCalls, len(provider.loopRequests))
+	}
+	for call, request := range provider.loopRequests {
+		inline := false
+		for _, m := range request {
+			for _, item := range m.Media {
+				inline = inline || strings.HasPrefix(item, "data:audio/wav;base64,")
+			}
+		}
+		if !inline {
+			t.Fatalf("LLM call %d lost the inline audio clip", call+1)
+		}
+	}
+}

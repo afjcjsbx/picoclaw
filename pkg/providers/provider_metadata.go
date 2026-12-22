@@ -27,6 +27,11 @@ type ModelProviderOption struct {
 	NoDefaultModel bool `json:"-"`
 
 	httpAPI bool `json:"-"`
+
+	// audioInput marks providers whose transport serializes inline audio
+	// content parts, so a model that declares audio input can receive a clip
+	// directly instead of a transcript.
+	audioInput bool `json:"-"`
 }
 
 var modelProviderOptionsByName = map[string]ModelProviderOption{
@@ -40,6 +45,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		CommonModels:   []string{"gpt-5.4", "gpt-5.4-mini", "gpt-5.5"},
 		Aliases:        []string{"gpt"},
 		httpAPI:        true,
+		audioInput:     true,
 	},
 	"anthropic": {
 		DisplayName:    "Anthropic",
@@ -69,6 +75,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		CommonModels:   []string{"gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-3.1-flash-lite"},
 		Aliases:        []string{"google"},
 		httpAPI:        true,
+		audioInput:     true,
 	},
 	"deepseek": {
 		DisplayName:    "DeepSeek",
@@ -93,7 +100,8 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 			"google/gemini-3.1-pro-preview",
 			"qwen/qwen3-coder-next",
 		},
-		httpAPI: true,
+		httpAPI:    true,
+		audioInput: true,
 	},
 	"qwen-portal": {
 		DisplayName:    "Qwen",
@@ -283,6 +291,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Local:              true,
 		Priority:           49,
 		httpAPI:            true,
+		audioInput:         true,
 	},
 	"lmstudio": {
 		DisplayName:        "LM Studio",
@@ -442,6 +451,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Priority:       33,
 		CommonModels:   []string{"kimi-k3", "glm-5.3", "deepseek-v4-pro", "qwen3.8-max", "minimax-m3", "grok-4.7"},
 		httpAPI:        true,
+		audioInput:     true,
 	},
 	"novita": {
 		DisplayName:    "Novita AI",
@@ -468,6 +478,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		SupportsFetch:  true,
 		Priority:       35,
 		httpAPI:        true,
+		audioInput:     true,
 	},
 	"qwen-us": {
 		DisplayName:    "Qwen US",

@@ -3213,3 +3213,42 @@ func TestProviderChatStream_RetriesWithoutReasoningFields(t *testing.T) {
 		t.Fatalf("retry reasoning_content = %#v, want stripped", retryMessages[1]["reasoning_content"])
 	}
 }
+
+// OpenAI requests go to the Responses API, which has no audio input part, so a
+// call that carries inline audio must stay on Chat Completions.
+func TestProviderChat_OpenAIInlineAudioUsesChatCompletions(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message":       map[string]any{"content": "ok"},
+				"finish_reason": "stop",
+			}},
+		})
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", "https://api.openai.com/v1", "")
+	p.SetProviderName("openai")
+	p.httpClient = &http.Client{
+		Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			r.URL, _ = url.Parse(server.URL + r.URL.Path)
+			return http.DefaultTransport.RoundTrip(r)
+		}),
+	}
+
+	audio := []Message{{Role: "user", Content: "hi", Media: []string{"data:audio/wav;base64,AAAA"}}}
+	if _, err := p.Chat(t.Context(), audio, nil, "gpt-4o-audio-preview", nil); err != nil {
+		t.Fatalf("Chat(audio) error = %v", err)
+	}
+	// The text-only request still uses the Responses API; its reply shape is not
+	// the one served here, so only the path matters.
+	_, _ = p.Chat(t.Context(), []Message{{Role: "user", Content: "hi"}}, nil, "gpt-5.4", nil)
+
+	want := []string{"/v1/chat/completions", "/v1/responses"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Fatalf("request paths = %v, want %v", paths, want)
+	}
+}

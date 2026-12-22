@@ -2,6 +2,7 @@ package tokenizer
 
 import (
 	"encoding/json"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
@@ -76,9 +77,28 @@ func EstimateMessageTokensWithOptions(msg providers.Message, opts EstimateOption
 	// directly (not through the chars heuristic) since actual cost depends
 	// on resolution and provider-specific image tokenization.
 	const mediaTokensPerItem = 256
-	tokens += len(msg.Media) * mediaTokensPerItem
+	for _, item := range msg.Media {
+		tokens += mediaTokens(item, mediaTokensPerItem)
+	}
 
 	return tokens
+}
+
+// audioDataURLCharsPerToken converts the size of an inline audio data URL into
+// tokens. Audio is billed by duration (about 32 tokens per second on the most
+// generous accounting), not per item, and a speech clip carries roughly 8 KB per
+// second at the low end of common bitrates, about 11,000 base64 characters. The
+// ratio leans towards over-counting so a long clip trips compaction before the
+// provider rejects the request.
+const audioDataURLCharsPerToken = 333
+
+// mediaTokens estimates one media item: a flat cost for an image or file, and a
+// size-based cost for inline audio, floored at the flat cost.
+func mediaTokens(item string, flat int) int {
+	if strings.HasPrefix(item, "data:audio/") {
+		return max(len(item)/audioDataURLCharsPerToken, flat)
+	}
+	return flat
 }
 
 // EstimateToolDefsTokens estimates the total token cost of tool definitions

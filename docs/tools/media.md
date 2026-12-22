@@ -90,6 +90,29 @@ Configuration summary: `tools.image_generate.enabled` (default `false`) and `too
 
 A user image is sent inline on the turn that carries it. In later turns the image is represented by an `[image:/path]` tag in the session history, and the model can call `load_image` to load the file again. Inbound files stay in the media store until the cleanup window below expires them, so a follow-up question about a recent image can still reopen it.
 
+## Audio in conversation
+
+When the model handling the turn accepts audio input natively, inbound voice notes and recorded clips are sent directly to that model as inline audio content instead of being transcribed first. This applies to known audio-capable model families (for example `openai/gpt-4o-audio-preview` and `gemini/gemini-2.5-flash`) and to any model entry that declares audio in `input_modalities`:
+
+```json
+{
+  "model_name": "my-audio-model",
+  "model": "openai/my-audio-model",
+  "input_modalities": ["text", "audio"]
+}
+```
+
+`input_modalities` is authoritative when set. Without it, known families are detected by model name, but only while `voice.model_name` is unset: a configured transcription model is an explicit choice, so it keeps transcribing for models that are merely recognized by name. Declare `input_modalities` with `audio` to send clips natively anyway. A native clip is not echoed by `voice.echo_transcription`, since nothing is transcribed.
+
+How a clip is delivered:
+
+- Only providers that forward `input_audio` parts on Chat Completions (OpenAI with an API key, OpenRouter, LiteLLM, vLLM, and OpenCode Go chat routes) or Gemini inline data carry audio natively. OpenAI requests that carry audio use Chat Completions instead of the Responses API, which has no audio input. Every other provider, including Anthropic, Bedrock, CLI, Mistral, Azure OpenAI, OpenCode Go Responses routes, and OpenAI OAuth (Codex), always falls back to transcription.
+- A clip is only inlined in a container the model's wire format accepts: wav and mp3 for OpenAI-style models, plus aac, ogg, flac and aiff for Gemini. Any other clip (for example a Telegram ogg voice note sent to an OpenAI model) is transcribed instead, clip by clip, so a message can mix both.
+- When the active model is text-only, PicoClaw transcribes the clip with `voice.model_name` (or the legacy ASR fallback) and sends the transcript instead. Clips above `agents.defaults.max_media_size` are not inlined and are transcribed too; without a transcriber the model only sees the `[audio:/path]` tag.
+- A turn that carries an image still goes to `agents.defaults.image_model`: a voice clip in the same message stays inline only when that model takes audio too, and is transcribed otherwise.
+- If a call fails over to a fallback model that cannot take the clip, the clip is replaced by a short note for that call instead of being sent.
+- Like images, audio is only inlined on the turn that carries it, and later turns keep the `[audio:/path]` tag.
+
 ## Media cleanup
 
 Inbound and outbound media files are stored in a shared media directory (`picoclaw_media` under the system temporary directory). A background cleaner deletes stale files so long-running gateways do not accumulate data.

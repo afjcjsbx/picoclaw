@@ -1470,6 +1470,12 @@ type ModelConfig struct {
 	Streaming           ModelStreamingConfig `json:"streaming,omitzero"`              // Opt-in for provider streaming on this model entry
 	ExtraBody           map[string]any       `json:"extra_body,omitempty"`            // Additional fields to inject into request body
 	CustomHeaders       map[string]string    `json:"custom_headers,omitempty"`        // Additional headers to inject into every HTTP request
+	// InputModalities optionally declares the input types accepted by this
+	// model (for example ["text", "image", "audio"]). When non-empty it is
+	// authoritative for deciding whether audio messages can be sent directly
+	// to the model instead of being transcribed. Leave empty to use the
+	// built-in detection for known audio-capable model families.
+	InputModalities []string `json:"input_modalities,omitempty"`
 
 	// MaxTokens, Temperature and ContextWindow override the matching
 	// agents.defaults values for requests sent to this model entry. Zero (or

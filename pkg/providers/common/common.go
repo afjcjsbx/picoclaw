@@ -324,6 +324,18 @@ func serializeToolCalls(toolCalls []ToolCall, opts SerializeOptions) []openaiToo
 	return out
 }
 
+// HasInlineAudio reports whether any message carries an inline audio part.
+func HasInlineAudio(messages []Message) bool {
+	for _, m := range messages {
+		for _, mediaURL := range m.Media {
+			if strings.HasPrefix(mediaURL, "data:audio/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ParseDataAudioURL extracts the format and base64 data from a data:audio/... URL.
 func ParseDataAudioURL(mediaURL string) (format, data string, ok bool) {
 	if !strings.HasPrefix(mediaURL, "data:audio/") {
@@ -337,12 +349,28 @@ func ParseDataAudioURL(mediaURL string) (format, data string, ok bool) {
 	}
 
 	format, _, _ = strings.Cut(meta, ";")
-	format = strings.TrimSpace(format)
+	format = normalizeAudioFormat(format)
 	data = strings.TrimSpace(data)
 	if format == "" || data == "" {
 		return "", "", false
 	}
 	return format, data, true
+}
+
+// normalizeAudioFormat maps MIME subtypes to the short format names expected
+// by OpenAI-compatible input_audio parts.
+func normalizeAudioFormat(format string) string {
+	format = strings.ToLower(strings.TrimSpace(format))
+	switch format {
+	case "mpeg", "mp3":
+		return "mp3"
+	case "x-wav", "wave", "x-pcm-wav", "vnd.wave":
+		return "wav"
+	case "x-m4a":
+		return "m4a"
+	default:
+		return format
+	}
 }
 
 // --- Response parsing ---

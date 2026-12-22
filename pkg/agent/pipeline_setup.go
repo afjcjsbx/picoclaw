@@ -15,7 +15,7 @@ import (
 // It replaces lines 56-145 of the original runTurn.
 func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution, error) {
 	cfg := p.Cfg
-	mediaOpts := mediaResolveOptionsFor(cfg)
+	mediaOpts := mediaResolveOptionsForTurn(cfg, ts.agent)
 
 	var history []providers.Message
 	var summary string
