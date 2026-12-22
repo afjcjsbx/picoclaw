@@ -86,13 +86,13 @@ func (al *AgentLoop) handleCommand(
 			return mapCommandError(result), true
 		}
 		if opts != nil && opts.goalKickoff != "" {
-			if commandReply != "" {
-				agentID := ""
-				if agent != nil {
-					agentID = agent.ID
-				}
-				al.publishGoalAck(ctx, msg, opts.Dispatch.SessionKey, agentID, commandReply)
-			}
+			al.publishGoalText(ctx, goalRoute{
+				Context:    msg.Context,
+				Channel:    msg.Channel,
+				ChatID:     msg.ChatID,
+				SessionKey: opts.Dispatch.SessionKey,
+				AgentID:    agent.ID,
+			}, commandReply, false)
 			if !opts.goalKickoffKeepMedia {
 				opts.Dispatch.Media = nil
 			}
@@ -588,12 +588,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 				}
 			}
 			agent.ContextBuilder.ForgetMemorySnapshot(opts.Dispatch.SessionKey)
-			if err := al.clearGoalForSession(agent, opts.Dispatch.SessionKey); err != nil {
-				logger.WarnCF("goal", "Failed to clear goal on /clear", map[string]any{
-					"session_key": opts.Dispatch.SessionKey,
-					"error":       err.Error(),
-				})
-			}
+			al.clearGoalForSession(agent, opts.Dispatch.SessionKey)
 			return nil
 		}
 

@@ -46,7 +46,6 @@ func (al *AgentLoop) ProcessDirect(
 type agentTurnOutcome struct {
 	ranLLM       bool
 	status       TurnEndStatus
-	finalContent string
 	userMessage  string
 	sessionKey   string
 	agentID      string
@@ -284,20 +283,19 @@ func (al *AgentLoop) processMessageWithOutcome(
 		return notice, agentTurnOutcome{}, nil
 	}
 
-	response, runOutcome, err := al.runAgentLoopWithOutcome(ctx, agent, opts)
+	response, status, err := al.runAgentLoopWithStatus(ctx, agent, opts)
 	if err != nil {
 		return "", agentTurnOutcome{}, err
 	}
 	outcome := agentTurnOutcome{
-		ranLLM:       true,
-		status:       runOutcome.status,
-		finalContent: runOutcome.finalContent,
-		userMessage:  opts.Dispatch.UserMessage,
-		sessionKey:   opts.Dispatch.SessionKey,
-		agentID:      agent.ID,
-		workspace:    agent.Workspace,
-		channel:      opts.Dispatch.Channel(),
-		chatID:       opts.Dispatch.ChatID(),
+		ranLLM:      true,
+		status:      status,
+		userMessage: opts.Dispatch.UserMessage,
+		sessionKey:  opts.Dispatch.SessionKey,
+		agentID:     agent.ID,
+		workspace:   agent.Workspace,
+		channel:     opts.Dispatch.Channel(),
+		chatID:      opts.Dispatch.ChatID(),
 	}
 	if opts.Dispatch.InboundContext != nil {
 		outcome.routeContext = *cloneInboundContext(opts.Dispatch.InboundContext)

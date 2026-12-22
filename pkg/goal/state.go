@@ -6,16 +6,13 @@
 package goal
 
 import (
-	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
-
-	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 // State is the compact per-session goal record persisted as JSON.
 type State struct {
-	Version           int    `json:"v"`
 	Goal              string `json:"goal"`
 	Status            string `json:"status"`
 	PauseKind         string `json:"pause_kind,omitempty"`
@@ -32,71 +29,17 @@ type State struct {
 	BlockerChecks     int    `json:"blocker_checks,omitempty"`
 }
 
-func clampMaxTurns(n int) int {
-	if n <= 0 {
-		return DefaultMaxTurns
-	}
-	if n < MinMaxTurns {
-		return MinMaxTurns
-	}
-	if n > MaxMaxTurns {
-		return MaxMaxTurns
-	}
-	return n
-}
-
 // NewState builds an active goal state. previousRound is the old state's round
 // (zero for a fresh session) so replacements always advance the generation.
 func NewState(goalText string, now time.Time, maxTurns int, previousRound int) *State {
 	ts := now.Unix()
 	return &State{
-		Version:   StateVersion,
 		Goal:      strings.TrimSpace(goalText),
 		Status:    StatusActive,
-		MaxTurns:  clampMaxTurns(maxTurns),
+		MaxTurns:  maxTurns,
 		CreatedAt: ts,
 		UpdatedAt: ts,
 		Round:     previousRound + 1,
-	}
-}
-
-// Normalize fills defaults from older or hand-edited rows and bounds strings.
-func (s *State) Normalize() {
-	if s == nil {
-		return
-	}
-	if s.Version == 0 {
-		s.Version = StateVersion
-	}
-	s.Goal = strings.TrimSpace(s.Goal)
-	if len(s.Goal) > DefaultMaxGoalChars {
-		s.Goal = textutil.TruncateBytes(s.Goal, DefaultMaxGoalChars)
-	}
-	s.MaxTurns = clampMaxTurns(s.MaxTurns)
-	switch s.Status {
-	case StatusActive, StatusPaused, StatusDone:
-	default:
-		s.Status = StatusActive
-	}
-	if s.Status != StatusPaused {
-		s.PauseKind = ""
-		s.PauseReason = ""
-		s.BlockerChecks = 0
-	}
-	if len(s.PauseReason) > MaxReasonChars {
-		s.PauseReason = textutil.TruncateBytes(s.PauseReason, MaxReasonChars)
-	}
-	if len(s.LastReason) > MaxReasonChars {
-		s.LastReason = textutil.TruncateBytes(s.LastReason, MaxReasonChars)
-	}
-	if s.TurnsUsed < 0 {
-		s.TurnsUsed = 0
-	}
-	if s.Round < 0 {
-		s.Round = 0
-	}
-	if s.BlockerChecks < 0 {
-		s.BlockerChecks = 0
 	}
 }
 
@@ -106,10 +49,6 @@ func (s *State) IsActive() bool {
 
 func (s *State) AwaitingBlockerCheck() bool {
 	return s != nil && s.Status == StatusPaused && s.PauseKind == PauseNeedsUser && s.BlockerChecks < MaxBlockerChecks
-}
-
-func (s *State) IsAwaitingUser() bool {
-	return s != nil && s.Status == StatusPaused && s.PauseKind == PauseNeedsUser
 }
 
 // SameGeneration reports whether two states belong to the same goal generation.
@@ -123,15 +62,94 @@ func (s *State) SameGeneration(o *State) bool {
 		s.Status == o.Status && s.PauseKind == o.PauseKind
 }
 
-func MarshalState(s *State) ([]byte, error) {
-	return json.Marshal(s)
+// SetStatus moves the goal to status. kind and reason only apply to paused goals.
+func (s *State) SetStatus(status, kind, reason string) {
+	s.Status, s.PauseKind, s.PauseReason, s.BlockerChecks = status, kind, reason, 0
 }
 
-func UnmarshalState(data []byte) (*State, error) {
-	var s State
-	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, err
+// Resume reactivates a paused goal with a fresh turn budget and a new round.
+// A positive maxTurns replaces the stored budget.
+func (s *State) Resume(maxTurns int) {
+	if maxTurns > 0 {
+		s.MaxTurns = maxTurns
 	}
-	s.Normalize()
-	return &s, nil
+	s.SetStatus(StatusActive, "", "")
+	s.TurnsUsed, s.ParseFailures, s.TransportFailures = 0, 0, 0
+	s.LastVerdict, s.LastReason = "", ""
+	s.Round++
+}
+
+// pauseForBudget pauses a goal whose turn budget is spent and returns the
+// notice for it; "" means the goal still has turns left.
+func (s *State) pauseForBudget() string {
+	if s.TurnsUsed < s.MaxTurns {
+		return ""
+	}
+	s.SetStatus(StatusPaused, PauseBudget, fmt.Sprintf("turn budget exhausted (%d/%d)", s.TurnsUsed, s.MaxTurns))
+	return budgetPausedMessage(s.TurnsUsed, s.MaxTurns)
+}
+
+func (s *State) pauseForJudgeError(reason string) string {
+	s.SetStatus(StatusPaused, PauseJudgeError, reason)
+	return PausedMessage(PauseJudgeError, reason)
+}
+
+func streak(n int, failed bool) int {
+	if failed {
+		return n + 1
+	}
+	return 0
+}
+
+// Apply folds one judge verdict into the state. awaiting selects the
+// needs_user blocker check, which does not spend a turn. It returns the
+// notice to publish ("" for none) and whether another continuation turn
+// should run; notify makes plain continuations announce themselves.
+func (s *State) Apply(jr JudgeResult, now int64, awaiting, notify bool) (notice string, next bool) {
+	s.UpdatedAt = now
+	if awaiting {
+		s.LastReason = jr.Reason
+		if jr.Verdict != VerdictDone || jr.ParseFailed || jr.TransportFailed {
+			s.BlockerChecks++
+			return "", false
+		}
+		s.SetStatus(StatusActive, "", "")
+		s.LastVerdict = VerdictDone
+		if n := s.pauseForBudget(); n != "" {
+			return n, false
+		}
+		return "▶ Blocker cleared, resuming the goal.", true
+	}
+
+	s.TurnsUsed++
+	s.LastVerdict, s.LastReason = jr.Verdict, jr.Reason
+	s.ParseFailures = streak(s.ParseFailures, jr.ParseFailed)
+	s.TransportFailures = streak(s.TransportFailures, jr.TransportFailed)
+
+	switch jr.Verdict {
+	case VerdictDone:
+		s.SetStatus(StatusDone, "", "")
+		return "✓ Goal achieved: " + jr.Reason, false
+	case VerdictBlocked:
+		s.SetStatus(StatusPaused, PauseBlocked, jr.Reason)
+		return PausedMessage(PauseBlocked, jr.Reason), false
+	case VerdictNeedsUser:
+		s.SetStatus(StatusPaused, PauseNeedsUser, jr.Reason)
+		return PausedMessage(PauseNeedsUser, jr.Reason), false
+	}
+	switch {
+	case s.ParseFailures >= MaxParseFailures:
+		return s.pauseForJudgeError(
+			fmt.Sprintf("judge returned unparseable output %d turns in a row", s.ParseFailures)), false
+	case s.TransportFailures >= MaxTransportFailures:
+		return s.pauseForJudgeError(
+			fmt.Sprintf("judge API unreachable %d turns in a row", s.TransportFailures)), false
+	}
+	if n := s.pauseForBudget(); n != "" {
+		return n, false
+	}
+	if notify {
+		notice = fmt.Sprintf("↻ Continuing toward goal (%d/%d): %s", s.TurnsUsed, s.MaxTurns, jr.Reason)
+	}
+	return notice, true
 }

@@ -56,12 +56,6 @@ func DefaultConfig() *Config {
 					RecentDailyNotesCount: DefaultRecentDailyNotesCount,
 					DailyNotesCharLimit:   DefaultDailyNotesCharLimit,
 				},
-				Goal: GoalConfig{
-					MaxTurns:            250,
-					JudgeTimeoutSeconds: 30,
-					JudgeMaxTokens:      256,
-					MaxGoalChars:        1024,
-				},
 				MaxLLMRetries:           2,
 				LLMRetryBackoffSecs:     2,
 				LLMRetryOnEmptyContent:  true,

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
@@ -50,8 +49,6 @@ func TestJudgeParsesVerdicts(t *testing.T) {
 		{name: "needs user", reply: `{"verdict":"needs_user","reason":"sign in"}`, verdict: VerdictNeedsUser},
 		{name: "blocked", reply: `{"verdict":"blocked","reason":"impossible"}`, verdict: VerdictBlocked},
 		{name: "code fence", reply: "```json\n{\"verdict\":\"done\",\"reason\":\"ok\"}\n```", verdict: VerdictDone},
-		{name: "legacy true", reply: `{"done":true,"reason":"ok"}`, verdict: VerdictDone},
-		{name: "legacy false", reply: `{"done":false,"reason":"nope"}`, verdict: VerdictContinue},
 		{name: "wait downgraded", reply: `{"verdict":"wait","reason":"later"}`, verdict: VerdictContinue},
 		{name: "unknown", reply: `{"verdict":"weird","reason":"?"}`, verdict: VerdictContinue},
 		{name: "not json", reply: `all done!`, verdict: VerdictContinue, parse: true},
@@ -60,7 +57,7 @@ func TestJudgeParsesVerdicts(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &judgeMockProvider{reply: tt.reply}
-			res := Judge(context.Background(), p, "judge-model", JudgeConfig{Timeout: time.Second}, "goal", "response")
+			res := Judge(context.Background(), p, "judge-model", "goal", "response")
 			if res.Verdict != tt.verdict || res.ParseFailed != tt.parse || res.TransportFailed {
 				t.Fatalf("Judge() = %+v, want verdict=%s parse=%v", res, tt.verdict, tt.parse)
 			}
@@ -79,7 +76,7 @@ func TestJudgeParsesVerdicts(t *testing.T) {
 
 func TestJudgeTransportFailureAndBounds(t *testing.T) {
 	p := &judgeMockProvider{err: errors.New("network down")}
-	res := Judge(context.Background(), p, "m", JudgeConfig{}, "goal", "response")
+	res := Judge(context.Background(), p, "m", "goal", "response")
 	if !res.TransportFailed || res.Verdict != VerdictContinue || !strings.HasPrefix(res.Reason, "judge error:") {
 		t.Fatalf("transport failure result = %+v", res)
 	}
@@ -87,21 +84,21 @@ func TestJudgeTransportFailureAndBounds(t *testing.T) {
 	p = &judgeMockProvider{reply: `{"verdict":"done","reason":"` + strings.Repeat("r", 500) + `"}`}
 	longGoal := strings.Repeat("g", 5000)
 	longResp := strings.Repeat("a", 5000)
-	res = Judge(context.Background(), p, "m", JudgeConfig{MaxGoalChars: 64, MaxTokens: 12}, longGoal, longResp)
+	res = Judge(context.Background(), p, "m", longGoal, longResp)
 	if res.Verdict != VerdictDone {
 		t.Fatalf("long result = %+v", res)
 	}
-	if len(p.lastMsgs[1].Content) > 64+MaxResponseBytes+150 {
+	if len(p.lastMsgs[1].Content) > MaxGoalChars+MaxResponseBytes+150 {
 		t.Fatalf("prompt too large: %d", len(p.lastMsgs[1].Content))
 	}
-	if p.lastOpts["max_tokens"] != 12 {
+	if p.lastOpts["max_tokens"] != JudgeMaxTokens {
 		t.Fatalf("max_tokens = %#v", p.lastOpts["max_tokens"])
 	}
 	if len(res.Reason) > MaxReasonChars {
 		t.Fatalf("reason not bounded: %d", len(res.Reason))
 	}
 
-	res = Judge(context.Background(), nil, "m", JudgeConfig{}, "goal", "response")
+	res = Judge(context.Background(), nil, "m", "goal", "response")
 	if !res.TransportFailed {
 		t.Fatalf("nil provider should be transport failure: %+v", res)
 	}

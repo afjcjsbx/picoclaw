@@ -8,6 +8,7 @@ package goal
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,7 +37,7 @@ func NewFileStore(workspace string, durable bool) *FileStore {
 	}
 }
 
-func (s *FileStore) Path(sessionKey string) string {
+func (s *FileStore) path(sessionKey string) string {
 	sum := sha256.Sum256([]byte(sessionKey))
 	return filepath.Join(s.dir, hex.EncodeToString(sum[:])+".json")
 }
@@ -45,7 +46,7 @@ func (s *FileStore) Has(sessionKey string) bool {
 	if s == nil || sessionKey == "" {
 		return false
 	}
-	info, err := os.Stat(s.Path(sessionKey))
+	info, err := os.Stat(s.path(sessionKey))
 	return err == nil && !info.IsDir()
 }
 
@@ -55,7 +56,7 @@ func (s *FileStore) Load(sessionKey string) (*State, error) {
 	if s == nil || sessionKey == "" {
 		return nil, nil
 	}
-	f, err := os.Open(s.Path(sessionKey))
+	f, err := os.Open(s.path(sessionKey))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -71,11 +72,11 @@ func (s *FileStore) Load(sessionKey string) (*State, error) {
 	if len(data) > MaxStateFileBytes {
 		return nil, ErrStateTooLarge
 	}
-	st, err := UnmarshalState(data)
-	if err != nil {
+	var st State
+	if err := json.Unmarshal(data, &st); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrStateCorrupt, err)
 	}
-	return st, nil
+	return &st, nil
 }
 
 func (s *FileStore) Save(sessionKey string, st *State) error {
@@ -85,8 +86,7 @@ func (s *FileStore) Save(sessionKey string, st *State) error {
 	if st == nil {
 		return fmt.Errorf("goal store: nil state")
 	}
-	st.Normalize()
-	data, err := MarshalState(st)
+	data, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
@@ -97,16 +97,16 @@ func (s *FileStore) Save(sessionKey string, st *State) error {
 		return err
 	}
 	if s.durable {
-		return fileutil.WriteFileAtomic(s.Path(sessionKey), data, 0o600)
+		return fileutil.WriteFileAtomic(s.path(sessionKey), data, 0o600)
 	}
-	return fileutil.WriteFileAtomicNoSync(s.Path(sessionKey), data, 0o600)
+	return fileutil.WriteFileAtomicNoSync(s.path(sessionKey), data, 0o600)
 }
 
 func (s *FileStore) Delete(sessionKey string) error {
 	if s == nil || sessionKey == "" {
 		return nil
 	}
-	err := os.Remove(s.Path(sessionKey))
+	err := os.Remove(s.path(sessionKey))
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}

@@ -10,12 +10,10 @@ package goal
 
 import (
 	"fmt"
-	"strings"
+	"time"
 )
 
 const (
-	StateVersion = 1
-
 	StatusActive = "active"
 	StatusPaused = "paused"
 	StatusDone   = "done"
@@ -32,12 +30,11 @@ const (
 	VerdictNeedsUser = "needs_user"
 	VerdictBlocked   = "blocked"
 
-	DefaultMaxTurns             = 250
 	MinMaxTurns                 = 1
 	MaxMaxTurns                 = 1000
-	DefaultJudgeTimeoutSeconds  = 30
-	DefaultJudgeMaxTokens       = 256
-	DefaultMaxGoalChars         = 1024
+	MaxGoalChars                = 1024
+	JudgeTimeout                = 30 * time.Second
+	JudgeMaxTokens              = 256
 	MaxReasonChars              = 256
 	MaxResponseBytes            = 2048
 	MaxBlockerEvidencePartBytes = 1000
@@ -70,9 +67,8 @@ func StatusLine(s *State) string {
 		case PauseBudget:
 			hint = fmt.Sprintf("paused — /goal continue for %d more turns", s.MaxTurns)
 		case PauseNeedsUser:
-			if s.BlockerChecks >= MaxBlockerChecks {
-				hint = "paused — /goal resume to continue"
-			} else {
+			hint = "paused — /goal resume to continue"
+			if s.AwaitingBlockerCheck() {
 				hint = "paused — waiting on you; reply once it is done or use /goal resume"
 			}
 		case PauseBlocked:
@@ -82,8 +78,8 @@ func StatusLine(s *State) string {
 		case PauseJudgeError:
 			hint = "paused — judge error; check auxiliary.goal_judge or /goal resume"
 		}
-		if reason := strings.TrimSpace(s.PauseReason); reason != "" && s.PauseKind != PauseBudget {
-			return fmt.Sprintf("⏸ Goal (%s, %s — %s): %s", hint, turns, reason, s.Goal)
+		if s.PauseReason != "" && s.PauseKind != PauseBudget {
+			return fmt.Sprintf("⏸ Goal (%s, %s — %s): %s", hint, turns, s.PauseReason, s.Goal)
 		}
 		return fmt.Sprintf("⏸ Goal (%s, %s): %s", hint, turns, s.Goal)
 	case StatusDone:
@@ -93,55 +89,26 @@ func StatusLine(s *State) string {
 	}
 }
 
-func GoalAchievedMessage(reason string) string {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return "✓ Goal achieved."
-	}
-	return "✓ Goal achieved: " + reason
-}
-
-func GoalPausedMessage(kind, reason string) string {
-	reason = strings.TrimSpace(reason)
+// PausedMessage is the notice sent when the judge pauses a goal. reason is
+// never empty: the judge always supplies one.
+func PausedMessage(kind, reason string) string {
 	switch kind {
-	case PauseBudget:
-		if reason == "" {
-			return "⏸ Goal paused — turn budget exhausted. Use /goal continue or /goal clear."
-		}
-		return "⏸ Goal paused — " + reason + ". Use /goal continue or /goal clear."
 	case PauseNeedsUser:
-		if reason == "" {
-			return "⏸ Goal waiting on you — paused. Reply once it is done, or /goal resume."
-		}
-		return "⏸ Goal waiting on you — paused: " + reason + " Reply once it is done and I'll check and resume, or /goal resume."
+		return "⏸ Goal waiting on you — paused: " + reason +
+			" Reply once it is done and I'll check and resume, or /goal resume."
 	case PauseBlocked:
-		if reason == "" {
-			return "🚫 Goal judged unachievable — paused. Use /goal resume to retry or /goal <new objective>."
-		}
-		return "🚫 Goal judged unachievable — paused: " + reason + " Use /goal resume to retry or /goal <new objective>."
-	case PauseStopped:
-		return "⏸ Goal paused — turn stopped. Use /goal resume to continue, or /goal clear to stop."
-	case PauseJudgeError:
-		if reason == "" {
-			return "⏸ Goal paused — the judge model failed repeatedly. Check auxiliary.goal_judge in config, then /goal resume."
-		}
+		return "🚫 Goal judged unachievable — paused: " + reason +
+			" Use /goal resume to retry or /goal <new objective>."
+	default: // PauseJudgeError
 		return "⏸ Goal paused — " + reason + ". Check auxiliary.goal_judge in config, then /goal resume."
-	default:
-		if reason == "" {
-			return "⏸ Goal paused."
-		}
-		return "⏸ Goal paused: " + reason
 	}
 }
 
-func ContinuingMessage(turnsUsed, maxTurns int, reason string) string {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return fmt.Sprintf("↻ Continuing toward goal (%d/%d)", turnsUsed, maxTurns)
-	}
-	return fmt.Sprintf("↻ Continuing toward goal (%d/%d): %s", turnsUsed, maxTurns, reason)
-}
-
-func BlockerClearedMessage() string {
-	return "▶ Blocker cleared, resuming the goal."
+func budgetPausedMessage(used, limit int) string {
+	return fmt.Sprintf(
+		"⏸ Goal paused — %d/%d turns used. Use /goal continue for %d more turns (or /goal continue <N>), or /goal clear to stop.",
+		used,
+		limit,
+		limit,
+	)
 }

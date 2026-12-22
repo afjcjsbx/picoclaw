@@ -65,8 +65,8 @@ reply. Use `/goal -- <text>` when the goal itself starts with a control word,
 for example `/goal -- pause the checkout flow after the failing step`.
 
 Arguments are parsed case-insensitively for control words. Goal text is capped
-by `agents.defaults.goal.max_goal_chars` (default 1024 bytes); an oversized goal
-is rejected with an explicit error instead of being truncated. Media attached
+at 1024 bytes; an oversized goal is rejected with an explicit error instead of
+being truncated. Media attached
 to a `/goal <text>` message is kept for the kickoff turn, while `resume` starts
 its continuation without that media.
 
@@ -157,9 +157,6 @@ Configure the goal loop under `agents.defaults` in `config.json`:
       "goal": {
         "enabled": true,
         "max_turns": 250,
-        "judge_timeout_seconds": 30,
-        "judge_max_tokens": 256,
-        "max_goal_chars": 1024,
         "notify_continuations": false
       },
       "auxiliary": {
@@ -174,14 +171,11 @@ Configure the goal loop under `agents.defaults` in `config.json`:
 | --- | --- | --- |
 | `goal.enabled` | `true` | Enables `/goal` and post-turn evaluation. When `false`, `/goal` replies `Goals are disabled in config.` and no goal files are read after turns. |
 | `goal.max_turns` | `250` | Default turn budget for new goals. Values above 1000 are capped at 1000; non-positive values use 250. |
-| `goal.judge_timeout_seconds` | `30` | Timeout for one judge request. Non-positive values use 30. |
-| `goal.judge_max_tokens` | `256` | Maximum output tokens for the judge request. Non-positive values use 256. |
-| `goal.max_goal_chars` | `1024` | Maximum accepted goal length in bytes; values below 64 are raised to 64. Stored goal text is also bounded to 1024 bytes. |
 | `goal.notify_continuations` | `false` | When `true`, sends a status notice before each automatic continuation. |
 | `auxiliary.goal_judge` | `""` | Optional `model_list` entry used as the judge. Leave empty to use the agent's own model. |
 
-The judge request uses temperature `0` and a compact prompt containing the goal
-and the latest agent response, so a small auxiliary model is usually enough. If
+The judge request uses temperature `0`, a 30 second timeout, a 256 token output
+cap and a compact prompt containing the goal and the latest agent response, so a small auxiliary model is usually enough. If
 `auxiliary.goal_judge` is empty, unresolvable, or names the agent's primary
 model, the agent's own model is used.
 

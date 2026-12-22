@@ -12,9 +12,11 @@ func TestGoalConfigDefaultsAndJSON(t *testing.T) {
 	if !g.GoalEnabled() {
 		t.Fatal("GoalEnabled() default = false, want true")
 	}
-	if g.EffectiveMaxTurns() != 250 || g.EffectiveJudgeTimeoutSeconds() != 30 ||
-		g.EffectiveJudgeMaxTokens() != 256 || g.EffectiveMaxGoalChars() != 1024 {
+	if g.EffectiveMaxTurns() != 250 {
 		t.Fatalf("goal defaults = %+v", g)
+	}
+	if got := (GoalConfig{MaxTurns: 5000}).EffectiveMaxTurns(); got != 1000 {
+		t.Fatalf("max_turns cap = %d, want 1000", got)
 	}
 
 	var d AgentDefaults
@@ -36,7 +38,7 @@ func TestGoalConfigDefaultsAndJSON(t *testing.T) {
 		Agents AgentsConfig `json:"agents"`
 	}
 	if err := decodeJSONWithDiagnostics(
-		[]byte(`{"agents":{"defaults":{"goal":{"enabled":false,"max_turns":7,"max_goal_chars":20}}}}`),
+		[]byte(`{"agents":{"defaults":{"goal":{"enabled":false,"max_turns":7}}}}`),
 		&loaded,
 		"config",
 	); err != nil {
@@ -47,8 +49,5 @@ func TestGoalConfigDefaultsAndJSON(t *testing.T) {
 	}
 	if got := loaded.Agents.Defaults.Goal.EffectiveMaxTurns(); got != 7 {
 		t.Fatalf("max_turns = %d, want 7", got)
-	}
-	if got := loaded.Agents.Defaults.Goal.EffectiveMaxGoalChars(); got != 64 {
-		t.Fatalf("max_goal_chars = %d, want floor 64", got)
 	}
 }

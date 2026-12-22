@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/textutil"
@@ -26,26 +25,6 @@ Given a goal and the agent's latest response, reply with ONLY one JSON object:
 Be conservative: choose done only with explicit evidence, never just because
 the response claims success. No markdown, no extra text.`
 
-// JudgeConfig bounds the auxiliary judge request.
-type JudgeConfig struct {
-	Timeout      time.Duration
-	MaxTokens    int
-	MaxGoalChars int
-}
-
-func (c JudgeConfig) normalized() JudgeConfig {
-	if c.Timeout <= 0 {
-		c.Timeout = DefaultJudgeTimeoutSeconds * time.Second
-	}
-	if c.MaxTokens <= 0 {
-		c.MaxTokens = DefaultJudgeMaxTokens
-	}
-	if c.MaxGoalChars <= 0 {
-		c.MaxGoalChars = DefaultMaxGoalChars
-	}
-	return c
-}
-
 // JudgeResult is the parsed outcome of one auxiliary model call.
 type JudgeResult struct {
 	Verdict         string
@@ -54,14 +33,13 @@ type JudgeResult struct {
 	TransportFailed bool
 }
 
-func judgeContinue(reason string) JudgeResult {
-	return JudgeResult{Verdict: VerdictContinue, Reason: reason}
+func parseFailure(reason string) JudgeResult {
+	return JudgeResult{Verdict: VerdictContinue, Reason: reason, ParseFailed: true}
 }
 
+// transportFailure reports only the error type: the text may carry secrets and
+// the reason is shown to the user.
 func transportFailure(err error) JudgeResult {
-	if err == nil {
-		return JudgeResult{Verdict: VerdictContinue, Reason: "judge error", TransportFailed: true}
-	}
 	return JudgeResult{
 		Verdict:         VerdictContinue,
 		Reason:          fmt.Sprintf("judge error: %T", err),
@@ -75,42 +53,31 @@ func Judge(
 	ctx context.Context,
 	provider providers.LLMProvider,
 	model string,
-	cfg JudgeConfig,
 	goalText, response string,
 ) JudgeResult {
-	cfg = cfg.normalized()
 	goalText = strings.TrimSpace(goalText)
+	response = strings.TrimSpace(response)
 	if goalText == "" {
-		return judgeContinue("empty goal")
+		return JudgeResult{Verdict: VerdictContinue, Reason: "empty goal"}
 	}
-	if strings.TrimSpace(response) == "" {
-		return judgeContinue("empty response (nothing to evaluate)")
+	if response == "" {
+		return JudgeResult{Verdict: VerdictContinue, Reason: "empty response (nothing to evaluate)"}
 	}
 	if provider == nil {
-		return transportFailure(nil)
+		return JudgeResult{Verdict: VerdictContinue, Reason: "judge error: no provider", TransportFailed: true}
 	}
-
-	goalPrompt := textutil.TruncateBytes(goalText, cfg.MaxGoalChars)
-	respPrompt := textutil.TruncateBytes(strings.TrimSpace(response), MaxResponseBytes)
-
-	var user strings.Builder
-	user.Grow(len(goalPrompt) + len(respPrompt) + 96)
-	user.WriteString("Goal:\n")
-	user.WriteString(goalPrompt)
-	user.WriteString("\n\nAgent's latest response:\n")
-	user.WriteString(respPrompt)
-	user.WriteString("\n\nIs the goal satisfied? Reply with the JSON object only.")
 
 	messages := []providers.Message{
 		{Role: "system", Content: judgeSystemPrompt},
-		{Role: "user", Content: user.String()},
+		{Role: "user", Content: fmt.Sprintf(
+			"Goal:\n%s\n\nAgent's latest response:\n%s\n\nIs the goal satisfied? Reply with the JSON object only.",
+			textutil.TruncateBytes(goalText, MaxGoalChars),
+			textutil.TruncateBytes(response, MaxResponseBytes),
+		)},
 	}
-	options := map[string]any{
-		"temperature": 0,
-		"max_tokens":  cfg.MaxTokens,
-	}
+	options := map[string]any{"temperature": 0, "max_tokens": JudgeMaxTokens}
 
-	callCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	callCtx, cancel := context.WithTimeout(ctx, JudgeTimeout)
 	defer cancel()
 
 	resp, err := provider.Chat(callCtx, messages, nil, model, options)
@@ -118,104 +85,37 @@ func Judge(
 		return transportFailure(err)
 	}
 	if resp == nil {
-		return JudgeResult{Verdict: VerdictContinue, Reason: "judge returned empty response", ParseFailed: true}
+		return parseFailure("judge returned empty response")
 	}
 	return parseJudgeReply(resp.Content)
 }
 
 func parseJudgeReply(raw string) JudgeResult {
 	if strings.TrimSpace(raw) == "" {
-		return JudgeResult{Verdict: VerdictContinue, Reason: "judge returned empty response", ParseFailed: true}
+		return parseFailure("judge returned empty response")
 	}
 	if len(raw) > MaxJudgeReplyBytes {
-		return JudgeResult{Verdict: VerdictContinue, Reason: "judge reply too large", ParseFailed: true}
+		return parseFailure("judge reply too large")
 	}
-	blob := extractJSONObject(raw)
-	if blob == "" {
-		return JudgeResult{
-			Verdict:     VerdictContinue,
-			Reason:      fmt.Sprintf("judge reply was not JSON: %q", textutil.TruncateBytes(raw, 120)),
-			ParseFailed: true,
-		}
-	}
+	// Tolerate code fences and chatter around the object.
+	start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}')
 	var parsed struct {
-		Verdict string          `json:"verdict"`
-		Reason  string          `json:"reason"`
-		Done    json.RawMessage `json:"done"`
+		Verdict string `json:"verdict"`
+		Reason  string `json:"reason"`
 	}
-	if err := json.Unmarshal([]byte(blob), &parsed); err != nil {
-		return JudgeResult{
-			Verdict:     VerdictContinue,
-			Reason:      fmt.Sprintf("judge reply was not JSON: %q", textutil.TruncateBytes(raw, 120)),
-			ParseFailed: true,
-		}
+	if start < 0 || end < start || json.Unmarshal([]byte(raw[start:end+1]), &parsed) != nil {
+		return parseFailure(fmt.Sprintf("judge reply was not JSON: %q", textutil.TruncateBytes(raw, 120)))
 	}
 
 	reason := strings.TrimSpace(parsed.Reason)
 	if reason == "" {
 		reason = "no reason provided"
 	}
-	reason = textutil.TruncateBytes(reason, MaxReasonChars)
-
-	verdict := normalizeVerdict(parsed.Verdict)
-	if verdict == "" {
-		verdict = legacyVerdict(parsed.Done)
-	}
+	verdict := strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(parsed.Verdict)))
 	switch verdict {
 	case VerdictDone, VerdictContinue, VerdictNeedsUser, VerdictBlocked:
 	default:
 		verdict = VerdictContinue
 	}
-	return JudgeResult{Verdict: verdict, Reason: reason}
-}
-
-func normalizeVerdict(raw string) string {
-	v := strings.ToLower(strings.TrimSpace(raw))
-	v = strings.ReplaceAll(v, "-", "_")
-	v = strings.ReplaceAll(v, " ", "_")
-	return v
-}
-
-func legacyVerdict(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var b bool
-	if err := json.Unmarshal(raw, &b); err == nil {
-		if b {
-			return VerdictDone
-		}
-		return VerdictContinue
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		switch strings.ToLower(strings.TrimSpace(s)) {
-		case "true", "yes", "1", "done":
-			return VerdictDone
-		default:
-			return VerdictContinue
-		}
-	}
-	return ""
-}
-
-func extractJSONObject(raw string) string {
-	text := strings.TrimSpace(raw)
-	if strings.HasPrefix(text, "```") {
-		if idx := strings.IndexByte(text, '\n'); idx >= 0 {
-			text = text[idx+1:]
-		} else {
-			text = strings.TrimPrefix(text, "```")
-		}
-		text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), "```"))
-	}
-	if strings.HasPrefix(text, "{") && strings.HasSuffix(text, "}") {
-		return text
-	}
-	start := strings.IndexByte(text, '{')
-	end := strings.LastIndexByte(text, '}')
-	if start >= 0 && end > start {
-		return text[start : end+1]
-	}
-	return ""
+	return JudgeResult{Verdict: verdict, Reason: textutil.TruncateBytes(reason, MaxReasonChars)}
 }

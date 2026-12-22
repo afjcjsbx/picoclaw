@@ -734,29 +734,25 @@ var audioAnnotationRe = regexp.MustCompile(`\[(voice|audio)(?::[^\]]*)?\]`)
 
 // runAgentLoop remains the top-level shell that starts a turn and publishes
 // any post-turn work. runTurn owns the full turn lifecycle.
-type turnRunOutcome struct {
-	status       TurnEndStatus
-	finalContent string
-}
-
 func (al *AgentLoop) runAgentLoop(
 	ctx context.Context,
 	agent *AgentInstance,
 	opts processOptions,
 ) (string, error) {
-	resp, _, err := al.runAgentLoopWithOutcome(ctx, agent, opts)
+	resp, _, err := al.runAgentLoopWithStatus(ctx, agent, opts)
 	return resp, err
 }
 
-func (al *AgentLoop) runAgentLoopWithOutcome(
+// runAgentLoopWithStatus is runAgentLoop plus the turn's end status.
+func (al *AgentLoop) runAgentLoopWithStatus(
 	ctx context.Context,
 	agent *AgentInstance,
 	opts processOptions,
-) (string, turnRunOutcome, error) {
+) (string, TurnEndStatus, error) {
 	var err error
 	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)
 	if err != nil {
-		return "", turnRunOutcome{}, err
+		return "", "", err
 	}
 	if agent != nil && opts.Dispatch.SessionKey != "" {
 		if override := al.acquireSessionModelOverride(sessionModelKey{
@@ -808,10 +804,10 @@ func (al *AgentLoop) runAgentLoopWithOutcome(
 	pipeline := NewPipeline(al)
 	result, err := al.runTurn(ctx, ts, pipeline)
 	if err != nil {
-		return "", turnRunOutcome{status: TurnEndStatusError}, err
+		return "", TurnEndStatusError, err
 	}
 	if result.status == TurnEndStatusAborted {
-		return "", turnRunOutcome{status: TurnEndStatusAborted}, nil
+		return "", TurnEndStatusAborted, nil
 	}
 
 	for _, followUp := range result.followUps {
@@ -869,8 +865,5 @@ func (al *AgentLoop) runAgentLoopWithOutcome(
 			})
 	}
 
-	return result.finalContent, turnRunOutcome{
-		status:       result.status,
-		finalContent: result.finalContent,
-	}, nil
+	return result.finalContent, result.status, nil
 }

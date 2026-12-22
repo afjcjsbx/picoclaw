@@ -7,11 +7,10 @@ import (
 
 func TestParseCommand(t *testing.T) {
 	tests := []struct {
-		name     string
-		arg      string
-		want     Command
-		wantErr  bool
-		maxChars int
+		name    string
+		arg     string
+		want    Command
+		wantErr bool
 	}{
 		{name: "empty status", arg: "", want: Command{Action: ActionStatus}},
 		{name: "status", arg: "status", want: Command{Action: ActionStatus}},
@@ -44,12 +43,12 @@ func TestParseCommand(t *testing.T) {
 		},
 		{name: "escape bare --", arg: "--", wantErr: true},
 		{name: "double dash no space is goal", arg: "--foo", want: Command{Action: ActionSet, Goal: "--foo"}},
-		{name: "goal too long", arg: strings.Repeat("a", 11), wantErr: true, maxChars: 10},
+		{name: "goal too long", arg: strings.Repeat("a", MaxGoalChars+1), wantErr: true},
 		{name: "empty escaped goal", arg: "--    ", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ParseCommand(tt.arg, tt.maxChars)
+			got, err := ParseCommand(tt.arg)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("ParseCommand(%q) = %+v, want error", tt.arg, got)

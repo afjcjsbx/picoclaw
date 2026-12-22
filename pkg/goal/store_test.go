@@ -8,37 +8,59 @@ import (
 	"time"
 )
 
-func TestStateCodecAndNormalize(t *testing.T) {
-	now := time.Unix(1700000000, 0)
-	st := NewState("  ship it  ", now, 0, 3)
-	if st.Goal != "ship it" || st.Status != StatusActive || st.MaxTurns != DefaultMaxTurns || st.Round != 4 {
-		t.Fatalf("state = %+v", st)
+func TestStateApply(t *testing.T) {
+	judge := func(verdict string) JudgeResult { return JudgeResult{Verdict: verdict, Reason: "why"} }
+	fresh := func() *State { return NewState("ship it", time.Unix(10, 0), 3, 0) }
+
+	st := fresh()
+	if notice, next := st.Apply(judge(VerdictDone), 20, false, false); st.Status != StatusDone ||
+		next || !strings.Contains(notice, "achieved") || st.TurnsUsed != 1 {
+		t.Fatalf("done: %+v notice=%q next=%v", st, notice, next)
 	}
-	st.Status = StatusPaused
-	st.PauseKind = PauseBudget
-	st.PauseReason = strings.Repeat("x", MaxReasonChars+10)
-	st.BlockerChecks = 2
-	data, err := MarshalState(st)
-	if err != nil {
-		t.Fatalf("MarshalState() error = %v", err)
+
+	st = fresh()
+	if notice, next := st.Apply(judge(VerdictContinue), 20, false, false); !st.IsActive() || !next || notice != "" {
+		t.Fatalf("continue: %+v notice=%q next=%v", st, notice, next)
 	}
-	got, err := UnmarshalState(data)
-	if err != nil {
-		t.Fatalf("UnmarshalState() error = %v", err)
+	if notice, _ := st.Apply(judge(VerdictContinue), 21, false, true); !strings.Contains(notice, "(2/3)") {
+		t.Fatalf("notify notice = %q", notice)
 	}
-	if got.Version != StateVersion || got.Goal != "ship it" || got.MaxTurns != DefaultMaxTurns {
-		t.Fatalf("round-trip = %+v", got)
+	if _, next := st.Apply(judge(VerdictContinue), 22, false, false); next ||
+		st.PauseKind != PauseBudget || st.UpdatedAt != 22 {
+		t.Fatalf("budget: %+v next=%v", st, next)
 	}
-	if len(got.PauseReason) > MaxReasonChars {
-		t.Fatalf("pause reason not bounded: %d", len(got.PauseReason))
+
+	st = fresh()
+	st.Apply(judge(VerdictNeedsUser), 20, false, false)
+	if !st.AwaitingBlockerCheck() || st.PauseReason != "why" {
+		t.Fatalf("needs_user: %+v", st)
 	}
-	if !got.SameGeneration(st) {
-		t.Fatalf("same generation = false")
+	for range MaxBlockerChecks {
+		if _, next := st.Apply(judge(VerdictContinue), 30, true, false); next {
+			t.Fatal("blocker check without done must not continue")
+		}
 	}
-	other := *got
-	other.Round++
-	if got.SameGeneration(&other) {
-		t.Fatalf("different round should not match")
+	if st.AwaitingBlockerCheck() {
+		t.Fatalf("blocker checks not capped: %+v", st)
+	}
+	st = fresh()
+	st.Apply(judge(VerdictNeedsUser), 20, false, false)
+	if notice, next := st.Apply(judge(VerdictDone), 30, true, false); !next || !st.IsActive() ||
+		st.TurnsUsed != 1 || !strings.Contains(notice, "Blocker cleared") {
+		t.Fatalf("blocker cleared: %+v notice=%q next=%v", st, notice, next)
+	}
+
+	st = NewState("ship it", time.Unix(10, 0), 100, 0)
+	bad := JudgeResult{Verdict: VerdictContinue, ParseFailed: true}
+	for range MaxParseFailures {
+		st.Apply(bad, 20, false, false)
+	}
+	if st.PauseKind != PauseJudgeError {
+		t.Fatalf("parse failures: %+v", st)
+	}
+	st.Resume(0)
+	if !st.IsActive() || st.TurnsUsed != 0 || st.ParseFailures != 0 || st.Round != 2 {
+		t.Fatalf("resume: %+v", st)
 	}
 }
 
@@ -56,7 +78,7 @@ func TestFileStoreRoundTrip(t *testing.T) {
 	if !store.Has(key) {
 		t.Fatal("Has() = false after save")
 	}
-	path := store.Path(key)
+	path := store.path(key)
 	if filepath.Dir(path) != filepath.Join(ws, "state", "goals") {
 		t.Fatalf("path = %q", path)
 	}
@@ -89,16 +111,16 @@ func TestFileStoreRejectsCorruptAndOversized(t *testing.T) {
 	ws := t.TempDir()
 	store := NewFileStore(ws, false)
 	key := "s1"
-	if err := os.MkdirAll(filepath.Dir(store.Path(key)), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(store.path(key)), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(store.Path(key), []byte("{not json"), 0o600); err != nil {
+	if err := os.WriteFile(store.path(key), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Load(key); err == nil {
 		t.Fatal("Load(corrupt) error = nil")
 	}
-	if err := os.WriteFile(store.Path(key), []byte(strings.Repeat("x", MaxStateFileBytes+1)), 0o600); err != nil {
+	if err := os.WriteFile(store.path(key), []byte(strings.Repeat("x", MaxStateFileBytes+1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Load(key); err == nil {

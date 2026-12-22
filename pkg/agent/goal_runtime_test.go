@@ -187,7 +187,7 @@ func goalStateForMessage(t *testing.T, al *AgentLoop, content string) (*goal.Sta
 	}
 	alloc := al.allocateRouteSession(route, msg)
 	key := canonicalGoalKey(agent, alloc.SessionKey)
-	store := goalFileStore(agent.Workspace, al.GetConfig())
+	store, _, _ := al.goalStore(agent.Workspace)
 	st, err := store.Load(key)
 	if err != nil {
 		t.Fatalf("goal store Load() error = %v", err)
@@ -489,7 +489,7 @@ func TestGoalClearHistoryRemovesGoal(t *testing.T) {
 	}
 	agent := al.GetRegistry().GetDefaultAgent()
 	key := canonicalGoalKey(agent, "agent:main:test:chat")
-	store := goalFileStore(agent.Workspace, cfg)
+	store, _, _ := al.goalStore(agent.Workspace)
 	if store.Has(key) {
 		t.Fatal("goal file still exists after /clear")
 	}
