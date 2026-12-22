@@ -64,6 +64,9 @@ type AgentInstance struct {
 	// CompactionCandidates is the resolved auxiliary.compaction model; empty
 	// means summarization runs on the agent's own model.
 	CompactionCandidates []providers.FallbackCandidate
+	// GoalJudgeCandidates is the resolved auxiliary.goal_judge model; empty
+	// means the /goal judge runs on the agent's own model.
+	GoalJudgeCandidates []providers.FallbackCandidate
 	// SummarizerCandidates is the resolved context_manager_config.summarizer_model.
 	// When SummarizerOptions.SummarizerModel is set but this is empty, the
 	// configured name was invalid and summarization falls back to the agent's
@@ -346,6 +349,10 @@ func NewAgentInstance(
 		cfg, defaults, "compaction", defaults.Auxiliary.Compaction, workspace,
 		candidates, provider, candidateProviders,
 	)
+	goalJudgeCandidates := resolveAuxiliaryCandidates(
+		cfg, defaults, "goal_judge", defaults.Auxiliary.GoalJudge, workspace,
+		candidates, provider, candidateProviders,
+	)
 	summarizerOptions, summarizerErr := defaults.ParseContextManagerConfig()
 	if summarizerErr != nil {
 		logger.WarnCF("agent", "Invalid context_manager_config; ignoring summarizer settings",
@@ -426,6 +433,7 @@ func NewAgentInstance(
 		MCPServerAllowlist:    agentMCPServerAllowlist,
 		ImageCandidates:       imageCandidates,
 		CompactionCandidates:  compactionCandidates,
+		GoalJudgeCandidates:   goalJudgeCandidates,
 		SummarizerCandidates:  summarizerCandidates,
 		SubagentCandidates:    subagentCandidates,
 		SummarizerOptions:     summarizerOptions,
