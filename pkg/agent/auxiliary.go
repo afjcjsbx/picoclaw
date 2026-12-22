@@ -28,7 +28,7 @@ func resolveAuxiliaryCandidates(
 	// A name missing from model_list would otherwise resolve to a raw
 	// provider/model reference, so a typo would silently hit the wrong model.
 	if len(resolved) == 0 || resolved[0].ConfigIndex == 0 {
-		logger.WarnCF("agent", "auxiliary model not found in model_list; using the agent's own model",
+		logger.WarnCF("agent", "configured model not found in model_list; using the agent's own model",
 			map[string]any{"slot": slot, "model": name})
 		return nil
 	}
@@ -50,14 +50,21 @@ type auxTarget struct {
 }
 
 // compactionTarget returns the provider and model used to summarize history:
-// the auxiliary.compaction entry when one is configured and usable, else the
-// agent's own model.
+// context_manager_config.summarizer_model when set, else auxiliary.compaction
+// when configured and usable, else the agent's own model.
 func (a *AgentInstance) compactionTarget(cfg *config.Config) auxTarget {
 	own := auxTarget{provider: a.Provider, model: resolvedCandidateModel(a.Candidates, a.Model)}
-	if cfg == nil || len(a.CompactionCandidates) == 0 {
+	if cfg == nil {
 		return own
 	}
-	candidate := a.CompactionCandidates[0]
+	candidates := a.CompactionCandidates
+	if a.SummarizerOptions.SummarizerModel != "" {
+		candidates = a.SummarizerCandidates
+	}
+	if len(candidates) == 0 {
+		return own
+	}
+	candidate := candidates[0]
 	provider, err := providerForFallbackCandidate(a, a.Provider, a.Candidates, candidate)
 	if err != nil {
 		logger.WarnCF("agent", "auxiliary compaction model unavailable; using the agent's own model",
@@ -87,4 +94,39 @@ func (t auxTarget) applyThinking(opts map[string]any, agentID string) {
 		return
 	}
 	applyThinkingOption(opts, t.provider, thinkingSettingsFromModelConfig(t.cfg), false, agentID)
+}
+
+// applySubagentModel points a spawned SubTurn's agent at auxiliary.subagent
+// when configured and usable. The provider was initialized for the base agent
+// and is shared read-only through its candidate provider map. It returns false
+// and leaves the agent on its own model when the slot is unset, invalid, or its
+// provider is missing.
+func applySubagentModel(cfg *config.Config, base, target *AgentInstance) bool {
+	if cfg == nil || base == nil || target == nil || len(base.SubagentCandidates) == 0 {
+		return false
+	}
+	candidate := base.SubagentCandidates[0]
+	provider, err := providerForFallbackCandidate(base, base.Provider, base.Candidates, candidate)
+	if err != nil {
+		logger.WarnCF("agent", "auxiliary subagent model unavailable; using the agent's own model",
+			map[string]any{"agent_id": base.ID, "model": candidate.Model, "error": err.Error()})
+		return false
+	}
+	modelCfg, err := resolvedCandidateModelConfig(cfg, candidate, base.Workspace)
+	if err != nil {
+		logger.WarnCF("agent", "auxiliary subagent model config unavailable; using the agent's own model",
+			map[string]any{"agent_id": base.ID, "model": candidate.Model, "error": err.Error()})
+		return false
+	}
+	runtime := &modelRuntime{
+		model:              strings.TrimSpace(cfg.Agents.Defaults.Auxiliary.Subagent),
+		provider:           provider,
+		candidates:         []providers.FallbackCandidate{candidate},
+		candidateProviders: base.CandidateProviders,
+		modelLimits:        resolveModelLimits(&cfg.Agents.Defaults, modelCfg),
+	}
+	runtime.setOn(target)
+	// An explicit auxiliary model must not be replaced by light-model routing.
+	target.Router = nil
+	return true
 }

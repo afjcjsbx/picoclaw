@@ -42,8 +42,8 @@ export function ResultsPanel({
       <div className="w-full">
         {canSearchMarketplace && hasSubmittedQuery ? (
           <div className="space-y-6">
-            <div className="rounded-xl border border-amber-200/80 bg-amber-50/70 px-4 py-3 text-sm text-amber-900">
-              <div className="font-semibold">
+            <div className="border-border bg-surface border-l-pc-yellow rounded-lg border border-l-[3px] px-4 py-3 text-sm">
+              <div className="font-medium">
                 {t("pages.agent.skills.marketplace_notice_title")}
               </div>
               <div className="mt-1 leading-6">
@@ -52,14 +52,14 @@ export function ResultsPanel({
             </div>
 
             {isMarketSearchInitialLoading ? (
-              <div className="border-border/40 bg-muted/10 flex min-h-[200px] flex-col items-center justify-center gap-4 rounded-xl border border-dashed">
+              <div className="border-border bg-muted/10 flex min-h-[200px] flex-col items-center justify-center gap-4 rounded-lg border border-dashed">
                 <IconLoader2 className="text-muted-foreground/60 size-6 animate-spin" />
                 <span className="text-muted-foreground text-sm font-medium">
                   {t("pages.agent.skills.marketplace_loading_results")}
                 </span>
               </div>
             ) : marketSearchError ? (
-              <div className="border-destructive/20 bg-destructive/5 rounded-xl border px-6 py-5">
+              <div className="border-destructive/20 bg-destructive/5 rounded-lg border px-6 py-5">
                 <div className="text-destructive flex items-center gap-3">
                   <IconX className="size-5" />
                   <span className="text-sm font-medium">
@@ -71,8 +71,8 @@ export function ResultsPanel({
               </div>
             ) : marketResults.length ? (
               <div className="space-y-4">
-                <div className="border-border/40 flex items-center justify-between border-b pb-4">
-                  <h3 className="text-foreground/85 text-base font-semibold">
+                <div className="border-border flex items-center justify-between border-b pb-4">
+                  <h3 className="text-foreground/85 text-base font-medium">
                     {t("pages.agent.skills.marketplace_results_title", {
                       query: submittedQuery,
                       count: marketResults.length,
@@ -105,7 +105,7 @@ export function ResultsPanel({
                 ) : null}
               </div>
             ) : (
-              <div className="border-border/40 bg-muted/10 flex min-h-[200px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed">
+              <div className="border-border bg-muted/10 flex min-h-[200px] flex-col items-center justify-center gap-3 rounded-lg border border-dashed">
                 <IconSearch className="text-muted-foreground/50 size-6" />
                 <span className="text-muted-foreground text-sm font-medium">
                   {t("pages.agent.skills.marketplace_empty_results", {
@@ -116,13 +116,13 @@ export function ResultsPanel({
             )}
           </div>
         ) : !canSearchMarketplace ? (
-          <div className="border-border/40 bg-muted/10 flex min-h-[200px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed">
+          <div className="border-border bg-muted/10 flex min-h-[200px] flex-col items-center justify-center gap-3 rounded-lg border border-dashed">
             <span className="text-muted-foreground text-sm font-medium">
               {t("pages.agent.skills.marketplace_unavailable")}
             </span>
           </div>
         ) : (
-          <div className="border-border/40 bg-muted/10 flex min-h-[200px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed">
+          <div className="border-border bg-muted/10 flex min-h-[200px] flex-col items-center justify-center gap-3 rounded-lg border border-dashed">
             <IconSearch className="text-muted-foreground/50 size-6" />
             <span className="text-muted-foreground text-sm font-medium">
               {t("pages.agent.skills.marketplace_idle")}

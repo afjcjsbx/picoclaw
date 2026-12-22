@@ -90,7 +90,7 @@ From the control channel, ask the agent to use the `message` tool with the desti
 }
 ```
 
-`channel` is the key under `channel_list`, not necessarily the channel `type` (custom channel names can differ). `chat_id` is the platform-specific destination: a Discord channel ID, a Slack channel ID, a Telegram chat ID, or a webhook target name for native output-only webhook channels. The gateway must be running, and the `message` tool must be enabled (`tools.message.enabled`, default `true`). See [Messaging tools](../tools/messaging.md) for the full `message` tool reference.
+`channel` is the key under `channel_list`, not necessarily the channel `type` (custom channel names can differ). `chat_id` is the platform-specific destination: a Discord channel ID, a Slack channel ID, a Telegram chat ID, or a webhook target name for native output-only webhook channels. When `channel` differs from the current conversation, `chat_id` is required; the current conversation's chat ID is not reused on another channel. The gateway must be running, and the `message` tool must be enabled (`tools.message.enabled`, default `true`). See [Messaging tools](../tools/messaging.md) for the full `message` tool reference.
 
 ### Caveats
 
@@ -815,7 +815,7 @@ channel_list:
 
 **3. Send a message to Slack**
 
-Use the `message` tool from any control channel and pass the webhook target name as `chat_id` (defaults to `default` when omitted):
+Use the `message` tool from any control channel and pass the webhook target name as `chat_id` (for example `default`):
 
 ```
 Send the deployment summary to slack_webhook
@@ -883,7 +883,7 @@ channel_list:
 
 **3. Send a message to Teams**
 
-Use the `message` tool from any control channel and pass the webhook target name as `chat_id` (defaults to `default` when omitted):
+Use the `message` tool from any control channel and pass the webhook target name as `chat_id` (for example `default`):
 
 ```
 Send the alert to teams_webhook

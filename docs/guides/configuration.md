@@ -363,9 +363,31 @@ optional SQLite-backed manager:
 
 Seahorse keeps `sessions/seahorse.db` in the default agent workspace, builds an
 FTS5 index over session history, compacts old turns into multi-level summaries,
-and registers the `short_grep` and `short_expand` retrieval tools. The
-`context_manager_config` field is accepted but ignored by Seahorse, so the
-database path and session filters are not configurable.
+and registers the `short_grep` and `short_expand` retrieval tools.
+
+The `context_manager_config` block configures the summarizer used by Seahorse compaction:
+
+```json
+{
+  "agents": {
+    "defaults": {
+      "context_manager": "seahorse",
+      "context_manager_config": {
+        "summarizer_model": "qwen-low",
+        "summarizer_max_tokens": 1200,
+        "summarizer_temperature": 0.2
+      }
+    }
+  }
+}
+```
+
+- `summarizer_model` references a `model_name` from `model_list`. When empty, summarization uses `agents.defaults.auxiliary.compaction` if set, otherwise the default agent's model. An unknown name logs a warning and falls back to the default agent's model.
+- `summarizer_max_tokens` overrides the output token budget chosen by the Seahorse compaction levels. Without it, an auxiliary or configured model entry's own `max_tokens` caps the request budget.
+- `summarizer_temperature` overrides the sampling temperature used by summarizer calls.
+- Environment overrides: `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_MODEL`, `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_MAX_TOKENS`, and `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_TEMPERATURE`.
+
+The database path and session filters remain non-configurable.
 
 Pruning under `session.prune` only runs when Seahorse is active. With the legacy
 manager the pruning configuration is accepted but does nothing.
@@ -626,6 +648,7 @@ By default, the `exec` tool blocks these dangerous commands (the hardline subset
 | `tools.allow_write_paths` | string[] | `[]` | Additional paths allowed for writing outside workspace, including `exec` |
 | `tools.search_files.enabled` | bool | `true` | Enables regex content search and glob/substring filename search |
 | `tools.message.media_enabled` | bool | `false` | Allows the `message` tool to attach local media files by path. This is separate from `tools.send_file.enabled`; enable it only when unified text/media/caption delivery is intended. |
+| `tools.message.targets` | object | `{}` | Named destinations (`channel`, `chat_id`, optional `from`) the `message` tool can send to with its `target` argument, without exposing the chat ID to the model. See [Messaging tools](../tools/messaging.md#named-targets). |
 
 ### Read File Mode
 
@@ -1388,11 +1411,11 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 >
 > **`steering_mode`** (`agents.defaults`, default `"one-at-a-time"`, env `PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE`): controls how many queued steering messages are injected between tool calls. `"one-at-a-time"` injects one steering message per inter-tool check; `"all"` drains the whole steering queue at once. See [Steering](../architecture/steering.md) for the full injection model.
 >
-> **`auxiliary`** (`agents.defaults.auxiliary`): sends background LLM work to a dedicated `model_list` entry instead of the agent's own model. Each slot is a `model_name`; leave it empty to keep the agent's model. `compaction` is used when old history is summarized (so a cheap model can do it); `vision` handles turns with images and takes precedence over `image_model`, which keeps working on its own. The entry's own settings apply to the work routed to it: `api_base`, `request_timeout`, `extra_body`, `custom_headers`, `rpm`, `thinking_level` and `max_tokens`. A slot naming a model that is not in `model_list`, or the agent's own primary model, is ignored with a warning and the agent's model is used. Example: `"auxiliary": {"compaction": "gpt-4o-mini", "vision": "gemini-flash"}`.
+> **`auxiliary`** (`agents.defaults.auxiliary`): sends background LLM work to a dedicated `model_list` entry instead of the agent's own model. Each slot is a `model_name`; leave it empty to keep the agent's model. `compaction` is used when old history is summarized (so a cheap model can do it) unless `agents.defaults.context_manager_config.summarizer_model` overrides it; `vision` handles turns with images and takes precedence over `image_model`, which keeps working on its own; `goal_judge` evaluates `/goal` progress (see the [Persistent Goals with /goal](goal-command.md) guide); `subagent` overrides the model used by every SubTurn spawned by PicoClaw (`spawn`, `subagent`, and `delegate`). The entry's own settings apply to the work routed to it: `api_base`, `request_timeout`, `extra_body`, `custom_headers`, `rpm`, `thinking_level` and `max_tokens`. A slot naming a model that is not in `model_list`, or the agent's own primary model, is ignored with a warning and the agent's model is used. Example: `"auxiliary": {"compaction": "gpt-4o-mini", "vision": "gemini-flash", "goal_judge": "cheap-judge-model", "subagent": "gpt-4o-mini"}`.
 >
 > **`split_on_marker`** (`agents.defaults`, default `false`, env `PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER`): when enabled, PicoClaw injects a system-prompt directive instructing the model to place `<|[SPLIT]|>` between distinct parts of its response. At runtime the assistant reply is split on that marker and delivered as multiple messages. This can improve readability on platforms that render long messages poorly, but it relies on the model following the instruction.
 >
-> **`summarize_message_threshold`** (`agents.defaults`): **Deprecated and ignored.** This field is accepted in config for compatibility but has no effect. Summarization is driven by `summarize_token_percent` instead.
+> **`summarize_message_threshold`** (`agents.defaults`): **Deprecated and ignored.** This field is accepted in config for compatibility but has no effect, and PicoClaw logs a warning when it is present in `config.json` or set through `PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD`. Summarization is driven by `summarize_token_percent` instead.
 >
 > **`llm_retry_on_empty_content`** (`agents.defaults`, default `true`): when the model returns a successful response with no text content and no tool calls, PicoClaw retries the request using the same budget as transient provider errors (see `max_llm_retries`). Responses that include tool calls are never retried on this condition; an empty text body is intentional when the model is requesting tools.
 >

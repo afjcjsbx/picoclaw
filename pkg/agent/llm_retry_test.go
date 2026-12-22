@@ -203,7 +203,7 @@ func TestLegacySummarizer_RetriesOverloadedUpstream(t *testing.T) {
 }
 
 func TestSeahorseCompleteFn_RetriesOverloadedUpstream(t *testing.T) {
-	complete := func(p providers.LLMProvider, retry llmRetry) (string, error) {
+	complete := func(p providers.LLMProvider, retry llmRetry) (string, string, error) {
 		return providerToCompleteFnWithOptions(
 			p,
 			"m",
@@ -217,13 +217,13 @@ func TestSeahorseCompleteFn_RetriesOverloadedUpstream(t *testing.T) {
 	}
 
 	p := &overloadProvider{errs: []error{httpStatusError(503)}}
-	got, err := complete(p, llmRetry{max: 2, backoff: time.Millisecond})
-	if err != nil || got != "summary" || p.calls != 2 {
-		t.Fatalf("got %q, err %v after %d calls; want the summary after one retry", got, err, p.calls)
+	got, model, err := complete(p, llmRetry{max: 2, backoff: time.Millisecond})
+	if err != nil || got != "summary" || model != "m" || p.calls != 2 {
+		t.Fatalf("got %q (model %q), err %v after %d calls; want the summary after one retry", got, model, err, p.calls)
 	}
 
 	p = &overloadProvider{errs: []error{httpStatusError(503)}}
-	if _, err := complete(p, llmRetry{}); err == nil || p.calls != 1 {
+	if _, _, err := complete(p, llmRetry{}); err == nil || p.calls != 1 {
 		t.Fatalf("without retries the first failure must surface (err=%v, calls=%d)", err, p.calls)
 	}
 }

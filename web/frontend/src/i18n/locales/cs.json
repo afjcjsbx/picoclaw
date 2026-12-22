@@ -11,6 +11,7 @@
     "subagents": "Subagenti",
     "mcp": "MCP",
     "cron": "Plánované úlohy",
+    "usage": "Spotřeba",
     "services": "Služby",
     "channels_group": "Kanály",
     "show_more_channels": "Více",
@@ -328,7 +329,8 @@
     "modelGroup": {
       "apikey": "Klíč API",
       "oauth": "OAuth",
-      "local": "Lokální"
+      "local": "Lokální",
+      "unknownProvider": "Neznámý poskytovatel"
     }
   },
   "header": {
@@ -1170,6 +1172,65 @@
         "delete_success": "Plánovaná úloha byla smazána.",
         "delete_error": "Plánovanou úlohu se nepodařilo smazat."
       },
+      "usage": {
+        "title": "Spotřeba tokenů",
+        "description": "Celková a nedávná spotřeba tokenů napříč sezeními, modely a časem.",
+        "refresh": "Obnovit",
+        "retry": "Zkusit znovu",
+        "load_error": "Načtení dat o spotřebě selhalo.",
+        "empty": "Zatím nejsou zaznamenána žádná data o spotřebě tokenů.",
+        "section_alltime": "Celkové součty",
+        "section_models": "Podle modelu",
+        "section_sessions": "Sezení",
+        "history_since": "Historie se zaznamenává od {{date}}; dřívější spotřeba je zahrnuta pouze v celkových součtech.",
+        "no_history": "Zatím žádná denní historie.",
+        "stats": {
+          "total_tokens": "Celkem tokenů",
+          "input": "Vstup",
+          "output": "Výstup",
+          "cost": "Náklady",
+          "llm_calls": "Volání LLM",
+          "tracked_since": "Sledováno od",
+          "models_used": "Použité modely"
+        },
+        "categories": {
+          "title": "Kategorie tokenů",
+          "fresh_input": "Čerstvý vstup",
+          "cache_read": "Čtení z cache",
+          "cache_write": "Zápis do cache",
+          "answer": "Odpověď",
+          "reasoning": "Uvažování",
+          "cache_hit_rate": "Míra zásahu cache:"
+        },
+        "table": {
+          "model": "Model",
+          "session": "Sezení",
+          "calls": "Volání",
+          "input": "Vstup",
+          "output": "Výstup",
+          "cache_read": "Čtení z cache",
+          "total": "Celkem",
+          "cost": "Náklady",
+          "show_all": "Zobrazit vše ({{count}})",
+          "show_less": "Zobrazit méně"
+        },
+        "chart": {
+          "title": "Spotřeba tokenů podle modelu",
+          "daily": "Denně",
+          "weekly": "Týdně",
+          "monthly": "Měsíčně",
+          "total": "Celkem",
+          "other": "Ostatní",
+          "empty": "V tomto období žádná spotřeba tokenů."
+        },
+        "section_history": "Spotřeba v čase",
+        "ranking": {
+          "daily": "Nejpoužívanější modely, posledních 30 dní",
+          "weekly": "Nejpoužívanější modely, posledních 12 týdnů",
+          "monthly": "Nejpoužívanější modely, posledních 12 měsíců",
+          "tokens": "tokenů"
+        }
+      },
       "mcp": {
         "title": "Servery MCP",
         "description": "Sledujte nastavené servery Model Context Protocol a prohlížejte nástroje, které poskytují.",
@@ -1354,6 +1415,8 @@
       "auxiliary_compaction_hint": "Model používaný k shrnutí staré historie konverzace. Ponechte na Zdědit pro použití modelu agenta.",
       "auxiliary_vision": "Model pro obrázky",
       "auxiliary_vision_hint": "Model používaný pro tahy obsahující obrázky. Má přednost před starším nastavením image_model. Ponechte na Zdědit pro použití modelu agenta.",
+      "auxiliary_subagent": "Model pro subagenty",
+      "auxiliary_subagent_hint": "Model používaný subagenty spuštěnými PicoClaw. Ponechte na Zdědit pro použití modelu agenta.",
       "auxiliary_inherit": "Zdědit model agenta",
       "auxiliary_primary_warning": "Toto je primární model agenta; tento slot bude ignorován.",
       "auxiliary_missing_warning": "Tento model není v model_list; tento slot bude ignorován.",

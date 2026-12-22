@@ -59,7 +59,7 @@ export function DefaultChainDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="grid-cols-1 max-w-2xl sm:max-w-2xl">
+      <DialogContent className="max-w-2xl grid-cols-1 sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t("models.defaultChain.dialogTitle")}</DialogTitle>
           <DialogDescription>
@@ -83,7 +83,7 @@ export function DefaultChainDialog({
                       {defaultModel?.model ?? defaultModelName}
                     </p>
                   </div>
-                  <span className="bg-primary/10 text-primary shrink-0 rounded px-2 py-1 text-[11px] font-medium">
+                  <span className="bg-pc-orange/10 text-brand border-pc-orange/30 font-label shrink-0 rounded-md border px-2 py-1 text-[10px] font-medium uppercase">
                     {t("models.badge.default")}
                   </span>
                 </div>

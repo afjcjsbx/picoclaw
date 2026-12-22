@@ -46,7 +46,7 @@ func TestAnalyzeNormalizesRiskFile(t *testing.T) {
 		t.Fatal("RiskFile should be the normalized parse for a fixed rewrite")
 	}
 
-	assessment := mustGuard(t, "medium").AssessFile(command, analysis.RiskFile)
+	assessment := mustGuard(t, "medium").AssessFile(command, analysis.RiskFile, GuardContext{})
 	if assessment.Level != RiskHigh {
 		t.Fatalf("RiskFile assessment = %s, want high for git push", assessment.Level)
 	}

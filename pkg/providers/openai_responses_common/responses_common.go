@@ -158,6 +158,9 @@ type Usage struct {
 	InputTokensDetails struct {
 		CachedTokens int64 `json:"cached_tokens"`
 	} `json:"input_tokens_details"`
+	OutputTokensDetails struct {
+		ReasoningTokens int64 `json:"reasoning_tokens"`
+	} `json:"output_tokens_details"`
 }
 
 // Info converts the wire usage to the canonical shape. It returns nil when the
@@ -171,6 +174,7 @@ func (u *Usage) Info() *protocoltypes.UsageInfo {
 		CompletionTokens: int(u.OutputTokens),
 		TotalTokens:      int(u.TotalTokens),
 		CacheReadTokens:  int(u.InputTokensDetails.CachedTokens),
+		ReasoningTokens:  int(u.OutputTokensDetails.ReasoningTokens),
 	}
 }
 

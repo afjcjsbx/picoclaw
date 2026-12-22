@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
 	"github.com/afjcjsbx/picoclaw/pkg/credential"
@@ -2420,12 +2421,6 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
 func TestDefaultConfig_SummarizationThresholds(t *testing.T) {
 	cfg := DefaultConfig()
 
-	if cfg.Agents.Defaults.SummarizeMessageThreshold != 20 {
-		t.Errorf(
-			"SummarizeMessageThreshold = %d, want 20",
-			cfg.Agents.Defaults.SummarizeMessageThreshold,
-		)
-	}
 	if cfg.Agents.Defaults.SummarizeTokenPercent != 75 {
 		t.Errorf("SummarizeTokenPercent = %d, want 75", cfg.Agents.Defaults.SummarizeTokenPercent)
 	}
@@ -4236,4 +4231,80 @@ func TestConfigExample_SessionSearchMatchesDefaults(t *testing.T) {
 	if got, want := example.Tools.SessionSearch, DefaultConfig().Tools.SessionSearch; got != want {
 		t.Fatalf("config.example.json tools.session_search = %+v, defaults = %+v", got, want)
 	}
+}
+
+func TestMessageToolsConfig_TargetsAcceptNumericChatID(t *testing.T) {
+	var cfg MessageToolsConfig
+	err := json.Unmarshal([]byte(`{
+		"targets": {
+			"me":    {"channel": "telegram", "chat_id": 123456789},
+			"topic": {"channel": "telegram", "chat_id": "-1001234567890/8", "from": ["pico"]}
+		}
+	}`), &cfg)
+	require.NoError(t, err)
+	assert.Equal(t, FlexibleString("123456789"), cfg.Targets["me"].ChatID)
+	assert.Equal(t, FlexibleString("-1001234567890/8"), cfg.Targets["topic"].ChatID)
+	assert.Equal(t, []string{"pico"}, cfg.Targets["topic"].From)
+}
+
+func TestValidateMessageTargets(t *testing.T) {
+	newConfig := func(alias string, target MessageTarget) *Config {
+		cfg := &Config{Channels: ChannelsConfig{"telegram": {Enabled: true}}}
+		cfg.Tools.Message.Targets = map[string]MessageTarget{alias: target}
+		return cfg
+	}
+	valid := MessageTarget{Channel: "telegram", ChatID: "123"}
+
+	tests := []struct {
+		name    string
+		cfg     *Config
+		wantErr string
+	}{
+		{"valid", newConfig("me", valid), ""},
+		{"no targets", &Config{}, ""},
+		{"empty alias", newConfig("", valid), "alias must be non-empty"},
+		{"alias with whitespace", newConfig("my chat", valid), "contain no whitespace"},
+		{"empty channel", newConfig("me", MessageTarget{ChatID: "123"}), "channel must be"},
+		{"padded channel", newConfig("me", MessageTarget{Channel: " telegram", ChatID: "123"}), "channel must be"},
+		{
+			"unknown channel",
+			newConfig("me", MessageTarget{Channel: "telgram", ChatID: "123"}),
+			`"telgram" is not in channel_list`,
+		},
+		{"empty chat id", newConfig("me", MessageTarget{Channel: "telegram"}), "chat_id must be non-empty"},
+		{
+			"padded chat id",
+			newConfig("me", MessageTarget{Channel: "telegram", ChatID: " 1"}),
+			"chat_id must be non-empty",
+		},
+		{
+			"blank from entry",
+			newConfig("me", MessageTarget{Channel: "telegram", ChatID: "1", From: []string{" "}}),
+			"empty entries",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.cfg.ValidateMessageTargets()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+func TestMessageTarget_UsableFrom(t *testing.T) {
+	target := MessageTarget{Channel: "telegram", ChatID: "-100/8", From: []string{"pico", "discord:77"}}
+
+	assert.True(t, target.UsableFrom("cli", ""), "internal channels may always use a target")
+	assert.True(t, target.UsableFrom("subagent", "x"))
+	assert.True(t, target.UsableFrom("telegram", "-100/8"), "the destination chat may use its own target")
+	assert.True(t, target.UsableFrom("pico", "pico:s1"), "listed channel")
+	assert.True(t, target.UsableFrom("discord", "77"), "listed chat")
+	assert.False(t, target.UsableFrom("discord", "78"), "unlisted chat")
+	assert.False(t, target.UsableFrom("telegram", "999"), "another chat of the destination channel")
+	assert.False(t, target.UsableFrom("", ""), "no session")
 }

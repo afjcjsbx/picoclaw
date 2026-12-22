@@ -12,11 +12,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/caarlos0/env/v11"
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/afjcjsbx/picoclaw/pkg"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
 	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	providercommon "github.com/afjcjsbx/picoclaw/pkg/providers/common"
@@ -799,6 +801,7 @@ type AgentDefaults struct {
 	ImageModel                string          `json:"image_model,omitempty"           env:"PICOCLAW_AGENTS_DEFAULTS_IMAGE_MODEL"`
 	ImageModelFallbacks       []string        `json:"image_model_fallbacks,omitempty"`
 	Auxiliary                 AuxiliaryModels `json:"auxiliary,omitzero"`
+	Goal                      GoalConfig      `json:"goal,omitzero"`
 	MaxTokens                 int             `json:"max_tokens"                      env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOKENS"`
 	ContextWindow             int             `json:"context_window,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_WINDOW"`
 	Temperature               *float64        `json:"temperature,omitempty"           env:"PICOCLAW_AGENTS_DEFAULTS_TEMPERATURE"`
@@ -811,28 +814,28 @@ type AgentDefaults struct {
 	DailySessionTokenBudget int `json:"daily_session_token_budget,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_DAILY_SESSION_TOKEN_BUDGET"`
 	// DailySenderTokenBudget caps the provider-reported tokens a single
 	// sender may spend per local calendar day across a channel. 0 disables it.
-	DailySenderTokenBudget    int                 `json:"daily_sender_token_budget,omitempty"  env:"PICOCLAW_AGENTS_DEFAULTS_DAILY_SENDER_TOKEN_BUDGET"`
-	SummarizeMessageThreshold int                 `json:"summarize_message_threshold"          env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD"` // Deprecated: ignored; summarization is driven by SummarizeTokenPercent
-	SummarizeTokenPercent     int                 `json:"summarize_token_percent"              env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_TOKEN_PERCENT"`
-	MaxMediaSize              int                 `json:"max_media_size,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_MAX_MEDIA_SIZE"`
-	MaxBootstrapChars         int                 `json:"max_bootstrap_chars,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_CHARS"`       // Caps AGENT.md/AGENTS.md, SOUL.md and IDENTITY.md; USER.md uses Memory.UserCharLimit.
-	MaxBootstrapTotalChars    int                 `json:"max_bootstrap_total_chars,omitempty"  env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_TOTAL_CHARS"` // Caps the rendered bootstrap block, headings included.
-	VisionMaxImageDimension   int                 `json:"vision_max_image_dimension,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_VISION_MAX_IMAGE_DIMENSION"`
-	VisionJPEGQuality         int                 `json:"vision_jpeg_quality,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_VISION_JPEG_QUALITY"`
+	DailySenderTokenBudget    int                 `json:"daily_sender_token_budget,omitempty"   env:"PICOCLAW_AGENTS_DEFAULTS_DAILY_SENDER_TOKEN_BUDGET"`
+	SummarizeMessageThreshold int                 `json:"summarize_message_threshold,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD"` // Deprecated: ignored; summarization is driven by SummarizeTokenPercent
+	SummarizeTokenPercent     int                 `json:"summarize_token_percent"               env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_TOKEN_PERCENT"`
+	MaxMediaSize              int                 `json:"max_media_size,omitempty"              env:"PICOCLAW_AGENTS_DEFAULTS_MAX_MEDIA_SIZE"`
+	MaxBootstrapChars         int                 `json:"max_bootstrap_chars,omitempty"         env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_CHARS"`       // Caps AGENT.md/AGENTS.md, SOUL.md and IDENTITY.md; USER.md uses Memory.UserCharLimit.
+	MaxBootstrapTotalChars    int                 `json:"max_bootstrap_total_chars,omitempty"   env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_TOTAL_CHARS"` // Caps the rendered bootstrap block, headings included.
+	VisionMaxImageDimension   int                 `json:"vision_max_image_dimension,omitempty"  env:"PICOCLAW_AGENTS_DEFAULTS_VISION_MAX_IMAGE_DIMENSION"`
+	VisionJPEGQuality         int                 `json:"vision_jpeg_quality,omitempty"         env:"PICOCLAW_AGENTS_DEFAULTS_VISION_JPEG_QUALITY"`
 	Routing                   *RoutingConfig      `json:"routing,omitempty"`
-	SteeringMode              string              `json:"steering_mode,omitempty"              env:"PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE"`           // "one-at-a-time" (default) or "all"
-	MaxParallelTurns          int                 `json:"max_parallel_turns,omitempty"         env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TURNS"`      // Max concurrent turns (0 or 1 = sequential)
-	MaxParallelToolCalls      int                 `json:"max_parallel_tool_calls,omitempty"    env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TOOL_CALLS"` // Max concurrent tool calls of one LLM response (0 or 1 = sequential)
-	SubTurn                   SubTurnConfig       `json:"subturn"                                                                                         envPrefix:"PICOCLAW_AGENTS_DEFAULTS_SUBTURN_"`
+	SteeringMode              string              `json:"steering_mode,omitempty"               env:"PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE"`           // "one-at-a-time" (default) or "all"
+	MaxParallelTurns          int                 `json:"max_parallel_turns,omitempty"          env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TURNS"`      // Max concurrent turns (0 or 1 = sequential)
+	MaxParallelToolCalls      int                 `json:"max_parallel_tool_calls,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TOOL_CALLS"` // Max concurrent tool calls of one LLM response (0 or 1 = sequential)
+	SubTurn                   SubTurnConfig       `json:"subturn"                                                                                          envPrefix:"PICOCLAW_AGENTS_DEFAULTS_SUBTURN_"`
 	ToolFeedback              ToolFeedbackConfig  `json:"tool_feedback,omitempty"`
 	LoopDetection             LoopDetectionConfig `json:"loop_detection,omitempty"`
-	SplitOnMarker             bool                `json:"split_on_marker"                      env:"PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER"` // split messages on <|[SPLIT]|> marker
-	ContextManager            string              `json:"context_manager,omitempty"            env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER"`
-	ContextManagerConfig      json.RawMessage     `json:"context_manager_config,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG"`
+	SplitOnMarker             bool                `json:"split_on_marker"                       env:"PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER"` // split messages on <|[SPLIT]|> marker
+	ContextManager            string              `json:"context_manager,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER"`
+	ContextManagerConfig      json.RawMessage     `json:"context_manager_config,omitempty"      env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG"`
 	TurnProfile               TurnProfileConfig   `json:"turn_profile,omitempty"`
 	Memory                    MemoryConfig        `json:"memory,omitempty"`
-	MaxLLMRetries             int                 `json:"max_llm_retries,omitempty"            env:"PICOCLAW_AGENTS_DEFAULTS_MAX_LLM_RETRIES"`
-	LLMRetryBackoffSecs       int                 `json:"llm_retry_backoff_secs,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_LLM_RETRY_BACKOFF_SECS"`
+	MaxLLMRetries             int                 `json:"max_llm_retries,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_MAX_LLM_RETRIES"`
+	LLMRetryBackoffSecs       int                 `json:"llm_retry_backoff_secs,omitempty"      env:"PICOCLAW_AGENTS_DEFAULTS_LLM_RETRY_BACKOFF_SECS"`
 	// LLMRetryOnEmptyContent retries a successful response that carries no
 	// assistant text and no tool calls instead of surfacing it as the final
 	// answer. LLMRetryOnFinishReasons lists finish_reason values that are also
@@ -872,6 +875,31 @@ type AuxiliaryModels struct {
 	// Vision handles turns that carry images. It takes precedence over
 	// agents.defaults.image_model, which keeps working when this is empty.
 	Vision string `json:"vision,omitempty"`
+	// GoalJudge evaluates /goal progress. Empty uses the agent model.
+	GoalJudge string `json:"goal_judge,omitempty"`
+	// Subagent overrides the model used by SubTurns spawned by PicoClaw.
+	// Empty keeps the base agent's own model.
+	Subagent string `json:"subagent,omitempty"`
+}
+
+// GoalConfig controls the persistent /goal loop.
+type GoalConfig struct {
+	// Enabled defaults to true when unset.
+	Enabled             *bool `json:"enabled,omitempty"`
+	MaxTurns            int   `json:"max_turns,omitempty"`
+	NotifyContinuations bool  `json:"notify_continuations,omitempty"`
+}
+
+func (g GoalConfig) GoalEnabled() bool {
+	return g.Enabled == nil || *g.Enabled
+}
+
+// EffectiveMaxTurns is the per-goal turn budget: 250 unless set, at most 1000.
+func (g GoalConfig) EffectiveMaxTurns() int {
+	if g.MaxTurns <= 0 {
+		return 250
+	}
+	return min(g.MaxTurns, 1000)
 }
 
 // GetImageModel returns the model that handles image turns: auxiliary.vision,
@@ -1570,6 +1598,64 @@ type MessageToolsConfig struct {
 	ToolConfig `yaml:"-" envPrefix:"PICOCLAW_TOOLS_MESSAGE_"`
 
 	MediaEnabled bool `json:"media_enabled" yaml:"-" env:"PICOCLAW_TOOLS_MESSAGE_MEDIA_ENABLED"`
+
+	// Targets maps a model-facing alias to a fixed destination. The message
+	// tool's `target` argument accepts only these aliases, so the model never
+	// handles the platform chat ID.
+	Targets map[string]MessageTarget `json:"targets,omitempty" yaml:"-"`
+}
+
+// MessageTarget is a named destination for the message tool.
+type MessageTarget struct {
+	// Channel is the key of the channel_list entry that delivers the message.
+	Channel string `json:"channel"`
+	// ChatID is the platform chat ID, for example "-1001234567890/8" for a
+	// Telegram forum topic. It is never shown to the model.
+	ChatID FlexibleString `json:"chat_id"`
+	// From lists the sessions that may use the target, as "*", "<channel>" or
+	// "<channel>:<chat_id>". Internal channels and the destination chat itself
+	// may always use it.
+	From []string `json:"from,omitempty"`
+}
+
+// UsableFrom reports whether a session on channel and chatID may send to the
+// target.
+func (t MessageTarget) UsableFrom(channel, chatID string) bool {
+	if constants.IsInternalChannel(channel) {
+		return true
+	}
+	if channel == t.Channel && chatID == string(t.ChatID) {
+		return true
+	}
+	return constants.SessionListed(channel, chatID, t.From)
+}
+
+// ValidateMessageTargets checks tools.message.targets.
+func (c *Config) ValidateMessageTargets() error {
+	if c == nil {
+		return nil
+	}
+	for alias, target := range c.Tools.Message.Targets {
+		field := fmt.Sprintf("tools.message.targets[%q]", alias)
+		if alias == "" || strings.ContainsFunc(alias, unicode.IsSpace) {
+			return fmt.Errorf("%s: alias must be non-empty and contain no whitespace", field)
+		}
+		if target.Channel == "" || strings.TrimSpace(target.Channel) != target.Channel {
+			return fmt.Errorf("%s: channel must be a channel_list key without surrounding whitespace", field)
+		}
+		if c.Channels.Get(target.Channel) == nil {
+			return fmt.Errorf("%s: channel %q is not in channel_list", field, target.Channel)
+		}
+		if id := string(target.ChatID); id == "" || strings.TrimSpace(id) != id {
+			return fmt.Errorf("%s: chat_id must be non-empty without surrounding whitespace", field)
+		}
+		for _, entry := range target.From {
+			if strings.TrimSpace(entry) == "" {
+				return fmt.Errorf("%s: from must not contain empty entries", field)
+			}
+		}
+	}
+	return nil
 }
 
 type BraveConfig struct {
@@ -2410,6 +2496,9 @@ func LoadConfig(path string) (*Config, error) {
 	if err = env.Parse(cfg); err != nil {
 		return nil, err
 	}
+	if err = applyContextManagerConfigEnv(cfg); err != nil {
+		return nil, err
+	}
 	applySkillsRegistryEnvCompat(cfg)
 
 	if err = InitChannelList(cfg.Channels); err != nil {
@@ -2425,6 +2514,9 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	if err = cfg.ValidateVoiceMode(); err != nil {
+		return nil, err
+	}
+	if err = cfg.ValidateMessageTargets(); err != nil {
 		return nil, err
 	}
 	cfg.Gateway.Host, err = resolveGatewayHostFromEnv(gatewayHostBeforeEnv)
@@ -2456,6 +2548,10 @@ func LoadConfig(path string) (*Config, error) {
 
 	cfg.Session.ApplyDmScope()
 	cfg.Session.DeriveDmScope()
+	// Build metadata belongs to the running binary, not to the config file.
+	// Always refresh it in memory so stale or empty values saved by older
+	// builds or partial config writers do not survive a load.
+	cfg.BuildInfo = CurrentBuildInfo()
 
 	return cfg, nil
 }
@@ -2582,6 +2678,7 @@ func SaveConfig(path string, cfg *Config) error {
 	if cfg.Version < CurrentVersion {
 		cfg.Version = CurrentVersion
 	}
+	cfg.BuildInfo = CurrentBuildInfo()
 	// Filter out virtual models and the fallbacks generated for them before
 	// serializing to config file
 	nonVirtualModels := make([]*ModelConfig, 0, len(cfg.ModelList))

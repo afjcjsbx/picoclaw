@@ -95,7 +95,7 @@ export function SubagentActiveCard({
         ) : isLoading ? (
           <div className="space-y-3">
             {[1, 2].map((item) => (
-              <Skeleton key={item} className="h-24 rounded-xl" />
+              <Skeleton key={item} className="h-24 rounded-lg" />
             ))}
           </div>
         ) : !runtimeAvailable ? (
@@ -142,7 +142,7 @@ function ActiveTaskRow({
   const elapsed = formatElapsed(task.started_at, now)
 
   return (
-    <article className="border-border/50 bg-muted/20 rounded-xl border p-4">
+    <article className="border-border bg-muted/20 rounded-lg border p-4">
       <div className="flex items-start gap-3">
         <div className="bg-background text-muted-foreground ring-foreground/10 flex size-9 shrink-0 items-center justify-center rounded-lg ring-1">
           <IconRobot className="size-4.5" />
@@ -226,10 +226,10 @@ function StatusPanel({
   return (
     <div
       className={cn(
-        "flex items-start gap-3 rounded-xl border border-dashed px-4 py-5",
+        "flex items-start gap-3 rounded-lg border border-dashed px-4 py-5",
         tone === "error"
           ? "border-destructive/30 bg-destructive/5"
-          : "border-border/60 bg-muted/20",
+          : "border-border bg-muted/20",
       )}
     >
       <div

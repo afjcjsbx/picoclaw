@@ -351,11 +351,13 @@ func (h *Handler) findPicoJSONLSessions(dir string) ([]picoJSONLSessionRef, erro
 		if metaErr != nil {
 			continue
 		}
+		// Mark the base as metadata-backed before filtering so non-Pico
+		// sessions are not rediscovered by the JSONL-only fallback below.
+		metaBackedBases[base] = struct{}{}
 		ref, ok := sessionRefFromMeta(meta)
 		if !ok || ref.Key == "" || ref.ID == "" {
 			continue
 		}
-		metaBackedBases[base] = struct{}{}
 		index, exists := refIndexes[ref.ID]
 		if exists {
 			// Alias metadata can remain beside a canonical session after promotion.

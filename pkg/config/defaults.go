@@ -29,7 +29,6 @@ func DefaultConfig() *Config {
 				MaxToolIterations:         50,
 				MaxToolBudgetWarningRatio: DefaultMaxToolBudgetWarningRatio,
 				RunBudgetWarningThreshold: DefaultRunBudgetWarningThreshold,
-				SummarizeMessageThreshold: 20,
 				SummarizeTokenPercent:     75,
 				SteeringMode:              "one-at-a-time",
 				MaxParallelTurns:          5,
@@ -533,13 +532,8 @@ func DefaultConfig() *Config {
 		Devices: DevicesConfig{
 			MonitorUSB: true,
 		},
-		Voice: VoiceConfig{},
-		BuildInfo: BuildInfo{
-			Version:   Version,
-			GitCommit: GitCommit,
-			BuildTime: BuildTime,
-			GoVersion: GoVersion,
-		},
+		Voice:     VoiceConfig{},
+		BuildInfo: CurrentBuildInfo(),
 	}
 }
 

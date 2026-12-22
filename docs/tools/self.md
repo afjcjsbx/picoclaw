@@ -58,6 +58,8 @@ Credentials are never included:
 - `SecureString` and `SecureStrings` fields (model API keys, channel tokens, web search keys, MCP OAuth tokens, and so on) are omitted by their JSON marshaling.
 - Plaintext credential fields are replaced with `[REDACTED]`, including names like `api_key`, `token`, `secret`, `password`, `passphrase`, `credential` or `authorization`.
 - Values inside `env`, `env_set`, `environment`, `headers` and `custom_headers` maps are replaced with `[REDACTED]` while their names remain visible.
+- `channel_list.*.allow_from` entries and `channel_list.*.reasoning_channel_id` are replaced with `[REDACTED]`. The `*` wildcard and an empty list stay visible, so the model can still tell whether a channel accepts everyone. Identifiers inside channel-specific `settings` are not covered.
+- `tools.message.targets.*.chat_id` is replaced with `[REDACTED]`, and so is the chat part of `<channel>:<chat_id>` entries in `from`; alias names and channels stay visible.
 - Strings that embed a credential assignment such as `token=...`, `api_key=...` or `password=...` are replaced with `[REDACTED]`.
 - Credentials embedded in a URL (`scheme://user:password@host`) are removed while the endpoint stays visible.
 

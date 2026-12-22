@@ -46,7 +46,7 @@ export function ImportDialog({
     >
       <DialogContent
         showCloseButton={false}
-        className="border-border/40 bg-card/95 max-w-[420px] gap-6 p-6 text-center shadow-lg backdrop-blur-sm focus:outline-none sm:rounded-2xl"
+        className="border-border bg-card/95 max-w-[420px] gap-6 p-6 text-center backdrop-blur-sm focus:outline-none sm:rounded-lg"
       >
         <div className="relative space-y-1 px-8">
           <Button
@@ -62,7 +62,7 @@ export function ImportDialog({
           </Button>
 
           <DialogHeader className="space-y-1 text-center">
-            <DialogTitle className="text-lg font-semibold tracking-tight">
+            <DialogTitle className="text-lg font-medium tracking-tight">
               {t("pages.agent.skills.dropzone_title")}
             </DialogTitle>
             <DialogDescription className="text-muted-foreground text-sm">
@@ -105,10 +105,10 @@ function SkillImportPanel({
     <div className="space-y-4">
       <div
         className={cn(
-          "flex min-h-48 cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed px-4 py-6 text-center transition-all duration-300",
+          "flex min-h-48 cursor-pointer flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed px-4 py-6 text-center transition-all duration-300",
           isDragActive
-            ? "border-primary bg-primary/10 scale-[1.02]"
-            : "border-border/60 bg-muted/30 hover:bg-muted/50 hover:border-primary/50",
+            ? "border-pc-orange bg-pc-orange/10 scale-[1.01]"
+            : "border-border bg-surface hover:border-border-strong",
           isImportPending && "pointer-events-none opacity-50",
         )}
         onClick={() => {
@@ -123,16 +123,16 @@ function SkillImportPanel({
       >
         <div
           className={cn(
-            "mb-2 rounded-full p-3 transition-colors duration-300",
+            "border-border mb-2 rounded-lg border p-3 transition-colors duration-300",
             isDragActive
-              ? "bg-primary text-primary-foreground shadow-sm"
-              : "bg-background text-muted-foreground ring-border/50 shadow-sm ring-1",
+              ? "bg-primary text-primary-foreground"
+              : "bg-background text-muted-foreground",
           )}
         >
           <IconUpload className="size-6" />
         </div>
         <div className="space-y-1">
-          <div className="text-foreground text-sm font-semibold tracking-tight">
+          <div className="text-foreground text-sm font-medium tracking-tight">
             {isDragActive
               ? t("pages.agent.skills.dropzone_active")
               : t("pages.agent.skills.dropzone_label")}
@@ -146,7 +146,7 @@ function SkillImportPanel({
         <Button
           variant="secondary"
           size="sm"
-          className="pointer-events-none mt-2 h-8 shadow-sm"
+          className="pointer-events-none mt-2 h-8"
           disabled={isImportPending}
         >
           {isImportPending ? (

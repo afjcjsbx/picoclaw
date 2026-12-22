@@ -88,6 +88,15 @@ func (t *ExecTool) initialCwd(ctx context.Context, requested string) (cwd string
 	return t.workingDir, false
 }
 
+// workspaceRoot returns the containment root for path checks: the configured
+// workspace with symlinks resolved when present, otherwise cwdPath.
+func (t *ExecTool) workspaceRoot(cwdPath string) string {
+	if t.workingDir != "" {
+		return t.resolvedWorkspace()
+	}
+	return cwdPath
+}
+
 // resolvedWorkspace returns the workspace with symlinks resolved, so paths
 // produced by `pwd -P` compare correctly on systems where the workspace itself
 // lives behind a symlink (for example /var -> /private/var on macOS).

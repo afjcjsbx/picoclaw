@@ -1008,7 +1008,7 @@ export function ModelsPage() {
             {t("models.description")}
           </p>
           {!loading && (models.length > 0 || defaultModelDraft) && (
-            <div className="bg-muted/30 mt-4 rounded-xl border px-4 py-3">
+            <div className="bg-muted/30 mt-4 rounded-lg border px-4 py-3">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <p className="text-sm font-medium">
@@ -1192,7 +1192,7 @@ export function ModelsPage() {
       />
 
       {chainDirty && (
-        <div className="border-border/70 bg-background/95 supports-backdrop-filter:bg-background/80 shrink-0 border-t px-4 py-3 shadow-[0_-12px_30px_rgba(15,23,42,0.10)] backdrop-blur">
+        <div className="border-border bg-background/95 supports-backdrop-filter:bg-background/80 shrink-0 border-t px-4 py-3 backdrop-blur">
           <div className="mx-auto flex w-full max-w-[1400px] flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex-1">
               <ConfigChangeNotice

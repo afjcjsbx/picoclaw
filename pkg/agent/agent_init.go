@@ -31,8 +31,9 @@ import (
 )
 
 // newRateLimiterRegistry registers rate limiters for every candidate set an
-// agent can send requests through (primary, light-routing and image models) so
-// that RPM limits configured in ModelConfig are enforced before each LLM call.
+// agent can send requests through (primary, light-routing, image and subagent
+// models) so that RPM limits configured in ModelConfig are enforced before
+// each LLM call.
 func newRateLimiterRegistry(registry *AgentRegistry) *providers.RateLimiterRegistry {
 	rl := providers.NewRateLimiterRegistry()
 	for _, agentID := range registry.ListAgentIDs() {
@@ -40,6 +41,7 @@ func newRateLimiterRegistry(registry *AgentRegistry) *providers.RateLimiterRegis
 			rl.RegisterCandidates(agent.Candidates)
 			rl.RegisterCandidates(agent.LightCandidates)
 			rl.RegisterCandidates(agent.ImageCandidates)
+			rl.RegisterCandidates(agent.SubagentCandidates)
 		}
 	}
 	return rl
@@ -116,6 +118,7 @@ func NewAgentLoop(
 			opt(al)
 		}
 	}
+	al.goals = newGoalRuntime(al)
 	if al.runtimeEvents == nil {
 		al.runtimeEvents = runtimeevents.NewBus()
 		al.ownsRuntimeEvents = true
@@ -245,6 +248,7 @@ func registerSharedTools(
 					allowReadPaths,
 				)
 			}
+			messageTool.SetTargets(cfg.Tools.Message.Targets)
 			messageTool.SetSendCallback(func(
 				ctx context.Context,
 				channel, chatID, content, replyToMessageID string,

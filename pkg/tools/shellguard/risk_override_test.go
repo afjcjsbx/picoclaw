@@ -30,7 +30,7 @@ func assessCommand(t *testing.T, guard *Guard, command string) Assessment {
 	if err != nil {
 		t.Fatalf("Parse(%q): %v", command, err)
 	}
-	return guard.AssessFile(command, file)
+	return guard.AssessFile(command, file, GuardContext{})
 }
 
 func TestGuardRiskOverrides(t *testing.T) {
@@ -94,7 +94,7 @@ func TestGuardRiskOverrideBlockBeatsThreshold(t *testing.T) {
 		{Pattern: `^gh\s+repo\s+delete\b.*`, Level: RiskCritical, Action: OverrideBlock},
 	})
 
-	if got := guard.Check("gh repo delete x", mustParse(t, "gh repo delete x")); got == nil {
+	if got := guard.Check("gh repo delete x", mustParse(t, "gh repo delete x"), GuardContext{}); got == nil {
 		t.Fatal("block override must reject even when the threshold is critical")
 	}
 }

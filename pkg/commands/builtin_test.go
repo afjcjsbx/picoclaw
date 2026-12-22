@@ -35,6 +35,7 @@ func TestBuiltinDefinitions_ReadOnlyClassification(t *testing.T) {
 		"reload":    false,
 		"use":       false,
 		"voice":     false,
+		"goal":      false,
 	}
 
 	defs := BuiltinDefinitions()

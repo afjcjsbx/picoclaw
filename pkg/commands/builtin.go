@@ -19,6 +19,7 @@ func BuiltinDefinitions() []Definition {
 		learnCommand(),
 		contextCommand(),
 		usageCommand(),
+		goalCommand(),
 		subagentsCommand(),
 		reloadCommand(),
 		voiceCommand(),

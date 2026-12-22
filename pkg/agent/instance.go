@@ -64,6 +64,19 @@ type AgentInstance struct {
 	// CompactionCandidates is the resolved auxiliary.compaction model; empty
 	// means summarization runs on the agent's own model.
 	CompactionCandidates []providers.FallbackCandidate
+	// GoalJudgeCandidates is the resolved auxiliary.goal_judge model; empty
+	// means the /goal judge runs on the agent's own model.
+	GoalJudgeCandidates []providers.FallbackCandidate
+	// SummarizerCandidates is the resolved context_manager_config.summarizer_model.
+	// When SummarizerOptions.SummarizerModel is set but this is empty, the
+	// configured name was invalid and summarization falls back to the agent's
+	// own model.
+	SummarizerCandidates []providers.FallbackCandidate
+	// SubagentCandidates is the resolved auxiliary.subagent model; empty means
+	// spawned SubTurns use the agent's own model.
+	SubagentCandidates []providers.FallbackCandidate
+	// SummarizerOptions holds the parsed context_manager_config summarizer knobs.
+	SummarizerOptions config.ContextManagerConfigValues
 
 	// Protection configures the legacy context manager's head/tail policy. It
 	// is resolved from agents.defaults at construction time.
@@ -336,6 +349,25 @@ func NewAgentInstance(
 		cfg, defaults, "compaction", defaults.Auxiliary.Compaction, workspace,
 		candidates, provider, candidateProviders,
 	)
+	goalJudgeCandidates := resolveAuxiliaryCandidates(
+		cfg, defaults, "goal_judge", defaults.Auxiliary.GoalJudge, workspace,
+		candidates, provider, candidateProviders,
+	)
+	summarizerOptions, summarizerErr := defaults.ParseContextManagerConfig()
+	if summarizerErr != nil {
+		logger.WarnCF("agent", "Invalid context_manager_config; ignoring summarizer settings",
+			map[string]any{"error": summarizerErr.Error()})
+		summarizerOptions = config.ContextManagerConfigValues{}
+	}
+	summarizerCandidates := resolveAuxiliaryCandidates(
+		cfg, defaults, "context_manager_config.summarizer_model",
+		summarizerOptions.SummarizerModel, workspace,
+		candidates, provider, candidateProviders,
+	)
+	subagentCandidates := resolveAuxiliaryCandidates(
+		cfg, defaults, "subagent", defaults.Auxiliary.Subagent, workspace,
+		candidates, provider, candidateProviders,
+	)
 
 	// Model routing setup: pre-resolve light model candidates at creation time
 	// to avoid repeated model_list lookups on every incoming message.
@@ -401,6 +433,10 @@ func NewAgentInstance(
 		MCPServerAllowlist:    agentMCPServerAllowlist,
 		ImageCandidates:       imageCandidates,
 		CompactionCandidates:  compactionCandidates,
+		GoalJudgeCandidates:   goalJudgeCandidates,
+		SummarizerCandidates:  summarizerCandidates,
+		SubagentCandidates:    subagentCandidates,
+		SummarizerOptions:     summarizerOptions,
 		Router:                router,
 		LightCandidates:       lightCandidates,
 		LightProvider:         lightProvider,
