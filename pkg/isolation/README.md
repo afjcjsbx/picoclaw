@@ -27,7 +27,7 @@ The implementation has four layers:
 
 1. Configuration layer: reads `config.Config.Isolation` and injects it through `isolation.Configure(cfg)`.
 2. Instance layout layer: resolves `config.GetHome()`, prepares instance directories, and builds the runtime user environment.
-3. Platform backend layer: Linux uses `bwrap`; macOS uses Seatbelt through `sandbox-exec`; Windows uses a restricted token, low integrity, and a `Job Object`.
+3. Platform backend layer: Linux uses `bwrap`; macOS uses Seatbelt through `sandbox-exec`; Windows uses a restricted token, low integrity, and a `Job Object`; the Docker backend runs each child in `docker run` locally or against a remote daemon.
 4. Unified startup layer: `PrepareCommand(cmd)`, `Start(cmd)`, and `Run(cmd)`.
 
 All integrations that spawn subprocesses should reuse these helpers instead of calling `cmd.Start` or `cmd.Run` directly.
@@ -46,7 +46,17 @@ Isolation lives under:
 {
   "isolation": {
     "enabled": false,
+    "backend": "auto",
     "expose_paths": [],
+    "docker": {
+      "image": "afjcjsbx/picoclaw-isolation:latest",
+      "host": "",
+      "remote_root": "",
+      "network": "",
+      "user": "",
+      "pull": "missing",
+      "extra_args": []
+    },
     "block_network": false
   }
 }
@@ -55,8 +65,15 @@ Isolation lives under:
 Field meanings:
 
 - `enabled`: enables or disables subprocess isolation. Default: `false`.
-- `expose_paths`: explicitly exposes host paths inside the isolated environment. It only matters when `enabled=true`. Linux supports path remapping; macOS supports same-path access only.
-- `block_network`: drops child processes into an isolated network namespace so they cannot reach loopback services, cloud-metadata endpoints (e.g. `169.254.169.254`), sidecar daemons, or other host-local services. Default: `false` (host network shared). **Linux only**; preflight returns an error on macOS and Windows.
+- `backend`: `auto` (native backend for the host OS), `bubblewrap`, `seatbelt`, `windows`, or `docker`. Default: `auto`.
+- `expose_paths`: explicitly exposes host paths inside the isolated environment. It only matters when `enabled=true`. Linux and Docker support path remapping; macOS supports same-path access only.
+- `docker.image`: image for the Docker backend; it must contain the command runtime and `/bin/sh` for `exec`.
+- `docker.host`: optional Docker daemon endpoint (for example `ssh://pi@host` or `tcp://host:2376`). Empty uses `DOCKER_HOST`, the active context, or the default socket.
+- `docker.remote_root`: path of the instance root on a remote Docker host when it differs from the local path (shared filesystem required). Container targets keep their local paths.
+- `docker.network`, `docker.user`, `docker.pull`, `docker.extra_args`: `--network`, `--user`, `--pull`, and extra trusted `docker run` arguments. Empty network uses Docker's default enabled network; `block_network: true` forces `none`.
+- `block_network`: drops child processes off the host network: Linux network namespace, or `--network none` on Docker. Default: `false`. Native macOS and Windows reject it; Docker supports it on every host.
+
+The Docker backend bind-mounts the instance root at the same path, uses the host UID:GID by default, forwards only the sanitized environment (not host `PATH` or Docker connection variables), and removes containers on normal exit (`--rm`) or kill (`docker rm -f`). For remote daemons, Docker CLI connection settings are read from the host environment/config while bind sources are resolved on the Docker host; use `docker.remote_root` when the shared instance root has a different path there. See [Docker](../../docs/security/isolation.md#docker) and [Remote Docker](../../docs/security/isolation.md#remote-docker).
 
 Example:
 
@@ -200,6 +217,32 @@ The helper used by all call sites is `isolation.InheritedEnv(extra ...string)`. 
 The CLI providers have no environment setting of their own: a variable outside the lists above (for example `AWS_*` for a Bedrock-backed `claude` CLI) is not forwarded while isolation is enabled.
 
 ## Platform Behavior
+
+### Docker
+
+The Docker backend (`backend: "docker"`) runs every child process as
+`docker run --rm --init --interactive --name picoclaw-<uuid> --label picoclaw.isolation=true`
+with the image's own system userland. The instance root and working directory
+are bind-mounted at their host paths plus every `expose_paths` rule. The
+working directory is mounted read-write so configured external workspaces stay
+usable; use `expose_paths` target overrides for finer control. Absolute path
+arguments and commands outside existing mounts are added read-only, skipping
+broad paths (`/`, direct children of `/`, the home directory), system paths,
+and shell strings with metacharacters. `buildDockerRunArgs` passes the
+sanitized environment with `-e NAME` (explicit values for redirected
+`HOME`/`USERPROFILE`), never host `PATH`, `DOCKER_*`, or `SSH_AUTH_SOCK`.
+`dockerCLIEnv` separately preserves host `HOME`, Docker connection/TLS
+variables, Docker config, and `SSH_AUTH_SOCK` for the CLI so remote daemons
+(`docker.host`, `DOCKER_HOST`, or a Docker context) work after
+`ApplyUserEnv`. `mapDockerHostPlan` translates instance-root sources to
+`docker.remote_root` on the daemon host while leaving container targets
+unchanged.
+
+Preflight validates the config, runs `docker info` against the selected
+daemon, and validates local mount sources. `Release(cmd)` drops per-command
+tracking after exit; `CleanupPID(pid)` runs `docker rm -f` before a caller
+kills the Docker CLI, because killing the CLI does not stop its container.
+The optional integration test is gated by `PICOCLAW_DOCKER_TEST=1`.
 
 ### Linux
 
@@ -389,6 +432,7 @@ is reflected in the next system prompt.
 
 - Linux isolation is implemented with `bwrap`, not a custom in-process isolation runtime.
 - Linux enables a dedicated `pid` namespace by default; Docker containers must add `--security-opt systempaths=unconfined`.
+- Docker requires the CLI and a reachable daemon (local or remote) and shared storage between PicoClaw and a remote daemon; containers rely on the configured image for tools and userland.
 - Windows does not yet implement full host ACL enforcement for every allowed or denied path.
 - macOS Seatbelt does not support `source -> target` path remapping and relies on Apple's deprecated `sandbox-exec` command.
 - The current design isolates child processes, not the main `picoclaw` process.

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
@@ -162,6 +163,8 @@ func (s *ProcessSession) killProcess() error {
 		return ErrSessionNotFound
 	}
 
+	// Stop a Docker isolation container before killing its CLI.
+	isolation.CleanupPID(pid)
 	if err := killProcessGroup(pid); err != nil {
 		s.mu.Unlock()
 		return err

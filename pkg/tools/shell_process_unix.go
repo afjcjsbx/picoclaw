@@ -5,6 +5,8 @@ package tools
 import (
 	"os/exec"
 	"syscall"
+
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 )
 
 func prepareCommandForTermination(cmd *exec.Cmd) {
@@ -24,6 +26,9 @@ func terminateProcessTree(cmd *exec.Cmd) error {
 		return nil
 	}
 
+	// Stop a Docker isolation container before killing its CLI; killing the
+	// CLI alone does not stop the container.
+	isolation.CleanupPID(pid)
 	// Kill the process group and every descendant that changed session or
 	// process group (for example with setsid).
 	_ = killProcessTree(pid)

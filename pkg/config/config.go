@@ -249,16 +249,115 @@ func (c EvolutionConfig) EffectiveColdPathTimes() []string {
 	return out
 }
 
+// Isolation backend names. "auto" selects the native backend for the current
+// platform; the other values are explicit choices.
+const (
+	IsolationBackendAuto       = "auto"
+	IsolationBackendBubblewrap = "bubblewrap"
+	IsolationBackendSeatbelt   = "seatbelt"
+	IsolationBackendWindows    = "windows"
+	IsolationBackendDocker     = "docker"
+)
+
 // IsolationConfig controls subprocess isolation for commands started by PicoClaw.
 // It is applied by the isolation package rather than by sandboxing the main process.
 type IsolationConfig struct {
-	Enabled     bool         `json:"enabled,omitempty"`
-	ExposePaths []ExposePath `json:"expose_paths,omitempty"`
-	// BlockNetwork drops the sandbox off the host network namespace so loopback
-	// services, cloud metadata endpoints, and sidecar daemons are unreachable from
-	// child processes. Default false (host network shared). Linux only; preflight
-	// rejects this on macOS and Windows.
+	Enabled     bool                  `json:"enabled,omitempty"`
+	Backend     string                `json:"backend,omitempty"`
+	ExposePaths []ExposePath          `json:"expose_paths,omitempty"`
+	Docker      DockerIsolationConfig `json:"docker,omitempty"`
+	// BlockNetwork keeps child processes off the host network. On Linux this
+	// uses a network namespace; on the Docker backend it maps to --network none.
+	// Default false (host network shared).
 	BlockNetwork bool `json:"block_network,omitempty"`
+}
+
+// DockerIsolationConfig controls the Docker isolation backend. Every child
+// process runs with docker run inside Image, which must provide the command,
+// its runtime dependencies and a POSIX shell for the exec tool.
+type DockerIsolationConfig struct {
+	Image string `json:"image,omitempty"`
+	// Host is an optional Docker daemon endpoint (DOCKER_HOST syntax, for
+	// example ssh://user@host or tcp://host:2376). Empty uses Docker's normal
+	// DOCKER_HOST / context / default endpoint resolution.
+	Host string `json:"host,omitempty"`
+	// RemoteRoot is the instance-root path on the Docker host when the daemon
+	// runs on another machine with a shared filesystem at a different path.
+	// Empty keeps the local path. Container targets keep the local paths.
+	RemoteRoot string   `json:"remote_root,omitempty"`
+	Network    string   `json:"network,omitempty"`
+	User       string   `json:"user,omitempty"`
+	Pull       string   `json:"pull,omitempty"`
+	ExtraArgs  []string `json:"extra_args,omitempty"`
+}
+
+// EffectiveBackend normalizes the configured backend name. Unknown values are
+// returned lowercased so preflight can report them instead of silently falling
+// back to the platform default.
+func (c IsolationConfig) EffectiveBackend() string {
+	switch strings.ToLower(strings.TrimSpace(c.Backend)) {
+	case "", IsolationBackendAuto, "native":
+		return IsolationBackendAuto
+	case IsolationBackendBubblewrap, "bwrap":
+		return IsolationBackendBubblewrap
+	case IsolationBackendSeatbelt, "sandbox-exec", "sandbox_exec":
+		return IsolationBackendSeatbelt
+	case IsolationBackendWindows, "restricted-token", "restricted_token":
+		return IsolationBackendWindows
+	case IsolationBackendDocker:
+		return IsolationBackendDocker
+	default:
+		return strings.ToLower(strings.TrimSpace(c.Backend))
+	}
+}
+
+// EffectiveDockerNetwork returns the container network mode. block_network
+// forces none; otherwise an empty docker.network keeps Docker's default network.
+func (c IsolationConfig) EffectiveDockerNetwork() string {
+	if c.BlockNetwork {
+		return "none"
+	}
+	return c.Docker.EffectiveNetwork()
+}
+
+// DockerNetworkEnabled reports whether containers can use networking.
+func (c IsolationConfig) DockerNetworkEnabled() bool {
+	return !strings.EqualFold(c.EffectiveDockerNetwork(), "none")
+}
+
+// EffectiveNetwork returns the docker --network value to use. An empty value
+// keeps Docker's default network; "none" disables container networking.
+func (c DockerIsolationConfig) EffectiveNetwork() string {
+	value := strings.TrimSpace(c.Network)
+	if strings.EqualFold(value, "none") {
+		return "none"
+	}
+	return value
+}
+
+// NetworkEnabled reports whether container networking is available. An empty
+// network keeps Docker's default network, so networking is enabled by default.
+func (c DockerIsolationConfig) NetworkEnabled() bool {
+	return !strings.EqualFold(c.EffectiveNetwork(), "none")
+}
+
+// EffectivePull returns the docker --pull policy. Empty defaults to "missing".
+func (c DockerIsolationConfig) EffectivePull() string {
+	value := strings.ToLower(strings.TrimSpace(c.Pull))
+	if value == "" {
+		return "missing"
+	}
+	return value
+}
+
+// EffectiveHost returns the configured Docker daemon endpoint, if any.
+func (c DockerIsolationConfig) EffectiveHost() string {
+	return strings.TrimSpace(c.Host)
+}
+
+// EffectiveRemoteRoot returns the configured Docker-host instance-root path.
+func (c DockerIsolationConfig) EffectiveRemoteRoot() string {
+	return strings.TrimSpace(c.RemoteRoot)
 }
 
 // ExposePath describes a host path that should remain visible inside the isolated

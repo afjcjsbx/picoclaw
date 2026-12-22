@@ -294,6 +294,7 @@ func watchSession(cmd *exec.Cmd, session *ProcessSession, stdio *sessionStdio) {
 		go func() {
 			defer recoverGoroutine("PTY cmd.Wait", func(any) { session.finish(-1) })
 			cmd.Wait() // Wait for process to exit
+			isolation.Release(cmd)
 			session.finish(processExitCode(cmd.ProcessState))
 		}()
 
@@ -321,6 +322,7 @@ func watchSession(cmd *exec.Cmd, session *ProcessSession, stdio *sessionStdio) {
 			_ = stdio.stdin.Close()
 		}
 		cmd.Wait()
+		isolation.Release(cmd)
 
 		session.finish(processExitCode(cmd.ProcessState))
 	}()

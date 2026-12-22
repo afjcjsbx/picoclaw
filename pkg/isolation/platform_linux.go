@@ -15,7 +15,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
-func applyPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
+func applyNativePlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
 	if !isolation.Enabled {
 		return nil
 	}
@@ -130,11 +130,11 @@ func formatLinuxMountPlan(plan []MountRule) []map[string]string {
 	return formatted
 }
 
-func postStartPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
+func postStartNativePlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
 	return nil
 }
 
-func cleanupPendingPlatformResources(cmd *exec.Cmd) {
+func cleanupPendingNativePlatformResources(cmd *exec.Cmd) {
 }
 
 // Namespace flags that PicoClaw probes once per process. Flags unsupported by

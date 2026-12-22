@@ -42,7 +42,10 @@ func (t *isolatedCommandTransport) ForceClose() error {
 	if t == nil || t.Command == nil || t.Command.Process == nil {
 		return nil
 	}
+	// Stop a Docker isolation container before killing its CLI.
+	isolation.CleanupPID(t.Command.Process.Pid)
 	err := t.Command.Process.Kill()
+	isolation.Release(t.Command)
 	if err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
@@ -88,6 +91,14 @@ func (s *isolatedPipeRWC) Close() error {
 	if err := s.stdin.Close(); err != nil {
 		return fmt.Errorf("closing stdin: %w", err)
 	}
+	forced := false
+	defer func() {
+		if forced && s.cmd.Process != nil {
+			// Stop a Docker isolation container before releasing its CLI.
+			isolation.CleanupPID(s.cmd.Process.Pid)
+		}
+		isolation.Release(s.cmd)
+	}()
 	resChan := make(chan error, 1)
 	go func() {
 		resChan <- s.cmd.Wait()
@@ -103,6 +114,7 @@ func (s *isolatedPipeRWC) Close() error {
 	if err, ok := wait(); ok {
 		return err
 	}
+	forced = true
 	if err := s.cmd.Process.Signal(syscall.SIGTERM); err == nil {
 		if err, ok := wait(); ok {
 			return err
