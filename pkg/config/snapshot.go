@@ -42,7 +42,32 @@ func (c *Config) SanitizedSnapshot() map[string]any {
 		return map[string]any{}
 	}
 	redactMessageTargets(snapshot)
+	redactChannelIdentifiers(snapshot)
 	return snapshot
+}
+
+// redactChannelIdentifiers hides the user and chat IDs configured on
+// channel_list entries: allow_from entries and reasoning_channel_id. The "*"
+// wildcard stays visible because it is not an identifier and tells the model
+// the channel accepts everyone; an empty allow_from stays empty for the same
+// reason.
+func redactChannelIdentifiers(snapshot map[string]any) {
+	channels, _ := snapshot["channel_list"].(map[string]any)
+	for _, raw := range channels {
+		channel, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := channel["reasoning_channel_id"].(string); id != "" {
+			channel["reasoning_channel_id"] = redactedConfigValue
+		}
+		allowFrom, _ := channel["allow_from"].([]any)
+		for i, entry := range allowFrom {
+			if id, _ := entry.(string); id != "*" {
+				allowFrom[i] = redactedConfigValue
+			}
+		}
+	}
 }
 
 // redactMessageTargets hides the destination chat IDs of tools.message.targets,
