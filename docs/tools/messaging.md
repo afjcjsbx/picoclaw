@@ -25,9 +25,11 @@ Environment variables: `PICOCLAW_TOOLS_MESSAGE_ENABLED`, `PICOCLAW_TOOLS_MESSAGE
 |----------|------|----------|-------------|
 | `content` | string | yes | Message text. When media is present it becomes the caption/body. Empty content is accepted only when media is attached |
 | `channel` | string | no | Target channel (for example `telegram`, `discord`). Defaults to the current conversation's channel |
-| `chat_id` | string | no | Target chat/user ID. Defaults to the current conversation |
+| `chat_id` | string | no | Target chat/user ID. Defaults to the current conversation's chat ID when `channel` is omitted or is the current channel; required when `channel` is a different channel |
 | `reply_to_message_id` | string | no | Reply target for channels that support threaded replies |
 | `media` | array | no | Local media attachments. Only advertised when `media_enabled` is `true` |
+
+Chat IDs are scoped to the channel that issued them, so the current conversation's `chat_id` is never reused on another channel. A send to a different channel without `chat_id` fails with `chat_id is required when targeting channel "<channel>" from a different conversation`, instead of reaching the platform with a foreign ID.
 
 Each `media` item has:
 
@@ -51,8 +53,8 @@ Environment variable: `PICOCLAW_TOOLS_REACTION_ENABLED`.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
-| `message_id` | string | no | Target message ID; defaults to the current inbound message |
+| `message_id` | string | no | Target message ID; defaults to the current inbound message when reacting in the current conversation |
 | `channel` | string | no | Target channel. Defaults to the current conversation's channel |
-| `chat_id` | string | no | Target chat/user ID. Defaults to the current conversation |
+| `chat_id` | string | no | Target chat/user ID. Defaults to the current conversation's chat ID when `channel` is omitted or is the current channel; required when `channel` is a different channel |
 
 Reaction support is checked at call time against the channel implementation (Discord, Telegram, Slack, Feishu, and OneBot implement it); on unsupported channels the tool returns an error and the agent continues normally. The gateway also uses the same capability to acknowledge inbound messages with a working reaction and remove it when the reply is sent.

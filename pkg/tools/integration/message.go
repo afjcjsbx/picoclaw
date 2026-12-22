@@ -78,7 +78,7 @@ func (t *MessageTool) Parameters() map[string]any {
 		},
 		"chat_id": map[string]any{
 			"type":        "string",
-			"description": "Optional: target chat/user ID",
+			"description": "Optional: target chat/user ID. Defaults to the current conversation; required when channel is a different channel",
 		},
 		"reply_to_message_id": map[string]any{
 			"type":        "string",
@@ -178,6 +178,28 @@ func (t *MessageTool) SetSendCallback(callback SendCallbackWithContext) {
 	t.sendCallback = callback
 }
 
+// resolveDestination fills in the channel and chat ID of a message or reaction
+// call from the current conversation. A chat ID only identifies a chat on the
+// transport that issued it, so it is inherited only when the target channel is
+// the current one; any other channel needs an explicit chat_id.
+func resolveDestination(ctx context.Context, channel, chatID string) (string, string, error) {
+	current := toolshared.ToolChannel(ctx)
+	if channel == "" {
+		channel = current
+	}
+	if chatID == "" {
+		if channel != current {
+			return "", "", fmt.Errorf(
+				"chat_id is required when targeting channel %q from a different conversation; "+
+					"pass the platform chat ID (for webhook channels, the webhook target name such as \"default\")",
+				channel,
+			)
+		}
+		chatID = toolshared.ToolChatID(ctx)
+	}
+	return channel, chatID, nil
+}
+
 func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	content, _ := args["content"].(string)
 	content = strings.TrimSpace(content)
@@ -199,11 +221,9 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *toolsha
 	chatID, _ := args["chat_id"].(string)
 	replyToMessageID, _ := args["reply_to_message_id"].(string)
 
-	if channel == "" {
-		channel = toolshared.ToolChannel(ctx)
-	}
-	if chatID == "" {
-		chatID = toolshared.ToolChatID(ctx)
+	channel, chatID, destErr := resolveDestination(ctx, channel, chatID)
+	if destErr != nil {
+		return &toolshared.ToolResult{ForLLM: destErr.Error(), IsError: true}
 	}
 
 	if channel == "" || chatID == "" {

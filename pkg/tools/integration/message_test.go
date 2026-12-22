@@ -490,3 +490,74 @@ func TestMessageTool_Execute_RejectsProtectedMedia(t *testing.T) {
 		t.Fatalf("protected media was sent: %+v, callback called: %v", result, called)
 	}
 }
+
+func TestMessageTool_Execute_CrossChannelRequiresChatID(t *testing.T) {
+	tool := NewMessageTool()
+	tool.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		t.Fatalf("send must not run without a chat_id, got %s:%s", channel, chatID)
+		return nil
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	result := tool.Execute(ctx, map[string]any{"content": "hi", "channel": "telegram"})
+
+	if !result.IsError {
+		t.Fatal("expected error for a cross-channel send without chat_id")
+	}
+	if !strings.Contains(result.ForLLM, `chat_id is required when targeting channel "telegram"`) {
+		t.Fatalf("unexpected error: %q", result.ForLLM)
+	}
+	if strings.Contains(result.ForLLM, "pico:session-1") {
+		t.Fatalf("error leaked the current chat ID: %q", result.ForLLM)
+	}
+}
+
+func TestMessageTool_Execute_SameChannelInheritsChatID(t *testing.T) {
+	tool := NewMessageTool()
+	var gotChannel, gotChatID string
+	tool.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		gotChannel, gotChatID = channel, chatID
+		return nil
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
+	result := tool.Execute(ctx, map[string]any{"content": "hi", "channel": "telegram"})
+
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if gotChannel != "telegram" || gotChatID != "chat-1" {
+		t.Fatalf("sent to %s:%s, want telegram:chat-1", gotChannel, gotChatID)
+	}
+}
+
+func TestMessageTool_Execute_CrossChannelWithChatID(t *testing.T) {
+	tool := NewMessageTool()
+	var gotChannel, gotChatID string
+	tool.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		gotChannel, gotChatID = channel, chatID
+		return nil
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	result := tool.Execute(ctx, map[string]any{"content": "hi", "channel": "telegram", "chat_id": "42"})
+
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if gotChannel != "telegram" || gotChatID != "42" {
+		t.Fatalf("sent to %s:%s, want telegram:42", gotChannel, gotChatID)
+	}
+}
