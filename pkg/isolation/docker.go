@@ -315,8 +315,11 @@ func appendDockerEnvArgs(args, env []string) []string {
 // dockerCLIEnv builds the docker CLI environment from base. It preserves the
 // host HOME/USERPROFILE and connection settings (DOCKER_HOST, contexts, TLS
 // certificates, Docker config and SSH agent) even though PicoClaw redirects
-// the child environment into the instance root. host overrides DOCKER_HOST
-// and clears DOCKER_CONTEXT so an explicit remote endpoint wins.
+// the child environment into the instance root. Connection settings come from
+// the PicoClaw process, not from the child environment, so a child cannot
+// redirect the host CLI away from the daemon validated at preflight or paired
+// with cleanup. host overrides DOCKER_HOST and clears DOCKER_CONTEXT so an
+// explicit remote endpoint wins.
 func dockerCLIEnv(base []string, host string) []string {
 	env := append([]string(nil), base...)
 	for _, key := range []string{"HOME", "USERPROFILE"} {
@@ -324,10 +327,13 @@ func dockerCLIEnv(base []string, host string) []string {
 			env = dockerEnvSet(env, key, value)
 		}
 	}
+	for _, key := range []string{
+		"PATH", "SSH_AUTH_SOCK",
+		"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONFIG",
+	} {
+		env = dockerEnvRemove(env, key)
+	}
 	for _, key := range []string{"PATH", "SSH_AUTH_SOCK"} {
-		if dockerEnvHas(env, key) {
-			continue
-		}
 		if value, ok := os.LookupEnv(key); ok {
 			env = append(env, key+"="+value)
 		}
@@ -377,16 +383,6 @@ func ensureDockerCLIEnv(env []string) []string {
 		out = append(out, "DOCKER_CONFIG="+candidate)
 	}
 	return out
-}
-
-func dockerEnvHas(env []string, key string) bool {
-	prefix := key + "="
-	for _, item := range env {
-		if strings.HasPrefix(item, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 func dockerEnvSet(env []string, key, value string) []string {

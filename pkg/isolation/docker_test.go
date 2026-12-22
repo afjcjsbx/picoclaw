@@ -190,7 +190,7 @@ func TestDockerCLIEnvPreservesRemoteSettings(t *testing.T) {
 		"HOME=/host/home",
 		"DOCKER_HOST=ssh://pi@buildbox",
 		"DOCKER_TLS_VERIFY=1",
-		"DOCKER_CONFIG=/instance/docker-config",
+		"DOCKER_CONFIG=/host/docker-config",
 		"SSH_AUTH_SOCK=/tmp/ssh-agent.sock",
 	} {
 		if !strings.Contains(joined, want) {
@@ -605,5 +605,47 @@ func TestApplyDockerIsolationBareCommandDoesNotMountHostBinary(t *testing.T) {
 	}
 	if strings.Contains(joined, "/opt/host/bin/python3") {
 		t.Fatalf("host command path leaked into docker args: %v", cmd.Args)
+	}
+}
+
+func TestDockerCLIEnvIgnoresChildConnectionVars(t *testing.T) {
+	t.Setenv("HOME", "/host/home")
+	t.Setenv("PATH", "/host/bin")
+	t.Setenv("SSH_AUTH_SOCK", "/host/ssh.sock")
+	t.Setenv("DOCKER_HOST", "tcp://host-daemon:2376")
+	t.Setenv("DOCKER_CONTEXT", "host-context")
+	t.Setenv("DOCKER_TLS_VERIFY", "1")
+	t.Setenv("DOCKER_CERT_PATH", "/host/certs")
+	t.Setenv("DOCKER_CONFIG", "/host/docker-config")
+
+	env := dockerCLIEnv([]string{
+		"HOME=/instance/home",
+		"PATH=/instance/bin",
+		"SSH_AUTH_SOCK=/instance/ssh.sock",
+		"DOCKER_HOST=tcp://child-daemon:2376",
+		"DOCKER_CONTEXT=child-context",
+		"DOCKER_TLS_VERIFY=0",
+		"DOCKER_CERT_PATH=/instance/certs",
+		"DOCKER_CONFIG=/instance/docker-config",
+	}, "")
+	joined := strings.Join(env, "\x00")
+	for _, want := range []string{
+		"HOME=/host/home",
+		"PATH=/host/bin",
+		"SSH_AUTH_SOCK=/host/ssh.sock",
+		"DOCKER_HOST=tcp://host-daemon:2376",
+		"DOCKER_CONTEXT=host-context",
+		"DOCKER_TLS_VERIFY=1",
+		"DOCKER_CERT_PATH=/host/certs",
+		"DOCKER_CONFIG=/host/docker-config",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("dockerCLIEnv() missing host value %q: %v", want, env)
+		}
+	}
+	for _, unwanted := range []string{"instance", "child-daemon", "child-context"} {
+		if strings.Contains(joined, unwanted) {
+			t.Fatalf("dockerCLIEnv() leaked child value %q: %v", unwanted, env)
+		}
 	}
 }
