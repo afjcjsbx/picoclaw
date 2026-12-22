@@ -248,6 +248,7 @@ func registerSharedTools(
 					allowReadPaths,
 				)
 			}
+			messageTool.SetTargets(cfg.Tools.Message.Targets)
 			messageTool.SetSendCallback(func(
 				ctx context.Context,
 				channel, chatID, content, replyToMessageID string,

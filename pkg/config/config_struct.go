@@ -15,6 +15,24 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
+// FlexibleString is a string that also accepts a JSON number, so a numeric
+// chat ID can be written as 123456789 or "123456789".
+type FlexibleString string
+
+func (f *FlexibleString) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		*f = FlexibleString(s)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(data, &n); err != nil {
+		return fmt.Errorf("expected a string or number: %w", err)
+	}
+	*f = FlexibleString(n)
+	return nil
+}
+
 // FlexibleStringSlice is a []string that also accepts JSON numbers,
 // so allow_from can contain both "123" and 123.
 // It also supports parsing comma-separated strings from environment variables,

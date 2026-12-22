@@ -612,26 +612,7 @@ func (t *CronTool) validateCommandMutation(ctx context.Context, args map[string]
 }
 
 func isCommandAllowedRemote(channel, chatID string, allowed []string) bool {
-	if channel == "" {
-		return false
-	}
-
-	target := channel
-	if chatID != "" {
-		target = channel + ":" + chatID
-	}
-
-	for _, entry := range allowed {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		if entry == "*" || entry == channel || entry == target {
-			return true
-		}
-	}
-
-	return false
+	return constants.SessionListed(channel, chatID, allowed)
 }
 
 // singleOwnerChannels are remote channels where every chat belongs to the same

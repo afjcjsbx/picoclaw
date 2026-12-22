@@ -3,10 +3,12 @@ package integrationtools
 import (
 	"context"
 	"fmt"
+	"maps"
 	"mime"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -45,6 +47,7 @@ type MessageTool struct {
 	mediaStore        media.MediaStore
 	allowPaths        []*regexp.Regexp
 	localMediaEnabled bool
+	targets           map[string]config.MessageTarget
 	mu                sync.Mutex
 	sentTargets       map[string][]sentTarget
 }
@@ -84,6 +87,13 @@ func (t *MessageTool) Parameters() map[string]any {
 			"type":        "string",
 			"description": "Optional: reply target message ID for channels that support threaded replies",
 		},
+	}
+	if len(t.targets) > 0 {
+		properties["target"] = map[string]any{
+			"type": "string",
+			"description": "Optional: named destination, used instead of channel and chat_id. Available: " +
+				strings.Join(slices.Sorted(maps.Keys(t.targets)), ", "),
+		}
 	}
 	params := map[string]any{
 		"type":       "object",
@@ -174,6 +184,22 @@ func (t *MessageTool) HasSentTo(sessionKey, channel, chatID string) bool {
 	return false
 }
 
+// SetTargets installs the named destinations accepted by the target argument.
+func (t *MessageTool) SetTargets(targets map[string]config.MessageTarget) {
+	t.targets = targets
+}
+
+// usableTarget returns the named target when it exists and the current
+// session may use it. Unknown and unavailable targets are indistinguishable to
+// the caller.
+func (t *MessageTool) usableTarget(ctx context.Context, name string) (config.MessageTarget, bool) {
+	target, ok := t.targets[name]
+	if !ok || !target.UsableFrom(toolshared.ToolChannel(ctx), toolshared.ToolChatID(ctx)) {
+		return config.MessageTarget{}, false
+	}
+	return target, true
+}
+
 func (t *MessageTool) SetSendCallback(callback SendCallbackWithContext) {
 	t.sendCallback = callback
 }
@@ -219,11 +245,29 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *toolsha
 
 	channel, _ := args["channel"].(string)
 	chatID, _ := args["chat_id"].(string)
+	targetName, _ := args["target"].(string)
+	targetName = strings.TrimSpace(targetName)
 	replyToMessageID, _ := args["reply_to_message_id"].(string)
 
-	channel, chatID, destErr := resolveDestination(ctx, channel, chatID)
-	if destErr != nil {
-		return &toolshared.ToolResult{ForLLM: destErr.Error(), IsError: true}
+	// label names the destination in everything the model sees. For a named
+	// target it is the alias, so the platform chat ID never reaches the model.
+	var label string
+	if targetName != "" {
+		if channel != "" || chatID != "" {
+			return &toolshared.ToolResult{ForLLM: "target cannot be combined with channel or chat_id", IsError: true}
+		}
+		target, ok := t.usableTarget(ctx, targetName)
+		if !ok {
+			return &toolshared.ToolResult{ForLLM: fmt.Sprintf("unknown message target %q", targetName), IsError: true}
+		}
+		channel, chatID, label = target.Channel, string(target.ChatID), fmt.Sprintf("target %q", targetName)
+	} else {
+		var destErr error
+		channel, chatID, destErr = resolveDestination(ctx, channel, chatID)
+		if destErr != nil {
+			return &toolshared.ToolResult{ForLLM: destErr.Error(), IsError: true}
+		}
+		label = channel + ":" + chatID
 	}
 
 	if channel == "" || chatID == "" {
@@ -240,11 +284,13 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *toolsha
 	}
 
 	if err := t.sendCallback(ctx, channel, chatID, content, replyToMessageID, parts); err != nil {
-		return &toolshared.ToolResult{
-			ForLLM:  fmt.Sprintf("sending message: %v", err),
-			IsError: true,
-			Err:     err,
+		forLLM := fmt.Sprintf("sending message: %v", err)
+		if targetName != "" {
+			// Channel errors embed the destination chat ID; keep the cause in
+			// Err for the gateway log and give the model only the alias.
+			forLLM = fmt.Sprintf("sending message to %s failed; see the gateway log for the cause", label)
 		}
+		return &toolshared.ToolResult{ForLLM: forLLM, IsError: true, Err: err}
 	}
 
 	sessionKey := toolshared.ToolSessionKey(ctx)
@@ -252,9 +298,9 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *toolsha
 	t.sentTargets[sessionKey] = append(t.sentTargets[sessionKey], sentTarget{Channel: channel, ChatID: chatID})
 	t.mu.Unlock()
 
-	status := fmt.Sprintf("Message sent to %s:%s", channel, chatID)
+	status := fmt.Sprintf("Message sent to %s", label)
 	if len(parts) > 0 {
-		status = fmt.Sprintf("Message with %d media attachment(s) sent to %s:%s", len(parts), channel, chatID)
+		status = fmt.Sprintf("Message with %d media attachment(s) sent to %s", len(parts), label)
 	}
 
 	return &toolshared.ToolResult{

@@ -158,3 +158,34 @@ func TestSanitizedSnapshotDoesNotMutateConfig(t *testing.T) {
 		t.Fatalf("APIKey() = %q, want unchanged", got)
 	}
 }
+
+func TestSanitizedSnapshotRedactsMessageTargetChatIDs(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Tools.Message.Targets = map[string]MessageTarget{
+		"me": {
+			Channel: "telegram",
+			ChatID:  "-1001234567890/8",
+			From:    []string{"pico", "discord:998877"},
+		},
+	}
+
+	encoded, err := json.Marshal(cfg.SanitizedSnapshot())
+	if err != nil {
+		t.Fatalf("Marshal(snapshot) error: %v", err)
+	}
+	text := string(encoded)
+
+	for _, raw := range []string{"-1001234567890", "998877"} {
+		if strings.Contains(text, raw) {
+			t.Fatalf("snapshot leaked %q: %s", raw, text)
+		}
+	}
+	for _, kept := range []string{`"me":`, `"channel":"telegram"`, `"chat_id":"[REDACTED]"`, `"pico"`, `"discord:[REDACTED]"`} {
+		if !strings.Contains(text, kept) {
+			t.Fatalf("snapshot missing %q: %s", kept, text)
+		}
+	}
+	if cfg.Tools.Message.Targets["me"].ChatID != "-1001234567890/8" {
+		t.Fatal("snapshot mutated the live configuration")
+	}
+}
