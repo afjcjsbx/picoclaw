@@ -394,14 +394,6 @@ func validateDarwinExposePaths(items []config.ExposePath, root string) error {
 	return nil
 }
 
-// IsSupported reports whether the current platform has an implemented
-// isolation backend for the active configuration. Docker is available on
-// every platform where the Docker CLI and daemon are reachable; preflight
-// validates them.
-func IsSupported() bool {
-	return isBackendSupportedOn(runtime.GOOS, resolvedBackend(CurrentConfig()))
-}
-
 func isSupportedOn(goos string) bool {
 	switch goos {
 	case "linux", "windows", "darwin":
