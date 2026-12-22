@@ -40,7 +40,7 @@ type Boundary struct {
 // executable, working directory, and absolute path arguments when it starts a
 // child process.
 func DescribeBoundary(workspace string, cfg config.IsolationConfig) (Boundary, bool) {
-	if !cfg.Enabled || !IsSupported() {
+	if !cfg.Enabled || !IsSupported() || fallbackActive() {
 		return Boundary{}, false
 	}
 

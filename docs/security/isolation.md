@@ -3,7 +3,7 @@ description: "Subprocess isolation in PicoClaw: enable OS-level sandboxing for e
 ---
 # Subprocess Isolation
 
-PicoClaw can run the child processes it spawns inside an OS-level sandbox. The feature is optional and controlled by the top-level `isolation` block in `config.json`.
+PicoClaw can run the child processes it spawns inside an OS-level sandbox. The feature is enabled by default and controlled by the top-level `isolation` block in `config.json`. If isolation setup fails (for example, the platform backend is missing or the configuration is invalid), PicoClaw logs a warning and falls back to running child processes without isolation instead of failing the command.
 
 Isolation applies to child processes only. The main `picoclaw` process keeps running with the host user's permissions.
 
@@ -21,7 +21,7 @@ Known exception: the Linux USB device monitor spawns `udevadm` directly because 
 
 ## Quick Start
 
-On Linux, install bubblewrap first:
+Isolation is on by default. On Linux, install bubblewrap to keep the sandbox active:
 
 ```bash
 sudo apt install bubblewrap   # Debian/Ubuntu
@@ -30,24 +30,24 @@ sudo pacman -S bubblewrap     # Arch
 sudo apk add bubblewrap       # Alpine
 ```
 
-Then enable isolation in `config.json`:
+No `config.json` change is required. To opt out explicitly:
 
 ```json
 {
   "isolation": {
-    "enabled": true
+    "enabled": false
   }
 }
 ```
 
-Restart PicoClaw after changing the block. There is no automatic fallback when the platform backend is missing or unusable: startup fails instead of silently running without isolation.
+Restart PicoClaw after changing the block. If the platform backend is missing or unusable, PicoClaw logs a warning and runs child processes without isolation (fail-open fallback) until the configuration is reloaded or PicoClaw restarts.
 
 ## Configuration
 
 ```json
 {
   "isolation": {
-    "enabled": false,
+    "enabled": true,
     "expose_paths": [],
     "block_network": false
   }
@@ -56,7 +56,7 @@ Restart PicoClaw after changing the block. There is no automatic fallback when t
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | `false` | Enables subprocess isolation |
+| `enabled` | bool | `true` | Enables subprocess isolation |
 | `expose_paths` | array | `[]` | Explicit host paths made visible inside the isolated environment; only used when `enabled` is `true` |
 | `block_network` | bool | `false` | Drops child processes into a separate network namespace. Linux only; preflight rejects it on macOS and Windows |
 
@@ -76,7 +76,7 @@ Rules:
 - Later-loaded config overrides earlier rules for the same `target`.
 - Linux supports real `source -> target` remapping.
 - macOS requires `target` to match `source` because Seatbelt cannot remap paths.
-- Windows does not currently support `expose_paths`; configuring it fails instead of pretending the paths were exposed.
+- Windows does not currently support `expose_paths`; configuring it triggers an isolation error and the unisolated fallback instead of pretending the paths were exposed.
 
 Example:
 
@@ -147,7 +147,7 @@ When only some spawn sites need network, prefer an egress proxy, or a separate P
 | Linux | `bwrap` (bubblewrap) | Required. Namespace flags unsupported by the kernel are omitted with warnings while mount namespace and filesystem view remain active. Optional network namespace. |
 | macOS | Seatbelt via `/usr/bin/sandbox-exec` | Same-path access only. Network remains available. |
 | Windows | Restricted token, low integrity, `Job Object` | Process-level restrictions. `expose_paths` is not supported. |
-| Other | None | Enabling isolation fails instead of pretending it succeeded. |
+| Other | None | Isolation setup fails and child processes run without isolation with a warning. |
 
 ### Linux
 
@@ -225,7 +225,7 @@ When isolation is enabled on Linux, `PICOCLAW_CONFIG` is not passed to `exec` ch
 
 #### bubblewrap requirements
 
-There is no automatic fallback when `bwrap` is missing. PicoClaw probes bubblewrap namespace flags once at startup.
+When `bwrap` is missing or unusable, isolation setup fails and PicoClaw logs a warning, then falls back to running child processes without isolation for the current process until config reload. PicoClaw probes bubblewrap namespace flags once at startup.
 
 Kernel-supported namespace flags are used normally. When the kernel rejects a flag with `Creating new namespace failed`, PicoClaw omits that flag with a warning and continues with bubblewrap's mount namespace and filesystem view:
 
@@ -234,7 +234,7 @@ Kernel-supported namespace flags are used normally. When the kernel rejects a fl
 - `--unshare-ipc` unavailable: IPC namespace isolation is skipped.
 - `--unshare-net` unavailable with `block_network: true`: network namespace isolation is skipped with a warning; child processes share the host network.
 
-If a non-namespace probe fails, for example because `/proc` is masked in Docker, startup fails with a clear error naming the fix:
+If a non-namespace probe fails, for example because `/proc` is masked in Docker, isolation setup fails and falls back to unisolated execution with a warning that names the fix:
 
 - Docker: add `--security-opt systempaths=unconfined`
 - Kubernetes: set `procMount: Unmasked`
@@ -264,7 +264,7 @@ The macOS backend uses `/usr/bin/sandbox-exec` with a Seatbelt default-deny prof
 - A read-only `expose_paths` rule under the instance root is rejected: Seatbelt rules are additive, so a later read-only allow cannot revoke the root's write access.
 - `source -> target` remapping is not supported; `target` must equal `source`.
 - Network access remains available, matching Linux with `block_network: false`.
-- Apple deprecated `sandbox-exec`; when it is missing, isolation fails closed.
+- Apple deprecated `sandbox-exec`; when it is missing, isolation setup fails and PicoClaw falls back to unisolated execution with a warning.
 
 ### Windows
 
@@ -279,7 +279,7 @@ It does not implement true `source -> target` filesystem remapping, and `expose_
 
 ### Other platforms
 
-When isolation is explicitly enabled on an unsupported platform, PicoClaw reports it as an unsupported configuration instead of pretending isolation succeeded.
+When isolation is enabled on an unsupported platform, PicoClaw logs a warning and falls back to running child processes without isolation instead of pretending isolation succeeded.
 
 ## Instance Root and Directories
 
@@ -288,7 +288,7 @@ The instance root follows `config.GetHome()`:
 - If `PICOCLAW_HOME` is set, use it.
 - Otherwise use the default `~/.picoclaw` directory under the user home.
 
-If `config.GetHome()` falls back to `.` while isolation is enabled, startup fails.
+If `config.GetHome()` falls back to `.` while isolation is enabled, isolation setup fails and falls back to unisolated execution with a warning.
 
 Default instance directories include:
 

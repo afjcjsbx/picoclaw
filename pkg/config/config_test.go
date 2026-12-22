@@ -2649,8 +2649,55 @@ func TestDefaultConfig_WorkspacePath_WithPicoclawHome(t *testing.T) {
 
 func TestDefaultConfig_IsolationEnabled(t *testing.T) {
 	cfg := DefaultConfig()
+	if !cfg.Isolation.Enabled {
+		t.Fatal("DefaultConfig().Isolation.Enabled should be true")
+	}
+}
+
+func TestConfig_IsolationDefaultsAndExplicitDisable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	// A config without an isolation block keeps the enabled default.
+	if err := os.WriteFile(path, []byte(`{"version":3,"agents":{"defaults":{"model_name":"m"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if !cfg.Isolation.Enabled {
+		t.Fatal("Isolation.Enabled should default to true when the block is absent")
+	}
+
+	// An explicit false survives load and save/load round trips.
+	raw := []byte(`{"version":3,"agents":{"defaults":{"model_name":"m"}},"isolation":{"enabled":false}}`)
+	if err = os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig explicit false: %v", err)
+	}
 	if cfg.Isolation.Enabled {
-		t.Fatal("DefaultConfig().Isolation.Enabled should be false")
+		t.Fatal("Isolation.Enabled should be false when explicitly disabled")
+	}
+	if err = SaveConfig(path, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(saved), `"isolation"`) || !strings.Contains(string(saved), `"enabled": false`) {
+		t.Fatalf("saved config must preserve explicit isolation.enabled=false: %s", saved)
+	}
+	reloaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("reload saved config: %v", err)
+	}
+	if reloaded.Isolation.Enabled {
+		t.Fatal("Isolation.Enabled reverted to true after save/load")
 	}
 }
 

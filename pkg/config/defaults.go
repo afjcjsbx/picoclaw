@@ -18,9 +18,11 @@ func DefaultConfig() *Config {
 
 	return &Config{
 		Version: CurrentVersion,
-		// Isolation is opt-in so existing installations keep their current behavior
-		// until the user explicitly enables subprocess sandboxing.
-		Isolation: IsolationConfig{},
+		// Isolation is enabled by default. If the platform backend is
+		// unavailable or misconfigured, child processes fall back to running
+		// without isolation with a warning. Users can opt out explicitly by
+		// setting isolation.enabled to false.
+		Isolation: IsolationConfig{Enabled: true},
 		Agents: AgentsConfig{
 			Defaults: AgentDefaults{
 				Workspace:                 workspacePath,

@@ -599,7 +599,7 @@ When `restrict_to_workspace: true`, the following tools are sandboxed:
 
 #### Process Isolation
 
-The workspace restriction only controls paths. To confine child processes at the OS level, enable the optional top-level `isolation` block:
+The workspace restriction only controls paths. Child processes are confined at the OS level by default through the top-level `isolation` block:
 
 ```json
 {
@@ -615,7 +615,7 @@ The workspace restriction only controls paths. To confine child processes at the
 
 | Config Key | Type | Default | Description |
 |------------|------|---------|-------------|
-| `isolation.enabled` | bool | `false` | Sandbox child processes: `exec`, CLI providers, process hooks, MCP `stdio` servers and plugins |
+| `isolation.enabled` | bool | `true` | Sandbox child processes: `exec`, CLI providers, process hooks, MCP `stdio` servers and plugins. If isolation setup fails, child processes fall back to running without isolation with a warning |
 | `isolation.expose_paths` | array | `[]` | Host paths exposed inside the sandbox as `{source, target, mode}`, where `mode` is `ro` or `rw` |
 | `isolation.block_network` | bool | `false` | Isolate child processes from the host network namespace; Linux only. When `false`, sandboxed commands still reach host loopback, the LAN and cloud metadata endpoints |
 
