@@ -20,6 +20,7 @@ import (
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/teams_webhook"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/telegram"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/vk"
+	_ "github.com/afjcjsbx/picoclaw/pkg/channels/voicerealtime"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/wecom"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/weixin"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/whatsapp"

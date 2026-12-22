@@ -57,6 +57,7 @@ const sidebars = {
         d('channels/mqtt/README', 'MQTT'),
         d('channels/a2a/README', 'A2A (Agent2Agent)'),
         d('channels/pico/README', 'Pico'),
+        d('channels/voice-realtime/README', 'Live Voice (Realtime)'),
         d('channels/feishu/README', 'Feishu'),
         d('channels/dingtalk/README', 'DingTalk'),
         d('channels/wecom/README', 'WeCom'),

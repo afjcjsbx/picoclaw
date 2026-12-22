@@ -19,6 +19,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/channels"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/builtin"
+	"github.com/afjcjsbx/picoclaw/pkg/channels/voicerealtime"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/cron"
 	"github.com/afjcjsbx/picoclaw/pkg/devices"
@@ -603,6 +604,7 @@ func setupAndStartServices(
 
 	agentLoop.SetChannelManager(runningServices.ChannelManager)
 	agentLoop.SetMediaStore(runningServices.MediaStore)
+	wireRealtimeVoiceChannels(runningServices.ChannelManager, agentLoop)
 
 	transcriber := asr.DetectTranscriber(cfg)
 	if transcriber != nil {
@@ -903,6 +905,7 @@ func restartServices(
 	if err = runningServices.ChannelManager.Reload(ctx, cfg); err != nil {
 		return fmt.Errorf("error reload channels: %w", err)
 	}
+	wireRealtimeVoiceChannels(runningServices.ChannelManager, al)
 	fmt.Println("  ✓ Channels restarted.")
 
 	enabledChannels := runningServices.ChannelManager.GetEnabledChannels()
@@ -1132,4 +1135,23 @@ func heartbeatToolResult(response string) *toolshared.ToolResult {
 		return toolshared.SilentResult("Heartbeat OK")
 	}
 	return toolshared.UserResult(response)
+}
+
+// wireRealtimeVoiceChannels gives realtime voice channels access to the agent
+// loop's tool registry. It is called after channel creation and reload.
+func wireRealtimeVoiceChannels(cm *channels.Manager, al *agent.AgentLoop) {
+	if cm == nil || al == nil {
+		return
+	}
+	for _, name := range cm.GetEnabledChannels() {
+		ch, ok := cm.GetChannel(name)
+		if !ok {
+			continue
+		}
+		if setter, ok := ch.(interface {
+			SetToolExecutor(executor voicerealtime.ToolExecutor)
+		}); ok {
+			setter.SetToolExecutor(al)
+		}
+	}
 }

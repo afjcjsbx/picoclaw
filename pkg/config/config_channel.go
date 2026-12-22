@@ -41,12 +41,14 @@ const (
 	ChannelMQTT           = "mqtt"
 	ChannelSlackWebHook   = "slack_webhook"
 	ChannelA2A            = "a2a"
+	ChannelVoiceRealtime  = "voice_realtime"
 )
 
 func initChannel() {
 	registerSingletonChannel(ChannelPico)
 	registerSingletonChannel(ChannelPicoClient)
 	registerSingletonChannel(ChannelA2A)
+	registerSingletonChannel(ChannelVoiceRealtime)
 }
 
 // singletonRegistry stores which channel types are singletons (only allow one instance).
@@ -679,6 +681,7 @@ var channelSettingsFactory = map[string]any{
 	ChannelMQTT:           (MQTTSettings{}),
 	ChannelSlackWebHook:   (SlackWebhookSettings{}),
 	ChannelA2A:            (A2ASettings{}),
+	ChannelVoiceRealtime:  (VoiceRealtimeSettings{}),
 }
 
 // RegisterChannelSettings registers a settings struct prototype for a custom

@@ -617,6 +617,13 @@ func defaultChannels() ChannelsConfig {
 				"streaming":       map[string]any{"enabled": true},
 			},
 		},
+		"voice_realtime": map[string]any{
+			"settings": map[string]any{
+				"model_name":    "",
+				"voice":         "marin",
+				"tools_enabled": true,
+			},
+		},
 		"a2a": map[string]any{
 			"settings": map[string]any{
 				"host":                  "127.0.0.1",

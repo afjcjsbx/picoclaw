@@ -1274,6 +1274,28 @@ func (c *PicoSettings) SetToken(token string) {
 	c.Token = *NewSecureString(token)
 }
 
+// VoiceRealtimeSettings configures the audio-only realtime voice channel.
+// It bridges browser microphone audio to a speech-to-speech Realtime API model
+// and exposes PicoClaw tools to that model.
+type VoiceRealtimeSettings struct {
+	Token        SecureString `json:"token,omitzero"          yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_VOICE_REALTIME_TOKEN"`
+	ModelName    string       `json:"model_name,omitempty"    yaml:"-"               env:"PICOCLAW_CHANNELS_VOICE_REALTIME_MODEL_NAME"`
+	Voice        string       `json:"voice,omitempty"         yaml:"-"`
+	Instructions string       `json:"instructions,omitempty"  yaml:"-"`
+	ToolsEnabled *bool        `json:"tools_enabled,omitempty" yaml:"-"`
+}
+
+// SetToken sets the VoiceRealtime token and marks it as dirty for security saving.
+func (c *VoiceRealtimeSettings) SetToken(token string) {
+	c.Token = *NewSecureString(token)
+}
+
+// RealtimeToolsEnabled reports whether PicoClaw tools are exposed to the
+// realtime model. Tools are enabled unless explicitly disabled.
+func (c *VoiceRealtimeSettings) RealtimeToolsEnabled() bool {
+	return c == nil || c.ToolsEnabled == nil || *c.ToolsEnabled
+}
+
 type PicoClientSettings struct {
 	URL          string       `json:"url"                     yaml:"-"               env:"PICOCLAW_CHANNELS_PICO_CLIENT_URL"`
 	Token        SecureString `json:"token,omitzero"          yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_PICO_CLIENT_TOKEN"`
