@@ -244,7 +244,9 @@ variables, Docker config, and `SSH_AUTH_SOCK` for the CLI so remote daemons
 unchanged.
 
 Preflight validates the config, runs `docker info` against the selected
-daemon, and validates local mount sources. `StartWithDockerImage(cmd, image)`
+daemon, and validates local mount sources. With `docker.pull: "missing"` an
+absent image is pulled once (`ensureDockerImage`) before the first command that
+uses it, so pull progress stays out of tool output and the command timeout. `StartWithDockerImage(cmd, image)`
 lets an MCP stdio server select `tools.mcp.servers.<name>.isolation_image` or
 `isolation.docker.mcp_image` without changing the exec image; empty uses
 `isolation.docker.image`. `Release(cmd)` drops per-command tracking after exit

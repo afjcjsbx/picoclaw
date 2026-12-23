@@ -29,6 +29,7 @@ const (
 	dockerOwnerLabel     = "picoclaw.isolation.owner"
 	dockerCleanupTimeout = 5 * time.Second
 	dockerInfoTimeout    = 15 * time.Second
+	dockerPullTimeout    = 10 * time.Minute
 )
 
 // dockerContainerRef identifies a container for cleanup. host is the explicit
@@ -43,6 +44,9 @@ var (
 	dockerContainersByCmd sync.Map // *exec.Cmd -> dockerContainerRef
 	dockerContainersByPID sync.Map // int -> dockerContainerRef
 	dockerReapedHosts     sync.Map // daemon endpoint -> struct{}: orphans already reaped
+
+	dockerImageMu     sync.Mutex // serializes pulls so concurrent spawns share one
+	dockerImagesReady sync.Map   // daemon endpoint + image -> struct{}: image is present
 )
 
 // applyDockerIsolation rewrites the command so it runs inside a Docker
@@ -109,6 +113,11 @@ func applyDockerIsolationWithImage(
 	}
 	hostPlan, err := mapDockerHostPlan(plan, root, dockerCfg.EffectiveRemoteRoot())
 	if err != nil {
+		return err
+	}
+
+	// Last, so a request that fails validation never triggers a pull.
+	if err = ensureDockerImage(dockerPath, dockerCfg); err != nil {
 		return err
 	}
 
@@ -232,6 +241,54 @@ func Release(cmd *exec.Cmd) {
 	if needsCleanup && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() < 0 {
 		cleanupDockerContainer(ref)
 	}
+}
+
+// ensureDockerImage pulls a missing image once, before the first command that
+// needs it. Left to `docker run --pull missing`, the pull progress would land in
+// that command's stderr and the pull time would count against its timeout (an
+// exec timeout, an MCP initialize timeout). Other pull policies are left to
+// docker run: "always" is an explicit request to pull every time, and "never"
+// fails with docker's own message.
+func ensureDockerImage(dockerPath string, cfg config.DockerIsolationConfig) error {
+	if cfg.EffectivePull() != "missing" {
+		return nil
+	}
+	key := cfg.EffectiveHost() + "\x00" + cfg.Image
+	if _, ready := dockerImagesReady.Load(key); ready {
+		return nil
+	}
+	dockerImageMu.Lock()
+	defer dockerImageMu.Unlock()
+	if _, ready := dockerImagesReady.Load(key); ready {
+		return nil
+	}
+	env := dockerCLIEnv(os.Environ(), cfg.EffectiveHost())
+
+	inspectCtx, cancelInspect := context.WithTimeout(context.Background(), dockerInfoTimeout)
+	defer cancelInspect()
+	inspect := exec.CommandContext(inspectCtx, dockerPath, "image", "inspect", "--format", "{{.Id}}", cfg.Image)
+	inspect.Env = env
+	if inspect.Run() == nil {
+		dockerImagesReady.Store(key, struct{}{})
+		return nil
+	}
+
+	logger.InfoCF("isolation", "pulling docker isolation image",
+		map[string]any{"image": cfg.Image, "host": cfg.EffectiveHost()})
+	pullCtx, cancelPull := context.WithTimeout(context.Background(), dockerPullTimeout)
+	defer cancelPull()
+	pull := exec.CommandContext(pullCtx, dockerPath, "pull", "--quiet", cfg.Image)
+	pull.Env = env
+	if output, err := pull.CombinedOutput(); err != nil {
+		return fmt.Errorf(
+			"docker isolation could not pull image %s: %w: %s",
+			cfg.Image,
+			err,
+			strings.TrimSpace(string(output)),
+		)
+	}
+	dockerImagesReady.Store(key, struct{}{})
+	return nil
 }
 
 // dockerOwner identifies this PicoClaw process in the owner label. An unknown

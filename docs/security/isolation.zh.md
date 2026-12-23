@@ -76,7 +76,7 @@ sudo apk add bubblewrap       # Alpine
 | `docker.remote_root` | string | `""` | 远程 Docker 宿主机上的实例根路径（需共享文件系统）；容器内目标保持本地路径 |
 | `docker.network` | string | `""` | Docker `--network` 值；为空使用 Docker 默认网络（开启），`none` 关闭网络 |
 | `docker.user` | string | 宿主 UID:GID | 容器 `--user` 值 |
-| `docker.pull` | string | `"missing"` | Docker `--pull` 策略：`always`、`missing` 或 `never` |
+| `docker.pull` | string | `"missing"` | Docker `--pull` 策略：`always`、`missing` 或 `never`。为 `missing` 时，PicoClaw 会在首个需要该镜像的命令之前先拉取一次缺失的镜像，避免拉取进度混入工具输出或占用命令超时时间 |
 | `docker.extra_args` | array | `[]` | 额外受信任的 `docker run` 参数；禁止覆盖生命周期参数（`--name`、`-d`、`--rm`、`--entrypoint` 等） |
 
 ### `expose_paths`

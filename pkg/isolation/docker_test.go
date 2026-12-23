@@ -894,3 +894,74 @@ func TestBuildDockerRunArgsLabelsOwner(t *testing.T) {
 		t.Fatalf("docker args missing owner label %q: %v", want, args)
 	}
 }
+
+func TestEnsureDockerImagePullsMissingImageOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as a fake docker CLI")
+	}
+	dir := t.TempDir()
+	pulls := filepath.Join(dir, "pulls.log")
+	present := filepath.Join(dir, "present")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+"image inspect") [ -f %[1]s ] ;;
+"pull --quiet") echo "$@" >> %[2]s; touch %[1]s ;;
+esac
+`, present, pulls)
+	dockerPath := filepath.Join(dir, "docker")
+	if err := os.WriteFile(dockerPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DockerIsolationConfig{Image: "picoclaw-test/" + t.Name() + ":1"}
+	for range 2 {
+		if err := ensureDockerImage(dockerPath, cfg); err != nil {
+			t.Fatalf("ensureDockerImage() error = %v", err)
+		}
+	}
+	got, err := os.ReadFile(pulls)
+	if err != nil {
+		t.Fatalf("docker pull was not called: %v", err)
+	}
+	if want := "pull --quiet " + cfg.Image + "\n"; string(got) != want {
+		t.Fatalf("pull log = %q, want exactly one pull %q", got, want)
+	}
+}
+
+func TestEnsureDockerImagePolicies(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as a fake docker CLI")
+	}
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls.log")
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$@" >> %[1]s
+case "$1" in
+image) exit 1 ;;
+pull) echo "denied: requested access to the resource is denied" >&2; exit 1 ;;
+esac
+`, calls)
+	dockerPath := filepath.Join(dir, "docker")
+	if err := os.WriteFile(dockerPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, policy := range []string{"always", "never"} {
+		cfg := config.DockerIsolationConfig{Image: "picoclaw-test/" + t.Name() + ":" + policy, Pull: policy}
+		if err := ensureDockerImage(dockerPath, cfg); err != nil {
+			t.Fatalf("pull=%s: ensureDockerImage() error = %v, want docker run to decide", policy, err)
+		}
+	}
+	if _, err := os.Stat(calls); err == nil {
+		t.Fatal("pull=always/never must not touch the docker CLI before docker run")
+	}
+
+	cfg := config.DockerIsolationConfig{Image: "picoclaw-test/" + t.Name() + ":missing"}
+	err := ensureDockerImage(dockerPath, cfg)
+	if err == nil || !strings.Contains(err.Error(), "denied: requested access") ||
+		!strings.Contains(err.Error(), cfg.Image) {
+		t.Fatalf("ensureDockerImage() error = %v, want the pull failure naming the image", err)
+	}
+	if err := ensureDockerImage(dockerPath, cfg); err == nil {
+		t.Fatal("a failed pull must not be remembered as ready")
+	}
+}
