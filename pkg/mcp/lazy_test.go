@@ -157,6 +157,12 @@ func TestToolCacheRoundTrip(t *testing.T) {
 		t.Fatal("cache key ignores args")
 	}
 
+	reimaged := cfg
+	reimaged.IsolationImage = "node:22"
+	if m.toolCachePath("lazy", reimaged) == path {
+		t.Fatal("cache key ignores isolation_image")
+	}
+
 	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}

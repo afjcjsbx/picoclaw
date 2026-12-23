@@ -62,16 +62,20 @@ type ProcessIdentity struct {
 	Env        map[string]string `json:"env,omitempty"`
 	EnvFile    string            `json:"env_file,omitempty"`
 	InheritEnv bool              `json:"inherit_env,omitempty"`
+	// IsolationImage picks the Docker image the command runs in, so a new
+	// image means a different process (and possibly a different tool list).
+	IsolationImage string `json:"isolation_image,omitempty"`
 }
 
 // ProcessIdentityOf extracts cfg's process-defining fields.
 func ProcessIdentityOf(cfg config.MCPServerConfig) ProcessIdentity {
 	return ProcessIdentity{
-		Command:    cfg.Command,
-		Args:       cfg.Args,
-		Env:        cfg.Env,
-		EnvFile:    cfg.EnvFile,
-		InheritEnv: cfg.InheritEnv,
+		Command:        cfg.Command,
+		Args:           cfg.Args,
+		Env:            cfg.Env,
+		EnvFile:        cfg.EnvFile,
+		InheritEnv:     cfg.InheritEnv,
+		IsolationImage: cfg.IsolationImage,
 	}
 }
 
