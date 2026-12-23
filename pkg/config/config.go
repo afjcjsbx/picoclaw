@@ -277,6 +277,9 @@ type IsolationConfig struct {
 // its runtime dependencies and a POSIX shell for the exec tool.
 type DockerIsolationConfig struct {
 	Image string `json:"image,omitempty"`
+	// MCPImage is an optional Docker image override for MCP stdio servers.
+	// Empty uses Image; a server entry can override it with isolation_image.
+	MCPImage string `json:"mcp_image,omitempty"`
 	// Host is an optional Docker daemon endpoint (DOCKER_HOST syntax, for
 	// example ssh://user@host or tcp://host:2376). Empty uses Docker's normal
 	// DOCKER_HOST / context / default endpoint resolution.
@@ -339,6 +342,15 @@ func (c DockerIsolationConfig) EffectiveNetwork() string {
 // network keeps Docker's default network, so networking is enabled by default.
 func (c DockerIsolationConfig) NetworkEnabled() bool {
 	return !strings.EqualFold(c.EffectiveNetwork(), "none")
+}
+
+// EffectiveMCPImage returns the image for MCP stdio servers: mcp_image when
+// set, otherwise the base image used by other isolated commands.
+func (c DockerIsolationConfig) EffectiveMCPImage() string {
+	if value := strings.TrimSpace(c.MCPImage); value != "" {
+		return value
+	}
+	return strings.TrimSpace(c.Image)
 }
 
 // EffectivePull returns the docker --pull policy. Empty defaults to "missing".
@@ -2401,6 +2413,9 @@ type MCPServerConfig struct {
 	Command string `json:"command"`
 	// Args are the arguments to pass to the command
 	Args []string `json:"args,omitempty"`
+	// IsolationImage overrides the Docker isolation image for this stdio
+	// server. Empty uses isolation.docker.mcp_image, then isolation.docker.image.
+	IsolationImage string `json:"isolation_image,omitempty"`
 	// Env are environment variables to set for the server process (stdio only)
 	Env map[string]string `json:"env,omitempty"`
 	// EnvFile is the path to a file containing environment variables (stdio only)

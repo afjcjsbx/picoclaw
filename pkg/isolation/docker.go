@@ -45,12 +45,31 @@ var (
 // their meaning. For a remote daemon, docker.remote_root maps the local
 // instance-root path to the path shared with the daemon host.
 func applyDockerIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
+	return applyDockerIsolationWithImage(cmd, isolation, root, "")
+}
+
+// applyDockerIsolationWithImage is applyDockerIsolation with an optional
+// per-command image override (used by MCP stdio servers).
+func applyDockerIsolationWithImage(
+	cmd *exec.Cmd,
+	isolation config.IsolationConfig,
+	root string,
+	imageOverride string,
+) error {
 	if !isolation.Enabled || cmd == nil || cmd.Path == "" || len(cmd.Args) == 0 {
 		return nil
 	}
 	if err := validateDockerConfigFor(isolation.Docker, isolation.BlockNetwork); err != nil {
 		return err
 	}
+	dockerCfg := isolation.Docker
+	if override := strings.TrimSpace(imageOverride); override != "" {
+		if err := validateDockerToken("isolation_image", override); err != nil {
+			return err
+		}
+		dockerCfg.Image = override
+	}
+	dockerCfg.Network = isolation.EffectiveDockerNetwork()
 	dockerPath, err := exec.LookPath("docker")
 	if err != nil {
 		return fmt.Errorf(
@@ -82,14 +101,12 @@ func applyDockerIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root 
 	if mountErr := validateDockerMountPlan(plan); mountErr != nil {
 		return mountErr
 	}
-	hostPlan, err := mapDockerHostPlan(plan, root, isolation.Docker.EffectiveRemoteRoot())
+	hostPlan, err := mapDockerHostPlan(plan, root, dockerCfg.EffectiveRemoteRoot())
 	if err != nil {
 		return err
 	}
 
 	name := "picoclaw-" + uuid.NewString()
-	dockerCfg := isolation.Docker
-	dockerCfg.Network = isolation.EffectiveDockerNetwork()
 	dockerArgs := buildDockerRunArgs(
 		dockerCommandEntrypoint(originalArgs[0], originalPath, execDir),
 		originalArgs,
@@ -734,6 +751,11 @@ func validateDockerConfig(cfg config.DockerIsolationConfig) error {
 	}
 	if err := validateDockerToken("image", cfg.Image); err != nil {
 		return err
+	}
+	if mcpImage := strings.TrimSpace(cfg.MCPImage); mcpImage != "" {
+		if err := validateDockerToken("mcp_image", mcpImage); err != nil {
+			return err
+		}
 	}
 	if host := cfg.EffectiveHost(); host != "" {
 		if err := validateDockerToken("host", host); err != nil {

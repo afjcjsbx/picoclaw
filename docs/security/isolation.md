@@ -71,6 +71,7 @@ Restart PicoClaw after changing the block. There is no automatic fallback when t
 | `expose_paths` | array | `[]` | Explicit host paths made visible inside the isolated environment; only used when `enabled` is `true` |
 | `block_network` | bool | `false` | Keeps child processes off the host network: a network namespace on Linux, `--network none` on Docker. Preflight rejects it on the native macOS and Windows backends |
 | `docker.image` | string | `""` | Required for `backend: "docker"`: image providing the command runtime and `/bin/sh` |
+| `docker.mcp_image` | string | `""` | Optional Docker image override for MCP stdio servers; empty uses `docker.image`. A per-server `tools.mcp.servers.<name>.isolation_image` overrides it |
 | `docker.host` | string | `""` | Optional Docker daemon endpoint (`ssh://user@host`, `tcp://host:2376`, ...). Empty uses `DOCKER_HOST`, the active Docker context, or the default socket |
 | `docker.remote_root` | string | `""` | Instance-root path on a remote Docker host when it differs from the local path; requires a shared filesystem mounted on both hosts |
 | `docker.network` | string | `""` | Docker `--network` value. Empty keeps Docker's default network (enabled); `none` disables container networking |
@@ -219,6 +220,59 @@ How the container is started:
 - Preflight checks the Docker CLI, runs `docker info` to verify the daemon is
   reachable, validates the configuration and checks that local mount sources
   exist.
+
+#### MCP server image override
+
+Shell commands and MCP stdio servers can use different images. `exec` commands
+use `isolation.docker.image` (the minimal runtime image); if an MCP server needs
+Node, Python, Go, or other toolchains, build a specialized image starting from
+the isolation image (or point to any image with the required command) and select
+it with `isolation.docker.mcp_image`:
+
+```dockerfile
+FROM afjcjsbx/picoclaw-isolation:latest
+RUN apk add --no-cache python3
+```
+
+```json
+{
+  "isolation": {
+    "enabled": true,
+    "backend": "docker",
+    "docker": {
+      "image": "afjcjsbx/picoclaw-isolation:latest",
+      "mcp_image": "my-picoclaw-isolation-python:latest"
+    }
+  }
+}
+```
+
+To give individual servers different images, set `isolation_image` on the
+server entry under `tools.mcp.servers`:
+
+```json
+{
+  "tools": {
+    "mcp": {
+      "enabled": true,
+      "servers": {
+        "playwright": {
+          "enabled": true,
+          "command": "npx",
+          "args": ["-y", "@playwright/mcp@latest"],
+          "isolation_image": "my-picoclaw-isolation-node:latest"
+        }
+      }
+    }
+  }
+}
+```
+
+Image precedence for an MCP stdio server is:
+`isolation_image` (per server) → `isolation.docker.mcp_image` →
+`isolation.docker.image`. The override applies only to the Docker backend and
+does not change the image used for `exec` commands. If `image` is the only
+field set, all isolated child processes use the same image as before.
 
 #### Remote Docker
 

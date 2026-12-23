@@ -355,6 +355,7 @@ func TestValidateDockerConfig(t *testing.T) {
 		{name: "missing image", cfg: config.DockerIsolationConfig{}},
 		{name: "image starts with dash", cfg: config.DockerIsolationConfig{Image: "-alpine"}},
 		{name: "image with space", cfg: config.DockerIsolationConfig{Image: "alpine 3.20"}},
+		{name: "mcp image with space", cfg: config.DockerIsolationConfig{Image: "alpine", MCPImage: "mcp image"}},
 		{name: "host with space", cfg: config.DockerIsolationConfig{Image: "alpine", Host: "ssh://a b"}},
 		{name: "relative remote root", cfg: config.DockerIsolationConfig{Image: "alpine", RemoteRoot: "srv/picoclaw"}},
 		{name: "remote root comma", cfg: config.DockerIsolationConfig{Image: "alpine", RemoteRoot: "/srv/a,b"}},
@@ -647,5 +648,41 @@ func TestDockerCLIEnvIgnoresChildConnectionVars(t *testing.T) {
 		if strings.Contains(joined, unwanted) {
 			t.Fatalf("dockerCLIEnv() leaked child value %q: %v", unwanted, env)
 		}
+	}
+}
+
+func TestApplyDockerIsolationImageOverride(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as a fake docker CLI")
+	}
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	root := t.TempDir()
+	cmd := exec.Command("/bin/sh", "-c", "true")
+	cmd.Env = []string{"HOME=" + filepath.Join(root, "home")}
+	isolationCfg := config.IsolationConfig{
+		Enabled: true,
+		Backend: config.IsolationBackendDocker,
+		Docker:  config.DockerIsolationConfig{Image: "base:latest"},
+	}
+	if err := applyDockerIsolationWithImage(cmd, isolationCfg, root, "python-mcp:3.13"); err != nil {
+		t.Fatalf("applyDockerIsolationWithImage() error = %v", err)
+	}
+	defer Release(cmd)
+	joined := strings.Join(cmd.Args, "\x00")
+	if !strings.Contains(joined, "\x00python-mcp:3.13\x00") {
+		t.Fatalf("override image missing from docker args: %v", cmd.Args)
+	}
+	if strings.Contains(joined, "base:latest") {
+		t.Fatalf("base image unexpectedly used: %v", cmd.Args)
+	}
+
+	invalid := exec.Command("/bin/sh", "-c", "true")
+	invalid.Env = cmd.Env
+	if err := applyDockerIsolationWithImage(invalid, isolationCfg, root, "bad image"); err == nil {
+		t.Fatal("applyDockerIsolationWithImage() accepted an invalid override")
 	}
 }

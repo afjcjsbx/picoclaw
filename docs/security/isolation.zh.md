@@ -71,6 +71,7 @@ sudo apk add bubblewrap       # Alpine
 | `expose_paths` | array | `[]` | 显式带入隔离环境的宿主路径；仅在 `enabled` 为 `true` 时生效 |
 | `block_network` | bool | `false` | 隔离子进程网络：Linux 使用网络命名空间，Docker 使用 `--network none`；原生 macOS/Windows 在预检阶段会拒绝 |
 | `docker.image` | string | `""` | `backend: "docker"` 时必需：提供命令运行时与 `/bin/sh` 的镜像 |
+| `docker.mcp_image` | string | `""` | 可选的 MCP stdio server Docker 镜像覆盖；为空使用 `docker.image`，单服务器 `tools.mcp.servers.<name>.isolation_image` 可再次覆盖 |
 | `docker.host` | string | `""` | 可选 Docker daemon 端点（如 `ssh://user@host`、`tcp://host:2376`）；为空时使用 `DOCKER_HOST`、当前 context 或默认 socket |
 | `docker.remote_root` | string | `""` | 远程 Docker 宿主机上的实例根路径（需共享文件系统）；容器内目标保持本地路径 |
 | `docker.network` | string | `""` | Docker `--network` 值；为空使用 Docker 默认网络（开启），`none` 关闭网络 |

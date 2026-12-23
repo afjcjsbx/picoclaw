@@ -50,6 +50,7 @@ Isolation lives under:
     "expose_paths": [],
     "docker": {
       "image": "afjcjsbx/picoclaw-isolation:latest",
+      "mcp_image": "",
       "host": "",
       "remote_root": "",
       "network": "",
@@ -68,6 +69,7 @@ Field meanings:
 - `backend`: `auto` (native backend for the host OS), `bubblewrap`, `seatbelt`, `windows`, or `docker`. Default: `auto`.
 - `expose_paths`: explicitly exposes host paths inside the isolated environment. It only matters when `enabled=true`. Linux and Docker support path remapping; macOS supports same-path access only.
 - `docker.image`: image for the Docker backend; it must contain the command runtime and `/bin/sh` for `exec`.
+- `docker.mcp_image`: optional Docker image for MCP stdio servers; empty uses `docker.image`. A server's `isolation_image` overrides it.
 - `docker.host`: optional Docker daemon endpoint (for example `ssh://pi@host` or `tcp://host:2376`). Empty uses `DOCKER_HOST`, the active context, or the default socket.
 - `docker.remote_root`: path of the instance root on a remote Docker host when it differs from the local path (shared filesystem required). Container targets keep their local paths.
 - `docker.network`, `docker.user`, `docker.pull`, `docker.extra_args`: `--network`, `--user`, `--pull`, and extra trusted `docker run` arguments. Empty network uses Docker's default enabled network; `block_network: true` forces `none`.
@@ -239,9 +241,12 @@ variables, Docker config, and `SSH_AUTH_SOCK` for the CLI so remote daemons
 unchanged.
 
 Preflight validates the config, runs `docker info` against the selected
-daemon, and validates local mount sources. `Release(cmd)` drops per-command
-tracking after exit; `CleanupPID(pid)` runs `docker rm -f` before a caller
-kills the Docker CLI, because killing the CLI does not stop its container.
+daemon, and validates local mount sources. `StartWithDockerImage(cmd, image)`
+lets an MCP stdio server select `tools.mcp.servers.<name>.isolation_image` or
+`isolation.docker.mcp_image` without changing the exec image; empty uses
+`isolation.docker.image`. `Release(cmd)` drops per-command tracking after exit
+and removes containers left by a killed CLI; `CleanupPID(pid)` is used by
+forced shutdown paths that cannot wait.
 The optional integration test is gated by `PICOCLAW_DOCKER_TEST=1`.
 
 ### Linux

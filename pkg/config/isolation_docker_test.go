@@ -17,6 +17,7 @@ func TestIsolationDockerConfigRoundTrip(t *testing.T) {
 			"block_network": true,
 			"docker": {
 				"image": "alpine:3.20",
+				"mcp_image": "mcp-python:3.13",
 				"host": "ssh://pi@buildbox",
 				"remote_root": "/srv/picoclaw",
 				"network": "",
@@ -50,6 +51,9 @@ func TestIsolationDockerConfigRoundTrip(t *testing.T) {
 	if !cfg.Isolation.Docker.NetworkEnabled() {
 		t.Fatal("Docker.NetworkEnabled() should stay true for empty network")
 	}
+	if got := cfg.Isolation.Docker.EffectiveMCPImage(); got != "mcp-python:3.13" {
+		t.Fatalf("EffectiveMCPImage() = %q, want mcp-python:3.13", got)
+	}
 	if got := cfg.Isolation.Docker.EffectivePull(); got != "never" {
 		t.Fatalf("EffectivePull() = %q, want never", got)
 	}
@@ -77,5 +81,40 @@ func TestIsolationBackendAliases(t *testing.T) {
 		if got := cfg.EffectiveBackend(); got != want {
 			t.Errorf("EffectiveBackend(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestIsolationMCPImageOverride(t *testing.T) {
+	docker := DockerIsolationConfig{Image: "base:latest"}
+	if got := docker.EffectiveMCPImage(); got != "base:latest" {
+		t.Fatalf("EffectiveMCPImage() = %q, want base:latest", got)
+	}
+	docker.MCPImage = " mcp:latest "
+	if got := docker.EffectiveMCPImage(); got != "mcp:latest" {
+		t.Fatalf("EffectiveMCPImage() = %q, want mcp:latest", got)
+	}
+
+	cfg := DefaultConfig()
+	raw := []byte(`{
+		"version": 3,
+		"tools": {
+			"mcp": {
+				"enabled": true,
+				"servers": {
+					"filesystem": {
+						"enabled": true,
+						"command": "npx",
+						"args": ["-y", "@modelcontextprotocol/server-filesystem"],
+						"isolation_image": "mcp-node:22"
+					}
+				}
+			}
+		}
+	}`)
+	if err := json.Unmarshal(raw, cfg); err != nil {
+		t.Fatalf("json.Unmarshal MCP isolation image: %v", err)
+	}
+	if got := cfg.Tools.MCP.Servers["filesystem"].IsolationImage; got != "mcp-node:22" {
+		t.Fatalf("IsolationImage = %q, want mcp-node:22", got)
 	}
 }

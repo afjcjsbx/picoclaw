@@ -486,7 +486,14 @@ func preflight(isolation config.IsolationConfig) error {
 // post-start platform hooks required by the active backend. Callers must call
 // Release(cmd) after the process exits to discard per-command bookkeeping.
 func Start(cmd *exec.Cmd) error {
-	if err := PrepareCommand(cmd); err != nil {
+	return StartWithDockerImage(cmd, "")
+}
+
+// StartWithDockerImage is Start with an optional Docker image override for
+// this command. An empty image uses isolation.docker.image; non-Docker
+// backends ignore the override.
+func StartWithDockerImage(cmd *exec.Cmd, dockerImage string) error {
+	if err := prepareCommand(cmd, dockerImage); err != nil {
 		return err
 	}
 	if err := cmd.Start(); err != nil {
@@ -514,25 +521,7 @@ func Start(cmd *exec.Cmd) error {
 // Start while returning the command's final exit status. It releases the
 // per-command bookkeeping automatically.
 func Run(cmd *exec.Cmd) error {
-	if err := PrepareCommand(cmd); err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		cleanupPendingPlatformResources(cmd)
-		return err
-	}
-	isolation := CurrentConfig()
-	root := ""
-	if isolation.Enabled {
-		var err error
-		root, err = ResolveInstanceRoot()
-		if err != nil {
-			terminateStartedCommand(cmd)
-			return err
-		}
-	}
-	if err := postStartPlatformIsolation(cmd, isolation, root); err != nil {
-		terminateStartedCommand(cmd)
+	if err := StartWithDockerImage(cmd, ""); err != nil {
 		return err
 	}
 	defer Release(cmd)
@@ -551,6 +540,10 @@ func terminateStartedCommand(cmd *exec.Cmd) {
 // PrepareCommand mutates the command in-place so it inherits the configured
 // isolated environment before being started by the caller.
 func PrepareCommand(cmd *exec.Cmd) error {
+	return prepareCommand(cmd, "")
+}
+
+func prepareCommand(cmd *exec.Cmd, dockerImage string) error {
 	isolation := CurrentConfig()
 	if err := preflightCached(); err != nil {
 		return err
@@ -561,7 +554,11 @@ func PrepareCommand(cmd *exec.Cmd) error {
 			return err
 		}
 		ApplyUserEnv(cmd, root)
-		if err := applyPlatformIsolation(cmd, isolation, root); err != nil {
+		if dockerImage == "" {
+			if err := applyPlatformIsolation(cmd, isolation, root); err != nil {
+				return err
+			}
+		} else if err := applyPlatformIsolationWithImage(cmd, isolation, root, dockerImage); err != nil {
 			return err
 		}
 	}

@@ -83,6 +83,7 @@ new tool-definition cache entry.
 | `type`     | string  | no       | Transport type: `stdio`, `sse`, `http` (alias: `streamable-http`)                                                                                               |
 | `command`  | string  | stdio    | Executable command for stdio transport                                                                                                                          |
 | `args`     | array   | no       | Command arguments for stdio transport                                                                                                                           |
+| `isolation_image` | string | no | Docker image override for this stdio server when `isolation.backend` is `docker`. Empty uses `isolation.docker.mcp_image`, then `isolation.docker.image`. Lets Node/Python/Go MCP servers use a specialized image without changing the image used by `exec` commands. |
 | `env`      | object  | no       | Environment variables for stdio process                                                                                                                         |
 | `env_file` | string  | no       | Path to environment file for stdio process                                                                                                                      |
 | `inherit_env` | bool | no | Pass the full PicoClaw process environment to this stdio server. Defaults to `false`. |

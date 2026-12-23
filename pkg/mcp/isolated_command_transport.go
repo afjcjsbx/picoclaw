@@ -34,6 +34,7 @@ const isolatedCommandTerminateDuration = 5 * time.Second
 type isolatedCommandTransport struct {
 	Command           *exec.Cmd
 	TerminateDuration time.Duration
+	DockerImage       string
 }
 
 // ForceClose kills the stdio child without waiting for the graceful close
@@ -62,7 +63,7 @@ func (t *isolatedCommandTransport) Connect(ctx context.Context) (sdkmcp.Connecti
 	if err != nil {
 		return nil, err
 	}
-	if err := isolation.Start(t.Command); err != nil {
+	if err := isolation.StartWithDockerImage(t.Command, t.DockerImage); err != nil {
 		return nil, err
 	}
 	td := t.TerminateDuration

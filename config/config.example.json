@@ -1,12 +1,13 @@
 {
   "version": 3,
   "isolation": {
-    "_comment": "Opt-in child-process isolation. backend: auto (native), bubblewrap, seatbelt, windows or docker. Docker needs isolation.docker.image and a reachable daemon; set host for a remote daemon and remote_root when the instance root has a different path on a shared filesystem.",
+    "_comment": "Opt-in child-process isolation. backend: auto (native), bubblewrap, seatbelt, windows or docker. Docker needs isolation.docker.image and a reachable daemon; mcp_image (or a per-server tools.mcp.servers.<name>.isolation_image) can override the image for MCP stdio servers; set host for a remote daemon and remote_root when the instance root has a different path on a shared filesystem.",
     "enabled": false,
     "backend": "auto",
     "expose_paths": [],
     "docker": {
       "image": "afjcjsbx/picoclaw-isolation:latest",
+      "mcp_image": "",
       "host": "",
       "remote_root": "",
       "network": "",

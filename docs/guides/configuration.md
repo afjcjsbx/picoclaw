@@ -619,7 +619,7 @@ The workspace restriction only controls paths. To confine child processes at the
 | `isolation.backend` | string | `"auto"` | `auto` (native platform backend), `bubblewrap`, `seatbelt`, `windows`, or `docker` |
 | `isolation.expose_paths` | array | `[]` | Host paths exposed inside the sandbox as `{source, target, mode}`, where `mode` is `ro` or `rw` |
 | `isolation.block_network` | bool | `false` | Isolate child processes from the host network: network namespace on Linux, `--network none` on Docker. Rejected on native macOS and Windows backends. When `false`, sandboxed commands still reach host loopback, the LAN and cloud metadata endpoints |
-| `isolation.docker` | object | `{}` | Docker backend settings: `image` (required), `host`, `remote_root`, `network`, `user`, `pull`, `extra_args` |
+| `isolation.docker` | object | `{}` | Docker backend settings: `image` (required), `mcp_image` (optional MCP server image), `host`, `remote_root`, `network`, `user`, `pull`, `extra_args` |
 
 Linux requires `bwrap` (bubblewrap); macOS uses Seatbelt through `sandbox-exec`; Windows applies process-level restrictions. Setting `isolation.backend` to `docker` runs each child process in a container from `isolation.docker.image` on any platform with the Docker CLI and a reachable local or remote daemon (see [Docker](../security/isolation.md#docker) and [Remote Docker](../security/isolation.md#remote-docker)). When isolation is enabled, `HOME`, `TMPDIR` and the XDG directories are redirected to the instance root, and only an allowlist of environment variables is inherited. The workspace restriction and process isolation complement each other and do not replace each other.
 
