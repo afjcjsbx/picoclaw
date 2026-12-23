@@ -1041,15 +1041,24 @@ func (m *Manager) close(parent context.Context, timeout time.Duration) error {
 				})
 			// Graceful close did not finish for every server: kill the stdio
 			// children that are still around so they do not outlive the
-			// gateway or accumulate across reloads.
+			// gateway or accumulate across reloads. They run in parallel: a
+			// force close can wait on container cleanup, and doing that one
+			// server at a time would stretch the shutdown past its deadline.
+			var forced sync.WaitGroup
 			for _, conn := range servers {
-				if conn != nil && conn.forceClose != nil {
-					if err := conn.forceClose(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				if conn == nil || conn.forceClose == nil {
+					continue
+				}
+				forced.Add(1)
+				go func(forceClose func() error) {
+					defer forced.Done()
+					if err := forceClose(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 						logger.WarnCF("mcp", "Failed to force-close MCP server process",
 							map[string]any{"error": err.Error()})
 					}
-				}
+				}(conn.forceClose)
 			}
+			forced.Wait()
 			errs = append(errs, fmt.Errorf("closing %d server(s): %w", remaining, ctx.Err()))
 			remaining = 0
 		}

@@ -193,7 +193,7 @@ sudo apk add bubblewrap       # Alpine
 - 只转发净化后的子进程环境（`-e NAME`），跳过 Docker 连接变量和 `SSH_AUTH_SOCK`；重定向后的 `HOME`/`USERPROFILE` 显式传入。
 - 默认使用宿主 UID:GID（`docker.user` 可覆盖）。Docker 后端仅支持 POSIX 宿主机（Linux、macOS 等）；PicoClaw 运行在 Windows 上时预检会拒绝该后端。
 - 默认使用 Docker 默认网络（开启）；设置 `docker.network`（如 `none`）或 `block_network: true` 可关闭容器网络。两者冲突时预检会报错。
-- 正常退出由 `--rm` 清理容器。命令被终止、超时或 stdio 传输被强制关闭时，PicoClaw 在杀掉 Docker CLI 之前执行 `docker rm -f <name>`，因为仅杀掉 CLI 不会停止容器。
+- 正常退出由 `--rm` 清理容器。命令被终止、超时或 stdio 传输被强制关闭时，PicoClaw 在 Docker CLI 被杀掉之后执行 `docker rm -f <name>`，因为仅杀掉 CLI 不会停止容器；强制关闭 MCP 时各服务器并行清理。
 - 预检检查 Docker CLI、运行 `docker info` 验证 daemon 可达性，并校验配置和本地挂载源。
 
 #### 远程 Docker

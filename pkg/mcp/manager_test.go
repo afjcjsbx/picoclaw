@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1051,6 +1052,44 @@ func TestClose_IdempotentOnEmptyManager(t *testing.T) {
 	}
 	if err := mgr.Close(); err != nil {
 		t.Fatalf("second close should be idempotent, got: %v", err)
+	}
+}
+
+// Force-closing stdio children can wait on container cleanup, so the manager
+// must not do it one server at a time after the deadline has already passed.
+func TestManagerCloseForceClosesServersInParallel(t *testing.T) {
+	const perServer = 200 * time.Millisecond
+	release := make(chan struct{})
+	defer close(release)
+
+	var forced atomic.Int32
+	mgr := NewManager()
+	for _, name := range []string{"alpha", "beta", "gamma"} {
+		conn, transport, err := newScriptedServerConnection(name, &sdkmcp.CallToolResult{}, nil)
+		if err != nil {
+			t.Fatalf("newScriptedServerConnection(%q) error = %v", name, err)
+		}
+		transport.onClose = func() { <-release }
+		conn.forceClose = func() error {
+			time.Sleep(perServer)
+			forced.Add(1)
+			return nil
+		}
+		mgr.mu.Lock()
+		mgr.servers[name] = conn
+		mgr.mu.Unlock()
+	}
+
+	start := time.Now()
+	if err := mgr.CloseWithTimeout(50 * time.Millisecond); err == nil {
+		t.Fatal("CloseWithTimeout() = nil, want deadline error")
+	}
+	elapsed := time.Since(start)
+	if got := forced.Load(); got != 3 {
+		t.Fatalf("forceClose called %d times, want 3", got)
+	}
+	if limit := 50*time.Millisecond + 2*perServer; elapsed > limit {
+		t.Fatalf("CloseWithTimeout() took %v, want forceClose calls to overlap (limit %v)", elapsed, limit)
 	}
 }
 
