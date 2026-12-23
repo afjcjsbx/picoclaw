@@ -251,7 +251,7 @@ uses it, so pull progress stays out of tool output and the command timeout. `Sta
 lets an MCP stdio server select `tools.mcp.servers.<name>.isolation_image` or
 `isolation.docker.mcp_image` without changing the exec image; empty uses
 `isolation.docker.image`. `Release(cmd)` drops per-command tracking after exit
-and removes containers left by a killed CLI; `CleanupPID(pid)` is used by
+and removes containers left by a killed CLI; `Cleanup(cmd)` is used by
 forced shutdown paths that cannot wait. Containers also carry a
 `picoclaw.isolation.owner=<hostname>:<pid>` label: the first successful
 preflight per daemon removes, in the background, containers whose owner process

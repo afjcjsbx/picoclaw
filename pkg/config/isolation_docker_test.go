@@ -48,8 +48,8 @@ func TestIsolationDockerConfigRoundTrip(t *testing.T) {
 	if cfg.Isolation.DockerNetworkEnabled() {
 		t.Fatal("DockerNetworkEnabled() = true with block_network")
 	}
-	if !cfg.Isolation.Docker.NetworkEnabled() {
-		t.Fatal("Docker.NetworkEnabled() should stay true for empty network")
+	if got := cfg.Isolation.Docker.EffectiveNetwork(); got != "" {
+		t.Fatalf("Docker.EffectiveNetwork() = %q, want empty (Docker's default network)", got)
 	}
 	if got := cfg.Isolation.Docker.EffectiveMCPImage(); got != "mcp-python:3.13" {
 		t.Fatalf("EffectiveMCPImage() = %q, want mcp-python:3.13", got)

@@ -338,12 +338,6 @@ func (c DockerIsolationConfig) EffectiveNetwork() string {
 	return value
 }
 
-// NetworkEnabled reports whether container networking is available. An empty
-// network keeps Docker's default network, so networking is enabled by default.
-func (c DockerIsolationConfig) NetworkEnabled() bool {
-	return !strings.EqualFold(c.EffectiveNetwork(), "none")
-}
-
 // EffectiveMCPImage returns the image for MCP stdio servers: mcp_image when
 // set, otherwise the base image used by other isolated commands.
 func (c DockerIsolationConfig) EffectiveMCPImage() string {

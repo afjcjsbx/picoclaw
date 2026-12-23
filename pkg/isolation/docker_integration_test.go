@@ -61,8 +61,8 @@ func TestDockerIsolationIntegration(t *testing.T) {
 	Configure(cfg)
 	t.Cleanup(func() { Configure(config.DefaultConfig()) })
 
-	if err := Preflight(); err != nil {
-		t.Fatalf("Preflight() error = %v", err)
+	if err := preflightCached(); err != nil {
+		t.Fatalf("preflight error = %v", err)
 	}
 
 	workspace := filepath.Join(root, "workspace")

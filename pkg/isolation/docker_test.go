@@ -201,7 +201,7 @@ func TestBuildDockerRunArgsDefaults(t *testing.T) {
 	if slices.Contains(args, "--network") {
 		t.Fatalf("docker args should omit --network so Docker's default applies: %v", args)
 	}
-	if !cfg.NetworkEnabled() {
+	if !(config.IsolationConfig{Docker: cfg}).DockerNetworkEnabled() {
 		t.Fatal("default Docker network should be enabled")
 	}
 	if got := cfg.EffectivePull(); got != "missing" {
@@ -269,7 +269,7 @@ func TestApplyDockerIsolationRewritesCommand(t *testing.T) {
 			Network: "none",
 		},
 	}
-	if err := applyDockerIsolation(cmd, isolationCfg, root); err != nil {
+	if err := applyDockerIsolation(cmd, isolationCfg, root, ""); err != nil {
 		t.Fatalf("applyDockerIsolation() error = %v", err)
 	}
 	defer Release(cmd)
@@ -318,7 +318,7 @@ func TestApplyDockerIsolationBlockNetwork(t *testing.T) {
 		BlockNetwork: true,
 		Docker:       config.DockerIsolationConfig{Image: "alpine:3.20"},
 	}
-	if err := applyDockerIsolation(cmd, isolationCfg, root); err != nil {
+	if err := applyDockerIsolation(cmd, isolationCfg, root, ""); err != nil {
 		t.Fatalf("applyDockerIsolation() error = %v", err)
 	}
 	defer Release(cmd)
@@ -603,7 +603,7 @@ func TestApplyDockerIsolationMapsRemoteRoot(t *testing.T) {
 			RemoteRoot: "/srv/picoclaw",
 		},
 	}
-	if err := applyDockerIsolation(cmd, isolationCfg, root); err != nil {
+	if err := applyDockerIsolation(cmd, isolationCfg, root, ""); err != nil {
 		t.Fatalf("applyDockerIsolation() error = %v", err)
 	}
 	defer Release(cmd)
@@ -654,7 +654,7 @@ func TestApplyDockerIsolationBareCommandDoesNotMountHostBinary(t *testing.T) {
 		Backend: config.IsolationBackendDocker,
 		Docker:  config.DockerIsolationConfig{Image: "alpine:3.20"},
 	}
-	if err := applyDockerIsolation(cmd, isolationCfg, root); err != nil {
+	if err := applyDockerIsolation(cmd, isolationCfg, root, ""); err != nil {
 		t.Fatalf("applyDockerIsolation() error = %v", err)
 	}
 	defer Release(cmd)
@@ -726,8 +726,8 @@ func TestApplyDockerIsolationImageOverride(t *testing.T) {
 		Backend: config.IsolationBackendDocker,
 		Docker:  config.DockerIsolationConfig{Image: "base:latest"},
 	}
-	if err := applyDockerIsolationWithImage(cmd, isolationCfg, root, "python-mcp:3.13"); err != nil {
-		t.Fatalf("applyDockerIsolationWithImage() error = %v", err)
+	if err := applyDockerIsolation(cmd, isolationCfg, root, "python-mcp:3.13"); err != nil {
+		t.Fatalf("applyDockerIsolation() error = %v", err)
 	}
 	defer Release(cmd)
 	joined := strings.Join(cmd.Args, "\x00")
@@ -740,8 +740,8 @@ func TestApplyDockerIsolationImageOverride(t *testing.T) {
 
 	invalid := exec.Command("/bin/sh", "-c", "true")
 	invalid.Env = cmd.Env
-	if err := applyDockerIsolationWithImage(invalid, isolationCfg, root, "bad image"); err == nil {
-		t.Fatal("applyDockerIsolationWithImage() accepted an invalid override")
+	if err := applyDockerIsolation(invalid, isolationCfg, root, "bad image"); err == nil {
+		t.Fatal("applyDockerIsolation() accepted an invalid override")
 	}
 }
 
@@ -822,7 +822,7 @@ func TestApplyDockerIsolationWorkingDirMount(t *testing.T) {
 				ExposePaths: tc.expose,
 				Docker:      config.DockerIsolationConfig{Image: "alpine:3.20"},
 			}
-			if err := applyDockerIsolation(cmd, cfg, root); err != nil {
+			if err := applyDockerIsolation(cmd, cfg, root, ""); err != nil {
 				t.Fatalf("applyDockerIsolation() error = %v", err)
 			}
 			defer Release(cmd)
@@ -859,7 +859,7 @@ func TestApplyDockerIsolationClearsHostLookupError(t *testing.T) {
 		Backend: config.IsolationBackendDocker,
 		Docker:  config.DockerIsolationConfig{Image: "alpine:3.20"},
 	}
-	if err := applyDockerIsolation(cmd, cfg, root); err != nil {
+	if err := applyDockerIsolation(cmd, cfg, root, ""); err != nil {
 		t.Fatalf("applyDockerIsolation() error = %v", err)
 	}
 	defer Release(cmd)
@@ -992,5 +992,87 @@ esac
 	}
 	if err := ensureDockerImage(dockerPath, cfg); err == nil {
 		t.Fatal("a failed pull must not be remembered as ready")
+	}
+}
+
+// startFakeDockerRun applies Docker isolation to a command and starts it
+// against a fake docker CLI. The CLI logs `rm` calls to the returned file;
+// `run` exits immediately, or hangs until killed when hang is true.
+func startFakeDockerRun(t *testing.T, hang bool) (*exec.Cmd, string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as a fake docker CLI")
+	}
+	dir := t.TempDir()
+	log := filepath.Join(dir, "rm.log")
+	run := "exit 0"
+	if hang {
+		run = "exec sleep 30"
+	}
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\nrm) echo \"$@\" >> %s ;;\nrun) %s ;;\nesac\n", log, run)
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	root := t.TempDir()
+	if err := PrepareInstanceRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", "true")
+	cfg := config.IsolationConfig{
+		Enabled: true,
+		Backend: config.IsolationBackendDocker,
+		Docker:  config.DockerIsolationConfig{Image: "alpine:3.20"},
+	}
+	if err := applyDockerIsolation(cmd, cfg, root, ""); err != nil {
+		t.Fatalf("applyDockerIsolation() error = %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if err := postStartDockerIsolation(cmd, cfg, root); err != nil {
+		t.Fatal(err)
+	}
+	return cmd, log
+}
+
+func readRemoveLog(t *testing.T, log string) string {
+	t.Helper()
+	got, err := os.ReadFile(log)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(got)
+}
+
+func TestReleaseRemovesContainerOfKilledCLI(t *testing.T) {
+	cmd, log := startFakeDockerRun(t, true)
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	Release(cmd)
+	if got := readRemoveLog(t, log); !strings.HasPrefix(got, "rm -f picoclaw-") {
+		t.Fatalf("docker rm log = %q, want the killed CLI's container removed", got)
+	}
+}
+
+func TestReleaseKeepsCleanExitAlone(t *testing.T) {
+	cmd, log := startFakeDockerRun(t, false)
+	_ = cmd.Wait()
+	Release(cmd)
+	if got := readRemoveLog(t, log); got != "" {
+		t.Fatalf("docker rm log = %q, want no cleanup: --rm already removed the container", got)
+	}
+}
+
+func TestCleanupRemovesContainerOnceBeforeWait(t *testing.T) {
+	cmd, log := startFakeDockerRun(t, true)
+	_ = cmd.Process.Kill()
+	Cleanup(cmd)
+	_ = cmd.Wait()
+	Release(cmd)
+	got := readRemoveLog(t, log)
+	if !strings.HasPrefix(got, "rm -f picoclaw-") || strings.Count(got, "rm -f") != 1 {
+		t.Fatalf("docker rm log = %q, want exactly one removal", got)
 	}
 }

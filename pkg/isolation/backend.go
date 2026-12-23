@@ -45,12 +45,9 @@ func isBackendSupportedOn(goos, backend string) bool {
 	}
 }
 
-// applyPlatformIsolation dispatches to the configured backend.
-func applyPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
-	return applyPlatformIsolationWithImage(cmd, isolation, root, "")
-}
-
-func applyPlatformIsolationWithImage(
+// applyPlatformIsolation dispatches to the configured backend. dockerImage is
+// an optional per-command Docker image override that native backends ignore.
+func applyPlatformIsolation(
 	cmd *exec.Cmd,
 	isolation config.IsolationConfig,
 	root string,
@@ -58,7 +55,7 @@ func applyPlatformIsolationWithImage(
 ) error {
 	switch resolvedBackend(isolation) {
 	case config.IsolationBackendDocker:
-		return applyDockerIsolationWithImage(cmd, isolation, root, dockerImage)
+		return applyDockerIsolation(cmd, isolation, root, dockerImage)
 	default:
 		return applyNativePlatformIsolation(cmd, isolation, root)
 	}

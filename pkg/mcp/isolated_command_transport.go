@@ -48,7 +48,7 @@ func (t *isolatedCommandTransport) ForceClose() error {
 		return err
 	}
 	// Stop a Docker isolation container after killing its CLI.
-	isolation.CleanupPID(t.Command.Process.Pid)
+	isolation.Cleanup(t.Command)
 	isolation.Release(t.Command)
 	return nil
 }
@@ -94,9 +94,9 @@ func (s *isolatedPipeRWC) Close() error {
 	}
 	forced := false
 	defer func() {
-		if forced && s.cmd.Process != nil {
+		if forced {
 			// Stop a Docker isolation container before releasing its CLI.
-			isolation.CleanupPID(s.cmd.Process.Pid)
+			isolation.Cleanup(s.cmd)
 		}
 		isolation.Release(s.cmd)
 	}()

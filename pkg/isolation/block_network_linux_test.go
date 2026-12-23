@@ -82,7 +82,7 @@ func TestApplyPlatformIsolation_BlockNetwork_AddsUnshareNet(t *testing.T) {
 		t.Setenv("PATH", filepath.Dir(bwrapPath)+string(os.PathListSeparator)+origPath)
 		t.Setenv(config.EnvHome, root)
 
-		if applyErr := applyPlatformIsolation(cmd, isolation, root); applyErr != nil {
+		if applyErr := applyPlatformIsolation(cmd, isolation, root, ""); applyErr != nil {
 			t.Fatalf("applyPlatformIsolation(BlockNetwork=%v) error = %v", blockNet, applyErr)
 		}
 

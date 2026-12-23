@@ -42,7 +42,6 @@ type dockerContainerRef struct {
 
 var (
 	dockerContainersByCmd sync.Map // *exec.Cmd -> dockerContainerRef
-	dockerContainersByPID sync.Map // int -> dockerContainerRef
 	dockerReapedHosts     sync.Map // daemon endpoint -> struct{}: orphans already reaped
 
 	dockerImageMu     sync.Mutex // serializes pulls so concurrent spawns share one
@@ -54,14 +53,10 @@ var (
 // instance root, working directory and explicitly exposed paths are bind
 // mounted at the same absolute paths so relative and absolute arguments keep
 // their meaning. For a remote daemon, docker.remote_root maps the local
-// instance-root path to the path shared with the daemon host.
-func applyDockerIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
-	return applyDockerIsolationWithImage(cmd, isolation, root, "")
-}
-
-// applyDockerIsolationWithImage is applyDockerIsolation with an optional
-// per-command image override (used by MCP stdio servers).
-func applyDockerIsolationWithImage(
+// instance-root path to the path shared with the daemon host. A non-empty
+// imageOverride replaces isolation.docker.image for this command (MCP stdio
+// servers).
+func applyDockerIsolation(
 	cmd *exec.Cmd,
 	isolation config.IsolationConfig,
 	root string,
@@ -171,10 +166,6 @@ func postStartDockerIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, r
 		return nil
 	}
 	ref, _ := refAny.(dockerContainerRef)
-	if ref.name == "" {
-		return nil
-	}
-	dockerContainersByPID.Store(cmd.Process.Pid, ref)
 	if logger.IsDebugEnabled() {
 		logger.DebugCF("isolation", "docker isolation container started", map[string]any{
 			"container": ref.name,
@@ -198,24 +189,21 @@ func cleanupPendingDockerResources(cmd *exec.Cmd) {
 		// Start failed before a container could be created.
 		return
 	}
-	dockerContainersByPID.Delete(cmd.Process.Pid)
 	cleanupDockerContainer(ref)
 }
 
-// CleanupPID removes the Docker container associated with a child process.
-// Killing the docker CLI does not stop the container it started. Normal
-// callers let Release clean up after Wait sees a killed CLI; CleanupPID is for
-// forced shutdown paths that cannot wait.
-func CleanupPID(pid int) {
-	if pid <= 0 {
+// Cleanup removes the Docker container behind cmd right away. Killing the
+// docker CLI does not stop the container it started. Normal callers let
+// Release clean up after Wait sees a killed CLI; Cleanup is for forced shutdown
+// paths that cannot wait.
+func Cleanup(cmd *exec.Cmd) {
+	if cmd == nil {
 		return
 	}
-	refAny, ok := dockerContainersByPID.LoadAndDelete(pid)
-	if !ok {
-		return
+	if refAny, ok := dockerContainersByCmd.LoadAndDelete(cmd); ok {
+		ref, _ := refAny.(dockerContainerRef)
+		cleanupDockerContainer(ref)
 	}
-	ref, _ := refAny.(dockerContainerRef)
-	cleanupDockerContainer(ref)
 }
 
 // Release drops the bookkeeping associated with a command after Wait and
@@ -229,18 +217,11 @@ func Release(cmd *exec.Cmd) {
 		return
 	}
 	refAny, ok := dockerContainersByCmd.LoadAndDelete(cmd)
-	if !ok || cmd.Process == nil {
+	if !ok || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() >= 0 {
 		return
 	}
 	ref, _ := refAny.(dockerContainerRef)
-	needsCleanup := false
-	if current, ok := dockerContainersByPID.LoadAndDelete(cmd.Process.Pid); ok {
-		currentRef, _ := current.(dockerContainerRef)
-		needsCleanup = currentRef == ref
-	}
-	if needsCleanup && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() < 0 {
-		cleanupDockerContainer(ref)
-	}
+	cleanupDockerContainer(ref)
 }
 
 // ensureDockerImage pulls a missing image once, before the first command that

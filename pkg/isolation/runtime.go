@@ -402,15 +402,6 @@ func validateDarwinExposePaths(items []config.ExposePath, root string) error {
 	return nil
 }
 
-func isSupportedOn(goos string) bool {
-	switch goos {
-	case "linux", "windows", "darwin":
-		return true
-	default:
-		return false
-	}
-}
-
 // preflightCached runs preflight at most once per configuration generation.
 // Failures are cached only for preflightRetryAfter so spawns do not each pay
 // for a failing probe, yet a recovered environment is picked up without a
@@ -430,12 +421,6 @@ func preflightCached() error {
 	err := preflight(isolation)
 	preflightCache = preflightResult{done: true, gen: gen, err: err, at: time.Now()}
 	return err
-}
-
-// Preflight validates the configured isolation state and prepares the instance
-// runtime directories before any child process is launched.
-func Preflight() error {
-	return preflight(CurrentConfig())
 }
 
 func preflight(isolation config.IsolationConfig) error {
@@ -564,13 +549,7 @@ func prepareCommand(cmd *exec.Cmd, dockerImage string) error {
 			return err
 		}
 		ApplyUserEnv(cmd, root)
-		if dockerImage == "" {
-			if err := applyPlatformIsolation(cmd, isolation, root); err != nil {
-				return err
-			}
-		} else if err := applyPlatformIsolationWithImage(cmd, isolation, root, dockerImage); err != nil {
-			return err
-		}
+		return applyPlatformIsolation(cmd, isolation, root, dockerImage)
 	}
 	return nil
 }
