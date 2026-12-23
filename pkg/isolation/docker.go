@@ -952,20 +952,29 @@ func validateDockerConfigFor(cfg config.DockerIsolationConfig, blockNetwork bool
 
 // dockerLifecycleFlag rejects extra arguments that would break the exec-style
 // lifecycle or the bookkeeping used to remove a container when a command is
-// killed.
+// killed: detaching, attaching or allocating a tty (PicoClaw sets the tty from
+// its own stdin), disabling signal forwarding (a killed docker CLI would then
+// leave the command running), and naming, entrypoint or cidfile overrides.
 func dockerLifecycleFlag(arg string) bool {
-	name := arg
-	if idx := strings.IndexByte(name, '='); idx >= 0 {
-		name = name[:idx]
-	}
+	name, _, _ := strings.Cut(arg, "=")
 	switch name {
 	case "-d", "--detach", "--name", "--cidfile", "--entrypoint",
-		"--rm", "--interactive", "-i", "--":
+		"--rm", "--interactive", "-i", "--tty", "-t", "--attach", "-a",
+		"--sig-proxy", "--":
 		return true
 	}
-	if strings.HasPrefix(name, "-") && !strings.HasPrefix(name, "--") &&
-		strings.ContainsRune(name[1:], 'd') {
-		return true
+	if !strings.HasPrefix(name, "-") || strings.HasPrefix(name, "--") {
+		return false
+	}
+	// A cluster of short flags such as -dt. The first flag that takes a value
+	// swallows the rest of the token (-edebug=1 is -e "debug=1", not -d).
+	for _, flag := range name[1:] {
+		switch flag {
+		case 'd', 'i', 't', 'a':
+			return true
+		case 'c', 'e', 'h', 'l', 'm', 'p', 'u', 'v', 'w':
+			return false
+		}
 	}
 	return false
 }

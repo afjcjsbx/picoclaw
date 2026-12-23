@@ -406,6 +406,17 @@ func TestValidateDockerConfig(t *testing.T) {
 		{name: "rm override", cfg: config.DockerIsolationConfig{Image: "alpine", ExtraArgs: []string{"--rm=false"}}},
 		{name: "end of options", cfg: config.DockerIsolationConfig{Image: "alpine", ExtraArgs: []string{"--"}}},
 		{name: "combined detach", cfg: config.DockerIsolationConfig{Image: "alpine", ExtraArgs: []string{"-dt"}}},
+		{name: "tty", cfg: config.DockerIsolationConfig{Image: "alpine", ExtraArgs: []string{"--tty"}}},
+		{name: "short tty", cfg: config.DockerIsolationConfig{Image: "alpine", ExtraArgs: []string{"-t"}}},
+		{name: "attach", cfg: config.DockerIsolationConfig{Image: "alpine", ExtraArgs: []string{"--attach=stdout"}}},
+		{
+			name: "sig-proxy off",
+			cfg:  config.DockerIsolationConfig{Image: "alpine", ExtraArgs: []string{"--sig-proxy=false"}},
+		},
+		{
+			name: "combined tty and interactive",
+			cfg:  config.DockerIsolationConfig{Image: "alpine", ExtraArgs: []string{"-ti"}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -413,6 +424,18 @@ func TestValidateDockerConfig(t *testing.T) {
 				t.Fatal("validateDockerConfig() = nil, want error")
 			}
 		})
+	}
+}
+
+// Short flags that take a value consume the rest of the token, so a 'd' inside
+// the value is not the detach flag.
+func TestValidateDockerConfigAcceptsValueFlags(t *testing.T) {
+	valid := []string{"-edebug=1", "-e=debug", "-ldomain=x", "-v/data:/data", "--cap-drop=ALL", "-p8080:80"}
+	for _, arg := range valid {
+		cfg := config.DockerIsolationConfig{Image: "alpine", ExtraArgs: []string{arg}}
+		if err := validateDockerConfigFor(cfg, false); err != nil {
+			t.Fatalf("extra_args %q rejected: %v", arg, err)
+		}
 	}
 }
 

@@ -77,7 +77,7 @@ Restart PicoClaw after changing the block. There is no automatic fallback when t
 | `docker.network` | string | `""` | Docker `--network` value. Empty keeps Docker's default network (enabled); `none` disables container networking |
 | `docker.user` | string | host UID:GID | Container `--user` value |
 | `docker.pull` | string | `"missing"` | Docker `--pull` policy: `always`, `missing`, or `never`. With `missing`, PicoClaw pulls an absent image once before the first command that needs it, so pull progress does not end up in tool output or count against the command timeout |
-| `docker.extra_args` | array | `[]` | Additional trusted `docker run` arguments; lifecycle overrides (`--name`, `-d`, `--rm`, `--entrypoint`, ...) are rejected |
+| `docker.extra_args` | array | `[]` | Additional trusted `docker run` arguments; lifecycle overrides (`--name`, `-d`, `--rm`, `--entrypoint`, `--tty`, `--attach`, `--sig-proxy`, ...) are rejected |
 
 ### `expose_paths`
 
