@@ -82,7 +82,7 @@ func applyNativePlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfi
 			"root":        root,
 			"command":     resolvedPath,
 			"working_dir": execDir,
-			"mounts":      formatLinuxMountPlan(plan),
+			"mounts":      formatMountPlan(plan),
 		})
 	bwrapArgs, err := buildLinuxBwrapArgs(originalPath, resolvedPath, originalArgs, execDir, plan, namespaceFlags)
 	if err != nil {
@@ -115,19 +115,6 @@ func applyNativePlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfi
 
 func bwrapInstallHint() string {
 	return "apt install bubblewrap; dnf install bubblewrap; yum install bubblewrap; pacman -S bubblewrap; apk add bubblewrap"
-}
-
-// formatLinuxMountPlan reshapes the internal plan for structured logging.
-func formatLinuxMountPlan(plan []MountRule) []map[string]string {
-	formatted := make([]map[string]string, 0, len(plan))
-	for _, rule := range plan {
-		formatted = append(formatted, map[string]string{
-			"source": rule.Source,
-			"target": rule.Target,
-			"mode":   rule.Mode,
-		})
-	}
-	return formatted
 }
 
 func postStartNativePlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
@@ -344,7 +331,7 @@ func appendLinuxWorkingDirMount(plan []MountRule, execDir string) []MountRule {
 	if linuxEffectiveMountMode(plan, execDir) != "" {
 		return plan
 	}
-	return ensureLinuxMountRule(plan, execDir, execDir, "ro")
+	return ensureMountRule(plan, execDir, execDir, "ro")
 }
 
 func resolveLinuxWorkingDir(originalDir, originalPath string) (string, string, error) {
@@ -382,32 +369,13 @@ func resolveLinuxCommandPath(originalPath, execDir string) (string, error) {
 
 func appendLinuxArgumentMounts(plan []MountRule, args []string) []MountRule {
 	for _, arg := range args {
-		path, ok := linuxArgumentPath(arg)
+		path, ok := argumentPath(arg)
 		if !ok {
 			continue
 		}
 		plan = appendLinuxArgumentMountsFor(plan, path)
 	}
 	return plan
-}
-
-func linuxArgumentPath(arg string) (string, bool) {
-	// Plain absolute path token: must contain no shell metacharacters so that
-	// command strings like "cat /home/bob/x; rm -rf /" are never treated as
-	// paths. See isLinuxArgPathCandidate in arg_mounts_linux.go.
-	if path, ok := isLinuxArgPathCandidate(arg); ok {
-		return path, true
-	}
-	// --flag=value form: extract the value and apply the same candidate check.
-	idx := strings.IndexRune(arg, '=')
-	if idx <= 0 || idx == len(arg)-1 {
-		return "", false
-	}
-	return isLinuxArgPathCandidate(arg[idx+1:])
-}
-
-func isRelativeCommandPath(path string) bool {
-	return !filepath.IsAbs(path) && strings.ContainsRune(path, filepath.Separator)
 }
 
 // linuxBindFlag selects the correct bubblewrap bind flag based on mount mode.

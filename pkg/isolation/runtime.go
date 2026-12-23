@@ -329,18 +329,18 @@ func BuildLinuxMountPlan(root string, overrides []config.ExposePath) []MountRule
 // instead when it lives outside that parent.
 func appendLinuxCommandMountRules(plan []MountRule, resolvedPath string) []MountRule {
 	if !isSymlinkPath(resolvedPath) {
-		plan = ensureLinuxMountRule(plan, resolvedPath, resolvedPath, "ro")
+		plan = ensureMountRule(plan, resolvedPath, resolvedPath, "ro")
 	}
-	plan = ensureLinuxMountRule(plan, filepath.Dir(resolvedPath), filepath.Dir(resolvedPath), "ro")
+	plan = ensureMountRule(plan, filepath.Dir(resolvedPath), filepath.Dir(resolvedPath), "ro")
 
 	resolved, err := filepath.EvalSymlinks(resolvedPath)
 	if err != nil || resolved == resolvedPath {
 		return plan
 	}
 	if !isSymlinkPath(resolved) {
-		plan = ensureLinuxMountRule(plan, resolved, resolved, "ro")
+		plan = ensureMountRule(plan, resolved, resolved, "ro")
 	}
-	return ensureLinuxMountRule(plan, filepath.Dir(resolved), filepath.Dir(resolved), "ro")
+	return ensureMountRule(plan, filepath.Dir(resolved), filepath.Dir(resolved), "ro")
 }
 
 func isSymlinkPath(path string) bool {
@@ -348,9 +348,9 @@ func isSymlinkPath(path string) bool {
 	return err == nil && info.Mode()&os.ModeSymlink != 0
 }
 
-// ensureLinuxMountRule appends a mount rule unless another rule already owns
+// ensureMountRule appends a mount rule unless another rule already owns
 // the same target path.
-func ensureLinuxMountRule(plan []MountRule, source, target, mode string) []MountRule {
+func ensureMountRule(plan []MountRule, source, target, mode string) []MountRule {
 	cleanSource := filepath.Clean(source)
 	cleanTarget := filepath.Clean(target)
 	for _, rule := range plan {
@@ -573,4 +573,17 @@ func prepareCommand(cmd *exec.Cmd, dockerImage string) error {
 		}
 	}
 	return nil
+}
+
+// formatMountPlan reshapes the internal plan for structured logging.
+func formatMountPlan(plan []MountRule) []map[string]string {
+	formatted := make([]map[string]string, 0, len(plan))
+	for _, rule := range plan {
+		formatted = append(formatted, map[string]string{
+			"source": rule.Source,
+			"target": rule.Target,
+			"mode":   rule.Mode,
+		})
+	}
+	return formatted
 }

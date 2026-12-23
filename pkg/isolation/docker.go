@@ -97,11 +97,11 @@ func applyDockerIsolationWithImage(
 	}
 
 	plan := BuildDockerMountPlan(root, isolation.ExposePaths)
-	if execDir != "" && !dockerPlanCoversPath(plan, execDir) {
+	if execDir != "" && !planCoversPath(plan, execDir) {
 		// Like the Linux backend, an uncovered working directory is mounted
 		// read-only so a remembered cwd such as $HOME cannot become a writable
 		// hole. A covered one keeps the mode of the rule that covers it.
-		plan = ensureDockerMountRule(plan, execDir, execDir, "ro")
+		plan = ensureMountRule(plan, execDir, execDir, "ro")
 	}
 	bareCommand := isBareDockerCommandName(originalArgs[0])
 	if !bareCommand {
@@ -143,7 +143,7 @@ func applyDockerIsolationWithImage(
 			"working_dir": execDir,
 			"network":     dockerCfg.EffectiveNetwork(),
 			"pull":        dockerCfg.EffectivePull(),
-			"mounts":      formatDockerMountPlan(hostPlan),
+			"mounts":      formatMountPlan(hostPlan),
 			"env_forward": len(cmd.Env),
 			"extra_args":  len(dockerCfg.ExtraArgs),
 		})
@@ -390,7 +390,7 @@ func resolveDockerWorkingDir(dir, commandPath string) (string, error) {
 		}
 		return filepath.Clean(abs), nil
 	}
-	if !isRelativeDockerCommandPath(commandPath) {
+	if !isRelativeCommandPath(commandPath) {
 		return "", nil
 	}
 	wd, err := os.Getwd()
@@ -398,10 +398,6 @@ func resolveDockerWorkingDir(dir, commandPath string) (string, error) {
 		return "", fmt.Errorf("resolve current working dir for docker: %w", err)
 	}
 	return filepath.Clean(wd), nil
-}
-
-func isRelativeDockerCommandPath(path string) bool {
-	return !filepath.IsAbs(path) && strings.ContainsRune(path, filepath.Separator)
 }
 
 func buildDockerRunArgs(
@@ -580,7 +576,7 @@ func dockerEnvRemove(env []string, key string) []string {
 }
 
 func dockerCommandEntrypoint(commandName, originalPath, execDir string) string {
-	if isRelativeDockerCommandPath(originalPath) && execDir != "" {
+	if isRelativeCommandPath(originalPath) && execDir != "" {
 		return filepath.Join(execDir, originalPath)
 	}
 	// A command requested by bare name was resolved through the host PATH.
@@ -644,29 +640,6 @@ func BuildDockerMountPlan(root string, overrides []config.ExposePath) []MountRul
 	return plan
 }
 
-func ensureDockerMountRule(plan []MountRule, source, target, mode string) []MountRule {
-	cleanSource := filepath.Clean(source)
-	cleanTarget := filepath.Clean(target)
-	for _, rule := range plan {
-		if filepath.Clean(rule.Target) == cleanTarget {
-			return plan
-		}
-	}
-	return append(plan, MountRule{Source: cleanSource, Target: cleanTarget, Mode: mode})
-}
-
-// dockerPlanCoversPath reports whether a rule's target is path or one of its
-// ancestors, i.e. whether path is already visible in the container.
-func dockerPlanCoversPath(plan []MountRule, path string) bool {
-	clean := filepath.Clean(path)
-	for _, rule := range plan {
-		if boundaryPathWithin(filepath.Clean(rule.Target), clean) {
-			return true
-		}
-	}
-	return false
-}
-
 // appendDockerCommandMountRules exposes a command that lives outside the
 // instance root, the working directory and any existing mount. System paths
 // are skipped so the image's own binaries are not shadowed by host files.
@@ -682,49 +655,49 @@ func appendDockerCommandMountRules(plan []MountRule, commandPath, execDir, root 
 		path = filepath.Join(execDir, path)
 	}
 	path = filepath.Clean(path)
-	if dockerPlanCoversPath(plan, path) {
+	if planCoversPath(plan, path) {
 		return plan
 	}
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
 		return plan
 	}
-	plan = ensureDockerMountRule(plan, path, path, "ro")
+	plan = ensureMountRule(plan, path, path, "ro")
 	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != path {
 		resolved = filepath.Clean(resolved)
-		if !dockerSystemPath(resolved) && !dockerBroadMount(resolved) &&
-			!dockerPlanCoversPath(plan, resolved) {
-			plan = ensureDockerMountRule(plan, resolved, resolved, "ro")
+		if !dockerSystemPath(resolved) && !isBroadMount(resolved) &&
+			!planCoversPath(plan, resolved) {
+			plan = ensureMountRule(plan, resolved, resolved, "ro")
 		}
 	}
 	if parent := filepath.Dir(path); parent != path &&
-		!dockerBroadMount(parent) && !dockerSystemPath(parent) &&
-		!dockerPlanCoversPath(plan, parent) {
-		plan = ensureDockerMountRule(plan, parent, parent, "ro")
+		!isBroadMount(parent) && !dockerSystemPath(parent) &&
+		!planCoversPath(plan, parent) {
+		plan = ensureMountRule(plan, parent, parent, "ro")
 	}
 	return plan
 }
 
 func appendDockerArgumentMounts(plan []MountRule, args []string) []MountRule {
 	for _, arg := range args {
-		path, ok := dockerArgumentPath(arg)
+		path, ok := argumentPath(arg)
 		if !ok {
 			continue
 		}
 		clean := filepath.Clean(path)
-		if dockerBroadMount(clean) || dockerSystemPath(clean) {
+		if isBroadMount(clean) || dockerSystemPath(clean) {
 			continue
 		}
-		if dockerPlanCoversPath(plan, clean) {
+		if planCoversPath(plan, clean) {
 			continue
 		}
 		if _, err := os.Stat(clean); err == nil {
-			plan = ensureDockerMountRule(plan, clean, clean, "ro")
+			plan = ensureMountRule(plan, clean, clean, "ro")
 			if resolved, resolveErr := filepath.EvalSymlinks(clean); resolveErr == nil && resolved != clean {
 				resolved = filepath.Clean(resolved)
-				if !dockerBroadMount(resolved) && !dockerSystemPath(resolved) &&
-					!dockerPlanCoversPath(plan, resolved) {
-					plan = ensureDockerMountRule(plan, resolved, resolved, "ro")
+				if !isBroadMount(resolved) && !dockerSystemPath(resolved) &&
+					!planCoversPath(plan, resolved) {
+					plan = ensureMountRule(plan, resolved, resolved, "ro")
 				}
 			}
 			continue
@@ -732,78 +705,17 @@ func appendDockerArgumentMounts(plan []MountRule, args []string) []MountRule {
 			continue
 		}
 		parent := filepath.Dir(clean)
-		if parent == clean || dockerBroadMount(parent) || dockerSystemPath(parent) {
+		if parent == clean || isBroadMount(parent) || dockerSystemPath(parent) {
 			continue
 		}
 		if _, err := os.Stat(parent); err != nil {
 			continue
 		}
-		if !dockerPlanCoversPath(plan, parent) {
-			plan = ensureDockerMountRule(plan, parent, parent, "rw")
+		if !planCoversPath(plan, parent) {
+			plan = ensureMountRule(plan, parent, parent, "rw")
 		}
 	}
 	return plan
-}
-
-// dockerArgumentPath returns a safe absolute path token from a command-line
-// argument. Shell strings with metacharacters are never treated as paths.
-func dockerArgumentPath(arg string) (string, bool) {
-	if filepath.IsAbs(arg) && dockerSafeArgumentPath(arg) {
-		return arg, true
-	}
-	idx := strings.IndexByte(arg, '=')
-	if idx <= 0 || idx == len(arg)-1 {
-		return "", false
-	}
-	value := arg[idx+1:]
-	if !filepath.IsAbs(value) || !dockerSafeArgumentPath(value) {
-		return "", false
-	}
-	return value, true
-}
-
-func dockerSafeArgumentPath(value string) bool {
-	for _, r := range value {
-		if r <= 0x20 || r == 0x7f {
-			return false
-		}
-		switch r {
-		case ';', '&', '|', '<', '>', '(', ')', '$', '`', '\'', '"', '\\',
-			'*', '?', '[', ']', '{', '}':
-			return false
-		}
-	}
-	return true
-}
-
-// dockerBroadMount reports whether path is too broad to auto-mount from a
-// command-line argument: /, any direct child of /, or the user's home and its
-// ancestors. Use isolation.expose_paths to grant those paths explicitly.
-func dockerBroadMount(path string) bool {
-	clean := filepath.Clean(path)
-	if clean == string(filepath.Separator) || dockerFilesystemRoot(clean) {
-		return true
-	}
-	parent := filepath.Dir(clean)
-	if parent == filepath.Clean(string(filepath.Separator)) || dockerFilesystemRoot(parent) {
-		return true
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		home = filepath.Clean(home)
-		if clean == home || boundaryPathWithin(clean, home) {
-			return true
-		}
-	}
-	return false
-}
-
-func dockerFilesystemRoot(path string) bool {
-	clean := filepath.Clean(path)
-	if clean == string(filepath.Separator) {
-		return true
-	}
-	volume := filepath.VolumeName(clean)
-	return volume != "" && clean == volume+string(filepath.Separator)
 }
 
 func dockerSystemPath(path string) bool {
@@ -816,7 +728,7 @@ func dockerSystemPath(path string) bool {
 			return true
 		}
 	}
-	return strings.HasPrefix(strings.ToLower(clean), "c:/windows")
+	return false
 }
 
 // mapDockerHostPlan rewrites mount sources under the local instance root to
@@ -1024,7 +936,7 @@ func validateDockerMountPlan(plan []MountRule) error {
 				rule.Target,
 			)
 		}
-		if dockerFilesystemRoot(rule.Target) {
+		if filepath.Clean(rule.Target) == string(filepath.Separator) {
 			return fmt.Errorf(
 				"docker mount target must not be the filesystem root: %s",
 				rule.Target,
@@ -1074,16 +986,4 @@ func preflightDocker(isolation config.IsolationConfig, root string) error {
 	}
 	_, err = mapDockerHostPlan(plan, root, cfg.EffectiveRemoteRoot())
 	return err
-}
-
-func formatDockerMountPlan(plan []MountRule) []map[string]string {
-	formatted := make([]map[string]string, 0, len(plan))
-	for _, rule := range plan {
-		formatted = append(formatted, map[string]string{
-			"source": rule.Source,
-			"target": rule.Target,
-			"mode":   rule.Mode,
-		})
-	}
-	return formatted
 }

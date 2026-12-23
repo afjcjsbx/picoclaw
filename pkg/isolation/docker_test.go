@@ -470,7 +470,7 @@ func TestAppendDockerArgumentMounts(t *testing.T) {
 		if rule.Source == filepath.Dir(output) && rule.Mode == "rw" {
 			foundOutput = true
 		}
-		if dockerSystemPath(rule.Source) || dockerBroadMount(rule.Source) {
+		if dockerSystemPath(rule.Source) || isBroadMount(rule.Source) {
 			t.Fatalf("plan unexpectedly exposes broad or system path: %+v", rule)
 		}
 	}
