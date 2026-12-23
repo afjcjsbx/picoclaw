@@ -228,9 +228,10 @@ with the image's own system userland. Like Linux, only the instance-root
 `workspace` (rw), `runtime-user-env` (rw) and `skills` (ro) directories are
 bind-mounted at their host paths (so `config.json` and `.security.yml` are not
 reachable), plus the working directory and every `expose_paths` rule. The
-working directory is mounted read-write so configured external workspaces stay
-usable; use `expose_paths` target overrides for finer control. Absolute path
-arguments and commands outside existing mounts are added read-only, skipping
+working directory keeps the mode of the rule that covers it and is mounted
+read-only otherwise, so a remembered cwd such as `$HOME` cannot become a
+writable hole; use an `rw` `expose_paths` rule for external workspaces.
+Absolute path arguments and commands outside existing mounts are added read-only, skipping
 broad paths (`/`, direct children of `/`, the home directory), system paths,
 and shell strings with metacharacters. `buildDockerRunArgs` passes the
 sanitized environment with `-e NAME` (explicit values for redirected

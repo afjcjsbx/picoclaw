@@ -711,3 +711,101 @@ func TestApplyDockerIsolationImageOverride(t *testing.T) {
 		t.Fatal("applyDockerIsolationWithImage() accepted an invalid override")
 	}
 }
+
+// fakeDockerOnPath puts a no-op docker CLI first on PATH so the apply step can
+// be exercised without a daemon.
+func fakeDockerOnPath(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as a fake docker CLI")
+	}
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// dockerMountSpecs returns the --mount values of a docker run argument list.
+func dockerMountSpecs(args []string) []string {
+	var specs []string
+	for i, arg := range args {
+		if arg == "--mount" && i+1 < len(args) {
+			specs = append(specs, args[i+1])
+		}
+	}
+	return specs
+}
+
+func TestApplyDockerIsolationWorkingDirMount(t *testing.T) {
+	fakeDockerOnPath(t)
+	root := t.TempDir()
+	if err := PrepareInstanceRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(root, "workspace")
+	outside := t.TempDir()
+	shared := t.TempDir()
+	sharedWS := filepath.Join(shared, "ws")
+	nested := filepath.Join(sharedWS, "sub")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		dir    string
+		expose []config.ExposePath
+		want   []string // mounts that must be present
+		deny   string   // target that must not be mounted (empty: skip)
+	}{
+		{
+			name: "uncovered cwd is read-only",
+			dir:  outside,
+			want: []string{"type=bind,source=" + outside + ",target=" + outside + ",readonly"},
+		},
+		{
+			name: "cwd in workspace adds no mount",
+			dir:  workspace,
+			want: []string{"type=bind,source=" + workspace + ",target=" + workspace},
+		},
+		{
+			name: "cwd under a deeper read-only rule keeps it",
+			dir:  nested,
+			expose: []config.ExposePath{
+				{Source: sharedWS, Target: sharedWS, Mode: "ro"},
+				{Source: shared, Target: shared, Mode: "rw"},
+			},
+			want: []string{"type=bind,source=" + sharedWS + ",target=" + sharedWS + ",readonly"},
+			deny: nested,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("/bin/sh", "-c", "true")
+			cmd.Dir = tc.dir
+			cfg := config.IsolationConfig{
+				Enabled:     true,
+				Backend:     config.IsolationBackendDocker,
+				ExposePaths: tc.expose,
+				Docker:      config.DockerIsolationConfig{Image: "alpine:3.20"},
+			}
+			if err := applyDockerIsolation(cmd, cfg, root); err != nil {
+				t.Fatalf("applyDockerIsolation() error = %v", err)
+			}
+			defer Release(cmd)
+			specs := dockerMountSpecs(cmd.Args)
+			for _, want := range tc.want {
+				if !slices.Contains(specs, want) {
+					t.Fatalf("mounts = %v, missing %q", specs, want)
+				}
+			}
+			if tc.deny != "" {
+				for _, spec := range specs {
+					if strings.Contains(spec, "target="+tc.deny) {
+						t.Fatalf("redundant mount for covered cwd %s: %v", tc.deny, specs)
+					}
+				}
+			}
+		})
+	}
+}

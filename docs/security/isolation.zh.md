@@ -188,7 +188,7 @@ sudo apk add bubblewrap       # Alpine
 容器启动方式与限制：
 
 - `docker run --rm --init --interactive --name picoclaw-<uuid> --label picoclaw.isolation=true`。
-- 与 Linux 后端一致，实例根下只以相同绝对路径挂载 `workspace`（rw）、`runtime-user-env`（rw）和 `skills`（ro），`config.json`、`.security.yml` 及其余文件不会进入容器；`expose_paths`（目标等于实例根的规则可重新暴露整个实例根）添加 `ro`/`rw` 绑定挂载（支持目标重映射）。工作目录和绝对路径参数在已有挂载之外时以 `rw`/只读方式按需添加；`/`、`/` 直接子目录、家目录、系统路径和含 shell 元字符的字符串不会被自动挂载，请使用 `expose_paths`。
+- 与 Linux 后端一致，实例根下只以相同绝对路径挂载 `workspace`（rw）、`runtime-user-env`（rw）和 `skills`（ro），`config.json`、`.security.yml` 及其余文件不会进入容器；`expose_paths`（目标等于实例根的规则可重新暴露整个实例根）添加 `ro`/`rw` 绑定挂载（支持目标重映射）。工作目录和绝对路径参数在已有挂载之外时以只读方式按需添加（需要可写的外部目录请使用 `rw` 的 `expose_paths`）；`/`、`/` 直接子目录、家目录、系统路径和含 shell 元字符的字符串不会被自动挂载，请使用 `expose_paths`。
 - 工作目录、命令和参数在容器内保持宿主路径。使用镜像 `PATH`，不转发宿主 `PATH`。
 - 只转发净化后的子进程环境（`-e NAME`），跳过 Docker 连接变量和 `SSH_AUTH_SOCK`；重定向后的 `HOME`/`USERPROFILE` 显式传入。
 - Unix 上默认使用宿主 UID:GID（`docker.user` 可覆盖）；Windows 上默认使用 Docker 用户。

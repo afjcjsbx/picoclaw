@@ -86,12 +86,11 @@ func applyDockerIsolationWithImage(
 	}
 
 	plan := BuildDockerMountPlan(root, isolation.ExposePaths)
-	if execDir != "" {
-		mode := dockerPlanModeFor(plan, execDir)
-		if mode == "" {
-			mode = "rw"
-		}
-		plan = ensureDockerMountRule(plan, execDir, execDir, mode)
+	if execDir != "" && !dockerPlanCoversPath(plan, execDir) {
+		// Like the Linux backend, an uncovered working directory is mounted
+		// read-only so a remembered cwd such as $HOME cannot become a writable
+		// hole. A covered one keeps the mode of the rule that covers it.
+		plan = ensureDockerMountRule(plan, execDir, execDir, "ro")
 	}
 	bareCommand := isBareDockerCommandName(originalArgs[0])
 	if !bareCommand {
@@ -505,21 +504,16 @@ func ensureDockerMountRule(plan []MountRule, source, target, mode string) []Moun
 	return append(plan, MountRule{Source: cleanSource, Target: cleanTarget, Mode: mode})
 }
 
+// dockerPlanCoversPath reports whether a rule's target is path or one of its
+// ancestors, i.e. whether path is already visible in the container.
 func dockerPlanCoversPath(plan []MountRule, path string) bool {
-	return dockerPlanModeFor(plan, path) != ""
-}
-
-// dockerPlanModeFor returns the mode of the last rule whose target covers
-// path, or "" when no rule makes path visible.
-func dockerPlanModeFor(plan []MountRule, path string) string {
 	clean := filepath.Clean(path)
-	mode := ""
 	for _, rule := range plan {
 		if boundaryPathWithin(filepath.Clean(rule.Target), clean) {
-			mode = rule.Mode
+			return true
 		}
 	}
-	return mode
+	return false
 }
 
 // appendDockerCommandMountRules exposes a command that lives outside the
