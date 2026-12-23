@@ -206,6 +206,8 @@ func CleanupPID(pid int) {
 // cleans up a container left behind when the docker CLI was killed (normal
 // exits are removed by docker run --rm). Cleanup runs after the CLI exits so
 // an immediate kill cannot race a container that the daemon is still creating.
+// A killed CLI is detected by its negative exit code, which only signals
+// produce; that is why the backend is limited to POSIX hosts.
 func Release(cmd *exec.Cmd) {
 	if cmd == nil {
 		return

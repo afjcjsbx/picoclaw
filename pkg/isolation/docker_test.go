@@ -57,8 +57,8 @@ func nativeBackendForTest() string {
 
 func TestValidateBackend(t *testing.T) {
 	docker := config.IsolationConfig{Enabled: true, Backend: config.IsolationBackendDocker}
-	if err := validateBackend(docker); err != nil {
-		t.Fatalf("validateBackend(docker) = %v", err)
+	if err := validateBackend(docker); (err != nil) != (runtime.GOOS == "windows") {
+		t.Fatalf("validateBackend(docker) on %s = %v", runtime.GOOS, err)
 	}
 	if err := validateBackend(config.IsolationConfig{Enabled: true, Backend: "podman"}); err == nil {
 		t.Fatal("validateBackend(podman) = nil, want unsupported backend error")
@@ -76,6 +76,9 @@ func TestIsBackendSupportedOn(t *testing.T) {
 		{goos: "darwin", backend: config.IsolationBackendSeatbelt, want: true},
 		{goos: "windows", backend: config.IsolationBackendWindows, want: true},
 		{goos: "freebsd", backend: config.IsolationBackendDocker, want: true},
+		{goos: "linux", backend: config.IsolationBackendDocker, want: true},
+		{goos: "darwin", backend: config.IsolationBackendDocker, want: true},
+		{goos: "windows", backend: config.IsolationBackendDocker, want: false},
 		{goos: "freebsd", backend: config.IsolationBackendBubblewrap, want: false},
 		{goos: "linux", backend: "podman", want: false},
 	}

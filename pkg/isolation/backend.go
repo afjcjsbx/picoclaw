@@ -30,7 +30,10 @@ func resolvedBackend(isolation config.IsolationConfig) string {
 func isBackendSupportedOn(goos, backend string) bool {
 	switch backend {
 	case config.IsolationBackendDocker:
-		return true
+		// Host paths are bind-mounted at the same path inside a Linux container
+		// and host shells are mapped to the image's /bin/sh, which only works
+		// from a POSIX host. Windows paths and powershell cannot be mapped.
+		return goos != "windows"
 	case config.IsolationBackendBubblewrap:
 		return goos == "linux"
 	case config.IsolationBackendSeatbelt:

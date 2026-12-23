@@ -75,7 +75,7 @@ Restart PicoClaw after changing the block. There is no automatic fallback when t
 | `docker.host` | string | `""` | Optional Docker daemon endpoint (`ssh://user@host`, `tcp://host:2376`, ...). Empty uses `DOCKER_HOST`, the active Docker context, or the default socket |
 | `docker.remote_root` | string | `""` | Instance-root path on a remote Docker host when it differs from the local path; requires a shared filesystem mounted on both hosts |
 | `docker.network` | string | `""` | Docker `--network` value. Empty keeps Docker's default network (enabled); `none` disables container networking |
-| `docker.user` | string | host UID:GID | Container `--user` value; on Windows Docker's default user is used unless set |
+| `docker.user` | string | host UID:GID | Container `--user` value |
 | `docker.pull` | string | `"missing"` | Docker `--pull` policy: `always`, `missing`, or `never` |
 | `docker.extra_args` | array | `[]` | Additional trusted `docker run` arguments; lifecycle overrides (`--name`, `-d`, `--rm`, `--entrypoint`, ...) are rejected |
 
@@ -166,7 +166,7 @@ When only some spawn sites need network, prefer an egress proxy, or a separate P
 | Linux | `bwrap` (bubblewrap) | Required. Namespace flags unsupported by the kernel are omitted with warnings while mount namespace and filesystem view remain active. Optional network namespace. |
 | macOS | Seatbelt via `/usr/bin/sandbox-exec` | Same-path access only. Network remains available. |
 | Windows | Restricted token, low integrity, `Job Object` | Process-level restrictions. `expose_paths` is not supported. |
-| Any (Linux, macOS, Windows, ...) | `docker` | Requires the Docker CLI and a reachable local or remote Docker daemon. Each child process runs in a container from `isolation.docker.image`. |
+| Any POSIX host (Linux, macOS, ...) | `docker` | Requires the Docker CLI and a reachable local or remote Docker daemon. Each child process runs in a container from `isolation.docker.image`. Not available when PicoClaw runs on Windows: host paths and `powershell` cannot be mapped into a Linux container, so preflight rejects it. |
 | Other | None (unless `backend: "docker"`) | Enabling isolation fails instead of pretending it succeeded. |
 
 ### Docker
@@ -210,8 +210,8 @@ How the container is started:
 - The sanitized child environment is forwarded (`-e NAME`), except host-only
   Docker connection variables and `SSH_AUTH_SOCK`. The redirected `HOME` and
   `USERPROFILE` values are passed explicitly.
-- On Unix the container runs as the host UID:GID by default (`docker.user`
-  overrides it); on Windows Docker's default user is used unless configured.
+- The container runs as the host UID:GID by default (`docker.user`
+  overrides it).
 - Networking uses Docker's default network unless `docker.network` is set
   (for example `none`) or `block_network: true` is set, which forces
   `--network none`. Combining `block_network: true` with a non-`none`

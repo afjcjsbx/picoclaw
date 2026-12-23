@@ -27,7 +27,7 @@ The implementation has four layers:
 
 1. Configuration layer: reads `config.Config.Isolation` and injects it through `isolation.Configure(cfg)`.
 2. Instance layout layer: resolves `config.GetHome()`, prepares instance directories, and builds the runtime user environment.
-3. Platform backend layer: Linux uses `bwrap`; macOS uses Seatbelt through `sandbox-exec`; Windows uses a restricted token, low integrity, and a `Job Object`; the Docker backend runs each child in `docker run` locally or against a remote daemon.
+3. Platform backend layer: Linux uses `bwrap`; macOS uses Seatbelt through `sandbox-exec`; Windows uses a restricted token, low integrity, and a `Job Object`; the Docker backend runs each child in `docker run` locally or against a remote daemon (POSIX hosts only; preflight rejects it on Windows).
 4. Unified startup layer: `PrepareCommand(cmd)`, `Start(cmd)`, and `Run(cmd)`.
 
 All integrations that spawn subprocesses should reuse these helpers instead of calling `cmd.Start` or `cmd.Run` directly.
@@ -73,7 +73,7 @@ Field meanings:
 - `docker.host`: optional Docker daemon endpoint (for example `ssh://pi@host` or `tcp://host:2376`). Empty uses `DOCKER_HOST`, the active context, or the default socket.
 - `docker.remote_root`: path of the instance root on a remote Docker host when it differs from the local path (shared filesystem required). Container targets keep their local paths.
 - `docker.network`, `docker.user`, `docker.pull`, `docker.extra_args`: `--network`, `--user`, `--pull`, and extra trusted `docker run` arguments. Empty network uses Docker's default enabled network; `block_network: true` forces `none`.
-- `block_network`: drops child processes off the host network: Linux network namespace, or `--network none` on Docker. Default: `false`. Native macOS and Windows reject it; Docker supports it on every host.
+- `block_network`: drops child processes off the host network: Linux network namespace, or `--network none` on Docker. Default: `false`. Native macOS and Windows reject it; Docker supports it on POSIX hosts.
 
 The Docker backend bind-mounts the instance workspace, runtime-user-env and skills directories at the same paths (not the whole root), uses the host UID:GID by default, forwards only the sanitized environment (not host `PATH` or Docker connection variables), and removes containers on normal exit (`--rm`) or kill (`docker rm -f`). For remote daemons, Docker CLI connection settings are read from the host environment/config while bind sources are resolved on the Docker host; use `docker.remote_root` when the shared instance root has a different path there. See [Docker](../../docs/security/isolation.md#docker) and [Remote Docker](../../docs/security/isolation.md#remote-docker).
 
