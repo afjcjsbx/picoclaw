@@ -38,6 +38,10 @@ type Totals struct {
 	// CostUSD sums the costs providers reported. Calls without a reported cost
 	// contribute nothing.
 	CostUSD float64 `json:"cost_usd,omitempty"`
+
+	// AudioSeconds is the duration of audio processed by metered audio calls
+	// such as speech-to-text and text-to-speech, in seconds.
+	AudioSeconds float64 `json:"audio_seconds,omitempty"`
 }
 
 // Empty reports whether no usage has been recorded.
@@ -113,6 +117,7 @@ func (t *Totals) Merge(other Totals) {
 	t.CacheCreationTokens += other.CacheCreationTokens
 	t.ReasoningTokens += other.ReasoningTokens
 	t.CostUSD += other.CostUSD
+	t.AudioSeconds += other.AudioSeconds
 }
 
 // addCall adds the counters of one provider call. Turns is left alone because
@@ -131,6 +136,7 @@ func (t *Totals) addCall(u providers.UsageInfo) {
 		CacheCreationTokens: u.CacheCreationTokens,
 		ReasoningTokens:     u.ReasoningTokens,
 		CostUSD:             u.CostUSD,
+		AudioSeconds:        u.AudioSeconds,
 	})
 }
 
@@ -189,12 +195,30 @@ func (s *Summary) AddMessage(model string, u providers.UsageInfo) bool {
 	return counted
 }
 
-// addModel adds one call to the totals and to the row of its model.
+// AddCall accumulates a metered call that is not attached to an assistant
+// message, such as a speech-to-text request. Unlike AddMessage it counts a
+// request but not a turn, and it reports whether the call carried any usage.
+func (s *Summary) AddCall(model string, u providers.UsageInfo) bool {
+	if !u.HasUsage() {
+		return false
+	}
+	s.addModelCall(model, u, false)
+	return true
+}
+
+// addModel adds one assistant message call to the totals and to the row of its
+// model.
 func (s *Summary) addModel(model string, u providers.UsageInfo) {
+	s.addModelCall(model, u, true)
+}
+
+func (s *Summary) addModelCall(model string, u providers.UsageInfo, turn bool) {
 	s.Totals.addCall(u)
 	row := s.row(model)
 	row.addCall(u)
-	row.Turns++
+	if turn {
+		row.Turns++
+	}
 }
 
 // row returns the entry for model, creating it on first use.

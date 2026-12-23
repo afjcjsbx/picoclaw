@@ -14,7 +14,12 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
+
+// UsageRecorder records the provider-reported usage of one transcription made
+// by the realtime voice agent. It is optional.
+type UsageRecorder func(ctx context.Context, channel, chatID, senderID, model string, usage providers.UsageInfo)
 
 type speechAccumulator struct {
 	writer      *oggwriter.OggWriter
@@ -62,8 +67,9 @@ func (a *speechAccumulator) Close() {
 }
 
 type Agent struct {
-	bus         *bus.MessageBus
-	transcriber Transcriber
+	bus           *bus.MessageBus
+	transcriber   Transcriber
+	usageRecorder UsageRecorder
 
 	mu       sync.Mutex
 	sessions map[string]*speechAccumulator // keyed by sessionID_speakerID
@@ -75,6 +81,16 @@ func NewAgent(mb *bus.MessageBus, t Transcriber) *Agent {
 		transcriber: t,
 		sessions:    make(map[string]*speechAccumulator),
 	}
+}
+
+// SetUsageRecorder installs the callback that persists transcription usage.
+func (a *Agent) SetUsageRecorder(rec UsageRecorder) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.usageRecorder = rec
+	a.mu.Unlock()
 }
 
 func (a *Agent) Start(ctx context.Context) {
@@ -185,6 +201,23 @@ func (a *Agent) checkSilence(ctx context.Context) {
 	}
 }
 
+func (a *Agent) recordTranscriptionUsage(ctx context.Context, acc *speechAccumulator, res *TranscriptionResponse) {
+	if res == nil || res.Usage == nil || !res.Usage.HasUsage() {
+		return
+	}
+	a.mu.Lock()
+	rec := a.usageRecorder
+	a.mu.Unlock()
+	if rec == nil {
+		return
+	}
+	model := strings.TrimSpace(res.Model)
+	if model == "" && a.transcriber != nil {
+		model = strings.TrimSpace(a.transcriber.Name())
+	}
+	rec(ctx, acc.channel, acc.chatID, acc.speakerID, model, res.Usage.UsageInfo())
+}
+
 func (a *Agent) processUtterance(ctx context.Context, acc *speechAccumulator) {
 	defer os.Remove(acc.file)
 
@@ -200,6 +233,7 @@ func (a *Agent) processUtterance(ctx context.Context, acc *speechAccumulator) {
 		logger.ErrorCF("voice-agent", "Transcription failed", map[string]any{"error": err})
 		return
 	}
+	a.recordTranscriptionUsage(ctx, acc, res)
 
 	if res.Text == "" {
 		logger.DebugCF("voice-agent", "Ignored empty transcription", map[string]any{"file": acc.file})

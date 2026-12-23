@@ -656,6 +656,7 @@ func setupAndStartServices(
 		vaCtx, vaCancel := context.WithCancel(context.Background())
 		runningServices.VoiceAgentCancel = vaCancel
 		voiceAgent := asr.NewAgent(msgBus, transcriber)
+		voiceAgent.SetUsageRecorder(agentTranscriptionUsageRecorder(agentLoop))
 		voiceAgent.Start(vaCtx)
 	}
 
@@ -933,6 +934,7 @@ func restartServices(
 		vaCtx, vaCancel := context.WithCancel(context.Background())
 		runningServices.VoiceAgentCancel = vaCancel
 		voiceAgent := asr.NewAgent(msgBus, transcriber)
+		voiceAgent.SetUsageRecorder(agentTranscriptionUsageRecorder(al))
 		voiceAgent.Start(vaCtx)
 	} else {
 		logger.InfoCF("voice", "Transcription disabled", nil)
@@ -1101,6 +1103,32 @@ func setupCronTool(
 	// Without the tool there is no handler: starting the scheduler would only
 	// advance schedules and finalize one-time jobs it cannot execute.
 	return cronService, cronTool != nil, nil
+}
+
+// agentTranscriptionUsageRecorder attributes realtime voice-agent transcription
+// calls to the session their published inbound message routes to.
+func agentTranscriptionUsageRecorder(agentLoop *agent.AgentLoop) asr.UsageRecorder {
+	return func(
+		ctx context.Context,
+		channel, chatID, senderID, model string,
+		usage providers.UsageInfo,
+	) {
+		if agentLoop == nil {
+			return
+		}
+		msg := bus.InboundMessage{
+			Context: bus.InboundContext{
+				Channel:  channel,
+				ChatID:   chatID,
+				ChatType: "channel",
+				SenderID: senderID,
+			},
+			Channel:  channel,
+			ChatID:   chatID,
+			SenderID: senderID,
+		}
+		agentLoop.RecordTranscriptionUsage(ctx, msg, model, usage)
+	}
 }
 
 func createHeartbeatHandler(agentLoop *agent.AgentLoop) func(prompt, channel, chatID string) *toolshared.ToolResult {

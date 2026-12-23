@@ -209,7 +209,8 @@ func (al *AgentLoop) runTurn(
 			// A message was prepared for the model that was active when it
 			// arrived; transcribe clips the model picking it up cannot take.
 			for i := range pendingMessages {
-				pendingMessages[i] = al.transcribeUninlinableAudio(turnCtx, pendingMessages[i], pendingMediaOpts)
+				pendingMessages[i] = al.transcribeUninlinableAudioForSession(
+					turnCtx, ts.agent, ts.sessionKey, pendingMessages[i], pendingMediaOpts)
 			}
 			resolvedPending := resolveMediaRefsWithOptions(pendingMessages, al.mediaStore, pendingMediaOpts, 0)
 			totalContentLen := 0

@@ -59,6 +59,15 @@ func (s *JSONLStore) recordLedger(sessionKey string, msg providers.Message) {
 		lines = append(append(lines, line...), '\n')
 	}
 
+	s.appendLedger(lines)
+}
+
+// appendLedger appends encoded ledger lines as one write. A failed write is
+// logged and never fails the usage update that produced it.
+func (s *JSONLStore) appendLedger(lines []byte) {
+	if len(lines) == 0 {
+		return
+	}
 	s.ledgerMu.Lock()
 	defer s.ledgerMu.Unlock()
 	f, err := os.OpenFile(ledgerPath(s.dir), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
