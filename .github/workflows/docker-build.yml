@@ -85,7 +85,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: docker
-          file: Dockerfile.isolation
+          file: docker/Dockerfile.isolation
           push: true
           tags: |
             ${{ steps.tags.outputs.ghcr_isolation_tag }}
