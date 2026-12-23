@@ -367,10 +367,12 @@ PicoClaw 默认在沙箱环境中运行。Agent 只能访问配置的工作区�
 | 配置键 | 类型 | 默认值 | 描述 |
 |--------|------|--------|------|
 | `isolation.enabled` | bool | `false` | 对子进程启用沙箱：`exec`、CLI provider、进程 hooks、MCP `stdio` server 和插件 |
+| `isolation.backend` | string | `"auto"` | `auto`（平台原生后端）、`bubblewrap`、`seatbelt`、`windows` 或 `docker` |
 | `isolation.expose_paths` | array | `[]` | 带入沙箱的宿主路径，格式为 `{source, target, mode}`，`mode` 为 `ro` 或 `rw` |
-| `isolation.block_network` | bool | `false` | 将子进程与宿主网络命名空间隔离；仅支持 Linux。为 `false` 时，沙箱内命令仍可访问宿主回环、局域网和云元数据端点 |
+| `isolation.block_network` | bool | `false` | 隔离子进程网络：Linux 使用网络命名空间，Docker 使用 `--network none`。原生 macOS/Windows 后端会拒绝该配置。为 `false` 时，沙箱内命令仍可访问宿主回环、局域网和云元数据端点 |
+| `isolation.docker` | object | `{}` | Docker 后端配置：`image`（必需）、`host`、`remote_root`、`network`、`user`、`pull`、`extra_args` |
 
-Linux 需要 `bwrap`（bubblewrap）；macOS 通过 `sandbox-exec` 使用 Seatbelt；Windows 施加进程级限制。启用隔离后，`HOME`、`TMPDIR` 和 XDG 目录会重定向到实例根目录，子进程只会继承允许列表中的环境变量。工作区限制和子进程隔离互补，不能互相替代。
+Linux 需要 `bwrap`（bubblewrap）；macOS 通过 `sandbox-exec` 使用 Seatbelt；Windows 施加进程级限制。将 `isolation.backend` 设为 `docker` 后，任何能使用 Docker CLI 并连接本地或远程 daemon 的平台都可用容器运行子进程（见 [Docker](../security/isolation.zh.md#docker) 和 [远程 Docker](../security/isolation.zh.md#远程-docker)）。启用隔离后，`HOME`、`TMPDIR` 和 XDG 目录会重定向到实例根目录，子进程只会继承允许列表中的环境变量。工作区限制和子进程隔离互补，不能互相替代。
 
 > ⚠️ **警告**：`block_network` 默认为 `false`，隔离后的命令仍可访问 `127.0.0.1`、扫描局域网，并对宿主机或其他设备进行爆破。除非 `exec`、MCP server 或 CLI provider 需要 `curl`、`wget`、`git` 等出站网络访问，否则应设为 `true`。详见[网络隔离](../security/isolation.zh.md#网络隔离)。
 

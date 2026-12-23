@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
@@ -55,7 +56,14 @@ type preflightResult struct {
 	done bool
 	gen  uint64
 	err  error
+	at   time.Time
 }
+
+// preflightRetryAfter bounds how long a failed preflight is reused. Config
+// errors recur until Configure changes them, but a Docker daemon that is not
+// up yet (gateway started at login, daemon restarting) must be probed again
+// instead of poisoning every later spawn.
+const preflightRetryAfter = 5 * time.Second
 
 // Configure updates the process-wide isolation state used by subsequent child
 // process launches.
@@ -228,7 +236,7 @@ func NormalizeExposePath(item config.ExposePath) config.ExposePath {
 // overrides the default narrow view.
 func DefaultExposePaths(root string) []config.ExposePath {
 	if runtime.GOOS == "linux" {
-		items := defaultLinuxInstanceExposePaths(root)
+		items := defaultInstanceExposePaths(root)
 		return append(items, defaultLinuxSystemExposePaths()...)
 	}
 	return []config.ExposePath{{
@@ -321,18 +329,18 @@ func BuildLinuxMountPlan(root string, overrides []config.ExposePath) []MountRule
 // instead when it lives outside that parent.
 func appendLinuxCommandMountRules(plan []MountRule, resolvedPath string) []MountRule {
 	if !isSymlinkPath(resolvedPath) {
-		plan = ensureLinuxMountRule(plan, resolvedPath, resolvedPath, "ro")
+		plan = ensureMountRule(plan, resolvedPath, resolvedPath, "ro")
 	}
-	plan = ensureLinuxMountRule(plan, filepath.Dir(resolvedPath), filepath.Dir(resolvedPath), "ro")
+	plan = ensureMountRule(plan, filepath.Dir(resolvedPath), filepath.Dir(resolvedPath), "ro")
 
 	resolved, err := filepath.EvalSymlinks(resolvedPath)
 	if err != nil || resolved == resolvedPath {
 		return plan
 	}
 	if !isSymlinkPath(resolved) {
-		plan = ensureLinuxMountRule(plan, resolved, resolved, "ro")
+		plan = ensureMountRule(plan, resolved, resolved, "ro")
 	}
-	return ensureLinuxMountRule(plan, filepath.Dir(resolved), filepath.Dir(resolved), "ro")
+	return ensureMountRule(plan, filepath.Dir(resolved), filepath.Dir(resolved), "ro")
 }
 
 func isSymlinkPath(path string) bool {
@@ -340,9 +348,9 @@ func isSymlinkPath(path string) bool {
 	return err == nil && info.Mode()&os.ModeSymlink != 0
 }
 
-// ensureLinuxMountRule appends a mount rule unless another rule already owns
+// ensureMountRule appends a mount rule unless another rule already owns
 // the same target path.
-func ensureLinuxMountRule(plan []MountRule, source, target, mode string) []MountRule {
+func ensureMountRule(plan []MountRule, source, target, mode string) []MountRule {
 	cleanSource := filepath.Clean(source)
 	cleanTarget := filepath.Clean(target)
 	for _, rule := range plan {
@@ -394,24 +402,10 @@ func validateDarwinExposePaths(items []config.ExposePath, root string) error {
 	return nil
 }
 
-// IsSupported reports whether the current platform has an implemented isolation
-// backend.
-func IsSupported() bool {
-	return isSupportedOn(runtime.GOOS)
-}
-
-func isSupportedOn(goos string) bool {
-	switch goos {
-	case "linux", "windows", "darwin":
-		return true
-	default:
-		return false
-	}
-}
-
 // preflightCached runs preflight at most once per configuration generation.
-// Failures are cached too: if isolation cannot be prepared, it will not become
-// possible later in the same process without a Configure call.
+// Failures are cached only for preflightRetryAfter so spawns do not each pay
+// for a failing probe, yet a recovered environment is picked up without a
+// Configure call.
 func preflightCached() error {
 	isolationMu.RLock()
 	gen := isolationGen
@@ -420,11 +414,12 @@ func preflightCached() error {
 
 	preflightMu.Lock()
 	defer preflightMu.Unlock()
-	if preflightCache.done && preflightCache.gen == gen {
+	if preflightCache.done && preflightCache.gen == gen &&
+		(preflightCache.err == nil || time.Since(preflightCache.at) < preflightRetryAfter) {
 		return preflightCache.err
 	}
 	err := preflight(isolation)
-	preflightCache = preflightResult{done: true, gen: gen, err: err}
+	preflightCache = preflightResult{done: true, gen: gen, err: err, at: time.Now()}
 	return err
 }
 
@@ -432,8 +427,9 @@ func preflight(isolation config.IsolationConfig) error {
 	if !isolation.Enabled {
 		return nil
 	}
-	if !IsSupported() {
-		return fmt.Errorf("subprocess isolation is not supported on %s", runtime.GOOS)
+	backend := resolvedBackend(isolation)
+	if err := validateBackend(isolation); err != nil {
+		return err
 	}
 	root, err := ResolveInstanceRoot()
 	if err != nil {
@@ -445,14 +441,16 @@ func preflight(isolation config.IsolationConfig) error {
 	if err := ValidateExposePaths(isolation.ExposePaths); err != nil {
 		return err
 	}
-	if runtime.GOOS == "linux" {
+	switch backend {
+	case config.IsolationBackendDocker:
+		return preflightDocker(isolation, root)
+	case config.IsolationBackendBubblewrap:
 		for _, rule := range BuildLinuxMountPlan(root, isolation.ExposePaths) {
 			if rule.Source == "" || rule.Target == "" {
 				return fmt.Errorf("invalid linux mount rule")
 			}
 		}
-	}
-	if runtime.GOOS == "windows" {
+	case config.IsolationBackendWindows:
 		if isolation.BlockNetwork {
 			return fmt.Errorf("isolation.block_network is not supported on windows: " +
 				"the Windows backend does not implement network namespace isolation")
@@ -465,8 +463,7 @@ func preflight(isolation config.IsolationConfig) error {
 				return fmt.Errorf("invalid windows access rule")
 			}
 		}
-	}
-	if runtime.GOOS == "darwin" {
+	case config.IsolationBackendSeatbelt:
 		if isolation.BlockNetwork {
 			return fmt.Errorf("isolation.block_network is not supported on darwin: " +
 				"macOS Seatbelt does not implement network namespace isolation")
@@ -474,14 +471,24 @@ func preflight(isolation config.IsolationConfig) error {
 		if err := validateDarwinExposePaths(isolation.ExposePaths, root); err != nil {
 			return err
 		}
+	default:
+		return fmt.Errorf("subprocess isolation backend %q is not supported on %s", backend, runtime.GOOS)
 	}
 	return nil
 }
 
 // Start prepares isolation for the command, starts it, and applies any
-// post-start platform hooks required by the active backend.
+// post-start platform hooks required by the active backend. Callers must call
+// Release(cmd) after the process exits to discard per-command bookkeeping.
 func Start(cmd *exec.Cmd) error {
-	if err := PrepareCommand(cmd); err != nil {
+	return StartWithDockerImage(cmd, "")
+}
+
+// StartWithDockerImage is Start with an optional Docker image override for
+// this command. An empty image uses isolation.docker.image; non-Docker
+// backends ignore the override.
+func StartWithDockerImage(cmd *exec.Cmd, dockerImage string) error {
+	if err := prepareCommand(cmd, dockerImage); err != nil {
 		return err
 	}
 	if err := cmd.Start(); err != nil {
@@ -506,29 +513,13 @@ func Start(cmd *exec.Cmd) error {
 }
 
 // Run is the Start-and-Wait helper that keeps the same isolation behavior as
-// Start while returning the command's final exit status.
+// Start while returning the command's final exit status. It releases the
+// per-command bookkeeping automatically.
 func Run(cmd *exec.Cmd) error {
-	if err := PrepareCommand(cmd); err != nil {
+	if err := StartWithDockerImage(cmd, ""); err != nil {
 		return err
 	}
-	if err := cmd.Start(); err != nil {
-		cleanupPendingPlatformResources(cmd)
-		return err
-	}
-	isolation := CurrentConfig()
-	root := ""
-	if isolation.Enabled {
-		var err error
-		root, err = ResolveInstanceRoot()
-		if err != nil {
-			terminateStartedCommand(cmd)
-			return err
-		}
-	}
-	if err := postStartPlatformIsolation(cmd, isolation, root); err != nil {
-		terminateStartedCommand(cmd)
-		return err
-	}
+	defer Release(cmd)
 	return cmd.Wait()
 }
 
@@ -544,6 +535,10 @@ func terminateStartedCommand(cmd *exec.Cmd) {
 // PrepareCommand mutates the command in-place so it inherits the configured
 // isolated environment before being started by the caller.
 func PrepareCommand(cmd *exec.Cmd) error {
+	return prepareCommand(cmd, "")
+}
+
+func prepareCommand(cmd *exec.Cmd, dockerImage string) error {
 	isolation := CurrentConfig()
 	if err := preflightCached(); err != nil {
 		return err
@@ -554,9 +549,20 @@ func PrepareCommand(cmd *exec.Cmd) error {
 			return err
 		}
 		ApplyUserEnv(cmd, root)
-		if err := applyPlatformIsolation(cmd, isolation, root); err != nil {
-			return err
-		}
+		return applyPlatformIsolation(cmd, isolation, root, dockerImage)
 	}
 	return nil
+}
+
+// formatMountPlan reshapes the internal plan for structured logging.
+func formatMountPlan(plan []MountRule) []map[string]string {
+	formatted := make([]map[string]string, 0, len(plan))
+	for _, rule := range plan {
+		formatted = append(formatted, map[string]string{
+			"source": rule.Source,
+			"target": rule.Target,
+			"mode":   rule.Mode,
+		})
+	}
+	return formatted
 }

@@ -1,5 +1,3 @@
-//go:build linux
-
 package isolation
 
 import (
@@ -9,8 +7,8 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
-// defaultLinuxInstanceExposePaths returns the narrow policy set of
-// instance-root subdirectories for the Linux sandbox:
+// defaultInstanceExposePaths returns the narrow policy set of
+// instance-root subdirectories for the Linux and Docker sandboxes:
 //
 //   - workspace (rw) — the agent's working area
 //   - runtime-user-env (rw) — redirected HOME/TMPDIR/XDG directories
@@ -21,10 +19,10 @@ import (
 // API keys or modify the instance configuration.
 //
 // This function returns the configured policy regardless of whether the
-// directories exist on disk yet. BuildLinuxMountPlan filters the list by
-// existence before passing it to bwrap; PrepareInstanceRoot (called during
-// Preflight) creates the standard set before the first child is launched.
-func defaultLinuxInstanceExposePaths(root string) []config.ExposePath {
+// directories exist on disk yet. BuildLinuxMountPlan and BuildDockerMountPlan
+// filter the list by existence; PrepareInstanceRoot (called during Preflight)
+// creates the standard set before the first child is launched.
+func defaultInstanceExposePaths(root string) []config.ExposePath {
 	return []config.ExposePath{
 		{
 			Source: filepath.Join(root, pkg.WorkspaceName),

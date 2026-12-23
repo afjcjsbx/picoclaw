@@ -319,7 +319,9 @@ func startForeground(cmd *exec.Cmd, collector io.Writer) (*foregroundRun, error)
 		defer recoverGoroutine("cmd.Wait", func(recovered any) {
 			run.done <- fmt.Errorf("panic in cmd.Wait: %v", recovered)
 		})
-		run.done <- cmd.Wait()
+		err := cmd.Wait()
+		isolation.Release(cmd)
+		run.done <- err
 	}()
 	return run, nil
 }

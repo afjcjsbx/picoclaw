@@ -16,73 +16,6 @@ import (
 // broad mount" warning to avoid log spam on repeated calls with the same arg.
 var argBroadMountWarn sync.Map
 
-// isLinuxArgPathCandidate reports whether arg is a plain absolute path token
-// that is safe to treat as a filesystem path. Command strings passed to
-// sh -c (e.g. "cat /home/bob/secret; rm -rf /") are rejected because they
-// contain shell metacharacters and would otherwise cause unintended mounts.
-//
-// A valid token must be absolute and may not contain whitespace, control
-// characters, or any of the following shell metacharacters:
-//
-//	; & | < > ( ) $ ` ' " \ * ? [ ] { }
-func isLinuxArgPathCandidate(arg string) (string, bool) {
-	if !filepath.IsAbs(arg) {
-		return "", false
-	}
-	for _, r := range arg {
-		if isLinuxArgUnsafeRune(r) {
-			return "", false
-		}
-	}
-	return arg, true
-}
-
-// isLinuxArgUnsafeRune returns true for characters that indicate arg is a
-// shell command string rather than a bare filesystem path.
-func isLinuxArgUnsafeRune(r rune) bool {
-	// Control characters (includes \n, \r, \t) and space.
-	if r <= 0x20 || r == 0x7f {
-		return true
-	}
-	switch r {
-	case ';', '&', '|', '<', '>', '(', ')', '$', '`', '\'', '"', '\\',
-		'*', '?', '[', ']', '{', '}':
-		return true
-	}
-	return false
-}
-
-// isLinuxBroadMount reports whether path is too broad to auto-expose from a
-// command-line argument. The following are always refused:
-//
-//   - "/" itself
-//   - any path directly under "/" (/home, /etc, /tmp, /proc, /sys, /dev, …)
-//   - the invoking user's home directory
-//   - any ancestor of the home directory
-//
-// Callers that need these paths must list them in isolation.expose_paths.
-func isLinuxBroadMount(path string) bool {
-	clean := filepath.Clean(path)
-	if clean == "/" {
-		return true
-	}
-	// Directly under "/": depth-1 paths like /home, /tmp, /etc, /proc.
-	if filepath.Dir(clean) == "/" {
-		return true
-	}
-	// Home directory and every ancestor of home (e.g. /home when home=/home/bob).
-	home, err := os.UserHomeDir()
-	if err == nil {
-		home = filepath.Clean(home)
-		// clean equals the home dir, or home is rooted under clean (clean is
-		// an ancestor of home).
-		if clean == home || boundaryPathWithin(clean, home) {
-			return true
-		}
-	}
-	return false
-}
-
 // linuxPseudoFilesystemPrefixes lists kernel-backed filesystems that the
 // sandbox provides itself. A fresh /proc is mounted with --proc and /dev with
 // --dev, so entries from these trees never need to be copied in from the host.
@@ -97,19 +30,6 @@ func isLinuxPseudoFilesystemPath(path string) bool {
 	clean := filepath.Clean(path)
 	for _, prefix := range linuxPseudoFilesystemPrefixes {
 		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
-			return true
-		}
-	}
-	return false
-}
-
-// linuxPlanCoversPath reports whether any rule in plan has a target that is
-// path or an ancestor of path. When true, adding a new rule for path would
-// stack a potentially conflicting mode on top of an existing one.
-func linuxPlanCoversPath(plan []MountRule, path string) bool {
-	clean := filepath.Clean(path)
-	for _, rule := range plan {
-		if boundaryPathWithin(filepath.Clean(rule.Target), clean) {
 			return true
 		}
 	}
@@ -144,7 +64,7 @@ func appendLinuxArgumentMountsFor(plan []MountRule, path string) []MountRule {
 		return plan
 	}
 
-	if isLinuxBroadMount(clean) {
+	if isBroadMount(clean) {
 		warnArgBroadMount(clean)
 		return plan
 	}
@@ -162,15 +82,15 @@ func appendLinuxArgumentMountsFor(plan []MountRule, path string) []MountRule {
 				return plan
 			}
 			resolvedClean := filepath.Clean(resolved)
-			if isLinuxBroadMount(resolvedClean) || linuxPlanCoversPath(plan, resolvedClean) {
+			if isBroadMount(resolvedClean) || planCoversPath(plan, resolvedClean) {
 				return plan
 			}
 			if !isSymlinkPath(resolvedClean) {
-				plan = ensureLinuxMountRule(plan, resolvedClean, resolvedClean, "ro")
+				plan = ensureMountRule(plan, resolvedClean, resolvedClean, "ro")
 			}
 			resolvedParent := filepath.Dir(resolvedClean)
-			if !isLinuxBroadMount(resolvedParent) && !linuxPlanCoversPath(plan, resolvedParent) {
-				plan = ensureLinuxMountRule(plan, resolvedParent, resolvedParent, "ro")
+			if !isBroadMount(resolvedParent) && !planCoversPath(plan, resolvedParent) {
+				plan = ensureMountRule(plan, resolvedParent, resolvedParent, "ro")
 			}
 			return plan
 		}
@@ -179,18 +99,18 @@ func appendLinuxArgumentMountsFor(plan []MountRule, path string) []MountRule {
 		// writable locations come from expose_paths or the working directory.
 		// Skip if the plan already has a covering rule (prevents stacking a
 		// conflicting mode on top).
-		if linuxPlanCoversPath(plan, clean) {
+		if planCoversPath(plan, clean) {
 			return plan
 		}
-		plan = ensureLinuxMountRule(plan, clean, clean, "ro")
+		plan = ensureMountRule(plan, clean, clean, "ro")
 		// Also mount the resolved real file when clean is not a symlink but
 		// still has a symlink somewhere in its path components.
 		if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != clean {
 			resolvedClean := filepath.Clean(resolved)
-			notBroad := !isLinuxBroadMount(resolvedClean)
-			notCovered := !linuxPlanCoversPath(plan, resolvedClean)
+			notBroad := !isBroadMount(resolvedClean)
+			notCovered := !planCoversPath(plan, resolvedClean)
 			if notBroad && notCovered && !isSymlinkPath(resolvedClean) {
-				plan = ensureLinuxMountRule(plan, resolvedClean, resolvedClean, "ro")
+				plan = ensureMountRule(plan, resolvedClean, resolvedClean, "ro")
 			}
 		}
 		return plan
@@ -207,15 +127,15 @@ func appendLinuxArgumentMountsFor(plan []MountRule, path string) []MountRule {
 	if parent == clean {
 		return plan
 	}
-	if isLinuxBroadMount(parent) {
+	if isBroadMount(parent) {
 		warnArgBroadMount(parent)
 		return plan
 	}
 	if _, err := os.Stat(parent); err != nil {
 		return plan
 	}
-	if !linuxPlanCoversPath(plan, parent) {
-		plan = ensureLinuxMountRule(plan, parent, parent, "rw")
+	if !planCoversPath(plan, parent) {
+		plan = ensureMountRule(plan, parent, parent, "rw")
 	}
 	return plan
 }

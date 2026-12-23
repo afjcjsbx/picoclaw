@@ -3,8 +3,13 @@
 package mcp
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 )
 
 func TestParseEnvAssignments(t *testing.T) {
@@ -98,5 +103,25 @@ func TestBuildServerConfigAppliesToolFilters(t *testing.T) {
 	}
 	if want := []string{"create_issue"}; !reflect.DeepEqual(server.ExcludeTools, want) {
 		t.Fatalf("server.ExcludeTools = %v, want %v", server.ExcludeTools, want)
+	}
+}
+
+func TestLoadConfigConfiguresIsolation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(config.EnvHome, home)
+	configPath := filepath.Join(home, "config.json")
+	raw := `{"version":3,"isolation":{"enabled":true,"backend":"docker","docker":{"image":"alpine:3.20"}}}`
+	if err := os.WriteFile(configPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.EnvConfig, configPath)
+	t.Cleanup(func() { isolation.Configure(config.DefaultConfig()) })
+
+	if _, err := loadConfig(); err != nil {
+		t.Fatalf("loadConfig() error = %v", err)
+	}
+	cfg := isolation.CurrentConfig()
+	if !cfg.Enabled || cfg.Backend != config.IsolationBackendDocker {
+		t.Fatalf("isolation.CurrentConfig() = %+v, want enabled docker backend", cfg)
 	}
 }

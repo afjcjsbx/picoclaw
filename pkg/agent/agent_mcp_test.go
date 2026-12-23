@@ -165,6 +165,7 @@ func TestMCPConnectionSignatureIgnoresRegistrationOnlyChanges(t *testing.T) {
 	}
 
 	for name, mutate := range map[string]func(*config.MCPServerConfig){
+		"isolation_image":      func(s *config.MCPServerConfig) { s.IsolationImage = "node:22" },
 		"lazy":                 func(s *config.MCPServerConfig) { s.Lazy = true },
 		"idle_timeout_seconds": func(s *config.MCPServerConfig) { s.IdleTimeoutSeconds = 60 },
 	} {

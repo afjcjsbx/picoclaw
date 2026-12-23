@@ -179,6 +179,7 @@ func (c *rpcClient) close() {
 	if c.cmd != nil && c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
 		_ = c.cmd.Wait()
+		isolation.Release(c.cmd)
 	}
 }
 

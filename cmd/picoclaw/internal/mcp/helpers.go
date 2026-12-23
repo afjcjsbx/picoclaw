@@ -19,6 +19,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 	picomcp "github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
@@ -41,6 +42,9 @@ func loadConfig() (*config.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config: %w", err)
 	}
+	// Keep CLI-launched MCP servers under the configured subprocess isolation
+	// backend, just like servers started by an agent or gateway.
+	isolation.Configure(cfg)
 	return cfg, nil
 }
 

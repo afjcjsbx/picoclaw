@@ -472,6 +472,7 @@ func (ph *ProcessHook) readStderr(stderr io.Reader) {
 
 func (ph *ProcessHook) waitLoop() {
 	err := ph.cmd.Wait()
+	isolation.Release(ph.cmd)
 	ph.closeMu.Lock()
 	ph.closeErr = err
 	ph.closeMu.Unlock()

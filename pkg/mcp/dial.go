@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
@@ -174,5 +176,15 @@ func buildNativeStdioTransport(
 	}
 	cmd.Env = env
 
-	return &isolatedCommandTransport{Command: cmd}, nil
+	return &isolatedCommandTransport{Command: cmd, DockerImage: mcpIsolationImage(cfg)}, nil
+}
+
+// mcpIsolationImage selects the Docker image for an MCP server: the per-server
+// isolation_image override, then isolation.docker.mcp_image, then the base
+// isolation.docker.image. The isolation package ignores it for native backends.
+func mcpIsolationImage(cfg config.MCPServerConfig) string {
+	if image := strings.TrimSpace(cfg.IsolationImage); image != "" {
+		return image
+	}
+	return isolation.CurrentConfig().Docker.EffectiveMCPImage()
 }
