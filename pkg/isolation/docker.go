@@ -139,6 +139,10 @@ func applyDockerIsolationWithImage(
 	cmd.Path = dockerPath
 	cmd.Args = dockerArgs
 	cmd.Dir = ""
+	// A bare command that is missing from the host PATH leaves
+	// exec.ErrNotFound in cmd.Err, which Start would return even though the
+	// image resolves the command and the host runs only the docker CLI.
+	cmd.Err = nil
 	return nil
 }
 

@@ -809,3 +809,31 @@ func TestApplyDockerIsolationWorkingDirMount(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyDockerIsolationClearsHostLookupError(t *testing.T) {
+	fakeDockerOnPath(t)
+	root := t.TempDir()
+	if err := PrepareInstanceRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	// Only the image provides this command, so the host PATH lookup fails.
+	cmd := exec.Command("picoclaw-image-only-tool", "--version")
+	if cmd.Err == nil {
+		t.Skip("command unexpectedly exists on the host PATH")
+	}
+	cfg := config.IsolationConfig{
+		Enabled: true,
+		Backend: config.IsolationBackendDocker,
+		Docker:  config.DockerIsolationConfig{Image: "alpine:3.20"},
+	}
+	if err := applyDockerIsolation(cmd, cfg, root); err != nil {
+		t.Fatalf("applyDockerIsolation() error = %v", err)
+	}
+	defer Release(cmd)
+	if cmd.Err != nil {
+		t.Fatalf("cmd.Err = %v, want nil after the docker rewrite", cmd.Err)
+	}
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("Run() error = %v, want the docker CLI to start", err)
+	}
+}
