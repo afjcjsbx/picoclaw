@@ -190,7 +190,7 @@ sudo apk add bubblewrap       # Alpine
 - `docker run --rm --init --interactive --name picoclaw-<uuid> --label picoclaw.isolation=true`。
 - 与 Linux 后端一致，实例根下只以相同绝对路径挂载 `workspace`（rw）、`runtime-user-env`（rw）和 `skills`（ro），`config.json`、`.security.yml` 及其余文件不会进入容器；`expose_paths`（目标等于实例根的规则可重新暴露整个实例根）添加 `ro`/`rw` 绑定挂载（支持目标重映射）。工作目录和绝对路径参数在已有挂载之外时以只读方式按需添加（需要可写的外部目录请使用 `rw` 的 `expose_paths`）；`/`、`/` 直接子目录、家目录、系统路径和含 shell 元字符的字符串不会被自动挂载，请使用 `expose_paths`。
 - 工作目录、命令和参数在容器内保持宿主路径。使用镜像 `PATH`，不转发宿主 `PATH`。
-- 只转发净化后的子进程环境（`-e NAME`），跳过 Docker 连接变量和 `SSH_AUTH_SOCK`；重定向后的 `HOME`/`USERPROFILE` 显式传入。
+- 只转发净化后的子进程环境（`-e NAME`），跳过 `PATH`、`SSH_AUTH_SOCK` 以及仅是宿主机连接设置镜像的 `DOCKER_*` 变量；重定向后的 `HOME`/`USERPROFILE` 以及为子进程专门配置（值与宿主机不同）的 `DOCKER_*` 变量按给定值显式传入。
 - 默认使用宿主 UID:GID（`docker.user` 可覆盖）。Docker 后端仅支持 POSIX 宿主机（Linux、macOS 等）；PicoClaw 运行在 Windows 上时预检会拒绝该后端。
 - 默认使用 Docker 默认网络（开启）；设置 `docker.network`（如 `none`）或 `block_network: true` 可关闭容器网络。两者冲突时预检会报错。
 - 正常退出由 `--rm` 清理容器。命令被终止、超时或 stdio 传输被强制关闭时，PicoClaw 在 Docker CLI 被杀掉之后执行 `docker rm -f <name>`，因为仅杀掉 CLI 不会停止容器；强制关闭 MCP 时各服务器并行清理。

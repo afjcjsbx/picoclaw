@@ -207,8 +207,10 @@ How the container is started:
   metacharacters are never auto-mounted. Use `expose_paths` for those.
 - Working directory, command and arguments keep their host paths inside the
   container. The image's `PATH` is used; host `PATH` is not forwarded.
-- The sanitized child environment is forwarded (`-e NAME`), except host-only
-  Docker connection variables and `SSH_AUTH_SOCK`. The redirected `HOME` and
+- The sanitized child environment is forwarded (`-e NAME`), except `PATH`,
+  `SSH_AUTH_SOCK` and `DOCKER_*` connection variables that merely mirror the
+  host's. A `DOCKER_*` variable configured for the child with a different value
+  (for example in an MCP server's `env`) is forwarded as given. The redirected `HOME` and
   `USERPROFILE` values are passed explicitly.
 - The container runs as the host UID:GID by default (`docker.user`
   overrides it).

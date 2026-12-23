@@ -235,7 +235,8 @@ Absolute path arguments and commands outside existing mounts are added read-only
 broad paths (`/`, direct children of `/`, the home directory), system paths,
 and shell strings with metacharacters. `buildDockerRunArgs` passes the
 sanitized environment with `-e NAME` (explicit values for redirected
-`HOME`/`USERPROFILE`), never host `PATH`, `DOCKER_*`, or `SSH_AUTH_SOCK`.
+`HOME`/`USERPROFILE` and for `DOCKER_*` variables configured for the child),
+never host `PATH`, host-mirrored `DOCKER_*`, or `SSH_AUTH_SOCK`.
 `dockerCLIEnv` separately preserves host `HOME`, Docker connection/TLS
 variables, Docker config, and `SSH_AUTH_SOCK` for the CLI so remote daemons
 (`docker.host`, `DOCKER_HOST`, or a Docker context) work after

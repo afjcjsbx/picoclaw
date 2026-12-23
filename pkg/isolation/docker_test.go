@@ -135,6 +135,9 @@ func TestBuildDockerMountPlanDoesNotExposeInstanceRoot(t *testing.T) {
 }
 
 func TestBuildDockerRunArgs(t *testing.T) {
+	// The host's own connection setting reaches the child only through
+	// inheritance and must stay out of the container.
+	t.Setenv("DOCKER_HOST", "unix:///tmp/docker.sock")
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
 	if err := os.MkdirAll(workspace, 0o755); err != nil {
@@ -158,6 +161,7 @@ func TestBuildDockerRunArgs(t *testing.T) {
 			"PATH=/usr/bin",
 			"EMPTY=",
 			"DOCKER_HOST=unix:///tmp/docker.sock",
+			"DOCKER_CONFIG=/instance/docker-config",
 			"SSH_AUTH_SOCK=/tmp/agent.sock",
 		},
 		cfg,
@@ -171,6 +175,8 @@ func TestBuildDockerRunArgs(t *testing.T) {
 		"run", "--rm", "--init", "--interactive", "--name\x00picoclaw-test",
 		"--user\x001234:5678", "--network\x00none", "--pull\x00never",
 		"-e\x00HOME=/instance/home", "-e\x00EMPTY",
+		// Configured for the child (differs from the host): forwarded verbatim.
+		"-e\x00DOCKER_CONFIG=/instance/docker-config",
 		"--mount\x00type=bind,source=" + root + ",target=" + root,
 		"--mount\x00type=bind,source=" + workspace + ",target=" + workspace + ",readonly",
 		"--workdir\x00" + workspace,

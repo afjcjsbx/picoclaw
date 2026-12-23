@@ -451,9 +451,13 @@ func buildDockerRunArgs(
 
 // appendDockerEnvArgs forwards selected container environment variables. The
 // docker CLI copies NAME values from its own environment; variables whose
-// container value differs from the CLI environment (HOME/USERPROFILE, which
-// are restored to the host values for Docker CLI SSH/config resolution) are
-// passed explicitly. Host-only variables never enter the container.
+// container value differs from the CLI environment are passed explicitly:
+// HOME/USERPROFILE (restored to the host values for Docker CLI SSH/config
+// resolution) and DOCKER_* the child was deliberately given (the CLI
+// environment holds the host daemon's connection settings, so `-e NAME` would
+// pass those instead). A DOCKER_* value equal to the host's is an inherited
+// connection setting and stays out of the container, as do PATH and
+// SSH_AUTH_SOCK.
 func appendDockerEnvArgs(args, env []string) []string {
 	for _, item := range env {
 		idx := strings.IndexByte(item, '=')
@@ -461,7 +465,14 @@ func appendDockerEnvArgs(args, env []string) []string {
 			continue
 		}
 		name := item[:idx]
-		if name == "PATH" || name == "SSH_AUTH_SOCK" || strings.HasPrefix(name, "DOCKER_") {
+		if name == "PATH" || name == "SSH_AUTH_SOCK" {
+			continue
+		}
+		if strings.HasPrefix(name, "DOCKER_") {
+			if host, ok := os.LookupEnv(name); ok && host == item[idx+1:] {
+				continue
+			}
+			args = append(args, "-e", item)
 			continue
 		}
 		if name == "HOME" || name == "USERPROFILE" {
