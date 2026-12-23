@@ -219,7 +219,11 @@ How the container is started:
 - Containers are removed on normal exit by `--rm`. When a command is killed,
   times out, or a stdio transport is force-closed, PicoClaw calls
   `docker rm -f <name>` before killing the Docker CLI, because killing the CLI
-  alone leaves the container running.
+  alone leaves the container running. Containers carry a
+  `picoclaw.isolation.owner=<hostname>:<pid>` label; when PicoClaw itself dies
+  without cleaning up (SIGKILL, OOM, crash), the next PicoClaw start on the same
+  host removes the containers whose owner process no longer exists (once per
+  daemon, in the background).
 - Preflight checks the Docker CLI, runs `docker info` to verify the daemon is
   reachable, validates the configuration and checks that local mount sources
   exist.

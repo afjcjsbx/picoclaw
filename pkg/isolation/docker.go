@@ -2,14 +2,17 @@ package isolation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,6 +24,9 @@ import (
 
 const (
 	dockerContainerLabel = "picoclaw.isolation"
+	// dockerOwnerLabel records "<hostname>:<pid>" of the PicoClaw process that
+	// started a container, so a later run can reap containers whose owner died.
+	dockerOwnerLabel     = "picoclaw.isolation.owner"
 	dockerCleanupTimeout = 5 * time.Second
 	dockerInfoTimeout    = 15 * time.Second
 )
@@ -36,6 +42,7 @@ type dockerContainerRef struct {
 var (
 	dockerContainersByCmd sync.Map // *exec.Cmd -> dockerContainerRef
 	dockerContainersByPID sync.Map // int -> dockerContainerRef
+	dockerReapedHosts     sync.Map // daemon endpoint -> struct{}: orphans already reaped
 )
 
 // applyDockerIsolation rewrites the command so it runs inside a Docker
@@ -227,6 +234,75 @@ func Release(cmd *exec.Cmd) {
 	}
 }
 
+// dockerOwner identifies this PicoClaw process in the owner label. An unknown
+// hostname yields a value reapOrphanDockerContainers ignores.
+func dockerOwner() string {
+	host, _ := os.Hostname()
+	return host + ":" + strconv.Itoa(os.Getpid())
+}
+
+// reapOrphanDockerContainers removes containers that a PicoClaw process on this
+// host started and then died without cleaning up (SIGKILL, OOM, crash): the
+// docker CLI is orphaned but its container, and any rw bind mounts, keep
+// running. Containers of live processes, of other hosts and of older versions
+// without an owner label are left alone.
+func reapOrphanDockerContainers(dockerPath, host string) {
+	ctx, cancel := context.WithTimeout(context.Background(), dockerInfoTimeout)
+	defer cancel()
+	env := dockerCLIEnv(os.Environ(), host)
+	list := exec.CommandContext(ctx, dockerPath, "ps", "--all",
+		"--filter", "label="+dockerContainerLabel+"=true",
+		"--format", `{{.ID}} {{.Label "`+dockerOwnerLabel+`"}}`)
+	list.Env = env
+	out, err := list.Output()
+	if err != nil {
+		return
+	}
+	local, _ := os.Hostname()
+	ids := orphanContainerIDs(string(out), local, dockerProcessAlive)
+	if len(ids) == 0 {
+		return
+	}
+	logger.WarnCF("isolation", "removing orphaned docker isolation containers",
+		map[string]any{"count": len(ids), "host": host})
+	rm := exec.CommandContext(ctx, dockerPath, append([]string{"rm", "-f"}, ids...)...)
+	rm.Env = env
+	_ = rm.Run()
+}
+
+// orphanContainerIDs picks the container IDs from `docker ps` output lines
+// ("<id> <owner label>") whose owner is a dead process on localHost.
+func orphanContainerIDs(psOutput, localHost string, alive func(pid int) bool) []string {
+	var ids []string
+	for _, line := range strings.Split(psOutput, "\n") {
+		id, owner, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok || id == "" {
+			continue
+		}
+		sep := strings.LastIndexByte(owner, ':')
+		if sep <= 0 || owner[:sep] != localHost {
+			continue
+		}
+		pid, err := strconv.Atoi(owner[sep+1:])
+		if err != nil || pid <= 0 || alive(pid) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// dockerProcessAlive reports whether pid exists. A reused PID only keeps an
+// orphan around, it never removes a live owner's container.
+func dockerProcessAlive(pid int) bool {
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	err = proc.Signal(syscall.Signal(0))
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
 func cleanupDockerContainer(ref dockerContainerRef) {
 	if ref.name == "" {
 		return
@@ -289,6 +365,7 @@ func buildDockerRunArgs(
 		"--interactive",
 		"--name", name,
 		"--label", dockerContainerLabel + "=true",
+		"--label", dockerOwnerLabel + "=" + dockerOwner(),
 	}
 	if tty {
 		args = append(args, "--tty")
@@ -908,6 +985,11 @@ func preflightDocker(isolation config.IsolationConfig, root string) error {
 			err,
 			strings.TrimSpace(string(output)),
 		)
+	}
+	// Once per daemon endpoint, in the background: a reap must not delay the
+	// first command.
+	if _, reaped := dockerReapedHosts.LoadOrStore(cfg.EffectiveHost(), struct{}{}); !reaped {
+		go reapOrphanDockerContainers(dockerPath, cfg.EffectiveHost())
 	}
 	plan := BuildDockerMountPlan(root, isolation.ExposePaths)
 	if planErr := validateDockerMountPlan(plan); planErr != nil {

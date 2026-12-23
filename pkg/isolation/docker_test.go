@@ -1,6 +1,7 @@
 package isolation
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -838,5 +839,58 @@ func TestApplyDockerIsolationClearsHostLookupError(t *testing.T) {
 	}
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("Run() error = %v, want the docker CLI to start", err)
+	}
+}
+
+func TestOrphanContainerIDs(t *testing.T) {
+	alive := func(pid int) bool { return pid == 100 }
+	out := strings.Join([]string{
+		"dead1 box:7",        // owner gone: reap
+		"live1 box:100",      // owner alive: keep
+		"other1 elsewhere:7", // another host: keep
+		"legacy1 ",           // no owner label (older version): keep
+		"bad1 box:abc",       // malformed owner: keep
+		"nohost1 :7",         // unknown hostname: keep
+		"",
+		"dead2 box:8",
+	}, "\n")
+	got := orphanContainerIDs(out, "box", alive)
+	if want := []string{"dead1", "dead2"}; !slices.Equal(got, want) {
+		t.Fatalf("orphanContainerIDs() = %v, want %v", got, want)
+	}
+}
+
+func TestReapOrphanDockerContainers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as a fake docker CLI")
+	}
+	host, _ := os.Hostname()
+	binDir := t.TempDir()
+	log := filepath.Join(binDir, "rm.log")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+ps) printf 'dead1 %[1]s:2147483646\nlive1 %[1]s:%[2]d\nother1 elsewhere:2147483646\n' ;;
+rm) echo "$@" > %[3]s ;;
+esac
+`, host, os.Getpid(), log)
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reapOrphanDockerContainers(filepath.Join(binDir, "docker"), "")
+	got, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("docker rm was not called: %v", err)
+	}
+	if strings.TrimSpace(string(got)) != "rm -f dead1" {
+		t.Fatalf("docker rm args = %q, want only the dead owner's container", got)
+	}
+}
+
+func TestBuildDockerRunArgsLabelsOwner(t *testing.T) {
+	args := buildDockerRunArgs("/bin/sh", []string{"sh"}, nil,
+		config.DockerIsolationConfig{Image: "alpine:3.20"}, "picoclaw-x", "", nil, false)
+	want := dockerOwnerLabel + "=" + dockerOwner()
+	if !slices.Contains(args, want) {
+		t.Fatalf("docker args missing owner label %q: %v", want, args)
 	}
 }
