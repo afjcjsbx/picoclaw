@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
@@ -55,7 +56,14 @@ type preflightResult struct {
 	done bool
 	gen  uint64
 	err  error
+	at   time.Time
 }
+
+// preflightRetryAfter bounds how long a failed preflight is reused. Config
+// errors recur until Configure changes them, but a Docker daemon that is not
+// up yet (gateway started at login, daemon restarting) must be probed again
+// instead of poisoning every later spawn.
+const preflightRetryAfter = 5 * time.Second
 
 // Configure updates the process-wide isolation state used by subsequent child
 // process launches.
@@ -404,8 +412,9 @@ func isSupportedOn(goos string) bool {
 }
 
 // preflightCached runs preflight at most once per configuration generation.
-// Failures are cached too: if isolation cannot be prepared, it will not become
-// possible later in the same process without a Configure call.
+// Failures are cached only for preflightRetryAfter so spawns do not each pay
+// for a failing probe, yet a recovered environment is picked up without a
+// Configure call.
 func preflightCached() error {
 	isolationMu.RLock()
 	gen := isolationGen
@@ -414,11 +423,12 @@ func preflightCached() error {
 
 	preflightMu.Lock()
 	defer preflightMu.Unlock()
-	if preflightCache.done && preflightCache.gen == gen {
+	if preflightCache.done && preflightCache.gen == gen &&
+		(preflightCache.err == nil || time.Since(preflightCache.at) < preflightRetryAfter) {
 		return preflightCache.err
 	}
 	err := preflight(isolation)
-	preflightCache = preflightResult{done: true, gen: gen, err: err}
+	preflightCache = preflightResult{done: true, gen: gen, err: err, at: time.Now()}
 	return err
 }
 

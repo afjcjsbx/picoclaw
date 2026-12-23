@@ -36,7 +36,7 @@ Covered spawn sites: the `exec` tool, CLI providers (`claude-cli`, `codex-cli`),
 
 Known exception: the Linux USB device monitor spawns `udevadm` directly (it only observes host devices and is out of the child-process isolation scope).
 
-`PrepareCommand` runs `Preflight` at most once per configuration generation; calling `isolation.Configure` again invalidates the cached result.
+`PrepareCommand` runs `Preflight` at most once per configuration generation; calling `isolation.Configure` again invalidates the cached result. A failed result is reused for only 5 seconds, so an environment that recovers (for example a Docker daemon that was still starting) is picked up on a later spawn.
 
 ## Configuration
 
