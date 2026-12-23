@@ -95,18 +95,41 @@ func TestDockerIsolationIntegration(t *testing.T) {
 	}
 	waitForNoTestContainers(t, 10*time.Second)
 
-	// Killing a foreground command must also remove its container, because
-	// killing the docker CLI does not stop the container it started.
-	slow := exec.Command("sh", "-c", "sleep 30")
-	slow.Dir = workspace
-	slow.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
-	if err := Start(slow); err != nil {
-		t.Fatalf("Start() error = %v", err)
+	// Killing the docker CLI must also remove its container, including when
+	// the kill lands immediately after Start while the container is still
+	// being created.
+	for _, waitForContainer := range []bool{true, false} {
+		slow := exec.Command("sh", "-c", "sleep 30")
+		slow.Dir = workspace
+		slow.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+		if err := Start(slow); err != nil {
+			t.Fatalf("Start() error = %v", err)
+		}
+		if waitForContainer {
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				out, err := exec.Command(
+					"docker", "ps", "-q", "--filter", "label="+dockerContainerLabel+"=true",
+				).Output()
+				if err != nil {
+					t.Fatalf("docker ps error = %v", err)
+				}
+				if strings.TrimSpace(string(out)) != "" {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("slow container did not start")
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		if err := slow.Process.Kill(); err != nil {
+			t.Fatalf("Process.Kill() error = %v", err)
+		}
+		_ = slow.Wait()
+		Release(slow)
+		waitForNoTestContainers(t, 10*time.Second)
 	}
-	defer Release(slow)
-	CleanupPID(slow.Process.Pid)
-	_ = slow.Wait()
-	waitForNoTestContainers(t, 10*time.Second)
 }
 
 func waitForNoTestContainers(t *testing.T, timeout time.Duration) {

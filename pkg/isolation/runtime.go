@@ -536,13 +536,7 @@ func Run(cmd *exec.Cmd) error {
 		return err
 	}
 	defer Release(cmd)
-	err := cmd.Wait()
-	if err != nil && cmd.Process != nil && cmd.ProcessState != nil &&
-		cmd.ProcessState.ExitCode() < 0 {
-		// A killed or interrupted docker CLI does not stop its container.
-		CleanupPID(cmd.Process.Pid)
-	}
-	return err
+	return cmd.Wait()
 }
 
 func terminateStartedCommand(cmd *exec.Cmd) {

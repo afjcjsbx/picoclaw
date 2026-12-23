@@ -177,8 +177,6 @@ func (c *rpcClient) close() {
 		_ = c.stdin.Close()
 	}
 	if c.cmd != nil && c.cmd.Process != nil {
-		// Stop a Docker isolation container before killing its CLI.
-		isolation.CleanupPID(c.cmd.Process.Pid)
 		_ = c.cmd.Process.Kill()
 		_ = c.cmd.Wait()
 		isolation.Release(c.cmd)

@@ -185,9 +185,6 @@ func (ph *ProcessHook) Close() error {
 		case <-ph.done:
 		case <-time.After(processHookCloseTimeout):
 			if ph.cmd != nil && ph.cmd.Process != nil {
-				pid := ph.cmd.Process.Pid
-				// Stop a Docker isolation container before killing its CLI.
-				isolation.CleanupPID(pid)
 				_ = ph.cmd.Process.Kill()
 			}
 			<-ph.done

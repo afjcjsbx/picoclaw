@@ -42,13 +42,13 @@ func (t *isolatedCommandTransport) ForceClose() error {
 	if t == nil || t.Command == nil || t.Command.Process == nil {
 		return nil
 	}
-	// Stop a Docker isolation container before killing its CLI.
-	isolation.CleanupPID(t.Command.Process.Pid)
 	err := t.Command.Process.Kill()
-	isolation.Release(t.Command)
 	if err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
+	// Stop a Docker isolation container after killing its CLI.
+	isolation.CleanupPID(t.Command.Process.Pid)
+	isolation.Release(t.Command)
 	return nil
 }
 

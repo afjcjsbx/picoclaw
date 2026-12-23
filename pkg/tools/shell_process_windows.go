@@ -5,8 +5,6 @@ package tools
 import (
 	"os/exec"
 	"strconv"
-
-	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 )
 
 func prepareCommandForTermination(cmd *exec.Cmd) {
@@ -23,8 +21,6 @@ func terminateProcessTree(cmd *exec.Cmd) error {
 		return nil
 	}
 
-	// Stop a Docker isolation container before killing its CLI.
-	isolation.CleanupPID(pid)
 	_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid)).Run()
 	_ = cmd.Process.Kill()
 	return nil

@@ -167,9 +167,9 @@ func cleanupPendingDockerResources(cmd *exec.Cmd) {
 }
 
 // CleanupPID removes the Docker container associated with a child process.
-// Callers call it before killing the docker CLI, because killing the CLI does
-// not stop the container it started. Call it while the process is still alive
-// so Release cannot discard the bookkeeping first.
+// Killing the docker CLI does not stop the container it started. Normal
+// callers let Release clean up after Wait sees a killed CLI; CleanupPID is for
+// forced shutdown paths that cannot wait.
 func CleanupPID(pid int) {
 	if pid <= 0 {
 		return
@@ -182,8 +182,10 @@ func CleanupPID(pid int) {
 	cleanupDockerContainer(ref)
 }
 
-// Release drops the bookkeeping associated with a command after it exits
-// normally. The container itself is already removed by docker run --rm.
+// Release drops the bookkeeping associated with a command after Wait and
+// cleans up a container left behind when the docker CLI was killed (normal
+// exits are removed by docker run --rm). Cleanup runs after the CLI exits so
+// an immediate kill cannot race a container that the daemon is still creating.
 func Release(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
@@ -193,10 +195,13 @@ func Release(cmd *exec.Cmd) {
 		return
 	}
 	ref, _ := refAny.(dockerContainerRef)
-	if current, ok := dockerContainersByPID.Load(cmd.Process.Pid); ok {
-		if currentRef, _ := current.(dockerContainerRef); currentRef == ref {
-			dockerContainersByPID.Delete(cmd.Process.Pid)
-		}
+	needsCleanup := false
+	if current, ok := dockerContainersByPID.LoadAndDelete(cmd.Process.Pid); ok {
+		currentRef, _ := current.(dockerContainerRef)
+		needsCleanup = currentRef == ref
+	}
+	if needsCleanup && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() < 0 {
+		cleanupDockerContainer(ref)
 	}
 }
 
