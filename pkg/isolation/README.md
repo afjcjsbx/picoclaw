@@ -75,7 +75,7 @@ Field meanings:
 - `docker.network`, `docker.user`, `docker.pull`, `docker.extra_args`: `--network`, `--user`, `--pull`, and extra trusted `docker run` arguments. Empty network uses Docker's default enabled network; `block_network: true` forces `none`.
 - `block_network`: drops child processes off the host network: Linux network namespace, or `--network none` on Docker. Default: `false`. Native macOS and Windows reject it; Docker supports it on every host.
 
-The Docker backend bind-mounts the instance root at the same path, uses the host UID:GID by default, forwards only the sanitized environment (not host `PATH` or Docker connection variables), and removes containers on normal exit (`--rm`) or kill (`docker rm -f`). For remote daemons, Docker CLI connection settings are read from the host environment/config while bind sources are resolved on the Docker host; use `docker.remote_root` when the shared instance root has a different path there. See [Docker](../../docs/security/isolation.md#docker) and [Remote Docker](../../docs/security/isolation.md#remote-docker).
+The Docker backend bind-mounts the instance workspace, runtime-user-env and skills directories at the same paths (not the whole root), uses the host UID:GID by default, forwards only the sanitized environment (not host `PATH` or Docker connection variables), and removes containers on normal exit (`--rm`) or kill (`docker rm -f`). For remote daemons, Docker CLI connection settings are read from the host environment/config while bind sources are resolved on the Docker host; use `docker.remote_root` when the shared instance root has a different path there. See [Docker](../../docs/security/isolation.md#docker) and [Remote Docker](../../docs/security/isolation.md#remote-docker).
 
 Example:
 
@@ -224,8 +224,10 @@ The CLI providers have no environment setting of their own: a variable outside t
 
 The Docker backend (`backend: "docker"`) runs every child process as
 `docker run --rm --init --interactive --name picoclaw-<uuid> --label picoclaw.isolation=true`
-with the image's own system userland. The instance root and working directory
-are bind-mounted at their host paths plus every `expose_paths` rule. The
+with the image's own system userland. Like Linux, only the instance-root
+`workspace` (rw), `runtime-user-env` (rw) and `skills` (ro) directories are
+bind-mounted at their host paths (so `config.json` and `.security.yml` are not
+reachable), plus the working directory and every `expose_paths` rule. The
 working directory is mounted read-write so configured external workspaces stay
 usable; use `expose_paths` target overrides for finer control. Absolute path
 arguments and commands outside existing mounts are added read-only, skipping

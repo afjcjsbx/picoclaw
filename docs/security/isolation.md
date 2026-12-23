@@ -196,9 +196,12 @@ runtimes.
 How the container is started:
 
 - `docker run --rm --init --interactive --name picoclaw-<uuid> --label picoclaw.isolation=true`
-- The instance root is bind-mounted read-write at the same absolute path;
-  `expose_paths` rules add `ro`/`rw` bind mounts (with optional target
-  remapping). The working directory and absolute path arguments are added
+- Like the Linux backend, only `workspace` (rw), `runtime-user-env` (rw) and
+  `skills` (ro) under the instance root are bind-mounted, at the same absolute
+  paths; `config.json`, `.security.yml` and the rest of the root stay out of
+  the container. `expose_paths` rules add `ro`/`rw` bind mounts (with optional
+  target remapping); a rule whose target is the instance root re-exposes it.
+  The working directory and absolute path arguments are added
   read-only when they are outside existing mounts; broad paths (`/`, direct
   children of `/`, the home directory), system paths and shell strings with
   metacharacters are never auto-mounted. Use `expose_paths` for those.

@@ -481,19 +481,17 @@ func dockerMountSpec(rule MountRule) string {
 }
 
 // BuildDockerMountPlan converts the merged expose-path configuration into the
-// bind mounts used by the Docker backend. The instance root is always mounted
-// read-write; system paths come from the image, not the host.
+// bind mounts used by the Docker backend. Like the Linux backend it mounts only
+// the narrow instance-root subdirectories (workspace, runtime-user-env, skills),
+// so config.json and .security.yml stay out of the container; system paths come
+// from the image, not the host.
 func BuildDockerMountPlan(root string, overrides []config.ExposePath) []MountRule {
-	merged := MergeExposePaths(defaultDockerExposePaths(root), overrides)
+	merged := MergeExposePaths(existingExposePaths(defaultInstanceExposePaths(root)), overrides)
 	plan := make([]MountRule, 0, len(merged))
 	for _, item := range merged {
 		plan = append(plan, MountRule{Source: item.Source, Target: item.Target, Mode: item.Mode})
 	}
 	return plan
-}
-
-func defaultDockerExposePaths(root string) []config.ExposePath {
-	return []config.ExposePath{{Source: root, Target: root, Mode: "rw"}}
 }
 
 func ensureDockerMountRule(plan []MountRule, source, target, mode string) []MountRule {

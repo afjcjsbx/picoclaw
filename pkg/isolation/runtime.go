@@ -228,7 +228,7 @@ func NormalizeExposePath(item config.ExposePath) config.ExposePath {
 // overrides the default narrow view.
 func DefaultExposePaths(root string) []config.ExposePath {
 	if runtime.GOOS == "linux" {
-		items := defaultLinuxInstanceExposePaths(root)
+		items := defaultInstanceExposePaths(root)
 		return append(items, defaultLinuxSystemExposePaths()...)
 	}
 	return []config.ExposePath{{

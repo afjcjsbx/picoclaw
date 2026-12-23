@@ -64,7 +64,7 @@ func DescribeBoundary(workspace string, cfg config.IsolationConfig) (Boundary, b
 		boundary.Network = cfg.DockerNetworkEnabled()
 
 		customTargets := customExposeTargets(cfg.ExposePaths)
-		merged := MergeExposePaths(defaultDockerExposePaths(boundary.Root), cfg.ExposePaths)
+		merged := MergeExposePaths(defaultInstanceExposePaths(boundary.Root), cfg.ExposePaths)
 		for _, rule := range merged {
 			target := filepath.Clean(rule.Target)
 			if target == boundary.Root || target == boundary.Scratch {

@@ -17,7 +17,7 @@ func TestDefaultLinuxInstanceExposePaths_NarrowSet(t *testing.T) {
 		t.Fatalf("PrepareInstanceRoot: %v", err)
 	}
 
-	paths := defaultLinuxInstanceExposePaths(root)
+	paths := defaultInstanceExposePaths(root)
 
 	wantTargets := map[string]string{
 		filepath.Join(root, pkg.WorkspaceName):  "rw",
@@ -36,16 +36,16 @@ func TestDefaultLinuxInstanceExposePaths_NarrowSet(t *testing.T) {
 		delete(wantTargets, p.Target)
 	}
 	for missing := range wantTargets {
-		t.Errorf("defaultLinuxInstanceExposePaths missing %s", missing)
+		t.Errorf("defaultInstanceExposePaths missing %s", missing)
 	}
 }
 
 func TestDefaultLinuxInstanceExposePaths_ReturnsFullPolicyWhenDirsMissing(t *testing.T) {
 	root := t.TempDir()
-	// defaultLinuxInstanceExposePaths returns the policy list even when the
+	// defaultInstanceExposePaths returns the policy list even when the
 	// subdirectories do not exist yet; BuildLinuxMountPlan applies the existence
 	// filter before passing the plan to bwrap.
-	paths := defaultLinuxInstanceExposePaths(root)
+	paths := defaultInstanceExposePaths(root)
 	if len(paths) != 3 {
 		t.Fatalf("expected 3 policy paths, got: %+v", paths)
 	}
@@ -70,9 +70,9 @@ func TestDefaultLinuxInstanceExposePaths_RootNotExposed(t *testing.T) {
 		t.Fatalf("PrepareInstanceRoot: %v", err)
 	}
 
-	for _, p := range defaultLinuxInstanceExposePaths(root) {
+	for _, p := range defaultInstanceExposePaths(root) {
 		if p.Target == root {
-			t.Fatalf("defaultLinuxInstanceExposePaths must not expose the root itself, got: %+v", p)
+			t.Fatalf("defaultInstanceExposePaths must not expose the root itself, got: %+v", p)
 		}
 	}
 }

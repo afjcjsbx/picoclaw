@@ -88,19 +88,45 @@ func TestIsBackendSupportedOn(t *testing.T) {
 
 func TestBuildDockerMountPlan(t *testing.T) {
 	root := t.TempDir()
+	if err := PrepareInstanceRoot(root); err != nil {
+		t.Fatal(err)
+	}
 	shared := filepath.Join(t.TempDir(), "shared")
 	if err := os.MkdirAll(shared, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	plan := BuildDockerMountPlan(root, []config.ExposePath{{Source: shared, Target: shared, Mode: "ro"}})
-	if len(plan) != 2 {
-		t.Fatalf("BuildDockerMountPlan() len = %d, want 2", len(plan))
+	want := map[string]string{
+		filepath.Join(root, "workspace"):        "rw",
+		filepath.Join(root, "runtime-user-env"): "rw",
+		filepath.Join(root, "skills"):           "ro",
+		shared:                                  "ro",
 	}
-	if plan[0].Source != root || plan[0].Target != root || plan[0].Mode != "rw" {
-		t.Fatalf("root rule = %+v, want source/target=%q mode=rw", plan[0], root)
+	if len(plan) != len(want) {
+		t.Fatalf("BuildDockerMountPlan() = %+v, want %d rules", plan, len(want))
 	}
-	if plan[1].Source != shared || plan[1].Mode != "ro" {
-		t.Fatalf("override rule = %+v, want source=%q mode=ro", plan[1], shared)
+	for _, rule := range plan {
+		if rule.Source != rule.Target || rule.Mode != want[rule.Target] {
+			t.Fatalf("unexpected rule %+v, want modes %v", rule, want)
+		}
+	}
+}
+
+// The instance root holds config.json and .security.yml; like the Linux
+// backend, Docker must not mount it unless an expose_paths rule asks for it.
+func TestBuildDockerMountPlanDoesNotExposeInstanceRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := PrepareInstanceRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range BuildDockerMountPlan(root, nil) {
+		if rule.Target == root {
+			t.Fatalf("default plan mounts the instance root: %+v", rule)
+		}
+	}
+	plan := BuildDockerMountPlan(root, []config.ExposePath{{Source: root, Target: root, Mode: "ro"}})
+	if !slices.ContainsFunc(plan, func(r MountRule) bool { return r.Target == root && r.Mode == "ro" }) {
+		t.Fatalf("explicit expose_paths root rule missing from plan: %+v", plan)
 	}
 }
 
@@ -248,7 +274,7 @@ func TestApplyDockerIsolationRewritesCommand(t *testing.T) {
 		"run", "--name\x00picoclaw-", "--network\x00none",
 		"--workdir\x00" + workspace,
 		"--entrypoint\x00/bin/sh", "alpine:3.20", "-c\x00echo hello",
-		"type=bind,source=" + root + ",target=" + root,
+		"type=bind,source=" + workspace + ",target=" + workspace,
 		"-e\x00HOME=" + filepath.Join(root, "home"),
 	} {
 		if !strings.Contains(joinedArgs, want) {
@@ -467,7 +493,7 @@ func TestDescribeBoundaryDocker(t *testing.T) {
 	if boundary.Backend != "Docker" {
 		t.Fatalf("Backend = %q, want Docker", boundary.Backend)
 	}
-	if !boundary.PathBoundary || !boundary.RootVisible || !boundary.RootWritable || !boundary.ScratchWritable {
+	if !boundary.PathBoundary || boundary.RootVisible || boundary.RootWritable || !boundary.ScratchWritable {
 		t.Fatalf("unexpected boundary flags: %+v", boundary)
 	}
 	if boundary.Network {
@@ -550,7 +576,6 @@ func TestApplyDockerIsolationMapsRemoteRoot(t *testing.T) {
 	defer Release(cmd)
 	joined := strings.Join(cmd.Args, "\x00")
 	for _, want := range []string{
-		"type=bind,source=/srv/picoclaw,target=" + root,
 		"type=bind,source=/srv/picoclaw/workspace,target=" + workspace,
 	} {
 		if !strings.Contains(joined, want) {
