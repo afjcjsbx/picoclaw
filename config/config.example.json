@@ -449,21 +449,19 @@
         "max_results": 5
       },
       "keenable": {
-        "enabled": false,
+        "enabled": true,
         "api_keys": [],
         "base_url": "https://api.keenable.ai",
         "max_results": 5
       },
+      "firecrawl": {
+        "enabled": true,
+        "api_keys": [],
+        "base_url": "https://api.firecrawl.dev",
+        "max_results": 5
+      },
       "provider": "auto",
       "multi_concurrency": 3,
-      "sogou": {
-        "enabled": true,
-        "max_results": 5
-      },
-      "duckduckgo": {
-        "enabled": false,
-        "max_results": 5
-      },
       "gemini": {
         "enabled": false,
         "api_key": "",

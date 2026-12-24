@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -37,7 +35,6 @@ func TestIsEmptySearchResult(t *testing.T) {
 	}{
 		{name: "blank", result: "  \n", want: true},
 		{name: "no results", result: "No results for: test", want: true},
-		{name: "extraction failed", result: "No results found or extraction failed. Query: test", want: true},
 		{name: "header only", result: "Results for: test (via Perplexity)", want: true},
 		{name: "valid result", result: "Results for: test\n1. Example\n   https://example.com", want: false},
 		{name: "synthesized answer", result: "Results for: test (via Gemini)\nAnswer text", want: false},
@@ -48,24 +45,6 @@ func TestIsEmptySearchResult(t *testing.T) {
 				t.Fatalf("isEmptySearchResult(%q) = %v, want %v", tt.result, got, tt.want)
 			}
 		})
-	}
-}
-
-func TestDuckDuckGoSearchProviderRejectsNonOKStatus(t *testing.T) {
-	provider := &DuckDuckGoSearchProvider{
-		client: &http.Client{
-			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-				rec := httptest.NewRecorder()
-				rec.WriteHeader(http.StatusForbidden)
-				_, _ = rec.WriteString("blocked")
-				return rec.Result(), nil
-			}),
-		},
-	}
-
-	_, err := provider.Search(context.Background(), "test", 5, "")
-	if err == nil || !strings.Contains(err.Error(), "status 403") {
-		t.Fatalf("Search() error = %v, want status 403", err)
 	}
 }
 
@@ -222,7 +201,7 @@ func TestWebSearchMultiReturnsNoResultsWhenAllProvidersAreEmpty(t *testing.T) {
 			{
 				name: "also-empty",
 				provider: searchProviderFunc(func(context.Context, string, int, string) (string, error) {
-					return "No results found or extraction failed.", nil
+					return "No results for: test", nil
 				}),
 				maxResults: 5,
 			},
@@ -372,12 +351,13 @@ func TestWebSearchMultiRandomizesCandidateOrder(t *testing.T) {
 
 func TestNewWebSearchToolMultiIncludesOnlyReadyProviders(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		Provider:          "multi",
-		MultiConcurrency:  2,
-		BraveEnabled:      true,
-		SogouEnabled:      true,
-		SogouMaxResults:   5,
-		DuckDuckGoEnabled: true,
+		Provider:            "multi",
+		MultiConcurrency:    2,
+		BraveEnabled:        true,
+		KeenableEnabled:     true,
+		KeenableMaxResults:  5,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
@@ -397,7 +377,7 @@ func TestNewWebSearchToolMultiIncludesOnlyReadyProviders(t *testing.T) {
 
 func TestSingleProviderModeDoesNotEnableMultiSearch(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		SogouEnabled: true,
+		FirecrawlEnabled: true,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)

@@ -572,7 +572,7 @@ picoclaw agent -m "你好"
         "api_key": "BSA...",
         "max_results": 5
       },
-      "duckduckgo": {
+      "keenable": {
         "enabled": true,
         "max_results": 5
       },

@@ -384,13 +384,13 @@ PicoClaw 可以搜索网络以提供最新信息。在 `tools.web` 中配置：
 
 | 搜索引擎 | API Key | 免费额度 | 链接 |
 |--------------|---------|-----------|------|
-| DuckDuckGo | 无需 | 无限制 | 内置备用 |
 | [Gemini Google Search](https://aistudio.google.com/apikey) | 必填 | 视情况 | Gemini + Google Search grounding |
 | [百度搜索](https://cloud.baidu.com/doc/qianfan-api/s/Wmbq4z7e5) | 必填 | 1500 次/月（按天发放） | AI 驱动，针对中国优化 |
 | [Tavily](https://tavily.com) | 必填 | 1000 次查询/月 | 专为 AI 智能体优化 |
 | [Brave Search](https://brave.com/search/api) | 必填 | 2000 次查询/月 | 快速且注重隐私 |
 | [Kagi Search](https://help.kagi.com/kagi/api/search.html) | 必填 | 付费/受 API 配置限制 | 优质搜索结果 |
 | [Keenable](https://keenable.ai) | 可选 | 免 Key：10 次请求/秒，每 IP 1000 次/小时 | 无需 Key 即可使用；提供 Key 可提高速率限制 |
+| [Firecrawl](https://firecrawl.dev) | 可选 | 免 Key 公共云端端点 | 无需 Key 即可使用；提供 Key 后使用认证 API |
 | [Perplexity](https://www.perplexity.ai) | 必填 | 付费 | AI 驱动搜索 |
 | [SearXNG](https://github.com/searxng/searxng) | 无需 | 自托管 | 免费元搜索引擎 |
 | [GLM Search](https://open.bigmodel.cn/) | 必填 | 视情况 | 智谱网络搜索 |

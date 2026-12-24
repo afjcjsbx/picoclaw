@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
@@ -26,11 +25,10 @@ import (
 
 const (
 	userAgent       = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-	sogouUserAgent  = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
 	userAgentHonest = "picoclaw/%s (+https://github.com/afjcjsbx/picoclaw; AI assistant bot)"
 
 	// HTTP client timeouts for web tool providers.
-	searchTimeout     = 10 * time.Second // Brave, Tavily, DuckDuckGo
+	searchTimeout     = 10 * time.Second // Brave, Tavily, Firecrawl, Keenable
 	perplexityTimeout = 30 * time.Second // Perplexity (LLM-based, slower)
 	fetchTimeout      = 60 * time.Second // WebFetchTool
 
@@ -79,24 +77,13 @@ const (
 	// keenableSnippetMaxLength asks the API for snippets of roughly this many
 	// characters, in line with what the other providers return per result.
 	keenableSnippetMaxLength = 500
+
+	firecrawlDefaultBaseURL = "https://api.firecrawl.dev"
 )
 
 // Pre-compiled regexes for HTML text extraction
 var (
 	reTags = regexp.MustCompile(`<[^>]+>`)
-
-	// DuckDuckGo result extraction
-	reDDGLink = regexp.MustCompile(
-		`<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>`,
-	)
-	reDDGSnippet = regexp.MustCompile(
-		`<a class="result__snippet[^"]*".*?>([\s\S]*?)</a>`,
-	)
-	// Sogou's WAP results now embed structured result data in JSON scripts.
-	// Parsing those payloads avoids coupling the provider to generated CSS classes.
-	reSogouResultJSON = regexp.MustCompile(
-		`(?is)<script\b[^>]*\btype\s*=\s*["']application/json["'][^>]*>(.*?)</script>`,
-	)
 
 	// reBlankLineRuns matches two or more newlines, allowing spaces and tabs
 	// on the blank lines between them. Search snippets are collapsed with it
@@ -195,21 +182,6 @@ func normalizeSearchSnippet(text string) string {
 	return strings.Trim(text, "\n")
 }
 
-func applySogouRangeHint(query string, rangeCode string) string {
-	switch rangeCode {
-	case "d":
-		return query + " 最近一天"
-	case "w":
-		return query + " 最近一周"
-	case "m":
-		return query + " 最近一个月"
-	case "y":
-		return query + " 最近一年"
-	default:
-		return query
-	}
-}
-
 func normalizeSearchRange(raw string) (string, error) {
 	rangeCode := strings.ToLower(strings.TrimSpace(raw))
 	switch rangeCode {
@@ -260,21 +232,6 @@ func mapPerplexityRecencyFilter(rangeCode string) string {
 		return "month"
 	case "y":
 		return "year"
-	default:
-		return ""
-	}
-}
-
-func mapDuckDuckGoDateFilter(rangeCode string) string {
-	switch rangeCode {
-	case "d":
-		return "d"
-	case "w":
-		return "w"
-	case "m":
-		return "m"
-	case "y":
-		return "t"
 	default:
 		return ""
 	}
@@ -846,6 +803,131 @@ func (p *KeenableSearchProvider) Search(
 	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
 }
 
+// FirecrawlSearchProvider searches the web through Firecrawl's v2 search API.
+// It needs no API key: without one it calls the public keyless cloud endpoint
+// (no Authorization header). Configured keys switch to the authenticated API
+// and are rotated like the other key-pool providers.
+type FirecrawlSearchProvider struct {
+	keyPool *APIKeyPool
+	baseURL string
+	proxy   string
+	client  *http.Client
+}
+
+func (p *FirecrawlSearchProvider) Search(
+	ctx context.Context,
+	query string,
+	count int,
+	rangeCode string,
+) (string, error) {
+	baseURL := strings.TrimSuffix(strings.TrimSpace(p.baseURL), "/")
+	if baseURL == "" {
+		baseURL = firecrawlDefaultBaseURL
+	}
+	searchURL := baseURL + "/v2/search"
+	if strings.HasSuffix(baseURL, "/v2") {
+		searchURL = baseURL + "/search"
+	}
+
+	payload := map[string]any{
+		"query": query,
+		"limit": count,
+	}
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal payload: %w", err)
+	}
+
+	var apiKeys []string
+	if p.keyPool != nil {
+		iter := p.keyPool.NewIterator()
+		for {
+			apiKey, ok := iter.Next()
+			if !ok {
+				break
+			}
+			apiKeys = append(apiKeys, apiKey)
+		}
+	}
+	keyless := len(apiKeys) == 0
+	if keyless {
+		apiKeys = []string{""}
+	}
+
+	var lastErr error
+	for _, apiKey := range apiKeys {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return "", fmt.Errorf("failed to create request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+
+		body, status, err := sendSearchRequest(p.client, req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+
+		if status != http.StatusOK {
+			lastErr = fmt.Errorf(
+				"firecrawl api error (status %d): %s",
+				status,
+				errorBodySnippet(body, maxErrorBodyBytes),
+			)
+			if keyless && status == http.StatusTooManyRequests {
+				lastErr = fmt.Errorf(
+					"firecrawl api error (status %d): keyless rate limit reached, retry later or configure an API key",
+					status,
+				)
+			}
+			if retryableSearchStatus(status) {
+				continue
+			}
+			return "", lastErr
+		}
+
+		var searchResp struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Web []struct {
+					Title       string `json:"title"`
+					URL         string `json:"url"`
+					Description string `json:"description"`
+				} `json:"web"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &searchResp); err != nil {
+			return "", fmt.Errorf("failed to parse response: %w", err)
+		}
+		if !searchResp.Success && len(searchResp.Data.Web) == 0 {
+			return "", fmt.Errorf("firecrawl search failed: %s", errorBodySnippet(body, maxErrorBodyBytes))
+		}
+
+		results := searchResp.Data.Web
+		if len(results) == 0 {
+			return fmt.Sprintf("No results for: %s", query), nil
+		}
+
+		var lines []string
+		lines = append(lines, fmt.Sprintf("Results for: %s (via Firecrawl)", query))
+		for i, item := range results {
+			if i >= count {
+				break
+			}
+			lines = appendSearchResult(lines, i+1, item.Title, item.URL, item.Description)
+		}
+		return strings.Join(lines, "\n"), nil
+	}
+
+	if keyless {
+		return "", lastErr
+	}
+	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
+}
+
 func formatKagiSearchResults(query string, results []SearchResultItem) string {
 	if len(results) == 0 {
 		return fmt.Sprintf("No results for: %s", query)
@@ -982,11 +1064,6 @@ func cleanSearchText(content string) string {
 	return strings.TrimSpace(html.UnescapeString(stripTags(content)))
 }
 
-type SogouSearchProvider struct {
-	proxy  string
-	client *http.Client
-}
-
 type GeminiSearchProvider struct {
 	apiKey string
 	model  string
@@ -1090,209 +1167,6 @@ func (p *GeminiSearchProvider) Search(
 		}
 	}
 	return strings.Join(lines, "\n"), nil
-}
-
-func parseSogouResults(pageHTML string, count int) []SearchResultItem {
-	matches := reSogouResultJSON.FindAllStringSubmatch(pageHTML, -1)
-	results := make([]SearchResultItem, 0, count)
-	seenURLs := make(map[string]bool)
-
-	for _, match := range matches {
-		if len(match) < 2 {
-			continue
-		}
-
-		var item struct {
-			Title   string `json:"title"`
-			URL     string `json:"url"`
-			Content string `json:"content"`
-			Summary string `json:"summary"`
-			Date    string `json:"date"`
-		}
-		if err := json.Unmarshal([]byte(match[1]), &item); err != nil {
-			continue
-		}
-
-		title := strings.TrimSpace(html.UnescapeString(stripTags(item.Title)))
-		link := strings.TrimSpace(html.UnescapeString(item.URL))
-		if title == "" || link == "" || seenURLs[link] {
-			continue
-		}
-
-		snippet := item.Content
-		if strings.TrimSpace(snippet) == "" {
-			snippet = item.Summary
-		}
-		snippet = strings.TrimSpace(html.UnescapeString(stripTags(snippet)))
-
-		seenURLs[link] = true
-		results = append(results, SearchResultItem{
-			Title:     title,
-			URL:       link,
-			Snippet:   snippet,
-			Published: strings.TrimSpace(item.Date),
-		})
-		if len(results) >= count {
-			break
-		}
-	}
-
-	return results
-}
-
-func (p *SogouSearchProvider) Search(
-	ctx context.Context,
-	query string,
-	count int,
-	rangeCode string,
-) (string, error) {
-	const sogouWAPURL = "https://wap.sogou.com/web/searchList.jsp"
-
-	results := make([]SearchResultItem, 0, count)
-	seenURLs := make(map[string]bool)
-	maxPages := min(3, (count+1)/2+1)
-
-	for page := 1; page <= maxPages && len(results) < count; page++ {
-		params := url.Values{}
-		params.Set("keyword", applySogouRangeHint(query, rangeCode))
-		params.Set("v", "5")
-		params.Set("p", fmt.Sprintf("%d", page))
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, sogouWAPURL+"?"+params.Encode(), nil)
-		if err != nil {
-			return "", fmt.Errorf("failed to create request: %w", err)
-		}
-		req.Header.Set("User-Agent", sogouUserAgent)
-
-		body, status, err := sendSearchRequest(p.client, req)
-		if err != nil {
-			return "", err
-		}
-		if status != http.StatusOK {
-			return "", fmt.Errorf("Sogou returned status %d", status)
-		}
-
-		html := string(body)
-		if len(html) < 200 {
-			break
-		}
-
-		for _, item := range parseSogouResults(html, count) {
-			if seenURLs[item.URL] {
-				continue
-			}
-			seenURLs[item.URL] = true
-			results = append(results, item)
-			if len(results) >= count {
-				break
-			}
-		}
-	}
-
-	if len(results) == 0 {
-		return fmt.Sprintf("No results for: %s", query), nil
-	}
-
-	lines := []string{fmt.Sprintf("Results for: %s (via Sogou)", query)}
-	for i, item := range results {
-		lines = appendSearchResult(lines, i+1, item.Title, item.URL, item.Snippet, item.Published)
-	}
-	return strings.Join(lines, "\n"), nil
-}
-
-type DuckDuckGoSearchProvider struct {
-	proxy  string
-	client *http.Client
-}
-
-func (p *DuckDuckGoSearchProvider) Search(
-	ctx context.Context,
-	query string,
-	count int,
-	rangeCode string,
-) (string, error) {
-	searchURL := fmt.Sprintf("https://html.duckduckgo.com/html/?q=%s", url.QueryEscape(query))
-	if dateFilter := mapDuckDuckGoDateFilter(rangeCode); dateFilter != "" {
-		searchURL += "&df=" + url.QueryEscape(dateFilter)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
-	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("User-Agent", userAgent)
-
-	body, status, err := sendSearchRequest(p.client, req)
-	if err != nil {
-		return "", err
-	}
-	if status != http.StatusOK {
-		return "", fmt.Errorf("DuckDuckGo returned status %d", status)
-	}
-
-	return p.extractResults(string(body), count, query)
-}
-
-func (p *DuckDuckGoSearchProvider) extractResults(
-	html string,
-	count int,
-	query string,
-) (string, error) {
-	// Read one extra link to delimit the last requested result's snippet.
-	links := reDDGLink.FindAllStringSubmatchIndex(html, count+1)
-	if len(links) == 0 {
-		return fmt.Sprintf("No results found or extraction failed. Query: %s", query), nil
-	}
-
-	lines := []string{fmt.Sprintf("Results for: %s (via DuckDuckGo)", query)}
-	for i := range min(len(links), count) {
-		link := links[i]
-		urlStr := cleanDuckDuckGoURL(html[link[2]:link[3]])
-		title := strings.TrimSpace(stripTags(html[link[4]:link[5]]))
-
-		// Attach the snippet that sits between this result's link and the next
-		// one, so a result without a snippet cannot borrow its neighbour's text.
-		end := len(html)
-		if i+1 < len(links) {
-			end = links[i+1][0]
-		}
-		snippet := ""
-		if match := reDDGSnippet.FindStringSubmatch(html[link[1]:end]); match != nil {
-			snippet = stripTags(match[1])
-		}
-		lines = appendSearchResult(lines, i+1, title, urlStr, snippet)
-	}
-
-	return strings.Join(lines, "\n"), nil
-}
-
-// cleanDuckDuckGoURL unwraps DuckDuckGo's /l/?uddg= result redirect and drops
-// its tracking parameters. DDG HTML escapes the separators as &amp;, so the
-// href is unescaped before parsing; otherwise the target keeps "&rut=..." (or
-// "&amp;rut=...") and the model receives a broken URL. Direct result URLs keep
-// their own query string, minus DDG's rut token.
-func cleanDuckDuckGoURL(raw string) string {
-	raw = strings.TrimSpace(html.UnescapeString(raw))
-	if raw == "" {
-		return raw
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	if u.Host == "duckduckgo.com" || strings.HasSuffix(u.Host, ".duckduckgo.com") {
-		if target := u.Query().Get("uddg"); target != "" {
-			return target
-		}
-	}
-	q := u.Query()
-	if !q.Has("rut") {
-		return raw
-	}
-	q.Del("rut")
-	u.RawQuery = q.Encode()
-	return u.String()
 }
 
 func stripTags(content string) string {
@@ -1672,6 +1546,7 @@ type WebSearchTool struct {
 	provider         SearchProvider
 	maxResults       int
 	providerResolver func(query string) (SearchProvider, int)
+	providerOrder    func(query string) []webSearchProvider
 	multiProviders   []webSearchProvider
 	multiConcurrency int
 	shuffleProviders func([]webSearchProvider)
@@ -1695,10 +1570,10 @@ type WebSearchToolOptions struct {
 	KeenableBaseURL       string
 	KeenableMaxResults    int
 	KeenableEnabled       bool
-	SogouMaxResults       int
-	SogouEnabled          bool
-	DuckDuckGoMaxResults  int
-	DuckDuckGoEnabled     bool
+	FirecrawlAPIKeys      []string
+	FirecrawlBaseURL      string
+	FirecrawlMaxResults   int
+	FirecrawlEnabled      bool
 	GeminiAPIKey          string
 	GeminiModel           string
 	GeminiMaxResults      int
@@ -1740,10 +1615,10 @@ func WebSearchToolOptionsFromConfig(cfg *config.Config) WebSearchToolOptions {
 		KeenableBaseURL:       cfg.Tools.Web.Keenable.BaseURL,
 		KeenableMaxResults:    cfg.Tools.Web.Keenable.MaxResults,
 		KeenableEnabled:       cfg.Tools.Web.Keenable.Enabled,
-		SogouMaxResults:       cfg.Tools.Web.Sogou.MaxResults,
-		SogouEnabled:          cfg.Tools.Web.Sogou.Enabled,
-		DuckDuckGoMaxResults:  cfg.Tools.Web.DuckDuckGo.MaxResults,
-		DuckDuckGoEnabled:     cfg.Tools.Web.DuckDuckGo.Enabled,
+		FirecrawlAPIKeys:      cfg.Tools.Web.Firecrawl.APIKeys.Values(),
+		FirecrawlBaseURL:      cfg.Tools.Web.Firecrawl.BaseURL,
+		FirecrawlMaxResults:   cfg.Tools.Web.Firecrawl.MaxResults,
+		FirecrawlEnabled:      cfg.Tools.Web.Firecrawl.Enabled,
 		GeminiAPIKey:          cfg.Tools.Web.Gemini.APIKey.String(),
 		GeminiModel:           cfg.Tools.Web.Gemini.Model,
 		GeminiMaxResults:      cfg.Tools.Web.Gemini.MaxResults,
@@ -1776,8 +1651,17 @@ func ResolveWebSearchProviderName(opts WebSearchToolOptions, query string) (stri
 }
 
 var (
-	knownWebSearchProviders        = config.WebSearchProviderNames()
-	autoPrimaryWebSearchProviders  = []string{"perplexity", "brave", "kagi", "searxng", "tavily", "gemini", "keenable"}
+	knownWebSearchProviders       = config.WebSearchProviderNames()
+	autoPrimaryWebSearchProviders = []string{
+		"perplexity",
+		"brave",
+		"kagi",
+		"searxng",
+		"tavily",
+		"gemini",
+		"keenable",
+		"firecrawl",
+	}
 	autoFallbackWebSearchProviders = []string{"baidu_search", "glm_search"}
 )
 
@@ -1800,10 +1684,6 @@ func (opts WebSearchToolOptions) providerReady(name string) bool {
 			}
 		}
 		return false
-	case "sogou":
-		return opts.SogouEnabled
-	case "duckduckgo":
-		return opts.DuckDuckGoEnabled
 	case "gemini":
 		return opts.GeminiEnabled && strings.TrimSpace(opts.GeminiAPIKey) != ""
 	case "brave":
@@ -1815,6 +1695,9 @@ func (opts WebSearchToolOptions) providerReady(name string) bool {
 	case "keenable":
 		// No key needed: the public endpoint is used when none is configured.
 		return opts.KeenableEnabled
+	case "firecrawl":
+		// No key needed: the public keyless cloud endpoint is used when none is configured.
+		return opts.FirecrawlEnabled
 	case "perplexity":
 		return opts.PerplexityEnabled && len(opts.PerplexityAPIKeys) > 0
 	case "searxng":
@@ -1841,7 +1724,34 @@ func (opts WebSearchToolOptions) normalizedProviderName() string {
 	return providerName
 }
 
-func (opts WebSearchToolOptions) resolveProviderName(query string) (string, error) {
+// resolveProviderNames returns the ready providers to try, in order. An
+// explicitly configured ready provider is the only candidate; otherwise the
+// auto order applies. The caller can try the remaining candidates when one
+// fails or returns no results.
+func (opts WebSearchToolOptions) resolveProviderNames() []string {
+	providerName := opts.normalizedProviderName()
+	if providerName == "multi" {
+		return nil
+	}
+	if providerName != "" && providerName != "auto" && opts.providerReady(providerName) {
+		return []string{providerName}
+	}
+
+	names := make([]string, 0, len(autoPrimaryWebSearchProviders)+len(autoFallbackWebSearchProviders))
+	for _, name := range autoPrimaryWebSearchProviders {
+		if opts.providerReady(name) {
+			names = append(names, name)
+		}
+	}
+	for _, name := range autoFallbackWebSearchProviders {
+		if opts.providerReady(name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func (opts WebSearchToolOptions) resolveProviderName(_ string) (string, error) {
 	providerName := opts.normalizedProviderName()
 	if providerName == "multi" {
 		if opts.providerReady("multi") {
@@ -1849,38 +1759,10 @@ func (opts WebSearchToolOptions) resolveProviderName(query string) (string, erro
 		}
 		return "", nil
 	}
-	if providerName != "" && providerName != "auto" && opts.providerReady(providerName) {
-		return providerName, nil
+	names := opts.resolveProviderNames()
+	if len(names) > 0 {
+		return names[0], nil
 	}
-
-	sogouReady := opts.providerReady("sogou")
-	duckReady := opts.providerReady("duckduckgo")
-
-	for _, name := range autoPrimaryWebSearchProviders {
-		if opts.providerReady(name) {
-			return name, nil
-		}
-	}
-
-	if sogouReady && duckReady {
-		if prefersDuckDuckGoQuery(query) {
-			return "duckduckgo", nil
-		}
-		return "sogou", nil
-	}
-	if sogouReady {
-		return "sogou", nil
-	}
-	if duckReady {
-		return "duckduckgo", nil
-	}
-
-	for _, name := range autoFallbackWebSearchProviders {
-		if opts.providerReady(name) {
-			return name, nil
-		}
-	}
-
 	return "", nil
 }
 
@@ -1888,22 +1770,6 @@ func (opts WebSearchToolOptions) providerByName(name string) (SearchProvider, in
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "auto", "multi":
 		return nil, 0, nil
-	case "sogou":
-		if !opts.providerReady("sogou") {
-			return nil, 0, nil
-		}
-		client, err := utils.CreateHTTPClient(opts.Proxy, searchTimeout)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for Sogou: %w", err)
-		}
-		maxResults := 10
-		if opts.SogouMaxResults > 0 {
-			maxResults = min(opts.SogouMaxResults, 10)
-		}
-		return &SogouSearchProvider{
-			proxy:  opts.Proxy,
-			client: client,
-		}, maxResults, nil
 	case "perplexity":
 		if !opts.providerReady("perplexity") {
 			return nil, 0, nil
@@ -2027,21 +1893,23 @@ func (opts WebSearchToolOptions) providerByName(name string) (SearchProvider, in
 			proxy:   opts.Proxy,
 			client:  client,
 		}, maxResults, nil
-	case "duckduckgo":
-		if !opts.providerReady("duckduckgo") {
+	case "firecrawl":
+		if !opts.providerReady("firecrawl") {
 			return nil, 0, nil
 		}
 		client, err := utils.CreateHTTPClient(opts.Proxy, searchTimeout)
 		if err != nil {
-			return nil, 0, fmt.Errorf("failed to create HTTP client for DuckDuckGo: %w", err)
+			return nil, 0, fmt.Errorf("failed to create HTTP client for Firecrawl: %w", err)
 		}
 		maxResults := 10
-		if opts.DuckDuckGoMaxResults > 0 {
-			maxResults = min(opts.DuckDuckGoMaxResults, 10)
+		if opts.FirecrawlMaxResults > 0 {
+			maxResults = min(opts.FirecrawlMaxResults, 10)
 		}
-		return &DuckDuckGoSearchProvider{
-			proxy:  opts.Proxy,
-			client: client,
+		return &FirecrawlSearchProvider{
+			keyPool: NewAPIKeyPool(opts.FirecrawlAPIKeys),
+			baseURL: opts.FirecrawlBaseURL,
+			proxy:   opts.Proxy,
+			client:  client,
 		}, maxResults, nil
 	case "baidu_search":
 		if !opts.providerReady("baidu_search") {
@@ -2087,38 +1955,6 @@ func (opts WebSearchToolOptions) providerByName(name string) (SearchProvider, in
 	default:
 		return nil, 0, fmt.Errorf("unknown web search provider %q", name)
 	}
-}
-
-func containsHan(text string) bool {
-	for _, r := range text {
-		if unicode.Is(unicode.Han, r) {
-			return true
-		}
-	}
-	return false
-}
-
-func containsLatinLetter(text string) bool {
-	for _, r := range text {
-		if unicode.IsLetter(r) && unicode.In(r, unicode.Latin) {
-			return true
-		}
-	}
-	return false
-}
-
-func prefersDuckDuckGoQuery(text string) bool {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return false
-	}
-	if containsHan(trimmed) {
-		return false
-	}
-	if containsLatinLetter(trimmed) {
-		return true
-	}
-	return false
 }
 
 func (opts WebSearchToolOptions) buildProviderRegistry() (
@@ -2173,10 +2009,26 @@ func NewWebSearchTool(opts WebSearchToolOptions) (*WebSearchTool, error) {
 
 	provider, maxResults := resolver("")
 	var multiProviders []webSearchProvider
+	var providerOrder func(query string) []webSearchProvider
 	if opts.normalizedProviderName() == "multi" {
 		provider = providers[0].provider
 		maxResults = providers[0].maxResults
 		multiProviders = providers
+	} else {
+		providersByName := make(map[string]webSearchProvider, len(providers))
+		for _, candidate := range providers {
+			providersByName[candidate.name] = candidate
+		}
+		providerOrder = func(_ string) []webSearchProvider {
+			names := opts.resolveProviderNames()
+			ordered := make([]webSearchProvider, 0, len(names))
+			for _, name := range names {
+				if candidate, ok := providersByName[name]; ok {
+					ordered = append(ordered, candidate)
+				}
+			}
+			return ordered
+		}
 	}
 	if provider == nil {
 		return nil, nil
@@ -2186,6 +2038,7 @@ func NewWebSearchTool(opts WebSearchToolOptions) (*WebSearchTool, error) {
 		provider:         provider,
 		maxResults:       maxResults,
 		providerResolver: resolver,
+		providerOrder:    providerOrder,
 		multiProviders:   multiProviders,
 		multiConcurrency: opts.MultiConcurrency,
 	}, nil
@@ -2262,6 +2115,50 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *tools
 			ForLLM:  result,
 			ForUser: result,
 		}
+	}
+
+	if t.providerOrder != nil {
+		candidates := t.providerOrder(query)
+		if len(candidates) == 0 {
+			return toolshared.ErrorResult("search provider is not configured")
+		}
+		var lastErr error
+		var lastResult string
+		hadEmpty := false
+		for _, candidate := range candidates {
+			count64, countErr := toolshared.Int64Arg(args, "count", int64(candidate.maxResults))
+			if countErr != nil {
+				return toolshared.ErrorResult(countErr.Error())
+			}
+			count := candidate.maxResults
+			if count64 > 0 && count64 <= 10 {
+				count = min(int(count64), candidate.maxResults)
+			}
+			result, searchErr := candidate.provider.Search(ctx, query, count, rangeCode)
+			if searchErr != nil {
+				lastErr = fmt.Errorf("%s: %w", candidate.name, searchErr)
+				continue
+			}
+			if isEmptySearchResult(result) {
+				lastResult = result
+				hadEmpty = true
+				continue
+			}
+			return &toolshared.ToolResult{
+				ForLLM:  result,
+				ForUser: result,
+			}
+		}
+		if hadEmpty {
+			return &toolshared.ToolResult{
+				ForLLM:  lastResult,
+				ForUser: lastResult,
+			}
+		}
+		if lastErr != nil {
+			return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", lastErr))
+		}
+		return toolshared.ErrorResult("search provider is not configured")
 	}
 
 	provider := t.provider

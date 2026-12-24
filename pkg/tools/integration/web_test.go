@@ -653,9 +653,6 @@ func TestSearchRangeMappings(t *testing.T) {
 	if got := mapPerplexityRecencyFilter("m"); got != "month" {
 		t.Fatalf("mapPerplexityRecencyFilter(m) = %q, want month", got)
 	}
-	if got := mapDuckDuckGoDateFilter("y"); got != "t" {
-		t.Fatalf("mapDuckDuckGoDateFilter(y) = %q, want t", got)
-	}
 	if got := mapSearXNGTimeRange("d"); got != "day" {
 		t.Fatalf("mapSearXNGTimeRange(d) = %q, want day", got)
 	}
@@ -1444,24 +1441,6 @@ func TestNewWebSearchTool_PropagatesProxy(t *testing.T) {
 		p, ok := tool.provider.(*BraveSearchProvider)
 		if !ok {
 			t.Fatalf("provider type = %T, want *BraveSearchProvider", tool.provider)
-		}
-		if p.proxy != "http://127.0.0.1:7890" {
-			t.Fatalf("provider proxy = %q, want %q", p.proxy, "http://127.0.0.1:7890")
-		}
-	})
-
-	t.Run("duckduckgo", func(t *testing.T) {
-		tool, err := NewWebSearchTool(WebSearchToolOptions{
-			DuckDuckGoEnabled:    true,
-			DuckDuckGoMaxResults: 3,
-			Proxy:                "http://127.0.0.1:7890",
-		})
-		if err != nil {
-			t.Fatalf("NewWebSearchTool() error: %v", err)
-		}
-		p, ok := tool.provider.(*DuckDuckGoSearchProvider)
-		if !ok {
-			t.Fatalf("provider type = %T, want *DuckDuckGoSearchProvider", tool.provider)
 		}
 		if p.proxy != "http://127.0.0.1:7890" {
 			t.Fatalf("provider proxy = %q, want %q", p.proxy, "http://127.0.0.1:7890")
@@ -2404,31 +2383,31 @@ func TestWebTool_GLMSearch_APIError(t *testing.T) {
 }
 
 func TestWebTool_GLMSearch_Priority(t *testing.T) {
-	// GLM Search should only be selected when all other providers are disabled
+	// GLM Search should only be selected when all higher-priority providers are disabled
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		DuckDuckGoEnabled:    true,
-		DuckDuckGoMaxResults: 5,
-		GLMSearchEnabled:     true,
-		GLMSearchAPIKey:      "test-key",
-		GLMSearchBaseURL:     "https://example.com",
-		GLMSearchEngine:      "search_std",
+		KeenableEnabled:    true,
+		KeenableMaxResults: 5,
+		GLMSearchEnabled:   true,
+		GLMSearchAPIKey:    "test-key",
+		GLMSearchBaseURL:   "https://example.com",
+		GLMSearchEngine:    "search_std",
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
 
-	// DuckDuckGo should win over GLM Search
-	if _, ok := tool.provider.(*DuckDuckGoSearchProvider); !ok {
-		t.Errorf("Expected DuckDuckGoSearchProvider when both enabled, got %T", tool.provider)
+	// Keenable should win over GLM Search
+	if _, ok := tool.provider.(*KeenableSearchProvider); !ok {
+		t.Errorf("Expected KeenableSearchProvider when both enabled, got %T", tool.provider)
 	}
 
-	// With DuckDuckGo disabled, GLM Search should be selected
+	// With Keenable disabled, GLM Search should be selected
 	tool2, err := NewWebSearchTool(WebSearchToolOptions{
-		DuckDuckGoEnabled: false,
-		GLMSearchEnabled:  true,
-		GLMSearchAPIKey:   "test-key",
-		GLMSearchBaseURL:  "https://example.com",
-		GLMSearchEngine:   "search_std",
+		KeenableEnabled:  false,
+		GLMSearchEnabled: true,
+		GLMSearchAPIKey:  "test-key",
+		GLMSearchBaseURL: "https://example.com",
+		GLMSearchEngine:  "search_std",
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
@@ -2438,198 +2417,227 @@ func TestWebTool_GLMSearch_Priority(t *testing.T) {
 	}
 }
 
-func TestWebTool_SogouSearch_Success(t *testing.T) {
-	provider := &SogouSearchProvider{
-		client: &http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				rec := httptest.NewRecorder()
-				fmt.Fprint(rec, `<html><body>
-<div class="results">
-  <div class="reactResult" id="sogou_vr_30010588_1">
-    <a class="title__saTitle_287f" href="/tracking/url">Result A</a>
-    <script type="application/json">{"title":"Result A","url":"https://example.com/a","content":"Snippet <em>A</em> &amp; more","date":"2026-11-27"}</script>
-  </div>
-  <div class="reactResult" id="sogou_vr_30010582_1">
-    <a class="title__saTitle_287f" href="/tracking/url">Result B</a>
-    <script type="application/json">{"title":"Result B","url":"https://example.com/b","summary":"Snippet B"}</script>
-  </div>
-  <script type="application/json">{"title":"Result A","url":"https://example.com/a","content":"duplicate"}</script>
-  <script type="application/json">{not valid json}</script>
-</div>
-</body></html>`)
-				return rec.Result(), nil
-			}),
-		},
-	}
-
-	out, err := provider.Search(context.Background(), "test query", 2, "")
-	if err != nil {
-		t.Fatalf("Search() error: %v", err)
-	}
-	for _, want := range []string{
-		"via Sogou",
-		"https://example.com/a",
-		"https://example.com/b",
-		"Snippet A & more",
-		"Snippet B",
-		"2026-11-27",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output missing %q:\n%s", want, out)
+func TestWebTool_FirecrawlSearch_Keyless(t *testing.T) {
+	var gotAuth, gotPath string
+	var gotPayload map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&gotPayload); err != nil {
+			t.Errorf("decode payload: %v", err)
 		}
-	}
-	if got := strings.Count(out, "https://example.com/a"); got != 1 {
-		t.Fatalf("URL occurrence count = %d, want 1:\n%s", got, out)
-	}
-}
-
-func TestApplySogouRangeHint(t *testing.T) {
-	tests := []struct {
-		name      string
-		query     string
-		rangeCode string
-		want      string
-	}{
-		{name: "empty range", query: "golang", rangeCode: "", want: "golang"},
-		{name: "day", query: "golang", rangeCode: "d", want: "golang 最近一天"},
-		{name: "week", query: "golang", rangeCode: "w", want: "golang 最近一周"},
-		{name: "month", query: "golang", rangeCode: "m", want: "golang 最近一个月"},
-		{name: "year", query: "golang", rangeCode: "y", want: "golang 最近一年"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := applySogouRangeHint(tt.query, tt.rangeCode); got != tt.want {
-				t.Fatalf("applySogouRangeHint(%q, %q) = %q, want %q", tt.query, tt.rangeCode, got, tt.want)
-			}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data": map[string]any{"web": []map[string]any{{
+				"title":       "Firecrawl Result",
+				"url":         "https://example.com/fc",
+				"description": "Snippet FC",
+			}}},
 		})
-	}
-}
+	}))
+	defer server.Close()
 
-func TestCleanDuckDuckGoURL(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{
-			name: "protocol-relative redirect",
-			in:   "//duckduckgo.com/l/?uddg=https%3A%2F%2Fcryptoticker.io%2Fen%2Fbitcoin-crash-reasons-nsa-quantum-52000%2F&rut=abc",
-			want: "https://cryptoticker.io/en/bitcoin-crash-reasons-nsa-quantum-52000/",
-		},
-		{
-			name: "html escaped separators and target query",
-			in:   "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage%3Fid%3D7%26name%3Dtest&amp;rut=abc",
-			want: "https://example.com/page?id=7&name=test",
-		},
-		{
-			name: "absolute redirect",
-			in:   "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage&rut=abc",
-			want: "https://example.com/page",
-		},
-		{
-			name: "direct url keeps own query and drops rut",
-			in:   "https://example.com/page?x=1&amp;rut=abc",
-			want: "https://example.com/page?x=1",
-		},
-		{
-			name: "plain url unchanged",
-			in:   "https://example.com/page?x=1",
-			want: "https://example.com/page?x=1",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := cleanDuckDuckGoURL(tt.in); got != tt.want {
-				t.Fatalf("cleanDuckDuckGoURL(%q) = %q, want %q", tt.in, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestDuckDuckGoExtractResultsCleansURLs(t *testing.T) {
-	page := `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage%3Fid%3D7%26name%3Dtest&amp;rut=abc">Example title</a>` +
-		`<a class="result__snippet" href="#">Example snippet</a>`
-	provider := &DuckDuckGoSearchProvider{}
-	got, err := provider.extractResults(page, 1, "query")
-	if err != nil {
-		t.Fatalf("extractResults: %v", err)
-	}
-	if strings.Contains(got, "rut=") || strings.Contains(got, "&amp;") {
-		t.Fatalf("result URL kept DuckDuckGo tracking data:\n%s", got)
-	}
-	if !strings.Contains(got, "https://example.com/page?id=7&name=test") {
-		t.Fatalf("result URL not unwrapped:\n%s", got)
-	}
-}
-
-func TestPrefersDuckDuckGoQuery(t *testing.T) {
-	tests := []struct {
-		name  string
-		query string
-		want  bool
-	}{
-		{name: "english words", query: "golang web search", want: true},
-		{name: "english with numbers", query: "OpenAI o3 price 2026", want: true},
-		{name: "chinese", query: "今天上海天气", want: false},
-		{name: "mixed with han", query: "golang 中文 教程", want: false},
-		{name: "numbers only", query: "2026 04 15", want: false},
-		{name: "blank", query: "   ", want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := prefersDuckDuckGoQuery(tt.query); got != tt.want {
-				t.Fatalf("prefersDuckDuckGoQuery(%q) = %v, want %v", tt.query, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestPrefersDuckDuckGoQuery_DoesNotUseGlobalLanguageFallback(t *testing.T) {
-	if prefersDuckDuckGoQuery("2026 04 15") {
-		t.Fatal("numeric query should default to Sogou when no script-specific hint is present")
-	}
-}
-
-func TestWebTool_SogouPriorityAndExplicitProvider(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		SogouEnabled:         true,
-		SogouMaxResults:      5,
-		DuckDuckGoEnabled:    true,
-		DuckDuckGoMaxResults: 5,
+		FirecrawlEnabled:    true,
+		FirecrawlBaseURL:    server.URL,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*SogouSearchProvider); !ok {
-		t.Fatalf("expected SogouSearchProvider, got %T", tool.provider)
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query"})
+	if result.IsError {
+		t.Fatalf("Execute() returned error: %s", result.ForLLM)
+	}
+	if gotPath != "/v2/search" {
+		t.Fatalf("path = %q, want /v2/search", gotPath)
+	}
+	if gotAuth != "" {
+		t.Fatalf("keyless request sent Authorization = %q, want empty", gotAuth)
+	}
+	if gotPayload["query"] != "test query" {
+		t.Fatalf("query payload = %v, want test query", gotPayload["query"])
+	}
+	if gotPayload["limit"] != float64(5) {
+		t.Fatalf("limit payload = %v, want 5", gotPayload["limit"])
+	}
+	for _, want := range []string{"via Firecrawl", "Firecrawl Result", "https://example.com/fc", "Snippet FC"} {
+		if !strings.Contains(result.ForUser, want) {
+			t.Errorf("output missing %q:\n%s", want, result.ForUser)
+		}
+	}
+}
+
+func TestWebTool_FirecrawlSearch_KeyFailover(t *testing.T) {
+	var authHeaders []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		authHeaders = append(authHeaders, auth)
+		if auth == "Bearer key1" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			w.Write([]byte("rate limited"))
+			return
+		}
+		if auth != "Bearer key2" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data": map[string]any{"web": []map[string]any{{
+				"title":       "Second Key Result",
+				"url":         "https://example.com/2",
+				"description": "Second key snippet",
+			}}},
+		})
+	}))
+	defer server.Close()
+
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		FirecrawlEnabled:    true,
+		FirecrawlAPIKeys:    []string{"key1", "key2"},
+		FirecrawlBaseURL:    server.URL,
+		FirecrawlMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query"})
+	if result.IsError {
+		t.Fatalf("Execute() returned error: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForUser, "Second Key Result") {
+		t.Fatalf("expected failover result, got:\n%s", result.ForUser)
+	}
+	if len(authHeaders) != 2 || authHeaders[0] != "Bearer key1" || authHeaders[1] != "Bearer key2" {
+		t.Fatalf("authorization headers = %v, want [Bearer key1, Bearer key2]", authHeaders)
+	}
+}
+
+func TestWebTool_AutoFallsBackToNextKeylessProvider(t *testing.T) {
+	var calls []string
+	keenableServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, "keenable")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"error":"rate limited"}`))
+	}))
+	defer keenableServer.Close()
+	firecrawlServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, "firecrawl")
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data": map[string]any{"web": []map[string]any{{
+				"title":       "Fallback Result",
+				"url":         "https://example.com/fallback",
+				"description": "Snippet fallback",
+			}}},
+		})
+	}))
+	defer firecrawlServer.Close()
+
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		KeenableEnabled:     true,
+		KeenableBaseURL:     keenableServer.URL,
+		KeenableMaxResults:  5,
+		FirecrawlEnabled:    true,
+		FirecrawlBaseURL:    firecrawlServer.URL,
+		FirecrawlMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query"})
+	if result.IsError {
+		t.Fatalf("Execute() returned error: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForUser, "via Firecrawl") || !strings.Contains(result.ForUser, "Fallback Result") {
+		t.Fatalf("expected Firecrawl fallback result, got:\n%s", result.ForUser)
+	}
+	if strings.Join(calls, ",") != "keenable,firecrawl" {
+		t.Fatalf("provider calls = %v, want [keenable firecrawl]", calls)
+	}
+}
+
+func TestWebTool_AutoFallsBackWhenProviderReturnsNoResults(t *testing.T) {
+	keenableServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"results":[]}`))
+	}))
+	defer keenableServer.Close()
+	firecrawlServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data": map[string]any{"web": []map[string]any{{
+				"title":       "Fallback Result",
+				"url":         "https://example.com/fallback",
+				"description": "Snippet fallback",
+			}}},
+		})
+	}))
+	defer firecrawlServer.Close()
+
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		KeenableEnabled:     true,
+		KeenableBaseURL:     keenableServer.URL,
+		KeenableMaxResults:  5,
+		FirecrawlEnabled:    true,
+		FirecrawlBaseURL:    firecrawlServer.URL,
+		FirecrawlMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query"})
+	if result.IsError {
+		t.Fatalf("Execute() returned error: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForUser, "Fallback Result") {
+		t.Fatalf("expected fallback result, got:\n%s", result.ForUser)
+	}
+}
+
+func TestWebTool_KeylessPriorityAndExplicitProvider(t *testing.T) {
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		KeenableEnabled:     true,
+		KeenableMaxResults:  5,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+	if _, ok := tool.provider.(*KeenableSearchProvider); !ok {
+		t.Fatalf("expected KeenableSearchProvider, got %T", tool.provider)
 	}
 
 	tool, err = NewWebSearchTool(WebSearchToolOptions{
-		Provider:             "duckduckgo",
-		SogouEnabled:         true,
-		SogouMaxResults:      5,
-		DuckDuckGoEnabled:    true,
-		DuckDuckGoMaxResults: 5,
+		Provider:            "firecrawl",
+		KeenableEnabled:     true,
+		KeenableMaxResults:  5,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*DuckDuckGoSearchProvider); !ok {
-		t.Fatalf("expected DuckDuckGoSearchProvider, got %T", tool.provider)
+	if _, ok := tool.provider.(*FirecrawlSearchProvider); !ok {
+		t.Fatalf("expected FirecrawlSearchProvider, got %T", tool.provider)
 	}
 }
 
-func TestWebTool_AutoProviderPrefersConfiguredProvidersBeforeSogou(t *testing.T) {
+func TestWebTool_AutoProviderPrefersConfiguredProvidersBeforeKeyless(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		SogouEnabled:         true,
-		SogouMaxResults:      5,
-		BraveEnabled:         true,
-		BraveAPIKeys:         []string{"brave-key"},
-		BraveMaxResults:      5,
-		DuckDuckGoEnabled:    true,
-		DuckDuckGoMaxResults: 5,
+		KeenableEnabled:     true,
+		KeenableMaxResults:  5,
+		BraveEnabled:        true,
+		BraveAPIKeys:        []string{"brave-key"},
+		BraveMaxResults:     5,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
@@ -2641,17 +2649,15 @@ func TestWebTool_AutoProviderPrefersConfiguredProvidersBeforeSogou(t *testing.T)
 
 func TestWebTool_AutoProviderPrefersConfiguredProvidersBeforeGemini(t *testing.T) {
 	opts := WebSearchToolOptions{
-		GeminiEnabled:        true,
-		GeminiAPIKey:         "google-key",
-		GeminiModel:          "gemini-2.5-flash",
-		GeminiMaxResults:     5,
-		BraveEnabled:         true,
-		BraveAPIKeys:         []string{"brave-key"},
-		BraveMaxResults:      5,
-		SogouEnabled:         true,
-		SogouMaxResults:      5,
-		DuckDuckGoEnabled:    true,
-		DuckDuckGoMaxResults: 5,
+		GeminiEnabled:    true,
+		GeminiAPIKey:     "google-key",
+		GeminiModel:      "gemini-2.5-flash",
+		GeminiMaxResults: 5,
+		BraveEnabled:     true,
+		BraveAPIKeys:     []string{"brave-key"},
+		BraveMaxResults:  5,
+		KeenableEnabled:  true,
+		FirecrawlEnabled: true,
 	}
 
 	name, err := ResolveWebSearchProviderName(opts, "best robotics companies")
@@ -2673,16 +2679,16 @@ func TestWebTool_AutoProviderPrefersConfiguredProvidersBeforeGemini(t *testing.T
 
 func TestWebTool_GeminiRequiresAPIKey(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		Provider:        "gemini",
-		GeminiEnabled:   true,
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "gemini",
+		GeminiEnabled:       true,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*SogouSearchProvider); !ok {
-		t.Fatalf("expected SogouSearchProvider after missing Gemini API key fallback, got %T", tool.provider)
+	if _, ok := tool.provider.(*FirecrawlSearchProvider); !ok {
+		t.Fatalf("expected FirecrawlSearchProvider after missing Gemini API key fallback, got %T", tool.provider)
 	}
 }
 
@@ -2826,138 +2832,89 @@ func TestGeminiSearchProvider_SearchEmptyCandidates(t *testing.T) {
 
 func TestWebTool_ExplicitProviderFallsBackWhenMissingCredentials(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		Provider:        "brave",
-		BraveEnabled:    true,
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "brave",
+		BraveEnabled:        true,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*SogouSearchProvider); !ok {
-		t.Fatalf("expected SogouSearchProvider after fallback, got %T", tool.provider)
+	if _, ok := tool.provider.(*FirecrawlSearchProvider); !ok {
+		t.Fatalf("expected FirecrawlSearchProvider after fallback, got %T", tool.provider)
 	}
 }
 
 func TestWebTool_ExplicitProviderFallsBackWhenMissingBaseURL(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		Provider:        "searxng",
-		SearXNGEnabled:  true,
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "searxng",
+		SearXNGEnabled:      true,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*SogouSearchProvider); !ok {
-		t.Fatalf("expected SogouSearchProvider after fallback, got %T", tool.provider)
+	if _, ok := tool.provider.(*FirecrawlSearchProvider); !ok {
+		t.Fatalf("expected FirecrawlSearchProvider after fallback, got %T", tool.provider)
 	}
 }
 
 func TestWebTool_AutoProviderSkipsEnabledButUnreadyProviders(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		Provider:        "auto",
-		BraveEnabled:    true,
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "auto",
+		BraveEnabled:        true,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*SogouSearchProvider); !ok {
-		t.Fatalf("expected SogouSearchProvider when Brave has no API key, got %T", tool.provider)
+	if _, ok := tool.provider.(*FirecrawlSearchProvider); !ok {
+		t.Fatalf("expected FirecrawlSearchProvider when Brave has no API key, got %T", tool.provider)
 	}
 }
 
 func TestResolveWebSearchProviderName_FallsBackFromExplicitUnavailableProvider(t *testing.T) {
 	got, err := ResolveWebSearchProviderName(WebSearchToolOptions{
-		Provider:        "brave",
-		BraveEnabled:    true,
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "brave",
+		BraveEnabled:        true,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	}, "")
 	if err != nil {
 		t.Fatalf("ResolveWebSearchProviderName() error: %v", err)
 	}
-	if got != "sogou" {
-		t.Fatalf("ResolveWebSearchProviderName() = %q, want sogou", got)
+	if got != "firecrawl" {
+		t.Fatalf("ResolveWebSearchProviderName() = %q, want firecrawl", got)
 	}
 }
 
 func TestWebTool_UnknownExplicitProviderFallsBackToAuto(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		Provider:        "totally_unknown",
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "totally_unknown",
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*SogouSearchProvider); !ok {
-		t.Fatalf("expected SogouSearchProvider after fallback, got %T", tool.provider)
+	if _, ok := tool.provider.(*FirecrawlSearchProvider); !ok {
+		t.Fatalf("expected FirecrawlSearchProvider after fallback, got %T", tool.provider)
 	}
 }
 
 func TestResolveWebSearchProviderName_FallsBackFromUnknownProvider(t *testing.T) {
 	got, err := ResolveWebSearchProviderName(WebSearchToolOptions{
-		Provider:        "totally_unknown",
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "totally_unknown",
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	}, "")
 	if err != nil {
 		t.Fatalf("ResolveWebSearchProviderName() error: %v", err)
 	}
-	if got != "sogou" {
-		t.Fatalf("ResolveWebSearchProviderName() = %q, want sogou", got)
-	}
-}
-
-type stubSearchProvider struct {
-	result string
-	calls  []string
-}
-
-func (p *stubSearchProvider) Search(
-	_ context.Context,
-	query string,
-	_ int,
-	_ string,
-) (string, error) {
-	p.calls = append(p.calls, query)
-	return p.result, nil
-}
-
-func TestWebTool_AutoProviderRoutesQueryLanguageBetweenSogouAndDuckDuckGo(t *testing.T) {
-	sogouProvider := &stubSearchProvider{result: "via sogou"}
-	duckProvider := &stubSearchProvider{result: "via duckduckgo"}
-	tool := &WebSearchTool{
-		provider:   sogouProvider,
-		maxResults: 5,
-		providerResolver: func(query string) (SearchProvider, int) {
-			if prefersDuckDuckGoQuery(query) {
-				return duckProvider, 3
-			}
-			return sogouProvider, 5
-		},
-	}
-
-	enResult := tool.Execute(context.Background(), map[string]any{"query": "golang concurrency", "count": 10})
-	if enResult.IsError {
-		t.Fatalf("english Execute() returned error: %s", enResult.ForLLM)
-	}
-	if len(duckProvider.calls) != 1 || duckProvider.calls[0] != "golang concurrency" {
-		t.Fatalf("english query should use DuckDuckGo provider, calls=%v", duckProvider.calls)
-	}
-	if len(sogouProvider.calls) != 0 {
-		t.Fatalf("english query should not call Sogou provider, calls=%v", sogouProvider.calls)
-	}
-
-	zhResult := tool.Execute(context.Background(), map[string]any{"query": "今天上海天气"})
-	if zhResult.IsError {
-		t.Fatalf("chinese Execute() returned error: %s", zhResult.ForLLM)
-	}
-	if len(sogouProvider.calls) != 1 || sogouProvider.calls[0] != "今天上海天气" {
-		t.Fatalf("chinese query should use Sogou provider, calls=%v", sogouProvider.calls)
+	if got != "firecrawl" {
+		t.Fatalf("ResolveWebSearchProviderName() = %q, want firecrawl", got)
 	}
 }
 
@@ -3011,12 +2968,11 @@ func TestWebTool_KeenableSearch_ReadyWithoutKey(t *testing.T) {
 }
 
 func TestWebTool_KeenableSearch_AutoOrder(t *testing.T) {
-	// Enabled without a key, Keenable is picked before the built-in scrapers.
+	// Enabled without a key, Keenable is picked before Firecrawl.
 	name, err := ResolveWebSearchProviderName(WebSearchToolOptions{
-		KeenableEnabled:      true,
-		SogouEnabled:         true,
-		DuckDuckGoEnabled:    true,
-		DuckDuckGoMaxResults: 5,
+		KeenableEnabled:     true,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	}, "best robotics companies")
 	if err != nil {
 		t.Fatalf("ResolveWebSearchProviderName() error: %v", err)
