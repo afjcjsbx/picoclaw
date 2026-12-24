@@ -447,9 +447,11 @@ func TestExecUnknownApprovalFailsClosedWithoutUser(t *testing.T) {
 	}
 
 	al.channelManager = mgr
-	origin.SenderID = "cron"
-	if decision := al.hooks.ApproveTool(ctx, execApprovalRequest(origin, "docker ps")); decision.Approved {
-		t.Fatal("automated sender was allowed to approve an unknown command")
+	for _, senderID := range []string{"cron", "cron-wake"} {
+		origin.SenderID = senderID
+		if decision := al.hooks.ApproveTool(ctx, execApprovalRequest(origin, "docker ps")); decision.Approved {
+			t.Fatalf("automated sender %q was allowed to approve an unknown command", senderID)
+		}
 	}
 	noExecApprovalPrompt(t, mgr)
 }

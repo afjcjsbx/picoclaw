@@ -261,7 +261,7 @@ func execApprovalDecision(approved bool) ApprovalDecision {
 
 func isAutomatedExecSender(senderID string) bool {
 	switch strings.ToLower(strings.TrimSpace(senderID)) {
-	case "cron", "heartbeat", "system":
+	case "cron", constants.CronWakeSender, "heartbeat", "system":
 		return true
 	default:
 		return false

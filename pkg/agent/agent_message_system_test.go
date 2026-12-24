@@ -8,6 +8,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/session"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
@@ -142,6 +143,58 @@ func TestProcessSystemMessageContinuesOriginSession(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for system follow-up response")
+	}
+}
+
+func TestProcessSystemMessageWakeContinuesInternalSession(t *testing.T) {
+	al, msgBus := newSystemMessageTestLoop(t)
+	agent := al.GetRegistry().GetDefaultAgent()
+	if agent == nil {
+		t.Fatal("expected default agent")
+	}
+	ctx := context.Background()
+	originKey := session.BuildOpaqueSessionKey("agent:main:cli:direct")
+	if err := agent.Sessions.AddMessage(ctx, originKey, "user", "start the task"); err != nil {
+		t.Fatalf("seed origin session: %v", err)
+	}
+
+	if _, err := al.processSystemMessage(ctx, bus.InboundMessage{
+		Context: bus.InboundContext{
+			Channel:  "system",
+			ChatID:   "cli:direct",
+			ChatType: "direct",
+			SenderID: constants.CronWakeSender,
+		},
+		Channel:    "system",
+		ChatID:     "cli:direct",
+		SenderID:   constants.CronWakeSender,
+		SessionKey: originKey,
+		AgentID:    agent.ID,
+		Content:    "continue the task",
+	}); err != nil {
+		t.Fatalf("processSystemMessage() error = %v", err)
+	}
+
+	history, err := agent.Sessions.GetHistory(ctx, originKey)
+	if err != nil {
+		t.Fatalf("GetHistory() error = %v", err)
+	}
+	if len(history) != 3 {
+		t.Fatalf("origin history has %d messages, want 3: %+v", len(history), history)
+	}
+	if history[0].Content != "start the task" {
+		t.Fatalf("origin history lost its first message: %+v", history)
+	}
+	if !strings.Contains(history[1].Content, "[System: cron-wake] continue the task") {
+		t.Fatalf("origin history missing wake message: %+v", history)
+	}
+	select {
+	case outbound := <-msgBus.OutboundChan():
+		if outbound.SessionKey != originKey {
+			t.Fatalf("outbound session_key = %q, want %q", outbound.SessionKey, originKey)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for wake response")
 	}
 }
 

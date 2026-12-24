@@ -13,6 +13,9 @@ export interface CronPayload {
   command?: string
   channel?: string
   to?: string
+  wakeSession?: boolean
+  sessionKey?: string
+  agentId?: string
 }
 
 export interface CronRunRecord {
