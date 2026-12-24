@@ -120,6 +120,5 @@ func isEmptySearchResult(result string) bool {
 		return true
 	}
 	return strings.HasPrefix(trimmed, "No results for:") ||
-		strings.HasPrefix(trimmed, "No results found or extraction failed.") ||
 		(strings.HasPrefix(trimmed, "Results for:") && !strings.Contains(trimmed, "\n"))
 }

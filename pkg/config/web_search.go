@@ -16,13 +16,12 @@ type WebSearchProviderSettings struct {
 }
 
 var webSearchProviderNames = []string{
-	"sogou",
-	"duckduckgo",
 	"gemini",
 	"brave",
 	"tavily",
 	"kagi",
 	"keenable",
+	"firecrawl",
 	"perplexity",
 	"searxng",
 	"glm_search",
@@ -58,16 +57,6 @@ func NormalizeWebSearchProviderName(provider string) (string, bool) {
 // secure values are represented by APIKeySet only.
 func (w *WebToolsConfig) SearchProviderSettings(name string) (WebSearchProviderSettings, bool) {
 	switch name {
-	case "sogou":
-		return WebSearchProviderSettings{
-			Enabled:    w.Sogou.Enabled,
-			MaxResults: w.Sogou.MaxResults,
-		}, true
-	case "duckduckgo":
-		return WebSearchProviderSettings{
-			Enabled:    w.DuckDuckGo.Enabled,
-			MaxResults: w.DuckDuckGo.MaxResults,
-		}, true
 	case "gemini":
 		return WebSearchProviderSettings{
 			Enabled:    w.Gemini.Enabled,
@@ -101,6 +90,13 @@ func (w *WebToolsConfig) SearchProviderSettings(name string) (WebSearchProviderS
 			MaxResults: w.Keenable.MaxResults,
 			BaseURL:    w.Keenable.BaseURL,
 			APIKeySet:  len(w.Keenable.APIKeys.Values()) > 0,
+		}, true
+	case "firecrawl":
+		return WebSearchProviderSettings{
+			Enabled:    w.Firecrawl.Enabled,
+			MaxResults: w.Firecrawl.MaxResults,
+			BaseURL:    w.Firecrawl.BaseURL,
+			APIKeySet:  len(w.Firecrawl.APIKeys.Values()) > 0,
 		}, true
 	case "perplexity":
 		return WebSearchProviderSettings{
@@ -138,12 +134,6 @@ func (w *WebToolsConfig) SearchProviderSettings(name string) (WebSearchProviderS
 // clears the list.
 func (w *WebToolsConfig) SetSearchProviderSettings(name string, s WebSearchProviderSettings) bool {
 	switch name {
-	case "sogou":
-		w.Sogou.Enabled = s.Enabled
-		w.Sogou.MaxResults = s.MaxResults
-	case "duckduckgo":
-		w.DuckDuckGo.Enabled = s.Enabled
-		w.DuckDuckGo.MaxResults = s.MaxResults
 	case "gemini":
 		w.Gemini.Enabled = s.Enabled
 		w.Gemini.MaxResults = s.MaxResults
@@ -177,6 +167,13 @@ func (w *WebToolsConfig) SetSearchProviderSettings(name string, s WebSearchProvi
 		w.Keenable.BaseURL = strings.TrimSpace(s.BaseURL)
 		if keys, ok := normalizeWebSearchAPIKeys(s.APIKeys, s.APIKey); ok {
 			w.Keenable.SetAPIKeys(keys)
+		}
+	case "firecrawl":
+		w.Firecrawl.Enabled = s.Enabled
+		w.Firecrawl.MaxResults = s.MaxResults
+		w.Firecrawl.BaseURL = strings.TrimSpace(s.BaseURL)
+		if keys, ok := normalizeWebSearchAPIKeys(s.APIKeys, s.APIKey); ok {
+			w.Firecrawl.SetAPIKeys(keys)
 		}
 	case "perplexity":
 		w.Perplexity.Enabled = s.Enabled

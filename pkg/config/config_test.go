@@ -1452,8 +1452,11 @@ func TestDefaultConfig_WebTools(t *testing.T) {
 	if len(cfg.Tools.Web.Brave.APIKeys) != 0 {
 		t.Error("Brave API key should be empty by default")
 	}
-	if cfg.Tools.Web.DuckDuckGo.MaxResults != 5 {
-		t.Error("Expected DuckDuckGo MaxResults 5, got ", cfg.Tools.Web.DuckDuckGo.MaxResults)
+	if cfg.Tools.Web.Keenable.MaxResults != 5 {
+		t.Error("Expected Keenable MaxResults 5, got ", cfg.Tools.Web.Keenable.MaxResults)
+	}
+	if cfg.Tools.Web.Firecrawl.MaxResults != 5 {
+		t.Error("Expected Firecrawl MaxResults 5, got ", cfg.Tools.Web.Firecrawl.MaxResults)
 	}
 }
 

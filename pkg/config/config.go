@@ -1829,15 +1829,24 @@ func (c *KeenableConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 // SetAPIKeys sets the Keenable API keys
 func (c *KeenableConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
-type DuckDuckGoConfig struct {
-	Enabled    bool `json:"enabled"     env:"PICOCLAW_TOOLS_WEB_DUCKDUCKGO_ENABLED"`
-	MaxResults int  `json:"max_results" env:"PICOCLAW_TOOLS_WEB_DUCKDUCKGO_MAX_RESULTS"`
+// FirecrawlConfig configures the Firecrawl web search provider. An API key is
+// optional: without one, requests go to Firecrawl's public keyless cloud
+// endpoint. A key switches to the authenticated API.
+type FirecrawlConfig struct {
+	Enabled    bool          `json:"enabled"           yaml:"-"                  env:"PICOCLAW_TOOLS_WEB_FIRECRAWL_ENABLED"`
+	APIKeys    SecureStrings `json:"api_keys,omitzero" yaml:"api_keys,omitempty" env:"PICOCLAW_TOOLS_WEB_FIRECRAWL_API_KEYS"`
+	BaseURL    string        `json:"base_url"          yaml:"-"                  env:"PICOCLAW_TOOLS_WEB_FIRECRAWL_BASE_URL"`
+	MaxResults int           `json:"max_results"       yaml:"-"                  env:"PICOCLAW_TOOLS_WEB_FIRECRAWL_MAX_RESULTS"`
 }
 
-type SogouConfig struct {
-	Enabled    bool `json:"enabled"     env:"PICOCLAW_TOOLS_WEB_SOGOU_ENABLED"`
-	MaxResults int  `json:"max_results" env:"PICOCLAW_TOOLS_WEB_SOGOU_MAX_RESULTS"`
-}
+// APIKey returns the Firecrawl API key
+func (c *FirecrawlConfig) APIKey() string { return firstKey(c.APIKeys) }
+
+// SetAPIKey sets the Firecrawl API key
+func (c *FirecrawlConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
+
+// SetAPIKeys sets the Firecrawl API keys
+func (c *FirecrawlConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 type GeminiSearchConfig struct {
 	Enabled    bool         `json:"enabled"          yaml:"-"                 env:"PICOCLAW_TOOLS_WEB_GEMINI_ENABLED"`
@@ -1887,8 +1896,7 @@ type WebToolsConfig struct {
 	Tavily      TavilyConfig       `yaml:"tavily,omitempty"                                       json:"tavily"`
 	Kagi        KagiConfig         `yaml:"kagi,omitempty"                                         json:"kagi"`
 	Keenable    KeenableConfig     `yaml:"keenable,omitempty"                                     json:"keenable"`
-	Sogou       SogouConfig        `yaml:"-"                                                      json:"sogou"`
-	DuckDuckGo  DuckDuckGoConfig   `yaml:"-"                                                      json:"duckduckgo"`
+	Firecrawl   FirecrawlConfig    `yaml:"firecrawl,omitempty"                                    json:"firecrawl"`
 	Gemini      GeminiSearchConfig `yaml:"gemini,omitempty"                                       json:"gemini"`
 	Perplexity  PerplexityConfig   `yaml:"perplexity,omitempty"                                   json:"perplexity"`
 	SearXNG     SearXNGConfig      `yaml:"-"                                                      json:"searxng"`

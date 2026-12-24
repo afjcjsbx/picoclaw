@@ -14,15 +14,13 @@ Provider settings and fetch settings live under `tools.web.*`.
 
 | Config              | Type   | Default  | Description                                                                                   |
 |---------------------|--------|----------|-----------------------------------------------------------------------------------------------|
-| `provider`          | string | `auto`   | Search provider to use: `auto`, `multi`, `brave`, `duckduckgo`, `gemini`, `glm_search`, `baidu_search`, `kagi`, `keenable`, `perplexity`, `searxng`, `sogou`, or `tavily`. Unknown values fall back to `auto` |
+| `provider`          | string | `auto`   | Search provider to use: `auto`, `multi`, `brave`, `firecrawl`, `gemini`, `glm_search`, `baidu_search`, `kagi`, `keenable`, `perplexity`, `searxng`, or `tavily`. Unknown values fall back to `auto` |
 | `multi_concurrency` | int    | 3       | Maximum number of ready providers queried concurrently when `provider` is `multi` |
 | `prefer_native`     | bool   | `true`  | Prefer the active LLM's built-in web search (for example OpenAI's native search) over the configured search engines. The client-side `web_search` tool is hidden while native search is available, and PicoClaw falls back to it automatically |
 
-With `auto`, PicoClaw picks the first *ready* provider (enabled and fully configured for its type). Order: `perplexity`, `brave`, `kagi`, `searxng`, `tavily`, `gemini`, `keenable`; then `sogou`/`duckduckgo` (choosing between the two based on the query when both are ready); finally `baidu_search` and `glm_search`. Sogou, DuckDuckGo, and Keenable work without a key; SearXNG needs a `base_url`; the other providers need an API key. A ready provider configured explicitly in `provider` wins over the order.
+With `auto`, PicoClaw tries ready providers (enabled and fully configured for their type) in order: `perplexity`, `brave`, `kagi`, `searxng`, `tavily`, `gemini`, `keenable`, `firecrawl`, then `baidu_search` and `glm_search`. If a provider fails or returns no results, PicoClaw moves to the next ready provider in that order, so a keyless provider outage or rate limit does not break the search. Keenable and Firecrawl work without a key and are enabled by default, so a fresh install can search the web immediately; SearXNG needs a `base_url`; the other providers need an API key. A ready provider configured explicitly in `provider` is used alone and wins over the order.
 
 With `provider: "multi"`, PicoClaw randomizes all ready providers and queries up to `multi_concurrency` of them in parallel. If a provider fails or returns no results, the next randomized provider is started. The first non-empty result is returned unchanged and the remaining requests are canceled; results are not aggregated or deduplicated.
-
-Sogou uses its public WAP search page and can occasionally return an anti-bot challenge instead of results. PicoClaw does not solve CAPTCHAs; use another configured provider when that happens.
 
 ## Web Fetcher
 General settings for fetching and processing webpage content.
@@ -54,24 +52,6 @@ A real browser also helps with sites that treat non-browser clients differently,
 | `api_key`     | string   | -       | Brave Search API key                           |
 | `api_keys`    | string[] | -       | Multiple API keys for rotation (takes priority over `api_key`) |
 | `max_results` | int      | 5       | Maximum number of results                      |
-
-## DuckDuckGo
-
-| Config        | Type | Default | Description               |
-|---------------|------|---------|---------------------------|
-| `enabled`     | bool | false   | Enable DuckDuckGo search  |
-| `max_results` | int  | 5       | Maximum number of results |
-
-DuckDuckGo result links are unwrapped from the `uddg` redirect and the `rut` tracking parameter is removed, so the model receives the destination URL rather than a redirect URL with escaped separators.
-
-## Sogou
-
-| Config        | Type | Default | Description               |
-|---------------|------|---------|---------------------------|
-| `enabled`     | bool | true    | Enable Sogou search       |
-| `max_results` | int  | 5       | Maximum number of results |
-
-Sogou and DuckDuckGo are keyless engines; when both are ready, `auto` picks between them based on the query language.
 
 ## Gemini Google Search
 
@@ -177,7 +157,7 @@ Keenable works without an API key. With no key configured, requests go to the pu
 
 | Config        | Type     | Default                   | Description                                                    |
 |---------------|----------|---------------------------|----------------------------------------------------------------|
-| `enabled`     | bool     | false                     | Enable Keenable search                                         |
+| `enabled`     | bool     | true                      | Enable Keenable search                                         |
 | `api_keys`    | string[] | -                         | Optional API keys; rotated like other providers                |
 | `base_url`    | string   | `https://api.keenable.ai` | Keenable API base URL                                          |
 | `max_results` | int      | 5                         | Maximum number of results                                      |
@@ -206,6 +186,40 @@ web:
 ```
 
 The `range` parameter maps to `published_after` (`d`, `w`, `m`, `y` become a date 1 day, 7 days, 1 month, or 1 year before today).
+
+## Firecrawl
+
+Firecrawl works without an API key through its public keyless cloud endpoint (`POST /v2/search` with no `Authorization` header). Setting a key switches to the authenticated API and rotates keys like the other key-pool providers.
+
+| Config        | Type     | Default                    | Description                                     |
+|---------------|----------|----------------------------|-------------------------------------------------|
+| `enabled`     | bool     | true                       | Enable Firecrawl search                         |
+| `api_keys`    | string[] | -                          | Optional API keys; rotated like other providers |
+| `base_url`    | string   | `https://api.firecrawl.dev`| Firecrawl API base URL                          |
+| `max_results` | int      | 5                          | Maximum number of results                       |
+
+```json
+{
+  "tools": {
+    "web": {
+      "provider": "firecrawl",
+      "firecrawl": {
+        "enabled": true,
+        "max_results": 5
+      }
+    }
+  }
+}
+```
+
+To lift keyless limits, store a key in `.security.yml`:
+
+```yaml
+web:
+  firecrawl:
+    api_keys:
+      - "YOUR_FIRECRAWL_API_KEY"
+```
 
 ## Tavily
 

@@ -124,14 +124,14 @@ Web 工具用于网页搜索和抓取。
 | `search_engine` | string | `search_std`                                         | 搜索引擎类型          |
 | `max_results`   | int    | 5                                                    | 最大结果数            |
 
-### DuckDuckGo
+### Keenable
 
-> ⚠️ 国内访问困难，建议搭配代理使用。
-
-| 配置项        | 类型 | 默认值 | 描述                  |
-|---------------|------|--------|-----------------------|
-| `enabled`     | bool | true   | 启用 DuckDuckGo 搜索  |
-| `max_results` | int  | 5      | 最大结果数            |
+| 配置项        | 类型     | 默认值                    | 描述                                     |
+|---------------|----------|---------------------------|------------------------------------------|
+| `enabled`     | bool     | true                      | 启用 Keenable 搜索（无需 API Key）       |
+| `api_keys`    | string[] | -                         | 可选 API 密钥，用于提高速率限制          |
+| `base_url`    | string   | `https://api.keenable.ai` | Keenable API 基础 URL                    |
+| `max_results` | int      | 5                         | 最大结果数                               |
 
 ### Perplexity
 
