@@ -2,14 +2,30 @@ package config
 
 import "testing"
 
+func TestDefaultConfig_KeylessWebSearchProvidersEnabled(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Tools.Web.Provider != "auto" {
+		t.Fatalf("provider = %q, want auto", cfg.Tools.Web.Provider)
+	}
+	if !cfg.Tools.Web.Keenable.Enabled {
+		t.Fatal("Keenable should be enabled by default so fresh installs can search without a key")
+	}
+	if !cfg.Tools.Web.Firecrawl.Enabled {
+		t.Fatal("Firecrawl should be enabled by default so fresh installs can search without a key")
+	}
+	if cfg.Tools.Web.Firecrawl.BaseURL != "https://api.firecrawl.dev" {
+		t.Fatalf("firecrawl base_url = %q, want https://api.firecrawl.dev", cfg.Tools.Web.Firecrawl.BaseURL)
+	}
+}
+
 func TestWebSearchProviderSettingsRoundTrip(t *testing.T) {
 	usesBaseURL := map[string]bool{
-		"tavily": true, "kagi": true, "keenable": true,
+		"tavily": true, "kagi": true, "keenable": true, "firecrawl": true,
 		"searxng": true, "glm_search": true, "baidu_search": true,
 	}
 	usesAPIKey := map[string]bool{
 		"gemini": true, "brave": true, "tavily": true, "kagi": true,
-		"keenable": true, "perplexity": true, "glm_search": true, "baidu_search": true,
+		"keenable": true, "firecrawl": true, "perplexity": true, "glm_search": true, "baidu_search": true,
 	}
 
 	cfg := DefaultConfig()

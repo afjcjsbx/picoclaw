@@ -242,7 +242,7 @@ Research agent.
 	cfg.Tools.Exec.Enabled = true
 	cfg.Tools.Message.Enabled = true
 	cfg.Tools.Web.Enabled = true
-	cfg.Tools.Web.DuckDuckGo.Enabled = true
+	cfg.Tools.Web.Keenable.Enabled = true
 	cfg.Tools.WebFetch.Enabled = true
 	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
@@ -294,7 +294,7 @@ Research agent.
 	})
 	cfg.Agents.Defaults.Workspace = mainWorkspace
 	cfg.Tools.Web.Enabled = true
-	cfg.Tools.Web.DuckDuckGo.Enabled = true
+	cfg.Tools.Web.Keenable.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
 	defer al.Close()

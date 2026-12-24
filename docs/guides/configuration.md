@@ -1453,7 +1453,7 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
   },
   "tools": {
     "web": {
-      "duckduckgo": {
+      "keenable": {
         "enabled": true,
         "max_results": 5
       }

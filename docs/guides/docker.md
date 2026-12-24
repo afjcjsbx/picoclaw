@@ -132,7 +132,7 @@ picoclaw onboard
         "api_key": "YOUR_TAVILY_API_KEY",
         "max_results": 5
       },
-      "duckduckgo": {
+      "keenable": {
         "enabled": true,
         "max_results": 5
       },
@@ -162,7 +162,7 @@ picoclaw onboard
   * [Perplexity](https://www.perplexity.ai) - AI-powered search with chat interface
   * [SearXNG](https://github.com/searxng/searxng) - Self-hosted metasearch engine (free, no API key needed)
   * [Tavily](https://tavily.com) - Optimized for AI Agents (1000 requests/month)
-  * DuckDuckGo - Built-in fallback (no API key required)
+  * Keenable / Firecrawl - Built-in keyless providers (no API key required)
 
 > **Note**: See `config.example.json` for a complete configuration template.
 

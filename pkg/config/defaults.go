@@ -378,14 +378,13 @@ func DefaultConfig() *Config {
 					MaxResults: 5,
 				},
 				Keenable: KeenableConfig{
+					Enabled:    true,
 					BaseURL:    "https://api.keenable.ai",
 					MaxResults: 5,
 				},
-				Sogou: SogouConfig{
+				Firecrawl: FirecrawlConfig{
 					Enabled:    true,
-					MaxResults: 5,
-				},
-				DuckDuckGo: DuckDuckGoConfig{
+					BaseURL:    "https://api.firecrawl.dev",
 					MaxResults: 5,
 				},
 				Gemini: GeminiSearchConfig{

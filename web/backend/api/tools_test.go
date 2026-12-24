@@ -385,8 +385,6 @@ func TestHandleListTools_ReportsWebSearchEnabledWhenToolIsOn(t *testing.T) {
 			}
 			cfg.Tools.Web.PreferNative = tt.preferNative
 			cfg.Tools.Web.Provider = "brave"
-			cfg.Tools.Web.Sogou.Enabled = false
-			cfg.Tools.Web.DuckDuckGo.Enabled = false
 			cfg.Tools.Web.Brave.Enabled = true
 			cfg.Tools.Web.Brave.SetAPIKeys(nil)
 			if err := config.SaveConfig(configPath, cfg); err != nil {
@@ -434,10 +432,10 @@ func TestHandleGetWebSearchConfig(t *testing.T) {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
 	cfg.Tools.Web.PreferNative = false
-	cfg.Tools.Web.Provider = "sogou"
+	cfg.Tools.Web.Provider = "firecrawl"
 	cfg.Tools.Web.MultiConcurrency = 4
-	cfg.Tools.Web.Sogou.Enabled = true
-	cfg.Tools.Web.Sogou.MaxResults = 6
+	cfg.Tools.Web.Firecrawl.Enabled = true
+	cfg.Tools.Web.Firecrawl.MaxResults = 6
 	cfg.Tools.Web.Brave.Enabled = true
 	cfg.Tools.Web.Brave.SetAPIKey("brave-test-key")
 	if err := config.SaveConfig(configPath, cfg); err != nil {
@@ -460,11 +458,11 @@ func TestHandleGetWebSearchConfig(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
-	if resp.Provider != "sogou" {
-		t.Fatalf("provider = %q, want sogou", resp.Provider)
+	if resp.Provider != "firecrawl" {
+		t.Fatalf("provider = %q, want firecrawl", resp.Provider)
 	}
-	if resp.CurrentService != "sogou" {
-		t.Fatalf("current_service = %q, want sogou", resp.CurrentService)
+	if resp.CurrentService != "firecrawl" {
+		t.Fatalf("current_service = %q, want firecrawl", resp.CurrentService)
 	}
 	if resp.MultiConcurrency != 4 {
 		t.Fatalf("multi_concurrency = %d, want 4", resp.MultiConcurrency)
@@ -474,7 +472,7 @@ func TestHandleGetWebSearchConfig(t *testing.T) {
 		if provider.ID == "multi" {
 			foundMulti = true
 			if !provider.Configured {
-				t.Fatal("multi provider should be configured when Sogou is ready")
+				t.Fatal("multi provider should be configured when Firecrawl is ready")
 			}
 		}
 	}
@@ -496,8 +494,8 @@ func TestHandleGetWebSearchConfig_DoesNotExposeNativeAsCurrentService(t *testing
 	}
 	cfg.Tools.Web.PreferNative = true
 	cfg.Tools.Web.Provider = "brave"
-	cfg.Tools.Web.Sogou.Enabled = false
-	cfg.Tools.Web.DuckDuckGo.Enabled = false
+	cfg.Tools.Web.Keenable.Enabled = false
+	cfg.Tools.Web.Firecrawl.Enabled = false
 	cfg.Tools.Web.Brave.Enabled = true
 	cfg.Tools.Web.Brave.SetAPIKeys(nil)
 	if err := config.SaveConfig(configPath, cfg); err != nil {
@@ -555,9 +553,9 @@ func TestHandleUpdateWebSearchConfig(t *testing.T) {
 			"prefer_native":false,
 			"proxy":"http://127.0.0.1:7890",
 			"settings":{
-				"sogou":{"enabled":true,"max_results":4},
+				"firecrawl":{"enabled":true,"max_results":4},
 				"brave":{"enabled":true,"max_results":7,"api_key":"brave-new-key"},
-				"duckduckgo":{"enabled":false,"max_results":3}
+				"keenable":{"enabled":false,"max_results":3}
 			}
 		}`),
 	)
@@ -584,8 +582,11 @@ func TestHandleUpdateWebSearchConfig(t *testing.T) {
 	if updated.Tools.Web.Proxy != "http://127.0.0.1:7890" {
 		t.Fatalf("proxy = %q", updated.Tools.Web.Proxy)
 	}
-	if !updated.Tools.Web.Sogou.Enabled || updated.Tools.Web.Sogou.MaxResults != 4 {
-		t.Fatalf("sogou config not updated: %#v", updated.Tools.Web.Sogou)
+	if !updated.Tools.Web.Firecrawl.Enabled || updated.Tools.Web.Firecrawl.MaxResults != 4 {
+		t.Fatalf("firecrawl config not updated: %#v", updated.Tools.Web.Firecrawl)
+	}
+	if updated.Tools.Web.Keenable.Enabled || updated.Tools.Web.Keenable.MaxResults != 3 {
+		t.Fatalf("keenable config not updated: %#v", updated.Tools.Web.Keenable)
 	}
 	if !updated.Tools.Web.Brave.Enabled || updated.Tools.Web.Brave.MaxResults != 7 {
 		t.Fatalf("brave config not updated: %#v", updated.Tools.Web.Brave)
@@ -707,8 +708,6 @@ func TestNormalizeWebSearchProvider_Multi(t *testing.T) {
 func TestResolveCurrentWebSearchProvider_MultiMode(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Tools.Web.Provider = "multi"
-	cfg.Tools.Web.Sogou.Enabled = true
-	cfg.Tools.Web.DuckDuckGo.Enabled = true
 
 	if got := resolveCurrentWebSearchProvider(cfg); got != "multi" {
 		t.Fatalf("resolveCurrentWebSearchProvider() = %q, want multi", got)
@@ -718,7 +717,6 @@ func TestResolveCurrentWebSearchProvider_MultiMode(t *testing.T) {
 func TestResolveCurrentWebSearchProvider_PrefersConfiguredProvidersInAutoMode(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Tools.Web.Provider = "auto"
-	cfg.Tools.Web.Sogou.Enabled = true
 	cfg.Tools.Web.Brave.Enabled = true
 	cfg.Tools.Web.Brave.SetAPIKey("brave-test-key")
 
@@ -727,35 +725,37 @@ func TestResolveCurrentWebSearchProvider_PrefersConfiguredProvidersInAutoMode(t 
 	}
 }
 
+func TestResolveCurrentWebSearchProvider_DefaultUsesKeylessProvider(t *testing.T) {
+	cfg := config.DefaultConfig()
+	if got := resolveCurrentWebSearchProvider(cfg); got != "keenable" {
+		t.Fatalf("resolveCurrentWebSearchProvider() = %q, want keenable on a fresh keyless config", got)
+	}
+}
+
 func TestResolveCurrentWebSearchProvider_FallsBackWhenExplicitProviderUnavailable(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Tools.Web.Provider = "brave"
 	cfg.Tools.Web.Brave.Enabled = true
-	cfg.Tools.Web.Sogou.Enabled = true
+	cfg.Tools.Web.Keenable.Enabled = false
+	cfg.Tools.Web.Firecrawl.Enabled = false
+	cfg.Tools.Web.SearXNG.Enabled = true
+	cfg.Tools.Web.SearXNG.BaseURL = "http://localhost:8888"
 
-	if got := resolveCurrentWebSearchProvider(cfg); got != "sogou" {
-		t.Fatalf("resolveCurrentWebSearchProvider() = %q, want sogou", got)
+	if got := resolveCurrentWebSearchProvider(cfg); got != "searxng" {
+		t.Fatalf("resolveCurrentWebSearchProvider() = %q, want searxng", got)
 	}
 }
 
 func TestResolveCurrentWebSearchProvider_FallsBackWhenProviderIsUnknown(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Tools.Web.Provider = "totally_unknown"
-	cfg.Tools.Web.Sogou.Enabled = true
+	cfg.Tools.Web.Keenable.Enabled = false
+	cfg.Tools.Web.Firecrawl.Enabled = false
+	cfg.Tools.Web.SearXNG.Enabled = true
+	cfg.Tools.Web.SearXNG.BaseURL = "http://localhost:8888"
 
-	if got := resolveCurrentWebSearchProvider(cfg); got != "sogou" {
-		t.Fatalf("resolveCurrentWebSearchProvider() = %q, want sogou", got)
-	}
-}
-
-func TestResolveCurrentWebSearchProvider_PrefersStableDefaultForSogouAndDuckDuckGo(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Tools.Web.Provider = "auto"
-	cfg.Tools.Web.Sogou.Enabled = true
-	cfg.Tools.Web.DuckDuckGo.Enabled = true
-
-	if got := resolveCurrentWebSearchProvider(cfg); got != "sogou" {
-		t.Fatalf("resolveCurrentWebSearchProvider() = %q, want sogou", got)
+	if got := resolveCurrentWebSearchProvider(cfg); got != "searxng" {
+		t.Fatalf("resolveCurrentWebSearchProvider() = %q, want searxng", got)
 	}
 }
 
@@ -769,8 +769,8 @@ func TestResolveCurrentWebSearchProvider_IgnoresPreferNativeInConfigView(t *test
 	cfg.Agents.Defaults.ModelName = "custom-default"
 	cfg.Tools.Web.PreferNative = true
 	cfg.Tools.Web.Provider = "brave"
-	cfg.Tools.Web.Sogou.Enabled = false
-	cfg.Tools.Web.DuckDuckGo.Enabled = false
+	cfg.Tools.Web.Keenable.Enabled = false
+	cfg.Tools.Web.Firecrawl.Enabled = false
 	cfg.Tools.Web.Brave.Enabled = true
 
 	if got := resolveCurrentWebSearchProvider(cfg); got != "" {
