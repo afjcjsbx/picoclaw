@@ -1932,7 +1932,9 @@ func (m *Manager) sendWithRetry(
 		}
 
 		// Permanent failures — don't retry
-		if errors.Is(lastErr, ErrNotRunning) || errors.Is(lastErr, ErrSendFailed) {
+		if errors.Is(lastErr, ErrNotRunning) ||
+			errors.Is(lastErr, ErrSendFailed) ||
+			errors.Is(lastErr, ErrRecipientUnavailable) {
 			break
 		}
 
@@ -1960,13 +1962,24 @@ func (m *Manager) sendWithRetry(
 		}
 	}
 
-	// All retries exhausted or permanent failure
-	logger.ErrorCF("channels", "Send failed", map[string]any{
-		"channel": name,
-		"chat_id": outboundMessageChatID(msg),
-		"error":   lastErr.Error(),
-		"retries": maxRetries,
-	})
+	// All retries exhausted or permanent failure. A recipient with no live
+	// connection is an expected condition for background jobs (cron targeting
+	// an offline Pico WebUI session); callers decide whether to queue it, so it
+	// must not flood the error log.
+	if errors.Is(lastErr, ErrRecipientUnavailable) {
+		logger.DebugCF("channels", "Recipient unavailable", map[string]any{
+			"channel": name,
+			"chat_id": outboundMessageChatID(msg),
+			"error":   lastErr.Error(),
+		})
+	} else {
+		logger.ErrorCF("channels", "Send failed", map[string]any{
+			"channel": name,
+			"chat_id": outboundMessageChatID(msg),
+			"error":   lastErr.Error(),
+			"retries": maxRetries,
+		})
+	}
 	m.publishOutboundFailed(name, msg, lastErr, false)
 
 	return nil, lastErr
@@ -2160,7 +2173,9 @@ func (m *Manager) sendMediaWithRetry(
 		}
 
 		// Permanent failures — don't retry
-		if errors.Is(lastErr, ErrNotRunning) || errors.Is(lastErr, ErrSendFailed) {
+		if errors.Is(lastErr, ErrNotRunning) ||
+			errors.Is(lastErr, ErrSendFailed) ||
+			errors.Is(lastErr, ErrRecipientUnavailable) {
 			break
 		}
 
@@ -2189,12 +2204,20 @@ func (m *Manager) sendMediaWithRetry(
 	}
 
 	// All retries exhausted or permanent failure
-	logger.ErrorCF("channels", "SendMedia failed", map[string]any{
-		"channel": name,
-		"chat_id": outboundMediaChatID(msg),
-		"error":   lastErr.Error(),
-		"retries": maxRetries,
-	})
+	if errors.Is(lastErr, ErrRecipientUnavailable) {
+		logger.DebugCF("channels", "Media recipient unavailable", map[string]any{
+			"channel": name,
+			"chat_id": outboundMediaChatID(msg),
+			"error":   lastErr.Error(),
+		})
+	} else {
+		logger.ErrorCF("channels", "SendMedia failed", map[string]any{
+			"channel": name,
+			"chat_id": outboundMediaChatID(msg),
+			"error":   lastErr.Error(),
+			"retries": maxRetries,
+		})
+	}
 	m.publishOutboundMediaFailed(name, msg, lastErr)
 	return nil, lastErr
 }

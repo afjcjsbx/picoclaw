@@ -238,6 +238,17 @@ func (al *AgentLoop) DeliverMessage(ctx context.Context, channel, chatID, conten
 	})
 }
 
+// DeliverQueuedResponse sends a persisted cron result once its recipient is
+// reachable and records it in the destination conversation history, mirroring
+// a normal live delivery.
+func (al *AgentLoop) DeliverQueuedResponse(ctx context.Context, channel, chatID, content string) error {
+	if err := al.DeliverMessage(ctx, channel, chatID, content); err != nil {
+		return err
+	}
+	al.RecordDelivered(ctx, "", channel, chatID, content)
+	return nil
+}
+
 // sendOutbound prefers the channel manager's synchronous send path, which
 // reports whether the channel accepted the message. Without a manager it falls
 // back to the bus, where only a hand-off failure can be observed.

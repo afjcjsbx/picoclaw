@@ -185,6 +185,41 @@ func outboundMessageFinalizesTrackedToolFeedback(msg bus.OutboundMessage) bool {
 		!outboundMessageIsModelFailover(msg)
 }
 
+// outboundMessageIsToolCard reports whether an outbound message is a tool
+// activity card or progress update rather than user-facing content.
+func outboundMessageIsToolCard(msg bus.OutboundMessage) bool {
+	return bus.OutboundMessageIsToolFeedback(msg) ||
+		outboundMessageIsToolCalls(msg) ||
+		outboundMessageIsToolResult(msg)
+}
+
+// picoMessageIsActivityOnly reports whether a Pico protocol message is a
+// transient UI update that is meaningless without a live connection.
+func picoMessageIsActivityOnly(msg PicoMessage) bool {
+	switch msg.Type {
+	case TypeContextUsage, TypeSessionCompaction, TypeTypingStart, TypeTypingStop:
+		return true
+	}
+	kind, _ := msg.Payload[PayloadKeyKind].(string)
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case MessageKindThought,
+		MessageKindToolCalls,
+		MessageKindToolResult,
+		MessageKindToolFeedback,
+		MessageKindApprovalNotice,
+		MessageKindModelFailover:
+		return true
+	default:
+		return false
+	}
+}
+
+// hasSessionConnections reports whether at least one WebSocket client is
+// attached to the session addressed by chatID.
+func (c *PicoChannel) hasSessionConnections(chatID string) bool {
+	return len(c.sessionConnectionsSnapshot(picoSessionID(chatID))) > 0
+}
+
 // outboundMessageIsFinal reports whether the agent marked this message as the
 // final response for the turn.
 func outboundMessageIsFinal(msg bus.OutboundMessage) bool {
@@ -463,6 +498,12 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 	isApproval := outboundMessageIsApproval(msg)
 	isApprovalNotice := outboundMessageIsApprovalNotice(msg)
 	isModelFailover := outboundMessageIsModelFailover(msg)
+	if outboundMessageIsToolCard(msg) && !c.hasSessionConnections(msg.ChatID) {
+		// Tool cards only exist to update a live WebUI. With no WebSocket
+		// attached there is nothing to update and no reason to fail the turn
+		// (or flood logs with Send failed for every tool call).
+		return []string{uuid.New().String()}, nil
+	}
 	if isToolFeedback {
 		if msgID, handled, err := c.Progress.Update(ctx, msg.ChatID, msg.Content); handled {
 			if err != nil {
@@ -541,7 +582,9 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		return nil, err
 	}
 	if isToolFeedback {
-		c.RecordToolFeedbackMessage(msg.ChatID, msgID, msg.Content)
+		if c.hasSessionConnections(msg.ChatID) {
+			c.RecordToolFeedbackMessage(msg.ChatID, msgID, msg.Content)
+		}
 	} else if hasTrackedMsg && outboundMessageFinalizesTrackedToolFeedback(msg) {
 		c.dismissTrackedToolFeedbackMessage(ctx, msg.ChatID, trackedMsgID)
 	}
@@ -1311,7 +1354,19 @@ func (c *PicoChannel) broadcastToSession(chatID string, msg PicoMessage) error {
 	c.broadcastSessionActivity(sessionID, msg)
 
 	if !sent {
-		return fmt.Errorf("no active connections for session %s: %w", sessionID, channels.ErrSendFailed)
+		// Ephemeral UI activity (tool cards, thoughts, compaction/typing state)
+		// has no recipient when nobody is connected; ignoring it is not a send
+		// failure. User-facing content still reports the disconnected session so
+		// callers like cron can queue it for later delivery.
+		if picoMessageIsActivityOnly(msg) {
+			return nil
+		}
+		return fmt.Errorf(
+			"no active connections for session %s: %w: %w",
+			sessionID,
+			channels.ErrSendFailed,
+			channels.ErrRecipientUnavailable,
+		)
 	}
 	return nil
 }
