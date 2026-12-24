@@ -1994,6 +1994,32 @@ func TestLoadConfig_AcceptsRemovedMCPDiscoverySwitches(t *testing.T) {
 	}
 }
 
+func TestLoadConfig_AcceptsRemovedWebSearchScrapers(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	raw := `{
+		"version": 3,
+		"tools": {
+			"web": {
+				"provider": "auto",
+				"sogou": {"enabled": true, "max_results": 5},
+				"duckduckgo": {"enabled": false, "max_results": 5},
+				"firecrawl": {"enabled": true, "max_results": 5}
+			}
+		}
+	}`
+	if err := os.WriteFile(configPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want a config that still loads", err)
+	}
+	if cfg.Tools.Web.Provider != "auto" || !cfg.Tools.Web.Firecrawl.Enabled {
+		t.Fatalf("known web settings around removed fields were not loaded: %+v", cfg.Tools.Web)
+	}
+}
+
 func TestDefaultConfig_ExecAllowRemoteDisabled(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Tools.Exec.AllowRemote {

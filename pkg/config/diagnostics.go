@@ -41,6 +41,10 @@ var removedJSONFields = map[string]struct{}{
 	// consolidation still carry them and must keep loading.
 	"tools.mcp.discovery.use_bm25":  {},
 	"tools.mcp.discovery.use_regex": {},
+	// The keyless Sogou and DuckDuckGo scrapers were replaced by Keenable and
+	// Firecrawl; existing configs may still carry their blocks.
+	"tools.web.sogou":      {},
+	"tools.web.duckduckgo": {},
 }
 
 func wrapJSONError(data []byte, err error, label string) error {
