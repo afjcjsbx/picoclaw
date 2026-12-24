@@ -58,6 +58,8 @@ func execDescriptionFor(goos string) string {
 			sessionGuidance,
 			chainGuidance,
 		),
+		"",
+		"Wait without blocking: schedule a cron `at_seconds` job with `wake_session=true` and end the turn; never use `sleep` to wait.",
 	}, "\n")
 }
 

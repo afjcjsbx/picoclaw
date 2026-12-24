@@ -178,6 +178,8 @@ The current CLI `picoclaw cron add` command does not expose a `command` flag.
 
 `wake_session` requires an active explicit session key and is rejected with `command`, `every_seconds`, or `cron_expr`. Because the wake turn continues a normal conversation rather than a fresh cron run, it keeps the `cron` tool available and is treated as an automated sender for exec approval (unknown commands fail closed instead of prompting the user). The wake job's `state.lastStatus` records that the system message was handed to the agent loop, like a background task, rather than waiting for the resulting turn to finish.
 
+When `tools.cron.enabled` is true, the `exec` tool also rejects standalone foreground `sleep` commands in an active conversation (including `&&` chains and subshells outside loops and cron command jobs) and tells the model to schedule a `wake_session` job and end its turn instead. This prevents the agent from blocking a turn with `exec sleep` when the same session can be resumed by the scheduler.
+
 ### Agent turn
 
 Without a `command`, PicoClaw sends the saved message through the agent loop as a new agent turn. Use this for scheduled work that may need reasoning, tools, or a generated reply. This is the default for the cron tool.
