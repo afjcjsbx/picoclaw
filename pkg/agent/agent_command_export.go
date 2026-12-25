@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/channels"
 	"github.com/afjcjsbx/picoclaw/pkg/constants"
@@ -54,7 +56,9 @@ func (al *AgentLoop) deliverCommandFile(
 		return fmt.Errorf("write export file: %w", err)
 	}
 
-	scope := fmt.Sprintf("command:export:%s:%s", channel, dispatch.ChatID())
+	// Each export gets its own scope so releasing a failed delivery cannot
+	// remove files from earlier or concurrent exports in the same chat.
+	scope := fmt.Sprintf("command:export:%s:%s:%s", channel, dispatch.ChatID(), uuid.NewString())
 	ref, err := al.mediaStore.Store(localPath, media.MediaMeta{
 		Filename:      filename,
 		ContentType:   contentType,
@@ -108,7 +112,7 @@ func sanitizeCommandExportFilename(filename string) string {
 }
 
 func writeUniqueMediaFile(dir, name string, data []byte) (string, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	ext := filepath.Ext(name)
