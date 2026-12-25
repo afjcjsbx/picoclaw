@@ -525,8 +525,9 @@ Sent before each compaction attempt.
 }
 ```
 
-A `modify` response may return a `request` object with updated `instructions`,
-`budget`, `active_turn_messages`, `force`, or `protection`. `abort_turn` and
+A `modify` response may return a `request` object containing only the fields
+to update (`instructions`, `budget`, `active_turn_messages`, `force`,
+`protection`); omitted fields keep their original values. `abort_turn` and
 `hard_abort` block the compaction attempt (`ErrCompactionAborted`). Other
 interceptor failures follow fail-closed handling unless `fail_open` is set.
 

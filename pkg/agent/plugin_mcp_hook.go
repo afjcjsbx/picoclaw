@@ -445,7 +445,9 @@ func (h *pluginMCPHook) BeforeCompact(
 	variables["request"] = hookJSONValue(req)
 	variables["session_key"] = req.SessionKey
 	variables["reason"] = req.Reason
-	variables["instructions"] = req.Instructions
+	if req.Instructions != nil {
+		variables["instructions"] = *req.Instructions
+	}
 	if _, err := h.call(ctx, variables, nil); err != nil {
 		h.logFailure(err)
 	}

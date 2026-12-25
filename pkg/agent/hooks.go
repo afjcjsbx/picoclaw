@@ -170,15 +170,17 @@ func (r *SessionHookRequest) Clone() *SessionHookRequest {
 }
 
 type CompactHookRequest struct {
-	Meta               HookMeta              `json:"meta"`
-	Context            *TurnContext          `json:"context,omitempty"`
-	SessionKey         string                `json:"session_key,omitempty"`
-	Reason             ContextCompressReason `json:"reason,omitempty"`
-	Budget             int                   `json:"budget,omitempty"`
-	ActiveTurnMessages int                   `json:"active_turn_messages,omitempty"`
-	Protection         *ContextProtection    `json:"protection,omitempty"`
-	Instructions       string                `json:"instructions,omitempty"`
-	Force              bool                  `json:"force,omitempty"`
+	Meta       HookMeta              `json:"meta"`
+	Context    *TurnContext          `json:"context,omitempty"`
+	SessionKey string                `json:"session_key,omitempty"`
+	Reason     ContextCompressReason `json:"reason,omitempty"`
+	// The mutable fields below are optional patches: nil means "keep the
+	// original value", which lets hooks return only the fields they change.
+	Budget             *int               `json:"budget,omitempty"`
+	ActiveTurnMessages *int               `json:"active_turn_messages,omitempty"`
+	Protection         *ContextProtection `json:"protection,omitempty"`
+	Instructions       *string            `json:"instructions,omitempty"`
+	Force              *bool              `json:"force,omitempty"`
 }
 
 func (r *CompactHookRequest) Clone() *CompactHookRequest {
@@ -188,9 +190,25 @@ func (r *CompactHookRequest) Clone() *CompactHookRequest {
 	cloned := *r
 	cloned.Meta = cloneHookMeta(r.Meta)
 	cloned.Context = cloneTurnContext(r.Context)
+	if r.Budget != nil {
+		value := *r.Budget
+		cloned.Budget = &value
+	}
+	if r.ActiveTurnMessages != nil {
+		value := *r.ActiveTurnMessages
+		cloned.ActiveTurnMessages = &value
+	}
 	if r.Protection != nil {
 		protection := *r.Protection
 		cloned.Protection = &protection
+	}
+	if r.Instructions != nil {
+		value := *r.Instructions
+		cloned.Instructions = &value
+	}
+	if r.Force != nil {
+		value := *r.Force
+		cloned.Force = &value
 	}
 	return &cloned
 }
@@ -915,7 +933,7 @@ func (hm *HookManager) BeforeCompact(
 		switch decision.normalizedAction() {
 		case HookActionContinue, HookActionModify:
 			if next != nil {
-				current = next
+				current = mergeCompactHookRequest(current, next)
 			}
 		case HookActionAbortTurn, HookActionHardAbort:
 			if decision.Outcome == "" {
@@ -1005,6 +1023,39 @@ func runLifecycleHooks[T any](
 		}
 	}
 	return current, HookDecision{Action: HookActionContinue}
+}
+
+// mergeCompactHookRequest applies the optional fields set on patch to base,
+// preserving the original request metadata and every omitted field.
+func mergeCompactHookRequest(base, patch *CompactHookRequest) *CompactHookRequest {
+	if base == nil {
+		return patch.Clone()
+	}
+	if patch == nil {
+		return base
+	}
+	merged := base.Clone()
+	if patch.Budget != nil {
+		value := *patch.Budget
+		merged.Budget = &value
+	}
+	if patch.ActiveTurnMessages != nil {
+		value := *patch.ActiveTurnMessages
+		merged.ActiveTurnMessages = &value
+	}
+	if patch.Protection != nil {
+		protection := *patch.Protection
+		merged.Protection = &protection
+	}
+	if patch.Instructions != nil {
+		value := *patch.Instructions
+		merged.Instructions = &value
+	}
+	if patch.Force != nil {
+		value := *patch.Force
+		merged.Force = &value
+	}
+	return merged
 }
 
 func (hm *HookManager) callSessionHook(

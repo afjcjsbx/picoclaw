@@ -202,15 +202,19 @@ func compactHookRequestFromCompact(req *CompactRequest, meta HookMeta) *CompactH
 	if req == nil {
 		return nil
 	}
+	budget := req.Budget
+	activeTurnMessages := req.ActiveTurnMessages
+	instructions := req.Instructions
+	force := req.Force
 	out := &CompactHookRequest{
 		Meta:               meta,
 		Context:            cloneTurnContext(meta.turnContext),
 		SessionKey:         req.SessionKey,
 		Reason:             req.Reason,
-		Budget:             req.Budget,
-		ActiveTurnMessages: req.ActiveTurnMessages,
-		Instructions:       req.Instructions,
-		Force:              req.Force,
+		Budget:             &budget,
+		ActiveTurnMessages: &activeTurnMessages,
+		Instructions:       &instructions,
+		Force:              &force,
 	}
 	if req.Protection != nil {
 		protection := *req.Protection
@@ -227,15 +231,21 @@ func applyCompactHookRequest(original *CompactRequest, modified *CompactHookRequ
 		return original
 	}
 	next := *original
-	next.Budget = modified.Budget
-	next.ActiveTurnMessages = modified.ActiveTurnMessages
-	next.Instructions = modified.Instructions
-	next.Force = modified.Force
+	if modified.Budget != nil {
+		next.Budget = *modified.Budget
+	}
+	if modified.ActiveTurnMessages != nil {
+		next.ActiveTurnMessages = *modified.ActiveTurnMessages
+	}
+	if modified.Instructions != nil {
+		next.Instructions = *modified.Instructions
+	}
+	if modified.Force != nil {
+		next.Force = *modified.Force
+	}
 	if modified.Protection != nil {
 		protection := *modified.Protection
 		next.Protection = &protection
-	} else {
-		next.Protection = nil
 	}
 	return &next
 }

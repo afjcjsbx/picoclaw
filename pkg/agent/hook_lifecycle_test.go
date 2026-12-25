@@ -65,7 +65,8 @@ func (h *lifecycleTestHook) BeforeCompact(
 	}
 	if h.focus != "" {
 		next := req.Clone()
-		next.Instructions = h.focus
+		focus := h.focus
+		next.Instructions = &focus
 		return next, HookDecision{Action: HookActionModify}, nil
 	}
 	return req, decision, nil
@@ -302,6 +303,105 @@ func TestAgentLoop_BeforeCompactHookCanBlockCompaction(t *testing.T) {
 	}
 	if len(got) != len(history) {
 		t.Fatalf("history changed after blocked compaction: %d -> %d", len(history), len(got))
+	}
+}
+
+type compactPartialModifyHook struct {
+	focus string
+	got   *CompactHookRequest
+}
+
+func (h *compactPartialModifyHook) BeforeCompact(
+	_ context.Context,
+	req *CompactHookRequest,
+) (*CompactHookRequest, HookDecision, error) {
+	h.got = req.Clone()
+	focus := h.focus
+	return &CompactHookRequest{Instructions: &focus}, HookDecision{Action: HookActionModify}, nil
+}
+
+func (h *compactPartialModifyHook) AfterCompact(
+	_ context.Context,
+	resp *CompactHookResponse,
+) (*CompactHookResponse, HookDecision, error) {
+	return resp, HookDecision{Action: HookActionContinue}, nil
+}
+
+func TestCompactHookPartialModifyPreservesUnsetFields(t *testing.T) {
+	hm := NewHookManager(nil)
+	defer hm.Close()
+
+	partial := &compactPartialModifyHook{focus: "hook focus"}
+	observer := &lifecycleTestHook{}
+	if err := hm.Mount(HookRegistration{
+		Name: "partial", Priority: 1, Source: HookSourceInProcess, Hook: partial,
+	}); err != nil {
+		t.Fatalf("Mount partial: %v", err)
+	}
+	if err := hm.Mount(HookRegistration{
+		Name: "observer", Priority: 2, Source: HookSourceInProcess, Hook: observer,
+	}); err != nil {
+		t.Fatalf("Mount observer: %v", err)
+	}
+
+	meta := HookMeta{AgentID: "agent-1", SessionKey: "session-1", TurnID: "turn-1"}
+	original := &CompactRequest{
+		SessionKey:         "session-1",
+		Reason:             ContextCompressReasonManual,
+		Budget:             120000,
+		ActiveTurnMessages: 3,
+		Protection: &ContextProtection{
+			ProtectFirstN:   2,
+			ProtectLastN:    1,
+			TailTokenBudget: 2048,
+		},
+		Instructions: "original focus",
+		Force:        true,
+	}
+	req := compactHookRequestFromCompact(original, meta)
+	updated, decision := hm.BeforeCompact(context.Background(), req)
+	if decision.Action != HookActionContinue {
+		t.Fatalf("decision = %+v, want continue", decision)
+	}
+	if partial.got == nil || partial.got.SessionKey != "session-1" ||
+		partial.got.Reason != ContextCompressReasonManual {
+		t.Fatalf("first hook request = %+v", partial.got)
+	}
+	if len(observer.beforeCompact) != 1 {
+		t.Fatalf("observer saw %d requests, want 1", len(observer.beforeCompact))
+	}
+	seen := observer.beforeCompact[0]
+	if seen.Instructions == nil || *seen.Instructions != "hook focus" {
+		t.Fatalf("observer instructions = %v, want hook focus", seen.Instructions)
+	}
+	if seen.SessionKey != "session-1" || seen.Reason != ContextCompressReasonManual {
+		t.Fatalf("observer metadata = %+v", seen)
+	}
+	if seen.Budget == nil || *seen.Budget != 120000 ||
+		seen.ActiveTurnMessages == nil || *seen.ActiveTurnMessages != 3 ||
+		seen.Protection == nil || seen.Protection.ProtectFirstN != 2 ||
+		seen.Protection.TailTokenBudget != 2048 ||
+		seen.Force == nil || !*seen.Force {
+		t.Fatalf("observer request lost unset fields: %+v", seen)
+	}
+
+	applied := applyCompactHookRequest(original, updated)
+	if applied.Instructions != "hook focus" {
+		t.Fatalf("applied instructions = %q", applied.Instructions)
+	}
+	if applied.Budget != 120000 || applied.ActiveTurnMessages != 3 || !applied.Force {
+		t.Fatalf("applied request lost scalar fields: %+v", applied)
+	}
+	if applied.Protection == nil || applied.Protection.ProtectFirstN != 2 ||
+		applied.Protection.TailTokenBudget != 2048 {
+		t.Fatalf("applied request lost protection: %+v", applied.Protection)
+	}
+	directFocus := "direct focus"
+	direct := applyCompactHookRequest(original, &CompactHookRequest{Instructions: &directFocus})
+	if direct.Instructions != "direct focus" || direct.Budget != 120000 ||
+		direct.ActiveTurnMessages != 3 || !direct.Force ||
+		direct.Protection == nil || direct.Protection.TailTokenBudget != 2048 {
+		t.Fatalf("direct partial apply lost fields: %+v", direct)
 	}
 }
 
