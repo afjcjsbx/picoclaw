@@ -73,6 +73,7 @@ type AgentLoop struct {
 	// activeSessionHooks tracks sessions seen by this runtime so session_start
 	// fires once per activation and Close can emit session_end/shutdown.
 	activeSessionHooks map[string]*activeSessionHookState
+	sessionHookSeq     uint64
 	steering           *steeringQueue
 	pendingSkills      sync.Map
 	voiceModes         sync.Map

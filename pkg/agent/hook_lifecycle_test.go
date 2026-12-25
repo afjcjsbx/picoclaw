@@ -204,6 +204,82 @@ func TestAgentLoop_ClearSessionEndHookSeesHistory(t *testing.T) {
 	}
 }
 
+func TestAgentLoop_SessionStartAbortDoesNotEmitLifecycleEvent(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	al, _, cleanup := newHookTestLoop(t, provider)
+	defer cleanup()
+	hook := &lifecycleTestHook{abortStart: true}
+	if err := al.MountHook(NamedHook("lifecycle-start-abort", hook)); err != nil {
+		t.Fatalf("MountHook: %v", err)
+	}
+	runtimeCh, closeRuntimeEvents := subscribeRuntimeEventsForTest(
+		t,
+		al,
+		8,
+		runtimeevents.KindAgentSessionStart,
+		runtimeevents.KindAgentSessionEnd,
+	)
+	defer closeRuntimeEvents()
+
+	if _, err := al.ProcessDirect(context.Background(), "hello", "session-start-aborted-event"); err == nil {
+		t.Fatal("expected session_start abort error")
+	}
+	events := collectRuntimeEventStream(runtimeCh)
+	if _, ok := findRuntimeEvent(events, runtimeevents.KindAgentSessionStart); ok {
+		t.Fatal("aborted session_start should not emit agent.session.start")
+	}
+}
+
+func TestAgentLoop_SessionEndRequiresActiveSession(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	al, _, cleanup := newHookTestLoop(t, provider)
+	defer cleanup()
+	hook := &lifecycleTestHook{}
+	if err := al.MountHook(NamedHook("lifecycle-inactive-end", hook)); err != nil {
+		t.Fatalf("MountHook: %v", err)
+	}
+	runtimeCh, closeRuntimeEvents := subscribeRuntimeEventsForTest(
+		t,
+		al,
+		8,
+		runtimeevents.KindAgentSessionStart,
+		runtimeevents.KindAgentSessionEnd,
+	)
+	defer closeRuntimeEvents()
+
+	if _, err := al.ProcessDirect(context.Background(), "/clear", "session-never-started"); err != nil {
+		t.Fatalf("ProcessDirect /clear: %v", err)
+	}
+	if ends := hook.sessionEnds(); len(ends) != 0 {
+		t.Fatalf("session_end fired without an active session: %+v", ends)
+	}
+	events := collectRuntimeEventStream(runtimeCh)
+	if _, ok := findRuntimeEvent(events, runtimeevents.KindAgentSessionEnd); ok {
+		t.Fatal("session_end emitted without an active session")
+	}
+}
+
+func TestSessionHookEvictionRemovesLeastRecentlyUsed(t *testing.T) {
+	al := &AgentLoop{activeSessionHooks: map[string]*activeSessionHookState{
+		"old":    {lastUsed: 1},
+		"recent": {lastUsed: 3},
+		"middle": {lastUsed: 2},
+	}}
+	al.evictOldestSessionHookLocked()
+	if _, ok := al.activeSessionHooks["old"]; ok {
+		t.Fatal("least recently used session was not evicted")
+	}
+	if len(al.activeSessionHooks) != 2 {
+		t.Fatalf("tracked sessions = %d, want 2", len(al.activeSessionHooks))
+	}
+	if _, ok := al.activeSessionHooks["recent"]; !ok {
+		t.Fatal("recent session was evicted")
+	}
+	if _, ok := al.activeSessionHooks["middle"]; !ok {
+		t.Fatal("middle session was evicted")
+	}
+}
+
 func TestAgentLoop_SessionStartHookCanAbort(t *testing.T) {
 	provider := &llmHookTestProvider{}
 	al, _, cleanup := newHookTestLoop(t, provider)

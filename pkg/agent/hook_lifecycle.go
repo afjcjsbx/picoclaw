@@ -20,6 +20,7 @@ type activeSessionHookState struct {
 	agentID    string
 	sessionKey string
 	context    *TurnContext
+	lastUsed   uint64
 }
 
 type compactionHookRun struct {
@@ -55,20 +56,22 @@ func (al *AgentLoop) startSessionHooks(
 	}
 	if state, exists := al.activeSessionHooks[key]; exists {
 		state.context = cloneTurnContext(scope.context)
+		al.sessionHookSeq++
+		state.lastUsed = al.sessionHookSeq
 		al.sessionHooksMu.Unlock()
 		return nil
 	}
 	if len(al.activeSessionHooks) >= maxTrackedHookSessions {
-		for existing := range al.activeSessionHooks {
-			delete(al.activeSessionHooks, existing)
-			break
-		}
+		al.evictOldestSessionHookLocked()
 	}
-	al.activeSessionHooks[key] = &activeSessionHookState{
+	al.sessionHookSeq++
+	state := &activeSessionHookState{
 		agentID:    agent.ID,
 		sessionKey: sessionKey,
 		context:    cloneTurnContext(scope.context),
+		lastUsed:   al.sessionHookSeq,
 	}
+	al.activeSessionHooks[key] = state
 	al.sessionHooksMu.Unlock()
 
 	reason := SessionStartReasonNew
@@ -82,8 +85,8 @@ func (al *AgentLoop) startSessionHooks(
 	}
 
 	meta := scope.meta(0, "session_start", "session.start")
-	al.emitEvent(runtimeevents.KindAgentSessionStart, meta, SessionStartPayload{Reason: reason})
 	if al.hooks == nil {
+		al.emitEvent(runtimeevents.KindAgentSessionStart, meta, SessionStartPayload{Reason: reason})
 		return nil
 	}
 
@@ -97,7 +100,9 @@ func (al *AgentLoop) startSessionHooks(
 	switch decision.normalizedAction() {
 	case HookActionAbortTurn, HookActionHardAbort:
 		al.sessionHooksMu.Lock()
-		delete(al.activeSessionHooks, key)
+		if al.activeSessionHooks[key] == state {
+			delete(al.activeSessionHooks, key)
+		}
 		al.sessionHooksMu.Unlock()
 		reasonText := decision.Reason
 		if reasonText == "" {
@@ -105,7 +110,24 @@ func (al *AgentLoop) startSessionHooks(
 		}
 		return fmt.Errorf("session_start hook aborted session: %s", reasonText)
 	}
+	al.emitEvent(runtimeevents.KindAgentSessionStart, meta, SessionStartPayload{Reason: reason})
 	return nil
+}
+
+func (al *AgentLoop) evictOldestSessionHookLocked() {
+	var oldestKey string
+	var oldestUsed uint64
+	first := true
+	for key, state := range al.activeSessionHooks {
+		if first || state.lastUsed < oldestUsed {
+			oldestKey = key
+			oldestUsed = state.lastUsed
+			first = false
+		}
+	}
+	if !first {
+		delete(al.activeSessionHooks, oldestKey)
+	}
 }
 
 // endSessionHooks fires session_end for one session and forgets its active
@@ -125,22 +147,36 @@ func (al *AgentLoop) endSessionHooks(
 	key := sessionHookKey(agentID, sessionKey)
 	al.sessionHooksMu.Lock()
 	state := al.activeSessionHooks[key]
-	if state != nil {
-		delete(al.activeSessionHooks, key)
-		if agentID == "" {
-			agentID = state.agentID
-		}
-		if turnCtx == nil {
-			turnCtx = state.context
-		}
+	if state == nil {
+		al.sessionHooksMu.Unlock()
+		return false
+	}
+	delete(al.activeSessionHooks, key)
+	if agentID == "" {
+		agentID = state.agentID
+	}
+	if turnCtx == nil {
+		turnCtx = state.context
 	}
 	al.sessionHooksMu.Unlock()
 
+	al.runSessionEndHooks(ctx, agentID, sessionKey, reason, turnCtx)
+	return true
+}
+
+func (al *AgentLoop) runSessionEndHooks(
+	ctx context.Context,
+	agentID, sessionKey, reason string,
+	turnCtx *TurnContext,
+) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	scope := al.newTurnEventScope(agentID, sessionKey, turnCtx)
 	meta := scope.meta(0, "session_end", "session.end")
 	al.emitEvent(runtimeevents.KindAgentSessionEnd, meta, SessionEndPayload{Reason: reason})
 	if al.hooks == nil {
-		return state != nil
+		return
 	}
 	req := &SessionHookRequest{
 		Meta:       meta,
@@ -149,7 +185,6 @@ func (al *AgentLoop) endSessionHooks(
 		Reason:     reason,
 	}
 	al.hooks.SessionEnd(ctx, req)
-	return state != nil
 }
 
 // rememberSessionHookState restores active-session tracking without emitting
@@ -163,13 +198,17 @@ func (al *AgentLoop) rememberSessionHookState(agentID, sessionKey string, turnCt
 	if al.activeSessionHooks == nil {
 		al.activeSessionHooks = make(map[string]*activeSessionHookState)
 	}
+	al.sessionHookSeq++
+	lastUsed := al.sessionHookSeq
 	if state := al.activeSessionHooks[key]; state != nil {
 		state.context = cloneTurnContext(turnCtx)
+		state.lastUsed = lastUsed
 	} else {
 		al.activeSessionHooks[key] = &activeSessionHookState{
 			agentID:    agentID,
 			sessionKey: sessionKey,
 			context:    cloneTurnContext(turnCtx),
+			lastUsed:   lastUsed,
 		}
 	}
 	al.sessionHooksMu.Unlock()
@@ -198,7 +237,7 @@ func (al *AgentLoop) endAllSessionHooks() {
 		return states[i].sessionKey < states[j].sessionKey
 	})
 	for _, state := range states {
-		al.endSessionHooks(
+		al.runSessionEndHooks(
 			context.Background(),
 			state.agentID,
 			state.sessionKey,
