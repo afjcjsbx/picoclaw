@@ -231,6 +231,32 @@ func TestPluginHookScope(t *testing.T) {
 		decision.Action != HookActionContinue {
 		t.Fatalf("%+v %v", decision, err)
 	}
+
+	lifecycle := &pluginHook{
+		agents: []string{"allowed"},
+		stages: []string{"session_start", "session_end", "before_compact", "after_compact"},
+	}
+	for _, stage := range []string{"session_start", "session_end", "before_compact", "after_compact"} {
+		if !lifecycle.allowed("allowed", stage) {
+			t.Fatalf("stage %q should be allowed", stage)
+		}
+		if lifecycle.allowed("denied", stage) {
+			t.Fatalf("stage %q should reject other agents", stage)
+		}
+	}
+	if _, decision, err := lifecycle.SessionStart(
+		context.Background(),
+		&SessionHookRequest{Meta: HookMeta{AgentID: "denied"}},
+	); err != nil || decision.Action != HookActionContinue {
+		t.Fatalf("denied session_start = %+v %v", decision, err)
+	}
+	if _, decision, err := lifecycle.BeforeCompact(
+		context.Background(),
+		compactHookRequestFromCompact(&CompactRequest{SessionKey: "s", Reason: ContextCompressReasonManual},
+			HookMeta{AgentID: "denied", SessionKey: "s"}),
+	); err != nil || decision.Action != HookActionContinue {
+		t.Fatalf("denied before_compact = %+v %v", decision, err)
+	}
 }
 
 func TestPluginMCPBeforeCompactFailureFailsClosed(t *testing.T) {

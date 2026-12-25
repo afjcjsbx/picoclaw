@@ -479,16 +479,23 @@ func handleProcessHookRequest(mode string, msg processHookRPCMessage) (any, *pro
 	case "hook.session_start", "hook.session_end", "hook.after_compact":
 		return map[string]any{"action": HookActionContinue}, nil
 	case "hook.before_compact":
-		if mode != "lifecycle_focus" {
+		switch mode {
+		case "lifecycle_focus":
+			var req map[string]any
+			_ = json.Unmarshal(msg.Params, &req)
+			req["instructions"] = "ipc focus"
+			return map[string]any{
+				"action":  HookActionModify,
+				"request": req,
+			}, nil
+		case "lifecycle_partial":
+			return map[string]any{
+				"action":  HookActionModify,
+				"request": map[string]any{"instructions": "ipc partial focus"},
+			}, nil
+		default:
 			return map[string]any{"action": HookActionContinue}, nil
 		}
-		var req map[string]any
-		_ = json.Unmarshal(msg.Params, &req)
-		req["instructions"] = "ipc focus"
-		return map[string]any{
-			"action":  HookActionModify,
-			"request": req,
-		}, nil
 	default:
 		return nil, &processHookRPCError{
 			Code:    -32601,

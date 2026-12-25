@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/commands"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
@@ -218,6 +219,266 @@ func TestAgentLoop_ClearSessionEndHookSeesHistory(t *testing.T) {
 	}
 }
 
+func TestAgentLoop_SessionStartReasonResume(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	al, agent, cleanup := newHookTestLoop(t, provider)
+	defer cleanup()
+	hook := &lifecycleTestHook{}
+	if err := al.MountHook(NamedHook("lifecycle-resume", hook)); err != nil {
+		t.Fatalf("MountHook: %v", err)
+	}
+	ctx := context.Background()
+	historyKey := "session-resume-history"
+	summaryKey := "session-resume-summary"
+	if err := agent.Sessions.SetHistory(ctx, historyKey, []providers.Message{
+		{Role: "user", Content: "older question"},
+		{Role: "assistant", Content: "older answer"},
+	}); err != nil {
+		t.Fatalf("SetHistory: %v", err)
+	}
+	if err := agent.Sessions.SetSummary(ctx, summaryKey, "previous summary"); err != nil {
+		t.Fatalf("SetSummary: %v", err)
+	}
+	for _, key := range []string{historyKey, summaryKey} {
+		if _, err := al.runAgentLoop(ctx, agent, processOptions{
+			Dispatch:        DispatchRequest{SessionKey: key, UserMessage: "hello"},
+			EnableSummary:   false,
+			SendResponse:    false,
+			DefaultResponse: "",
+		}); err != nil {
+			t.Fatalf("runAgentLoop(%s): %v", key, err)
+		}
+	}
+	starts := hook.sessionStarts()
+	if len(starts) != 2 {
+		t.Fatalf("session starts = %d, want 2", len(starts))
+	}
+	reasons := make(map[string]string, len(starts))
+	for _, start := range starts {
+		reasons[start.SessionKey] = start.Reason
+	}
+	if reasons[historyKey] != SessionStartReasonResume {
+		t.Fatalf("history session start reason = %q, want resume", reasons[historyKey])
+	}
+	if reasons[summaryKey] != SessionStartReasonResume {
+		t.Fatalf("summary session start reason = %q, want resume", reasons[summaryKey])
+	}
+}
+
+type errorCompactHook struct{}
+
+func (h *errorCompactHook) BeforeCompact(
+	_ context.Context,
+	_ *CompactHookRequest,
+) (*CompactHookRequest, HookDecision, error) {
+	return nil, HookDecision{}, errors.New("compact hook failed")
+}
+
+func (h *errorCompactHook) AfterCompact(
+	_ context.Context,
+	resp *CompactHookResponse,
+) (*CompactHookResponse, HookDecision, error) {
+	return resp, HookDecision{Action: HookActionContinue}, nil
+}
+
+func TestAgentLoop_BeforeCompactHookErrorPolicy(t *testing.T) {
+	compactHistory := []providers.Message{
+		{Role: "user", Content: "first question"},
+		{Role: "assistant", Content: "first answer"},
+		{Role: "user", Content: "second question"},
+		{Role: "assistant", Content: "second answer"},
+	}
+	t.Run("fail closed", func(t *testing.T) {
+		provider := &llmHookTestProvider{}
+		al, agent, cleanup := newHookTestLoop(t, provider)
+		defer cleanup()
+		if err := al.MountHook(NamedHook("failing-compact", &errorCompactHook{})); err != nil {
+			t.Fatalf("MountHook: %v", err)
+		}
+		key := "session-compact-error-closed"
+		if err := agent.Sessions.SetHistory(context.Background(), key, compactHistory); err != nil {
+			t.Fatalf("SetHistory: %v", err)
+		}
+		err := al.contextManager.Compact(context.Background(), &CompactRequest{
+			SessionKey: key,
+			Reason:     ContextCompressReasonManual,
+			Force:      true,
+		})
+		if !errors.Is(err, ErrCompactionAborted) {
+			t.Fatalf("Compact error = %v, want ErrCompactionAborted", err)
+		}
+	})
+	t.Run("fail open", func(t *testing.T) {
+		provider := &llmHookTestProvider{}
+		al, agent, cleanup := newHookTestLoop(t, provider)
+		defer cleanup()
+		if err := al.MountHook(HookRegistration{
+			Name:     "failing-compact-open",
+			Source:   HookSourceInProcess,
+			FailOpen: true,
+			Hook:     &errorCompactHook{},
+		}); err != nil {
+			t.Fatalf("MountHook: %v", err)
+		}
+		key := "session-compact-error-open"
+		if err := agent.Sessions.SetHistory(context.Background(), key, compactHistory); err != nil {
+			t.Fatalf("SetHistory: %v", err)
+		}
+		outcome := &commands.CompactOutcome{}
+		if err := al.contextManager.Compact(context.Background(), &CompactRequest{
+			SessionKey: key,
+			Reason:     ContextCompressReasonManual,
+			Force:      true,
+			Outcome:    outcome,
+		}); err != nil {
+			t.Fatalf("Compact with fail_open hook: %v", err)
+		}
+		if !outcome.Compacted {
+			t.Fatalf("fail_open compaction outcome = %+v, want compacted", outcome)
+		}
+	})
+}
+
+func TestAgentLoop_SeahorseCompactionHooks(t *testing.T) {
+	cfg := &config.Config{
+		Agents: config.AgentsConfig{
+			Defaults: config.AgentDefaults{
+				Workspace:         t.TempDir(),
+				ModelName:         "test-model",
+				MaxTokens:         4096,
+				MaxToolIterations: 10,
+				ContextManager:    "seahorse",
+			},
+		},
+	}
+	provider := &llmHookTestProvider{}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	defer al.Close()
+	mgr, ok := al.contextManager.(*seahorseContextManager)
+	if !ok {
+		t.Fatalf("context manager = %T, want *seahorseContextManager", al.contextManager)
+	}
+	hook := &lifecycleTestHook{focus: "seahorse focus"}
+	if err := al.MountHook(NamedHook("seahorse-compact", hook)); err != nil {
+		t.Fatalf("MountHook: %v", err)
+	}
+	ctx := context.Background()
+	key := "seahorse-compact-hooks"
+	for i := range 30 {
+		for _, role := range []string{"user", "assistant"} {
+			if err := mgr.Ingest(ctx, &IngestRequest{
+				SessionKey: key,
+				Message: providers.Message{
+					Role:    role,
+					Content: fmt.Sprintf("%s message %d with enough body text", role, i),
+				},
+			}); err != nil {
+				t.Fatalf("Ingest: %v", err)
+			}
+		}
+	}
+	outcome := &commands.CompactOutcome{}
+	if err := mgr.Compact(ctx, &CompactRequest{
+		SessionKey: key,
+		Reason:     ContextCompressReasonManual,
+		Outcome:    outcome,
+	}); err != nil {
+		t.Fatalf("seahorse Compact: %v", err)
+	}
+	before := hook.compactRequests()
+	after := hook.compactResponses()
+	if len(before) != 1 || len(after) != 1 {
+		t.Fatalf("seahorse compact hooks before=%d after=%d, want 1 each", len(before), len(after))
+	}
+	if after[0].Outcome == nil || !after[0].Outcome.Compacted {
+		t.Fatalf("seahorse after_compact outcome = %+v", after[0].Outcome)
+	}
+	if after[0].Outcome.TokensBefore <= 0 || after[0].Outcome.TokensAfter <= 0 {
+		t.Fatalf("seahorse outcome tokens = %+v", after[0].Outcome)
+	}
+	foundFocus := false
+	for _, msg := range provider.lastMessagesSnapshot() {
+		if strings.Contains(msg.Content, "seahorse focus") {
+			foundFocus = true
+			break
+		}
+	}
+	if !foundFocus {
+		t.Fatalf("seahorse summarizer prompt did not use before_compact focus: %+v",
+			provider.lastMessagesSnapshot())
+	}
+}
+
+func TestProcessHookBeforeCompactModify(t *testing.T) {
+	cases := []struct {
+		name             string
+		mode             string
+		wantInstructions string
+	}{
+		{name: "full echo", mode: "lifecycle_focus", wantInstructions: "ipc focus"},
+		{name: "partial", mode: "lifecycle_partial", wantInstructions: "ipc partial focus"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := processHookOptionsFromConfig(config.ProcessHookConfig{
+				Enabled: true,
+				Command: processHookHelperCommand(),
+				Env: map[string]string{
+					"PICOCLAW_HOOK_HELPER": "1",
+					"PICOCLAW_HOOK_MODE":   tc.mode,
+				},
+				Intercept: []string{"before_compact"},
+			})
+			if err != nil {
+				t.Fatalf("processHookOptionsFromConfig: %v", err)
+			}
+			ph, err := NewProcessHook(context.Background(), "compact-"+tc.name, opts)
+			if err != nil {
+				t.Fatalf("NewProcessHook: %v", err)
+			}
+			defer func() { _ = ph.Close() }()
+			hm := NewHookManager(nil)
+			defer hm.Close()
+			if err := hm.Mount(HookRegistration{
+				Name: "compact-" + tc.name, Source: HookSourceProcess, Hook: ph,
+			}); err != nil {
+				t.Fatalf("Mount: %v", err)
+			}
+			original := &CompactRequest{
+				SessionKey:         "session-ipc-compact",
+				Reason:             ContextCompressReasonManual,
+				Budget:             120000,
+				ActiveTurnMessages: 3,
+				Protection: &ContextProtection{
+					ProtectFirstN:   2,
+					TailTokenBudget: 2048,
+				},
+				Instructions: "original",
+				Force:        true,
+			}
+			req := compactHookRequestFromCompact(original, HookMeta{
+				AgentID: "agent-1", SessionKey: "session-ipc-compact",
+			})
+			updated, decision := hm.BeforeCompact(context.Background(), req)
+			if decision.Action != HookActionContinue {
+				t.Fatalf("decision = %+v, want continue", decision)
+			}
+			if updated.Instructions == nil || *updated.Instructions != tc.wantInstructions {
+				t.Fatalf("instructions = %v, want %q", updated.Instructions, tc.wantInstructions)
+			}
+			if updated.SessionKey != "session-ipc-compact" ||
+				updated.Reason != ContextCompressReasonManual ||
+				updated.Budget == nil || *updated.Budget != 120000 ||
+				updated.ActiveTurnMessages == nil || *updated.ActiveTurnMessages != 3 ||
+				updated.Force == nil || !*updated.Force ||
+				updated.Protection == nil || updated.Protection.ProtectFirstN != 2 ||
+				updated.Protection.TailTokenBudget != 2048 {
+				t.Fatalf("process modify lost fields: %+v", updated)
+			}
+		})
+	}
+}
+
 func TestAgentLoop_SessionStartAbortDoesNotEmitLifecycleEvent(t *testing.T) {
 	provider := &llmHookTestProvider{}
 	al, _, cleanup := newHookTestLoop(t, provider)
@@ -406,6 +667,16 @@ func TestAgentLoop_CompactHooks(t *testing.T) {
 	}
 	if before[0].Reason != ContextCompressReasonManual || before[0].SessionKey != "session-compact" {
 		t.Fatalf("before_compact request = %+v", before[0])
+	}
+	foundFocus := false
+	for _, msg := range provider.lastMessagesSnapshot() {
+		if strings.Contains(msg.Content, "lifecycle focus") {
+			foundFocus = true
+			break
+		}
+	}
+	if !foundFocus {
+		t.Fatalf("summarizer prompt did not use before_compact focus: %+v", provider.lastMessagesSnapshot())
 	}
 	if after[0].Reason != ContextCompressReasonManual {
 		t.Fatalf("after_compact response = %+v", after[0])
