@@ -26,6 +26,7 @@ type lifecycleTestHook struct {
 	abortStart   bool
 	abortCompact bool
 	focus        string
+	onSessionEnd func(*SessionHookRequest)
 }
 
 func (h *lifecycleTestHook) SessionStart(
@@ -47,8 +48,12 @@ func (h *lifecycleTestHook) SessionEnd(
 	req *SessionHookRequest,
 ) (*SessionHookRequest, HookDecision, error) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.ends = append(h.ends, req.Clone())
+	onEnd := h.onSessionEnd
+	h.mu.Unlock()
+	if onEnd != nil {
+		onEnd(req)
+	}
 	return req, HookDecision{Action: HookActionContinue}, nil
 }
 
@@ -161,6 +166,41 @@ func TestAgentLoop_SessionLifecycleHooks(t *testing.T) {
 	}
 	if len(starts) != 2 {
 		t.Fatalf("unexpected session starts after Close: %+v", starts)
+	}
+}
+
+func TestAgentLoop_ClearSessionEndHookSeesHistory(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	al, agent, cleanup := newHookTestLoop(t, provider)
+	defer cleanup()
+
+	hook := &lifecycleTestHook{}
+	var endHistoryLen int
+	hook.onSessionEnd = func(req *SessionHookRequest) {
+		history, err := agent.Sessions.GetHistory(context.Background(), req.SessionKey)
+		if err == nil {
+			endHistoryLen = len(history)
+		}
+	}
+	if err := al.MountHook(NamedHook("lifecycle-clear", hook)); err != nil {
+		t.Fatalf("MountHook: %v", err)
+	}
+	sessionKey := "session-clear-history"
+	if _, err := al.ProcessDirect(context.Background(), "hello", sessionKey); err != nil {
+		t.Fatalf("ProcessDirect: %v", err)
+	}
+	if _, err := al.ProcessDirect(context.Background(), "/clear", sessionKey); err != nil {
+		t.Fatalf("ProcessDirect /clear: %v", err)
+	}
+	if endHistoryLen == 0 {
+		t.Fatal("session_end hook on /clear saw an empty session history")
+	}
+	history, err := agent.Sessions.GetHistory(context.Background(), sessionKey)
+	if err != nil {
+		t.Fatalf("GetHistory after clear: %v", err)
+	}
+	if len(history) != 0 {
+		t.Fatalf("history after clear = %d messages, want 0", len(history))
 	}
 }
 

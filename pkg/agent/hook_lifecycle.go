@@ -114,9 +114,9 @@ func (al *AgentLoop) endSessionHooks(
 	ctx context.Context,
 	agentID, sessionKey, reason string,
 	turnCtx *TurnContext,
-) {
+) bool {
 	if al == nil || sessionKey == "" {
-		return
+		return false
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -140,7 +140,7 @@ func (al *AgentLoop) endSessionHooks(
 	meta := scope.meta(0, "session_end", "session.end")
 	al.emitEvent(runtimeevents.KindAgentSessionEnd, meta, SessionEndPayload{Reason: reason})
 	if al.hooks == nil {
-		return
+		return state != nil
 	}
 	req := &SessionHookRequest{
 		Meta:       meta,
@@ -149,6 +149,30 @@ func (al *AgentLoop) endSessionHooks(
 		Reason:     reason,
 	}
 	al.hooks.SessionEnd(ctx, req)
+	return state != nil
+}
+
+// rememberSessionHookState restores active-session tracking without emitting
+// session_start again. It is used when /clear fails after session_end ran.
+func (al *AgentLoop) rememberSessionHookState(agentID, sessionKey string, turnCtx *TurnContext) {
+	if al == nil || sessionKey == "" {
+		return
+	}
+	key := sessionHookKey(agentID, sessionKey)
+	al.sessionHooksMu.Lock()
+	if al.activeSessionHooks == nil {
+		al.activeSessionHooks = make(map[string]*activeSessionHookState)
+	}
+	if state := al.activeSessionHooks[key]; state != nil {
+		state.context = cloneTurnContext(turnCtx)
+	} else {
+		al.activeSessionHooks[key] = &activeSessionHookState{
+			agentID:    agentID,
+			sessionKey: sessionKey,
+			context:    cloneTurnContext(turnCtx),
+		}
+	}
+	al.sessionHooksMu.Unlock()
 }
 
 // endAllSessionHooks emits session_end/shutdown for every session still active

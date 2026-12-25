@@ -571,16 +571,26 @@ func (al *AgentLoop) buildCommandsRuntime(
 				opts.Dispatch.SessionScope,
 				opts.Dispatch.SessionAliases,
 			)
-			if err := al.contextManager.Clear(ctx, opts.Dispatch.SessionKey); err != nil {
-				return err
-			}
-			al.endSessionHooks(
+			clearCtx := newTurnContext(
+				opts.Dispatch.InboundContext,
+				opts.Dispatch.RouteResult,
+				opts.Dispatch.SessionScope,
+			)
+			// Fire session_end before clearing so hooks can still read and
+			// archive the ending session.
+			hadActiveSession := al.endSessionHooks(
 				ctx,
 				agent.ID,
 				opts.Dispatch.SessionKey,
 				SessionEndReasonClear,
-				newTurnContext(opts.Dispatch.InboundContext, opts.Dispatch.RouteResult, opts.Dispatch.SessionScope),
+				clearCtx,
 			)
+			if err := al.contextManager.Clear(ctx, opts.Dispatch.SessionKey); err != nil {
+				if hadActiveSession {
+					al.rememberSessionHookState(agent.ID, opts.Dispatch.SessionKey, clearCtx)
+				}
+				return err
+			}
 			al.clearSessionModelOverride(sessionModelID)
 			al.clearUsageAnchor(agent.ID, opts.Dispatch.SessionKey)
 			forgetSeenReads(agent, opts.Dispatch.SessionKey)
