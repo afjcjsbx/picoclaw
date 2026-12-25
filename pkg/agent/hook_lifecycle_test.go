@@ -3,11 +3,13 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/commands"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
@@ -26,6 +28,7 @@ type lifecycleTestHook struct {
 	abortStart   bool
 	abortCompact bool
 	focus        string
+	endDelay     time.Duration
 	onSessionEnd func(*SessionHookRequest)
 }
 
@@ -50,9 +53,13 @@ func (h *lifecycleTestHook) SessionEnd(
 	h.mu.Lock()
 	h.ends = append(h.ends, req.Clone())
 	onEnd := h.onSessionEnd
+	endDelay := h.endDelay
 	h.mu.Unlock()
 	if onEnd != nil {
 		onEnd(req)
+	}
+	if endDelay > 0 {
+		time.Sleep(endDelay)
 	}
 	return req, HookDecision{Action: HookActionContinue}, nil
 }
@@ -256,6 +263,41 @@ func TestAgentLoop_SessionEndRequiresActiveSession(t *testing.T) {
 	events := collectRuntimeEventStream(runtimeCh)
 	if _, ok := findRuntimeEvent(events, runtimeevents.KindAgentSessionEnd); ok {
 		t.Fatal("session_end emitted without an active session")
+	}
+}
+
+func TestAgentLoop_ShutdownSessionEndHooksRunConcurrently(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	al, _, cleanup := newHookTestLoop(t, provider)
+	hook := &lifecycleTestHook{endDelay: 150 * time.Millisecond}
+	if err := al.MountHook(NamedHook("lifecycle-shutdown", hook)); err != nil {
+		cleanup()
+		t.Fatalf("MountHook: %v", err)
+	}
+	const sessionCount = 16
+	al.sessionHooksMu.Lock()
+	al.activeSessionHooks = make(map[string]*activeSessionHookState, sessionCount)
+	for i := range sessionCount {
+		sessionKey := fmt.Sprintf("session-shutdown-%d", i)
+		key := sessionHookKey("agent-1", sessionKey)
+		al.activeSessionHooks[key] = &activeSessionHookState{
+			agentID:    "agent-1",
+			sessionKey: sessionKey,
+			lastUsed:   uint64(i + 1),
+		}
+	}
+	al.sessionHooksMu.Unlock()
+	start := time.Now()
+	al.endAllSessionHooks()
+	elapsed := time.Since(start)
+	if ends := hook.sessionEnds(); len(ends) != sessionCount {
+		cleanup()
+		t.Fatalf("session_end calls = %d, want %d", len(ends), sessionCount)
+	}
+	cleanup()
+	// Serial execution would take at least 16 * 150ms = 2.4s.
+	if elapsed > 1200*time.Millisecond {
+		t.Fatalf("session_end shutdown took %s for %d sessions, want concurrent shutdown", elapsed, sessionCount)
 	}
 }
 

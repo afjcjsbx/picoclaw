@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
@@ -14,7 +16,13 @@ import (
 
 // maxTrackedHookSessions bounds the in-memory session lifecycle map. Evicting
 // an old entry only means a later turn may emit session_start again.
-const maxTrackedHookSessions = 4096
+const (
+	maxTrackedHookSessions = 4096
+	// sessionShutdownHookBudget bounds the total time Close spends emitting
+	// session_end/shutdown across all tracked sessions.
+	sessionShutdownHookBudget  = 5 * time.Second
+	sessionShutdownHookWorkers = 8
+)
 
 type activeSessionHookState struct {
 	agentID    string
@@ -236,15 +244,32 @@ func (al *AgentLoop) endAllSessionHooks() {
 		}
 		return states[i].sessionKey < states[j].sessionKey
 	})
-	for _, state := range states {
-		al.runSessionEndHooks(
-			context.Background(),
-			state.agentID,
-			state.sessionKey,
-			SessionEndReasonShutdown,
-			state.context,
-		)
+
+	ctx, cancel := context.WithTimeout(context.Background(), sessionShutdownHookBudget)
+	defer cancel()
+	workers := min(sessionShutdownHookWorkers, len(states))
+	jobs := make(chan *activeSessionHookState)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for state := range jobs {
+				al.runSessionEndHooks(
+					ctx,
+					state.agentID,
+					state.sessionKey,
+					SessionEndReasonShutdown,
+					state.context,
+				)
+			}
+		}()
 	}
+	for _, state := range states {
+		jobs <- state
+	}
+	close(jobs)
+	wg.Wait()
 }
 
 func (al *AgentLoop) compactionHookMeta(ctx context.Context, sessionKey string) HookMeta {
