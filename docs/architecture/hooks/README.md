@@ -51,7 +51,9 @@ Everything else is exposed as read-only events.
   `instructions`, `force`, `protection`). A `modify` decision may update
   `instructions`, `budget`, `active_turn_messages`, `force`, or `protection`.
   Returning `abort_turn` or `hard_abort` blocks that compaction attempt and
-  surfaces `ErrCompactionAborted` to the caller.
+  surfaces `ErrCompactionAborted` to the caller. On `before_compact` and
+  `session_start`, `hard_abort` has the same effect as `abort_turn`; it does
+  not force-stop the agent loop.
 - `after_compact` runs after a compaction actually completed successfully and
   receives the compaction response including the manual `/compact` `outcome`
   when available.
@@ -71,7 +73,7 @@ Hooks can return different actions to control the flow:
 | `respond` | `before_tool` | Return a tool result directly, skip actual tool execution. Also skips `approve_tool` and `after_tool`. |
 | `deny_tool` | `before_tool` | Deny tool execution, return error message |
 | `abort_turn` | All interceptors | Abort the current turn; on `before_compact` it blocks the compaction attempt; on `session_start` it aborts the turn before it runs |
-| `hard_abort` | All interceptors | Force stop the entire agent loop; on `before_compact` it blocks the compaction attempt |
+| `hard_abort` | All interceptors | Force stop the entire agent loop; on `before_compact` and `session_start` it behaves like `abort_turn` (blocks the attempt or aborts the turn before it runs) |
 
 ### The `respond` Action
 

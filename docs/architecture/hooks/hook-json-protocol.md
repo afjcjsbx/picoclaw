@@ -444,7 +444,9 @@ Approval hook for deciding whether to allow execution of sensitive tools.
 
 These synchronous stages use request/response JSON-RPC like the interceptor
 hooks above. Each response uses the same `{ "action": "continue" }` decision
-shape and may return `abort_turn` or `hard_abort`.
+shape and may return `abort_turn` or `hard_abort`. On these stages `hard_abort`
+has the same effect as `abort_turn`: it blocks the compaction attempt or aborts
+the new turn before it runs, without force-stopping the agent loop.
 
 ### `hook.session_start`
 
@@ -679,7 +681,7 @@ process hook notifications use `hook.runtime_event`.
 | `respond` | `before_tool` | Return tool result directly, skip actual execution. **Note: AfterTool is NOT called (design decision - respond provides final answer).** |
 | `deny_tool` | `before_tool` | Deny tool execution |
 | `abort_turn` | All interceptor types | Abort current turn, return error; on `before_compact` blocks the compaction attempt |
-| `hard_abort` | All interceptor types | Force stop entire agent loop; on `before_compact` blocks the compaction attempt |
+| `hard_abort` | All interceptor types | Force stop entire agent loop; on `before_compact` and `session_start` it behaves like `abort_turn` (blocks the attempt or aborts the turn before it runs) |
 
 ---
 

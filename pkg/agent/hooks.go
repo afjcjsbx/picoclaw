@@ -128,14 +128,17 @@ type ToolApprover interface {
 	ApproveTool(ctx context.Context, req *ToolApprovalRequest) (ApprovalDecision, error)
 }
 
-// SessionInterceptor handles session lifecycle hook points. Both methods are
-// observational unless they return an explicit abort decision on SessionStart.
+// SessionInterceptor handles session lifecycle hook points. SessionEnd is
+// observational. SessionStart is also observational except that abort_turn and
+// hard_abort abort the new turn before it runs.
 type SessionInterceptor interface {
 	SessionStart(ctx context.Context, req *SessionHookRequest) (*SessionHookRequest, HookDecision, error)
 	SessionEnd(ctx context.Context, req *SessionHookRequest) (*SessionHookRequest, HookDecision, error)
 }
 
 // CompactInterceptor handles synchronous hooks around context compaction.
+// On BeforeCompact, abort_turn and hard_abort both block the compaction attempt
+// with ErrCompactionAborted.
 type CompactInterceptor interface {
 	BeforeCompact(ctx context.Context, req *CompactHookRequest) (*CompactHookRequest, HookDecision, error)
 	AfterCompact(ctx context.Context, resp *CompactHookResponse) (*CompactHookResponse, HookDecision, error)
