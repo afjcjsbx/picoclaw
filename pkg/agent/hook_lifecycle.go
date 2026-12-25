@@ -15,7 +15,8 @@ import (
 )
 
 // maxTrackedHookSessions bounds the in-memory session lifecycle map. Evicting
-// an old entry only means a later turn may emit session_start again.
+// the least recently used entry only means a later turn may emit session_start
+// again.
 const (
 	maxTrackedHookSessions = 4096
 	// sessionShutdownHookBudget bounds the total time Close spends emitting

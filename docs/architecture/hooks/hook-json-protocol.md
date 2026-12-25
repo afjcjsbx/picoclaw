@@ -478,9 +478,11 @@ turn before it runs.
 
 ### `hook.session_end`
 
-Sent when `/clear` (or `/new`) resets a session (`reason: "clear"`) and when
-the agent loop closes (`reason: "shutdown"`). The hook runs before process
-hooks are closed.
+Sent when `/clear` (or `/new`) resets an activated session (`reason: "clear"`)
+and when the agent loop closes (`reason: "shutdown"`). The hook runs before
+stored history is cleared on `/clear` and before process hooks are closed on
+shutdown. Sessions not activated in the current runtime do not emit
+`session_end`.
 
 ```json
 {
@@ -626,7 +628,7 @@ Representative `kind` values by family:
 
 | Family | Example kinds |
 |--------|---------------|
-| `agent.*` | `agent.turn.start`, `agent.turn.end`, `agent.llm.request`, `agent.llm.response`, `agent.llm.delta`, `agent.llm.retry`, `agent.tool.exec_start`, `agent.tool.exec_end`, `agent.tool.exec_skipped`, `agent.steering.injected`, `agent.follow_up.queued`, `agent.interrupt.received`, `agent.context.compress`, `agent.session.summarize`, `agent.subturn.spawn`, `agent.subturn.end`, `agent.subturn.result_delivered`, `agent.subturn.orphan`, `agent.error`, `agent.token_budget_exceeded` |
+| `agent.*` | `agent.turn.start`, `agent.turn.end`, `agent.llm.request`, `agent.llm.response`, `agent.llm.delta`, `agent.llm.retry`, `agent.session.start`, `agent.session.end`, `agent.compact.before`, `agent.compact.after`, `agent.tool.exec_start`, `agent.tool.exec_end`, `agent.tool.exec_skipped`, `agent.steering.injected`, `agent.follow_up.queued`, `agent.interrupt.received`, `agent.context.compress`, `agent.session.summarize`, `agent.subturn.spawn`, `agent.subturn.end`, `agent.subturn.result_delivered`, `agent.subturn.orphan`, `agent.error`, `agent.token_budget_exceeded` |
 | `channel.*` | `channel.lifecycle.started`, `channel.lifecycle.stopped`, `channel.message.outbound_sent`, `channel.message.outbound_failed`, `channel.rate_limited`, `channel.inbound_rate_limited` |
 | `bus.*` | `bus.publish.failed`, `bus.message.dropped`, `bus.close.started`, `bus.close.completed` |
 | `gateway.*` | `gateway.start`, `gateway.ready`, `gateway.shutdown`, `gateway.reload.started`, `gateway.reload.completed`, `gateway.reload.failed` |

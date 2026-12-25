@@ -93,11 +93,11 @@ type HookRegistration struct {
 	Priority        int
 	Source          HookSource
 	ObserverTimeout time.Duration
-	// FailOpen opts a policy interceptor (before_tool / before_llm) out of the
-	// default fail-closed behavior. When false (the default), a hook error or
-	// timeout denies the tool call or aborts the turn instead of silently
-	// allowing execution to continue. After-stage hooks are observational and
-	// always fail open.
+	// FailOpen opts a policy interceptor (before_tool / before_llm /
+	// before_compact) out of the default fail-closed behavior. When false (the
+	// default), a hook error or timeout denies the tool call, aborts the turn,
+	// or blocks compaction instead of silently allowing execution to continue.
+	// After-stage hooks and lifecycle hooks are observational and fail open.
 	FailOpen bool
 	Hook     any
 }

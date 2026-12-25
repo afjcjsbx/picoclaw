@@ -41,22 +41,27 @@ Everything else is exposed as read-only events.
 
 - `session_start` runs once when a session is first activated in the current
   runtime. `reason` is `new` for an empty session and `resume` when stored
-  history or a summary already exists.
-- `session_end` runs when the user clears a session (`/clear`, `/new`, reason
-  `clear`) and when the agent loop shuts down (reason `shutdown`). Closing the
-  agent loop emits it before hooks are closed.
+  history or a summary already exists. The `agent.session.start` event is
+  emitted only after interceptors allow the session to start.
+- `session_end` runs when the user clears an activated session (`/clear`,
+  `/new`, reason `clear`) and when the agent loop shuts down (reason
+  `shutdown`). On `/clear` it runs before stored history is cleared so hooks
+  can still inspect it; shutdown hooks share a bounded timeout and run
+  concurrently. Closing the agent loop emits it before hooks are closed.
 - `before_compact` runs before every compaction attempt for any reason
   (`proactive_budget`, `llm_retry`, `threshold`, `manual`). It receives the
   compaction request (`reason`, `budget`, `active_turn_messages`,
   `instructions`, `force`, `protection`). A `modify` decision may update
-  `instructions`, `budget`, `active_turn_messages`, `force`, or `protection`.
+  `instructions`, `budget`, `active_turn_messages`, `force`, or `protection`;
+  fields omitted from the returned request keep their original values.
   Returning `abort_turn` or `hard_abort` blocks that compaction attempt and
   surfaces `ErrCompactionAborted` to the caller. On `before_compact` and
   `session_start`, `hard_abort` has the same effect as `abort_turn`; it does
   not force-stop the agent loop.
 - `after_compact` runs after a compaction actually completed successfully and
   receives the compaction response including the manual `/compact` `outcome`
-  when available.
+  (with token counts) when available. A `modify` decision can replace the
+  outcome used for the emitted event.
 - `session_start`, `session_end`, `before_compact`, and `after_compact` can
   also be observed as runtime events through the `observe` aliases of the same
   name (canonical kinds: `agent.session.start`, `agent.session.end`,

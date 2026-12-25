@@ -418,28 +418,6 @@ func (ph *ProcessHook) stageEnabled(stage string, groupEnabled bool) bool {
 	return ok
 }
 
-// StageEnabled reports whether this process hook participates in stage. It lets
-// the host skip lifecycle/compaction bookkeeping when no hook listens.
-func (ph *ProcessHook) StageEnabled(stage string) bool {
-	if ph == nil {
-		return false
-	}
-	switch stage {
-	case "session_start", "session_end":
-		return ph.stageEnabled(stage, ph.opts.InterceptSession)
-	case "before_compact", "after_compact":
-		return ph.stageEnabled(stage, ph.opts.InterceptCompact)
-	case "before_llm", "after_llm":
-		return ph.stageEnabled(stage, ph.opts.InterceptLLM)
-	case "before_tool", "after_tool":
-		return ph.stageEnabled(stage, ph.opts.InterceptTool)
-	case "approve_tool":
-		return ph.opts.ApproveTool
-	default:
-		return false
-	}
-}
-
 func (ph *ProcessHook) hello(ctx context.Context) error {
 	modes := make([]string, 0, 6)
 	if ph.opts.Observe {
