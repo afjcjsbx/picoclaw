@@ -71,6 +71,52 @@ func TestRuntimeEventLogFieldsSummarizeLLMTokenUsage(t *testing.T) {
 	}
 }
 
+func TestRuntimeEventLogFieldsSummarizeLifecyclePayloads(t *testing.T) {
+	start := runtimeEventLogFields(runtimeevents.Event{
+		Kind:    runtimeevents.KindAgentSessionStart,
+		Payload: SessionStartPayload{Reason: SessionStartReasonResume},
+	})
+	if start["reason"] != SessionStartReasonResume {
+		t.Fatalf("session start fields = %#v", start)
+	}
+	end := runtimeEventLogFields(runtimeevents.Event{
+		Kind:    runtimeevents.KindAgentSessionEnd,
+		Payload: SessionEndPayload{Reason: SessionEndReasonShutdown},
+	})
+	if end["reason"] != SessionEndReasonShutdown {
+		t.Fatalf("session end fields = %#v", end)
+	}
+	before := runtimeEventLogFields(runtimeevents.Event{
+		Kind: runtimeevents.KindAgentCompactBefore,
+		Payload: CompactBeforePayload{
+			Reason:             ContextCompressReasonManual,
+			Budget:             120000,
+			ActiveTurnMessages: 3,
+			Instructions:       "focus on API decisions",
+		},
+	})
+	if before["reason"] != ContextCompressReasonManual || before["budget"] != 120000 ||
+		before["active_turn_messages"] != 3 || before["instructions"] != "focus on API decisions" {
+		t.Fatalf("compact before fields = %#v", before)
+	}
+	after := runtimeEventLogFields(runtimeevents.Event{
+		Kind: runtimeevents.KindAgentCompactAfter,
+		Payload: CompactAfterPayload{
+			Reason:             ContextCompressReasonManual,
+			Compacted:          true,
+			TokensBefore:       3400,
+			TokensAfter:        1200,
+			LeafSummaries:      2,
+			CondensedSummaries: 1,
+		},
+	})
+	if after["reason"] != ContextCompressReasonManual || after["compacted"] != true ||
+		after["tokens_before"] != 3400 || after["tokens_after"] != 1200 ||
+		after["leaf_summaries"] != 2 || after["condensed_summaries"] != 1 {
+		t.Fatalf("compact after fields = %#v", after)
+	}
+}
+
 func TestRuntimeEventLogFieldsSummarizeSkippedToolHookOutcome(t *testing.T) {
 	fields := runtimeEventLogFields(runtimeevents.Event{
 		Kind:     runtimeevents.KindAgentToolExecSkipped,
