@@ -546,6 +546,7 @@ Slash commands work in interactive CLI mode and in connected chat channels:
 | `/context` | Show session context and token usage. |
 | `/usage` (alias `/cost`) | Show token usage and cost for this session, with a per-model split when several models were used. |
 | `/compact [--force] [focus]` | Compact conversation context, optionally focusing the summary. |
+| `/export [markdown\|json] [--no-tools]` | Export the current conversation. Defaults to Markdown; `json` keeps the full conversation including tool usage, and `--no-tools` removes tool calls and results. Chat channels that support attachments receive the export as a file. |
 | `/clear` (alias `/new`) | Clear the chat history. |
 | `/subagents` | Show running tasks and subagents in this chat. |
 | `/use <skill> [message]` | Force an installed skill for one request. |

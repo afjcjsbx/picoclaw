@@ -825,6 +825,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 			})
 			continue
 		}
+		document := telegramDocumentInputFile(file, telegramUploadFilename(part, meta, localPath))
 
 		var tgResult *telego.Message
 		switch part.Type {
@@ -849,7 +850,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 				docParams := &telego.SendDocumentParams{
 					ChatID:          tu.ID(chatID),
 					MessageThreadID: threadID,
-					Document:        telego.InputFile{File: file},
+					Document:        document,
 					Caption:         part.Caption,
 				}
 				tgResult, err = c.bot.SendDocument(ctx, docParams)
@@ -898,7 +899,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 			params := &telego.SendDocumentParams{
 				ChatID:          tu.ID(chatID),
 				MessageThreadID: threadID,
-				Document:        telego.InputFile{File: file},
+				Document:        document,
 				Caption:         part.Caption,
 			}
 			tgResult, err = c.bot.SendDocument(ctx, params)
@@ -923,6 +924,29 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 	}
 
 	return messageIDs, nil
+}
+
+// telegramNamedFile overrides the filename reported to Telegram's multipart
+// upload instead of exposing the local file path.
+type telegramNamedFile struct {
+	*os.File
+	name string
+}
+
+func (f telegramNamedFile) Name() string { return f.name }
+
+func telegramDocumentInputFile(file *os.File, filename string) telego.InputFile {
+	return telego.InputFile{File: telegramNamedFile{File: file, name: filename}}
+}
+
+func telegramUploadFilename(part bus.MediaPart, meta media.MediaMeta, localPath string) string {
+	for _, candidate := range []string{part.Filename, meta.Filename} {
+		candidate = filepath.Base(strings.ReplaceAll(strings.TrimSpace(candidate), "\\", "/"))
+		if candidate != "" && candidate != "." && candidate != "/" {
+			return candidate
+		}
+	}
+	return filepath.Base(localPath)
 }
 
 // sendAudioFile delivers an audio part as a regular Telegram audio attachment.

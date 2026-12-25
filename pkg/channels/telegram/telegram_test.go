@@ -49,6 +49,7 @@ type stubConstructor struct{}
 type multipartCall struct {
 	Parameters map[string]string
 	FileSizes  map[string]int
+	FileNames  map[string]string
 }
 
 func (s *stubConstructor) JSONRequest(parameters any) (*ta.RequestData, error) {
@@ -81,6 +82,7 @@ func (s *multipartRecordingConstructor) MultipartRequest(
 	call := multipartCall{
 		Parameters: make(map[string]string, len(parameters)),
 		FileSizes:  make(map[string]int, len(files)),
+		FileNames:  make(map[string]string, len(files)),
 	}
 	for k, v := range parameters {
 		call.Parameters[k] = v
@@ -89,6 +91,7 @@ func (s *multipartRecordingConstructor) MultipartRequest(
 		if file == nil {
 			continue
 		}
+		call.FileNames[field] = file.Name()
 		data, err := io.ReadAll(file)
 		if err != nil {
 			return nil, err
@@ -222,6 +225,44 @@ func TestSendMedia_ImageFallbacksToDocumentOnInvalidDimensions(t *testing.T) {
 	assert.Equal(t, len(content), constructor.calls[0].FileSizes["photo"])
 	assert.Equal(t, len(content), constructor.calls[1].FileSizes["document"])
 	assert.Equal(t, "caption", constructor.calls[1].Parameters["caption"])
+}
+
+func TestSendMedia_DocumentUsesRequestedFilename(t *testing.T) {
+	constructor := &multipartRecordingConstructor{}
+	caller := &stubCaller{
+		callFn: func(_ context.Context, url string, _ *ta.RequestData) (*ta.Response, error) {
+			if !strings.Contains(url, "sendDocument") {
+				t.Fatalf("unexpected API call: %s", url)
+			}
+			return successResponse(t), nil
+		},
+	}
+	ch := newTestChannelWithConstructor(t, caller, constructor)
+
+	store := media.NewFileMediaStore()
+	ch.SetMediaStore(store)
+
+	localPath := filepath.Join(t.TempDir(), "local-temp-name.txt")
+	require.NoError(t, os.WriteFile(localPath, []byte("export"), 0o644))
+	ref, err := store.Store(
+		localPath,
+		media.MediaMeta{Filename: "fallback-name.txt", ContentType: "text/markdown"},
+		"scope-1",
+	)
+	require.NoError(t, err)
+
+	_, err = ch.SendMedia(context.Background(), bus.OutboundMediaMessage{
+		ChatID: "12345",
+		Parts: []bus.MediaPart{{
+			Type:        "file",
+			Ref:         ref,
+			Filename:    "conversation-20261225-120000.md",
+			ContentType: "text/markdown",
+		}},
+	})
+	require.NoError(t, err)
+	require.Len(t, constructor.calls, 1)
+	assert.Equal(t, "conversation-20261225-120000.md", constructor.calls[0].FileNames["document"])
 }
 
 func TestSendMedia_AudioVoiceDelivery(t *testing.T) {
