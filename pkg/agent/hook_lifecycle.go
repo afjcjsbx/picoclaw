@@ -442,7 +442,12 @@ func (al *AgentLoop) finishCompactionHooks(
 		resp.Outcome = &outcome
 	}
 	if al.hooks != nil {
-		if _, decision := al.hooks.AfterCompact(ctx, resp); decision.normalizedAction() == HookActionAbortTurn ||
+		next, decision := al.hooks.AfterCompact(ctx, resp)
+		if next != nil && next.Outcome != nil {
+			outcome := *next.Outcome
+			resp.Outcome = &outcome
+		}
+		if decision.normalizedAction() == HookActionAbortTurn ||
 			decision.normalizedAction() == HookActionHardAbort {
 			logger.WarnCF("hooks", "after_compact hook requested abort after compaction completed", map[string]any{
 				"session_key": hookReq.SessionKey,

@@ -30,6 +30,7 @@ type lifecycleTestHook struct {
 	focus        string
 	endDelay     time.Duration
 	onSessionEnd func(*SessionHookRequest)
+	afterModify  func(*CompactHookResponse)
 }
 
 func (h *lifecycleTestHook) SessionStart(
@@ -89,8 +90,14 @@ func (h *lifecycleTestHook) AfterCompact(
 	resp *CompactHookResponse,
 ) (*CompactHookResponse, HookDecision, error) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.afterCompact = append(h.afterCompact, resp.Clone())
+	modify := h.afterModify
+	h.mu.Unlock()
+	if modify != nil {
+		next := resp.Clone()
+		modify(next)
+		return next, HookDecision{Action: HookActionModify}, nil
+	}
 	return resp, HookDecision{Action: HookActionContinue}, nil
 }
 
@@ -352,6 +359,11 @@ func TestAgentLoop_CompactHooks(t *testing.T) {
 	al, agent, cleanup := newHookTestLoop(t, provider)
 	defer cleanup()
 	hook := &lifecycleTestHook{focus: "lifecycle focus"}
+	hook.afterModify = func(resp *CompactHookResponse) {
+		if resp.Outcome != nil {
+			resp.Outcome.TokensAfter = 4242
+		}
+	}
 	if err := al.MountHook(NamedHook("compact-lifecycle", hook)); err != nil {
 		t.Fatalf("MountHook: %v", err)
 	}
@@ -421,8 +433,8 @@ func TestAgentLoop_CompactHooks(t *testing.T) {
 	if !ok {
 		t.Fatalf("compact.after payload = %T", afterEvent.Payload)
 	}
-	if afterPayload.TokensBefore <= 0 || afterPayload.TokensAfter <= 0 || !afterPayload.Compacted {
-		t.Fatalf("compact.after payload = %+v, want populated tokens and compacted", afterPayload)
+	if afterPayload.TokensBefore <= 0 || afterPayload.TokensAfter != 4242 || !afterPayload.Compacted {
+		t.Fatalf("compact.after payload = %+v, want populated tokens and modified after_compact outcome", afterPayload)
 	}
 }
 

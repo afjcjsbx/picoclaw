@@ -535,7 +535,8 @@ interceptor failures follow fail-closed handling unless `fail_open` is set.
 
 Sent after a compaction actually completed. The response contains `reason`
 and `outcome` when the context manager fills it (for example manual
-`/compact`).
+`/compact`). A `modify` response may replace `outcome`; the updated values are
+used for the `agent.compact.after` event payload.
 
 ```json
 {
