@@ -18,9 +18,11 @@ const (
 )
 
 // ExportOptions configures how a conversation export is rendered.
+// The zero value uses Markdown and includes tool calls and tool results,
+// matching the default behavior of /export.
 type ExportOptions struct {
 	Format       ExportFormat
-	IncludeTools bool
+	ExcludeTools bool
 	SessionKey   string
 	ExportedAt   time.Time
 }
@@ -96,7 +98,8 @@ func FormatConversationMarkdown(messages []providers.Message, opts ExportOptions
 	if opts.ExportedAt.IsZero() {
 		opts.ExportedAt = time.Now().UTC()
 	}
-	exported := FilterExportMessages(messages, opts.IncludeTools)
+	includeTools := !opts.ExcludeTools
+	exported := FilterExportMessages(messages, includeTools)
 
 	var b strings.Builder
 	b.WriteString("# Conversation Export\n\n")
@@ -105,13 +108,13 @@ func FormatConversationMarkdown(messages []providers.Message, opts ExportOptions
 	}
 	fmt.Fprintf(&b, "- Exported: %s\n", opts.ExportedAt.UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "- Messages: %d\n", len(exported))
-	if !opts.IncludeTools {
+	if !includeTools {
 		b.WriteString("- Tool usage: excluded\n")
 	}
 	b.WriteString("\n")
 
 	toolNames := make(map[string]string)
-	if opts.IncludeTools {
+	if includeTools {
 		for _, msg := range messages {
 			for _, tc := range msg.ToolCalls {
 				if id := strings.TrimSpace(tc.ID); id != "" {
@@ -126,7 +129,7 @@ func FormatConversationMarkdown(messages []providers.Message, opts ExportOptions
 		case "tool":
 			writeMarkdownToolResult(&b, msg, toolNames)
 		case "assistant":
-			writeMarkdownAssistantMessage(&b, msg, opts.IncludeTools)
+			writeMarkdownAssistantMessage(&b, msg, includeTools)
 		default:
 			writeMarkdownMessage(&b, markdownRoleTitle(msg.Role), msg)
 		}
@@ -141,7 +144,8 @@ func FormatConversationJSON(messages []providers.Message, opts ExportOptions) ([
 	if opts.ExportedAt.IsZero() {
 		opts.ExportedAt = time.Now().UTC()
 	}
-	exported := FilterExportMessages(messages, opts.IncludeTools)
+	includeTools := !opts.ExcludeTools
+	exported := FilterExportMessages(messages, includeTools)
 
 	document := struct {
 		Version      int                 `json:"version"`
@@ -154,7 +158,7 @@ func FormatConversationJSON(messages []providers.Message, opts ExportOptions) ([
 		Version:      1,
 		SessionKey:   strings.TrimSpace(opts.SessionKey),
 		ExportedAt:   opts.ExportedAt.UTC().Format(time.RFC3339),
-		IncludeTools: opts.IncludeTools,
+		IncludeTools: includeTools,
 		MessageCount: len(exported),
 		Messages:     exported,
 	}

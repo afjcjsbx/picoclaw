@@ -364,9 +364,8 @@ func TestExportHelpIsRegistered(t *testing.T) {
 func TestBuildExportFixedTimeAndFormatting(t *testing.T) {
 	at := time.Date(2026, 12, 25, 15, 4, 5, 0, time.UTC)
 	result, err := BuildExport(sampleExportHistory(), ExportOptions{
-		SessionKey:   "cli:default",
-		IncludeTools: true,
-		ExportedAt:   at,
+		SessionKey: "cli:default",
+		ExportedAt: at,
 	})
 	if err != nil {
 		t.Fatalf("BuildExport: %v", err)
@@ -380,11 +379,13 @@ func TestBuildExportFixedTimeAndFormatting(t *testing.T) {
 	if !strings.Contains(string(result.Content), "- Exported: 2026-12-25T15:04:05Z") {
 		t.Fatalf("markdown missing exported timestamp:\n%s", string(result.Content))
 	}
+	if !strings.Contains(string(result.Content), "### Tool call: `read_file`") {
+		t.Fatalf("default markdown export should include tool calls:\n%s", string(result.Content))
+	}
 
 	result, err = BuildExport(sampleExportHistory(), ExportOptions{
-		Format:       ExportFormatJSON,
-		IncludeTools: true,
-		ExportedAt:   at,
+		Format:     ExportFormatJSON,
+		ExportedAt: at,
 	})
 	if err != nil {
 		t.Fatalf("BuildExport(json): %v", err)
@@ -394,6 +395,22 @@ func TestBuildExportFixedTimeAndFormatting(t *testing.T) {
 	}
 	if !strings.Contains(string(result.Content), `"exported_at": "2026-12-25T15:04:05Z"`) {
 		t.Fatalf("json missing exported timestamp:\n%s", string(result.Content))
+	}
+	if !strings.Contains(string(result.Content), `"tool_calls"`) {
+		t.Fatalf("default JSON export should include tool calls:\n%s", string(result.Content))
+	}
+
+	excluded, err := BuildExport(sampleExportHistory(), ExportOptions{
+		ExcludeTools: true,
+		ExportedAt:   at,
+	})
+	if err != nil {
+		t.Fatalf("BuildExport(exclude tools): %v", err)
+	}
+	for _, forbidden := range []string{"read_file", "tool_calls", "package main"} {
+		if strings.Contains(string(excluded.Content), forbidden) {
+			t.Fatalf("excluded export still contains %q:\n%s", forbidden, string(excluded.Content))
+		}
 	}
 }
 
@@ -408,7 +425,7 @@ func TestFormatMarkdownHandlesBackticksInToolOutput(t *testing.T) {
 		},
 		{Role: "tool", ToolCallID: "call_1", Content: "```go\nfmt.Println(\"hi\")\n```"},
 	}
-	md := FormatConversationMarkdown(messages, ExportOptions{IncludeTools: true})
+	md := FormatConversationMarkdown(messages, ExportOptions{})
 	if !strings.Contains(md, "````text\n```go\nfmt.Println(\"hi\")\n```\n````") {
 		t.Fatalf("tool output fence not widened:\n%s", md)
 	}

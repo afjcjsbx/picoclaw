@@ -11,7 +11,7 @@ const exportUsage = "/export [markdown|json] [--no-tools]"
 
 type exportRequest struct {
 	format       ExportFormat
-	includeTools bool
+	excludeTools bool
 }
 
 func exportCommand() Definition {
@@ -39,7 +39,7 @@ func exportCommand() Definition {
 
 			result, err := BuildExport(history, ExportOptions{
 				Format:       parsed.format,
-				IncludeTools: parsed.includeTools,
+				ExcludeTools: parsed.excludeTools,
 				SessionKey:   rt.SessionKey,
 				ExportedAt:   time.Now().UTC(),
 			})
@@ -48,7 +48,7 @@ func exportCommand() Definition {
 			}
 
 			if rt.SendFile != nil {
-				caption := exportCaption(parsed.format, parsed.includeTools)
+				caption := exportCaption(parsed.format, parsed.excludeTools)
 				if err := rt.SendFile(ctx, result.Filename, result.ContentType, result.Content, caption); err != nil {
 					return req.Reply("Failed to send export file: " + err.Error())
 				}
@@ -61,8 +61,7 @@ func exportCommand() Definition {
 
 func parseExportArgs(text string) (exportRequest, error) {
 	parsed := exportRequest{
-		format:       ExportFormatMarkdown,
-		includeTools: true,
+		format: ExportFormatMarkdown,
 	}
 	seenFormat := false
 	for _, arg := range SplitCommandArguments(CommandArguments(text)) {
@@ -80,7 +79,7 @@ func parseExportArgs(text string) (exportRequest, error) {
 			parsed.format = ExportFormatJSON
 			seenFormat = true
 		case "--no-tools", "--without-tools", "--no-tool-usage":
-			parsed.includeTools = false
+			parsed.excludeTools = true
 		default:
 			if strings.HasPrefix(arg, "-") {
 				return parsed, fmt.Errorf("unknown option %q", arg)
@@ -91,13 +90,13 @@ func parseExportArgs(text string) (exportRequest, error) {
 	return parsed, nil
 }
 
-func exportCaption(format ExportFormat, includeTools bool) string {
+func exportCaption(format ExportFormat, excludeTools bool) string {
 	label := "Markdown"
 	if format == ExportFormatJSON {
 		label = "JSON"
 	}
-	if includeTools {
-		return "Conversation export (" + label + ", including tool usage)"
+	if excludeTools {
+		return "Conversation export (" + label + ", tool usage excluded)"
 	}
-	return "Conversation export (" + label + ", tool usage excluded)"
+	return "Conversation export (" + label + ", including tool usage)"
 }
