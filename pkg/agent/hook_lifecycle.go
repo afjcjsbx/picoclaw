@@ -23,8 +23,9 @@ type activeSessionHookState struct {
 }
 
 type compactionHookRun struct {
-	meta    HookMeta
-	request *CompactHookRequest
+	meta         HookMeta
+	request      *CompactHookRequest
+	tokensBefore int
 }
 
 func sessionHookKey(agentID, sessionKey string) string {
@@ -264,6 +265,10 @@ func (al *AgentLoop) beginCompactionHooks(
 	hookReq := compactHookRequestFromCompact(req, meta)
 	run.meta = meta
 	run.request = hookReq
+	run.tokensBefore = al.compactionHookHistoryTokens(req.SessionKey)
+	if req.Outcome != nil && req.Outcome.TokensBefore == 0 && run.tokensBefore > 0 {
+		req.Outcome.TokensBefore = run.tokensBefore
+	}
 	al.emitEvent(runtimeevents.KindAgentCompactBefore, meta, CompactBeforePayload{
 		Reason:             req.Reason,
 		Budget:             req.Budget,
@@ -315,6 +320,19 @@ func (al *AgentLoop) finishCompactionHooks(
 		return
 	}
 
+	// Fill the outcome before after_compact hooks run so they, and the emitted
+	// event, observe the post-compaction token count. The command adapter also
+	// populates these fields, but only after Compact has already returned.
+	tokensAfter := al.compactionHookHistoryTokens(hookReq.SessionKey)
+	if req != nil && req.Outcome != nil {
+		if req.Outcome.TokensBefore == 0 && run.tokensBefore > 0 {
+			req.Outcome.TokensBefore = run.tokensBefore
+		}
+		if tokensAfter > 0 {
+			req.Outcome.TokensAfter = tokensAfter
+		}
+	}
+
 	resp := &CompactHookResponse{
 		Meta:       meta,
 		Context:    cloneTurnContext(meta.turnContext),
@@ -336,13 +354,39 @@ func (al *AgentLoop) finishCompactionHooks(
 		}
 	}
 
-	payload := CompactAfterPayload{Reason: hookReq.Reason}
+	payload := CompactAfterPayload{
+		Reason:       hookReq.Reason,
+		Compacted:    true,
+		TokensBefore: run.tokensBefore,
+		TokensAfter:  tokensAfter,
+	}
 	if resp.Outcome != nil {
 		payload.Compacted = resp.Outcome.Compacted
-		payload.TokensBefore = resp.Outcome.TokensBefore
-		payload.TokensAfter = resp.Outcome.TokensAfter
+		if resp.Outcome.TokensBefore > 0 {
+			payload.TokensBefore = resp.Outcome.TokensBefore
+		}
+		if resp.Outcome.TokensAfter > 0 {
+			payload.TokensAfter = resp.Outcome.TokensAfter
+		}
 		payload.LeafSummaries = resp.Outcome.LeafSummaries
 		payload.CondensedSummaries = resp.Outcome.CondensedSummaries
 	}
 	al.emitEvent(runtimeevents.KindAgentCompactAfter, meta, payload)
+}
+
+// compactionHookHistoryTokens returns the assembled history token count for a
+// session. It is best effort: an unavailable agent or context manager yields 0.
+func (al *AgentLoop) compactionHookHistoryTokens(sessionKey string) int {
+	if al == nil || sessionKey == "" {
+		return 0
+	}
+	agent := al.agentForSession(sessionKey)
+	if agent == nil {
+		return 0
+	}
+	usage, _ := al.currentContextUsage(agent, sessionKey)
+	if usage == nil {
+		return 0
+	}
+	return usage.HistoryTokens
 }

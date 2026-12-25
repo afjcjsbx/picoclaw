@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
@@ -215,11 +216,13 @@ func TestAgentLoop_CompactHooks(t *testing.T) {
 	)
 	defer closeRuntimeEvents()
 
+	outcome := &commands.CompactOutcome{}
 	err := al.contextManager.Compact(context.Background(), &CompactRequest{
 		SessionKey:   "session-compact",
 		Reason:       ContextCompressReasonManual,
 		Force:        true,
 		Instructions: "user focus",
+		Outcome:      outcome,
 	})
 	if err != nil {
 		t.Fatalf("Compact: %v", err)
@@ -236,12 +239,31 @@ func TestAgentLoop_CompactHooks(t *testing.T) {
 	if after[0].Reason != ContextCompressReasonManual {
 		t.Fatalf("after_compact response = %+v", after[0])
 	}
+	if after[0].Outcome == nil {
+		t.Fatal("after_compact response missing outcome")
+	}
+	if after[0].Outcome.TokensBefore <= 0 || after[0].Outcome.TokensAfter <= 0 {
+		t.Fatalf("after_compact outcome tokens = before %d after %d, want both > 0",
+			after[0].Outcome.TokensBefore, after[0].Outcome.TokensAfter)
+	}
+	if outcome.TokensBefore != after[0].Outcome.TokensBefore ||
+		outcome.TokensAfter != after[0].Outcome.TokensAfter {
+		t.Fatalf("caller outcome = %+v, hook outcome = %+v", outcome, after[0].Outcome)
+	}
 	events := collectRuntimeEventStream(runtimeCh)
 	if _, ok := findRuntimeEvent(events, runtimeevents.KindAgentCompactBefore); !ok {
 		t.Fatal("expected agent.compact.before event")
 	}
-	if _, ok := findRuntimeEvent(events, runtimeevents.KindAgentCompactAfter); !ok {
+	afterEvent, ok := findRuntimeEvent(events, runtimeevents.KindAgentCompactAfter)
+	if !ok {
 		t.Fatal("expected agent.compact.after event")
+	}
+	afterPayload, ok := afterEvent.Payload.(CompactAfterPayload)
+	if !ok {
+		t.Fatalf("compact.after payload = %T", afterEvent.Payload)
+	}
+	if afterPayload.TokensBefore <= 0 || afterPayload.TokensAfter <= 0 || !afterPayload.Compacted {
+		t.Fatalf("compact.after payload = %+v, want populated tokens and compacted", afterPayload)
 	}
 }
 
