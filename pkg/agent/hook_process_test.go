@@ -344,6 +344,7 @@ func waitForFileContains(t *testing.T, path, substring string) {
 func runProcessHookHelper() error {
 	mode := os.Getenv("PICOCLAW_HOOK_MODE")
 	eventLog := os.Getenv("PICOCLAW_HOOK_EVENT_LOG")
+	lifecycleLog := os.Getenv("PICOCLAW_HOOK_LIFECYCLE_LOG")
 
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64*1024), processHookReadBufferSize)
@@ -371,6 +372,12 @@ func runProcessHookHelper() error {
 			// Simulate an unresponsive external policy hook: never reply so the
 			// host must enforce its interceptor timeout.
 			continue
+		}
+		if lifecycleLog != "" {
+			if file, err := os.OpenFile(lifecycleLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+				_, _ = file.WriteString(msg.Method + "\n")
+				_ = file.Close()
+			}
 		}
 		result, rpcErr := handleProcessHookRequest(mode, msg)
 		resp := processHookRPCMessage{
@@ -469,6 +476,19 @@ func handleProcessHookRequest(mode string, msg processHookRPCMessage) (any, *pro
 			}, nil
 		}
 		return ApprovalDecision{Approved: true}, nil
+	case "hook.session_start", "hook.session_end", "hook.after_compact":
+		return map[string]any{"action": HookActionContinue}, nil
+	case "hook.before_compact":
+		if mode != "lifecycle_focus" {
+			return map[string]any{"action": HookActionContinue}, nil
+		}
+		var req map[string]any
+		_ = json.Unmarshal(msg.Params, &req)
+		req["instructions"] = "ipc focus"
+		return map[string]any{
+			"action":  HookActionModify,
+			"request": req,
+		}, nil
 	default:
 		return nil, &processHookRPCError{
 			Code:    -32601,

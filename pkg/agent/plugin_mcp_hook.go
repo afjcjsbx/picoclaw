@@ -397,6 +397,82 @@ func (h *pluginMCPHook) ApproveTool(ctx context.Context, req *ToolApprovalReques
 	return decision, nil
 }
 
+func (h *pluginMCPHook) SessionStart(
+	ctx context.Context,
+	req *SessionHookRequest,
+) (*SessionHookRequest, HookDecision, error) {
+	decision := HookDecision{Action: HookActionContinue}
+	if req == nil || !h.allowsStage(req.Meta.AgentID, "session_start") {
+		return req, decision, nil
+	}
+	variables := hookVariables(nil, nil, nil, nil, nil)
+	variables["request"] = hookJSONValue(req)
+	variables["session_key"] = req.SessionKey
+	variables["reason"] = req.Reason
+	if _, err := h.call(ctx, variables, nil); err != nil {
+		h.logFailure(err)
+	}
+	return req, decision, nil
+}
+
+func (h *pluginMCPHook) SessionEnd(
+	ctx context.Context,
+	req *SessionHookRequest,
+) (*SessionHookRequest, HookDecision, error) {
+	decision := HookDecision{Action: HookActionContinue}
+	if req == nil || !h.allowsStage(req.Meta.AgentID, "session_end") {
+		return req, decision, nil
+	}
+	variables := hookVariables(nil, nil, nil, nil, nil)
+	variables["request"] = hookJSONValue(req)
+	variables["session_key"] = req.SessionKey
+	variables["reason"] = req.Reason
+	if _, err := h.call(ctx, variables, nil); err != nil {
+		h.logFailure(err)
+	}
+	return req, decision, nil
+}
+
+func (h *pluginMCPHook) BeforeCompact(
+	ctx context.Context,
+	req *CompactHookRequest,
+) (*CompactHookRequest, HookDecision, error) {
+	decision := HookDecision{Action: HookActionContinue}
+	if req == nil || !h.allowsStage(req.Meta.AgentID, "before_compact") {
+		return req, decision, nil
+	}
+	variables := hookVariables(nil, nil, nil, nil, nil)
+	variables["request"] = hookJSONValue(req)
+	variables["session_key"] = req.SessionKey
+	variables["reason"] = req.Reason
+	variables["instructions"] = req.Instructions
+	if _, err := h.call(ctx, variables, nil); err != nil {
+		h.logFailure(err)
+	}
+	return req, decision, nil
+}
+
+func (h *pluginMCPHook) AfterCompact(
+	ctx context.Context,
+	resp *CompactHookResponse,
+) (*CompactHookResponse, HookDecision, error) {
+	decision := HookDecision{Action: HookActionContinue}
+	if resp == nil || !h.allowsStage(resp.Meta.AgentID, "after_compact") {
+		return resp, decision, nil
+	}
+	variables := hookVariables(nil, nil, nil, nil, nil)
+	variables["response"] = hookJSONValue(resp)
+	variables["session_key"] = resp.SessionKey
+	variables["reason"] = resp.Reason
+	if resp.Outcome != nil {
+		variables["outcome"] = hookJSONValue(resp.Outcome)
+	}
+	if _, err := h.call(ctx, variables, nil); err != nil {
+		h.logFailure(err)
+	}
+	return resp, decision, nil
+}
+
 func (h *pluginMCPHook) OnRuntimeEvent(ctx context.Context, event runtimeevents.Event) error {
 	if event.Kind == runtimeevents.KindAgentTurnEnd && event.Scope.AgentID == h.agentID {
 		h.clearTurnResult(event.Scope.TurnID)

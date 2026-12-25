@@ -69,10 +69,14 @@ type AgentLoop struct {
 	plugins        pluginRuntime
 	evolution      *evolutionBridge
 	hookRuntime    hookRuntime
-	steering       *steeringQueue
-	pendingSkills  sync.Map
-	voiceModes     sync.Map
-	pendingStops   sync.Map
+	sessionHooksMu sync.Mutex
+	// activeSessionHooks tracks sessions seen by this runtime so session_start
+	// fires once per activation and Close can emit session_end/shutdown.
+	activeSessionHooks map[string]*activeSessionHookState
+	steering           *steeringQueue
+	pendingSkills      sync.Map
+	voiceModes         sync.Map
+	pendingStops       sync.Map
 
 	sessionModelsMu sync.Mutex
 	sessionModels   map[sessionModelKey]*sessionModelOverride
@@ -474,6 +478,8 @@ func (al *AgentLoop) Close() {
 		al.goals.Close()
 	}
 	al.clearSessionModelOverrides()
+	// Emit session_end before closing hooks so process hooks can reply.
+	al.endAllSessionHooks()
 	// Drain runtime-event observers before closing plugin/MCP servers. A
 	// turn_completed capture hook still needs its MCP connection; closing the
 	// servers first makes the final hook of a one-shot CLI turn fail.
@@ -789,6 +795,11 @@ func (al *AgentLoop) runAgentLoopWithStatus(
 		opts.Dispatch.SessionKey,
 		newTurnContext(opts.Dispatch.InboundContext, opts.Dispatch.RouteResult, opts.Dispatch.SessionScope),
 	)
+	if !opts.NoHistory {
+		if hookErr := al.startSessionHooks(ctx, agent, opts.Dispatch.SessionKey, turnScope); hookErr != nil {
+			return "", TurnEndStatusError, hookErr
+		}
+	}
 	ts := newTurnState(agent, opts, turnScope)
 
 	// Every turn owns its SubTurn result channel and concurrency semaphore.

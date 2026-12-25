@@ -38,6 +38,14 @@ type ProcessHookOptions struct {
 	InterceptLLM  bool
 	InterceptTool bool
 	ApproveTool   bool
+	// InterceptSession enables session_start/session_end process hooks.
+	InterceptSession bool
+	// InterceptCompact enables before_compact/after_compact process hooks.
+	InterceptCompact bool
+	// InterceptStages optionally restricts the enabled stages to the declared
+	// names. When empty, the group booleans above enable every stage in their
+	// group.
+	InterceptStages []string
 }
 
 type ProcessHook struct {
@@ -47,6 +55,7 @@ type ProcessHook struct {
 	cmd          *exec.Cmd
 	stdin        io.WriteCloser
 	observeKinds map[string]struct{}
+	stages       map[string]struct{}
 
 	writeMu sync.Mutex
 
@@ -108,6 +117,21 @@ type processHookAfterToolResponse struct {
 	Result *ToolResultHookResponse `json:"result,omitempty"`
 }
 
+type processHookSessionResponse struct {
+	processHookDecisionResponse
+	Request *SessionHookRequest `json:"request,omitempty"`
+}
+
+type processHookBeforeCompactResponse struct {
+	processHookDecisionResponse
+	Request *CompactHookRequest `json:"request,omitempty"`
+}
+
+type processHookAfterCompactResponse struct {
+	processHookDecisionResponse
+	Response *CompactHookResponse `json:"response,omitempty"`
+}
+
 func NewProcessHook(ctx context.Context, name string, opts ProcessHookOptions) (*ProcessHook, error) {
 	if len(opts.Command) == 0 {
 		return nil, fmt.Errorf("process hook command is required")
@@ -148,6 +172,7 @@ func NewProcessHook(ctx context.Context, name string, opts ProcessHookOptions) (
 		cmd:          cmd,
 		stdin:        stdin,
 		observeKinds: newProcessHookObserveKinds(opts.ObserveKinds),
+		stages:       newProcessHookStages(opts.InterceptStages),
 		pending:      make(map[uint64]chan processHookRPCMessage),
 		done:         make(chan struct{}),
 	}
@@ -310,8 +335,113 @@ func (ph *ProcessHook) ApproveTool(ctx context.Context, req *ToolApprovalRequest
 	return resp, nil
 }
 
+func (ph *ProcessHook) SessionStart(
+	ctx context.Context,
+	req *SessionHookRequest,
+) (*SessionHookRequest, HookDecision, error) {
+	if ph == nil || !ph.stageEnabled("session_start", ph.opts.InterceptSession) {
+		return req, HookDecision{Action: HookActionContinue}, nil
+	}
+
+	var resp processHookSessionResponse
+	if err := ph.call(ctx, "hook.session_start", req, &resp); err != nil {
+		return nil, HookDecision{}, err
+	}
+	if resp.Request == nil {
+		resp.Request = req
+	}
+	return resp.Request, HookDecision{Action: resp.Action, Reason: resp.Reason}, nil
+}
+
+func (ph *ProcessHook) SessionEnd(
+	ctx context.Context,
+	req *SessionHookRequest,
+) (*SessionHookRequest, HookDecision, error) {
+	if ph == nil || !ph.stageEnabled("session_end", ph.opts.InterceptSession) {
+		return req, HookDecision{Action: HookActionContinue}, nil
+	}
+
+	var resp processHookSessionResponse
+	if err := ph.call(ctx, "hook.session_end", req, &resp); err != nil {
+		return nil, HookDecision{}, err
+	}
+	if resp.Request == nil {
+		resp.Request = req
+	}
+	return resp.Request, HookDecision{Action: resp.Action, Reason: resp.Reason}, nil
+}
+
+func (ph *ProcessHook) BeforeCompact(
+	ctx context.Context,
+	req *CompactHookRequest,
+) (*CompactHookRequest, HookDecision, error) {
+	if ph == nil || !ph.stageEnabled("before_compact", ph.opts.InterceptCompact) {
+		return req, HookDecision{Action: HookActionContinue}, nil
+	}
+
+	var resp processHookBeforeCompactResponse
+	if err := ph.call(ctx, "hook.before_compact", req, &resp); err != nil {
+		return nil, HookDecision{}, err
+	}
+	if resp.Request == nil {
+		resp.Request = req
+	}
+	return resp.Request, HookDecision{Action: resp.Action, Reason: resp.Reason}, nil
+}
+
+func (ph *ProcessHook) AfterCompact(
+	ctx context.Context,
+	response *CompactHookResponse,
+) (*CompactHookResponse, HookDecision, error) {
+	if ph == nil || !ph.stageEnabled("after_compact", ph.opts.InterceptCompact) {
+		return response, HookDecision{Action: HookActionContinue}, nil
+	}
+
+	var resp processHookAfterCompactResponse
+	if err := ph.call(ctx, "hook.after_compact", response, &resp); err != nil {
+		return nil, HookDecision{}, err
+	}
+	if resp.Response == nil {
+		resp.Response = response
+	}
+	return resp.Response, HookDecision{Action: resp.Action, Reason: resp.Reason}, nil
+}
+
+func (ph *ProcessHook) stageEnabled(stage string, groupEnabled bool) bool {
+	if !groupEnabled {
+		return false
+	}
+	if len(ph.stages) == 0 {
+		return true
+	}
+	_, ok := ph.stages[stage]
+	return ok
+}
+
+// StageEnabled reports whether this process hook participates in stage. It lets
+// the host skip lifecycle/compaction bookkeeping when no hook listens.
+func (ph *ProcessHook) StageEnabled(stage string) bool {
+	if ph == nil {
+		return false
+	}
+	switch stage {
+	case "session_start", "session_end":
+		return ph.stageEnabled(stage, ph.opts.InterceptSession)
+	case "before_compact", "after_compact":
+		return ph.stageEnabled(stage, ph.opts.InterceptCompact)
+	case "before_llm", "after_llm":
+		return ph.stageEnabled(stage, ph.opts.InterceptLLM)
+	case "before_tool", "after_tool":
+		return ph.stageEnabled(stage, ph.opts.InterceptTool)
+	case "approve_tool":
+		return ph.opts.ApproveTool
+	default:
+		return false
+	}
+}
+
 func (ph *ProcessHook) hello(ctx context.Context) error {
-	modes := make([]string, 0, 4)
+	modes := make([]string, 0, 6)
 	if ph.opts.Observe {
 		modes = append(modes, "observe")
 	}
@@ -323,6 +453,12 @@ func (ph *ProcessHook) hello(ctx context.Context) error {
 	}
 	if ph.opts.ApproveTool {
 		modes = append(modes, "approve")
+	}
+	if ph.opts.InterceptSession {
+		modes = append(modes, "session")
+	}
+	if ph.opts.InterceptCompact {
+		modes = append(modes, "compact")
 	}
 
 	var result map[string]any
@@ -509,6 +645,23 @@ func (ph *ProcessHook) removePending(id uint64) {
 		delete(ph.pending, id)
 		close(ch)
 	}
+}
+
+func newProcessHookStages(stages []string) map[string]struct{} {
+	if len(stages) == 0 {
+		return nil
+	}
+	normalized := make(map[string]struct{}, len(stages))
+	for _, stage := range stages {
+		if stage == "" {
+			continue
+		}
+		normalized[stage] = struct{}{}
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+	return normalized
 }
 
 func newProcessHookObserveKinds(kinds []string) map[string]struct{} {

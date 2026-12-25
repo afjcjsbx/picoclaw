@@ -109,6 +109,34 @@ const (
 	ContextCompressReasonManual ContextCompressReason = "manual"
 )
 
+// SessionStartPayload describes why a session started.
+type SessionStartPayload struct {
+	Reason string
+}
+
+// SessionEndPayload describes why a session ended.
+type SessionEndPayload struct {
+	Reason string
+}
+
+// CompactBeforePayload describes a context compaction about to start.
+type CompactBeforePayload struct {
+	Reason             ContextCompressReason
+	Budget             int
+	ActiveTurnMessages int
+	Instructions       string
+}
+
+// CompactAfterPayload describes a context compaction that completed.
+type CompactAfterPayload struct {
+	Reason             ContextCompressReason
+	Compacted          bool
+	TokensBefore       int
+	TokensAfter        int
+	LeafSummaries      int
+	CondensedSummaries int
+}
+
 // ContextCompressPayload describes a forced history compression.
 type ContextCompressPayload struct {
 	Reason             ContextCompressReason

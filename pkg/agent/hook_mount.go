@@ -230,9 +230,10 @@ func processHookOptionsFromConfig(spec config.ProcessHookConfig) (ProcessHookOpt
 	}
 
 	opts := ProcessHookOptions{
-		Command: append([]string(nil), spec.Command...),
-		Dir:     spec.Dir,
-		Env:     processHookEnvFromMap(spec.Env),
+		Command:         append([]string(nil), spec.Command...),
+		Dir:             spec.Dir,
+		Env:             processHookEnvFromMap(spec.Env),
+		InterceptStages: append([]string(nil), spec.Intercept...),
 	}
 
 	observeKinds, observeEnabled, err := processHookObserveKindsFromConfig(spec.Observe)
@@ -251,6 +252,10 @@ func processHookOptionsFromConfig(spec config.ProcessHookConfig) (ProcessHookOpt
 			opts.InterceptTool = true
 		case "approve_tool":
 			opts.ApproveTool = true
+		case "session_start", "session_end":
+			opts.InterceptSession = true
+		case "before_compact", "after_compact":
+			opts.InterceptCompact = true
 		case "":
 			continue
 		default:
@@ -258,7 +263,8 @@ func processHookOptionsFromConfig(spec config.ProcessHookConfig) (ProcessHookOpt
 		}
 	}
 
-	if !opts.Observe && !opts.InterceptLLM && !opts.InterceptTool && !opts.ApproveTool {
+	if !opts.Observe && !opts.InterceptLLM && !opts.InterceptTool && !opts.ApproveTool &&
+		!opts.InterceptSession && !opts.InterceptCompact {
 		return ProcessHookOptions{}, fmt.Errorf("no hook modes enabled")
 	}
 
@@ -294,6 +300,14 @@ func processHookObserveKindsFromConfig(observe []string) ([]string, bool, error)
 				runtimeevents.KindAgentContextCompress.String(),
 				runtimeevents.KindAgentSessionSummarize.String(),
 			)
+		case "session_start":
+			normalized = append(normalized, runtimeevents.KindAgentSessionStart.String())
+		case "session_end":
+			normalized = append(normalized, runtimeevents.KindAgentSessionEnd.String())
+		case "before_compact":
+			normalized = append(normalized, runtimeevents.KindAgentCompactBefore.String())
+		case "after_compact":
+			normalized = append(normalized, runtimeevents.KindAgentCompactAfter.String())
 		default:
 			normalizedKind, ok := validKinds[kind]
 			if !ok {
@@ -322,8 +336,12 @@ func validHookEventKinds() map[string]string {
 	kinds["llm_delta"] = runtimeevents.KindAgentLLMDelta.String()
 	kinds["llm_response"] = runtimeevents.KindAgentLLMResponse.String()
 	kinds["llm_retry"] = runtimeevents.KindAgentLLMRetry.String()
+	kinds["session_start"] = runtimeevents.KindAgentSessionStart.String()
+	kinds["session_end"] = runtimeevents.KindAgentSessionEnd.String()
 	kinds["context_compress"] = runtimeevents.KindAgentContextCompress.String()
 	kinds["session_summarize"] = runtimeevents.KindAgentSessionSummarize.String()
+	kinds["before_compact"] = runtimeevents.KindAgentCompactBefore.String()
+	kinds["after_compact"] = runtimeevents.KindAgentCompactAfter.String()
 	kinds["tool_exec_start"] = runtimeevents.KindAgentToolExecStart.String()
 	kinds["tool_exec_end"] = runtimeevents.KindAgentToolExecEnd.String()
 	kinds["tool_exec_skipped"] = runtimeevents.KindAgentToolExecSkipped.String()

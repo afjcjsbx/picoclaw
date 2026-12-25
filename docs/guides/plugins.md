@@ -484,12 +484,14 @@ PicoClaw's normal hook lifecycle.
 Each action names a server and tool from `mcp.json` or the entry's
 `mcp_overrides`. `intercept` runs the action at a synchronous hook stage;
 `observe` runs it for a runtime event. Supported intercept stages are
-`before_llm`, `after_llm`, `before_tool`, `after_tool`, and `approve_tool`.
+`before_llm`, `after_llm`, `before_tool`, `after_tool`, `approve_tool`,
+`session_start`, `session_end`, `before_compact`, and `after_compact`.
 Observe accepts PicoClaw runtime event names such as `agent.turn.end`; the
 `turn_completed` alias runs only for successfully completed turns. The
 `post_compaction` alias runs after successful history summarization or context
 compression, covering both `agent.session.summarize` and
 `agent.context.compress` events. Additional short aliases include
+`session_start`, `session_end`, `before_compact`, `after_compact`,
 `subturn_spawn`, `subturn_end`, `subturn_result_delivered`, `subturn_orphan`,
 `follow_up_queued`, `llm_retry`, `context_compress`, and `session_summarize`.
 See [hook-json-protocol.md](../architecture/hooks/hook-json-protocol.md) for
@@ -497,9 +499,10 @@ the full alias table.
 
 Arguments support the event's available `${user_message}` and
 `${assistant_message}` values, `${tool_name}`, `${tool_arguments}`,
-`${tool_result}`, `${request}`, `${response}`, `${event}`, and
-`${event_payload}`. A placeholder occupying the whole value preserves its JSON
-type, so `${tool_arguments}` can be an object. Dotted paths such as
+`${tool_result}`, `${request}`, `${response}`, `${event}`, `${event_payload}`,
+`${session_key}`, `${reason}`, `${instructions}`, and `${outcome}`. A
+placeholder occupying the whole value preserves its JSON type, so
+`${tool_arguments}` can be an object. Dotted paths such as
 `${event.payload.UserMessage}` select nested fields.
 
 The default result mode is `ignore`, which is useful for capture or other

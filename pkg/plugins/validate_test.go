@@ -79,6 +79,30 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestValidateAllowsLifecycleHookStages(t *testing.T) {
+	root, _ := canonicalRoot(t.TempDir())
+	writeTestFile(t, root, "plugin.json", manifestJSON(hookExtension(
+		map[string]any{
+			"name": "lifecycle",
+			"intercept": []string{
+				"session_start",
+				"session_end",
+				"before_compact",
+				"after_compact",
+			},
+			"mcp": map[string]any{"server": "api", "tool": "t"},
+		},
+	)))
+	writeTestFile(t, root, "mcp.json", []byte(validMCP))
+	report, err := Validate("alias", root, config.PluginEntryConfig{})
+	if err != nil || len(report.Diagnostics) != 0 {
+		t.Fatalf("err=%v diagnostics=%v", err, report.Diagnostics)
+	}
+	if got := strings.Join(report.Hooks, ","); got != "alias:lifecycle" {
+		t.Fatalf("hooks=%q", got)
+	}
+}
+
 func TestValidateReportsCapabilities(t *testing.T) {
 	root, _ := canonicalRoot(t.TempDir())
 	writeTestFile(t, root, "plugin.json", manifestJSON(hookExtension(

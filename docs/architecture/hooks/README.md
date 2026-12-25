@@ -20,6 +20,8 @@ The repository no longer ships standalone example source files. The Go and Pytho
 | LLM interceptor | `LLMInterceptor` | `before_llm` / `after_llm` | Yes |
 | Tool interceptor | `ToolInterceptor` | `before_tool` / `after_tool` | Yes |
 | Tool approver | `ToolApprover` | `approve_tool` | No, returns allow/deny |
+| Session lifecycle interceptor | `SessionInterceptor` | `session_start` / `session_end` | No, returns a decision |
+| Compaction interceptor | `CompactInterceptor` | `before_compact` / `after_compact` | Yes for `before_compact` request fields |
 
 The currently exposed synchronous hook points are:
 
@@ -28,8 +30,35 @@ The currently exposed synchronous hook points are:
 - `before_tool`
 - `after_tool`
 - `approve_tool`
+- `session_start`
+- `session_end`
+- `before_compact`
+- `after_compact`
 
 Everything else is exposed as read-only events.
+
+### Session and compaction hook lifecycle
+
+- `session_start` runs once when a session is first activated in the current
+  runtime. `reason` is `new` for an empty session and `resume` when stored
+  history or a summary already exists.
+- `session_end` runs when the user clears a session (`/clear`, `/new`, reason
+  `clear`) and when the agent loop shuts down (reason `shutdown`). Closing the
+  agent loop emits it before hooks are closed.
+- `before_compact` runs before every compaction attempt for any reason
+  (`proactive_budget`, `llm_retry`, `threshold`, `manual`). It receives the
+  compaction request (`reason`, `budget`, `active_turn_messages`,
+  `instructions`, `force`, `protection`). A `modify` decision may update
+  `instructions`, `budget`, `active_turn_messages`, `force`, or `protection`.
+  Returning `abort_turn` or `hard_abort` blocks that compaction attempt and
+  surfaces `ErrCompactionAborted` to the caller.
+- `after_compact` runs after a compaction actually completed successfully and
+  receives the compaction response including the manual `/compact` `outcome`
+  when available.
+- `session_start`, `session_end`, `before_compact`, and `after_compact` can
+  also be observed as runtime events through the `observe` aliases of the same
+  name (canonical kinds: `agent.session.start`, `agent.session.end`,
+  `agent.compact.before`, `agent.compact.after`).
 
 ## Hook Actions
 
@@ -38,11 +67,11 @@ Hooks can return different actions to control the flow:
 | Action | Applicable Stages | Effect |
 | --- | --- | --- |
 | `continue` | All interceptors | Pass through without modification |
-| `modify` | `before_llm`, `after_llm`, `before_tool`, `after_tool` | Modify request/response and continue |
+| `modify` | `before_llm`, `after_llm`, `before_tool`, `after_tool`, `before_compact`, `after_compact` | Modify request/response and continue |
 | `respond` | `before_tool` | Return a tool result directly, skip actual tool execution. Also skips `approve_tool` and `after_tool`. |
 | `deny_tool` | `before_tool` | Deny tool execution, return error message |
-| `abort_turn` | All interceptors | Abort the current turn |
-| `hard_abort` | All interceptors | Force stop the entire agent loop |
+| `abort_turn` | All interceptors | Abort the current turn; on `before_compact` it blocks the compaction attempt; on `session_start` it aborts the turn before it runs |
+| `hard_abort` | All interceptors | Force stop the entire agent loop; on `before_compact` it blocks the compaction attempt |
 
 ### The `respond` Action
 
@@ -129,10 +158,12 @@ Policy interception stages fail closed by default:
 
 - `before_tool` — if an interceptor returns an error or exceeds `interceptor_timeout_ms`, the tool call is denied with `deny_tool` instead of continuing. The decision carries `outcome: "hook_error"` for an error or `outcome: "hook_timeout"` for a timeout; a caller cancellation carries `outcome: "hook_canceled"` and is recorded separately from a hook timeout; an explicit policy decision from a healthy hook carries `outcome: "denied"`. A failing guard decides immediately and is not bypassed by a later hook.
 - `before_llm` — an interceptor error, timeout, or caller cancellation aborts the turn with `abort_turn` and the same `hook_error` / `hook_timeout` / `hook_canceled` outcome values; an explicit abort from a healthy hook carries `outcome: "denied"`.
-- `after_llm` / `after_tool` — these post-processing/observational stages fail open: an error or timeout leaves the current response or result unchanged and later after-stage hooks still run.
+- `before_compact` — failures follow the same fail-closed policy as `before_llm`: an error, timeout, or caller cancellation blocks that compaction attempt with `ErrCompactionAborted`; set `fail_open: true` to continue compaction when the hook fails.
+- `session_start` / `session_end` — lifecycle hooks fail open on errors and timeouts; an explicit `abort_turn` or `hard_abort` from `session_start` aborts the new turn, while `session_end` decisions are informational.
+- `after_llm` / `after_tool` / `after_compact` — these post-processing/observational stages fail open: an error or timeout leaves the current response or result unchanged and later after-stage hooks still run.
 - `approve_tool` — approval hooks always fail closed (`approved: false`) on error or timeout.
 
-An observation-oriented policy hook that must not block work can explicitly opt out with `fail_open: true` on a process hook or plugin hook, or `HookRegistration.FailOpen = true` for in-process hooks. The default is `false` (fail closed). `fail_open` only affects `before_tool` and `before_llm`; approval and after-stage behavior is fixed as described above.
+An observation-oriented policy hook that must not block work can explicitly opt out with `fail_open: true` on a process hook or plugin hook, or `HookRegistration.FailOpen = true` for in-process hooks. The default is `false` (fail closed). `fail_open` affects `before_tool`, `before_llm`, and `before_compact`; approval and after-stage behavior is fixed as described above.
 
 When a policy hook denies a tool call, the `agent.tool.exec_skipped` runtime event exposes the decision outcome as `hook_outcome` (`denied`, `hook_error`, `hook_timeout`, or `hook_canceled`).
 
@@ -654,7 +685,7 @@ Current process hooks use `JSON-RPC over stdio`:
 - PicoClaw starts the external process
 - Requests and responses are exchanged as one JSON message per line
 - `hook.runtime_event` is a notification and does not need a response
-- `hook.before_llm`, `hook.after_llm`, `hook.before_tool`, `hook.after_tool`, and `hook.approve_tool` are request/response calls
+- `hook.before_llm`, `hook.after_llm`, `hook.before_tool`, `hook.after_tool`, `hook.approve_tool`, `hook.session_start`, `hook.session_end`, `hook.before_compact`, and `hook.after_compact` are request/response calls
 
 The host does not currently accept new RPCs initiated by the process hook. In practice, that means an external hook can only respond to PicoClaw calls; it cannot call back into the host to send channel messages.
 
@@ -676,8 +707,11 @@ The host does not currently accept new RPCs initiated by the process hook. In pr
   (`channel.*`, `bus.*`, `gateway.*`, `mcp.*`, and `agent.*`) are observable;
   see [Runtime Events](../runtime-events.md) for the full catalog.
 - `intercept`
+  Synchronous stages to receive: `before_llm`, `after_llm`, `before_tool`,
+  `after_tool`, `approve_tool`, `session_start`, `session_end`,
+  `before_compact`, or `after_compact`.
 - `fail_open`
-  Optional boolean (default `false`). When `false`, a `before_tool` or `before_llm` hook error or timeout fails closed: tool execution is denied or the turn is aborted. Set `true` to make the host continue after that hook's error or timeout instead.
+  Optional boolean (default `false`). When `false`, a `before_tool`, `before_llm`, or `before_compact` hook error or timeout fails closed: tool execution is denied, the turn is aborted, or compaction is blocked. Set `true` to make the host continue after that hook's error or timeout instead.
 
 ## Troubleshooting
 

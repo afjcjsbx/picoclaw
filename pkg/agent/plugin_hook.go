@@ -68,3 +68,43 @@ func (h *pluginHook) ApproveTool(ctx context.Context, req *ToolApprovalRequest) 
 	}
 	return h.ProcessHook.ApproveTool(ctx, req)
 }
+
+func (h *pluginHook) SessionStart(
+	ctx context.Context,
+	req *SessionHookRequest,
+) (*SessionHookRequest, HookDecision, error) {
+	if req == nil || !h.allowed(req.Meta.AgentID, "session_start") {
+		return req, HookDecision{Action: HookActionContinue}, nil
+	}
+	return h.ProcessHook.SessionStart(ctx, req)
+}
+
+func (h *pluginHook) SessionEnd(
+	ctx context.Context,
+	req *SessionHookRequest,
+) (*SessionHookRequest, HookDecision, error) {
+	if req == nil || !h.allowed(req.Meta.AgentID, "session_end") {
+		return req, HookDecision{Action: HookActionContinue}, nil
+	}
+	return h.ProcessHook.SessionEnd(ctx, req)
+}
+
+func (h *pluginHook) BeforeCompact(
+	ctx context.Context,
+	req *CompactHookRequest,
+) (*CompactHookRequest, HookDecision, error) {
+	if req == nil || !h.allowed(req.Meta.AgentID, "before_compact") {
+		return req, HookDecision{Action: HookActionContinue}, nil
+	}
+	return h.ProcessHook.BeforeCompact(ctx, req)
+}
+
+func (h *pluginHook) AfterCompact(
+	ctx context.Context,
+	resp *CompactHookResponse,
+) (*CompactHookResponse, HookDecision, error) {
+	if resp == nil || !h.allowed(resp.Meta.AgentID, "after_compact") {
+		return resp, HookDecision{Action: HookActionContinue}, nil
+	}
+	return h.ProcessHook.AfterCompact(ctx, resp)
+}

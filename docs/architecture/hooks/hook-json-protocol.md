@@ -52,7 +52,7 @@ Handshake must be completed at startup, otherwise the hook process will be termi
 |-------|-------------|
 | `name` | hook name (from configuration) |
 | `version` | protocol version, currently `1` |
-| `modes` | capability modes supported by the hook |
+| `modes` | capability modes supported by the hook (`observe`, `llm`, `tool`, `approve`, `session`, `compact`) |
 
 ### Response
 
@@ -440,6 +440,126 @@ Approval hook for deciding whether to allow execution of sensitive tools.
 
 ---
 
+## Session lifecycle and compaction hooks
+
+These synchronous stages use request/response JSON-RPC like the interceptor
+hooks above. Each response uses the same `{ "action": "continue" }` decision
+shape and may return `abort_turn` or `hard_abort`.
+
+### `hook.session_start`
+
+Sent once when a session is first activated in the runtime.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "hook.session_start",
+  "params": {
+    "meta": {
+      "AgentID": "agent-1",
+      "TurnID": "turn-1",
+      "SessionKey": "session-1",
+      "Source": "session_start",
+      "TracePath": "session.start"
+    },
+    "context": {},
+    "session_key": "session-1",
+    "reason": "new"
+  }
+}
+```
+
+`reason` is `new` for an empty session or `resume` when stored history or a
+summary already exists. Returning `abort_turn` or `hard_abort` aborts the new
+turn before it runs.
+
+### `hook.session_end`
+
+Sent when `/clear` (or `/new`) resets a session (`reason: "clear"`) and when
+the agent loop closes (`reason: "shutdown"`). The hook runs before process
+hooks are closed.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "method": "hook.session_end",
+  "params": {
+    "meta": {
+      "AgentID": "agent-1",
+      "TurnID": "turn-2",
+      "SessionKey": "session-1",
+      "Source": "session_end",
+      "TracePath": "session.end"
+    },
+    "session_key": "session-1",
+    "reason": "clear"
+  }
+}
+```
+
+### `hook.before_compact`
+
+Sent before each compaction attempt.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 9,
+  "method": "hook.before_compact",
+  "params": {
+    "meta": {
+      "AgentID": "agent-1",
+      "SessionKey": "session-1",
+      "Source": "before_compact",
+      "TracePath": "compact.before"
+    },
+    "session_key": "session-1",
+    "reason": "manual",
+    "budget": 120000,
+    "active_turn_messages": 0,
+    "instructions": "focus on API decisions",
+    "force": false
+  }
+}
+```
+
+A `modify` response may return a `request` object with updated `instructions`,
+`budget`, `active_turn_messages`, `force`, or `protection`. `abort_turn` and
+`hard_abort` block the compaction attempt (`ErrCompactionAborted`). Other
+interceptor failures follow fail-closed handling unless `fail_open` is set.
+
+### `hook.after_compact`
+
+Sent after a compaction actually completed. The response contains `reason`
+and `outcome` when the context manager fills it (for example manual
+`/compact`).
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "method": "hook.after_compact",
+  "params": {
+    "meta": {
+      "AgentID": "agent-1",
+      "SessionKey": "session-1",
+      "Source": "after_compact",
+      "TracePath": "compact.after"
+    },
+    "session_key": "session-1",
+    "reason": "manual",
+    "outcome": {
+      "Compacted": true,
+      "Reason": "compacted"
+    }
+  }
+}
+```
+
+---
+
 ## 7. `hook.runtime_event` (notification)
 
 Runtime observer event, broadcast only, no response required. `id` is `0` or absent.
@@ -524,6 +644,10 @@ their canonical runtime event kind:
 | `llm_delta` | `agent.llm.delta` |
 | `llm_response` | `agent.llm.response` |
 | `llm_retry` | `agent.llm.retry` |
+| `session_start` | `agent.session.start` |
+| `session_end` | `agent.session.end` |
+| `before_compact` | `agent.compact.before` |
+| `after_compact` | `agent.compact.after` |
 | `context_compress` | `agent.context.compress` |
 | `session_summarize` | `agent.session.summarize` |
 | `post_compaction` | `agent.context.compress` and `agent.session.summarize` |
@@ -549,11 +673,11 @@ process hook notifications use `hook.runtime_event`.
 | action | Applicable hooks | Effect |
 |--------|-----------------|--------|
 | `continue` | All interceptor types | Pass through without modification |
-| `modify` | `before_llm`, `before_tool`, `after_llm`, `after_tool` | Modify request/response and pass through |
+| `modify` | `before_llm`, `before_tool`, `after_llm`, `after_tool`, `before_compact`, `after_compact` | Modify request/response and pass through |
 | `respond` | `before_tool` | Return tool result directly, skip actual execution. **Note: AfterTool is NOT called (design decision - respond provides final answer).** |
 | `deny_tool` | `before_tool` | Deny tool execution |
-| `abort_turn` | All interceptor types | Abort current turn, return error |
-| `hard_abort` | All interceptor types | Force stop entire agent loop |
+| `abort_turn` | All interceptor types | Abort current turn, return error; on `before_compact` blocks the compaction attempt |
+| `hard_abort` | All interceptor types | Force stop entire agent loop; on `before_compact` blocks the compaction attempt |
 
 ---
 

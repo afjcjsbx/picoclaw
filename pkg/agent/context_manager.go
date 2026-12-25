@@ -89,6 +89,10 @@ var ErrCompactionInProgress = errors.New("a summarization is already in progress
 // threshold. Manual compaction bypasses the throttle.
 var ErrCompactionThrottled = errors.New("compaction throttled")
 
+// ErrCompactionAborted is returned when a before_compact hook blocks the
+// compaction attempt.
+var ErrCompactionAborted = errors.New("compaction aborted by hook")
+
 // CompactionHealthOutcome describes one automatic compaction check.
 // Attempted is false when the prompt was already below the threshold; Effective
 // then tells the manager that any stale backoff state can be cleared.

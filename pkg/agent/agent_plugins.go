@@ -263,6 +263,11 @@ func (al *AgentLoop) publishPlugin(
 			InterceptTool: slices.Contains(hook.Intercept, "before_tool") ||
 				slices.Contains(hook.Intercept, "after_tool"),
 			ApproveTool: slices.Contains(hook.Intercept, "approve_tool"),
+			InterceptSession: slices.Contains(hook.Intercept, "session_start") ||
+				slices.Contains(hook.Intercept, "session_end"),
+			InterceptCompact: slices.Contains(hook.Intercept, "before_compact") ||
+				slices.Contains(hook.Intercept, "after_compact"),
+			InterceptStages: append([]string(nil), hook.Intercept...),
 		}
 		process, err := NewProcessHook(initCtx, "plugin:"+hook.Name, opts)
 		cancel()

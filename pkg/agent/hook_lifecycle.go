@@ -1,0 +1,348 @@
+// PicoClaw - Ultra-lightweight personal AI agent
+
+package agent
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+)
+
+// maxTrackedHookSessions bounds the in-memory session lifecycle map. Evicting
+// an old entry only means a later turn may emit session_start again.
+const maxTrackedHookSessions = 4096
+
+type activeSessionHookState struct {
+	agentID    string
+	sessionKey string
+	context    *TurnContext
+}
+
+type compactionHookRun struct {
+	meta    HookMeta
+	request *CompactHookRequest
+}
+
+func sessionHookKey(agentID, sessionKey string) string {
+	return agentID + "\x00" + sessionKey
+}
+
+// startSessionHooks fires session_start once when a session is first activated
+// in this runtime. Later turns of the same session update the stored turn
+// context without re-running the hook.
+func (al *AgentLoop) startSessionHooks(
+	ctx context.Context,
+	agent *AgentInstance,
+	sessionKey string,
+	scope turnEventScope,
+) error {
+	if al == nil || agent == nil || sessionKey == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	key := sessionHookKey(agent.ID, sessionKey)
+	al.sessionHooksMu.Lock()
+	if al.activeSessionHooks == nil {
+		al.activeSessionHooks = make(map[string]*activeSessionHookState)
+	}
+	if state, exists := al.activeSessionHooks[key]; exists {
+		state.context = cloneTurnContext(scope.context)
+		al.sessionHooksMu.Unlock()
+		return nil
+	}
+	if len(al.activeSessionHooks) >= maxTrackedHookSessions {
+		for existing := range al.activeSessionHooks {
+			delete(al.activeSessionHooks, existing)
+			break
+		}
+	}
+	al.activeSessionHooks[key] = &activeSessionHookState{
+		agentID:    agent.ID,
+		sessionKey: sessionKey,
+		context:    cloneTurnContext(scope.context),
+	}
+	al.sessionHooksMu.Unlock()
+
+	reason := SessionStartReasonNew
+	if agent.Sessions != nil {
+		if history, err := agent.Sessions.GetHistory(ctx, sessionKey); err == nil && len(history) > 0 {
+			reason = SessionStartReasonResume
+		} else if summary, err := agent.Sessions.GetSummary(ctx, sessionKey); err == nil &&
+			strings.TrimSpace(summary) != "" {
+			reason = SessionStartReasonResume
+		}
+	}
+
+	meta := scope.meta(0, "session_start", "session.start")
+	al.emitEvent(runtimeevents.KindAgentSessionStart, meta, SessionStartPayload{Reason: reason})
+	if al.hooks == nil {
+		return nil
+	}
+
+	req := &SessionHookRequest{
+		Meta:       meta,
+		Context:    cloneTurnContext(meta.turnContext),
+		SessionKey: sessionKey,
+		Reason:     reason,
+	}
+	_, decision := al.hooks.SessionStart(ctx, req)
+	switch decision.normalizedAction() {
+	case HookActionAbortTurn, HookActionHardAbort:
+		al.sessionHooksMu.Lock()
+		delete(al.activeSessionHooks, key)
+		al.sessionHooksMu.Unlock()
+		reasonText := decision.Reason
+		if reasonText == "" {
+			reasonText = string(decision.Action)
+		}
+		return fmt.Errorf("session_start hook aborted session: %s", reasonText)
+	}
+	return nil
+}
+
+// endSessionHooks fires session_end for one session and forgets its active
+// tracking state so a later message starts a fresh session lifecycle.
+func (al *AgentLoop) endSessionHooks(
+	ctx context.Context,
+	agentID, sessionKey, reason string,
+	turnCtx *TurnContext,
+) {
+	if al == nil || sessionKey == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	key := sessionHookKey(agentID, sessionKey)
+	al.sessionHooksMu.Lock()
+	state := al.activeSessionHooks[key]
+	if state != nil {
+		delete(al.activeSessionHooks, key)
+		if agentID == "" {
+			agentID = state.agentID
+		}
+		if turnCtx == nil {
+			turnCtx = state.context
+		}
+	}
+	al.sessionHooksMu.Unlock()
+
+	scope := al.newTurnEventScope(agentID, sessionKey, turnCtx)
+	meta := scope.meta(0, "session_end", "session.end")
+	al.emitEvent(runtimeevents.KindAgentSessionEnd, meta, SessionEndPayload{Reason: reason})
+	if al.hooks == nil {
+		return
+	}
+	req := &SessionHookRequest{
+		Meta:       meta,
+		Context:    cloneTurnContext(turnCtx),
+		SessionKey: sessionKey,
+		Reason:     reason,
+	}
+	al.hooks.SessionEnd(ctx, req)
+}
+
+// endAllSessionHooks emits session_end/shutdown for every session still active
+// in this runtime. It runs before HookManager.Close so process hooks can reply.
+func (al *AgentLoop) endAllSessionHooks() {
+	if al == nil {
+		return
+	}
+	al.sessionHooksMu.Lock()
+	states := make([]*activeSessionHookState, 0, len(al.activeSessionHooks))
+	for _, state := range al.activeSessionHooks {
+		states = append(states, state)
+	}
+	al.activeSessionHooks = make(map[string]*activeSessionHookState)
+	al.sessionHooksMu.Unlock()
+	if len(states) == 0 {
+		return
+	}
+	sort.Slice(states, func(i, j int) bool {
+		if states[i].agentID != states[j].agentID {
+			return states[i].agentID < states[j].agentID
+		}
+		return states[i].sessionKey < states[j].sessionKey
+	})
+	for _, state := range states {
+		al.endSessionHooks(
+			context.Background(),
+			state.agentID,
+			state.sessionKey,
+			SessionEndReasonShutdown,
+			state.context,
+		)
+	}
+}
+
+func (al *AgentLoop) compactionHookMeta(ctx context.Context, sessionKey string) HookMeta {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ts := turnStateFromContext(ctx); ts != nil && ts.sessionKey == sessionKey {
+		return ts.eventMeta("compact", "compact")
+	}
+	if ts := al.getActiveTurnState(sessionKey); ts != nil {
+		return ts.eventMeta("compact", "compact")
+	}
+	agentID := al.eventAgentIDForSession(ctx, sessionKey)
+	return al.newTurnEventScope(agentID, sessionKey, nil).meta(0, "compact", "compact")
+}
+
+func compactHookRequestFromCompact(req *CompactRequest, meta HookMeta) *CompactHookRequest {
+	if req == nil {
+		return nil
+	}
+	out := &CompactHookRequest{
+		Meta:               meta,
+		Context:            cloneTurnContext(meta.turnContext),
+		SessionKey:         req.SessionKey,
+		Reason:             req.Reason,
+		Budget:             req.Budget,
+		ActiveTurnMessages: req.ActiveTurnMessages,
+		Instructions:       req.Instructions,
+		Force:              req.Force,
+	}
+	if req.Protection != nil {
+		protection := *req.Protection
+		out.Protection = &protection
+	}
+	return out
+}
+
+func applyCompactHookRequest(original *CompactRequest, modified *CompactHookRequest) *CompactRequest {
+	if original == nil {
+		return nil
+	}
+	if modified == nil {
+		return original
+	}
+	next := *original
+	next.Budget = modified.Budget
+	next.ActiveTurnMessages = modified.ActiveTurnMessages
+	next.Instructions = modified.Instructions
+	next.Force = modified.Force
+	if modified.Protection != nil {
+		protection := *modified.Protection
+		next.Protection = &protection
+	} else {
+		next.Protection = nil
+	}
+	return &next
+}
+
+// beginCompactionHooks emits the before-compaction event and runs
+// before_compact interceptors. The returned request reflects any hook
+// modifications and must be passed to finishCompactionHooks after a successful
+// compaction.
+func (al *AgentLoop) beginCompactionHooks(
+	ctx context.Context,
+	req *CompactRequest,
+) (*CompactRequest, *compactionHookRun, error) {
+	if req == nil {
+		return nil, nil, nil
+	}
+	run := &compactionHookRun{}
+	if al == nil {
+		return req, run, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	meta := al.compactionHookMeta(ctx, req.SessionKey)
+	meta.Source = "before_compact"
+	meta.TracePath = "compact.before"
+	hookReq := compactHookRequestFromCompact(req, meta)
+	run.meta = meta
+	run.request = hookReq
+	al.emitEvent(runtimeevents.KindAgentCompactBefore, meta, CompactBeforePayload{
+		Reason:             req.Reason,
+		Budget:             req.Budget,
+		ActiveTurnMessages: req.ActiveTurnMessages,
+		Instructions:       req.Instructions,
+	})
+
+	if al.hooks != nil {
+		next, decision := al.hooks.BeforeCompact(ctx, hookReq)
+		if next != nil {
+			hookReq = next
+		}
+		switch decision.normalizedAction() {
+		case HookActionAbortTurn, HookActionHardAbort:
+			reason := decision.Reason
+			if reason == "" {
+				reason = string(decision.Action)
+			}
+			return nil, run, fmt.Errorf("%w: %s", ErrCompactionAborted, reason)
+		}
+	}
+	nextReq := applyCompactHookRequest(req, hookReq)
+	run.request = compactHookRequestFromCompact(nextReq, meta)
+	return nextReq, run, nil
+}
+
+// finishCompactionHooks emits the after-compaction event and runs after_compact
+// interceptors for a compaction that actually completed.
+func (al *AgentLoop) finishCompactionHooks(
+	ctx context.Context,
+	req *CompactRequest,
+	run *compactionHookRun,
+) {
+	if al == nil || run == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	meta := run.meta
+	meta.Source = "after_compact"
+	meta.TracePath = "compact.after"
+	hookReq := run.request
+	if hookReq == nil && req != nil {
+		hookReq = compactHookRequestFromCompact(req, meta)
+	}
+	if hookReq == nil {
+		return
+	}
+
+	resp := &CompactHookResponse{
+		Meta:       meta,
+		Context:    cloneTurnContext(meta.turnContext),
+		SessionKey: hookReq.SessionKey,
+		Reason:     hookReq.Reason,
+	}
+	if req != nil && req.Outcome != nil {
+		outcome := *req.Outcome
+		resp.Outcome = &outcome
+	}
+	if al.hooks != nil {
+		if _, decision := al.hooks.AfterCompact(ctx, resp); decision.normalizedAction() == HookActionAbortTurn ||
+			decision.normalizedAction() == HookActionHardAbort {
+			logger.WarnCF("hooks", "after_compact hook requested abort after compaction completed", map[string]any{
+				"session_key": hookReq.SessionKey,
+				"action":      string(decision.Action),
+				"reason":      decision.Reason,
+			})
+		}
+	}
+
+	payload := CompactAfterPayload{Reason: hookReq.Reason}
+	if resp.Outcome != nil {
+		payload.Compacted = resp.Outcome.Compacted
+		payload.TokensBefore = resp.Outcome.TokensBefore
+		payload.TokensAfter = resp.Outcome.TokensAfter
+		payload.LeafSummaries = resp.Outcome.LeafSummaries
+		payload.CondensedSummaries = resp.Outcome.CondensedSummaries
+	}
+	al.emitEvent(runtimeevents.KindAgentCompactAfter, meta, payload)
+}
