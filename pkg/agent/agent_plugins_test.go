@@ -233,6 +233,50 @@ func TestPluginHookScope(t *testing.T) {
 	}
 }
 
+func TestPluginMCPBeforeCompactFailureFailsClosed(t *testing.T) {
+	server := sdk.NewServer(&sdk.Implementation{Name: "compact-hook-test", Version: "1"}, nil)
+	sdk.AddTool(
+		server,
+		&sdk.Tool{Name: "check"},
+		func(_ context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+			return nil, nil, fmt.Errorf("compact hook failed")
+		},
+	)
+	remote := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil))
+	defer remote.Close()
+
+	al, cfg, _, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+	defer al.Close()
+	root := agentPluginFixture(t, cfg, remote.URL+"/mcp")
+	hookDir := filepath.Join(root, plugins.ExtensionNamespace)
+	if err := os.MkdirAll(hookDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hooks := `{"hooks":[{"name":"check","intercept":["before_compact"],"mcp":{"server":"server","tool":"check","arguments":{"reason":"${reason}"}}}]}`
+	if err := os.WriteFile(filepath.Join(hookDir, "hooks.json"), []byte(hooks), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entry := cfg.Plugins.Entries["test-plugin"]
+	entry.AllowHooks = true
+	entry.SkillNames = []string{}
+	entry.Path = root
+	cfg.Plugins.Entries["test-plugin"] = entry
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	al.waitPlugins(ctx)
+
+	agentID := al.registry.GetDefaultAgent().ID
+	req := compactHookRequestFromCompact(&CompactRequest{
+		SessionKey: "session-compact-hook-failure",
+		Reason:     ContextCompressReasonManual,
+	}, HookMeta{AgentID: agentID, SessionKey: "session-compact-hook-failure"})
+	_, decision := al.hooks.BeforeCompact(ctx, req)
+	if decision.normalizedAction() != HookActionAbortTurn || decision.Outcome != HookOutcomeHookError {
+		t.Fatalf("BeforeCompact decision = %+v, want abort_turn with hook_error", decision)
+	}
+}
+
 func TestPluginMCPHookCacheIsBounded(t *testing.T) {
 	hook := &pluginMCPHook{turnResults: make(map[string]string)}
 	for i := 0; i < maxCachedTurnResults*3; i++ {

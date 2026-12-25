@@ -450,6 +450,10 @@ func (h *pluginMCPHook) BeforeCompact(
 	}
 	if _, err := h.call(ctx, variables, nil); err != nil {
 		h.logFailure(err)
+		// before_compact is a policy stage: let HookManager apply the
+		// registration's fail_open/fail-closed policy instead of swallowing
+		// the failure as an observational hook would.
+		return req, decision, err
 	}
 	return req, decision, nil
 }

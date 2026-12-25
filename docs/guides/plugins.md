@@ -509,8 +509,11 @@ The default result mode is `ignore`, which is useful for capture or other
 side-effect tools. `append_to_user_message` is valid with `before_llm`; it adds
 the MCP result to the prompt inside an untrusted context block. `approval` is
 valid with `approve_tool`; the MCP tool must return `true`/`false` or an object
-with an `approved` boolean. Approval errors fail closed. Other MCP hook errors
-are logged and leave the turn running.
+with an `approved` boolean. Approval errors fail closed. MCP-backed hooks
+cannot modify or abort synchronous stages; only process-command hooks can
+return `modify` or abort decisions. Other MCP hook errors are logged and leave
+the turn running, except `before_compact` errors, which follow the hook's
+`fail_open` policy (fail-closed by default).
 
 ### Mem0
 
