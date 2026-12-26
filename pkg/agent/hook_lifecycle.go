@@ -477,7 +477,7 @@ func (al *AgentLoop) hasSessionLifecycleConsumers() bool {
 				return true
 			}
 			if observer, ok := reg.Hook.(RuntimeEventObserver); ok {
-				if scoped, ok := observer.(interface{ observesRuntimeKinds(...string) bool }); ok &&
+				if scoped, ok := observer.(interface{ observesRuntimeKinds(kinds ...string) bool }); ok &&
 					!scoped.observesRuntimeKinds(
 						runtimeevents.KindAgentSessionStart.String(),
 						runtimeevents.KindAgentSessionEnd.String(),
@@ -506,7 +506,7 @@ func (al *AgentLoop) hasCompactionHookObservers() bool {
 				return true
 			}
 			if observer, ok := reg.Hook.(RuntimeEventObserver); ok {
-				if scoped, ok := observer.(interface{ observesRuntimeKinds(...string) bool }); ok &&
+				if scoped, ok := observer.(interface{ observesRuntimeKinds(kinds ...string) bool }); ok &&
 					!scoped.observesRuntimeKinds(
 						runtimeevents.KindAgentCompactBefore.String(),
 						runtimeevents.KindAgentCompactAfter.String(),
@@ -528,7 +528,7 @@ func (al *AgentLoop) hasRuntimeEventObservers(kinds ...runtimeevents.Kind) bool 
 		return false
 	}
 	if matcher, ok := al.runtimeEvents.(interface {
-		HasMatchingSubscribers(runtimeevents.Event, ...string) bool
+		HasMatchingSubscribers(evt runtimeevents.Event, ignoreNames ...string) bool
 	}); ok {
 		for _, kind := range kinds {
 			evt := runtimeevents.Event{
