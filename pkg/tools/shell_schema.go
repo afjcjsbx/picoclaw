@@ -15,6 +15,14 @@ func (t *ExecTool) Name() string {
 // execDescription only depends on runtime.GOOS, so build it once instead of on every call.
 var execDescription = buildExecDescription()
 
+// execFileToolsHint is appended to the exec tool description when every native
+// file tool it names is registered in the same registry. It stays conditional
+// so shell-only sessions (and restricted profiles) are not told to use tools
+// they do not have.
+const execFileToolsHint = " Do not use exec to read, search or edit text files " +
+	"(cat, head, tail, sed -n, grep, find, sed -i, echo >, heredocs): " +
+	"use read_file, search_files, edit_file and write_file instead."
+
 func (t *ExecTool) Description() string {
 	return execDescription
 }
