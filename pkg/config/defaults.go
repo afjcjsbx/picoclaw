@@ -26,7 +26,7 @@ func DefaultConfig() *Config {
 				Workspace:                 workspacePath,
 				RestrictToWorkspace:       true,
 				MaxTokens:                 32768,
-				MaxToolIterations:         50,
+				MaxToolIterations:         250,
 				MaxToolBudgetWarningRatio: DefaultMaxToolBudgetWarningRatio,
 				RunBudgetWarningThreshold: DefaultRunBudgetWarningThreshold,
 				SummarizeTokenPercent:     75,
