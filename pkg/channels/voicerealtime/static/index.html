@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PicoClaw Live Voice</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif}
+body{margin:0;background:#0d1117;color:#e6edf3}
+main{max-width:960px;margin:0 auto;padding:20px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+h1{font-size:18px;margin:0}
+#status{font-size:13px;color:#8b949e}
+#status[data-state=listening]{color:#3fb950}
+#status[data-state=speaking]{color:#58a6ff}
+#status[data-state=error]{color:#f85149}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px;border:1px solid #30363d;border-radius:10px;background:#161b22}
+button,input{font:inherit;font-size:13px;padding:7px 10px;border-radius:7px;border:1px solid #30363d;background:#21262d;color:inherit}
+button{cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.primary{background:#238636;border-color:#2ea043}
+button.danger{color:#f85149}
+#token{width:180px}
+#hint{font-size:12px;color:#8b949e;margin:8px 2px 14px}
+.grid{display:grid;grid-template-columns:3fr 2fr;gap:12px}
+@media(max-width:720px){.grid{grid-template-columns:1fr}}
+section{display:flex;flex-direction:column;min-height:320px;border:1px solid #30363d;border-radius:10px;background:#161b22;overflow:hidden}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#8b949e;margin:0;padding:9px 12px;border-bottom:1px solid #30363d}
+#log,#tools{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px}
+.msg{font-size:14px;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere;padding:8px 10px;border-radius:8px;border:1px solid #30363d;background:#0d1117;max-width:92%}
+.msg.user{align-self:flex-end;border-color:#1f6feb}
+.msg.assistant{align-self:flex-start;border-color:#2ea043}
+.msg.system{align-self:center;color:#8b949e;font-size:12px}
+.msg b{display:block;font-size:10px;color:#8b949e;text-transform:uppercase;margin-bottom:2px}
+.tool{font-size:12px;border:1px solid #30363d;border-radius:8px;padding:8px;background:#0d1117}
+.tool b{color:#58a6ff}
+.tool pre{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto;color:#8b949e;font-size:11px}
+.tool.err{border-color:#f85149}
+form{display:flex;gap:6px;padding:8px;border-top:1px solid #30363d}
+form input{flex:1}
+</style>
+</head>
+<body>
+<main>
+<header><h1>PicoClaw Live Voice</h1><span id="status" data-state="idle">Disconnected</span></header>
+<div class="bar">
+<button id="start" class="primary">Start talking</button>
+<button id="mute" disabled>Mute mic</button>
+<button id="stop" class="danger" disabled>Stop</button>
+<input id="token" type="password" autocomplete="off" placeholder="Channel token">
+</div>
+<p id="hint">Microphone access needs localhost or HTTPS. Headphones reduce echo.</p>
+<div class="grid">
+<section><h2>Conversation</h2><div id="log"></div>
+<form id="text-form"><input id="text-input" autocomplete="off" placeholder="Type a message…"><button>Send</button></form></section>
+<section><h2>Tool activity</h2><div id="tools"><span class="msg system">No tool calls yet.</span></div></section>
+</div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id)
+const statusEl = $("status"), startBtn = $("start"), muteBtn = $("mute"), stopBtn = $("stop")
+const tokenInput = $("token"), hint = $("hint"), logEl = $("log"), toolsEl = $("tools")
+const textForm = $("text-form"), textInput = $("text-input")
+const RATE = 24000
+let ws, ctx, stream, worklet, source, resampler, ready = false, muted = false, stopping = false
+const sources = new Set()
+let nextPlay = 0, drafts = { user: null, assistant: null }
+
+tokenInput.value = new URLSearchParams(location.search).get("token") || localStorage.getItem("picoclaw.voice.token") || ""
+
+function setStatus(state, text) { statusEl.dataset.state = state; statusEl.textContent = text }
+function setRunning(running) {
+  startBtn.disabled = running; stopBtn.disabled = !running; muteBtn.disabled = !running
+  tokenInput.disabled = running
+}
+function bubble(role, text, draft) {
+  if (draft && drafts[role]) { drafts[role].lastChild.textContent += text; logEl.scrollTop = logEl.scrollHeight; return }
+  const el = document.createElement("div"); el.className = "msg " + role
+  const label = document.createElement("b"); label.textContent = role === "assistant" ? "PicoClaw" : role === "user" ? "You" : "System"
+  const body = document.createElement("span"); body.textContent = text
+  el.append(label, body); logEl.append(el); logEl.scrollTop = logEl.scrollHeight
+  if (role !== "system") drafts[role] = draft ? el : null
+}
+function finish(role, text) {
+  if (drafts[role]) { if (text) drafts[role].lastChild.textContent = text; drafts[role] = null }
+  else if (text) bubble(role, text)
+}
+function tool(callId, name, detail, isErr) {
+  let el = callId && toolsEl.querySelector(`[data-id="${CSS.escape(callId)}"]`)
+  if (!el) {
+    toolsEl.querySelector(".msg")?.remove()
+    el = document.createElement("div"); el.className = "tool"; el.dataset.id = callId || ""
+    el.innerHTML = "<b></b><pre></pre>"; el.querySelector("b").textContent = name || "tool"; toolsEl.append(el)
+  }
+  if (isErr) el.classList.add("err")
+  if (detail !== undefined) el.querySelector("pre").textContent = detail
+  toolsEl.scrollTop = toolsEl.scrollHeight
+}
+function b64(bytes) {
+  let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(s)
+}
+function unb64(v) { const s = atob(v), out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out }
+function pcm16(samples) {
+  const out = new Int16Array(samples.length)
+  for (let i = 0; i < samples.length; i++) { const s = Math.max(-1, Math.min(1, samples[i])); out[i] = Math.round(s < 0 ? s * 32768 : s * 32767) }
+  return new Uint8Array(out.buffer)
+}
+function to24k(samples, inRate) {
+  if (inRate === RATE) return samples
+  if (!resampler || resampler.ratio !== inRate / RATE) resampler = { ratio: inRate / RATE, buf: new Float32Array(0), pos: 0 }
+  const merged = new Float32Array(resampler.buf.length + samples.length)
+  merged.set(resampler.buf); merged.set(samples, resampler.buf.length)
+  const out = []; let pos = resampler.pos
+  while (pos + 1 < merged.length) {
+    const i = Math.floor(pos), f = pos - i
+    out.push(merged[i] + (merged[i + 1] - merged[i]) * f); pos += resampler.ratio
+  }
+  const drop = Math.min(Math.floor(pos), merged.length)
+  resampler.buf = merged.slice(drop); resampler.pos = pos - drop
+  return Float32Array.from(out)
+}
+function flush() {
+  for (const s of sources) { try { s.stop() } catch {} }
+  sources.clear(); nextPlay = 0
+}
+function play(bytes) {
+  if (!ctx) return
+  const n = Math.floor(bytes.byteLength / 2); if (!n) return
+  const view = new DataView(bytes.buffer, bytes.byteOffset, n * 2)
+  const buf = ctx.createBuffer(1, n, RATE), ch = buf.getChannelData(0)
+  for (let i = 0; i < n; i++) ch[i] = view.getInt16(i * 2, true) / 32768
+  const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination)
+  const at = Math.max(ctx.currentTime + 0.03, nextPlay); src.start(at); nextPlay = at + buf.duration
+  sources.add(src); src.onended = () => sources.delete(src)
+}
+async function startAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext
+  try { ctx = new AC({ sampleRate: RATE }) } catch { ctx = new AC() }
+  await ctx.resume()
+  const code = `class P extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(2048);this.n=0}
+process(i){const x=i[0]&&i[0][0];if(!x)return true;let o=0;while(o<x.length){const t=Math.min(x.length-o,this.b.length-this.n);this.b.set(x.subarray(o,o+t),this.n);this.n+=t;o+=t;if(this.n===this.b.length){this.port.postMessage(this.b.slice());this.n=0}}return true}}
+registerProcessor("pcm",P)`
+  const url = URL.createObjectURL(new Blob([code], { type: "application/javascript" }))
+  try { await ctx.audioWorklet.addModule(url) } finally { URL.revokeObjectURL(url) }
+  stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
+  source = ctx.createMediaStreamSource(stream); worklet = new AudioWorkletNode(ctx, "pcm")
+  worklet.port.onmessage = (e) => {
+    if (!ws || ws.readyState !== 1 || !ready || muted || stopping) return
+    const samples = to24k(e.data, ctx.sampleRate)
+    if (samples.length) ws.send(JSON.stringify({ type: "audio", audio: b64(pcm16(samples)) }))
+  }
+  source.connect(worklet); resampler = null
+}
+function stopAudio() {
+  if (worklet) { worklet.port.onmessage = null; try { worklet.disconnect() } catch {} }
+  if (source) { try { source.disconnect() } catch {} }
+  if (stream) stream.getTracks().forEach((t) => t.stop())
+  worklet = source = stream = null; flush()
+  if (ctx) { const c = ctx; ctx = null; void c.close().catch(() => {}) }
+}
+function handle(msg) {
+  switch (msg.type) {
+    case "ready": ready = true; setStatus("listening", "Listening · " + (msg.model || "realtime")); hint.textContent = "Speak naturally. You can interrupt at any time."; break
+    case "audio": if (msg.audio) play(unb64(msg.audio)); if (statusEl.dataset.state !== "speaking") setStatus("speaking", "Speaking"); break
+    case "speech_started": flush(); setStatus("listening", "Listening"); break
+    case "speech_stopped": setStatus("thinking", "Thinking"); break
+    case "response_started": if (statusEl.dataset.state !== "speaking") setStatus("thinking", "Thinking"); break
+    case "response_done": if (ready && !muted) setStatus("listening", "Listening"); break
+    case "response_canceled": flush(); setStatus("listening", "Listening"); break
+    case "transcript": msg.final ? finish(msg.role, msg.text || "") : (msg.text && bubble(msg.role, msg.text, true)); break
+    case "tool_call": tool(msg.call_id, msg.name, msg.arguments); break
+    case "tool_result": tool(msg.call_id, msg.name, msg.output, msg.is_error); break
+    case "message": bubble("system", msg.content || ""); break
+    case "error": bubble("system", "Error: " + (msg.message || "unknown")); setStatus("error", "Error"); break
+  }
+}
+function cleanup() {
+  ready = false
+  if (ws) { ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null; try { ws.close() } catch {}; ws = null }
+  stopAudio(); setRunning(false)
+}
+async function start() {
+  if (ws) return
+  stopping = false; ready = false; muted = false; muteBtn.textContent = "Mute mic"; drafts = { user: null, assistant: null }
+  logEl.replaceChildren(); toolsEl.replaceChildren()
+  if (!navigator.mediaDevices?.getUserMedia) { setStatus("error", "Microphone unavailable"); hint.textContent = "Open this page via localhost or HTTPS."; return }
+  const token = tokenInput.value.trim()
+  token ? localStorage.setItem("picoclaw.voice.token", token) : localStorage.removeItem("picoclaw.voice.token")
+  setRunning(true); setStatus("thinking", "Connecting…")
+  try { await startAudio() } catch (e) { cleanup(); setStatus("error", "Microphone error"); hint.textContent = String(e.message || e); return }
+  const url = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/voice/ws`
+  ws = token ? new WebSocket(url, ["token." + token]) : new WebSocket(url)
+  ws.onmessage = (e) => { try { handle(JSON.parse(e.data)) } catch {} }
+  ws.onerror = () => { if (!stopping) { setStatus("error", "Connection error"); hint.textContent = "Check the channel token and that voice_realtime is enabled." } }
+  ws.onclose = () => { const wasStopping = stopping; cleanup(); setStatus(wasStopping ? "idle" : "error", "Disconnected") }
+}
+function stop() {
+  stopping = true; ready = false
+  if (ws?.readyState === 1) { try { ws.send(JSON.stringify({ type: "stop" })) } catch {} }
+  cleanup(); setStatus("idle", "Disconnected")
+}
+startBtn.onclick = () => void start()
+stopBtn.onclick = stop
+muteBtn.onclick = () => { muted = !muted; muteBtn.textContent = muted ? "Unmute mic" : "Mute mic"; if (muted) flush() }
+textForm.onsubmit = (e) => {
+  e.preventDefault(); const text = textInput.value.trim(); if (!text) return
+  if (!ws || ws.readyState !== 1) { hint.textContent = "Start a session first."; return }
+  bubble("user", text); ws.send(JSON.stringify({ type: "text", text })); textInput.value = ""
+}
+addEventListener("beforeunload", () => { stopping = true; cleanup() })
+setRunning(false)
+</script>
+</body>
+</html>

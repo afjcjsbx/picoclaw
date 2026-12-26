@@ -30,6 +30,7 @@ Talk to your picoclaw through Telegram, Discord, WhatsApp, Matrix, QQ, DingTalk,
 | **MQTT**             | ⭐ Easy            | Any MQTT client via broker pub/sub                    | [Docs](../channels/mqtt/)                                                                              |
 | **MaixCam**          | ⭐ Easy            | Hardware integration channel for Sipeed AI cameras    | [Docs](../channels/maixcam/)                                                                           |
 | **Pico**             | ⭐ Easy            | Native PicoClaw protocol channel                      | [Docs](../channels/pico/)                                                                                        |
+| **Live Voice**       | ⭐ Easy            | Audio-only full-duplex realtime voice with tool calls | [Docs](../channels/voice-realtime/)                                                                            |
 
 ## Outbound-only channels
 

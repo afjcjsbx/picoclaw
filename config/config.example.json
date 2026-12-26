@@ -122,6 +122,13 @@
       "api_base": "https://api.openai.com/v1"
     },
     {
+      "_comment": "Realtime speech-to-speech model for channel_list.voice_realtime (audio-only live voice).",
+      "model_name": "openai-realtime",
+      "model": "openai/gpt-realtime-2.1",
+      "api_keys": ["sk-your-openai-key"],
+      "api_base": "https://api.openai.com/v1"
+    },
+    {
       "model_name": "claude-sonnet-4.6",
       "model": "anthropic/claude-sonnet-4.6",
       "api_keys": ["sk-ant-your-key"],
@@ -394,6 +401,18 @@
         "session_id": "",
         "ping_interval": 30,
         "read_timeout": 60
+      }
+    },
+    "voice_realtime": {
+      "enabled": false,
+      "type": "voice_realtime",
+      "allow_from": [],
+      "settings": {
+        "token": "YOUR_VOICE_REALTIME_TOKEN",
+        "model_name": "openai-realtime",
+        "voice": "marin",
+        "instructions": "",
+        "tools_enabled": true
       }
     },
     "irc": {
