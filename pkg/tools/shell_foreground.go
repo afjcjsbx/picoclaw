@@ -260,6 +260,9 @@ func (t *ExecTool) runSync(
 		ExitNote:     exitNote,
 	}
 	forLLM := formatExecRunMeta(meta) + "\n" + output
+	if view.Truncated {
+		forLLM += "\n\n" + execTruncatedGuidance(artifactPath)
+	}
 	if outcome.timedOut {
 		// A timeout is the moment we know the command outlived a foreground
 		// call, so point the model at tracked sessions instead of letting it
@@ -268,6 +271,17 @@ func (t *ExecTool) runSync(
 	}
 
 	return newExecResult(forLLM, forUser, outcome.err != nil, outcome.err, artifactPath, spillCapped)
+}
+
+// execTruncatedGuidance points the model at the saved artifact instead of
+// encouraging it to re-run an output-heavy command and burn context again.
+func execTruncatedGuidance(artifactPath string) string {
+	if artifactPath != "" {
+		return "[Output truncated: inspect the saved artifact with read_file (offset/length) " +
+			"or search_files instead of re-running the command.]"
+	}
+	return "[Output truncated: use a narrower command or redirect output to a file and " +
+		"inspect it with read_file or search_files instead of re-running the command.]"
 }
 
 // foregroundRun is a started foreground command whose merged output is being

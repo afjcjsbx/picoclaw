@@ -515,6 +515,9 @@ func artifactReadInstructions(
 			)
 		}
 		b.WriteString(
+			"Use read_file with offset/length or search_files on the artifact instead of re-running the command. ",
+		)
+		b.WriteString(
 			"Reading it end-to-end wastes context and can trigger the per-turn tool-output budget; the head/tail preview already in this result is inline.",
 		)
 		return b.String()
@@ -527,16 +530,25 @@ func artifactReadInstructions(
 				"of that tool (for example start_line and max_lines), and use search_files or exec " +
 				"(grep/sed) for very large results. ",
 		)
+		b.WriteString(
+			"Inspect it with read_file's paging arguments or search_files instead of re-running the command. ",
+		)
 	case pagingNone:
 		b.WriteString(
 			"read_file is not available: use search_files or exec (grep, sed -n, head -c, tail -c) " +
 				"on the artifact path listed below. ",
+		)
+		b.WriteString(
+			"Inspect it with search_files or exec on the artifact path instead of re-running the command. ",
 		)
 	default:
 		fmt.Fprintf(&b,
 			"Page it with read_file (offset/length) using length=%d or less, and use search_files "+
 				"or exec (grep/sed) for very large results. ",
 			page,
+		)
+		b.WriteString(
+			"Use read_file with offset/length or search_files on the artifact instead of re-running the command. ",
 		)
 	}
 	b.WriteString("The head/tail preview already in this result is inline.")
