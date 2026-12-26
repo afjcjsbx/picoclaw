@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -589,11 +590,12 @@ func TestAgentLoop_ShutdownSessionEndHooksRunConcurrently(t *testing.T) {
 	for i := range sessionCount {
 		sessionKey := fmt.Sprintf("session-shutdown-%d", i)
 		key := sessionHookKey("agent-1", sessionKey)
-		al.activeSessionHooks[key] = &activeSessionHookState{
+		state := &activeSessionHookState{
 			agentID:    "agent-1",
 			sessionKey: sessionKey,
-			lastUsed:   uint64(i + 1),
 		}
+		al.activeSessionHooks[key] = state
+		al.touchSessionHookLocked(state)
 	}
 	al.sessionHooksMu.Unlock()
 	start := time.Now()
@@ -611,23 +613,29 @@ func TestAgentLoop_ShutdownSessionEndHooksRunConcurrently(t *testing.T) {
 }
 
 func TestSessionHookEvictionRemovesLeastRecentlyUsed(t *testing.T) {
-	al := &AgentLoop{activeSessionHooks: map[string]*activeSessionHookState{
-		"old":    {lastUsed: 1},
-		"recent": {lastUsed: 3},
-		"middle": {lastUsed: 2},
-	}}
+	al := &AgentLoop{
+		activeSessionHooks: map[string]*activeSessionHookState{},
+		sessionHookOrder:   list.New(),
+	}
+	for _, key := range []string{"old", "middle", "recent"} {
+		state := &activeSessionHookState{agentID: "agent-1", sessionKey: key}
+		al.activeSessionHooks[sessionHookKey("agent-1", key)] = state
+		al.touchSessionHookLocked(state)
+	}
+	// Touch an older entry: the order should now evict "middle", not "old".
+	al.touchSessionHookLocked(al.activeSessionHooks[sessionHookKey("agent-1", "old")])
 	al.evictOldestSessionHookLocked()
-	if _, ok := al.activeSessionHooks["old"]; ok {
+	if _, ok := al.activeSessionHooks[sessionHookKey("agent-1", "middle")]; ok {
 		t.Fatal("least recently used session was not evicted")
 	}
 	if len(al.activeSessionHooks) != 2 {
 		t.Fatalf("tracked sessions = %d, want 2", len(al.activeSessionHooks))
 	}
-	if _, ok := al.activeSessionHooks["recent"]; !ok {
+	if _, ok := al.activeSessionHooks[sessionHookKey("agent-1", "recent")]; !ok {
 		t.Fatal("recent session was evicted")
 	}
-	if _, ok := al.activeSessionHooks["middle"]; !ok {
-		t.Fatal("middle session was evicted")
+	if _, ok := al.activeSessionHooks[sessionHookKey("agent-1", "old")]; !ok {
+		t.Fatal("touched session was evicted")
 	}
 }
 

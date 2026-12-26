@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"container/list"
 	"context"
 	"fmt"
 	"sort"
@@ -29,7 +30,7 @@ type activeSessionHookState struct {
 	agentID    string
 	sessionKey string
 	context    *TurnContext
-	lastUsed   uint64
+	orderElem  *list.Element
 }
 
 type compactionHookRun struct {
@@ -63,24 +64,25 @@ func (al *AgentLoop) startSessionHooks(
 	if al.activeSessionHooks == nil {
 		al.activeSessionHooks = make(map[string]*activeSessionHookState)
 	}
+	if al.sessionHookOrder == nil {
+		al.sessionHookOrder = list.New()
+	}
 	if state, exists := al.activeSessionHooks[key]; exists {
 		state.context = cloneTurnContext(scope.context)
-		al.sessionHookSeq++
-		state.lastUsed = al.sessionHookSeq
+		al.touchSessionHookLocked(state)
 		al.sessionHooksMu.Unlock()
 		return nil
 	}
 	if len(al.activeSessionHooks) >= maxTrackedHookSessions {
 		al.evictOldestSessionHookLocked()
 	}
-	al.sessionHookSeq++
 	state := &activeSessionHookState{
 		agentID:    agent.ID,
 		sessionKey: sessionKey,
 		context:    cloneTurnContext(scope.context),
-		lastUsed:   al.sessionHookSeq,
 	}
 	al.activeSessionHooks[key] = state
+	al.touchSessionHookLocked(state)
 	al.sessionHooksMu.Unlock()
 
 	reason := SessionStartReasonNew
@@ -110,7 +112,7 @@ func (al *AgentLoop) startSessionHooks(
 	case HookActionAbortTurn, HookActionHardAbort:
 		al.sessionHooksMu.Lock()
 		if al.activeSessionHooks[key] == state {
-			delete(al.activeSessionHooks, key)
+			al.forgetSessionHookStateLocked(key)
 		}
 		al.sessionHooksMu.Unlock()
 		reasonText := decision.Reason
@@ -123,20 +125,47 @@ func (al *AgentLoop) startSessionHooks(
 	return nil
 }
 
+func (al *AgentLoop) touchSessionHookLocked(state *activeSessionHookState) {
+	if state == nil {
+		return
+	}
+	if al.sessionHookOrder == nil {
+		al.sessionHookOrder = list.New()
+	}
+	if state.orderElem == nil {
+		state.orderElem = al.sessionHookOrder.PushBack(sessionHookKey(state.agentID, state.sessionKey))
+		return
+	}
+	al.sessionHookOrder.MoveToBack(state.orderElem)
+}
+
 func (al *AgentLoop) evictOldestSessionHookLocked() {
-	var oldestKey string
-	var oldestUsed uint64
-	first := true
-	for key, state := range al.activeSessionHooks {
-		if first || state.lastUsed < oldestUsed {
-			oldestKey = key
-			oldestUsed = state.lastUsed
-			first = false
-		}
+	if al == nil || al.sessionHookOrder == nil {
+		return
 	}
-	if !first {
-		delete(al.activeSessionHooks, oldestKey)
+	front := al.sessionHookOrder.Front()
+	if front == nil {
+		return
 	}
+	key, _ := front.Value.(string)
+	al.sessionHookOrder.Remove(front)
+	state := al.activeSessionHooks[key]
+	if state != nil {
+		state.orderElem = nil
+	}
+	delete(al.activeSessionHooks, key)
+}
+
+func (al *AgentLoop) forgetSessionHookStateLocked(key string) {
+	state := al.activeSessionHooks[key]
+	if state == nil {
+		return
+	}
+	if state.orderElem != nil && al.sessionHookOrder != nil {
+		al.sessionHookOrder.Remove(state.orderElem)
+		state.orderElem = nil
+	}
+	delete(al.activeSessionHooks, key)
 }
 
 // endSessionHooks fires session_end for one active session without forgetting
@@ -181,7 +210,7 @@ func (al *AgentLoop) forgetSessionHookState(agentID, sessionKey string) {
 		return
 	}
 	al.sessionHooksMu.Lock()
-	delete(al.activeSessionHooks, sessionHookKey(agentID, sessionKey))
+	al.forgetSessionHookStateLocked(sessionHookKey(agentID, sessionKey))
 	al.sessionHooksMu.Unlock()
 }
 
@@ -220,6 +249,7 @@ func (al *AgentLoop) endAllSessionHooks() {
 		states = append(states, state)
 	}
 	al.activeSessionHooks = make(map[string]*activeSessionHookState)
+	al.sessionHookOrder = list.New()
 	al.sessionHooksMu.Unlock()
 	if len(states) == 0 {
 		return
