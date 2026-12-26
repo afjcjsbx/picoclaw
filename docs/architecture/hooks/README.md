@@ -61,8 +61,8 @@ Everything else is exposed as read-only events.
   not force-stop the agent loop.
 - `after_compact` runs after a compaction actually completed successfully and
   receives the compaction response including the manual `/compact` `outcome`
-  (with token counts) when available. A `modify` decision can replace the
-  outcome used for the emitted event.
+  (with token counts) when available. A hook may return a replacement
+  `outcome`; only that outcome affects the emitted event payload.
 - `session_start`, `session_end`, `before_compact`, and `after_compact` can
   also be observed as runtime events through the `observe` aliases of the same
   name (canonical kinds: `agent.session.start`, `agent.session.end`,

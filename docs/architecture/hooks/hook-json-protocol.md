@@ -537,10 +537,11 @@ interceptor failures follow fail-closed handling unless `fail_open` is set.
 
 ### `hook.after_compact`
 
-Sent after a compaction actually completed. The response contains `reason`
+Sent after a compaction actually completed. The request contains `reason`
 and `outcome` when the context manager fills it (for example manual
-`/compact`). A `modify` response may replace `outcome`; the updated values are
-used for the `agent.compact.after` event payload.
+`/compact`). A response may include an `outcome` object; when present it
+replaces the outcome used for the `agent.compact.after` event payload. Other
+response fields are ignored.
 
 ```json
 {

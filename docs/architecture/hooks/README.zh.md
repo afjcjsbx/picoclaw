@@ -56,8 +56,8 @@ description: "当前仓库已经实现的 hook 系统说明：两类挂载方式
   `ErrCompactionAborted`。在 `before_compact` 和 `session_start` 上，
   `hard_abort` 与 `abort_turn` 效果相同，不会强制停止整个 agent loop。
 - `after_compact` 在压缩成功完成后运行，接收压缩响应（手动 `/compact`
-  时会带 `outcome` 和 token 数）。`modify` 可替换用于事件 payload 的
-  outcome。
+  时会带 `outcome` 和 token 数）。hook 可以返回替换用的 `outcome`；只有该
+  outcome 会用于事件 payload。
 - `session_start`、`session_end`、`before_compact`、`after_compact` 也可
   通过同名的 `observe` 别名观察（规范事件名：`agent.session.start`、
   `agent.session.end`、`agent.compact.before`、`agent.compact.after`）。

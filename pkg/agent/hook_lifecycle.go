@@ -10,7 +10,6 @@ import (
 	"time"
 
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
-	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 // maxTrackedHookSessions bounds the in-memory session lifecycle map. Evicting
@@ -434,19 +433,10 @@ func (al *AgentLoop) finishCompactionHooks(
 		outcome := *req.Outcome
 		resp.Outcome = &outcome
 	}
+	outcome := resp.Outcome
 	if al.hooks != nil {
-		next, decision := al.hooks.AfterCompact(ctx, resp)
-		if next != nil && next.Outcome != nil {
-			outcome := *next.Outcome
-			resp.Outcome = &outcome
-		}
-		if decision.normalizedAction() == HookActionAbortTurn ||
-			decision.normalizedAction() == HookActionHardAbort {
-			logger.WarnCF("hooks", "after_compact hook requested abort after compaction completed", map[string]any{
-				"session_key": hookReq.SessionKey,
-				"action":      string(decision.Action),
-				"reason":      decision.Reason,
-			})
+		if next := al.hooks.AfterCompact(ctx, resp); next != nil {
+			outcome = next
 		}
 	}
 
@@ -456,16 +446,16 @@ func (al *AgentLoop) finishCompactionHooks(
 		TokensBefore: run.tokensBefore,
 		TokensAfter:  tokensAfter,
 	}
-	if resp.Outcome != nil {
-		payload.Compacted = resp.Outcome.Compacted
-		if resp.Outcome.TokensBefore > 0 {
-			payload.TokensBefore = resp.Outcome.TokensBefore
+	if outcome != nil {
+		payload.Compacted = outcome.Compacted
+		if outcome.TokensBefore > 0 {
+			payload.TokensBefore = outcome.TokensBefore
 		}
-		if resp.Outcome.TokensAfter > 0 {
-			payload.TokensAfter = resp.Outcome.TokensAfter
+		if outcome.TokensAfter > 0 {
+			payload.TokensAfter = outcome.TokensAfter
 		}
-		payload.LeafSummaries = resp.Outcome.LeafSummaries
-		payload.CondensedSummaries = resp.Outcome.CondensedSummaries
+		payload.LeafSummaries = outcome.LeafSummaries
+		payload.CondensedSummaries = outcome.CondensedSummaries
 	}
 	al.emitEvent(runtimeevents.KindAgentCompactAfter, meta, payload)
 }

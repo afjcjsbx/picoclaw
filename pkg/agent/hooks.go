@@ -141,7 +141,7 @@ type SessionInterceptor interface {
 // with ErrCompactionAborted.
 type CompactInterceptor interface {
 	BeforeCompact(ctx context.Context, req *CompactHookRequest) (*CompactHookRequest, HookDecision, error)
-	AfterCompact(ctx context.Context, resp *CompactHookResponse) (*CompactHookResponse, HookDecision, error)
+	AfterCompact(ctx context.Context, resp *CompactHookResponse) (*commands.CompactOutcome, error)
 }
 
 const (
@@ -212,20 +212,6 @@ type CompactHookResponse struct {
 	SessionKey string                   `json:"session_key,omitempty"`
 	Reason     ContextCompressReason    `json:"reason,omitempty"`
 	Outcome    *commands.CompactOutcome `json:"outcome,omitempty"`
-}
-
-func (r *CompactHookResponse) Clone() *CompactHookResponse {
-	if r == nil {
-		return nil
-	}
-	cloned := *r
-	cloned.Meta = cloneHookMeta(r.Meta)
-	cloned.Context = cloneTurnContext(r.Context)
-	if r.Outcome != nil {
-		outcome := *r.Outcome
-		cloned.Outcome = &outcome
-	}
-	return &cloned
 }
 
 type LLMHookRequest struct {
@@ -993,37 +979,53 @@ func (hm *HookManager) BeforeCompact(
 }
 
 // AfterCompact runs post-compaction hooks. Like the other after-stage hooks it
-// fails open and passes through modifications in registration order.
+// fails open and passes through replacement outcomes in registration order.
 func (hm *HookManager) AfterCompact(
 	ctx context.Context,
 	resp *CompactHookResponse,
-) (*CompactHookResponse, HookDecision) {
+) *commands.CompactOutcome {
 	if hm == nil || resp == nil {
-		return resp, HookDecision{Action: HookActionContinue}
+		return nil
 	}
-	return runAfterHooks(
-		hm.snapshotHooks(),
-		resp,
-		(*CompactHookResponse).Clone,
-		func(v *CompactHookResponse) bool { return v == nil },
-		func(reg HookRegistration, current *CompactHookResponse) (*CompactHookResponse, HookDecision, error) {
-			interceptor, ok := reg.Hook.(CompactInterceptor)
-			if !ok {
-				return nil, HookDecision{Action: HookActionContinue}, nil
-			}
-			return runInterceptorHook(
-				ctx,
-				hm.interceptorTimeout,
-				reg.Name,
-				"after_compact",
-				func(hookCtx context.Context) (*CompactHookResponse, HookDecision, error) {
-					return interceptor.AfterCompact(hookCtx, current.Clone())
-				},
-			)
-		},
-		"after_compact",
-		hm.logUnsupportedAction,
-	)
+	current := cloneCompactOutcome(resp.Outcome)
+	for _, reg := range hm.snapshotHooks() {
+		interceptor, ok := reg.Hook.(CompactInterceptor)
+		if !ok {
+			continue
+		}
+		hookResp := *resp
+		hookResp.Outcome = cloneCompactOutcome(current)
+		next, _, err := runInterceptorHook(
+			ctx,
+			hm.interceptorTimeout,
+			reg.Name,
+			"after_compact",
+			func(hookCtx context.Context) (*commands.CompactOutcome, HookDecision, error) {
+				outcome, err := interceptor.AfterCompact(hookCtx, &hookResp)
+				return outcome, HookDecision{Action: HookActionContinue}, err
+			},
+		)
+		if err != nil {
+			logger.WarnCF("hooks", "After-stage hook failed; continuing without modification", map[string]any{
+				"hook":  reg.Name,
+				"stage": "after_compact",
+				"error": err.Error(),
+			})
+			continue
+		}
+		if next != nil {
+			current = cloneCompactOutcome(next)
+		}
+	}
+	return current
+}
+
+func cloneCompactOutcome(outcome *commands.CompactOutcome) *commands.CompactOutcome {
+	if outcome == nil {
+		return nil
+	}
+	cloned := *outcome
+	return &cloned
 }
 
 // mergeCompactHookRequest applies the optional fields set on patch to base,

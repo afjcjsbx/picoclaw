@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
@@ -124,7 +125,7 @@ type processHookBeforeCompactResponse struct {
 
 type processHookAfterCompactResponse struct {
 	processHookDecisionResponse
-	Response *CompactHookResponse `json:"response,omitempty"`
+	Outcome *commands.CompactOutcome `json:"outcome,omitempty"`
 }
 
 func NewProcessHook(ctx context.Context, name string, opts ProcessHookOptions) (*ProcessHook, error) {
@@ -377,19 +378,16 @@ func (ph *ProcessHook) BeforeCompact(
 func (ph *ProcessHook) AfterCompact(
 	ctx context.Context,
 	response *CompactHookResponse,
-) (*CompactHookResponse, HookDecision, error) {
+) (*commands.CompactOutcome, error) {
 	if ph == nil || !ph.stageEnabled("after_compact", ph.opts.InterceptCompact) {
-		return response, HookDecision{Action: HookActionContinue}, nil
+		return nil, nil
 	}
 
 	var resp processHookAfterCompactResponse
 	if err := ph.call(ctx, "hook.after_compact", response, &resp); err != nil {
-		return nil, HookDecision{}, err
+		return nil, err
 	}
-	if resp.Response == nil {
-		resp.Response = response
-	}
-	return resp.Response, HookDecision{Action: resp.Action, Reason: resp.Reason}, nil
+	return resp.Outcome, nil
 }
 
 func (ph *ProcessHook) stageEnabled(stage string, groupEnabled bool) bool {

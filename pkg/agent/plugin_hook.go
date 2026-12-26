@@ -6,6 +6,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 )
 
@@ -102,9 +103,9 @@ func (h *pluginHook) BeforeCompact(
 func (h *pluginHook) AfterCompact(
 	ctx context.Context,
 	resp *CompactHookResponse,
-) (*CompactHookResponse, HookDecision, error) {
+) (*commands.CompactOutcome, error) {
 	if resp == nil || !h.allowed(resp.Meta.AgentID, "after_compact") {
-		return resp, HookDecision{Action: HookActionContinue}, nil
+		return nil, nil
 	}
 	return h.ProcessHook.AfterCompact(ctx, resp)
 }

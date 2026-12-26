@@ -469,9 +469,10 @@ description: "所有 hook 使用 JSON-RPC 2.0 格式，每行一个 JSON 消息�
 
 ### `hook.after_compact`
 
-在压缩成功完成后发送。响应包含 `reason` 和 context manager 填写的
-`outcome`（例如手动 `/compact`，含 token 数）。`modify` 响应可以替换
-`outcome`，更新后的值用于 `agent.compact.after` 事件 payload。
+在压缩成功完成后发送。请求包含 `reason` 和 context manager 填写的
+`outcome`（例如手动 `/compact`，含 token 数）。响应可包含 `outcome` 对象；
+存在时会替换用于 `agent.compact.after` 事件 payload 的 outcome，其他响应
+字段忽略。
 
 ---
 

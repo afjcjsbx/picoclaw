@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
@@ -460,10 +461,9 @@ func (h *pluginMCPHook) BeforeCompact(
 func (h *pluginMCPHook) AfterCompact(
 	ctx context.Context,
 	resp *CompactHookResponse,
-) (*CompactHookResponse, HookDecision, error) {
-	decision := HookDecision{Action: HookActionContinue}
+) (*commands.CompactOutcome, error) {
 	if resp == nil || !h.allowsStage(resp.Meta.AgentID, "after_compact") {
-		return resp, decision, nil
+		return nil, nil
 	}
 	variables := hookVariables(nil, nil, nil, nil, nil)
 	variables["response"] = hookJSONValue(resp)
@@ -475,7 +475,7 @@ func (h *pluginMCPHook) AfterCompact(
 	if _, err := h.call(ctx, variables, nil); err != nil {
 		h.logFailure(err)
 	}
-	return resp, decision, nil
+	return nil, nil
 }
 
 func (h *pluginMCPHook) OnRuntimeEvent(ctx context.Context, event runtimeevents.Event) error {

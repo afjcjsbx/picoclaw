@@ -19,6 +19,20 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
+func cloneCompactHookResponseForTest(resp *CompactHookResponse) *CompactHookResponse {
+	if resp == nil {
+		return nil
+	}
+	cloned := *resp
+	cloned.Meta = cloneHookMeta(resp.Meta)
+	cloned.Context = cloneTurnContext(resp.Context)
+	if resp.Outcome != nil {
+		outcome := *resp.Outcome
+		cloned.Outcome = &outcome
+	}
+	return &cloned
+}
+
 func cloneSessionHookRequestForTest(req *SessionHookRequest) *SessionHookRequest {
 	if req == nil {
 		return nil
@@ -100,17 +114,17 @@ func (h *lifecycleTestHook) BeforeCompact(
 func (h *lifecycleTestHook) AfterCompact(
 	_ context.Context,
 	resp *CompactHookResponse,
-) (*CompactHookResponse, HookDecision, error) {
+) (*commands.CompactOutcome, error) {
 	h.mu.Lock()
-	h.afterCompact = append(h.afterCompact, resp.Clone())
+	h.afterCompact = append(h.afterCompact, cloneCompactHookResponseForTest(resp))
 	modify := h.afterModify
 	h.mu.Unlock()
 	if modify != nil {
-		next := resp.Clone()
+		next := cloneCompactHookResponseForTest(resp)
 		modify(next)
-		return next, HookDecision{Action: HookActionModify}, nil
+		return next.Outcome, nil
 	}
-	return resp, HookDecision{Action: HookActionContinue}, nil
+	return nil, nil
 }
 
 func (h *lifecycleTestHook) sessionStarts() []*SessionHookRequest {
@@ -328,9 +342,9 @@ func (h *errorCompactHook) BeforeCompact(
 
 func (h *errorCompactHook) AfterCompact(
 	_ context.Context,
-	resp *CompactHookResponse,
-) (*CompactHookResponse, HookDecision, error) {
-	return resp, HookDecision{Action: HookActionContinue}, nil
+	_ *CompactHookResponse,
+) (*commands.CompactOutcome, error) {
+	return nil, nil
 }
 
 func TestAgentLoop_BeforeCompactHookErrorPolicy(t *testing.T) {
@@ -836,9 +850,9 @@ func (h *compactPartialModifyHook) BeforeCompact(
 
 func (h *compactPartialModifyHook) AfterCompact(
 	_ context.Context,
-	resp *CompactHookResponse,
-) (*CompactHookResponse, HookDecision, error) {
-	return resp, HookDecision{Action: HookActionContinue}, nil
+	_ *CompactHookResponse,
+) (*commands.CompactOutcome, error) {
+	return nil, nil
 }
 
 func TestCompactHookPartialModifyPreservesUnsetFields(t *testing.T) {
