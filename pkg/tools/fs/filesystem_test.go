@@ -346,6 +346,10 @@ func TestFilesystemTool_WriteFile_OverwriteExplicitAllowed(t *testing.T) {
 	testFile := filepath.Join(tmpDir, "existing.txt")
 	os.WriteFile(testFile, []byte("original"), 0o644)
 
+	readTool := NewReadFileTool(tmpDir, false, MaxReadFileSize)
+	if readResult := readTool.Execute(context.Background(), map[string]any{"path": testFile}); readResult.IsError {
+		t.Fatalf("read before overwrite failed: %s", readResult.ForLLM)
+	}
 	tool := NewWriteFileTool("", false)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":      testFile,
@@ -514,6 +518,11 @@ func TestFilesystemTool_WriteFile_ResultReportsOverwritten(t *testing.T) {
 	testFile := filepath.Join(tmpDir, "note.txt")
 	assert.NoError(t, os.WriteFile(testFile, []byte("old"), 0o644))
 
+	if readResult := NewReadFileTool(tmpDir, false, MaxReadFileSize).Execute(
+		context.Background(), map[string]any{"path": testFile},
+	); readResult.IsError {
+		t.Fatalf("read before overwrite failed: %s", readResult.ForLLM)
+	}
 	tool := NewWriteFileTool("", false)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":      testFile,
@@ -762,7 +771,12 @@ func TestFilesystemTool_WriteFile_OverwriteSandboxed(t *testing.T) {
 	conflict := writeFileConflictPayload(t, result.ForLLM)
 	assert.Equal(t, filepath.Join(workspace, testFile), conflict.ResolvedPath)
 
-	// With overwrite=true → allowed
+	// With overwrite=true → allowed after a full read in this session
+	if readResult := NewReadFileTool(workspace, true, MaxReadFileSize).Execute(
+		context.Background(), map[string]any{"path": testFile},
+	); readResult.IsError {
+		t.Fatalf("read before overwrite failed: %s", readResult.ForLLM)
+	}
 	result = tool.Execute(context.Background(), map[string]any{
 		"path":      testFile,
 		"content":   "replaced in sandbox",
