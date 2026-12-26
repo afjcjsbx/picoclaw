@@ -48,10 +48,10 @@ func TestAgentLoop_MountProcessHook_LLMAndObserver(t *testing.T) {
 
 	eventLog := filepath.Join(t.TempDir(), "events.log")
 	if err := mountProcessHookForTest(context.Background(), al, "ipc-llm", ProcessHookOptions{
-		Command:      processHookHelperCommand(),
-		Env:          processHookHelperEnv("rewrite", eventLog),
-		Observe:      true,
-		InterceptLLM: true,
+		Command:         processHookHelperCommand(),
+		Env:             processHookHelperEnv("rewrite", eventLog),
+		Observe:         true,
+		InterceptStages: []string{"before_llm", "after_llm"},
 	}); err != nil {
 		t.Fatalf("MountProcessHook failed: %v", err)
 	}
@@ -86,9 +86,9 @@ func TestAgentLoop_MountProcessHook_ToolRewrite(t *testing.T) {
 
 	al.RegisterTool(&echoTextTool{})
 	if err := mountProcessHookForTest(context.Background(), al, "ipc-tool", ProcessHookOptions{
-		Command:       processHookHelperCommand(),
-		Env:           processHookHelperEnv("rewrite", ""),
-		InterceptTool: true,
+		Command:         processHookHelperCommand(),
+		Env:             processHookHelperEnv("rewrite", ""),
+		InterceptStages: []string{"before_tool", "after_tool"},
 	}); err != nil {
 		t.Fatalf("MountProcessHook failed: %v", err)
 	}
@@ -146,9 +146,9 @@ func TestAgentLoop_MountProcessHook_ApprovalDeny(t *testing.T) {
 	defer cleanup()
 
 	if err := mountProcessHookForTest(context.Background(), al, "ipc-approval", ProcessHookOptions{
-		Command:     processHookHelperCommand(),
-		Env:         processHookHelperEnv("deny", ""),
-		ApproveTool: true,
+		Command:         processHookHelperCommand(),
+		Env:             processHookHelperEnv("deny", ""),
+		InterceptStages: []string{"approve_tool"},
 	}); err != nil {
 		t.Fatalf("MountProcessHook failed: %v", err)
 	}
@@ -228,10 +228,10 @@ func TestAgentLoop_MountProcessHook_IsolationSupportsRelativeDirAndCommand(t *te
 	}
 
 	mountErr := mountProcessHookForTest(context.Background(), al, "ipc-relative", ProcessHookOptions{
-		Command:      []string{"./hook-helper", "-test.run=TestProcessHook_HelperProcess", "--"},
-		Dir:          relHookDir,
-		Env:          processHookHelperEnv("rewrite", ""),
-		InterceptLLM: true,
+		Command:         []string{"./hook-helper", "-test.run=TestProcessHook_HelperProcess", "--"},
+		Dir:             relHookDir,
+		Env:             processHookHelperEnv("rewrite", ""),
+		InterceptStages: []string{"before_llm", "after_llm"},
 	})
 	if mountErr != nil {
 		t.Fatalf("MountProcessHook failed with relative dir/command under isolation: %v", mountErr)
@@ -254,6 +254,19 @@ func TestAgentLoop_MountProcessHook_IsolationSupportsRelativeDirAndCommand(t *te
 	provider.mu.Unlock()
 	if lastModel != "process-model" {
 		t.Fatalf("expected process model, got %q", lastModel)
+	}
+}
+
+func TestProcessHookStageSetMatchesOnlyDeclaredStages(t *testing.T) {
+	ph := &ProcessHook{stages: newHookStageSet([]string{"after_llm", "session_start"})}
+	if ph.stageEnabled("before_llm") {
+		t.Fatal("undeclared before_llm stage was enabled")
+	}
+	if !ph.stageEnabled("after_llm") || !ph.stageEnabled("session_start") {
+		t.Fatal("declared stages were not enabled")
+	}
+	if ph.stageEnabled("session_end") {
+		t.Fatal("undeclared session_end stage was enabled")
 	}
 }
 

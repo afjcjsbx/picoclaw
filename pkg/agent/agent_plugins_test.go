@@ -211,7 +211,7 @@ func TestAgentPluginsAllowlist(t *testing.T) {
 
 func TestPluginHookScope(t *testing.T) {
 	// A nil ProcessHook would panic if a denied event or stage reached it.
-	h := &pluginHook{agents: []string{"allowed"}, stages: []string{"after_llm"}}
+	h := &pluginHook{agents: []string{"allowed"}}
 	request := &LLMHookRequest{
 		Meta:     HookMeta{AgentID: "allowed"},
 		Messages: []providers.Message{{Role: "user", Content: "hi"}},
@@ -232,17 +232,12 @@ func TestPluginHookScope(t *testing.T) {
 		t.Fatalf("%+v %v", decision, err)
 	}
 
-	lifecycle := &pluginHook{
-		agents: []string{"allowed"},
-		stages: []string{"session_start", "session_end", "before_compact", "after_compact"},
+	lifecycle := &pluginHook{agents: []string{"allowed"}}
+	if !lifecycle.allowed("allowed") {
+		t.Fatal("allowed agent should pass the plugin agent scope")
 	}
-	for _, stage := range []string{"session_start", "session_end", "before_compact", "after_compact"} {
-		if !lifecycle.allowed("allowed", stage) {
-			t.Fatalf("stage %q should be allowed", stage)
-		}
-		if lifecycle.allowed("denied", stage) {
-			t.Fatalf("stage %q should reject other agents", stage)
-		}
+	if lifecycle.allowed("denied") {
+		t.Fatal("other agent should be rejected by the plugin agent scope")
 	}
 	if decision, err := lifecycle.SessionStart(
 		context.Background(),

@@ -962,9 +962,9 @@ func TestHookManager_ProcessHookBeforeToolFailsClosed(t *testing.T) {
 				hm.ConfigureTimeouts(0, tc.timeout, 0)
 			}
 			processHook, err := NewProcessHook(context.Background(), "ipc-guard", ProcessHookOptions{
-				Command:       processHookHelperCommand(),
-				Env:           processHookHelperEnv(tc.mode, ""),
-				InterceptTool: true,
+				Command:         processHookHelperCommand(),
+				Env:             processHookHelperEnv(tc.mode, ""),
+				InterceptStages: []string{"before_tool", "after_tool"},
 			})
 			if err != nil {
 				hm.Close()

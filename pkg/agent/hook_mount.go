@@ -230,10 +230,9 @@ func processHookOptionsFromConfig(spec config.ProcessHookConfig) (ProcessHookOpt
 	}
 
 	opts := ProcessHookOptions{
-		Command:         append([]string(nil), spec.Command...),
-		Dir:             spec.Dir,
-		Env:             processHookEnvFromMap(spec.Env),
-		InterceptStages: append([]string(nil), spec.Intercept...),
+		Command: append([]string(nil), spec.Command...),
+		Dir:     spec.Dir,
+		Env:     processHookEnvFromMap(spec.Env),
 	}
 
 	observeKinds, observeEnabled, err := processHookObserveKindsFromConfig(spec.Observe)
@@ -244,27 +243,21 @@ func processHookOptionsFromConfig(spec config.ProcessHookConfig) (ProcessHookOpt
 	opts.ObserveKinds = observeKinds
 	opts.CompletedOnly = slices.Contains(spec.Observe, "turn_completed")
 
+	stages := make([]string, 0, len(spec.Intercept))
 	for _, intercept := range spec.Intercept {
 		switch intercept {
-		case "before_llm", "after_llm":
-			opts.InterceptLLM = true
-		case "before_tool", "after_tool":
-			opts.InterceptTool = true
-		case "approve_tool":
-			opts.ApproveTool = true
-		case "session_start", "session_end":
-			opts.InterceptSession = true
-		case "before_compact", "after_compact":
-			opts.InterceptCompact = true
+		case "before_llm", "after_llm", "before_tool", "after_tool", "approve_tool",
+			"session_start", "session_end", "before_compact", "after_compact":
+			stages = append(stages, intercept)
 		case "":
 			continue
 		default:
 			return ProcessHookOptions{}, fmt.Errorf("unsupported intercept %q", intercept)
 		}
 	}
+	opts.InterceptStages = stages
 
-	if !opts.Observe && !opts.InterceptLLM && !opts.InterceptTool && !opts.ApproveTool &&
-		!opts.InterceptSession && !opts.InterceptCompact {
+	if !opts.Observe && len(stages) == 0 {
 		return ProcessHookOptions{}, fmt.Errorf("no hook modes enabled")
 	}
 

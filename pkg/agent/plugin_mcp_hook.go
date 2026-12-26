@@ -47,7 +47,7 @@ type pluginMCPHook struct {
 	tool     *plugins.PluginTool
 	cfg      *config.Config
 
-	stages        map[string]bool
+	stages        hookStageSet
 	observeKinds  map[string]bool
 	observeAll    bool
 	completedOnly bool
@@ -68,12 +68,9 @@ func newPluginMCPHook(
 	hook := &pluginMCPHook{
 		al: al, pluginID: pluginID, agentID: agentID, agents: agents, spec: spec,
 		tool: tool, cfg: cfg, observeAll: observeAll,
-		stages:       make(map[string]bool, len(spec.Intercept)),
+		stages:       newHookStageSet(spec.Intercept),
 		observeKinds: make(map[string]bool, len(observeKinds)),
 		turnResults:  make(map[string]string),
-	}
-	for _, stage := range spec.Intercept {
-		hook.stages[stage] = true
 	}
 	for _, kind := range observeKinds {
 		hook.observeKinds[kind] = true
@@ -87,7 +84,7 @@ func (h *pluginMCPHook) allowsAgent(agentID string) bool {
 }
 
 func (h *pluginMCPHook) allowsStage(agentID, stage string) bool {
-	return h.allowsAgent(agentID) && h.stages[stage]
+	return h.allowsAgent(agentID) && h.stages.allows(stage)
 }
 
 func (h *pluginMCPHook) logFailure(err error) {

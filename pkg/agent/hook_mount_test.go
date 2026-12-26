@@ -124,8 +124,9 @@ func TestProcessHookOptionsFromConfigAcceptsLifecycleStages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("processHookOptionsFromConfig failed: %v", err)
 	}
-	if !opts.InterceptSession || !opts.InterceptCompact {
-		t.Fatalf("lifecycle options = %+v", opts)
+	wantStages := []string{"session_start", "session_end", "before_compact", "after_compact"}
+	if !slices.Equal(opts.InterceptStages, wantStages) {
+		t.Fatalf("lifecycle stages = %v, want %v", opts.InterceptStages, wantStages)
 	}
 
 	kinds, enabled, err := processHookObserveKindsFromConfig([]string{
