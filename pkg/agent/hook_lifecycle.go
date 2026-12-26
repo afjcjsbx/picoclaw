@@ -54,6 +54,9 @@ func (al *AgentLoop) startSessionHooks(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if !al.hasSessionLifecycleConsumers() {
+		return nil
+	}
 
 	key := sessionHookKey(agent.ID, sessionKey)
 	al.sessionHooksMu.Lock()
@@ -64,7 +67,7 @@ func (al *AgentLoop) startSessionHooks(
 		al.sessionHookOrder = list.New()
 	}
 	if state, exists := al.activeSessionHooks[key]; exists {
-		state.context = cloneTurnContext(scope.context)
+		state.context = scope.context
 		al.touchSessionHookLocked(state)
 		al.sessionHooksMu.Unlock()
 		return nil
@@ -75,7 +78,7 @@ func (al *AgentLoop) startSessionHooks(
 	state := &activeSessionHookState{
 		agentID:    agent.ID,
 		sessionKey: sessionKey,
-		context:    cloneTurnContext(scope.context),
+		context:    scope.context,
 	}
 	al.activeSessionHooks[key] = state
 	al.touchSessionHookLocked(state)
@@ -237,6 +240,13 @@ func (al *AgentLoop) runSessionEndHooks(
 // in this runtime. It runs before HookManager.Close so process hooks can reply.
 func (al *AgentLoop) endAllSessionHooks() {
 	if al == nil {
+		return
+	}
+	if !al.hasSessionLifecycleConsumers() {
+		al.sessionHooksMu.Lock()
+		al.activeSessionHooks = make(map[string]*activeSessionHookState)
+		al.sessionHookOrder = list.New()
+		al.sessionHooksMu.Unlock()
 		return
 	}
 	al.sessionHooksMu.Lock()
@@ -453,6 +463,35 @@ func (al *AgentLoop) finishCompactionHooks(
 		payload.CondensedSummaries = outcome.CondensedSummaries
 	}
 	al.emitEvent(runtimeevents.KindAgentCompactAfter, meta, payload)
+}
+
+// hasSessionLifecycleConsumers reports whether session_start/session_end hooks
+// or runtime event observers need active-session tracking.
+func (al *AgentLoop) hasSessionLifecycleConsumers() bool {
+	if al == nil {
+		return false
+	}
+	if al.hooks != nil {
+		for _, reg := range al.hooks.snapshotHooks() {
+			if _, ok := reg.Hook.(SessionInterceptor); ok {
+				return true
+			}
+			if observer, ok := reg.Hook.(RuntimeEventObserver); ok {
+				if scoped, ok := observer.(interface{ observesRuntimeKinds(...string) bool }); ok &&
+					!scoped.observesRuntimeKinds(
+						runtimeevents.KindAgentSessionStart.String(),
+						runtimeevents.KindAgentSessionEnd.String(),
+					) {
+					continue
+				}
+				return true
+			}
+		}
+	}
+	return al.hasRuntimeEventObservers(
+		runtimeevents.KindAgentSessionStart,
+		runtimeevents.KindAgentSessionEnd,
+	)
 }
 
 // hasCompactionHookObservers reports whether any configured hook can consume

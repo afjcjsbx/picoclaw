@@ -209,6 +209,49 @@ func TestAgentLoop_SessionLifecycleHooks(t *testing.T) {
 	}
 }
 
+func TestAgentLoop_SkipsSessionTrackingWithoutConsumers(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	al, _, cleanup := newHookTestLoop(t, provider)
+	defer cleanup()
+	if _, err := al.ProcessDirect(context.Background(), "hello", "session-unobserved"); err != nil {
+		t.Fatalf("ProcessDirect: %v", err)
+	}
+	al.sessionHooksMu.Lock()
+	tracked := len(al.activeSessionHooks)
+	al.sessionHooksMu.Unlock()
+	if tracked != 0 {
+		t.Fatalf("tracked sessions without consumers = %d, want 0", tracked)
+	}
+}
+
+func TestAgentLoop_TracksSessionsForRuntimeObservers(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	al, _, cleanup := newHookTestLoop(t, provider)
+	defer cleanup()
+	runtimeCh, closeRuntimeEvents := subscribeRuntimeEventsForTest(
+		t,
+		al,
+		8,
+		runtimeevents.KindAgentSessionStart,
+		runtimeevents.KindAgentSessionEnd,
+	)
+	defer closeRuntimeEvents()
+	sessionKey := "session-observed"
+	if _, err := al.ProcessDirect(context.Background(), "hello", sessionKey); err != nil {
+		t.Fatalf("ProcessDirect: %v", err)
+	}
+	al.sessionHooksMu.Lock()
+	tracked := len(al.activeSessionHooks)
+	al.sessionHooksMu.Unlock()
+	if tracked != 1 {
+		t.Fatalf("tracked sessions with runtime observer = %d, want 1", tracked)
+	}
+	events := collectRuntimeEventStream(runtimeCh)
+	if _, ok := findRuntimeEvent(events, runtimeevents.KindAgentSessionStart); !ok {
+		t.Fatal("expected agent.session.start event")
+	}
+}
+
 func TestAgentLoop_ClearSessionEndHookSeesHistory(t *testing.T) {
 	provider := &llmHookTestProvider{}
 	al, agent, cleanup := newHookTestLoop(t, provider)
