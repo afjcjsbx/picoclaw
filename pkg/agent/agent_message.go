@@ -366,8 +366,9 @@ func (al *AgentLoop) processSystemMessage(
 		content = content[idx+8:] // Extract just the result part
 	}
 
-	// Skip internal channels - only log, don't send to user
-	if constants.IsInternalChannel(originChannel) {
+	// Skip internal channels - only log, don't send to user. A wake_session
+	// job is the exception: it continues an internal conversation on purpose.
+	if constants.IsInternalChannel(originChannel) && msg.SenderID != constants.CronWakeSender {
 		logger.InfoCF("agent", "Subagent completed (internal channel)",
 			map[string]any{
 				"sender_id":   msg.SenderID,

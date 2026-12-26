@@ -47,6 +47,11 @@ type CronPayload struct {
 	Command string `json:"command,omitempty"`
 	Channel string `json:"channel,omitempty"`
 	To      string `json:"to,omitempty"`
+	// WakeSession delivers the job as a system message to the originating
+	// conversation instead of starting a fresh cron session.
+	WakeSession bool   `json:"wakeSession,omitempty"`
+	SessionKey  string `json:"sessionKey,omitempty"`
+	AgentID     string `json:"agentId,omitempty"`
 }
 
 // CronRunRecord is one past execution of a job. The scheduler keeps a small

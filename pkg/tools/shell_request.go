@@ -3,8 +3,10 @@ package tools
 import (
 	"context"
 	"runtime"
+	"strings"
 	"time"
 
+	"github.com/afjcjsbx/picoclaw/pkg/session"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
@@ -73,6 +75,7 @@ func (t *ExecTool) executeRun(
 	ctx context.Context,
 	args map[string]any,
 	cb toolshared.AsyncCallback,
+	scheduled bool,
 ) *toolshared.ToolResult {
 	req, errResult := parseRunRequest(args)
 	if errResult != nil {
@@ -82,6 +85,10 @@ func (t *ExecTool) executeRun(
 	// Parse once. The trailing-'&' converter, detach check, command guard and
 	// exit note all consume the same AST instead of re-parsing the text.
 	analysis := shellguard.Analyze(req.command)
+
+	if sleepErr := t.rejectBlockingSleep(ctx, analysis, scheduled); sleepErr != nil {
+		return sleepErr
+	}
 
 	plan, errResult := t.planRun(req, analysis)
 	if errResult != nil {
@@ -100,6 +107,28 @@ func (t *ExecTool) executeRun(
 		return t.runBackground(ctx, plan.command, cwd, req.pty, plan.note, notify, cb)
 	}
 	return t.runSync(ctx, plan.command, cwd, plan.timeout, analysis, cb, req.notify)
+}
+
+func (t *ExecTool) rejectBlockingSleep(
+	ctx context.Context,
+	analysis shellguard.Analysis,
+	scheduled bool,
+) *toolshared.ToolResult {
+	if scheduled || !t.wakeSessionEnabled || !analysis.TopLevelSleep() {
+		return nil
+	}
+	sessionKey := strings.TrimSpace(toolshared.ToolSessionKey(ctx))
+	if !session.IsExplicitSessionKey(sessionKey) || strings.HasPrefix(sessionKey, "agent:cron-") {
+		return nil
+	}
+	if toolshared.ToolChannel(ctx) == "" || toolshared.ToolChatID(ctx) == "" {
+		return nil
+	}
+	return toolshared.ErrorResult(
+		"blocking exec sleep is disabled in active conversations; " +
+			"use cron with action='add', at_seconds=<seconds>, message=<what to do on wake>, " +
+			"wake_session=true, then end your turn so this session resumes when the timer fires",
+	)
 }
 
 func parseRunRequest(args map[string]any) (runRequest, *toolshared.ToolResult) {

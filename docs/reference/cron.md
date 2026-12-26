@@ -127,8 +127,8 @@ Example tool calls:
 {"action":"update","job_id":"79095b2f5685a0f2","cron_expr":"30 10 * * *"}
 ```
 
-`update` accepts `name`, `message`, `command`, `timezone`, and at most one
-schedule field (`at_seconds`, `every_seconds`, or `cron_expr`).
+`update` accepts `name`, `message`, `command`, `timezone`, `wake_session`, and
+at most one schedule field (`at_seconds`, `every_seconds`, or `cron_expr`).
 Omit `command` to preserve it, set `command` to a non-empty string to replace
 it, or set `command` to `""` to clear it. Setting or replacing a command
 requires the same channel allowlist and confirmation gates as command
@@ -164,13 +164,21 @@ like a scheduled run.
 
 ## Execution Modes
 
-Jobs are stored with a message payload. When a job fires, PicoClaw picks one of two execution paths based on the payload.
+Jobs are stored with a message payload. When a job fires, PicoClaw picks one of three execution paths based on the payload.
 
 ### `command`
 
 When a cron-tool job includes `command`, PicoClaw runs that shell command through the `exec` tool and publishes the command output directly to the job's channel and recipient. The saved `message` becomes descriptive text only; the scheduled action is the shell command. Command jobs do not go through the agent.
 
 The current CLI `picoclaw cron add` command does not expose a `command` flag.
+
+### Wake session
+
+`wake_session` defaults to `false`. When set to `true` on a one-time `at_seconds` job, it serves as a non-blocking wait in the current session instead of running a blocking `exec sleep`: the job resumes the conversation that created it instead of forking a new `agent:cron-...` session. The tool stores `payload.wakeSession`, the originating `payload.sessionKey` and `payload.agentId` alongside the existing `payload.channel` and `payload.to` target. When the timer fires, PicoClaw injects a `system` message into that same session; the agent loop serializes it with any turn already running in the session, keeps the full conversation history, and delivers the reply to the saved channel/chat. This pairs naturally with a persistent task that needs to pause and continue later.
+
+`wake_session` requires an active explicit session key and is rejected with `command`, `every_seconds`, or `cron_expr`. Because the wake turn continues a normal conversation rather than a fresh cron run, it keeps the `cron` tool available and is treated as an automated sender for exec approval (unknown commands fail closed instead of prompting the user). The wake job's `state.lastStatus` records that the system message was handed to the agent loop, like a background task, rather than waiting for the resulting turn to finish.
+
+When `tools.cron.enabled` is true, the `exec` tool also rejects standalone foreground `sleep` commands in an active conversation (including `&&` chains and subshells outside loops and cron command jobs) and tells the model to schedule a `wake_session` job and end its turn instead. This prevents the agent from blocking a turn with `exec sleep` when the same session can be resumed by the scheduler.
 
 ### Agent turn
 
