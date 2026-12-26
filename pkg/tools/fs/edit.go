@@ -85,9 +85,14 @@ func (t *EditFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 
 		beforeContent, afterContent, err := editFileWithPatch(t.fs, path, patchText)
 		if err != nil {
-			return ErrorResult(fmt.Sprintf("patch failed: %v", err))
+			return ErrorResult(fmt.Sprintf(
+				"patch failed: %v. Read the file with read_file to verify its current contents before retrying.",
+				err,
+			))
 		}
-		return DiffResult(ctx, path, beforeContent, afterContent)
+		res := DiffResult(ctx, path, beforeContent, afterContent)
+		recordCurrentFile(ctx, t.fs, t.workspace, path)
+		return res
 	}
 
 	oldText, ok := args["old_text"].(string)
@@ -102,9 +107,14 @@ func (t *EditFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 
 	beforeContent, afterContent, err := editFile(t.fs, path, oldText, newText)
 	if err != nil {
-		return ErrorResult(err.Error())
+		return ErrorResult(fmt.Sprintf(
+			"%v. Read the file with read_file to verify its current contents before retrying.",
+			err,
+		))
 	}
-	return DiffResult(ctx, path, beforeContent, afterContent)
+	res := DiffResult(ctx, path, beforeContent, afterContent)
+	recordCurrentFile(ctx, t.fs, t.workspace, path)
+	return res
 }
 
 type AppendFileTool struct {

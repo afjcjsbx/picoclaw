@@ -524,6 +524,7 @@ func (t *ReadFileTool) ForgetReads(sessionKey string) {
 	if t.limits != nil {
 		t.limits.dedup.forget(sessionKey)
 	}
+	sharedFileLedger.forget(sessionKey)
 }
 
 // readPageBudget is the page size for one call: the agent's per-turn inline
@@ -722,6 +723,9 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 
 	if len(data) == 0 {
 		t.dedup.record(dedupKey)
+		if offset == 0 && (totalSize == 0 || totalSize < 0) {
+			recordFullRead(ctx, t.workspace, path, fileInfo)
+		}
 		if totalSize == 0 || (totalSize < 0 && offset == 0) {
 			return NewToolResult("[file is empty (0 bytes); do not retry]")
 		}
@@ -770,6 +774,9 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 	// reaches the model. The header above is built from the raw byte counts,
 	// so the reported range and the pagination offsets stay valid.
 	t.dedup.record(dedupKey)
+	if offset == 0 && !hasMore {
+		recordFullRead(ctx, t.workspace, path, fileInfo)
+	}
 	return NewToolResult(header + "\n\n" + redactSecrets(string(data)))
 }
 
@@ -972,6 +979,9 @@ func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 
 	if linesRead == 0 && content.Len() == 0 && budgetCutLine == 0 {
 		t.dedup.record(dedupKey)
+		if startLine == 1 && (totalSize == 0 || totalSize < 0) {
+			recordFullRead(ctx, t.workspace, path, fileInfo)
+		}
 		if totalSize == 0 || (totalSize < 0 && startLine == 1) {
 			return NewToolResult("[file is empty (0 bytes); do not retry]")
 		}
@@ -1042,6 +1052,9 @@ func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		})
 
 	t.dedup.record(dedupKey)
+	if startLine == 1 && reachedEOF && truncatedLineNumber == 0 && budgetCutLine == 0 {
+		recordFullRead(ctx, t.workspace, path, fileInfo)
+	}
 	return NewToolResult(header + "\n\n" + content.String())
 }
 
@@ -1215,8 +1228,9 @@ func consumeLine(reader *bufio.Reader) (consumed int64, eof bool, err error) {
 }
 
 type WriteFileTool struct {
-	fs       fileSystem
-	altTools []string
+	fs        fileSystem
+	workspace string
+	altTools  []string
 }
 
 // maxWriteFileCompareBytes bounds how much write_file reads from an existing
@@ -1324,7 +1338,8 @@ func NewWriteFileTool(
 			workspace:  workspace,
 			restrict:   restrict,
 		},
-		altTools: []string{"append_file", "edit_file"},
+		workspace: workspace,
+		altTools:  []string{"append_file", "edit_file"},
 	}
 }
 
@@ -1460,12 +1475,24 @@ func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *ToolR
 			}
 			// Verify only the appended suffix: seeking past the old end keeps
 			// the read-back proportional to what this call actually wrote.
-			return t.successResult(writeActionAppended, path, appended, contentBytes, len(existing))
+			res := t.successResult(writeActionAppended, path, appended, contentBytes, len(existing))
+			if !res.IsError {
+				recordCurrentFile(ctx, t.fs, t.workspace, path)
+			}
+			return res
 		}
 	}
 
 	if exists && !overwrite {
 		return t.conflictResult(path, info.Size(), len(contentBytes))
+	}
+	if exists && overwrite && !hasCurrentFullRead(ctx, t.workspace, path, info) {
+		return ErrorResult(fmt.Sprintf(
+			"read_before_write: %s already exists and has not been fully read in this session "+
+				"(or it changed since the last read). Call read_file on it first, inspect its current "+
+				"contents, then retry write_file with overwrite=true. The file was not modified.",
+			path,
+		))
 	}
 
 	if err := t.fs.WriteFile(path, contentBytes); err != nil {
@@ -1476,7 +1503,11 @@ func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	if exists {
 		action = writeActionOverwritten
 	}
-	return t.successResult(action, path, len(contentBytes), contentBytes, 0)
+	res := t.successResult(action, path, len(contentBytes), contentBytes, 0)
+	if !res.IsError {
+		recordCurrentFile(ctx, t.fs, t.workspace, path)
+	}
+	return res
 }
 
 // successResult verifies the write and returns the structured payload. content

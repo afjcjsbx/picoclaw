@@ -8,7 +8,7 @@ PicoClaw ships a filesystem tool family for reading, writing, and searching file
 | Tool | What it does | Switch (default) |
 |------|--------------|------------------|
 | `read_file` | Read file contents, in byte-offset or line-numbered mode | `tools.read_file.enabled` (`true`) |
-| `write_file` | Create a file; identical and append-shaped rewrites are safe, other replacements require `overwrite=true` | `tools.write_file.enabled` (`true`) |
+| `write_file` | Create a file; identical and append-shaped rewrites are safe, other replacements require a current full read plus `overwrite=true` | `tools.write_file.enabled` (`true`) |
 | `edit_file` | Replace one exact text occurrence in a file | `tools.edit_file.enabled` (`true`) |
 | `append_file` | Append content to a file (creates it if missing) | `tools.append_file.enabled` (`true`) |
 | `delete_file` | Move a single regular file inside the writable sandbox to the workspace trash | `tools.delete_file.enabled` (`true`) |
@@ -94,6 +94,8 @@ Creates a file with the full content in one call. Writing a new path needs no fl
 - content that begins with the entire existing file is treated as an append: only the new suffix is written, so no data is lost and `overwrite` is not needed;
 - any other replacement fails unless `overwrite=true` is passed, which replaces the entire file and discards its current contents.
 
+`overwrite=true` is not sufficient by itself for an existing file: the session must also have a current full read of that file version. The first read must cover the whole file (a partial page does not count); a later external modification makes that read stale. When the precondition fails, `write_file` returns a `read_before_write` error naming `read_file`, leaves the file untouched, and the model must call `read_file` again before retrying. Successful `write_file` and `edit_file` calls record the new full-file version for the session, and session compaction/clear forgets the ledger together with the read dedup cache. This mirrors the read-before-write safety rule while keeping identical and append-shaped writes non-destructive.
+
 The failure result keeps the human-readable "file already exists" line and adds a `structured:` JSON object with `error` (`file_exists`), `path`, `resolved_path`, `recommended_action`, `available_actions`, `existing_bytes`, `new_bytes`, and `overwrite_required`. The model can therefore pick the next call from the path and recommended action without probing the filesystem.
 
 On success the tool returns a compact JSON object instead of a prose line (the result is silent, so only the model sees it):
@@ -112,7 +114,7 @@ The read-back streams the file through a fixed 32 KiB buffer, so verification do
 |----------|------|----------|-------------|
 | `path` | string | yes | Path to write |
 | `content` | string | yes | Full file content. Standard JSON escaping applies: `\n` for newline, `\\n` for a literal backslash-n |
-| `overwrite` | boolean | no | Set to `true` to replace an existing file in full, discarding its current contents. Not needed for new files, identical content, or an append-shaped write. Default: `false` |
+| `overwrite` | boolean | no | Set to `true` after a current full `read_file` to replace an existing file in full, discarding its current contents. Not needed for new files, identical content, or an append-shaped write. Default: `false` |
 
 For targeted changes, prefer `edit_file` or `append_file`: PicoClaw advertises those alternatives, and makes them the structured `recommended_action`, only when they are enabled. Writes to protected credential paths (and to `write_file`-specific denies such as `/etc/shadow` or the workspace `sessions` directory) are refused; write allow paths do not override the policy.
 
@@ -130,6 +132,8 @@ Edits an existing file by replacing a single, exact occurrence of `old_text` wit
 With `old_text`/`new_text`, the call fails when `old_text` is not found, or when it appears more than once (add more context to make the match unique).
 
 The result carries the unified diff (three context lines, `a/` and `b/` paths) to both the model and the chat UI, so a follow-up turn can inspect the exact context lines the edit matched, including EOF newline transitions, without re-reading the file. The model-facing context lines pass through the same credential scrubber as `read_file`; added and removed lines and the chat preview keep the verbatim text. The diff is only built for files under 64 KiB and 2,000 lines; larger files return the one-line summary plus a note to call `read_file`. To keep a single edit from flooding the model context, the model-facing diff is bounded to 12,288 characters with a head-and-tail window and an explicit omission notice; it stays under the historical 16 KiB inline budget, and on smaller context windows it is cut further to fit the per-result budget of the model serving the turn, so it is not replaced by a generic preview (the turn aggregate can still reduce it to one). The user-facing preview is bounded to 16 KiB. A cut diff is reported as truncated, and `read_file` returns the full contents.
+
+When an `edit_file` replacement or patch fails, the error tells the model to call `read_file` and verify the file's current contents before retrying; successful edits record the current file version for a following `write_file` overwrite.
 
 With `patch`, `edit_file` applies one or more hunks to the file. The patch may be wrapped in `*** Begin Patch` / `*** End Patch` and may include a `*** Update File: <path>` header; the header path must match `path`. Each hunk starts with `@@` (its text is informational) and uses lines prefixed with a space (context), `-` (removed), or `+` (added). `*** End of File` anchors the preceding hunk to the end of the file. Context matching starts after the previous hunk, falls back to the whole file when hunks are not in file order, and must be unique; trailing whitespace differences are tolerated, and matched context lines keep the bytes already in the file. A line containing only a single space is an empty context line; blank lines immediately before a closing directive are treated as formatting. A hunk with no context or removed lines must end with `*** End of File`, which appends its added lines at the end of the file; otherwise the call is rejected because the insertion point is ambiguous. Add, delete, move, and multi-file sections are rejected because `edit_file` edits exactly one existing file. Each matched line keeps its original LF or CRLF ending; inserted lines follow the replaced or adjacent line, so files with mixed line endings are preserved.
 
