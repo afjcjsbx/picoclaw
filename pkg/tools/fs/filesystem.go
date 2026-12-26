@@ -547,11 +547,11 @@ func (t *ReadFileTool) Name() string {
 func (t *ReadFileTool) Description() string {
 	switch t.mode {
 	case ReadModeLines:
-		return "Read a UTF-8 text file from the filesystem. Output includes line numbers as `LINE_NUMBER|LINE_CONTENT` (1-indexed). Supports partial reads via `start_line` and `max_lines`."
+		return "Read a UTF-8 text file from the filesystem. Output includes line numbers as `LINE_NUMBER|LINE_CONTENT` (1-indexed). Supports partial reads via `start_line` and `max_lines`. Use this instead of cat/head/tail/ls in the terminal."
 	case ReadModeBytes:
-		return "Read the contents of a file. Supports pagination via `offset` and `length`."
+		return "Read the contents of a file. Supports pagination via `offset` and `length`. Use this instead of cat/head/tail/ls in the terminal."
 	default:
-		return "Read a file. Text files return line-numbered output as `LINE_NUMBER|LINE_CONTENT` (1-indexed) and support `start_line`/`max_lines`. Binary files fall back to raw bytes: omit `offset` and `length` for the default byte range, or pass them to paginate. Passing either forces raw byte mode for text files too."
+		return "Read a file. Text files return line-numbered output as `LINE_NUMBER|LINE_CONTENT` (1-indexed) and support `start_line`/`max_lines`. Binary files fall back to raw bytes: omit `offset` and `length` for the default byte range, or pass them to paginate. Passing either forces raw byte mode for text files too. Use this instead of cat/head/tail/ls in the terminal."
 	}
 }
 
@@ -1354,6 +1354,7 @@ func (t *WriteFileTool) Name() string {
 
 func (t *WriteFileTool) Description() string {
 	desc := "Write content to a file, replacing any existing content (written byte-for-byte after argument decoding). " +
+		"Use this instead of echo/cat heredoc in the terminal. " +
 		"If the file exists, identical content is a no-op and content that only extends it is accepted; any other replacement requires overwrite=true, which replaces the ENTIRE file. " +
 		"Returns JSON with resolved_path, bytes_written, and verified (a byte-for-byte read-back). " + jsonEscapingNote
 	if phrase := t.altToolsPhrase(); phrase != "" {
