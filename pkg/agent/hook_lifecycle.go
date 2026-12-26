@@ -6,9 +6,7 @@ import (
 	"container/list"
 	"context"
 	"fmt"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
@@ -22,8 +20,7 @@ const (
 	maxTrackedHookSessions = 4096
 	// sessionShutdownHookBudget bounds the total time Close spends emitting
 	// session_end/shutdown across all tracked sessions.
-	sessionShutdownHookBudget  = 5 * time.Second
-	sessionShutdownHookWorkers = 8
+	sessionShutdownHookBudget = 5 * time.Second
 )
 
 type activeSessionHookState struct {
@@ -225,7 +222,7 @@ func (al *AgentLoop) runSessionEndHooks(
 	scope := al.newTurnEventScope(agentID, sessionKey, turnCtx)
 	meta := scope.meta(0, "session_end", "session.end")
 	al.emitEvent(runtimeevents.KindAgentSessionEnd, meta, SessionEndPayload{Reason: reason})
-	if al.hooks == nil {
+	if al.hooks == nil || ctx.Err() != nil {
 		return
 	}
 	req := &SessionHookRequest{
@@ -254,38 +251,18 @@ func (al *AgentLoop) endAllSessionHooks() {
 	if len(states) == 0 {
 		return
 	}
-	sort.Slice(states, func(i, j int) bool {
-		if states[i].agentID != states[j].agentID {
-			return states[i].agentID < states[j].agentID
-		}
-		return states[i].sessionKey < states[j].sessionKey
-	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), sessionShutdownHookBudget)
 	defer cancel()
-	workers := min(sessionShutdownHookWorkers, len(states))
-	jobs := make(chan *activeSessionHookState)
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for state := range jobs {
-				al.runSessionEndHooks(
-					ctx,
-					state.agentID,
-					state.sessionKey,
-					SessionEndReasonShutdown,
-					state.context,
-				)
-			}
-		}()
-	}
 	for _, state := range states {
-		jobs <- state
+		al.runSessionEndHooks(
+			ctx,
+			state.agentID,
+			state.sessionKey,
+			SessionEndReasonShutdown,
+			state.context,
+		)
 	}
-	close(jobs)
-	wg.Wait()
 }
 
 func (al *AgentLoop) compactionHookMeta(ctx context.Context, sessionKey string) HookMeta {

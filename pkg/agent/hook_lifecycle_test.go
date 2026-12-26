@@ -576,15 +576,15 @@ func TestAgentLoop_SessionEndRequiresActiveSession(t *testing.T) {
 	}
 }
 
-func TestAgentLoop_ShutdownSessionEndHooksRunConcurrently(t *testing.T) {
+func TestAgentLoop_ShutdownSessionEndHooksAllSessions(t *testing.T) {
 	provider := &llmHookTestProvider{}
 	al, _, cleanup := newHookTestLoop(t, provider)
-	hook := &lifecycleTestHook{endDelay: 150 * time.Millisecond}
+	hook := &lifecycleTestHook{endDelay: 5 * time.Millisecond}
 	if err := al.MountHook(NamedHook("lifecycle-shutdown", hook)); err != nil {
 		cleanup()
 		t.Fatalf("MountHook: %v", err)
 	}
-	const sessionCount = 16
+	const sessionCount = 4
 	al.sessionHooksMu.Lock()
 	al.activeSessionHooks = make(map[string]*activeSessionHookState, sessionCount)
 	for i := range sessionCount {
@@ -598,17 +598,31 @@ func TestAgentLoop_ShutdownSessionEndHooksRunConcurrently(t *testing.T) {
 		al.touchSessionHookLocked(state)
 	}
 	al.sessionHooksMu.Unlock()
-	start := time.Now()
 	al.endAllSessionHooks()
-	elapsed := time.Since(start)
 	if ends := hook.sessionEnds(); len(ends) != sessionCount {
 		cleanup()
 		t.Fatalf("session_end calls = %d, want %d", len(ends), sessionCount)
 	}
+	if len(al.activeSessionHooks) != 0 {
+		cleanup()
+		t.Fatalf("active sessions after shutdown = %d, want 0", len(al.activeSessionHooks))
+	}
 	cleanup()
-	// Serial execution would take at least 16 * 150ms = 2.4s.
-	if elapsed > 1200*time.Millisecond {
-		t.Fatalf("session_end shutdown took %s for %d sessions, want concurrent shutdown", elapsed, sessionCount)
+}
+
+func TestAgentLoop_SessionEndHookSkippedWhenContextExpired(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	al, _, cleanup := newHookTestLoop(t, provider)
+	defer cleanup()
+	hook := &lifecycleTestHook{}
+	if err := al.MountHook(NamedHook("lifecycle-expired", hook)); err != nil {
+		t.Fatalf("MountHook: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	al.runSessionEndHooks(ctx, "agent-1", "session-expired", SessionEndReasonShutdown, nil)
+	if ends := hook.sessionEnds(); len(ends) != 0 {
+		t.Fatalf("session_end calls with expired context = %d, want 0", len(ends))
 	}
 }
 

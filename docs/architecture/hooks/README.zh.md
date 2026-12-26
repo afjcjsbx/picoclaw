@@ -45,8 +45,9 @@ description: "当前仓库已经实现的 hook 系统说明：两类挂载方式
   才会发出 `agent.session.start` 事件。
 - `session_end` 在已激活会话被 `/clear`、`/new` 清空（`reason: "clear"`）
   以及 agent loop 关闭时（`reason: "shutdown"`）运行。`/clear` 时它先于
-  历史清理执行，hook 仍能读取会话内容；关闭时的 hook 共享有界超时并并发
-  执行。未在当前 runtime 激活的会话不会发出 `session_end`。
+  历史清理执行，hook 仍能读取会话内容；关闭时的 hook 在同一个有界超时内
+  顺序执行，超过截止时间后剩余的 hook 会被跳过。未在当前 runtime 激活的
+  会话不会发出 `session_end`。
 - `before_compact` 在每次压缩尝试前运行（`proactive_budget`, `llm_retry`,
   `threshold`, `manual`），接收压缩请求（`reason`, `budget`,
   `active_turn_messages`, `instructions`, `force`, `protection`）。

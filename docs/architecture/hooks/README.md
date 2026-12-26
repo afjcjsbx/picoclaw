@@ -46,8 +46,9 @@ Everything else is exposed as read-only events.
 - `session_end` runs when the user clears an activated session (`/clear`,
   `/new`, reason `clear`) and when the agent loop shuts down (reason
   `shutdown`). On `/clear` it runs before stored history is cleared so hooks
-  can still inspect it; shutdown hooks share a bounded timeout and run
-  concurrently. Closing the agent loop emits it before hooks are closed.
+  can still inspect it; shutdown hooks run sequentially within one bounded
+  timeout and hooks remaining after the deadline are skipped. Closing the
+  agent loop emits it before hooks are closed.
 - `before_compact` runs before every compaction attempt for any reason
   (`proactive_budget`, `llm_retry`, `threshold`, `manual`). It receives the
   compaction request (`reason`, `budget`, `active_turn_messages`,
