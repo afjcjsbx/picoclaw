@@ -293,11 +293,15 @@ func TestPluginMCPBeforeCompactFailureFailsClosed(t *testing.T) {
 	al.waitPlugins(ctx)
 
 	agentID := al.registry.GetDefaultAgent().ID
-	req := compactHookRequestFromCompact(&CompactRequest{
+	req := &CompactRequest{
 		SessionKey: "session-compact-hook-failure",
 		Reason:     ContextCompressReasonManual,
-	}, HookMeta{AgentID: agentID, SessionKey: "session-compact-hook-failure"})
-	_, decision := al.hooks.BeforeCompact(ctx, req)
+	}
+	_, decision := al.hooks.BeforeCompact(
+		ctx,
+		req,
+		HookMeta{AgentID: agentID, SessionKey: "session-compact-hook-failure"},
+	)
 	if decision.normalizedAction() != HookActionAbortTurn || decision.Outcome != HookOutcomeHookError {
 		t.Fatalf("BeforeCompact decision = %+v, want abort_turn with hook_error", decision)
 	}

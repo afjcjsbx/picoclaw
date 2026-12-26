@@ -884,8 +884,9 @@ func (hm *HookManager) SessionEnd(
 // an abort decision tells the caller to skip this compaction.
 func (hm *HookManager) BeforeCompact(
 	ctx context.Context,
-	req *CompactHookRequest,
-) (*CompactHookRequest, HookDecision) {
+	req *CompactRequest,
+	meta HookMeta,
+) (*CompactRequest, HookDecision) {
 	if hm == nil || req == nil {
 		return req, HookDecision{Action: HookActionContinue}
 	}
@@ -895,22 +896,28 @@ func (hm *HookManager) BeforeCompact(
 		return req, HookDecision{Action: HookActionContinue}
 	}
 
-	var current *CompactHookRequest
+	var current *CompactRequest
 	for _, reg := range hooks {
 		interceptor, ok := reg.Hook.(CompactInterceptor)
 		if !ok {
 			continue
 		}
 		if current == nil {
-			current = req.Clone()
+			copied := *req
+			if req.Protection != nil {
+				protection := *req.Protection
+				copied.Protection = &protection
+			}
+			current = &copied
 		}
+		hookReq := compactHookRequestFromCompact(current, meta)
 		next, decision, err := runInterceptorHook(
 			ctx,
 			hm.interceptorTimeout,
 			reg.Name,
 			"before_compact",
 			func(hookCtx context.Context) (*CompactHookRequest, HookDecision, error) {
-				return interceptor.BeforeCompact(hookCtx, current.Clone())
+				return interceptor.BeforeCompact(hookCtx, hookReq)
 			},
 		)
 		if err != nil {
@@ -922,9 +929,7 @@ func (hm *HookManager) BeforeCompact(
 		}
 		switch decision.normalizedAction() {
 		case HookActionContinue, HookActionModify:
-			if next != nil {
-				current = mergeCompactHookRequest(current, next)
-			}
+			applyCompactHookPatch(current, next)
 		case HookActionAbortTurn, HookActionHardAbort:
 			if decision.Outcome == "" {
 				decision.Outcome = HookOutcomeDenied
@@ -985,39 +990,6 @@ func cloneCompactOutcome(outcome *commands.CompactOutcome) *commands.CompactOutc
 	}
 	cloned := *outcome
 	return &cloned
-}
-
-// mergeCompactHookRequest applies the optional fields set on patch to base,
-// preserving the original request metadata and every omitted field.
-func mergeCompactHookRequest(base, patch *CompactHookRequest) *CompactHookRequest {
-	if base == nil {
-		return patch.Clone()
-	}
-	if patch == nil {
-		return base
-	}
-	merged := base.Clone()
-	if patch.Budget != nil {
-		value := *patch.Budget
-		merged.Budget = &value
-	}
-	if patch.ActiveTurnMessages != nil {
-		value := *patch.ActiveTurnMessages
-		merged.ActiveTurnMessages = &value
-	}
-	if patch.Protection != nil {
-		protection := *patch.Protection
-		merged.Protection = &protection
-	}
-	if patch.Instructions != nil {
-		value := *patch.Instructions
-		merged.Instructions = &value
-	}
-	if patch.Force != nil {
-		value := *patch.Force
-		merged.Force = &value
-	}
-	return merged
 }
 
 func (hm *HookManager) rebuildOrdered() {

@@ -31,7 +31,6 @@ type activeSessionHookState struct {
 
 type compactionHookRun struct {
 	meta         HookMeta
-	request      *CompactHookRequest
 	tokensBefore int
 }
 
@@ -303,31 +302,26 @@ func compactHookRequestFromCompact(req *CompactRequest, meta HookMeta) *CompactH
 	return out
 }
 
-func applyCompactHookRequest(original *CompactRequest, modified *CompactHookRequest) *CompactRequest {
-	if original == nil {
-		return nil
+func applyCompactHookPatch(dst *CompactRequest, patch *CompactHookRequest) {
+	if dst == nil || patch == nil {
+		return
 	}
-	if modified == nil {
-		return original
+	if patch.Budget != nil {
+		dst.Budget = *patch.Budget
 	}
-	next := *original
-	if modified.Budget != nil {
-		next.Budget = *modified.Budget
+	if patch.ActiveTurnMessages != nil {
+		dst.ActiveTurnMessages = *patch.ActiveTurnMessages
 	}
-	if modified.ActiveTurnMessages != nil {
-		next.ActiveTurnMessages = *modified.ActiveTurnMessages
+	if patch.Instructions != nil {
+		dst.Instructions = *patch.Instructions
 	}
-	if modified.Instructions != nil {
-		next.Instructions = *modified.Instructions
+	if patch.Force != nil {
+		dst.Force = *patch.Force
 	}
-	if modified.Force != nil {
-		next.Force = *modified.Force
+	if patch.Protection != nil {
+		protection := *patch.Protection
+		dst.Protection = &protection
 	}
-	if modified.Protection != nil {
-		protection := *modified.Protection
-		next.Protection = &protection
-	}
-	return &next
 }
 
 // beginCompactionHooks emits the before-compaction event and runs
@@ -352,9 +346,7 @@ func (al *AgentLoop) beginCompactionHooks(
 	meta := al.compactionHookMeta(ctx, req.SessionKey)
 	meta.Source = "before_compact"
 	meta.TracePath = "compact.before"
-	hookReq := compactHookRequestFromCompact(req, meta)
 	run.meta = meta
-	run.request = hookReq
 	run.tokensBefore = al.compactionHookHistoryTokens(req.SessionKey)
 	if req.Outcome != nil && req.Outcome.TokensBefore == 0 && run.tokensBefore > 0 {
 		req.Outcome.TokensBefore = run.tokensBefore
@@ -367,9 +359,9 @@ func (al *AgentLoop) beginCompactionHooks(
 	})
 
 	if al.hooks != nil {
-		next, decision := al.hooks.BeforeCompact(ctx, hookReq)
-		if next != nil {
-			hookReq = next
+		nextReq, decision := al.hooks.BeforeCompact(ctx, req, meta)
+		if nextReq != nil {
+			req = nextReq
 		}
 		switch decision.normalizedAction() {
 		case HookActionAbortTurn, HookActionHardAbort:
@@ -380,9 +372,7 @@ func (al *AgentLoop) beginCompactionHooks(
 			return nil, run, fmt.Errorf("%w: %s", ErrCompactionAborted, reason)
 		}
 	}
-	nextReq := applyCompactHookRequest(req, hookReq)
-	run.request = compactHookRequestFromCompact(nextReq, meta)
-	return nextReq, run, nil
+	return req, run, nil
 }
 
 // finishCompactionHooks emits the after-compaction event and runs after_compact
@@ -399,22 +389,18 @@ func (al *AgentLoop) finishCompactionHooks(
 		ctx = context.Background()
 	}
 
+	if req == nil {
+		return
+	}
 	meta := run.meta
 	meta.Source = "after_compact"
 	meta.TracePath = "compact.after"
-	hookReq := run.request
-	if hookReq == nil && req != nil {
-		hookReq = compactHookRequestFromCompact(req, meta)
-	}
-	if hookReq == nil {
-		return
-	}
 
 	// Fill the outcome before after_compact hooks run so they, and the emitted
 	// event, observe the post-compaction token count. The command adapter also
 	// populates these fields, but only after Compact has already returned.
-	tokensAfter := al.compactionHookHistoryTokens(hookReq.SessionKey)
-	if req != nil && req.Outcome != nil {
+	tokensAfter := al.compactionHookHistoryTokens(req.SessionKey)
+	if req.Outcome != nil {
 		if req.Outcome.TokensBefore == 0 && run.tokensBefore > 0 {
 			req.Outcome.TokensBefore = run.tokensBefore
 		}
@@ -426,8 +412,8 @@ func (al *AgentLoop) finishCompactionHooks(
 	resp := &CompactHookResponse{
 		Meta:       meta,
 		Context:    cloneTurnContext(meta.turnContext),
-		SessionKey: hookReq.SessionKey,
-		Reason:     hookReq.Reason,
+		SessionKey: req.SessionKey,
+		Reason:     req.Reason,
 	}
 	if req != nil && req.Outcome != nil {
 		outcome := *req.Outcome
@@ -441,7 +427,7 @@ func (al *AgentLoop) finishCompactionHooks(
 	}
 
 	payload := CompactAfterPayload{
-		Reason:       hookReq.Reason,
+		Reason:       req.Reason,
 		Compacted:    true,
 		TokensBefore: run.tokensBefore,
 		TokensAfter:  tokensAfter,
