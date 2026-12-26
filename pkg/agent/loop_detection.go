@@ -23,6 +23,15 @@ const (
 	loopStatusCritical
 )
 
+const (
+	loopCycleMinPeriod = 2
+	loopCycleMaxPeriod = 4
+	// Two repetitions of the longest tracked period are enough to prove a cycle.
+	loopCycleHistoryLength = 2 * loopCycleMaxPeriod
+	// A repeated multi-call pattern is a loop after two full repetitions.
+	loopCycleWarningRepetitions = 2
+)
+
 // hashToolCall hashes the exact semantic tool call. encoding/json emits map
 // keys in a stable order, so equivalent argument maps hash identically without
 // discarding meaningful values such as page numbers, paths, timestamps, or IDs.
@@ -159,6 +168,8 @@ func (ts *turnState) recordToolCall(toolName string, args map[string]any, result
 		// Polling the same task can return a new status without changing arguments.
 		ts.loopDetectionHistory = ts.loopDetectionHistory[:0]
 		ts.loopDetectionNext = 0
+		ts.loopCycleHistory = ts.loopCycleHistory[:0]
+		ts.loopCycleRuns = [loopCycleMaxPeriod + 1]int{}
 		return loopStatusNone, 0
 	}
 
@@ -181,12 +192,90 @@ func (ts *turnState) recordToolCall(toolName string, args map[string]any, result
 		}
 	}
 
+	frequencyStatus := loopStatusNone
 	switch {
 	case count >= cfg.CriticalThreshold:
-		return loopStatusCritical, count
+		frequencyStatus = loopStatusCritical
 	case count == cfg.RepeatThreshold:
-		return loopStatusWarning, count
-	default:
-		return loopStatusNone, count
+		frequencyStatus = loopStatusWarning
 	}
+	if cycleStatus, cycleCount := ts.recordLoopCycle(h, cfg); cycleStatus > frequencyStatus {
+		return cycleStatus, cycleCount
+	}
+	return frequencyStatus, count
+}
+
+// recordLoopCycle detects repeating blocks of two to four calls (A-B-A-B,
+// A-B-C-A-B-C, A-B-C-D-A-B-C-D). The cycle history is kept independently of
+// the sliding window, so a period-4 pattern can still reach criticalThreshold
+// repetitions even when a window of 20 calls cannot hold six copies of each
+// call. The pattern is matched on the same call hash as repeated calls, so a
+// cycle whose results keep changing remains progress.
+func (ts *turnState) recordLoopCycle(h uint64, cfg config.LoopDetectionConfig) (loopStatus, int) {
+	ts.loopCycleHistory = append(ts.loopCycleHistory, h)
+	if len(ts.loopCycleHistory) > loopCycleHistoryLength {
+		copy(ts.loopCycleHistory, ts.loopCycleHistory[len(ts.loopCycleHistory)-loopCycleHistoryLength:])
+		ts.loopCycleHistory = ts.loopCycleHistory[:loopCycleHistoryLength]
+	}
+
+	matchedPeriod := 0
+	history := ts.loopCycleHistory
+	for period := loopCycleMinPeriod; period <= loopCycleMaxPeriod; period++ {
+		if len(history) < 2*period {
+			continue
+		}
+		tail := history[len(history)-2*period:]
+		if loopAllEqual(tail) {
+			// Period 1 is handled by the frequency counter.
+			continue
+		}
+		if loopRepeatsWithPeriod(tail, period) {
+			matchedPeriod = period
+			break
+		}
+	}
+
+	if matchedPeriod == 0 {
+		ts.loopCycleRuns = [loopCycleMaxPeriod + 1]int{}
+		return loopStatusNone, 0
+	}
+	for period := loopCycleMinPeriod; period <= loopCycleMaxPeriod; period++ {
+		if period != matchedPeriod {
+			ts.loopCycleRuns[period] = 0
+		}
+	}
+	if ts.loopCycleRuns[matchedPeriod] == 0 {
+		ts.loopCycleRuns[matchedPeriod] = 2 * matchedPeriod
+	} else {
+		ts.loopCycleRuns[matchedPeriod]++
+	}
+
+	run := ts.loopCycleRuns[matchedPeriod]
+	repetitions := run / matchedPeriod
+	switch {
+	case repetitions >= cfg.CriticalThreshold:
+		return loopStatusCritical, repetitions
+	case repetitions == loopCycleWarningRepetitions && run%matchedPeriod == 0:
+		return loopStatusWarning, repetitions
+	default:
+		return loopStatusNone, 0
+	}
+}
+
+func loopRepeatsWithPeriod(tail []uint64, period int) bool {
+	for i := 0; i < period; i++ {
+		if tail[i] != tail[i+period] {
+			return false
+		}
+	}
+	return true
+}
+
+func loopAllEqual(hashes []uint64) bool {
+	for i := 1; i < len(hashes); i++ {
+		if hashes[i] != hashes[0] {
+			return false
+		}
+	}
+	return true
 }

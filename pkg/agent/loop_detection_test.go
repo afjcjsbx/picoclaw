@@ -106,6 +106,60 @@ func TestTurnStateRecordToolCallCountsRepeatsInWindow(t *testing.T) {
 	}
 }
 
+func TestTurnStateRecordToolCallDetectsPeriodicCycles(t *testing.T) {
+	for _, period := range []int{2, 3, 4} {
+		t.Run(fmt.Sprintf("period-%d", period), func(t *testing.T) {
+			ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{
+				Enabled: true, RepeatThreshold: 3, CriticalThreshold: 6, WindowSize: 20,
+			}}
+			call := func(i int) (loopStatus, int) {
+				step := i % period
+				return ts.recordToolCall(
+					fmt.Sprintf("tool_%d", step),
+					map[string]any{"step": float64(step)},
+					fmt.Sprintf("result-%d", step),
+				)
+			}
+
+			for i := 0; i < 2*period; i++ {
+				status, count := call(i)
+				if i < 2*period-1 && status != loopStatusNone {
+					t.Fatalf("call %d: status=%v, want none", i+1, status)
+				}
+				if i == 2*period-1 && (status != loopStatusWarning || count != 2) {
+					t.Fatalf("cycle warning: status=%v count=%d, want warning/2", status, count)
+				}
+			}
+
+			var status loopStatus
+			var count int
+			for i := 2 * period; i < 6*period; i++ {
+				status, count = call(i)
+			}
+			if status != loopStatusCritical || count != 6 {
+				t.Fatalf("cycle critical: status=%v count=%d, want critical/6", status, count)
+			}
+		})
+	}
+}
+
+func TestTurnStateRecordToolCallIgnoresCyclesWithProgress(t *testing.T) {
+	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{
+		Enabled: true, RepeatThreshold: 3, CriticalThreshold: 6, WindowSize: 20,
+	}}
+	for i := 0; i < 24; i++ {
+		step := i % 2
+		status, count := ts.recordToolCall(
+			fmt.Sprintf("tool_%d", step),
+			map[string]any{"step": float64(step)},
+			fmt.Sprintf("version-%d", i),
+		)
+		if status != loopStatusNone || count != 1 {
+			t.Fatalf("call %d: status=%v count=%d, want none/1", i+1, status, count)
+		}
+	}
+}
+
 func TestTurnStateRecordToolCallExpiresRepeatsOutsideWindow(t *testing.T) {
 	ts := &turnState{loopDetectionConfig: config.LoopDetectionConfig{
 		Enabled: true, RepeatThreshold: 2, CriticalThreshold: 3, WindowSize: 4,
