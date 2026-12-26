@@ -57,6 +57,7 @@ const (
 	PromptSourceToolRegistry   PromptSourceID = "tool_registry:native"
 	PromptSourceToolDiscovery  PromptSourceID = "tool_registry:discovery"
 	PromptSourceSubagent       PromptSourceID = "tool_registry:subagent"
+	PromptSourceCodingBrief    PromptSourceID = "runtime.coding_brief"
 	PromptSourceOutputPolicy   PromptSourceID = "runtime.output"
 	PromptSourceSubTurnProfile PromptSourceID = "subturn.profile"
 	PromptSourceUserMessage    PromptSourceID = "turn:user_message"

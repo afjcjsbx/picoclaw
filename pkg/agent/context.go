@@ -175,13 +175,18 @@ func NewContextBuilder(workspace string) *ContextBuilder {
 		builtinSkillsDir = filepath.Join(wd, "skills")
 	}
 	globalSkillsDir := filepath.Join(getGlobalConfigDir(), "skills")
-
-	return &ContextBuilder{
+	cb := &ContextBuilder{
 		workspace:      workspace,
 		skillsLoader:   skills.NewSkillsLoader(workspace, globalSkillsDir, builtinSkillsDir),
 		memory:         NewMemoryStore(workspace),
 		promptRegistry: NewPromptRegistry(),
 	}
+	if err := cb.RegisterPromptContributor(codingWorkspacePromptContributor{workspace: workspace}); err != nil {
+		logger.WarnCF("agent", "Failed to register coding brief prompt contributor", map[string]any{
+			"error": err.Error(),
+		})
+	}
+	return cb
 }
 
 func (cb *ContextBuilder) RegisterPromptContributor(contributor PromptContributor) error {
