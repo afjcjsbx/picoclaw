@@ -139,8 +139,10 @@ func (al *AgentLoop) evictOldestSessionHookLocked() {
 	}
 }
 
-// endSessionHooks fires session_end for one session and forgets its active
-// tracking state so a later message starts a fresh session lifecycle.
+// endSessionHooks fires session_end for one active session without forgetting
+// its tracking state. Callers that actually end the session (for example a
+// successful /clear) call forgetSessionHookState afterwards, so a failed clear
+// leaves the session active without a rollback path.
 func (al *AgentLoop) endSessionHooks(
 	ctx context.Context,
 	agentID, sessionKey, reason string,
@@ -160,7 +162,6 @@ func (al *AgentLoop) endSessionHooks(
 		al.sessionHooksMu.Unlock()
 		return false
 	}
-	delete(al.activeSessionHooks, key)
 	if agentID == "" {
 		agentID = state.agentID
 	}
@@ -171,6 +172,17 @@ func (al *AgentLoop) endSessionHooks(
 
 	al.runSessionEndHooks(ctx, agentID, sessionKey, reason, turnCtx)
 	return true
+}
+
+// forgetSessionHookState removes active-session tracking after the session has
+// actually ended.
+func (al *AgentLoop) forgetSessionHookState(agentID, sessionKey string) {
+	if al == nil || sessionKey == "" {
+		return
+	}
+	al.sessionHooksMu.Lock()
+	delete(al.activeSessionHooks, sessionHookKey(agentID, sessionKey))
+	al.sessionHooksMu.Unlock()
 }
 
 func (al *AgentLoop) runSessionEndHooks(
@@ -194,33 +206,6 @@ func (al *AgentLoop) runSessionEndHooks(
 		Reason:     reason,
 	}
 	al.hooks.SessionEnd(ctx, req)
-}
-
-// rememberSessionHookState restores active-session tracking without emitting
-// session_start again. It is used when /clear fails after session_end ran.
-func (al *AgentLoop) rememberSessionHookState(agentID, sessionKey string, turnCtx *TurnContext) {
-	if al == nil || sessionKey == "" {
-		return
-	}
-	key := sessionHookKey(agentID, sessionKey)
-	al.sessionHooksMu.Lock()
-	if al.activeSessionHooks == nil {
-		al.activeSessionHooks = make(map[string]*activeSessionHookState)
-	}
-	al.sessionHookSeq++
-	lastUsed := al.sessionHookSeq
-	if state := al.activeSessionHooks[key]; state != nil {
-		state.context = cloneTurnContext(turnCtx)
-		state.lastUsed = lastUsed
-	} else {
-		al.activeSessionHooks[key] = &activeSessionHookState{
-			agentID:    agentID,
-			sessionKey: sessionKey,
-			context:    cloneTurnContext(turnCtx),
-			lastUsed:   lastUsed,
-		}
-	}
-	al.sessionHooksMu.Unlock()
 }
 
 // endAllSessionHooks emits session_end/shutdown for every session still active

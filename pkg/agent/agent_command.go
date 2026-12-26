@@ -586,10 +586,10 @@ func (al *AgentLoop) buildCommandsRuntime(
 				clearCtx,
 			)
 			if err := al.contextManager.Clear(ctx, opts.Dispatch.SessionKey); err != nil {
-				if hadActiveSession {
-					al.rememberSessionHookState(agent.ID, opts.Dispatch.SessionKey, clearCtx)
-				}
 				return err
+			}
+			if hadActiveSession {
+				al.forgetSessionHookState(agent.ID, opts.Dispatch.SessionKey)
 			}
 			al.clearSessionModelOverride(sessionModelID)
 			al.clearUsageAnchor(agent.ID, opts.Dispatch.SessionKey)

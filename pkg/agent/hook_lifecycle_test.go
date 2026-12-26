@@ -219,6 +219,47 @@ func TestAgentLoop_ClearSessionEndHookSeesHistory(t *testing.T) {
 	}
 }
 
+type failingClearContextManager struct {
+	ContextManager
+	err error
+}
+
+func (m *failingClearContextManager) Clear(context.Context, string) error {
+	return m.err
+}
+
+func TestAgentLoop_ClearFailureKeepsSessionActive(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	al, _, cleanup := newHookTestLoop(t, provider)
+	defer cleanup()
+
+	hook := &lifecycleTestHook{}
+	if err := al.MountHook(NamedHook("lifecycle-clear-failure", hook)); err != nil {
+		t.Fatalf("MountHook: %v", err)
+	}
+	sessionKey := "session-clear-failure"
+	if _, err := al.ProcessDirect(context.Background(), "hello", sessionKey); err != nil {
+		t.Fatalf("ProcessDirect: %v", err)
+	}
+	al.contextManager = &failingClearContextManager{
+		ContextManager: al.contextManager,
+		err:            errors.New("clear failed"),
+	}
+	if resp, err := al.ProcessDirect(context.Background(), "/clear", sessionKey); err != nil ||
+		!strings.Contains(resp, "Failed to clear chat history") {
+		t.Fatalf("ProcessDirect /clear = %q, %v; want clear failure", resp, err)
+	}
+	if ends := hook.sessionEnds(); len(ends) != 1 {
+		t.Fatalf("session ends after failed clear = %d, want 1", len(ends))
+	}
+	if _, err := al.ProcessDirect(context.Background(), "again", sessionKey); err != nil {
+		t.Fatalf("ProcessDirect after failed clear: %v", err)
+	}
+	if starts := hook.sessionStarts(); len(starts) != 1 {
+		t.Fatalf("session starts after failed clear = %d, want no duplicate start", len(starts))
+	}
+}
+
 func TestAgentLoop_SessionStartReasonResume(t *testing.T) {
 	provider := &llmHookTestProvider{}
 	al, agent, cleanup := newHookTestLoop(t, provider)
