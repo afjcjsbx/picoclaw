@@ -83,6 +83,10 @@ type UsageInfo struct {
 	// providers); the web UI falls back to an approximate list-price estimate.
 	CostUSD float64 `json:"cost_usd,omitempty"`
 
+	// AudioSeconds is the duration of audio processed by a non-LLM audio
+	// endpoint such as speech-to-text, in seconds. Zero for LLM calls.
+	AudioSeconds float64 `json:"audio_seconds,omitempty"`
+
 	// Requests and ContextTokens are turn-level aggregates, not per-request
 	// provider values. Requests counts the LLM calls (including tool-call
 	// iterations) aggregated into a turn; ContextTokens is the prompt size of
@@ -200,14 +204,16 @@ func (u *UsageInfo) AddCall(call *UsageInfo) {
 	u.CacheCreationTokens += call.CacheCreationTokens
 	u.ReasoningTokens += call.ReasoningTokens
 	u.CostUSD += call.CostUSD
+	u.AudioSeconds += call.AudioSeconds
 	u.DurationMS += call.DurationMS
 	u.Requests++
 }
 
-// HasUsage reports whether the report carries any tokens or cost.
+// HasUsage reports whether the report carries any tokens, cost or audio time.
 func (u UsageInfo) HasUsage() bool {
 	return u.PromptTokens > 0 || u.CompletionTokens > 0 || u.TotalTokens > 0 ||
-		u.CacheReadTokens > 0 || u.CacheCreationTokens > 0 || u.ReasoningTokens > 0 || u.CostUSD > 0
+		u.CacheReadTokens > 0 || u.CacheCreationTokens > 0 || u.ReasoningTokens > 0 ||
+		u.CostUSD > 0 || u.AudioSeconds > 0
 }
 
 // CacheControl marks a content block for LLM-side prefix caching.

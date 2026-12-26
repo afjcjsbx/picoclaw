@@ -135,6 +135,7 @@ func (t *ElevenLabsTranscriber) Transcribe(ctx context.Context, audioFilePath st
 		logger.ErrorCF("voice", "Failed to unmarshal response", map[string]any{"error": err})
 		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
+	result.Model = t.modelID
 
 	logger.InfoCF("voice", "ElevenLabs transcription completed successfully", map[string]any{
 		"text_length":           len(result.Text),

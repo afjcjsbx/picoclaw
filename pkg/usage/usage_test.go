@@ -210,6 +210,30 @@ func TestFormatTokens(t *testing.T) {
 	}
 }
 
+func TestSummaryAddCallDoesNotCountTurn(t *testing.T) {
+	var s Summary
+	u := providers.UsageInfo{
+		PromptTokens:     83,
+		CompletionTokens: 30,
+		TotalTokens:      113,
+		CostUSD:          0.000508,
+		AudioSeconds:     9.2,
+	}
+	if !s.AddCall("openrouter-stt", u) {
+		t.Fatal("AddCall() = false, want true")
+	}
+	if s.Requests != 1 || s.Turns != 0 || s.InputTokens != 83 || s.OutputTokens != 30 ||
+		s.TotalTokens != 113 || s.CostUSD != 0.000508 || s.AudioSeconds != 9.2 {
+		t.Fatalf("Totals = %+v", s.Totals)
+	}
+	if len(s.Models) != 1 || s.Models[0].Model != "openrouter-stt" || s.Models[0].Turns != 0 {
+		t.Fatalf("Models = %+v", s.Models)
+	}
+	if s.AddCall("empty", providers.UsageInfo{}) {
+		t.Fatal("AddCall() = true for empty usage")
+	}
+}
+
 func TestFormatCost(t *testing.T) {
 	cases := map[float64]string{
 		0:       "not reported",

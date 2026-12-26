@@ -307,6 +307,11 @@ export function UsagePage() {
   const period = data?.period
   const sessions: SessionRow[] = data?.sessions ?? []
   const models: ModelTotals[] = data?.models ?? []
+  const hasRecordedUsage =
+    (data?.totals.total_tokens ?? 0) > 0 ||
+    (data?.totals.cost_usd ?? 0) > 0 ||
+    (data?.totals.requests ?? 0) > 0 ||
+    (data?.totals.audio_seconds ?? 0) > 0
   const visibleSessions = showAllSessions ? sessions : sessions.slice(0, 20)
   // Models by size over the whole history: it fixes the chart colors.
   const colorOrder = period?.models.map((m) => m.model) ?? []
@@ -382,7 +387,7 @@ export function UsagePage() {
           {data && (
             <>
               {/* empty state */}
-              {(data.totals.total_tokens ?? 0) === 0 && (
+              {!hasRecordedUsage && (
                 <Card className="shadow-none">
                   <CardContent className="flex flex-col items-center gap-3 py-16 text-center">
                     <div className="bg-muted/60 text-muted-foreground flex size-12 items-center justify-center rounded-2xl">
@@ -395,7 +400,7 @@ export function UsagePage() {
                 </Card>
               )}
 
-              {(data.totals.total_tokens ?? 0) > 0 && (
+              {hasRecordedUsage && (
                 <>
                   {/* all-time stat cards */}
                   <section aria-label={t("pages.agent.usage.section_alltime")}>
