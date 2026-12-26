@@ -18,8 +18,19 @@ that token usage is recorded before spending on a full Arena or v1.1 run.
 3. Runs `picoclaw agent --session bench -m "<instruction>"` with no TTY.
 4. Collects `picoclaw usage --json --session bench` into
    `/logs/agent/picoclaw-usage.json` and maps it to Harbor's `AgentContext`.
+   It also snapshots the PicoClaw `sessions/` directory to
+   `/logs/agent/picoclaw-sessions/` periodically and before cleanup, preserving
+   full tool arguments and outputs even if Harbor kills a timed-out agent. If
+   the usage command did not run (for example on timeout), token counts are
+   recovered from the streamed `agent.llm.response` events in `picoclaw.txt`.
 5. Removes `sessions/` and `.artifacts/` that PicoClaw created in the task
    workspace, so the verifier sees the repository, not the agent state.
+
+The benchmark profile sets a 600s wall-clock run budget with a 75% checkpoint
+and caps a session at 500k reported tokens. At the ~75% iteration and time
+checkpoints PicoClaw appends a notice asking the model to write or update every
+required output file with its best current result before further exploration
+or verification.
 
 ## Benchmark config template
 
@@ -37,7 +48,7 @@ replaces these placeholders:
 | `{{SESSION_HEADER}}` | `PICOCLAW_SESSION_HEADER`; removed when empty |
 | `{{MAX_TOKENS}}` | `PICOCLAW_MAX_TOKENS` (default `32768`) |
 | `{{CONTEXT_WINDOW}}` | `PICOCLAW_CONTEXT_WINDOW` (default `200000`) |
-| `{{EXEC_TIMEOUT}}` | `PICOCLAW_EXEC_TIMEOUT` (default `600`) |
+| `{{EXEC_TIMEOUT}}` | `PICOCLAW_EXEC_TIMEOUT` (default `120`) |
 | `{{THINKING_LEVEL}}` | `PICOCLAW_THINKING_LEVEL`; removed when empty |
 | `{{EXTRA_BODY}}` | `PICOCLAW_EXTRA_BODY` JSON; removed when empty |
 
@@ -104,7 +115,10 @@ cat benchmarks/frontierharness/jobs/*/results.json
 
 The trial log is in
 `benchmarks/frontierharness/jobs/<job>/<trial>/agent/picoclaw.txt`; token
-usage is in `.../agent/picoclaw-usage.json`.
+usage is in `.../agent/picoclaw-usage.json`. Full per-session message history
+with tool arguments and results is snapshotted to
+`.../agent/picoclaw-sessions/` before the workspace session directory is
+removed.
 
 ## Smoke test results
 
@@ -158,7 +172,7 @@ attempts per task.
 | `PICOCLAW_SESSION_HEADER` | `x-opencode-session` for OpenCode Go | Session header |
 | `PICOCLAW_MAX_TOKENS` | `32768` | Max output tokens per request |
 | `PICOCLAW_CONTEXT_WINDOW` | `200000` | Context window override |
-| `PICOCLAW_EXEC_TIMEOUT` | `600` | Foreground exec timeout (seconds) |
+| `PICOCLAW_EXEC_TIMEOUT` | `120` | Foreground exec timeout (seconds) |
 | `PICOCLAW_THINKING_LEVEL` | empty | Optional thinking level |
 | `PICOCLAW_EXTRA_BODY` | empty | JSON object merged into model `extra_body` |
 

@@ -180,12 +180,12 @@ const budgetNoticePrefix = "[SYSTEM NOTICE — iteration budget checkpoint]"
 // iterationBudgetWarningTemplate is appended (as plain text, not a system
 // message) to the last tool result of the iteration that crosses the
 // max_tool_budget_warning_ratio threshold. Args: iterations used, maximum.
-const iterationBudgetWarningTemplate = budgetNoticePrefix + " You have used %d of %d iterations. Checkpoint durable progress now, then continue the task; do not stop solely because of this warning."
+const iterationBudgetWarningTemplate = budgetNoticePrefix + " You have used %d of %d iterations. Before any more exploration, write or update every required output file now with your best current result so the deliverable exists on disk; then verify or refine it only if budget remains, and finish with the required answer."
 
 // runBudgetNotice is appended (as plain text, not a system message) to the last
 // tool result of the first batch that finishes after run_budget_warning_threshold
 // of the wall-clock run budget has elapsed. Nothing is interrupted.
-const runBudgetNotice = "SYSTEM NOTICE — Run time budget nearly exhausted. Stop new discovery/verification work now. Produce the required final answer from the state you already have, completing only mandatory writes."
+const runBudgetNotice = "SYSTEM NOTICE — Run time budget nearly exhausted. Stop new discovery/verification work now. Write or update every required output file now with your best current result, then produce the required final answer from the state you already have; complete only mandatory writes."
 
 // maxIterationsSummaryRequest is the user message sent on the one tool-less
 // grace call granted when the iteration budget runs out.
