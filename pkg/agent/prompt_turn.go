@@ -21,6 +21,7 @@ func promptBuildRequestForTurn(
 		Summary:           summary,
 		CurrentMessage:    currentMessage,
 		Media:             append([]string(nil), media...),
+		Model:             promptModelNameForTurn(ts.agent, cfg),
 		Channel:           ts.channel,
 		ChatID:            ts.chatID,
 		SenderID:          ts.opts.Dispatch.SenderID(),

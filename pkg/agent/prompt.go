@@ -44,26 +44,27 @@ const (
 type PromptSourceID string
 
 const (
-	PromptSourceKernel         PromptSourceID = "runtime.kernel"
-	PromptSourceHierarchy      PromptSourceID = "runtime.hierarchy"
-	PromptSourceIsolation      PromptSourceID = "runtime.isolation"
-	PromptSourceWorkspace      PromptSourceID = "workspace.definition"
-	PromptSourceRuntime        PromptSourceID = "runtime.context"
-	PromptSourceSummary        PromptSourceID = "context.summary"
-	PromptSourceMemory         PromptSourceID = "memory:workspace"
-	PromptSourceSkillCatalog   PromptSourceID = "skill:index"
-	PromptSourceActiveSkills   PromptSourceID = "skill:active"
-	PromptSourceAgentDiscovery PromptSourceID = "agent:discovery"
-	PromptSourceToolRegistry   PromptSourceID = "tool_registry:native"
-	PromptSourceToolDiscovery  PromptSourceID = "tool_registry:discovery"
-	PromptSourceSubagent       PromptSourceID = "tool_registry:subagent"
-	PromptSourceOutputPolicy   PromptSourceID = "runtime.output"
-	PromptSourceSubTurnProfile PromptSourceID = "subturn.profile"
-	PromptSourceUserMessage    PromptSourceID = "turn:user_message"
-	PromptSourceSteering       PromptSourceID = "turn:steering"
-	PromptSourceSubTurnResult  PromptSourceID = "turn:subturn_result"
-	PromptSourceToolResult     PromptSourceID = "turn:tool_result"
-	PromptSourceInterrupt      PromptSourceID = "turn:interrupt"
+	PromptSourceKernel            PromptSourceID = "runtime.kernel"
+	PromptSourceHierarchy         PromptSourceID = "runtime.hierarchy"
+	PromptSourceIsolation         PromptSourceID = "runtime.isolation"
+	PromptSourceWorkspace         PromptSourceID = "workspace.definition"
+	PromptSourceRuntime           PromptSourceID = "runtime.context"
+	PromptSourceSummary           PromptSourceID = "context.summary"
+	PromptSourceMemory            PromptSourceID = "memory:workspace"
+	PromptSourceSkillCatalog      PromptSourceID = "skill:index"
+	PromptSourceActiveSkills      PromptSourceID = "skill:active"
+	PromptSourceAgentDiscovery    PromptSourceID = "agent:discovery"
+	PromptSourceToolRegistry      PromptSourceID = "tool_registry:native"
+	PromptSourceToolDiscovery     PromptSourceID = "tool_registry:discovery"
+	PromptSourceSubagent          PromptSourceID = "tool_registry:subagent"
+	PromptSourceModelEditGuidance PromptSourceID = "runtime.model_edit_guidance"
+	PromptSourceOutputPolicy      PromptSourceID = "runtime.output"
+	PromptSourceSubTurnProfile    PromptSourceID = "subturn.profile"
+	PromptSourceUserMessage       PromptSourceID = "turn:user_message"
+	PromptSourceSteering          PromptSourceID = "turn:steering"
+	PromptSourceSubTurnResult     PromptSourceID = "turn:subturn_result"
+	PromptSourceToolResult        PromptSourceID = "turn:tool_result"
+	PromptSourceInterrupt         PromptSourceID = "turn:interrupt"
 )
 
 type PromptCachePolicy string
@@ -97,6 +98,9 @@ type PromptBuildRequest struct {
 	CurrentMessage string
 	Media          []string
 
+	// Model is the concrete model id serving the turn, used for per-model
+	// prompt guidance. Empty skips model-specific steering.
+	Model             string
 	Channel           string
 	ChatID            string
 	SenderID          string

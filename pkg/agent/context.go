@@ -176,12 +176,18 @@ func NewContextBuilder(workspace string) *ContextBuilder {
 	}
 	globalSkillsDir := filepath.Join(getGlobalConfigDir(), "skills")
 
-	return &ContextBuilder{
+	cb := &ContextBuilder{
 		workspace:      workspace,
 		skillsLoader:   skills.NewSkillsLoader(workspace, globalSkillsDir, builtinSkillsDir),
 		memory:         NewMemoryStore(workspace),
 		promptRegistry: NewPromptRegistry(),
 	}
+	if err := cb.RegisterPromptContributor(modelEditFormatPromptContributor{}); err != nil {
+		logger.WarnCF("agent", "Failed to register model edit-format prompt contributor", map[string]any{
+			"error": err.Error(),
+		})
+	}
+	return cb
 }
 
 func (cb *ContextBuilder) RegisterPromptContributor(contributor PromptContributor) error {
