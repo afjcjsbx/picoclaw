@@ -660,6 +660,18 @@ func (r *ToolRegistry) cachedProviderDefs() ([]providers.ToolDefinition, bool) {
 	return nil, false
 }
 
+// hasAllRegisteredTools reports whether every named tool is currently
+// registered (and allowed by the registry allowlist). The caller must hold
+// r.mu for reading.
+func (r *ToolRegistry) hasAllRegisteredTools(names ...string) bool {
+	for _, name := range names {
+		if _, ok := r.tools[name]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // buildProviderDefsLocked converts the visible tools to provider definitions.
 // The caller must hold r.mu for reading.
 func (r *ToolRegistry) buildProviderDefsLocked() []providers.ToolDefinition {
@@ -687,6 +699,9 @@ func (r *ToolRegistry) buildProviderDefsLocked() []providers.ToolDefinition {
 
 		name, _ := fn["name"].(string)
 		desc, _ := fn["description"].(string)
+		if name == "exec" && r.hasAllRegisteredTools("read_file", "search_files", "edit_file", "write_file") {
+			desc = strings.TrimSpace(desc) + execFileToolsHint
+		}
 		params, _ := fn["parameters"].(map[string]any)
 		metadata := promptMetadataForTool(entry.Tool)
 
