@@ -132,8 +132,8 @@ type ToolApprover interface {
 // observational. SessionStart is also observational except that abort_turn and
 // hard_abort abort the new turn before it runs.
 type SessionInterceptor interface {
-	SessionStart(ctx context.Context, req *SessionHookRequest) (*SessionHookRequest, HookDecision, error)
-	SessionEnd(ctx context.Context, req *SessionHookRequest) (*SessionHookRequest, HookDecision, error)
+	SessionStart(ctx context.Context, req *SessionHookRequest) (HookDecision, error)
+	SessionEnd(ctx context.Context, req *SessionHookRequest) error
 }
 
 // CompactInterceptor handles synchronous hooks around context compaction.
@@ -160,16 +160,6 @@ type SessionHookRequest struct {
 	Context    *TurnContext `json:"context,omitempty"`
 	SessionKey string       `json:"session_key,omitempty"`
 	Reason     string       `json:"reason,omitempty"`
-}
-
-func (r *SessionHookRequest) Clone() *SessionHookRequest {
-	if r == nil {
-		return nil
-	}
-	cloned := *r
-	cloned.Meta = cloneHookMeta(r.Meta)
-	cloned.Context = cloneTurnContext(r.Context)
-	return &cloned
 }
 
 type CompactHookRequest struct {
@@ -832,64 +822,113 @@ func (hm *HookManager) ApproveTool(ctx context.Context, req *ToolApprovalRequest
 func (hm *HookManager) SessionStart(
 	ctx context.Context,
 	req *SessionHookRequest,
-) (*SessionHookRequest, HookDecision) {
+) HookDecision {
 	if hm == nil || req == nil {
-		return req, HookDecision{Action: HookActionContinue}
+		return HookDecision{Action: HookActionContinue}
 	}
-	return runLifecycleHooks(
-		hm.snapshotHooks(),
-		"session_start",
-		req,
-		(*SessionHookRequest).Clone,
-		func(v *SessionHookRequest) bool { return v == nil },
-		func(reg HookRegistration, current *SessionHookRequest) (*SessionHookRequest, HookDecision, error) {
-			interceptor, ok := reg.Hook.(SessionInterceptor)
-			if !ok {
-				return nil, HookDecision{Action: HookActionContinue}, nil
+	for _, reg := range hm.snapshotHooks() {
+		interceptor, ok := reg.Hook.(SessionInterceptor)
+		if !ok {
+			continue
+		}
+		decision, err := runLifecycleDecisionHook(
+			ctx,
+			hm.interceptorTimeout,
+			reg.Name,
+			"session_start",
+			func(hookCtx context.Context) (HookDecision, error) {
+				return interceptor.SessionStart(hookCtx, req)
+			},
+		)
+		if err != nil {
+			logger.WarnCF("hooks", "Lifecycle hook failed; continuing", map[string]any{
+				"hook":  reg.Name,
+				"stage": "session_start",
+				"error": err.Error(),
+			})
+			continue
+		}
+		switch decision.normalizedAction() {
+		case HookActionContinue, HookActionModify:
+		case HookActionAbortTurn, HookActionHardAbort:
+			if decision.Outcome == "" {
+				decision.Outcome = HookOutcomeDenied
 			}
-			return hm.callSessionHook(
-				ctx,
-				reg.Name,
-				"session_start",
-				func(hookCtx context.Context) (*SessionHookRequest, HookDecision, error) {
-					return interceptor.SessionStart(hookCtx, current.Clone())
-				},
-			)
-		},
-		hm.logUnsupportedAction,
-	)
+			return decision
+		default:
+			hm.logUnsupportedAction(reg.Name, "session_start", decision.Action)
+		}
+	}
+	return HookDecision{Action: HookActionContinue}
 }
 
 // SessionEnd runs session lifecycle end hooks with fail-open error handling.
+// Decisions are ignored: every registered session_end hook is observational.
 func (hm *HookManager) SessionEnd(
 	ctx context.Context,
 	req *SessionHookRequest,
-) (*SessionHookRequest, HookDecision) {
+) {
 	if hm == nil || req == nil {
-		return req, HookDecision{Action: HookActionContinue}
+		return
 	}
-	return runLifecycleHooks(
-		hm.snapshotHooks(),
-		"session_end",
-		req,
-		(*SessionHookRequest).Clone,
-		func(v *SessionHookRequest) bool { return v == nil },
-		func(reg HookRegistration, current *SessionHookRequest) (*SessionHookRequest, HookDecision, error) {
-			interceptor, ok := reg.Hook.(SessionInterceptor)
-			if !ok {
-				return nil, HookDecision{Action: HookActionContinue}, nil
-			}
-			return hm.callSessionHook(
-				ctx,
-				reg.Name,
-				"session_end",
-				func(hookCtx context.Context) (*SessionHookRequest, HookDecision, error) {
-					return interceptor.SessionEnd(hookCtx, current.Clone())
-				},
-			)
+	for _, reg := range hm.snapshotHooks() {
+		interceptor, ok := reg.Hook.(SessionInterceptor)
+		if !ok {
+			continue
+		}
+		if err := runLifecycleErrorHook(
+			ctx,
+			hm.interceptorTimeout,
+			reg.Name,
+			"session_end",
+			func(hookCtx context.Context) error {
+				return interceptor.SessionEnd(hookCtx, req)
+			},
+		); err != nil {
+			logger.WarnCF("hooks", "Lifecycle hook failed; continuing", map[string]any{
+				"hook":  reg.Name,
+				"stage": "session_end",
+				"error": err.Error(),
+			})
+		}
+	}
+}
+
+func runLifecycleDecisionHook(
+	parent context.Context,
+	timeout time.Duration,
+	name, stage string,
+	fn func(ctx context.Context) (HookDecision, error),
+) (HookDecision, error) {
+	_, decision, err := runInterceptorHook(
+		parent,
+		timeout,
+		name,
+		stage,
+		func(ctx context.Context) (struct{}, HookDecision, error) {
+			decision, err := fn(ctx)
+			return struct{}{}, decision, err
 		},
-		hm.logUnsupportedAction,
 	)
+	return decision, err
+}
+
+func runLifecycleErrorHook(
+	parent context.Context,
+	timeout time.Duration,
+	name, stage string,
+	fn func(ctx context.Context) error,
+) error {
+	_, _, err := runInterceptorHook(
+		parent,
+		timeout,
+		name,
+		stage,
+		func(ctx context.Context) (struct{}, HookDecision, error) {
+			return struct{}{}, HookDecision{Action: HookActionContinue}, fn(ctx)
+		},
+	)
+	return err
 }
 
 // BeforeCompact runs policy hooks before a compaction attempt. Failures follow
@@ -987,47 +1026,6 @@ func (hm *HookManager) AfterCompact(
 	)
 }
 
-func runLifecycleHooks[T any](
-	hooks []HookRegistration,
-	stage string,
-	original T,
-	clone func(T) T,
-	isNil func(T) bool,
-	run func(reg HookRegistration, current T) (T, HookDecision, error),
-	logUnsupported func(name, stage string, action HookAction),
-) (T, HookDecision) {
-	if len(hooks) == 0 {
-		return original, HookDecision{Action: HookActionContinue}
-	}
-
-	current := clone(original)
-	for _, reg := range hooks {
-		next, decision, err := run(reg, current)
-		if err != nil {
-			logger.WarnCF("hooks", "Lifecycle hook failed; continuing", map[string]any{
-				"hook":  reg.Name,
-				"stage": stage,
-				"error": err.Error(),
-			})
-			continue
-		}
-		switch decision.normalizedAction() {
-		case HookActionContinue, HookActionModify:
-			if !isNil(next) {
-				current = next
-			}
-		case HookActionAbortTurn, HookActionHardAbort:
-			if decision.Outcome == "" {
-				decision.Outcome = HookOutcomeDenied
-			}
-			return current, decision
-		default:
-			logUnsupported(reg.Name, stage, decision.Action)
-		}
-	}
-	return current, HookDecision{Action: HookActionContinue}
-}
-
 // mergeCompactHookRequest applies the optional fields set on patch to base,
 // preserving the original request metadata and every omitted field.
 func mergeCompactHookRequest(base, patch *CompactHookRequest) *CompactHookRequest {
@@ -1059,20 +1057,6 @@ func mergeCompactHookRequest(base, patch *CompactHookRequest) *CompactHookReques
 		merged.Force = &value
 	}
 	return merged
-}
-
-func (hm *HookManager) callSessionHook(
-	parent context.Context,
-	name, stage string,
-	fn func(ctx context.Context) (*SessionHookRequest, HookDecision, error),
-) (*SessionHookRequest, HookDecision, error) {
-	return runInterceptorHook(
-		parent,
-		hm.interceptorTimeout,
-		name,
-		stage,
-		fn,
-	)
 }
 
 func (hm *HookManager) rebuildOrdered() {

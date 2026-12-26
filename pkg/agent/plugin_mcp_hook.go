@@ -400,10 +400,10 @@ func (h *pluginMCPHook) ApproveTool(ctx context.Context, req *ToolApprovalReques
 func (h *pluginMCPHook) SessionStart(
 	ctx context.Context,
 	req *SessionHookRequest,
-) (*SessionHookRequest, HookDecision, error) {
+) (HookDecision, error) {
 	decision := HookDecision{Action: HookActionContinue}
 	if req == nil || !h.allowsStage(req.Meta.AgentID, "session_start") {
-		return req, decision, nil
+		return decision, nil
 	}
 	variables := hookVariables(nil, nil, nil, nil, nil)
 	variables["request"] = hookJSONValue(req)
@@ -412,16 +412,15 @@ func (h *pluginMCPHook) SessionStart(
 	if _, err := h.call(ctx, variables, nil); err != nil {
 		h.logFailure(err)
 	}
-	return req, decision, nil
+	return decision, nil
 }
 
 func (h *pluginMCPHook) SessionEnd(
 	ctx context.Context,
 	req *SessionHookRequest,
-) (*SessionHookRequest, HookDecision, error) {
-	decision := HookDecision{Action: HookActionContinue}
+) error {
 	if req == nil || !h.allowsStage(req.Meta.AgentID, "session_end") {
-		return req, decision, nil
+		return nil
 	}
 	variables := hookVariables(nil, nil, nil, nil, nil)
 	variables["request"] = hookJSONValue(req)
@@ -430,7 +429,7 @@ func (h *pluginMCPHook) SessionEnd(
 	if _, err := h.call(ctx, variables, nil); err != nil {
 		h.logFailure(err)
 	}
-	return req, decision, nil
+	return nil
 }
 
 func (h *pluginMCPHook) BeforeCompact(

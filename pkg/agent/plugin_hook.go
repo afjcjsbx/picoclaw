@@ -72,9 +72,9 @@ func (h *pluginHook) ApproveTool(ctx context.Context, req *ToolApprovalRequest) 
 func (h *pluginHook) SessionStart(
 	ctx context.Context,
 	req *SessionHookRequest,
-) (*SessionHookRequest, HookDecision, error) {
+) (HookDecision, error) {
 	if req == nil || !h.allowed(req.Meta.AgentID, "session_start") {
-		return req, HookDecision{Action: HookActionContinue}, nil
+		return HookDecision{Action: HookActionContinue}, nil
 	}
 	return h.ProcessHook.SessionStart(ctx, req)
 }
@@ -82,9 +82,9 @@ func (h *pluginHook) SessionStart(
 func (h *pluginHook) SessionEnd(
 	ctx context.Context,
 	req *SessionHookRequest,
-) (*SessionHookRequest, HookDecision, error) {
+) error {
 	if req == nil || !h.allowed(req.Meta.AgentID, "session_end") {
-		return req, HookDecision{Action: HookActionContinue}, nil
+		return nil
 	}
 	return h.ProcessHook.SessionEnd(ctx, req)
 }

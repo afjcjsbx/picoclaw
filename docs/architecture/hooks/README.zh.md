@@ -21,7 +21,7 @@ description: "当前仓库已经实现的 hook 系统说明：两类挂载方式
 | LLM 拦截型 | `LLMInterceptor` | `before_llm` / `after_llm` | 是 |
 | Tool 拦截型 | `ToolInterceptor` | `before_tool` / `after_tool` | 是 |
 | Tool 审批型 | `ToolApprover` | `approve_tool` | 否，返回批准/拒绝 |
-| 会话生命周期拦截型 | `SessionInterceptor` | `session_start` / `session_end` | 否，返回 decision |
+| 会话生命周期拦截型 | `SessionInterceptor` | `session_start` / `session_end` | 否，仅 `session_start` 返回 decision |
 | 压缩拦截型 | `CompactInterceptor` | `before_compact` / `after_compact` | `before_compact` 可改请求字段 |
 
 当前公开的同步点位只有：

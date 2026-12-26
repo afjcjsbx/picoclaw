@@ -19,6 +19,16 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
+func cloneSessionHookRequestForTest(req *SessionHookRequest) *SessionHookRequest {
+	if req == nil {
+		return nil
+	}
+	cloned := *req
+	cloned.Meta = cloneHookMeta(req.Meta)
+	cloned.Context = cloneTurnContext(req.Context)
+	return &cloned
+}
+
 type lifecycleTestHook struct {
 	mu sync.Mutex
 
@@ -38,23 +48,23 @@ type lifecycleTestHook struct {
 func (h *lifecycleTestHook) SessionStart(
 	_ context.Context,
 	req *SessionHookRequest,
-) (*SessionHookRequest, HookDecision, error) {
+) (HookDecision, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.starts = append(h.starts, req.Clone())
+	h.starts = append(h.starts, cloneSessionHookRequestForTest(req))
 	decision := HookDecision{Action: HookActionContinue}
 	if h.abortStart {
 		decision = HookDecision{Action: HookActionAbortTurn, Reason: "start blocked"}
 	}
-	return req, decision, nil
+	return decision, nil
 }
 
 func (h *lifecycleTestHook) SessionEnd(
 	_ context.Context,
 	req *SessionHookRequest,
-) (*SessionHookRequest, HookDecision, error) {
+) error {
 	h.mu.Lock()
-	h.ends = append(h.ends, req.Clone())
+	h.ends = append(h.ends, cloneSessionHookRequestForTest(req))
 	onEnd := h.onSessionEnd
 	endDelay := h.endDelay
 	h.mu.Unlock()
@@ -64,7 +74,7 @@ func (h *lifecycleTestHook) SessionEnd(
 	if endDelay > 0 {
 		time.Sleep(endDelay)
 	}
-	return req, HookDecision{Action: HookActionContinue}, nil
+	return nil
 }
 
 func (h *lifecycleTestHook) BeforeCompact(

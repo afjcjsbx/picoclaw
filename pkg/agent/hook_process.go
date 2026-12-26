@@ -117,11 +117,6 @@ type processHookAfterToolResponse struct {
 	Result *ToolResultHookResponse `json:"result,omitempty"`
 }
 
-type processHookSessionResponse struct {
-	processHookDecisionResponse
-	Request *SessionHookRequest `json:"request,omitempty"`
-}
-
 type processHookBeforeCompactResponse struct {
 	processHookDecisionResponse
 	Request *CompactHookRequest `json:"request,omitempty"`
@@ -338,37 +333,27 @@ func (ph *ProcessHook) ApproveTool(ctx context.Context, req *ToolApprovalRequest
 func (ph *ProcessHook) SessionStart(
 	ctx context.Context,
 	req *SessionHookRequest,
-) (*SessionHookRequest, HookDecision, error) {
+) (HookDecision, error) {
 	if ph == nil || !ph.stageEnabled("session_start", ph.opts.InterceptSession) {
-		return req, HookDecision{Action: HookActionContinue}, nil
+		return HookDecision{Action: HookActionContinue}, nil
 	}
 
-	var resp processHookSessionResponse
+	var resp processHookDecisionResponse
 	if err := ph.call(ctx, "hook.session_start", req, &resp); err != nil {
-		return nil, HookDecision{}, err
+		return HookDecision{}, err
 	}
-	if resp.Request == nil {
-		resp.Request = req
-	}
-	return resp.Request, HookDecision{Action: resp.Action, Reason: resp.Reason}, nil
+	return HookDecision{Action: resp.Action, Reason: resp.Reason}, nil
 }
 
 func (ph *ProcessHook) SessionEnd(
 	ctx context.Context,
 	req *SessionHookRequest,
-) (*SessionHookRequest, HookDecision, error) {
+) error {
 	if ph == nil || !ph.stageEnabled("session_end", ph.opts.InterceptSession) {
-		return req, HookDecision{Action: HookActionContinue}, nil
+		return nil
 	}
 
-	var resp processHookSessionResponse
-	if err := ph.call(ctx, "hook.session_end", req, &resp); err != nil {
-		return nil, HookDecision{}, err
-	}
-	if resp.Request == nil {
-		resp.Request = req
-	}
-	return resp.Request, HookDecision{Action: resp.Action, Reason: resp.Reason}, nil
+	return ph.call(ctx, "hook.session_end", req, nil)
 }
 
 func (ph *ProcessHook) BeforeCompact(

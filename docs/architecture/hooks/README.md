@@ -20,7 +20,7 @@ The repository no longer ships standalone example source files. The Go and Pytho
 | LLM interceptor | `LLMInterceptor` | `before_llm` / `after_llm` | Yes |
 | Tool interceptor | `ToolInterceptor` | `before_tool` / `after_tool` | Yes |
 | Tool approver | `ToolApprover` | `approve_tool` | No, returns allow/deny |
-| Session lifecycle interceptor | `SessionInterceptor` | `session_start` / `session_end` | No, returns a decision |
+| Session lifecycle interceptor | `SessionInterceptor` | `session_start` / `session_end` | No, `session_start` returns a decision |
 | Compaction interceptor | `CompactInterceptor` | `before_compact` / `after_compact` | Yes for `before_compact` request fields |
 
 The currently exposed synchronous hook points are:
@@ -167,7 +167,7 @@ Policy interception stages fail closed by default:
 - `before_tool` — if an interceptor returns an error or exceeds `interceptor_timeout_ms`, the tool call is denied with `deny_tool` instead of continuing. The decision carries `outcome: "hook_error"` for an error or `outcome: "hook_timeout"` for a timeout; a caller cancellation carries `outcome: "hook_canceled"` and is recorded separately from a hook timeout; an explicit policy decision from a healthy hook carries `outcome: "denied"`. A failing guard decides immediately and is not bypassed by a later hook.
 - `before_llm` — an interceptor error, timeout, or caller cancellation aborts the turn with `abort_turn` and the same `hook_error` / `hook_timeout` / `hook_canceled` outcome values; an explicit abort from a healthy hook carries `outcome: "denied"`.
 - `before_compact` — failures follow the same fail-closed policy as `before_llm`: an error, timeout, or caller cancellation blocks that compaction attempt with `ErrCompactionAborted`; set `fail_open: true` to continue compaction when the hook fails.
-- `session_start` / `session_end` — lifecycle hooks fail open on errors and timeouts; an explicit `abort_turn` or `hard_abort` from `session_start` aborts the new turn, while `session_end` decisions are informational.
+- `session_start` / `session_end` — lifecycle hooks fail open on errors and timeouts; an explicit `abort_turn` or `hard_abort` from `session_start` aborts the new turn, while `session_end` decisions are ignored and never skip later hooks.
 - `after_llm` / `after_tool` / `after_compact` — these post-processing/observational stages fail open: an error or timeout leaves the current response or result unchanged and later after-stage hooks still run.
 - `approve_tool` — approval hooks always fail closed (`approved: false`) on error or timeout.
 

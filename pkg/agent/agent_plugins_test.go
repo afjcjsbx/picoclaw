@@ -244,7 +244,7 @@ func TestPluginHookScope(t *testing.T) {
 			t.Fatalf("stage %q should reject other agents", stage)
 		}
 	}
-	if _, decision, err := lifecycle.SessionStart(
+	if decision, err := lifecycle.SessionStart(
 		context.Background(),
 		&SessionHookRequest{Meta: HookMeta{AgentID: "denied"}},
 	); err != nil || decision.Action != HookActionContinue {

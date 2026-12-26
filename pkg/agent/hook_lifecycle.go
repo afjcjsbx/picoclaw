@@ -104,7 +104,7 @@ func (al *AgentLoop) startSessionHooks(
 		SessionKey: sessionKey,
 		Reason:     reason,
 	}
-	_, decision := al.hooks.SessionStart(ctx, req)
+	decision := al.hooks.SessionStart(ctx, req)
 	switch decision.normalizedAction() {
 	case HookActionAbortTurn, HookActionHardAbort:
 		al.sessionHooksMu.Lock()
