@@ -508,7 +508,7 @@ func (hm *HookManager) AfterLLM(ctx context.Context, resp *LLMHookResponse) (*LL
 		return resp, HookDecision{Action: HookActionContinue}
 	}
 
-	return runAfterHooks(
+	return runHookStage(
 		hm.snapshotHooks(),
 		resp,
 		(*LLMHookResponse).Clone,
@@ -521,19 +521,23 @@ func (hm *HookManager) AfterLLM(ctx context.Context, resp *LLMHookResponse) (*LL
 			return hm.callAfterLLM(ctx, reg.Name, interceptor, current.Clone())
 		},
 		"after_llm",
+		"After-stage hook failed; continuing without modification",
 		hm.logUnsupportedAction,
 	)
 }
 
-// runAfterHooks applies after-stage interceptors in order. It clones the
-// original value only when at least one hook is mounted.
-func runAfterHooks[T any](
+// runHookStage applies hooks in registration order with fail-open error
+// handling. It clones the original value only when at least one hook is
+// mounted; lifecycle stages pass an identity clone because they cannot modify
+// the request.
+func runHookStage[T any](
 	hooks []HookRegistration,
 	original T,
 	clone func(T) T,
 	isNil func(T) bool,
 	run func(reg HookRegistration, current T) (T, HookDecision, error),
 	stage string,
+	failureMessage string,
 	logUnsupported func(name, stage string, action HookAction),
 ) (T, HookDecision) {
 	if len(hooks) == 0 {
@@ -544,9 +548,7 @@ func runAfterHooks[T any](
 	for _, reg := range hooks {
 		next, decision, err := run(reg, current)
 		if err != nil {
-			// After-stage hooks are observational/post-processing: a failure
-			// leaves the current value untouched instead of blocking the turn.
-			logger.WarnCF("hooks", "After-stage hook failed; continuing without modification", map[string]any{
+			logger.WarnCF("hooks", failureMessage, map[string]any{
 				"hook":  reg.Name,
 				"stage": stage,
 				"error": err.Error(),
@@ -754,7 +756,7 @@ func (hm *HookManager) AfterTool(
 		return result, HookDecision{Action: HookActionContinue}
 	}
 
-	return runAfterHooks(
+	return runHookStage(
 		hm.snapshotHooks(),
 		result,
 		(*ToolResultHookResponse).Clone,
@@ -767,6 +769,7 @@ func (hm *HookManager) AfterTool(
 			return hm.callAfterTool(ctx, reg.Name, interceptor, current.Clone())
 		},
 		"after_tool",
+		"After-stage hook failed; continuing without modification",
 		hm.logUnsupportedAction,
 	)
 }
@@ -812,40 +815,32 @@ func (hm *HookManager) SessionStart(
 	if hm == nil || req == nil {
 		return HookDecision{Action: HookActionContinue}
 	}
-	for _, reg := range hm.snapshotHooks() {
-		interceptor, ok := reg.Hook.(SessionInterceptor)
-		if !ok {
-			continue
-		}
-		decision, err := runLifecycleDecisionHook(
-			ctx,
-			hm.interceptorTimeout,
-			reg.Name,
-			"session_start",
-			func(hookCtx context.Context) (HookDecision, error) {
-				return interceptor.SessionStart(hookCtx, req)
-			},
-		)
-		if err != nil {
-			logger.WarnCF("hooks", "Lifecycle hook failed; continuing", map[string]any{
-				"hook":  reg.Name,
-				"stage": "session_start",
-				"error": err.Error(),
-			})
-			continue
-		}
-		switch decision.normalizedAction() {
-		case HookActionContinue, HookActionModify:
-		case HookActionAbortTurn, HookActionHardAbort:
-			if decision.Outcome == "" {
-				decision.Outcome = HookOutcomeDenied
+	_, decision := runHookStage(
+		hm.snapshotHooks(),
+		req,
+		func(v *SessionHookRequest) *SessionHookRequest { return v },
+		func(v *SessionHookRequest) bool { return v == nil },
+		func(reg HookRegistration, current *SessionHookRequest) (*SessionHookRequest, HookDecision, error) {
+			interceptor, ok := reg.Hook.(SessionInterceptor)
+			if !ok {
+				return nil, HookDecision{Action: HookActionContinue}, nil
 			}
-			return decision
-		default:
-			hm.logUnsupportedAction(reg.Name, "session_start", decision.Action)
-		}
-	}
-	return HookDecision{Action: HookActionContinue}
+			return runInterceptorHook(
+				ctx,
+				hm.interceptorTimeout,
+				reg.Name,
+				"session_start",
+				func(hookCtx context.Context) (*SessionHookRequest, HookDecision, error) {
+					decision, err := interceptor.SessionStart(hookCtx, current)
+					return nil, decision, err
+				},
+			)
+		},
+		"session_start",
+		"Lifecycle hook failed; continuing",
+		hm.logUnsupportedAction,
+	)
+	return decision
 }
 
 // SessionEnd runs session lifecycle end hooks with fail-open error handling.
@@ -857,64 +852,31 @@ func (hm *HookManager) SessionEnd(
 	if hm == nil || req == nil {
 		return
 	}
-	for _, reg := range hm.snapshotHooks() {
-		interceptor, ok := reg.Hook.(SessionInterceptor)
-		if !ok {
-			continue
-		}
-		if err := runLifecycleErrorHook(
-			ctx,
-			hm.interceptorTimeout,
-			reg.Name,
-			"session_end",
-			func(hookCtx context.Context) error {
-				return interceptor.SessionEnd(hookCtx, req)
-			},
-		); err != nil {
-			logger.WarnCF("hooks", "Lifecycle hook failed; continuing", map[string]any{
-				"hook":  reg.Name,
-				"stage": "session_end",
-				"error": err.Error(),
-			})
-		}
-	}
-}
-
-func runLifecycleDecisionHook(
-	parent context.Context,
-	timeout time.Duration,
-	name, stage string,
-	fn func(ctx context.Context) (HookDecision, error),
-) (HookDecision, error) {
-	_, decision, err := runInterceptorHook(
-		parent,
-		timeout,
-		name,
-		stage,
-		func(ctx context.Context) (struct{}, HookDecision, error) {
-			decision, err := fn(ctx)
-			return struct{}{}, decision, err
+	_, _ = runHookStage(
+		hm.snapshotHooks(),
+		req,
+		func(v *SessionHookRequest) *SessionHookRequest { return v },
+		func(v *SessionHookRequest) bool { return v == nil },
+		func(reg HookRegistration, current *SessionHookRequest) (*SessionHookRequest, HookDecision, error) {
+			interceptor, ok := reg.Hook.(SessionInterceptor)
+			if !ok {
+				return nil, HookDecision{Action: HookActionContinue}, nil
+			}
+			_, decision, err := runInterceptorHook(
+				ctx,
+				hm.interceptorTimeout,
+				reg.Name,
+				"session_end",
+				func(hookCtx context.Context) (*SessionHookRequest, HookDecision, error) {
+					return nil, HookDecision{Action: HookActionContinue}, interceptor.SessionEnd(hookCtx, current)
+				},
+			)
+			return nil, decision, err
 		},
+		"session_end",
+		"Lifecycle hook failed; continuing",
+		hm.logUnsupportedAction,
 	)
-	return decision, err
-}
-
-func runLifecycleErrorHook(
-	parent context.Context,
-	timeout time.Duration,
-	name, stage string,
-	fn func(ctx context.Context) error,
-) error {
-	_, _, err := runInterceptorHook(
-		parent,
-		timeout,
-		name,
-		stage,
-		func(ctx context.Context) (struct{}, HookDecision, error) {
-			return struct{}{}, HookDecision{Action: HookActionContinue}, fn(ctx)
-		},
-	)
-	return err
 }
 
 // BeforeCompact runs policy hooks before a compaction attempt. Failures follow
@@ -987,37 +949,34 @@ func (hm *HookManager) AfterCompact(
 	if hm == nil || resp == nil {
 		return nil
 	}
-	current := cloneCompactOutcome(resp.Outcome)
-	for _, reg := range hm.snapshotHooks() {
-		interceptor, ok := reg.Hook.(CompactInterceptor)
-		if !ok {
-			continue
-		}
-		hookResp := *resp
-		hookResp.Outcome = cloneCompactOutcome(current)
-		next, _, err := runInterceptorHook(
-			ctx,
-			hm.interceptorTimeout,
-			reg.Name,
-			"after_compact",
-			func(hookCtx context.Context) (*commands.CompactOutcome, HookDecision, error) {
-				outcome, err := interceptor.AfterCompact(hookCtx, &hookResp)
-				return outcome, HookDecision{Action: HookActionContinue}, err
-			},
-		)
-		if err != nil {
-			logger.WarnCF("hooks", "After-stage hook failed; continuing without modification", map[string]any{
-				"hook":  reg.Name,
-				"stage": "after_compact",
-				"error": err.Error(),
-			})
-			continue
-		}
-		if next != nil {
-			current = cloneCompactOutcome(next)
-		}
-	}
-	return current
+	outcome, _ := runHookStage(
+		hm.snapshotHooks(),
+		resp.Outcome,
+		cloneCompactOutcome,
+		func(v *commands.CompactOutcome) bool { return v == nil },
+		func(reg HookRegistration, current *commands.CompactOutcome) (*commands.CompactOutcome, HookDecision, error) {
+			interceptor, ok := reg.Hook.(CompactInterceptor)
+			if !ok {
+				return nil, HookDecision{Action: HookActionContinue}, nil
+			}
+			hookResp := *resp
+			hookResp.Outcome = cloneCompactOutcome(current)
+			return runInterceptorHook(
+				ctx,
+				hm.interceptorTimeout,
+				reg.Name,
+				"after_compact",
+				func(hookCtx context.Context) (*commands.CompactOutcome, HookDecision, error) {
+					next, err := interceptor.AfterCompact(hookCtx, &hookResp)
+					return next, HookDecision{Action: HookActionContinue}, err
+				},
+			)
+		},
+		"after_compact",
+		"After-stage hook failed; continuing without modification",
+		hm.logUnsupportedAction,
+	)
+	return outcome
 }
 
 func cloneCompactOutcome(outcome *commands.CompactOutcome) *commands.CompactOutcome {
