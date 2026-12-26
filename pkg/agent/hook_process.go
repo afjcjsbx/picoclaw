@@ -208,6 +208,21 @@ func (ph *ProcessHook) Close() error {
 	return ph.closeErr
 }
 
+func (ph *ProcessHook) observesRuntimeKinds(kinds ...string) bool {
+	if ph == nil || !ph.opts.Observe {
+		return false
+	}
+	if len(ph.observeKinds) == 0 {
+		return true
+	}
+	for _, kind := range kinds {
+		if _, ok := ph.observeKinds[kind]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (ph *ProcessHook) OnRuntimeEvent(ctx context.Context, evt runtimeevents.Event) error {
 	if ph == nil || !ph.opts.Observe {
 		return nil

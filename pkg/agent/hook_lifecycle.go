@@ -30,8 +30,9 @@ type activeSessionHookState struct {
 }
 
 type compactionHookRun struct {
-	meta         HookMeta
-	tokensBefore int
+	meta          HookMeta
+	tokensBefore  int
+	observeTokens bool
 }
 
 func sessionHookKey(agentID, sessionKey string) string {
@@ -347,9 +348,15 @@ func (al *AgentLoop) beginCompactionHooks(
 	meta.Source = "before_compact"
 	meta.TracePath = "compact.before"
 	run.meta = meta
-	run.tokensBefore = al.compactionHookHistoryTokens(req.SessionKey)
-	if req.Outcome != nil && req.Outcome.TokensBefore == 0 && run.tokensBefore > 0 {
-		req.Outcome.TokensBefore = run.tokensBefore
+	run.observeTokens = al.hasCompactionHookObservers()
+	if req.Outcome != nil && req.Outcome.TokensBefore > 0 {
+		// /compact computes the pre-compaction count before calling Compact.
+		run.tokensBefore = req.Outcome.TokensBefore
+	} else if run.observeTokens {
+		run.tokensBefore = al.compactionHookHistoryTokens(req.SessionKey)
+		if req.Outcome != nil && run.tokensBefore > 0 {
+			req.Outcome.TokensBefore = run.tokensBefore
+		}
 	}
 	al.emitEvent(runtimeevents.KindAgentCompactBefore, meta, CompactBeforePayload{
 		Reason:             req.Reason,
@@ -396,17 +403,13 @@ func (al *AgentLoop) finishCompactionHooks(
 	meta.Source = "after_compact"
 	meta.TracePath = "compact.after"
 
-	// Fill the outcome before after_compact hooks run so they, and the emitted
-	// event, observe the post-compaction token count. The command adapter also
-	// populates these fields, but only after Compact has already returned.
-	tokensAfter := al.compactionHookHistoryTokens(req.SessionKey)
-	if req.Outcome != nil {
-		if req.Outcome.TokensBefore == 0 && run.tokensBefore > 0 {
-			req.Outcome.TokensBefore = run.tokensBefore
-		}
-		if tokensAfter > 0 {
-			req.Outcome.TokensAfter = tokensAfter
-		}
+	// Fill the response outcome without mutating req.Outcome: the /compact
+	// adapter fills TokensBefore and TokensAfter after Compact returns. Only
+	// pay for a post-compaction measurement when a hook or event observer can
+	// consume it.
+	tokensAfter := 0
+	if run.observeTokens || al.hasCompactionHookObservers() {
+		tokensAfter = al.compactionHookHistoryTokens(req.SessionKey)
 	}
 
 	resp := &CompactHookResponse{
@@ -415,8 +418,14 @@ func (al *AgentLoop) finishCompactionHooks(
 		SessionKey: req.SessionKey,
 		Reason:     req.Reason,
 	}
-	if req != nil && req.Outcome != nil {
+	if req.Outcome != nil {
 		outcome := *req.Outcome
+		if outcome.TokensBefore == 0 && run.tokensBefore > 0 {
+			outcome.TokensBefore = run.tokensBefore
+		}
+		if tokensAfter > 0 {
+			outcome.TokensAfter = tokensAfter
+		}
 		resp.Outcome = &outcome
 	}
 	outcome := resp.Outcome
@@ -444,6 +453,61 @@ func (al *AgentLoop) finishCompactionHooks(
 		payload.CondensedSummaries = outcome.CondensedSummaries
 	}
 	al.emitEvent(runtimeevents.KindAgentCompactAfter, meta, payload)
+}
+
+// hasCompactionHookObservers reports whether any configured hook can consume
+// compaction hook data or runtime events.
+func (al *AgentLoop) hasCompactionHookObservers() bool {
+	if al == nil {
+		return false
+	}
+	if al.hooks != nil {
+		for _, reg := range al.hooks.snapshotHooks() {
+			if _, ok := reg.Hook.(CompactInterceptor); ok {
+				return true
+			}
+			if observer, ok := reg.Hook.(RuntimeEventObserver); ok {
+				if scoped, ok := observer.(interface{ observesRuntimeKinds(...string) bool }); ok &&
+					!scoped.observesRuntimeKinds(
+						runtimeevents.KindAgentCompactBefore.String(),
+						runtimeevents.KindAgentCompactAfter.String(),
+					) {
+					continue
+				}
+				return true
+			}
+		}
+	}
+	return al.hasRuntimeEventObservers(
+		runtimeevents.KindAgentCompactBefore,
+		runtimeevents.KindAgentCompactAfter,
+	)
+}
+
+func (al *AgentLoop) hasRuntimeEventObservers(kinds ...runtimeevents.Kind) bool {
+	if al == nil || al.runtimeEvents == nil {
+		return false
+	}
+	if matcher, ok := al.runtimeEvents.(interface {
+		HasMatchingSubscribers(runtimeevents.Event, ...string) bool
+	}); ok {
+		for _, kind := range kinds {
+			evt := runtimeevents.Event{
+				Kind:   kind,
+				Source: runtimeevents.Source{Component: "agent"},
+			}
+			if matcher.HasMatchingSubscribers(evt, hookManagerObserverName) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, sub := range al.runtimeEvents.Stats().SubscriberStats {
+		if sub.Name != hookManagerObserverName {
+			return true
+		}
+	}
+	return false
 }
 
 // compactionHookHistoryTokens returns the assembled history token count for a

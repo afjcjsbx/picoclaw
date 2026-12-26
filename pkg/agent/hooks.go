@@ -23,6 +23,7 @@ const (
 	defaultHookInterceptorTimeout = 5 * time.Second
 	defaultHookApprovalTimeout    = 60 * time.Second
 	hookObserverBufferSize        = 64
+	hookManagerObserverName       = "hook-manager-observer"
 )
 
 type HookAction string
@@ -343,7 +344,7 @@ func NewHookManager(runtimeEvents runtimeevents.EventChannel) *HookManager {
 
 	if runtimeEvents != nil {
 		sub, ch, err := runtimeEvents.SubscribeChan(context.Background(), runtimeevents.SubscribeOptions{
-			Name:   "hook-manager-observer",
+			Name:   hookManagerObserverName,
 			Buffer: hookObserverBufferSize,
 		})
 		if err != nil {

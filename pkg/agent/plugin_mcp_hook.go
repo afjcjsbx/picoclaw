@@ -475,6 +475,21 @@ func (h *pluginMCPHook) AfterCompact(
 	return nil, nil
 }
 
+func (h *pluginMCPHook) observesRuntimeKinds(kinds ...string) bool {
+	if h == nil {
+		return false
+	}
+	if h.observeAll {
+		return true
+	}
+	for _, kind := range kinds {
+		if h.observeKinds[kind] {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *pluginMCPHook) OnRuntimeEvent(ctx context.Context, event runtimeevents.Event) error {
 	if event.Kind == runtimeevents.KindAgentTurnEnd && event.Scope.AgentID == h.agentID {
 		h.clearTurnResult(event.Scope.TurnID)

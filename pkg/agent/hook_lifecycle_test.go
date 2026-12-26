@@ -776,9 +776,13 @@ func TestAgentLoop_CompactHooks(t *testing.T) {
 		t.Fatalf("after_compact outcome tokens = before %d after %d, want both > 0",
 			after[0].Outcome.TokensBefore, after[0].Outcome.TokensAfter)
 	}
-	if outcome.TokensBefore != after[0].Outcome.TokensBefore ||
-		outcome.TokensAfter != after[0].Outcome.TokensAfter {
-		t.Fatalf("caller outcome = %+v, hook outcome = %+v", outcome, after[0].Outcome)
+	if outcome.TokensBefore != after[0].Outcome.TokensBefore {
+		t.Fatalf("caller outcome before = %+v, hook outcome = %+v", outcome, after[0].Outcome)
+	}
+	// TokensAfter is intentionally not written back to req.Outcome; the command
+	// adapter fills it after Compact returns, while hooks/events see the copy.
+	if outcome.TokensAfter != 0 {
+		t.Fatalf("caller outcome after = %+v, want 0 from context manager", outcome)
 	}
 	events := collectRuntimeEventStream(runtimeCh)
 	if _, ok := findRuntimeEvent(events, runtimeevents.KindAgentCompactBefore); !ok {
@@ -794,6 +798,47 @@ func TestAgentLoop_CompactHooks(t *testing.T) {
 	}
 	if afterPayload.TokensBefore <= 0 || afterPayload.TokensAfter != 4242 || !afterPayload.Compacted {
 		t.Fatalf("compact.after payload = %+v, want populated tokens and modified after_compact outcome", afterPayload)
+	}
+}
+
+type countingAssembleContextManager struct {
+	ContextManager
+	calls int
+}
+
+func (m *countingAssembleContextManager) Assemble(
+	ctx context.Context,
+	req *AssembleRequest,
+) (*AssembleResponse, error) {
+	m.calls++
+	return m.ContextManager.Assemble(ctx, req)
+}
+
+func TestAgentLoop_CompactionSkipsTokenAssemblyWithoutObservers(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	al, agent, cleanup := newHookTestLoop(t, provider)
+	defer cleanup()
+
+	counting := &countingAssembleContextManager{ContextManager: al.contextManager}
+	al.contextManager = counting
+	history := []providers.Message{
+		{Role: "user", Content: "first question"},
+		{Role: "assistant", Content: "first answer"},
+		{Role: "user", Content: "second question"},
+		{Role: "assistant", Content: "second answer"},
+	}
+	if err := agent.Sessions.SetHistory(context.Background(), "session-no-observer", history); err != nil {
+		t.Fatalf("SetHistory: %v", err)
+	}
+	if err := al.contextManager.Compact(context.Background(), &CompactRequest{
+		SessionKey: "session-no-observer",
+		Reason:     ContextCompressReasonManual,
+		Force:      true,
+	}); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if counting.calls != 0 {
+		t.Fatalf("token assembly calls without compact observers = %d, want 0", counting.calls)
 	}
 }
 
