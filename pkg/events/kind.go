@@ -15,10 +15,19 @@ const (
 	// KindAgentLLMRetry is emitted before retrying an LLM request.
 	KindAgentLLMRetry Kind = "agent.llm.retry"
 
+	// KindAgentSessionStart is emitted when a session begins.
+	KindAgentSessionStart Kind = "agent.session.start"
+	// KindAgentSessionEnd is emitted when a session ends.
+	KindAgentSessionEnd Kind = "agent.session.end"
+
 	// KindAgentContextCompress is emitted when agent context is compressed.
 	KindAgentContextCompress Kind = "agent.context.compress"
 	// KindAgentSessionSummarize is emitted when session summarization completes.
 	KindAgentSessionSummarize Kind = "agent.session.summarize"
+	// KindAgentCompactBefore is emitted before a context compaction attempt.
+	KindAgentCompactBefore Kind = "agent.compact.before"
+	// KindAgentCompactAfter is emitted after a context compaction succeeds.
+	KindAgentCompactAfter Kind = "agent.compact.after"
 
 	// KindAgentToolExecStart is emitted before a tool executes.
 	KindAgentToolExecStart Kind = "agent.tool.exec_start"
@@ -122,8 +131,12 @@ var knownKinds = []Kind{
 	KindAgentLLMDelta,
 	KindAgentLLMResponse,
 	KindAgentLLMRetry,
+	KindAgentSessionStart,
+	KindAgentSessionEnd,
 	KindAgentContextCompress,
 	KindAgentSessionSummarize,
+	KindAgentCompactBefore,
+	KindAgentCompactAfter,
 	KindAgentToolExecStart,
 	KindAgentToolExecEnd,
 	KindAgentToolExecSkipped,

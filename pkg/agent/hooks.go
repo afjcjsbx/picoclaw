@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
@@ -22,6 +23,7 @@ const (
 	defaultHookInterceptorTimeout = 5 * time.Second
 	defaultHookApprovalTimeout    = 60 * time.Second
 	hookObserverBufferSize        = 64
+	hookManagerObserverName       = "hook-manager-observer"
 )
 
 type HookAction string
@@ -92,11 +94,11 @@ type HookRegistration struct {
 	Priority        int
 	Source          HookSource
 	ObserverTimeout time.Duration
-	// FailOpen opts a policy interceptor (before_tool / before_llm) out of the
-	// default fail-closed behavior. When false (the default), a hook error or
-	// timeout denies the tool call or aborts the turn instead of silently
-	// allowing execution to continue. After-stage hooks are observational and
-	// always fail open.
+	// FailOpen opts a policy interceptor (before_tool / before_llm /
+	// before_compact) out of the default fail-closed behavior. When false (the
+	// default), a hook error or timeout denies the tool call, aborts the turn,
+	// or blocks compaction instead of silently allowing execution to continue.
+	// After-stage hooks and lifecycle hooks are observational and fail open.
 	FailOpen bool
 	Hook     any
 }
@@ -125,6 +127,92 @@ type ToolInterceptor interface {
 
 type ToolApprover interface {
 	ApproveTool(ctx context.Context, req *ToolApprovalRequest) (ApprovalDecision, error)
+}
+
+// SessionInterceptor handles session lifecycle hook points. SessionEnd is
+// observational. SessionStart is also observational except that abort_turn and
+// hard_abort abort the new turn before it runs.
+type SessionInterceptor interface {
+	SessionStart(ctx context.Context, req *SessionHookRequest) (HookDecision, error)
+	SessionEnd(ctx context.Context, req *SessionHookRequest) error
+}
+
+// CompactInterceptor handles synchronous hooks around context compaction.
+// On BeforeCompact, abort_turn and hard_abort both block the compaction attempt
+// with ErrCompactionAborted.
+type CompactInterceptor interface {
+	BeforeCompact(ctx context.Context, req *CompactHookRequest) (*CompactHookRequest, HookDecision, error)
+	AfterCompact(ctx context.Context, resp *CompactHookResponse) (*commands.CompactOutcome, error)
+}
+
+const (
+	// SessionStartReasonNew marks the first activation of an empty session.
+	SessionStartReasonNew = "new"
+	// SessionStartReasonResume marks the activation of a session with existing history.
+	SessionStartReasonResume = "resume"
+	// SessionEndReasonClear marks a session ended by /clear or /new.
+	SessionEndReasonClear = "clear"
+	// SessionEndReasonShutdown marks a session ended when the agent loop closes.
+	SessionEndReasonShutdown = "shutdown"
+)
+
+type SessionHookRequest struct {
+	Meta       HookMeta     `json:"meta"`
+	Context    *TurnContext `json:"context,omitempty"`
+	SessionKey string       `json:"session_key,omitempty"`
+	Reason     string       `json:"reason,omitempty"`
+}
+
+type CompactHookRequest struct {
+	Meta       HookMeta              `json:"meta"`
+	Context    *TurnContext          `json:"context,omitempty"`
+	SessionKey string                `json:"session_key,omitempty"`
+	Reason     ContextCompressReason `json:"reason,omitempty"`
+	// The mutable fields below are optional patches: nil means "keep the
+	// original value", which lets hooks return only the fields they change.
+	Budget             *int               `json:"budget,omitempty"`
+	ActiveTurnMessages *int               `json:"active_turn_messages,omitempty"`
+	Protection         *ContextProtection `json:"protection,omitempty"`
+	Instructions       *string            `json:"instructions,omitempty"`
+	Force              *bool              `json:"force,omitempty"`
+}
+
+func (r *CompactHookRequest) Clone() *CompactHookRequest {
+	if r == nil {
+		return nil
+	}
+	cloned := *r
+	cloned.Meta = cloneHookMeta(r.Meta)
+	cloned.Context = cloneTurnContext(r.Context)
+	if r.Budget != nil {
+		value := *r.Budget
+		cloned.Budget = &value
+	}
+	if r.ActiveTurnMessages != nil {
+		value := *r.ActiveTurnMessages
+		cloned.ActiveTurnMessages = &value
+	}
+	if r.Protection != nil {
+		protection := *r.Protection
+		cloned.Protection = &protection
+	}
+	if r.Instructions != nil {
+		value := *r.Instructions
+		cloned.Instructions = &value
+	}
+	if r.Force != nil {
+		value := *r.Force
+		cloned.Force = &value
+	}
+	return &cloned
+}
+
+type CompactHookResponse struct {
+	Meta       HookMeta                 `json:"meta"`
+	Context    *TurnContext             `json:"context,omitempty"`
+	SessionKey string                   `json:"session_key,omitempty"`
+	Reason     ContextCompressReason    `json:"reason,omitempty"`
+	Outcome    *commands.CompactOutcome `json:"outcome,omitempty"`
 }
 
 type LLMHookRequest struct {
@@ -256,7 +344,7 @@ func NewHookManager(runtimeEvents runtimeevents.EventChannel) *HookManager {
 
 	if runtimeEvents != nil {
 		sub, ch, err := runtimeEvents.SubscribeChan(context.Background(), runtimeevents.SubscribeOptions{
-			Name:   "hook-manager-observer",
+			Name:   hookManagerObserverName,
 			Buffer: hookObserverBufferSize,
 		})
 		if err != nil {
@@ -421,7 +509,7 @@ func (hm *HookManager) AfterLLM(ctx context.Context, resp *LLMHookResponse) (*LL
 		return resp, HookDecision{Action: HookActionContinue}
 	}
 
-	return runAfterHooks(
+	return runHookStage(
 		hm.snapshotHooks(),
 		resp,
 		(*LLMHookResponse).Clone,
@@ -434,19 +522,23 @@ func (hm *HookManager) AfterLLM(ctx context.Context, resp *LLMHookResponse) (*LL
 			return hm.callAfterLLM(ctx, reg.Name, interceptor, current.Clone())
 		},
 		"after_llm",
+		"After-stage hook failed; continuing without modification",
 		hm.logUnsupportedAction,
 	)
 }
 
-// runAfterHooks applies after-stage interceptors in order. It clones the
-// original value only when at least one hook is mounted.
-func runAfterHooks[T any](
+// runHookStage applies hooks in registration order with fail-open error
+// handling. It clones the original value only when at least one hook is
+// mounted; lifecycle stages pass an identity clone because they cannot modify
+// the request.
+func runHookStage[T any](
 	hooks []HookRegistration,
 	original T,
 	clone func(T) T,
 	isNil func(T) bool,
 	run func(reg HookRegistration, current T) (T, HookDecision, error),
 	stage string,
+	failureMessage string,
 	logUnsupported func(name, stage string, action HookAction),
 ) (T, HookDecision) {
 	if len(hooks) == 0 {
@@ -457,9 +549,7 @@ func runAfterHooks[T any](
 	for _, reg := range hooks {
 		next, decision, err := run(reg, current)
 		if err != nil {
-			// After-stage hooks are observational/post-processing: a failure
-			// leaves the current value untouched instead of blocking the turn.
-			logger.WarnCF("hooks", "After-stage hook failed; continuing without modification", map[string]any{
+			logger.WarnCF("hooks", failureMessage, map[string]any{
 				"hook":  reg.Name,
 				"stage": stage,
 				"error": err.Error(),
@@ -667,7 +757,7 @@ func (hm *HookManager) AfterTool(
 		return result, HookDecision{Action: HookActionContinue}
 	}
 
-	return runAfterHooks(
+	return runHookStage(
 		hm.snapshotHooks(),
 		result,
 		(*ToolResultHookResponse).Clone,
@@ -680,6 +770,7 @@ func (hm *HookManager) AfterTool(
 			return hm.callAfterTool(ctx, reg.Name, interceptor, current.Clone())
 		},
 		"after_tool",
+		"After-stage hook failed; continuing without modification",
 		hm.logUnsupportedAction,
 	)
 }
@@ -713,6 +804,193 @@ func (hm *HookManager) ApproveTool(ctx context.Context, req *ToolApprovalRequest
 	}
 
 	return ApprovalDecision{Approved: true}
+}
+
+// SessionStart runs session lifecycle start hooks. Lifecycle hook failures are
+// logged and fail open so a broken observer cannot prevent a session from
+// starting; an explicit abort decision is returned to the caller.
+func (hm *HookManager) SessionStart(
+	ctx context.Context,
+	req *SessionHookRequest,
+) HookDecision {
+	if hm == nil || req == nil {
+		return HookDecision{Action: HookActionContinue}
+	}
+	_, decision := runHookStage(
+		hm.snapshotHooks(),
+		req,
+		func(v *SessionHookRequest) *SessionHookRequest { return v },
+		func(v *SessionHookRequest) bool { return v == nil },
+		func(reg HookRegistration, current *SessionHookRequest) (*SessionHookRequest, HookDecision, error) {
+			interceptor, ok := reg.Hook.(SessionInterceptor)
+			if !ok {
+				return nil, HookDecision{Action: HookActionContinue}, nil
+			}
+			return runInterceptorHook(
+				ctx,
+				hm.interceptorTimeout,
+				reg.Name,
+				"session_start",
+				func(hookCtx context.Context) (*SessionHookRequest, HookDecision, error) {
+					decision, err := interceptor.SessionStart(hookCtx, current)
+					return nil, decision, err
+				},
+			)
+		},
+		"session_start",
+		"Lifecycle hook failed; continuing",
+		hm.logUnsupportedAction,
+	)
+	return decision
+}
+
+// SessionEnd runs session lifecycle end hooks with fail-open error handling.
+// Decisions are ignored: every registered session_end hook is observational.
+func (hm *HookManager) SessionEnd(
+	ctx context.Context,
+	req *SessionHookRequest,
+) {
+	if hm == nil || req == nil {
+		return
+	}
+	_, _ = runHookStage(
+		hm.snapshotHooks(),
+		req,
+		func(v *SessionHookRequest) *SessionHookRequest { return v },
+		func(v *SessionHookRequest) bool { return v == nil },
+		func(reg HookRegistration, current *SessionHookRequest) (*SessionHookRequest, HookDecision, error) {
+			interceptor, ok := reg.Hook.(SessionInterceptor)
+			if !ok {
+				return nil, HookDecision{Action: HookActionContinue}, nil
+			}
+			_, decision, err := runInterceptorHook(
+				ctx,
+				hm.interceptorTimeout,
+				reg.Name,
+				"session_end",
+				func(hookCtx context.Context) (*SessionHookRequest, HookDecision, error) {
+					return nil, HookDecision{Action: HookActionContinue}, interceptor.SessionEnd(hookCtx, current)
+				},
+			)
+			return nil, decision, err
+		},
+		"session_end",
+		"Lifecycle hook failed; continuing",
+		hm.logUnsupportedAction,
+	)
+}
+
+// BeforeCompact runs policy hooks before a compaction attempt. Failures follow
+// the same fail-closed policy as before_llm/before_tool unless FailOpen is set;
+// an abort decision tells the caller to skip this compaction.
+func (hm *HookManager) BeforeCompact(
+	ctx context.Context,
+	req *CompactRequest,
+	meta HookMeta,
+) (*CompactRequest, HookDecision) {
+	if hm == nil || req == nil {
+		return req, HookDecision{Action: HookActionContinue}
+	}
+
+	hooks := hm.snapshotHooks()
+	if len(hooks) == 0 {
+		return req, HookDecision{Action: HookActionContinue}
+	}
+
+	var current *CompactRequest
+	for _, reg := range hooks {
+		interceptor, ok := reg.Hook.(CompactInterceptor)
+		if !ok {
+			continue
+		}
+		if current == nil {
+			copied := *req
+			if req.Protection != nil {
+				protection := *req.Protection
+				copied.Protection = &protection
+			}
+			current = &copied
+		}
+		hookReq := compactHookRequestFromCompact(current, meta)
+		next, decision, err := runInterceptorHook(
+			ctx,
+			hm.interceptorTimeout,
+			reg.Name,
+			"before_compact",
+			func(hookCtx context.Context) (*CompactHookRequest, HookDecision, error) {
+				return interceptor.BeforeCompact(hookCtx, hookReq)
+			},
+		)
+		if err != nil {
+			failure, failClosed := policyHookFailure(reg, "before_compact", HookActionAbortTurn, err)
+			if !failClosed {
+				continue
+			}
+			return current, failure
+		}
+		switch decision.normalizedAction() {
+		case HookActionContinue, HookActionModify:
+			applyCompactHookPatch(current, next)
+		case HookActionAbortTurn, HookActionHardAbort:
+			if decision.Outcome == "" {
+				decision.Outcome = HookOutcomeDenied
+			}
+			return current, decision
+		default:
+			hm.logUnsupportedAction(reg.Name, "before_compact", decision.Action)
+		}
+	}
+	if current == nil {
+		return req, HookDecision{Action: HookActionContinue}
+	}
+	return current, HookDecision{Action: HookActionContinue}
+}
+
+// AfterCompact runs post-compaction hooks. Like the other after-stage hooks it
+// fails open and passes through replacement outcomes in registration order.
+func (hm *HookManager) AfterCompact(
+	ctx context.Context,
+	resp *CompactHookResponse,
+) *commands.CompactOutcome {
+	if hm == nil || resp == nil {
+		return nil
+	}
+	outcome, _ := runHookStage(
+		hm.snapshotHooks(),
+		resp.Outcome,
+		cloneCompactOutcome,
+		func(v *commands.CompactOutcome) bool { return v == nil },
+		func(reg HookRegistration, current *commands.CompactOutcome) (*commands.CompactOutcome, HookDecision, error) {
+			interceptor, ok := reg.Hook.(CompactInterceptor)
+			if !ok {
+				return nil, HookDecision{Action: HookActionContinue}, nil
+			}
+			hookResp := *resp
+			hookResp.Outcome = cloneCompactOutcome(current)
+			return runInterceptorHook(
+				ctx,
+				hm.interceptorTimeout,
+				reg.Name,
+				"after_compact",
+				func(hookCtx context.Context) (*commands.CompactOutcome, HookDecision, error) {
+					next, err := interceptor.AfterCompact(hookCtx, &hookResp)
+					return next, HookDecision{Action: HookActionContinue}, err
+				},
+			)
+		},
+		"after_compact",
+		"After-stage hook failed; continuing without modification",
+		hm.logUnsupportedAction,
+	)
+	return outcome
+}
+
+func cloneCompactOutcome(outcome *commands.CompactOutcome) *commands.CompactOutcome {
+	if outcome == nil {
+		return nil
+	}
+	cloned := *outcome
+	return &cloned
 }
 
 func (hm *HookManager) rebuildOrdered() {

@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
@@ -46,7 +47,7 @@ type pluginMCPHook struct {
 	tool     *plugins.PluginTool
 	cfg      *config.Config
 
-	stages        map[string]bool
+	stages        hookStageSet
 	observeKinds  map[string]bool
 	observeAll    bool
 	completedOnly bool
@@ -67,12 +68,9 @@ func newPluginMCPHook(
 	hook := &pluginMCPHook{
 		al: al, pluginID: pluginID, agentID: agentID, agents: agents, spec: spec,
 		tool: tool, cfg: cfg, observeAll: observeAll,
-		stages:       make(map[string]bool, len(spec.Intercept)),
+		stages:       newHookStageSet(spec.Intercept),
 		observeKinds: make(map[string]bool, len(observeKinds)),
 		turnResults:  make(map[string]string),
-	}
-	for _, stage := range spec.Intercept {
-		hook.stages[stage] = true
 	}
 	for _, kind := range observeKinds {
 		hook.observeKinds[kind] = true
@@ -86,7 +84,7 @@ func (h *pluginMCPHook) allowsAgent(agentID string) bool {
 }
 
 func (h *pluginMCPHook) allowsStage(agentID, stage string) bool {
-	return h.allowsAgent(agentID) && h.stages[stage]
+	return h.allowsAgent(agentID) && h.stages.allows(stage)
 }
 
 func (h *pluginMCPHook) logFailure(err error) {
@@ -395,6 +393,101 @@ func (h *pluginMCPHook) ApproveTool(ctx context.Context, req *ToolApprovalReques
 		decision.Approved = approved
 	}
 	return decision, nil
+}
+
+func (h *pluginMCPHook) SessionStart(
+	ctx context.Context,
+	req *SessionHookRequest,
+) (HookDecision, error) {
+	decision := HookDecision{Action: HookActionContinue}
+	if req == nil || !h.allowsStage(req.Meta.AgentID, "session_start") {
+		return decision, nil
+	}
+	variables := hookVariables(nil, nil, nil, nil, nil)
+	variables["request"] = hookJSONValue(req)
+	variables["session_key"] = req.SessionKey
+	variables["reason"] = req.Reason
+	if _, err := h.call(ctx, variables, nil); err != nil {
+		h.logFailure(err)
+	}
+	return decision, nil
+}
+
+func (h *pluginMCPHook) SessionEnd(
+	ctx context.Context,
+	req *SessionHookRequest,
+) error {
+	if req == nil || !h.allowsStage(req.Meta.AgentID, "session_end") {
+		return nil
+	}
+	variables := hookVariables(nil, nil, nil, nil, nil)
+	variables["request"] = hookJSONValue(req)
+	variables["session_key"] = req.SessionKey
+	variables["reason"] = req.Reason
+	if _, err := h.call(ctx, variables, nil); err != nil {
+		h.logFailure(err)
+	}
+	return nil
+}
+
+func (h *pluginMCPHook) BeforeCompact(
+	ctx context.Context,
+	req *CompactHookRequest,
+) (*CompactHookRequest, HookDecision, error) {
+	decision := HookDecision{Action: HookActionContinue}
+	if req == nil || !h.allowsStage(req.Meta.AgentID, "before_compact") {
+		return req, decision, nil
+	}
+	variables := hookVariables(nil, nil, nil, nil, nil)
+	variables["request"] = hookJSONValue(req)
+	variables["session_key"] = req.SessionKey
+	variables["reason"] = req.Reason
+	if req.Instructions != nil {
+		variables["instructions"] = *req.Instructions
+	}
+	if _, err := h.call(ctx, variables, nil); err != nil {
+		h.logFailure(err)
+		// before_compact is a policy stage: let HookManager apply the
+		// registration's fail_open/fail-closed policy instead of swallowing
+		// the failure as an observational hook would.
+		return req, decision, err
+	}
+	return req, decision, nil
+}
+
+func (h *pluginMCPHook) AfterCompact(
+	ctx context.Context,
+	resp *CompactHookResponse,
+) (*commands.CompactOutcome, error) {
+	if resp == nil || !h.allowsStage(resp.Meta.AgentID, "after_compact") {
+		return nil, nil
+	}
+	variables := hookVariables(nil, nil, nil, nil, nil)
+	variables["response"] = hookJSONValue(resp)
+	variables["session_key"] = resp.SessionKey
+	variables["reason"] = resp.Reason
+	if resp.Outcome != nil {
+		variables["outcome"] = hookJSONValue(resp.Outcome)
+	}
+	if _, err := h.call(ctx, variables, nil); err != nil {
+		h.logFailure(err)
+	}
+	return nil, nil
+}
+
+func (h *pluginMCPHook) observesRuntimeKinds(kinds ...string) bool {
+	if h == nil {
+		return false
+	}
+	if h.observeAll {
+		return true
+	}
+	for _, kind := range kinds {
+		if h.observeKinds[kind] {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *pluginMCPHook) OnRuntimeEvent(ctx context.Context, event runtimeevents.Event) error {

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
@@ -35,9 +36,8 @@ type ProcessHookOptions struct {
 	// CompletedOnly limits turn-end observation to successfully completed turns
 	// (the declared `turn_completed` alias).
 	CompletedOnly bool
-	InterceptLLM  bool
-	InterceptTool bool
-	ApproveTool   bool
+	// InterceptStages lists the synchronous hook stages this process handles.
+	InterceptStages []string
 }
 
 type ProcessHook struct {
@@ -47,6 +47,7 @@ type ProcessHook struct {
 	cmd          *exec.Cmd
 	stdin        io.WriteCloser
 	observeKinds map[string]struct{}
+	stages       hookStageSet
 
 	writeMu sync.Mutex
 
@@ -108,6 +109,16 @@ type processHookAfterToolResponse struct {
 	Result *ToolResultHookResponse `json:"result,omitempty"`
 }
 
+type processHookBeforeCompactResponse struct {
+	processHookDecisionResponse
+	Request *CompactHookRequest `json:"request,omitempty"`
+}
+
+type processHookAfterCompactResponse struct {
+	processHookDecisionResponse
+	Outcome *commands.CompactOutcome `json:"outcome,omitempty"`
+}
+
 func NewProcessHook(ctx context.Context, name string, opts ProcessHookOptions) (*ProcessHook, error) {
 	if len(opts.Command) == 0 {
 		return nil, fmt.Errorf("process hook command is required")
@@ -148,6 +159,7 @@ func NewProcessHook(ctx context.Context, name string, opts ProcessHookOptions) (
 		cmd:          cmd,
 		stdin:        stdin,
 		observeKinds: newProcessHookObserveKinds(opts.ObserveKinds),
+		stages:       newHookStageSet(opts.InterceptStages),
 		pending:      make(map[uint64]chan processHookRPCMessage),
 		done:         make(chan struct{}),
 	}
@@ -196,6 +208,21 @@ func (ph *ProcessHook) Close() error {
 	return ph.closeErr
 }
 
+func (ph *ProcessHook) observesRuntimeKinds(kinds ...string) bool {
+	if ph == nil || !ph.opts.Observe {
+		return false
+	}
+	if len(ph.observeKinds) == 0 {
+		return true
+	}
+	for _, kind := range kinds {
+		if _, ok := ph.observeKinds[kind]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (ph *ProcessHook) OnRuntimeEvent(ctx context.Context, evt runtimeevents.Event) error {
 	if ph == nil || !ph.opts.Observe {
 		return nil
@@ -226,7 +253,7 @@ func (ph *ProcessHook) BeforeLLM(
 	ctx context.Context,
 	req *LLMHookRequest,
 ) (*LLMHookRequest, HookDecision, error) {
-	if ph == nil || !ph.opts.InterceptLLM {
+	if ph == nil || !ph.stageEnabled("before_llm") {
 		return req, HookDecision{Action: HookActionContinue}, nil
 	}
 
@@ -244,7 +271,7 @@ func (ph *ProcessHook) AfterLLM(
 	ctx context.Context,
 	resp *LLMHookResponse,
 ) (*LLMHookResponse, HookDecision, error) {
-	if ph == nil || !ph.opts.InterceptLLM {
+	if ph == nil || !ph.stageEnabled("after_llm") {
 		return resp, HookDecision{Action: HookActionContinue}, nil
 	}
 
@@ -262,7 +289,7 @@ func (ph *ProcessHook) BeforeTool(
 	ctx context.Context,
 	call *ToolCallHookRequest,
 ) (*ToolCallHookRequest, HookDecision, error) {
-	if ph == nil || !ph.opts.InterceptTool {
+	if ph == nil || !ph.stageEnabled("before_tool") {
 		return call, HookDecision{Action: HookActionContinue}, nil
 	}
 
@@ -284,7 +311,7 @@ func (ph *ProcessHook) AfterTool(
 	ctx context.Context,
 	result *ToolResultHookResponse,
 ) (*ToolResultHookResponse, HookDecision, error) {
-	if ph == nil || !ph.opts.InterceptTool {
+	if ph == nil || !ph.stageEnabled("after_tool") {
 		return result, HookDecision{Action: HookActionContinue}, nil
 	}
 
@@ -299,7 +326,7 @@ func (ph *ProcessHook) AfterTool(
 }
 
 func (ph *ProcessHook) ApproveTool(ctx context.Context, req *ToolApprovalRequest) (ApprovalDecision, error) {
-	if ph == nil || !ph.opts.ApproveTool {
+	if ph == nil || !ph.stageEnabled("approve_tool") {
 		return ApprovalDecision{Approved: true}, nil
 	}
 
@@ -310,19 +337,88 @@ func (ph *ProcessHook) ApproveTool(ctx context.Context, req *ToolApprovalRequest
 	return resp, nil
 }
 
+func (ph *ProcessHook) SessionStart(
+	ctx context.Context,
+	req *SessionHookRequest,
+) (HookDecision, error) {
+	if ph == nil || !ph.stageEnabled("session_start") {
+		return HookDecision{Action: HookActionContinue}, nil
+	}
+
+	var resp processHookDecisionResponse
+	if err := ph.call(ctx, "hook.session_start", req, &resp); err != nil {
+		return HookDecision{}, err
+	}
+	return HookDecision{Action: resp.Action, Reason: resp.Reason}, nil
+}
+
+func (ph *ProcessHook) SessionEnd(
+	ctx context.Context,
+	req *SessionHookRequest,
+) error {
+	if ph == nil || !ph.stageEnabled("session_end") {
+		return nil
+	}
+
+	return ph.call(ctx, "hook.session_end", req, nil)
+}
+
+func (ph *ProcessHook) BeforeCompact(
+	ctx context.Context,
+	req *CompactHookRequest,
+) (*CompactHookRequest, HookDecision, error) {
+	if ph == nil || !ph.stageEnabled("before_compact") {
+		return req, HookDecision{Action: HookActionContinue}, nil
+	}
+
+	var resp processHookBeforeCompactResponse
+	if err := ph.call(ctx, "hook.before_compact", req, &resp); err != nil {
+		return nil, HookDecision{}, err
+	}
+	if resp.Request == nil {
+		resp.Request = req
+	}
+	return resp.Request, HookDecision{Action: resp.Action, Reason: resp.Reason}, nil
+}
+
+func (ph *ProcessHook) AfterCompact(
+	ctx context.Context,
+	response *CompactHookResponse,
+) (*commands.CompactOutcome, error) {
+	if ph == nil || !ph.stageEnabled("after_compact") {
+		return nil, nil
+	}
+
+	var resp processHookAfterCompactResponse
+	if err := ph.call(ctx, "hook.after_compact", response, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Outcome, nil
+}
+
+func (ph *ProcessHook) stageEnabled(stage string) bool {
+	return ph != nil && ph.stages.allows(stage)
+}
+
 func (ph *ProcessHook) hello(ctx context.Context) error {
-	modes := make([]string, 0, 4)
+	modes := make([]string, 0, 6)
 	if ph.opts.Observe {
 		modes = append(modes, "observe")
 	}
-	if ph.opts.InterceptLLM {
+	if ph.stages.allowsAny("before_llm", "after_llm") {
 		modes = append(modes, "llm")
 	}
-	if ph.opts.InterceptTool {
+	if ph.stages.allowsAny("before_tool", "after_tool") {
 		modes = append(modes, "tool")
 	}
-	if ph.opts.ApproveTool {
+	if ph.stages.allows("approve_tool") {
 		modes = append(modes, "approve")
+	}
+	if ph.stages.allowsAny("session_start", "session_end") {
+		modes = append(modes, "session")
+	}
+	if ph.stages.allowsAny("before_compact", "after_compact") {
+		modes = append(modes, "compact")
 	}
 
 	var result map[string]any
@@ -509,6 +605,39 @@ func (ph *ProcessHook) removePending(id uint64) {
 		delete(ph.pending, id)
 		close(ch)
 	}
+}
+
+type hookStageSet map[string]struct{}
+
+func newHookStageSet(stages []string) hookStageSet {
+	if len(stages) == 0 {
+		return nil
+	}
+	normalized := make(hookStageSet, len(stages))
+	for _, stage := range stages {
+		if stage == "" {
+			continue
+		}
+		normalized[stage] = struct{}{}
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+	return normalized
+}
+
+func (s hookStageSet) allows(stage string) bool {
+	_, ok := s[stage]
+	return ok
+}
+
+func (s hookStageSet) allowsAny(stages ...string) bool {
+	for _, stage := range stages {
+		if s.allows(stage) {
+			return true
+		}
+	}
+	return false
 }
 
 func newProcessHookObserveKinds(kinds []string) map[string]struct{} {

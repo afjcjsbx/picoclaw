@@ -250,19 +250,15 @@ func (al *AgentLoop) publishPlugin(
 		}
 		initCtx, cancel := context.WithTimeout(ctx, cfg.Plugins.InitTimeout())
 		opts := ProcessHookOptions{
-			Command:       hook.Command,
-			Dir:           hook.Dir,
-			Env:           hook.Env,
-			ExactEnv:      true,
-			Config:        hook.Config,
-			Observe:       observe,
-			ObserveKinds:  observeKinds,
-			CompletedOnly: slices.Contains(hook.Observe, "turn_completed"),
-			InterceptLLM: slices.Contains(hook.Intercept, "before_llm") ||
-				slices.Contains(hook.Intercept, "after_llm"),
-			InterceptTool: slices.Contains(hook.Intercept, "before_tool") ||
-				slices.Contains(hook.Intercept, "after_tool"),
-			ApproveTool: slices.Contains(hook.Intercept, "approve_tool"),
+			Command:         hook.Command,
+			Dir:             hook.Dir,
+			Env:             hook.Env,
+			ExactEnv:        true,
+			Config:          hook.Config,
+			Observe:         observe,
+			ObserveKinds:    observeKinds,
+			CompletedOnly:   slices.Contains(hook.Observe, "turn_completed"),
+			InterceptStages: append([]string(nil), hook.Intercept...),
 		}
 		process, err := NewProcessHook(initCtx, "plugin:"+hook.Name, opts)
 		cancel()
@@ -270,7 +266,7 @@ func (al *AgentLoop) publishPlugin(
 			report("hook:"+hook.Name, err)
 			continue
 		}
-		scoped := &pluginHook{ProcessHook: process, agents: capabilities.Entry.Agents, stages: hook.Intercept}
+		scoped := &pluginHook{ProcessHook: process, agents: capabilities.Entry.Agents}
 		name := "plugin:" + hook.Name
 		if err := al.MountHook(
 			HookRegistration{Name: name, Source: HookSourceProcess, FailOpen: hook.FailOpen, Hook: scoped},

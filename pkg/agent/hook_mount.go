@@ -243,22 +243,21 @@ func processHookOptionsFromConfig(spec config.ProcessHookConfig) (ProcessHookOpt
 	opts.ObserveKinds = observeKinds
 	opts.CompletedOnly = slices.Contains(spec.Observe, "turn_completed")
 
+	stages := make([]string, 0, len(spec.Intercept))
 	for _, intercept := range spec.Intercept {
 		switch intercept {
-		case "before_llm", "after_llm":
-			opts.InterceptLLM = true
-		case "before_tool", "after_tool":
-			opts.InterceptTool = true
-		case "approve_tool":
-			opts.ApproveTool = true
+		case "before_llm", "after_llm", "before_tool", "after_tool", "approve_tool",
+			"session_start", "session_end", "before_compact", "after_compact":
+			stages = append(stages, intercept)
 		case "":
 			continue
 		default:
 			return ProcessHookOptions{}, fmt.Errorf("unsupported intercept %q", intercept)
 		}
 	}
+	opts.InterceptStages = stages
 
-	if !opts.Observe && !opts.InterceptLLM && !opts.InterceptTool && !opts.ApproveTool {
+	if !opts.Observe && len(stages) == 0 {
 		return ProcessHookOptions{}, fmt.Errorf("no hook modes enabled")
 	}
 
@@ -294,6 +293,14 @@ func processHookObserveKindsFromConfig(observe []string) ([]string, bool, error)
 				runtimeevents.KindAgentContextCompress.String(),
 				runtimeevents.KindAgentSessionSummarize.String(),
 			)
+		case "session_start":
+			normalized = append(normalized, runtimeevents.KindAgentSessionStart.String())
+		case "session_end":
+			normalized = append(normalized, runtimeevents.KindAgentSessionEnd.String())
+		case "before_compact":
+			normalized = append(normalized, runtimeevents.KindAgentCompactBefore.String())
+		case "after_compact":
+			normalized = append(normalized, runtimeevents.KindAgentCompactAfter.String())
 		default:
 			normalizedKind, ok := validKinds[kind]
 			if !ok {
@@ -322,8 +329,12 @@ func validHookEventKinds() map[string]string {
 	kinds["llm_delta"] = runtimeevents.KindAgentLLMDelta.String()
 	kinds["llm_response"] = runtimeevents.KindAgentLLMResponse.String()
 	kinds["llm_retry"] = runtimeevents.KindAgentLLMRetry.String()
+	kinds["session_start"] = runtimeevents.KindAgentSessionStart.String()
+	kinds["session_end"] = runtimeevents.KindAgentSessionEnd.String()
 	kinds["context_compress"] = runtimeevents.KindAgentContextCompress.String()
 	kinds["session_summarize"] = runtimeevents.KindAgentSessionSummarize.String()
+	kinds["before_compact"] = runtimeevents.KindAgentCompactBefore.String()
+	kinds["after_compact"] = runtimeevents.KindAgentCompactAfter.String()
 	kinds["tool_exec_start"] = runtimeevents.KindAgentToolExecStart.String()
 	kinds["tool_exec_end"] = runtimeevents.KindAgentToolExecEnd.String()
 	kinds["tool_exec_skipped"] = runtimeevents.KindAgentToolExecSkipped.String()

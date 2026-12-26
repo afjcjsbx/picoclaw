@@ -102,6 +102,29 @@ func TestBlockRespectsContext(t *testing.T) {
 	}
 }
 
+func TestHasMatchingSubscribers(t *testing.T) {
+	t.Parallel()
+
+	bus := NewBus()
+	defer closeBus(t, bus)
+	_, _, err := bus.Channel().OfKind(KindAgentTurnStart).SubscribeChan(
+		context.Background(),
+		SubscribeOptions{Name: "turn-starts", Buffer: 1},
+	)
+	if err != nil {
+		t.Fatalf("SubscribeChan failed: %v", err)
+	}
+	if !bus.HasMatchingSubscribers(Event{Kind: KindAgentTurnStart}, "hook-manager-observer") {
+		t.Fatal("matching subscriber was not reported")
+	}
+	if bus.HasMatchingSubscribers(Event{Kind: KindAgentCompactAfter}, "hook-manager-observer") {
+		t.Fatal("non-matching subscriber was reported")
+	}
+	if bus.HasMatchingSubscribers(Event{Kind: KindAgentTurnStart}, "turn-starts") {
+		t.Fatal("ignored subscriber was reported")
+	}
+}
+
 func TestPublishNonBlockingDropsForFullBlockSubscriber(t *testing.T) {
 	t.Parallel()
 
