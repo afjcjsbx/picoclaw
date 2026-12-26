@@ -1984,6 +1984,11 @@ type ExecConfig struct {
 	// waits for the user before the command is denied. It overrides
 	// hooks.defaults.approval_timeout_ms for this prompt. 0 means 300s.
 	ApprovalTimeoutSeconds int `json:"approval_timeout_seconds,omitempty" env:"PICOCLAW_TOOLS_EXEC_APPROVAL_TIMEOUT_SECONDS"`
+	// FileInspectionPolicy controls exec commands that only inspect files with
+	// shell utilities (grep, cat, head, tail, sed without -i, find): "warn"
+	// (default) appends guidance to use read_file/search_files/edit_file,
+	// "block" rejects them with an error, and "allow" disables both.
+	FileInspectionPolicy string `json:"file_inspection_policy,omitempty" env:"PICOCLAW_TOOLS_EXEC_FILE_INSPECTION_POLICY"`
 	// EnvSet lists variables always injected into exec child processes. Values
 	// are trusted configuration and override inherited variables, including
 	// PATH. It is not exposed as a tool argument; JSON only.
@@ -2079,6 +2084,42 @@ func (c ExecConfig) GetUnknownCommandPolicy() string {
 	policy, err := ParseExecUnknownCommandPolicy(c.UnknownCommandPolicy)
 	if err != nil {
 		return ExecUnknownCommandAsk
+	}
+	return policy
+}
+
+const (
+	// ExecFileInspectionAllow disables the file-inspection shell policy.
+	ExecFileInspectionAllow = "allow"
+	// ExecFileInspectionWarn appends steering guidance when exec only inspects
+	// files with shell utilities (default).
+	ExecFileInspectionWarn = "warn"
+	// ExecFileInspectionBlock rejects pure file-inspection shell commands.
+	ExecFileInspectionBlock = "block"
+)
+
+// ParseExecFileInspectionPolicy validates and normalizes a file-inspection
+// shell policy. An empty value means warn.
+func ParseExecFileInspectionPolicy(value string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", ExecFileInspectionWarn:
+		return ExecFileInspectionWarn, nil
+	case ExecFileInspectionAllow:
+		return ExecFileInspectionAllow, nil
+	case ExecFileInspectionBlock:
+		return ExecFileInspectionBlock, nil
+	default:
+		return ExecFileInspectionWarn, fmt.Errorf(
+			"file inspection policy %q, must be one of: allow, warn, block", value,
+		)
+	}
+}
+
+// GetFileInspectionPolicy returns the normalized policy, defaulting to warn.
+func (c ExecConfig) GetFileInspectionPolicy() string {
+	policy, err := ParseExecFileInspectionPolicy(c.FileInspectionPolicy)
+	if err != nil {
+		return ExecFileInspectionWarn
 	}
 	return policy
 }

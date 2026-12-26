@@ -548,6 +548,7 @@
       "enable_deny_patterns": true,
       "risk_threshold": "medium",
       "unknown_command_policy": "ask",
+      "file_inspection_policy": "warn",
       "approval_timeout_seconds": 300,
       "allow_remote": false,
       "custom_deny_patterns": null,

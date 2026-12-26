@@ -3,8 +3,10 @@ package tools
 import (
 	"context"
 	"runtime"
+	"strings"
 	"time"
 
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
@@ -93,13 +95,27 @@ func (t *ExecTool) executeRun(
 		return errResult
 	}
 
+	fileInspection := isPureFileInspection(analysis)
+	if fileInspection && t.fileInspectionPolicy() == config.ExecFileInspectionBlock {
+		if !t.commandMatchesCommandAllowPattern(strings.ToLower(plan.command)) {
+			return t.blockedResult(ctx, plan.command, fileInspectionBlockText)
+		}
+		fileInspection = false
+	}
+
+	var result *toolshared.ToolResult
 	if plan.background {
 		// The default notice needs a callback to deliver it; without one the
 		// model is told to poll instead.
 		notify := req.notify && (req.notifyGiven || cb != nil)
-		return t.runBackground(ctx, plan.command, cwd, req.pty, plan.note, notify, cb)
+		result = t.runBackground(ctx, plan.command, cwd, req.pty, plan.note, notify, cb)
+	} else {
+		result = t.runSync(ctx, plan.command, cwd, plan.timeout, analysis, cb, req.notify)
 	}
-	return t.runSync(ctx, plan.command, cwd, plan.timeout, analysis, cb, req.notify)
+	if fileInspection && !plan.background && t.fileInspectionPolicy() == config.ExecFileInspectionWarn {
+		appendFileInspectionWarning(result)
+	}
+	return result
 }
 
 func parseRunRequest(args map[string]any) (runRequest, *toolshared.ToolResult) {
