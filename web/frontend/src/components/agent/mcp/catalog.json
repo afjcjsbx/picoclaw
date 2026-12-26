@@ -549,6 +549,19 @@
         "FASTMCP_LOG_LEVEL": "ERROR",
         "AWS_DOCUMENTATION_PARTITION": "aws"
       }
+    },
+    {
+      "name": "healthvietnam",
+      "displayName": "Health Vietnam",
+      "description": "Search evidence-based medical guides, standardized clinical hubs, 15-language healthcare directory, and stateless clinical calculators without an API key.",
+      "category": "research",
+      "docsUrl": "https://github.com/healthvietnam/healthvietnam.com",
+      "icon": {
+        "domain": "healthvietnam.com"
+      },
+      "requires": "Network access",
+      "transport": "http",
+      "url": "https://healthvietnam.com/mcp"
     }
   ]
 }
