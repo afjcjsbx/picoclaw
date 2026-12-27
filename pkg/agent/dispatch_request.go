@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/routing"
 	"github.com/afjcjsbx/picoclaw/pkg/session"
 )
@@ -11,13 +12,14 @@ import (
 // DispatchRequest is the normalized runtime input passed into the agent loop
 // after routing and session allocation have completed.
 type DispatchRequest struct {
-	SessionKey     string
-	SessionAliases []string
-	InboundContext *bus.InboundContext
-	RouteResult    *routing.ResolvedRoute
-	SessionScope   *session.SessionScope
-	UserMessage    string
-	Media          []string
+	SessionKey          string
+	SessionAliases      []string
+	InboundContext      *bus.InboundContext
+	RouteResult         *routing.ResolvedRoute
+	SessionScope        *session.SessionScope
+	UserMessage         string
+	UserExternalContent *providers.ExternalContent
+	Media               []string
 }
 
 func (r DispatchRequest) Channel() string {

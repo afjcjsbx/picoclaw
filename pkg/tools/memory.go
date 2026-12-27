@@ -54,26 +54,22 @@ func (t *MemoryTool) SetPromptInjectionConfig(cfg config.PromptInjectionConfig) 
 	t.promptInjection = cfg
 }
 
-func (t *MemoryTool) wrapStoredResult(result *toolshared.ToolResult) *toolshared.ToolResult {
+func (t *MemoryTool) markStoredResult(result *toolshared.ToolResult) *toolshared.ToolResult {
 	if result == nil {
 		return result
 	}
 	pi := t.promptInjection
-	wrapped, hits := security.WrapConfiguredExternalContent(result.ForLLM, security.WrapPolicy{
-		Enabled:          pi.Enabled && pi.WrapRecall,
-		Source:           security.SourceMemory,
-		Trust:            security.TrustUnknown,
-		IncludeWarning:   true,
-		MaxChars:         pi.MaxWrappedChars,
-		DetectSuspicious: pi.LogSuspicious,
-	})
-	if len(hits) > 0 {
-		logger.WarnCF("security", "suspicious pattern in memory tool content", map[string]any{
-			"source": "memory", "patterns": hits,
-		})
+	if !pi.Enabled || !pi.WrapRecall {
+		return result
 	}
-	result.ForLLM = wrapped
-	return result
+	if pi.LogSuspicious {
+		if hits := security.DetectSuspiciousPatterns(result.ForLLM); len(hits) > 0 {
+			logger.WarnCF("security", "suspicious pattern in memory tool content", map[string]any{
+				"source": "memory", "patterns": hits,
+			})
+		}
+	}
+	return result.MarkExternalContent(security.SourceMemory, security.TrustUnknown, true)
 }
 
 func memoryFilePaths(workspace string) (memoryPath, userPath string) {
@@ -191,7 +187,7 @@ func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *toolshar
 	// Growth past the limit is refused; a shrinking edit is always allowed so an
 	// oversized legacy file can be cut down step by step.
 	if used, curUsed := utf8.RuneCountInString(next), utf8.RuneCountInString(cur); used > file.limit && used > curUsed {
-		return t.wrapStoredResult(memoryOverLimit(target, cur, used, file.limit))
+		return t.markStoredResult(memoryOverLimit(target, cur, used, file.limit))
 	}
 	if next != "" {
 		next += "\n"

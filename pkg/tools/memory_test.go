@@ -76,7 +76,7 @@ func TestMemoryTool(t *testing.T) {
 	}
 }
 
-func TestMemoryToolWrapsOverLimitEntries(t *testing.T) {
+func TestMemoryToolMarksOverLimitEntries(t *testing.T) {
 	ws := t.TempDir()
 	tool := NewMemoryTool(ws, 40, 40)
 	tool.SetPromptInjectionConfig(config.PromptInjectionConfig{
@@ -91,10 +91,15 @@ func TestMemoryToolWrapsOverLimitEntries(t *testing.T) {
 		"action": "add", "target": "memory",
 		"content": strings.Repeat("x", 50),
 	})
-	if !res.IsError || !strings.Contains(res.ForLLM, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) ||
-		!strings.Contains(res.ForLLM, "Source: Memory") ||
-		!strings.Contains(res.ForLLM, "entry fact") {
-		t.Fatalf("over-limit memory result was not wrapped: %+v", res)
+	if !res.IsError || !strings.Contains(res.ForLLM, "entry fact") ||
+		strings.Contains(res.ForLLM, "<<<EXTERNAL_UNTRUSTED_CONTENT") {
+		t.Fatalf("over-limit memory result should stay raw: %+v", res)
+	}
+	if res.ExternalContent == nil ||
+		res.ExternalContent.Source != "memory" ||
+		res.ExternalContent.Trust != "unknown" ||
+		!res.ExternalContent.IncludeWarning {
+		t.Fatalf("over-limit memory result missing provenance: %+v", res.ExternalContent)
 	}
 }
 

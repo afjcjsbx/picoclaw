@@ -480,7 +480,12 @@ func (b *toolBatch) asyncCallback(toolName, toolCallID string) toolshared.AsyncC
 		if content == "" {
 			return
 		}
-
+		if result.ExternalContent != nil {
+			content = projectExternalMessage(
+				providers.Message{Content: content, ExternalContent: cloneExternalContent(result.ExternalContent)},
+				al.GetConfig().Tools.PromptInjection,
+			).Content
+		}
 		content = al.cfg.FilterSensitiveData(content)
 		al.publishPicoToolResult(context.Background(), ts, toolCallID, content)
 
@@ -977,6 +982,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 		toolResultMedia = append(toolResultMedia, hookResult.Media...)
 	}
 	toolResultMsg := toolResultPromptMessage(contentForLLM, pc.tc.ID, toolResultMedia)
+	toolResultMsg.ExternalContent = cloneExternalContent(hookResult.ExternalContent)
 
 	al.emitEvent(
 		runtimeevents.KindAgentToolExecEnd,
@@ -1021,6 +1027,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 
 	if al.hooks != nil {
 		originalForLLM := toolResult.ForLLM
+		originalExternal := cloneExternalContent(toolResult.ExternalContent)
 		toolResp, decision := al.hooks.AfterTool(b.turnCtx, &ToolResultHookResponse{
 			Meta:      ts.eventMeta("runTurn", "turn.tool.after"),
 			Context:   cloneTurnContext(ts.turnCtx),
@@ -1041,6 +1048,9 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 						toolResult.ForLLM = wrapHookContext(
 							al.GetConfig(), toolResult.ForLLM, security.SourceHook, toolName,
 						)
+						toolResult.ExternalContent = nil
+					} else if toolResult.ExternalContent == nil {
+						toolResult.ExternalContent = originalExternal
 					}
 				}
 			}
@@ -1122,6 +1132,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 		toolResultMedia = append(toolResultMedia, toolResult.Media...)
 	}
 	toolResultMsg := toolResultPromptMessage(contentForLLM, pc.tc.ID, toolResultMedia)
+	toolResultMsg.ExternalContent = cloneExternalContent(toolResult.ExternalContent)
 	al.emitEvent(
 		runtimeevents.KindAgentToolExecEnd,
 		ts.eventMeta("runTurn", "turn.tool.end"),

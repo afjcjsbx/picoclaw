@@ -327,13 +327,14 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					}
 				}
 
-				content, _ := al.secureInboundContent(msg)
+				external, _ := al.inboundExternalContent(msg)
 
 				// Another turn is already active (or reserved) for this session — enqueue
 				if err := al.enqueueSteeringMessageFrom(sessionKey, agentID, providers.Message{
-					Role:    "user",
-					Content: content,
-					Media:   append([]string(nil), msg.Media...),
+					Role:            "user",
+					Content:         msg.Content,
+					ExternalContent: external,
+					Media:           append([]string(nil), msg.Media...),
 				}, msg.SenderID); err != nil {
 					logger.WarnCF("agent", "Failed to enqueue steering message",
 						map[string]any{

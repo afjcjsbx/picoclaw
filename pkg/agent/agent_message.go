@@ -13,6 +13,7 @@ import (
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/identity"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/routing"
 	"github.com/afjcjsbx/picoclaw/pkg/security"
 	"github.com/afjcjsbx/picoclaw/pkg/session"
@@ -274,8 +275,8 @@ func (al *AgentLoop) processMessageWithOutcomeAndTrust(
 	}
 
 	if !trustedInternal {
-		if content, wrapped := al.secureInboundContent(msg); wrapped {
-			opts.Dispatch.UserMessage = content
+		if external, ok := al.inboundExternalContent(msg); ok {
+			opts.Dispatch.UserExternalContent = external
 		}
 	}
 
@@ -320,29 +321,37 @@ func (al *AgentLoop) processMessageWithOutcomeAndTrust(
 	return response, outcome, nil
 }
 
-func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) (string, bool) {
+// inboundExternalContent returns the provenance metadata for an untrusted
+// inbound channel message. The message text itself remains raw: the agent
+// persists it unchanged and applies the boundary only in the provider
+// projection.
+func (al *AgentLoop) inboundExternalContent(
+	msg bus.InboundMessage,
+) (*providers.ExternalContent, bool) {
 	cfg := al.GetConfig()
+	if cfg == nil {
+		return nil, false
+	}
 	pi := cfg.Tools.PromptInjection
 	enabled := pi.Enabled && pi.WrapUntrustedChannels && !isTrustedDirectSender(cfg, msg)
 	if !enabled {
-		return msg.Content, false
+		return nil, false
 	}
-	content, hits := security.WrapConfiguredExternalContent(msg.Content, security.WrapPolicy{
-		Enabled:          true,
-		Source:           security.SourceChannelMessage,
-		Sender:           msg.SenderID,
-		IncludeWarning:   true,
-		MaxChars:         pi.MaxWrappedChars,
-		DetectSuspicious: pi.LogSuspicious,
-	})
-	if len(hits) > 0 {
-		logger.WarnCF(
-			"security",
-			"suspicious pattern in inbound channel message",
-			map[string]any{"source": msg.Channel, "patterns": hits},
-		)
+	if pi.LogSuspicious {
+		if hits := security.DetectSuspiciousPatterns(msg.Content); len(hits) > 0 {
+			logger.WarnCF(
+				"security",
+				"suspicious pattern in inbound channel message",
+				map[string]any{"source": msg.Channel, "patterns": hits},
+			)
+		}
 	}
-	return content, true
+	return &providers.ExternalContent{
+		Source:         string(security.SourceChannelMessage),
+		Sender:         msg.SenderID,
+		Trust:          string(security.TrustUntrusted),
+		IncludeWarning: true,
+	}, true
 }
 
 // isTrustedDirectSender mirrors the channel allow-list policy for direct messages.

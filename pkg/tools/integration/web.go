@@ -1554,25 +1554,28 @@ type WebSearchTool struct {
 	promptInjection  config.PromptInjectionConfig
 }
 
-func wrapWebContent(content string, cfg config.PromptInjectionConfig, source security.ExternalContentSource) string {
-	wrapped, hits := security.WrapConfiguredExternalContent(content, security.WrapPolicy{
-		Enabled:          cfg.Enabled && cfg.WrapWeb,
-		Source:           source,
-		IncludeWarning:   source == security.SourceWebFetch,
-		MaxChars:         cfg.MaxWrappedChars,
-		DetectSuspicious: cfg.LogSuspicious,
-	})
-	if len(hits) > 0 {
-		logger.WarnCF("security", "suspicious pattern in web content", map[string]any{
-			"source": source, "patterns": hits,
-		})
+func markWebContent(
+	result *toolshared.ToolResult,
+	content string,
+	cfg config.PromptInjectionConfig,
+	source security.ExternalContentSource,
+) *toolshared.ToolResult {
+	if result == nil || !cfg.Enabled || !cfg.WrapWeb {
+		return result
 	}
-	return wrapped
+	if cfg.LogSuspicious {
+		if hits := security.DetectSuspiciousPatterns(content); len(hits) > 0 {
+			logger.WarnCF("security", "suspicious pattern in web content", map[string]any{
+				"source": source, "patterns": hits,
+			})
+		}
+	}
+	return result.MarkExternalContent(source, security.TrustUntrusted, source == security.SourceWebFetch)
 }
 
 func (t *WebSearchTool) searchResult(result string) *toolshared.ToolResult {
-	result = wrapWebContent(result, t.promptInjection, security.SourceWebSearch)
-	return &toolshared.ToolResult{ForLLM: result, ForUser: result}
+	res := &toolshared.ToolResult{ForLLM: result, ForUser: result}
+	return markWebContent(res, result, t.promptInjection, security.SourceWebSearch)
 }
 
 type WebSearchToolOptions struct {
@@ -2527,8 +2530,6 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		"URL: %s\nStatus: %d\nExtractor: %s\nTruncated: %s\nLength: %d\n\n",
 		urlStr, resp.StatusCode, extractor, truncatedStr, previewLen,
 	)
-	text = wrapWebContent(text, t.promptInjection, security.SourceWebFetch)
-
 	toolResult := &toolshared.ToolResult{
 		ForLLM: header + text,
 		ForUser: fmt.Sprintf(
@@ -2543,6 +2544,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		// larger than the cap still gets a head+tail artifact with a notice.
 		ArtifactMaxRunes: maxArtifactChars,
 	}
+	markWebContent(toolResult, text, t.promptInjection, security.SourceWebFetch)
 	if truncated {
 		// Hand the large-result spill the full page so a capped fetch stays
 		// pageable from the artifact instead of losing the omitted middle. The

@@ -10,7 +10,7 @@ import (
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
-func TestSeahorseToolsWrapRetrievedContent(t *testing.T) {
+func TestSeahorseToolsMarkRetrievedContent(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	conv, _ := s.GetOrCreateConversation(ctx, "test:wrap-tools")
@@ -22,10 +22,11 @@ func TestSeahorseToolsWrapRetrievedContent(t *testing.T) {
 	grep := NewGrepTool(re)
 	grep.SetPromptInjectionConfig(pi)
 	result := grep.Execute(toolCtx, map[string]any{"pattern": "needle"})
-	if result.IsError || !strings.Contains(result.ForLLM, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) ||
-		!strings.Contains(result.ForLLM, "Source: Seahorse") ||
-		!strings.Contains(result.ForLLM, "needle") {
-		t.Fatalf("short_grep result was not wrapped: %+v", result)
+	if result.IsError || !strings.Contains(result.ForLLM, "needle") ||
+		strings.Contains(result.ForLLM, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) ||
+		result.ExternalContent == nil || result.ExternalContent.Source != "seahorse" ||
+		result.ExternalContent.Trust != "untrusted" || !result.ExternalContent.IncludeWarning {
+		t.Fatalf("short_grep result should stay raw with provenance: %+v", result)
 	}
 
 	expand := NewExpandTool(re)
@@ -34,10 +35,11 @@ func TestSeahorseToolsWrapRetrievedContent(t *testing.T) {
 		"message_ids":       []any{formatID(msg.ID)},
 		"all_conversations": true,
 	})
-	if result.IsError || !strings.Contains(result.ForLLM, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) ||
-		!strings.Contains(result.ForLLM, "Source: Seahorse") ||
-		!strings.Contains(result.ForLLM, "needle") {
-		t.Fatalf("short_expand result was not wrapped: %+v", result)
+	if result.IsError || !strings.Contains(result.ForLLM, "needle") ||
+		strings.Contains(result.ForLLM, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) ||
+		result.ExternalContent == nil || result.ExternalContent.Source != "seahorse" ||
+		result.ExternalContent.Trust != "untrusted" || !result.ExternalContent.IncludeWarning {
+		t.Fatalf("short_expand result should stay raw with provenance: %+v", result)
 	}
 }
 

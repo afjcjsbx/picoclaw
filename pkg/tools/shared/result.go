@@ -16,8 +16,14 @@ const (
 // async operations, user-facing messages, and error handling.
 type ToolResult struct {
 	// ForLLM is the content sent to the LLM for context.
-	// Required for all results.
+	// Required for all results. It stays raw in session history; when
+	// ExternalContent is set the agent wraps it only for provider projection.
 	ForLLM string `json:"for_llm"`
+
+	// ExternalContent marks ForLLM as untrusted external content and records
+	// its provenance. The agent attaches this metadata to the persisted tool
+	// message and wraps the raw text at provider projection time.
+	ExternalContent *providers.ExternalContent `json:"-"`
 
 	// ForUser is the content sent directly to the user.
 	// If empty, no user message is sent.

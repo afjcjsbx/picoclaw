@@ -264,7 +264,10 @@ type turnState struct {
 	chatID      string
 	workspace   string
 	userMessage string
-	media       []string
+	// userExternalContent carries provenance for the current user message so
+	// the raw text is persisted and wrapped only in the provider projection.
+	userExternalContent *providers.ExternalContent
+	media               []string
 
 	phase        TurnPhase
 	iteration    int
@@ -385,6 +388,7 @@ func newTurnState(agent *AgentInstance, opts processOptions, scope turnEventScop
 		chatID:              opts.Dispatch.ChatID(),
 		workspace:           agent.Workspace,
 		userMessage:         opts.Dispatch.UserMessage,
+		userExternalContent: cloneExternalContent(opts.Dispatch.UserExternalContent),
 		media:               append([]string(nil), opts.Dispatch.Media...),
 		phase:               TurnPhaseSetup,
 		startedAt:           time.Now(),

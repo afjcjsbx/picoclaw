@@ -29,9 +29,16 @@ marks, leetspeak, and common Cyrillic/Greek confusables before matching; hits
 are logged for monitoring and never block a result. This is defense in depth,
 not a guarantee that every model will follow the boundary.
 
+Raw external content is what session history and audit retain. Inbound messages
+and tool results store the raw text plus provenance metadata; the nonce-marked
+boundary is applied only when projecting the request to the model provider.
+This keeps stored content readable, avoids re-wrapping the same payload across
+turns, and leaves the provider projection as the single wrapping boundary.
+
 Persisted untrusted artifacts carry a provenance marker with the raw payload;
-every `read_file` page is wrapped once at read time, so reading an artifact
-later cannot bypass the boundary and artifacts are not double-wrapped.
+`read_file` tags every protected page with provenance and the boundary is
+applied once in the provider projection, so reading an artifact later cannot
+bypass the boundary and artifacts are not double-wrapped.
 
 ## Trust policy
 

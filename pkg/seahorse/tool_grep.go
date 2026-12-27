@@ -193,5 +193,6 @@ func (t *GrepTool) grepJSONResult(result *GrepResult) *toolshared.ToolResult {
 	if err != nil {
 		return toolshared.ErrorResult(fmt.Sprintf("failed to marshal grep result: %v", err))
 	}
-	return toolshared.NewToolResult(wrapRetrievedContent(string(data), t.promptInjection, t.Name()))
+	raw := string(data)
+	return markRetrievedContent(toolshared.NewToolResult(raw), raw, t.promptInjection, t.Name())
 }

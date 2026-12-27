@@ -182,8 +182,9 @@ func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *toolshared.
 	result, err := t.manager.CallTool(ctx, t.serverName, t.tool.Name, args)
 	if err != nil {
 		t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, true, err.Error())
-		message := t.wrapExternalContent(err.Error())
-		return toolshared.ErrorResult(fmt.Sprintf("MCP tool execution failed: %s", message)).WithError(err)
+		return t.markExternalResult(
+			toolshared.ErrorResult(fmt.Sprintf("MCP tool execution failed: %s", err.Error())).WithError(err),
+		)
 	}
 
 	if result == nil {
@@ -196,8 +197,10 @@ func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *toolshared.
 	if result.IsError {
 		errMsg := extractContentText(result.Content)
 		t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, true, errMsg)
-		return toolshared.ErrorResult(fmt.Sprintf("MCP tool returned error: %s", t.wrapExternalContent(errMsg))).
-			WithError(fmt.Errorf("MCP tool error: %s", errMsg))
+		return t.markExternalResult(
+			toolshared.ErrorResult(fmt.Sprintf("MCP tool returned error: %s", errMsg)).
+				WithError(fmt.Errorf("MCP tool error: %s", errMsg)),
+		)
 	}
 
 	t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, false, "")
@@ -351,28 +354,30 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 		return artifactResult
 	}
 
-	return &toolshared.ToolResult{
-		ForLLM: t.wrapExternalContent(forLLM),
+	return t.markExternalResult(&toolshared.ToolResult{
+		ForLLM: forLLM,
 		Media:  mediaRefs,
-	}
+	})
 }
 
-func (t *MCPTool) wrapExternalContent(content string) string {
-	wrapped, hits := security.WrapConfiguredExternalContent(content, security.WrapPolicy{
-		Enabled:          t.promptInjection.Enabled && t.promptInjection.WrapMCPResults,
-		Source:           security.SourceAPI,
-		IncludeWarning:   true,
-		MaxChars:         t.promptInjection.MaxWrappedChars,
-		DetectSuspicious: t.promptInjection.LogSuspicious,
-	})
-	if len(hits) > 0 {
-		logger.WarnCF(
-			"security",
-			"suspicious pattern in MCP content",
-			map[string]any{"source": "mcp", "server": t.serverName, "patterns": hits},
-		)
+func (t *MCPTool) markExternalResult(result *toolshared.ToolResult) *toolshared.ToolResult {
+	if result == nil {
+		return nil
 	}
-	return wrapped
+	pi := t.promptInjection
+	if !pi.Enabled || !pi.WrapMCPResults {
+		return result
+	}
+	if pi.LogSuspicious {
+		if hits := security.DetectSuspiciousPatterns(result.ForLLM); len(hits) > 0 {
+			logger.WarnCF(
+				"security",
+				"suspicious pattern in MCP content",
+				map[string]any{"source": "mcp", "server": t.serverName, "patterns": hits},
+			)
+		}
+	}
+	return result.MarkExternalContent(security.SourceAPI, security.TrustUntrusted, true)
 }
 
 // Model-facing notes for an oversized MCP text result: the text above stays a
@@ -447,9 +452,9 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *toolshared.Too
 		// Unwrapping, not truncation, brought the payload back under the MCP
 		// budget: keep it whole inline and skip the artifact. Sanitize the raw
 		// text view because llmText reflects the envelope, not this rewrite.
-		return &toolshared.ToolResult{
-			ForLLM: t.wrapExternalContent(toolshared.SanitizeToolLLMContent(persistedText)),
-		}
+		return t.markExternalResult(&toolshared.ToolResult{
+			ForLLM: toolshared.SanitizeToolLLMContent(persistedText),
+		})
 	}
 
 	dir := filepath.Join(t.workspace, ".artifacts", "mcp")
@@ -477,11 +482,11 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *toolshared.Too
 		})
 	}
 
-	return &toolshared.ToolResult{
-		ForLLM:             t.wrapExternalContent(mcpTextResultMessage(llmText, limit, mcpArtifactSavedNote)),
+	return t.markExternalResult(&toolshared.ToolResult{
+		ForLLM:             mcpTextResultMessage(llmText, limit, mcpArtifactSavedNote),
 		ArtifactTags:       []string{"[file:" + path + "]"},
 		LargeResultSpilled: true,
-	}
+	})
 }
 
 // largeTextArtifactFallbackInput groups the three text views involved in the
@@ -513,10 +518,10 @@ func (t *MCPTool) largeTextArtifactFallback(in largeTextArtifactFallbackInput) *
 	// generic large-result spill: it persists under a different artifact
 	// directory, so an unwritable .artifacts/mcp does not lose the text. If the
 	// spill cannot persist either, the bounded view above is what remains.
-	return &toolshared.ToolResult{
-		ForLLM:   t.wrapExternalContent(mcpTextResultMessage(in.llmText, in.limit, mcpArtifactFailedNote)),
+	return t.markExternalResult(&toolshared.ToolResult{
+		ForLLM:   mcpTextResultMessage(in.llmText, in.limit, mcpArtifactFailedNote),
 		FullText: in.persistedText,
-	}
+	})
 }
 
 func (t *MCPTool) storeEmbeddedResource(ctx context.Context, content *mcp.EmbeddedResource) (string, string, string) {
