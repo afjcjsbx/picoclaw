@@ -1558,6 +1558,7 @@ func wrapWebContent(content string, cfg config.PromptInjectionConfig, source sec
 	if !cfg.Enabled || !cfg.WrapWeb {
 		return content
 	}
+	content = security.TruncateSanitizedExternalContent(content, cfg.MaxWrappedChars)
 	if cfg.LogSuspicious {
 		if hits := security.DetectSuspiciousPatterns(content); len(hits) > 0 {
 			logger.WarnCF("security", "suspicious pattern in web content", map[string]any{
@@ -1565,7 +1566,6 @@ func wrapWebContent(content string, cfg config.PromptInjectionConfig, source sec
 			})
 		}
 	}
-	content = security.TruncateSanitizedExternalContent(content, cfg.MaxWrappedChars)
 	return security.WrapSanitizedWebContent(content, source)
 }
 

@@ -323,8 +323,9 @@ func (al *AgentLoop) processMessageWithOutcomeAndTrust(
 func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) (string, bool) {
 	pi := al.GetConfig().Tools.PromptInjection
 	if pi.Enabled && pi.WrapUntrustedChannels && !isTrustedDirectSender(al.GetConfig(), msg) {
+		content := security.TruncateSanitizedExternalContent(msg.Content, pi.MaxWrappedChars)
 		if pi.LogSuspicious {
-			if hits := security.DetectSuspiciousPatterns(msg.Content); len(hits) > 0 {
+			if hits := security.DetectSuspiciousPatterns(content); len(hits) > 0 {
 				logger.WarnCF(
 					"security",
 					"suspicious pattern in inbound channel message",
@@ -332,7 +333,6 @@ func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) (string, bool)
 				)
 			}
 		}
-		content := security.TruncateSanitizedExternalContent(msg.Content, pi.MaxWrappedChars)
 		return security.WrapSanitizedExternalContent(content, security.WrapOptions{
 			Source: security.SourceChannelMessage, Sender: msg.SenderID, IncludeWarning: true,
 		}), true

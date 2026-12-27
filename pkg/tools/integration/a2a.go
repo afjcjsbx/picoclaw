@@ -176,6 +176,7 @@ func (h *a2aHub) wrapExternalContent(content string) string {
 	if !pi.Enabled || !pi.WrapA2A {
 		return content
 	}
+	content = security.TruncateSanitizedExternalContent(content, pi.MaxWrappedChars)
 	if pi.LogSuspicious {
 		if hits := security.DetectSuspiciousPatterns(content); len(hits) > 0 {
 			logger.WarnCF("security", "suspicious pattern in A2A content", map[string]any{
@@ -183,7 +184,6 @@ func (h *a2aHub) wrapExternalContent(content string) string {
 			})
 		}
 	}
-	content = security.TruncateSanitizedExternalContent(content, pi.MaxWrappedChars)
 	return security.WrapSanitizedExternalContent(content, security.WrapOptions{
 		Source: security.SourceA2A, IncludeWarning: true,
 	})

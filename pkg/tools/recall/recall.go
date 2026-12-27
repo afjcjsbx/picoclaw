@@ -499,6 +499,7 @@ func (s *store) done(text string) *toolshared.ToolResult {
 	if s != nil {
 		pi := s.promptInjection
 		if pi.Enabled && pi.WrapRecall {
+			text = security.TruncateSanitizedExternalContent(text, pi.MaxWrappedChars)
 			if pi.LogSuspicious {
 				if hits := security.DetectSuspiciousPatterns(text); len(hits) > 0 {
 					logger.WarnCF("security", "suspicious pattern in recall content", map[string]any{
@@ -506,7 +507,6 @@ func (s *store) done(text string) *toolshared.ToolResult {
 					})
 				}
 			}
-			text = security.TruncateSanitizedExternalContent(text, pi.MaxWrappedChars)
 			text = security.WrapSanitizedExternalContent(text, security.WrapOptions{
 				Source: security.SourceRecall, IncludeWarning: true,
 			})

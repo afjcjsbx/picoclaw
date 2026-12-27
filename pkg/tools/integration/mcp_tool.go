@@ -359,6 +359,7 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 
 func (t *MCPTool) wrapExternalContent(content string) string {
 	if t.promptInjection.Enabled && t.promptInjection.WrapMCPResults {
+		content = security.TruncateSanitizedExternalContent(content, t.promptInjection.MaxWrappedChars)
 		if t.promptInjection.LogSuspicious {
 			if hits := security.DetectSuspiciousPatterns(content); len(hits) > 0 {
 				logger.WarnCF(
@@ -368,7 +369,6 @@ func (t *MCPTool) wrapExternalContent(content string) string {
 				)
 			}
 		}
-		content = security.TruncateSanitizedExternalContent(content, t.promptInjection.MaxWrappedChars)
 		return security.WrapSanitizedExternalContent(
 			content,
 			security.WrapOptions{Source: security.SourceAPI, IncludeWarning: true},

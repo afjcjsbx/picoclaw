@@ -22,6 +22,7 @@ func wrapHookContext(
 	if !pi.Enabled || !pi.WrapHookContext {
 		return content
 	}
+	content = security.TruncateSanitizedExternalContent(content, pi.MaxWrappedChars)
 	if pi.LogSuspicious {
 		if hits := security.DetectSuspiciousPatterns(content); len(hits) > 0 {
 			logger.WarnCF(
@@ -31,7 +32,6 @@ func wrapHookContext(
 			)
 		}
 	}
-	content = security.TruncateSanitizedExternalContent(content, pi.MaxWrappedChars)
 	return security.WrapSanitizedExternalContent(content, security.WrapOptions{
 		Source: source, TaskName: taskName, IncludeWarning: true,
 	})
