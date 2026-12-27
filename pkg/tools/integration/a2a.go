@@ -43,10 +43,10 @@ type a2aHub struct {
 
 // NewA2ATools builds the a2a_* tools for the configured remote agents, or nil
 // when none are usable.
-func NewA2ATools(agents config.A2AAgents, promptInjection ...config.PromptInjectionConfig) []toolshared.Tool {
-	h := &a2aHub{peers: map[string]*a2aPeer{}, watch: make(chan struct{}, a2aMaxWatch)}
-	if len(promptInjection) > 0 {
-		h.promptInjection = promptInjection[0]
+func NewA2ATools(agents config.A2AAgents, promptInjection config.PromptInjectionConfig) []toolshared.Tool {
+	h := &a2aHub{
+		peers: map[string]*a2aPeer{}, watch: make(chan struct{}, a2aMaxWatch),
+		promptInjection: promptInjection,
 	}
 	hc := &http.Client{} // per-call deadlines come from contexts
 	for name, c := range agents {

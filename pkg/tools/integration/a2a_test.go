@@ -59,7 +59,7 @@ func startGated(t *testing.T, token string, gate <-chan struct{}) (url string) {
 func a2aTools(t *testing.T, agents config.A2AAgents) map[string]toolshared.Tool {
 	t.Helper()
 	out := map[string]toolshared.Tool{}
-	for _, tool := range NewA2ATools(agents) {
+	for _, tool := range NewA2ATools(agents, config.PromptInjectionConfig{}) {
 		out[tool.Name()] = tool
 	}
 	return out
@@ -126,11 +126,11 @@ func TestA2AToolsWrapUntrustedResponses(t *testing.T) {
 }
 
 func TestA2AToolsSkipBadConfigAndAbsentWithoutAgents(t *testing.T) {
-	assert.Nil(t, NewA2ATools(nil))
+	assert.Nil(t, NewA2ATools(nil, config.PromptInjectionConfig{}))
 	assert.Nil(t, NewA2ATools(config.A2AAgents{
 		"a": {URL: "ftp://x"},
 		"b": {URL: "http://x", Auth: config.A2AAuthConfig{Type: "oauth"}},
-	}))
+	}, config.PromptInjectionConfig{}))
 }
 
 func fieldAfter(s, key string) string {

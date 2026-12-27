@@ -112,7 +112,7 @@ func (f *fixture) appendRaw(key, line string) {
 }
 
 func (f *fixture) tools(visibility string) (*SearchTool, *HistoryTool) {
-	return NewSessionTools(f.dir, visibility)
+	return NewSessionTools(f.dir, visibility, config.PromptInjectionConfig{})
 }
 
 func callCtx(channel, key string) context.Context {

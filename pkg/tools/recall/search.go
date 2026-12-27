@@ -301,11 +301,9 @@ func plural(n int, word string) string {
 // behaves like "chat".
 func NewSessionTools(
 	dir, visibility string,
-	promptInjection ...config.PromptInjectionConfig,
+	promptInjection config.PromptInjectionConfig,
 ) (*SearchTool, *HistoryTool) {
 	st := newStore(dir, visibility)
-	if len(promptInjection) > 0 {
-		st.promptInjection = promptInjection[0]
-	}
+	st.promptInjection = promptInjection
 	return &SearchTool{st: st}, &HistoryTool{st: st}
 }
