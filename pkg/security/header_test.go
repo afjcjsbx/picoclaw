@@ -23,28 +23,6 @@ func TestSanitizeHeaderValue(t *testing.T) {
 	}
 }
 
-func TestIsWrappedExternalContentRejectsTampering(t *testing.T) {
-	scoped := WrapSanitizedExternalContent("payload", WrapOptions{
-		Source: SourceHook, SessionKey: "session-a",
-	})
-	if !IsWrappedExternalContent(scoped, "session-a") {
-		t.Fatalf("authentic scoped envelope was not recognized: %s", scoped)
-	}
-	if IsWrappedExternalContent(scoped, "session-b") {
-		t.Fatalf("scoped envelope matched a different session: %s", scoped)
-	}
-	if IsWrappedExternalContent(strings.Replace(scoped, "payload", "tampered", 1), "session-a") {
-		t.Fatalf("tampered envelope was accepted: %s", scoped)
-	}
-	unscoped := WrapSanitizedExternalContent("payload", WrapOptions{Source: SourceHook})
-	if !IsWrappedExternalContent(unscoped, "session-a") {
-		t.Fatalf("unscoped envelope was not recognized by fallback: %s", unscoped)
-	}
-	if IsWrappedExternalContent("<<<EXTERNAL_UNTRUSTED_CONTENT>>>", "session-a") {
-		t.Fatal("forged marker shape was accepted as already wrapped")
-	}
-}
-
 func TestWrapTrustMetadata(t *testing.T) {
 	w := WrapExternalContent("payload", WrapOptions{Source: SourceWebFetch})
 	if !strings.Contains(w, "\nTrust: untrusted\n") {

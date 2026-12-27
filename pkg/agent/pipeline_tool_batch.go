@@ -952,9 +952,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 	if !hookResult.ResponseHandled {
 		exec.allResponsesHandled = false
 	}
-	hookResult.ForLLM = wrapHookContextForSession(
-		al.GetConfig(), ts.sessionKey, hookResult.ForLLM, security.SourceHook, toolName,
-	)
+	hookResult.ForLLM = wrapHookContext(al.GetConfig(), hookResult.ForLLM, security.SourceHook, toolName)
 
 	// A hook-respond result bypasses tool execution, so apply the
 	// large-result spill here too (no-op for already-bounded results).
@@ -1040,8 +1038,8 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 				if toolResp.Result != nil {
 					toolResult = toolResp.Result
 					if toolResult.ForLLM != originalForLLM {
-						toolResult.ForLLM = wrapHookContextForSession(
-							al.GetConfig(), ts.sessionKey, toolResult.ForLLM, security.SourceHook, toolName,
+						toolResult.ForLLM = wrapHookContext(
+							al.GetConfig(), toolResult.ForLLM, security.SourceHook, toolName,
 						)
 					}
 				}

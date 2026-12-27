@@ -15,24 +15,11 @@ func wrapHookContext(
 	source security.ExternalContentSource,
 	taskName string,
 ) string {
-	return wrapHookContextForSession(cfg, "", content, source, taskName)
-}
-
-// wrapHookContextForSession scopes the stable boundary id to the session.
-func wrapHookContextForSession(
-	cfg *config.Config,
-	sessionKey, content string,
-	source security.ExternalContentSource,
-	taskName string,
-) string {
 	if cfg == nil {
 		return content
 	}
 	pi := cfg.Tools.PromptInjection
 	if !pi.Enabled || !pi.WrapHookContext {
-		return content
-	}
-	if security.IsWrappedExternalContent(content, sessionKey) {
 		return content
 	}
 	content, hits := security.WrapConfiguredExternalContent(content, security.WrapPolicy{
@@ -42,7 +29,6 @@ func wrapHookContextForSession(
 		IncludeWarning:   true,
 		MaxChars:         pi.MaxWrappedChars,
 		DetectSuspicious: pi.LogSuspicious,
-		SessionKey:       sessionKey,
 	})
 	if len(hits) > 0 {
 		logger.WarnCF(
