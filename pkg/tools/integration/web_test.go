@@ -3633,10 +3633,15 @@ func TestWebFetchTool_extractText_ExactOutput(t *testing.T) {
 			input: `<div style="display: none">display noise</div>` +
 				`<div style="visibility:hidden">visibility noise</div>` +
 				`<span style="opacity:0">opacity noise</span>` +
-				`<span style="font-size:0px">font noise</span>` +
-				`<div style="position:absolute;left:-9999px">offscreen noise</div>` +
 				`<p style="display:block">visible</p>`,
 			want: "visible",
+		},
+		{
+			name: "heuristic offscreen CSS no longer dropped",
+			input: `<span style="font-size:0px">small</span> ` +
+				`<div style="position:absolute;left:-9999px">offscreen</div> ` +
+				`<p>visible</p>`,
+			want: "small offscreen visible",
 		},
 		{
 			name: "hidden attributes and classes removed",

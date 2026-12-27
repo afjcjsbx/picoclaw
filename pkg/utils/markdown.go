@@ -33,25 +33,19 @@ var contentClassTokens = map[string]bool{
 }
 
 var noiseClassTokens = map[string]bool{
-	"menu":               true,
-	"nav":                true,
-	"footer":             true,
-	"sidebar":            true,
-	"cookie":             true,
-	"banner":             true,
-	"sponsor":            true,
-	"advert":             true,
-	"popup":              true,
-	"modal":              true,
-	"newsletter":         true,
-	"share":              true,
-	"social":             true,
-	"visually-hidden":    true,
-	"sr-only":            true,
-	"screen-reader-only": true,
-	"screen-reader-text": true,
-	"skip-link":          true,
-	"skip-button":        true,
+	"menu":       true,
+	"nav":        true,
+	"footer":     true,
+	"sidebar":    true,
+	"cookie":     true,
+	"banner":     true,
+	"sponsor":    true,
+	"advert":     true,
+	"popup":      true,
+	"modal":      true,
+	"newsletter": true,
+	"share":      true,
+	"social":     true,
 }
 
 func isSafeHref(href string) bool {
@@ -266,7 +260,7 @@ func isStaticNoise(n *html.Node) bool {
 		if contentClassTokens[token] {
 			content = true
 		}
-		if noiseClassTokens[token] {
+		if noiseClassTokens[token] || IsHiddenClassToken(token) {
 			noise = true
 		}
 	}

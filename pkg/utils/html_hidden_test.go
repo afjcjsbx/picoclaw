@@ -14,19 +14,11 @@ func TestIsHiddenStyle(t *testing.T) {
 		{"opacity: 0", true},
 		{"opacity:0.0", true},
 		{"opacity: 0%", true},
-		{"font-size: 0px", true},
-		{"width: 0px; height: 0em", true},
-		{"max-height: 0", true},
-		{"mso-hide: all", true},
-		{"position: absolute; left: -9999px", true},
-		{"position:fixed;top:-10000px", true},
-		{"text-indent: -9999px", true},
-		{"clip: rect(0, 0, 0, 0)", true},
-		{"clip-path: inset(50%)", true},
 		{"opacity: 0.5", false},
-		{"font-size: 12px", false},
-		{"width: 0%", true},
-		{"left: -9999px", false},
+		{"font-size: 0px", false},
+		{"width: 0px; height: 0em", false},
+		{"position: absolute; left: -9999px", false},
+		{"clip: rect(0, 0, 0, 0)", false},
 		{"color: red; background: white", false},
 		{"", false},
 	}
@@ -49,14 +41,15 @@ func TestHtmlToMarkdownHiddenCSS(t *testing.T) {
 	input := `<div style="display:none">display noise</div>` +
 		`<div style="visibility: hidden">visibility noise</div>` +
 		`<span style="opacity:0">opacity noise</span>` +
-		`<span style="font-size:0px">font noise</span>` +
-		`<div style="position:absolute;left:-9999px">offscreen noise</div>` +
+		`<span style="font-size:0px">small text</span>` +
+		`<div style="position:absolute;left:-9999px">offscreen text</div>` +
 		`<p style="display:block">Visible text</p>`
 	got, err := HtmlToMarkdown(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "Visible text" {
-		t.Fatalf("HtmlToMarkdown() = %q, want Visible text", got)
+	want := "small textoffscreen text\n\nVisible text"
+	if got != want {
+		t.Fatalf("HtmlToMarkdown() = %q, want %q", got, want)
 	}
 }
