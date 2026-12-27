@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 // GetPicoclawHome returns the picoclaw home directory.
@@ -137,11 +137,6 @@ func GetLocalIPv6() string {
 		return ""
 	}
 	return addrs[0]
-}
-
-// GetLocalIP returns a non-loopback local IPv4 address for backward compatibility.
-func GetLocalIP() string {
-	return GetLocalIPv4()
 }
 
 // OpenBrowser automatically opens the given URL in the default browser.

@@ -2,52 +2,19 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"slices"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
-type builtinAutoHookConfig struct {
-	Model  string `json:"model"`
-	Suffix string `json:"suffix"`
-}
-
-type builtinAutoHook struct {
-	model  string
-	suffix string
-}
-
-func (h *builtinAutoHook) BeforeLLM(
-	ctx context.Context,
-	req *LLMHookRequest,
-) (*LLMHookRequest, HookDecision, error) {
-	next := req.Clone()
-	next.Model = h.model
-	return next, HookDecision{Action: HookActionModify}, nil
-}
-
-func (h *builtinAutoHook) AfterLLM(
-	ctx context.Context,
-	resp *LLMHookResponse,
-) (*LLMHookResponse, HookDecision, error) {
-	next := resp.Clone()
-	if next.Response != nil {
-		next.Response.Content += h.suffix
-	}
-	return next, HookDecision{Action: HookActionModify}, nil
-}
-
-func newConfiguredHookLoop(t *testing.T, provider *llmHookTestProvider, hooks config.HooksConfig) *AgentLoop {
-	t.Helper()
-
-	cfg := &config.Config{
+func newHookLoopConfig(workspace string, hooks config.HooksConfig) *config.Config {
+	return &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{
-				Workspace:         t.TempDir(),
+				Workspace:         workspace,
 				ModelName:         "test-model",
 				MaxTokens:         4096,
 				MaxToolIterations: 10,
@@ -55,68 +22,24 @@ func newConfiguredHookLoop(t *testing.T, provider *llmHookTestProvider, hooks co
 		},
 		Hooks: hooks,
 	}
-
-	return NewAgentLoop(cfg, bus.NewMessageBus(), provider)
 }
 
-func TestAgentLoop_ProcessDirectWithChannel_AutoMountsBuiltinHook(t *testing.T) {
-	const hookName = "test-auto-builtin-hook"
+func newReloadableHookLoop(
+	t *testing.T,
+	provider *llmHookTestProvider,
+	hooks config.HooksConfig,
+) (*AgentLoop, *config.Config) {
+	t.Helper()
 
-	if err := RegisterBuiltinHook(hookName, func(
-		ctx context.Context,
-		spec config.BuiltinHookConfig,
-	) (any, error) {
-		var hookCfg builtinAutoHookConfig
-		if len(spec.Config) > 0 {
-			if err := json.Unmarshal(spec.Config, &hookCfg); err != nil {
-				return nil, err
-			}
-		}
-		return &builtinAutoHook{
-			model:  hookCfg.Model,
-			suffix: hookCfg.Suffix,
-		}, nil
-	}); err != nil {
-		t.Fatalf("RegisterBuiltinHook failed: %v", err)
-	}
-	t.Cleanup(func() {
-		unregisterBuiltinHook(hookName)
-	})
+	cfg := newHookLoopConfig(t.TempDir(), hooks)
+	return NewAgentLoop(cfg, bus.NewMessageBus(), provider), cfg
+}
 
-	rawCfg, err := json.Marshal(builtinAutoHookConfig{
-		Model:  "builtin-model",
-		Suffix: "|builtin",
-	})
-	if err != nil {
-		t.Fatalf("json.Marshal failed: %v", err)
-	}
+func newConfiguredHookLoop(t *testing.T, provider *llmHookTestProvider, hooks config.HooksConfig) *AgentLoop {
+	t.Helper()
 
-	provider := &llmHookTestProvider{}
-	al := newConfiguredHookLoop(t, provider, config.HooksConfig{
-		Enabled: true,
-		Builtins: map[string]config.BuiltinHookConfig{
-			hookName: {
-				Enabled: true,
-				Config:  rawCfg,
-			},
-		},
-	})
-	defer al.Close()
-
-	resp, err := al.ProcessDirectWithChannel(context.Background(), "hello", "session-1", "cli", "direct")
-	if err != nil {
-		t.Fatalf("ProcessDirectWithChannel failed: %v", err)
-	}
-	if resp != "provider content|builtin" {
-		t.Fatalf("expected builtin-hooked content, got %q", resp)
-	}
-
-	provider.mu.Lock()
-	lastModel := provider.lastModel
-	provider.mu.Unlock()
-	if lastModel != "builtin-model" {
-		t.Fatalf("expected builtin model, got %q", lastModel)
-	}
+	al, _ := newReloadableHookLoop(t, provider, hooks)
+	return al
 }
 
 func TestAgentLoop_ProcessDirectWithChannel_AutoMountsProcessHook(t *testing.T) {
@@ -163,6 +86,7 @@ func TestProcessHookObserveKindsFromConfigAcceptsRuntimeNames(t *testing.T) {
 	kinds, enabled, err := processHookObserveKindsFromConfig([]string{
 		"tool_exec_start",
 		"agent.tool.exec_end",
+		"post_compaction",
 		"gateway.ready",
 		"mcp.server.failed",
 	})
@@ -173,9 +97,87 @@ func TestProcessHookObserveKindsFromConfigAcceptsRuntimeNames(t *testing.T) {
 		t.Fatal("expected observe to be enabled")
 	}
 
-	want := []string{"agent.tool.exec_start", "agent.tool.exec_end", "gateway.ready", "mcp.server.failed"}
+	want := []string{
+		"agent.tool.exec_start",
+		"agent.tool.exec_end",
+		"agent.context.compress",
+		"agent.session.summarize",
+		"gateway.ready",
+		"mcp.server.failed",
+	}
 	if !slices.Equal(kinds, want) {
 		t.Fatalf("observe kinds = %v, want %v", kinds, want)
+	}
+}
+
+func TestProcessHookOptionsFromConfigMarksCompletedOnly(t *testing.T) {
+	opts, err := processHookOptionsFromConfig(config.ProcessHookConfig{
+		Enabled: true,
+		Command: []string{"echo"},
+		Observe: []string{"turn_completed"},
+	})
+	if err != nil {
+		t.Fatalf("processHookOptionsFromConfig failed: %v", err)
+	}
+	if !opts.Observe {
+		t.Fatal("expected observe enabled")
+	}
+	if !opts.CompletedOnly {
+		t.Fatal("expected CompletedOnly for turn_completed alias")
+	}
+
+	raw, err := processHookOptionsFromConfig(config.ProcessHookConfig{
+		Enabled: true,
+		Command: []string{"echo"},
+		Observe: []string{"agent.turn.end"},
+	})
+	if err != nil {
+		t.Fatalf("processHookOptionsFromConfig failed: %v", err)
+	}
+	if raw.CompletedOnly {
+		t.Fatal("did not expect CompletedOnly for raw agent.turn.end")
+	}
+}
+
+func TestBuildConfiguredHooksPropagatesFailOpen(t *testing.T) {
+	provider := &llmHookTestProvider{}
+	al := newConfiguredHookLoop(t, provider, config.HooksConfig{
+		Enabled: true,
+		Processes: map[string]config.ProcessHookConfig{
+			"ipc-fail-open": {
+				Enabled:   true,
+				Command:   processHookHelperCommand(),
+				Env:       map[string]string{"PICOCLAW_HOOK_HELPER": "1"},
+				Intercept: []string{"before_tool"},
+				FailOpen:  true,
+			},
+			"ipc-fail-closed": {
+				Enabled:   true,
+				Command:   processHookHelperCommand(),
+				Env:       map[string]string{"PICOCLAW_HOOK_HELPER": "1"},
+				Intercept: []string{"before_tool"},
+			},
+		},
+	})
+	defer al.Close()
+
+	regs, err := al.buildConfiguredHooks(context.Background(), al.cfg)
+	if err != nil {
+		t.Fatalf("buildConfiguredHooks() error = %v", err)
+	}
+	defer closeHookRegistrations(regs)
+	if len(regs) != 2 {
+		t.Fatalf("buildConfiguredHooks() returned %d registrations, want 2", len(regs))
+	}
+	byName := make(map[string]HookRegistration, len(regs))
+	for _, reg := range regs {
+		byName[reg.Name] = reg
+	}
+	if !byName["ipc-fail-open"].FailOpen {
+		t.Fatal("ipc-fail-open registration FailOpen = false, want true")
+	}
+	if byName["ipc-fail-closed"].FailOpen {
+		t.Fatal("ipc-fail-closed registration FailOpen = true, want false (fail-closed default)")
 	}
 }
 

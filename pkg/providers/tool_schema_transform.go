@@ -3,7 +3,7 @@ package providers
 import (
 	"context"
 
-	"github.com/sipeed/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
 )
 
 type toolSchemaTransformProvider struct {
@@ -93,6 +93,16 @@ func (p *toolSchemaStreamingProvider) ChatStreamEvents(
 func (p *toolSchemaTransformProvider) SupportsThinking() bool {
 	tc, ok := p.delegate.(ThinkingCapable)
 	return ok && tc.SupportsThinking()
+}
+
+func (p *toolSchemaTransformProvider) ReplaysReasoningContent() bool {
+	if p == nil || p.delegate == nil {
+		return true
+	}
+	if capable, ok := p.delegate.(ReasoningReplayCapable); ok {
+		return capable.ReplaysReasoningContent()
+	}
+	return true
 }
 
 func (p *toolSchemaTransformProvider) SupportsNativeSearch() bool {

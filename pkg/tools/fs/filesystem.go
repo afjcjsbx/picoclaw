@@ -4,11 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,12 +18,40 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/security"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
-const MaxReadFileSize = 64 * 1024 // 64KB limit to avoid context overflow
+const (
+	MaxReadFileSize = 64 * 1024 // 64KB limit to avoid context overflow
+
+	// DefaultReadFileMaxLines caps how many lines one line-mode read returns
+	// when the caller does not request a smaller batch.
+	DefaultReadFileMaxLines = 2000
+	// DefaultReadFileMaxLineLength caps how long a single line may be in the
+	// line-numbered view before the remainder is replaced by a marker.
+	DefaultReadFileMaxLineLength = 2000
+	// lineTruncationMarker replaces the part of an oversized line that was cut.
+	lineTruncationMarker = " ... [truncated]"
+	// lineOutputPreallocLimit caps the output builder preallocation in line
+	// mode. Pre-sizing from the file size would allocate the whole read budget
+	// even when the caller asks for a handful of lines, so the hint is capped
+	// at this many bytes.
+	lineOutputPreallocLimit = 8 * 1024
+	// lineContinuationPageSize is the raw byte page suggested when a line was
+	// cut by max_line_length or the output budget. It stays below the default
+	// per-result budget, so the follow-up read does not spill to an artifact
+	// that would hide the middle of the line.
+	lineContinuationPageSize = toolshared.DefaultReadPageBytes
+)
+
+// errBinaryReadFile is attached to the line-mode result when the file looks
+// binary. Auto mode uses it to switch to raw bytes instead of making a second
+// open/read pass just to classify the file.
+var errBinaryReadFile = errors.New("file appears to be binary")
 
 func ValidatePathWithAllowPaths(
 	path, workspace string,
@@ -31,6 +59,23 @@ func ValidatePathWithAllowPaths(
 	patterns []*regexp.Regexp,
 ) (string, error) {
 	return validatePathWithAllowPaths(path, workspace, restrict, patterns)
+}
+
+// ValidateReadablePathWithAllowPaths applies the filesystem tools' read policy
+// after the usual workspace and symlink validation.
+func ValidateReadablePathWithAllowPaths(
+	path, workspace string,
+	restrict bool,
+	patterns []*regexp.Regexp,
+) (string, error) {
+	resolved, err := validatePathWithAllowPaths(path, workspace, restrict, patterns)
+	if err != nil {
+		return "", err
+	}
+	if err := checkSensitiveReadPath(resolved, "", false); err != nil {
+		return "", err
+	}
+	return resolved, nil
 }
 
 func IsAllowedPath(path string, patterns []*regexp.Regexp) bool {
@@ -42,6 +87,9 @@ func validatePathWithAllowPaths(
 	restrict bool,
 	patterns []*regexp.Regexp,
 ) (string, error) {
+	if err := checkNTNamespacePath(path); err != nil {
+		return "", err
+	}
 	if workspace == "" {
 		return path, fmt.Errorf("workspace is not defined")
 	}
@@ -241,6 +289,14 @@ func resolveExistingAncestor(path string) (string, error) {
 	}
 }
 
+// ResolvePathAgainstExistingAncestor resolves symlinks in path, falling back to
+// the nearest existing ancestor when the final component does not exist. This
+// keeps checks meaningful for paths that are about to be created, where a plain
+// filepath.EvalSymlinks would fail and leave the lexical path unchecked.
+func ResolvePathAgainstExistingAncestor(path string) (string, error) {
+	return resolvePathAgainstExistingAncestor(path)
+}
+
 func resolvePathAgainstExistingAncestor(path string) (string, error) {
 	cleaned := filepath.Clean(path)
 	for current := cleaned; ; current = filepath.Dir(current) {
@@ -264,91 +320,257 @@ func resolvePathAgainstExistingAncestor(path string) (string, error) {
 	}
 }
 
+// IsWithinWorkspace reports whether candidate is the workspace directory or a
+// path inside it. It is the single containment rule shared by the filesystem
+// and exec tools; unlike a ".." string prefix it accepts in-workspace names
+// such as "..foo".
+func IsWithinWorkspace(candidate, workspace string) bool {
+	return isWithinWorkspace(candidate, workspace)
+}
+
 func isWithinWorkspace(candidate, workspace string) bool {
 	rel, err := filepath.Rel(filepath.Clean(workspace), filepath.Clean(candidate))
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
+// ReadMode selects the read_file paging engine.
+type ReadMode uint8
+
+const (
+	ReadModeAuto ReadMode = iota
+	ReadModeLines
+	ReadModeBytes
+)
+
+// ReadFileOptions configures the one read_file implementation. Mode defaults
+// to auto, and zero limits fall back to the package defaults.
+type ReadFileOptions struct {
+	Mode          ReadMode
+	MaxSize       int
+	MaxLines      int
+	MaxLineLength int
+}
+
+// readLimits is the state both paging engines share: one filesystem policy, one
+// dedup map and one inline budget per tool.
+type readLimits struct {
+	fs        fileSystem
+	workspace string
+	maxSize   int64 // max_read_file_size: the hard bound, never lowered by the inline budget
+	// inlineLimit is the static inline budget used when the call carries none;
+	// the agent's per-turn budget (from ctx) replaces it, up or down.
+	inlineLimit int
+	dedup       *readDedup
+}
+
+type byteReadTool struct {
+	*readLimits
+}
+
+type lineReadTool struct {
+	*readLimits
+	maxLines      int
+	maxLineLength int
+}
+
+// ReadFileTool is the read_file implementation. Auto and lines modes return
+// line-numbered output for text files; auto mode falls back to raw bytes for
+// binary files. Bytes mode always returns raw output, and the caller can force
+// byte mode in auto mode by passing offset or length.
 type ReadFileTool struct {
-	fs      fileSystem
-	maxSize int64
+	mode   ReadMode
+	limits *readLimits
+	bytes  *byteReadTool
+	lines  *lineReadTool
 }
 
-type ReadFileLinesTool struct {
-	fs      fileSystem
-	maxSize int64
+func firstReadPatterns(allowPaths [][]*regexp.Regexp) []*regexp.Regexp {
+	if len(allowPaths) == 0 {
+		return nil
+	}
+	return allowPaths[0]
 }
 
+func normalizeReadFileMaxSize(maxReadFileSize int) int64 {
+	if maxReadFileSize <= 0 {
+		return MaxReadFileSize
+	}
+	return int64(maxReadFileSize)
+}
+
+func normalizeReadFileLineLimits(maxLines, maxLineLength int) (int, int) {
+	if maxLines <= 0 {
+		maxLines = DefaultReadFileMaxLines
+	}
+	if maxLineLength <= 0 {
+		maxLineLength = DefaultReadFileMaxLineLength
+	}
+	return maxLines, maxLineLength
+}
+
+func newReadFileTool(
+	mode ReadMode,
+	limits *readLimits,
+	maxLines int,
+	maxLineLength int,
+) *ReadFileTool {
+	return &ReadFileTool{
+		mode:   mode,
+		limits: limits,
+		bytes:  &byteReadTool{readLimits: limits},
+		lines:  &lineReadTool{readLimits: limits, maxLines: maxLines, maxLineLength: maxLineLength},
+	}
+}
+
+// NewReadFileToolWithOptions builds the single read_file tool. Both paging
+// engines share one filesystem, dedup map and inline budget.
+func NewReadFileToolWithOptions(
+	workspace string,
+	restrict bool,
+	opts ReadFileOptions,
+	allowPaths ...[]*regexp.Regexp,
+) *ReadFileTool {
+	maxLines, maxLineLength := normalizeReadFileLineLimits(opts.MaxLines, opts.MaxLineLength)
+	limits := &readLimits{
+		fs:        buildFs(workspace, restrict, firstReadPatterns(allowPaths)),
+		workspace: workspace,
+		maxSize:   normalizeReadFileMaxSize(opts.MaxSize),
+		dedup:     newReadDedup(),
+	}
+	return newReadFileTool(opts.Mode, limits, maxLines, maxLineLength)
+}
+
+// NewReadFileTool keeps the byte-only constructor used by existing callers.
 func NewReadFileTool(
 	workspace string,
 	restrict bool,
 	maxReadFileSize int,
 	allowPaths ...[]*regexp.Regexp,
 ) *ReadFileTool {
-	var patterns []*regexp.Regexp
-	if len(allowPaths) > 0 {
-		patterns = allowPaths[0]
-	}
-
-	maxSize := int64(maxReadFileSize)
-	if maxSize <= 0 {
-		maxSize = MaxReadFileSize
-	}
-
-	return &ReadFileTool{
-		fs:      buildFs(workspace, restrict, patterns),
-		maxSize: maxSize,
-	}
+	return NewReadFileToolWithOptions(
+		workspace,
+		restrict,
+		ReadFileOptions{Mode: ReadModeBytes, MaxSize: maxReadFileSize},
+		allowPaths...,
+	)
 }
 
-func NewReadFileBytesTool(
-	workspace string,
-	restrict bool,
-	maxReadFileSize int,
-	allowPaths ...[]*regexp.Regexp,
-) *ReadFileTool {
-	return NewReadFileTool(workspace, restrict, maxReadFileSize, allowPaths...)
-}
-
+// NewReadFileLinesTool keeps the line-only constructor used by existing callers.
 func NewReadFileLinesTool(
 	workspace string,
 	restrict bool,
 	maxReadFileSize int,
+	maxLines int,
+	maxLineLength int,
 	allowPaths ...[]*regexp.Regexp,
-) *ReadFileLinesTool {
-	var patterns []*regexp.Regexp
-	if len(allowPaths) > 0 {
-		patterns = allowPaths[0]
-	}
+) *ReadFileTool {
+	return NewReadFileToolWithOptions(
+		workspace,
+		restrict,
+		ReadFileOptions{
+			Mode:          ReadModeLines,
+			MaxSize:       maxReadFileSize,
+			MaxLines:      maxLines,
+			MaxLineLength: maxLineLength,
+		},
+		allowPaths...,
+	)
+}
 
-	maxSize := int64(maxReadFileSize)
-	if maxSize <= 0 {
-		maxSize = MaxReadFileSize
-	}
+// NewReadFileAutoTool keeps the auto constructor used by existing callers.
+func NewReadFileAutoTool(
+	workspace string,
+	restrict bool,
+	maxReadFileSize int,
+	maxLines int,
+	maxLineLength int,
+	allowPaths ...[]*regexp.Regexp,
+) *ReadFileTool {
+	return NewReadFileToolWithOptions(
+		workspace,
+		restrict,
+		ReadFileOptions{
+			Mode:          ReadModeAuto,
+			MaxSize:       maxReadFileSize,
+			MaxLines:      maxLines,
+			MaxLineLength: maxLineLength,
+		},
+		allowPaths...,
+	)
+}
 
-	return &ReadFileLinesTool{
-		fs:      buildFs(workspace, restrict, patterns),
-		maxSize: maxSize,
+// SetMaxInlineResultChars sets the inline budget that caps one read page when
+// the call carries no per-turn budget of its own. read_file is not spilled by
+// the generic large-result layer: reading a spill artifact with read_file must
+// never create another artifact. The tool's own max_read_file_size stays the
+// hard upper bound and is never lowered, so a turn served by a larger model
+// than the one the tool was built for gets larger pages again.
+func (t *ReadFileTool) SetMaxInlineResultChars(limit int) {
+	if t.limits != nil {
+		t.limits.inlineLimit = limit
 	}
+}
+
+// ReadsByteRange reports whether the tool can read a byte range (offset/length).
+// The line-only mode rejects those arguments; bytes and auto modes accept them.
+func (t *ReadFileTool) ReadsByteRange() bool {
+	return t.mode != ReadModeLines
+}
+
+// ForgetReads drops the remembered reads of one session. The agent calls it
+// when the session's context was compacted, evicted or cleared, because an
+// earlier read result may no longer be visible to the model and a repeated read
+// must then return the content again instead of an "unchanged" stub.
+func (t *ReadFileTool) ForgetReads(sessionKey string) {
+	if t.limits != nil {
+		t.limits.dedup.forget(sessionKey)
+	}
+}
+
+// readPageBudget is the page size for one call: the agent's per-turn inline
+// budget when ctx carries one, else the static limit, within maxSize.
+func readPageBudget(ctx context.Context, maxSize int64, staticLimit int) int64 {
+	limit := staticLimit
+	if fromCtx, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
+		limit = fromCtx
+	}
+	return clampReadPageBudget(maxSize, limit)
+}
+
+func clampReadPageBudget(maxSize int64, inlineRunes int) int64 {
+	return toolshared.ReadPageBytes(inlineRunes, maxSize)
 }
 
 func (t *ReadFileTool) Name() string {
 	return "read_file"
 }
 
-func (t *ReadFileLinesTool) Name() string {
-	return "read_file"
-}
-
 func (t *ReadFileTool) Description() string {
-	return "Read the contents of a file. Supports pagination via `offset` and `length`."
-}
-
-func (t *ReadFileLinesTool) Description() string {
-	return "Read a UTF-8 text file from the filesystem. Output always includes line numbers in the format `LINE_NUMBER|LINE_CONTENT` (1-indexed). Supports partial reads via `start_line` and `max_lines` for large text files."
+	switch t.mode {
+	case ReadModeLines:
+		return "Read a UTF-8 text file from the filesystem. Output includes line numbers as `LINE_NUMBER|LINE_CONTENT` (1-indexed). Supports partial reads via `start_line` and `max_lines`."
+	case ReadModeBytes:
+		return "Read the contents of a file. Supports pagination via `offset` and `length`."
+	default:
+		return "Read a file. Text files return line-numbered output as `LINE_NUMBER|LINE_CONTENT` (1-indexed) and support `start_line`/`max_lines`. Binary files fall back to raw bytes: omit `offset` and `length` for the default byte range, or pass them to paginate. Passing either forces raw byte mode for text files too."
+	}
 }
 
 func (t *ReadFileTool) Parameters() map[string]any {
+	if t.limits == nil {
+		return autoReadParameters(MaxReadFileSize, 0)
+	}
+	switch t.mode {
+	case ReadModeLines:
+		return lineReadParameters()
+	case ReadModeBytes:
+		return byteReadParameters(t.limits.maxSize, t.limits.inlineLimit)
+	default:
+		return autoReadParameters(t.limits.maxSize, t.limits.inlineLimit)
+	}
+}
+
+func byteReadParameters(maxSize int64, inlineLimit int) map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -364,14 +586,14 @@ func (t *ReadFileTool) Parameters() map[string]any {
 			"length": map[string]any{
 				"type":        "integer",
 				"description": "Maximum number of bytes to read.",
-				"default":     t.maxSize,
+				"default":     clampReadPageBudget(maxSize, inlineLimit),
 			},
 		},
 		"required": []string{"path"},
 	}
 }
 
-func (t *ReadFileLinesTool) Parameters() map[string]any {
+func lineReadParameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -393,14 +615,46 @@ func (t *ReadFileLinesTool) Parameters() map[string]any {
 	}
 }
 
-func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func autoReadParameters(maxSize int64, inlineLimit int) map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"path": map[string]any{
+				"type":        "string",
+				"description": "Path to the file to read.",
+			},
+			"start_line": map[string]any{
+				"type":        "integer",
+				"description": "Text files: first line to read (1-indexed, inclusive).",
+				"default":     1,
+			},
+			"max_lines": map[string]any{
+				"type":        "integer",
+				"description": "Text files: maximum lines to read.",
+			},
+			"offset": map[string]any{
+				"type":        "integer",
+				"description": "Binary files or raw reads: byte offset. Providing offset or length forces byte mode; omit both to read the default byte range.",
+				"default":     0,
+			},
+			"length": map[string]any{
+				"type":        "integer",
+				"description": "Binary files or raw reads: maximum bytes to read; omit to use the default read size.",
+				"default":     clampReadPageBudget(maxSize, inlineLimit),
+			},
+		},
+		"required": []string{"path"},
+	}
+}
+
+func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
 	path, ok := args["path"].(string)
 	if !ok {
 		return ErrorResult("path is required")
 	}
 
 	// offset (optional, default 0)
-	offset, err := getInt64Arg(args, "offset", 0)
+	offset, err := toolshared.Int64Arg(args, "offset", 0)
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
@@ -409,15 +663,16 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	}
 
 	// length (optional, capped at MaxReadFileSize)
-	length, err := getInt64Arg(args, "length", t.maxSize)
+	length, err := toolshared.Int64Arg(args, "length", t.maxSize)
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
 	if length <= 0 {
 		return ErrorResult("length must be > 0")
 	}
-	if length > t.maxSize {
-		length = t.maxSize
+	maxSize := readPageBudget(ctx, t.maxSize, t.inlineLimit)
+	if length > maxSize {
+		length = maxSize
 	}
 
 	file, err := t.fs.Open(path)
@@ -428,49 +683,36 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 
 	// measure total size
 	totalSize := int64(-1) // -1 means unknown
+	var fileInfo fs.FileInfo
 	if info, statErr := file.Stat(); statErr == nil {
 		totalSize = info.Size()
+		fileInfo = info
+	}
+	dedupKey := newReadDedupKey(ctx, "bytes", filepath.Clean(path), offset, length, maxSize, fileInfo)
+	if status, hits := t.dedup.lookup(dedupKey); status != readDedupNone {
+		return readDedupResult(status, hits, path)
 	}
 
-	// sniff the first 512 bytes to detect binary content before loading
-	// it into the LLM context. Seeking back to 0 afterwards restores state.
-	sniff := make([]byte, 512)
-	sniffN, _ := file.Read(sniff)
-	isMCPArtifact := bytes.HasPrefix(sniff[:sniffN], []byte(security.MCPArtifactMarker))
-
-	// Reset read position to beginning before applying the caller's offset.
-	if seeker, ok := file.(io.Seeker); ok {
-		_, err = seeker.Seek(0, io.SeekStart)
-		if err != nil {
-			return ErrorResult(fmt.Sprintf("failed to reset file position after sniff: %v", err))
-		}
-	} else {
-		// Non-seekable: we consumed sniffN bytes above; account for them when
-		// discarding to reach the requested offset below.
-		// If offset < sniffN the data we already read covers it, which we
-		// cannot replay on a non-seekable stream — return a clear error.
-		if offset < int64(sniffN) && offset > 0 {
-			return ErrorResult(
-				"non-seekable file: cannot seek to an offset within the first 512 bytes after binary detection",
-			)
-		}
+	// Read a small prefix to detect protected MCP artifact files: the marker
+	// means every page read from this file must stay wrapped as untrusted
+	// external content.
+	head := make([]byte, len(security.MCPArtifactMarker))
+	headN, headErr := io.ReadFull(file, head)
+	if headErr != nil && headErr != io.EOF && !errors.Is(headErr, io.ErrUnexpectedEOF) {
+		return ErrorResult(fmt.Sprintf("failed to read file: %v", headErr))
 	}
+	head = head[:headN]
+	isMCPArtifact := bytes.HasPrefix(head, []byte(security.MCPArtifactMarker))
 
-	// Seek to the requested offset.
+	var reader io.Reader = file
 	if seeker, ok := file.(io.Seeker); ok {
-		_, err = seeker.Seek(offset, io.SeekStart)
-		if err != nil {
+		if _, err = seeker.Seek(offset, io.SeekStart); err != nil {
 			return ErrorResult(fmt.Sprintf("failed to seek to offset %d: %v", offset, err))
 		}
-	} else if offset > 0 {
-		// Fallback for non-seekable streams: discard leading bytes.
-		// sniffN bytes were already consumed above, so subtract them.
-		remaining := offset - int64(sniffN)
-		if remaining > 0 {
-			_, err = io.CopyN(io.Discard, file, remaining)
-			if err != nil {
-				return ErrorResult(fmt.Sprintf("failed to advance to offset %d: %v", offset, err))
-			}
+	} else {
+		reader = io.MultiReader(bytes.NewReader(head), file)
+		if _, err = io.CopyN(io.Discard, reader, offset); err != nil {
+			return ErrorResult(fmt.Sprintf("failed to advance to offset %d: %v", offset, err))
 		}
 	}
 
@@ -478,7 +720,7 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	// without relying on totalSize (which may be -1 for non-seekable streams).
 	// This avoids the false-positive TRUNCATED message on the last page.
 	probe := make([]byte, length+1)
-	n, err := io.ReadFull(file, probe)
+	n, err := io.ReadFull(reader, probe)
 	// FIX: io.ReadFull returns io.ErrUnexpectedEOF for partial reads (0 < n < len),
 	// and io.EOF only when n == 0. Both are normal terminal conditions — only
 	// other errors are genuine failures.
@@ -491,6 +733,10 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	data := probe[:min(int64(n), length)]
 
 	if len(data) == 0 {
+		t.dedup.record(dedupKey)
+		if totalSize == 0 || (totalSize < 0 && offset == 0) {
+			return NewToolResult("[file is empty (0 bytes); do not retry]")
+		}
 		return NewToolResult("[END OF FILE - no content at this offset]")
 	}
 
@@ -532,16 +778,20 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 			"has_more":   hasMore,
 		})
 
-	return newReadFileResult(header+"\n\n"+string(data), isMCPArtifact)
+	// Scrub credential-looking values found in the file before the content
+	// reaches the model. The header above is built from the raw byte counts,
+	// so the reported range and the pagination offsets stay valid.
+	t.dedup.record(dedupKey)
+	return newReadFileResult(header+"\n\n"+redactSecrets(string(data)), isMCPArtifact)
 }
 
-func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
 	path, ok := args["path"].(string)
 	if !ok {
 		return ErrorResult("path is required")
 	}
 
-	startLine, err := getInt64Arg(args, "start_line", 1)
+	startLine, err := toolshared.Int64Arg(args, "start_line", 1)
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
@@ -560,7 +810,7 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 
 	limit := int64(-1)
 	if raw, exists := args["max_lines"]; exists && raw != nil {
-		limit, err = getInt64Arg(args, "max_lines", -1)
+		limit, err = toolshared.Int64Arg(args, "max_lines", -1)
 		if err != nil {
 			return ErrorResult(err.Error())
 		}
@@ -568,6 +818,10 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 			return ErrorResult("max_lines, if provided, must be > 0")
 		}
 	}
+	if limit > int64(t.maxLines) {
+		limit = int64(t.maxLines)
+	}
+	maxSize := readPageBudget(ctx, t.maxSize, t.inlineLimit)
 
 	file, err := t.fs.Open(path)
 	if err != nil {
@@ -575,8 +829,18 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	}
 	defer file.Close()
 
-	if info, statErr := file.Stat(); statErr == nil && info.IsDir() {
-		return ErrorResult(fmt.Sprintf("failed to open file: path is a directory: %s", path))
+	totalSize := int64(-1)
+	var fileInfo fs.FileInfo
+	if info, statErr := file.Stat(); statErr == nil {
+		if info.IsDir() {
+			return ErrorResult(fmt.Sprintf("failed to open file: path is a directory: %s", path))
+		}
+		totalSize = info.Size()
+		fileInfo = info
+	}
+	dedupKey := newReadDedupKey(ctx, "lines", filepath.Clean(path), startLine, limit, maxSize, fileInfo)
+	if status, hits := t.dedup.lookup(dedupKey); status != readDedupNone {
+		return readDedupResult(status, hits, path)
 	}
 
 	sample := make([]byte, 512)
@@ -587,75 +851,143 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	sample = sample[:sampleN]
 	isMCPArtifact := bytes.HasPrefix(sample, []byte(security.MCPArtifactMarker))
 	if isBinaryReadFileData(sample) {
-		return ErrorResult("file appears to be binary; switch read_file mode to 'bytes' for byte-based inspection")
+		return ErrorResult(
+			"file appears to be binary; switch read_file mode to 'bytes' for byte-based inspection",
+		).WithError(errBinaryReadFile)
 	}
 
 	reader := bufio.NewReaderSize(io.MultiReader(bytes.NewReader(sample), file), 32*1024)
 
 	var content strings.Builder
+	if totalSize > 0 {
+		content.Grow(int(min(totalSize, maxSize, int64(lineOutputPreallocLimit))))
+	}
 	lineIndex := int64(1)
 	var linesRead int64
 	var fileBytesRead int64
 	var outputBytesRead int64
 	var reachedEOF bool
-	var byteBudgetTruncated bool
-	var lineTruncated bool
+	var firstLineByteOffset int64
+	// budgetCutLine is set when the output budget cut a line mid-line. The
+	// continuation offset points at the first raw byte that was not shown.
+	var budgetCutLine int64
+	var budgetCutOffset int64
+	// truncatedLineNumber is the first line cut by max_line_length. The
+	// continuation offset points at the first raw byte of that line that was
+	// not shown, so the model can page the rest without re-reading the prefix.
+	var truncatedLineNumber int64
+	var truncatedLineOffset int64
 
+	// Skip lines before startLine.
 	for lineIndex < startLine {
-		hasLine, consumeErr := consumeNextLine(reader)
-		if consumeErr != nil {
-			return ErrorResult(fmt.Sprintf("failed to read file content: %v", consumeErr))
+		consumed, skipEOF, skipErr := consumeLine(reader)
+		firstLineByteOffset += consumed
+		lineIndex++
+		if skipErr != nil {
+			return ErrorResult(fmt.Sprintf("failed to read file content: %v", skipErr))
 		}
-		if !hasLine {
+		if skipEOF {
 			reachedEOF = true
 			break
 		}
-		lineIndex++
 	}
 
+	// Read at most enough bytes to apply maxLineLength without buffering a
+	// whole oversized line, and never more than the output budget plus the
+	// probe byte needed to detect that the line continues.
+	readCap := maxSize + 1
+	if lineCap := int64(t.maxLineLength)*int64(utf8.UTFMax) + 1; lineCap < readCap {
+		readCap = lineCap
+	}
+
+	var prefixBuf [24]byte
 	for !reachedEOF && (limit < 0 || linesRead < limit) {
-		prefix := formatReadFileLinePrefix(lineIndex)
-		remaining := t.maxSize - outputBytesRead - int64(len(prefix))
+		prefix := strconv.AppendInt(prefixBuf[:0], lineIndex, 10)
+		prefix = append(prefix, '|')
+
+		lineStartOffset := firstLineByteOffset + fileBytesRead
+		remaining := maxSize - outputBytesRead - int64(len(prefix))
 		if remaining <= 0 {
-			byteBudgetTruncated = true
+			// No room for even one content byte. Point raw byte mode at the
+			// current line instead of emitting a bare line-number prefix.
+			if linesRead == 0 {
+				budgetCutLine = lineIndex
+				budgetCutOffset = lineStartOffset
+			}
 			break
 		}
 
-		line, complete, hasLine, readLineErr := readNextLinePrefix(reader, remaining)
-		if readLineErr != nil {
-			return ErrorResult(fmt.Sprintf("failed to read file content: %v", readLineErr))
+		line, complete, isEOF, consumed, lineErr := readLinePrefix(reader, readCap)
+		if lineErr != nil {
+			return ErrorResult(fmt.Sprintf("failed to read file content: %v", lineErr))
 		}
-		if !hasLine {
+		if len(line) == 0 && consumed == 0 {
 			reachedEOF = true
 			break
 		}
+		fileBytesRead += consumed
 
-		content.WriteString(prefix)
-		content.Write(line)
-		fileBytesRead += int64(len(line))
-		outputBytesRead += int64(len(prefix) + len(line))
+		// Apply the per-line length cap. rawShown tracks how many raw line
+		// bytes back the displayed prefix, so the continuation offset below
+		// points at the first byte the model has not seen yet.
+		displayLine := string(line)
+		rawShown := len(line)
+		lineCutByLimit := false
+		if len(displayLine) > t.maxLineLength {
+			if cut := textutil.RunePrefix(displayLine, t.maxLineLength); len(cut) < len(displayLine) {
+				rawShown = len(cut)
+				lineCutByLimit = true
+				hasNewline := complete && len(line) > 0 && line[len(line)-1] == '\n'
+				displayLine = cut + lineTruncationMarker
+				if !complete || hasNewline {
+					displayLine += "\n"
+				}
+			}
+		}
+
+		// Fit the display line inside the remaining byte budget. Cut on a rune
+		// boundary so the model never receives invalid UTF-8.
+		if int64(len(displayLine)) > remaining {
+			displayLine = textutil.TruncateBytes(displayLine, int(remaining))
+			if int64(rawShown) > remaining {
+				rawShown = len(displayLine)
+			}
+			budgetCutLine = lineIndex
+			budgetCutOffset = lineStartOffset + int64(rawShown)
+		} else if lineCutByLimit && truncatedLineNumber == 0 {
+			truncatedLineNumber = lineIndex
+			truncatedLineOffset = lineStartOffset + int64(rawShown)
+		}
+
+		content.Write(prefix)
+		content.WriteString(redactSecrets(displayLine))
+		outputBytesRead += int64(len(prefix)) + int64(len(displayLine))
 		linesRead++
 		lineIndex++
 
-		if !complete {
-			byteBudgetTruncated = true
-			lineTruncated = true
+		if isEOF {
+			reachedEOF = true
+		}
+		if budgetCutLine > 0 || outputBytesRead >= maxSize {
 			break
 		}
 	}
 
-	if !reachedEOF && !lineTruncated {
-		hasMoreContent, peekErr := readerHasMoreContent(reader)
-		if peekErr != nil {
-			return ErrorResult(fmt.Sprintf("failed to inspect remaining file content: %v", peekErr))
-		}
-		if !hasMoreContent {
+	// Detect EOF when the loop exited for a reason other than reading EOF.
+	if !reachedEOF && budgetCutLine == 0 {
+		_, peekErr := reader.Peek(1)
+		if errors.Is(peekErr, io.EOF) {
 			reachedEOF = true
-			byteBudgetTruncated = false
+		} else if peekErr != nil {
+			return ErrorResult(fmt.Sprintf("failed to inspect remaining file content: %v", peekErr))
 		}
 	}
 
-	if linesRead == 0 && content.Len() == 0 {
+	if linesRead == 0 && content.Len() == 0 && budgetCutLine == 0 {
+		t.dedup.record(dedupKey)
+		if totalSize == 0 || (totalSize < 0 && startLine == 1) {
+			return NewToolResult("[file is empty (0 bytes); do not retry]")
+		}
 		return NewToolResult(fmt.Sprintf("[END OF FILE - no content at or after start_line=%d]", startLine))
 	}
 
@@ -663,50 +995,66 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	endLine := startLine + linesRead - 1
 	displayPath := filepath.Base(path)
 	header := fmt.Sprintf(
-		"[file: %s | read: lines %d-%d (1-indexed) | file_bytes: %d | output_bytes: %d]",
-		displayPath, start, endLine, fileBytesRead, outputBytesRead,
+		"[file: %s | read: lines %d-%d (1-indexed) | file_bytes: %d | output_bytes: %d | first_line_byte_offset: %d]",
+		displayPath, start, endLine, fileBytesRead, outputBytesRead, firstLineByteOffset,
 	)
 
+	pageSize := int64(lineContinuationPageSize)
+	if pageSize > maxSize {
+		pageSize = maxSize
+	}
+	if pageSize < 1 {
+		pageSize = 1
+	}
+
 	switch {
-	case lineTruncated:
+	case budgetCutLine > 0:
+		// The last written line was cut mid-line, so start_line cannot make
+		// progress. Point at the first raw byte that was not shown instead.
 		header += fmt.Sprintf(
-			"\n[TRUNCATED - line %d exceeded the %d byte read budget and was cut mid-line.]",
-			endLine,
-			t.maxSize,
+			"\n[... line %d was cut at the %d-byte budget; call read_file with offset=%d and length=%d to continue it.]",
+			budgetCutLine,
+			maxSize,
+			budgetCutOffset,
+			pageSize,
 		)
-	case byteBudgetTruncated:
-		if limit > 0 {
+	case truncatedLineNumber > 0:
+		// A max_line_length cut always leaves a recoverable raw tail. Keep the
+		// line-mode continuation for the following lines and point at the
+		// first unseen byte of the truncated line.
+		if reachedEOF {
 			header += fmt.Sprintf(
-				"\n[TRUNCATED - byte budget reached. Call read_file again with start_line=%d and max_lines=%d to continue at the next line.]",
-				startLine+linesRead,
-				limit,
+				"\n[... line %d was cut at max_line_length; call read_file with offset=%d and length=%d to read the rest of it.]",
+				truncatedLineNumber,
+				truncatedLineOffset,
+				pageSize,
 			)
 		} else {
 			header += fmt.Sprintf(
-				"\n[TRUNCATED - byte budget reached. Call read_file again with start_line=%d to continue at the next line.]",
+				"\n[... continue with start_line=%d; line %d was cut at max_line_length, call read_file with offset=%d and length=%d to read the rest of it.]",
 				startLine+linesRead,
+				truncatedLineNumber,
+				truncatedLineOffset,
+				pageSize,
 			)
 		}
-	case !reachedEOF && limit > 0 && linesRead >= limit:
-		header += fmt.Sprintf(
-			"\n[PARTIAL - more content remains. Call read_file again with start_line=%d and max_lines=%d to continue.]",
-			startLine+linesRead,
-			limit,
-		)
+	case !reachedEOF:
+		header += fmt.Sprintf("\n[... continue with start_line=%d]", startLine+linesRead)
 	default:
 		header += "\n[END OF FILE - no further content.]"
 	}
 
 	logger.DebugCF("tool", "ReadFileTool execution completed successfully",
 		map[string]any{
-			"path":              path,
-			"lines_read":        linesRead,
-			"file_bytes_read":   fileBytesRead,
-			"output_bytes_read": outputBytesRead,
-			"truncated":         byteBudgetTruncated,
-			"tool":              t.Name(),
+			"path":                   path,
+			"lines_read":             linesRead,
+			"file_bytes_read":        fileBytesRead,
+			"output_bytes_read":      outputBytesRead,
+			"first_line_byte_offset": firstLineByteOffset,
+			"tool":                   "read_file",
 		})
 
+	t.dedup.record(dedupKey)
 	return newReadFileResult(header+"\n\n"+content.String(), isMCPArtifact)
 }
 
@@ -719,8 +1067,76 @@ func newReadFileResult(content string, isMCPArtifact bool) *ToolResult {
 	return NewToolResult(content)
 }
 
-func formatReadFileLinePrefix(lineNumber int64) string {
-	return strconv.FormatInt(lineNumber, 10) + "|"
+// Execute reads one page and marks it as self-paged: the page is bounded by the
+// tool's own budget, so the generic large-result spill must not touch it.
+func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	if _, ok := args["path"].(string); !ok {
+		return ErrorResult("path is required")
+	}
+	if t.limits == nil {
+		return ErrorResult("read_file is not initialized")
+	}
+	var res *ToolResult
+	switch t.mode {
+	case ReadModeBytes:
+		res = t.bytes.readPage(ctx, args)
+	case ReadModeLines:
+		res = t.lines.readPage(ctx, args)
+	default:
+		res = t.readAuto(ctx, args)
+	}
+	return markSelfPaged(res)
+}
+
+func (t *ReadFileTool) readAuto(ctx context.Context, args map[string]any) *ToolResult {
+	if _, ok := args["path"].(string); !ok {
+		return ErrorResult("path is required")
+	}
+
+	lineArgs := hasReadFileArg(args, "start_line", "max_lines")
+	byteArgs := hasReadFileArg(args, "offset", "length")
+	if lineArgs && byteArgs {
+		return ErrorResult(
+			"use either start_line/max_lines (text files) or offset/length (binary or raw reads), not both",
+		)
+	}
+
+	// An explicit byte range keeps the pre-auto behavior and lets the model
+	// page through text files that are better read raw (for example minified
+	// files with very long lines).
+	if byteArgs {
+		return t.bytes.readPage(ctx, args)
+	}
+
+	// Run line mode first: it already sniffs the first bytes, so a text file
+	// is opened once instead of once for classification and once to read.
+	res := t.lines.readPage(ctx, args)
+	if res == nil || !errors.Is(res.Err, errBinaryReadFile) {
+		return res
+	}
+	if lineArgs {
+		return ErrorResult("file appears to be binary; use offset/length to read raw bytes").
+			WithError(errBinaryReadFile)
+	}
+	return t.bytes.readPage(ctx, args)
+}
+
+// markSelfPaged flags a successful read page as bounded by the tool itself.
+func markSelfPaged(result *ToolResult) *ToolResult {
+	if result == nil || result.IsError {
+		return result
+	}
+	result.SelfPaged = true
+	return result
+}
+
+func hasReadFileArg(args map[string]any, names ...string) bool {
+	for _, name := range names {
+		if value, ok := args[name]; ok && value != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func isBinaryReadFileData(data []byte) bool {
@@ -763,119 +1179,154 @@ func isBinaryReadFileData(data []byte) bool {
 	return float64(controlChars)/float64(len(sample)) > 0.1
 }
 
-func consumeNextLine(reader *bufio.Reader) (bool, error) {
-	sawData := false
+// readLinePrefix reads at most maxBytes from the start of the next line and
+// always consumes the rest of the line so the reader is positioned at the next
+// line. complete reports whether the returned bytes cover the whole line;
+// consumed is the total number of raw bytes read for the line, including the
+// discarded tail. eof reports that the reader reached EOF while reading it.
+func readLinePrefix(
+	reader *bufio.Reader,
+	maxBytes int64,
+) (line []byte, complete, eof bool, consumed int64, err error) {
+	if maxBytes < 1 {
+		maxBytes = 1
+	}
 
 	for {
-		fragment, err := reader.ReadSlice('\n')
-		if len(fragment) > 0 {
-			sawData = true
+		fragment, readErr := reader.ReadSlice('\n')
+		consumed += int64(len(fragment))
+		if int64(len(line)) < maxBytes {
+			take := len(fragment)
+			if int64(take) > maxBytes-int64(len(line)) {
+				take = int(maxBytes - int64(len(line)))
+			}
+			line = append(line, fragment[:take]...)
 		}
 
 		switch {
-		case err == nil:
-			return true, nil
-		case errors.Is(err, bufio.ErrBufferFull):
+		case readErr == nil:
+			return line, consumed == int64(len(line)), false, consumed, nil
+		case errors.Is(readErr, bufio.ErrBufferFull):
 			continue
-		case errors.Is(err, io.EOF):
-			return sawData, nil
+		case errors.Is(readErr, io.EOF):
+			return line, consumed == int64(len(line)), true, consumed, nil
 		default:
-			return false, err
+			return nil, false, false, consumed, readErr
 		}
 	}
 }
 
-func readNextLinePrefix(reader *bufio.Reader, maxBytes int64) ([]byte, bool, bool, error) {
-	if maxBytes <= 0 {
-		return nil, false, false, nil
-	}
-
-	var out bytes.Buffer
-	sawData := false
-	complete := true
-
+// consumeLine discards the rest of the current line (including its terminator)
+// without buffering it, so callers can skip lines in bounded memory.
+func consumeLine(reader *bufio.Reader) (consumed int64, eof bool, err error) {
 	for {
-		fragment, err := reader.ReadSlice('\n')
-		if len(fragment) > 0 {
-			sawData = true
-			if remaining := maxBytes - int64(out.Len()); remaining > 0 {
-				take := len(fragment)
-				if int64(take) > remaining {
-					take = int(remaining)
-					complete = false
-				}
-				out.Write(fragment[:take])
-			} else {
-				complete = false
-			}
-		}
+		fragment, readErr := reader.ReadSlice('\n')
+		consumed += int64(len(fragment))
 
 		switch {
-		case err == nil:
-			return out.Bytes(), complete, sawData, nil
-		case errors.Is(err, bufio.ErrBufferFull):
-			if !complete {
-				return out.Bytes(), false, true, nil
-			}
+		case readErr == nil:
+			return consumed, false, nil
+		case errors.Is(readErr, bufio.ErrBufferFull):
 			continue
-		case errors.Is(err, io.EOF):
-			if !sawData {
-				return nil, true, false, nil
-			}
-			return out.Bytes(), complete, true, nil
+		case errors.Is(readErr, io.EOF):
+			return consumed, true, nil
 		default:
-			return nil, false, false, err
+			return consumed, false, readErr
 		}
-	}
-}
-
-func readerHasMoreContent(reader *bufio.Reader) (bool, error) {
-	_, err := reader.Peek(1)
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, io.EOF):
-		return false, nil
-	default:
-		return false, err
-	}
-}
-
-// getInt64Arg extracts an integer argument from the args map, returning the
-// provided default if the key is absent.
-func getInt64Arg(args map[string]any, key string, defaultVal int64) (int64, error) {
-	raw, exists := args[key]
-	if !exists {
-		return defaultVal, nil
-	}
-
-	switch v := raw.(type) {
-	case float64:
-		if v != math.Trunc(v) {
-			return 0, fmt.Errorf("%s must be an integer, got float %v", key, v)
-		}
-		if v > math.MaxInt64 || v < math.MinInt64 {
-			return 0, fmt.Errorf("%s value %v overflows int64", key, v)
-		}
-		return int64(v), nil
-	case int:
-		return int64(v), nil
-	case int64:
-		return v, nil
-	case string:
-		parsed, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			return 0, fmt.Errorf("invalid integer format for %s parameter: %w", key, err)
-		}
-		return parsed, nil
-	default:
-		return 0, fmt.Errorf("unsupported type %T for %s parameter", raw, key)
 	}
 }
 
 type WriteFileTool struct {
 	fs       fileSystem
 	altTools []string
+}
+
+// maxWriteFileCompareBytes bounds how much write_file reads from an existing
+// file to detect identical or append-shaped content. Bigger files fall back to
+// the overwrite guard instead of paying an extra full read.
+const maxWriteFileCompareBytes = 8 << 20
+
+// writeVerifyChunkSize bounds the read-back buffer. The verification streams
+// the file through this buffer instead of reading it into a second []byte, so
+// a large write costs one fixed allocation rather than twice the content size.
+const writeVerifyChunkSize = 32 * 1024
+
+// writeAction is the action a successful write_file call performed.
+type writeAction string
+
+const (
+	writeActionCreated     writeAction = "created"
+	writeActionOverwritten writeAction = "overwritten"
+	writeActionAppended    writeAction = "appended"
+	writeActionUnchanged   writeAction = "unchanged"
+)
+
+// writeResultError is the machine-readable error code in a write_file result.
+type writeResultError string
+
+const (
+	writeErrorFileExists       writeResultError = "file_exists"
+	writeErrorReadBackFailed   writeResultError = "read_back_failed"
+	writeErrorReadBackMismatch writeResultError = "read_back_mismatch"
+)
+
+// writeFileConflict is the machine-readable payload returned when write_file
+// refuses to replace an existing file. The model can read path and
+// recommended_action without parsing the prose error, so it does not have to
+// probe the filesystem to pick its next call.
+type writeFileConflict struct {
+	Error             writeResultError `json:"error"`
+	Path              string           `json:"path"`
+	ResolvedPath      string           `json:"resolved_path"`
+	RecommendedAction string           `json:"recommended_action"`
+	AvailableActions  []string         `json:"available_actions"`
+	ExistingBytes     int64            `json:"existing_bytes"`
+	NewBytes          int              `json:"new_bytes"`
+	OverwriteRequired bool             `json:"overwrite_required"`
+}
+
+// writeFileResult is the machine-readable success payload. It tells the model
+// what actually happened (action), where the write landed (resolved_path), how
+// many bytes reached the file (bytes_written), and whether a read-back matched
+// (verified).
+type writeFileResult struct {
+	Success      bool        `json:"success"`
+	Action       writeAction `json:"action"`
+	ResolvedPath string      `json:"resolved_path"`
+	BytesWritten int         `json:"bytes_written"`
+	// Verified is true when the content was confirmed byte-for-byte: by a
+	// read-back after a write, or by the equality comparison for an unchanged
+	// no-op.
+	Verified bool             `json:"verified"`
+	Error    writeResultError `json:"error,omitempty"`
+	Message  string           `json:"message,omitempty"`
+	Detail   string           `json:"detail,omitempty"`
+}
+
+// pathResolver is implemented by filesystem backends that know where a tool
+// path lands on the host. write_file uses it to report resolved_path without
+// carrying a second copy of the backend's relative-path rules.
+type pathResolver interface {
+	ResolvePath(path string) string
+}
+
+// resolveToolPath asks the backend where path lands, falling back to the
+// process working directory for custom backends and test doubles.
+func resolveToolPath(sysFs fileSystem, path string) string {
+	if resolver, ok := sysFs.(pathResolver); ok {
+		return resolver.ResolvePath(path)
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
+}
+
+// writePolicyChecker exposes the write tool's policy checks without opening or
+// modifying the target file.
+type writePolicyChecker interface {
+	checkWrite(path string) error
+	checkRead(path string) error
 }
 
 func NewWriteFileTool(
@@ -890,7 +1341,11 @@ func NewWriteFileTool(
 	// Default to both alternatives so standalone callers keep the full guidance;
 	// the agent wiring narrows this to the tools actually registered.
 	return &WriteFileTool{
-		fs:       buildFs(workspace, restrict, patterns),
+		fs: &protectedWriteFs{
+			fileSystem: buildBaseFs(workspace, restrict, patterns),
+			workspace:  workspace,
+			restrict:   restrict,
+		},
 		altTools: []string{"append_file", "edit_file"},
 	}
 }
@@ -920,7 +1375,9 @@ func (t *WriteFileTool) Name() string {
 }
 
 func (t *WriteFileTool) Description() string {
-	desc := "Write content to a file, replacing any existing content. Content is written byte-for-byte after argument decoding. Standard JSON escaping applies: \\n for newline and \\\\n for a literal backslash-n sequence. If the file already exists you must set overwrite=true, which replaces the ENTIRE file."
+	desc := "Write content to a file, replacing any existing content (written byte-for-byte after argument decoding). " +
+		"If the file exists, identical content is a no-op and content that only extends it is accepted; any other replacement requires overwrite=true, which replaces the ENTIRE file. " +
+		"Returns JSON with resolved_path, bytes_written, and verified (a byte-for-byte read-back). " + jsonEscapingNote
 	if phrase := t.altToolsPhrase(); phrase != "" {
 		desc += fmt.Sprintf(
 			" To add to or change part of an existing file without losing its current contents, use %s instead.",
@@ -931,10 +1388,10 @@ func (t *WriteFileTool) Description() string {
 }
 
 func (t *WriteFileTool) Parameters() map[string]any {
-	overwriteDesc := "Set to true to replace an existing file in full. This discards the file's current contents."
+	overwriteDesc := "Set true to replace an existing file in full, discarding its contents. Omit for new files, unchanged content, or content that only extends the file."
 	if phrase := t.altToolsPhrase(); phrase != "" {
 		overwriteDesc = fmt.Sprintf(
-			"Set to true to replace an existing file in full. This discards the file's current contents — to preserve them, use %s instead of write_file.",
+			"Set true to replace an existing file in full, discarding its contents. Omit for new files, unchanged content, or content that only extends the file; to preserve existing content, use %s instead.",
 			phrase,
 		)
 	}
@@ -947,7 +1404,7 @@ func (t *WriteFileTool) Parameters() map[string]any {
 			},
 			"content": map[string]any{
 				"type":        "string",
-				"description": "Content to write to the file. Standard JSON escaping applies: \\n for newline and \\\\n for literal backslash-n.",
+				"description": "Content to write.",
 			},
 			"overwrite": map[string]any{
 				"type":        "boolean",
@@ -971,36 +1428,265 @@ func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	}
 
 	overwrite, _ := args["overwrite"].(bool)
+	contentBytes := []byte(content)
 
-	if !overwrite {
-		if _, err := t.fs.Open(path); err == nil {
-			if phrase := t.altToolsPhrase(); phrase != "" {
-				return ErrorResult(
-					fmt.Sprintf(
-						"file: %s already exists. To add to it or change part of it without losing the current contents, use %s. Only set overwrite=true if you intend to replace the entire file.",
-						path,
-						phrase,
-					),
-				)
-			}
-			return ErrorResult(
-				fmt.Sprintf(
-					"file: %s already exists. Set overwrite=true only if you intend to replace the entire file, which discards its current contents.",
-					path,
-				),
-			)
+	// Apply the write policy before stat/read so a refused path reports the
+	// policy error instead of a misleading "file already exists" conflict.
+	checker, hasPolicy := t.fs.(writePolicyChecker)
+	if hasPolicy {
+		if err := checker.checkWrite(path); err != nil {
+			return ErrorResult(err.Error())
 		}
 	}
 
-	if err := t.fs.WriteFile(path, []byte(content)); err != nil {
+	info, statErr := t.fs.Stat(path)
+	exists := statErr == nil
+	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		return ErrorResult(fmt.Sprintf("failed to stat file: %v", statErr))
+	}
+	if exists && info.IsDir() {
+		return ErrorResult(fmt.Sprintf("path is a directory, expected a file: %s", path))
+	}
+	regular := exists && info.Mode().IsRegular()
+
+	// Only read when the existing file can possibly be identical to, or a
+	// prefix of, the incoming content. A bigger file cannot be either, and the
+	// cap keeps a large existing file from doubling the write's memory cost.
+	// The read policy can forbid inspecting a path that the write policy allows
+	// (for example .env.example), in which case the content is not compared.
+	readAllowed := !hasPolicy || checker.checkRead(path) == nil
+	var existing []byte
+	canCompare := readAllowed && regular && info.Size() <= int64(len(contentBytes)) &&
+		info.Size() <= maxWriteFileCompareBytes
+	if canCompare {
+		var readErr error
+		existing, readErr = t.fs.ReadFile(path)
+		if readErr != nil {
+			return ErrorResult(readErr.Error())
+		}
+	}
+
+	if exists && canCompare {
+		if bytes.Equal(existing, contentBytes) {
+			// Writing identical bytes would only churn the mtime and wake file
+			// watchers, so treat it as a successful no-op. The comparison above
+			// already proves the file matches, so no read-back is needed.
+			return t.unchangedResult(path, contentBytes)
+		}
+		if bytes.HasPrefix(contentBytes, existing) {
+			// The caller sent the old file plus a suffix: this is an append in
+			// disguise, and applying only the suffix cannot lose existing data.
+			appended := len(contentBytes) - len(existing)
+			if err := appendFile(t.fs, path, contentBytes[len(existing):]); err != nil {
+				return ErrorResult(err.Error())
+			}
+			// Verify only the appended suffix: seeking past the old end keeps
+			// the read-back proportional to what this call actually wrote.
+			return t.successResult(writeActionAppended, path, appended, contentBytes, len(existing))
+		}
+	}
+
+	if exists && !overwrite {
+		return t.conflictResult(path, info.Size(), len(contentBytes))
+	}
+
+	if err := t.fs.WriteFile(path, contentBytes); err != nil {
 		return ErrorResult(err.Error())
 	}
 
-	return SilentResult(fmt.Sprintf("File written: %s", path))
+	action := writeActionCreated
+	if exists {
+		action = writeActionOverwritten
+	}
+	return t.successResult(action, path, len(contentBytes), contentBytes, 0)
+}
+
+// successResult verifies the write and returns the structured payload. content
+// is the full post-write file; verifyFrom is the offset where this call started
+// writing, so an append only re-reads its suffix.
+func (t *WriteFileTool) successResult(
+	action writeAction, path string,
+	bytesWritten int,
+	content []byte,
+	verifyFrom int,
+) *ToolResult {
+	resolved := resolveToolPath(t.fs, path)
+	verified, err := verifyWrittenFile(t.fs, path, content[verifyFrom:], int64(verifyFrom))
+	if err != nil {
+		return writeFileFailure(
+			action,
+			resolved,
+			bytesWritten,
+			writeErrorReadBackFailed,
+			"the file was written but the read-back failed; inspect it before retrying",
+			err.Error(),
+		)
+	}
+	if !verified {
+		return writeFileFailure(
+			action,
+			resolved,
+			bytesWritten,
+			writeErrorReadBackMismatch,
+			"the file was written but the read-back did not match; inspect it before retrying",
+			"",
+		)
+	}
+
+	result := writeFileResult{
+		Success:      true,
+		Action:       action,
+		ResolvedPath: resolved,
+		BytesWritten: bytesWritten,
+		Verified:     true,
+	}
+	return jsonToolResult(result, false)
+}
+
+// unchangedResult reports the no-op path. The byte comparison that detected it
+// already proves the file matches, so no extra read-back is needed.
+func (t *WriteFileTool) unchangedResult(path string, _ []byte) *ToolResult {
+	result := writeFileResult{
+		Success:      true,
+		Action:       writeActionUnchanged,
+		ResolvedPath: resolveToolPath(t.fs, path),
+		BytesWritten: 0,
+		Verified:     true,
+	}
+	return jsonToolResult(result, false)
+}
+
+func writeFileFailure(
+	action writeAction,
+	resolved string,
+	bytesWritten int,
+	code writeResultError,
+	message, detail string,
+) *ToolResult {
+	result := writeFileResult{
+		Success:      false,
+		Action:       action,
+		ResolvedPath: resolved,
+		BytesWritten: bytesWritten,
+		Verified:     false,
+		Error:        code,
+		Message:      message,
+		Detail:       detail,
+	}
+	return jsonToolResult(result, true)
+}
+
+// jsonToolResult encodes a structured tool payload. The payload types contain
+// only strings, bools, and ints, so encoding cannot fail today; the error path
+// keeps the tool contract explicit if a future field changes that.
+func jsonToolResult(payload any, isError bool) *ToolResult {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ErrorResult(fmt.Sprintf("failed to encode tool result: %v", err))
+	}
+	if isError {
+		return ErrorResult(string(encoded))
+	}
+	return SilentResult(string(encoded))
+}
+
+// verifyWrittenFile streams the file back from offset and compares it with
+// expected. The fixed buffer keeps the check's memory flat regardless of file
+// size. Appends need a seekable file; every production backend opens a regular
+// file through *os.File, so a non-seeker is a backend contract violation.
+func verifyWrittenFile(sysFs fileSystem, path string, expected []byte, offset int64) (bool, error) {
+	f, err := sysFs.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+
+	if offset > 0 {
+		seeker, ok := f.(io.Seeker)
+		if !ok {
+			return false, fmt.Errorf("read-back of appended content requires a seekable file")
+		}
+		if _, err := seeker.Seek(offset, io.SeekStart); err != nil {
+			return false, err
+		}
+	}
+
+	bufSize := len(expected)
+	if bufSize == 0 {
+		bufSize = 1 // one spare byte detects content past an empty expected value
+	}
+	if bufSize > writeVerifyChunkSize {
+		bufSize = writeVerifyChunkSize
+	}
+	buf := make([]byte, bufSize)
+	matched := 0
+	for {
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			if matched+n > len(expected) || !bytes.Equal(buf[:n], expected[matched:matched+n]) {
+				return false, nil
+			}
+			matched += n
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return false, readErr
+		}
+	}
+	return matched == len(expected), nil
+}
+
+// conflictResult builds the "file already exists" error. The first line stays
+// human-readable and backward compatible; the second is a structured payload
+// that names the path and the safest next action.
+func (t *WriteFileTool) conflictResult(path string, existingBytes int64, newBytes int) *ToolResult {
+	available := make([]string, 0, len(t.altTools)+1)
+	recommended := "overwrite"
+	if len(t.altTools) > 0 {
+		recommended = t.altTools[0]
+		for _, name := range t.altTools {
+			if name == "edit_file" {
+				recommended = name
+				break
+			}
+		}
+		available = append(available, t.altTools...)
+	}
+	available = append(available, "overwrite")
+
+	message := fmt.Sprintf(
+		"file: %s already exists. Set overwrite=true only if you intend to replace the entire file, which discards its current contents.",
+		path,
+	)
+	if phrase := t.altToolsPhrase(); phrase != "" {
+		message = fmt.Sprintf(
+			"file: %s already exists. To add to it or change part of it without losing the current contents, use %s. Only set overwrite=true if you intend to replace the entire file.",
+			path,
+			phrase,
+		)
+	}
+
+	payload, err := json.Marshal(writeFileConflict{
+		Error:             writeErrorFileExists,
+		Path:              path,
+		ResolvedPath:      resolveToolPath(t.fs, path),
+		RecommendedAction: recommended,
+		AvailableActions:  available,
+		ExistingBytes:     existingBytes,
+		NewBytes:          newBytes,
+		OverwriteRequired: true,
+	})
+	if err != nil {
+		return ErrorResult(message)
+	}
+	return ErrorResult(fmt.Sprintf("%s\nstructured: %s", message, payload))
 }
 
 type ListDirTool struct {
-	fs fileSystem
+	fs        fileSystem
+	workspace string
 }
 
 func NewListDirTool(workspace string, restrict bool, allowPaths ...[]*regexp.Regexp) *ListDirTool {
@@ -1008,7 +1694,7 @@ func NewListDirTool(workspace string, restrict bool, allowPaths ...[]*regexp.Reg
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	return &ListDirTool{fs: buildFs(workspace, restrict, patterns)}
+	return &ListDirTool{fs: buildFs(workspace, restrict, patterns), workspace: workspace}
 }
 
 func (t *ListDirTool) Name() string {
@@ -1063,11 +1749,14 @@ type fileSystem interface {
 	ReadFile(path string) ([]byte, error)
 	WriteFile(path string, data []byte) error
 	ReadDir(path string) ([]os.DirEntry, error)
+	Stat(path string) (fs.FileInfo, error)
 	Open(path string) (fs.File, error)
 }
 
 // hostFs is an unrestricted fileReadWriter that operates directly on the host filesystem.
-type hostFs struct{}
+type hostFs struct {
+	workspace string
+}
 
 func (h *hostFs) ReadFile(path string) ([]byte, error) {
 	content, err := os.ReadFile(path)
@@ -1087,10 +1776,97 @@ func (h *hostFs) ReadDir(path string) ([]os.DirEntry, error) {
 	return os.ReadDir(path)
 }
 
+func (h *hostFs) Stat(path string) (fs.FileInfo, error) {
+	return os.Stat(path)
+}
+
+func (h *hostFs) MoveRegularFileToTrash(path, originalPath string) error {
+	if h.workspace == "" {
+		return fmt.Errorf("workspace is not defined")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return classifyTrashError(err, "stat file")
+	}
+	if err := checkTrashableRegularFile(info); err != nil {
+		return classifyTrashError(err, "trash file")
+	}
+	trashDir := trashDirPath(h.workspace)
+	if err := os.MkdirAll(trashDir, 0o700); err != nil {
+		return fmt.Errorf("failed to create trash directory: %w", err)
+	}
+	dest := filepath.Join(trashDir, newTrashEntryID())
+	meta := trashMetadataPath(dest)
+	if err := os.WriteFile(meta, []byte(originalPath+"\n"), 0o600); err != nil {
+		return fmt.Errorf("failed to write trash metadata: %w", err)
+	}
+	if err := os.Rename(path, dest); err != nil {
+		_ = os.Remove(meta)
+		return classifyTrashError(err, "trash file")
+	}
+	syncDirectory(filepath.Dir(path))
+	syncDirectory(trashDir)
+	return nil
+}
+
 func (h *hostFs) WriteFile(path string, data []byte) error {
 	// Use unified atomic write utility with explicit sync for flash storage reliability.
 	// Using 0o600 (owner read/write only) for secure default permissions.
 	return fileutil.WriteFileAtomic(path, data, 0o600)
+}
+
+// ResolvePath reports the absolute path hostFs targets.
+func (h *hostFs) ResolvePath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
+}
+
+// fileAppender is implemented by filesystems that can append without reading
+// and rewriting the whole file. Callers fall back to ReadFile+WriteFile when a
+// filesystem does not implement it.
+type fileAppender interface {
+	AppendFile(path string, data []byte) error
+}
+
+func (h *hostFs) AppendFile(path string, data []byte) error {
+	// Match WriteFile: a new nested path gets its parent directories created.
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("failed to create directory: %w", err)
+	}
+	// A file created here only survives a power loss once its directory entry
+	// is synced, exactly like the rename in WriteFileAtomic.
+	_, statErr := os.Stat(path)
+	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		return fmt.Errorf("failed to stat file: %w", statErr)
+	}
+	created := errors.Is(statErr, fs.ErrNotExist)
+
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return fmt.Errorf("failed to open file for append: %w", err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed to append to file: %w", err)
+	}
+	// Explicit sync keeps the flash-storage durability guarantee of WriteFile.
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed to sync file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("failed to close file: %w", err)
+	}
+	if created {
+		if dirFile, err := os.Open(dir); err == nil {
+			_ = dirFile.Sync()
+			_ = dirFile.Close()
+		}
+	}
+	return nil
 }
 
 func (h *hostFs) Open(path string) (fs.File, error) {
@@ -1208,6 +1984,49 @@ func (r *sandboxFs) WriteFile(path string, data []byte) error {
 	})
 }
 
+func (r *sandboxFs) AppendFile(path string, data []byte) error {
+	return r.execute(path, func(root *os.Root, relPath string) error {
+		dir := filepath.Dir(relPath)
+		openDir := dir
+		if openDir == "." || openDir == "/" || openDir == "" {
+			openDir = "."
+		} else if err := root.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("failed to create parent directories: %w", err)
+		}
+
+		// A file created here only survives a power loss once its directory
+		// entry is synced, exactly like the rename in WriteFile.
+		_, statErr := root.Stat(relPath)
+		if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+			return fmt.Errorf("failed to stat file: %w", statErr)
+		}
+		created := errors.Is(statErr, fs.ErrNotExist)
+
+		f, err := root.OpenFile(relPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+		if err != nil {
+			return fmt.Errorf("failed to open file for append: %w", err)
+		}
+		if _, err := f.Write(data); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("failed to append to file: %w", err)
+		}
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("failed to sync file: %w", err)
+		}
+		if err := f.Close(); err != nil {
+			return fmt.Errorf("failed to close file: %w", err)
+		}
+		if created {
+			if dirFile, err := root.Open(openDir); err == nil {
+				_ = dirFile.Sync()
+				_ = dirFile.Close()
+			}
+		}
+		return nil
+	})
+}
+
 func (r *sandboxFs) ReadDir(path string) ([]os.DirEntry, error) {
 	var entries []os.DirEntry
 	err := r.execute(path, func(root *os.Root, relPath string) error {
@@ -1219,6 +2038,43 @@ func (r *sandboxFs) ReadDir(path string) ([]os.DirEntry, error) {
 		return nil
 	})
 	return entries, err
+}
+
+func (r *sandboxFs) Stat(path string) (fs.FileInfo, error) {
+	var info fs.FileInfo
+	err := r.execute(path, func(root *os.Root, relPath string) error {
+		var statErr error
+		info, statErr = root.Stat(relPath)
+		return statErr
+	})
+	return info, err
+}
+
+func (r *sandboxFs) MoveRegularFileToTrash(path, originalPath string) error {
+	return r.execute(path, func(root *os.Root, relPath string) error {
+		info, err := root.Lstat(relPath)
+		if err != nil {
+			return classifyTrashError(err, "stat file")
+		}
+		if err := checkTrashableRegularFile(info); err != nil {
+			return classifyTrashError(err, "trash file")
+		}
+		if err := root.MkdirAll(trashDirName, 0o700); err != nil {
+			return fmt.Errorf("failed to create trash directory: %w", err)
+		}
+		destRel := trashDirName + "/" + newTrashEntryID()
+		metaRel := destRel + ".path"
+		if err := root.WriteFile(metaRel, []byte(originalPath+"\n"), 0o600); err != nil {
+			return fmt.Errorf("failed to write trash metadata: %w", err)
+		}
+		if err := root.Rename(relPath, destRel); err != nil {
+			_ = root.Remove(metaRel)
+			return classifyTrashError(err, "trash file")
+		}
+		syncRootDirectory(root, filepath.Dir(relPath))
+		syncRootDirectory(root, trashDirName)
+		return nil
+	})
 }
 
 func (r *sandboxFs) Open(path string) (fs.File, error) {
@@ -1239,6 +2095,21 @@ func (r *sandboxFs) Open(path string) (fs.File, error) {
 		return nil
 	})
 	return f, err
+}
+
+// ResolvePath reports the workspace path sandboxFs targets.
+func (r *sandboxFs) ResolvePath(path string) string {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	if r.workspace == "" {
+		return path
+	}
+	abs, err := filepath.Abs(r.workspace)
+	if err != nil {
+		return path
+	}
+	return filepath.Join(abs, path)
 }
 
 // whitelistFs wraps a sandboxFs and allows access to specific paths outside
@@ -1267,11 +2138,25 @@ func (w *whitelistFs) WriteFile(path string, data []byte) error {
 	return w.sandbox.WriteFile(path, data)
 }
 
+func (w *whitelistFs) AppendFile(path string, data []byte) error {
+	if w.matches(path) {
+		return w.host.AppendFile(path, data)
+	}
+	return w.sandbox.AppendFile(path, data)
+}
+
 func (w *whitelistFs) ReadDir(path string) ([]os.DirEntry, error) {
 	if w.matches(path) {
 		return w.host.ReadDir(path)
 	}
 	return w.sandbox.ReadDir(path)
+}
+
+func (w *whitelistFs) Stat(path string) (fs.FileInfo, error) {
+	if w.matches(path) {
+		return w.host.Stat(path)
+	}
+	return w.sandbox.Stat(path)
 }
 
 func (w *whitelistFs) Open(path string) (fs.File, error) {
@@ -1281,15 +2166,39 @@ func (w *whitelistFs) Open(path string) (fs.File, error) {
 	return w.sandbox.Open(path)
 }
 
-// buildFs returns the appropriate fileSystem implementation based on restriction
-// settings and optional path whitelist patterns.
+func (w *whitelistFs) MoveRegularFileToTrash(path, originalPath string) error {
+	if w.matches(path) {
+		return w.host.MoveRegularFileToTrash(path, originalPath)
+	}
+	return w.sandbox.MoveRegularFileToTrash(path, originalPath)
+}
+
+// ResolvePath delegates to the backend that serves the path.
+func (w *whitelistFs) ResolvePath(path string) string {
+	if w.matches(path) {
+		return w.host.ResolvePath(path)
+	}
+	return w.sandbox.ResolvePath(path)
+}
+
+// buildFs applies the read policy to every filesystem tool that can inspect files.
 func buildFs(workspace string, restrict bool, patterns []*regexp.Regexp) fileSystem {
+	return &protectedReadFs{
+		fileSystem: buildBaseFs(workspace, restrict, patterns),
+		workspace:  workspace,
+		restrict:   restrict,
+	}
+}
+
+// buildBaseFs enforces the workspace sandbox; read and write policies wrap it
+// at the individual tool boundaries.
+func buildBaseFs(workspace string, restrict bool, patterns []*regexp.Regexp) fileSystem {
 	if !restrict {
-		return &hostFs{}
+		return &hostFs{workspace: workspace}
 	}
 	sandbox := &sandboxFs{workspace: workspace}
 	if len(patterns) > 0 {
-		return &whitelistFs{sandbox: sandbox, patterns: patterns}
+		return &whitelistFs{sandbox: sandbox, host: hostFs{workspace: workspace}, patterns: patterns}
 	}
 	return sandbox
 }

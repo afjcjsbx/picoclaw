@@ -275,7 +275,7 @@ func isPublicLauncherDashboardStatic(method, p string) bool {
 	if p == "/launcher-login" || p == "/launcher-setup" {
 		return true
 	}
-	if strings.HasPrefix(p, "/assets/") {
+	if strings.HasPrefix(p, "/assets/") || strings.HasPrefix(p, "/fonts/") {
 		return true
 	}
 	switch p {

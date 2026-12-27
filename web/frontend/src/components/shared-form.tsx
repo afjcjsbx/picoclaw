@@ -1,5 +1,5 @@
 import { IconChevronDown, IconEye, IconEyeOff } from "@tabler/icons-react"
-import { type ReactNode, useState } from "react"
+import { type KeyboardEventHandler, type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import {
@@ -91,6 +91,8 @@ interface KeyInputProps {
   onChange: (v: string) => void
   placeholder?: string
   className?: string
+  onKeyDown?: KeyboardEventHandler<HTMLInputElement>
+  ariaLabel?: string
 }
 
 export function KeyInput({
@@ -98,6 +100,8 @@ export function KeyInput({
   onChange,
   placeholder,
   className,
+  onKeyDown,
+  ariaLabel,
 }: KeyInputProps) {
   const [show, setShow] = useState(false)
 
@@ -107,6 +111,8 @@ export function KeyInput({
         type={show ? "text" : "password"}
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        onKeyDown={onKeyDown}
+        aria-label={ariaLabel}
         placeholder={placeholder}
         className={cn("pr-10", className)}
       />
@@ -189,7 +195,7 @@ export function SwitchCardField({
   return (
     <div
       className={cn(
-        transparent ? "py-1" : "border-border/60 rounded-lg border px-4 py-3",
+        transparent ? "py-1" : "border-border rounded-lg border px-4 py-3",
       )}
     >
       <div className="flex items-start justify-between gap-3">
@@ -225,7 +231,7 @@ export function AdvancedSection({ children }: AdvancedSectionProps) {
   const [open, setOpen] = useState(false)
 
   return (
-    <div className="border-border/50 rounded-lg border">
+    <div className="border-border rounded-lg border">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -242,7 +248,7 @@ export function AdvancedSection({ children }: AdvancedSectionProps) {
         />
       </button>
       {open && (
-        <div className="border-border/30 space-y-5 border-t px-4 pt-4 pb-4">
+        <div className="border-border space-y-5 border-t px-4 pt-4 pb-4">
           {children}
         </div>
       )}

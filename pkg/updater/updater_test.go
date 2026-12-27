@@ -14,32 +14,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
 )
-
-// matchesMagic checks whether the file at path looks like a platform binary
-// by inspecting magic bytes (ELF for linux, MZ for windows).
-func matchesMagic(path, platform string) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	buf := make([]byte, 4)
-	n, err := f.Read(buf)
-	if err != nil && err != io.EOF {
-		return false, err
-	}
-	if n >= 4 && buf[0] == 0x7f && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F' {
-		return strings.Contains(platform, "linux"), nil
-	}
-	if n >= 2 && buf[0] == 'M' && buf[1] == 'Z' {
-		return strings.Contains(platform, "windows"), nil
-	}
-	return false, nil
-}
 
 type testReleaseAsset struct {
 	Name               string `json:"name"`
@@ -54,189 +33,71 @@ type testReleasePayload struct {
 
 const testReleaseAPIPath = "/api.github.com/repos/afjcjsbx/picoclaw/releases/latest"
 
-// TestDownloadAndExtractRelease_IntegrationLatestRelease downloads the latest
-// public release for a single platform as an opt-in smoke test.
-func TestDownloadAndExtractRelease_IntegrationLatestRelease(t *testing.T) {
-	if os.Getenv("PICOCLAW_INTEGRATION_TESTS") == "" {
-		t.Skip("skipping integration test (set PICOCLAW_INTEGRATION_TESTS=1 to enable)")
-	}
-	if testing.Short() {
-		t.Skip("skipping integration test in short mode")
-	}
-
-	const platform = "linux"
-	const arch = "amd64"
-	apiURL := GetProdReleaseAPIURL()
-	assetURL, checksum, err := findAssetInfo(apiURL, platform, arch)
-	if err != nil {
-		t.Fatalf("findAssetInfo failed for %s/%s: %v", platform, arch, err)
-	}
-	t.Logf("asset URL: %s checksum: %s", assetURL, checksum)
-
-	dir, err := DownloadAndExtractRelease(apiURL, platform, arch)
-	if err != nil {
-		t.Fatalf("DownloadAndExtractRelease failed for %s/%s: %v", platform, arch, err)
-	}
-	defer os.RemoveAll(dir)
-
-	var found bool
-	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if info.Size() < 64 {
-			return nil
-		}
-		ok, err := matchesMagic(path, platform)
-		if err != nil {
-			return err
-		}
-		if ok {
-			found = true
-			t.Logf("found artifact: %s (size=%d)", path, info.Size())
-		}
-		return nil
-	})
-	if !found {
-		t.Fatalf("no binary-like artifact found for %s/%s", platform, arch)
-	}
-}
-
-func TestFindAssetInfo_SelectsPreferredAsset(t *testing.T) {
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case testReleaseAPIPath:
-			writeReleasePayload(w, testReleasePayload{
-				TagName: "v0.2.6",
-				Assets: []testReleaseAsset{
-					{
-						Name:               "picoclaw_Linux_x86_64.zip",
-						BrowserDownloadURL: server.URL + "/assets/picoclaw_Linux_x86_64.zip",
-						Digest:             "sha256:" + strings.Repeat("1", 64),
-					},
-					{
-						Name:               "picoclaw_Linux_x86_64.tar.gz",
-						BrowserDownloadURL: server.URL + "/assets/picoclaw_Linux_x86_64.tar.gz",
-						Digest:             "sha256:" + strings.Repeat("2", 64),
-					},
-					{
-						Name:               "picoclaw_Windows_x86_64.zip",
-						BrowserDownloadURL: server.URL + "/assets/picoclaw_Windows_x86_64.zip",
-						Digest:             "sha256:" + strings.Repeat("3", 64),
-					},
-					{
-						Name:               "picoclaw_Windows_arm64.zip",
-						BrowserDownloadURL: server.URL + "/assets/picoclaw_Windows_arm64.zip",
-						Digest:             "sha256:" + strings.Repeat("4", 64),
-					},
-				},
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	withTestHTTPClient(t, server.Client())
-
+func TestAssetHasArchSuffix(t *testing.T) {
 	tests := []struct {
-		name         string
-		platform     string
-		arch         string
-		wantURL      string
-		wantChecksum string
+		name  string
+		asset string
+		alias string
+		want  bool
 	}{
+		{name: "arm does not match arm64", asset: "picoclaw_Linux_arm64.tar.gz", alias: "arm", want: false},
+		{name: "armv7 matches armv7", asset: "picoclaw_Linux_armv7.tar.gz", alias: "armv7", want: true},
+		{name: "x86 does not match x86_64", asset: "picoclaw_Linux_x86_64.tar.gz", alias: "x86", want: false},
+		{name: "x86_64 matches x86_64", asset: "picoclaw_Linux_x86_64.zip", alias: "x86_64", want: true},
+		{name: "386 does not match i386", asset: "picoclaw_Linux_i386.tgz", alias: "386", want: false},
+		{name: "i386 matches i386", asset: "picoclaw_Linux_i386.tgz", alias: "i386", want: true},
+		{name: "dash separator matches", asset: "picoclaw-Linux-arm64.tar", alias: "arm64", want: true},
 		{
-			name:         "linux prefers tar.gz over zip",
-			platform:     "linux",
-			arch:         "amd64",
-			wantURL:      server.URL + "/assets/picoclaw_Linux_x86_64.tar.gz",
-			wantChecksum: strings.Repeat("2", 64),
-		},
-		{
-			name:         "windows amd64 matches x86_64 zip",
-			platform:     "windows",
-			arch:         "amd64",
-			wantURL:      server.URL + "/assets/picoclaw_Windows_x86_64.zip",
-			wantChecksum: strings.Repeat("3", 64),
-		},
-		{
-			name:         "windows arm64 matches arm64 zip",
-			platform:     "windows",
-			arch:         "arm64",
-			wantURL:      server.URL + "/assets/picoclaw_Windows_arm64.zip",
-			wantChecksum: strings.Repeat("4", 64),
+			name:  "checksum file is not an archive",
+			asset: "picoclaw_Linux_arm64.tar.gz.sha256",
+			alias: "arm64",
+			want:  false,
 		},
 	}
-
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			gotURL, gotChecksum, err := findAssetInfo(server.URL+testReleaseAPIPath, tc.platform, tc.arch)
-			if err != nil {
-				t.Fatalf(
-					"findAssetInfo(%q, %q, %q) error: %v",
-					server.URL+testReleaseAPIPath,
-					tc.platform,
-					tc.arch,
-					err,
-				)
-			}
-			if gotURL != tc.wantURL {
-				t.Fatalf("assetURL = %q, want %q", gotURL, tc.wantURL)
-			}
-			if gotChecksum != tc.wantChecksum {
-				t.Fatalf("checksum = %q, want %q", gotChecksum, tc.wantChecksum)
+			if got := assetHasArchSuffix(tc.asset, tc.alias); got != tc.want {
+				t.Fatalf("assetHasArchSuffix(%q, %q) = %v, want %v", tc.asset, tc.alias, got, tc.want)
 			}
 		})
 	}
 }
 
-func TestFindAssetInfo_UsesChecksumAssetWhenDigestMissing(t *testing.T) {
-	const checksum = "77b564f36da6d1e02169d0ecc837728eecb9ef983c317d9186ac9651798b924c"
-
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case testReleaseAPIPath:
-			writeReleasePayload(w, testReleasePayload{
-				TagName: "v0.2.6",
-				Assets: []testReleaseAsset{
-					{
-						Name:               "picoclaw_Windows_x86_64.zip",
-						BrowserDownloadURL: server.URL + "/assets/picoclaw_Windows_x86_64.zip",
-					},
-					{
-						Name:               "checksums.txt",
-						BrowserDownloadURL: server.URL + "/assets/checksums.txt",
-					},
-				},
-			})
-		case "/assets/checksums.txt":
-			_, _ = io.WriteString(w, checksum+"  picoclaw_Windows_x86_64.zip\n")
-		case "/assets/picoclaw_Windows_x86_64.zip":
-			w.WriteHeader(http.StatusInternalServerError)
-		default:
-			http.NotFound(w, r)
+func TestArmAliases(t *testing.T) {
+	tests := []struct {
+		goarm string
+		want  []string
+	}{
+		{goarm: "7", want: []string{"armv7", "armv6"}},
+		{goarm: "6", want: []string{"armv6"}},
+		{goarm: "", want: []string{"armv6"}},
+		{goarm: "5", want: nil},
+	}
+	for _, tc := range tests {
+		got := armAliases(tc.goarm)
+		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Fatalf("armAliases(%q) = %v, want %v", tc.goarm, got, tc.want)
 		}
-	}))
-	defer server.Close()
-
-	withTestHTTPClient(t, server.Client())
-
-	gotURL, gotChecksum, err := findAssetInfo(server.URL+testReleaseAPIPath, "windows", "amd64")
-	if err != nil {
-		t.Fatalf("findAssetInfo returned error: %v", err)
 	}
-	if gotURL != server.URL+"/assets/picoclaw_Windows_x86_64.zip" {
-		t.Fatalf("assetURL = %q, want %q", gotURL, server.URL+"/assets/picoclaw_Windows_x86_64.zip")
+}
+
+func TestGoarmFromSettings(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings []debug.BuildSetting
+		want     string
+	}{
+		{name: "plain GOARM", settings: []debug.BuildSetting{{Key: "GOARM", Value: "7"}}, want: "7"},
+		{name: "GOARM with softfloat", settings: []debug.BuildSetting{{Key: "GOARM", Value: "7,softfloat"}}, want: "7"},
+		{name: "no GOARM setting", settings: []debug.BuildSetting{{Key: "GOAMD64", Value: "v1"}}, want: ""},
+		{name: "no settings", settings: nil, want: ""},
 	}
-	if gotChecksum != checksum {
-		t.Fatalf("checksum = %q, want %q", gotChecksum, checksum)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := goarmFromSettings(tc.settings); got != tc.want {
+				t.Fatalf("goarmFromSettings() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -4,17 +4,20 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/usage"
 )
 
 func (al *AgentLoop) handleCommand(
@@ -23,21 +26,46 @@ func (al *AgentLoop) handleCommand(
 	agent *AgentInstance,
 	opts *processOptions,
 ) (string, bool) {
-	normalizeProcessOptionsInPlace(opts)
-
 	if !commands.HasCommandPrefix(msg.Content) {
 		return "", false
+	}
+
+	if !al.commandsEnabledForChannel(msg.Channel) {
+		return commandsDisabledReply, true
+	}
+
+	// Commands that perform their own LLM work must respect the daily token
+	// budgets too; administrative and read-only commands stay available.
+	if name, ok := commands.CommandName(msg.Content); ok && (name == "compact" || name == "learn") {
+		if notice, _ := al.tokenBudgetBlockedNotice(
+			opts.Dispatch.SessionKey,
+			opts.Dispatch.Channel(),
+			opts.Dispatch.SenderID(),
+		); notice != "" {
+			return notice, true
+		}
 	}
 
 	if matched, handled, reply := al.applyExplicitSkillCommand(msg.Content, agent, opts); matched {
 		return reply, handled
 	}
 
+	// Custom commands expand into a normal user prompt and continue through the
+	// regular agent turn instead of replying directly. A command that expands to
+	// an empty prompt replies with a clear error instead of falling through to
+	// the model as raw slash text.
+	if found, reply := al.expandCustomCommand(msg, agent, opts); found {
+		if reply != "" {
+			return reply, true
+		}
+		return "", false
+	}
+
 	if al.cmdRegistry == nil {
 		return "", false
 	}
 
-	rt := al.buildCommandsRuntime(ctx, agent, opts)
+	rt := al.buildCommandsRuntime(ctx, agent, opts, msg.Channel)
 	executor := commands.NewExecutor(al.cmdRegistry, rt)
 
 	var commandReply string
@@ -57,6 +85,22 @@ func (al *AgentLoop) handleCommand(
 		if result.Err != nil {
 			return mapCommandError(result), true
 		}
+		if opts != nil && opts.goalKickoff != "" {
+			al.publishGoalText(ctx, goalRoute{
+				Context:    msg.Context,
+				Channel:    msg.Channel,
+				ChatID:     msg.ChatID,
+				SessionKey: opts.Dispatch.SessionKey,
+				AgentID:    agent.ID,
+			}, commandReply, false)
+			if !opts.goalKickoffKeepMedia {
+				opts.Dispatch.Media = nil
+			}
+			opts.Dispatch.UserMessage = opts.goalKickoff
+			opts.goalKickoff = ""
+			opts.goalKickoffKeepMedia = false
+			return "", false
+		}
 		if commandReply != "" {
 			return commandReply, true
 		}
@@ -66,13 +110,139 @@ func (al *AgentLoop) handleCommand(
 	}
 }
 
+const commandsDisabledReply = "Commands are disabled for this channel."
+
+func (al *AgentLoop) commandsEnabledForChannel(channel string) bool {
+	cfg := al.GetConfig()
+	if cfg == nil {
+		return true
+	}
+	channelCfg := cfg.Channels.GetForInbound(channel)
+	if channelCfg == nil {
+		return true
+	}
+	return channelCfg.CommandsAreEnabled()
+}
+
+// expandCustomCommand rewrites a user-defined prompt command into its expanded
+// template and stores it in opts so the normal turn continues with that text.
+// Built-in commands always take precedence. It returns matched=true with a
+// user-facing reply when the command expands to an empty prompt.
+func (al *AgentLoop) expandCustomCommand(
+	msg bus.InboundMessage,
+	agent *AgentInstance,
+	opts *processOptions,
+) (matched bool, reply string) {
+	if opts == nil {
+		return false, ""
+	}
+	command, expanded, found := al.resolveCustomCommand(msg.Content, agent)
+	if !found {
+		return false, ""
+	}
+	if strings.TrimSpace(expanded) == "" {
+		return true, customCommandEmptyPromptReply(command.Name)
+	}
+
+	opts.Dispatch.UserMessage = expanded
+	logger.InfoCF("agent", "Expanded custom command", map[string]any{
+		"command": command.Name,
+		"source":  command.Source,
+	})
+	return true, ""
+}
+
+// expandCustomCommandContent expands a custom command before it is queued as a
+// steering message during an active turn. Built-in slash commands are left
+// untouched so tryHandleActiveTurnCommand can keep its current behavior. When
+// the command expands to an empty prompt it returns a user-facing reply instead
+// of enqueuing raw slash text.
+func (al *AgentLoop) expandCustomCommandContent(content, agentID string) (expanded, reply string) {
+	registry := al.GetRegistry()
+	if registry == nil {
+		return content, ""
+	}
+	agent, ok := registry.GetAgent(agentID)
+	if !ok || agent == nil {
+		agent = registry.GetDefaultAgent()
+	}
+	if agent == nil {
+		return content, ""
+	}
+	command, expanded, found := al.resolveCustomCommand(content, agent)
+	if !found {
+		return content, ""
+	}
+	if strings.TrimSpace(expanded) == "" {
+		return "", customCommandEmptyPromptReply(command.Name)
+	}
+	return expanded, ""
+}
+
+func customCommandEmptyPromptReply(name string) string {
+	return fmt.Sprintf(
+		"Command /%s produced an empty prompt. Check that the required arguments are provided and that the template contains prompt text.",
+		name,
+	)
+}
+
+func (al *AgentLoop) resolveCustomCommand(
+	content string,
+	agent *AgentInstance,
+) (commands.CustomCommand, string, bool) {
+	if agent == nil || strings.TrimSpace(agent.Workspace) == "" {
+		return commands.CustomCommand{}, "", false
+	}
+
+	cmdName, ok := commands.CommandName(content)
+	if !ok {
+		return commands.CustomCommand{}, "", false
+	}
+	if al.cmdRegistry != nil {
+		if _, builtin := al.cmdRegistry.Lookup(cmdName); builtin {
+			return commands.CustomCommand{}, "", false
+		}
+	}
+
+	command, found := commands.LookupCustomCommand(
+		commands.LoadCustomCommands(agent.Workspace),
+		cmdName,
+	)
+	if !found {
+		return commands.CustomCommand{}, "", false
+	}
+
+	expanded := commands.ExpandCustomCommandTemplate(
+		command.Template,
+		commands.CommandArguments(content),
+	)
+	return command, expanded, true
+}
+
+// commandDefinitions returns built-in commands plus custom command metadata for
+// help output and command palettes.
+func (al *AgentLoop) commandDefinitions(agent *AgentInstance, channel string) []commands.Definition {
+	if !al.commandsEnabledForChannel(channel) {
+		return nil
+	}
+	defs := commands.BuiltinDefinitions()
+	if al.cmdRegistry != nil {
+		defs = al.cmdRegistry.Definitions()
+	}
+	if agent != nil && strings.TrimSpace(agent.Workspace) != "" {
+		defs = commands.MergeCustomCommandDefinitions(
+			defs,
+			commands.LoadCustomCommands(agent.Workspace),
+		)
+	}
+	return defs
+}
+
 func (al *AgentLoop) applyExplicitSkillCommand(
 	raw string,
 	agent *AgentInstance,
 	opts *processOptions,
 ) (matched bool, handled bool, reply string) {
-	normalizeProcessOptionsInPlace(opts)
-
 	cmdName, ok := commands.CommandName(raw)
 	if !ok || cmdName != "use" {
 		return false, false, ""
@@ -119,7 +289,6 @@ func (al *AgentLoop) applyExplicitSkillCommand(
 	if opts != nil {
 		opts.ForcedSkills = append(opts.ForcedSkills, skillName)
 		opts.Dispatch.UserMessage = message
-		opts.UserMessage = message
 	}
 
 	return true, false, ""
@@ -129,15 +298,23 @@ func (al *AgentLoop) buildCommandsRuntime(
 	ctx context.Context,
 	agent *AgentInstance,
 	opts *processOptions,
+	channel string,
 ) *commands.Runtime {
-	normalizeProcessOptionsInPlace(opts)
-
 	registry := al.GetRegistry()
 	cfg := al.GetConfig()
 	rt := &commands.Runtime{
-		Config:          cfg,
-		ListAgentIDs:    registry.ListAgentIDs,
-		ListDefinitions: al.cmdRegistry.Definitions,
+		Config:       cfg,
+		VoiceMode:    al.voiceMode(opts.Dispatch.SessionKey),
+		ListAgentIDs: registry.ListAgentIDs,
+		GoalCommand: func(ctx context.Context, arg string) (string, error) {
+			if opts == nil || agent == nil {
+				return "", fmt.Errorf("goal command unavailable")
+			}
+			return al.handleGoalCommand(ctx, agent, opts, arg)
+		},
+		ListDefinitions: func() []commands.Definition {
+			return al.commandDefinitions(agent, channel)
+		},
 		ListMCPServers: func(ctx context.Context) []commands.MCPServerInfo {
 			if cfg == nil {
 				return nil
@@ -167,7 +344,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 				servers = append(servers, commands.MCPServerInfo{
 					Name:      serverName,
 					Enabled:   serverCfg.Enabled,
-					Deferred:  serverIsDeferred(cfg.Tools.MCP.Discovery.Enabled, serverCfg),
+					Deferred:  serverCfg.EffectiveDeferred(cfg.Tools.MCP.Discovery.Enabled),
 					Connected: isConnected,
 					ToolCount: toolCount,
 				})
@@ -258,12 +435,30 @@ func (al *AgentLoop) buildCommandsRuntime(
 			}
 			return al.channelManager.GetEnabledChannels()
 		},
-		GetActiveTurn: func() any {
-			info := al.GetActiveTurn()
-			if info == nil {
+		ListPlugins: al.listPluginsFunc(cfg),
+		GetActiveTurnTree: func() []commands.TurnInfo {
+			if opts == nil {
 				return nil
 			}
-			return info
+			tree := al.GetActiveTurnTree(opts.Dispatch.SessionKey)
+			if len(tree) == 0 {
+				return nil
+			}
+			turns := make([]commands.TurnInfo, 0, len(tree))
+			for _, info := range tree {
+				turns = append(turns, commands.TurnInfo{
+					TurnID:       info.TurnID,
+					ChildID:      info.ChildID,
+					Label:        info.Label,
+					Goal:         info.Goal,
+					ParentTurnID: info.ParentTurnID,
+					AgentID:      info.AgentID,
+					UserMessage:  info.UserMessage,
+					Phase:        string(info.Phase),
+					StartedAt:    info.StartedAt,
+				})
+			}
+			return turns
 		},
 		SwitchChannel: func(value string) error {
 			if al.channelManager == nil {
@@ -274,12 +469,29 @@ func (al *AgentLoop) buildCommandsRuntime(
 			}
 			return nil
 		},
+		SetVoiceMode: func(mode string) error {
+			return al.setVoiceMode(opts.Dispatch.SessionKey, mode)
+		},
+	}
+	if opts != nil {
+		rt.SessionKey = opts.Dispatch.SessionKey
 	}
 	rt.StopActiveTurn = func() (commands.StopResult, error) {
 		if opts == nil {
 			return commands.StopResult{}, fmt.Errorf("process options not available")
 		}
 		return al.stopActiveTurnForSession(opts.Dispatch.SessionKey)
+	}
+	rt.TriggerEvolution = func(focus string) error {
+		bridge := al.currentEvolutionBridge()
+		if bridge == nil {
+			return fmt.Errorf("evolution is not initialized")
+		}
+		workspace := ""
+		if agent != nil {
+			workspace = agent.Workspace
+		}
+		return bridge.TriggerLearn(workspace, focus)
 	}
 	if agent != nil && agent.ContextBuilder != nil {
 		rt.ListSkillNames = agent.ContextBuilder.ListSkillNames
@@ -294,7 +506,16 @@ func (al *AgentLoop) buildCommandsRuntime(
 		if agent.ContextBuilder != nil {
 			rt.ListSkillNames = agent.ContextBuilder.ListSkillNames
 		}
+		sessionKey := ""
+		if opts != nil {
+			sessionKey = opts.Dispatch.SessionKey
+		}
+		sessionModelID := sessionModelKey{agentID: agent.ID, sessionKey: sessionKey}
 		rt.GetModelInfo = func() (string, string) {
+			if override := al.sessionModel(sessionModelID); override != nil {
+				return override.model,
+					resolvedCandidateProvider(override.candidates, cfg.Agents.Defaults.Provider)
+			}
 			modelMu := agent.modelStateMutex()
 			modelMu.RLock()
 			defer modelMu.RUnlock()
@@ -305,76 +526,38 @@ func (al *AgentLoop) buildCommandsRuntime(
 			modelMu := agent.modelStateMutex()
 			modelMu.Lock()
 			defer modelMu.Unlock()
-			modelFound := false
-			for _, modelCfg := range cfg.ModelList {
-				if modelCfg != nil && modelCfg.ModelName == value {
-					modelFound = true
-					break
-				}
-			}
-			if !modelFound {
+			if !modelListContains(cfg, value) {
 				return "", fmt.Errorf("model %q not found in model_list or providers", value)
 			}
 
-			nextCandidates := resolveModelCandidates(cfg, cfg.Agents.Defaults.Provider, value, agent.Fallbacks)
-			if len(nextCandidates) == 0 {
-				return "", fmt.Errorf("model %q did not resolve to any provider candidates", value)
-			}
-			modelCfg, err := resolvedCandidateModelConfig(cfg, nextCandidates[0], agent.Workspace)
+			next, err := newModelRuntimeBuilder(
+				cfg,
+				&cfg.Agents.Defaults,
+				agent.Workspace,
+				al.providerFactory,
+			).build(value, agent.Fallbacks)
 			if err != nil {
 				return "", err
 			}
-			nextProvider, _, err := providers.CreateProviderFromConfig(modelCfg)
-			if err != nil {
-				return "", fmt.Errorf("failed to initialize model %q: %w", value, err)
-			}
-			nextCandidateProviders := make(map[string]providers.LLMProvider)
-			copyInitializedCandidateProviders(
-				agent.CandidateProviders,
-				nextCandidateProviders,
-				agent.ImageCandidates,
-			)
-			copyInitializedCandidateProviders(
-				agent.CandidateProviders,
-				nextCandidateProviders,
-				agent.LightCandidates,
-			)
-			inheritPrimaryProviderForCandidates(
-				cfg,
-				agent.Workspace,
-				nextCandidates[0],
-				nextCandidates[1:],
-				nextProvider,
-				nextCandidateProviders,
-			)
-			populateCandidateProvidersFromCandidates(
-				cfg,
-				agent.Workspace,
-				nextCandidates[1:],
-				nextCandidateProviders,
-			)
+			preserveExtraCandidateProviders(agent, next)
 
 			oldModel := agent.Model
-			oldProvider := agent.Provider
-			oldCandidateProviders := agent.CandidateProviders
-			previousProviders := make(map[string]providers.LLMProvider, len(oldCandidateProviders)+1)
-			for key, provider := range oldCandidateProviders {
+			previousProviders := make(map[string]providers.LLMProvider, len(agent.CandidateProviders)+1)
+			for key, provider := range agent.CandidateProviders {
 				previousProviders[key] = provider
 			}
-			previousProviders["previous-primary"] = oldProvider
-			agent.Model = value
-			agent.Provider = nextProvider
-			agent.Candidates = nextCandidates
-			agent.CandidateProviders = nextCandidateProviders
-			agent.ThinkingLevel = parseThinkingLevel(modelCfg.ThinkingLevel)
-			agent.ThinkingLevelConfigured = isConfiguredThinkingLevel(modelCfg.ThinkingLevel)
+			previousProviders["previous-primary"] = agent.Provider
+			next.setOn(agent)
 
 			closeUnreferencedStatefulProviders(
 				previousProviders,
-				nextCandidateProviders,
-				nextProvider,
+				next.candidateProviders,
+				next.provider,
 				agent.LightProvider,
 			)
+			// An explicit /model wins over a model the session selected through
+			// the self tool.
+			al.clearSessionModelOverride(sessionModelID)
 			return oldModel, nil
 		}
 
@@ -391,38 +574,147 @@ func (al *AgentLoop) buildCommandsRuntime(
 				opts.Dispatch.SessionScope,
 				opts.Dispatch.SessionAliases,
 			)
-			if err := al.contextManager.Clear(ctx, opts.SessionKey); err != nil {
+			if err := al.contextManager.Clear(ctx, opts.Dispatch.SessionKey); err != nil {
 				return err
 			}
+			al.clearSessionModelOverride(sessionModelID)
+			al.clearUsageAnchor(agent.ID, opts.Dispatch.SessionKey)
+			forgetSeenReads(agent, opts.Dispatch.SessionKey)
 			if tool, ok := agent.Tools.Get("todo"); ok {
 				if todo, ok := tool.(*tools.TodoTool); ok {
-					todo.ClearSession(agent.ID, opts.SessionKey)
+					todo.ClearSession(agent.ID, opts.Dispatch.SessionKey)
 				}
 			}
+			if tool, ok := agent.Tools.Get("exec"); ok {
+				if execTool, ok := tool.(*tools.ExecTool); ok {
+					execTool.ClearSession(agent.ID, opts.Dispatch.SessionKey)
+				}
+			}
+			agent.ContextBuilder.ForgetMemorySnapshot(opts.Dispatch.SessionKey)
+			al.clearGoalForSession(agent, opts.Dispatch.SessionKey)
 			return nil
 		}
 
-		rt.AskSideQuestion = func(ctx context.Context, question string) (string, error) {
-			return al.askSideQuestion(ctx, agent, opts, question)
+		rt.CompactContext = func(focus string, force bool) (commands.CompactOutcome, error) {
+			if opts == nil {
+				return commands.CompactOutcome{}, fmt.Errorf("process options not available")
+			}
+			// Manual compaction runs outside the normal turn context, so the
+			// channel and chat come from the dispatch request. This keeps the
+			// Web UI compaction indicator working for /compact too.
+			targetChannel := opts.Dispatch.Channel()
+			chatID := opts.Dispatch.ChatID()
+			al.notifyCompactionStateForTarget(targetChannel, chatID, channels.CompactionStateRunning)
+			// Same as /clear: the owning agent must be resolvable from the session.
+			ensureSessionMetadata(
+				agent.Sessions,
+				opts.Dispatch.SessionKey,
+				opts.Dispatch.SessionScope,
+				opts.Dispatch.SessionAliases,
+			)
+			before, _ := al.currentContextUsage(agent, opts.Dispatch.SessionKey)
+			outcome := &commands.CompactOutcome{}
+			defer func() {
+				state := channels.CompactionStateIdle
+				if outcome.Compacted {
+					state = channels.CompactionStateCompleted
+				}
+				al.notifyCompactionStateForTarget(targetChannel, chatID, state)
+			}()
+			if before != nil {
+				outcome.TokensBefore = before.HistoryTokens
+			}
+			err := al.contextManager.Compact(ctx, &CompactRequest{
+				SessionKey:         opts.Dispatch.SessionKey,
+				Reason:             ContextCompressReasonManual,
+				Budget:             usableContextTokens(agent),
+				ActiveTurnMessages: al.activeTurnMessageCountForSession(opts.Dispatch.SessionKey),
+				Instructions:       focus,
+				Force:              force,
+				Outcome:            outcome,
+			})
+			if err == nil {
+				al.invalidateUsageAnchor(agent.ID, opts.Dispatch.SessionKey)
+			}
+			forgetSeenReads(agent, opts.Dispatch.SessionKey)
+			after, _ := al.currentContextUsage(agent, opts.Dispatch.SessionKey)
+			if after != nil {
+				outcome.TokensAfter = after.HistoryTokens
+			}
+			if errors.Is(err, ErrNothingToCompact) {
+				if outcome.Reason == "" {
+					outcome.Reason = commands.CompactReasonNoCandidates
+				}
+				return *outcome, nil
+			}
+			if err != nil {
+				return commands.CompactOutcome{}, err
+			}
+			if outcome.Reason == "" {
+				outcome.Reason = commands.CompactReasonCompacted
+			}
+			return *outcome, nil
 		}
 
 		rt.GetContextStats = func() *commands.ContextStats {
 			if opts == nil || agent.Sessions == nil {
 				return nil
 			}
-			usage := computeContextUsage(agent, opts.SessionKey)
-			if usage == nil {
+			contextUsage, messageCount := al.currentContextUsage(agent, opts.Dispatch.SessionKey)
+			if contextUsage == nil {
 				return nil
 			}
-			history := agent.Sessions.GetHistory(opts.SessionKey)
 			return &commands.ContextStats{
-				UsedTokens:        usage.UsedTokens,
-				TotalTokens:       usage.TotalTokens,
-				HistoryTokens:     usage.HistoryTokens,
-				CompressAtTokens:  usage.CompressAtTokens,
-				SummarizeAtTokens: usage.SummarizeAtTokens,
-				UsedPercent:       usage.UsedPercent,
-				MessageCount:      len(history),
+				UsedTokens:        contextUsage.UsedTokens,
+				TotalTokens:       contextUsage.TotalTokens,
+				HistoryTokens:     contextUsage.HistoryTokens,
+				CompressAtTokens:  contextUsage.CompressAtTokens,
+				SummarizeAtTokens: contextUsage.SummarizeAtTokens,
+				UsedPercent:       contextUsage.UsedPercent,
+				MessageCount:      messageCount,
+			}
+		}
+
+		rt.GetUsageStats = func() (*usage.Summary, error) {
+			if opts == nil {
+				return nil, nil
+			}
+			return sessionUsageSummary(ctx, agent, opts.Dispatch.SessionKey)
+		}
+
+		rt.GetHistory = func(callCtx context.Context) ([]providers.Message, error) {
+			if agent.Sessions == nil {
+				return nil, fmt.Errorf("session store not configured")
+			}
+			if strings.TrimSpace(sessionKey) == "" {
+				return nil, fmt.Errorf("session key not available")
+			}
+			return agent.Sessions.GetHistory(callCtx, sessionKey)
+		}
+		if opts != nil {
+			targetChannel := opts.Dispatch.Channel()
+			if strings.TrimSpace(targetChannel) == "" {
+				targetChannel = channel
+			}
+			targetChatID := opts.Dispatch.ChatID()
+			if al.supportsFileDelivery(targetChannel) && strings.TrimSpace(targetChatID) != "" {
+				rt.SendFile = func(
+					callCtx context.Context,
+					filename, contentType string,
+					data []byte,
+					caption string,
+				) error {
+					return al.deliverCommandFile(
+						callCtx,
+						targetChannel,
+						opts.Dispatch,
+						agent.ID,
+						filename,
+						contentType,
+						data,
+						caption,
+					)
+				}
 			}
 		}
 	}
@@ -430,93 +722,20 @@ func (al *AgentLoop) buildCommandsRuntime(
 }
 
 func summarizeMCPToolParameters(schema any) []commands.MCPToolParameterInfo {
-	schemaMap := normalizeMCPSchema(schema)
-	properties, ok := schemaMap["properties"].(map[string]any)
-	if !ok || len(properties) == 0 {
+	properties := toolshared.SchemaProperties(schema)
+	if len(properties) == 0 {
 		return nil
 	}
-
-	required := make(map[string]struct{})
-	switch raw := schemaMap["required"].(type) {
-	case []string:
-		for _, name := range raw {
-			required[name] = struct{}{}
-		}
-	case []any:
-		for _, value := range raw {
-			name, ok := value.(string)
-			if ok {
-				required[name] = struct{}{}
-			}
-		}
-	}
-
-	names := make([]string, 0, len(properties))
-	for name := range properties {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	params := make([]commands.MCPToolParameterInfo, 0, len(names))
-	for _, name := range names {
-		param := commands.MCPToolParameterInfo{Name: name}
-		if propMap, ok := properties[name].(map[string]any); ok {
-			if typeName, ok := propMap["type"].(string); ok {
-				param.Type = strings.TrimSpace(typeName)
-			}
-			if desc, ok := propMap["description"].(string); ok {
-				param.Description = strings.TrimSpace(desc)
-			}
-		}
-		_, param.Required = required[name]
-		params = append(params, param)
+	params := make([]commands.MCPToolParameterInfo, 0, len(properties))
+	for _, property := range properties {
+		params = append(params, commands.MCPToolParameterInfo{
+			Name:        property.Name,
+			Type:        property.Type,
+			Description: property.Description,
+			Required:    property.Required,
+		})
 	}
 	return params
-}
-
-func normalizeMCPSchema(schema any) map[string]any {
-	if schema == nil {
-		return map[string]any{
-			"type":       "object",
-			"properties": map[string]any{},
-			"required":   []string{},
-		}
-	}
-
-	if schemaMap, ok := schema.(map[string]any); ok {
-		return schemaMap
-	}
-
-	var jsonData []byte
-	switch raw := schema.(type) {
-	case json.RawMessage:
-		jsonData = raw
-	case []byte:
-		jsonData = raw
-	}
-
-	if jsonData == nil {
-		var err error
-		jsonData, err = json.Marshal(schema)
-		if err != nil {
-			return map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
-				"required":   []string{},
-			}
-		}
-	}
-
-	var result map[string]any
-	if err := json.Unmarshal(jsonData, &result); err != nil {
-		return map[string]any{
-			"type":       "object",
-			"properties": map[string]any{},
-			"required":   []string{},
-		}
-	}
-
-	return result
 }
 
 func (al *AgentLoop) setPendingSkills(sessionKey string, skillNames []string) {

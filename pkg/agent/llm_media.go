@@ -5,34 +5,11 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 var resolvedImagePathTagRegex = regexp.MustCompile(`\[image:[^\s\]][^\]]*\]`)
-
-func messagesContainMedia(messages []providers.Message) bool {
-	for _, msg := range messages {
-		for _, ref := range msg.Media {
-			if strings.TrimSpace(ref) != "" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func stripMessageMedia(messages []providers.Message) []providers.Message {
-	if !messagesContainMedia(messages) {
-		return messages
-	}
-	stripped := make([]providers.Message, len(messages))
-	for i, msg := range messages {
-		stripped[i] = msg
-		stripped[i].Media = nil
-	}
-	return stripped
-}
 
 func isVisionUnsupportedError(err error) bool {
 	if err == nil {
@@ -107,10 +84,14 @@ func sameCandidateSet(a, b []providers.FallbackCandidate) bool {
 	return true
 }
 
-func messagesContainCurrentTurnMediaTurn(messages []providers.Message) bool {
+func messagesContainCurrentTurnImageMedia(messages []providers.Message) bool {
 	for _, msg := range messages {
-		if len(msg.Media) > 0 {
-			return true
+		for _, media := range msg.Media {
+			// Inline audio belongs to an audio-capable model; only image
+			// content (or other non-audio media) routes to the vision model.
+			if !strings.HasPrefix(media, "data:audio/") {
+				return true
+			}
 		}
 		if resolvedImagePathTagRegex.MatchString(msg.Content) {
 			return true
@@ -119,9 +100,30 @@ func messagesContainCurrentTurnMediaTurn(messages []providers.Message) bool {
 	return false
 }
 
+// hideUnsupportedAudio keeps inline audio away from a model that cannot take it
+// (a fallback candidate, or an image model the turn was routed to) instead of
+// letting the provider reject the whole request.
+func (p *Pipeline) hideUnsupportedAudio(
+	ts *turnState,
+	candidates []providers.FallbackCandidate,
+	model string,
+	messages []providers.Message,
+) []providers.Message {
+	if !currentTurnHasInlineAudio(messages) {
+		return messages
+	}
+	if inlineAudioAccepted(p.Cfg, audioModelConfig(p.Cfg, ts.agent.Workspace, candidates, model), messages) {
+		return messages
+	}
+	return stripInlineAudio(messages)
+}
+
 func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
-	if p == nil || ts == nil || ts.agent == nil || exec == nil ||
-		!messagesContainCurrentTurnMediaTurn(currentTurnMessages(exec.callMessages, exec.currentTurnStart)) {
+	if p == nil || ts == nil || ts.agent == nil || exec == nil || exec.imageRouteDisabled {
+		return nil
+	}
+	currentTurn := currentTurnMessages(exec.callMessages, exec.currentTurnStart)
+	if !messagesContainCurrentTurnImageMedia(currentTurn) {
 		return nil
 	}
 
@@ -132,7 +134,7 @@ func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
 	switch {
 	case len(ts.agent.ImageCandidates) > 0:
 		targetCandidates = append([]providers.FallbackCandidate(nil), ts.agent.ImageCandidates...)
-		targetModelName = strings.TrimSpace(p.Cfg.Agents.Defaults.ImageModel)
+		targetModelName = strings.TrimSpace(p.Cfg.Agents.Defaults.GetImageModel())
 		routeReason = "configured_image_model"
 	case exec.usedLight && len(ts.agent.Candidates) > 0:
 		targetCandidates = append([]providers.FallbackCandidate(nil), ts.agent.Candidates...)
@@ -170,13 +172,14 @@ func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
 	exec.activeCandidates = targetCandidates
 	exec.activeModel = targetModel
 	exec.activeProvider = targetProvider
-	exec.activeModelConfig = resolveActiveModelConfig(
+	modelCfg := resolveActiveModelConfig(
 		p.Cfg,
 		ts.agent.Workspace,
 		targetCandidates,
 		targetModel,
 		p.Cfg.Agents.Defaults.Provider,
 	)
+	exec.setActiveModelConfig(modelCfg, p.Cfg, ts.agent)
 	exec.llmModelName = resolvedModelName
 	exec.usedLight = false
 
@@ -190,4 +193,60 @@ func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
 	})
 
 	return nil
+}
+
+const imageUnavailableNote = "[Image omitted: the image model is unavailable]"
+
+// degradeFromImageModel moves a turn whose image-model call failed back to the
+// base model, so one flaky vision backend does not abort the turn. Inline image
+// data is dropped (path tags stay in the text) and image routing stays off for
+// the rest of the turn. It returns the resolved base model name, or "" when the
+// turn is not on the image model or there is no distinct base model to use.
+func (p *Pipeline) degradeFromImageModel(ts *turnState, exec *turnExecution, cause error) string {
+	if p == nil || ts == nil || ts.agent == nil || exec == nil || exec.imageRouteDisabled ||
+		len(ts.agent.ImageCandidates) == 0 || len(ts.agent.Candidates) == 0 || ts.agent.Provider == nil ||
+		!sameCandidateSet(exec.activeCandidates, ts.agent.ImageCandidates) ||
+		sameCandidateSet(ts.agent.Candidates, ts.agent.ImageCandidates) {
+		return ""
+	}
+
+	imageModel := exec.llmModelName
+	baseModelName := p.useBaseCandidates(ts, exec)
+	exec.imageRouteDisabled = true
+	exec.messages = dropInlineMedia(exec.messages)
+	exec.callMessages = dropInlineMedia(exec.callMessages)
+
+	logger.WarnCF("agent", "Image model failed; falling back to base model without inline media", map[string]any{
+		"agent_id":   ts.agent.ID,
+		"from_model": imageModel,
+		"to_model":   baseModelName,
+		"error":      cause.Error(),
+	})
+	return baseModelName
+}
+
+// dropInlineMedia returns a copy of messages with inline images removed while
+// preserving inline audio for an audio-capable base model.
+func dropInlineMedia(messages []providers.Message) []providers.Message {
+	out := make([]providers.Message, len(messages))
+	for i, msg := range messages {
+		if len(msg.Media) > 0 {
+			kept := make([]string, 0, len(msg.Media))
+			for _, media := range msg.Media {
+				if strings.HasPrefix(media, "data:audio/") {
+					kept = append(kept, media)
+				}
+			}
+			if len(kept) == 0 {
+				msg.Media = nil
+			} else {
+				msg.Media = kept
+			}
+			if len(kept) == 0 && msg.Content == toolImageFollowUpContent {
+				msg.Content = imageUnavailableNote
+			}
+		}
+		out[i] = msg
+	}
+	return out
 }

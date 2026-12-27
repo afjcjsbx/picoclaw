@@ -3,17 +3,18 @@ package agent
 import (
 	"context"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/routing"
-	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/routing"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func TestAgentLoop_PublishesRuntimeEvents(t *testing.T) {
@@ -27,10 +28,13 @@ func TestAgentLoop_PublishesRuntimeEvents(t *testing.T) {
 		}
 	}()
 
-	runtimeSub, runtimeCh, err := al.RuntimeEvents().OfKind(runtimeevents.KindAgentToolExecStart).SubscribeChan(
-		context.Background(),
-		runtimeevents.SubscribeOptions{Name: "runtime", Buffer: 1},
-	)
+	runtimeSub, runtimeCh, err := al.RuntimeEventBus().
+		Channel().
+		OfKind(runtimeevents.KindAgentToolExecStart).
+		SubscribeChan(
+			context.Background(),
+			runtimeevents.SubscribeOptions{Name: "runtime", Buffer: 1},
+		)
 	if err != nil {
 		t.Fatalf("SubscribeChan failed: %v", err)
 	}
@@ -67,7 +71,11 @@ func TestAgentLoop_PublishesRuntimeEvents(t *testing.T) {
 
 	runtimeEvt := receiveRuntimeEvent(t, runtimeCh)
 	if runtimeEvt.Kind != runtimeevents.KindAgentToolExecStart {
-		t.Fatalf("runtime kind = %q, want %q", runtimeEvt.Kind, runtimeevents.KindAgentToolExecStart)
+		t.Fatalf(
+			"runtime kind = %q, want %q",
+			runtimeEvt.Kind,
+			runtimeevents.KindAgentToolExecStart,
+		)
 	}
 	if runtimeEvt.Source != (runtimeevents.Source{Component: "agent", Name: "main"}) {
 		t.Fatalf("runtime source = %+v", runtimeEvt.Source)
@@ -88,7 +96,8 @@ func TestAgentLoop_PublishesRuntimeEvents(t *testing.T) {
 		runtimeEvt.Correlation.ParentTurnID != "parent-turn" {
 		t.Fatalf("runtime correlation = %+v", runtimeEvt.Correlation)
 	}
-	if runtimeEvt.Attrs["agent_source"] != "pipeline_execute" || runtimeEvt.Attrs["iteration"] != 2 {
+	if runtimeEvt.Attrs["agent_source"] != "pipeline_execute" ||
+		runtimeEvt.Attrs["iteration"] != 2 {
 		t.Fatalf("runtime attrs = %+v", runtimeEvt.Attrs)
 	}
 	payload, ok := runtimeEvt.Payload.(ToolExecStartPayload)
@@ -121,11 +130,25 @@ func (m *scriptedToolProvider) Chat(
 					Arguments: map[string]any{"task": "ping"},
 				},
 			},
+			Usage: &providers.UsageInfo{
+				PromptTokens:     120,
+				CompletionTokens: 30,
+				TotalTokens:      150,
+				CacheReadTokens:  10,
+				CostUSD:          0.001,
+			},
 		}, nil
 	}
 
 	return &providers.LLMResponse{
 		Content: "done",
+		Usage: &providers.UsageInfo{
+			PromptTokens:     200,
+			CompletionTokens: 50,
+			TotalTokens:      250,
+			CacheReadTokens:  20,
+			CostUSD:          0.002,
+		},
 	}, nil
 }
 
@@ -174,38 +197,38 @@ func TestAgentLoop_EmitsMinimalTurnEvents(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	response, err := al.runAgentLoop(context.Background(), defaultAgent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run tool",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-1",
+			UserMessage: "run tool",
+			InboundContext: &bus.InboundContext{
+				Channel:  "cli",
+				ChatID:   "direct",
+				ChatType: "direct",
+				SenderID: "tester",
+			},
+			RouteResult: &routing.ResolvedRoute{
+				AgentID:   "main",
+				Channel:   "cli",
+				AccountID: routing.DefaultAccountID,
+				SessionPolicy: routing.SessionPolicy{
+					Dimensions: []string{"sender"},
+				},
+				MatchedBy: "default",
+			},
+			SessionScope: &session.SessionScope{
+				Version:    session.ScopeVersionV1,
+				AgentID:    "main",
+				Channel:    "cli",
+				Account:    routing.DefaultAccountID,
+				Dimensions: []string{"sender"},
+				Values: map[string]string{
+					"sender": "tester",
+				},
+			},
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
-		InboundContext: &bus.InboundContext{
-			Channel:  "cli",
-			ChatID:   "direct",
-			ChatType: "direct",
-			SenderID: "tester",
-		},
-		RouteResult: &routing.ResolvedRoute{
-			AgentID:   "main",
-			Channel:   "cli",
-			AccountID: routing.DefaultAccountID,
-			SessionPolicy: routing.SessionPolicy{
-				Dimensions: []string{"sender"},
-			},
-			MatchedBy: "default",
-		},
-		SessionScope: &session.SessionScope{
-			Version:    session.ScopeVersionV1,
-			AgentID:    "main",
-			Channel:    "cli",
-			Account:    routing.DefaultAccountID,
-			Dimensions: []string{"sender"},
-			Values: map[string]string{
-				"sender": "tester",
-			},
-		},
 	})
 	if err != nil {
 		t.Fatalf("runAgentLoop failed: %v", err)
@@ -239,7 +262,8 @@ func TestAgentLoop_EmitsMinimalTurnEvents(t *testing.T) {
 		if evt.Scope.SessionKey != "session-1" {
 			t.Fatalf("event %d has session key %q, want session-1", i, evt.Scope.SessionKey)
 		}
-		if evt.Scope.Channel != "cli" || evt.Scope.ChatID != "direct" || evt.Scope.SenderID != "tester" {
+		if evt.Scope.Channel != "cli" || evt.Scope.ChatID != "direct" ||
+			evt.Scope.SenderID != "tester" {
 			t.Fatalf("event %d scope = %+v", i, evt.Scope)
 		}
 		if evt.Scope.AgentID != "main" {
@@ -272,6 +296,65 @@ func TestAgentLoop_EmitsMinimalTurnEvents(t *testing.T) {
 	}
 	if toolEndPayload.IsError {
 		t.Fatal("expected mock_custom tool to succeed")
+	}
+
+	firstResponsePayload, ok := events[2].Payload.(LLMResponsePayload)
+	if !ok {
+		t.Fatalf("expected LLMResponsePayload, got %T", events[2].Payload)
+	}
+	if firstResponsePayload.InputTokens != 120 ||
+		firstResponsePayload.OutputTokens != 30 ||
+		firstResponsePayload.TotalTokens != 150 {
+		t.Fatalf("unexpected first LLM token usage: %+v", firstResponsePayload)
+	}
+
+	secondResponsePayload, ok := events[6].Payload.(LLMResponsePayload)
+	if !ok {
+		t.Fatalf("expected LLMResponsePayload, got %T", events[6].Payload)
+	}
+	if secondResponsePayload.InputTokens != 200 ||
+		secondResponsePayload.OutputTokens != 50 ||
+		secondResponsePayload.TotalTokens != 250 {
+		t.Fatalf("unexpected second LLM token usage: %+v", secondResponsePayload)
+	}
+
+	history, err := defaultAgent.Sessions.GetHistory(context.Background(), "session-1")
+	if err != nil {
+		t.Fatalf("GetHistory failed: %v", err)
+	}
+	if len(history) == 0 {
+		t.Fatal("expected persisted session history")
+	}
+	finalMessage := history[len(history)-1]
+	if finalMessage.Role != "assistant" || finalMessage.Content != "done" {
+		t.Fatalf("unexpected final message: %+v", finalMessage)
+	}
+	if finalMessage.Usage == nil {
+		t.Fatal("expected final message usage to be persisted")
+	}
+	if finalMessage.Usage.ElapsedMS <= 0 {
+		t.Fatalf(
+			"final message elapsed = %d, want sealed turn duration",
+			finalMessage.Usage.ElapsedMS,
+		)
+	}
+	// The provider call is timed at runtime; zero the measurements so this test
+	// asserts the aggregated counters without depending on wall-clock time.
+	gotUsage := *finalMessage.Usage
+	gotUsage.DurationMS = 0
+	gotUsage.ElapsedMS = 0
+	gotUsage.ToolDurationMS = 0
+	if got, want := gotUsage, (providers.UsageInfo{
+		PromptTokens:     120 + 200,
+		CompletionTokens: 30 + 50,
+		TotalTokens:      150 + 250,
+		CacheReadTokens:  10 + 20,
+		CostUSD:          0.001 + 0.002,
+		Requests:         2,
+		ContextTokens:    200,
+		ToolCalls:        1,
+	}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("final message usage = %+v, want %+v", got, want)
 	}
 
 	turnEndPayload, ok := events[len(events)-1].Payload.(TurnEndPayload)
@@ -351,7 +434,13 @@ func TestAgentLoop_EmitsSteeringAndSkippedToolEvents(t *testing.T) {
 
 	resultCh := make(chan string, 1)
 	go func() {
-		resp, _ := al.ProcessDirectWithChannel(context.Background(), "do something", "test-session", "test", "chat1")
+		resp, _ := al.ProcessDirectWithChannel(
+			context.Background(),
+			"do something",
+			"test-session",
+			"test",
+			"chat1",
+		)
 		resultCh <- resp
 	}()
 
@@ -361,8 +450,8 @@ func TestAgentLoop_EmitsSteeringAndSkippedToolEvents(t *testing.T) {
 		t.Fatal("timeout waiting for tool_one to start")
 	}
 
-	if err := al.Steer(providers.Message{Role: "user", Content: "change course"}); err != nil {
-		t.Fatalf("Steer failed: %v", err)
+	if err := steerForTest(al, providers.Message{Role: "user", Content: "change course"}); err != nil {
+		t.Fatalf("enqueueSteeringMessage failed: %v", err)
 	}
 
 	select {
@@ -414,7 +503,11 @@ func TestAgentLoop_EmitsSteeringAndSkippedToolEvents(t *testing.T) {
 		t.Fatalf("expected steering interrupt kind, got %q", interruptPayload.Kind)
 	}
 	if interruptPayload.ContentLen != len("change course") {
-		t.Fatalf("expected interrupt content len %d, got %d", len("change course"), interruptPayload.ContentLen)
+		t.Fatalf(
+			"expected interrupt content len %d, got %d",
+			len("change course"),
+			interruptPayload.ContentLen,
+		)
 	}
 }
 
@@ -436,7 +529,9 @@ func TestAgentLoop_EmitsContextCompressEventOnRetry(t *testing.T) {
 		},
 	}
 
-	contextErr := stringError("InvalidParameter: Total tokens of image and text exceed max message tokens")
+	contextErr := stringError(
+		"InvalidParameter: Total tokens of image and text exceed max message tokens",
+	)
 	provider := &failFirstMockProvider{
 		failures:    1,
 		failError:   contextErr,
@@ -449,13 +544,15 @@ func TestAgentLoop_EmitsContextCompressEventOnRetry(t *testing.T) {
 		t.Fatal("expected default agent")
 	}
 
-	defaultAgent.Sessions.SetHistory("session-1", []providers.Message{
+	if err = defaultAgent.Sessions.SetHistory(context.Background(), "session-1", []providers.Message{
 		{Role: "user", Content: "Old message 1"},
 		{Role: "assistant", Content: "Old response 1"},
 		{Role: "user", Content: "Old message 2"},
 		{Role: "assistant", Content: "Old response 2"},
 		{Role: "user", Content: "Trigger message"},
-	})
+	}); err != nil {
+		t.Fatalf("SetHistory: %v", err)
+	}
 
 	runtimeCh, closeRuntimeEvents := subscribeRuntimeEventsForTest(
 		t,
@@ -467,10 +564,7 @@ func TestAgentLoop_EmitsContextCompressEventOnRetry(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	resp, err := al.runAgentLoop(context.Background(), defaultAgent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "Trigger message",
+		Dispatch:        DispatchRequest{SessionKey: "session-1", UserMessage: "Trigger message"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -509,8 +603,15 @@ func TestAgentLoop_EmitsContextCompressEventOnRetry(t *testing.T) {
 	if payload.Reason != ContextCompressReasonRetry {
 		t.Fatalf("expected retry compress reason, got %q", payload.Reason)
 	}
-	if payload.DroppedMessages == 0 {
-		t.Fatal("expected dropped messages to be recorded")
+	if payload.DroppedMessages != 0 || payload.Fallback {
+		t.Fatalf("expected a non-destructive recovery, got dropped=%d fallback=%v",
+			payload.DroppedMessages, payload.Fallback)
+	}
+	if payload.SummarizedMessages == 0 {
+		t.Fatal("expected summarized messages to be recorded")
+	}
+	if payload.Attempts < 2 {
+		t.Fatalf("attempts = %d, want at least 2", payload.Attempts)
 	}
 }
 
@@ -524,16 +625,16 @@ func TestAgentLoop_EmitsSessionSummarizeEvent(t *testing.T) {
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{
-				Workspace:                 tmpDir,
-				ModelName:                 "test-model",
-				MaxTokens:                 4096,
-				MaxToolIterations:         10,
-				ContextWindow:             8000,
-				SummarizeMessageThreshold: 2,
-				SummarizeTokenPercent:     75,
+				Workspace:             tmpDir,
+				ModelName:             "test-model",
+				MaxTokens:             4096,
+				MaxToolIterations:     10,
+				ContextWindow:         8000,
+				SummarizeTokenPercent: 75,
 			},
 		},
 	}
+	legacyProtectionOff(&cfg.Agents.Defaults)
 
 	msgBus := bus.NewMessageBus()
 	al := NewAgentLoop(cfg, msgBus, &simpleMockProvider{response: "summary text"})
@@ -542,14 +643,16 @@ func TestAgentLoop_EmitsSessionSummarizeEvent(t *testing.T) {
 		t.Fatal("expected default agent")
 	}
 
-	defaultAgent.Sessions.SetHistory("session-1", []providers.Message{
+	if err := defaultAgent.Sessions.SetHistory(context.Background(), "session-1", []providers.Message{
 		{Role: "user", Content: "Question one"},
 		{Role: "assistant", Content: "Answer one"},
 		{Role: "user", Content: "Question two"},
 		{Role: "assistant", Content: "Answer two"},
 		{Role: "user", Content: "Question three"},
 		{Role: "assistant", Content: "Answer three"},
-	})
+	}); err != nil {
+		t.Fatalf("SetHistory: %v", err)
+	}
 
 	runtimeCh, closeRuntimeEvents := subscribeRuntimeEventsForTest(
 		t,
@@ -560,7 +663,7 @@ func TestAgentLoop_EmitsSessionSummarizeEvent(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	lcm := &legacyContextManager{al: al}
-	lcm.summarizeSession(defaultAgent, "session-1")
+	lcm.summarizeSession(context.Background(), defaultAgent, "session-1", nil, "", nil)
 
 	events := collectRuntimeEventStream(runtimeCh)
 	summaryEvt, ok := findRuntimeEvent(events, runtimeevents.KindAgentSessionSummarize)
@@ -632,10 +735,7 @@ func TestAgentLoop_EmitsFollowUpQueuedEvent(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	resp, err := al.runAgentLoop(context.Background(), defaultAgent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run async tool",
+		Dispatch:        DispatchRequest{SessionKey: "session-1", UserMessage: "run async tool"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -653,9 +753,14 @@ func TestAgentLoop_EmitsFollowUpQueuedEvent(t *testing.T) {
 		t.Fatal("timeout waiting for async tool completion")
 	}
 
-	followUpEvt := waitForRuntimeEvent(t, runtimeCh, 2*time.Second, func(evt runtimeevents.Event) bool {
-		return evt.Kind == runtimeevents.KindAgentFollowUpQueued
-	})
+	followUpEvt := waitForRuntimeEvent(
+		t,
+		runtimeCh,
+		2*time.Second,
+		func(evt runtimeevents.Event) bool {
+			return evt.Kind == runtimeevents.KindAgentFollowUpQueued
+		},
+	)
 	payload, ok := followUpEvt.Payload.(FollowUpQueuedPayload)
 	if !ok {
 		t.Fatalf("expected FollowUpQueuedPayload, got %T", followUpEvt.Payload)
@@ -716,25 +821,25 @@ func (t *asyncFollowUpTool) Parameters() map[string]any {
 	}
 }
 
-func (t *asyncFollowUpTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
-	return tools.AsyncResult("async follow-up scheduled")
+func (t *asyncFollowUpTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
+	return toolshared.AsyncResult("async follow-up scheduled")
 }
 
 func (t *asyncFollowUpTool) ExecuteAsync(
 	ctx context.Context,
 	args map[string]any,
-	cb tools.AsyncCallback,
-) *tools.ToolResult {
+	cb toolshared.AsyncCallback,
+) *toolshared.ToolResult {
 	go func() {
-		cb(ctx, &tools.ToolResult{ForLLM: t.followUpText})
+		cb(ctx, &toolshared.ToolResult{ForLLM: t.followUpText})
 		if t.completionSig != nil {
 			close(t.completionSig)
 		}
 	}()
-	return tools.AsyncResult("async follow-up scheduled")
+	return toolshared.AsyncResult("async follow-up scheduled")
 }
 
 var (
-	_ tools.Tool          = (*mockCustomTool)(nil)
-	_ tools.AsyncExecutor = (*asyncFollowUpTool)(nil)
+	_ toolshared.Tool          = (*mockCustomTool)(nil)
+	_ toolshared.AsyncExecutor = (*asyncFollowUpTool)(nil)
 )

@@ -7,28 +7,32 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mymmrac/telego"
+	ta "github.com/mymmrac/telego/telegoapi"
 	th "github.com/mymmrac/telego/telegohandler"
 	tu "github.com/mymmrac/telego/telegoutil"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/identity"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/identity"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 var (
@@ -47,10 +51,35 @@ var (
 const (
 	defaultMediaGroupDelay = 500 * time.Millisecond
 	telegramCaptionLimit   = 1024
+
+	// telegramAckReaction is the emoji used to acknowledge inbound messages and
+	// by the reaction tool. Telegram only accepts a fixed set of standard
+	// reactions; 👀 is on that list and matches the acknowledgment reaction
+	// used by other channels such as Slack.
+	telegramAckReaction = "👀"
+
+	// telegramLongPollTimeoutSeconds is the getUpdates long-poll timeout sent
+	// to Telegram: the server holds the request until an update arrives or the
+	// timeout expires.
+	telegramLongPollTimeoutSeconds = 30
+
+	// HTTP client timeouts for the Telegram Bot API. No overall client timeout
+	// is set on purpose: getUpdates is a long poll and an overall timeout would
+	// abort healthy polls. The per-transport timeouts bound requests whose
+	// connection silently stops delivering data (half-open TCP, stalled proxy
+	// tunnel), so telego receives an error and retries instead of hanging
+	// forever. ResponseHeaderTimeout must stay above the long-poll timeout,
+	// because Telegram sends no response headers until the poll finishes.
+	telegramHTTPDialTimeout           = 15 * time.Second
+	telegramHTTPKeepAlive             = 30 * time.Second
+	telegramHTTPTLSHandshakeTimeout   = 15 * time.Second
+	telegramHTTPResponseHeaderTimeout = 60 * time.Second
+	telegramHTTPIdleConnTimeout       = 90 * time.Second
 )
 
 type TelegramChannel struct {
 	*channels.BaseChannel
+	channels.ToolFeedbackTracker
 	bot       *telego.Bot
 	bh        *th.BotHandler
 	bc        *config.Channel
@@ -59,9 +88,9 @@ type TelegramChannel struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	tgCfg     *config.TelegramSettings
-	progress  *channels.ToolFeedbackAnimator
 
 	registerFunc      func(context.Context, []commands.Definition) error
+	commandDefs       func() []commands.Definition
 	commandRegDelayFn func(int) time.Duration
 	commandRegCancel  context.CancelFunc
 
@@ -79,34 +108,74 @@ type telegramMediaGroup struct {
 type telegramMessageParts struct {
 	content    []string
 	mediaPaths []string
+	// failedMedia lists human-readable attachment kinds (voice, audio, photo,
+	// file) whose download failed, so the channel can tell the user instead of
+	// dropping the message silently.
+	failedMedia []string
+}
+
+// newTelegramHTTPClient builds the HTTP client used for every Telegram Bot API
+// call. proxy may be nil for a direct connection.
+//
+// The client carries no overall timeout on purpose: getUpdates is a long poll
+// and an overall timeout would abort healthy polls (Telegram sends no response
+// headers until the poll finishes). The per-transport timeouts exist so that a
+// request stalled by a half-open connection or a dead proxy/tunnel fails with
+// an ordinary error within minutes instead of hanging forever, allowing telego
+// to log it and retry.
+func newTelegramHTTPClient(proxy func(*http.Request) (*url.URL, error)) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy: proxy,
+			DialContext: (&net.Dialer{
+				Timeout:   telegramHTTPDialTimeout,
+				KeepAlive: telegramHTTPKeepAlive,
+			}).DialContext,
+			TLSHandshakeTimeout:   telegramHTTPTLSHandshakeTimeout,
+			ResponseHeaderTimeout: telegramHTTPResponseHeaderTimeout,
+			IdleConnTimeout:       telegramHTTPIdleConnTimeout,
+		},
+	}
+}
+
+// TelegramChannelOption customizes a Telegram channel during construction.
+type TelegramChannelOption func(*TelegramChannel)
+
+// WithCommandDefinitionsProvider supplies the definitions used to register
+// Telegram's bot command menu. The provider runs when the channel starts so it
+// can include workspace custom commands discovered at startup.
+func WithCommandDefinitionsProvider(provider func() []commands.Definition) TelegramChannelOption {
+	return func(ch *TelegramChannel) {
+		ch.commandDefs = provider
+	}
 }
 
 func NewTelegramChannel(
 	bc *config.Channel,
 	telegramCfg *config.TelegramSettings,
 	bus *bus.MessageBus,
+	channelOpts ...TelegramChannelOption,
 ) (*TelegramChannel, error) {
 	channelName := bc.Name()
 	var opts []telego.BotOption
 
-	if telegramCfg.Proxy != "" {
+	// Every configuration (explicit proxy, environment proxy, direct) installs
+	// a client with bounded transport timeouts. getUpdates is a long poll, so a
+	// connection that silently stops delivering data must fail instead of
+	// hanging forever without telego ever seeing an error to retry.
+	var proxyFunc func(*http.Request) (*url.URL, error)
+	switch {
+	case telegramCfg.Proxy != "":
 		proxyURL, parseErr := url.Parse(telegramCfg.Proxy)
 		if parseErr != nil {
 			return nil, fmt.Errorf("invalid proxy URL %q: %w", telegramCfg.Proxy, parseErr)
 		}
-		opts = append(opts, telego.WithHTTPClient(&http.Client{
-			Transport: &http.Transport{
-				Proxy: http.ProxyURL(proxyURL),
-			},
-		}))
-	} else if os.Getenv("HTTP_PROXY") != "" || os.Getenv("HTTPS_PROXY") != "" {
+		proxyFunc = http.ProxyURL(proxyURL)
+	case os.Getenv("HTTP_PROXY") != "" || os.Getenv("HTTPS_PROXY") != "":
 		// Use environment proxy if configured
-		opts = append(opts, telego.WithHTTPClient(&http.Client{
-			Transport: &http.Transport{
-				Proxy: http.ProxyFromEnvironment,
-			},
-		}))
+		proxyFunc = http.ProxyFromEnvironment
 	}
+	opts = append(opts, telego.WithHTTPClient(newTelegramHTTPClient(proxyFunc)))
 
 	if baseURL := strings.TrimRight(strings.TrimSpace(telegramCfg.BaseURL), "/"); baseURL != "" {
 		opts = append(opts, telego.WithAPIServer(baseURL))
@@ -138,7 +207,15 @@ func NewTelegramChannel(
 		mediaGroups:     make(map[string]*telegramMediaGroup),
 		mediaGroupDelay: telegramMediaGroupDelay(telegramCfg),
 	}
-	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
+	ch.ToolFeedbackTracker = channels.NewToolFeedbackTracker(
+		channels.NewToolFeedbackAnimator(ch.EditMessage),
+		ch.DeleteMessage,
+	)
+	for _, opt := range channelOpts {
+		if opt != nil {
+			opt(ch)
+		}
+	}
 	return ch, nil
 }
 
@@ -149,13 +226,29 @@ func telegramMediaGroupDelay(telegramCfg *config.TelegramSettings) time.Duration
 	return defaultMediaGroupDelay
 }
 
+func (c *TelegramChannel) commandDefinitions() []commands.Definition {
+	if !c.commandsEnabled() {
+		return nil
+	}
+	if c.commandDefs != nil {
+		if defs := c.commandDefs(); len(defs) > 0 {
+			return defs
+		}
+	}
+	return commands.BuiltinDefinitions()
+}
+
+func (c *TelegramChannel) commandsEnabled() bool {
+	return c.bc == nil || c.bc.CommandsAreEnabled()
+}
+
 func (c *TelegramChannel) Start(ctx context.Context) error {
 	logger.InfoC("telegram", "Starting Telegram bot (polling mode)...")
 
 	c.ctx, c.cancel = context.WithCancel(ctx)
 
 	updates, err := c.bot.UpdatesViaLongPolling(c.ctx, &telego.GetUpdatesParams{
-		Timeout: 30,
+		Timeout: telegramLongPollTimeoutSeconds,
 	})
 	if err != nil {
 		c.cancel()
@@ -172,13 +265,16 @@ func (c *TelegramChannel) Start(ctx context.Context) error {
 	bh.HandleMessage(func(ctx *th.Context, message telego.Message) error {
 		return c.handleMessage(ctx, &message)
 	}, th.AnyMessage())
+	bh.HandleCallbackQuery(func(ctx *th.Context, query telego.CallbackQuery) error {
+		return c.handleCallbackQuery(ctx, query)
+	}, th.AnyCallbackQuery())
 
 	c.SetRunning(true)
 	logger.InfoCF("telegram", "Telegram bot connected", map[string]any{
 		"username": c.bot.Username(),
 	})
 
-	c.startCommandRegistration(c.ctx, commands.BuiltinDefinitions())
+	c.startCommandRegistration(c.ctx, c.commandDefinitions())
 
 	go func() {
 		if err = bh.Start(); err != nil {
@@ -205,8 +301,8 @@ func (c *TelegramChannel) Stop(ctx context.Context) error {
 	if c.cancel != nil {
 		c.cancel()
 	}
-	if c.progress != nil {
-		c.progress.StopAll()
+	if c.Progress != nil {
+		c.Progress.StopAll()
 	}
 	if c.commandRegCancel != nil {
 		c.commandRegCancel()
@@ -231,14 +327,28 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		return nil, nil
 	}
 
-	isToolFeedback := outboundMessageIsToolFeedback(msg)
+	isToolFeedback := bus.OutboundMessageIsToolFeedback(msg)
 	toolFeedbackContent := msg.Content
 	if isToolFeedback {
 		toolFeedbackContent = fitToolFeedbackForTelegram(msg.Content, useMarkdownV2, 4096)
 	}
+
+	// Command usage replies get an inline keyboard built from the command
+	// definitions. Exec approval prompts get Approve/Deny buttons so the user
+	// can answer without retyping the token. Tool feedback is excluded: it is an
+	// ephemeral progress update, not a command result.
+	var actionMarkup *telego.InlineKeyboardMarkup
+	if !isToolFeedback {
+		actionMarkup = telegramApprovalKeyboardMarkup(msg.Context.Raw)
+		if actionMarkup == nil {
+			actionMarkup = telegramCommandMenuMarkup(msg.Content, c.commandDefinitions())
+		}
+	}
+
 	trackedChatID := telegramToolFeedbackChatKey(msg.ChatID, &msg.Context)
-	if isToolFeedback {
-		if msgID, handled, err := c.progress.Update(ctx, trackedChatID, toolFeedbackContent); handled {
+	terminalToolFeedback := isToolFeedback && channels.OutboundToolFeedbackIsTerminal(msg)
+	if isToolFeedback && !terminalToolFeedback {
+		if msgID, handled, err := c.Progress.Update(ctx, trackedChatID, toolFeedbackContent); handled {
 			if err != nil {
 				return nil, err
 			}
@@ -246,7 +356,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		}
 	}
 	trackedMsgID, hasTrackedMsg := c.currentToolFeedbackMessage(trackedChatID)
-	if !isToolFeedback {
+	if !isToolFeedback && actionMarkup == nil {
 		if msgIDs, handled := c.finalizeToolFeedbackMessageForChat(ctx, trackedChatID, msg); handled {
 			return msgIDs, nil
 		}
@@ -258,12 +368,21 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 	replyToID := msg.ReplyToMessageID
 	var messageIDs []string
 	queue := []string{msg.Content}
-	if isToolFeedback {
+	if isToolFeedback && !terminalToolFeedback {
 		queue = []string{channels.InitialAnimatedToolFeedbackContent(toolFeedbackContent)}
 	}
 	for len(queue) > 0 {
 		chunk := queue[0]
 		queue = queue[1:]
+
+		// Attach the inline keyboard only to the last chunk. If this chunk
+		// gets split further, it is not sent and the final sub-chunk receives
+		// the keyboard instead.
+		chunkIsFinal := len(queue) == 0
+		var chunkMarkup *telego.InlineKeyboardMarkup
+		if chunkIsFinal {
+			chunkMarkup = actionMarkup
+		}
 
 		content := parseContent(chunk, useMarkdownV2)
 
@@ -292,6 +411,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 					replyToID:     replyToID,
 					mdFallback:    chunk,
 					useMarkdownV2: useMarkdownV2,
+					replyMarkup:   chunkMarkup,
 				})
 				if err != nil {
 					return nil, err
@@ -332,6 +452,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 			replyToID:     replyToID,
 			mdFallback:    chunk,
 			useMarkdownV2: useMarkdownV2,
+			replyMarkup:   chunkMarkup,
 		})
 		if err != nil {
 			return nil, err
@@ -341,10 +462,10 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		replyToID = ""
 	}
 
-	if isToolFeedback && len(messageIDs) > 0 {
+	if isToolFeedback && !terminalToolFeedback && len(messageIDs) > 0 {
 		c.RecordToolFeedbackMessage(trackedChatID, messageIDs[0], toolFeedbackContent)
 	} else if !isToolFeedback && hasTrackedMsg {
-		c.dismissTrackedToolFeedbackMessage(ctx, trackedChatID, trackedMsgID)
+		c.DismissTracked(ctx, trackedChatID, trackedMsgID)
 	}
 
 	return messageIDs, nil
@@ -357,6 +478,30 @@ type sendChunkParams struct {
 	replyToID     string
 	mdFallback    string
 	useMarkdownV2 bool
+	replyMarkup   *telego.InlineKeyboardMarkup
+}
+
+// classifyTelegramError maps a telego API error to the channel sentinel that
+// Manager's retry loop keys on. Rate limits keep the platform-provided retry
+// window instead of being flattened to ErrTemporary.
+func classifyTelegramError(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	var apiErr *ta.Error
+	if errors.As(err, &apiErr) {
+		if apiErr.ErrorCode == http.StatusTooManyRequests {
+			var retryAfter time.Duration
+			if apiErr.Parameters != nil && apiErr.Parameters.RetryAfter > 0 {
+				retryAfter = time.Duration(apiErr.Parameters.RetryAfter) * time.Second
+			}
+			return &channels.RateLimitError{RetryAfter: retryAfter, Err: err}
+		}
+		return channels.ClassifySendError(apiErr.ErrorCode, err)
+	}
+
+	return channels.ClassifyNetError(err)
 }
 
 // sendChunk sends a single HTML/MarkdownV2 message, falling back to the original
@@ -367,6 +512,9 @@ func (c *TelegramChannel) sendChunk(
 ) (string, error) {
 	tgMsg := tu.Message(tu.ID(params.chatID), params.content)
 	tgMsg.MessageThreadID = params.threadID
+	if params.replyMarkup != nil {
+		tgMsg.ReplyMarkup = params.replyMarkup
+	}
 	if params.useMarkdownV2 {
 		tgMsg.WithParseMode(telego.ModeMarkdownV2)
 	} else {
@@ -383,62 +531,45 @@ func (c *TelegramChannel) sendChunk(
 
 	pMsg, err := c.bot.SendMessage(ctx, tgMsg)
 	if err != nil {
+		firstErr := classifyTelegramError(err)
+
+		// Only retry as plain text when Telegram rejected the payload itself
+		// (typically malformed HTML/MarkdownV2). Rate limits and transient
+		// failures must keep their classification and retry window; an
+		// immediate second call would just burn another token.
+		if !errors.Is(firstErr, channels.ErrSendFailed) {
+			return "", fmt.Errorf("telegram send: %w", firstErr)
+		}
+
 		logParseFailed(err, params.useMarkdownV2)
 
 		tgMsg.Text = params.mdFallback
 		tgMsg.ParseMode = ""
 		pMsg, err = c.bot.SendMessage(ctx, tgMsg)
 		if err != nil {
-			return "", fmt.Errorf("telegram send: %w", channels.ErrTemporary)
+			return "", fmt.Errorf("telegram send: %w", classifyTelegramError(err))
 		}
 	}
 
 	return strconv.Itoa(pMsg.MessageID), nil
 }
 
-// maxTypingDuration limits how long the typing indicator can run.
-// Prevents endless typing when the LLM fails/hangs and preSend never invokes cancel.
-// Matches channels.Manager's typingStopTTL (5 min) so behavior is consistent.
-const maxTypingDuration = 5 * time.Minute
-
 // StartTyping implements channels.TypingCapable.
 // It sends ChatAction(typing) immediately and then repeats every 4 seconds
-// (Telegram's typing indicator expires after ~5s) in a background goroutine.
-// The returned stop function is idempotent and cancels the goroutine.
-// The goroutine also exits automatically after maxTypingDuration if cancel is
-// never called (e.g. when the LLM fails or times out without publishing).
+// (Telegram's typing indicator expires after ~5s).
+// The returned stop function is idempotent.
+// The goroutine also exits automatically after 5 minutes if stop is never called.
 func (c *TelegramChannel) StartTyping(ctx context.Context, chatID string) (func(), error) {
 	cid, threadID, err := parseTelegramChatID(chatID)
 	if err != nil {
 		return func() {}, err
 	}
-
-	action := tu.ChatAction(tu.ID(cid), telego.ChatActionTyping)
-	action.MessageThreadID = threadID
-
-	// Send the first typing action immediately
-	_ = c.bot.SendChatAction(ctx, action)
-
-	typingCtx, cancel := context.WithCancel(ctx)
-	// Cap lifetime so the goroutine cannot run indefinitely if cancel is never called
-	maxCtx, maxCancel := context.WithTimeout(typingCtx, maxTypingDuration)
-	go func() {
-		defer maxCancel()
-		ticker := time.NewTicker(4 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-maxCtx.Done():
-				return
-			case <-ticker.C:
-				a := tu.ChatAction(tu.ID(cid), telego.ChatActionTyping)
-				a.MessageThreadID = threadID
-				_ = c.bot.SendChatAction(typingCtx, a)
-			}
-		}
-	}()
-
-	return cancel, nil
+	stop := channels.RunTyping(ctx, 4*time.Second, 5*time.Minute, func(sendCtx context.Context) {
+		a := tu.ChatAction(tu.ID(cid), telego.ChatActionTyping)
+		a.MessageThreadID = threadID
+		_ = c.bot.SendChatAction(sendCtx, a)
+	})
+	return stop, nil
 }
 
 // EditMessage implements channels.MessageEditor.
@@ -454,6 +585,11 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 	}
 	parsedContent := parseContent(content, useMarkdownV2)
 	editMsg := tu.EditMessageText(tu.ID(cid), mid, parsedContent)
+	// Command usage replies can be delivered by editing a placeholder instead
+	// of Send. Keep the inline keyboard in that path too.
+	if markup := telegramCommandMenuMarkup(content, c.commandDefinitions()); markup != nil {
+		editMsg.ReplyMarkup = markup
+	}
 	if useMarkdownV2 {
 		editMsg.WithParseMode(telego.ModeMarkdownV2)
 	} else {
@@ -472,7 +608,9 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 		// Network errors or timeouts should NOT trigger a retry with different content.
 		if strings.Contains(err.Error(), "Bad Request") {
 			logParseFailed(err, useMarkdownV2)
-			_, err = c.bot.EditMessageText(ctx, tu.EditMessageText(tu.ID(cid), mid, content))
+			fallback := tu.EditMessageText(tu.ID(cid), mid, content)
+			fallback.ReplyMarkup = editMsg.ReplyMarkup
+			_, err = c.bot.EditMessageText(ctx, fallback)
 		}
 	}
 
@@ -514,55 +652,55 @@ func (c *TelegramChannel) DeleteMessage(ctx context.Context, chatID string, mess
 	})
 }
 
-func outboundMessageIsToolFeedback(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
+// ReactToMessage implements channels.ReactionCapable.
+// It adds the acknowledgment reaction (👀) to a message and returns an undo
+// function that removes all reactions previously set by the bot. Telegram
+// clears the bot's reactions when the reaction list is empty, so the undo
+// call needs no extra API method. The undo function is idempotent.
+func (c *TelegramChannel) ReactToMessage(ctx context.Context, chatID, messageID string) (func(), error) {
+	cid, _, err := parseTelegramChatID(chatID)
+	if err != nil {
+		return func() {}, fmt.Errorf("invalid chat ID %s: %w", chatID, err)
 	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_feedback")
+	mid, err := strconv.Atoi(messageID)
+	if err != nil {
+		return func() {}, fmt.Errorf("invalid message ID %s: %w", messageID, err)
+	}
+
+	err = c.bot.SetMessageReaction(ctx, &telego.SetMessageReactionParams{
+		ChatID:    tu.ID(cid),
+		MessageID: mid,
+		Reaction: []telego.ReactionType{
+			&telego.ReactionTypeEmoji{Type: telego.ReactionEmoji, Emoji: telegramAckReaction},
+		},
+	})
+	if err != nil {
+		return func() {}, fmt.Errorf("telegram react: %w", classifyTelegramError(err))
+	}
+
+	var undone atomic.Bool
+	undo := func() {
+		if !undone.CompareAndSwap(false, true) {
+			return
+		}
+		undoCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := c.bot.SetMessageReaction(undoCtx, &telego.SetMessageReactionParams{
+			ChatID:    tu.ID(cid),
+			MessageID: mid,
+		}); err != nil {
+			logger.DebugCF("telegram", "Failed to remove reaction", map[string]any{
+				"chat_id":    chatID,
+				"message_id": messageID,
+				"error":      err.Error(),
+			})
+		}
+	}
+	return undo, nil
 }
 
 func (c *TelegramChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
-	if c.progress == nil {
-		return "", false
-	}
-	return c.progress.Current(chatID)
-}
-
-func (c *TelegramChannel) takeToolFeedbackMessage(chatID string) (string, string, bool) {
-	if c.progress == nil {
-		return "", "", false
-	}
-	return c.progress.Take(chatID)
-}
-
-func (c *TelegramChannel) RecordToolFeedbackMessage(chatID, messageID, content string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Record(chatID, messageID, content)
-}
-
-func (c *TelegramChannel) ClearToolFeedbackMessage(chatID string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Clear(chatID)
-}
-
-func (c *TelegramChannel) DismissToolFeedbackMessage(ctx context.Context, chatID string) {
-	msgID, ok := c.currentToolFeedbackMessage(chatID)
-	if !ok {
-		return
-	}
-	c.dismissTrackedToolFeedbackMessage(ctx, chatID, msgID)
-}
-
-func (c *TelegramChannel) dismissTrackedToolFeedbackMessage(ctx context.Context, chatID, messageID string) {
-	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(messageID) == "" {
-		return
-	}
-	c.ClearToolFeedbackMessage(chatID)
-	_ = c.DeleteMessage(ctx, chatID, messageID)
+	return c.CurrentToolFeedbackMessage(chatID)
 }
 
 func (c *TelegramChannel) finalizeTrackedToolFeedbackMessage(
@@ -571,19 +709,18 @@ func (c *TelegramChannel) finalizeTrackedToolFeedbackMessage(
 	content string,
 	editFn func(context.Context, string, string, string) error,
 ) ([]string, bool) {
-	msgID, baseContent, ok := c.takeToolFeedbackMessage(chatID)
-	if !ok || editFn == nil {
-		return nil, false
+	ids, ok := c.FinalizeTracked(ctx, chatID, content, editFn)
+	if ok {
+		logger.InfoCF("telegram", "Finalized tracked tool feedback into reply", map[string]any{
+			"chat_id":    chatID,
+			"message_id": ids[0],
+		})
 	}
-	if err := editFn(ctx, chatID, msgID, content); err != nil {
-		c.RecordToolFeedbackMessage(chatID, msgID, baseContent)
-		return nil, false
-	}
-	return []string{msgID}, true
+	return ids, ok
 }
 
 func (c *TelegramChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, bool) {
-	if outboundMessageIsToolFeedback(msg) {
+	if bus.OutboundMessageIsToolFeedback(msg) {
 		return nil, false
 	}
 	return c.finalizeToolFeedbackMessageForChat(ctx, telegramToolFeedbackChatKey(msg.ChatID, &msg.Context), msg)
@@ -659,19 +796,19 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 				"count": len(msg.Parts),
 				"error": err.Error(),
 			})
-			return nil, fmt.Errorf("telegram send media group: %w", channels.ErrTemporary)
+			return nil, fmt.Errorf("telegram send media group: %w", classifyTelegramError(err))
 		}
 		if len(groupIDs) > 0 {
 			messageIDs = append(messageIDs, groupIDs...)
 			if hasTrackedMsg {
-				c.dismissTrackedToolFeedbackMessage(ctx, trackedChatID, trackedMsgID)
+				c.DismissTracked(ctx, trackedChatID, trackedMsgID)
 			}
 			return messageIDs, nil
 		}
 	}
 
 	for _, part := range msg.Parts {
-		localPath, err := store.Resolve(part.Ref)
+		localPath, meta, err := store.ResolveWithMeta(part.Ref)
 		if err != nil {
 			logger.ErrorCF("telegram", "Failed to resolve media ref", map[string]any{
 				"ref":   part.Ref,
@@ -688,6 +825,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 			})
 			continue
 		}
+		document := telegramDocumentInputFile(file, telegramUploadFilename(part, meta, localPath))
 
 		var tgResult *telego.Message
 		switch part.Type {
@@ -702,22 +840,29 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 			if err != nil && strings.Contains(err.Error(), "PHOTO_INVALID_DIMENSIONS") {
 				if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
 					file.Close()
-					return nil, fmt.Errorf("telegram rewind media after photo failure: %w", channels.ErrTemporary)
+					return nil, fmt.Errorf(
+						"telegram rewind media after photo failure: %w: %w",
+						channels.ErrTemporary,
+						seekErr,
+					)
 				}
 
 				docParams := &telego.SendDocumentParams{
 					ChatID:          tu.ID(chatID),
 					MessageThreadID: threadID,
-					Document:        telego.InputFile{File: file},
+					Document:        document,
 					Caption:         part.Caption,
 				}
 				tgResult, err = c.bot.SendDocument(ctx, docParams)
 			}
 		case "audio":
-			// Send OGG files with "voice" in the filename as Telegram voice
+			// Deliver TTS replies and files explicitly named "voice" as voice
 			// bubbles (SendVoice) instead of audio attachments (SendAudio).
-			fn := strings.ToLower(part.Filename)
-			if strings.Contains(fn, "voice") && (strings.HasSuffix(fn, ".ogg") || strings.HasSuffix(fn, ".oga")) {
+			filename := part.Filename
+			if filename == "" {
+				filename = meta.Filename
+			}
+			if telegramShouldSendVoice(filename, meta.ContentType, meta.Source) {
 				vparams := &telego.SendVoiceParams{
 					ChatID:          tu.ID(chatID),
 					MessageThreadID: threadID,
@@ -725,14 +870,22 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 					Caption:         part.Caption,
 				}
 				tgResult, err = c.bot.SendVoice(ctx, vparams)
-			} else {
-				params := &telego.SendAudioParams{
-					ChatID:          tu.ID(chatID),
-					MessageThreadID: threadID,
-					Audio:           telego.InputFile{File: file},
-					Caption:         part.Caption,
+				if err != nil && telegramCanFallbackToAudio(err) {
+					logger.WarnCF("telegram", "Voice delivery rejected, retrying as audio", map[string]any{
+						"error": err.Error(),
+					})
+					if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+						file.Close()
+						return nil, fmt.Errorf(
+							"telegram rewind media after voice failure: %w: %w",
+							channels.ErrTemporary,
+							seekErr,
+						)
+					}
+					tgResult, err = c.sendAudioFile(ctx, chatID, threadID, file, part.Caption)
 				}
-				tgResult, err = c.bot.SendAudio(ctx, params)
+			} else {
+				tgResult, err = c.sendAudioFile(ctx, chatID, threadID, file, part.Caption)
 			}
 		case "video":
 			params := &telego.SendVideoParams{
@@ -746,7 +899,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 			params := &telego.SendDocumentParams{
 				ChatID:          tu.ID(chatID),
 				MessageThreadID: threadID,
-				Document:        telego.InputFile{File: file},
+				Document:        document,
 				Caption:         part.Caption,
 			}
 			tgResult, err = c.bot.SendDocument(ctx, params)
@@ -762,15 +915,105 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 				"type":  part.Type,
 				"error": err.Error(),
 			})
-			return nil, fmt.Errorf("telegram send media: %w", channels.ErrTemporary)
+			return nil, fmt.Errorf("telegram send media: %w", classifyTelegramError(err))
 		}
 	}
 
 	if hasTrackedMsg {
-		c.dismissTrackedToolFeedbackMessage(ctx, trackedChatID, trackedMsgID)
+		c.DismissTracked(ctx, trackedChatID, trackedMsgID)
 	}
 
 	return messageIDs, nil
+}
+
+// telegramNamedFile overrides the filename reported to Telegram's multipart
+// upload instead of exposing the local file path.
+type telegramNamedFile struct {
+	*os.File
+	name string
+}
+
+func (f telegramNamedFile) Name() string { return f.name }
+
+func telegramDocumentInputFile(file *os.File, filename string) telego.InputFile {
+	return telego.InputFile{File: telegramNamedFile{File: file, name: filename}}
+}
+
+func telegramUploadFilename(part bus.MediaPart, meta media.MediaMeta, localPath string) string {
+	for _, candidate := range []string{part.Filename, meta.Filename} {
+		candidate = filepath.Base(strings.ReplaceAll(strings.TrimSpace(candidate), "\\", "/"))
+		if candidate != "" && candidate != "." && candidate != "/" {
+			return candidate
+		}
+	}
+	return filepath.Base(localPath)
+}
+
+// sendAudioFile delivers an audio part as a regular Telegram audio attachment.
+func (c *TelegramChannel) sendAudioFile(
+	ctx context.Context,
+	chatID int64,
+	threadID int,
+	file *os.File,
+	caption string,
+) (*telego.Message, error) {
+	return c.bot.SendAudio(ctx, &telego.SendAudioParams{
+		ChatID:          tu.ID(chatID),
+		MessageThreadID: threadID,
+		Audio:           telego.InputFile{File: file},
+		Caption:         caption,
+	})
+}
+
+// telegramCanFallbackToAudio reports whether a failed SendVoice call should be
+// retried as a regular audio attachment. Telegram replies with 400 Bad Request
+// when the recipient disabled voice messages or when the uploaded container
+// cannot be rendered as a voice note; in both cases the same file can still be
+// delivered as audio. Other 400s, such as an unknown chat, would fail the same
+// way and are surfaced unchanged.
+func telegramCanFallbackToAudio(err error) bool {
+	var apiErr *ta.Error
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode != http.StatusBadRequest {
+		return false
+	}
+	description := strings.ToLower(apiErr.Description)
+	return strings.Contains(description, "voice_messages_forbidden") ||
+		strings.Contains(description, "file type")
+}
+
+// telegramShouldSendVoice reports whether an audio part should be delivered as
+// a Telegram voice note instead of an audio attachment. TTS replies (source
+// "tool:send_tts") and files explicitly named "voice" become voice notes when
+// their container is one Telegram accepts for sendVoice: OGG/OPUS, MP3, or M4A.
+func telegramShouldSendVoice(filename, contentType, source string) bool {
+	if source != "tool:send_tts" && !strings.Contains(strings.ToLower(filename), "voice") {
+		return false
+	}
+
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == "" {
+		ext = telegramAudioExtensionForContentType(contentType)
+	}
+
+	switch ext {
+	case ".ogg", ".oga", ".mp3", ".m4a":
+		return true
+	default:
+		return false
+	}
+}
+
+func telegramAudioExtensionForContentType(contentType string) string {
+	switch strings.ToLower(strings.TrimSpace(contentType)) {
+	case "audio/ogg", "application/ogg":
+		return ".ogg"
+	case "audio/mpeg", "audio/mp3":
+		return ".mp3"
+	case "audio/mp4", "audio/m4a", "audio/x-m4a":
+		return ".m4a"
+	default:
+		return ""
+	}
 }
 
 func telegramCanSendMediaGroup(parts []bus.MediaPart) bool {
@@ -919,6 +1162,335 @@ func telegramClearMediaCaptions(msg bus.OutboundMediaMessage) bus.OutboundMediaM
 		cloned.Parts[i].Caption = ""
 	}
 	return cloned
+}
+
+func (c *TelegramChannel) handleCallbackQuery(ctx context.Context, query telego.CallbackQuery) error {
+	if decision, token, ok := telegramApprovalCallback(query.Data); ok {
+		return c.handleApprovalCallback(ctx, query, decision, token)
+	}
+	if kind, value, ok := telegramSkillCallback(query.Data); ok {
+		if !c.commandAvailable("use") {
+			c.answerCallbackQuery(ctx, query.ID, "Command not available.", true)
+			return nil
+		}
+		return c.handleSkillCallback(ctx, query, kind, value)
+	}
+	if kind, value, ok := telegramModelCallback(query.Data); ok {
+		if !c.commandAvailable("switch") {
+			c.answerCallbackQuery(ctx, query.ID, "Command not available.", true)
+			return nil
+		}
+		return c.handleModelCallback(ctx, query, kind, value)
+	}
+
+	commandText, ok := telegramCallbackCommand(query.Data)
+	if !ok {
+		c.answerCallbackQuery(ctx, query.ID, "", false)
+		return nil
+	}
+	if !telegramCallbackCommandAllowed(commandText, c.commandDefinitions()) {
+		c.answerCallbackQuery(ctx, query.ID, "Command not available.", true)
+		return nil
+	}
+	return c.runCallbackCommand(ctx, query, commandText)
+}
+
+// runCallbackCommand answers the callback and injects the equivalent slash
+// command into the normal inbound pipeline.
+func (c *TelegramChannel) runCallbackCommand(
+	ctx context.Context,
+	query telego.CallbackQuery,
+	commandText string,
+) error {
+	if query.Message == nil {
+		c.answerCallbackQuery(ctx, query.ID, "", false)
+		return nil
+	}
+
+	sender := telegramCallbackSender(query.From)
+	if !c.IsAllowedSender(sender) {
+		c.answerCallbackQuery(ctx, query.ID, "You are not allowed to use this command.", true)
+		return nil
+	}
+
+	// Stop the client-side progress indicator before running the command.
+	c.answerCallbackQuery(ctx, query.ID, "", false)
+
+	chatID, inboundCtx := telegramCallbackInboundContext(c.Name(), query)
+
+	logger.DebugCF("telegram", "Handling command callback", map[string]any{
+		"command": commandText,
+		"chat_id": chatID,
+		"user_id": sender.PlatformID,
+	})
+
+	// A button press is an explicit interaction, so it bypasses the group
+	// mention trigger while still passing through the channel allowlist.
+	if err := c.HandleInboundContext(ctx, chatID, commandText, nil, inboundCtx, sender); err != nil {
+		logger.WarnCF("telegram", "Failed to handle command callback", map[string]any{
+			"command": commandText,
+			"error":   err.Error(),
+		})
+	}
+	return nil
+}
+
+// handleApprovalCallback answers an inline Approve/Deny tap. The decision is
+// injected as the same "approve <token>"/"deny <token>" text a user would type,
+// so the agent's existing approval path stays the single authority. The agent
+// still checks that the tapping user owns the pending request, which means a
+// visible keyboard in a group cannot approve another user's command.
+func (c *TelegramChannel) handleApprovalCallback(
+	ctx context.Context,
+	query telego.CallbackQuery,
+	decision telegramApprovalDecision,
+	token string,
+) error {
+	if query.Message == nil {
+		c.answerCallbackQuery(ctx, query.ID, "", false)
+		return nil
+	}
+
+	sender := telegramCallbackSender(query.From)
+	if !c.IsAllowedSender(sender) {
+		c.answerCallbackQuery(ctx, query.ID, "You are not allowed to answer this approval.", true)
+		return nil
+	}
+
+	// Acknowledge the tap immediately: the agent's confirmation arrives as a
+	// separate message, and a late answer makes Telegram spin the button.
+	c.answerCallbackQuery(ctx, query.ID, "Approval sent.", false)
+	// Removing the keyboard prevents a second tap from sending a duplicate
+	// decision for the same token.
+	c.clearApprovalKeyboard(ctx, query)
+
+	chatID, inboundCtx := telegramCallbackInboundContext(c.Name(), query)
+	content := string(decision) + " " + token
+	if err := c.HandleInboundContext(ctx, chatID, content, nil, inboundCtx, sender); err != nil {
+		logger.WarnCF("telegram", "Failed to handle approval callback", map[string]any{
+			"decision": string(decision),
+			"error":    err.Error(),
+		})
+	}
+	return nil
+}
+
+// clearApprovalKeyboard removes the inline keyboard after a decision. Telegram
+// treats an empty inline keyboard as a request to remove the markup.
+func (c *TelegramChannel) clearApprovalKeyboard(ctx context.Context, query telego.CallbackQuery) {
+	chat := query.Message.GetChat()
+	_, err := c.bot.EditMessageReplyMarkup(ctx, &telego.EditMessageReplyMarkupParams{
+		ChatID:      tu.ID(chat.ID),
+		MessageID:   query.Message.GetMessageID(),
+		ReplyMarkup: &telego.InlineKeyboardMarkup{InlineKeyboard: [][]telego.InlineKeyboardButton{}},
+	})
+	if err != nil && !strings.Contains(err.Error(), "message is not modified") {
+		logger.DebugCF("telegram", "Failed to clear approval keyboard", map[string]any{
+			"chat_id":    chat.ID,
+			"message_id": query.Message.GetMessageID(),
+			"error":      err.Error(),
+		})
+	}
+}
+
+func (c *TelegramChannel) handleSkillCallback(
+	ctx context.Context,
+	query telego.CallbackQuery,
+	kind telegramPickerCallbackKind,
+	value int,
+) error {
+	if query.Message == nil {
+		c.answerCallbackQuery(ctx, query.ID, "", false)
+		return nil
+	}
+
+	sender := telegramCallbackSender(query.From)
+	if !c.IsAllowedSender(sender) {
+		c.answerCallbackQuery(ctx, query.ID, "You are not allowed to use this menu.", true)
+		return nil
+	}
+
+	msg := query.Message.Message()
+	if msg == nil || strings.TrimSpace(msg.Text) == "" {
+		c.answerCallbackQuery(ctx, query.ID, "Menu expired. Send /use again.", true)
+		return nil
+	}
+
+	skills := telegramSkillNames(msg.Text)
+	if len(skills) == 0 {
+		c.answerCallbackQuery(ctx, query.ID, "Menu expired. Send /use again.", true)
+		return nil
+	}
+
+	switch kind {
+	case telegramPickerSelect:
+		if value < 0 || value >= len(skills) {
+			c.answerCallbackQuery(ctx, query.ID, "Skill not available.", true)
+			return nil
+		}
+		return c.runCallbackCommand(ctx, query, "/use "+skills[value])
+
+	case telegramPickerPage:
+		markup := telegramSkillMenuMarkup(skills, value)
+		if markup == nil {
+			c.answerCallbackQuery(ctx, query.ID, "Menu expired. Send /use again.", true)
+			return nil
+		}
+
+		c.answerCallbackQuery(ctx, query.ID, "", false)
+		chat := query.Message.GetChat()
+		_, err := c.bot.EditMessageReplyMarkup(ctx, &telego.EditMessageReplyMarkupParams{
+			ChatID:      tu.ID(chat.ID),
+			MessageID:   query.Message.GetMessageID(),
+			ReplyMarkup: markup,
+		})
+		if err != nil && !strings.Contains(err.Error(), "message is not modified") {
+			logger.WarnCF("telegram", "Failed to edit skill menu", map[string]any{
+				"chat_id":    chat.ID,
+				"message_id": query.Message.GetMessageID(),
+				"error":      err.Error(),
+			})
+		}
+		return nil
+	}
+
+	c.answerCallbackQuery(ctx, query.ID, "", false)
+	return nil
+}
+
+func (c *TelegramChannel) handleModelCallback(
+	ctx context.Context,
+	query telego.CallbackQuery,
+	kind telegramPickerCallbackKind,
+	value int,
+) error {
+	if query.Message == nil {
+		c.answerCallbackQuery(ctx, query.ID, "", false)
+		return nil
+	}
+
+	sender := telegramCallbackSender(query.From)
+	if !c.IsAllowedSender(sender) {
+		c.answerCallbackQuery(ctx, query.ID, "You are not allowed to use this menu.", true)
+		return nil
+	}
+
+	msg := query.Message.Message()
+	if msg == nil || strings.TrimSpace(msg.Text) == "" {
+		c.answerCallbackQuery(ctx, query.ID, "Menu expired. Send /switch model again.", true)
+		return nil
+	}
+
+	models := telegramModelOptions(msg.Text)
+	if len(models) == 0 {
+		c.answerCallbackQuery(ctx, query.ID, "Menu expired. Send /switch model again.", true)
+		return nil
+	}
+
+	switch kind {
+	case telegramPickerSelect:
+		if value < 0 || value >= len(models) {
+			c.answerCallbackQuery(ctx, query.ID, "Model not available.", true)
+			return nil
+		}
+		return c.runCallbackCommand(ctx, query, fmt.Sprintf("/switch model %d", models[value].Index))
+
+	case telegramPickerPage:
+		markup := telegramModelMenuMarkup(models, value)
+		if markup == nil {
+			c.answerCallbackQuery(ctx, query.ID, "Menu expired. Send /switch model again.", true)
+			return nil
+		}
+
+		c.answerCallbackQuery(ctx, query.ID, "", false)
+		chat := query.Message.GetChat()
+		_, err := c.bot.EditMessageReplyMarkup(ctx, &telego.EditMessageReplyMarkupParams{
+			ChatID:      tu.ID(chat.ID),
+			MessageID:   query.Message.GetMessageID(),
+			ReplyMarkup: markup,
+		})
+		if err != nil && !strings.Contains(err.Error(), "message is not modified") {
+			logger.WarnCF("telegram", "Failed to edit model menu", map[string]any{
+				"chat_id":    chat.ID,
+				"message_id": query.Message.GetMessageID(),
+				"error":      err.Error(),
+			})
+		}
+		return nil
+	}
+
+	c.answerCallbackQuery(ctx, query.ID, "", false)
+	return nil
+}
+
+func (c *TelegramChannel) answerCallbackQuery(ctx context.Context, queryID, text string, alert bool) {
+	params := &telego.AnswerCallbackQueryParams{
+		CallbackQueryID: queryID,
+	}
+	if text != "" {
+		params.Text = text
+		params.ShowAlert = alert
+	}
+	if err := c.bot.AnswerCallbackQuery(ctx, params); err != nil {
+		logger.DebugCF("telegram", "Failed to answer callback query", map[string]any{
+			"error": err.Error(),
+		})
+	}
+}
+
+func telegramCallbackSender(user telego.User) bus.SenderInfo {
+	platformID := strconv.FormatInt(user.ID, 10)
+	return bus.SenderInfo{
+		Platform:    "telegram",
+		PlatformID:  platformID,
+		CanonicalID: identity.BuildCanonicalID("telegram", platformID),
+		Username:    user.Username,
+		DisplayName: user.FirstName,
+	}
+}
+
+func telegramCallbackInboundContext(channelName string, query telego.CallbackQuery) (string, bus.InboundContext) {
+	chat := query.Message.GetChat()
+	chatID := strconv.FormatInt(chat.ID, 10)
+	threadID := 0
+	if accessible := query.Message.Message(); accessible != nil {
+		threadID = accessible.MessageThreadID
+	}
+	if chat.IsForum && threadID != 0 {
+		chatID = fmt.Sprintf("%d/%d", chat.ID, threadID)
+	}
+
+	messageID := ""
+	if id := query.Message.GetMessageID(); id != 0 {
+		messageID = strconv.Itoa(id)
+	}
+
+	platformID := strconv.FormatInt(query.From.ID, 10)
+	peerKind := "direct"
+	if chat.Type != "private" {
+		peerKind = "group"
+	}
+
+	inboundCtx := bus.InboundContext{
+		Channel:          channelName,
+		ChatID:           chatID,
+		ChatType:         peerKind,
+		SenderID:         platformID,
+		ReplyToMessageID: messageID,
+		Mentioned:        true,
+		Raw: map[string]string{
+			"user_id":             platformID,
+			"username":            query.From.Username,
+			"first_name":          query.From.FirstName,
+			"is_group":            fmt.Sprintf("%t", chat.Type != "private"),
+			"via":                 "callback",
+			"callback_message_id": messageID,
+		},
+	}
+	if chat.IsForum && threadID != 0 {
+		inboundCtx.TopicID = strconv.Itoa(threadID)
+	}
+	return chatID, inboundCtx
 }
 
 func (c *TelegramChannel) handleMessage(ctx context.Context, message *telego.Message) error {
@@ -1078,8 +1650,37 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 	c.chatIDs[platformID] = chatID
 	c.chatIDsMu.Unlock()
 
+	// In group chats, apply the unified group trigger filter before downloading
+	// any attachment. Otherwise an allowed user could post media in a group
+	// without addressing the bot and the channel would download it only to drop
+	// the message afterwards: wasted bandwidth and disk, and a privacy concern
+	// for attachments the bot was never meant to fetch.
+	isMentioned := false
+	if message.Chat.Type != "private" {
+		isMentioned = c.isBotMentioned(message)
+		// Replying directly to one of the bot's own messages is an implicit
+		// mention: users expect the conversation to continue without having
+		// to @mention the bot on every follow-up.
+		if !isMentioned && c.isReplyToSelf(message) {
+			isMentioned = true
+		}
+		triggerContent := telegramMessagesTextContent(messages)
+		if isMentioned {
+			triggerContent = c.stripBotMention(triggerContent)
+		}
+		if respond, _ := c.ShouldRespondInGroup(isMentioned, triggerContent); !respond {
+			logger.DebugCF("telegram", "Group message ignored before media download", map[string]any{
+				"chat_id":    chatID,
+				"message_id": message.MessageID,
+				"mentioned":  isMentioned,
+			})
+			return nil
+		}
+	}
+
 	content := ""
 	mediaPaths := []string{}
+	failedMedia := []string{}
 
 	chatIDStr := fmt.Sprintf("%d", chatID)
 	messageIDStr := fmt.Sprintf("%d", message.MessageID)
@@ -1112,9 +1713,11 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 			content += part
 		}
 		mediaPaths = append(mediaPaths, parts.mediaPaths...)
+		failedMedia = append(failedMedia, parts.failedMedia...)
 	}
 
-	if content == "" && len(mediaPaths) == 0 {
+	hasPayload := content != "" || len(mediaPaths) > 0
+	if !hasPayload && len(failedMedia) == 0 {
 		return nil
 	}
 
@@ -1122,10 +1725,11 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 		content = "[media only]"
 	}
 
-	// In group chats, apply unified group trigger filtering
-	isMentioned := false
+	// Re-apply the group trigger filter to the complete content (which now
+	// includes media markers) so configured prefixes are stripped from what the
+	// agent receives. The check before the download loop already discarded the
+	// messages the bot must ignore.
 	if message.Chat.Type != "private" {
-		isMentioned = c.isBotMentioned(message)
 		if isMentioned {
 			content = c.stripBotMention(content)
 		}
@@ -1136,8 +1740,8 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 		content = cleaned
 	}
 
-	if message.ReplyToMessage != nil {
-		quotedMedia := quotedTelegramMediaRefs(
+	if hasPayload && message.ReplyToMessage != nil {
+		quotedMedia, quotedFailed := quotedTelegramMediaRefs(
 			message.ReplyToMessage,
 			func(fileID, ext, filename string) string {
 				localPath := c.downloadFile(ctx, fileID, ext)
@@ -1150,6 +1754,22 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 		if len(quotedMedia) > 0 {
 			mediaPaths = append(quotedMedia, mediaPaths...)
 		}
+		failedMedia = append(failedMedia, quotedFailed...)
+	}
+
+	if len(failedMedia) > 0 {
+		// Tell the user an attachment was dropped instead of silently ignoring
+		// the message (e.g. a transient getFile/download failure that survived
+		// the retries). This runs after the group trigger filter so the bot
+		// never replies in groups where it is meant to stay silent.
+		c.notifyMediaDownloadFailure(ctx, message, failedMedia)
+	}
+
+	if !hasPayload {
+		return nil
+	}
+
+	if message.ReplyToMessage != nil {
 		content = c.prependTelegramQuotedReply(content, message.ReplyToMessage)
 	}
 
@@ -1199,7 +1819,7 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 		inboundCtx.ReplyToMessageID = fmt.Sprintf("%d", message.ReplyToMessage.MessageID)
 	}
 
-	c.HandleMessageWithContext(
+	c.HandleInboundContext(
 		c.ctx,
 		compositeChatID,
 		content,
@@ -1210,6 +1830,101 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 	return nil
 }
 
+// telegramMediaDownloadFailureText builds the user-facing notice for attachments
+// that could not be downloaded, de-duplicating repeated kinds. kinds must not be
+// empty.
+func telegramMediaDownloadFailureText(kinds []string) string {
+	unique := make([]string, 0, len(kinds))
+	seen := make(map[string]struct{}, len(kinds))
+	for _, kind := range kinds {
+		if _, ok := seen[kind]; ok {
+			continue
+		}
+		seen[kind] = struct{}{}
+		unique = append(unique, kind)
+	}
+
+	noun := "attachment"
+	if len(unique) > 1 {
+		noun = "attachments"
+	}
+	return fmt.Sprintf(
+		"⚠️ I couldn't download the %s (%s). It may be a temporary network issue, or the file may exceed "+
+			"the 20 MB limit Telegram enforces for bot downloads. Please try again or send a smaller file.",
+		noun,
+		strings.Join(unique, ", "),
+	)
+}
+
+// notifyMediaDownloadFailure informs the user that one or more attachments were
+// dropped because they could not be downloaded. Best-effort: failures are logged
+// but never block message processing.
+func (c *TelegramChannel) notifyMediaDownloadFailure(
+	ctx context.Context,
+	message *telego.Message,
+	kinds []string,
+) {
+	if message == nil {
+		return
+	}
+	text := telegramMediaDownloadFailureText(kinds)
+
+	_, err := c.sendChunk(ctx, sendChunkParams{
+		chatID:     message.Chat.ID,
+		threadID:   message.MessageThreadID,
+		content:    text,
+		replyToID:  strconv.Itoa(message.MessageID),
+		mdFallback: text,
+	})
+	if err != nil {
+		logger.WarnCF("telegram", "Failed to notify user about media download failure", map[string]any{
+			"chat_id": message.Chat.ID,
+			"error":   err.Error(),
+		})
+	}
+}
+
+// telegramMessagesTextContent joins the textual portions (text, caption,
+// location) of messages without downloading any attachment. It mirrors the
+// textual part of collectTelegramMessageParts so that the group trigger filter
+// can run before attachments are fetched.
+func telegramMessagesTextContent(messages []*telego.Message) string {
+	content := ""
+	for _, msg := range messages {
+		for _, part := range telegramMessageTextParts(msg) {
+			if content != "" {
+				content += "\n"
+			}
+			content += part
+		}
+	}
+	return content
+}
+
+// telegramMessageTextParts returns the textual portions of a message without
+// touching its attachments.
+func telegramMessageTextParts(msg *telego.Message) []string {
+	if msg == nil {
+		return nil
+	}
+
+	var parts []string
+	if text := strings.TrimSpace(msg.Text); text != "" {
+		parts = append(parts, text)
+	}
+	if caption := strings.TrimSpace(msg.Caption); caption != "" {
+		parts = append(parts, caption)
+	}
+	if msg.Location != nil {
+		parts = append(parts, fmt.Sprintf(
+			"[User location: lat=%.6f, lng=%.6f]",
+			msg.Location.Latitude,
+			msg.Location.Longitude,
+		))
+	}
+	return parts
+}
+
 func (c *TelegramChannel) collectTelegramMessageParts(
 	ctx context.Context,
 	msg *telego.Message,
@@ -1217,22 +1932,9 @@ func (c *TelegramChannel) collectTelegramMessageParts(
 	total int,
 	storeMedia func(localPath, filename string) string,
 ) telegramMessageParts {
-	parts := telegramMessageParts{}
+	parts := telegramMessageParts{content: telegramMessageTextParts(msg)}
 	if msg == nil {
 		return parts
-	}
-	if text := strings.TrimSpace(msg.Text); text != "" {
-		parts.content = append(parts.content, text)
-	}
-	if caption := strings.TrimSpace(msg.Caption); caption != "" {
-		parts.content = append(parts.content, caption)
-	}
-	if msg.Location != nil {
-		parts.content = append(parts.content, fmt.Sprintf(
-			"[User location: lat=%.6f, lng=%.6f]",
-			msg.Location.Latitude,
-			msg.Location.Longitude,
-		))
 	}
 	if len(msg.Photo) > 0 {
 		photo := msg.Photo[len(msg.Photo)-1]
@@ -1241,6 +1943,8 @@ func (c *TelegramChannel) collectTelegramMessageParts(
 			photoNumber := index + 1
 			parts.mediaPaths = append(parts.mediaPaths, storeMedia(photoPath, fmt.Sprintf("photo-%d.jpg", photoNumber)))
 			parts.content = append(parts.content, fmt.Sprintf("[image: photo %d]", photoNumber))
+		} else {
+			parts.failedMedia = append(parts.failedMedia, "photo")
 		}
 	}
 	if msg.Voice != nil {
@@ -1251,6 +1955,8 @@ func (c *TelegramChannel) collectTelegramMessageParts(
 				storeMedia(voicePath, indexedMediaFilename("voice", ".ogg", index, total)),
 			)
 			parts.content = append(parts.content, "[voice]")
+		} else {
+			parts.failedMedia = append(parts.failedMedia, "voice")
 		}
 	}
 	if msg.Audio != nil {
@@ -1262,6 +1968,8 @@ func (c *TelegramChannel) collectTelegramMessageParts(
 			}
 			parts.mediaPaths = append(parts.mediaPaths, storeMedia(audioPath, filename))
 			parts.content = append(parts.content, "[audio]")
+		} else {
+			parts.failedMedia = append(parts.failedMedia, "audio")
 		}
 	}
 	if msg.Document != nil {
@@ -1273,6 +1981,8 @@ func (c *TelegramChannel) collectTelegramMessageParts(
 			}
 			parts.mediaPaths = append(parts.mediaPaths, storeMedia(docPath, filename))
 			parts.content = append(parts.content, "[file]")
+		} else {
+			parts.failedMedia = append(parts.failedMedia, "file")
 		}
 	}
 	return parts
@@ -1382,61 +2092,183 @@ func telegramQuotedContent(message *telego.Message) string {
 func quotedTelegramMediaRefs(
 	message *telego.Message,
 	resolve func(fileID, ext, filename string) string,
-) []string {
+) (refs, failed []string) {
 	if message == nil || resolve == nil {
-		return nil
+		return nil, nil
 	}
 
-	var refs []string
 	if message.Voice != nil {
 		if ref := resolve(message.Voice.FileID, ".ogg", "voice.ogg"); ref != "" {
 			refs = append(refs, ref)
+		} else {
+			failed = append(failed, "voice")
 		}
 	}
 	if message.Audio != nil {
 		if ref := resolve(message.Audio.FileID, ".mp3", "audio.mp3"); ref != "" {
 			refs = append(refs, ref)
+		} else {
+			failed = append(failed, "audio")
 		}
 	}
-	return refs
+	if message.Document != nil {
+		filename := strings.TrimSpace(message.Document.FileName)
+		if filename == "" {
+			filename = indexedMediaFilename("document", "", 0, 1)
+		}
+		if ref := resolve(message.Document.FileID, "", filename); ref != "" {
+			refs = append(refs, ref)
+		} else {
+			failed = append(failed, "file")
+		}
+	}
+	return refs, failed
+}
+
+const (
+	// telegramGetFileMaxAttempts bounds how many times the Telegram getFile
+	// metadata call is attempted (1 initial try + retries). Transient DNS and
+	// network failures (e.g. "lookup api.telegram.org: i/o timeout") otherwise
+	// drop the whole incoming message silently. The subsequent HTTP download
+	// reuses the shared retry policy inside utils.DownloadFile
+	// (utils.DoRequestWithRetry).
+	telegramGetFileMaxAttempts = 3
+	// telegramGetFileBackoff is the base delay multiplied by the attempt number
+	// between getFile retries.
+	telegramGetFileBackoff = 500 * time.Millisecond
+)
+
+// isTransientTelegramGetFileError reports whether a getFile error is worth
+// retrying. Context cancellation is never retried. Structured Telegram API
+// errors are classified by status code (5xx is transient, everything else is
+// not); other errors fall back to matching known network failure messages.
+func isTransientTelegramGetFileError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+
+	var apiErr *ta.Error
+	if errors.As(err, &apiErr) {
+		return apiErr.ErrorCode >= http.StatusInternalServerError
+	}
+
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"i/o timeout",
+		"timeout",
+		"temporary failure in name resolution",
+		"no such host",
+		"connection reset",
+		"connection refused",
+		"connection closed",
+		"broken pipe",
+		"unexpected eof",
+		"network is unreachable",
+		"tls handshake timeout",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// getFileWithRetry fetches Telegram file metadata, retrying transient network
+// errors with linear backoff. It returns nil once retries are exhausted.
+//
+// The HTTP download that follows (downloadFileWithInfo) is retried by the shared
+// HTTP retry policy inside utils.DownloadFile, so this loop only covers the
+// telego getFile call, which cannot go through utils.DoRequestWithRetry.
+func (c *TelegramChannel) getFileWithRetry(ctx context.Context, fileID string) *telego.File {
+	var lastErr error
+	attempts := 0
+
+	for attempt := 1; attempt <= telegramGetFileMaxAttempts; attempt++ {
+		attempts = attempt
+		file, err := c.bot.GetFile(ctx, &telego.GetFileParams{FileID: fileID})
+		if err == nil {
+			if attempt > 1 {
+				logger.InfoCF("telegram", "getFile succeeded after retry", map[string]any{
+					"file_id": fileID,
+					"attempt": attempt,
+				})
+			}
+			return file
+		}
+		lastErr = err
+
+		if ctx.Err() != nil || attempt == telegramGetFileMaxAttempts || !isTransientTelegramGetFileError(err) {
+			break
+		}
+
+		backoff := time.Duration(attempt) * telegramGetFileBackoff
+		logger.WarnCF("telegram", "Transient getFile error, retrying", map[string]any{
+			"file_id":    fileID,
+			"attempt":    attempt,
+			"backoff_ms": backoff.Milliseconds(),
+			"error":      err.Error(),
+		})
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(backoff):
+		}
+	}
+
+	// Do not log a shutdown as a hard failure.
+	if ctx.Err() == nil && lastErr != nil {
+		logger.ErrorCF("telegram", "Failed to get file", map[string]any{
+			"file_id":  fileID,
+			"attempts": attempts,
+			"error":    lastErr.Error(),
+		})
+	}
+	return nil
 }
 
 func (c *TelegramChannel) downloadPhoto(ctx context.Context, fileID string) string {
-	file, err := c.bot.GetFile(ctx, &telego.GetFileParams{FileID: fileID})
-	if err != nil {
-		logger.ErrorCF("telegram", "Failed to get photo file", map[string]any{
-			"error": err.Error(),
-		})
+	file := c.getFileWithRetry(ctx, fileID)
+	if file == nil {
 		return ""
 	}
-
 	return c.downloadFileWithInfo(file, ".jpg")
 }
 
 func (c *TelegramChannel) downloadFileWithInfo(file *telego.File, ext string) string {
-	if file.FilePath == "" {
+	if file == nil || file.FilePath == "" {
 		return ""
 	}
 
 	url := c.bot.FileDownloadURL(file.FilePath)
 	logger.DebugCF("telegram", "File URL", map[string]any{"url": url})
 
-	// Use FilePath as filename for better identification
+	// Use FilePath as filename for better identification. utils.DownloadFile
+	// applies the shared HTTP retry policy (utils.DoRequestWithRetry) internally.
 	filename := file.FilePath + ext
+	var proxyURL string
+	if c.tgCfg != nil {
+		proxyURL = c.tgCfg.Proxy
+	}
 	return utils.DownloadFile(url, filename, utils.DownloadOptions{
-		LoggerPrefix: "telegram",
+		LoggerPrefix:        "telegram",
+		ProxyURL:            proxyURL,
+		BlockPrivateTargets: c.blockPrivateMediaDownloads(),
 	})
 }
 
+// blockPrivateMediaDownloads keeps SSRF protection on for the public Bot API
+// while allowing explicitly configured Bot API servers (typically self-hosted
+// on a private network) to serve media.
+func (c *TelegramChannel) blockPrivateMediaDownloads() bool {
+	return c == nil || c.tgCfg == nil || strings.TrimSpace(c.tgCfg.BaseURL) == ""
+}
+
 func (c *TelegramChannel) downloadFile(ctx context.Context, fileID, ext string) string {
-	file, err := c.bot.GetFile(ctx, &telego.GetFileParams{FileID: fileID})
-	if err != nil {
-		logger.ErrorCF("telegram", "Failed to get file", map[string]any{
-			"error": err.Error(),
-		})
+	file := c.getFileWithRetry(ctx, fileID)
+	if file == nil {
 		return ""
 	}
-
 	return c.downloadFileWithInfo(file, ext)
 }
 
@@ -1555,6 +2387,15 @@ func logParseFailed(err error, useMarkdownV2 bool) {
 			"error": err.Error(),
 		},
 	)
+}
+
+// isReplyToSelf reports whether the message is a direct reply to one of the
+// bot's own messages, which users treat as talking to the bot.
+func (c *TelegramChannel) isReplyToSelf(message *telego.Message) bool {
+	if message == nil || message.ReplyToMessage == nil {
+		return false
+	}
+	return c.isOwnBotUser(message.ReplyToMessage.From)
 }
 
 // isBotMentioned checks if the bot is mentioned in the message via entities.
@@ -1799,9 +2640,4 @@ func isPostConnectError(err error) bool {
 		strings.Contains(msg, "unexpected eof") ||
 		strings.Contains(msg, "connection closed by foreign host") ||
 		strings.Contains(msg, "broken pipe")
-}
-
-// VoiceCapabilities returns the voice capabilities of the channel.
-func (c *TelegramChannel) VoiceCapabilities() channels.VoiceCapabilities {
-	return channels.VoiceCapabilities{ASR: true, TTS: true}
 }

@@ -13,11 +13,13 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/identity"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/identity"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/wsutil"
 )
 
 const (
@@ -39,7 +41,7 @@ type WeComChannel struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	conn   *websocket.Conn
+	conn   *wsutil.Conn
 	connMu sync.Mutex
 
 	pendingMu sync.Mutex
@@ -124,6 +126,13 @@ func NewChannel(bc *config.Channel, cfg *config.WeComSettings, messageBus *bus.M
 		channels.WithReasoningChannelID(bc.ReasoningChannelID),
 	)
 
+	mediaClient, err := utils.CreateSafeHTTPClient(utils.SafeHTTPClientOptions{
+		Timeout: wecomMediaTimeout,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create wecom media http client: %w", err)
+	}
+
 	ch := &WeComChannel{
 		BaseChannel: base,
 		config:      cfg,
@@ -131,7 +140,7 @@ func NewChannel(bc *config.Channel, cfg *config.WeComSettings, messageBus *bus.M
 		turns:       make(map[string][]wecomTurn),
 		recent:      newRecentMessageSet(wecomRecentMessageMax),
 		routes:      newReqIDStore(""),
-		mediaClient: &http.Client{Timeout: wecomMediaTimeout},
+		mediaClient: mediaClient,
 	}
 	ch.SetOwner(ch)
 	return ch, nil
@@ -294,7 +303,7 @@ func (c *WeComChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessa
 }
 
 func (c *WeComChannel) connectLoop() {
-	backoff := time.Second
+	backoff := wsutil.NewBackoff(time.Second, time.Minute)
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -304,19 +313,10 @@ func (c *WeComChannel) connectLoop() {
 
 		if err := c.runConnection(); err != nil {
 			logger.WarnCF("wecom", "WeCom connection lost", map[string]any{
-				"error":   err.Error(),
-				"backoff": backoff.String(),
+				"error": err.Error(),
 			})
-			select {
-			case <-time.After(backoff):
-			case <-c.ctx.Done():
+			if !backoff.Wait(c.ctx) {
 				return
-			}
-			if backoff < time.Minute {
-				backoff *= 2
-				if backoff > time.Minute {
-					backoff = time.Minute
-				}
 			}
 			continue
 		}
@@ -328,10 +328,7 @@ func (c *WeComChannel) runConnection() error {
 	dialCtx, cancel := context.WithTimeout(c.ctx, wecomConnectTimeout)
 	defer cancel()
 
-	conn, resp, err := websocket.DefaultDialer.DialContext(dialCtx, c.config.WebSocketURL, nil)
-	if resp != nil {
-		_ = resp.Body.Close()
-	}
+	conn, err := wsutil.Dial(dialCtx, c.config.WebSocketURL, nil, 0)
 	if err != nil {
 		return fmt.Errorf("%w: %v", channels.ErrTemporary, err)
 	}
@@ -377,7 +374,7 @@ func (c *WeComChannel) runConnection() error {
 	return err
 }
 
-func (c *WeComChannel) heartbeatLoop(conn *websocket.Conn) {
+func (c *WeComChannel) heartbeatLoop(conn *wsutil.Conn) {
 	ticker := time.NewTicker(wecomHeartbeatInterval)
 	defer ticker.Stop()
 	for {
@@ -397,7 +394,7 @@ func (c *WeComChannel) heartbeatLoop(conn *websocket.Conn) {
 	}
 }
 
-func (c *WeComChannel) readLoop(conn *websocket.Conn) error {
+func (c *WeComChannel) readLoop(conn *wsutil.Conn) error {
 	for {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
@@ -780,13 +777,13 @@ func (c *WeComChannel) writeCurrentAck(cmd wecomCommand, timeout time.Duration) 
 	return c.writeAndWaitAck(conn, cmd, timeout)
 }
 
-func (c *WeComChannel) writeAndWait(conn *websocket.Conn, cmd wecomCommand, timeout time.Duration) error {
+func (c *WeComChannel) writeAndWait(conn *wsutil.Conn, cmd wecomCommand, timeout time.Duration) error {
 	_, err := c.writeAndWaitAck(conn, cmd, timeout)
 	return err
 }
 
 func (c *WeComChannel) writeAndWaitAck(
-	conn *websocket.Conn,
+	conn *wsutil.Conn,
 	cmd wecomCommand,
 	timeout time.Duration,
 ) (wecomEnvelope, error) {
@@ -807,9 +804,7 @@ func (c *WeComChannel) writeAndWaitAck(
 	if err != nil {
 		return wecomEnvelope{}, fmt.Errorf("%w: %v", channels.ErrSendFailed, err)
 	}
-	c.connMu.Lock()
 	err = conn.WriteMessage(websocket.TextMessage, data)
-	c.connMu.Unlock()
 	if err != nil {
 		return wecomEnvelope{}, fmt.Errorf("%w: %v", channels.ErrTemporary, err)
 	}

@@ -1,9 +1,13 @@
+// Package vk implements the deprecated VK channel driver.
+//
+// VK is opt-in since it is excluded from the default build. It is only
+// registered when building with the custom_channels and channel_vk tags.
 package vk
 
 import (
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func init() {

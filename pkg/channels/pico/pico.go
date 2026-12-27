@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,21 +19,26 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/identity"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/textutil"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/identity"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	mediastore "github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/wsutil"
 )
+
+// allSessionsSessionID identifies observer connections that receive
+// lightweight activity events for every session.
+const allSessionsSessionID = "*"
 
 // picoConn represents a single WebSocket connection.
 type picoConn struct {
 	id        string
-	conn      *websocket.Conn
+	conn      *wsutil.Conn
 	sessionID string
-	writeMu   sync.Mutex
 	closed    atomic.Bool
 	cancel    context.CancelFunc // cancels per-connection goroutines (e.g. pingLoop)
 }
@@ -45,18 +51,46 @@ var allowedInlineImageMIMETypes = map[string]struct{}{
 	"image/bmp":  {},
 }
 
+const allowedInlinePDFMIMEType = "application/pdf"
+
+var allowedInlineTextMIMETypes = map[string]struct{}{
+	"text/plain": {}, "text/markdown": {}, "application/yaml": {}, "application/json": {},
+	"text/csv": {}, "text/tab-separated-values": {}, "application/xml": {}, "text/html": {},
+	"application/toml": {}, "text/javascript": {}, "text/typescript": {}, "text/x-python": {},
+	"text/x-go": {}, "text/x-shellscript": {}, "application/sql": {}, "text/css": {},
+	"text/x-c": {}, "text/x-c++src": {}, "text/x-java-source": {}, "text/x-rust": {},
+	"text/x-ruby": {}, "text/x-php": {},
+}
+
+var allowedInlineAudioMIMETypes = map[string]struct{}{
+	"audio/webm":  {},
+	"audio/ogg":   {},
+	"audio/mp4":   {},
+	"audio/mpeg":  {},
+	"audio/wav":   {},
+	"audio/x-wav": {},
+	"audio/flac":  {},
+	"audio/aac":   {},
+	"audio/x-m4a": {},
+}
+
+type picoUploadedFile struct {
+	Filename string `json:"filename"`
+	Path     string `json:"path"`
+	Type     string `json:"type"`
+}
+
+type picoInlineAudioAttachment struct {
+	DataURL     string
+	Filename    string
+	ContentType string
+}
+
 func outboundMessageIsThought(msg bus.OutboundMessage) bool {
 	if len(msg.Context.Raw) == 0 {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindThought)
-}
-
-func outboundMessageIsToolFeedback(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_feedback")
 }
 
 func outboundMessageIsToolCalls(msg bus.OutboundMessage) bool {
@@ -66,10 +100,98 @@ func outboundMessageIsToolCalls(msg bus.OutboundMessage) bool {
 	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindToolCalls)
 }
 
+func outboundMessageIsToolResult(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindToolResult)
+}
+
+func outboundMessageIsApproval(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindApproval)
+}
+
+func outboundMessageIsApprovalNotice(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(
+		strings.TrimSpace(msg.Context.Raw["message_kind"]),
+		MessageKindApprovalNotice,
+	)
+}
+
+func outboundMessageIsModelFailover(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(
+		strings.TrimSpace(msg.Context.Raw["message_kind"]),
+		MessageKindModelFailover,
+	)
+}
+
+func picoModelFailoverPayload(msg bus.OutboundMessage) (map[string]any, bool) {
+	raw := ""
+	if len(msg.Context.Raw) > 0 {
+		raw = strings.TrimSpace(msg.Context.Raw[PayloadKeyModelFailover])
+	}
+	if raw == "" {
+		return nil, false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return nil, false
+	}
+	return payload, true
+}
+
+func picoApprovalPayload(msg bus.OutboundMessage) map[string]any {
+	raw := msg.Context.Raw
+	if len(raw) == 0 {
+		return nil
+	}
+
+	approval := make(map[string]any, 4)
+	if token := strings.TrimSpace(raw["approval_token"]); token != "" {
+		approval[ApprovalKeyToken] = token
+	}
+	if command := raw["approval_command"]; command != "" {
+		approval[ApprovalKeyCommand] = command
+	}
+	if reason := raw["approval_reason"]; reason != "" {
+		approval[ApprovalKeyReason] = reason
+	}
+	if expires := strings.TrimSpace(raw["approval_expires_at"]); expires != "" {
+		if expiresAt, err := strconv.ParseInt(expires, 10, 64); err == nil {
+			approval[ApprovalKeyExpiresAt] = expiresAt
+		}
+	}
+	if len(approval) == 0 {
+		return nil
+	}
+	return approval
+}
+
 func outboundMessageFinalizesTrackedToolFeedback(msg bus.OutboundMessage) bool {
-	return !outboundMessageIsToolFeedback(msg) &&
+	return !bus.OutboundMessageIsToolFeedback(msg) &&
 		!outboundMessageIsThought(msg) &&
-		!outboundMessageIsToolCalls(msg)
+		!outboundMessageIsToolCalls(msg) &&
+		!outboundMessageIsApproval(msg) &&
+		!outboundMessageIsApprovalNotice(msg) &&
+		!outboundMessageIsModelFailover(msg)
+}
+
+// outboundMessageIsFinal reports whether the agent marked this message as the
+// final response for the turn.
+func outboundMessageIsFinal(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["outbound_kind"]), "final")
 }
 
 // writeJSON sends a JSON message to the connection with write locking.
@@ -77,18 +199,22 @@ func (pc *picoConn) writeJSON(v any) error {
 	if pc.closed.Load() {
 		return fmt.Errorf("connection closed")
 	}
-	pc.writeMu.Lock()
-	defer pc.writeMu.Unlock()
+	if pc.conn == nil {
+		return fmt.Errorf("connection not established")
+	}
 	return pc.conn.WriteJSON(v)
 }
 
 // close closes the connection.
 func (pc *picoConn) close() {
-	if pc.closed.CompareAndSwap(false, true) {
-		if pc.cancel != nil {
-			pc.cancel()
-		}
-		pc.conn.Close()
+	if !pc.closed.CompareAndSwap(false, true) {
+		return
+	}
+	if pc.cancel != nil {
+		pc.cancel()
+	}
+	if pc.conn != nil {
+		_ = pc.conn.Close()
 	}
 }
 
@@ -96,16 +222,21 @@ func (pc *picoConn) close() {
 // It serves as the reference implementation for all optional capability interfaces.
 type PicoChannel struct {
 	*channels.BaseChannel
+	channels.ToolFeedbackTracker
 	bc                 *config.Channel
 	config             *config.PicoSettings
+	workspace          string
 	upgrader           websocket.Upgrader
 	connections        map[string]*picoConn            // connID -> *picoConn
 	sessionConnections map[string]map[string]*picoConn // sessionID -> connID -> *picoConn
 	connsMu            sync.RWMutex
 	ctx                context.Context
 	cancel             context.CancelFunc
-	progress           *channels.ToolFeedbackAnimator
 	deleteMessageFn    func(context.Context, string, string) error
+	// typingStartedAt tracks active turns per session so a refreshed Web UI can
+	// restore the "Working for…" indicator instead of losing it.
+	typingMu        sync.Mutex
+	typingStartedAt map[string]int64
 	// broadcastFn lets tests intercept outbound broadcasts. nil → broadcastToSession.
 	broadcastFn func(chatID string, msg PicoMessage) error
 }
@@ -124,11 +255,22 @@ func NewPicoChannel(
 
 	allowOrigins := cfg.AllowOrigins
 	checkOrigin := func(r *http.Request) bool {
-		if len(allowOrigins) == 0 {
-			return true // allow all if not configured
+		origins := r.Header.Values("Origin")
+		if len(origins) == 0 {
+			// Non-browser clients do not send Origin and still must authenticate
+			// with the channel token.
+			return true
 		}
-		origin := r.Header.Get("Origin")
+		if len(origins) != 1 {
+			return false
+		}
+		origin := strings.TrimSpace(origins[0])
+		if origin == "" || len(allowOrigins) == 0 {
+			// Fail closed: browser origins require an explicit allow_origins entry.
+			return false
+		}
 		for _, allowed := range allowOrigins {
+			allowed = strings.TrimSpace(allowed)
 			if allowed == "*" || allowed == origin {
 				return true
 			}
@@ -147,9 +289,13 @@ func NewPicoChannel(
 		},
 		connections:        make(map[string]*picoConn),
 		sessionConnections: make(map[string]map[string]*picoConn),
+		typingStartedAt:    make(map[string]int64),
 	}
-	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
 	ch.deleteMessageFn = ch.DeleteMessage
+	ch.ToolFeedbackTracker = channels.NewToolFeedbackTracker(
+		channels.NewToolFeedbackAnimator(ch.EditMessage),
+		nil, // dismiss path is handled by the per-channel DismissToolFeedbackMessage override
+	)
 	return ch, nil
 }
 
@@ -169,9 +315,15 @@ func (c *PicoChannel) createAndAddConnection(conn *websocket.Conn, sessionID str
 		}
 	}
 
+	var wrapped *wsutil.Conn
+	if conn != nil {
+		wrapped = wsutil.New(conn)
+		// Large inline media payloads can take longer than the shared default.
+		wrapped.SetWriteTimeout(0)
+	}
 	pc := &picoConn{
 		id:        connID,
-		conn:      conn,
+		conn:      wrapped,
 		sessionID: sessionID,
 	}
 
@@ -265,11 +417,15 @@ func (c *PicoChannel) Stop(ctx context.Context) error {
 		pc.close()
 	}
 
+	c.typingMu.Lock()
+	clear(c.typingStartedAt)
+	c.typingMu.Unlock()
+
 	if c.cancel != nil {
 		c.cancel()
 	}
-	if c.progress != nil {
-		c.progress.StopAll()
+	if c.Progress != nil {
+		c.Progress.StopAll()
 	}
 
 	logger.InfoC("pico", "Pico Protocol channel stopped")
@@ -301,10 +457,14 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		return nil, channels.ErrNotRunning
 	}
 	isThought := outboundMessageIsThought(msg)
-	isToolFeedback := outboundMessageIsToolFeedback(msg)
+	isToolFeedback := bus.OutboundMessageIsToolFeedback(msg)
 	isToolCalls := outboundMessageIsToolCalls(msg)
+	isToolResult := outboundMessageIsToolResult(msg)
+	isApproval := outboundMessageIsApproval(msg)
+	isApprovalNotice := outboundMessageIsApprovalNotice(msg)
+	isModelFailover := outboundMessageIsModelFailover(msg)
 	if isToolFeedback {
-		if msgID, handled, err := c.progress.Update(ctx, msg.ChatID, msg.Content); handled {
+		if msgID, handled, err := c.Progress.Update(ctx, msg.ChatID, msg.Content); handled {
 			if err != nil {
 				return nil, err
 			}
@@ -332,6 +492,18 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		payload[PayloadKeyModelName] = modelName
 	}
 	switch {
+	case isApproval:
+		payload[PayloadKeyKind] = MessageKindApproval
+		if approval := picoApprovalPayload(msg); approval != nil {
+			payload[PayloadKeyApproval] = approval
+		}
+
+	case isApprovalNotice:
+		payload[PayloadKeyKind] = MessageKindApprovalNotice
+
+	case isToolFeedback:
+		payload[PayloadKeyKind] = MessageKindToolFeedback
+
 	case isThought:
 		payload[PayloadKeyKind] = MessageKindThought
 
@@ -345,8 +517,24 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		if toolCalls, ok := picoToolCallsPayload(msg); ok {
 			payload[PayloadKeyToolCalls] = toolCalls
 		}
+
+	case isToolResult:
+		payload[PayloadKeyKind] = MessageKindToolResult
+		if toolCallID := strings.TrimSpace(msg.Context.Raw[PayloadKeyToolCallID]); toolCallID != "" {
+			payload[PayloadKeyToolCallID] = toolCallID
+		}
+
+	case isModelFailover:
+		payload[PayloadKeyKind] = MessageKindModelFailover
+		if failover, ok := picoModelFailoverPayload(msg); ok {
+			payload[PayloadKeyModelFailover] = failover
+		}
+	}
+	if outboundMessageIsFinal(msg) {
+		payload[PayloadKeyFinal] = true
 	}
 	setContextUsagePayload(payload, msg.ContextUsage)
+	setTokenUsagePayload(payload, msg.Usage)
 	outMsg := newMessage(TypeMessageCreate, payload)
 
 	if err := c.broadcastToSession(msg.ChatID, outMsg); err != nil {
@@ -383,35 +571,13 @@ func (c *PicoChannel) DeleteMessage(ctx context.Context, chatID string, messageI
 }
 
 func (c *PicoChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
-	if c.progress == nil {
-		return "", false
-	}
-	return c.progress.Current(chatID)
+	return c.CurrentToolFeedbackMessage(chatID)
 }
 
-func (c *PicoChannel) takeToolFeedbackMessage(chatID string) (string, string, bool) {
-	if c.progress == nil {
-		return "", "", false
-	}
-	return c.progress.Take(chatID)
-}
-
-func (c *PicoChannel) RecordToolFeedbackMessage(chatID, messageID, content string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Record(chatID, messageID, content)
-}
-
-func (c *PicoChannel) ClearToolFeedbackMessage(chatID string) {
-	if c.progress == nil {
-		return
-	}
-	c.progress.Clear(chatID)
-}
-
+// DismissToolFeedbackMessage overrides the promoted ToolFeedbackTracker method
+// to use the pico-specific deleteMessageFn which supports test injection.
 func (c *PicoChannel) DismissToolFeedbackMessage(ctx context.Context, chatID string) {
-	msgID, ok := c.currentToolFeedbackMessage(chatID)
+	msgID, ok := c.CurrentToolFeedbackMessage(chatID)
 	if !ok {
 		return
 	}
@@ -438,7 +604,7 @@ func (c *PicoChannel) finalizeTrackedToolFeedbackMessage(
 	payload map[string]any,
 	contextUsage *bus.ContextUsage,
 ) ([]string, bool) {
-	msgID, baseContent, ok := c.takeToolFeedbackMessage(chatID)
+	msgID, baseContent, ok := c.TakeToolFeedbackMessage(chatID)
 	if !ok || editFn == nil {
 		return nil, false
 	}
@@ -467,6 +633,9 @@ func (c *PicoChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.O
 	if modelName := strings.TrimSpace(msg.Context.Raw[PayloadKeyModelName]); modelName != "" {
 		payload[PayloadKeyModelName] = modelName
 	}
+	if outboundMessageIsFinal(msg) {
+		payload[PayloadKeyFinal] = true
+	}
 	return c.finalizeTrackedToolFeedbackMessage(
 		ctx,
 		msg.ChatID,
@@ -478,15 +647,121 @@ func (c *PicoChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.O
 }
 
 // StartTyping implements channels.TypingCapable.
+//
+// The activity event is sent even when no client is attached to this session,
+// so the sidebar can show a running indicator for background conversations.
+// The returned stop function is always registered and emits the matching
+// activity event when the turn ends.
 func (c *PicoChannel) StartTyping(ctx context.Context, chatID string) (func(), error) {
-	startMsg := newMessage(TypeTypingStart, nil)
-	if err := c.broadcastToSession(chatID, startMsg); err != nil {
-		return func() {}, err
-	}
+	sessionID := picoSessionID(chatID)
+	startedAt := time.Now().UnixMilli()
+	c.recordTypingStart(sessionID, startedAt)
+
+	startMsg := newMessage(TypeTypingStart, map[string]any{
+		PayloadKeyStartedAt: startedAt,
+	})
+	// No session client is not an error: the all-sessions observer still needs
+	// the start event.
+	_ = c.broadcastToSession(chatID, startMsg)
 	return func() {
+		c.clearTypingStart(sessionID, startedAt)
 		stopMsg := newMessage(TypeTypingStop, nil)
 		c.broadcastToSession(chatID, stopMsg)
 	}, nil
+}
+
+// picoSessionID extracts the Pico session ID from a channel chat ID.
+func picoSessionID(chatID string) string {
+	return strings.TrimPrefix(chatID, "pico:")
+}
+
+func (c *PicoChannel) recordTypingStart(sessionID string, startedAt int64) {
+	if sessionID == "" || sessionID == allSessionsSessionID {
+		return
+	}
+	c.typingMu.Lock()
+	if c.typingStartedAt == nil {
+		c.typingStartedAt = make(map[string]int64)
+	}
+	c.typingStartedAt[sessionID] = startedAt
+	c.typingMu.Unlock()
+}
+
+func (c *PicoChannel) clearTypingStart(sessionID string, startedAt int64) {
+	if sessionID == "" || sessionID == allSessionsSessionID {
+		return
+	}
+	c.typingMu.Lock()
+	if c.typingStartedAt[sessionID] == startedAt {
+		delete(c.typingStartedAt, sessionID)
+	}
+	c.typingMu.Unlock()
+}
+
+func (c *PicoChannel) typingSnapshot() map[string]int64 {
+	c.typingMu.Lock()
+	defer c.typingMu.Unlock()
+	if len(c.typingStartedAt) == 0 {
+		return nil
+	}
+	snapshot := make(map[string]int64, len(c.typingStartedAt))
+	for sessionID, startedAt := range c.typingStartedAt {
+		snapshot[sessionID] = startedAt
+	}
+	return snapshot
+}
+
+// sendTypingSnapshot replays active turn state to a newly connected client so
+// the Web UI keeps showing "Working for…" after a page refresh.
+func (c *PicoChannel) sendTypingSnapshot(pc *picoConn) {
+	if pc == nil {
+		return
+	}
+	if pc.sessionID == allSessionsSessionID {
+		for sessionID, startedAt := range c.typingSnapshot() {
+			activity := newMessage(TypeSessionActivity, map[string]any{
+				PayloadKeyEvent:     TypeTypingStart,
+				PayloadKeyStartedAt: startedAt,
+			})
+			activity.SessionID = sessionID
+			_ = pc.writeJSON(activity)
+		}
+		return
+	}
+	if pc.sessionID == "" {
+		return
+	}
+	if startedAt, ok := c.typingSnapshot()[pc.sessionID]; ok {
+		snapshot := newMessage(TypeTypingStart, map[string]any{
+			PayloadKeyStartedAt: startedAt,
+		})
+		snapshot.SessionID = pc.sessionID
+		_ = pc.writeJSON(snapshot)
+	}
+}
+
+// SetCompactionState implements channels.CompactionStateCapable. It broadcasts
+// an ephemeral session-scoped state update so the Web UI can render a
+// "Compacting..." divider while context summarization is running and a
+// "Context compacted" marker once it finishes.
+func (c *PicoChannel) SetCompactionState(ctx context.Context, chatID string, state channels.CompactionState) error {
+	msg := newMessage(TypeSessionCompaction, map[string]any{
+		PayloadKeyCompactionPhase: string(state),
+	})
+	msg.ID = uuid.New().String()
+	return c.broadcast(chatID, msg)
+}
+
+// SetContextUsage implements channels.ContextUsageCapable. It broadcasts an
+// ephemeral session-scoped snapshot so the Web UI context ring can grow with
+// the turn instead of waiting for the final message.
+func (c *PicoChannel) SetContextUsage(_ context.Context, chatID string, usage *bus.ContextUsage) error {
+	if usage == nil {
+		return nil
+	}
+	payload := make(map[string]any, 1)
+	setContextUsagePayload(payload, usage)
+	return c.broadcast(chatID, newMessage(TypeContextUsage, payload))
 }
 
 // SendPlaceholder implements channels.PlaceholderCapable.
@@ -534,8 +809,7 @@ type picoStreamer struct {
 	channel          *PicoChannel
 	chatID           string
 	modelName        string
-	turnInputTokens  int
-	turnOutputTokens int
+	turnUsage        *bus.TokenUsage
 	messageID        string
 	reasoningID      string
 	throttleInterval time.Duration
@@ -559,20 +833,20 @@ func (s *picoStreamer) SetModelName(modelName string) {
 }
 
 // SetTurnUsage records the real per-turn LLM token usage to emit on finalize.
-func (s *picoStreamer) SetTurnUsage(inputTokens, outputTokens int) {
+func (s *picoStreamer) SetTurnUsage(usage bus.TokenUsage) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.turnInputTokens = inputTokens
-	s.turnOutputTokens = outputTokens
+	u := usage
+	s.turnUsage = &u
 }
 
 func (s *picoStreamer) Update(ctx context.Context, content string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.updateLocked(ctx, content, false, nil)
+	return s.updateLocked(ctx, content, false, nil, false)
 }
 
 func (s *picoStreamer) Finalize(ctx context.Context, content string) error {
@@ -582,7 +856,7 @@ func (s *picoStreamer) Finalize(ctx context.Context, content string) error {
 func (s *picoStreamer) FinalizeWithContext(ctx context.Context, content string, contextUsage *bus.ContextUsage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.updateLocked(ctx, content, true, contextUsage)
+	return s.updateLocked(ctx, content, true, contextUsage, true)
 }
 
 func (s *picoStreamer) UpdateReasoning(ctx context.Context, content string) error {
@@ -623,6 +897,7 @@ func (s *picoStreamer) updateLocked(
 	content string,
 	force bool,
 	contextUsage *bus.ContextUsage,
+	final bool,
 ) error {
 	if s == nil || s.channel == nil {
 		return fmt.Errorf("streamer is not initialized")
@@ -640,7 +915,7 @@ func (s *picoStreamer) updateLocked(
 		}
 	}
 
-	return s.sendLocked(ctx, content, contextUsage)
+	return s.sendLocked(ctx, content, contextUsage, final)
 }
 
 func (s *picoStreamer) updateReasoningLocked(ctx context.Context, content string, force bool) error {
@@ -663,7 +938,12 @@ func (s *picoStreamer) updateReasoningLocked(ctx context.Context, content string
 	return s.sendReasoningLocked(ctx, content)
 }
 
-func (s *picoStreamer) sendLocked(ctx context.Context, content string, contextUsage *bus.ContextUsage) error {
+func (s *picoStreamer) sendLocked(
+	ctx context.Context,
+	content string,
+	contextUsage *bus.ContextUsage,
+	final bool,
+) error {
 	now := time.Now()
 	contentLen := len([]rune(content))
 
@@ -676,8 +956,11 @@ func (s *picoStreamer) sendLocked(ctx context.Context, content string, contextUs
 		if s.modelName != "" {
 			payload[PayloadKeyModelName] = s.modelName
 		}
+		if final {
+			payload[PayloadKeyFinal] = true
+		}
 		setContextUsagePayload(payload, contextUsage)
-		setTurnUsagePayload(payload, s.turnInputTokens, s.turnOutputTokens)
+		setTokenUsagePayload(payload, s.turnUsage)
 		outMsg := newMessage(TypeMessageCreate, payload)
 		if err := s.channel.broadcast(s.chatID, outMsg); err != nil {
 			return err
@@ -690,7 +973,10 @@ func (s *picoStreamer) sendLocked(ctx context.Context, content string, contextUs
 		if s.modelName != "" {
 			payload[PayloadKeyModelName] = s.modelName
 		}
-		setTurnUsagePayload(payload, s.turnInputTokens, s.turnOutputTokens)
+		if final {
+			payload[PayloadKeyFinal] = true
+		}
+		setTokenUsagePayload(payload, s.turnUsage)
 		if err := s.channel.editMessagePayload(ctx, s.chatID, s.messageID, payload, contextUsage); err != nil {
 			return err
 		}
@@ -958,6 +1244,50 @@ func (c *PicoChannel) broadcast(chatID string, msg PicoMessage) error {
 	return c.broadcastToSession(chatID, msg)
 }
 
+// broadcastSessionActivity sends a lightweight activity event to all-sessions
+// observer connections. Session-specific messages are still delivered only to
+// clients connected to that session.
+func (c *PicoChannel) broadcastSessionActivity(sessionID string, msg PicoMessage) {
+	if sessionID == "" || sessionID == allSessionsSessionID {
+		return
+	}
+
+	// Context-window snapshots are UI state, not turn lifecycle signals.
+	if msg.Type == TypeContextUsage {
+		return
+	}
+
+	// Tool cards are content updates, not turn lifecycle signals. Plugin hooks
+	// can publish them after the final response, so forwarding them as generic
+	// message activity would incorrectly mark a completed session as running.
+	kind, _ := msg.Payload[PayloadKeyKind].(string)
+	if strings.EqualFold(strings.TrimSpace(kind), MessageKindToolCalls) ||
+		strings.EqualFold(strings.TrimSpace(kind), MessageKindToolResult) {
+		return
+	}
+
+	payload := map[string]any{
+		PayloadKeyEvent: msg.Type,
+	}
+	if final, _ := msg.Payload[PayloadKeyFinal].(bool); final {
+		payload[PayloadKeyFinal] = true
+	}
+	if startedAt, ok := msg.Payload[PayloadKeyStartedAt]; ok {
+		payload[PayloadKeyStartedAt] = startedAt
+	}
+	activity := newMessage(TypeSessionActivity, payload)
+	activity.SessionID = sessionID
+
+	for _, pc := range c.sessionConnectionsSnapshot(allSessionsSessionID) {
+		if err := pc.writeJSON(activity); err != nil {
+			logger.DebugCF("pico", "Write session activity failed", map[string]any{
+				"conn_id": pc.id,
+				"error":   err.Error(),
+			})
+		}
+	}
+}
+
 // broadcastToSession sends a message to all connections with a matching session.
 func (c *PicoChannel) broadcastToSession(chatID string, msg PicoMessage) error {
 	// chatID format: "pico:<sessionID>"
@@ -975,6 +1305,10 @@ func (c *PicoChannel) broadcastToSession(chatID string, msg PicoMessage) error {
 			sent = true
 		}
 	}
+
+	// Activity is observer-only: it never carries message content and is sent
+	// even when no client is attached to this specific session.
+	c.broadcastSessionActivity(sessionID, msg)
 
 	if !sent {
 		return fmt.Errorf("no active connections for session %s: %w", sessionID, channels.ErrSendFailed)
@@ -1005,6 +1339,20 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Determine session ID from query param or generate one. The all_sessions
+	// observer connection is indexed under a reserved ID and only receives
+	// lightweight session.activity events.
+	sessionID := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	allSessions := r.URL.Query().Get("all_sessions")
+	if allSessions == "1" || strings.EqualFold(allSessions, "true") {
+		sessionID = allSessionsSessionID
+	} else if sessionID == allSessionsSessionID {
+		http.Error(w, "invalid session_id", http.StatusBadRequest)
+		return
+	} else if sessionID == "" {
+		sessionID = uuid.New().String()
+	}
+
 	// Echo the matched subprotocol back so the browser accepts the upgrade.
 	var responseHeader http.Header
 	if proto := c.matchedSubprotocol(r); proto != "" {
@@ -1017,12 +1365,6 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			"error": err.Error(),
 		})
 		return
-	}
-
-	// Determine session ID from query param or generate one
-	sessionID := r.URL.Query().Get("session_id")
-	if sessionID == "" {
-		sessionID = uuid.New().String()
 	}
 
 	pc, err := c.createAndAddConnection(conn, sessionID, maxConns)
@@ -1040,6 +1382,8 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		"conn_id":    pc.id,
 		"session_id": sessionID,
 	})
+
+	c.sendTypingSnapshot(pc)
 
 	go c.readLoop(pc)
 }
@@ -1163,9 +1507,7 @@ func (c *PicoChannel) pingLoop(pc *picoConn, interval time.Duration) {
 			if pc.closed.Load() {
 				return
 			}
-			pc.writeMu.Lock()
 			err := pc.conn.WriteMessage(websocket.PingMessage, nil)
-			pc.writeMu.Unlock()
 			if err != nil {
 				return
 			}
@@ -1195,6 +1537,11 @@ func (c *PicoChannel) handleMessage(pc *picoConn, msg PicoMessage) {
 
 // handleMessageSend processes an inbound message.send from a client.
 func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
+	if pc.sessionID == allSessionsSessionID {
+		pc.writeJSON(newError("read_only", "all-sessions connections are read-only"))
+		return
+	}
+
 	content, _ := msg.Payload["content"].(string)
 	media, err := parseInlineImageMedia(msg.Payload)
 	if err != nil {
@@ -1203,6 +1550,59 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 		})
 		pc.writeJSON(errMsg)
 		return
+	}
+	audioAttachments, err := parseInlineAudioAttachments(msg.Payload["attachments"])
+	if err != nil {
+		pc.writeJSON(newErrorWithPayload("invalid_media", err.Error(), map[string]any{
+			"request_id": msg.ID,
+		}))
+		return
+	}
+	attachmentsToStore, err := picoAttachmentsToStore(msg.Payload["attachments"], media)
+	if err != nil {
+		pc.writeJSON(newErrorWithPayload("invalid_media", err.Error(), map[string]any{
+			"request_id": msg.ID,
+		}))
+		return
+	}
+
+	sessionID := msg.SessionID
+	if sessionID == "" {
+		sessionID = pc.sessionID
+	}
+
+	chatID := "pico:" + sessionID
+
+	// Voice notes are registered with the media store so the agent can
+	// transcribe them before the turn starts, like other channels do.
+	audioMedia, err := c.storeInlineAudioAttachments(
+		channels.BuildMediaScope("pico", chatID, msg.ID),
+		audioAttachments,
+	)
+	if err != nil {
+		pc.writeJSON(newErrorWithPayload("upload_failed", err.Error(), map[string]any{
+			"request_id": msg.ID,
+		}))
+		return
+	}
+	content = appendAudioAnnotations(content, audioAttachments)
+	media = append(media, audioMedia...)
+
+	// Persisting uploads needs a workspace to write into. When none is
+	// configured, fall back to forwarding the inline media as-is instead of
+	// rejecting the message.
+	if strings.TrimSpace(c.workspace) != "" {
+		uploadedFiles, storeErr := c.storeInlineAttachments(attachmentsToStore)
+		if storeErr != nil {
+			pc.writeJSON(newErrorWithPayload("upload_failed", storeErr.Error(), map[string]any{
+				"request_id": msg.ID,
+			}))
+			return
+		}
+		if len(uploadedFiles) > 0 {
+			media = audioMedia
+			content = appendUploadedFiles(content, uploadedFiles)
+		}
 	}
 
 	if strings.TrimSpace(content) == "" && len(media) == 0 {
@@ -1213,12 +1613,6 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 		return
 	}
 
-	sessionID := msg.SessionID
-	if sessionID == "" {
-		sessionID = pc.sessionID
-	}
-
-	chatID := "pico:" + sessionID
 	senderID := "pico-user"
 
 	metadata := map[string]string{
@@ -1253,6 +1647,317 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 	}
 
 	c.HandleInboundContext(c.ctx, chatID, content, media, inboundCtx, sender)
+}
+
+func picoAttachmentsToStore(raw any, mediaURLs []string) ([]any, error) {
+	attachments := make([]any, 0, len(mediaURLs))
+	seenURLs := make(map[string]struct{}, len(mediaURLs))
+	if values, ok := raw.([]any); ok {
+		for _, value := range values {
+			attachment, ok := value.(map[string]any)
+			if !ok {
+				continue
+			}
+			kind, _ := attachment["type"].(string)
+			kind = strings.ToLower(strings.TrimSpace(kind))
+			if kind != "image" && kind != "file" {
+				continue
+			}
+			dataURL, err := inlineImageValue(attachment)
+			if err != nil {
+				return nil, err
+			}
+			seenURLs[dataURL] = struct{}{}
+			attachments = append(attachments, attachment)
+		}
+	}
+
+	for i, dataURL := range mediaURLs {
+		if _, exists := seenURLs[dataURL]; exists {
+			continue
+		}
+		header, _, _ := strings.Cut(dataURL, ",")
+		mediaType, _, _ := strings.Cut(strings.TrimPrefix(header, "data:"), ";")
+		kind := "file"
+		if _, isImage := allowedInlineImageMIMETypes[mediaType]; isImage {
+			kind = "image"
+		}
+		filename := fmt.Sprintf("attachment-%d", i+1)
+		if extensions, _ := mime.ExtensionsByType(mediaType); len(extensions) > 0 {
+			filename += extensions[0]
+		}
+		attachments = append(attachments, map[string]any{
+			"type":     kind,
+			"filename": filename,
+			"url":      dataURL,
+		})
+	}
+	return attachments, nil
+}
+
+func appendUploadedFiles(content string, files []picoUploadedFile) string {
+	paths := make([]picoUploadedFile, 0, len(files))
+	for _, file := range files {
+		paths = append(paths, picoUploadedFile{Filename: file.Filename, Path: file.Path, Type: file.Type})
+	}
+	serialized, _ := json.Marshal(paths)
+	return content + "\n\n<uploaded_files>\n" + string(serialized) + "\n</uploaded_files>"
+}
+
+// parseInlineAudioAttachments extracts voice-note attachments carried as
+// base64 data URLs. Audio is registered with the media store instead of the
+// workspace so the agent can transcribe it before running the turn.
+func parseInlineAudioAttachments(raw any) ([]picoInlineAudioAttachment, error) {
+	if raw == nil {
+		return nil, nil
+	}
+
+	values, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("attachments must be an array")
+	}
+
+	attachments := make([]picoInlineAudioAttachment, 0, len(values))
+	for i, item := range values {
+		attachment, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("attachments[%d]: attachment must be an object", i)
+		}
+
+		attachmentType, _ := attachment["type"].(string)
+		attachmentType = strings.ToLower(strings.TrimSpace(attachmentType))
+		if attachmentType != "audio" {
+			continue
+		}
+
+		dataURL, err := inlineImageValue(attachment)
+		if err != nil {
+			return nil, fmt.Errorf("attachments[%d]: %w", i, err)
+		}
+		contentType, _, err := decodeInlineAttachmentDataURL(dataURL)
+		if err != nil {
+			return nil, fmt.Errorf("attachments[%d]: %w", i, err)
+		}
+		if _, allowed := allowedInlineAudioMIMETypes[contentType]; !allowed {
+			return nil, fmt.Errorf("attachments[%d]: unsupported audio format: %s", i, contentType)
+		}
+
+		filename, _ := attachment["filename"].(string)
+		attachments = append(attachments, picoInlineAudioAttachment{
+			DataURL:     dataURL,
+			Filename:    picoAudioFilename(filename, contentType),
+			ContentType: contentType,
+		})
+	}
+
+	return attachments, nil
+}
+
+func appendAudioAnnotations(content string, attachments []picoInlineAudioAttachment) string {
+	if len(attachments) == 0 {
+		return content
+	}
+
+	tags := make([]string, 0, len(attachments))
+	for _, attachment := range attachments {
+		tags = append(tags, fmt.Sprintf("[audio: %s]", attachment.Filename))
+	}
+	tagLine := strings.Join(tags, " ")
+
+	if strings.TrimSpace(content) == "" {
+		return tagLine
+	}
+	return strings.TrimRight(content, " \t\r\n") + "\n" + tagLine
+}
+
+func picoAudioFilename(raw, contentType string) string {
+	name := filepath.Base(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"))
+	// Keep the name from breaking the [audio: ...] annotation that the agent
+	// scans for when replacing voice notes with transcriptions.
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '[' || r == ']' {
+			return '_'
+		}
+		return r
+	}, name)
+	if name == "" || name == "." || name == ".." || name == string(filepath.Separator) {
+		name = "voice"
+	}
+	name = strings.TrimSuffix(name, filepath.Ext(name))
+	if name == "" {
+		name = "voice"
+	}
+	return name + picoAudioExtension(contentType)
+}
+
+func picoAudioExtension(contentType string) string {
+	switch strings.ToLower(strings.TrimSpace(contentType)) {
+	case "audio/webm":
+		return ".webm"
+	case "audio/ogg":
+		return ".ogg"
+	case "audio/mp4", "audio/x-m4a":
+		return ".m4a"
+	case "audio/mpeg":
+		return ".mp3"
+	case "audio/wav", "audio/x-wav":
+		return ".wav"
+	case "audio/flac":
+		return ".flac"
+	case "audio/aac":
+		return ".aac"
+	}
+	if extensions, err := mime.ExtensionsByType(contentType); err == nil && len(extensions) > 0 {
+		return extensions[0]
+	}
+	return ".bin"
+}
+
+func (c *PicoChannel) storeInlineAudioAttachments(
+	scope string,
+	attachments []picoInlineAudioAttachment,
+) ([]string, error) {
+	if len(attachments) == 0 {
+		return nil, nil
+	}
+
+	store := c.GetMediaStore()
+	if store == nil {
+		// Without a media store there is no transcription pipeline; forward the
+		// inline audio payload as-is rather than dropping the user's message.
+		refs := make([]string, 0, len(attachments))
+		for _, attachment := range attachments {
+			refs = append(refs, attachment.DataURL)
+		}
+		return refs, nil
+	}
+
+	audioDir := filepath.Join(mediastore.TempDir(), "pico-audio")
+	if err := os.MkdirAll(audioDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create audio directory: %w", err)
+	}
+
+	refs := make([]string, 0, len(attachments))
+	for i, attachment := range attachments {
+		_, data, err := decodeInlineAttachmentDataURL(attachment.DataURL)
+		if err != nil {
+			return nil, fmt.Errorf("attachments[%d]: %w", i, err)
+		}
+		localPath := filepath.Join(audioDir, uuid.NewString()+picoAudioExtension(attachment.ContentType))
+		if writeErr := os.WriteFile(localPath, data, 0o600); writeErr != nil {
+			return nil, fmt.Errorf("save audio attachment: %w", writeErr)
+		}
+		ref, err := store.Store(localPath, mediastore.MediaMeta{
+			Filename:      attachment.Filename,
+			ContentType:   attachment.ContentType,
+			Source:        "pico",
+			CleanupPolicy: mediastore.CleanupPolicyDeleteOnCleanup,
+		}, scope)
+		if err != nil {
+			_ = os.Remove(localPath)
+			return nil, fmt.Errorf("store audio attachment: %w", err)
+		}
+		refs = append(refs, ref)
+	}
+	return refs, nil
+}
+
+func (c *PicoChannel) storeInlineAttachments(raw any) (files []picoUploadedFile, err error) {
+	if raw == nil {
+		return nil, nil
+	}
+	values, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("attachments must be an array")
+	}
+	if len(values) == 0 {
+		return nil, nil
+	}
+	if strings.TrimSpace(c.workspace) == "" {
+		return nil, fmt.Errorf("workspace is unavailable for saving uploaded files")
+	}
+
+	// ponytail: uploads persist so their workspace paths stay readable in later turns; add retention if storage growth becomes a concern.
+	createdDirs := make([]string, 0, len(values))
+	defer func() {
+		if err != nil {
+			for _, dir := range createdDirs {
+				_ = os.RemoveAll(dir)
+			}
+		}
+	}()
+
+	workspace, err := filepath.Abs(c.workspace)
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace: %w", err)
+	}
+	workspace, err = filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace: %w", err)
+	}
+	artifactDir := filepath.Join(workspace, ".artifacts")
+	if err = os.Mkdir(artifactDir, 0o700); err != nil && !os.IsExist(err) {
+		return nil, fmt.Errorf("create artifact directory: %w", err)
+	}
+	artifactDir, err = filepath.EvalSymlinks(artifactDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve artifact directory: %w", err)
+	}
+	if relative, relErr := filepath.Rel(workspace, artifactDir); relErr != nil || !filepath.IsLocal(relative) {
+		return nil, fmt.Errorf("artifact directory is outside the workspace")
+	}
+	uploadDir := filepath.Join(artifactDir, "uploads")
+	if err = os.Mkdir(uploadDir, 0o700); err != nil && !os.IsExist(err) {
+		return nil, fmt.Errorf("create upload directory: %w", err)
+	}
+	uploadDir, err = filepath.EvalSymlinks(uploadDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve upload directory: %w", err)
+	}
+	if relative, relErr := filepath.Rel(workspace, uploadDir); relErr != nil || !filepath.IsLocal(relative) {
+		return nil, fmt.Errorf("upload directory is outside the workspace")
+	}
+
+	for i, value := range values {
+		attachment, ok := value.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("attachments[%d]: attachment must be an object", i)
+		}
+		kind, _ := attachment["type"].(string)
+		kind = strings.ToLower(strings.TrimSpace(kind))
+		if kind != "image" && kind != "file" {
+			continue
+		}
+		dataURL, valueErr := inlineImageValue(attachment)
+		if valueErr != nil {
+			return nil, fmt.Errorf("attachments[%d]: %w", i, valueErr)
+		}
+		_, data, decodeErr := decodeInlineAttachmentDataURL(dataURL)
+		if decodeErr != nil {
+			return nil, fmt.Errorf("attachments[%d]: %w", i, decodeErr)
+		}
+
+		filename, _ := attachment["filename"].(string)
+		filename = filepath.Base(strings.ReplaceAll(strings.TrimSpace(filename), `\`, "/"))
+		if filename == "" || filename == "." || filename == ".." || filename == string(filepath.Separator) {
+			filename = fmt.Sprintf("attachment-%d", i+1)
+		}
+		dir := filepath.Join(uploadDir, uuid.NewString())
+		if err = os.Mkdir(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("create upload directory: %w", err)
+		}
+		createdDirs = append(createdDirs, dir)
+		path := filepath.Join(dir, filename)
+		if err = os.WriteFile(path, data, 0o600); err != nil {
+			return nil, fmt.Errorf("save uploaded file: %w", err)
+		}
+		files = append(files, picoUploadedFile{
+			Filename: filename,
+			Path:     path,
+			Type:     kind,
+		})
+	}
+	return files, nil
 }
 
 func parseInlineImageMedia(payload map[string]any) ([]string, error) {
@@ -1332,13 +2037,13 @@ func parseInlineImageAttachments(raw any) ([]string, error) {
 
 		attachmentType, _ := attachment["type"].(string)
 		attachmentType = strings.ToLower(strings.TrimSpace(attachmentType))
-		if attachmentType != "" && attachmentType != "image" {
+		if attachmentType != "" && attachmentType != "image" && attachmentType != "file" {
 			continue
 		}
 
 		value, err := inlineImageValue(attachment)
 		if err != nil {
-			if attachmentType == "image" {
+			if attachmentType == "image" || attachmentType == "file" {
 				return nil, fmt.Errorf("attachments[%d]: %w", i, err)
 			}
 			continue
@@ -1375,34 +2080,44 @@ func inlineImageValue(item any) (string, error) {
 }
 
 func validateInlineImageDataURL(mediaURL string) error {
+	_, _, err := decodeInlineAttachmentDataURL(mediaURL)
+	return err
+}
+
+func decodeInlineAttachmentDataURL(mediaURL string) (string, []byte, error) {
 	if mediaURL == "" {
-		return fmt.Errorf("image payload is empty")
-	}
-	if !strings.HasPrefix(mediaURL, "data:image/") {
-		return fmt.Errorf("only inline image data URLs are supported")
+		return "", nil, fmt.Errorf("attachment payload is empty")
 	}
 
 	header, data, found := strings.Cut(mediaURL, ",")
 	if !found || strings.TrimSpace(data) == "" {
-		return fmt.Errorf("image data URL is malformed")
+		return "", nil, fmt.Errorf("attachment data URL is malformed")
 	}
 	if !strings.Contains(header, ";base64") {
-		return fmt.Errorf("image data URL must be base64 encoded")
+		return "", nil, fmt.Errorf("attachment data URL must be base64 encoded")
 	}
 	mimeType, _, _ := strings.Cut(strings.TrimPrefix(header, "data:"), ";")
-	if _, ok := allowedInlineImageMIMETypes[mimeType]; !ok {
-		return fmt.Errorf("unsupported image format: %s", mimeType)
+	_, isImage := allowedInlineImageMIMETypes[mimeType]
+	_, isText := allowedInlineTextMIMETypes[mimeType]
+	isText = isText || strings.HasPrefix(mimeType, "text/")
+	_, isAudio := allowedInlineAudioMIMETypes[mimeType]
+	if !isImage && !isText && !isAudio && mimeType != allowedInlinePDFMIMEType {
+		return "", nil, fmt.Errorf("unsupported attachment format: %s", mimeType)
 	}
 
 	data = strings.TrimSpace(data)
 	if base64.StdEncoding.DecodedLen(len(data)) > config.DefaultMaxMediaSize {
-		return fmt.Errorf("image exceeds %d byte limit", config.DefaultMaxMediaSize)
+		return "", nil, fmt.Errorf("attachment exceeds %d byte limit", config.DefaultMaxMediaSize)
 	}
-	if _, err := base64.StdEncoding.DecodeString(data); err != nil {
-		return fmt.Errorf("invalid base64 image data")
+	decoded, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return "", nil, fmt.Errorf("invalid base64 attachment data")
+	}
+	if mimeType == allowedInlinePDFMIMEType && !strings.HasPrefix(string(decoded), "%PDF-") {
+		return "", nil, fmt.Errorf("invalid PDF signature")
 	}
 
-	return nil
+	return mimeType, decoded, nil
 }
 
 // setContextUsagePayload adds context window usage stats to a pico payload.
@@ -1420,18 +2135,55 @@ func setContextUsagePayload(payload map[string]any, u *bus.ContextUsage) {
 	}
 }
 
-// setTurnUsagePayload attaches real per-turn LLM token usage to the payload.
-// Input and output are kept separate (billed at different rates); total is a
-// convenience sum. Omitted entirely when both counts are zero.
-func setTurnUsagePayload(payload map[string]any, inputTokens, outputTokens int) {
-	if inputTokens <= 0 && outputTokens <= 0 {
+// setTokenUsagePayload attaches provider-reported usage carried on an outbound
+// message, so non-streaming replies get the same badge as streamed ones.
+func setTokenUsagePayload(payload map[string]any, usage *bus.TokenUsage) {
+	if usage == nil {
 		return
 	}
-	payload[PayloadKeyUsage] = map[string]any{
-		"input_tokens":  inputTokens,
-		"output_tokens": outputTokens,
-		"total_tokens":  inputTokens + outputTokens,
+	total := usage.TotalTokens
+	if total <= 0 {
+		total = usage.InputTokens + usage.OutputTokens
 	}
+	if usage.InputTokens <= 0 && usage.OutputTokens <= 0 && total <= 0 && usage.CostUSD <= 0 {
+		return
+	}
+	block := map[string]any{
+		"input_tokens":  usage.InputTokens,
+		"output_tokens": usage.OutputTokens,
+		"total_tokens":  total,
+	}
+	if usage.CacheReadTokens > 0 {
+		block["cache_read_tokens"] = usage.CacheReadTokens
+	}
+	if usage.CacheCreationTokens > 0 {
+		block["cache_creation_tokens"] = usage.CacheCreationTokens
+	}
+	if usage.CostUSD > 0 {
+		block["cost_usd"] = usage.CostUSD
+	}
+	if usage.Requests > 0 {
+		block["requests"] = usage.Requests
+	}
+	if usage.ContextTokens > 0 {
+		block["context_tokens"] = usage.ContextTokens
+	}
+	if usage.DurationMS > 0 {
+		block["duration_ms"] = usage.DurationMS
+	}
+	if usage.ElapsedMS > 0 {
+		block["elapsed_ms"] = usage.ElapsedMS
+	}
+	if usage.ToolDurationMS > 0 {
+		block["tool_duration_ms"] = usage.ToolDurationMS
+	}
+	if usage.ToolCalls > 0 {
+		block["tool_calls"] = usage.ToolCalls
+	}
+	if usage.AverageTTFTMS > 0 {
+		block["average_ttft_ms"] = usage.AverageTTFTMS
+	}
+	payload[PayloadKeyUsage] = block
 }
 
 func picoToolCallsPayload(msg bus.OutboundMessage) ([]utils.VisibleToolCall, bool) {

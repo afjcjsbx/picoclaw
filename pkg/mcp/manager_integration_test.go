@@ -1,4 +1,4 @@
-//go:build integration
+//go:build !no_mcp && integration
 
 package mcp
 
@@ -16,7 +16,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // Run with: go test -tags=integration ./pkg/mcp
@@ -78,9 +78,9 @@ func TestIntegration_StreamableHTTPCompatibility(t *testing.T) {
 				t.Fatalf("ConnectServer() error = %v", err)
 			}
 
-			tools := mgr.GetAllTools()
+			tools := allTools(mgr)
 			if got := len(tools["compat"]); got != 1 {
-				t.Fatalf("len(GetAllTools()[\"compat\"]) = %d, want 1", got)
+				t.Fatalf("len(allTools(mgr)[\"compat\"]) = %d, want 1", got)
 			}
 
 			result, err := mgr.CallTool(ctx, "compat", "echo", map[string]any{

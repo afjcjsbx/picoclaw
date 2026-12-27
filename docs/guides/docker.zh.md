@@ -1,3 +1,8 @@
+---
+lang: zh
+title: "Docker 与快速开始"
+description: "您也可以使用 Docker Compose 运行 PicoClaw，无需在本地安装任何环境。launcher 镜像包含两个二进制文件（picoclaw、picoclaw-launcher），默认启动 Web 控制台，提供基于浏览器的配置和聊天界面。"
+---
 # 🐳 Docker 与快速开始
 
 > 返回 [README](../project/README.zh.md)
@@ -127,7 +132,7 @@ picoclaw onboard
         "api_key": "YOUR_TAVILY_API_KEY",
         "max_results": 5
       },
-      "duckduckgo": {
+      "keenable": {
         "enabled": true,
         "max_results": 5
       },
@@ -157,7 +162,7 @@ picoclaw onboard
   * [Perplexity](https://www.perplexity.ai) - AI 驱动的搜索与聊天界面
   * [SearXNG](https://github.com/searxng/searxng) - 自建元搜索引擎（免费，无需 API Key）
   * [Tavily](https://tavily.com) - 专为 AI Agent 优化 (1000 请求/月)
-  * DuckDuckGo - 内置回退（无需 API Key）
+  * Keenable / Firecrawl - 内置免 Key 提供商（无需 API Key）
 
 > **注意**: 完整的配置模板请参考 `config.example.json`。
 

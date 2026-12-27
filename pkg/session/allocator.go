@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/routing"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/routing"
 )
 
 // Allocation contains the concrete session keys selected for a routed turn.
@@ -89,6 +89,11 @@ func buildSessionScope(input AllocationInput) SessionScope {
 			if topicID := strings.TrimSpace(inbound.TopicID); topicID != "" {
 				dimensions = append(dimensions, "topic")
 				values["topic"] = "topic:" + strings.ToLower(topicID)
+			}
+		case "conversation":
+			if conversationID := strings.TrimSpace(inbound.ConversationID); conversationID != "" {
+				dimensions = append(dimensions, "conversation")
+				values["conversation"] = strings.ToLower(conversationID)
 			}
 		case "sender":
 			senderID := CanonicalSessionIdentityID(

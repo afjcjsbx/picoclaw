@@ -1,6 +1,9 @@
+---
+description: "How PicoClaw routing works end to end: the pipeline that picks a model, the individual signals it combines, and where each stage is configured."
+---
 # Routing System
 
-> Back to [README](../README.md)
+> Back to [Architecture](./)
 
 In PicoClaw, the runtime "routing system" is not just one decision.
 It is the combined pipeline that decides:
@@ -155,6 +158,7 @@ Only these dimension names survive normalization:
 - `space`
 - `chat`
 - `topic`
+- `conversation`
 - `sender`
 
 Invalid or duplicated entries are silently dropped.
@@ -185,7 +189,9 @@ Config shape:
   "routing": {
     "enabled": true,
     "light_model": "gemini-2.0-flash",
-    "threshold": 0.35
+    "threshold": 0.35,
+    "escalation_prompt_tokens": 32768,
+    "escalation_tool_iterations": 3
   }
 }
 ```
@@ -198,7 +204,16 @@ Config shape:
 
 If the score is below the threshold, the light model wins.
 Otherwise the agent's primary model is used.
+A `threshold` of `0` or a negative value is treated as "unset" and replaced by the default `0.35`, so the boundary cannot be lowered to "always primary" through config; use `enabled: false` instead.
 At runtime this only matters when the agent actually has light-model candidates configured; otherwise execution stays on the primary candidate set.
+
+A light-model turn can escalate to the primary model mid-turn. Two guards apply:
+the last response's prompt-token count exceeds `escalation_prompt_tokens` (default
+`32768`), or the light model has requested tools for
+`escalation_tool_iterations` consecutive responses (default `3`). Escalation
+happens at most once per turn and only affects the remaining iterations. If
+every light candidate fails, the turn falls back to the primary candidate set
+instead of failing outright.
 
 ## Complexity Features
 
@@ -247,6 +262,7 @@ Agent dispatch and model routing happen in different places:
 
 When the light model is selected, the agent loop swaps to `agent.LightCandidates`.
 When it is not selected, execution stays on the agent's primary provider candidate set.
+A turn that carries media (or that gains media while it runs) is evaluated before provider execution by `pkg/agent/llm_media.go:routeMediaTurn`, which routes it to the configured image model or back to the primary candidates even if the classifier had picked the light model.
 
 ## Explicit Session Keys
 

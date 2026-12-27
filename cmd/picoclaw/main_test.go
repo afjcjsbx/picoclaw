@@ -9,8 +9,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
 )
 
 func TestNewPicoclawCommand(t *testing.T) {
@@ -39,16 +40,19 @@ func TestNewPicoclawCommand(t *testing.T) {
 	allowedCommands := []string{
 		"agent",
 		"auth",
+		"backup",
 		"config",
 		"cron",
 		"gateway",
 		"mcp",
-		"migrate",
 		"model",
 		"onboard",
+		"plugin",
+		"restore",
 		"skills",
 		"status",
 		"update",
+		"usage",
 		"version",
 	}
 
@@ -59,6 +63,38 @@ func TestNewPicoclawCommand(t *testing.T) {
 		found := slices.Contains(allowedCommands, subcmd.Name())
 		assert.True(t, found, "unexpected subcommand %q", subcmd.Name())
 
-		assert.False(t, subcmd.Hidden)
+		// Builds without MCP keep hidden placeholders that explain themselves.
+		placeholder := (subcmd.Name() == "mcp" || subcmd.Name() == "plugin") && !mcp.Supported
+		assert.Equal(t, placeholder, subcmd.Hidden)
+	}
+}
+
+func TestMachineOutputRequested(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{name: "json flag", args: []string{"usage", "--json"}, want: true},
+		{name: "json true", args: []string{"usage", "--json=true"}, want: true},
+		{name: "json one", args: []string{"usage", "--json=1"}, want: true},
+		{name: "json false", args: []string{"usage", "--json=false"}, want: false},
+		{name: "no json", args: []string{"usage"}, want: false},
+		{name: "json as value of session", args: []string{"usage", "--session", "--json"}, want: false},
+		{name: "root flag before command", args: []string{"--no-color", "usage", "--json"}, want: true},
+		{name: "command without json flag", args: []string{"agent", "-m", "--json"}, want: false},
+		{name: "agent json output", args: []string{"agent", "-m", "hi", "--output-format", "json"}, want: true},
+		{
+			name: "agent stream json output",
+			args: []string{"agent", "-m", "hi", "--output-format=stream-json"},
+			want: true,
+		},
+		{name: "agent text output", args: []string{"agent", "-m", "hi", "--output-format", "text"}, want: false},
+		{name: "unknown command", args: []string{"nope", "--json"}, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, machineOutputRequested(tt.args))
+		})
 	}
 }

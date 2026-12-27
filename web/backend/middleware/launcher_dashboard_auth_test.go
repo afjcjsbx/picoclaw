@@ -47,6 +47,7 @@ func TestLauncherDashboardAuth_AllowsPublicPaths(t *testing.T) {
 		{http.MethodGet, "/launcher-login", http.StatusTeapot},
 		{http.MethodGet, "/launcher-setup", http.StatusTeapot},
 		{http.MethodGet, "/assets/index.js", http.StatusTeapot},
+		{http.MethodGet, "/fonts/inter-latin.woff2", http.StatusTeapot},
 		{http.MethodPost, "/api/auth/login", http.StatusTeapot},
 		{http.MethodGet, "/api/auth/status", http.StatusTeapot},
 		{http.MethodPost, "/api/auth/setup", http.StatusTeapot},
@@ -208,6 +209,7 @@ func TestLauncherDashboardAuth_DotDotCannotBypass(t *testing.T) {
 
 	for _, p := range []string{
 		"/assets/../api/config",
+		"/fonts/../api/config",
 		"/launcher-login/../api/config",
 		"/./api/config",
 	} {

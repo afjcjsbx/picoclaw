@@ -1,10 +1,10 @@
 package utils
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,11 +12,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
 )
 
-var audioExtensions = []string{".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac", ".wma"}
+var audioExtensions = []string{".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac", ".wma", ".webm"}
 
 func AudioFormat(path string) (string, error) {
 	ext := strings.ToLower(filepath.Ext(path))
@@ -64,10 +64,13 @@ func SanitizeFilename(filename string) string {
 
 // DownloadOptions holds optional parameters for downloading files
 type DownloadOptions struct {
-	Timeout             time.Duration
-	ExtraHeaders        map[string]string
-	LoggerPrefix        string
-	ProxyURL            string
+	Timeout      time.Duration
+	ExtraHeaders map[string]string
+	LoggerPrefix string
+	ProxyURL     string
+	// BlockPrivateTargets enables SSRF hardening (scheme/host checks + safe dial
+	// + redirect re-check). Inbound channel attachment downloads should set this
+	// so a crafted media URL cannot reach loopback/link-local/RFC1918.
 	BlockPrivateTargets bool
 }
 
@@ -117,23 +120,22 @@ func DownloadFile(urlStr, filename string, opts DownloadOptions) string {
 			return ""
 		}
 	} else {
-		client = &http.Client{Timeout: opts.Timeout}
-		if opts.ProxyURL != "" {
-			proxyURL, parseErr := url.Parse(opts.ProxyURL)
-			if parseErr != nil {
-				logger.ErrorCF(opts.LoggerPrefix, "Invalid proxy URL for download", map[string]any{
-					"error": parseErr.Error(),
-					"proxy": opts.ProxyURL,
-				})
-				return ""
-			}
-			client.Transport = &http.Transport{
-				Proxy: http.ProxyURL(proxyURL),
-			}
+		client, err = CreateHTTPClient(opts.ProxyURL, opts.Timeout)
+		if err != nil {
+			logger.ErrorCF(opts.LoggerPrefix, "Failed to create download client", map[string]any{
+				"error": err.Error(),
+			})
+			return ""
 		}
 	}
 
-	req, err := http.NewRequest(http.MethodGet, urlStr, nil)
+	// opts.Timeout bounds the whole download, retries and backoff included, so
+	// the shared retry policy cannot stretch a hung endpoint to several times
+	// the configured timeout. It also makes the retry sleeps cancellable.
+	ctx, cancel := context.WithTimeout(context.Background(), opts.Timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 	if err != nil {
 		logger.ErrorCF(opts.LoggerPrefix, "Failed to create download request", map[string]any{
 			"error": err.Error(),
@@ -149,7 +151,9 @@ func DownloadFile(urlStr, filename string, opts DownloadOptions) string {
 		AllowConfiguredProxyFirstHop(req, client.Transport)
 	}
 
-	resp, err := client.Do(req)
+	// Reuse the shared HTTP retry policy (transient network errors, 429 and
+	// 5xx) instead of issuing a single request.
+	resp, err := DoRequestWithRetry(client, req)
 	if err != nil {
 		logger.ErrorCF(opts.LoggerPrefix, "Failed to download file", map[string]any{
 			"error": err.Error(),
@@ -196,11 +200,4 @@ func DownloadFile(urlStr, filename string, opts DownloadOptions) string {
 	})
 
 	return localPath
-}
-
-// DownloadFileSimple is a simplified version of DownloadFile without options
-func DownloadFileSimple(url, filename string) string {
-	return DownloadFile(url, filename, DownloadOptions{
-		LoggerPrefix: "media",
-	})
 }

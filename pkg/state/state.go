@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 // State represents the persistent state for a workspace.
@@ -101,23 +101,6 @@ func (sm *Manager) SetLastChannel(channel string) error {
 	return nil
 }
 
-// SetLastChatID atomically updates the last chat ID and saves the state.
-func (sm *Manager) SetLastChatID(chatID string) error {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-
-	// Update state
-	sm.state.LastChatID = chatID
-	sm.state.Timestamp = time.Now()
-
-	// Atomic save using temp file + rename
-	if err := sm.saveAtomic(); err != nil {
-		return fmt.Errorf("failed to save state atomically: %w", err)
-	}
-
-	return nil
-}
-
 // GetLastChannel returns the last channel from the state.
 func (sm *Manager) GetLastChannel() string {
 	sm.mu.RLock()
@@ -125,18 +108,19 @@ func (sm *Manager) GetLastChannel() string {
 	return sm.state.LastChannel
 }
 
-// GetLastChatID returns the last chat ID from the state.
-func (sm *Manager) GetLastChatID() string {
-	sm.mu.RLock()
-	defer sm.mu.RUnlock()
-	return sm.state.LastChatID
-}
+// Reload refreshes the in-memory state from disk.
+// Manager instances are independent and only load once at construction, so
+// callers that rely on reads (for example the heartbeat service) must reload
+// to observe writes performed by another Manager instance.
+func (sm *Manager) Reload() {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
 
-// GetTimestamp returns the timestamp of the last state update.
-func (sm *Manager) GetTimestamp() time.Time {
-	sm.mu.RLock()
-	defer sm.mu.RUnlock()
-	return sm.state.Timestamp
+	if err := sm.load(); err != nil {
+		logger.WarnCF("state", "failed to reload state", map[string]any{
+			"error": err.Error(),
+		})
+	}
 }
 
 // saveAtomic performs an atomic save using temp file + rename.

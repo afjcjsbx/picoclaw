@@ -1,10 +1,14 @@
+//go:build !no_mcp
+
 package mcp
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -13,16 +17,40 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 )
 
-var isolatedCommandTerminateDuration = 5 * time.Second
+// isolatedCommandTerminateDuration bounds how long a stdio child may take to
+// exit after stdin closes, before it is signaled and finally killed.
+const isolatedCommandTerminateDuration = 5 * time.Second
 
 // isolatedCommandTransport mirrors the SDK command transport but routes
 // process startup through pkg/isolation so Windows post-start hooks run too.
+//
+// It is a deliberate fork of github.com/modelcontextprotocol/go-sdk/mcp
+// CommandTransport for that single reason. When the SDK dependency is
+// upgraded, keep the wire behavior (pipes, framing, terminate sequence) in
+// sync with the upstream transport.
 type isolatedCommandTransport struct {
 	Command           *exec.Cmd
 	TerminateDuration time.Duration
+	DockerImage       string
+}
+
+// ForceClose kills the stdio child without waiting for the graceful close
+// sequence. It is used when the manager's global close deadline expires.
+func (t *isolatedCommandTransport) ForceClose() error {
+	if t == nil || t.Command == nil || t.Command.Process == nil {
+		return nil
+	}
+	err := t.Command.Process.Kill()
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	// Stop a Docker isolation container after killing its CLI.
+	isolation.Cleanup(t.Command)
+	isolation.Release(t.Command)
+	return nil
 }
 
 func (t *isolatedCommandTransport) Connect(ctx context.Context) (sdkmcp.Connection, error) {
@@ -35,7 +63,7 @@ func (t *isolatedCommandTransport) Connect(ctx context.Context) (sdkmcp.Connecti
 	if err != nil {
 		return nil, err
 	}
-	if err := isolation.Start(t.Command); err != nil {
+	if err := isolation.StartWithDockerImage(t.Command, t.DockerImage); err != nil {
 		return nil, err
 	}
 	td := t.TerminateDuration
@@ -64,6 +92,14 @@ func (s *isolatedPipeRWC) Close() error {
 	if err := s.stdin.Close(); err != nil {
 		return fmt.Errorf("closing stdin: %w", err)
 	}
+	forced := false
+	defer func() {
+		if forced {
+			// Stop a Docker isolation container before releasing its CLI.
+			isolation.Cleanup(s.cmd)
+		}
+		isolation.Release(s.cmd)
+	}()
 	resChan := make(chan error, 1)
 	go func() {
 		resChan <- s.cmd.Wait()
@@ -79,6 +115,7 @@ func (s *isolatedPipeRWC) Close() error {
 	if err, ok := wait(); ok {
 		return err
 	}
+	forced = true
 	if err := s.cmd.Process.Signal(syscall.SIGTERM); err == nil {
 		if err, ok := wait(); ok {
 			return err
@@ -94,9 +131,12 @@ func (s *isolatedPipeRWC) Close() error {
 }
 
 type isolatedIOConn struct {
-	writeMu   sync.Mutex
-	rwc       io.ReadWriteCloser
-	incoming  <-chan isolatedMsgOrErr
+	writeMu  sync.Mutex
+	rwc      io.ReadWriteCloser
+	incoming <-chan isolatedMsgOrErr
+	// queue holds the remaining messages of a decoded batch. Read is invoked
+	// from a single goroutine, so queue needs no lock; writes are serialized
+	// separately by writeMu.
 	queue     []jsonrpc.Message
 	closeOnce sync.Once
 	closed    chan struct{}

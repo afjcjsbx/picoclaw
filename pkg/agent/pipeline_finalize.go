@@ -5,9 +5,9 @@ package agent
 import (
 	"context"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 // Finalize handles turn finalization, either:
@@ -22,6 +22,7 @@ func (p *Pipeline) Finalize(
 	finalContent string,
 ) (turnResult, error) {
 	al := p.al
+	ts.sealTurnUsage()
 
 	// When allResponsesHandled=true, ExecuteTools already finalized
 	// (added handledToolResponseSummary, saved session, set phase to Completed).
@@ -47,11 +48,16 @@ func (p *Pipeline) Finalize(
 			Content:          finalContent,
 			ModelName:        exec.llmModelName,
 			ReasoningContent: responseReasoningContent(exec.response),
+			Usage:            ts.GetTurnUsage(),
 		}
-		ts.agent.Sessions.AddFullMessage(ts.sessionKey, finalMsg)
+		warnSessionStoreError(
+			ts.sessionKey,
+			"add full message",
+			ts.agent.Sessions.AddFullMessage(ctx, ts.sessionKey, finalMsg),
+		)
 		ts.recordPersistedMessage(finalMsg)
 		ts.ingestMessage(turnCtx, al, finalMsg)
-		if err := ts.agent.Sessions.Save(ts.sessionKey); err != nil {
+		if err := ts.agent.Sessions.Save(ctx, ts.sessionKey); err != nil {
 			al.emitEvent(
 				runtimeevents.KindAgentError,
 				ts.eventMeta("runTurn", "turn.error"),
@@ -66,17 +72,21 @@ func (p *Pipeline) Finalize(
 	}
 
 	if !ts.opts.NoHistory && ts.opts.EnableSummary {
+		// Post-turn compaction reshapes the shared session for later turns, so
+		// it sizes to the agent's own window, not to whichever model (a light
+		// tier, an escalation or a fallback) happened to answer this turn.
 		al.contextManager.Compact(
 			turnCtx,
 			&CompactRequest{
 				SessionKey: ts.sessionKey,
 				Reason:     ContextCompressReasonSummarize,
-				Budget:     ts.agent.ContextWindow,
+				Budget:     usableContextTokens(ts.agent),
 			},
 		)
+		forgetSeenReads(ts.agent, ts.sessionKey)
 	}
 
-	contextUsage := computeContextUsage(ts.agent, ts.sessionKey)
+	contextUsage, _ := al.currentContextUsage(ts.agent, ts.sessionKey)
 	streamErr := finalizeConfiguredStreamingLLM(turnCtx, ts, exec, finalContent, contextUsage)
 	// If streaming never became visible, keep the legacy Pico interim publish path
 	// so the final answer is still delivered outside normal SendResponse.
@@ -86,6 +96,7 @@ func (p *Pipeline) Finalize(
 			modelName: exec.llmModelName,
 		})
 		msg.ContextUsage = contextUsage
+		msg.Usage = ts.GetTurnUsage().TokenUsage()
 		markFinalOutbound(&msg)
 		_ = al.bus.PublishOutbound(turnCtx, msg)
 	}

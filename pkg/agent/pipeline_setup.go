@@ -6,8 +6,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 // SetupTurn extracts the one-time initialization phase, returning a
@@ -15,11 +15,15 @@ import (
 // It replaces lines 56-145 of the original runTurn.
 func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution, error) {
 	cfg := p.Cfg
-	maxMediaSize := cfg.Agents.Defaults.GetMaxMediaSize()
+	mediaOpts := mediaResolveOptionsForTurn(cfg, ts.agent)
 
 	var history []providers.Message
 	var summary string
-	if !ts.opts.NoHistory {
+	if ts.opts.NoHistory {
+		if len(ts.opts.SeedHistory) > 0 {
+			history = append([]providers.Message(nil), ts.opts.SeedHistory...)
+		}
+	} else {
 		if resp, err := p.ContextManager.Assemble(ctx, &AssembleRequest{
 			SessionKey: ts.sessionKey,
 			Budget:     ts.agent.ContextWindow,
@@ -27,8 +31,11 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 		}); err == nil && resp != nil {
 			history = resp.History
 			summary = resp.Summary
+		} else if err != nil {
+			warnSessionStoreError(ts.sessionKey, "assemble", err)
 		}
 	}
+	summary = p.al.augmentSummaryWithSubagents(ts.sessionKey, summary)
 	ts.captureRestorePoint(history, summary)
 
 	contextualSkills := ts.activeSkills
@@ -44,23 +51,32 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 		currentTurnStart = len(messages) - 1
 	}
 
-	messages = resolveMediaRefs(messages, p.MediaStore, maxMediaSize, currentTurnStart)
+	messages = resolveMediaRefsWithOptions(messages, p.MediaStore, mediaOpts, currentTurnStart)
 
 	if !ts.opts.NoHistory {
 		toolDefs := filterToolsByTurnProfile(ts.agent.Tools.ToProviderDefs(), ts.profile)
-		if isOverContextBudget(ts.agent.ContextWindow, messages, toolDefs, ts.agent.MaxTokens) {
+		if isOverContextBudgetForProvider(
+			ts.agent.Provider,
+			ts.agent.ContextWindow,
+			messages,
+			toolDefs,
+			ts.agent.MaxTokens,
+		) {
 			logger.WarnCF("agent", "Proactive compression: context budget exceeded before LLM call",
 				map[string]any{"session_key": ts.sessionKey})
 			if err := p.ContextManager.Compact(ctx, &CompactRequest{
 				SessionKey: ts.sessionKey,
 				Reason:     ContextCompressReasonProactive,
-				Budget:     ts.agent.ContextWindow,
+				Budget:     usableContextTokens(ts.agent),
 			}); err != nil {
 				logger.WarnCF("agent", "Proactive compact failed", map[string]any{
 					"session_key": ts.sessionKey,
 					"error":       err.Error(),
 				})
+			} else {
+				p.invalidateUsageAnchor(ts)
 			}
+			forgetSeenReads(ts.agent, ts.sessionKey)
 			ts.refreshRestorePointFromSession(ts.agent)
 			if resp, err := p.ContextManager.Assemble(ctx, &AssembleRequest{
 				SessionKey: ts.sessionKey,
@@ -69,10 +85,14 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			}); err == nil && resp != nil {
 				history = resp.History
 				summary = resp.Summary
+			} else if err != nil {
+				warnSessionStoreError(ts.sessionKey, "assemble", err)
 			}
+			summary = p.al.augmentSummaryWithSubagents(ts.sessionKey, summary)
 			originalHistoryCount := len(history)
 			var fit bool
-			history, messages, fit = trimHistoryToFitContextWindow(
+			history, messages, fit = trimHistoryToFitContextWindowForProvider(
+				ts.agent.Provider,
 				history,
 				func(trimmedHistory []providers.Message) []providers.Message {
 					rebuildPromptReq := promptBuildRequestForTurn(
@@ -89,7 +109,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 					if strings.TrimSpace(ts.userMessage) != "" || len(ts.media) > 0 {
 						rebuiltCurrentTurnStart = len(rebuilt) - 1
 					}
-					return resolveMediaRefs(rebuilt, p.MediaStore, maxMediaSize, rebuiltCurrentTurnStart)
+					return resolveMediaRefsWithOptions(rebuilt, p.MediaStore, mediaOpts, rebuiltCurrentTurnStart)
 				},
 				ts.agent.ContextWindow,
 				toolDefs,
@@ -119,22 +139,34 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	if !ts.opts.NoHistory && (strings.TrimSpace(ts.userMessage) != "" || len(ts.media) > 0) {
 		rootMsg := userPromptMessage(ts.userMessage, ts.media)
 		if len(rootMsg.Media) > 0 {
-			ts.agent.Sessions.AddFullMessage(ts.sessionKey, rootMsg)
+			warnSessionStoreError(ts.sessionKey, "add full message",
+				ts.agent.Sessions.AddFullMessage(ctx, ts.sessionKey, rootMsg))
 		} else {
-			ts.agent.Sessions.AddMessage(ts.sessionKey, rootMsg.Role, rootMsg.Content)
+			warnSessionStoreError(ts.sessionKey, "add message",
+				ts.agent.Sessions.AddMessage(ctx, ts.sessionKey, rootMsg.Role, rootMsg.Content))
 		}
 		ts.recordPersistedMessage(rootMsg)
 		ts.ingestMessage(ctx, p.al, rootMsg)
 	}
 
-	activeCandidates, activeModel, usedLight := p.al.selectCandidates(ts.agent, ts.userMessage, messages)
+	// Model routing scores the turn against the assembled session history
+	// (not the rendered prompt): ConversationDepth and RecentToolCalls must
+	// reflect real prior conversation, not the system prompt or the current
+	// user message that BuildMessagesFromPrompt injects. hasMedia carries the
+	// structured attachments, which the classifier cannot see in the text.
+	activeCandidates, activeModel, usedLight := p.al.selectCandidates(
+		ts.agent,
+		ts.userMessage,
+		history,
+		len(ts.media) > 0,
+	)
 	activeProvider := ts.agent.Provider
 	if usedLight && ts.agent.LightProvider != nil {
 		activeProvider = ts.agent.LightProvider
 	}
 	activeModelName := strings.TrimSpace(ts.agent.Model)
 	if usedLight {
-		activeModelName = strings.TrimSpace(sideQuestionModelName(ts.agent, true))
+		activeModelName = strings.TrimSpace(lightModelName(ts.agent, true))
 	}
 	activeModelName = resolvedCandidateModelName(activeCandidates, activeModelName)
 
@@ -148,13 +180,14 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	exec.currentTurnStart = currentTurnStart
 	exec.activeCandidates = activeCandidates
 	exec.activeModel = activeModel
-	exec.activeModelConfig = resolveActiveModelConfig(
+	modelCfg := resolveActiveModelConfig(
 		p.Cfg,
 		ts.agent.Workspace,
 		activeCandidates,
 		activeModel,
 		p.Cfg.Agents.Defaults.Provider,
 	)
+	exec.setActiveModelConfig(modelCfg, p.Cfg, ts.agent)
 	exec.llmModelName = activeModelName
 	exec.activeProvider = activeProvider
 	exec.usedLight = usedLight

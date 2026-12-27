@@ -1,10 +1,9 @@
 package toolshared
 
 import (
-	"encoding/json"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 const (
@@ -37,6 +36,12 @@ type ToolResult struct {
 	// When true, the tool will complete later and notify via callback.
 	Async bool `json:"async"`
 
+	// SuppressDelivery marks a result that must not be delivered as a
+	// follow-up. It is used when the parent explicitly stopped a subagent: the
+	// stop acknowledgement is the only result the parent needs, while the
+	// canceled child stays visible in spawn_status.
+	SuppressDelivery bool `json:"-"`
+
 	// Err is the underlying error (not JSON serialized).
 	// Used for internal error handling and logging.
 	Err error `json:"-"`
@@ -59,6 +64,57 @@ type ToolResult struct {
 	// user's request at the channel/output level, so the agent loop can stop
 	// without a follow-up assistant response.
 	ResponseHandled bool `json:"response_handled,omitempty"`
+
+	// LargeResultSpilled marks a result whose ForLLM is already a bounded
+	// preview and whose full payload was persisted by the tool or by the
+	// large-result spill. It is set by the tools package rather than inferred
+	// from ForLLM, because ForLLM is tool-controlled text that could otherwise
+	// forge the marker and bypass the spill.
+	LargeResultSpilled bool `json:"-"`
+
+	// FullText is the pre-truncation payload when a tool cut its own output
+	// before returning it (for example exec's max_output_chars or web_fetch's
+	// maxChars). The large-result spill persists this text instead of the
+	// truncated view, so the omitted middle stays readable from the artifact,
+	// and clears the field once handled. It is never part of the model-visible
+	// result itself.
+	FullText string `json:"-"`
+
+	// SelfPaged marks a result the tool already bounded by paging its source
+	// itself (read_file, search_files). The per-result spill and the per-turn
+	// aggregate leave it alone: spilling would write a formatted copy and send
+	// the model to it, where every oversized page spills again. The tool sets it
+	// on its own output, so a result that a hook builds instead does not carry it
+	// and is bounded like any other.
+	SelfPaged bool `json:"-"`
+
+	// NoSpill exempts a result from the large-result artifact spill. It is for
+	// machine-consumed discovery payloads (tool_search/tool_describe) whose
+	// schema must stay inline to be usable; a preview plus an artifact path
+	// would force an extra read and can hide the exact parameters the model
+	// needs to call the tool. The producing tool is responsible for bounding
+	// the payload itself.
+	NoSpill bool `json:"-"`
+
+	// FullTextHeadEnd and FullTextTailStart are byte offsets into FullText: the
+	// tool's own preview shows FullText[:FullTextHeadEnd] and
+	// FullText[FullTextTailStart:], and the omitted middle lies between them.
+	// They let the spill tell the model exactly where to resume reading the
+	// artifact. Both zero means the preview does not map onto FullText.
+	FullTextHeadEnd   int `json:"-"`
+	FullTextTailStart int `json:"-"`
+
+	// ForceArtifact asks the large-result spill to persist FullText even when
+	// it fits under the inline budget, because the tool was explicitly asked
+	// for a smaller preview (web_fetch's maxChars). The tool's bounded preview
+	// stays inline; only the artifact holds the full payload.
+	ForceArtifact bool `json:"-"`
+
+	// ArtifactMaxRunes caps the text persisted for this result (0 = no extra
+	// cap). Tools that fetch untrusted, potentially huge pages use it to bound
+	// disk usage; when the cap applies, the spill tells the model the artifact
+	// itself was truncated.
+	ArtifactMaxRunes int `json:"-"`
 }
 
 // ContentForLLM returns the normalized textual content to append to the
@@ -192,17 +248,6 @@ func MediaResult(forLLM string, mediaRefs []string) *ToolResult {
 		ForLLM: forLLM,
 		Media:  mediaRefs,
 	}
-}
-
-// MarshalJSON implements custom JSON serialization.
-// The Err field is excluded from JSON output via the json:"-" tag.
-func (tr *ToolResult) MarshalJSON() ([]byte, error) {
-	type Alias ToolResult
-	return json.Marshal(&struct {
-		*Alias
-	}{
-		Alias: (*Alias)(tr),
-	})
 }
 
 // WithError sets the Err field and returns the result for chaining.

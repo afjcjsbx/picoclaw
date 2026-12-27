@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package mcp
 
 import "github.com/spf13/cobra"
@@ -19,6 +21,8 @@ func NewMCPCommand() *cobra.Command {
 		newEditCommand(),
 		newTestCommand(),
 		newShowCommand(),
+		newLoginCommand(),
+		newLogoutCommand(),
 	)
 
 	return cmd

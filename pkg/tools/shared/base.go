@@ -3,7 +3,7 @@ package toolshared
 import (
 	"context"
 
-	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
 )
 
 // Tool is the interface that all tools must implement.
@@ -30,6 +30,22 @@ type PromptMetadata struct {
 
 type PromptMetadataProvider interface {
 	PromptMetadata() PromptMetadata
+}
+
+// ExactNameExecutor is an optional interface for registered tools that may be
+// executed by their exact name before discovery promotes them. It affects
+// execution only: the tool's schema remains hidden while its TTL is zero.
+type ExactNameExecutor interface {
+	Tool
+	AllowExactNameExecution() bool
+}
+
+// ByteRangeReader is implemented by a read_file tool that can read a byte range
+// with offset and length. The spill guidance tells the model exact byte ranges
+// only when the registered read_file is one; the line-only mode reports false
+// and rejects those arguments.
+type ByteRangeReader interface {
+	ReadsByteRange() bool
 }
 
 // --- Request-scoped tool context (channel / chatID) ---
@@ -115,15 +131,6 @@ func ToolMessageID(ctx context.Context) string {
 	return v
 }
 
-// ToolReplyToMessageID extracts the current inbound reply target from ctx, or "" if unset.
-func ToolReplyToMessageID(ctx context.Context) string {
-	v, ok := ctx.Value(ctxKeyReplyToMessageID).(string)
-	if !ok {
-		return ""
-	}
-	return v
-}
-
 // ToolAgentID extracts the active turn's agent ID from ctx, or "" if unset.
 func ToolAgentID(ctx context.Context) string {
 	v, ok := ctx.Value(ctxKeyAgentID).(string)
@@ -184,7 +191,8 @@ type AsyncExecutor interface {
 	Tool
 	// ExecuteAsync runs the tool asynchronously. The callback cb will be
 	// invoked (possibly from another goroutine) when the async operation
-	// completes. cb is guaranteed to be non-nil by the caller (registry).
+	// completes. The registry always calls ExecuteAsync with a non-nil cb,
+	// substituting a no-op callback when the caller did not provide one.
 	ExecuteAsync(ctx context.Context, args map[string]any, cb AsyncCallback) *ToolResult
 }
 

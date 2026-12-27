@@ -3,11 +3,13 @@ package updater
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,14 +18,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/minio/selfupdate"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 // httpClient is a shared HTTP client used for release checks and downloads.
@@ -48,7 +52,17 @@ func getWithRetry(rawURL string) (*http.Response, error) {
 // release of the current project is used. platform/arch can be used to
 // select the correct asset (e.g. "linux", "amd64").
 func DownloadAndExtractRelease(releaseURL, platform, arch string) (string, error) {
-	assetURL, checksum, err := findAssetInfo(releaseURL, platform, arch)
+	rel, err := fetchReleaseInfo(releaseURL)
+	if err != nil {
+		return "", err
+	}
+	return rel.downloadAndExtract(platform, arch)
+}
+
+// downloadAndExtract downloads the asset matching platform and arch and
+// extracts it to a temporary directory.
+func (rel *releaseInfo) downloadAndExtract(platform, arch string) (string, error) {
+	assetURL, checksum, err := rel.findAsset(platform, arch)
 	if err != nil {
 		return "", err
 	}
@@ -143,7 +157,17 @@ func UpdateSelfFromRelease(releaseURL, platform, arch, programName string) error
 		arch = runtime.GOARCH
 	}
 
-	dir, err := DownloadAndExtractRelease(releaseURL, platform, arch)
+	rel, err := fetchReleaseInfo(releaseURL)
+	if err != nil {
+		return err
+	}
+	return rel.updateSelf(platform, arch, programName)
+}
+
+// updateSelf applies the release binary matching programName to the currently
+// running executable.
+func (rel *releaseInfo) updateSelf(platform, arch, programName string) error {
+	dir, err := rel.downloadAndExtract(platform, arch)
 	if err != nil {
 		return err
 	}
@@ -178,14 +202,6 @@ func UpdateSelfFromRelease(releaseURL, platform, arch, programName string) error
 	return nil
 }
 
-// UpdateSelf updates the running executable by fetching the latest release
-// and applying the binary matching programName.
-func UpdateSelf(programName string) error {
-	// By default, select the latest stable release when no explicit
-	// release URL is provided. Use --nightly or a custom URL to override.
-	return UpdateSelfFromRelease("", runtime.GOOS, runtime.GOARCH, programName)
-}
-
 // GetReleaseAPIURL returns the GitHub Releases API URL for the given repo owner.
 // Example: owner="sky5454" -> https://api.github.com/repos/sky5454/picoclaw/releases/latest
 func GetReleaseAPIURL(owner string) string {
@@ -197,24 +213,26 @@ func GetProdReleaseAPIURL() string {
 	return GetReleaseAPIURL("afjcjsbx")
 }
 
-// GetReleaseTagAPIURL returns the GitHub Releases API URL for a specific tag.
-// Example: owner="sipeed", tag="nightly" -> https://api.github.com/repos/sipeed/picoclaw/releases/tags/nightly
-func GetReleaseTagAPIURL(owner, tag string) string {
-	return fmt.Sprintf("https://api.github.com/repos/%s/picoclaw/releases/tags/%s", owner, tag)
+// releaseAsset is the subset of GitHub release asset metadata needed to pick
+// a download and verify its checksum.
+type releaseAsset struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+	Digest             string `json:"digest"`
 }
 
-// GetNightlyReleaseAPIURL returns the nightly release API URL for the production repo.
-func GetNightlyReleaseAPIURL() string {
-	return GetReleaseTagAPIURL("sipeed", "nightly")
+// releaseInfo is the subset of GitHub release metadata needed to check for a
+// newer version and apply it.
+type releaseInfo struct {
+	TagName string         `json:"tag_name"`
+	Assets  []releaseAsset `json:"assets"`
 }
 
-// findAssetURL resolves the appropriate asset URL for the given release
-// selector. It accepts direct archive URLs as well as GitHub release URLs
-// or empty (latest release for the project).
-func findAssetInfo(releaseURL, platform, arch string) (string, string, error) {
-	// returns (assetURL, sha256ChecksumHex, error)
+// fetchReleaseInfo queries the release API for releaseURL. An empty releaseURL
+// selects the latest stable release for the project.
+func fetchReleaseInfo(releaseURL string) (*releaseInfo, error) {
 	if looksLikeDirectAssetURL(releaseURL) {
-		return "", "", fmt.Errorf("no checksum found for asset %s", releaseURL)
+		return nil, fmt.Errorf("no checksum found for asset %s", releaseURL)
 	}
 
 	apiURL := buildReleaseAPIURL(releaseURL)
@@ -226,24 +244,24 @@ func findAssetInfo(releaseURL, platform, arch string) (string, string, error) {
 
 	resp, err := getWithRetry(apiURL)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("failed to query releases: status %d", resp.StatusCode)
+		return nil, fmt.Errorf("failed to query releases: status %d", resp.StatusCode)
 	}
 
-	var data struct {
-		TagName string `json:"tag_name"`
-		Assets  []struct {
-			Name               string `json:"name"`
-			BrowserDownloadURL string `json:"browser_download_url"`
-			Digest             string `json:"digest"`
-		} `json:"assets"`
+	var rel releaseInfo
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return nil, err
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return "", "", err
-	}
+	return &rel, nil
+}
+
+// findAsset selects the asset matching platform and arch and returns its URL
+// and SHA256 checksum.
+func (rel *releaseInfo) findAsset(platform, arch string) (string, string, error) {
+	// returns (assetURL, sha256ChecksumHex, error)
 
 	// Selection order: platform -> arch -> extension.
 	platformLower := strings.ToLower(platform)
@@ -259,7 +277,7 @@ func findAssetInfo(releaseURL, platform, arch string) (string, string, error) {
 
 	// collect indices of assets that contain platform (if provided)
 	var platformIdx []int
-	for i, a := range data.Assets {
+	for i, a := range rel.Assets {
 		n := strings.ToLower(a.Name)
 		if platform == "" || strings.Contains(n, platformLower) {
 			platformIdx = append(platformIdx, i)
@@ -274,14 +292,15 @@ func findAssetInfo(releaseURL, platform, arch string) (string, string, error) {
 		// no arch match exists among idxs, treat as no candidate.
 		var archIdx []int
 		if arch != "" {
-			aliases := archAliases(archLower)
-			for _, i := range idxs {
-				n := strings.ToLower(data.Assets[i].Name)
-				for _, ali := range aliases {
-					if strings.Contains(n, ali) {
+			// aliases are ordered by preference: the first one matching any asset wins
+			for _, ali := range archAliases(archLower) {
+				for _, i := range idxs {
+					if assetHasArchSuffix(rel.Assets[i].Name, ali) {
 						archIdx = append(archIdx, i)
-						break
 					}
+				}
+				if len(archIdx) > 0 {
+					break
 				}
 			}
 			if len(archIdx) == 0 {
@@ -297,38 +316,38 @@ func findAssetInfo(releaseURL, platform, arch string) (string, string, error) {
 		if platformLower == "windows" {
 			// prefer .zip only
 			for _, i := range candidates {
-				if isZip(strings.ToLower(data.Assets[i].Name)) {
-					return data.Assets[i].BrowserDownloadURL, i, true
+				if isZip(strings.ToLower(rel.Assets[i].Name)) {
+					return rel.Assets[i].BrowserDownloadURL, i, true
 				}
 			}
 			// if no zip found, fallthrough to first candidate
-			return data.Assets[candidates[0]].BrowserDownloadURL, candidates[0], true
+			return rel.Assets[candidates[0]].BrowserDownloadURL, candidates[0], true
 		}
 
 		// non-windows: prefer tar.gz/tgz, then tar, then zip
 		for _, i := range candidates {
-			if isTarGz(strings.ToLower(data.Assets[i].Name)) {
-				return data.Assets[i].BrowserDownloadURL, i, true
+			if isTarGz(strings.ToLower(rel.Assets[i].Name)) {
+				return rel.Assets[i].BrowserDownloadURL, i, true
 			}
 		}
 		for _, i := range candidates {
-			if isTar(strings.ToLower(data.Assets[i].Name)) {
-				return data.Assets[i].BrowserDownloadURL, i, true
+			if isTar(strings.ToLower(rel.Assets[i].Name)) {
+				return rel.Assets[i].BrowserDownloadURL, i, true
 			}
 		}
 		for _, i := range candidates {
-			if isZip(strings.ToLower(data.Assets[i].Name)) {
-				return data.Assets[i].BrowserDownloadURL, i, true
+			if isZip(strings.ToLower(rel.Assets[i].Name)) {
+				return rel.Assets[i].BrowserDownloadURL, i, true
 			}
 		}
 		// fallback to first candidate
-		return data.Assets[candidates[0]].BrowserDownloadURL, candidates[0], true
+		return rel.Assets[candidates[0]].BrowserDownloadURL, candidates[0], true
 	}
 
 	// Try platform matches first
 	if url, idx, ok := pickBest(platformIdx); ok {
 		// attempt to find checksum: prefer asset digest from API if present
-		if d := strings.TrimSpace(data.Assets[idx].Digest); d != "" {
+		if d := strings.TrimSpace(rel.Assets[idx].Digest); d != "" {
 			dLower := strings.ToLower(d)
 			if strings.HasPrefix(dLower, "sha256:") {
 				hexpart := strings.TrimPrefix(dLower, "sha256:")
@@ -340,14 +359,14 @@ func findAssetInfo(releaseURL, platform, arch string) (string, string, error) {
 			}
 		}
 		// Look for checksum assets and verify by computing the asset's sha256.
-		for j, a := range data.Assets {
+		for j, a := range rel.Assets {
 			n := strings.ToLower(a.Name)
 			if strings.Contains(n, "sha256") ||
 				strings.Contains(n, "sha256sum") ||
 				strings.Contains(n, "checksums") ||
 				strings.HasSuffix(n, ".sha256") ||
 				strings.HasSuffix(n, ".sha256sum") {
-				resp2, err := getWithRetry(data.Assets[j].BrowserDownloadURL)
+				resp2, err := getWithRetry(rel.Assets[j].BrowserDownloadURL)
 				if err != nil {
 					continue
 				}
@@ -507,15 +526,14 @@ func humanBytes(n int64) string {
 	}
 }
 
-// archAliases returns common name variants for an architecture string
-// so we can match release asset names like "x86_64" vs Go's "amd64".
-// archAliases returns name variants for an architecture string.
-// If `arch` is empty or matches the local runtime.GOARCH, prefer the
-// compile-time architecture aliases provided by archAliasesForLocal
-// (implemented per-architecture via build tags). For other `arch`
-// values we use a small synonyms map.
+// archAliases returns the name variants a release asset may use for arch
+// (e.g. "x86_64" for Go's "amd64"), ordered by preference. The first alias
+// that matches any asset wins.
 func archAliases(arch string) []string {
 	a := strings.ToLower(arch)
+	if a == "arm" {
+		return armAliases(runningGOARM())
+	}
 	if syns, ok := archSynonyms[a]; ok {
 		return syns
 	}
@@ -526,11 +544,67 @@ var archSynonyms = map[string][]string{
 	"amd64":   {"amd64", "x86_64", "x64"},
 	"x86_64":  {"amd64", "x86_64", "x64"},
 	"x64":     {"amd64", "x86_64", "x64"},
-	"386":     {"386", "x86"},
-	"x86":     {"386", "x86"},
+	"386":     {"i386", "386", "x86"},
+	"x86":     {"i386", "386", "x86"},
 	"arm64":   {"arm64", "aarch64"},
 	"aarch64": {"arm64", "aarch64"},
-	"arm":     {"arm"},
+}
+
+// armAliases returns the 32-bit ARM variants usable on a host whose running
+// binary was built with the given GOARM value. Release assets are named
+// "armv6" / "armv7" (see .goreleaser.yaml).
+func armAliases(goarm string) []string {
+	switch goarm {
+	case "7":
+		// armv7 is preferred; an armv6 build also runs on v7 hardware.
+		return []string{"armv7", "armv6"}
+	case "5":
+		// No armv5 release exists; an armv6 build is hard-float and would not run.
+		return nil
+	default: // "6" or unknown
+		return []string{"armv6"}
+	}
+}
+
+// runningGOARM reports the GOARM the running binary was built with. It is a
+// variable so tests can override it.
+var runningGOARM = func() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	return goarmFromSettings(info.Settings)
+}
+
+// goarmFromSettings extracts the GOARM value from build settings. Go may
+// record extra fields, e.g. "7,softfloat", of which only the first matters.
+func goarmFromSettings(settings []debug.BuildSetting) string {
+	for _, s := range settings {
+		if s.Key == "GOARM" {
+			v, _, _ := strings.Cut(s.Value, ",")
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// archiveExtensions are stripped before matching an asset name against an
+// arch token.
+var archiveExtensions = []string{".tar.gz", ".tgz", ".tar", ".zip"}
+
+// assetHasArchSuffix reports whether the asset name, without its archive
+// extension, ends with "_<alias>" or "-<alias>". Matching the end of the name
+// (instead of a substring) keeps "arm" from matching "arm64" and "x86" from
+// matching "x86_64".
+func assetHasArchSuffix(name, alias string) bool {
+	stem := strings.ToLower(name)
+	for _, ext := range archiveExtensions {
+		if strings.HasSuffix(stem, ext) {
+			stem = strings.TrimSuffix(stem, ext)
+			break
+		}
+	}
+	return strings.HasSuffix(stem, "_"+alias) || strings.HasSuffix(stem, "-"+alias)
 }
 
 func extractArchive(archivePath, destDir string) error {
@@ -696,29 +770,150 @@ func findBinaryInDir(dir, programName string) (string, error) {
 	return found, nil
 }
 
-// NewUpdateCommand returns a cobra command that triggers UpdateSelfFromRelease.
+// updateOptions configures a single `picoclaw update` run.
+type updateOptions struct {
+	releaseURL string
+	platform   string
+	arch       string
+	binaryName string
+	assumeYes  bool
+	checkOnly  bool
+	current    string
+	display    string
+}
+
+// NewUpdateCommand returns a cobra command that checks for a newer release and
+// optionally applies it.
 func NewUpdateCommand(binaryName string) *cobra.Command {
-	var urlStr, platform, arch string
+	var (
+		urlStr, platform, arch string
+		assumeYes, checkOnly   bool
+	)
 	cmd := &cobra.Command{
 		Use:   "update",
-		Short: "Check and apply updates from GitHub releases",
+		Short: "Check for and apply updates from GitHub releases",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if platform == "" {
-				platform = runtime.GOOS
-			}
-			if arch == "" {
-				arch = runtime.GOARCH
-			}
-			fmt.Printf("Current version: %s\n", config.FormatVersion())
-			if err := UpdateSelfFromRelease(urlStr, platform, arch, binaryName); err != nil {
-				return err
-			}
-			fmt.Println("Update applied; restart to use the new version.")
-			return nil
+			return runUpdate(cmd, updateOptions{
+				releaseURL: urlStr,
+				platform:   platform,
+				arch:       arch,
+				binaryName: binaryName,
+				assumeYes:  assumeYes,
+				checkOnly:  checkOnly,
+				current:    config.GetVersion(),
+				display:    config.FormatVersion(),
+			})
 		},
 	}
 	cmd.Flags().StringVarP(&urlStr, "url", "u", "", "Direct URL to download release asset or release page")
 	cmd.Flags().StringVar(&platform, "platform", "", "Target platform (default: runtime.GOOS)")
 	cmd.Flags().StringVar(&arch, "arch", "", "Target arch (default: runtime.GOARCH)")
+	cmd.Flags().BoolVarP(&assumeYes, "yes", "y", false, "Apply the update without asking for confirmation")
+	cmd.Flags().BoolVar(&checkOnly, "check", false, "Only check whether a newer release is available")
 	return cmd
+}
+
+// updateSelfFn applies a fetched release. It is a variable so tests can avoid
+// replacing the test binary.
+var updateSelfFn = func(rel *releaseInfo, platform, arch, programName string) error {
+	return rel.updateSelf(platform, arch, programName)
+}
+
+// stdinIsTerminalFn reports whether the command can prompt the user. It is a
+// variable so tests can exercise both the interactive and piped paths.
+var stdinIsTerminalFn = func(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}
+
+func runUpdate(cmd *cobra.Command, opts updateOptions) error {
+	if opts.platform == "" {
+		opts.platform = runtime.GOOS
+	}
+	if opts.arch == "" {
+		opts.arch = runtime.GOARCH
+	}
+
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "Current version: %s\n", opts.display)
+	fmt.Fprintln(out, "Checking for updates...")
+
+	rel, err := fetchReleaseInfo(opts.releaseURL)
+	if err != nil {
+		return fmt.Errorf("check for updates: %w", err)
+	}
+	latest := strings.TrimSpace(rel.TagName)
+	if latest == "" {
+		return errors.New("check for updates: release has no tag name")
+	}
+	fmt.Fprintf(out, "Latest release: %s\n", latest)
+
+	comparison, canCompare := compareVersions(opts.current, latest)
+	switch {
+	case !canCompare:
+		fmt.Fprintln(out, "The versions cannot be compared automatically.")
+	case comparison < 0:
+		fmt.Fprintf(out, "Update available: %s -> %s\n", opts.current, latest)
+	case opts.releaseURL != "" && comparison > 0:
+		fmt.Fprintf(out, "Requested release %s is older than the current version.\n", latest)
+	case opts.releaseURL != "" && comparison == 0:
+		fmt.Fprintf(out, "Requested release %s matches the current version.\n", latest)
+	default:
+		if comparison > 0 {
+			fmt.Fprintln(out, "Current version is newer than the latest release; nothing to do.")
+		} else {
+			fmt.Fprintln(out, "Already up to date.")
+		}
+		return nil
+	}
+
+	if opts.checkOnly {
+		if canCompare && comparison < 0 {
+			fmt.Fprintln(out, "Run without --check to apply the update.")
+		}
+		return nil
+	}
+
+	if !opts.assumeYes {
+		if !stdinIsTerminalFn(cmd.InOrStdin()) {
+			fmt.Fprintln(
+				out,
+				"Applying update without confirmation (stdin is not a terminal; use --check to only check).",
+			)
+		} else {
+			confirmed, err := confirmUpdate(cmd.InOrStdin(), out, latest)
+			if err != nil {
+				return err
+			}
+			if !confirmed {
+				fmt.Fprintln(out, "Update canceled.")
+				return nil
+			}
+		}
+	}
+
+	fmt.Fprintln(
+		out,
+		"Warning: do not restart or power off the device while the update is downloading or being applied.",
+	)
+	if err := updateSelfFn(rel, opts.platform, opts.arch, opts.binaryName); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "Update applied; restart to use the new version.")
+	return nil
+}
+
+// confirmUpdate asks the user whether to apply latest and reports the answer.
+// An empty answer, a blank line, or EOF means no.
+func confirmUpdate(r io.Reader, w io.Writer, latest string) (bool, error) {
+	if _, err := fmt.Fprintf(w, "Update to %s? [y/N]: ", latest); err != nil {
+		return false, err
+	}
+
+	line, err := bufio.NewReader(r).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	answer := strings.TrimSpace(strings.ToLower(line))
+	return answer == "y" || answer == "yes", nil
 }

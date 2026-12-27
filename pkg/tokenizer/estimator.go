@@ -2,15 +2,29 @@ package tokenizer
 
 import (
 	"encoding/json"
+	"strings"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
+
+// EstimateOptions controls which parts of a message are counted.
+type EstimateOptions struct {
+	// IncludeReasoning counts ReasoningContent. Keep this true unless the
+	// provider strips reasoning before sending the request.
+	IncludeReasoning bool
+}
 
 // EstimateMessageTokens estimates the token count for a single message,
 // including Content, ReasoningContent, ToolCalls arguments, ToolCallID
 // metadata, and Media items. Uses a heuristic of 2.5 characters per token.
 func EstimateMessageTokens(msg providers.Message) int {
+	return EstimateMessageTokensWithOptions(msg, EstimateOptions{IncludeReasoning: true})
+}
+
+// EstimateMessageTokensWithOptions estimates a message using the supplied
+// options, so callers can exclude content the target provider never sends.
+func EstimateMessageTokensWithOptions(msg providers.Message, opts EstimateOptions) int {
 	contentChars := utf8.RuneCountInString(msg.Content)
 
 	// SystemParts are structured system blocks used for cache-aware adapters.
@@ -32,7 +46,9 @@ func EstimateMessageTokens(msg providers.Message) int {
 		chars = systemPartsChars
 	}
 
-	chars += utf8.RuneCountInString(msg.ReasoningContent)
+	if opts.IncludeReasoning {
+		chars += utf8.RuneCountInString(msg.ReasoningContent)
+	}
 
 	for _, tc := range msg.ToolCalls {
 		chars += len(tc.ID) + len(tc.Type)
@@ -61,9 +77,28 @@ func EstimateMessageTokens(msg providers.Message) int {
 	// directly (not through the chars heuristic) since actual cost depends
 	// on resolution and provider-specific image tokenization.
 	const mediaTokensPerItem = 256
-	tokens += len(msg.Media) * mediaTokensPerItem
+	for _, item := range msg.Media {
+		tokens += mediaTokens(item, mediaTokensPerItem)
+	}
 
 	return tokens
+}
+
+// audioDataURLCharsPerToken converts the size of an inline audio data URL into
+// tokens. Audio is billed by duration (about 32 tokens per second on the most
+// generous accounting), not per item, and a speech clip carries roughly 8 KB per
+// second at the low end of common bitrates, about 11,000 base64 characters. The
+// ratio leans towards over-counting so a long clip trips compaction before the
+// provider rejects the request.
+const audioDataURLCharsPerToken = 333
+
+// mediaTokens estimates one media item: a flat cost for an image or file, and a
+// size-based cost for inline audio, floored at the flat cost.
+func mediaTokens(item string, flat int) int {
+	if strings.HasPrefix(item, "data:audio/") {
+		return max(len(item)/audioDataURLCharsPerToken, flat)
+	}
+	return flat
 }
 
 // EstimateToolDefsTokens estimates the total token cost of tool definitions

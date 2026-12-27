@@ -66,6 +66,34 @@ func TestFormatBuildInfo_EmptyGoVersion_FallsBackToRuntimeVersion(t *testing.T) 
 	assert.Equal(t, runtime.Version(), goVer)
 }
 
+func TestCurrentBuildInfo_UsesBuildVars(t *testing.T) {
+	oldVersion, oldGitCommit, oldBuildTime, oldGoVersion := Version, GitCommit, BuildTime, GoVersion
+	t.Cleanup(func() {
+		Version, GitCommit, BuildTime, GoVersion = oldVersion, oldGitCommit, oldBuildTime, oldGoVersion
+	})
+
+	Version = "v1.2.3"
+	GitCommit = "abc12345"
+	BuildTime = "2026-12-21T10:00:00Z"
+	GoVersion = "go1.27.4"
+
+	assert.Equal(t, BuildInfo{
+		Version:   "v1.2.3",
+		GitCommit: "abc12345",
+		BuildTime: "2026-12-21T10:00:00Z",
+		GoVersion: "go1.27.4",
+	}, CurrentBuildInfo())
+}
+
+func TestCurrentBuildInfo_EmptyGoVersion_FallsBackToRuntimeVersion(t *testing.T) {
+	oldGoVersion := GoVersion
+	t.Cleanup(func() { GoVersion = oldGoVersion })
+
+	GoVersion = ""
+
+	assert.Equal(t, runtime.Version(), CurrentBuildInfo().GoVersion)
+}
+
 func TestGetVersion(t *testing.T) {
 	oldVersion := Version
 	t.Cleanup(func() { Version = oldVersion })

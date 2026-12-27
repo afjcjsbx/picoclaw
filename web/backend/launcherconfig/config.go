@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -26,6 +28,7 @@ type Config struct {
 	AllowLocalhostBypass       bool            `json:"allow_localhost_bypass"`
 	AllowLocalhostBypassSource BoolFieldSource `json:"-"`
 	TrustedProxyCIDRs          []string        `json:"trusted_proxy_cidrs,omitempty"`
+	AllowedOrigins             []string        `json:"allowed_origins,omitempty"`
 	DashboardPasswordHash      string          `json:"dashboard_password_hash,omitempty"`
 	// LegacyLauncherToken is read only for one-time migration from the removed
 	// token login flow. Save always clears it so new configs do not persist it.
@@ -62,7 +65,43 @@ func Validate(cfg Config) error {
 			return fmt.Errorf("invalid trusted proxy CIDR %q", cidr)
 		}
 	}
+	for _, origin := range cfg.AllowedOrigins {
+		if !validOriginEntry(origin) {
+			return fmt.Errorf("invalid allowed origin %q", origin)
+		}
+	}
 	return nil
+}
+
+func validOriginEntry(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "*" {
+		return true
+	}
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil || u.Opaque != "" || u.User != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return false
+	}
+	if u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	return true
 }
 
 // NormalizeCIDRs trims entries, removes empty values, and deduplicates CIDRs.
@@ -73,6 +112,31 @@ func NormalizeCIDRs(cidrs []string) []string {
 	out := make([]string, 0, len(cidrs))
 	seen := make(map[string]struct{}, len(cidrs))
 	for _, raw := range cidrs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// NormalizeOrigins trims entries, removes empty values, and deduplicates
+// allowed origin entries.
+func NormalizeOrigins(origins []string) []string {
+	if len(origins) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(origins))
+	seen := make(map[string]struct{}, len(origins))
+	for _, raw := range origins {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
 			continue
@@ -115,6 +179,7 @@ func Load(path string, fallback Config) (Config, error) {
 	}
 	cfg.AllowedCIDRs = NormalizeCIDRs(cfg.AllowedCIDRs)
 	cfg.TrustedProxyCIDRs = NormalizeCIDRs(cfg.TrustedProxyCIDRs)
+	cfg.AllowedOrigins = NormalizeOrigins(cfg.AllowedOrigins)
 	cfg.DashboardPasswordHash = strings.TrimSpace(cfg.DashboardPasswordHash)
 	cfg.LegacyLauncherToken = strings.TrimSpace(cfg.LegacyLauncherToken)
 	if err := Validate(cfg); err != nil {
@@ -145,6 +210,7 @@ func detectBoolFieldSource(data []byte, field string) BoolFieldSource {
 func Save(path string, cfg Config) error {
 	cfg.AllowedCIDRs = NormalizeCIDRs(cfg.AllowedCIDRs)
 	cfg.TrustedProxyCIDRs = NormalizeCIDRs(cfg.TrustedProxyCIDRs)
+	cfg.AllowedOrigins = NormalizeOrigins(cfg.AllowedOrigins)
 	cfg.DashboardPasswordHash = strings.TrimSpace(cfg.DashboardPasswordHash)
 	cfg.LegacyLauncherToken = ""
 	if err := Validate(cfg); err != nil {

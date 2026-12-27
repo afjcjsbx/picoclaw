@@ -1,6 +1,7 @@
 import {
   IconFileCode,
   IconFolder,
+  IconPuzzle,
   IconSparkles,
   IconWorld,
 } from "@tabler/icons-react"
@@ -19,7 +20,7 @@ export function OriginBadge({
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold",
+        "font-label inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium tracking-wide uppercase",
         getOriginBadgeClasses(origin),
       )}
     >
@@ -35,6 +36,9 @@ export function OriginIcon({ origin }: { origin: string }) {
   }
   if (origin === "third_party") {
     return <IconWorld className="size-3.5" />
+  }
+  if (origin === "plugin") {
+    return <IconPuzzle className="size-3.5" />
   }
   if (origin === "manual") {
     return <IconFolder className="size-3.5" />

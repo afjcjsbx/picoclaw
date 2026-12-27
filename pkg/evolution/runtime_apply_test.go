@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/evolution"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/evolution"
 )
 
 func TestRuntime_RunColdPathOnce_ApplyModeWritesSkillAndProfile(t *testing.T) {
@@ -27,9 +27,7 @@ func TestRuntime_RunColdPathOnce_ApplyModeWritesSkillAndProfile(t *testing.T) {
 		Status:      evolution.RecordStatus("ready"),
 		EventCount:  4,
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: config.EvolutionConfig{Enabled: true, Mode: "apply"},
@@ -55,7 +53,6 @@ func TestRuntime_RunColdPathOnce_ApplyModeWritesSkillAndProfile(t *testing.T) {
 				BodyOrPatch:        "---\nname: weather\ndescription: weather helper\n---\n# Weather\n## Start Here\nUse native-name query first.\n",
 			},
 		},
-		Organizer:      evolution.NewOrganizer(evolution.OrganizerOptions{MinCaseCount: 3, MinSuccessRate: 0.7}),
 		SkillsRecaller: evolution.NewSkillsRecaller(root),
 	})
 	if err != nil {
@@ -71,7 +68,7 @@ func TestRuntime_RunColdPathOnce_ApplyModeWritesSkillAndProfile(t *testing.T) {
 		t.Fatalf("expected skill file: %v", statErr)
 	}
 
-	profile, err := store.LoadProfile("weather")
+	profile, err := loadProfile(t, store, root, "weather")
 	if err != nil {
 		t.Fatalf("LoadProfile: %v", err)
 	}
@@ -120,9 +117,7 @@ func TestRuntime_RunColdPathOnce_DraftModeKeepsCandidateDraft(t *testing.T) {
 		Status:      evolution.RecordStatus("ready"),
 		EventCount:  4,
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: config.EvolutionConfig{Enabled: true, Mode: "draft"},
@@ -143,7 +138,6 @@ func TestRuntime_RunColdPathOnce_DraftModeKeepsCandidateDraft(t *testing.T) {
 				BodyOrPatch:     "---\nname: weather\ndescription: weather helper\n---\n# Weather\n## Start Here\nUse native-name query first.\n",
 			},
 		},
-		Organizer:      evolution.NewOrganizer(evolution.OrganizerOptions{MinCaseCount: 3, MinSuccessRate: 0.7}),
 		SkillsRecaller: evolution.NewSkillsRecaller(root),
 	})
 	if err != nil {
@@ -157,7 +151,7 @@ func TestRuntime_RunColdPathOnce_DraftModeKeepsCandidateDraft(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(root, "skills", "weather", "SKILL.md")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected no applied skill file, got err=%v", statErr)
 	}
-	if _, loadErr := store.LoadProfile("weather"); !os.IsNotExist(loadErr) {
+	if _, loadErr := loadProfile(t, store, root, "weather"); !os.IsNotExist(loadErr) {
 		t.Fatalf("expected no profile, got err=%v", loadErr)
 	}
 
@@ -195,7 +189,8 @@ func TestRuntime_RunColdPathOnce_DraftModeRefreshesExistingCandidateWithEvidence
 	}
 
 	success := true
-	if err := store.SaveTaskRecords([]evolution.LearningRecord{{
+	paths := evolution.NewPaths(root, "")
+	saveTaskRecords(t, paths, []evolution.LearningRecord{{
 		ID:             "task-1",
 		Kind:           evolution.RecordKindTask,
 		WorkspaceID:    root,
@@ -205,10 +200,8 @@ func TestRuntime_RunColdPathOnce_DraftModeRefreshesExistingCandidateWithEvidence
 		Status:         evolution.RecordStatus("clustered"),
 		Success:        &success,
 		UsedSkillNames: []string{"three-one-theorem", "four-two-theorem", "five-three-theorem"},
-	}}); err != nil {
-		t.Fatalf("SaveTaskRecords: %v", err)
-	}
-	if err := store.SavePatternRecords([]evolution.LearningRecord{{
+	}})
+	savePatternRecords(t, paths, []evolution.LearningRecord{{
 		ID:            "pattern-1",
 		Kind:          evolution.RecordKindPattern,
 		WorkspaceID:   root,
@@ -216,9 +209,7 @@ func TestRuntime_RunColdPathOnce_DraftModeRefreshesExistingCandidateWithEvidence
 		Summary:       "调用三一定理计算100",
 		Status:        evolution.RecordStatus("ready"),
 		TaskRecordIDs: []string{"task-1"},
-	}}); err != nil {
-		t.Fatalf("SavePatternRecords: %v", err)
-	}
+	}})
 	if err := store.SaveDrafts([]evolution.SkillDraft{
 		{
 			ID:              "draft-pattern-1",
@@ -284,9 +275,7 @@ func TestRuntime_RunColdPathOnce_ApplyModeAppliesExistingCandidateDraft(t *testi
 		Status:      evolution.RecordStatus("ready"),
 		EventCount:  4,
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 	if err := store.SaveDrafts([]evolution.SkillDraft{
 		{
 			ID:              "draft-1",
@@ -322,7 +311,6 @@ func TestRuntime_RunColdPathOnce_ApplyModeAppliesExistingCandidateDraft(t *testi
 				BodyOrPatch:     "---\nname: unused-weather\ndescription: unused\n---\n# Unused\n",
 			},
 		},
-		Organizer:      evolution.NewOrganizer(evolution.OrganizerOptions{MinCaseCount: 3, MinSuccessRate: 0.7}),
 		SkillsRecaller: evolution.NewSkillsRecaller(root),
 	})
 	if err != nil {
@@ -339,7 +327,7 @@ func TestRuntime_RunColdPathOnce_ApplyModeAppliesExistingCandidateDraft(t *testi
 	if _, statErr := os.Stat(filepath.Join(root, "skills", "unused-weather", "SKILL.md")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected source rule to stay skipped after applying existing draft, got err=%v", statErr)
 	}
-	profile, err := store.LoadProfile("weather")
+	profile, err := loadProfile(t, store, root, "weather")
 	if err != nil {
 		t.Fatalf("LoadProfile: %v", err)
 	}
@@ -372,9 +360,7 @@ func TestRuntime_RunColdPathOnce_ApplyModeSkipsOrphanCandidateDraft(t *testing.T
 		Status:      evolution.RecordStatus("ready"),
 		EventCount:  4,
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 	if err := store.SaveDrafts([]evolution.SkillDraft{
 		{
 			ID:              "draft-orphan",
@@ -410,7 +396,6 @@ func TestRuntime_RunColdPathOnce_ApplyModeSkipsOrphanCandidateDraft(t *testing.T
 				BodyOrPatch:     "---\nname: valid-weather\ndescription: valid weather helper\n---\n# Valid Weather\n",
 			},
 		},
-		Organizer:      evolution.NewOrganizer(evolution.OrganizerOptions{MinCaseCount: 3, MinSuccessRate: 0.7}),
 		SkillsRecaller: evolution.NewSkillsRecaller(root),
 	})
 	if err != nil {
@@ -458,9 +443,7 @@ func TestRuntime_RunColdPathOnce_ApplyModeNormalizesExistingCombinedCandidateDra
 		SuccessRate: 1,
 		WinningPath: []string{"three-one-theorem", "four-two-theorem", "five-three-theorem"},
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 	if err := store.SaveDrafts([]evolution.SkillDraft{
 		{
 			ID:              "draft-1",
@@ -494,7 +477,6 @@ func TestRuntime_RunColdPathOnce_ApplyModeNormalizesExistingCombinedCandidateDra
 			func() time.Time { return time.Unix(1700001000, 0).UTC() },
 		),
 		DraftGenerator: stubDraftGenerator{},
-		Organizer:      evolution.NewOrganizer(evolution.OrganizerOptions{MinCaseCount: 3, MinSuccessRate: 0.7}),
 		SkillsRecaller: evolution.NewSkillsRecaller(root),
 	})
 	if err != nil {
@@ -554,9 +536,7 @@ func TestRuntime_RunColdPathOnce_ApplyModeRetargetsStableMultiSkillPathIntoCombi
 		SuccessRate: 1,
 		WinningPath: []string{"three-one-theorem", "four-two-theorem", "five-three-theorem"},
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: config.EvolutionConfig{Enabled: true, Mode: "apply"},
@@ -585,7 +565,6 @@ func TestRuntime_RunColdPathOnce_ApplyModeRetargetsStableMultiSkillPathIntoCombi
 				}, "\n"),
 			},
 		},
-		Organizer:      evolution.NewOrganizer(evolution.OrganizerOptions{MinCaseCount: 3, MinSuccessRate: 0.7}),
 		SkillsRecaller: evolution.NewSkillsRecaller(root),
 	})
 	if err != nil {
@@ -682,9 +661,7 @@ func TestRuntime_RunColdPathOnce_CombinedShortcutKeepsReadableLongGuidance(t *te
 		SuccessRate: 1,
 		WinningPath: []string{"three-one-theorem", "four-two-theorem"},
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: config.EvolutionConfig{Enabled: true, Mode: "apply"},
@@ -708,7 +685,6 @@ func TestRuntime_RunColdPathOnce_CombinedShortcutKeepsReadableLongGuidance(t *te
 				"Finish with a short arithmetic explanation.",
 			}, " "),
 		}},
-		Organizer:      evolution.NewOrganizer(evolution.OrganizerOptions{MinCaseCount: 3, MinSuccessRate: 0.7}),
 		SkillsRecaller: evolution.NewSkillsRecaller(root),
 	})
 	if err != nil {
@@ -789,9 +765,7 @@ func TestRuntime_RunColdPathOnce_ApplyFailureQuarantinesDraftAndWritesRollbackAu
 		Status:      evolution.RecordStatus("ready"),
 		EventCount:  4,
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	skillDir := filepath.Join(root, "skills", "weather")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
@@ -822,7 +796,6 @@ func TestRuntime_RunColdPathOnce_ApplyFailureQuarantinesDraftAndWritesRollbackAu
 				BodyOrPatch:     "invalid-frontmatter",
 			},
 		},
-		Organizer:      evolution.NewOrganizer(evolution.OrganizerOptions{MinCaseCount: 3, MinSuccessRate: 0.7}),
 		SkillsRecaller: evolution.NewSkillsRecaller(root),
 	})
 	if err != nil {
@@ -851,7 +824,7 @@ func TestRuntime_RunColdPathOnce_ApplyFailureQuarantinesDraftAndWritesRollbackAu
 		t.Fatal("expected apply error in ScanFindings")
 	}
 
-	loadedProfile, err := store.LoadProfile("weather")
+	loadedProfile, err := loadProfile(t, store, root, "weather")
 	if err != nil {
 		t.Fatalf("LoadProfile: %v", err)
 	}
@@ -888,9 +861,7 @@ func TestRuntime_RunColdPathOnce_FirstApplyFailureDoesNotCreateGhostProfile(t *t
 		Status:      evolution.RecordStatus("ready"),
 		EventCount:  4,
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	rt, err := evolution.NewRuntime(evolution.RuntimeOptions{
 		Config: config.EvolutionConfig{Enabled: true, Mode: "apply"},
@@ -911,7 +882,6 @@ func TestRuntime_RunColdPathOnce_FirstApplyFailureDoesNotCreateGhostProfile(t *t
 				BodyOrPatch:     "invalid-frontmatter",
 			},
 		},
-		Organizer:      evolution.NewOrganizer(evolution.OrganizerOptions{MinCaseCount: 3, MinSuccessRate: 0.7}),
 		SkillsRecaller: evolution.NewSkillsRecaller(root),
 	})
 	if err != nil {
@@ -926,7 +896,7 @@ func TestRuntime_RunColdPathOnce_FirstApplyFailureDoesNotCreateGhostProfile(t *t
 		t.Fatalf("error = %v, want ErrApplyDraftFailed", err)
 	}
 
-	if _, loadErr := store.LoadProfile("weather"); !os.IsNotExist(loadErr) {
+	if _, loadErr := loadProfile(t, store, root, "weather"); !os.IsNotExist(loadErr) {
 		t.Fatalf("expected no profile after first apply failure, got err=%v", loadErr)
 	}
 }
@@ -949,9 +919,7 @@ func TestRuntime_RunColdPathOnce_DraftSaveFailureRollsBackAppliedSkill(t *testin
 		Status:      evolution.RecordStatus("ready"),
 		EventCount:  4,
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	if err := os.Chmod(paths.RootDir, 0o555); err != nil {
 		t.Fatalf("Chmod(root read-only): %v", err)
@@ -979,7 +947,6 @@ func TestRuntime_RunColdPathOnce_DraftSaveFailureRollsBackAppliedSkill(t *testin
 				BodyOrPatch:     "---\nname: weather\ndescription: weather helper\n---\n# Weather\n## Start Here\nUse native-name query first.\n",
 			},
 		},
-		Organizer:      evolution.NewOrganizer(evolution.OrganizerOptions{MinCaseCount: 3, MinSuccessRate: 0.7}),
 		SkillsRecaller: evolution.NewSkillsRecaller(root),
 	})
 	if err != nil {
@@ -998,7 +965,7 @@ func TestRuntime_RunColdPathOnce_DraftSaveFailureRollsBackAppliedSkill(t *testin
 	if _, statErr := os.Stat(skillPath); !os.IsNotExist(statErr) {
 		t.Fatalf("expected applied skill to be rolled back, got err=%v", statErr)
 	}
-	if _, loadErr := store.LoadProfile("weather"); !os.IsNotExist(loadErr) {
+	if _, loadErr := loadProfile(t, store, root, "weather"); !os.IsNotExist(loadErr) {
 		t.Fatalf("expected no profile after draft save failure, got err=%v", loadErr)
 	}
 }
@@ -1052,7 +1019,6 @@ func TestRuntime_RunColdPathOnce_AutoRunsLifecycleMaintenance(t *testing.T) {
 		Applier: evolution.NewApplier(paths, func() time.Time {
 			return now
 		}),
-		Organizer:      evolution.NewOrganizer(evolution.OrganizerOptions{MinCaseCount: 3, MinSuccessRate: 0.7}),
 		SkillsRecaller: evolution.NewSkillsRecaller(root),
 	})
 	if err != nil {
@@ -1063,7 +1029,7 @@ func TestRuntime_RunColdPathOnce_AutoRunsLifecycleMaintenance(t *testing.T) {
 		t.Fatalf("RunColdPathOnce: %v", runErr)
 	}
 
-	activeProfile, err := store.LoadProfile("stale-active-skill")
+	activeProfile, err := loadProfile(t, store, root, "stale-active-skill")
 	if err != nil {
 		t.Fatalf("LoadProfile(active): %v", err)
 	}
@@ -1074,7 +1040,7 @@ func TestRuntime_RunColdPathOnce_AutoRunsLifecycleMaintenance(t *testing.T) {
 		t.Fatalf("active profile VersionHistory = %+v, want lifecycle:cold entry", activeProfile.VersionHistory)
 	}
 
-	archivedProfile, err := store.LoadProfile("stale-archived-skill")
+	archivedProfile, err := loadProfile(t, store, root, "stale-archived-skill")
 	if err != nil {
 		t.Fatalf("LoadProfile(archived): %v", err)
 	}
@@ -1104,9 +1070,7 @@ func TestRuntime_RunColdPathOnce_ProfileSaveFailureRollsBackSkillAndQuarantinesD
 		Status:      evolution.RecordStatus("ready"),
 		EventCount:  4,
 	}
-	if err := store.AppendLearningRecords([]evolution.LearningRecord{rule}); err != nil {
-		t.Fatalf("AppendLearningRecords: %v", err)
-	}
+	appendLearningRecords(t, store, []evolution.LearningRecord{rule})
 
 	if err := os.MkdirAll(filepath.Dir(paths.ProfilesDir), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
@@ -1134,7 +1098,6 @@ func TestRuntime_RunColdPathOnce_ProfileSaveFailureRollsBackSkillAndQuarantinesD
 				BodyOrPatch:     "---\nname: weather\ndescription: weather helper\n---\n# Weather\n## Start Here\nUse native-name query first.\n",
 			},
 		},
-		Organizer:      evolution.NewOrganizer(evolution.OrganizerOptions{MinCaseCount: 3, MinSuccessRate: 0.7}),
 		SkillsRecaller: evolution.NewSkillsRecaller(root),
 	})
 	if err != nil {

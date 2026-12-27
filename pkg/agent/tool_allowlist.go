@@ -1,12 +1,13 @@
 package agent
 
 import (
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
 )
 
 const dynamicMCPToolPrefix = "mcp_"
@@ -79,7 +80,7 @@ func unknownAgentToolNames(
 	unknown := make(map[string]struct{})
 	for _, raw := range definition.Agent.Frontmatter.Tools {
 		name := strings.ToLower(strings.TrimSpace(raw))
-		if name == "" || strings.HasPrefix(name, dynamicMCPToolPrefix) {
+		if name == "" || strings.HasPrefix(name, dynamicMCPToolPrefix) || strings.HasPrefix(name, "plugin_") {
 			continue
 		}
 		if _, ok := known[name]; ok {
@@ -88,7 +89,7 @@ func unknownAgentToolNames(
 		unknown[name] = struct{}{}
 	}
 
-	return sortedKeys(unknown)
+	return slices.Sorted(maps.Keys(unknown))
 }
 
 func registeredRuntimeToolNames(registry *tools.ToolRegistry) map[string]struct{} {
@@ -121,23 +122,15 @@ func unknownAgentMCPServerNames(cfg *config.Config, definition AgentContextDefin
 		if _, ok := knownServers[name]; ok {
 			continue
 		}
+		if pluginID, _, qualified := strings.Cut(name, ":"); qualified && cfg.Plugins.Enabled {
+			if entry, ok := cfg.Plugins.Entries[pluginID]; ok && entry.Enabled {
+				continue
+			}
+		}
 		unknown[name] = struct{}{}
 	}
 
-	return sortedKeys(unknown)
-}
-
-func sortedKeys(values map[string]struct{}) []string {
-	if len(values) == 0 {
-		return nil
-	}
-
-	result := make([]string, 0, len(values))
-	for value := range values {
-		result = append(result, value)
-	}
-	sort.Strings(result)
-	return result
+	return slices.Sorted(maps.Keys(unknown))
 }
 
 func resolveAgentToolAllowlist(definition AgentContextDefinition) []string {
@@ -161,7 +154,7 @@ func resolveAgentToolAllowlist(definition AgentContextDefinition) []string {
 		return []string{}
 	}
 
-	return sortedKeys(allowlist)
+	return slices.Sorted(maps.Keys(allowlist))
 }
 
 func resolveAgentMCPServerAllowlist(definition AgentContextDefinition) map[string]struct{} {

@@ -7,7 +7,7 @@ import {
   type WebSearchConfigResponse,
   getTools,
   getWebSearchConfig,
-  setToolEnabled,
+  setToolState,
   updateWebSearchConfig,
 } from "@/api/tools"
 import { showSaveSuccessOrRestartToast } from "@/lib/restart-required"
@@ -52,8 +52,15 @@ export function useToolsPage() {
   }, [webSearchDraft, webSearchQuery.data])
 
   const toggleToolMutation = useMutation({
-    mutationFn: async ({ name, enabled }: { name: string; enabled: boolean }) =>
-      setToolEnabled(name, enabled),
+    mutationFn: async ({
+      name,
+      enabled,
+      write,
+    }: {
+      name: string
+      enabled: boolean
+      write?: boolean
+    }) => setToolState(name, enabled, write),
     onSuccess: async (_, variables) => {
       const gateway = await refreshGatewayState({ force: true })
       showSaveSuccessOrRestartToast(
@@ -74,6 +81,46 @@ export function useToolsPage() {
         error instanceof Error
           ? error.message
           : t("pages.agent.tools.toggle_error", "Failed to toggle tool"),
+      )
+    },
+  })
+
+  const toggleSelfWriteMutation = useMutation({
+    mutationFn: async ({
+      name,
+      enabled,
+      write,
+    }: {
+      name: string
+      enabled: boolean
+      write: boolean
+    }) => setToolState(name, enabled, write),
+    onSuccess: async (_, variables) => {
+      const gateway = await refreshGatewayState({ force: true })
+      showSaveSuccessOrRestartToast(
+        t,
+        variables.write
+          ? t(
+              "pages.agent.tools.self_write.enabled_success",
+              "Self write mode enabled.",
+            )
+          : t(
+              "pages.agent.tools.self_write.disabled_success",
+              "Self write mode disabled.",
+            ),
+        t("navigation.tools", "Tools"),
+        gateway?.restartRequired === true,
+      )
+      void queryClient.invalidateQueries({ queryKey: ["tools"] })
+    },
+    onError: (error) => {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : t(
+              "pages.agent.tools.self_write.error",
+              "Failed to update self write mode.",
+            ),
       )
     },
   })
@@ -155,6 +202,9 @@ export function useToolsPage() {
   const pendingToolName = toggleToolMutation.isPending
     ? (toggleToolMutation.variables?.name ?? null)
     : null
+  const pendingSelfWriteName = toggleSelfWriteMutation.isPending
+    ? (toggleSelfWriteMutation.variables?.name ?? null)
+    : null
 
   const updateWebSearchDraft = (
     updater: (current: WebSearchConfigResponse) => WebSearchConfigResponse,
@@ -167,6 +217,18 @@ export function useToolsPage() {
 
   const toggleTool = (name: string, enabled: boolean) => {
     toggleToolMutation.mutate({ name, enabled })
+  }
+
+  const toggleSelfWrite = (name: string, write: boolean) => {
+    const tool = tools.find((item) => item.name === name)
+    if (!tool) {
+      return
+    }
+    toggleSelfWriteMutation.mutate({
+      name,
+      enabled: tool.status !== "disabled",
+      write,
+    })
   }
 
   const saveWebSearchConfig = () => {
@@ -185,6 +247,7 @@ export function useToolsPage() {
     activeTab,
     expandedProvider,
     groupedTools: groupedTools.groupedTools,
+    pendingSelfWriteName,
     pendingToolName,
     providerLabelMap,
     searchQuery,
@@ -203,6 +266,7 @@ export function useToolsPage() {
     setStatusFilter,
     saveWebSearchConfig,
     toggleExpandedProvider,
+    toggleSelfWrite,
     toggleTool,
     updateWebSearchDraft,
   }

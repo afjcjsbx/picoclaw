@@ -1,0 +1,4 @@
+# Verified false positives in the default build configuration.
+# Format: <path> <function>
+pkg/providers/azure/identity_stub.go NewProviderWithIdentity
+pkg/tools/hardware/spi.go parseSPIArgs

@@ -1,3 +1,7 @@
+---
+lang: zh
+description: "PicoClaw 的 runtime event 是运行时观察面，用来描述 agent、channel、gateway、message bus、MCP 等组件发生了什么。事件发布和日志打印是两件事：."
+---
 # Runtime Events 与事件日志
 
 PicoClaw 的 runtime event 是运行时观察面，用来描述 agent、channel、gateway、message bus、MCP 等组件发生了什么。事件发布和日志打印是两件事：
@@ -90,13 +94,13 @@ PICOCLAW_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `agent.turn.end` | 一次 turn 退出时，无论完成、报错还是 hard abort | `status` (`completed`/`error`/`aborted`), `iterations_total`, `duration_ms`, `final_len` |
 | `agent.llm.request` | 每次调用 LLM provider 前 | `model`, `messages`, `tools`, `max_tokens` |
 | `agent.llm.delta` | 预留给流式 LLM delta；当前实现已定义但没有自然发送点 | `content_delta_len`, `reasoning_delta_len` |
-| `agent.llm.response` | LLM provider 返回完整响应后 | `content_len`, `tool_calls`, `has_reasoning` |
+| `agent.llm.response` | LLM provider 返回完整响应后 | `content_len`, `tool_calls`, `has_reasoning`, `input_tokens`, `output_tokens`, `total_tokens` |
 | `agent.llm.retry` | LLM 请求因上下文、限流、临时错误等原因准备重试前 | `attempt`, `max_retries`, `reason`, `error`, `backoff_ms` |
-| `agent.context.compress` | 上下文历史被压缩时，例如主动预算检查或 LLM retry 处理 | `reason`, `dropped_messages`, `remaining_messages` |
+| `agent.context.compress` | 上下文历史被压缩时，例如主动预算检查或 LLM retry 处理 | `reason`, `dropped_messages`, `summarized_messages`, `remaining_messages`, `attempts`, `fallback`, `archived_path` |
 | `agent.session.summarize` | 会话历史异步摘要完成时 | `summarized_messages`, `kept_messages`, `summary_len`, `omitted_oversized` |
 | `agent.tool.exec_start` | agent 准备执行一个工具调用前 | `tool`, `args_count`; 默认不打印完整参数 |
 | `agent.tool.exec_end` | 工具调用完成后，包括成功、工具错误和 async 结果 | `tool`, `duration_ms`, `for_llm_len`, `for_user_len`, `is_error`, `async` |
-| `agent.tool.exec_skipped` | 工具调用被跳过时，例如工具不可用、参数无效或 turn 控制逻辑要求跳过 | `tool`, `reason` |
+| `agent.tool.exec_skipped` | 工具调用被跳过时，例如工具不可用、参数无效或 turn 控制逻辑要求跳过 | `tool`, `reason`, 当策略 hook 拒绝调用时为 `hook_outcome` |
 | `agent.steering.injected` | queued steering message 被注入下一轮 LLM 上下文时 | `count`, `total_content_len` |
 | `agent.follow_up.queued` | async 工具结果被重新排入 inbound/follow-up 流程时 | `source_tool`, `content_len` |
 | `agent.interrupt.received` | turn 接受 steering、graceful interrupt 或 hard abort 指令时 | `interrupt_kind`, `role`, `content_len`, `queue_depth`, `hint_len` |
@@ -105,6 +109,9 @@ PICOCLAW_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `agent.subturn.result_delivered` | 子 turn 结果成功投递到目标 channel/chat 时 | `target_channel`, `target_chat_id`, `content_len` |
 | `agent.subturn.orphan` | 子 turn 结果无法投递或无法关联回父 turn 时 | `parent_turn_id`, `child_turn_id`, `reason` |
 | `agent.error` | agent 执行流程报告错误时 | `stage`, `error` |
+| `agent.token_budget_exceeded` | 每日 token 预算阻止新 turn 或 LLM 调用时 | `scope`（`session` 或 `sender`）, `used_tokens`, `limit_tokens`, `channel`, `sender_id`; severity 为 `warn` |
+
+`agent.llm.response` 的 token 数量来自 provider 返回的 usage 信息；如果 provider 未返回 usage，这些字段保持为 `0`。
 
 ### Channel
 
@@ -116,16 +123,18 @@ PICOCLAW_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `channel.lifecycle.stopped` | channel `Stop()` 成功后 | `type` |
 | `channel.webhook.registered` | channel 的 webhook handler 被注册到共享 HTTP mux 时 | `type`; scope 包含 `channel` |
 | `channel.webhook.unregistered` | channel 的 webhook handler 从共享 HTTP mux 移除时 | `type`; scope 包含 `channel` |
-| `channel.message.outbound_queued` | outbound 文本或媒体消息被放入对应 channel worker 队列时 | `media`, `content_len`, `reply_to_message_id`; scope 来自原 inbound context |
+| `channel.message.outbound_queued` | outbound 文本或媒体消息被放入对应 channel 的待发送缓冲区时 | `media`, `content_len`, `reply_to_message_id`; scope 来自原 inbound context |
 | `channel.message.outbound_sent` | outbound 文本或媒体消息成功发送，或 placeholder edit 已处理响应时 | `media`, `content_len`, `message_ids`, `reply_to_message_id` |
-| `channel.message.outbound_failed` | outbound 文本或媒体消息重试耗尽或遇到永久失败时 | `media`, `content_len`, `retries`, `error`, `reply_to_message_id`; severity 为 `error` |
+| `channel.message.outbound_failed` | outbound 文本或媒体消息重试耗尽或遇到永久失败，或在发送前因 channel pending queue 已满（`reason=queue_full`）或 worker 正在停止（`reason=worker_stopping`）而被丢弃时 | `media`, `content_len`, `error`, `reply_to_message_id`; 丢弃时包含 `reason`（`queue_full`/`worker_stopping`）；发送失败时包含 `retries`；severity 为 `error` |
 | `channel.rate_limited` | channel worker 等待 rate limiter token 时被 context 取消，导致本次发送被限流/中断 | `media`, `content_len`, `error`, `reply_to_message_id`; severity 为 `warn` |
+| `channel.inbound_rate_limited` | 每发送者入站限流在消息到达 agent 前丢弃消息时 | `sender_id`, `messages_per_minute`, `burst`; severity 为 `warn`; scope 包含 `channel` 和 `sender_id` |
 
 ### Message Bus
 
 | 事件名 | 触发时机 | 主要详情 |
 | ------ | -------- | -------- |
 | `bus.publish.failed` | inbound、outbound、media、audio 或 voice control 发布失败，或缺少必要 context 时 | `stream`, `error`; scope 尽量来自消息 context |
+| `bus.message.dropped` | publish 在队列已满时超过背压等待预算，消息被丢弃。audio chunk 使用固定 150 ms 预算 | `stream`, `reason`, `wait_ms`, `queue_depth`, `queue_capacity`; severity 为 `warn`; scope 尽量来自消息 context |
 | `bus.close.started` | message bus 开始关闭时 | `drained` 通常为 `0` |
 | `bus.close.drained` | close 期间等待队列 drain，并且 drain 到至少一条 buffered message 时 | `drained` |
 | `bus.close.completed` | message bus 完成关闭时 | `drained` |
@@ -148,6 +157,7 @@ PICOCLAW_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `mcp.server.connecting` | MCP manager 准备连接某个 server 前 | `server`, `type`, `url`, `command` |
 | `mcp.server.connected` | MCP server 连接成功并完成工具列表初始化后 | `server`, `type`, `url`, `command`, `tool_count` |
 | `mcp.server.failed` | MCP server 连接失败，或 manager 已关闭导致无法连接时 | `server`, `type`, `url`, `command`, `error`; severity 为 `error` |
+| `mcp.server.idle` | lazy MCP server 的进程被停止时（空闲超时、仅用于发现工具、或进程自行退出）；下一次工具调用会重新启动它 | `server`, `type`, `url`, `command`, `tool_count` |
 | `mcp.tool.discovered` | MCP server 的某个工具被发现并注册时 | `server`, `type`, `url`, `command`, `tool` |
 | `mcp.tool.call.start` | MCP tool wrapper 开始执行一次远端工具调用前 | `server`, `tool`; 如果在 agent turn 内触发，scope 会带上对应 turn/chat 信息 |
 | `mcp.tool.call.end` | MCP tool wrapper 完成一次远端工具调用后，包括失败结果 | `server`, `tool`, `duration_ms`, `is_error`, `error` |
@@ -187,13 +197,13 @@ agent 事件还会追加 payload 摘要字段：
 | `agent.turn.end` | `status`, `iterations_total`, `duration_ms`, `final_len` |
 | `agent.llm.request` | `model`, `messages`, `tools`, `max_tokens` |
 | `agent.llm.delta` | `content_delta_len`, `reasoning_delta_len` |
-| `agent.llm.response` | `content_len`, `tool_calls`, `has_reasoning` |
+| `agent.llm.response` | `content_len`, `tool_calls`, `has_reasoning`, `input_tokens`, `output_tokens`, `total_tokens` |
 | `agent.llm.retry` | `attempt`, `max_retries`, `reason`, `error`, `backoff_ms` |
-| `agent.context.compress` | `reason`, `dropped_messages`, `remaining_messages` |
+| `agent.context.compress` | `reason`, `dropped_messages`, `summarized_messages`, `remaining_messages`, `attempts`, `fallback`, `archived_path` |
 | `agent.session.summarize` | `summarized_messages`, `kept_messages`, `summary_len`, `omitted_oversized` |
 | `agent.tool.exec_start` | `tool`, `args_count` |
 | `agent.tool.exec_end` | `tool`, `duration_ms`, `for_llm_len`, `for_user_len`, `is_error`, `async` |
-| `agent.tool.exec_skipped` | `tool`, `reason` |
+| `agent.tool.exec_skipped` | `tool`, `reason`, `hook_outcome` |
 | `agent.steering.injected` | `count`, `total_content_len` |
 | `agent.follow_up.queued` | `source_tool`, `content_len` |
 | `agent.interrupt.received` | `interrupt_kind`, `role`, `content_len`, `queue_depth`, `hint_len` |
@@ -208,9 +218,9 @@ agent 事件还会追加 payload 摘要字段：
 当前 runtime event kind 定义在 `pkg/events/kind.go`。事件日志配置可以选择这些域：
 
 - `agent.*`：agent turn、LLM、tool、context、steering、interrupt、subturn、error。
-- `channel.*`：channel lifecycle、webhook 注册、outbound queued/sent/failed、rate limited。
-- `bus.*`：publish failed、close started/drained/completed。
+- `channel.*`：channel lifecycle、webhook 注册、outbound queued/sent/failed（含丢弃）、rate limited。
+- `bus.*`：publish failed、背压消息丢弃、close started/drained/completed。
 - `gateway.*`：start、ready、shutdown、reload started/completed/failed。
 - `mcp.*`：server connecting/connected/failed、tool discovered、tool call start/end。
 
-默认事件日志示例见 [`../../config/config.example.json`](../../config/config.example.json)。
+默认事件日志示例见 [`../../config/config.example.json`](https://github.com/afjcjsbx/picoclaw/blob/main/config/config.example.json)。

@@ -44,6 +44,15 @@ func NormalizeOutboundMessage(msg OutboundMessage) OutboundMessage {
 	return msg
 }
 
+// OutboundMessageIsToolFeedback reports whether the outbound message carries a
+// tool-feedback marker in its raw context.
+func OutboundMessageIsToolFeedback(msg OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_feedback")
+}
+
 // NormalizeOutboundMediaMessage ensures media outbound messages also carry a
 // normalized context while keeping convenience mirrors in sync.
 func NormalizeOutboundMediaMessage(msg OutboundMediaMessage) OutboundMediaMessage {

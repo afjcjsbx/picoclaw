@@ -8,23 +8,57 @@ import (
 	"unicode/utf8"
 
 	"github.com/pmezard/go-difflib/difflib"
+
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 const (
 	noContentChangeDiffMessage = "(no content change)"
 	noNewlineAtEOFMarker       = `\ No newline at end of file`
-	diffPreviewSkippedMessage  = "[diff preview skipped: file too large for inline preview]"
+	diffPreviewSkippedMessage  = "[diff preview skipped: file too large; call read_file for the full edited contents]"
 	diffPreviewTruncatedNote   = "[diff preview truncated; call read_file for the full edited contents]"
+	modelDiffTruncatedNote     = "[diff truncated; call read_file for the full edited contents]"
 	maxDiffInputBytes          = 64 * 1024
 	maxDiffInputLines          = 2000
 	maxUserDiffPreviewBytes    = 16 * 1024
+
+	// maxModelDiffRunes bounds the diff echoed back to the model. It stays
+	// below the historical 16 KiB inline budget once the summary line and
+	// fences are added; a smaller model-aware budget lowers it further (see
+	// modelDiffCap). Over-budget diffs keep 40% of the head and 60% of the tail
+	// around an explicit omission notice.
+	maxModelDiffRunes = 12 * 1024
+
+	// modelDiffEnvelopeRunes is what the fences and the truncation notices add
+	// around the diff, so the whole result still fits a per-result budget.
+	modelDiffEnvelopeRunes = 256
+	// minModelDiffRunes keeps a diff useful when the budget is tiny.
+	minModelDiffRunes = 512
 )
 
-// DiffResult creates a user-visible tool result containing a unified diff for
-// a successful file edit. The diff is included for both the LLM and the user so
-// the follow-up assistant response can reason about the resulting change set,
-// including EOF newline transitions.
-func DiffResult(path string, before, after []byte) *ToolResult {
+// modelDiffCap is the number of diff runes echoed to the model: maxModelDiffRunes,
+// lowered so the summary line, fences and notices still fit inlineBudgetRunes.
+// Without it a diff at the cap would exceed a small model's per-result budget
+// and be replaced by a generic preview that loses the context lines this result
+// exists to return. A non-positive budget (spilling off) keeps the default.
+func modelDiffCap(summary string, inlineBudgetRunes int) int {
+	if inlineBudgetRunes <= 0 {
+		return maxModelDiffRunes
+	}
+	room := inlineBudgetRunes - utf8.RuneCountInString(summary) - modelDiffEnvelopeRunes
+	return min(maxModelDiffRunes, max(room, minModelDiffRunes))
+}
+
+// DiffResultWithBudget renders a bounded diff for a model whose
+// per-result inline budget is inlineBudgetRunes: the model-facing diff is cut
+// to fit it, so the result is not later replaced by a generic head+tail
+// preview. Zero or less keeps the default cap.
+func DiffResultWithBudget(
+	path string,
+	before, after []byte,
+	redactContextLine func(string) string,
+	inlineBudgetRunes int,
+) *ToolResult {
 	summary := fmt.Sprintf("File edited: %s", path)
 	if exceedsDiffPreviewLimits(before, after) {
 		return SilentResult(summary + "\n" + diffPreviewSkippedMessage)
@@ -35,17 +69,37 @@ func DiffResult(path string, before, after []byte) *ToolResult {
 		return UserResult(fmt.Sprintf("%s\n[diff unavailable: %v]", summary, err))
 	}
 
-	userDiff, truncated := truncateDiffPreview(diff, maxUserDiffPreviewBytes)
-	userContent := fmt.Sprintf("%s\n```diff\n%s\n```", summary, userDiff)
-	if truncated {
-		userContent += "\n" + diffPreviewTruncatedNote
+	if diff == noContentChangeDiffMessage {
+		return &ToolResult{
+			ForLLM:  summary + "\n" + noContentChangeDiffMessage,
+			ForUser: fmt.Sprintf("%s\n```diff\n%s\n```", summary, diff),
+		}
 	}
 
-	llmContent := summary
-	if diff == noContentChangeDiffMessage {
-		llmContent = summary + "\n" + noContentChangeDiffMessage
-	} else if truncated {
-		llmContent = summary + "\n" + diffPreviewTruncatedNote
+	modelSource := redactDiffContextLines(diff, redactContextLine)
+	userDiff, userTruncated := truncateDiffPreview(diff, maxUserDiffPreviewBytes)
+	modelDiff, modelTruncated := textutil.TruncateHeadTailLabel(
+		modelSource,
+		modelDiffCap(summary, inlineBudgetRunes),
+		"DIFF",
+	)
+
+	// A diff that fits both budgets and needs no redaction is rendered once
+	// and shared by the model and the UI: one allocation instead of two
+	// identical strings.
+	if !userTruncated && !modelTruncated && modelSource == diff {
+		content := fmt.Sprintf("%s\n```diff\n%s\n```", summary, diff)
+		return &ToolResult{ForLLM: content, ForUser: content}
+	}
+
+	llmContent := fmt.Sprintf("%s\n```diff\n%s\n```", summary, modelDiff)
+	if modelTruncated {
+		llmContent += "\n" + modelDiffTruncatedNote
+	}
+
+	userContent := fmt.Sprintf("%s\n```diff\n%s\n```", summary, userDiff)
+	if userTruncated {
+		userContent += "\n" + diffPreviewTruncatedNote
 	}
 
 	return &ToolResult{
@@ -58,7 +112,12 @@ func DiffResult(path string, before, after []byte) *ToolResult {
 }
 
 func buildUnifiedDiff(path string, before, after []byte) (string, error) {
-	diff, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
+	// Write into a strings.Builder instead of GetUnifiedDiffString: the
+	// helper converts a bytes.Buffer to a string, which copies the whole diff
+	// a second time. Builder.String() reuses the buffer, which matters on
+	// devices where a 64 KiB edit can produce a ~128 KiB diff.
+	var out strings.Builder
+	err := difflib.WriteUnifiedDiff(&out, difflib.UnifiedDiff{
 		A:        splitDiffLinesPreservingEOF(before),
 		B:        splitDiffLinesPreservingEOF(after),
 		FromFile: "a/" + diffDisplayPath(path),
@@ -69,12 +128,41 @@ func buildUnifiedDiff(path string, before, after []byte) (string, error) {
 		return "", err
 	}
 
-	diff = strings.TrimRight(diff, "\n")
+	diff := strings.TrimRight(out.String(), "\n")
 	if diff == "" {
 		return noContentChangeDiffMessage, nil
 	}
 
 	return diff, nil
+}
+
+// redactDiffContextLines applies redact to the file-derived context lines of a
+// unified diff. A context line starts with a single space; the marker is
+// preserved. Added and removed lines, file headers, hunk headers, and the
+// no-newline marker are left untouched. It returns diff unchanged when redact
+// is nil or no line changes, so callers can keep the shared model/user string.
+func redactDiffContextLines(diff string, redact func(string) string) string {
+	if redact == nil {
+		return diff
+	}
+
+	lines := strings.Split(diff, "\n")
+	changed := false
+	for i, line := range lines {
+		if len(line) == 0 || line[0] != ' ' {
+			continue
+		}
+		content := line[1:]
+		redacted := redact(content)
+		if redacted != content {
+			lines[i] = " " + redacted
+			changed = true
+		}
+	}
+	if !changed {
+		return diff
+	}
+	return strings.Join(lines, "\n")
 }
 
 func splitDiffLinesPreservingEOF(content []byte) []string {

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/evolution"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/evolution"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
 )
 
 type recordingDraftGenerator struct {
@@ -250,6 +250,52 @@ func TestLLMDraftGenerator_BuildPromptIncludesTaskEvidence(t *testing.T) {
 	}
 }
 
+func TestLLMDraftGenerator_BuildPromptUsesCleanEvidenceWithoutTruncatedFragments(t *testing.T) {
+	provider := &llmDraftTestProvider{
+		defaultModel: "test-model",
+		response: &providers.LLMResponse{
+			Content: `{"target_skill_name":"weather","draft_type":"shortcut","change_kind":"create","human_summary":"Weather helper","body_or_patch":"## Start Here\nUse city names."}`,
+		},
+	}
+	generator := evolution.NewLLMDraftGenerator(provider, "", &recordingDraftGenerator{})
+
+	_, err := generator.GenerateDraftWithEvidence(context.Background(), evolution.LearningRecord{
+		ID:      "rule-1",
+		Label:   "weather",
+		Summary: "Incomplete rule summary without any complete boundary and then cut...",
+	}, nil, evolution.DraftEvidence{
+		TaskRecords: []evolution.LearningRecord{{
+			ID:      "task-1",
+			Summary: "Rassegna mattutina feature OpenClaw & Hermes.\n\nObiettivo: informare e valutando...",
+			FinalOutput: "## OpenClaw\n\n" +
+				"Nessuna feature di rilievo nella release.\n" +
+				"- Next [link](https://example.com/partial...",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("GenerateDraftWithEvidence: %v", err)
+	}
+	prompt := provider.lastMessages[1].Content
+	for _, forbidden := range []string{
+		"Incomplete rule summary",
+		"Obiettivo: informare",
+		"https://example.com/partial",
+	} {
+		if strings.Contains(prompt, forbidden) {
+			t.Fatalf("prompt contains truncated artifact %q:\n%s", forbidden, prompt)
+		}
+	}
+	for _, want := range []string{
+		"Rule summary: none",
+		"Rassegna mattutina feature OpenClaw & Hermes.",
+		"Nessuna feature di rilievo nella release.",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}
+
 func TestLLMDraftGenerator_GenerateDraft_PrefersExplicitModelIDOverProviderDefault(t *testing.T) {
 	provider := &llmDraftTestProvider{
 		defaultModel: "provider-default-model",
@@ -363,5 +409,31 @@ func TestLLMDraftGenerator_GenerateDraft_FallsBackOnNumericOnlyTargetSkillName(t
 	}
 	if draft.TargetSkillName != "learned-100" {
 		t.Fatalf("TargetSkillName = %q, want learned-100", draft.TargetSkillName)
+	}
+}
+
+func TestLLMDraftGenerator_PromptIncludesUserFocus(t *testing.T) {
+	provider := &llmDraftTestProvider{
+		defaultModel: "test-model",
+		response: &providers.LLMResponse{
+			Content: `{"target_skill_name":"weather","draft_type":"shortcut","change_kind":"append","human_summary":"Prefer native-name lookup first","body_or_patch":"## Start Here\nUse native-name first."}`,
+		},
+	}
+	generator := evolution.NewLLMDraftGenerator(provider, "", &recordingDraftGenerator{})
+
+	_, err := generator.GenerateDraft(
+		evolution.WithFocus(context.Background(), "release tag missing"),
+		testLearningRule(),
+		testSkillMatches(),
+	)
+	if err != nil {
+		t.Fatalf("GenerateDraft: %v", err)
+	}
+	if len(provider.lastMessages) < 2 {
+		t.Fatal("expected prompt messages")
+	}
+	prompt := provider.lastMessages[1].Content
+	if !strings.Contains(prompt, "User focus for this review: release tag missing") {
+		t.Fatalf("prompt missing focus:\n%s", prompt)
 	}
 }

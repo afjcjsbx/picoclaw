@@ -12,10 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/audio/asr"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 // registerModelRoutes binds model list management endpoints to the ServeMux.
@@ -51,11 +50,17 @@ type modelResponse struct {
 	RPM                 int                         `json:"rpm,omitempty"`
 	MaxTokensField      string                      `json:"max_tokens_field,omitempty"`
 	RequestTimeout      int                         `json:"request_timeout,omitempty"`
+	ProviderSort        string                      `json:"provider_sort,omitempty"`
+	MaxTokens           int                         `json:"max_tokens,omitempty"`
+	Temperature         *float64                    `json:"temperature,omitempty"`
+	ContextWindow       int                         `json:"context_window,omitempty"`
 	ThinkingLevel       string                      `json:"thinking_level,omitempty"`
 	ToolSchemaTransform string                      `json:"tool_schema_transform,omitempty"`
+	InputModalities     []string                    `json:"input_modalities,omitempty"`
 	Streaming           config.ModelStreamingConfig `json:"streaming,omitempty"`
 	ExtraBody           map[string]any              `json:"extra_body,omitempty"`
 	CustomHeaders       map[string]string           `json:"custom_headers,omitempty"`
+	SessionHeader       string                      `json:"session_header,omitempty"`
 	// Meta
 	Enabled             bool   `json:"enabled"`
 	Available           bool   `json:"available"`
@@ -73,101 +78,6 @@ type defaultChainResponse struct {
 type defaultChainRequest struct {
 	DefaultModel  string   `json:"default_model"`
 	FallbackChain []string `json:"fallback_chain"`
-}
-
-func normalizeStoredModelConfig(mc *config.ModelConfig, defaultProvider string) bool {
-	if mc == nil {
-		return false
-	}
-
-	changed := false
-	modelName := strings.TrimSpace(mc.ModelName)
-	if modelName != mc.ModelName {
-		mc.ModelName = modelName
-		changed = true
-	}
-	model := strings.TrimSpace(mc.Model)
-	if model != mc.Model {
-		mc.Model = model
-		changed = true
-	}
-	provider := strings.TrimSpace(mc.Provider)
-	if provider != mc.Provider {
-		mc.Provider = provider
-		changed = true
-	}
-	authMethod := strings.ToLower(strings.TrimSpace(mc.AuthMethod))
-	if authMethod != mc.AuthMethod {
-		mc.AuthMethod = authMethod
-		changed = true
-	}
-
-	if provider != "" {
-		normalizedProvider := providers.NormalizeProvider(provider)
-		if providers.IsSupportedModelProvider(normalizedProvider) && normalizedProvider != provider {
-			mc.Provider = normalizedProvider
-			changed = true
-		}
-		if mc.Provider == "elevenlabs" {
-			if _, strippedModel, found := strings.Cut(
-				model,
-				"/",
-			); found &&
-				providers.NormalizeProvider(strings.TrimSpace(provider)) == "elevenlabs" {
-				strippedModel = strings.TrimSpace(strippedModel)
-				if strippedModel != "" && strippedModel != mc.Model {
-					mc.Model = strippedModel
-					changed = true
-				}
-			}
-			if strings.TrimSpace(mc.Model) != asr.ElevenLabsSupportedModelID() {
-				mc.Model = asr.ElevenLabsSupportedModelID()
-				changed = true
-			}
-		}
-		return changed
-	}
-
-	effectiveProvider, modelID := providers.SplitModelProviderAndID(model, defaultProvider)
-	if effectiveProvider == "" {
-		return changed
-	}
-	if mc.Provider != effectiveProvider {
-		mc.Provider = effectiveProvider
-		changed = true
-	}
-	if mc.Model != modelID {
-		mc.Model = modelID
-		changed = true
-	}
-	return changed
-}
-
-func normalizeIncomingModelConfig(mc *config.ModelConfig, defaultProvider string) {
-	if mc == nil {
-		return
-	}
-
-	mc.ModelName = strings.TrimSpace(mc.ModelName)
-	mc.Model = strings.TrimSpace(mc.Model)
-	mc.Provider = strings.TrimSpace(mc.Provider)
-	mc.AuthMethod = strings.ToLower(strings.TrimSpace(mc.AuthMethod))
-	if mc.Provider == "" {
-		mc.Provider, mc.Model = providers.SplitModelProviderAndID(mc.Model, defaultProvider)
-	} else {
-		mc.Provider = providers.NormalizeProvider(mc.Provider)
-		if mc.Provider == "elevenlabs" {
-			if _, strippedModel, found := strings.Cut(mc.Model, "/"); found {
-				strippedModel = strings.TrimSpace(strippedModel)
-				if strippedModel != "" {
-					mc.Model = strippedModel
-				}
-			}
-		}
-	}
-	if mc.Provider == "antigravity" && mc.AuthMethod == "" {
-		mc.AuthMethod = "oauth"
-	}
 }
 
 func createAllowedForProvider(provider string) bool {
@@ -224,8 +134,8 @@ func validateIncomingModelConfig(mc *config.ModelConfig, existing *config.ModelC
 	if !providers.IsSupportedModelProvider(mc.Provider) {
 		return fmt.Errorf("provider %q is not supported", mc.Provider)
 	}
-	if mc.Provider == "elevenlabs" && strings.TrimSpace(mc.Model) != asr.ElevenLabsSupportedModelID() {
-		return fmt.Errorf("provider %q only supports model %q", mc.Provider, asr.ElevenLabsSupportedModelID())
+	if mc.Provider == "elevenlabs" && strings.TrimSpace(mc.Model) != providers.ElevenLabsTranscriptionModelID {
+		return fmt.Errorf("provider %q only supports model %q", mc.Provider, providers.ElevenLabsTranscriptionModelID)
 	}
 	if !createAllowedForProvider(mc.Provider) {
 		if existing == nil {
@@ -247,7 +157,7 @@ func normalizeStoredModelProviders(cfg *config.Config) bool {
 	changed := false
 	defaultProvider := defaultChainProvider(cfg)
 	for _, model := range cfg.ModelList {
-		if normalizeStoredModelConfig(model, defaultProvider) {
+		if providers.NormalizeStoredModelConfig(model, defaultProvider) {
 			changed = true
 		}
 	}
@@ -364,7 +274,7 @@ func validateDefaultChainModelSet(
 		effectiveModelCfg := modelCfg
 		if strings.TrimSpace(modelCfg.Provider) == "" {
 			clone := *modelCfg
-			normalizeStoredModelConfig(&clone, defaultProvider)
+			providers.NormalizeStoredModelConfig(&clone, defaultProvider)
 			effectiveModelCfg = &clone
 		}
 		if !hasModelConfiguration(effectiveModelCfg) {
@@ -631,11 +541,17 @@ func (h *Handler) handleListModels(w http.ResponseWriter, r *http.Request) {
 			RPM:                 m.RPM,
 			MaxTokensField:      m.MaxTokensField,
 			RequestTimeout:      m.RequestTimeout,
+			ProviderSort:        m.ProviderSort,
+			MaxTokens:           m.MaxTokens,
+			Temperature:         m.Temperature,
+			ContextWindow:       m.ContextWindow,
 			ThinkingLevel:       m.ThinkingLevel,
 			ToolSchemaTransform: m.ToolSchemaTransform,
+			InputModalities:     m.InputModalities,
 			Streaming:           m.Streaming,
 			ExtraBody:           m.ExtraBody,
 			CustomHeaders:       m.CustomHeaders,
+			SessionHeader:       m.SessionHeader,
 			Enabled:             m.Enabled,
 			Available:           modelStatuses[i].Available,
 			Status:              modelStatuses[i].Status,
@@ -711,7 +627,7 @@ func (h *Handler) handleAddModel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Failed to load config: %v", err), http.StatusInternalServerError)
 		return
 	}
-	normalizeIncomingModelConfig(&mc.ModelConfig, defaultChainProvider(cfg))
+	providers.NormalizeIncomingModelConfig(&mc.ModelConfig, defaultChainProvider(cfg))
 	if err = validateIncomingModelConfig(&mc.ModelConfig, nil); err != nil {
 		http.Error(w, fmt.Sprintf("Validation error: %v", err), http.StatusBadRequest)
 		return
@@ -725,6 +641,7 @@ func (h *Handler) handleAddModel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Failed to save config: %v", err), http.StatusInternalServerError)
 		return
 	}
+	h.reloadGatewayAfterModelSave(cfg)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
@@ -809,8 +726,31 @@ func (h *Handler) handleUpdateModel(w http.ResponseWriter, r *http.Request) {
 	} else if len(mc.CustomHeaders) == 0 {
 		mc.CustomHeaders = nil
 	}
+	// Preserve the existing session_header when the caller omits it. Older
+	// clients may leave the field out, and an unconditional copy from the
+	// decoded body would silently wipe it on every save. An explicit ""
+	// clears it.
+	if _, ok := rawFields["session_header"]; !ok {
+		mc.SessionHeader = cfg.ModelList[idx].SessionHeader
+	}
 	if _, ok := rawFields["tool_schema_transform"]; !ok {
 		mc.ToolSchemaTransform = cfg.ModelList[idx].ToolSchemaTransform
+	}
+	if _, ok := rawFields["input_modalities"]; !ok {
+		mc.InputModalities = cfg.ModelList[idx].InputModalities
+	}
+	if _, ok := rawFields["provider_sort"]; !ok {
+		mc.ProviderSort = cfg.ModelList[idx].ProviderSort
+	}
+	// Clients that predate the per-model sampling fields must not wipe them.
+	if _, ok := rawFields["max_tokens"]; !ok {
+		mc.MaxTokens = cfg.ModelList[idx].MaxTokens
+	}
+	if _, ok := rawFields["temperature"]; !ok {
+		mc.Temperature = cfg.ModelList[idx].Temperature
+	}
+	if _, ok := rawFields["context_window"]; !ok {
+		mc.ContextWindow = cfg.ModelList[idx].ContextWindow
 	}
 	if _, ok := rawFields["streaming"]; !ok {
 		mc.Streaming = cfg.ModelList[idx].Streaming
@@ -845,7 +785,7 @@ func (h *Handler) handleUpdateModel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	normalizeIncomingModelConfig(&mc.ModelConfig, defaultChainProvider(cfg))
+	providers.NormalizeIncomingModelConfig(&mc.ModelConfig, defaultChainProvider(cfg))
 	if err = validateIncomingModelConfig(&mc.ModelConfig, cfg.ModelList[idx]); err != nil {
 		http.Error(w, fmt.Sprintf("Validation error: %v", err), http.StatusBadRequest)
 		return
@@ -890,6 +830,7 @@ func (h *Handler) handleUpdateModel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Failed to save config: %v", err), http.StatusInternalServerError)
 		return
 	}
+	h.reloadGatewayAfterModelSave(cfg)
 
 	w.Header().Set("Content-Type", "application/json")
 	response := map[string]any{"status": "ok"}
@@ -963,6 +904,7 @@ func (h *Handler) handleDeleteModel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Failed to save config: %v", err), http.StatusInternalServerError)
 		return
 	}
+	h.reloadGatewayAfterModelSave(cfg)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
@@ -1059,6 +1001,7 @@ func (h *Handler) handleSetDefaultModel(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, fmt.Sprintf("Failed to save config: %v", err), http.StatusInternalServerError)
 		return
 	}
+	h.reloadGatewayAfterModelSave(cfg)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{
@@ -1108,6 +1051,7 @@ func (h *Handler) handleUpdateDefaultChain(w http.ResponseWriter, r *http.Reques
 		http.Error(w, fmt.Sprintf("Failed to save config: %v", err), http.StatusInternalServerError)
 		return
 	}
+	h.reloadGatewayAfterModelSave(cfg)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(defaultChainResponse{
@@ -1262,6 +1206,9 @@ func fetchUpstreamModels(ctx context.Context, provider, apiBase, apiKey string) 
 	case "nearai":
 		fetchURL = apiBase + "/model/list"
 		return fetchNearAIModels(ctx, fetchURL, apiKey)
+	case "opencode-go":
+		// api_base is the family-agnostic root; the OpenAI-style list lives under /v1.
+		return fetchOpenAICompatibleModels(ctx, apiBase+"/v1/models", apiKey)
 	default:
 		// OpenAI-compatible: /v1/models
 		fetchURL = apiBase + "/models"
@@ -1317,68 +1264,21 @@ func fetchNearAIModels(ctx context.Context, fetchURL, apiKey string) ([]upstream
 }
 
 func fetchOpenAICompatibleModels(ctx context.Context, fetchURL, apiKey string) ([]upstreamModel, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
+	h := http.Header{}
+	if k := strings.TrimSpace(apiKey); k != "" {
+		h.Set("Authorization", "Bearer "+k)
+	}
+	raw, err := providers.ListUpstreamModels(ctx, fetchURL, nil, h)
 	if err != nil {
 		return nil, err
 	}
-	if apiKey = strings.TrimSpace(apiKey); apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("upstream returned status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-
-	type modelItem struct {
-		ID      string `json:"id"`
-		OwnedBy string `json:"owned_by"`
-	}
-
-	// {"data": [...]} envelope. Distinguish "envelope shape with empty list"
-	// from "object without a data key" via Data being non-nil after unmarshal:
-	// json.Unmarshal sets Data to []modelItem{} for `{"data":[]}` but leaves
-	// it as nil when "data" is absent or null.
-	var envelope struct {
-		Data []modelItem `json:"data"`
-	}
-	if err := json.Unmarshal(body, &envelope); err == nil && envelope.Data != nil {
-		models := make([]upstreamModel, 0, len(envelope.Data))
-		for _, m := range envelope.Data {
-			if m.ID != "" {
-				models = append(models, upstreamModel{ID: m.ID, OwnedBy: m.OwnedBy})
-			}
+	models := make([]upstreamModel, 0, len(raw))
+	for _, e := range raw {
+		if e.ID != "" {
+			models = append(models, upstreamModel{ID: e.ID, OwnedBy: e.OwnedBy})
 		}
-		return models, nil
 	}
-
-	// Bare-array shape, including `[]`.
-	var arr []modelItem
-	if err := json.Unmarshal(body, &arr); err == nil {
-		models := make([]upstreamModel, 0, len(arr))
-		for _, m := range arr {
-			if m.ID != "" {
-				models = append(models, upstreamModel{ID: m.ID, OwnedBy: m.OwnedBy})
-			}
-		}
-		return models, nil
-	}
-
-	preview := body
-	if len(preview) > 256 {
-		preview = preview[:256]
-	}
-	return nil, fmt.Errorf("decode response: unrecognized shape: %s", strings.TrimSpace(string(preview)))
+	return models, nil
 }
 
 func fetchOllamaModels(ctx context.Context, fetchURL string) ([]upstreamModel, error) {
@@ -1585,27 +1485,45 @@ func (h *Handler) handleTestInlineModel(w http.ResponseWriter, r *http.Request) 
 	json.NewEncoder(w).Encode(result)
 }
 
-// probeModelConnectivity performs a real network probe to verify model endpoint reachability.
+// probeModelConnectivity performs a real network probe to verify model endpoint
+// reachability. Explicit user-triggered tests use a longer timeout than the
+// local availability probes because remote endpoints may need a fresh TLS
+// handshake and return large /models catalogs.
 func probeModelConnectivity(m *config.ModelConfig) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), modelConnectivityProbeTimeout)
+	defer cancel()
+	return probeModelConnectivityContext(ctx, m)
+}
+
+func probeModelConnectivityContext(ctx context.Context, m *config.ModelConfig) bool {
 	apiBase := modelProbeAPIBase(m)
 	protocol, modelID := splitModel(m)
 
 	switch protocol {
 	case "ollama":
-		return probeOllamaModel(apiBase, modelID)
+		return probeOllamaModelContext(ctx, apiBase, modelID)
 	case "vllm", "lmstudio", "gpt4free":
-		return probeOpenAICompatibleModel(apiBase, modelID, m.APIKey())
+		return probeOpenAICompatibleModelContext(ctx, apiBase, modelID, m.APIKey())
 	case "github-copilot":
-		return probeTCPService(apiBase)
+		return probeTCPServiceContext(ctx, apiBase)
+	case "anthropic", "anthropic-messages", "alibaba-coding-anthropic":
+		if hasLocalAPIBase(apiBase) {
+			// Local Anthropic-compatible endpoint (for example a proxy): the
+			// model listing contract may not be implemented, so only check TCP.
+			return probeTCPServiceContext(ctx, apiBase)
+		}
+		return probeAnthropicModelContext(ctx, apiBase, modelID, m.APIKey())
 	case "claude-cli":
 		return probeCommandAvailable("claude")
 	case "codex-cli":
 		return probeCommandAvailable("codex")
+	case "gemini":
+		return probeGeminiModelContext(ctx, apiBase, modelID, m.APIKey())
 	default:
-		// For remote providers (OpenAI, Anthropic, Gemini, DeepSeek, etc.),
+		// For remote providers (OpenAI, Anthropic, DeepSeek, etc.),
 		// make a real GET /models request to verify connectivity and credentials.
 		if apiBase != "" {
-			return probeOpenAICompatibleModel(apiBase, modelID, m.APIKey())
+			return probeOpenAICompatibleModelContext(ctx, apiBase, modelID, m.APIKey())
 		}
 		return false
 	}

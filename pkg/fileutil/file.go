@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
 )
 
 // WriteFileAtomic atomically writes data to a file using a temp file + rename pattern.
@@ -50,18 +49,30 @@ import (
 //	// Public readable file
 //	err := utils.WriteFileAtomic("public.txt", data, 0o644)
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomic(path, data, perm, true)
+}
+
+// WriteFileAtomicNoSync writes data atomically like WriteFileAtomic (temp file
+// + rename), but skips the fsync calls on the temp file and its directory.
+// Readers never observe a torn or partially written file because the rename is
+// still atomic; only durability across a hard power failure is given up, and
+// the most recent writes may be lost.
+//
+// Reserve this variant for high-frequency updates where that trade-off is
+// intentional, such as session metadata on flash-constrained devices.
+func WriteFileAtomicNoSync(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomic(path, data, perm, false)
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode, sync bool) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 
-	// Create temp file in the same directory (ensures atomic rename works)
-	// Using a hidden prefix (.tmp-) to avoid issues with some tools
-	tmpFile, err := os.OpenFile(
-		filepath.Join(dir, fmt.Sprintf(".tmp-%d-%d", os.Getpid(), time.Now().UnixNano())),
-		os.O_WRONLY|os.O_CREATE|os.O_EXCL,
-		perm,
-	)
+	// Create temp file in the same directory (ensures atomic rename works).
+	// CreateTemp guarantees a unique name even when writers race on the clock.
+	tmpFile, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp file: %w", err)
 	}
@@ -85,8 +96,10 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	// CRITICAL: Force sync to storage medium before any other operations.
 	// This ensures data is physically written to disk, not just cached.
 	// Essential for SD cards, eMMC, and other flash storage on edge devices.
-	if err := tmpFile.Sync(); err != nil {
-		return fmt.Errorf("failed to sync temp file: %w", err)
+	if sync {
+		if err := tmpFile.Sync(); err != nil {
+			return fmt.Errorf("failed to sync temp file: %w", err)
+		}
 	}
 
 	// Set file permissions before closing
@@ -108,9 +121,11 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 
 	// Sync directory to ensure rename is durable
 	// This prevents the renamed file from disappearing after a crash
-	if dirFile, err := os.Open(dir); err == nil {
-		_ = dirFile.Sync()
-		_ = dirFile.Close()
+	if sync {
+		if dirFile, err := os.Open(dir); err == nil {
+			_ = dirFile.Sync()
+			_ = dirFile.Close()
+		}
 	}
 
 	// Success: skip cleanup (file was renamed, no temp to remove)

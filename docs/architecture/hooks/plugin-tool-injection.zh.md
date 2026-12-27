@@ -1,3 +1,7 @@
+---
+lang: zh
+description: "本文档展示如何利用 PicoClaw 的 hook 系统实现外部插件工具注入，让 LLM 能调用由外部 hook 进程实现的工具。通过 hook 系统的 respond action，外部 hook 可以：."
+---
 # 插件工具注入示例
 
 本文档展示如何利用 PicoClaw 的 hook 系统实现外部插件工具注入，让 LLM 能调用由外部 hook 进程实现的工具。
@@ -476,8 +480,8 @@ package myhooks
 
 import (
     "context"
-    "github.com/sipeed/picoclaw/pkg/agent"
-    "github.com/sipeed/picoclaw/pkg/tools"
+    "github.com/afjcjsbx/picoclaw/pkg/agent"
+    "github.com/afjcjsbx/picoclaw/pkg/tools"
 )
 
 type WeatherPluginHook struct{}
@@ -517,7 +521,7 @@ func (h *WeatherPluginHook) BeforeTool(
 
         // 设置 HookResult，使用 respond action
         next := call.Clone()
-        next.HookResult = &tools.ToolResult{
+        next.HookResult = &toolshared.ToolResult{
             ForLLM:  getWeatherData(city),
             Silent:  false,
             IsError: false,

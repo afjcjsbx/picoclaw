@@ -5,16 +5,18 @@ package agent
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
-func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipeline) (turnResult, error) {
+func (al *AgentLoop) runTurn(
+	ctx context.Context,
+	ts *turnState,
+	pipeline *Pipeline,
+) (result turnResult, err error) {
 	if ts != nil && ts.agent != nil {
 		modelMu := ts.agent.modelStateMutex()
 		modelMu.RLock()
@@ -23,6 +25,12 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 	turnCtx, turnCancel := context.WithCancel(ctx)
 	defer turnCancel()
 	ts.setTurnCancel(turnCancel)
+
+	// Steering and graceful interrupts may extend a turn past MaxIterations so
+	// the user can redirect a long task. Keep that extension bounded: without
+	// an absolute cap a steering message can keep a degenerate loop alive
+	// forever.
+	iterationHardCap := steeringIterationHardCap(ts.agent.MaxIterations)
 
 	// Inject turnState and AgentLoop into context so tools (e.g. spawn) can retrieve them.
 	turnCtx = withTurnState(turnCtx, ts)
@@ -35,8 +43,30 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 		_ = ts.requestHardAbort()
 	}
 
+	var exec *turnExecution
+	defer func() {
+		// Only child turns need their final conversation retained for a later
+		// continuation; root turns must not pay the extra slice.
+		if exec == nil || ts.parentTurnState == nil {
+			return
+		}
+		result.messages = turnHistoryMessages(exec.messages, result.finalContent)
+	}()
+
 	turnStatus := TurnEndStatusCompleted
 	defer func() {
+		// A SubTurn (and a CLI root turn) never ends before its async children,
+		// whatever the exit path (iteration cap, loop guard, hook abort, ...).
+		if ts.parentTurnState != nil || ts.joinSubTurns {
+			if dropped := ts.joinChildren(turnCtx, func(s string) string { return s }); len(dropped) > 0 {
+				logger.WarnCF("agent", "SubTurn ended with unread child results", map[string]any{
+					"agent_id": ts.agentID,
+					"turn_id":  ts.turnID,
+					"dropped":  len(dropped),
+				})
+			}
+		}
+
 		attemptedSkills := ts.attemptedSkillsSnapshot()
 		skillContextSnapshots := ts.skillContextSnapshotsSnapshot()
 		finalSuccessfulPath := []string(nil)
@@ -66,6 +96,13 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 				ToolExecutions:        ts.toolExecutionsSnapshot(),
 			},
 		)
+
+		// Mark the turn as finished so that late SubTurn results are reported as
+		// orphans and direct child turns observe that the parent ended. Hard aborts
+		// already finished the turn (directly or through the parent cascade).
+		if !ts.isFinished.Load() {
+			ts.Finish(ts.hardAbortRequested())
+		}
 	}()
 
 	if ts.hardAbortRequested() {
@@ -82,8 +119,12 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 		},
 	)
 
+	// Discovery tools stay stable: deferred tools live behind the tool_search /
+	// tool_describe / tool_call bridge and never enter the provider tool list,
+	// so there is no per-turn promotion TTL to advance here.
+
 	// SetupTurn extracts the one-time initialization phase.
-	exec, err := pipeline.SetupTurn(turnCtx, ts)
+	exec, err = pipeline.SetupTurn(turnCtx, ts)
 	if err != nil {
 		return turnResult{}, err
 	}
@@ -92,13 +133,16 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 	// Convenience references to exec fields used throughout the turn loop.
 	messages := exec.messages
 	pendingMessages := exec.pendingMessages
-	maxMediaSize := pipeline.Cfg.Agents.Defaults.GetMaxMediaSize()
 	finalContent := exec.finalContent
 
-	for ts.currentIteration() < ts.agent.MaxIterations || len(exec.pendingMessages) > 0 || func() bool {
-		graceful, _ := ts.gracefulInterruptRequested()
-		return graceful
-	}() {
+	// The graceful terminal iteration runs without tools and only once, so it
+	// may use the iteration at the cap itself.
+	for ts.currentIteration() < ts.agent.MaxIterations ||
+		(ts.currentIteration() < iterationHardCap && len(exec.pendingMessages) > 0) ||
+		(ts.currentIteration() <= iterationHardCap && func() bool {
+			graceful, _ := ts.gracefulInterruptRequested()
+			return graceful
+		}()) {
 		if ts.hardAbortRequested() {
 			turnStatus = TurnEndStatusAborted
 			return al.abortTurn(ts)
@@ -113,8 +157,13 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 			// is where ExecuteTools (or initial poll) deposits steering.
 			// We do NOT call dequeueSteeringMessagesForScope here because
 			// steering was already consumed from al.steering by ExecuteTools.
+			//
+			// Assign instead of appending: after every LLM call the local
+			// pendingMessages is already synced from exec.pendingMessages
+			// (see the CallLLM return handling below), so appending here would
+			// duplicate messages that arrived via the post-response poll.
 			if len(exec.pendingMessages) > 0 {
-				pendingMessages = append(pendingMessages, exec.pendingMessages...)
+				pendingMessages = exec.pendingMessages
 				exec.pendingMessages = nil
 			}
 		} else if !ts.opts.SkipInitialSteeringPoll {
@@ -156,13 +205,20 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 
 		// Inject pending steering messages
 		if len(pendingMessages) > 0 {
-			resolvedPending := resolveMediaRefs(pendingMessages, al.mediaStore, maxMediaSize, 0)
+			pendingMediaOpts := mediaResolveOptionsForActiveModel(pipeline.Cfg, ts, exec)
+			// A message was prepared for the model that was active when it
+			// arrived; transcribe clips the model picking it up cannot take.
+			for i := range pendingMessages {
+				pendingMessages[i] = al.transcribeUninlinableAudio(turnCtx, pendingMessages[i], pendingMediaOpts)
+			}
+			resolvedPending := resolveMediaRefsWithOptions(pendingMessages, al.mediaStore, pendingMediaOpts, 0)
 			totalContentLen := 0
 			for i, pm := range pendingMessages {
 				messages = append(messages, resolvedPending[i])
 				totalContentLen += len(pm.Content)
 				if !ts.opts.NoHistory {
-					ts.agent.Sessions.AddFullMessage(ts.sessionKey, pm)
+					warnSessionStoreError(ts.sessionKey, "add full message",
+						ts.agent.Sessions.AddFullMessage(ctx, ts.sessionKey, pm))
 					ts.recordPersistedMessage(pm)
 					ts.ingestMessage(turnCtx, al, pm)
 				}
@@ -188,6 +244,10 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 		}
 		// Always sync messages into exec.messages so CallLLM sees the updated state
 		exec.messages = messages
+
+		// Compact synchronously when the prompt reached the summarize threshold,
+		// at turn start or mid tool loop, so the turn continues from there.
+		pipeline.CompactBeforeLLM(turnCtx, ts, exec)
 
 		logger.DebugCF("agent", "LLM iteration",
 			map[string]any{
@@ -221,11 +281,13 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 				turnStatus = TurnEndStatusError
 				return turnResult{}, fmt.Errorf("hook requested turn abort")
 			}
-			// Ensure empty response falls back to DefaultResponse
+			// Ensure an empty response falls back to a user-facing message,
+			// with a dedicated hint when the model was cut off by max_tokens.
 			if finalContent == "" {
-				finalContent = ts.opts.DefaultResponse
+				finalContent = emptyResponseFallback(ts)
 			}
-			result, finalizeErr := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
+			var finalizeErr error
+			result, finalizeErr = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 			if finalizeErr != nil {
 				turnStatus = TurnEndStatusError
 			}
@@ -250,19 +312,60 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 					turnStatus = TurnEndStatusError
 					return turnResult{}, fmt.Errorf("hook requested turn abort")
 				}
+				// ExecuteTools may provide a terminal response (for example when
+				// repeated tool-call loop detection stops the turn).
+				if exec.finalContent != "" {
+					finalContent = exec.finalContent
+				}
 				// ExecuteTools returned ControlBreak:
 				// - allResponsesHandled=true: finalize without DefaultResponse (exec.finalContent empty)
 				// - allResponsesHandled=false: coordinator applies DefaultResponse before finalize
 				if exec.allResponsesHandled {
 					finalContent = ""
 				}
-				result, finalizeErr := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
+				var finalizeErr error
+				result, finalizeErr = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 				if finalizeErr != nil {
 					turnStatus = TurnEndStatusError
 				}
 				return result, finalizeErr
 			}
 		}
+	}
+
+	// Budget spent while the model still wanted tools: grant one tool-less call
+	// so it can summarize instead of the turn ending on a canned message. It is
+	// not a guarantee of completion, only a way to close the turn. History is
+	// passed as-is; the request is transient (not persisted) like other
+	// graceful-terminal hints. A failed call falls through to toolLimitResponse.
+	if finalContent == "" && ts.agent.MaxIterations > 0 && ts.currentIteration() >= ts.agent.MaxIterations &&
+		ts.requestIterationLimitSummary() {
+		logger.InfoCF("agent", "Iteration budget exhausted; requesting wrap-up summary", map[string]any{
+			"agent_id":  ts.agent.ID,
+			"iteration": ts.currentIteration(),
+			"max":       ts.agent.MaxIterations,
+		})
+		iteration := ts.currentIteration() + 1
+		ts.setIteration(iteration)
+		if _, graceErr := pipeline.CallLLM(ctx, turnCtx, ts, exec, iteration); graceErr != nil {
+			logger.WarnCF("agent", "Wrap-up summary call failed", map[string]any{
+				"agent_id": ts.agent.ID,
+				"error":    graceErr.Error(),
+			})
+		} else if !exec.abortedByHook && !exec.abortedByHardAbort {
+			finalContent = exec.finalContent
+		}
+	}
+
+	// The hard cap can end the turn with steering already pulled off the
+	// queue. Hand it back so the post-turn continuation still delivers it.
+	if ts.parentTurnState == nil {
+		al.requeueSteeringMessagesForScopeFrom(
+			ts.sessionKey,
+			exec.pendingMessages,
+			ts.opts.Dispatch.SenderID(),
+		)
+		exec.pendingMessages = nil
 	}
 
 	if ts.hardAbortRequested() {
@@ -274,7 +377,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 		if ts.currentIteration() >= ts.agent.MaxIterations && ts.agent.MaxIterations > 0 {
 			finalContent = toolLimitResponse
 		} else {
-			finalContent = ts.opts.DefaultResponse
+			finalContent = emptyResponseFallback(ts)
 		}
 	}
 
@@ -284,7 +387,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 		return al.abortTurn(ts)
 	}
 
-	result, err := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
+	result, err = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 	if err != nil {
 		turnStatus = TurnEndStatusError
 	}
@@ -309,16 +412,25 @@ func (al *AgentLoop) abortTurn(ts *turnState) (turnResult, error) {
 	return turnResult{status: TurnEndStatusAborted}, nil
 }
 
+// selectCandidates returns the model candidates and resolved model name to use
+// for a conversation turn. When model routing is configured and the incoming
+// message scores below the complexity threshold, it returns the light model
+// candidates instead of the primary ones.
+//
+// The returned (candidates, model) pair is used for all LLM calls within one
+// turn — tool follow-up iterations use the same tier as the initial call so
+// that a multi-step tool chain doesn't switch models mid-way.
 func (al *AgentLoop) selectCandidates(
 	agent *AgentInstance,
 	userMsg string,
 	history []providers.Message,
+	hasMedia bool,
 ) (candidates []providers.FallbackCandidate, model string, usedLight bool) {
 	if agent.Router == nil || len(agent.LightCandidates) == 0 {
 		return agent.Candidates, resolvedCandidateModel(agent.Candidates, agent.Model), false
 	}
 
-	_, usedLight, score := agent.Router.SelectModel(userMsg, history, agent.Model)
+	_, usedLight, score := agent.Router.SelectModelWithMedia(userMsg, history, agent.Model, hasMedia)
 	if !usedLight {
 		logger.DebugCF("agent", "Model routing: primary model selected",
 			map[string]any{
@@ -339,396 +451,61 @@ func (al *AgentLoop) selectCandidates(
 	return agent.LightCandidates, resolvedCandidateModel(agent.LightCandidates, agent.Router.LightModel()), true
 }
 
+// resolveContextManager selects the ContextManager implementation based on config.
 func (al *AgentLoop) resolveContextManager() ContextManager {
+	if al.cfg != nil && al.cfg.EphemeralSessions {
+		// Ephemeral sessions must not touch the Seahorse SQLite database.
+		return &legacyContextManager{al: al}
+	}
 	name := al.cfg.Agents.Defaults.ContextManager
-	if name == "" || name == "legacy" {
-		return &legacyContextManager{al: al}
-	}
-	factory, ok := lookupContextManager(name)
-	if !ok {
-		logger.WarnCF("agent", "Unknown context manager, falling back to legacy", map[string]any{
-			"name": name,
-		})
-		return &legacyContextManager{al: al}
-	}
-	cm, err := factory(al.cfg.Agents.Defaults.ContextManagerConfig, al)
-	if err != nil {
-		logger.WarnCF("agent", "Failed to create context manager, falling back to legacy", map[string]any{
-			"name":  name,
-			"error": err.Error(),
-		})
-		return &legacyContextManager{al: al}
-	}
-	return cm
-}
-
-func (al *AgentLoop) askSideQuestion(
-	ctx context.Context,
-	agent *AgentInstance,
-	opts *processOptions,
-	question string,
-) (string, error) {
-	if agent == nil {
-		return "", fmt.Errorf("askSideQuestion: no agent available for /btw")
-	}
-	modelMu := agent.modelStateMutex()
-	modelMu.RLock()
-	defer modelMu.RUnlock()
-
-	question = strings.TrimSpace(question)
-	if question == "" {
-		return "", fmt.Errorf("askSideQuestion: %w", fmt.Errorf("Usage: /btw <question>"))
-	}
-
-	if opts != nil {
-		normalizeProcessOptionsInPlace(opts)
-		resolved, err := resolveTurnProfileOptions(al.GetConfig(), *opts)
+	switch name {
+	case "seahorse":
+		cm, err := newSeahorseContextManager(al)
 		if err != nil {
-			return "", err
+			logger.WarnCF("agent", "Failed to create context manager, falling back to legacy", map[string]any{
+				"name":  name,
+				"error": err.Error(),
+			})
+			return &legacyContextManager{al: al}
 		}
-		*opts = resolved
-	}
-
-	var media []string
-	var channel, chatID, senderID, senderDisplayName string
-	if opts != nil {
-		media = opts.Media
-		channel = opts.Channel
-		chatID = opts.ChatID
-		senderID = opts.SenderID
-		senderDisplayName = opts.SenderDisplayName
-	}
-
-	// Build messages with context but WITHOUT adding to session history
-	var history []providers.Message
-	var summary string
-	if opts != nil && !opts.NoHistory {
-		if resp, err := al.contextManager.Assemble(ctx, &AssembleRequest{
-			SessionKey: opts.SessionKey,
-			Budget:     agent.ContextWindow,
-			MaxTokens:  agent.MaxTokens,
-		}); err == nil && resp != nil {
-			history = resp.History
-			summary = resp.Summary
+		return cm
+	default:
+		if name != "" && name != "legacy" {
+			logger.WarnCF("agent", "Unknown context manager, falling back to legacy", map[string]any{
+				"name": name,
+			})
 		}
+		return &legacyContextManager{al: al}
 	}
-
-	var promptReq PromptBuildRequest
-	if opts == nil {
-		promptReq = PromptBuildRequest{
-			History:           history,
-			Summary:           summary,
-			CurrentMessage:    question,
-			Media:             append([]string(nil), media...),
-			Channel:           channel,
-			ChatID:            chatID,
-			SenderID:          senderID,
-			SenderDisplayName: senderDisplayName,
-		}
-	} else {
-		promptReq = promptBuildRequestForProcessOptions(
-			agent,
-			*opts,
-			history,
-			summary,
-			question,
-			media,
-		)
-	}
-	promptReq.SuppressToolUseRule = true
-	promptReq.ToolUseFallback = false
-	messages := agent.ContextBuilder.BuildMessagesFromPrompt(promptReq)
-
-	maxMediaSize := al.GetConfig().Agents.Defaults.GetMaxMediaSize()
-	currentTurnStart := len(messages)
-	if strings.TrimSpace(question) != "" || len(media) > 0 {
-		currentTurnStart = len(messages) - 1
-	}
-	messages = resolveMediaRefs(messages, al.mediaStore, maxMediaSize, currentTurnStart)
-
-	activeCandidates, activeModel, usedLight := al.selectCandidates(agent, question, messages)
-	selectedModelName := sideQuestionModelName(agent, usedLight)
-
-	llmOpts := map[string]any{
-		"max_tokens":       agent.MaxTokens,
-		"temperature":      agent.Temperature,
-		"prompt_cache_key": agent.ID + ":btw",
-	}
-
-	hookModelChanged := false
-	sideSuppressReasoning := false
-	callProvider := func(
-		ctx context.Context,
-		candidate providers.FallbackCandidate,
-		model string,
-		forceModel bool,
-		callMessages []providers.Message,
-	) (*providers.LLMResponse, error) {
-		baseModelName := selectedModelName
-		if forceModel && strings.TrimSpace(model) != "" {
-			baseModelName = model
-		}
-		provider, providerModel, modelCfg, cleanup, err := al.isolatedSideQuestionProvider(
-			agent,
-			baseModelName,
-			candidate,
-		)
-		if err != nil {
-			return nil, err
-		}
-		defer cleanup()
-		if !forceModel || strings.TrimSpace(model) == "" {
-			model = providerModel
-		}
-		callOpts := llmOpts
-		settings := thinkingSettingsFromModelConfig(modelCfg)
-		sideSuppressReasoning = shouldSuppressReasoningFor(settings)
-		if _, exists := callOpts["thinking_level"]; !exists {
-			if settings.configured {
-				callOpts = shallowCloneLLMOptions(llmOpts)
-				applyThinkingOption(callOpts, provider, settings, false, agent.ID)
-			}
-		}
-		return provider.Chat(ctx, callMessages, nil, model, callOpts)
-	}
-
-	turnCtx := newTurnContext(nil, nil, nil)
-	if opts != nil {
-		turnCtx = newTurnContext(opts.Dispatch.InboundContext, opts.Dispatch.RouteResult, opts.Dispatch.SessionScope)
-	}
-	llmModel := activeModel
-	if al.hooks != nil {
-		llmReq, decision := al.hooks.BeforeLLM(ctx, &LLMHookRequest{
-			Meta: HookMeta{
-				Source:      "askSideQuestion",
-				TracePath:   "turn.llm.request",
-				turnContext: cloneTurnContext(turnCtx),
-			},
-			Context:          cloneTurnContext(turnCtx),
-			Model:            llmModel,
-			Messages:         messages,
-			Tools:            nil,
-			Options:          llmOpts,
-			GracefulTerminal: false,
-		})
-		switch decision.normalizedAction() {
-		case HookActionContinue, HookActionModify:
-			if llmReq != nil {
-				if strings.TrimSpace(llmReq.Model) != "" && llmReq.Model != llmModel {
-					hookModelChanged = true
-				}
-				llmModel = llmReq.Model
-				messages = llmReq.Messages
-				llmOpts = llmReq.Options
-				delete(llmOpts, "native_search")
-			}
-		case HookActionAbortTurn:
-			reason := decision.Reason
-			if reason == "" {
-				reason = "hook requested turn abort"
-			}
-			return "", fmt.Errorf("hook aborted turn during before_llm: %s", reason)
-		case HookActionHardAbort:
-			reason := decision.Reason
-			if reason == "" {
-				reason = "hook requested turn abort"
-			}
-			return "", fmt.Errorf("hook aborted turn during before_llm: %s", reason)
-		}
-	}
-	if hookModelChanged {
-		// Hook-selected models must not continue through the pre-hook fallback
-		// candidate list, otherwise fallback execution would call the original
-		// candidate model and silently ignore the hook decision.
-		activeCandidates = nil
-	}
-
-	callSideLLM := func(callMessages []providers.Message) (*providers.LLMResponse, error) {
-		if len(activeCandidates) > 1 && al.fallback != nil {
-			fbResult, err := al.fallback.ExecuteCandidate(
-				ctx,
-				activeCandidates,
-				func(ctx context.Context, candidate providers.FallbackCandidate) (*providers.LLMResponse, error) {
-					return callProvider(ctx, candidate, candidate.Model, false, callMessages)
-				},
-			)
-			if err != nil {
-				return nil, err
-			}
-			return fbResult.Response, nil
-		}
-
-		var candidate providers.FallbackCandidate
-		if len(activeCandidates) > 0 {
-			candidate = activeCandidates[0]
-		}
-		return callProvider(ctx, candidate, llmModel, hookModelChanged, callMessages)
-	}
-
-	// Retry without media if vision is unsupported
-	// Note: Vision retry is only applied to the initial call. If fallback chain
-	// is used, vision errors from fallback providers will not trigger retry.
-	var resp *providers.LLMResponse
-	var err error
-	resp, err = callSideLLM(messages)
-	if err != nil && hasMediaRefs(messages) && isVisionUnsupportedError(err) {
-		al.emitEvent(
-			runtimeevents.KindAgentLLMRetry,
-			HookMeta{
-				Source:      "askSideQuestion",
-				TracePath:   "turn.llm.retry",
-				turnContext: cloneTurnContext(turnCtx),
-			},
-			LLMRetryPayload{
-				Attempt:    1,
-				MaxRetries: 1,
-				Reason:     "vision_unsupported",
-				Error:      err.Error(),
-				Backoff:    0,
-			},
-		)
-		messagesWithoutMedia := stripMessageMedia(messages)
-		resp, err = callSideLLM(messagesWithoutMedia)
-	}
-	if err != nil {
-		return "", err
-	}
-	if resp == nil {
-		return "", nil
-	}
-
-	// Apply after_llm hooks
-	if al.hooks != nil {
-		llmResp, decision := al.hooks.AfterLLM(ctx, &LLMHookResponse{
-			Meta: HookMeta{
-				Source:      "askSideQuestion",
-				TracePath:   "turn.llm.response",
-				turnContext: cloneTurnContext(turnCtx),
-			},
-			Context:  cloneTurnContext(turnCtx),
-			Model:    llmModel,
-			Response: resp,
-		})
-		switch decision.normalizedAction() {
-		case HookActionContinue, HookActionModify:
-			if llmResp != nil && llmResp.Response != nil {
-				resp = llmResp.Response
-			}
-		case HookActionAbortTurn, HookActionHardAbort:
-			reason := decision.Reason
-			if reason == "" {
-				reason = "hook requested turn abort"
-			}
-			return "", fmt.Errorf("hook aborted turn during after_llm: %s", reason)
-		}
-	}
-	if sideSuppressReasoning {
-		resp.Reasoning = ""
-		resp.ReasoningContent = ""
-		resp.ReasoningDetails = nil
-	}
-
-	return sideQuestionResponseContent(resp), nil
 }
 
-func (al *AgentLoop) isolatedSideQuestionProvider(
-	agent *AgentInstance,
-	baseModelName string,
-	candidate providers.FallbackCandidate,
-) (providers.LLMProvider, string, *config.ModelConfig, func(), error) {
-	if agent == nil {
-		return nil, "", nil, func() {}, fmt.Errorf("isolatedSideQuestionProvider: no agent available for /btw")
+// steeringIterationHardCap bounds how far steering/graceful interrupts can
+// extend a turn beyond MaxIterations. The extra room is intentionally generous
+// for normal redirects but finite, so a model that keeps looping cannot burn
+// tokens indefinitely.
+func steeringIterationHardCap(maxIterations int) int {
+	if maxIterations <= 0 {
+		return 0
 	}
-
-	modelCfg, err := al.sideQuestionModelConfig(agent, baseModelName, candidate)
-	if err != nil {
-		return nil, "", nil, func() {}, fmt.Errorf("isolatedSideQuestionProvider: %w", err)
+	hardCap := maxIterations * 3
+	if floor := maxIterations + 20; floor > hardCap {
+		hardCap = floor
 	}
-
-	factory := al.providerFactory
-	if factory == nil {
-		factory = providers.CreateProviderFromConfig
-	}
-	provider, modelID, err := factory(modelCfg)
-	if err != nil {
-		return nil, "", nil, func() {}, fmt.Errorf("isolatedSideQuestionProvider: %w", err)
-	}
-
-	cleanup := func() {
-		closeProviderIfStateful(provider)
-	}
-	return provider, modelID, modelCfg, cleanup, nil
+	return hardCap
 }
 
-func (al *AgentLoop) sideQuestionModelConfig(
-	agent *AgentInstance,
-	baseModelName string,
-	candidate providers.FallbackCandidate,
-) (*config.ModelConfig, error) {
-	if agent == nil {
-		return nil, fmt.Errorf("sideQuestionModelConfig: no agent available for /btw")
+// turnHistoryMessages copies the child conversation and makes sure the final
+// assistant answer is included even when NoHistory skipped session persistence.
+func turnHistoryMessages(messages []providers.Message, finalContent string) []providers.Message {
+	out := append([]providers.Message(nil), messages...)
+	if finalContent == "" {
+		return out
 	}
-	if candidate.ConfigIndex > 0 {
-		if modelCfg, err := resolvedCandidateModelConfig(
-			al.GetConfig(),
-			candidate,
-			agent.Workspace,
-		); err == nil {
-			return modelCfg, nil
+	if len(out) > 0 {
+		last := out[len(out)-1]
+		if last.Role == "assistant" && last.Content == finalContent {
+			return out
 		}
 	}
-
-	if name := modelAliasFromCandidateIdentityKey(candidate.IdentityKey); name != "" {
-		modelCfg, err := resolvedRuntimeModelConfig(al.GetConfig(), name, agent.Workspace)
-		if err == nil {
-			return modelCfg, nil
-		}
-		// Fallback: create a minimal config if lookup fails
-	}
-
-	// Older identity keys used provider/model; keep resolving those by model.
-	if name := modelNameFromIdentityKey(candidate.IdentityKey); name != "" {
-		modelCfg, err := resolvedRuntimeModelConfig(al.GetConfig(), name, agent.Workspace)
-		if err == nil {
-			return modelCfg, nil
-		}
-		// Fallback: create a minimal config if lookup fails
-	}
-
-	if candidate.Provider != "" && candidate.Model != "" {
-		candidateRef := providers.NormalizeProvider(candidate.Provider) + "/" + candidate.Model
-		if modelCfg, err := resolvedRuntimeModelConfig(al.GetConfig(), candidateRef, agent.Workspace); err == nil {
-			return modelCfg, nil
-		}
-		return &config.ModelConfig{
-			ModelName: candidateRef,
-			Model:     candidateRef,
-			Workspace: agent.Workspace,
-		}, nil
-	}
-
-	// Otherwise, clean up the base model name and use it
-	baseModelName = strings.TrimSpace(baseModelName)
-	modelCfg, err := resolvedRuntimeModelConfig(al.GetConfig(), baseModelName, agent.Workspace)
-	if err != nil {
-		// Fallback: create a minimal config for test scenarios
-		model := strings.TrimSpace(baseModelName)
-		if candidate.Model != "" {
-			model = candidate.Model
-		}
-		if candidate.Provider != "" && candidate.Model != "" {
-			model = providers.NormalizeProvider(candidate.Provider) + "/" + candidate.Model
-		} else {
-			model = ensureProtocolModel(model)
-		}
-		return &config.ModelConfig{
-			ModelName: baseModelName,
-			Model:     model,
-			Workspace: agent.Workspace,
-		}, nil
-	}
-
-	// If candidate specifies a different provider/model, override
-	clone := *modelCfg
-	return &clone, nil
+	return append(out, providers.Message{Role: "assistant", Content: finalContent})
 }

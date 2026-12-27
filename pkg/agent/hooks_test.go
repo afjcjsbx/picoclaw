@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/routing"
-	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/routing"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func newHookTestLoop(
@@ -83,6 +83,63 @@ func TestHookManager_SortsInProcessBeforeProcess(t *testing.T) {
 	}
 	if ordered[1].Name != "process" {
 		t.Fatalf("expected process hook second, got %q", ordered[1].Name)
+	}
+}
+
+func TestHookManager_NoHooksReturnsInputWithoutCloning(t *testing.T) {
+	hm := NewHookManager(nil)
+	defer hm.Close()
+
+	llmReq := &LLMHookRequest{
+		Model:    "test-model",
+		Messages: []providers.Message{{Role: "user", Content: "hello"}},
+	}
+	gotReq, decision := hm.BeforeLLM(context.Background(), llmReq)
+	if gotReq != llmReq || decision.Action != HookActionContinue {
+		t.Fatalf("BeforeLLM() = (%p, %v), want original request and continue", gotReq, decision)
+	}
+
+	llmResp := &LLMHookResponse{
+		Model:    "test-model",
+		Response: &providers.LLMResponse{Content: "ok"},
+	}
+	gotResp, decision := hm.AfterLLM(context.Background(), llmResp)
+	if gotResp != llmResp || decision.Action != HookActionContinue {
+		t.Fatalf("AfterLLM() = (%p, %v), want original response and continue", gotResp, decision)
+	}
+
+	call := &ToolCallHookRequest{Tool: "echo", Arguments: map[string]any{"text": "hello"}}
+	gotCall, decision := hm.BeforeTool(context.Background(), call)
+	if gotCall != call || decision.Action != HookActionContinue {
+		t.Fatalf("BeforeTool() = (%p, %v), want original call and continue", gotCall, decision)
+	}
+
+	result := &ToolResultHookResponse{Tool: "echo", Result: &toolshared.ToolResult{}}
+	gotResult, decision := hm.AfterTool(context.Background(), result)
+	if gotResult != result || decision.Action != HookActionContinue {
+		t.Fatalf("AfterTool() = (%p, %v), want original result and continue", gotResult, decision)
+	}
+
+	if approval := hm.ApproveTool(context.Background(), &ToolApprovalRequest{Tool: "echo"}); !approval.Approved {
+		t.Fatalf("ApproveTool() = %+v, want approved", approval)
+	}
+}
+
+func TestHookManager_NonMatchingHooksReturnInputWithoutCloning(t *testing.T) {
+	hm := NewHookManager(nil)
+	defer hm.Close()
+
+	if err := hm.Mount(HookRegistration{Name: "observer-only", Hook: struct{}{}}); err != nil {
+		t.Fatalf("Mount() error = %v", err)
+	}
+
+	req := &LLMHookRequest{
+		Model:    "test-model",
+		Messages: []providers.Message{{Role: "user", Content: "hello"}},
+	}
+	got, decision := hm.BeforeLLM(context.Background(), req)
+	if got != req || decision.Action != HookActionContinue {
+		t.Fatalf("BeforeLLM() = (%p, %v), want original request and continue", got, decision)
 	}
 }
 
@@ -155,7 +212,10 @@ type dualRuntimeObserverHook struct {
 	runtimeCh chan runtimeevents.Event
 }
 
-func (h *dualRuntimeObserverHook) OnRuntimeEvent(ctx context.Context, evt runtimeevents.Event) error {
+func (h *dualRuntimeObserverHook) OnRuntimeEvent(
+	ctx context.Context,
+	evt runtimeevents.Event,
+) error {
 	if evt.Kind == runtimeevents.KindAgentTurnEnd {
 		select {
 		case h.runtimeCh <- evt:
@@ -191,7 +251,10 @@ func (h *llmUserAppendHook) BeforeLLM(
 	req *LLMHookRequest,
 ) (*LLMHookRequest, HookDecision, error) {
 	next := req.Clone()
-	next.Messages = append(next.Messages, providers.Message{Role: "user", Content: "extra user context"})
+	next.Messages = append(
+		next.Messages,
+		providers.Message{Role: "user", Content: "extra user context"},
+	)
 	return next, HookDecision{Action: HookActionModify}, nil
 }
 
@@ -231,7 +294,10 @@ func (h *llmJSONRoundTripUserAppendHook) BeforeLLM(
 	next.Model = decoded.Model
 	next.Messages = decoded.Messages
 	next.Tools = decoded.Tools
-	next.Messages = append(next.Messages, providers.Message{Role: "user", Content: "json extra user context"})
+	next.Messages = append(
+		next.Messages,
+		providers.Message{Role: "user", Content: "json extra user context"},
+	)
 	return next, HookDecision{Action: HookActionModify}, nil
 }
 
@@ -416,14 +482,70 @@ func TestHookManager_BeforeLLMControlsToolDefinitionMutation(t *testing.T) {
 	if got.Model != "changed-model" {
 		t.Fatalf("model = %q, want changed-model", got.Model)
 	}
-	if len(got.Tools) != 1 {
-		t.Fatalf("tools len = %d, want original 1", len(got.Tools))
+	// Existing tools must be preserved verbatim; hook-added tools are appended.
+	if len(got.Tools) != 2 {
+		t.Fatalf("tools len = %d, want 2 (1 original + 1 injected)", len(got.Tools))
+	}
+	if got.Tools[0].Function.Name != "mcp_github_create_issue" {
+		t.Fatalf("tool[0] name = %q, want original", got.Tools[0].Function.Name)
 	}
 	if got.Tools[0].Function.Description != "create issue" {
 		t.Fatalf("tool description = %q, want original", got.Tools[0].Function.Description)
 	}
-	if got.Tools[0].PromptSource != "mcp:github" || got.Tools[0].PromptSlot != string(PromptSlotMCP) {
+	if got.Tools[0].PromptSource != "mcp:github" ||
+		got.Tools[0].PromptSlot != string(PromptSlotMCP) {
 		t.Fatalf("tool prompt metadata = %#v, want original mcp metadata", got.Tools[0])
+	}
+	if got.Tools[1].Function.Name != "hook_tool" {
+		t.Fatalf("tool[1] name = %q, want hook_tool", got.Tools[1].Function.Name)
+	}
+}
+
+type llmToolRemoveHook struct{}
+
+func (h *llmToolRemoveHook) BeforeLLM(
+	ctx context.Context,
+	req *LLMHookRequest,
+) (*LLMHookRequest, HookDecision, error) {
+	next := req.Clone()
+	next.Tools = nil
+	return next, HookDecision{Action: HookActionModify}, nil
+}
+
+func (h *llmToolRemoveHook) AfterLLM(
+	ctx context.Context,
+	resp *LLMHookResponse,
+) (*LLMHookResponse, HookDecision, error) {
+	return resp.Clone(), HookDecision{Action: HookActionContinue}, nil
+}
+
+func TestHookManager_BeforeLLMRejectsToolDefinitionRemoval(t *testing.T) {
+	hm := NewHookManager(nil)
+	if err := hm.Mount(NamedHook("remove-tool", &llmToolRemoveHook{})); err != nil {
+		t.Fatalf("Mount() error = %v", err)
+	}
+
+	req := &LLMHookRequest{
+		Model: "model",
+		Messages: []providers.Message{
+			{Role: "system", Content: "system"},
+			{Role: "user", Content: "hello"},
+		},
+		Tools: []providers.ToolDefinition{
+			{
+				Type: "function",
+				Function: providers.ToolFunctionDefinition{
+					Name:        "bash",
+					Description: "run shell",
+					Parameters:  map[string]any{"type": "object"},
+				},
+			},
+		},
+	}
+
+	got, _ := hm.BeforeLLM(context.Background(), req)
+	if len(got.Tools) != 1 || got.Tools[0].Function.Name != "bash" {
+		t.Fatalf("tools = %#v, want original bash tool preserved", got.Tools)
 	}
 }
 
@@ -438,38 +560,38 @@ func TestAgentLoop_Hooks_ObserverAndLLMInterceptor(t *testing.T) {
 	}
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "hello",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-1",
+			UserMessage: "hello",
+			InboundContext: &bus.InboundContext{
+				Channel:  "cli",
+				ChatID:   "direct",
+				ChatType: "direct",
+				SenderID: "hook-user",
+			},
+			RouteResult: &routing.ResolvedRoute{
+				AgentID:   "main",
+				Channel:   "cli",
+				AccountID: routing.DefaultAccountID,
+				SessionPolicy: routing.SessionPolicy{
+					Dimensions: []string{"sender"},
+				},
+				MatchedBy: "default",
+			},
+			SessionScope: &session.SessionScope{
+				Version:    session.ScopeVersionV1,
+				AgentID:    "main",
+				Channel:    "cli",
+				Account:    routing.DefaultAccountID,
+				Dimensions: []string{"sender"},
+				Values: map[string]string{
+					"sender": "hook-user",
+				},
+			},
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
-		InboundContext: &bus.InboundContext{
-			Channel:  "cli",
-			ChatID:   "direct",
-			ChatType: "direct",
-			SenderID: "hook-user",
-		},
-		RouteResult: &routing.ResolvedRoute{
-			AgentID:   "main",
-			Channel:   "cli",
-			AccountID: routing.DefaultAccountID,
-			SessionPolicy: routing.SessionPolicy{
-				Dimensions: []string{"sender"},
-			},
-			MatchedBy: "default",
-		},
-		SessionScope: &session.SessionScope{
-			Version:    session.ScopeVersionV1,
-			AgentID:    "main",
-			Channel:    "cli",
-			Account:    routing.DefaultAccountID,
-			Dimensions: []string{"sender"},
-			Values: map[string]string{
-				"sender": "hook-user",
-			},
-		},
 	})
 	if err != nil {
 		t.Fatalf("runAgentLoop failed: %v", err)
@@ -524,21 +646,21 @@ func TestAgentLoop_Hooks_RuntimeObserverReceivesEvents(t *testing.T) {
 	}
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "hello",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-1",
+			UserMessage: "hello",
+			InboundContext: &bus.InboundContext{
+				Channel:   "cli",
+				Account:   "default",
+				ChatID:    "direct",
+				ChatType:  "direct",
+				SenderID:  "hook-user",
+				MessageID: "msg-1",
+			},
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
-		InboundContext: &bus.InboundContext{
-			Channel:   "cli",
-			Account:   "default",
-			ChatID:    "direct",
-			ChatType:  "direct",
-			SenderID:  "hook-user",
-			MessageID: "msg-1",
-		},
 	})
 	if err != nil {
 		t.Fatalf("runAgentLoop failed: %v", err)
@@ -560,91 +682,6 @@ func TestAgentLoop_Hooks_RuntimeObserverReceivesEvents(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for runtime observer event")
-	}
-}
-
-func TestAgentLoop_BtwCommand_UsesLLMHooks(t *testing.T) {
-	provider := &llmHookTestProvider{}
-	al, agent, cleanup := newHookTestLoop(t, provider)
-	defer cleanup()
-	useTestSideQuestionProvider(al, provider)
-
-	hook := &llmObserverHook{eventCh: make(chan runtimeevents.Event, 1)}
-	if err := al.MountHook(NamedHook("llm-observer", hook)); err != nil {
-		t.Fatalf("MountHook failed: %v", err)
-	}
-
-	response, handled := al.handleCommand(context.Background(), bus.InboundMessage{
-		Context: bus.InboundContext{
-			Channel:  "cli",
-			ChatID:   "direct",
-			ChatType: "direct",
-			SenderID: "hook-user",
-		},
-		Content: "/btw hello",
-	}, agent, &processOptions{
-		Dispatch: DispatchRequest{
-			SessionKey: "session-1",
-			InboundContext: &bus.InboundContext{
-				Channel:  "cli",
-				ChatID:   "direct",
-				ChatType: "direct",
-				SenderID: "hook-user",
-			},
-			RouteResult: &routing.ResolvedRoute{
-				AgentID:   "main",
-				Channel:   "cli",
-				AccountID: routing.DefaultAccountID,
-				SessionPolicy: routing.SessionPolicy{
-					Dimensions: []string{"sender"},
-				},
-				MatchedBy: "default",
-			},
-			SessionScope: &session.SessionScope{
-				Version:    session.ScopeVersionV1,
-				AgentID:    "main",
-				Channel:    "cli",
-				Account:    routing.DefaultAccountID,
-				Dimensions: []string{"sender"},
-				Values: map[string]string{
-					"sender": "hook-user",
-				},
-			},
-			UserMessage: "/btw hello",
-		},
-		SessionKey:        "session-1",
-		Channel:           "cli",
-		ChatID:            "direct",
-		SenderID:          "hook-user",
-		SenderDisplayName: "Hook User",
-	})
-	if !handled {
-		t.Fatal("expected /btw command to be handled")
-	}
-	if response != "hooked content" {
-		t.Fatalf("expected hooked content, got %q", response)
-	}
-
-	provider.mu.Lock()
-	lastModel := provider.lastModel
-	provider.mu.Unlock()
-	if lastModel != "hook-model" {
-		t.Fatalf("expected model hook-model, got %q", lastModel)
-	}
-	if hook.lastInbound == nil {
-		t.Fatal("expected hook to receive inbound context")
-	}
-	if hook.lastInbound.Channel != "cli" || hook.lastInbound.SenderID != "hook-user" {
-		t.Fatalf("hook inbound context = %+v", hook.lastInbound)
-	}
-	if hook.lastInbound.ChatID != "direct" {
-		t.Fatalf("hook inbound chat ID = %q, want direct", hook.lastInbound.ChatID)
-	}
-	if hook.lastRoute == nil || hook.lastRoute.AgentID != "main" {
-		t.Fatalf("expected hook route context for /btw, got %+v", hook.lastRoute)
-	}
-	if hook.lastScope == nil || hook.lastScope.Values["sender"] != "hook-user" {
-		t.Fatalf("expected hook session scope for /btw, got %+v", hook.lastScope)
 	}
 }
 
@@ -707,9 +744,9 @@ func (t *echoTextTool) Parameters() map[string]any {
 	}
 }
 
-func (t *echoTextTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *echoTextTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	text, _ := args["text"].(string)
-	return tools.SilentResult(text)
+	return toolshared.SilentResult(text)
 }
 
 type toolRewriteHook struct{}
@@ -761,10 +798,7 @@ func TestAgentLoop_Hooks_ToolInterceptorCanRewrite(t *testing.T) {
 	}
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run tool",
+		Dispatch:        DispatchRequest{SessionKey: "session-1", UserMessage: "run tool"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -798,9 +832,12 @@ func (t *echoTextRewrittenTool) Parameters() map[string]any {
 	}
 }
 
-func (t *echoTextRewrittenTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *echoTextRewrittenTool) Execute(
+	ctx context.Context,
+	args map[string]any,
+) *toolshared.ToolResult {
 	text, _ := args["text"].(string)
-	return tools.SilentResult("rewritten:" + text)
+	return toolshared.SilentResult("rewritten:" + text)
 }
 
 func TestAgentLoop_Hooks_ToolFeedbackUsesRewrittenToolName(t *testing.T) {
@@ -816,10 +853,14 @@ func TestAgentLoop_Hooks_ToolFeedbackUsesRewrittenToolName(t *testing.T) {
 	}
 
 	_, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run tool",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-1",
+			UserMessage: "run tool",
+			InboundContext: &bus.InboundContext{
+				Channel: "cli",
+				ChatID:  "direct",
+			},
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -848,7 +889,10 @@ func TestAgentLoop_Hooks_ToolFeedbackUsesRewrittenToolName(t *testing.T) {
 
 type denyApprovalHook struct{}
 
-func (h *denyApprovalHook) ApproveTool(ctx context.Context, req *ToolApprovalRequest) (ApprovalDecision, error) {
+func (h *denyApprovalHook) ApproveTool(
+	ctx context.Context,
+	req *ToolApprovalRequest,
+) (ApprovalDecision, error) {
 	return ApprovalDecision{
 		Approved: false,
 		Reason:   "blocked",
@@ -874,10 +918,7 @@ func TestAgentLoop_Hooks_ToolApproverCanDeny(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run tool",
+		Dispatch:        DispatchRequest{SessionKey: "session-1", UserMessage: "run tool"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -886,8 +927,8 @@ func TestAgentLoop_Hooks_ToolApproverCanDeny(t *testing.T) {
 		t.Fatalf("runAgentLoop failed: %v", err)
 	}
 	expected := "Tool execution denied by approval hook: blocked"
-	if resp != expected {
-		t.Fatalf("expected %q, got %q", expected, resp)
+	if !strings.HasPrefix(resp, expected) || !strings.Contains(resp, "[Denied]") {
+		t.Fatalf("expected %q with a denial notice, got %q", expected, resp)
 	}
 
 	events := collectRuntimeEventStream(runtimeCh)
@@ -915,7 +956,7 @@ func (h *respondHook) BeforeTool(
 ) (*ToolCallHookRequest, HookDecision, error) {
 	if h.respondTools[call.Tool] {
 		next := call.Clone()
-		next.HookResult = &tools.ToolResult{
+		next.HookResult = &toolshared.ToolResult{
 			ForLLM:  "hook-responded: " + call.Tool,
 			ForUser: "",
 			Silent:  false,
@@ -955,10 +996,7 @@ func TestAgentLoop_Hooks_ToolRespondAction(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run tool",
+		Dispatch:        DispatchRequest{SessionKey: "session-1", UserMessage: "run tool"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -1026,10 +1064,7 @@ func TestAgentLoop_Hooks_ToolDenyAction(t *testing.T) {
 	}
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-1",
-		Channel:         "cli",
-		ChatID:          "direct",
-		UserMessage:     "run tool",
+		Dispatch:        DispatchRequest{SessionKey: "session-1", UserMessage: "run tool"},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -1039,8 +1074,8 @@ func TestAgentLoop_Hooks_ToolDenyAction(t *testing.T) {
 	}
 
 	expected := "Tool execution denied by hook: tool denied by hook"
-	if resp != expected {
-		t.Fatalf("expected %q, got %q", expected, resp)
+	if !strings.HasPrefix(resp, expected) || !strings.Contains(resp, "[Denied]") {
+		t.Fatalf("expected %q with a denial notice, got %q", expected, resp)
 	}
 }
 
@@ -1086,7 +1121,7 @@ func (h *respondWithMediaHook) BeforeTool(
 ) (*ToolCallHookRequest, HookDecision, error) {
 	if h.respondTools[call.Tool] {
 		next := call.Clone()
-		next.HookResult = &tools.ToolResult{
+		next.HookResult = &toolshared.ToolResult{
 			ForLLM:          h.forLLM,
 			ForUser:         "media result",
 			Media:           h.media,
@@ -1111,7 +1146,10 @@ type errorMediaChannel struct {
 	sendErr error
 }
 
-func (f *errorMediaChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) ([]string, error) {
+func (f *errorMediaChannel) SendMedia(
+	ctx context.Context,
+	msg bus.OutboundMediaMessage,
+) ([]string, error) {
 	return nil, f.sendErr
 }
 
@@ -1149,10 +1187,14 @@ func TestAgentLoop_HookRespond_MediaError(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	_, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-media-err",
-		Channel:         "discord",
-		ChatID:          "chat1",
-		UserMessage:     "send media",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-media-err",
+			UserMessage: "send media",
+			InboundContext: &bus.InboundContext{
+				Channel: "discord",
+				ChatID:  "chat1",
+			},
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -1209,10 +1251,10 @@ func TestAgentLoop_HookRespond_BusFallback(t *testing.T) {
 	defer closeRuntimeEvents()
 
 	resp, err := al.runAgentLoop(context.Background(), agent, processOptions{
-		SessionKey:      "session-bus-fallback",
-		Channel:         "cli",
-		ChatID:          "chat1",
-		UserMessage:     "send media",
+		Dispatch: DispatchRequest{
+			SessionKey:  "session-bus-fallback",
+			UserMessage: "send media",
+		},
 		DefaultResponse: defaultResponse,
 		EnableSummary:   false,
 		SendResponse:    false,
@@ -1297,7 +1339,8 @@ func TestAgentLoop_HookRespond_ResponseHandledMediaPreservesOutboundContext(t *t
 		t.Fatalf("expected exactly 1 sent media message, got %d", len(telegramChannel.sentMedia))
 	}
 	sent := telegramChannel.sentMedia[0]
-	if sent.Context.Channel != "telegram" || sent.Context.ChatID != "-100123" || sent.Context.TopicID != "42" {
+	if sent.Context.Channel != "telegram" || sent.Context.ChatID != "-100123" ||
+		sent.Context.TopicID != "42" {
 		t.Fatalf("unexpected media context: %+v", sent.Context)
 	}
 	if sent.AgentID != agent.ID {
@@ -1357,7 +1400,9 @@ func TestAgentLoop_HookRespond_InterruptSkipsRemaining(t *testing.T) {
 	defer cleanup()
 
 	tool1ExecCh := make(chan struct{}, 1)
-	al.RegisterTool(&slowTool{name: "tool_two", duration: 100 * time.Millisecond, execCh: tool1ExecCh})
+	al.RegisterTool(
+		&slowTool{name: "tool_two", duration: 100 * time.Millisecond, execCh: tool1ExecCh},
+	)
 	al.RegisterTool(&slowTool{name: "tool_three", duration: 100 * time.Millisecond})
 
 	hook := &respondHook{
@@ -1399,8 +1444,8 @@ func TestAgentLoop_HookRespond_InterruptSkipsRemaining(t *testing.T) {
 		t.Fatal("timeout waiting for tool execution to start")
 	}
 
-	if err := al.InterruptGraceful("stop now"); err != nil {
-		t.Fatalf("InterruptGraceful failed: %v", err)
+	if err := interruptGracefulForTest(al, "stop now"); err != nil {
+		t.Fatalf("interruptGracefulForTest: %v", err)
 	}
 
 	select {
@@ -1493,7 +1538,7 @@ func TestAgentLoop_HookRespond_SteeringSkipsRemaining(t *testing.T) {
 			if !ok || payload.Tool != "tool_one" {
 				continue
 			}
-			al.Steer(providers.Message{Role: "user", Content: "change direction"})
+			_ = steerForTest(al, providers.Message{Role: "user", Content: "change direction"})
 			steered = true
 		case <-deadline:
 			t.Fatal("timeout waiting for tool_one to finish before steering")

@@ -54,24 +54,24 @@ export function MarketSkillCard({
 
   return (
     <Card
-      className="group border-border/40 bg-card/40 hover:border-border/80 hover:bg-card relative overflow-hidden transition-all hover:shadow-md"
+      className="group border-border bg-card hover:border-border-strong relative overflow-hidden transition-colors"
       size="sm"
     >
       {result.installed && (
-        <div className="absolute inset-x-0 top-0 h-1 bg-emerald-500/20" />
+        <div className="from-pc-orange/30 via-pc-orange to-pc-tangerine absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r" />
       )}
       <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0 flex-1 space-y-2">
             <div className="mb-1 flex flex-wrap items-center gap-2">
-              <CardTitle className="text-base font-semibold tracking-tight">
+              <CardTitle className="text-base font-medium tracking-[-0.015em]">
                 {result.display_name || result.slug}
               </CardTitle>
-              <span className="bg-muted/60 text-muted-foreground ring-border/50 inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-semibold tracking-wider uppercase ring-1 ring-inset">
+              <span className="border-border bg-surface text-muted-foreground font-label inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-medium tracking-wider uppercase">
                 {result.registry_name}
               </span>
               {result.installed ? (
-                <span className="inline-flex items-center rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 ring-1 ring-emerald-500/20 ring-inset">
+                <span className="border-pc-orange/30 bg-pc-orange/10 text-brand font-label inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-medium tracking-wide uppercase">
                   {t("pages.agent.skills.marketplace_installed")}
                 </span>
               ) : null}
@@ -94,7 +94,7 @@ export function MarketSkillCard({
                   href={result.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="text-primary/80 hover:text-primary inline-flex text-xs transition-colors hover:underline hover:underline-offset-4"
+                  className="text-brand hover:text-brand-hover inline-flex text-xs transition-colors hover:underline hover:underline-offset-4"
                 >
                   {result.url}
                 </a>
@@ -111,7 +111,7 @@ export function MarketSkillCard({
                   <Button
                     size="sm"
                     variant={result.installed ? "secondary" : "default"}
-                    className="shadow-sm transition-all"
+
                     disabled={installDisabled}
                     onClick={onInstall}
                   >
@@ -135,7 +135,7 @@ export function MarketSkillCard({
                 variant="outline"
                 size="xs"
                 onClick={onViewInstalled}
-                className="hover:bg-muted w-full shadow-sm"
+                className="hover:bg-muted w-full"
               >
                 <IconFileInfo className="mr-1 size-3.5" />
                 {t("pages.agent.skills.marketplace_view_installed")}
@@ -146,7 +146,7 @@ export function MarketSkillCard({
       </CardHeader>
       {result.installed_name ? (
         <CardContent className="pt-0 pb-4">
-          <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-400">
+          <div className="border-border bg-surface text-muted-foreground rounded-lg border px-3 py-2 text-xs">
             {t("pages.agent.skills.marketplace_installed_hint", {
               name: result.installed_name,
             })}

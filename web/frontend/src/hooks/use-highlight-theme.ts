@@ -17,6 +17,21 @@ const CHAT_CODE_BLOCK_OVERRIDES = `
   padding: 0 !important;
   background: transparent !important;
 }
+
+[data-picoclaw-file-preview] .hljs {
+  display: inline;
+  overflow: visible;
+  padding: 0 !important;
+  background: transparent !important;
+}
+
+[data-picoclaw-json-editor] .hljs {
+  display: block;
+  overflow: visible;
+  padding: 0 !important;
+  background: transparent !important;
+  color: var(--foreground);
+}
 `
 
 function getOrCreateThemeStyleElement(): HTMLStyleElement {
@@ -60,7 +75,8 @@ export function useHighlightTheme() {
       const nextThemeCss = root.classList.contains("dark")
         ? githubDarkCss
         : githubLightCss
-      styleElement.textContent = `${nextThemeCss}\n${CHAT_CODE_BLOCK_OVERRIDES}`
+      // Chat code blocks stay dark in both themes, like the docs site.
+      styleElement.textContent = `${nextThemeCss}\n[data-picoclaw-code-block] {\n${githubDarkCss}\n}\n${CHAT_CODE_BLOCK_OVERRIDES}`
     }
 
     applyTheme()

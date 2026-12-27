@@ -12,12 +12,17 @@ func BuiltinDefinitions() []Definition {
 		showCommand(),
 		listCommand(),
 		useCommand(),
-		btwCommand(),
 		switchCommand(),
 		checkCommand(),
 		clearCommand(),
+		compactCommand(),
+		exportCommand(),
+		learnCommand(),
 		contextCommand(),
+		usageCommand(),
+		goalCommand(),
 		subagentsCommand(),
 		reloadCommand(),
+		voiceCommand(),
 	}
 }

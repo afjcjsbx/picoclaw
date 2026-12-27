@@ -9,15 +9,494 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers/common"
-	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
 )
+
+func TestReplaysReasoningContent(t *testing.T) {
+	tests := []struct {
+		name         string
+		providerName string
+		apiBase      string
+		model        string
+		want         bool
+	}{
+		{
+			name:         "opencode-go strips without a model",
+			providerName: "opencode-go",
+			apiBase:      "https://opencode.ai/inference/go/openai/v1",
+			want:         false,
+		},
+		{
+			name:         "opencode-go deepseek replays",
+			providerName: "opencode-go",
+			apiBase:      "https://opencode.ai/inference/go/openai/v1",
+			model:        "deepseek-v4.1-flash",
+			want:         true,
+		},
+		{
+			name:         "opencode-go vendor-prefixed deepseek replays",
+			providerName: "opencode-go",
+			apiBase:      "https://opencode.ai/inference/go/openai/v1",
+			model:        "deepseek/deepseek-v4.1-flash-1017",
+			want:         true,
+		},
+		{
+			name:         "opencode-go non-deepseek strips",
+			providerName: "opencode-go",
+			apiBase:      "https://opencode.ai/inference/go/openai/v1",
+			model:        "glm-5.3-flash",
+			want:         false,
+		},
+		{name: "openai strips", providerName: "openai", apiBase: "https://api.openai.com/v1", want: false},
+		{name: "deepseek replays", providerName: "deepseek", apiBase: "https://api.deepseek.com", want: true},
+		{name: "deepseek host replays", providerName: "", apiBase: "https://api.deepseek.com/v1", want: true},
+		{name: "mimo replays", providerName: "mimo", apiBase: "https://api.xiaomimimo.com", want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewProvider("key", tt.apiBase, "")
+			p.SetProviderName(tt.providerName)
+			p.SetReasoningReplayModel(tt.model)
+			if got := p.ReplaysReasoningContent(); got != tt.want {
+				t.Fatalf("ReplaysReasoningContent() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBuildRequestBody_OpenCodeGoDeepSeekReplaysReasoning(t *testing.T) {
+	p := NewProvider("key", "https://opencode.ai/inference/go/openai/v1", "")
+	p.SetProviderName("opencode-go")
+	p.SetReasoningReplayModel("deepseek-v4.1-flash")
+
+	messages := []Message{
+		{Role: "user", Content: "hi"},
+		{
+			Role:             "assistant",
+			ReasoningContent: "I should check flights",
+			ToolCalls: []ToolCall{{
+				ID:       "call_1",
+				Type:     "function",
+				Function: &FunctionCall{Name: "search", Arguments: "{}"},
+			}},
+		},
+		{Role: "tool", ToolCallID: "call_1", Content: "result"},
+	}
+
+	body := p.buildRequestBody(messages, nil, "deepseek-v4.1-flash", nil)
+
+	thinking, ok := body["thinking"].(map[string]any)
+	if !ok {
+		t.Fatalf("thinking = %#v, want map", body["thinking"])
+	}
+	if got := thinking["type"]; got != "enabled" {
+		t.Fatalf("thinking.type = %#v, want enabled", got)
+	}
+
+	raw, err := json.Marshal(body["messages"])
+	if err != nil {
+		t.Fatalf("marshal messages: %v", err)
+	}
+	var serialized []map[string]any
+	if err := json.Unmarshal(raw, &serialized); err != nil {
+		t.Fatalf("unmarshal messages: %v", err)
+	}
+	if len(serialized) != 3 {
+		t.Fatalf("serialized messages = %d, want 3", len(serialized))
+	}
+	if got := serialized[1]["reasoning_content"]; got != "I should check flights" {
+		t.Fatalf("assistant reasoning_content = %#v, want the stored reasoning", got)
+	}
+}
+
+func TestBuildRequestBody_OpenCodeGoNonDeepSeekKeepsStrippingReasoning(t *testing.T) {
+	p := NewProvider("key", "https://opencode.ai/inference/go/openai/v1", "")
+	p.SetProviderName("opencode-go")
+	p.SetReasoningReplayModel("glm-5.3-flash")
+
+	messages := []Message{
+		{Role: "user", Content: "hi"},
+		{
+			Role:             "assistant",
+			ReasoningContent: "private thoughts",
+			ToolCalls: []ToolCall{{
+				ID:       "call_1",
+				Type:     "function",
+				Function: &FunctionCall{Name: "search", Arguments: "{}"},
+			}},
+		},
+		{Role: "tool", ToolCallID: "call_1", Content: "result"},
+	}
+
+	body := p.buildRequestBody(messages, nil, "glm-5.3-flash", nil)
+	if _, ok := body["thinking"]; ok {
+		t.Fatalf("thinking should be omitted for non-DeepSeek OpenCode Go models, got %#v", body["thinking"])
+	}
+
+	raw, _ := json.Marshal(body["messages"])
+	var serialized []map[string]any
+	_ = json.Unmarshal(raw, &serialized)
+	if _, ok := serialized[1]["reasoning_content"]; ok {
+		t.Fatal("reasoning_content should be stripped for non-DeepSeek OpenCode Go models")
+	}
+}
+
+func TestBuildRequestBody_OpenCodeGoDeepSeekThinkingLevels(t *testing.T) {
+	p := NewProvider("key", "https://opencode.ai/inference/go/openai/v1", "")
+	p.SetProviderName("opencode-go")
+	p.SetReasoningReplayModel("deepseek-v4.1-flash")
+
+	tests := []struct {
+		name       string
+		level      string
+		wantType   string
+		wantEffort any
+	}{
+		{name: "default", wantType: "enabled"},
+		{name: "off", level: "off", wantType: "disabled"},
+		{name: "low", level: "low", wantType: "enabled", wantEffort: "high"},
+		{name: "high", level: "high", wantType: "enabled", wantEffort: "high"},
+		{name: "xhigh", level: "xhigh", wantType: "enabled", wantEffort: "max"},
+		{name: "adaptive", level: "adaptive", wantType: "enabled"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			options := map[string]any{}
+			if tt.level != "" {
+				options["thinking_level"] = tt.level
+			}
+			body := p.buildRequestBody(
+				[]Message{{Role: "user", Content: "hi"}},
+				nil,
+				"deepseek-v4.1-flash",
+				options,
+			)
+
+			thinking, ok := body["thinking"].(map[string]any)
+			if !ok {
+				t.Fatalf("thinking = %#v, want map", body["thinking"])
+			}
+			if got := thinking["type"]; got != tt.wantType {
+				t.Fatalf("thinking.type = %#v, want %q", got, tt.wantType)
+			}
+			if tt.wantEffort == nil {
+				if _, ok := body["reasoning_effort"]; ok {
+					t.Fatalf("reasoning_effort should be omitted for %q, got %#v", tt.level, body["reasoning_effort"])
+				}
+			} else if got := body["reasoning_effort"]; got != tt.wantEffort {
+				t.Fatalf("reasoning_effort = %#v, want %#v", got, tt.wantEffort)
+			}
+		})
+	}
+}
+
+func TestBuildRequestBody_OpenCodeGoDeepSeekV3ReplaysWithoutThinkingToggle(t *testing.T) {
+	p := NewProvider("key", "https://opencode.ai/inference/go/openai/v1", "")
+	p.SetProviderName("opencode-go")
+	p.SetReasoningReplayModel("deepseek-v3.2")
+
+	messages := []Message{
+		{Role: "user", Content: "hi"},
+		{
+			Role:             "assistant",
+			ReasoningContent: "stored reasoning",
+			ToolCalls: []ToolCall{{
+				ID:       "call_1",
+				Type:     "function",
+				Function: &FunctionCall{Name: "search", Arguments: "{}"},
+			}},
+		},
+		{Role: "tool", ToolCallID: "call_1", Content: "result"},
+	}
+
+	body := p.buildRequestBody(messages, nil, "deepseek-v3.2", nil)
+	if _, ok := body["thinking"]; ok {
+		t.Fatalf("thinking should be omitted for DeepSeek V3, got %#v", body["thinking"])
+	}
+	raw, _ := json.Marshal(body["messages"])
+	var serialized []map[string]any
+	_ = json.Unmarshal(raw, &serialized)
+	if got := serialized[1]["reasoning_content"]; got != "stored reasoning" {
+		t.Fatalf("reasoning_content = %#v, want the stored reasoning", got)
+	}
+}
+
+func TestIsReasoningFieldRejection(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{
+			name:   "reasoning content is an extra input",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"message":"Extra inputs are not permitted: reasoning_content"}}`,
+			want:   true,
+		},
+		{
+			name:   "thinking is an unknown field",
+			status: http.StatusUnprocessableEntity,
+			body:   `{"error":"unknown field: thinking"}`,
+			want:   true,
+		},
+		{
+			name:   "reasoning effort is not supported",
+			status: http.StatusBadRequest,
+			body:   `{"error":"reasoning_effort is not supported by this model"}`,
+			want:   true,
+		},
+		{
+			name:   "reasoning content must be passed back",
+			status: http.StatusBadRequest,
+			body:   `{"error":"The reasoning_content in the thinking mode must be passed back to the API."}`,
+			want:   false,
+		},
+		{
+			name:   "reasoning content is required",
+			status: http.StatusBadRequest,
+			body:   `{"error":"reasoning_content is required"}`,
+			want:   false,
+		},
+		{
+			name:   "unrelated bad request",
+			status: http.StatusBadRequest,
+			body:   `{"error":"invalid model"}`,
+			want:   false,
+		},
+		{
+			name:   "server error mentioning the field",
+			status: http.StatusInternalServerError,
+			body:   `{"error":"unknown field: thinking"}`,
+			want:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := &common.HTTPError{StatusCode: tt.status, BodyPreview: tt.body}
+			if got := isReasoningFieldRejection(err); got != tt.want {
+				t.Fatalf("isReasoningFieldRejection() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestOpenAIProviderUsesResponsesAPI(t *testing.T) {
+	var requestBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/chat/completions" {
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"compat"},"finish_reason":"stop"}]}`)
+			return
+		}
+		if r.URL.Path != "/responses" {
+			http.Error(w, "wrong endpoint", http.StatusNotFound)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&requestBody); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		response := `{"id":"resp_1","object":"response","status":"completed","output":[{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"ok","annotations":[]}]}]}`
+		if requestBody["stream"] == true {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "event: response.output_text.delta\n"+
+				"data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n")
+			_, _ = fmt.Fprintf(w, "event: response.completed\n"+
+				"data: {\"type\":\"response.completed\",\"response\":%s}\n\n", response)
+			return
+		}
+		_, _ = fmt.Fprint(w, response)
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", server.URL, "")
+	p.SetProviderName("openai")
+	messages := []Message{{Role: "system", Content: "system prompt"}, {Role: "user", Content: "hello"}}
+	result, err := p.responsesChat(t.Context(), messages, nil, "gpt-test", map[string]any{"max_tokens": 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Content != "ok" ||
+		requestBody["instructions"] != "system prompt" ||
+		requestBody["max_output_tokens"] != float64(12) {
+		t.Fatalf("response/request = %#v / %#v", result, requestBody)
+	}
+
+	var streamed string
+	result, err = p.responsesStream(t.Context(), messages, nil, "gpt-test", nil, func(chunk StreamChunk) {
+		streamed = chunk.Content
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Content != "ok" || streamed != "ok" || requestBody["stream"] != true {
+		t.Fatalf("stream response/request = %#v / %#v, delta=%q", result, requestBody, streamed)
+	}
+
+	result, err = p.Chat(t.Context(), messages, nil, "deepseek/deepseek-r1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Content != "compat" {
+		t.Fatalf("custom API base response = %#v, want Chat Completions", result)
+	}
+}
+
+func TestResponsesToolCallRoundTrip(t *testing.T) {
+	const response = `{"id":"resp_1","object":"response","status":"completed","output":[` +
+		`{"type":"reasoning","id":"rs_1","encrypted_content":"enc","summary":[]},` +
+		`{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"q\":\"x\"}"}]}`
+	var requestBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestBody = nil // decoding into a non-nil map would keep keys from the previous request
+		if err := json.NewDecoder(r.Body).Decode(&requestBody); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if requestBody["stream"] == true {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":%s}\n\n", response)
+			return
+		}
+		_, _ = fmt.Fprint(w, response)
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", server.URL, "")
+	p.SetProviderName("openai")
+	tools := []ToolDefinition{{Type: "function", Function: protocoltypes.ToolFunctionDefinition{Name: "lookup"}}}
+	user := Message{Role: "user", Content: "find x"}
+
+	chat, err := p.responsesChat(t.Context(), []Message{user}, tools, "gpt-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := p.responsesStream(t.Context(), []Message{user}, tools, "gpt-test", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, result := range map[string]*LLMResponse{"chat": chat, "stream": stream} {
+		if result.FinishReason != "tool_calls" || len(result.ToolCalls) != 1 ||
+			result.ToolCalls[0].ID != "call_1" || result.ToolCalls[0].Name != "lookup" ||
+			result.ToolCalls[0].Arguments["q"] != "x" {
+			t.Fatalf("%s result = %+v, want one lookup tool call", name, result)
+		}
+	}
+
+	// The follow-up request must replay the reasoning item ahead of the function call.
+	followUp := []Message{
+		user,
+		{Role: "assistant", ToolCalls: chat.ToolCalls},
+		{Role: "tool", Content: "found", ToolCallID: "call_1"},
+	}
+	if _, err := p.responsesChat(t.Context(), followUp, tools, "gpt-test", nil); err != nil {
+		t.Fatal(err)
+	}
+	items := requestBody["input"].([]any)
+	types := make([]string, 0, len(items))
+	for _, item := range items {
+		typ, _ := item.(map[string]any)["type"].(string)
+		if typ == "" {
+			typ = "message"
+		}
+		types = append(types, typ)
+	}
+	if got, want := strings.Join(types, ","), "message,reasoning,function_call,function_call_output"; got != want {
+		t.Errorf("input item types = %s, want %s", got, want)
+	}
+}
+
+func TestResponsesChat_HTTPErrorIsReturned(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"error":{"message":"bad request"}}`, http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", server.URL, "")
+	p.SetProviderName("openai")
+	messages := []Message{{Role: "user", Content: "hi"}}
+	if _, err := p.responsesChat(t.Context(), messages, nil, "gpt-test", nil); err == nil {
+		t.Error("responsesChat: want an error for a 400 response")
+	}
+	if _, err := p.responsesStream(t.Context(), messages, nil, "gpt-test", nil, nil); err == nil {
+		t.Error("responsesStream: want an error for a 400 response")
+	}
+}
+
+func TestResponsesStream_ErrorEventsKeepMessage(t *testing.T) {
+	for name, sse := range map[string]string{
+		"error": `data: {"type":"error","code":"server_error","message":"boom","param":null,"sequence_number":1}` +
+			"\n\n",
+		"response.failed": `data: {"type":"response.failed","response":{"id":"resp_1","object":"response",` +
+			`"status":"failed","error":{"code":"server_error","message":"boom"},"output":[]}}` + "\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, sse)
+			}))
+			defer server.Close()
+
+			p := NewProvider("key", server.URL, "")
+			p.SetProviderName("openai")
+			_, err := p.responsesStream(
+				t.Context(), []Message{{Role: "user", Content: "hi"}}, nil, "gpt-test", nil, nil,
+			)
+			if err == nil || !strings.Contains(err.Error(), "boom") {
+				t.Fatalf("err = %v, want it to contain the API error message", err)
+			}
+		})
+	}
+}
+
+func TestResponsesRequestBody_NativeSearch(t *testing.T) {
+	p := NewProvider("key", "https://api.openai.com/v1", "")
+	p.SetProviderName("openai")
+	messages := []Message{{Role: "user", Content: "hello"}}
+
+	for name, tc := range map[string]struct {
+		value     any
+		wantTools bool
+	}{
+		"true":       {true, true},
+		"false":      {false, false},
+		"wrong type": {"true", false},
+	} {
+		body := p.responsesRequestBody(messages, nil, "gpt-4o", map[string]any{"native_search": tc.value})
+		if _, got := body["tools"]; got != tc.wantTools {
+			t.Errorf("native_search %s: tools present = %v, want %v", name, got, tc.wantTools)
+		}
+	}
+}
+
+func TestResponsesRequestBody_ThinkingLevel(t *testing.T) {
+	p := NewProvider("key", "https://api.openai.com/v1", "")
+	p.SetProviderName("openai")
+	messages := []Message{{Role: "user", Content: "hello"}}
+
+	for level, want := range map[string]any{
+		"off":      nil,
+		"adaptive": nil,
+		"low":      map[string]string{"effort": "low"},
+		"high":     map[string]string{"effort": "high"},
+	} {
+		body := p.responsesRequestBody(messages, nil, "gpt-4o", map[string]any{"thinking_level": level})
+		if got := body["reasoning"]; fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("thinking_level %q: reasoning = %v, want %v", level, got, want)
+		}
+	}
+}
 
 func TestProviderChat_UsesMaxCompletionTokensForGLM(t *testing.T) {
 	var requestBody map[string]any
@@ -72,6 +551,26 @@ func TestBuildRequestBody_DisablesDoubaoThinkingWhenThinkingLevelOff(t *testing.
 		[]Message{{Role: "user", Content: "hi"}},
 		nil,
 		"doubao-seed-1-6-flash-250828",
+		map[string]any{"thinking_level": "off"},
+	)
+
+	thinking, ok := body["thinking"].(map[string]any)
+	if !ok {
+		t.Fatalf("thinking = %#v, want map", body["thinking"])
+	}
+	if got := thinking["type"]; got != "disabled" {
+		t.Fatalf("thinking.type = %#v, want %q", got, "disabled")
+	}
+}
+
+func TestBuildRequestBody_DisablesBytePlusThinkingWhenThinkingLevelOff(t *testing.T) {
+	p := NewProvider("key", "https://ark.ap-southeast.bytepluses.com/api/v3", "")
+	p.SetProviderName("byteplus")
+
+	body := p.buildRequestBody(
+		[]Message{{Role: "user", Content: "hi"}},
+		nil,
+		"seed-2-0-lite-260228",
 		map[string]any{"thinking_level": "off"},
 	)
 
@@ -1034,6 +1533,36 @@ func TestProviderChat_LargeHTMLResponsePreviewIsTruncated(t *testing.T) {
 	}
 }
 
+func TestBuildRequestBody_OmitsTemperatureForTemperatureDeprecatedModels(t *testing.T) {
+	p := NewProvider("key", "http://example.invalid", "")
+	for _, model := range []string{
+		"claude-sonnet-5-5",
+		"claude-sonnet-5.5",
+		"anthropic/claude-sonnet-5-5",
+		"claude-haiku-5-5",
+	} {
+		t.Run(model, func(t *testing.T) {
+			body := p.buildRequestBody(nil, nil, model, map[string]any{"temperature": 0.7})
+			if _, ok := body["temperature"]; ok {
+				t.Fatalf("temperature must be omitted for %s", model)
+			}
+
+			responsesBody := p.responsesRequestBody(nil, nil, model, map[string]any{"temperature": 0.7})
+			if _, ok := responsesBody["temperature"]; ok {
+				t.Fatalf("responses temperature must be omitted for %s", model)
+			}
+		})
+	}
+}
+
+func TestBuildRequestBody_KeepsTemperatureForSupportedModel(t *testing.T) {
+	p := NewProvider("key", "http://example.invalid", "")
+	body := p.buildRequestBody(nil, nil, "claude-sonnet-4-6", map[string]any{"temperature": 0.7})
+	if got := body["temperature"]; got != 0.7 {
+		t.Fatalf("temperature = %v, want 0.7", got)
+	}
+}
+
 func TestProviderChat_StripsMoonshotPrefixAndNormalizesKimiTemperature(t *testing.T) {
 	var requestBody map[string]any
 
@@ -1270,15 +1799,50 @@ func TestNormalizeModel_UsesAPIBase(t *testing.T) {
 	}
 }
 
+func TestProviderChat_NVIDIAPreservesNamespacedModelID(t *testing.T) {
+	const modelID = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+	var requestBody map[string]any
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "unexpected path", http.StatusNotFound)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&requestBody); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", server.URL, "")
+	p.SetProviderName("nvidia")
+	if _, err := p.Chat(
+		t.Context(),
+		[]Message{{Role: "user", Content: "hi"}},
+		nil,
+		modelID,
+		map[string]any{"max_tokens": 16},
+	); err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+
+	if got, _ := requestBody["model"].(string); got != modelID {
+		t.Fatalf("request model = %q, want %q", got, modelID)
+	}
+}
+
 func TestProvider_RequestTimeoutDefault(t *testing.T) {
-	p := NewProviderWithMaxTokensFieldAndTimeout("key", "https://example.com/v1", "", "", 0)
+	p := NewProvider("key", "https://example.com/v1", "")
 	if p.httpClient.Timeout != defaultRequestTimeout {
 		t.Fatalf("http timeout = %v, want %v", p.httpClient.Timeout, defaultRequestTimeout)
 	}
 }
 
 func TestProvider_RequestTimeoutOverride(t *testing.T) {
-	p := NewProviderWithMaxTokensFieldAndTimeout("key", "https://example.com/v1", "", "", 300)
+	p := NewProvider("key", "https://example.com/v1", "", WithRequestTimeout(300*time.Second))
 	if p.httpClient.Timeout != 300*time.Second {
 		t.Fatalf("http timeout = %v, want %v", p.httpClient.Timeout, 300*time.Second)
 	}
@@ -1366,6 +1930,146 @@ func TestProviderChat_ExtraBodyOverridesOptions(t *testing.T) {
 	if got := requestBody["temperature"]; got != float64(0.9) {
 		t.Fatalf("temperature = %v, want 0.9 (from extraBody, overriding options)", got)
 	}
+}
+
+func TestBuildRequestBody_OpenRouterProviderSort(t *testing.T) {
+	t.Run("applies to openrouter host", func(t *testing.T) {
+		p := NewProvider(
+			"key",
+			"https://openrouter.ai/api/v1",
+			"",
+			WithProviderSort("throughput"),
+		)
+
+		body := p.buildRequestBody(
+			[]Message{{Role: "user", Content: "hi"}},
+			nil,
+			"openai/gpt-4o",
+			nil,
+		)
+
+		provider, ok := body["provider"].(map[string]any)
+		if !ok {
+			t.Fatalf("provider = %#v, want map", body["provider"])
+		}
+		if got := provider["sort"]; got != "throughput" {
+			t.Fatalf("provider.sort = %#v, want throughput", got)
+		}
+	})
+
+	t.Run("applies to openrouter provider name with custom host", func(t *testing.T) {
+		p := NewProvider("key", "https://gateway.example.com/v1", "", WithProviderSort("latency"))
+		p.SetProviderName("openrouter")
+
+		body := p.buildRequestBody(
+			[]Message{{Role: "user", Content: "hi"}},
+			nil,
+			"openai/gpt-4o",
+			nil,
+		)
+
+		provider, ok := body["provider"].(map[string]any)
+		if !ok {
+			t.Fatalf("provider = %#v, want map", body["provider"])
+		}
+		if got := provider["sort"]; got != "latency" {
+			t.Fatalf("provider.sort = %#v, want latency", got)
+		}
+	})
+
+	t.Run("ignored for other providers", func(t *testing.T) {
+		p := NewProvider("key", "https://api.example.com/v1", "", WithProviderSort("price"))
+		p.SetProviderName("openai")
+
+		body := p.buildRequestBody(
+			[]Message{{Role: "user", Content: "hi"}},
+			nil,
+			"gpt-4o",
+			nil,
+		)
+
+		if _, ok := body["provider"]; ok {
+			t.Fatalf("provider = %#v, want omitted", body["provider"])
+		}
+	})
+
+	t.Run("merges with extra body provider routing", func(t *testing.T) {
+		extraBody := map[string]any{
+			"provider": map[string]any{"order": []any{"openai", "azure"}},
+		}
+		p := NewProvider(
+			"key",
+			"https://openrouter.ai/api/v1",
+			"",
+			WithExtraBody(extraBody),
+			WithProviderSort("price"),
+		)
+
+		body := p.buildRequestBody(
+			[]Message{{Role: "user", Content: "hi"}},
+			nil,
+			"openai/gpt-4o",
+			nil,
+		)
+
+		provider, ok := body["provider"].(map[string]any)
+		if !ok {
+			t.Fatalf("provider = %#v, want map", body["provider"])
+		}
+		if got := provider["sort"]; got != "price" {
+			t.Fatalf("provider.sort = %#v, want price", got)
+		}
+		if _, ok := provider["order"]; !ok {
+			t.Fatalf("provider.order missing from merged provider config: %#v", provider)
+		}
+
+		configuredProvider := extraBody["provider"].(map[string]any)
+		if _, mutated := configuredProvider["sort"]; mutated {
+			t.Fatalf("extra_body provider map was mutated: %#v", configuredProvider)
+		}
+	})
+
+	t.Run("extra body sort wins", func(t *testing.T) {
+		p := NewProvider(
+			"key",
+			"https://openrouter.ai/api/v1",
+			"",
+			WithExtraBody(map[string]any{
+				"provider": map[string]any{"sort": "price"},
+			}),
+			WithProviderSort("throughput"),
+		)
+
+		body := p.buildRequestBody(
+			[]Message{{Role: "user", Content: "hi"}},
+			nil,
+			"openai/gpt-4o",
+			nil,
+		)
+
+		provider, ok := body["provider"].(map[string]any)
+		if !ok {
+			t.Fatalf("provider = %#v, want map", body["provider"])
+		}
+		if got := provider["sort"]; got != "price" {
+			t.Fatalf("provider.sort = %#v, want explicit extra_body price", got)
+		}
+	})
+
+	t.Run("invalid sort is ignored", func(t *testing.T) {
+		p := NewProvider("key", "https://openrouter.ai/api/v1", "", WithProviderSort("fastest"))
+
+		body := p.buildRequestBody(
+			[]Message{{Role: "user", Content: "hi"}},
+			nil,
+			"openai/gpt-4o",
+			nil,
+		)
+
+		if _, ok := body["provider"]; ok {
+			t.Fatalf("provider = %#v, want omitted for invalid sort", body["provider"])
+		}
+	})
 }
 
 func TestProviderChat_CustomHeadersInjected(t *testing.T) {
@@ -2194,5 +2898,357 @@ func TestSerializeMessages_StripsSystemParts(t *testing.T) {
 	raw := string(data)
 	if strings.Contains(raw, "system_parts") {
 		t.Fatal("system_parts should not appear in serialized output")
+	}
+}
+
+func TestBuildRequestBody_OpenRouterAnthropicTopLevelCacheControl(t *testing.T) {
+	tests := []struct {
+		name    string
+		apiBase string
+		model   string
+		want    bool
+	}{
+		{"openrouter anthropic", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.5", true},
+		{"openrouter anthropic alias", "https://openrouter.ai/api/v1", "~anthropic/claude-sonnet-latest", true},
+		{"openrouter other vendor", "https://openrouter.ai/api/v1", "minimax/minimax-m3.1-flash:free", false},
+		{"anthropic model on other host", "https://example.com/v1", "anthropic/claude-sonnet-4.5", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewProvider("key", tt.apiBase, "")
+			body := p.buildRequestBody([]Message{{Role: "user", Content: "hi"}}, nil, tt.model, nil)
+
+			got, present := body["cache_control"]
+			if present != tt.want {
+				t.Fatalf("cache_control present = %v, want %v", present, tt.want)
+			}
+			if tt.want && !reflect.DeepEqual(got, map[string]any{"type": "ephemeral"}) {
+				t.Fatalf("cache_control = %#v, want ephemeral", got)
+			}
+		})
+	}
+}
+
+func TestApplyCustomHeaders_OpenRouterSessionID(t *testing.T) {
+	long := strings.Repeat("k", 300)
+	tests := []struct {
+		name    string
+		apiBase string
+		options map[string]any
+		want    string
+	}{
+		{
+			"openrouter sends session key",
+			"https://openrouter.ai/api/v1",
+			map[string]any{"session_key": "agent:main:42"},
+			"agent:main:42",
+		},
+		{
+			"openrouter truncates to 256",
+			"https://openrouter.ai/api/v1",
+			map[string]any{"session_key": long},
+			long[:256],
+		},
+		{"openrouter without session key", "https://openrouter.ai/api/v1", nil, ""},
+		{"other host sends nothing", "https://api.example.com/v1", map[string]any{"session_key": "agent:main:42"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewProvider("key", tt.apiBase, "")
+			req, err := http.NewRequest(http.MethodPost, tt.apiBase+"/chat/completions", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.applyCustomHeaders(req, tt.options)
+			if got := req.Header.Get("X-Session-Id"); got != tt.want {
+				t.Fatalf("x-session-id = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestProviderChatStream_ParsesCacheUsage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n"))
+		_, _ = w.Write(
+			[]byte(
+				"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5400,\"completion_tokens\":3,\"total_tokens\":5403," +
+					"\"prompt_tokens_details\":{\"cached_tokens\":5398,\"cache_write_tokens\":2}}}\n\n",
+			),
+		)
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	out, err := NewProvider("key", server.URL, "").ChatStream(
+		t.Context(), []Message{{Role: "user", Content: "hi"}}, nil, "gpt-4o", nil, nil,
+	)
+	if err != nil {
+		t.Fatalf("ChatStream() error = %v", err)
+	}
+	if u := out.Usage; u == nil || u.PromptTokens != 5400 || u.CacheReadTokens != 5398 || u.CacheCreationTokens != 2 {
+		t.Fatalf("Usage = %+v, want PromptTokens=5400 CacheReadTokens=5398 CacheCreationTokens=2", u)
+	}
+}
+
+// Gemini 3 streams the thought_signature inside extra_content.google on the
+// tool_call delta. It must be captured so it can be echoed back on the next
+// request, otherwise Gemini returns HTTP 400.
+func TestProviderChatStream_CapturesGeminiThoughtSignature(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"extra_content\":{\"google\":{\"thought_signature\":\"sig-stream\"}},\"function\":{\"arguments\":\"{\\\"city\\\":\\\"Caracas\\\"}\",\"name\":\"get_weather\"},\"id\":\"call_1\",\"type\":\"function\"}]},\"index\":0}]}\n\n",
+		))
+		_, _ = w.Write([]byte(
+			"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":\"stop\",\"index\":0}]}\n\n",
+		))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", server.URL, "")
+	out, err := p.ChatStream(
+		t.Context(),
+		[]Message{{Role: "user", Content: "weather?"}},
+		nil,
+		"gemini-3.8-flash",
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("ChatStream() error = %v", err)
+	}
+	if len(out.ToolCalls) != 1 {
+		t.Fatalf("len(ToolCalls) = %d, want 1", len(out.ToolCalls))
+	}
+	if out.ToolCalls[0].ThoughtSignature != "sig-stream" {
+		t.Fatalf("ToolCalls[0].ThoughtSignature = %q, want %q", out.ToolCalls[0].ThoughtSignature, "sig-stream")
+	}
+	if out.ToolCalls[0].ExtraContent == nil || out.ToolCalls[0].ExtraContent.Google == nil {
+		t.Fatal("ToolCalls[0].ExtraContent.Google is nil")
+	}
+	if out.ToolCalls[0].ExtraContent.Google.ThoughtSignature != "sig-stream" {
+		t.Fatalf(
+			"ToolCalls[0].ExtraContent.Google.ThoughtSignature = %q, want %q",
+			out.ToolCalls[0].ExtraContent.Google.ThoughtSignature,
+			"sig-stream",
+		)
+	}
+}
+
+// Gemini endpoints must serialize unsigned tool calls with the documented
+// sentinel so Gemini 3 does not reject the request with HTTP 400. Non-Gemini
+// endpoints must keep omitting extra_content for signature-less tool calls.
+func TestBuildRequestBody_GeminiInjectsThoughtSignatureSentinel(t *testing.T) {
+	messages := []Message{
+		{
+			Role: "assistant",
+			ToolCalls: []ToolCall{
+				{
+					ID:        "call_1",
+					Type:      "function",
+					Name:      "get_weather",
+					Arguments: map[string]any{"city": "Caracas"},
+				},
+			},
+		},
+	}
+
+	gemini := NewProvider("key", "https://generativelanguage.googleapis.com/v1beta/openai/", "")
+	gemini.SetProviderName("openai")
+	body := gemini.buildRequestBody(messages, nil, "gemini-3.8-flash", nil)
+	raw, err := json.Marshal(body["messages"])
+	if err != nil {
+		t.Fatalf("marshal messages: %v", err)
+	}
+	if !strings.Contains(string(raw), "skip_thought_signature_validator") {
+		t.Fatalf("expected sentinel thought_signature for Gemini endpoint, got %s", string(raw))
+	}
+
+	other := NewProvider("key", "https://api.cheaperinference.com/v1", "")
+	other.SetProviderName("openai")
+	body = other.buildRequestBody(messages, nil, "deepseek-v4.1-flash", nil)
+	raw, err = json.Marshal(body["messages"])
+	if err != nil {
+		t.Fatalf("marshal messages: %v", err)
+	}
+	if strings.Contains(string(raw), "extra_content") {
+		t.Fatalf("did not expect extra_content for non-Gemini endpoint, got %s", string(raw))
+	}
+}
+
+func decodedRequestMessages(t *testing.T, body map[string]any) []map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(body["messages"])
+	if err != nil {
+		t.Fatalf("marshal messages: %v", err)
+	}
+	var messages []map[string]any
+	if err := json.Unmarshal(raw, &messages); err != nil {
+		t.Fatalf("unmarshal messages: %v", err)
+	}
+	return messages
+}
+
+func reasoningReplayMessages() []Message {
+	return []Message{
+		{Role: "user", Content: "find flights"},
+		{
+			Role:             "assistant",
+			ReasoningContent: "I should check the flights",
+			ToolCalls: []ToolCall{{
+				ID:       "call_1",
+				Type:     "function",
+				Function: &FunctionCall{Name: "search", Arguments: "{}"},
+			}},
+		},
+		{Role: "tool", ToolCallID: "call_1", Content: "result"},
+	}
+}
+
+func TestProviderChat_RetriesWithoutReasoningFields(t *testing.T) {
+	var requests []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		requests = append(requests, body)
+		if len(requests) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"Extra inputs are not permitted: reasoning_content"}}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", server.URL, "", WithExtraBody(map[string]any{
+		"thinking":         map[string]any{"type": "disabled"},
+		"reasoning_effort": "max",
+	}))
+	p.SetProviderName("opencode-go")
+	p.SetReasoningReplayModel("deepseek-v4.1-flash")
+
+	resp, err := p.Chat(t.Context(), reasoningReplayMessages(), nil, "deepseek-v4.1-flash", nil)
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if resp.Content != "ok" {
+		t.Fatalf("content = %q, want ok", resp.Content)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2 (initial + reasoning-stripped retry)", len(requests))
+	}
+
+	firstMessages := decodedRequestMessages(t, requests[0])
+	if got := firstMessages[1]["reasoning_content"]; got != "I should check the flights" {
+		t.Fatalf("initial reasoning_content = %#v, want the stored reasoning", got)
+	}
+	thinking, ok := requests[0]["thinking"].(map[string]any)
+	if !ok || thinking["type"] != "disabled" {
+		t.Fatalf("initial thinking = %#v, want extra_body override disabled", requests[0]["thinking"])
+	}
+
+	if _, ok := requests[1]["thinking"]; ok {
+		t.Fatalf("retry thinking = %#v, want omitted", requests[1]["thinking"])
+	}
+	if _, ok := requests[1]["reasoning_effort"]; ok {
+		t.Fatalf("retry reasoning_effort = %#v, want omitted", requests[1]["reasoning_effort"])
+	}
+	retryMessages := decodedRequestMessages(t, requests[1])
+	if _, ok := retryMessages[1]["reasoning_content"]; ok {
+		t.Fatalf("retry reasoning_content = %#v, want stripped", retryMessages[1]["reasoning_content"])
+	}
+	if p.ReplaysReasoningContent() {
+		t.Fatal("ReplaysReasoningContent() = true after a field rejection, want false")
+	}
+}
+
+func TestProviderChatStream_RetriesWithoutReasoningFields(t *testing.T) {
+	var requests []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		requests = append(requests, body)
+		if len(requests) == 1 {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = fmt.Fprint(w, `{"error":"unknown field: thinking"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", server.URL, "")
+	p.SetProviderName("opencode-go")
+	p.SetReasoningReplayModel("deepseek-v4.1-flash")
+
+	out, err := p.ChatStream(t.Context(), reasoningReplayMessages(), nil, "deepseek-v4.1-flash", nil, nil)
+	if err != nil {
+		t.Fatalf("ChatStream() error = %v", err)
+	}
+	if out.Content != "ok" {
+		t.Fatalf("content = %q, want ok", out.Content)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2 (initial + reasoning-stripped retry)", len(requests))
+	}
+	if _, ok := requests[1]["thinking"]; ok {
+		t.Fatalf("retry thinking = %#v, want omitted", requests[1]["thinking"])
+	}
+	if _, ok := requests[1]["reasoning_effort"]; ok {
+		t.Fatalf("retry reasoning_effort = %#v, want omitted", requests[1]["reasoning_effort"])
+	}
+	retryMessages := decodedRequestMessages(t, requests[1])
+	if _, ok := retryMessages[1]["reasoning_content"]; ok {
+		t.Fatalf("retry reasoning_content = %#v, want stripped", retryMessages[1]["reasoning_content"])
+	}
+}
+
+// OpenAI requests go to the Responses API, which has no audio input part, so a
+// call that carries inline audio must stay on Chat Completions.
+func TestProviderChat_OpenAIInlineAudioUsesChatCompletions(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message":       map[string]any{"content": "ok"},
+				"finish_reason": "stop",
+			}},
+		})
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", "https://api.openai.com/v1", "")
+	p.SetProviderName("openai")
+	p.httpClient = &http.Client{
+		Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			r.URL, _ = url.Parse(server.URL + r.URL.Path)
+			return http.DefaultTransport.RoundTrip(r)
+		}),
+	}
+
+	audio := []Message{{Role: "user", Content: "hi", Media: []string{"data:audio/wav;base64,AAAA"}}}
+	if _, err := p.Chat(t.Context(), audio, nil, "gpt-4o-audio-preview", nil); err != nil {
+		t.Fatalf("Chat(audio) error = %v", err)
+	}
+	// The text-only request still uses the Responses API; its reply shape is not
+	// the one served here, so only the path matters.
+	_, _ = p.Chat(t.Context(), []Message{{Role: "user", Content: "hi"}}, nil, "gpt-5.4", nil)
+
+	want := []string{"/v1/chat/completions", "/v1/responses"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Fatalf("request paths = %v, want %v", paths, want)
 	}
 }

@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 // CleanupPolicy controls how the MediaStore treats the underlying file when
@@ -56,6 +56,9 @@ type mediaEntry struct {
 	path     string
 	meta     MediaMeta
 	storedAt time.Time
+	// lastAccess is refreshed on every Resolve so TTL cleanup is idle-based and
+	// cannot delete a file that is still being read.
+	lastAccess time.Time
 }
 
 type pathRefState struct {
@@ -80,11 +83,17 @@ type FileMediaStore struct {
 	refToPath   map[string]string
 	pathStates  map[string]pathRefState
 
+	// cleanerCfg is guarded by mu so CleanExpired can read it safely while
+	// Reconfigure updates it.
 	cleanerCfg MediaCleanerConfig
-	stop       chan struct{}
-	startOnce  sync.Once
-	stopOnce   sync.Once
-	nowFunc    func() time.Time // for testing
+
+	// Cleaner lifecycle is guarded by cleanerMu. Lock order: cleanerMu before mu.
+	cleanerMu      sync.Mutex
+	cleanerRunning bool
+	cleanerStop    chan struct{}
+	cleanerDone    chan struct{}
+
+	nowFunc func() time.Time // for testing
 }
 
 // NewFileMediaStore creates a new FileMediaStore without background cleanup.
@@ -108,7 +117,6 @@ func NewFileMediaStoreWithCleanup(cfg MediaCleanerConfig) *FileMediaStore {
 		refToPath:   make(map[string]string),
 		pathStates:  make(map[string]pathRefState),
 		cleanerCfg:  cfg,
-		stop:        make(chan struct{}),
 		nowFunc:     time.Now,
 	}
 }
@@ -120,12 +128,17 @@ func (s *FileMediaStore) Store(localPath string, meta MediaMeta, scope string) (
 	}
 
 	ref := "media://" + uuid.New().String()
-	meta.CleanupPolicy = normalizeCleanupPolicy(meta.CleanupPolicy)
+	normalized, err := normalizeCleanupPolicy(meta.CleanupPolicy)
+	if err != nil {
+		return "", err
+	}
+	meta.CleanupPolicy = normalized
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.refs[ref] = mediaEntry{path: localPath, meta: meta, storedAt: s.nowFunc()}
+	now := s.nowFunc()
+	s.refs[ref] = mediaEntry{path: localPath, meta: meta, storedAt: now, lastAccess: now}
 	if s.scopeToRefs[scope] == nil {
 		s.scopeToRefs[scope] = make(map[string]struct{})
 	}
@@ -149,25 +162,29 @@ func (s *FileMediaStore) Store(localPath string, meta MediaMeta, scope string) (
 
 // Resolve returns the local path for the given ref.
 func (s *FileMediaStore) Resolve(ref string) (string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	entry, ok := s.refs[ref]
 	if !ok {
 		return "", fmt.Errorf("media store: unknown ref: %s", ref)
 	}
+	entry.lastAccess = s.nowFunc()
+	s.refs[ref] = entry
 	return entry.path, nil
 }
 
 // ResolveWithMeta returns the local path and metadata for the given ref.
 func (s *FileMediaStore) ResolveWithMeta(ref string) (string, MediaMeta, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	entry, ok := s.refs[ref]
 	if !ok {
 		return "", MediaMeta{}, fmt.Errorf("media store: unknown ref: %s", ref)
 	}
+	entry.lastAccess = s.nowFunc()
+	s.refs[ref] = entry
 	return entry.path, entry.meta, nil
 }
 
@@ -215,10 +232,6 @@ func (s *FileMediaStore) ReleaseAll(scope string) error {
 // Phase 1 (under lock): identify expired entries and remove from maps.
 // Phase 2 (no lock): delete store-managed files from disk to minimize lock contention.
 func (s *FileMediaStore) CleanExpired() int {
-	if s.cleanerCfg.MaxAge <= 0 {
-		return 0
-	}
-
 	// Phase 1: collect expired entries under lock
 	type expiredEntry struct {
 		ref        string
@@ -226,11 +239,15 @@ func (s *FileMediaStore) CleanExpired() int {
 	}
 
 	s.mu.Lock()
+	if s.cleanerCfg.MaxAge <= 0 {
+		s.mu.Unlock()
+		return 0
+	}
 	cutoff := s.nowFunc().Add(-s.cleanerCfg.MaxAge)
 	var expired []expiredEntry
 
 	for ref, entry := range s.refs {
-		if entry.storedAt.Before(cutoff) {
+		if entry.lastAccess.Before(cutoff) {
 			if scope, ok := s.refToScope[ref]; ok {
 				if scopeRefs, ok := s.scopeToRefs[scope]; ok {
 					delete(scopeRefs, ref)
@@ -265,14 +282,14 @@ func (s *FileMediaStore) CleanExpired() int {
 	return len(expired)
 }
 
-func normalizeCleanupPolicy(policy CleanupPolicy) CleanupPolicy {
+func normalizeCleanupPolicy(policy CleanupPolicy) (CleanupPolicy, error) {
 	switch policy {
 	case "", CleanupPolicyDeleteOnCleanup:
-		return CleanupPolicyDeleteOnCleanup
+		return CleanupPolicyDeleteOnCleanup, nil
 	case CleanupPolicyForgetOnly:
-		return CleanupPolicyForgetOnly
+		return CleanupPolicyForgetOnly, nil
 	default:
-		return CleanupPolicyDeleteOnCleanup
+		return "", fmt.Errorf("media store: invalid cleanup policy: %q", policy)
 	}
 }
 
@@ -305,52 +322,111 @@ func (s *FileMediaStore) releaseRefLocked(ref, fallbackPath string) (string, boo
 }
 
 // Start begins the background cleanup goroutine if cleanup is enabled.
-// Safe to call multiple times; only the first call starts the goroutine.
+// Safe to call multiple times; calling Start while the cleaner is already
+// running is a no-op. After Stop, Start can bring the cleaner back up.
 func (s *FileMediaStore) Start() {
-	if !s.cleanerCfg.Enabled || s.stop == nil {
-		return
-	}
-	if s.cleanerCfg.Interval <= 0 || s.cleanerCfg.MaxAge <= 0 {
-		logger.WarnCF("media", "cleanup: skipped due to invalid config", map[string]any{
-			"interval": s.cleanerCfg.Interval.String(),
-			"max_age":  s.cleanerCfg.MaxAge.String(),
-		})
-		return
-	}
-
-	s.startOnce.Do(func() {
-		logger.InfoCF("media", "cleanup enabled", map[string]any{
-			"interval": s.cleanerCfg.Interval.String(),
-			"max_age":  s.cleanerCfg.MaxAge.String(),
-		})
-
-		go func() {
-			ticker := time.NewTicker(s.cleanerCfg.Interval)
-			defer ticker.Stop()
-
-			for {
-				select {
-				case <-ticker.C:
-					if n := s.CleanExpired(); n > 0 {
-						logger.InfoCF("media", "cleanup: removed expired entries", map[string]any{
-							"count": n,
-						})
-					}
-				case <-s.stop:
-					return
-				}
-			}
-		}()
-	})
+	s.cleanerMu.Lock()
+	defer s.cleanerMu.Unlock()
+	s.startCleanerLocked()
 }
 
 // Stop terminates the background cleanup goroutine.
-// Safe to call multiple times; only the first call closes the channel.
+// Safe to call multiple times and from concurrent callers.
 func (s *FileMediaStore) Stop() {
-	if s.stop == nil {
+	s.cleanerMu.Lock()
+	defer s.cleanerMu.Unlock()
+	s.stopCleanerLocked()
+}
+
+// Reconfigure updates the cleanup policy in place while preserving all stored
+// refs. Gateway reloads use this instead of replacing the store so in-flight
+// refs remain resolvable and files are not orphaned.
+func (s *FileMediaStore) Reconfigure(cfg MediaCleanerConfig) {
+	s.cleanerMu.Lock()
+	defer s.cleanerMu.Unlock()
+
+	s.mu.Lock()
+	oldCfg := s.cleanerCfg
+	s.cleanerCfg = cfg
+	s.mu.Unlock()
+
+	if oldCfg == cfg && s.cleanerRunning {
 		return
 	}
-	s.stopOnce.Do(func() {
-		close(s.stop)
+
+	s.stopCleanerLocked()
+	if cfg.Enabled {
+		s.startCleanerLocked()
+	}
+}
+
+// startCleanerLocked starts the cleanup goroutine if it should run.
+// Caller must hold cleanerMu.
+func (s *FileMediaStore) startCleanerLocked() {
+	if s.cleanerRunning {
+		return
+	}
+
+	s.mu.RLock()
+	cfg := s.cleanerCfg
+	s.mu.RUnlock()
+
+	if !cfg.Enabled {
+		return
+	}
+	if cfg.Interval <= 0 || cfg.MaxAge <= 0 {
+		logger.WarnCF("media", "cleanup: skipped due to invalid config", map[string]any{
+			"interval": cfg.Interval.String(),
+			"max_age":  cfg.MaxAge.String(),
+		})
+		return
+	}
+
+	logger.InfoCF("media", "cleanup enabled", map[string]any{
+		"interval": cfg.Interval.String(),
+		"max_age":  cfg.MaxAge.String(),
 	})
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	s.cleanerStop = stop
+	s.cleanerDone = done
+	s.cleanerRunning = true
+	interval := cfg.Interval
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ticker.C:
+				if n := s.CleanExpired(); n > 0 {
+					logger.InfoCF("media", "cleanup: removed expired entries", map[string]any{
+						"count": n,
+					})
+				}
+			case <-stop:
+				return
+			}
+		}
+	}()
+}
+
+// stopCleanerLocked stops the cleanup goroutine and waits for it to exit.
+// Caller must hold cleanerMu.
+func (s *FileMediaStore) stopCleanerLocked() {
+	if !s.cleanerRunning {
+		return
+	}
+
+	stop := s.cleanerStop
+	done := s.cleanerDone
+	s.cleanerRunning = false
+	s.cleanerStop = nil
+	s.cleanerDone = nil
+
+	close(stop)
+	<-done
 }

@@ -1,3 +1,6 @@
+---
+description: "This document demonstrates how to use PicoClaw's hook system to implement external plugin tool injection."
+---
 # Plugin Tool Injection Example
 
 This document demonstrates how to use PicoClaw's hook system to implement external plugin tool injection, allowing LLM to call tools implemented by external hook processes.
@@ -476,8 +479,8 @@ package myhooks
 
 import (
     "context"
-    "github.com/sipeed/picoclaw/pkg/agent"
-    "github.com/sipeed/picoclaw/pkg/tools"
+    "github.com/afjcjsbx/picoclaw/pkg/agent"
+    "github.com/afjcjsbx/picoclaw/pkg/tools"
 )
 
 type WeatherPluginHook struct{}
@@ -517,7 +520,7 @@ func (h *WeatherPluginHook) BeforeTool(
 
         // Set HookResult, use respond action
         next := call.Clone()
-        next.HookResult = &tools.ToolResult{
+        next.HookResult = &toolshared.ToolResult{
             ForLLM:  getWeatherData(city),
             Silent:  false,
             IsError: false,

@@ -3,8 +3,8 @@ package seahorse
 import (
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tokenizer"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/tokenizer"
 )
 
 // SummaryKind distinguishes leaf summaries (from raw messages) vs condensed
@@ -18,15 +18,19 @@ const (
 
 // Message represents a single chat message with role and content.
 type Message struct {
-	ID               int64         `json:"id"`
-	ConversationID   int64         `json:"conversationId"`
-	Role             string        `json:"role"`
-	Content          string        `json:"content"`
-	ModelName        string        `json:"modelName,omitempty"`
-	ReasoningContent string        `json:"reasoningContent,omitempty"`
-	TokenCount       int           `json:"tokenCount"`
-	CreatedAt        time.Time     `json:"createdAt"`
-	Parts            []MessagePart `json:"parts,omitempty"`
+	ID               int64     `json:"id"`
+	ConversationID   int64     `json:"conversationId"`
+	Role             string    `json:"role"`
+	Content          string    `json:"content"`
+	ModelName        string    `json:"modelName,omitempty"`
+	ReasoningContent string    `json:"reasoningContent,omitempty"`
+	TokenCount       int       `json:"tokenCount"`
+	CreatedAt        time.Time `json:"createdAt"`
+	// ExternalID is an optional stable identifier supplied by the canonical
+	// source (for example a JSONL position plus content hash). It makes a
+	// rebuild idempotent when the same history is ingested more than once.
+	ExternalID string        `json:"externalId,omitempty"`
+	Parts      []MessagePart `json:"parts,omitempty"`
 }
 
 // MessagePart holds structured content (tool calls, media, etc.)
@@ -72,6 +76,11 @@ type Conversation struct {
 	SessionKey     string    `json:"sessionKey"`
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
+	// Version is the context generation. It is incremented only by structural
+	// context mutations (compaction, rebuild, clear) and is used by compaction
+	// apply operations to detect stale candidate sets without holding a lock
+	// across the LLM call.
+	Version int64 `json:"version"`
 }
 
 // SessionStatus contains status information for a session.
@@ -94,12 +103,6 @@ type ContextItem struct {
 	MessageID      int64     `json:"messageId,omitempty"`
 	TokenCount     int       `json:"tokenCount"`
 	CreatedAt      time.Time `json:"createdAt"`
-}
-
-// SummarySubtreeNode is a node in a summary DAG subtree.
-type SummarySubtreeNode struct {
-	SummaryID     string `json:"summaryId"`
-	DepthFromRoot int    `json:"depthFromRoot"`
 }
 
 // SearchInput controls summary search.

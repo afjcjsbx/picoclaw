@@ -19,10 +19,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
 )
 
 const testToken = "1234567890:aaaabbbbaaaabbbbaaaabbbbaaaabbbbccc"
@@ -49,6 +49,7 @@ type stubConstructor struct{}
 type multipartCall struct {
 	Parameters map[string]string
 	FileSizes  map[string]int
+	FileNames  map[string]string
 }
 
 func (s *stubConstructor) JSONRequest(parameters any) (*ta.RequestData, error) {
@@ -81,6 +82,7 @@ func (s *multipartRecordingConstructor) MultipartRequest(
 	call := multipartCall{
 		Parameters: make(map[string]string, len(parameters)),
 		FileSizes:  make(map[string]int, len(files)),
+		FileNames:  make(map[string]string, len(files)),
 	}
 	for k, v := range parameters {
 		call.Parameters[k] = v
@@ -89,6 +91,7 @@ func (s *multipartRecordingConstructor) MultipartRequest(
 		if file == nil {
 			continue
 		}
+		call.FileNames[field] = file.Name()
 		data, err := io.ReadAll(file)
 		if err != nil {
 			return nil, err
@@ -130,6 +133,15 @@ func successUserResponse(t *testing.T, user *telego.User) *ta.Response {
 	return &ta.Response{Ok: true, Result: b}
 }
 
+// telegramAPIErrorResponse builds the API error Telegram returns for a failed method.
+func telegramAPIErrorResponse(code int, description string, retryAfter int) *ta.Response {
+	apiErr := &ta.Error{ErrorCode: code, Description: description}
+	if retryAfter > 0 {
+		apiErr.Parameters = &ta.ResponseParameters{RetryAfter: retryAfter}
+	}
+	return &ta.Response{Ok: false, Error: apiErr}
+}
+
 // newTestChannel creates a TelegramChannel with a mocked bot for unit testing.
 func newTestChannel(t *testing.T, caller *stubCaller) *TelegramChannel {
 	return newTestChannelWithConstructor(t, caller, &stubConstructor{})
@@ -155,12 +167,12 @@ func newTestChannelWithConstructor(
 	base.SetRunning(true)
 
 	return &TelegramChannel{
-		BaseChannel: base,
-		bot:         bot,
-		chatIDs:     make(map[string]int64),
-		bc:          &config.Channel{Type: config.ChannelTelegram, Enabled: true},
-		tgCfg:       &config.TelegramSettings{},
-		progress:    channels.NewToolFeedbackAnimator(nil),
+		BaseChannel:         base,
+		ToolFeedbackTracker: channels.NewToolFeedbackTracker(channels.NewToolFeedbackAnimator(nil), nil),
+		bot:                 bot,
+		chatIDs:             make(map[string]int64),
+		bc:                  &config.Channel{Type: config.ChannelTelegram, Enabled: true},
+		tgCfg:               &config.TelegramSettings{},
 	}
 }
 
@@ -213,6 +225,237 @@ func TestSendMedia_ImageFallbacksToDocumentOnInvalidDimensions(t *testing.T) {
 	assert.Equal(t, len(content), constructor.calls[0].FileSizes["photo"])
 	assert.Equal(t, len(content), constructor.calls[1].FileSizes["document"])
 	assert.Equal(t, "caption", constructor.calls[1].Parameters["caption"])
+}
+
+func TestSendMedia_DocumentUsesRequestedFilename(t *testing.T) {
+	constructor := &multipartRecordingConstructor{}
+	caller := &stubCaller{
+		callFn: func(_ context.Context, url string, _ *ta.RequestData) (*ta.Response, error) {
+			if !strings.Contains(url, "sendDocument") {
+				t.Fatalf("unexpected API call: %s", url)
+			}
+			return successResponse(t), nil
+		},
+	}
+	ch := newTestChannelWithConstructor(t, caller, constructor)
+
+	store := media.NewFileMediaStore()
+	ch.SetMediaStore(store)
+
+	localPath := filepath.Join(t.TempDir(), "local-temp-name.txt")
+	require.NoError(t, os.WriteFile(localPath, []byte("export"), 0o644))
+	ref, err := store.Store(
+		localPath,
+		media.MediaMeta{Filename: "fallback-name.txt", ContentType: "text/markdown"},
+		"scope-1",
+	)
+	require.NoError(t, err)
+
+	_, err = ch.SendMedia(context.Background(), bus.OutboundMediaMessage{
+		ChatID: "12345",
+		Parts: []bus.MediaPart{{
+			Type:        "file",
+			Ref:         ref,
+			Filename:    "conversation-20261225-120000.md",
+			ContentType: "text/markdown",
+		}},
+	})
+	require.NoError(t, err)
+	require.Len(t, constructor.calls, 1)
+	assert.Equal(t, "conversation-20261225-120000.md", constructor.calls[0].FileNames["document"])
+}
+
+func TestSendMedia_AudioVoiceDelivery(t *testing.T) {
+	tests := []struct {
+		name        string
+		filename    string
+		contentType string
+		source      string
+		wantMethod  string
+	}{
+		{
+			name:        "tts mp3 uses voice",
+			filename:    "tts-123.mp3",
+			contentType: "audio/mpeg",
+			source:      "tool:send_tts",
+			wantMethod:  "sendVoice",
+		},
+		{
+			name:        "tts ogg uses voice",
+			filename:    "tts-123.ogg",
+			contentType: "audio/ogg",
+			source:      "tool:send_tts",
+			wantMethod:  "sendVoice",
+		},
+		{
+			name:        "tts m4a uses voice",
+			filename:    "tts-123.m4a",
+			contentType: "audio/mp4",
+			source:      "tool:send_tts",
+			wantMethod:  "sendVoice",
+		},
+		{
+			name:        "content type resolves extensionless tts",
+			filename:    "tts-123",
+			contentType: "audio/mpeg",
+			source:      "tool:send_tts",
+			wantMethod:  "sendVoice",
+		},
+		{
+			name:        "voice filename ogg uses voice",
+			filename:    "my-voice.ogg",
+			contentType: "audio/ogg",
+			wantMethod:  "sendVoice",
+		},
+		{
+			name:        "voice filename mp3 uses voice",
+			filename:    "my-voice.mp3",
+			contentType: "audio/mpeg",
+			wantMethod:  "sendVoice",
+		},
+		{name: "ordinary mp3 stays audio", filename: "track.mp3", contentType: "audio/mpeg", wantMethod: "sendAudio"},
+		{
+			name:        "tts wav stays audio",
+			filename:    "tts-123.wav",
+			contentType: "audio/wav",
+			source:      "tool:send_tts",
+			wantMethod:  "sendAudio",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			constructor := &multipartRecordingConstructor{}
+			caller := &stubCaller{
+				callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+					if !strings.Contains(url, tc.wantMethod) {
+						t.Fatalf("API call = %s, want %s", url, tc.wantMethod)
+					}
+					return successResponse(t), nil
+				},
+			}
+			ch := newTestChannelWithConstructor(t, caller, constructor)
+			store := media.NewFileMediaStore()
+			ch.SetMediaStore(store)
+
+			content := []byte("fake-audio")
+			localPath := filepath.Join(t.TempDir(), "audio"+filepath.Ext(tc.filename))
+			require.NoError(t, os.WriteFile(localPath, content, 0o644))
+			ref, err := store.Store(localPath, media.MediaMeta{
+				Filename:    tc.filename,
+				ContentType: tc.contentType,
+				Source:      tc.source,
+			}, "scope-1")
+			require.NoError(t, err)
+
+			ids, err := ch.SendMedia(context.Background(), bus.OutboundMediaMessage{
+				ChatID: "12345",
+				Parts:  []bus.MediaPart{{Type: "audio", Ref: ref}},
+			})
+			require.NoError(t, err)
+			assert.Len(t, ids, 1)
+			require.Len(t, caller.calls, 1)
+			assert.Contains(t, caller.calls[0].URL, tc.wantMethod)
+			require.Len(t, constructor.calls, 1)
+
+			field := "audio"
+			if tc.wantMethod == "sendVoice" {
+				field = "voice"
+			}
+			assert.Equal(t, len(content), constructor.calls[0].FileSizes[field])
+		})
+	}
+}
+
+func TestSendMedia_VoiceFallbackToAudio(t *testing.T) {
+	tests := []struct {
+		name         string
+		description  string
+		wantFallback bool
+	}{
+		{
+			name:         "recipient voice privacy falls back",
+			description:  "Bad Request: VOICE_MESSAGES_FORBIDDEN",
+			wantFallback: true,
+		},
+		{
+			name:         "unsupported voice container falls back",
+			description:  "Bad Request: wrong file type",
+			wantFallback: true,
+		},
+		{
+			name:         "unrelated bad request is surfaced",
+			description:  "Bad Request: chat not found",
+			wantFallback: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			constructor := &multipartRecordingConstructor{}
+			caller := &stubCaller{
+				callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+					switch {
+					case strings.Contains(url, "sendVoice"):
+						return telegramAPIErrorResponse(400, tc.description, 0), nil
+					case strings.Contains(url, "sendAudio"):
+						return successResponse(t), nil
+					default:
+						t.Fatalf("unexpected API call: %s", url)
+						return nil, nil
+					}
+				},
+			}
+			ch := newTestChannelWithConstructor(t, caller, constructor)
+			store := media.NewFileMediaStore()
+			ch.SetMediaStore(store)
+
+			content := []byte("fake-audio")
+			localPath := filepath.Join(t.TempDir(), "tts-123.ogg")
+			require.NoError(t, os.WriteFile(localPath, content, 0o644))
+			ref, err := store.Store(localPath, media.MediaMeta{
+				Filename:    "tts-123.ogg",
+				ContentType: "audio/ogg",
+				Source:      "tool:send_tts",
+			}, "scope-1")
+			require.NoError(t, err)
+
+			ids, err := ch.SendMedia(context.Background(), bus.OutboundMediaMessage{
+				ChatID: "12345",
+				Parts:  []bus.MediaPart{{Type: "audio", Ref: ref}},
+			})
+			if !tc.wantFallback {
+				require.Error(t, err)
+				assert.ErrorIs(t, err, channels.ErrSendFailed)
+				assert.Empty(t, ids)
+				assert.Len(t, caller.calls, 1)
+				assert.Contains(t, caller.calls[0].URL, "sendVoice")
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Len(t, ids, 1)
+			require.Len(t, caller.calls, 2)
+			assert.Contains(t, caller.calls[0].URL, "sendVoice")
+			assert.Contains(t, caller.calls[1].URL, "sendAudio")
+			require.Len(t, constructor.calls, 2)
+			assert.Equal(t, len(content), constructor.calls[0].FileSizes["voice"])
+			assert.Equal(t, len(content), constructor.calls[1].FileSizes["audio"])
+		})
+	}
+}
+
+func TestBlockPrivateMediaDownloads(t *testing.T) {
+	assert.True(t, (*TelegramChannel)(nil).blockPrivateMediaDownloads())
+
+	ch := &TelegramChannel{}
+	assert.True(t, ch.blockPrivateMediaDownloads())
+
+	ch.tgCfg = &config.TelegramSettings{}
+	assert.True(t, ch.blockPrivateMediaDownloads())
+
+	ch.tgCfg.BaseURL = "http://127.0.0.1:8081"
+	assert.False(t, ch.blockPrivateMediaDownloads())
 }
 
 func TestDownloadFileWithInfo_AllowsLocalConfiguredBaseURL(t *testing.T) {
@@ -275,6 +518,42 @@ func TestSendMedia_ImageNonDimensionErrorDoesNotFallback(t *testing.T) {
 	assert.Contains(t, caller.calls[0].URL, "sendPhoto")
 	require.Len(t, constructor.calls, 1)
 	assert.NotContains(t, caller.calls[0].URL, "sendDocument")
+}
+
+func TestSendMedia_RateLimitClassifiedForRetry(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			if !strings.Contains(url, "sendPhoto") {
+				t.Fatalf("unexpected API call: %s", url)
+			}
+			return telegramAPIErrorResponse(429, "Too Many Requests: retry after 14", 14), nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+
+	store := media.NewFileMediaStore()
+	ch.SetMediaStore(store)
+
+	tmpDir := t.TempDir()
+	localPath := filepath.Join(tmpDir, "image.png")
+	require.NoError(t, os.WriteFile(localPath, []byte("fake-png-content"), 0o644))
+
+	ref, err := store.Store(localPath, media.MediaMeta{Filename: "image.png", ContentType: "image/png"}, "scope-1")
+	require.NoError(t, err)
+
+	_, err = ch.SendMedia(context.Background(), bus.OutboundMediaMessage{
+		ChatID: "12345",
+		Parts:  []bus.MediaPart{{Type: "image", Ref: ref}},
+	})
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, channels.ErrRateLimit)
+	assert.False(t, errors.Is(err, channels.ErrTemporary))
+
+	var rateErr *channels.RateLimitError
+	require.ErrorAs(t, err, &rateErr)
+	assert.Equal(t, 14*time.Second, rateErr.RetryAfter)
+	assert.Len(t, caller.calls, 1)
 }
 
 func TestSendMedia_MultipleImagesUseMediaGroup(t *testing.T) {
@@ -606,7 +885,7 @@ func TestSend_NonToolFeedbackDeletesTrackedProgressMessage(t *testing.T) {
 	assert.Equal(t, []string{"1"}, ids)
 	require.Len(t, caller.calls, 1)
 	assert.Contains(t, caller.calls[0].URL, "editMessageText")
-	_, ok := ch.currentToolFeedbackMessage("12345")
+	_, ok := ch.CurrentToolFeedbackMessage("12345")
 	assert.False(t, ok, "tracked tool feedback should be cleared after final reply")
 }
 
@@ -634,10 +913,10 @@ func TestSend_ToolFeedbackTrackingIsTopicScoped(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, ok := ch.currentToolFeedbackMessage("-1001234567890")
+	_, ok := ch.CurrentToolFeedbackMessage("-1001234567890")
 	assert.False(t, ok, "base chat should not track topic-specific tool feedback")
 
-	msgID, ok := ch.currentToolFeedbackMessage("-1001234567890/42")
+	msgID, ok := ch.CurrentToolFeedbackMessage("-1001234567890/42")
 	require.True(t, ok, "topic chat should track tool feedback")
 	assert.Equal(t, "1", msgID)
 }
@@ -681,7 +960,7 @@ func TestSend_TopicReplyDoesNotFinalizeDifferentTopicToolFeedback(t *testing.T) 
 	assert.Contains(t, caller.calls[1].URL, "sendMessage")
 	assert.NotContains(t, caller.calls[1].URL, "editMessageText")
 
-	_, ok := ch.currentToolFeedbackMessage("-1001234567890/42")
+	_, ok := ch.CurrentToolFeedbackMessage("-1001234567890/42")
 	assert.True(t, ok, "tool feedback in the original topic should remain tracked")
 }
 
@@ -699,7 +978,7 @@ func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T
 		"12345",
 		"final reply",
 		func(_ context.Context, chatID, messageID, content string) error {
-			_, ok := ch.currentToolFeedbackMessage(chatID)
+			_, ok := ch.CurrentToolFeedbackMessage(chatID)
 			assert.False(t, ok, "tracked tool feedback should be stopped before edit")
 			assert.Equal(t, "12345", chatID)
 			assert.Equal(t, "1", messageID)
@@ -782,7 +1061,7 @@ func TestSend_HTMLFallback_PerChunk(t *testing.T) {
 			callCount++
 			// Fail on odd calls (HTML attempt), succeed on even calls (plain text fallback)
 			if callCount%2 == 1 {
-				return nil, errors.New("Bad Request: can't parse entities")
+				return telegramAPIErrorResponse(400, "Bad Request: can't parse entities", 0), nil
 			}
 			return successResponse(t), nil
 		},
@@ -802,7 +1081,7 @@ func TestSend_HTMLFallback_PerChunk(t *testing.T) {
 func TestSend_HTMLFallback_BothFail(t *testing.T) {
 	caller := &stubCaller{
 		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
-			return nil, errors.New("send failed")
+			return telegramAPIErrorResponse(400, "Bad Request: can't parse entities", 0), nil
 		},
 	}
 	ch := newTestChannel(t, caller)
@@ -813,8 +1092,70 @@ func TestSend_HTMLFallback_BothFail(t *testing.T) {
 	})
 
 	assert.Error(t, err)
-	assert.True(t, errors.Is(err, channels.ErrTemporary), "error should wrap ErrTemporary")
+	assert.ErrorIs(t, err, channels.ErrSendFailed, "400 after fallback should be permanent")
 	assert.Equal(t, 2, len(caller.calls), "should have HTML attempt + plain text attempt")
+}
+
+func TestSend_RateLimitClassifiedForRetry(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			return telegramAPIErrorResponse(429, "Too Many Requests: retry after 14", 14), nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+
+	_, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "12345",
+		Content: "Hello",
+	})
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, channels.ErrRateLimit, "429 must reach Manager as a rate limit")
+	assert.False(t, errors.Is(err, channels.ErrTemporary), "429 must not be flattened to ErrTemporary")
+
+	var rateErr *channels.RateLimitError
+	require.ErrorAs(t, err, &rateErr)
+	assert.Equal(t, 14*time.Second, rateErr.RetryAfter)
+
+	// No immediate plain-text fallback: it would burn another token inside the
+	// same rate-limit window.
+	assert.Len(t, caller.calls, 1, "429 must not trigger the plain-text fallback")
+}
+
+func TestSend_ServerErrorDoesNotFallbackToPlainText(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			return telegramAPIErrorResponse(500, "Internal Server Error", 0), nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+
+	_, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "12345",
+		Content: "Hello",
+	})
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, channels.ErrTemporary)
+	assert.Len(t, caller.calls, 1, "transient failures must not trigger the plain-text fallback")
+}
+
+func TestSend_NetworkErrorDoesNotFallbackToPlainText(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			return nil, errors.New("connection reset by peer")
+		},
+	}
+	ch := newTestChannel(t, caller)
+
+	_, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "12345",
+		Content: "Hello",
+	})
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, channels.ErrTemporary)
+	assert.Len(t, caller.calls, 1, "network errors must not trigger the plain-text fallback")
 }
 
 func TestSend_LongMessage_HTMLFallback_StopsOnError(t *testing.T) {
@@ -822,7 +1163,7 @@ func TestSend_LongMessage_HTMLFallback_StopsOnError(t *testing.T) {
 	// plain text fail on the first chunk, Send should return early.
 	caller := &stubCaller{
 		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
-			return nil, errors.New("send failed")
+			return telegramAPIErrorResponse(400, "Bad Request: can't parse entities", 0), nil
 		},
 	}
 	ch := newTestChannel(t, caller)
@@ -955,6 +1296,83 @@ func TestSend_InvalidChatID(t *testing.T) {
 
 	assert.Error(t, err)
 	assert.True(t, errors.Is(err, channels.ErrSendFailed), "error should wrap ErrSendFailed")
+	assert.Empty(t, caller.calls)
+}
+
+func TestReactToMessage_AddsReactionAndUndoIsIdempotent(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			return &ta.Response{Ok: true, Result: []byte("true")}, nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+
+	undo, err := ch.ReactToMessage(context.Background(), "-1001234567890/42", "678")
+	require.NoError(t, err)
+	require.NotNil(t, undo)
+
+	require.Len(t, caller.calls, 1)
+	assert.Contains(t, caller.calls[0].URL, "setMessageReaction")
+
+	var setParams struct {
+		ChatID    int64 `json:"chat_id"`
+		MessageID int   `json:"message_id"`
+		Reaction  []struct {
+			Type  string `json:"type"`
+			Emoji string `json:"emoji"`
+		} `json:"reaction"`
+	}
+	require.NoError(t, json.Unmarshal(caller.calls[0].Data.BodyRaw, &setParams))
+	assert.Equal(t, int64(-1001234567890), setParams.ChatID)
+	assert.Equal(t, 678, setParams.MessageID)
+	require.Len(t, setParams.Reaction, 1)
+	assert.Equal(t, "emoji", setParams.Reaction[0].Type)
+	assert.Equal(t, "👀", setParams.Reaction[0].Emoji)
+
+	undo()
+	require.Len(t, caller.calls, 2)
+	assert.Contains(t, caller.calls[1].URL, "setMessageReaction")
+
+	var clearParams map[string]any
+	require.NoError(t, json.Unmarshal(caller.calls[1].Data.BodyRaw, &clearParams))
+	assert.NotContains(t, clearParams, "reaction", "undo must clear reactions with an empty list")
+
+	undo()
+	assert.Len(t, caller.calls, 2, "undo must be idempotent")
+}
+
+func TestReactToMessage_APIErrorKeepsUndoNoop(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			return nil, errors.New(`api: 400 "Bad Request: REACTION_INVALID"`)
+		},
+	}
+	ch := newTestChannel(t, caller)
+
+	undo, err := ch.ReactToMessage(context.Background(), "12345", "678")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "REACTION_INVALID")
+	require.NotNil(t, undo)
+
+	undo()
+	assert.Len(t, caller.calls, 1, "failed reaction setup must not issue an undo request")
+}
+
+func TestReactToMessage_InvalidTargets(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			t.Fatal("should not be called")
+			return nil, nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+
+	_, err := ch.ReactToMessage(context.Background(), "not-a-number", "678")
+	assert.Error(t, err)
+
+	_, err = ch.ReactToMessage(context.Background(), "12345", "not-a-number")
+	assert.Error(t, err)
+
 	assert.Empty(t, caller.calls)
 }
 
@@ -1482,7 +1900,7 @@ func TestQuotedTelegramMediaRefs_ResolvesQuotedAudioInOrder(t *testing.T) {
 	}
 
 	var calls []string
-	refs := quotedTelegramMediaRefs(msg, func(fileID, ext, filename string) string {
+	refs, failed := quotedTelegramMediaRefs(msg, func(fileID, ext, filename string) string {
 		calls = append(calls, fileID+"|"+ext+"|"+filename)
 		return "ref://" + filename
 	})
@@ -1493,6 +1911,142 @@ func TestQuotedTelegramMediaRefs_ResolvesQuotedAudioInOrder(t *testing.T) {
 		calls,
 	)
 	assert.Equal(t, []string{"ref://voice.ogg", "ref://audio.mp3"}, refs)
+	assert.Empty(t, failed)
+}
+
+func TestQuotedTelegramMediaRefs_ReportsFailedDownloads(t *testing.T) {
+	msg := &telego.Message{
+		Voice: &telego.Voice{FileID: "voice-file"},
+		Audio: &telego.Audio{FileID: "audio-file"},
+	}
+
+	refs, failed := quotedTelegramMediaRefs(msg, func(fileID, _, filename string) string {
+		if fileID == "voice-file" {
+			return ""
+		}
+		return "ref://" + filename
+	})
+
+	assert.Equal(t, []string{"ref://audio.mp3"}, refs)
+	assert.Equal(t, []string{"voice"}, failed)
+}
+
+func TestQuotedTelegramMediaRefs_ResolvesQuotedDocument(t *testing.T) {
+	msg := &telego.Message{
+		Document: &telego.Document{
+			FileID:   "doc-file",
+			FileName: "log.txt",
+		},
+	}
+
+	var calls []string
+	refs, failed := quotedTelegramMediaRefs(msg, func(fileID, ext, filename string) string {
+		calls = append(calls, fileID+"|"+ext+"|"+filename)
+		return "ref://" + filename
+	})
+
+	assert.Equal(t, []string{"doc-file||log.txt"}, calls)
+	assert.Equal(t, []string{"ref://log.txt"}, refs)
+	assert.Empty(t, failed)
+}
+
+func TestQuotedTelegramMediaRefs_QuotedDocumentWithoutFilename(t *testing.T) {
+	msg := &telego.Message{
+		Document: &telego.Document{FileID: "doc-file"},
+	}
+
+	refs, failed := quotedTelegramMediaRefs(msg, func(fileID, ext, filename string) string {
+		return "ref://" + filename
+	})
+
+	assert.Equal(t, []string{"ref://document"}, refs)
+	assert.Empty(t, failed)
+}
+
+func TestQuotedTelegramMediaRefs_QuotedDocumentDownloadFailureReported(t *testing.T) {
+	msg := &telego.Message{
+		Document: &telego.Document{FileID: "doc-file", FileName: "log.txt"},
+	}
+
+	refs, failed := quotedTelegramMediaRefs(msg, func(fileID, ext, filename string) string {
+		return ""
+	})
+
+	assert.Empty(t, refs)
+	assert.Equal(t, []string{"file"}, failed)
+}
+
+func TestHandleMessage_GroupMentionOnly_ReplyToOwnBotMessageTriggers(t *testing.T) {
+	ch, messageBus := newGroupMentionOnlyChannel(t, "testbot")
+
+	msg := &telego.Message{
+		Text:      "e adesso?",
+		MessageID: 44,
+		Chat: telego.Chat{
+			ID:   123,
+			Type: "group",
+		},
+		From: &telego.User{
+			ID:        7,
+			FirstName: "Alice",
+		},
+		ReplyToMessage: &telego.Message{
+			MessageID: 43,
+			Text:      "resposta anterior do bot",
+			From: &telego.User{
+				ID:        555,
+				IsBot:     true,
+				FirstName: "Test",
+				Username:  "testbot",
+			},
+		},
+	}
+
+	if err := ch.handleMessage(context.Background(), msg); err != nil {
+		t.Fatalf("handleMessage error: %v", err)
+	}
+
+	inbound, ok := <-messageBus.InboundChan()
+	require.True(t, ok)
+	assert.Equal(t, "43", inbound.Context.ReplyToMessageID)
+	assert.True(t, inbound.Context.Mentioned)
+	assert.Contains(t, inbound.Content, "[quoted assistant message from testbot]: resposta anterior do bot")
+	assert.Contains(t, inbound.Content, "e adesso?")
+}
+
+func TestHandleMessage_GroupMentionOnly_ReplyToOtherUserDoesNotTrigger(t *testing.T) {
+	ch, messageBus := newGroupMentionOnlyChannel(t, "testbot")
+
+	msg := &telego.Message{
+		Text:      "mensagem comum para outro membro",
+		MessageID: 45,
+		Chat: telego.Chat{
+			ID:   123,
+			Type: "group",
+		},
+		From: &telego.User{
+			ID:        7,
+			FirstName: "Alice",
+		},
+		ReplyToMessage: &telego.Message{
+			MessageID: 44,
+			Text:      "mensagem de outro usuario",
+			From: &telego.User{
+				ID:        8,
+				FirstName: "Bob",
+			},
+		},
+	}
+
+	if err := ch.handleMessage(context.Background(), msg); err != nil {
+		t.Fatalf("handleMessage error: %v", err)
+	}
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		t.Fatalf("message should have been ignored, got: %+v", inbound.Content)
+	default:
+	}
 }
 
 func TestHandleMessage_EmptyContent_Ignored(t *testing.T) {

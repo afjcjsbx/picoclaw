@@ -8,18 +8,65 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 const (
 	testFetchLimit = int64(10 * 1024 * 1024)
 	format         = "plaintext"
 )
+
+// webFetchResult holds the parsed fields from the web_fetch plain-text header format.
+type webFetchResult struct {
+	URL       string
+	Status    int
+	Extractor string
+	Truncated bool
+	Length    int
+	Text      string
+}
+
+// parseWebFetchResult parses the new web_fetch ForLLM format:
+//
+//	URL: <url>
+//	Status: <status>
+//	Extractor: <extractor>
+//	Truncated: true|false
+//	Length: <length>
+//
+//	<content>
+func parseWebFetchResult(t *testing.T, forLLM string) webFetchResult {
+	t.Helper()
+	idx := strings.Index(forLLM, "\n\n")
+	if idx < 0 {
+		t.Fatalf("web_fetch result missing header/body separator: %q", forLLM)
+	}
+	headers, text := forLLM[:idx], forLLM[idx+2:]
+	r := webFetchResult{Text: text}
+	for _, line := range strings.Split(headers, "\n") {
+		k, v, _ := strings.Cut(line, ": ")
+		switch k {
+		case "URL":
+			r.URL = v
+		case "Status":
+			r.Status, _ = strconv.Atoi(v)
+		case "Extractor":
+			r.Extractor = v
+		case "Truncated":
+			r.Truncated = v == "true"
+		case "Length":
+			r.Length, _ = strconv.Atoi(v)
+		}
+	}
+	return r
+}
 
 // TestWebTool_WebFetch_Success verifies successful URL fetching
 func TestWebTool_WebFetch_Success(t *testing.T) {
@@ -57,6 +104,49 @@ func TestWebTool_WebFetch_Success(t *testing.T) {
 	// ForUser should contain summary
 	if !strings.Contains(result.ForUser, "bytes") && !strings.Contains(result.ForUser, "extractor") {
 		t.Errorf("Expected ForUser to contain summary, got: %s", result.ForUser)
+	}
+}
+
+// TestWebTool_WebFetch_ResultHeaderFields pins the web_fetch result header format:
+// a plain-text header block followed by a blank line and the page content.
+func TestWebTool_WebFetch_ResultHeaderFields(t *testing.T) {
+	withPrivateWebFetchHostsAllowed(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("page body"))
+	}))
+	defer server.Close()
+
+	tool, err := NewWebFetchTool(50000, format, testFetchLimit)
+	if err != nil {
+		t.Fatalf("failed to create web fetch tool: %v", err)
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{"url": server.URL})
+	if result.IsError {
+		t.Fatalf("expected success, got %q", result.ForLLM)
+	}
+
+	r := parseWebFetchResult(t, result.ForLLM)
+	if r.URL == "" {
+		t.Fatal("missing URL header field")
+	}
+	if r.Status != http.StatusOK {
+		t.Fatalf("Status = %d, want %d", r.Status, http.StatusOK)
+	}
+	if r.Extractor == "" {
+		t.Fatal("missing Extractor header field")
+	}
+	if !strings.Contains(result.ForLLM, "Truncated: ") {
+		t.Fatal("missing Truncated header field")
+	}
+	if !strings.Contains(result.ForLLM, "Length: ") {
+		t.Fatal("missing Length header field")
+	}
+	if !strings.Contains(r.Text, "page body") {
+		t.Fatalf("expected page body in text, got %q", r.Text)
 	}
 }
 
@@ -201,33 +291,129 @@ func TestWebTool_WebFetch_Truncation(t *testing.T) {
 	}
 
 	// ForLLM should contain truncated content (not the full 20000 chars)
-	resultMap := make(map[string]any)
-	json.Unmarshal([]byte(result.ForLLM), &resultMap)
-	if text, ok := resultMap["text"].(string); ok {
-		if len(text) > 1100 { // Allow some margin
-			t.Errorf("Expected content to be truncated to ~1000 chars, got: %d", len(text))
-		}
+	r := parseWebFetchResult(t, result.ForLLM)
+	if len(r.Text) > 1100 { // Allow some margin
+		t.Errorf("Expected content to be truncated to ~1000 chars, got: %d", len(r.Text))
 	}
 
 	// Should be marked as truncated
-	if truncated, ok := resultMap["truncated"].(bool); !ok || !truncated {
-		t.Errorf("Expected 'truncated' to be true in result")
+	if !r.Truncated {
+		t.Errorf("Expected Truncated: true in result")
 	}
 
-	// Text should end with the truncation notice
-	if text, ok := resultMap["text"].(string); ok {
-		if !strings.HasSuffix(text, "[Content truncated due to size limit]") {
-			t.Errorf("Expected text to end with truncation notice, got: %q", text[max(0, len(text)-60):])
-		}
+	// Text should keep the first 40% and the last 60% around the omission notice.
+	text := r.Text
+	if !strings.HasPrefix(text, strings.Repeat("x", 400)) {
+		t.Errorf("expected the first 40%% of the content to be kept, got: %q", text[:60])
+	}
+	if !strings.HasSuffix(text, strings.Repeat("x", 600)) {
+		t.Errorf("expected the last 60%% of the content to be kept, got: %q", text[max(0, len(text)-60):])
+	}
+	if !strings.Contains(text, "[CONTENT TRUNCATED - 19,000 chars omitted out of 20,000 total]") {
+		t.Errorf("expected an omission notice with counts, got: %q", text)
+	}
+
+	// The tool hands the large-result spill the full page, so the omitted
+	// middle stays readable from the artifact.
+	if result.FullText != longContent {
+		t.Fatalf(
+			"expected FullText to carry the full page, got %d chars (want %d)",
+			len(result.FullText),
+			len(longContent),
+		)
+	}
+	// ...and it forces persistence even when the full page would fit under
+	// the per-result budget, because the preview was explicitly cut.
+	if !result.ForceArtifact {
+		t.Fatal("expected ForceArtifact for a truncated preview")
+	}
+	if result.ArtifactMaxRunes != maxArtifactChars {
+		t.Fatalf("ArtifactMaxRunes = %d, want %d", result.ArtifactMaxRunes, maxArtifactChars)
 	}
 }
 
-// TestWebTool_WebFetch_TruncationNotice verifies the truncation notice is appended
-// for all content formats (text/plain, text/html, markdown, application/json).
+// TestWebTool_WebFetch_DefaultKeepsLargeContentIntact verifies the default cap
+// is a flood guard: pages under it reach the spillover path intact instead of
+// being cut inside the tool.
+func TestWebTool_WebFetch_DefaultKeepsLargeContentIntact(t *testing.T) {
+	withPrivateWebFetchHostsAllowed(t)
+
+	longContent := strings.Repeat("y", 60000) // above the old 50,000-char cap
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(longContent))
+	}))
+	defer server.Close()
+
+	tool, err := NewWebFetchTool(0, format, testFetchLimit) // 0 = use the default
+	if err != nil {
+		t.Fatalf("NewWebFetchTool() error: %v", err)
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{"url": server.URL})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+
+	r := parseWebFetchResult(t, result.ForLLM)
+	if r.Truncated {
+		t.Fatal("expected large-but-not-flood content to stay untruncated")
+	}
+	if len(r.Text) != len(longContent) {
+		t.Fatalf("expected the full %d chars, got %d", len(longContent), len(r.Text))
+	}
+	if result.FullText != "" {
+		t.Fatalf("expected no FullText for untruncated content, got %d chars", len(result.FullText))
+	}
+	if result.ForceArtifact {
+		t.Fatal("expected ForceArtifact=false for untruncated content")
+	}
+	if result.ArtifactMaxRunes != maxArtifactChars {
+		t.Fatalf("ArtifactMaxRunes = %d, want %d", result.ArtifactMaxRunes, maxArtifactChars)
+	}
+}
+
+// TestWebFetchTool_PromptStaysConcise verifies the tool schema stays minimal:
+// maxChars keeps only a functional description, while preview-size and
+// source-selection advice live in the docs and recovery is driven by the
+// runtime result warning.
+func TestWebFetchTool_PromptStaysConcise(t *testing.T) {
+	tool, err := NewWebFetchTool(0, format, testFetchLimit)
+	if err != nil {
+		t.Fatalf("NewWebFetchTool() error: %v", err)
+	}
+
+	const wantDescription = "Fetch a URL and extract readable content (HTML to text). " +
+		"Use this to get weather info, news, articles, or any web content."
+	if got := tool.Description(); got != wantDescription {
+		t.Fatalf("Description() = %q, want %q", got, wantDescription)
+	}
+
+	properties, ok := tool.Parameters()["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("Parameters() has no properties map")
+	}
+	maxChars, ok := properties["maxChars"].(map[string]any)
+	if !ok {
+		t.Fatal("Parameters() has no maxChars property")
+	}
+	const wantParamDescription = "Maximum characters to extract"
+	if got, _ := maxChars["description"].(string); got != wantParamDescription {
+		t.Fatalf("maxChars description = %q, want %q", got, wantParamDescription)
+	}
+	if got, ok := maxChars["minimum"].(float64); !ok || got != float64(minMaxChars) {
+		t.Fatalf("maxChars minimum = %v, want %d", maxChars["minimum"], minMaxChars)
+	}
+}
+
+// TestWebTool_WebFetch_TruncationNotice verifies oversized content keeps a
+// head+tail window with an omission notice for all content formats
+// (text/plain, text/html, markdown, application/json).
 func TestWebTool_WebFetch_TruncationNotice(t *testing.T) {
 	withPrivateWebFetchHostsAllowed(t)
 
-	const truncationNotice = "[Content truncated due to size limit]"
 	const maxChars = 100
 
 	tests := []struct {
@@ -281,22 +467,21 @@ func TestWebTool_WebFetch_TruncationNotice(t *testing.T) {
 				t.Fatalf("unexpected error: %s", result.ForLLM)
 			}
 
-			var resultMap map[string]any
-			if err := json.Unmarshal([]byte(result.ForLLM), &resultMap); err != nil {
-				t.Fatalf("failed to unmarshal result JSON: %v", err)
+			r := parseWebFetchResult(t, result.ForLLM)
+			text := r.Text
+
+			if !strings.Contains(text, "[CONTENT TRUNCATED - ") {
+				t.Errorf("expected an omission notice, got: %q", text)
+			}
+			if !strings.Contains(text, "chars omitted out of ") {
+				t.Errorf("expected omitted/total counts in the notice, got: %q", text)
+			}
+			if len(text) > maxChars+100 {
+				t.Errorf("expected ~%d chars plus the notice, got: %d", maxChars, len(text))
 			}
 
-			text, ok := resultMap["text"].(string)
-			if !ok {
-				t.Fatal("missing 'text' field in result")
-			}
-
-			if !strings.HasSuffix(text, truncationNotice) {
-				t.Errorf("expected text to end with %q, got suffix: %q", truncationNotice, text[max(0, len(text)-60):])
-			}
-
-			if truncated, ok := resultMap["truncated"].(bool); !ok || !truncated {
-				t.Errorf("expected truncated=true in result")
+			if !r.Truncated {
+				t.Errorf("expected Truncated: true in result")
 			}
 		})
 	}
@@ -326,18 +511,13 @@ func TestWebTool_WebFetch_NoTruncationNoticeWhenFitsInLimit(t *testing.T) {
 		t.Fatalf("unexpected error: %s", result.ForLLM)
 	}
 
-	var resultMap map[string]any
-	if err := json.Unmarshal([]byte(result.ForLLM), &resultMap); err != nil {
-		t.Fatalf("failed to unmarshal result JSON: %v", err)
+	r := parseWebFetchResult(t, result.ForLLM)
+	if strings.Contains(r.Text, truncationNotice) {
+		t.Errorf("expected no truncation notice for content within limit, got: %q", r.Text)
 	}
 
-	text, _ := resultMap["text"].(string)
-	if strings.Contains(text, truncationNotice) {
-		t.Errorf("expected no truncation notice for content within limit, got: %q", text)
-	}
-
-	if truncated, _ := resultMap["truncated"].(bool); truncated {
-		t.Errorf("expected truncated=false for content within limit")
+	if r.Truncated {
+		t.Errorf("expected Truncated: false for content within limit")
 	}
 }
 
@@ -474,9 +654,6 @@ func TestSearchRangeMappings(t *testing.T) {
 	if got := mapPerplexityRecencyFilter("m"); got != "month" {
 		t.Fatalf("mapPerplexityRecencyFilter(m) = %q, want month", got)
 	}
-	if got := mapDuckDuckGoDateFilter("y"); got != "t" {
-		t.Fatalf("mapDuckDuckGoDateFilter(y) = %q, want t", got)
-	}
 	if got := mapSearXNGTimeRange("d"); got != "day" {
 		t.Fatalf("mapSearXNGTimeRange(d) = %q, want day", got)
 	}
@@ -557,6 +734,160 @@ func TestWebTool_WebFetch_HTMLExtraction(t *testing.T) {
 	// Should NOT contain script or style tags in ForLLM
 	if strings.Contains(result.ForLLM, "<script>") || strings.Contains(result.ForLLM, "<style>") {
 		t.Errorf("Expected script/style tags to be removed, got: %s", result.ForLLM)
+	}
+}
+
+// TestWebTool_WebFetch_LocalExtraction verifies that HTML goes through the
+// built-in lightweight parser, keeps article content, drops semantic page
+// boilerplate, and falls back to plaintext when Markdown is empty.
+func TestWebTool_WebFetch_LocalExtraction(t *testing.T) {
+	withPrivateWebFetchHostsAllowed(t)
+
+	articleBody := strings.Repeat("The article body explains the offer in ordinary prose. ", 12)
+	articlePage := `<html><body><nav><p>Navigation noise</p></nav>` +
+		`<div class="advert">Buy now noise</div><article>` +
+		`<h2>Readable article title</h2><p>` + articleBody + `</p>` +
+		`<p>Second paragraph with more useful details for the reader.</p>` +
+		`</article></body></html>`
+	navOnlyPage := `<html><body><nav><p>` +
+		strings.Repeat("Navigation fallback text with enough ordinary prose for extraction. ", 10) +
+		`</p></nav></body></html>`
+
+	tests := []struct {
+		name          string
+		body          string
+		format        string
+		wantExtractor string
+		wantText      string
+		wantAbsent    string
+	}{
+		{
+			name:          "markdown keeps article content",
+			body:          articlePage,
+			format:        "markdown",
+			wantExtractor: "markdown",
+			wantText:      "Readable article title",
+			wantAbsent:    "Navigation noise",
+		},
+		{
+			name:          "plaintext mode returns full-page text",
+			body:          articlePage,
+			format:        "plaintext",
+			wantExtractor: "text",
+			wantText:      "The article body explains the offer",
+		},
+		{
+			name:          "empty markdown falls back to full-page plaintext",
+			body:          navOnlyPage,
+			format:        "markdown",
+			wantExtractor: "text",
+			wantText:      "Navigation fallback text",
+		},
+		{
+			name: "preserves server-rendered noscript and aside content",
+			body: `<html><body><noscript><h2>Server fallback title</h2>` +
+				`<p>Server-rendered fallback body.</p></noscript>` +
+				`<aside><h2>Useful details</h2><p>Sidebar information.</p></aside>` +
+				`</body></html>`,
+			format:        "markdown",
+			wantExtractor: "markdown",
+			wantText:      "Server fallback title",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusOK)
+				w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			tool, err := NewWebFetchTool(50000, tt.format, testFetchLimit)
+			if err != nil {
+				t.Fatalf("failed to create web fetch tool: %v", err)
+			}
+
+			result := tool.Execute(context.Background(), map[string]any{"url": server.URL})
+			if result.IsError {
+				t.Fatalf("expected success, got %q", result.ForLLM)
+			}
+
+			r := parseWebFetchResult(t, result.ForLLM)
+			if r.Status != http.StatusOK {
+				t.Errorf("status = %d, want %d", r.Status, http.StatusOK)
+			}
+			if r.Extractor != tt.wantExtractor {
+				t.Errorf("extractor = %q, want %q", r.Extractor, tt.wantExtractor)
+			}
+			if !strings.Contains(r.Text, tt.wantText) {
+				t.Errorf("text = %q, want it to contain %q", r.Text, tt.wantText)
+			}
+			if tt.wantAbsent != "" && strings.Contains(r.Text, tt.wantAbsent) {
+				t.Errorf("text = %q, want it not to contain %q", r.Text, tt.wantAbsent)
+			}
+		})
+	}
+}
+
+func TestWebTool_WebFetch_NoReadableContent(t *testing.T) {
+	withPrivateWebFetchHostsAllowed(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`<html><body><script>window.app = {};</script><style>body{}</style></body></html>`))
+	}))
+	defer server.Close()
+
+	tool, err := NewWebFetchTool(50000, "markdown", testFetchLimit)
+	if err != nil {
+		t.Fatalf("failed to create web fetch tool: %v", err)
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{"url": server.URL})
+	if !result.IsError {
+		t.Fatalf("expected an error for a page without readable content, got %q", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, noReadableContentMessage) {
+		t.Errorf("error = %q, want it to contain %q", result.ForLLM, noReadableContentMessage)
+	}
+}
+
+func TestWebTool_WebFetch_XHTMLContentType(t *testing.T) {
+	withPrivateWebFetchHostsAllowed(t)
+
+	articleBody := strings.Repeat("XHTML article content with enough ordinary prose for extraction. ", 12)
+	body := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<html xmlns="http://www.w3.org/1999/xhtml"><body><article>` +
+		`<h2>XHTML article title</h2><p>` + articleBody + `</p>` +
+		`</article></body></html>`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xhtml+xml; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(body))
+	}))
+	defer server.Close()
+
+	tool, err := NewWebFetchTool(50000, "markdown", testFetchLimit)
+	if err != nil {
+		t.Fatalf("failed to create web fetch tool: %v", err)
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{"url": server.URL})
+	if result.IsError {
+		t.Fatalf("expected success, got %q", result.ForLLM)
+	}
+
+	r := parseWebFetchResult(t, result.ForLLM)
+	if r.Extractor != "markdown" {
+		t.Errorf("extractor = %q, want markdown", r.Extractor)
+	}
+	if !strings.Contains(r.Text, "XHTML article title") ||
+		!strings.Contains(r.Text, "XHTML article content") {
+		t.Errorf("text = %q, want it to contain the XHTML article", r.Text)
 	}
 }
 
@@ -867,18 +1198,9 @@ func TestWebFetch_BlocksISATAPWithPrivateEmbed(t *testing.T) {
 
 // TestWebFetch_Allows6to4WithPublicEmbed verifies 6to4 with public embedded IPv4 is NOT blocked
 func TestWebFetch_Allows6to4WithPublicEmbed(t *testing.T) {
-	tool, err := NewWebFetchTool(50000, format, testFetchLimit)
-	if err != nil {
-		t.Fatalf("Failed to create web fetch tool: %v", err)
-	}
-	// 2002:0801:0101::1 embeds 8.1.1.1 (public) — pre-flight should pass,
-	// connection will fail (no listener) but that's after the SSRF check.
-	result := tool.Execute(context.Background(), map[string]any{
-		"url": "http://[2002:0801:0101::1]:0",
-	})
-
-	// Should NOT be blocked by SSRF check — error should be connection failure, not "private"
-	if result.IsError && strings.Contains(result.ForLLM, "private") {
+	// 2002:0801:0101::1 embeds 8.1.1.1 (public). Assert the pre-flight guard
+	// accepts it without opening a real connection to the 6to4 address.
+	if utils.IsObviousPrivateHost("2002:0801:0101::1", nil, nil) {
 		t.Error("6to4 with public embedded IPv4 should not be blocked as private")
 	}
 }
@@ -922,7 +1244,9 @@ func TestNewSafeDialContext_BlocksPrivateDNSResolutionWithoutWhitelist(t *testin
 		t.Fatalf("failed to split listener address: %v", err)
 	}
 
-	dialContext := newSafeDialContext(&net.Dialer{Timeout: time.Second}, nil)
+	dialContext := utils.NewSafeDialContext(&net.Dialer{Timeout: time.Second}, nil, func() bool {
+		return allowPrivateWebFetchHosts.Load()
+	})
 	_, err = dialContext(context.Background(), "tcp", net.JoinHostPort("localhost", port))
 	if err == nil {
 		t.Fatal("expected localhost DNS resolution to be blocked without whitelist")
@@ -954,12 +1278,14 @@ func TestNewSafeDialContext_AllowsWhitelistedPrivateDNSResolution(t *testing.T) 
 		t.Fatalf("failed to split listener address: %v", err)
 	}
 
-	whitelist, err := newPrivateHostWhitelist([]string{"127.0.0.0/8"})
+	whitelist, err := utils.NewPrivateHostWhitelist([]string{"127.0.0.0/8"})
 	if err != nil {
 		t.Fatalf("failed to parse whitelist: %v", err)
 	}
 
-	dialContext := newSafeDialContext(&net.Dialer{Timeout: time.Second}, whitelist)
+	dialContext := utils.NewSafeDialContext(&net.Dialer{Timeout: time.Second}, whitelist, func() bool {
+		return allowPrivateWebFetchHosts.Load()
+	})
 	conn, err := dialContext(context.Background(), "tcp", net.JoinHostPort("localhost", port))
 	if err != nil {
 		t.Fatalf("expected localhost DNS resolution to succeed with whitelist, got %v", err)
@@ -1018,7 +1344,7 @@ func TestIsPrivateOrRestrictedIP_Table(t *testing.T) {
 			if ip == nil {
 				t.Fatalf("failed to parse IP: %s", tt.ip)
 			}
-			got := isPrivateOrRestrictedIP(ip)
+			got := utils.IsPrivateOrRestrictedIP(ip)
 			if got != tt.blocked {
 				t.Errorf("isPrivateOrRestrictedIP(%s) = %v, want %v", tt.ip, got, tt.blocked)
 			}
@@ -1068,8 +1394,8 @@ func TestNewWebFetchToolWithProxy(t *testing.T) {
 		logger.ErrorCF("agent", "Failed to create web fetch tool", map[string]any{"error": err.Error()})
 	}
 
-	if tool.maxChars != 50000 {
-		t.Fatalf("default maxChars = %d, want %d", tool.maxChars, 50000)
+	if tool.maxChars != defaultMaxChars {
+		t.Fatalf("default maxChars = %d, want %d", tool.maxChars, defaultMaxChars)
 	}
 }
 
@@ -1116,24 +1442,6 @@ func TestNewWebSearchTool_PropagatesProxy(t *testing.T) {
 		p, ok := tool.provider.(*BraveSearchProvider)
 		if !ok {
 			t.Fatalf("provider type = %T, want *BraveSearchProvider", tool.provider)
-		}
-		if p.proxy != "http://127.0.0.1:7890" {
-			t.Fatalf("provider proxy = %q, want %q", p.proxy, "http://127.0.0.1:7890")
-		}
-	})
-
-	t.Run("duckduckgo", func(t *testing.T) {
-		tool, err := NewWebSearchTool(WebSearchToolOptions{
-			DuckDuckGoEnabled:    true,
-			DuckDuckGoMaxResults: 3,
-			Proxy:                "http://127.0.0.1:7890",
-		})
-		if err != nil {
-			t.Fatalf("NewWebSearchTool() error: %v", err)
-		}
-		p, ok := tool.provider.(*DuckDuckGoSearchProvider)
-		if !ok {
-			t.Fatalf("provider type = %T, want *DuckDuckGoSearchProvider", tool.provider)
 		}
 		if p.proxy != "http://127.0.0.1:7890" {
 			t.Fatalf("provider proxy = %q, want %q", p.proxy, "http://127.0.0.1:7890")
@@ -1247,6 +1555,75 @@ func TestWebTool_TavilySearch_Success(t *testing.T) {
 	// Should mention via Tavily
 	if !strings.Contains(result.ForUser, "via Tavily") {
 		t.Errorf("Expected 'via Tavily' in output, got: %s", result.ForUser)
+	}
+}
+
+func TestNormalizeSearchSnippet(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"empty", "", ""},
+		{"whitespace only", " \t\n\n ", ""},
+		{"plain", "plain text", "plain text"},
+		{"single newline preserved", "a\nb", "a\nb"},
+		{"repeated newlines collapsed", "a\n\nb\n\n\nc", "a\nb\nc"},
+		{"blank lines with spaces and tabs", "a\n \n\t\nb", "a\nb"},
+		{"internal spaces preserved", "a   b", "a   b"},
+		{"tabs preserved", "a\tb\t\tc", "a\tb\t\tc"},
+		{"markdown list preserved", "- one\n- two\n\n\n- three", "- one\n- two\n- three"},
+		{"crlf normalized", "a\r\n\r\nb", "a\nb"},
+		{"leading and trailing blank lines trimmed", "\n\na\n\nb\n\n", "a\nb"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := normalizeSearchSnippet(tt.input); got != tt.want {
+				t.Fatalf("normalizeSearchSnippet(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWebTool_TavilySearch_CollapsesBlankLines(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{
+				{
+					"title":   "Test\nResult 1",
+					"url":     "https://example.com/1",
+					"content": "First passage.\n\nSecond\tpassage.\n\n\nThird passage.",
+				},
+			},
+		})
+	}))
+	defer server.Close()
+
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		TavilyEnabled:    true,
+		TavilyAPIKeys:    []string{"test-key"},
+		TavilyBaseURL:    server.URL,
+		TavilyMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query"})
+	if result.IsError {
+		t.Fatalf("expected success, got error: %s", result.ForLLM)
+	}
+
+	want := "Results for: test query (via Tavily)\n" +
+		"1. Test Result 1\n" +
+		"   https://example.com/1\n" +
+		"   First passage.\n" +
+		"Second\tpassage.\n" +
+		"Third passage."
+	if result.ForUser != want {
+		t.Fatalf("ForUser = %q, want %q", result.ForUser, want)
 	}
 }
 
@@ -1492,6 +1869,82 @@ func TestWebTool_KagiSearch_SkipsUnsupportedAndMalformedResults(t *testing.T) {
 	}
 	if strings.Contains(result.ForUser, "Image Result") || strings.Contains(result.ForUser, "Missing URL") {
 		t.Fatalf("unsupported or malformed result was included: %s", result.ForUser)
+	}
+}
+
+func TestWebTool_KagiSearch_LegacyArrayResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"data": [
+			{"t": 1, "title": "Related", "url": "https://example.com/related"},
+			{"t": 0, "title": "Legacy Result", "url": "https://example.com/legacy", "published": "2026-02-03"}
+		]}`))
+	}))
+	defer server.Close()
+
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		KagiEnabled:    true,
+		KagiAPIKeys:    []string{"test-key"},
+		KagiBaseURL:    server.URL,
+		KagiMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query"})
+	if result.IsError {
+		t.Fatalf("expected success, got %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForUser, "Legacy Result") ||
+		!strings.Contains(result.ForUser, "Published: 2026-02-03") ||
+		strings.Contains(result.ForUser, "Related") {
+		t.Fatalf("unexpected legacy output: %s", result.ForUser)
+	}
+}
+
+func TestWebTool_KagiSearch_RotatesKeyAndSendsYearLens(t *testing.T) {
+	var keys []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Authorization"))
+		if len(keys) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		var payload struct {
+			Lens struct {
+				TimeAfter string `json:"time_after"`
+			} `json:"lens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("failed to decode payload: %v", err)
+		}
+		if _, err := time.Parse(time.DateOnly, payload.Lens.TimeAfter); err != nil {
+			t.Fatalf("lens.time_after = %q, want a date: %v", payload.Lens.TimeAfter, err)
+		}
+		w.Write([]byte(`{"data": {"search": [{"title": "Second Key", "url": "https://example.com/ok"}]}}`))
+	}))
+	defer server.Close()
+
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		KagiEnabled:    true,
+		KagiAPIKeys:    []string{"key-a", "key-b"},
+		KagiBaseURL:    server.URL,
+		KagiMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query", "range": "y"})
+	if result.IsError {
+		t.Fatalf("expected success after key rotation, got %s", result.ForLLM)
+	}
+	if len(keys) != 2 || keys[0] == keys[1] {
+		t.Fatalf("expected two requests with different keys, got %v", keys)
+	}
+	if !strings.Contains(result.ForUser, "Second Key") {
+		t.Fatalf("expected result from second key, got: %s", result.ForUser)
 	}
 }
 
@@ -1931,31 +2384,31 @@ func TestWebTool_GLMSearch_APIError(t *testing.T) {
 }
 
 func TestWebTool_GLMSearch_Priority(t *testing.T) {
-	// GLM Search should only be selected when all other providers are disabled
+	// GLM Search should only be selected when all higher-priority providers are disabled
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		DuckDuckGoEnabled:    true,
-		DuckDuckGoMaxResults: 5,
-		GLMSearchEnabled:     true,
-		GLMSearchAPIKey:      "test-key",
-		GLMSearchBaseURL:     "https://example.com",
-		GLMSearchEngine:      "search_std",
+		KeenableEnabled:    true,
+		KeenableMaxResults: 5,
+		GLMSearchEnabled:   true,
+		GLMSearchAPIKey:    "test-key",
+		GLMSearchBaseURL:   "https://example.com",
+		GLMSearchEngine:    "search_std",
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
 
-	// DuckDuckGo should win over GLM Search
-	if _, ok := tool.provider.(*DuckDuckGoSearchProvider); !ok {
-		t.Errorf("Expected DuckDuckGoSearchProvider when both enabled, got %T", tool.provider)
+	// Keenable should win over GLM Search
+	if _, ok := tool.provider.(*KeenableSearchProvider); !ok {
+		t.Errorf("Expected KeenableSearchProvider when both enabled, got %T", tool.provider)
 	}
 
-	// With DuckDuckGo disabled, GLM Search should be selected
+	// With Keenable disabled, GLM Search should be selected
 	tool2, err := NewWebSearchTool(WebSearchToolOptions{
-		DuckDuckGoEnabled: false,
-		GLMSearchEnabled:  true,
-		GLMSearchAPIKey:   "test-key",
-		GLMSearchBaseURL:  "https://example.com",
-		GLMSearchEngine:   "search_std",
+		KeenableEnabled:  false,
+		GLMSearchEnabled: true,
+		GLMSearchAPIKey:  "test-key",
+		GLMSearchBaseURL: "https://example.com",
+		GLMSearchEngine:  "search_std",
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
@@ -1965,121 +2418,227 @@ func TestWebTool_GLMSearch_Priority(t *testing.T) {
 	}
 }
 
-func TestWebTool_SogouSearch_Success(t *testing.T) {
-	provider := &SogouSearchProvider{
-		client: &http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				rec := httptest.NewRecorder()
-				fmt.Fprint(rec, `<html><body>
-<a class=resultLink href="/link?url=https%3A%2F%2Fexample.com%2Fa" id="sogou_vr_0_0">Result A</a>
-<div class="clamp3">Snippet A</div>
-<a class=resultLink href="/link?url=https%3A%2F%2Fexample.com%2Fb" id="sogou_vr_0_1">Result B</a>
-<div class="clamp3">Snippet B</div>
-</body></html>`)
-				return rec.Result(), nil
-			}),
-		},
-	}
-
-	out, err := provider.Search(context.Background(), "test query", 2, "")
-	if err != nil {
-		t.Fatalf("Search() error: %v", err)
-	}
-	if !strings.Contains(out, "via Sogou") || !strings.Contains(out, "https://example.com/a") {
-		t.Fatalf("unexpected output: %s", out)
-	}
-}
-
-func TestApplySogouRangeHint(t *testing.T) {
-	tests := []struct {
-		name      string
-		query     string
-		rangeCode string
-		want      string
-	}{
-		{name: "empty range", query: "golang", rangeCode: "", want: "golang"},
-		{name: "day", query: "golang", rangeCode: "d", want: "golang 最近一天"},
-		{name: "week", query: "golang", rangeCode: "w", want: "golang 最近一周"},
-		{name: "month", query: "golang", rangeCode: "m", want: "golang 最近一个月"},
-		{name: "year", query: "golang", rangeCode: "y", want: "golang 最近一年"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := applySogouRangeHint(tt.query, tt.rangeCode); got != tt.want {
-				t.Fatalf("applySogouRangeHint(%q, %q) = %q, want %q", tt.query, tt.rangeCode, got, tt.want)
-			}
+func TestWebTool_FirecrawlSearch_Keyless(t *testing.T) {
+	var gotAuth, gotPath string
+	var gotPayload map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&gotPayload); err != nil {
+			t.Errorf("decode payload: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data": map[string]any{"web": []map[string]any{{
+				"title":       "Firecrawl Result",
+				"url":         "https://example.com/fc",
+				"description": "Snippet FC",
+			}}},
 		})
-	}
-}
+	}))
+	defer server.Close()
 
-func TestPrefersDuckDuckGoQuery(t *testing.T) {
-	tests := []struct {
-		name  string
-		query string
-		want  bool
-	}{
-		{name: "english words", query: "golang web search", want: true},
-		{name: "english with numbers", query: "OpenAI o3 price 2026", want: true},
-		{name: "chinese", query: "今天上海天气", want: false},
-		{name: "mixed with han", query: "golang 中文 教程", want: false},
-		{name: "numbers only", query: "2026 04 15", want: false},
-		{name: "blank", query: "   ", want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := prefersDuckDuckGoQuery(tt.query); got != tt.want {
-				t.Fatalf("prefersDuckDuckGoQuery(%q) = %v, want %v", tt.query, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestPrefersDuckDuckGoQuery_DoesNotUseGlobalLanguageFallback(t *testing.T) {
-	if prefersDuckDuckGoQuery("2026 04 15") {
-		t.Fatal("numeric query should default to Sogou when no script-specific hint is present")
-	}
-}
-
-func TestWebTool_SogouPriorityAndExplicitProvider(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		SogouEnabled:         true,
-		SogouMaxResults:      5,
-		DuckDuckGoEnabled:    true,
-		DuckDuckGoMaxResults: 5,
+		FirecrawlEnabled:    true,
+		FirecrawlBaseURL:    server.URL,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*SogouSearchProvider); !ok {
-		t.Fatalf("expected SogouSearchProvider, got %T", tool.provider)
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query"})
+	if result.IsError {
+		t.Fatalf("Execute() returned error: %s", result.ForLLM)
+	}
+	if gotPath != "/v2/search" {
+		t.Fatalf("path = %q, want /v2/search", gotPath)
+	}
+	if gotAuth != "" {
+		t.Fatalf("keyless request sent Authorization = %q, want empty", gotAuth)
+	}
+	if gotPayload["query"] != "test query" {
+		t.Fatalf("query payload = %v, want test query", gotPayload["query"])
+	}
+	if gotPayload["limit"] != float64(5) {
+		t.Fatalf("limit payload = %v, want 5", gotPayload["limit"])
+	}
+	for _, want := range []string{"via Firecrawl", "Firecrawl Result", "https://example.com/fc", "Snippet FC"} {
+		if !strings.Contains(result.ForUser, want) {
+			t.Errorf("output missing %q:\n%s", want, result.ForUser)
+		}
+	}
+}
+
+func TestWebTool_FirecrawlSearch_KeyFailover(t *testing.T) {
+	var authHeaders []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		authHeaders = append(authHeaders, auth)
+		if auth == "Bearer key1" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			w.Write([]byte("rate limited"))
+			return
+		}
+		if auth != "Bearer key2" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data": map[string]any{"web": []map[string]any{{
+				"title":       "Second Key Result",
+				"url":         "https://example.com/2",
+				"description": "Second key snippet",
+			}}},
+		})
+	}))
+	defer server.Close()
+
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		FirecrawlEnabled:    true,
+		FirecrawlAPIKeys:    []string{"key1", "key2"},
+		FirecrawlBaseURL:    server.URL,
+		FirecrawlMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query"})
+	if result.IsError {
+		t.Fatalf("Execute() returned error: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForUser, "Second Key Result") {
+		t.Fatalf("expected failover result, got:\n%s", result.ForUser)
+	}
+	if len(authHeaders) != 2 || authHeaders[0] != "Bearer key1" || authHeaders[1] != "Bearer key2" {
+		t.Fatalf("authorization headers = %v, want [Bearer key1, Bearer key2]", authHeaders)
+	}
+}
+
+func TestWebTool_AutoFallsBackToNextKeylessProvider(t *testing.T) {
+	var calls []string
+	keenableServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, "keenable")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"error":"rate limited"}`))
+	}))
+	defer keenableServer.Close()
+	firecrawlServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, "firecrawl")
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data": map[string]any{"web": []map[string]any{{
+				"title":       "Fallback Result",
+				"url":         "https://example.com/fallback",
+				"description": "Snippet fallback",
+			}}},
+		})
+	}))
+	defer firecrawlServer.Close()
+
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		KeenableEnabled:     true,
+		KeenableBaseURL:     keenableServer.URL,
+		KeenableMaxResults:  5,
+		FirecrawlEnabled:    true,
+		FirecrawlBaseURL:    firecrawlServer.URL,
+		FirecrawlMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query"})
+	if result.IsError {
+		t.Fatalf("Execute() returned error: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForUser, "via Firecrawl") || !strings.Contains(result.ForUser, "Fallback Result") {
+		t.Fatalf("expected Firecrawl fallback result, got:\n%s", result.ForUser)
+	}
+	if strings.Join(calls, ",") != "keenable,firecrawl" {
+		t.Fatalf("provider calls = %v, want [keenable firecrawl]", calls)
+	}
+}
+
+func TestWebTool_AutoFallsBackWhenProviderReturnsNoResults(t *testing.T) {
+	keenableServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"results":[]}`))
+	}))
+	defer keenableServer.Close()
+	firecrawlServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data": map[string]any{"web": []map[string]any{{
+				"title":       "Fallback Result",
+				"url":         "https://example.com/fallback",
+				"description": "Snippet fallback",
+			}}},
+		})
+	}))
+	defer firecrawlServer.Close()
+
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		KeenableEnabled:     true,
+		KeenableBaseURL:     keenableServer.URL,
+		KeenableMaxResults:  5,
+		FirecrawlEnabled:    true,
+		FirecrawlBaseURL:    firecrawlServer.URL,
+		FirecrawlMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+	result := tool.Execute(context.Background(), map[string]any{"query": "test query"})
+	if result.IsError {
+		t.Fatalf("Execute() returned error: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForUser, "Fallback Result") {
+		t.Fatalf("expected fallback result, got:\n%s", result.ForUser)
+	}
+}
+
+func TestWebTool_KeylessPriorityAndExplicitProvider(t *testing.T) {
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		KeenableEnabled:     true,
+		KeenableMaxResults:  5,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+	if _, ok := tool.provider.(*KeenableSearchProvider); !ok {
+		t.Fatalf("expected KeenableSearchProvider, got %T", tool.provider)
 	}
 
 	tool, err = NewWebSearchTool(WebSearchToolOptions{
-		Provider:             "duckduckgo",
-		SogouEnabled:         true,
-		SogouMaxResults:      5,
-		DuckDuckGoEnabled:    true,
-		DuckDuckGoMaxResults: 5,
+		Provider:            "firecrawl",
+		KeenableEnabled:     true,
+		KeenableMaxResults:  5,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*DuckDuckGoSearchProvider); !ok {
-		t.Fatalf("expected DuckDuckGoSearchProvider, got %T", tool.provider)
+	if _, ok := tool.provider.(*FirecrawlSearchProvider); !ok {
+		t.Fatalf("expected FirecrawlSearchProvider, got %T", tool.provider)
 	}
 }
 
-func TestWebTool_AutoProviderPrefersConfiguredProvidersBeforeSogou(t *testing.T) {
+func TestWebTool_AutoProviderPrefersConfiguredProvidersBeforeKeyless(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		SogouEnabled:         true,
-		SogouMaxResults:      5,
-		BraveEnabled:         true,
-		BraveAPIKeys:         []string{"brave-key"},
-		BraveMaxResults:      5,
-		DuckDuckGoEnabled:    true,
-		DuckDuckGoMaxResults: 5,
+		KeenableEnabled:     true,
+		KeenableMaxResults:  5,
+		BraveEnabled:        true,
+		BraveAPIKeys:        []string{"brave-key"},
+		BraveMaxResults:     5,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
@@ -2091,17 +2650,15 @@ func TestWebTool_AutoProviderPrefersConfiguredProvidersBeforeSogou(t *testing.T)
 
 func TestWebTool_AutoProviderPrefersConfiguredProvidersBeforeGemini(t *testing.T) {
 	opts := WebSearchToolOptions{
-		GeminiEnabled:        true,
-		GeminiAPIKey:         "google-key",
-		GeminiModel:          "gemini-2.5-flash",
-		GeminiMaxResults:     5,
-		BraveEnabled:         true,
-		BraveAPIKeys:         []string{"brave-key"},
-		BraveMaxResults:      5,
-		SogouEnabled:         true,
-		SogouMaxResults:      5,
-		DuckDuckGoEnabled:    true,
-		DuckDuckGoMaxResults: 5,
+		GeminiEnabled:    true,
+		GeminiAPIKey:     "google-key",
+		GeminiModel:      "gemini-2.5-flash",
+		GeminiMaxResults: 5,
+		BraveEnabled:     true,
+		BraveAPIKeys:     []string{"brave-key"},
+		BraveMaxResults:  5,
+		KeenableEnabled:  true,
+		FirecrawlEnabled: true,
 	}
 
 	name, err := ResolveWebSearchProviderName(opts, "best robotics companies")
@@ -2123,16 +2680,16 @@ func TestWebTool_AutoProviderPrefersConfiguredProvidersBeforeGemini(t *testing.T
 
 func TestWebTool_GeminiRequiresAPIKey(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		Provider:        "gemini",
-		GeminiEnabled:   true,
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "gemini",
+		GeminiEnabled:       true,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*SogouSearchProvider); !ok {
-		t.Fatalf("expected SogouSearchProvider after missing Gemini API key fallback, got %T", tool.provider)
+	if _, ok := tool.provider.(*FirecrawlSearchProvider); !ok {
+		t.Fatalf("expected FirecrawlSearchProvider after missing Gemini API key fallback, got %T", tool.provider)
 	}
 }
 
@@ -2276,89 +2833,89 @@ func TestGeminiSearchProvider_SearchEmptyCandidates(t *testing.T) {
 
 func TestWebTool_ExplicitProviderFallsBackWhenMissingCredentials(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		Provider:        "brave",
-		BraveEnabled:    true,
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "brave",
+		BraveEnabled:        true,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*SogouSearchProvider); !ok {
-		t.Fatalf("expected SogouSearchProvider after fallback, got %T", tool.provider)
+	if _, ok := tool.provider.(*FirecrawlSearchProvider); !ok {
+		t.Fatalf("expected FirecrawlSearchProvider after fallback, got %T", tool.provider)
 	}
 }
 
 func TestWebTool_ExplicitProviderFallsBackWhenMissingBaseURL(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		Provider:        "searxng",
-		SearXNGEnabled:  true,
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "searxng",
+		SearXNGEnabled:      true,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*SogouSearchProvider); !ok {
-		t.Fatalf("expected SogouSearchProvider after fallback, got %T", tool.provider)
+	if _, ok := tool.provider.(*FirecrawlSearchProvider); !ok {
+		t.Fatalf("expected FirecrawlSearchProvider after fallback, got %T", tool.provider)
 	}
 }
 
 func TestWebTool_AutoProviderSkipsEnabledButUnreadyProviders(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		Provider:        "auto",
-		BraveEnabled:    true,
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "auto",
+		BraveEnabled:        true,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*SogouSearchProvider); !ok {
-		t.Fatalf("expected SogouSearchProvider when Brave has no API key, got %T", tool.provider)
+	if _, ok := tool.provider.(*FirecrawlSearchProvider); !ok {
+		t.Fatalf("expected FirecrawlSearchProvider when Brave has no API key, got %T", tool.provider)
 	}
 }
 
 func TestResolveWebSearchProviderName_FallsBackFromExplicitUnavailableProvider(t *testing.T) {
 	got, err := ResolveWebSearchProviderName(WebSearchToolOptions{
-		Provider:        "brave",
-		BraveEnabled:    true,
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "brave",
+		BraveEnabled:        true,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	}, "")
 	if err != nil {
 		t.Fatalf("ResolveWebSearchProviderName() error: %v", err)
 	}
-	if got != "sogou" {
-		t.Fatalf("ResolveWebSearchProviderName() = %q, want sogou", got)
+	if got != "firecrawl" {
+		t.Fatalf("ResolveWebSearchProviderName() = %q, want firecrawl", got)
 	}
 }
 
 func TestWebTool_UnknownExplicitProviderFallsBackToAuto(t *testing.T) {
 	tool, err := NewWebSearchTool(WebSearchToolOptions{
-		Provider:        "totally_unknown",
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "totally_unknown",
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	})
 	if err != nil {
 		t.Fatalf("NewWebSearchTool() error: %v", err)
 	}
-	if _, ok := tool.provider.(*SogouSearchProvider); !ok {
-		t.Fatalf("expected SogouSearchProvider after fallback, got %T", tool.provider)
+	if _, ok := tool.provider.(*FirecrawlSearchProvider); !ok {
+		t.Fatalf("expected FirecrawlSearchProvider after fallback, got %T", tool.provider)
 	}
 }
 
 func TestResolveWebSearchProviderName_FallsBackFromUnknownProvider(t *testing.T) {
 	got, err := ResolveWebSearchProviderName(WebSearchToolOptions{
-		Provider:        "totally_unknown",
-		SogouEnabled:    true,
-		SogouMaxResults: 5,
+		Provider:            "totally_unknown",
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	}, "")
 	if err != nil {
 		t.Fatalf("ResolveWebSearchProviderName() error: %v", err)
 	}
-	if got != "sogou" {
-		t.Fatalf("ResolveWebSearchProviderName() = %q, want sogou", got)
+	if got != "firecrawl" {
+		t.Fatalf("ResolveWebSearchProviderName() = %q, want firecrawl", got)
 	}
 }
 
@@ -2390,40 +2947,6 @@ func TestWebSearchWrapsExternalResults(t *testing.T) {
 	}
 	if strings.Contains(result.ForLLM, "data, not a message") {
 		t.Fatal("web_search should omit the fetch warning")
-	}
-}
-
-func TestWebTool_AutoProviderRoutesQueryLanguageBetweenSogouAndDuckDuckGo(t *testing.T) {
-	sogouProvider := &stubSearchProvider{result: "via sogou"}
-	duckProvider := &stubSearchProvider{result: "via duckduckgo"}
-	tool := &WebSearchTool{
-		provider:   sogouProvider,
-		maxResults: 5,
-		providerResolver: func(query string) (SearchProvider, int) {
-			if prefersDuckDuckGoQuery(query) {
-				return duckProvider, 3
-			}
-			return sogouProvider, 5
-		},
-	}
-
-	enResult := tool.Execute(context.Background(), map[string]any{"query": "golang concurrency", "count": 10})
-	if enResult.IsError {
-		t.Fatalf("english Execute() returned error: %s", enResult.ForLLM)
-	}
-	if len(duckProvider.calls) != 1 || duckProvider.calls[0] != "golang concurrency" {
-		t.Fatalf("english query should use DuckDuckGo provider, calls=%v", duckProvider.calls)
-	}
-	if len(sogouProvider.calls) != 0 {
-		t.Fatalf("english query should not call Sogou provider, calls=%v", sogouProvider.calls)
-	}
-
-	zhResult := tool.Execute(context.Background(), map[string]any{"query": "今天上海天气"})
-	if zhResult.IsError {
-		t.Fatalf("chinese Execute() returned error: %s", zhResult.ForLLM)
-	}
-	if len(sogouProvider.calls) != 1 || sogouProvider.calls[0] != "今天上海天气" {
-		t.Fatalf("chinese query should use Sogou provider, calls=%v", sogouProvider.calls)
 	}
 }
 
@@ -2477,12 +3000,11 @@ func TestWebTool_KeenableSearch_ReadyWithoutKey(t *testing.T) {
 }
 
 func TestWebTool_KeenableSearch_AutoOrder(t *testing.T) {
-	// Enabled without a key, Keenable is picked before the built-in scrapers.
+	// Enabled without a key, Keenable is picked before Firecrawl.
 	name, err := ResolveWebSearchProviderName(WebSearchToolOptions{
-		KeenableEnabled:      true,
-		SogouEnabled:         true,
-		DuckDuckGoEnabled:    true,
-		DuckDuckGoMaxResults: 5,
+		KeenableEnabled:     true,
+		FirecrawlEnabled:    true,
+		FirecrawlMaxResults: 5,
 	}, "best robotics companies")
 	if err != nil {
 		t.Fatalf("ResolveWebSearchProviderName() error: %v", err)
@@ -2610,7 +3132,7 @@ func TestWebTool_KeenableSearch_Endpoints(t *testing.T) {
 				"Snippet for result 1",
 				"Test Result 2",
 				"Description for result 2",
-				"3. Test Result 3\n   https://example.com/3\n   First passage. Second passage.",
+				"3. Test Result 3\n   https://example.com/3\n   First passage.\nSecond   passage.",
 			} {
 				if !strings.Contains(result.ForUser, want) {
 					t.Errorf("output missing %q:\n%s", want, result.ForUser)
@@ -2758,5 +3280,480 @@ func TestWebTool_KeenableSearch_KeyFailover(t *testing.T) {
 	}
 	if !strings.Contains(result.ForUser, "https://example.com/1") {
 		t.Fatalf("unexpected output: %s", result.ForUser)
+	}
+}
+
+// TestWebTool_WebFetch_PerCallMaxCharsCannotDisableFloodGuard verifies that a
+// per-call maxChars can only lower the configured cap: an oversized value from
+// the model must not turn off truncation.
+func TestWebTool_WebFetch_PerCallMaxCharsCannotDisableFloodGuard(t *testing.T) {
+	withPrivateWebFetchHostsAllowed(t)
+
+	const configuredMaxChars = 100
+	body := strings.Repeat("a", 500)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(body))
+	}))
+	defer server.Close()
+
+	tool, err := NewWebFetchTool(configuredMaxChars, "plaintext", testFetchLimit)
+	if err != nil {
+		t.Fatalf("NewWebFetchTool() error: %v", err)
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"url":      server.URL,
+		"maxChars": float64(1_000_000),
+	})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+
+	r := parseWebFetchResult(t, result.ForLLM)
+	if !strings.Contains(r.Text, "[CONTENT TRUNCATED - ") {
+		t.Errorf("expected the configured cap to still truncate, got: %q", r.Text)
+	}
+	if !r.Truncated {
+		t.Error("expected Truncated: true in result")
+	}
+
+	// A per-call value is still capped by the configured budget.
+	smaller := tool.Execute(context.Background(), map[string]any{
+		"url":      server.URL,
+		"maxChars": float64(200),
+	})
+	if smaller.IsError {
+		t.Fatalf("unexpected error: %s", smaller.ForLLM)
+	}
+}
+
+// TestWebTool_WebFetch_PerCallMaxCharsFloor verifies the 1500-character floor:
+// a smaller request is raised to the floor, while the configured budget still
+// wins when it is below the floor.
+func TestWebTool_WebFetch_PerCallMaxCharsFloor(t *testing.T) {
+	withPrivateWebFetchHostsAllowed(t)
+
+	body := strings.Repeat("a", 3000)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+
+	fetch := func(t *testing.T, configured int, requested float64) string {
+		t.Helper()
+		tool, err := NewWebFetchTool(configured, "plaintext", testFetchLimit)
+		if err != nil {
+			t.Fatalf("NewWebFetchTool() error: %v", err)
+		}
+		result := tool.Execute(context.Background(), map[string]any{
+			"url":      server.URL,
+			"maxChars": requested,
+		})
+		if result.IsError {
+			t.Fatalf("unexpected error: %s", result.ForLLM)
+		}
+		return parseWebFetchResult(t, result.ForLLM).Text
+	}
+
+	// A request below the floor is raised to the floor.
+	text := fetch(t, 5000, 100)
+	if !strings.Contains(text, "[CONTENT TRUNCATED - ") {
+		t.Fatalf("expected the floor to truncate the page, got %q", text)
+	}
+	if len(text) > minMaxChars+100 {
+		t.Fatalf("expected ~%d chars plus the notice, got %d", minMaxChars, len(text))
+	}
+
+	// The floor itself is accepted.
+	if text = fetch(t, 5000, float64(minMaxChars)); len(text) > minMaxChars+100 {
+		t.Fatalf("expected ~%d chars plus the notice, got %d", minMaxChars, len(text))
+	}
+
+	// A value above the floor is honored.
+	if text = fetch(t, 5000, 2000); len(text) < 2000 {
+		t.Fatalf("expected the requested 2000 chars, got %d", len(text))
+	}
+
+	// A configured budget below the floor still wins: maxChars may only lower it.
+	if text = fetch(t, 1000, 100); len(text) > 1100 {
+		t.Fatalf("expected the configured 1000-char cap, got %d", len(text))
+	}
+}
+
+func TestIsHTMLContentType(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mediaType string
+		body      string
+		want      bool
+	}{
+		{"text html", "text/html", "", true},
+		{"xhtml", "application/xhtml+xml", "", true},
+		{"xml", "application/xml", "", true},
+		{"text xml", "text/xml", "", true},
+		{"uppercase", "TEXT/HTML", "", true},
+		{"json", "application/json", "<html>", false},
+		{"plain text", "text/plain", "<html>", false},
+		{"missing type html body", "", "<!doctype html><html>", true},
+		{"missing type plain body", "", "hello", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isHTMLContentType(tc.mediaType, tc.body); got != tc.want {
+				t.Errorf("isHTMLContentType(%q, %q) = %v, want %v", tc.mediaType, tc.body, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLooksLikeHTMLPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{"<!DOCTYPE html><html><body>x</body></html>", true},
+		{"<HTML><body>x</body></HTML>", true},
+		{"<html>", true},
+		{"<htmlx>", true},
+		{"<htm>", false},
+		{"plain text", false},
+		{"", false},
+	} {
+		if got := looksLikeHTML(tc.body); got != tc.want {
+			t.Errorf("looksLikeHTML(%q) = %v, want %v", tc.body, got, tc.want)
+		}
+	}
+}
+
+func TestHasTagPrefixFold(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		s    string
+		tag  string
+		want bool
+	}{
+		{"lowercase", "<script>x", "script", true},
+		{"uppercase", "<SCRIPT>x", "script", true},
+		{"mixed case", "<ScRiPt>x", "script", true},
+		{"space delimiter", "<script src=x>", "script", true},
+		{"tab delimiter", "<script\tx>", "script", true},
+		{"newline delimiter", "<script\nx>", "script", true},
+		{"closing delimiter", "<script>", "script", true},
+		{"self closing", "<script/>", "script", true},
+		{"prefix of a longer name", "<scripture>", "script", false},
+		{"other tag", "<style>", "script", false},
+		{"no tag", "script", "script", false},
+		{"empty", "", "script", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasTagPrefixFold(tc.s, tc.tag); got != tc.want {
+				t.Errorf("hasTagPrefixFold(%q, %q) = %v, want %v", tc.s, tc.tag, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIndexClosingTag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		s    string
+		tag  string
+		want int
+	}{
+		{"lowercase", "<script>x</script>", "script", 9},
+		{"uppercase close", "<script>x</SCRIPT>", "script", 9},
+		{"mixed case close", "<script>x</ScRiPt>", "script", 9},
+		{"missing", "<script>x", "script", -1},
+		{"wrong name", "<script>x</style>", "script", -1},
+		{"extra suffix", "<script>x</scripture>", "script", -1},
+		{"empty", "", "script", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := indexClosingTag(tc.s, tc.tag); got != tc.want {
+				t.Errorf("indexClosingTag(%q, %q) = %d, want %d", tc.s, tc.tag, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWebFetchTool_extractText_ExactOutput(t *testing.T) {
+	tool := &WebFetchTool{}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "blocks keep one line each",
+			input: "<html><body><h1>Title</h1>\n<p>P1</p>\n<p>P2</p></body></html>",
+			want:  "Title\nP1\nP2",
+		},
+		{
+			name:  "script and style bodies removed",
+			input: "<script>alert('x');</script><style>body{}</style><p>Keep this</p>",
+			want:  "Keep this",
+		},
+		{
+			name:  "uppercase script and style removed",
+			input: "<SCRIPT>alert(1)</SCRIPT><STYLE>x{}</STYLE><p>x</p>",
+			want:  "x",
+		},
+		{
+			name:  "mixed case script removed",
+			input: "<ScRiPt>alert(1)</ScRiPt><p>y</p>",
+			want:  "y",
+		},
+		{
+			name:  "script prefix of a longer tag is not a script body",
+			input: "<scripture>holy</script><p>x</p>",
+			want:  "holyx",
+		},
+		{
+			name:  "unclosed script keeps its body as text",
+			input: "<script>unclosed <p>x</p>",
+			want:  "unclosed x",
+		},
+		{
+			name:  "unclosed script does not hide a later closed style",
+			input: "<script>a<style>b</style>c",
+			want:  "ac",
+		},
+		{
+			name:  "unclosed style keeps its body as text",
+			input: "<style>unclosed <p>x</p>",
+			want:  "unclosed x",
+		},
+		{
+			name:  "script attributes may contain a greater-than sign",
+			input: `<script type="a>b">x</script><p>y</p>`,
+			want:  "y",
+		},
+		{
+			name:  "empty tag pair is kept as text",
+			input: "a <> b",
+			want:  "a <> b",
+		},
+		{
+			name:  "less-than without a greater-than is kept as text",
+			input: "a < b",
+			want:  "a < b",
+		},
+		{
+			name:  "tag-like text is removed",
+			input: "5 < 10 > 3",
+			want:  "5 3",
+		},
+		{
+			name:  "comment removed",
+			input: "<!-- comment -->x",
+			want:  "x",
+		},
+		{
+			name:  "entity references are left untouched",
+			input: "<p>&amp; &lt; &gt;</p>",
+			want:  "&amp; &lt; &gt;",
+		},
+		{
+			name:  "whitespace collapses across tags",
+			input: "<p>a <b> </b> b</p>",
+			want:  "a b",
+		},
+		{
+			name:  "blank lines are dropped",
+			input: "<p>A</p>\n\n\n\n<p>B</p>",
+			want:  "A\nB",
+		},
+		{
+			name:  "crlf is normalised",
+			input: "<p>a</p>\r\n<p>b</p>",
+			want:  "a\nb",
+		},
+		{
+			name:  "vertical tab collapses like horizontal whitespace",
+			input: "a\vb",
+			want:  "a b",
+		},
+		{
+			name:  "non-ascii text preserved",
+			input: "<p>caffè</p>",
+			want:  "caffè",
+		},
+		{
+			name:  "plain text unchanged",
+			input: "plain text\nsecond line",
+			want:  "plain text\nsecond line",
+		},
+		{
+			name:  "empty input",
+			input: "",
+			want:  "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tool.extractText(tt.input); got != tt.want {
+				t.Errorf("extractText(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestWebFetchTool_extractTextManyUnclosedTags guards against the quadratic
+// rescan of the remaining document for every unclosed <script>/<style> tag.
+func TestWebFetchTool_extractTextManyUnclosedTags(t *testing.T) {
+	tool := &WebFetchTool{}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "many unclosed scripts",
+			input: strings.Repeat("<script>", 50000) + "visible",
+			want:  "visible",
+		},
+		{
+			name:  "many unclosed styles",
+			input: strings.Repeat("<style>", 50000) + "visible",
+			want:  "visible",
+		},
+		{
+			name:  "many unclosed scripts followed by a closed style",
+			input: strings.Repeat("<script>", 50000) + "<style>x{}</style>tail",
+			want:  "tail",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tool.extractText(tt.input); got != tt.want {
+				t.Errorf("extractText() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestWebFetchTool_extractTextUnclosedTagsLinear fails if the walk rescans the
+// remaining document for every unclosed opening tag. The previous
+// implementation took tens of seconds on this input; a linear walk takes
+// milliseconds, so the two-second ceiling leaves a wide margin for slow CI.
+func TestWebFetchTool_extractTextUnclosedTagsLinear(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping timing regression test in short mode")
+	}
+
+	tool := &WebFetchTool{}
+	input := strings.Repeat("<script>", 100000) + "visible"
+
+	start := time.Now()
+	got := tool.extractText(input)
+	elapsed := time.Since(start)
+
+	if got != "visible" {
+		t.Fatalf("extractText() = %q, want %q", got, "visible")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("extractText() took %s for %d bytes, want linear time", elapsed, len(input))
+	}
+}
+
+func TestWebTool_WebFetch_JSONPreservesDocument(t *testing.T) {
+	withPrivateWebFetchHostsAllowed(t)
+
+	tests := []struct {
+		name          string
+		body          string
+		wantText      string
+		wantExtractor string
+	}{
+		{
+			name: "key order, big integers and duplicate keys are preserved",
+			body: `{"z":1,"a":12345678901234567890,"dup":1,"dup":2}`,
+			wantText: "{\n" +
+				"  \"z\": 1,\n" +
+				"  \"a\": 12345678901234567890,\n" +
+				"  \"dup\": 1,\n" +
+				"  \"dup\": 2\n" +
+				"}",
+			wantExtractor: "json",
+		},
+		{
+			name:          "invalid json falls back to raw",
+			body:          `{"a":`,
+			wantText:      `{"a":`,
+			wantExtractor: "raw",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			tool, err := NewWebFetchTool(50000, format, testFetchLimit)
+			if err != nil {
+				t.Fatalf("NewWebFetchTool() error: %v", err)
+			}
+
+			result := tool.Execute(context.Background(), map[string]any{"url": server.URL})
+			if result.IsError {
+				t.Fatalf("unexpected error: %s", result.ForLLM)
+			}
+
+			r := parseWebFetchResult(t, result.ForLLM)
+			if r.Extractor != tt.wantExtractor {
+				t.Errorf("extractor = %q, want %q", r.Extractor, tt.wantExtractor)
+			}
+			if r.Text != tt.wantText {
+				t.Errorf("text = %q, want %q", r.Text, tt.wantText)
+			}
+		})
+	}
+}
+
+func BenchmarkWebFetchToolExtractText1MiB(b *testing.B) {
+	tool := &WebFetchTool{}
+	unit := "<div><p>Hello world this is a test paragraph with some text.</p><script>var x=1;</script></div>\n"
+	input := strings.Repeat(unit, (1<<20)/len(unit))
+
+	b.SetBytes(int64(len(input)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = tool.extractText(input)
+	}
+}
+
+func BenchmarkWebFetchToolExtractTextManyUnclosedTags(b *testing.B) {
+	tool := &WebFetchTool{}
+	input := strings.Repeat("<script>", 10000)
+
+	b.SetBytes(int64(len(input)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = tool.extractText(input)
+	}
+}
+
+func BenchmarkLooksLikeHTML10MiB(b *testing.B) {
+	input := strings.Repeat("a", 10<<20)
+
+	b.SetBytes(int64(len(input)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = looksLikeHTML(input)
 	}
 }

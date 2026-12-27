@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 func outboundContextFromInbound(
@@ -36,6 +36,11 @@ func outboundContextFromInbound(
 	}
 	if outboundCtx.ReplyToMessageID == "" {
 		outboundCtx.ReplyToMessageID = replyToMessageID
+	}
+	if outboundCtx.ReplyToMessageID == "" && outboundCtx.MessageID != "" {
+		// Thread the response to the message that triggered the turn so the
+		// answer stays attached to the originating question in the chat.
+		outboundCtx.ReplyToMessageID = outboundCtx.MessageID
 	}
 	return outboundCtx
 }
@@ -153,35 +158,6 @@ func latestUserContent(messages []providers.Message) string {
 	return ""
 }
 
-func toolFeedbackExplanationFromResponse(
-	response *providers.LLMResponse,
-	messages []providers.Message,
-) string {
-	if response == nil {
-		return ""
-	}
-	explanation := strings.TrimSpace(response.Content)
-	if explanation == "" {
-		explanation = toolFeedbackExplanationFromToolCalls(response.ToolCalls)
-	}
-	if explanation == "" {
-		explanation = toolFeedbackExplanationFromMessages(messages)
-	}
-	return explanation
-}
-
-func toolFeedbackExplanationFromToolCalls(toolCalls []providers.ToolCall) string {
-	for _, tc := range toolCalls {
-		if tc.ExtraContent == nil {
-			continue
-		}
-		if explanation := strings.TrimSpace(tc.ExtraContent.ToolFeedbackExplanation); explanation != "" {
-			return explanation
-		}
-	}
-	return ""
-}
-
 func toolFeedbackExplanationForToolCall(
 	response *providers.LLMResponse,
 	toolCall providers.ToolCall,
@@ -212,7 +188,10 @@ func toolFeedbackExplanationFromMessages(messages []providers.Message) string {
 }
 
 func toolFeedbackArgsPreview(args map[string]any, maxLen int) string {
-	argsJSON := utils.FormatArgsJSON(args, true, false)
+	// Keep the preview human-readable: HTML escaping would turn "2>" into
+	// "\u003e", which Telegram MarkdownV2 renders as "u003e" because the
+	// backslash is consumed as an escape character inside code blocks.
+	argsJSON := utils.FormatArgsJSON(args, true, true)
 	return utils.Truncate(argsJSON, maxLen)
 }
 
@@ -227,12 +206,7 @@ func cloneEventArguments(args map[string]any) map[string]any {
 	if len(args) == 0 {
 		return nil
 	}
-
-	cloned := make(map[string]any, len(args))
-	for k, v := range args {
-		cloned[k] = v
-	}
-	return cloned
+	return maps.Clone(args)
 }
 
 func hookDeniedToolContent(prefix, reason string) string {
@@ -240,87 +214,6 @@ func hookDeniedToolContent(prefix, reason string) string {
 		return prefix
 	}
 	return prefix + ": " + reason
-}
-
-func appendEventContextFields(fields map[string]any, turnCtx *TurnContext) {
-	if turnCtx == nil {
-		return
-	}
-
-	if inbound := turnCtx.Inbound; inbound != nil {
-		if inbound.Channel != "" {
-			fields["inbound_channel"] = inbound.Channel
-		}
-		if inbound.Account != "" {
-			fields["inbound_account"] = inbound.Account
-		}
-		if inbound.ChatID != "" {
-			fields["inbound_chat_id"] = inbound.ChatID
-		}
-		if inbound.ChatType != "" {
-			fields["inbound_chat_type"] = inbound.ChatType
-		}
-		if inbound.TopicID != "" {
-			fields["inbound_topic_id"] = inbound.TopicID
-		}
-		if inbound.SpaceType != "" {
-			fields["inbound_space_type"] = inbound.SpaceType
-		}
-		if inbound.SpaceID != "" {
-			fields["inbound_space_id"] = inbound.SpaceID
-		}
-		if inbound.SenderID != "" {
-			fields["inbound_sender_id"] = inbound.SenderID
-		}
-		if inbound.Mentioned {
-			fields["inbound_mentioned"] = true
-		}
-	}
-
-	if route := turnCtx.Route; route != nil {
-		if route.AgentID != "" {
-			fields["route_agent_id"] = route.AgentID
-		}
-		if route.Channel != "" {
-			fields["route_channel"] = route.Channel
-		}
-		if route.AccountID != "" {
-			fields["route_account_id"] = route.AccountID
-		}
-		if route.MatchedBy != "" {
-			fields["route_matched_by"] = route.MatchedBy
-		}
-		if len(route.SessionPolicy.Dimensions) > 0 {
-			fields["route_dimensions"] = strings.Join(route.SessionPolicy.Dimensions, ",")
-		}
-		if count := len(route.SessionPolicy.IdentityLinks); count > 0 {
-			fields["route_identity_link_count"] = count
-		}
-	}
-
-	if scope := turnCtx.Scope; scope != nil {
-		if scope.Version > 0 {
-			fields["scope_version"] = scope.Version
-		}
-		if scope.AgentID != "" {
-			fields["scope_agent_id"] = scope.AgentID
-		}
-		if scope.Channel != "" {
-			fields["scope_channel"] = scope.Channel
-		}
-		if scope.Account != "" {
-			fields["scope_account"] = scope.Account
-		}
-		if len(scope.Dimensions) > 0 {
-			fields["scope_dimensions"] = strings.Join(scope.Dimensions, ",")
-		}
-		for dim, value := range scope.Values {
-			if dim == "" || value == "" {
-				continue
-			}
-			fields["scope_"+dim] = value
-		}
-	}
 }
 
 func inferMediaType(filename, contentType string) string {
@@ -359,6 +252,28 @@ func inferMediaType(filename, contentType string) string {
 
 func normalizedInboundContext(msg bus.InboundMessage) bus.InboundContext {
 	return bus.NormalizeInboundMessage(msg).Context
+}
+
+const (
+	cronSessionKeyPrefix = "agent:cron-"
+	// picoCronChatPrefix is the pico chat ID of a "[cron]" WebUI entry: the web
+	// backend lists a cron session under its key with ":" replaced by "_".
+	picoCronChatPrefix = "pico:agent_cron-"
+)
+
+// effectiveSessionKey returns the explicit session key of msg. A pico chat
+// opened from a "[cron]" WebUI entry maps back to that cron run's session, so
+// the conversation continues in place instead of forking into a new session
+// that shares the entry's pico ID and stays hidden behind the cron one.
+func effectiveSessionKey(msg bus.InboundMessage) string {
+	if msg.SessionKey != "" {
+		return msg.SessionKey
+	}
+	inbound := normalizedInboundContext(msg)
+	if inbound.Channel == "pico" && strings.HasPrefix(inbound.ChatID, picoCronChatPrefix) {
+		return cronSessionKeyPrefix + strings.TrimPrefix(inbound.ChatID, picoCronChatPrefix)
+	}
+	return ""
 }
 
 func resolveScopeKey(routeSessionKey, msgSessionKey string) string {
@@ -409,6 +324,20 @@ func ensureSessionMetadata(store session.SessionStore, key string, scope *sessio
 	metaStore.EnsureSessionMetadata(key, scope, aliases)
 }
 
+// warnSessionStoreError logs a failed session store operation and lets the
+// caller continue with its previous flow. Write failures are not fatal to a
+// turn, but silently dropping them hides persistence problems.
+func warnSessionStoreError(sessionKey, operation string, err error) {
+	if err == nil {
+		return
+	}
+	logger.WarnCF("agent", "Session store operation failed", map[string]any{
+		"session_key": sessionKey,
+		"operation":   operation,
+		"error":       err.Error(),
+	})
+}
+
 func sleepWithContext(ctx context.Context, d time.Duration) error {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -421,6 +350,7 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// formatMessagesForLog formats messages for logging
 func formatMessagesForLog(messages []providers.Message) string {
 	if len(messages) == 0 {
 		return "[]"
@@ -456,6 +386,7 @@ func formatMessagesForLog(messages []providers.Message) string {
 	return sb.String()
 }
 
+// formatToolsForLog formats tool definitions for logging
 func formatToolsForLog(toolDefs []providers.ToolDefinition) string {
 	if len(toolDefs) == 0 {
 		return "[]"
@@ -519,16 +450,6 @@ func activeSkillNames(agent *AgentInstance, opts processOptions) []string {
 	return resolved
 }
 
-func sideQuestionResponseContent(response *providers.LLMResponse) string {
-	if response == nil {
-		return ""
-	}
-	if strings.TrimSpace(response.Content) != "" {
-		return response.Content
-	}
-	return responseReasoningContent(response)
-}
-
 func responseReasoningContent(response *providers.LLMResponse) string {
 	if response == nil {
 		return ""
@@ -542,22 +463,31 @@ func responseReasoningContent(response *providers.LLMResponse) string {
 	return ""
 }
 
+// shallowCloneLLMOptions creates a shallow copy of LLM options map.
+// Note: This is a shallow copy - nested maps/slices are shared.
 func shallowCloneLLMOptions(opts map[string]any) map[string]any {
-	clone := make(map[string]any, len(opts))
-	maps.Copy(clone, opts)
-	return clone
+	if opts == nil {
+		return map[string]any{}
+	}
+	return maps.Clone(opts)
 }
 
-func hasMediaRefs(messages []providers.Message) bool {
+// hasImageMedia reports whether any message carries inline media other than
+// audio. Audio-only calls are ordinary text calls for failover purposes: the
+// image policy, which never benches a model, exists for request-specific image
+// failures.
+func hasImageMedia(messages []providers.Message) bool {
 	for _, msg := range messages {
-		if len(msg.Media) > 0 {
-			return true
+		for _, item := range msg.Media {
+			if !isInlineAudio(item) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func sideQuestionModelName(agent *AgentInstance, usedLight bool) string {
+func lightModelName(agent *AgentInstance, usedLight bool) string {
 	if usedLight && len(agent.LightCandidates) > 0 {
 		if name := resolvedCandidateModelName(agent.LightCandidates, ""); name != "" {
 			return name
@@ -566,30 +496,12 @@ func sideQuestionModelName(agent *AgentInstance, usedLight bool) string {
 	return agent.Model
 }
 
-func modelNameFromIdentityKey(identityKey string) string {
-	identityKey = strings.TrimSpace(identityKey)
-	if identityKey == "" {
-		return ""
-	}
-	parts := strings.SplitN(identityKey, "/", 2)
-	if len(parts) == 2 {
-		return parts[1]
-	}
-	return identityKey
-}
-
 func modelAliasFromCandidateIdentityKey(identityKey string) string {
 	const prefix = "model_name:"
 	if !strings.HasPrefix(identityKey, prefix) {
 		return ""
 	}
 	return strings.TrimSpace(strings.TrimPrefix(identityKey, prefix))
-}
-
-func closeProviderIfStateful(provider providers.LLMProvider) {
-	if stateful, ok := provider.(providers.StatefulProvider); ok {
-		stateful.Close()
-	}
 }
 
 // activeRequestsInc atomically increments the active request count.
@@ -663,6 +575,8 @@ func (al *AgentLoop) closeReloadedProvider(ctx context.Context, provider provide
 	provider.Close()
 }
 
+// makePendingTurnID generates a unique turn ID for placeholder turns.
+// Format: "pending-{sessionKey}-{sequence}"
 func makePendingTurnID(sessionKey string, seq uint64) string {
 	return pendingTurnPrefix + sessionKey + "-" + fmt.Sprintf("%d", seq)
 }
@@ -694,13 +608,8 @@ func mapCommandError(result commands.ExecuteResult) string {
 	return fmt.Sprintf("Failed to execute /%s: %v", result.Command, result.Err)
 }
 
-func isNativeSearchProvider(p providers.LLMProvider) bool {
-	if ns, ok := p.(providers.NativeSearchCapable); ok {
-		return ns.SupportsNativeSearch()
-	}
-	return false
-}
-
+// filterClientWebSearch returns a copy of tools with the client-side
+// web_search tool removed. Used when native provider search is preferred.
 func filterClientWebSearch(tools []providers.ToolDefinition) []providers.ToolDefinition {
 	result := make([]providers.ToolDefinition, 0, len(tools))
 	for _, t := range tools {

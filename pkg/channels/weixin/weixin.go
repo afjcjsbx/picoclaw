@@ -3,27 +3,32 @@ package weixin
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/identity"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/identity"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
+
+const weixinMediaHTTPTimeout = 30 * time.Second
 
 // WeixinChannel is the Weixin channel implementation over Tencent iLink REST API.
 type WeixinChannel struct {
 	*channels.BaseChannel
-	api    *ApiClient
-	config *config.WeixinSettings
-	ctx    context.Context
-	cancel context.CancelFunc
-	bus    *bus.MessageBus
+	api         *ApiClient
+	mediaClient *http.Client
+	config      *config.WeixinSettings
+	ctx         context.Context
+	cancel      context.CancelFunc
+	bus         *bus.MessageBus
 	// contextTokens stores the last context_token per user (from_user_id → context_token).
 	// This is required by the iLink API to associate replies with the right chat session.
 	contextTokens     sync.Map
@@ -33,31 +38,14 @@ type WeixinChannel struct {
 	pauseUntil        time.Time
 	syncBufPath       string
 	contextTokensPath string
+
+	// replies counts the messages sent to each user since their last inbound
+	// message, so tool feedback cannot use up the iLink reply allowance.
+	replies replyBudget
 }
 
 func init() {
-	channels.RegisterFactory(
-		config.ChannelWeixin,
-		func(channelName, channelType string, cfg *config.Config, bus *bus.MessageBus) (channels.Channel, error) {
-			bc := cfg.Channels[channelName]
-			decoded, err := bc.GetDecoded()
-			if err != nil {
-				return nil, err
-			}
-			weixinCfg, ok := decoded.(*config.WeixinSettings)
-			if !ok {
-				return nil, channels.ErrSendFailed
-			}
-			ch, err := NewWeixinChannel(bc, weixinCfg, bus)
-			if err != nil {
-				return nil, err
-			}
-			if channelName != config.ChannelWeixin {
-				ch.SetName(channelName)
-			}
-			return ch, nil
-		},
-	)
+	channels.RegisterSafeFactory(config.ChannelWeixin, NewWeixinChannel)
 }
 
 // NewWeixinChannel creates a new WeixinChannel from config.
@@ -69,6 +57,14 @@ func NewWeixinChannel(
 	api, err := NewApiClient(cfg.BaseURL, cfg.Token.String(), cfg.Proxy)
 	if err != nil {
 		return nil, fmt.Errorf("weixin: failed to create API client: %w", err)
+	}
+
+	mediaClient, err := utils.CreateSafeHTTPClient(utils.SafeHTTPClientOptions{
+		ProxyURL: cfg.Proxy,
+		Timeout:  weixinMediaHTTPTimeout,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("weixin: failed to create media http client: %w", err)
 	}
 
 	base := channels.NewBaseChannel(
@@ -83,6 +79,7 @@ func NewWeixinChannel(
 	return &WeixinChannel{
 		BaseChannel:       base,
 		api:               api,
+		mediaClient:       mediaClient,
 		config:            cfg,
 		bus:               messageBus,
 		typingCache:       make(map[string]typingTicketCacheEntry),
@@ -288,6 +285,8 @@ func (c *WeixinChannel) handleInboundMessage(ctx context.Context, msg WeixinMess
 	if fromUserID == "" {
 		return
 	}
+	// iLink grants a fresh reply allowance for every inbound message.
+	c.replies.reset(fromUserID)
 
 	messageID := msg.ClientID
 	if messageID == "" {
@@ -424,21 +423,36 @@ func (c *WeixinChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]st
 		return nil, fmt.Errorf("weixin send: %w: missing context token for chat %s", channels.ErrSendFailed, toUserID)
 	}
 
-	if err := c.sendTextMessage(ctx, toUserID, contextToken, msg.Content); err != nil {
+	text := msg.Content
+	if isToolFeedback(msg) {
+		switch c.replies.nextToolFeedback(toUserID) {
+		case toolFeedbackSend:
+		case toolFeedbackSendNotice:
+			logger.InfoCF("weixin", "Pausing tool feedback to keep replies for the final answer", map[string]any{
+				"to_user_id": toUserID,
+				"sent":       c.replies.sentTo(toUserID),
+			})
+			text = toolFeedbackPausedNotice
+		case toolFeedbackSkip:
+			logger.DebugCF("weixin", "Skipping tool feedback to keep replies for the final answer", map[string]any{
+				"to_user_id": toUserID,
+			})
+			return nil, nil
+		}
+	}
+
+	if err := c.sendTextMessage(ctx, toUserID, contextToken, text); err != nil {
 		logger.ErrorCF("weixin", "Failed to send message", map[string]any{
 			"to_user_id": toUserID,
 			"error":      err.Error(),
 		})
-		if c.remainingPause() > 0 {
+		// iLink rejected the message (or the session is paused): resending the
+		// same message cannot succeed, so don't let the manager retry it.
+		if c.sendFailureIsPermanent(err) {
 			return nil, fmt.Errorf("weixin send: %w", channels.ErrSendFailed)
 		}
 		return nil, fmt.Errorf("weixin send: %w", channels.ErrTemporary)
 	}
 
 	return nil, nil
-}
-
-// VoiceCapabilities returns the voice capabilities of the channel.
-func (c *WeixinChannel) VoiceCapabilities() channels.VoiceCapabilities {
-	return channels.VoiceCapabilities{ASR: true, TTS: true}
 }

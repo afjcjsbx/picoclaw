@@ -1,12 +1,18 @@
+---
+title: "Spawn & Async Tasks"
+description: "PicoClaw supports asynchronous task execution via the spawn tool. This is primarily used by the Heartbeat system to run long-running tasks without blocking."
+---
 # 🔄 Spawn & Async Tasks
 
-> Back to [README](../README.md)
+> Back to [Guides](./)
 
 PicoClaw supports **asynchronous task execution** via the `spawn` tool. This is primarily used by the **Heartbeat** system to run long-running tasks without blocking the main agent loop.
 
 ## Heartbeat
 
-The heartbeat system periodically checks `workspace/HEARTBEAT.md` for scheduled tasks. On first run, a default template is auto-generated. You can customize it to define quick tasks (handled inline) and long tasks (delegated via `spawn`).
+The heartbeat system periodically checks `workspace/HEARTBEAT.md` for scheduled tasks. On first run, a default template is auto-generated. You can customize it to define quick tasks (handled inline) and long tasks (delegated via `spawn`). Quick answers are sent to the last active channel; if nothing needs attention the agent replies `HEARTBEAT_OK` and no message is delivered.
+
+Tasks are read from everything after the `Add your heartbeat tasks below this line:` marker; if the marker is absent the entire file is treated as tasks.
 
 **Example `HEARTBEAT.md`:**
 

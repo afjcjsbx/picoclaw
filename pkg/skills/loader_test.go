@@ -1,12 +1,16 @@
 package skills
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 func TestSkillsInfoValidate(t *testing.T) {
@@ -80,8 +84,6 @@ func TestSkillsInfoValidate(t *testing.T) {
 }
 
 func TestExtractFrontmatter(t *testing.T) {
-	sl := &SkillsLoader{}
-
 	testcases := []struct {
 		name           string
 		content        string
@@ -115,22 +117,21 @@ func TestExtractFrontmatter(t *testing.T) {
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
 			// Extract frontmatter
-			frontmatter := sl.extractFrontmatter(tc.content)
+			frontmatter, _, _ := textutil.SplitFrontmatter(tc.content)
 			assert.NotEmpty(t, frontmatter, "Frontmatter should be extracted for %s line endings", tc.lineEndingType)
 
-			// Parse YAML to get name and description (parseSimpleYAML now handles all line ending types)
-			yamlMeta := sl.parseSimpleYAML(frontmatter)
+			name, description := parseSkillFrontmatter(frontmatter)
 			assert.Equal(
 				t,
 				tc.expectedName,
-				yamlMeta["name"],
+				name,
 				"Name should be correctly parsed from frontmatter with %s line endings",
 				tc.lineEndingType,
 			)
 			assert.Equal(
 				t,
 				tc.expectedDesc,
-				yamlMeta["description"],
+				description,
 				"Description should be correctly parsed from frontmatter with %s line endings",
 				tc.lineEndingType,
 			)
@@ -249,6 +250,32 @@ func TestListSkillsEmptyAndNonexistentDirs(t *testing.T) {
 	assert.Empty(t, skills)
 }
 
+func TestListSkillsFollowsSymlinkedSkillDir(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "workspace")
+	external := filepath.Join(tmp, "external")
+	createSkillDir(t, external, "linked-skill", "linked-skill", "via symlink")
+
+	wsSkills := filepath.Join(ws, "skills")
+	require.NoError(t, os.MkdirAll(wsSkills, 0o755))
+	if err := os.Symlink(filepath.Join(external, "linked-skill"), filepath.Join(wsSkills, "linked-skill")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// A plain file and a dangling link must stay ignored.
+	require.NoError(t, os.WriteFile(filepath.Join(wsSkills, "stray-file"), []byte("x"), 0o644))
+	require.NoError(t, os.Symlink(filepath.Join(tmp, "missing"), filepath.Join(wsSkills, "dangling")))
+
+	skills := NewSkillsLoader(ws, "", "").ListSkills()
+
+	require.Len(t, skills, 1)
+	assert.Equal(t, "linked-skill", skills[0].Name)
+	assert.Equal(t, "via symlink", skills[0].Description)
+
+	body, ok := NewSkillsLoader(ws, "", "").LoadSkill("linked-skill")
+	assert.True(t, ok)
+	assert.NotEmpty(t, body)
+}
+
 func TestListSkillsDirWithoutSkillMD(t *testing.T) {
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspace")
@@ -267,8 +294,6 @@ func TestListSkillsDirWithoutSkillMD(t *testing.T) {
 }
 
 func TestStripFrontmatter(t *testing.T) {
-	sl := &SkillsLoader{}
-
 	testcases := []struct {
 		name            string
 		content         string
@@ -315,7 +340,7 @@ func TestStripFrontmatter(t *testing.T) {
 
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
-			result := sl.stripFrontmatter(tc.content)
+			result := stripFrontmatter(tc.content)
 			assert.Equal(
 				t,
 				tc.expectedContent,
@@ -416,4 +441,64 @@ func TestGetSkillMetadata_IgnoresHTMLCommentBlocks(t *testing.T) {
 	require.NotNil(t, meta)
 	assert.Equal(t, "biomed-skill", meta.Name)
 	assert.Equal(t, "Summarize biomedical papers.", meta.Description)
+}
+
+func TestTruncateRunes(t *testing.T) {
+	long := strings.Repeat("è", 61) // multi-byte: byte slicing would split a rune
+	if got := textutil.TruncateRunesTotal(long, 60); got != strings.Repeat("è", 57)+"..." {
+		t.Fatalf("long: got %q", got)
+	}
+	exact := strings.Repeat("a", 60)
+	if got := textutil.TruncateRunesTotal(exact, 60); got != exact {
+		t.Fatalf("exact: got %q", got)
+	}
+}
+
+func TestBuildCatalogCapsSkills(t *testing.T) {
+	infos := make([]SkillInfo, MaxCatalogSkills+5)
+	for i := range infos {
+		infos[i] = SkillInfo{Name: fmt.Sprintf("s%d", i), Path: "/p", Source: "workspace"}
+	}
+	if got := strings.Count(BuildCatalog(infos), "<skill>"); got != MaxCatalogSkills {
+		t.Fatalf("listed %d skills, want %d", got, MaxCatalogSkills)
+	}
+	if BuildCatalog(nil) != "" {
+		t.Fatal("empty catalog must be empty string")
+	}
+}
+
+func TestExtractMarkdownMetadata(t *testing.T) {
+	tests := []struct {
+		name        string
+		content     string
+		title       string
+		description string
+	}{
+		{"h1 then paragraph", "# Title\n\nBody text.\n", "Title", "Body text."},
+		{"paragraph before h1", "Intro.\n\n# Title\n", "Title", "Intro."},
+		{"multiline paragraph joined", "# T\n\nline one\nline   two\n", "T", "line one line two"},
+		{"crlf and cr", "# T\r\n\r\nfirst\rsecond\r\n", "T", "first second"},
+		{"first h1 wins", "# One\n\n# Two\n\ntext\n", "One", "text"},
+		{"other heading levels skipped", "## Sub\n\ntext\n", "", "text"},
+		{"hash without space is text", "#tag line\n", "", "#tag line"},
+		{"code fence skipped", "# T\n\n```\n# not a title\ncode\n```\n\nreal\n", "T", "real"},
+		{"tilde fence skipped", "~~~\ncode\n~~~\nreal\n", "", "real"},
+		{"multiline html comment skipped", "<!--\n# hidden\n\nhidden text\n-->\n\n# T\n\nreal\n", "T", "real"},
+		{"single line html comment skipped", "<!-- note -->\n# T\n\nreal\n", "T", "real"},
+		{
+			"inline markup stripped",
+			"# `my-skill`\n\nUse **bold** and [a link](http://x) here.\n",
+			"my-skill",
+			"Use bold and a link here.",
+		},
+		{"heading ends paragraph", "text\n## Next\nmore\n", "", "text"},
+		{"empty", "", "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			title, description := extractMarkdownMetadata(tc.content)
+			assert.Equal(t, tc.title, title)
+			assert.Equal(t, tc.description, description)
+		})
+	}
 }

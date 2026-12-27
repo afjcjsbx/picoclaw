@@ -1,0 +1,60 @@
+{
+  "version": 3,
+  "agents": {
+    "defaults": {
+      "workspace": "{{WORKSPACE}}",
+      "restrict_to_workspace": false,
+      "allow_read_outside_workspace": true,
+      "model_name": "{{MODEL_ALIAS}}",
+      "max_tokens": "{{MAX_TOKENS}}",
+      "context_window": "{{CONTEXT_WINDOW}}",
+      "max_tool_iterations": 100,
+      "memory": {
+        "memory_enabled": false,
+        "daily_notes_enabled": false
+      },
+      "loop_detection": {
+        "enabled": false
+      },
+      "summarize_token_percent": 90
+    }
+  },
+  "model_list": [
+    {
+      "model_name": "{{MODEL_ALIAS}}",
+      "provider": "{{MODEL_PROVIDER}}",
+      "model": "{{MODEL_ID}}",
+      "api_base": "{{API_BASE}}",
+      "api_keys": [
+        "{{API_KEY}}"
+      ],
+      "session_header": "{{SESSION_HEADER}}",
+      "max_tokens": "{{MAX_TOKENS}}",
+      "thinking_level": "{{THINKING_LEVEL}}",
+      "extra_body": "{{EXTRA_BODY}}"
+    }
+  ],
+  "tools": {
+    "web": {
+      "enabled": false
+    },
+    "cron": {
+      "enabled": false
+    },
+    "subagent": {
+      "enabled": false
+    },
+    "spawn": {
+      "enabled": false
+    },
+    "exec": {
+      "enable_deny_patterns": false,
+      "unknown_command_policy": "allow",
+      "timeout_seconds": "{{EXEC_TIMEOUT}}",
+      "max_output_chars": 50000
+    }
+  },
+  "gateway": {
+    "log_level": "info"
+  }
+}

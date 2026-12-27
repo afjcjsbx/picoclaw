@@ -1,9 +1,12 @@
 package utils
 
 import (
+	"sort"
 	"strings"
 	"sync/atomic"
 	"unicode"
+
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 // Global variable to disable truncation
@@ -35,26 +38,15 @@ func SanitizeMessageContent(input string) string {
 	return sb.String()
 }
 
-// Truncate returns a truncated version of s with at most maxLen runes.
-// Handles multi-byte Unicode characters properly.
-// If the string is truncated, "..." is appended to indicate truncation.
+// Truncate returns a truncated version of s with at most maxLen runes,
+// including the "..." suffix when one is added. It handles multi-byte Unicode
+// characters properly.
 func Truncate(s string, maxLen int) string {
 	// If the no-truncate flag is active, it returns the full string
 	if disableTruncation.Load() {
 		return s
 	}
-	if maxLen <= 0 {
-		return ""
-	}
-	runes := []rune(s)
-	if len(runes) <= maxLen {
-		return s
-	}
-	// Reserve 3 chars for "..."
-	if maxLen <= 3 {
-		return string(runes[:maxLen])
-	}
-	return string(runes[:maxLen-3]) + "..."
+	return textutil.TruncateRunesTotal(s, maxLen)
 }
 
 // DerefStr dereferences a pointer to a string and
@@ -64,4 +56,16 @@ func DerefStr(s *string, fallback string) string {
 		return fallback
 	}
 	return *s
+}
+
+// SortedArgKeys returns the sorted key names of a tool argument map.
+// Logging only keys (never values) keeps secrets passed to tools out of log
+// files while still making tool calls traceable.
+func SortedArgKeys(args map[string]any) []string {
+	keys := make([]string, 0, len(args))
+	for key := range args {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }

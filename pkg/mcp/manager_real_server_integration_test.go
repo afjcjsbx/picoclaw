@@ -1,4 +1,4 @@
-//go:build integration
+//go:build !no_mcp && integration
 
 package mcp
 
@@ -13,7 +13,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // TestIntegration_RealConfiguredServer is an opt-in smoke test for a real MCP
@@ -64,7 +64,7 @@ func TestIntegration_RealConfiguredServer(t *testing.T) {
 		}
 	}()
 
-	tools := mgr.GetAllTools()["real"]
+	tools := allTools(mgr)["real"]
 	if len(tools) == 0 {
 		t.Fatal("expected at least one discovered tool from real MCP server")
 	}

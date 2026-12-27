@@ -2,9 +2,13 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // Dummy tool to fill the registry in our tests.
@@ -19,8 +23,8 @@ func (m *mockSearchableTool) Parameters() map[string]any {
 	return map[string]any{"type": "object"}
 }
 
-func (m *mockSearchableTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	return SilentResult("mock executed: " + m.name)
+func (m *mockSearchableTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
+	return toolshared.SilentResult("mock executed: " + m.name)
 }
 
 // Helper to initialize a populated ToolRegistry
@@ -50,55 +54,25 @@ func setupPopulatedRegistry() *ToolRegistry {
 	return reg
 }
 
-func TestRegexSearchTool_Execute(t *testing.T) {
-	reg := setupPopulatedRegistry()
-	tool := NewRegexSearchTool(reg, 5, 10)
-	ctx := context.Background()
+// discoveryResults parses the JSON payload of a tool-discovery result, so a test
+// can inspect the tools a search unlocked.
+func discoveryResults(t *testing.T, res *toolshared.ToolResult) []ToolSearchResult {
+	t.Helper()
+	if res.IsError {
+		t.Fatalf("search failed: %s", res.ForLLM)
+	}
 
-	t.Run("Empty Pattern Error", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{})
-		if !res.IsError || !strings.Contains(res.ForLLM, "Missing or invalid 'pattern'") {
-			t.Errorf("Expected missing pattern error, got: %v", res.ForLLM)
-		}
-	})
+	start := strings.Index(res.ForLLM, "\n")
+	end := strings.LastIndex(res.ForLLM, "\n\nInvoke with tool_call")
+	if start < 0 || end <= start {
+		t.Fatalf("unexpected discovery payload: %s", res.ForLLM)
+	}
 
-	t.Run("Invalid Regex Syntax", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{"pattern": "[unclosed"})
-		if !res.IsError || !strings.Contains(res.ForLLM, "Invalid regex pattern syntax") {
-			t.Errorf("Expected regex syntax error, got: %v", res.ForLLM)
-		}
-	})
-
-	t.Run("No Match Found", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{"pattern": "alien"})
-		if res.IsError || !strings.Contains(res.ForLLM, "No tools found matching") {
-			t.Errorf("Expected 'no tools found' message, got: %v", res.ForLLM)
-		}
-	})
-
-	t.Run("Successful Match & Promotion", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{"pattern": "system"})
-
-		if res.IsError {
-			t.Fatalf("Unexpected error: %v", res.ForLLM)
-		}
-		if !strings.Contains(res.ForLLM, "SUCCESS: These tools have been temporarily UNLOCKED") {
-			t.Errorf("Expected success string, got: %v", res.ForLLM)
-		}
-		if !strings.Contains(res.ForLLM, "mcp_read_file") {
-			t.Errorf("Expected 'mcp_read_file' in results")
-		}
-
-		// Verify that the TTL has been updated for the tools found
-		reg.mu.RLock()
-		defer reg.mu.RUnlock()
-		if reg.tools["mcp_read_file"].TTL != 5 {
-			t.Errorf("Expected TTL of 'mcp_read_file' to be promoted to 5, got %d", reg.tools["mcp_read_file"].TTL)
-		}
-		if reg.tools["mcp_fetch_net"].TTL != 0 {
-			t.Errorf("Expected 'mcp_fetch_net' to NOT be promoted (TTL=0)")
-		}
-	})
+	var results []ToolSearchResult
+	if err := json.Unmarshal([]byte(res.ForLLM[start+1:end]), &results); err != nil {
+		t.Fatalf("invalid discovery payload: %v", err)
+	}
+	return results
 }
 
 func TestBM25SearchTool_Execute(t *testing.T) {
@@ -120,7 +94,7 @@ func TestBM25SearchTool_Execute(t *testing.T) {
 		}
 	})
 
-	t.Run("Successful Match & Promotion", func(t *testing.T) {
+	t.Run("Successful Match Returns Schema", func(t *testing.T) {
 		res := tool.Execute(ctx, map[string]any{"query": "read files"})
 
 		if res.IsError {
@@ -130,79 +104,127 @@ func TestBM25SearchTool_Execute(t *testing.T) {
 			t.Errorf("Expected 'mcp_read_file' in BM25 results")
 		}
 
+		results := discoveryResults(t, res)
+		found := false
+		for _, result := range results {
+			if result.Name != "mcp_read_file" {
+				continue
+			}
+			found = true
+			if result.Parameters == nil || result.Parameters["type"] != "object" {
+				t.Fatalf("result schema = %#v, want object schema", result.Parameters)
+			}
+		}
+		if !found {
+			t.Fatalf("mcp_read_file missing from results: %v", resultNames(results))
+		}
+
+		// Discovery must not change provider-visible tools or the legacy TTL.
 		reg.mu.RLock()
 		defer reg.mu.RUnlock()
-		if reg.tools["mcp_read_file"].TTL != 3 {
-			t.Errorf("Expected TTL of 'mcp_read_file' to be promoted to 3")
+		if reg.tools["mcp_read_file"].TTL != 0 {
+			t.Errorf("Expected TTL of 'mcp_read_file' to stay 0, got %d", reg.tools["mcp_read_file"].TTL)
 		}
 	})
 }
 
-func TestRegexSearchTool_PatternTooLong(t *testing.T) {
-	reg := setupPopulatedRegistry()
-	tool := NewRegexSearchTool(reg, 5, 10)
+func TestBM25SearchTool_StemmedQuery(t *testing.T) {
+	// GitHub-style tools that deliberately share words (create/list/merge,
+	// issue/pull request/repository), so an inflected query only ranks the
+	// right tool first when its verb is reduced to the base form.
+	hidden := []mockSearchableTool{
+		{"mcp_github_search_repositories", "Search for GitHub repositories by name, topic or description"},
+		{"mcp_github_create_repository", "Create a new GitHub repository in your account"},
+		{"mcp_github_create_issue", "Create a new issue in a GitHub repository"},
+		{"mcp_github_list_issues", "List issues in a GitHub repository with optional filters"},
+		{"mcp_github_add_issue_comment", "Add a comment to an existing issue"},
+		{"mcp_github_create_pull_request", "Create a new pull request in a repository"},
+		{"mcp_github_list_pull_requests", "List pull requests in a repository"},
+		{"mcp_github_merge_pull_request", "Merge a pull request into the base branch"},
+		{"mcp_github_get_file_contents", "Get the contents of a file or directory from a repository"},
+		{"mcp_github_list_commits", "Get the list of commits of a branch in a repository"},
+	}
+
+	reg := NewToolRegistry()
+	for i := range hidden {
+		reg.RegisterHidden(&hidden[i])
+	}
+
+	tool := NewBM25SearchTool(reg, 3, 5)
 	ctx := context.Background()
 
-	longPattern := strings.Repeat("a", MaxRegexPatternLength+1)
-	res := tool.Execute(ctx, map[string]any{"pattern": longPattern})
-	if !res.IsError || !strings.Contains(res.ForLLM, "Pattern too long") {
-		t.Errorf("Expected pattern too long error, got: %v", res.ForLLM)
+	tests := []struct{ query, want string }{
+		{"searching repositories", "mcp_github_search_repositories"},
+		{"created issues", "mcp_github_create_issue"},
+		{"creating issues", "mcp_github_create_issue"},
+		// "an" occurs only in add_issue_comment's description; without stopword
+		// removal its idf outweighs "creating" and "issue".
+		{"creating an issue", "mcp_github_create_issue"},
+		{"creating pull requests", "mcp_github_create_pull_request"},
+		{"merging pull requests", "mcp_github_merge_pull_request"},
+		{"commenting on issues", "mcp_github_add_issue_comment"},
+		{"listing commits", "mcp_github_list_commits"},
+		{"listed pull requests", "mcp_github_list_pull_requests"},
 	}
-}
 
-func TestSearchRegex_ZeroMaxResults(t *testing.T) {
-	reg := setupPopulatedRegistry()
-
-	res, err := reg.SearchRegex("mcp", 0)
-	if err != nil {
-		t.Fatalf("SearchRegex failed: %v", err)
-	}
-	if len(res) != 0 {
-		t.Errorf("Expected 0 results with maxSearchResults=0, got %d", len(res))
-	}
-}
-
-func TestSearchBM25_ZeroMaxResults(t *testing.T) {
-	reg := setupPopulatedRegistry()
-
-	res := reg.SearchBM25("read file", 0)
-	if len(res) != 0 {
-		t.Errorf("Expected 0 results with maxSearchResults=0, got %d", len(res))
-	}
-}
-
-func TestSearchRegex_DeterministicOrder(t *testing.T) {
-	reg := NewToolRegistry()
-	for i := 0; i < 20; i++ {
-		reg.RegisterHidden(&mockSearchableTool{
-			name: fmt.Sprintf("tool_%02d", i),
-			desc: "searchable tool",
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			res := tool.Execute(ctx, map[string]any{"query": tt.query})
+			results := discoveryResults(t, res)
+			if len(results) == 0 {
+				t.Fatalf("query %q returned no tools", tt.query)
+			}
+			if results[0].Name != tt.want {
+				t.Fatalf("query %q top result = %q, want %q (all: %v)", tt.query, results[0].Name, tt.want, results)
+			}
 		})
 	}
+}
 
-	// Run the same search multiple times and verify order is stable
-	var firstRun []string
-	for attempt := 0; attempt < 10; attempt++ {
-		res, err := reg.SearchRegex("searchable", 20)
-		if err != nil {
-			t.Fatalf("SearchRegex failed: %v", err)
-		}
+func TestBM25SearchTool_ConcurrentExecute(t *testing.T) {
+	reg := setupPopulatedRegistry()
+	tool := NewBM25SearchTool(reg, 3, 10)
+	ctx := context.Background()
 
-		names := make([]string, len(res))
-		for i, r := range res {
-			names[i] = r.Name
-		}
+	var wg sync.WaitGroup
 
-		if attempt == 0 {
-			firstRun = names
-		} else {
-			for i, name := range names {
-				if name != firstRun[i] {
-					t.Fatalf("Non-deterministic order at attempt %d, index %d: got %q, want %q",
-						attempt, i, name, firstRun[i])
-				}
+	// Readers keep hitting the lock-free cache fast path.
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_ = tool.Execute(ctx, map[string]any{"query": "read files"})
 			}
+		}()
+	}
+
+	// The writer bumps the registry version, forcing cache rebuilds while
+	// readers are on the fast path.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			reg.RegisterHidden(&mockSearchableTool{
+				name: fmt.Sprintf("mcp_extra_%d", i),
+				desc: "extra hidden tool for cache invalidation",
+			})
 		}
+	}()
+
+	wg.Wait()
+}
+
+func TestBM25SearchTool_ZeroMaxResults(t *testing.T) {
+	reg := setupPopulatedRegistry()
+	tool := NewBM25SearchTool(reg, 5, 0)
+
+	res := tool.Execute(context.Background(), map[string]any{"query": "read file"})
+	if res.IsError {
+		t.Fatalf("BM25 search failed: %s", res.ForLLM)
+	}
+	if !strings.Contains(res.ForLLM, "No tools found") {
+		t.Errorf("Expected 0 results with maxSearchResults=0, got: %s", res.ForLLM)
 	}
 }
 
@@ -218,71 +240,55 @@ func TestToolRegistry_SearchLimitsAndCoreFiltering(t *testing.T) {
 		})
 	}
 
-	t.Run("Regex limits and core filtering", func(t *testing.T) {
-		// Search with Regex and a limit of maxSearchResults = 4
-		res, err := reg.SearchRegex("match", 4)
-		if err != nil {
-			t.Fatalf("SearchRegex failed: %v", err)
-		}
-
-		if len(res) != 4 {
-			t.Errorf("Expected exactly 4 results due to limit, got %d", len(res))
-		}
-
-		for _, r := range res {
-			if r.Name == "core_match" {
-				t.Errorf("SearchRegex returned a Core tool, which should be excluded")
-			}
-		}
-	})
-
 	t.Run("BM25 limits and core filtering", func(t *testing.T) {
 		// Search with BM25 and a limit of maxSearchResults = 3
-		res := reg.SearchBM25("match", 3)
+		tool := NewBM25SearchTool(reg, 5, 3)
+		res := tool.Execute(context.Background(), map[string]any{"query": "match"})
 
-		if len(res) != 3 {
-			t.Errorf("Expected exactly 3 results due to limit, got %d", len(res))
+		results := discoveryResults(t, res)
+		if len(results) != 3 {
+			t.Errorf("Expected exactly 3 results due to limit, got %d", len(results))
 		}
 
-		for _, r := range res {
+		for _, r := range results {
 			if r.Name == "core_match" {
-				t.Errorf("SearchBM25 returned a Core tool, which should be excluded")
+				t.Errorf("BM25 search returned a Core tool, which should be excluded")
 			}
 		}
 	})
 }
 
-func TestGet_HiddenToolTTLLifecycle(t *testing.T) {
+func TestGet_HiddenToolNeverVisible(t *testing.T) {
 	reg := NewToolRegistry()
 	reg.RegisterHidden(&mockSearchableTool{name: "hidden_tool", desc: "test"})
 
-	// TTL=0 at registration → not gettable
-	_, ok := reg.Get("hidden_tool")
-	if ok {
-		t.Error("Expected hidden tool with TTL=0 to NOT be gettable")
+	// Hidden tools are never visible through Get, regardless of the legacy TTL.
+	if _, ok := reg.Get("hidden_tool"); ok {
+		t.Error("hidden tool must not be gettable")
 	}
 
-	// Promote → gettable
 	reg.PromoteTools([]string{"hidden_tool"}, 3)
-	_, ok = reg.Get("hidden_tool")
-	if !ok {
-		t.Error("Expected promoted hidden tool to be gettable")
+	if _, ok := reg.Get("hidden_tool"); ok {
+		t.Error("legacy promotion must not make the hidden tool gettable")
+	}
+	if _, ok := reg.GetDeferred("hidden_tool"); !ok {
+		t.Error("hidden tool must be reachable through the deferred path")
+	}
+	if res := reg.ExecuteDeferredWithContext(context.Background(), "hidden_tool", nil, "", "", nil); res.IsError {
+		t.Fatalf("deferred execution failed: %s", res.ForLLM)
 	}
 
-	// Tick down to 0 → not gettable again
-	reg.TickTTL() // 3→2
-	reg.TickTTL() // 2→1
-	reg.TickTTL() // 1→0
-	_, ok = reg.Get("hidden_tool")
-	if ok {
-		t.Error("Expected hidden tool with TTL ticked to 0 to NOT be gettable")
+	reg.TickTTL()
+	reg.TickTTL()
+	reg.TickTTL()
+	if _, ok := reg.Get("hidden_tool"); ok {
+		t.Error("hidden tool must remain out of Get after the legacy TTL reaches zero")
 	}
 
-	// Core tools remain always gettable
+	// Core tools remain always gettable.
 	reg.Register(&mockSearchableTool{name: "core_tool", desc: "core"})
-	_, ok = reg.Get("core_tool")
-	if !ok {
-		t.Error("Expected core tool to always be gettable")
+	if _, ok := reg.Get("core_tool"); !ok {
+		t.Error("expected core tool to always be gettable")
 	}
 }
 
@@ -336,4 +342,56 @@ func TestPromoteTools_ConcurrentWithTickTTL(t *testing.T) {
 		reg.TickTTL()
 	}
 	<-done
+}
+
+func TestToolSearchLargeSchemaIsExemptFromSpill(t *testing.T) {
+	reg := NewToolRegistry()
+	reg.SetWorkspace(t.TempDir())
+	reg.SetMaxInlineResultRunes(512)
+
+	props := map[string]any{}
+	for i := 0; i < 200; i++ {
+		props[fmt.Sprintf("field_%03d", i)] = map[string]any{
+			"type":        "string",
+			"description": strings.Repeat("x", 80),
+		}
+	}
+	reg.RegisterHidden(&mockRegistryTool{
+		name: "mcp_huge_schema",
+		desc: "A deferred tool with a schema larger than the inline budget",
+		params: map[string]any{
+			"type":       "object",
+			"properties": props,
+			"required":   []string{"field_000"},
+		},
+		result: toolshared.NewToolResult("ok"),
+	})
+	reg.Register(NewBM25SearchTool(reg, 5, 5))
+
+	res := reg.ExecuteWithContext(
+		context.Background(),
+		ToolSearchName,
+		map[string]any{"query": "huge schema"},
+		"",
+		"",
+		nil,
+	)
+	if res == nil || res.IsError {
+		t.Fatalf("tool_search result = %+v", res)
+	}
+	if res.LargeResultSpilled {
+		t.Fatal("tool_search discovery payload must not be spilled")
+	}
+	if !strings.Contains(res.ForLLM, "field_000") {
+		t.Fatalf("tool_search schema lost the required field inline: len=%d", len(res.ForLLM))
+	}
+	if !strings.Contains(res.ForLLM, `"schema_limited":true`) {
+		t.Fatalf("huge schema should be summarized with schema_limited: len=%d", len(res.ForLLM))
+	}
+	if len(res.ForLLM) > 8*1024 {
+		t.Fatalf("tool_search schema payload = %d bytes, want bounded", len(res.ForLLM))
+	}
+	if len(res.ArtifactTags) != 0 {
+		t.Fatalf("tool_search unexpectedly produced artifacts: %v", res.ArtifactTags)
+	}
 }

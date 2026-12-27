@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sipeed/picoclaw/web/backend/launcherconfig"
+	"github.com/afjcjsbx/picoclaw/web/backend/launcherconfig"
 )
 
 // Handler serves HTTP API requests.
@@ -20,6 +20,8 @@ type Handler struct {
 	serverAllowLocalhostBypass bool
 	serverTrustedProxyCIDRs    []string
 	debug                      bool
+	gatewayIPCOnce             sync.Once
+	gatewayIPCTransport        http.RoundTripper
 	// Serializes model-related config writes. Other config endpoints still
 	// coordinate their own load-modify-save cycles.
 	configMu    sync.Mutex
@@ -87,6 +89,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 	// Session history
 	h.registerSessionRoutes(mux)
+	h.registerUsageRoutes(mux)
+	h.registerFileRoutes(mux)
 
 	// OAuth login and credential management
 	h.registerOAuthRoutes(mux)
@@ -100,6 +104,14 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// Skills and tools support/actions
 	h.registerSkillRoutes(mux)
 	h.registerToolRoutes(mux)
+	h.registerMCPRoutes(mux)
+	h.registerSubagentRoutes(mux)
+
+	// Cron job management (proxied to the gateway scheduler)
+	h.registerCronRoutes(mux)
+
+	// Slash command metadata for the chat composer palette
+	h.registerCommandRoutes(mux)
 
 	// OS startup / launch-at-login
 	h.registerStartupRoutes(mux)

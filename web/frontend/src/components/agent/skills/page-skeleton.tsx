@@ -7,7 +7,7 @@ export function PageSkeleton() {
         {[1, 2, 3, 4].map((index) => (
           <Skeleton
             key={index}
-            className="border-border/40 h-24 w-full rounded-xl border"
+            className="border-border h-24 w-full rounded-lg border"
           />
         ))}
       </div>
@@ -15,10 +15,10 @@ export function PageSkeleton() {
         <div className="flex items-center justify-between">
           <Skeleton className="h-8 w-48" />
         </div>
-        <Skeleton className="h-14 w-full rounded-xl" />
+        <Skeleton className="h-14 w-full rounded-lg" />
         <div className="grid gap-4 pt-4 lg:grid-cols-2">
           {[1, 2, 3, 4].map((index) => (
-            <Skeleton key={index} className="h-36 w-full rounded-xl" />
+            <Skeleton key={index} className="h-36 w-full rounded-lg" />
           ))}
         </div>
       </div>

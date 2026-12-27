@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 // setupWorkspace creates a temporary workspace with standard directories and optional files.
@@ -82,7 +82,15 @@ func TestSingleSystemMessage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			msgs := cb.BuildMessages(tt.history, tt.summary, tt.message, nil, "test", "chat1", "", "")
+			msgs := cb.BuildMessagesFromPrompt(
+				PromptBuildRequest{
+					History:        tt.history,
+					Summary:        tt.summary,
+					CurrentMessage: tt.message,
+					Channel:        "test",
+					ChatID:         "chat1",
+				},
+			)
 
 			systemCount := 0
 			for _, m := range msgs {
@@ -105,8 +113,8 @@ func TestSingleSystemMessage(t *testing.T) {
 			if !strings.Contains(sys, "picoclaw") {
 				t.Error("system message missing identity")
 			}
-			if !strings.Contains(sys, "Current Time") {
-				t.Error("system message missing dynamic time context")
+			if !strings.Contains(sys, "Current Date") {
+				t.Error("system message missing dynamic date context")
 			}
 
 			// Summary handling
@@ -168,7 +176,15 @@ func TestBuildMessages_CurrentSenderDynamicContext(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			msgs := cb.BuildMessages(nil, "", "hello", nil, "discord", "chat1", tt.senderID, tt.senderDisplayName)
+			msgs := cb.BuildMessagesFromPrompt(
+				PromptBuildRequest{
+					CurrentMessage:    "hello",
+					Channel:           "discord",
+					ChatID:            "chat1",
+					SenderID:          tt.senderID,
+					SenderDisplayName: tt.senderDisplayName,
+				},
+			)
 			sys := msgs[0].Content
 
 			if tt.wantSection {
@@ -206,13 +222,6 @@ func TestMtimeAutoInvalidation(t *testing.T) {
 			contentV1:  "# Original Agent",
 			contentV2:  "# Updated Agent",
 			checkField: "Updated Agent",
-		},
-		{
-			name:       "memory file change",
-			file:       "memory/MEMORY.md",
-			contentV1:  "# Memory\nUser likes Go.",
-			contentV2:  "# Memory\nUser likes Rust.",
-			checkField: "User likes Rust",
 		},
 	}
 
@@ -325,7 +334,7 @@ func TestCacheStability(t *testing.T) {
 	}
 
 	// Static prompt must NOT contain per-request data
-	if strings.Contains(results[0], "Current Time") {
+	if strings.Contains(results[0], "Current Date") {
 		t.Error("static cached prompt should not contain time (added dynamically)")
 	}
 }
@@ -346,12 +355,6 @@ func TestNewFileCreationInvalidatesCache(t *testing.T) {
 			file:       "SOUL.md",
 			content:    "# Soul\nBe kind and helpful.",
 			checkField: "Be kind and helpful",
-		},
-		{
-			name:       "new memory file",
-			file:       "memory/MEMORY.md",
-			content:    "# Memory\nUser prefers dark mode.",
-			checkField: "User prefers dark mode",
 		},
 	}
 
@@ -638,7 +641,9 @@ func TestConcurrentBuildSystemPromptWithCache(t *testing.T) {
 				}
 
 				// Also exercise BuildMessages concurrently
-				msgs := cb.BuildMessages(nil, "", "hello", nil, "test", "chat", "", "")
+				msgs := cb.BuildMessagesFromPrompt(
+					PromptBuildRequest{CurrentMessage: "hello", Channel: "test", ChatID: "chat"},
+				)
 				if len(msgs) < 2 {
 					errs <- "BuildMessages returned fewer than 2 messages"
 					return
@@ -712,16 +717,11 @@ func TestBuildMessages_IncludesMediaOnlyCurrentMessage(t *testing.T) {
 	defer os.RemoveAll(tmpDir)
 
 	cb := NewContextBuilder(tmpDir)
-	msgs := cb.BuildMessages(
-		nil,
-		"",
-		"",
-		[]string{"data:image/png;base64,abc123"},
-		"pico",
-		"chat-1",
-		"",
-		"",
-	)
+	msgs := cb.BuildMessagesFromPrompt(PromptBuildRequest{
+		Media:   []string{"data:image/png;base64,abc123"},
+		Channel: "pico",
+		ChatID:  "chat-1",
+	})
 
 	if len(msgs) != 2 {
 		t.Fatalf("len(msgs) = %d, want 2", len(msgs))
@@ -758,6 +758,54 @@ func BenchmarkBuildMessagesWithCache(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = cb.BuildMessages(history, "summary", "new message", nil, "cli", "test", "", "")
+		_ = cb.BuildMessagesFromPrompt(
+			PromptBuildRequest{
+				History:        history,
+				Summary:        "summary",
+				CurrentMessage: "new message",
+				Channel:        "cli",
+				ChatID:         "test",
+			},
+		)
+	}
+}
+
+// TestMemoryWritesKeepSystemPromptCache pins issue #439: memory files are
+// injected through a per-session snapshot, so writing MEMORY.md, USER.md or a
+// daily note must not invalidate (rebuild) the shared cached system prompt.
+func TestMemoryWritesKeepSystemPromptCache(t *testing.T) {
+	tmpDir := setupWorkspace(t, map[string]string{"AGENT.md": "# Agent"})
+	defer os.RemoveAll(tmpDir)
+
+	cb := NewContextBuilder(tmpDir)
+	sp1 := cb.BuildSystemPromptWithCache()
+
+	future := time.Now().Add(2 * time.Second)
+	for path, content := range map[string]string{
+		filepath.Join(tmpDir, "memory", "MEMORY.md"):    "User likes Go.",
+		filepath.Join(tmpDir, "USER.md"):                "Name: Ada",
+		cb.memory.dailyNotePath(time.Now()):             "Went for a run.",
+		filepath.Join(tmpDir, "memory", "extra-new.md"): "ignored",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		os.Chtimes(path, future, future)
+	}
+
+	cb.systemPromptMutex.RLock()
+	changed := cb.sourceFilesChangedLocked()
+	cb.systemPromptMutex.RUnlock()
+	if changed {
+		t.Fatal("memory writes must not invalidate the cached system prompt")
+	}
+	if sp2 := cb.BuildSystemPromptWithCache(); sp1 != sp2 {
+		t.Fatal("cached system prompt changed after a memory write")
+	}
+	if strings.Contains(sp1, "User likes Go") {
+		t.Fatal("memory content must not be part of the shared static prompt")
 	}
 }

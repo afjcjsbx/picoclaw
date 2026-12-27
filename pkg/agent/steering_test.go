@@ -12,52 +12,134 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/audio/asr"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/routing"
-	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	"github.com/afjcjsbx/picoclaw/pkg/audio/asr"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/routing"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
+
+// steerForTest replicates the removed Steer method: routes to the active
+// turn's session scope when available, falling back to the manual scope.
+func steerForTest(al *AgentLoop, msg providers.Message) error {
+	scope := ""
+	agentID := ""
+	if ts := al.getAnyActiveTurnState(); ts != nil {
+		scope = ts.sessionKey
+		agentID = ts.agentID
+	}
+	return al.enqueueSteeringMessage(scope, agentID, msg)
+}
+
+// getActiveTurnForTest returns any active turn (replacement for removed GetActiveTurn).
+func getActiveTurnForTest(al *AgentLoop) *ActiveTurnInfo {
+	var firstTS *turnState
+	al.activeTurnStates.Range(func(key, value any) bool {
+		if ts, ok := value.(*turnState); ok {
+			firstTS = ts
+			return false
+		}
+		return true
+	})
+	if firstTS == nil {
+		return nil
+	}
+	info := firstTS.snapshot()
+	return &info
+}
+
+// interruptGracefulForTest replaces the removed InterruptGraceful.
+func interruptGracefulForTest(al *AgentLoop, hint string) error {
+	ts := al.getAnyActiveTurnState()
+	if ts == nil {
+		return fmt.Errorf("no active turn")
+	}
+	ts.mu.Lock()
+	if ts.hardAbort {
+		ts.mu.Unlock()
+		return fmt.Errorf("turn %s cannot accept graceful interrupt", ts.turnID)
+	}
+	ts.gracefulInterrupt = true
+	ts.gracefulInterruptHint = hint
+	ts.mu.Unlock()
+	al.emitEvent(
+		runtimeevents.KindAgentInterruptReceived,
+		ts.eventMeta("InterruptGraceful", "turn.interrupt.received"),
+		InterruptReceivedPayload{Kind: InterruptKindGraceful, HintLen: len(hint)},
+	)
+	return nil
+}
+
+// setSteeringModeForTest sets the steering queue mode directly (setMode was removed from production).
+func setSteeringModeForTest(sq *steeringQueue, mode SteeringMode) {
+	sq.mu.Lock()
+	sq.mode = mode
+	sq.mu.Unlock()
+}
+
+// getSteeringModeForTest reads the steering queue mode directly (getMode was removed from production).
+func getSteeringModeForTest(sq *steeringQueue) SteeringMode {
+	sq.mu.Lock()
+	defer sq.mu.Unlock()
+	return sq.mode
+}
+
+// interruptHardForTest replaces the removed InterruptHard.
+func interruptHardForTest(al *AgentLoop) error {
+	ts := al.getAnyActiveTurnState()
+	if ts == nil {
+		return fmt.Errorf("no active turn")
+	}
+	if !ts.requestHardAbort() {
+		return fmt.Errorf("turn %s is already aborting", ts.turnID)
+	}
+	al.emitEvent(
+		runtimeevents.KindAgentInterruptReceived,
+		ts.eventMeta("InterruptHard", "turn.interrupt.received"),
+		InterruptReceivedPayload{Kind: InterruptKindHard},
+	)
+	return nil
+}
 
 // --- steeringQueue unit tests ---
 
 func TestSteeringQueue_PushDequeue_OneAtATime(t *testing.T) {
 	sq := newSteeringQueue(SteeringOneAtATime)
 
-	sq.push(providers.Message{Role: "user", Content: "msg1"})
-	sq.push(providers.Message{Role: "user", Content: "msg2"})
-	sq.push(providers.Message{Role: "user", Content: "msg3"})
+	sq.pushScope(manualSteeringScope, providers.Message{Role: "user", Content: "msg1"})
+	sq.pushScope(manualSteeringScope, providers.Message{Role: "user", Content: "msg2"})
+	sq.pushScope(manualSteeringScope, providers.Message{Role: "user", Content: "msg3"})
 
-	if sq.len() != 3 {
-		t.Fatalf("expected 3 messages, got %d", sq.len())
+	if sq.lenScope(manualSteeringScope) != 3 {
+		t.Fatalf("expected 3 messages, got %d", sq.lenScope(manualSteeringScope))
 	}
 
-	msgs := sq.dequeue()
+	msgs := sq.dequeueScope(manualSteeringScope)
 	if len(msgs) != 1 {
 		t.Fatalf("expected 1 message in one-at-a-time mode, got %d", len(msgs))
 	}
 	if msgs[0].Content != "msg1" {
 		t.Fatalf("expected 'msg1', got %q", msgs[0].Content)
 	}
-	if sq.len() != 2 {
-		t.Fatalf("expected 2 remaining, got %d", sq.len())
+	if sq.lenScope(manualSteeringScope) != 2 {
+		t.Fatalf("expected 2 remaining, got %d", sq.lenScope(manualSteeringScope))
 	}
 
-	msgs = sq.dequeue()
+	msgs = sq.dequeueScope(manualSteeringScope)
 	if len(msgs) != 1 || msgs[0].Content != "msg2" {
 		t.Fatalf("expected 'msg2', got %v", msgs)
 	}
 
-	msgs = sq.dequeue()
+	msgs = sq.dequeueScope(manualSteeringScope)
 	if len(msgs) != 1 || msgs[0].Content != "msg3" {
 		t.Fatalf("expected 'msg3', got %v", msgs)
 	}
 
-	msgs = sq.dequeue()
+	msgs = sq.dequeueScope(manualSteeringScope)
 	if msgs != nil {
 		t.Fatalf("expected nil from empty queue, got %v", msgs)
 	}
@@ -66,11 +148,11 @@ func TestSteeringQueue_PushDequeue_OneAtATime(t *testing.T) {
 func TestSteeringQueue_PushDequeue_All(t *testing.T) {
 	sq := newSteeringQueue(SteeringAll)
 
-	sq.push(providers.Message{Role: "user", Content: "msg1"})
-	sq.push(providers.Message{Role: "user", Content: "msg2"})
-	sq.push(providers.Message{Role: "user", Content: "msg3"})
+	sq.pushScope(manualSteeringScope, providers.Message{Role: "user", Content: "msg1"})
+	sq.pushScope(manualSteeringScope, providers.Message{Role: "user", Content: "msg2"})
+	sq.pushScope(manualSteeringScope, providers.Message{Role: "user", Content: "msg3"})
 
-	msgs := sq.dequeue()
+	msgs := sq.dequeueScope(manualSteeringScope)
 	if len(msgs) != 3 {
 		t.Fatalf("expected 3 messages in all mode, got %d", len(msgs))
 	}
@@ -78,11 +160,11 @@ func TestSteeringQueue_PushDequeue_All(t *testing.T) {
 		t.Fatalf("unexpected messages: %v", msgs)
 	}
 
-	if sq.len() != 0 {
-		t.Fatalf("expected 0 remaining, got %d", sq.len())
+	if sq.lenScope(manualSteeringScope) != 0 {
+		t.Fatalf("expected 0 remaining, got %d", sq.lenScope(manualSteeringScope))
 	}
 
-	msgs = sq.dequeue()
+	msgs = sq.dequeueScope(manualSteeringScope)
 	if msgs != nil {
 		t.Fatalf("expected nil from empty queue, got %v", msgs)
 	}
@@ -90,27 +172,27 @@ func TestSteeringQueue_PushDequeue_All(t *testing.T) {
 
 func TestSteeringQueue_EmptyDequeue(t *testing.T) {
 	sq := newSteeringQueue(SteeringOneAtATime)
-	if msgs := sq.dequeue(); msgs != nil {
+	if msgs := sq.dequeueScope(manualSteeringScope); msgs != nil {
 		t.Fatalf("expected nil, got %v", msgs)
 	}
 }
 
 func TestSteeringQueue_SetMode(t *testing.T) {
 	sq := newSteeringQueue(SteeringOneAtATime)
-	if sq.getMode() != SteeringOneAtATime {
-		t.Fatalf("expected one-at-a-time, got %v", sq.getMode())
+	if getSteeringModeForTest(sq) != SteeringOneAtATime {
+		t.Fatalf("expected one-at-a-time, got %v", getSteeringModeForTest(sq))
 	}
 
-	sq.setMode(SteeringAll)
-	if sq.getMode() != SteeringAll {
-		t.Fatalf("expected all, got %v", sq.getMode())
+	setSteeringModeForTest(sq, SteeringAll)
+	if getSteeringModeForTest(sq) != SteeringAll {
+		t.Fatalf("expected all, got %v", getSteeringModeForTest(sq))
 	}
 
 	// Push two messages and verify all-mode drains them
-	sq.push(providers.Message{Role: "user", Content: "a"})
-	sq.push(providers.Message{Role: "user", Content: "b"})
+	sq.pushScope(manualSteeringScope, providers.Message{Role: "user", Content: "a"})
+	sq.pushScope(manualSteeringScope, providers.Message{Role: "user", Content: "b"})
 
-	msgs := sq.dequeue()
+	msgs := sq.dequeueScope(manualSteeringScope)
 	if len(msgs) != 2 {
 		t.Fatalf("expected 2 messages after mode switch, got %d", len(msgs))
 	}
@@ -127,13 +209,13 @@ func TestSteeringQueue_ConcurrentAccess(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			sq.push(providers.Message{Role: "user", Content: fmt.Sprintf("msg%d", i)})
+			sq.pushScope(manualSteeringScope, providers.Message{Role: "user", Content: fmt.Sprintf("msg%d", i)})
 		}(i)
 	}
 	wg.Wait()
 
-	if sq.len() != n {
-		t.Fatalf("expected %d messages, got %d", n, sq.len())
+	if sq.lenScope(manualSteeringScope) != n {
+		t.Fatalf("expected %d messages, got %d", n, sq.lenScope(manualSteeringScope))
 	}
 
 	// Drain from multiple goroutines
@@ -143,7 +225,7 @@ func TestSteeringQueue_ConcurrentAccess(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if msgs := sq.dequeue(); len(msgs) > 0 {
+			if msgs := sq.dequeueScope(manualSteeringScope); len(msgs) > 0 {
 				mu.Lock()
 				drained += len(msgs)
 				mu.Unlock()
@@ -162,19 +244,19 @@ func TestSteeringQueue_Overflow(t *testing.T) {
 
 	// Fill the queue up to its maximum capacity
 	for i := 0; i < MaxQueueSize; i++ {
-		err := sq.push(providers.Message{Role: "user", Content: fmt.Sprintf("msg%d", i)})
+		err := sq.pushScope(manualSteeringScope, providers.Message{Role: "user", Content: fmt.Sprintf("msg%d", i)})
 		if err != nil {
 			t.Fatalf("unexpected error pushing message %d: %v", i, err)
 		}
 	}
 
 	// Sanity check: ensure the queue is actually full
-	if sq.len() != MaxQueueSize {
-		t.Fatalf("expected queue length %d, got %d", MaxQueueSize, sq.len())
+	if sq.lenScope(manualSteeringScope) != MaxQueueSize {
+		t.Fatalf("expected queue length %d, got %d", MaxQueueSize, sq.lenScope(manualSteeringScope))
 	}
 
 	// Attempt to push one more message, which MUST fail
-	err := sq.push(providers.Message{Role: "user", Content: "overflow_msg"})
+	err := sq.pushScope(manualSteeringScope, providers.Message{Role: "user", Content: "overflow_msg"})
 
 	// Assert the error happened and is the exact one we expect
 	if err == nil {
@@ -223,13 +305,13 @@ func TestAgentLoop_Steer_Enqueues(t *testing.T) {
 		t.Fatal("expected provider to be initialized")
 	}
 
-	al.Steer(providers.Message{Role: "user", Content: "interrupt me"})
+	steerForTest(al, providers.Message{Role: "user", Content: "interrupt me"})
 
-	if al.steering.len() != 1 {
-		t.Fatalf("expected 1 steering message, got %d", al.steering.len())
+	if al.steering.lenScope(manualSteeringScope) != 1 {
+		t.Fatalf("expected 1 steering message, got %d", al.steering.lenScope(manualSteeringScope))
 	}
 
-	msgs := al.dequeueSteeringMessages()
+	msgs := al.steering.dequeueScope(manualSteeringScope)
 	if len(msgs) != 1 || msgs[0].Content != "interrupt me" {
 		t.Fatalf("unexpected dequeued message: %v", msgs)
 	}
@@ -249,13 +331,13 @@ func TestAgentLoop_SteeringMode_GetSet(t *testing.T) {
 		t.Fatal("expected provider to be initialized")
 	}
 
-	if al.SteeringMode() != SteeringOneAtATime {
-		t.Fatalf("expected default mode one-at-a-time, got %v", al.SteeringMode())
+	if getSteeringModeForTest(al.steering) != SteeringOneAtATime {
+		t.Fatalf("expected default mode one-at-a-time, got %v", getSteeringModeForTest(al.steering))
 	}
 
-	al.SetSteeringMode(SteeringAll)
-	if al.SteeringMode() != SteeringAll {
-		t.Fatalf("expected all mode, got %v", al.SteeringMode())
+	setSteeringModeForTest(al.steering, SteeringAll)
+	if getSteeringModeForTest(al.steering) != SteeringAll {
+		t.Fatalf("expected all mode, got %v", getSteeringModeForTest(al.steering))
 	}
 }
 
@@ -282,8 +364,8 @@ func TestAgentLoop_SteeringMode_ConfiguredFromConfig(t *testing.T) {
 	provider := &mockProvider{}
 	al := NewAgentLoop(cfg, msgBus, provider)
 
-	if al.SteeringMode() != SteeringAll {
-		t.Fatalf("expected 'all' mode from config, got %v", al.SteeringMode())
+	if getSteeringModeForTest(al.steering) != SteeringAll {
+		t.Fatalf("expected 'all' mode from config, got %v", getSteeringModeForTest(al.steering))
 	}
 }
 
@@ -332,7 +414,7 @@ func TestAgentLoop_Continue_WithMessages(t *testing.T) {
 	provider := &simpleMockProvider{response: "continued response"}
 	al := NewAgentLoop(cfg, msgBus, provider)
 
-	al.Steer(providers.Message{Role: "user", Content: "new direction"})
+	steerForTest(al, providers.Message{Role: "user", Content: "new direction"})
 
 	resp, err := al.Continue(context.Background(), "test-session", "test", "chat1")
 	if err != nil {
@@ -359,12 +441,12 @@ func (t *slowTool) Parameters() map[string]any {
 	}
 }
 
-func (t *slowTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *slowTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	if t.execCh != nil {
 		close(t.execCh)
 	}
 	time.Sleep(t.duration)
-	return tools.SilentResult(fmt.Sprintf("executed %s", t.name))
+	return toolshared.SilentResult(fmt.Sprintf("executed %s", t.name))
 }
 
 // toolCallProvider returns an LLM response with tool calls on the first call,
@@ -374,6 +456,7 @@ type toolCallProvider struct {
 	calls     int
 	toolCalls []providers.ToolCall
 	finalResp string
+	usage     *providers.UsageInfo
 }
 
 func (m *toolCallProvider) Chat(
@@ -388,16 +471,26 @@ func (m *toolCallProvider) Chat(
 	m.calls++
 
 	if m.calls == 1 && len(m.toolCalls) > 0 {
-		return &providers.LLMResponse{
+		response := &providers.LLMResponse{
 			Content:   "",
 			ToolCalls: m.toolCalls,
-		}, nil
+		}
+		if m.usage != nil {
+			usage := *m.usage
+			response.Usage = &usage
+		}
+		return response, nil
 	}
 
-	return &providers.LLMResponse{
+	response := &providers.LLMResponse{
 		Content:   m.finalResp,
 		ToolCalls: []providers.ToolCall{},
-	}, nil
+	}
+	if m.usage != nil {
+		usage := *m.usage
+		response.Usage = &usage
+	}
+	return response, nil
 }
 
 func (m *toolCallProvider) GetDefaultModel() string {
@@ -489,12 +582,13 @@ func (f *fixedTranscriber) Transcribe(ctx context.Context, audioFilePath string)
 }
 
 type blockingDirectProvider struct {
-	mu           sync.Mutex
-	calls        int
-	firstStarted chan struct{}
-	releaseFirst chan struct{}
-	firstResp    string
-	finalResp    string
+	mu                 sync.Mutex
+	calls              int
+	firstStarted       chan struct{}
+	releaseFirst       chan struct{}
+	firstResp          string
+	finalResp          string
+	secondCallMessages []providers.Message
 }
 
 func (p *blockingDirectProvider) Chat(
@@ -526,6 +620,9 @@ func (p *blockingDirectProvider) Chat(
 		return &providers.LLMResponse{Content: firstResp}, nil
 	}
 
+	p.mu.Lock()
+	p.secondCallMessages = append([]providers.Message(nil), messages...)
+	p.mu.Unlock()
 	_ = firstStarted
 	return &providers.LLMResponse{Content: finalResp}, nil
 }
@@ -549,12 +646,12 @@ func (t *interruptibleTool) Parameters() map[string]any {
 	}
 }
 
-func (t *interruptibleTool) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+func (t *interruptibleTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	if t.started != nil {
 		t.once.Do(func() { close(t.started) })
 	}
 	<-ctx.Done()
-	return tools.ErrorResult(ctx.Err().Error()).WithError(ctx.Err())
+	return toolshared.ErrorResult(ctx.Err().Error()).WithError(ctx.Err())
 }
 
 func TestAgentLoop_Steering_SkipsRemainingTools(t *testing.T) {
@@ -636,7 +733,7 @@ func TestAgentLoop_Steering_SkipsRemainingTools(t *testing.T) {
 		t.Fatal("timeout waiting for tool_one to start")
 	}
 
-	al.Steer(providers.Message{Role: "user", Content: "change course"})
+	steerForTest(al, providers.Message{Role: "user", Content: "change course"})
 
 	// Get the result
 	select {
@@ -697,7 +794,7 @@ func TestAgentLoop_Steering_InitialPoll(t *testing.T) {
 	al := NewAgentLoop(cfg, msgBus, provider)
 
 	// Enqueue a steering message before processing starts
-	al.Steer(providers.Message{Role: "user", Content: "pre-enqueued steering"})
+	steerForTest(al, providers.Message{Role: "user", Content: "pre-enqueued steering"})
 
 	// Process a normal message - the initial steering poll should inject the steering message
 	_, err = al.ProcessDirectWithChannel(
@@ -726,6 +823,138 @@ func TestAgentLoop_Steering_InitialPoll(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("expected steering message to be injected into conversation context")
+	}
+}
+
+// waitForSteeringPending blocks until the scope has a queued steering message.
+func waitForSteeringPending(t *testing.T, al *AgentLoop, scope string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for al.pendingSteeringCountForScope(scope) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timeout waiting for late message to be queued as steering")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestAgentLoop_Run_ReadOnlyCommandDuringActiveTurn(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	cfg := &config.Config{
+		Agents: config.AgentsConfig{
+			Defaults: config.AgentDefaults{
+				Workspace:         tmpDir,
+				ModelName:         "test-model",
+				MaxTokens:         4096,
+				MaxToolIterations: 10,
+			},
+		},
+	}
+
+	msgBus := bus.NewMessageBus()
+	provider := &lateSteeringProvider{
+		firstCallStarted: make(chan struct{}),
+		releaseFirstCall: make(chan struct{}),
+	}
+	al := NewAgentLoop(cfg, msgBus, provider)
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- al.Run(runCtx)
+	}()
+	defer func() {
+		cancelRun()
+		select {
+		case err := <-runErrCh:
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timeout waiting for Run to stop")
+		}
+	}()
+
+	first := bus.InboundMessage{
+		Context: bus.InboundContext{
+			Channel:  "test",
+			ChatID:   "chat1",
+			ChatType: "direct",
+			SenderID: "user1",
+		},
+		Content: "first message",
+	}
+	help := bus.InboundMessage{
+		Context: bus.InboundContext{
+			Channel:  "test",
+			ChatID:   "chat1",
+			ChatType: "direct",
+			SenderID: "user1",
+		},
+		Content: "/help",
+	}
+
+	pubCtx, pubCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer pubCancel()
+	if err := msgBus.PublishInbound(pubCtx, first); err != nil {
+		t.Fatalf("publish first inbound: %v", err)
+	}
+
+	select {
+	case <-provider.firstCallStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for first provider call to start")
+	}
+
+	scope, _, ok := al.resolveSteeringTarget(first)
+	if !ok {
+		t.Fatal("expected first message to resolve a steering target")
+	}
+
+	if err := msgBus.PublishInbound(pubCtx, help); err != nil {
+		t.Fatalf("publish /help inbound: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	helpReply := ""
+	for helpReply == "" {
+		select {
+		case out := <-msgBus.OutboundChan():
+			if strings.Contains(out.Content, "/help - Show this help message") {
+				helpReply = out.Content
+			}
+		case <-time.After(10 * time.Millisecond):
+			if time.Now().After(deadline) {
+				t.Fatal("timeout waiting for /help command reply")
+			}
+		}
+	}
+	if !strings.Contains(helpReply, "/stop - Stop the current task") {
+		t.Fatalf("/help reply does not list /stop: %q", helpReply)
+	}
+	if got := al.pendingSteeringCountForScope(scope); got != 0 {
+		t.Fatalf("/help was queued as steering, queue depth = %d", got)
+	}
+
+	close(provider.releaseFirstCall)
+
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		if al.GetActiveTurnBySession(scope) == nil && al.pendingSteeringCountForScope(scope) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timeout waiting for first turn to finish")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	provider.mu.Lock()
+	calls := provider.calls
+	provider.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected /help to avoid a continuation turn, provider calls = %d", calls)
 	}
 }
 
@@ -800,6 +1029,15 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 		t.Fatalf("publish late inbound: %v", err)
 	}
 
+	// PublishInbound only buffers the message. Wait until Run has routed it into
+	// the session's steering queue, or the first call may finish before the
+	// message arrives and the turn ends instead of continuing.
+	lateScope, _, ok := al.resolveSteeringTarget(late)
+	if !ok {
+		t.Fatal("expected late message to resolve a steering target")
+	}
+	waitForSteeringPending(t, al, lateScope)
+
 	close(provider.releaseFirstCall)
 
 	subCtx, subCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -859,7 +1097,11 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 	if !ok {
 		t.Fatal("late message has no session key")
 	}
-	for _, msg := range al.GetRegistry().GetDefaultAgent().Sessions.GetHistory(key) {
+	history, err := al.GetRegistry().GetDefaultAgent().Sessions.GetHistory(context.Background(), key)
+	if err != nil {
+		t.Fatalf("GetHistory() error = %v", err)
+	}
+	for _, msg := range history {
 		if msg.Role == "user" && msg.Content == wrappedLateMessage {
 			return
 		}
@@ -949,12 +1191,18 @@ func TestAgentLoop_Run_QueuedVoiceMessageIsTranscribedBeforeSteering(t *testing.
 
 	close(provider.releaseFirstCall)
 
+	// The voice message reaches the provider either as steering or as a turn of
+	// its own once the first one is done; in the latter case "first response"
+	// goes out first, so wait for the reply to the second call.
 	subCtx, subCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer subCancel()
-	select {
-	case <-msgBus.OutboundChan():
-	case <-subCtx.Done():
-		t.Fatal("expected outbound response")
+	for continued := false; !continued; {
+		select {
+		case out := <-msgBus.OutboundChan():
+			continued = out.Content == "continued response"
+		case <-subCtx.Done():
+			t.Fatal("expected outbound response to the second provider call")
+		}
 	}
 
 	cancelRun()
@@ -1193,6 +1441,7 @@ func TestAgentLoop_Steering_DirectResponseContinuesWithQueuedMessage(t *testing.
 		firstResp:    "stale direct response",
 		finalResp:    "fresh response after steering",
 	}
+	firstStarted := provider.firstStarted
 
 	msgBus := bus.NewMessageBus()
 	al := NewAgentLoop(cfg, msgBus, provider)
@@ -1216,12 +1465,12 @@ func TestAgentLoop_Steering_DirectResponseContinuesWithQueuedMessage(t *testing.
 	}()
 
 	select {
-	case <-provider.firstStarted:
+	case <-firstStarted:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for first LLM call to start")
 	}
 
-	if err := al.Steer(providers.Message{Role: "user", Content: "follow-up instruction"}); err != nil {
+	if err := steerForTest(al, providers.Message{Role: "user", Content: "follow-up instruction"}); err != nil {
 		t.Fatalf("Steer failed: %v", err)
 	}
 	close(provider.releaseFirst)
@@ -1240,9 +1489,20 @@ func TestAgentLoop_Steering_DirectResponseContinuesWithQueuedMessage(t *testing.
 
 	provider.mu.Lock()
 	calls := provider.calls
+	secondMessages := append([]providers.Message(nil), provider.secondCallMessages...)
 	provider.mu.Unlock()
 	if calls != 2 {
 		t.Fatalf("expected 2 provider calls, got %d", calls)
+	}
+
+	injectedCount := 0
+	for _, msg := range secondMessages {
+		if msg.Role == "user" && msg.Content == "follow-up instruction" {
+			injectedCount++
+		}
+	}
+	if injectedCount != 1 {
+		t.Fatalf("expected steering message injected exactly once, got %d", injectedCount)
 	}
 
 	if msgs := al.dequeueSteeringMessagesForScope(sessionKey); len(msgs) != 0 {
@@ -1358,12 +1618,12 @@ func TestAgentLoop_Continue_PreservesSteeringMedia(t *testing.T) {
 	al := NewAgentLoop(cfg, msgBus, provider)
 	al.SetMediaStore(store)
 
-	if err = al.Steer(providers.Message{
+	if err = steerForTest(al, providers.Message{
 		Role:    "user",
 		Content: "describe this image",
 		Media:   []string{ref},
 	}); err != nil {
-		t.Fatalf("Steer failed: %v", err)
+		t.Fatalf("enqueueSteeringMessage failed: %v", err)
 	}
 
 	resp, err := al.Continue(context.Background(), sessionKey, "test", "chat1")
@@ -1396,7 +1656,10 @@ func TestAgentLoop_Continue_PreservesSteeringMedia(t *testing.T) {
 	if defaultAgent == nil {
 		t.Fatal("expected default agent")
 	}
-	history := defaultAgent.Sessions.GetHistory(sessionKey)
+	history, err := defaultAgent.Sessions.GetHistory(context.Background(), sessionKey)
+	if err != nil {
+		t.Fatalf("GetHistory: %v", err)
+	}
 	foundOriginalRef := false
 	for _, msg := range history {
 		if msg.Role == "user" && len(msg.Media) == 1 && msg.Media[0] == ref {
@@ -1494,7 +1757,7 @@ func TestAgentLoop_InterruptGraceful_UsesTerminalNoToolCall(t *testing.T) {
 		t.Fatal("timeout waiting for tool_one to start")
 	}
 
-	active := al.GetActiveTurn()
+	active := getActiveTurnForTest(al)
 	if active == nil {
 		t.Fatal("expected active turn while tool is running")
 	}
@@ -1505,8 +1768,8 @@ func TestAgentLoop_InterruptGraceful_UsesTerminalNoToolCall(t *testing.T) {
 		t.Fatalf("unexpected active turn target: %#v", active)
 	}
 
-	if err := al.InterruptGraceful("wrap it up"); err != nil {
-		t.Fatalf("InterruptGraceful failed: %v", err)
+	if err := interruptGracefulForTest(al, "wrap it up"); err != nil {
+		t.Fatalf("interruptGracefulForTest failed: %v", err)
 	}
 
 	select {
@@ -1521,7 +1784,7 @@ func TestAgentLoop_InterruptGraceful_UsesTerminalNoToolCall(t *testing.T) {
 		t.Fatal("timeout waiting for graceful interrupt result")
 	}
 
-	if active := al.GetActiveTurn(); active != nil {
+	if active := getActiveTurnForTest(al); active != nil {
 		t.Fatalf("expected no active turn after completion, got %#v", active)
 	}
 
@@ -1632,9 +1895,14 @@ func TestAgentLoop_InterruptHard_RestoresSession(t *testing.T) {
 		{Role: "user", Content: "before"},
 		{Role: "assistant", Content: "after"},
 	}
-	defaultAgent.Sessions.SetHistory(sessionKey, originalHistory)
+	if err = defaultAgent.Sessions.SetHistory(context.Background(), sessionKey, originalHistory); err != nil {
+		t.Fatalf("SetHistory: %v", err)
+	}
 
-	originalHistory = defaultAgent.Sessions.GetHistory(sessionKey)
+	originalHistory, err = defaultAgent.Sessions.GetHistory(context.Background(), sessionKey)
+	if err != nil {
+		t.Fatalf("GetHistory: %v", err)
+	}
 
 	runtimeCh, closeRuntimeEvents := subscribeRuntimeEventsForTest(
 		t,
@@ -1651,14 +1919,14 @@ func TestAgentLoop_InterruptHard_RestoresSession(t *testing.T) {
 	}
 	resultCh := make(chan result, 1)
 	go func() {
-		resp, err := al.ProcessDirectWithChannel(
+		resp, callErr := al.ProcessDirectWithChannel(
 			context.Background(),
 			"do work",
 			sessionKey,
 			"test",
 			"chat1",
 		)
-		resultCh <- result{resp: resp, err: err}
+		resultCh <- result{resp: resp, err: callErr}
 	}()
 
 	select {
@@ -1667,12 +1935,12 @@ func TestAgentLoop_InterruptHard_RestoresSession(t *testing.T) {
 		t.Fatal("timeout waiting for interruptible tool to start")
 	}
 
-	if active := al.GetActiveTurn(); active == nil {
+	if active := getActiveTurnForTest(al); active == nil {
 		t.Fatal("expected active turn before hard abort")
 	}
 
-	if err := al.InterruptHard(); err != nil {
-		t.Fatalf("InterruptHard failed: %v", err)
+	if err = interruptHardForTest(al); err != nil {
+		t.Fatalf("interruptHardForTest failed: %v", err)
 	}
 
 	select {
@@ -1687,11 +1955,14 @@ func TestAgentLoop_InterruptHard_RestoresSession(t *testing.T) {
 		t.Fatal("timeout waiting for hard abort result")
 	}
 
-	if active := al.GetActiveTurn(); active != nil {
+	if active := getActiveTurnForTest(al); active != nil {
 		t.Fatalf("expected no active turn after hard abort, got %#v", active)
 	}
 
-	finalHistory := defaultAgent.Sessions.GetHistory(sessionKey)
+	finalHistory, err := defaultAgent.Sessions.GetHistory(context.Background(), sessionKey)
+	if err != nil {
+		t.Fatalf("GetHistory: %v", err)
+	}
 	if !reflect.DeepEqual(finalHistory, originalHistory) {
 		t.Fatalf("expected history rollback after hard abort, got %#v", finalHistory)
 	}
@@ -1974,7 +2245,7 @@ func TestAgentLoop_Steering_SkippedToolsHaveErrorResults(t *testing.T) {
 	}()
 
 	<-execCh
-	al.Steer(providers.Message{Role: "user", Content: "interrupt!"})
+	steerForTest(al, providers.Message{Role: "user", Content: "interrupt!"})
 
 	select {
 	case <-resultCh:
@@ -2010,6 +2281,161 @@ func truncate(s string, n int) string {
 	return s[:n] + "..."
 }
 
+// gatedTool blocks every execution until the test releases it, so steering can
+// be enqueued while a specific tool call is still in flight.
+type gatedTool struct {
+	name    string
+	mu      sync.Mutex
+	execs   int
+	execCh  chan int
+	release chan struct{}
+}
+
+func (t *gatedTool) Name() string        { return t.name }
+func (t *gatedTool) Description() string { return "gated tool for testing" }
+func (t *gatedTool) Parameters() map[string]any {
+	return map[string]any{
+		"type":       "object",
+		"properties": map[string]any{},
+	}
+}
+
+func (t *gatedTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
+	t.mu.Lock()
+	t.execs++
+	n := t.execs
+	t.mu.Unlock()
+	t.execCh <- n
+	<-t.release
+	return toolshared.SilentResult(fmt.Sprintf("executed %s", t.name))
+}
+
+// loopRepeatingProvider always requests the same tool call until a steering
+// message shows up in the conversation, then returns a final answer.
+type loopRepeatingProvider struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (p *loopRepeatingProvider) Chat(
+	ctx context.Context,
+	messages []providers.Message,
+	tools []providers.ToolDefinition,
+	model string,
+	opts map[string]any,
+) (*providers.LLMResponse, error) {
+	p.mu.Lock()
+	p.calls++
+	p.mu.Unlock()
+
+	for _, msg := range messages {
+		if msg.Role == "user" && msg.Content == "break the loop" {
+			return &providers.LLMResponse{Content: "steered after loop"}, nil
+		}
+	}
+
+	return &providers.LLMResponse{
+		ToolCalls: []providers.ToolCall{
+			{
+				ID:   "call_loop",
+				Type: "function",
+				Name: "looping_tool",
+				Function: &providers.FunctionCall{
+					Name:      "looping_tool",
+					Arguments: "{}",
+				},
+				Arguments: map[string]any{},
+			},
+		},
+	}, nil
+}
+
+func (p *loopRepeatingProvider) GetDefaultModel() string {
+	return "loop-repeating-mock"
+}
+
+func TestAgentLoop_Steering_InterruptsCriticalLoopTermination(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "agent-test-*")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := &config.Config{
+		Agents: config.AgentsConfig{
+			Defaults: config.AgentDefaults{
+				Workspace:         tmpDir,
+				ModelName:         "test-model",
+				MaxTokens:         4096,
+				MaxToolIterations: 20,
+				LoopDetection: config.LoopDetectionConfig{
+					Enabled:           true,
+					RepeatThreshold:   2,
+					CriticalThreshold: 3,
+					WindowSize:        5,
+				},
+			},
+		},
+	}
+
+	tool := &gatedTool{
+		name:    "looping_tool",
+		execCh:  make(chan int),
+		release: make(chan struct{}),
+	}
+	msgBus := bus.NewMessageBus()
+	provider := &loopRepeatingProvider{}
+	al := NewAgentLoop(cfg, msgBus, provider)
+	al.RegisterTool(tool)
+
+	type result struct {
+		resp string
+		err  error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		resp, err := al.ProcessDirectWithChannel(
+			context.Background(),
+			"keep calling the tool",
+			"loop-session",
+			"test",
+			"chat1",
+		)
+		resultCh <- result{resp: resp, err: err}
+	}()
+
+	// Drive three identical tool executions. Steering arrives while the third
+	// one (which trips the critical threshold) is still in flight.
+	for i := 0; i < 3; i++ {
+		select {
+		case n := <-tool.execCh:
+			if n != i+1 {
+				t.Fatalf("expected tool execution %d, got %d", i+1, n)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timeout waiting for tool execution")
+		}
+		if i == 2 {
+			if err := steerForTest(al, providers.Message{Role: "user", Content: "break the loop"}); err != nil {
+				t.Fatalf("Steer failed: %v", err)
+			}
+		}
+		tool.release <- struct{}{}
+	}
+
+	select {
+	case r := <-resultCh:
+		if r.err != nil {
+			t.Fatalf("unexpected error: %v", r.err)
+		}
+		if r.resp != "steered after loop" {
+			t.Fatalf("expected steering to interrupt loop termination, got %q", r.resp)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for agent loop to complete")
+	}
+}
+
 // wrappingProvider wraps another provider to hook into Chat calls.
 type wrappingProvider struct {
 	inner  providers.LLMProvider
@@ -2038,4 +2464,9 @@ func init() {
 	// This is a no-op init; we just need the tool call tests to work
 	// with the proper argument serialization.
 	_ = json.Marshal
+}
+
+// pushScope enqueues a steering message for the provided scope.
+func (sq *steeringQueue) pushScope(scope string, msg providers.Message) error {
+	return sq.pushScopeFrom(scope, msg, "")
 }

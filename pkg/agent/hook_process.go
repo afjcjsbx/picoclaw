@@ -6,16 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/isolation"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -25,11 +25,16 @@ const (
 )
 
 type ProcessHookOptions struct {
-	Command       []string
-	Dir           string
-	Env           []string
-	Observe       bool
-	ObserveKinds  []string
+	ExactEnv     bool              // Use Env without inheriting host credentials (plugin host).
+	Config       map[string]string // Plugin-scoped configuration sent during hello.
+	Command      []string
+	Dir          string
+	Env          []string
+	Observe      bool
+	ObserveKinds []string
+	// CompletedOnly limits turn-end observation to successfully completed turns
+	// (the declared `turn_completed` alias).
+	CompletedOnly bool
 	InterceptLLM  bool
 	InterceptTool bool
 	ApproveTool   bool
@@ -71,9 +76,10 @@ type processHookRPCError struct {
 }
 
 type processHookHelloParams struct {
-	Name    string   `json:"name"`
-	Version int      `json:"version"`
-	Modes   []string `json:"modes,omitempty"`
+	Config  map[string]string `json:"config,omitempty"`
+	Name    string            `json:"name"`
+	Version int               `json:"version"`
+	Modes   []string          `json:"modes,omitempty"`
 }
 
 type processHookDecisionResponse struct {
@@ -93,8 +99,8 @@ type processHookAfterLLMResponse struct {
 
 type processHookBeforeToolResponse struct {
 	processHookDecisionResponse
-	Call   *ToolCallHookRequest `json:"call,omitempty"`
-	Result *tools.ToolResult    `json:"result,omitempty"` // Result returned directly by hook (for respond action)
+	Call   *ToolCallHookRequest   `json:"call,omitempty"`
+	Result *toolshared.ToolResult `json:"result,omitempty"` // Result returned directly by hook (for respond action)
 }
 
 type processHookAfterToolResponse struct {
@@ -109,8 +115,14 @@ func NewProcessHook(ctx context.Context, name string, opts ProcessHookOptions) (
 
 	cmd := exec.Command(opts.Command[0], opts.Command[1:]...)
 	cmd.Dir = opts.Dir
-	if len(opts.Env) > 0 {
-		cmd.Env = append(os.Environ(), opts.Env...)
+	if opts.ExactEnv {
+		// Plugin host: use exactly the declared env, no parent inheritance.
+		cmd.Env = append([]string{}, opts.Env...)
+	} else {
+		// Non-exact: start from the filtered (or full when disabled) parent
+		// env, then append caller-supplied overrides. Explicit values in
+		// opts.Env always take effect because they appear last in the slice.
+		cmd.Env = append(isolation.InheritedEnv(), opts.Env...)
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -193,7 +205,21 @@ func (ph *ProcessHook) OnRuntimeEvent(ctx context.Context, evt runtimeevents.Eve
 			return nil
 		}
 	}
+	if ph.opts.CompletedOnly && !runtimeEventTurnCompleted(evt) {
+		return nil
+	}
 	return ph.notify(ctx, "hook.runtime_event", evt)
+}
+
+// runtimeEventTurnCompleted reports whether an event is a successfully completed
+// turn end. Non turn-end events are not gated, so a `turn_completed` observer
+// only sees successful turn ends while other declared kinds pass through.
+func runtimeEventTurnCompleted(evt runtimeevents.Event) bool {
+	if evt.Kind != runtimeevents.KindAgentTurnEnd {
+		return true
+	}
+	payload := hookMapValue(hookJSONValue(evt), "payload")
+	return strings.EqualFold(fmt.Sprint(hookMapValue(payload, "Status")), string(TurnEndStatusCompleted))
 }
 
 func (ph *ProcessHook) BeforeLLM(
@@ -301,6 +327,7 @@ func (ph *ProcessHook) hello(ctx context.Context) error {
 
 	var result map[string]any
 	return ph.call(ctx, "hook.hello", processHookHelloParams{
+		Config:  ph.opts.Config,
 		Name:    ph.name,
 		Version: 1,
 		Modes:   modes,
@@ -445,6 +472,7 @@ func (ph *ProcessHook) readStderr(stderr io.Reader) {
 
 func (ph *ProcessHook) waitLoop() {
 	err := ph.cmd.Wait()
+	isolation.Release(ph.cmd)
 	ph.closeMu.Lock()
 	ph.closeErr = err
 	ph.closeMu.Unlock()
@@ -483,25 +511,6 @@ func (ph *ProcessHook) removePending(id uint64) {
 	}
 }
 
-func (al *AgentLoop) MountProcessHook(ctx context.Context, name string, opts ProcessHookOptions) error {
-	if al == nil {
-		return fmt.Errorf("agent loop is nil")
-	}
-	processHook, err := NewProcessHook(ctx, name, opts)
-	if err != nil {
-		return err
-	}
-	if err := al.MountHook(HookRegistration{
-		Name:   name,
-		Source: HookSourceProcess,
-		Hook:   processHook,
-	}); err != nil {
-		_ = processHook.Close()
-		return err
-	}
-	return nil
-}
-
 func newProcessHookObserveKinds(kinds []string) map[string]struct{} {
 	if len(kinds) == 0 {
 		return nil
@@ -518,4 +527,29 @@ func newProcessHookObserveKinds(kinds []string) map[string]struct{} {
 		return nil
 	}
 	return normalized
+}
+
+func hookJSONValue(value any) any {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	var result any
+	if json.Unmarshal(data, &result) != nil {
+		return nil
+	}
+	return result
+}
+
+func hookMapValue(value any, key string) any {
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	for name, item := range fields {
+		if strings.EqualFold(name, key) {
+			return item
+		}
+	}
+	return nil
 }

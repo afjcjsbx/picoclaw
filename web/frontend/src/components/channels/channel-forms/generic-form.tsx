@@ -35,11 +35,16 @@ interface GenericFormProps {
 }
 
 // Fields to skip in the generic form (handled by enabled toggle or internal).
-const SKIP_FIELDS = new Set(["enabled", "reasoning_channel_id"])
+const SKIP_FIELDS = new Set([
+  "commands_enabled",
+  "enabled",
+  "reasoning_channel_id",
+])
 
 // Fields that are objects/nested — show as JSON or skip.
 const OBJECT_FIELDS = new Set([
   "group_trigger",
+  "inbound_rate_limit",
   "typing",
   "placeholder",
   "allow_token_query",
@@ -278,16 +283,16 @@ export function GenericForm({
   return (
     <div className="space-y-6">
       {basicFields.length > 0 && (
-        <Card className="shadow-sm">
-          <CardContent className="divide-border/60 divide-y px-6 py-0 [&>div]:py-5">
+        <Card>
+          <CardContent className="divide-border divide-y px-6 py-0 [&>div]:py-5">
             {basicFields.map(renderField)}
           </CardContent>
         </Card>
       )}
 
       {hasAdvancedContent && (
-        <Card className="shadow-sm">
-          <CardContent className="divide-border/60 divide-y px-6 py-0 [&>div]:py-5">
+        <Card>
+          <CardContent className="divide-border divide-y px-6 py-0 [&>div]:py-5">
             {advancedFields.map(renderField)}
 
             {config.allow_from !== undefined &&

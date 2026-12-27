@@ -18,13 +18,19 @@ export interface ModelInfo {
   rpm?: number
   max_tokens_field?: string
   request_timeout?: number
+  provider_sort?: string
+  max_tokens?: number
+  temperature?: number | null
+  context_window?: number
   thinking_level?: string
   tool_schema_transform?: string
+  input_modalities?: string[]
   streaming?: {
     enabled?: boolean
   }
   extra_body?: Record<string, unknown>
   custom_headers?: Record<string, string>
+  session_header?: string
   // Meta
   enabled: boolean
   available: boolean

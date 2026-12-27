@@ -10,22 +10,26 @@ func listCommand() Definition {
 	return Definition{
 		Name:        "list",
 		Description: "List available options",
+		ReadOnly:    true,
 		SubCommands: []SubCommand{
 			{
+				Name:        "model",
+				Description: "Current model and provider",
+				Handler:     currentModelHandler(),
+			},
+			{
 				Name:        "models",
-				Description: "Configured models",
+				Description: "Configured models (numbered, use with /switch)",
 				Handler: func(_ context.Context, req Request, rt *Runtime) error {
-					if rt == nil || rt.GetModelInfo == nil {
+					if rt == nil || rt.Config == nil {
 						return req.Reply(unavailableMsg)
 					}
-					name, provider := rt.GetModelInfo()
-					if provider == "" {
-						provider = "configured default"
+					options := CollectModelOptions(rt.Config)
+					if len(options) == 0 {
+						return req.Reply("No models configured")
 					}
-					return req.Reply(fmt.Sprintf(
-						"Configured Model: %s\nProvider: %s\n\nTo change models, update config.json",
-						name, provider,
-					))
+					return req.Reply(FormatModelOptions(options) +
+						"\n\nSwitch with /switch model <index> or /switch model <name>.")
 				},
 			},
 			{
@@ -68,6 +72,11 @@ func listCommand() Definition {
 				Name:        "mcp",
 				Description: "Configured MCP servers",
 				Handler:     listMCPServersHandler(),
+			},
+			{
+				Name:        "plugins",
+				Description: "Installed plugins",
+				Handler:     listPluginsHandler(),
 			},
 		},
 	}

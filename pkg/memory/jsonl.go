@@ -12,14 +12,16 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/messageutil"
+	"github.com/afjcjsbx/picoclaw/pkg/usage"
 )
 
 const (
@@ -36,19 +38,157 @@ const (
 	maxLineSize = 10 * 1024 * 1024 // 10 MB
 )
 
+// MaxSessionJSONLLineSize is the maximum size of a single JSONL record. Web
+// readers that stream session files themselves use it so their limit matches
+// the store instead of keeping a second copy.
+const MaxSessionJSONLLineSize = maxLineSize
+
 // SessionMeta holds per-session metadata stored in a .meta.json file.
 //
 // Scope is stored as raw JSON so pkg/memory can stay decoupled from the
 // higher-level session package while still preserving structured scope data.
 type SessionMeta struct {
-	Key       string          `json:"key"`
-	Summary   string          `json:"summary"`
-	Skip      int             `json:"skip"`
-	Count     int             `json:"count"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
-	Scope     json.RawMessage `json:"scope,omitempty"`
-	Aliases   []string        `json:"aliases,omitempty"`
+	Key        string          `json:"key"`
+	Summary    string          `json:"summary"`
+	ForkedFrom string          `json:"forked_from,omitempty"`
+	ForkIndex  int             `json:"fork_index,omitempty"`
+	ForkTitle  string          `json:"fork_title,omitempty"`
+	ForkDepth  int             `json:"fork_depth,omitempty"`
+	Skip       int             `json:"skip"`
+	Count      int             `json:"count"`
+	CreatedAt  time.Time       `json:"created_at"`
+	UpdatedAt  time.Time       `json:"updated_at"`
+	Scope      json.RawMessage `json:"scope,omitempty"`
+	Aliases    []string        `json:"aliases,omitempty"`
+
+	// Usage is the cumulative provider-reported usage of the session. Truncation,
+	// compaction, and clearing do not reduce it. See usage.go.
+	Usage *usage.Summary `json:"usage,omitempty"`
+	// UsageTracked reports whether Usage is authoritative. Metadata written
+	// before usage was tracked stays false until its counters are initialized
+	// from the session file.
+	UsageTracked bool `json:"usage_tracked,omitempty"`
+}
+
+// sessionIndex caches canonical session keys and their aliases. The index is
+// built lazily from the metadata files and kept in sync by metadata writes so
+// ResolveSessionKey does not scan the whole sessions directory on every call.
+type sessionIndex struct {
+	mu        sync.RWMutex
+	canonical map[string]string
+	loaded    bool
+}
+
+func (ix *sessionIndex) lookup(key string) (string, bool) {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+
+	if !ix.loaded {
+		return "", false
+	}
+	canonical, ok := ix.canonical[key]
+	return canonical, ok
+}
+
+// store updates an already-built index after metadata for canonical changed.
+// It removes stale aliases before inserting the new ones.
+func (ix *sessionIndex) store(canonical string, aliases []string) {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+
+	if !ix.loaded {
+		return
+	}
+	for key, value := range ix.canonical {
+		if value == canonical {
+			delete(ix.canonical, key)
+		}
+	}
+	ix.canonical[canonical] = canonical
+	for _, alias := range aliases {
+		if alias != "" && alias != canonical {
+			ix.canonical[alias] = canonical
+		}
+	}
+}
+
+func (ix *sessionIndex) remove(canonical string) {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+
+	if !ix.loaded {
+		return
+	}
+	for key, value := range ix.canonical {
+		if key == canonical || value == canonical {
+			delete(ix.canonical, key)
+		}
+	}
+}
+
+func (ix *sessionIndex) invalidate() {
+	ix.mu.Lock()
+	ix.loaded = false
+	ix.canonical = nil
+	ix.mu.Unlock()
+}
+
+func (ix *sessionIndex) load(dir, key string) (string, bool, error) {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+
+	if ix.loaded {
+		canonical, ok := ix.canonical[key]
+		return canonical, ok, nil
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", false, fmt.Errorf("memory: read sessions dir: %w", err)
+	}
+
+	metas := make([]SessionMeta, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".meta.json") {
+			continue
+		}
+
+		data, readErr := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if readErr != nil {
+			log.Printf("memory: skipping unreadable meta %s: %v", entry.Name(), readErr)
+			continue
+		}
+
+		var meta SessionMeta
+		if err := json.Unmarshal(data, &meta); err != nil {
+			log.Printf("memory: skipping corrupt meta %s: %v", entry.Name(), err)
+			continue
+		}
+		if meta.Key == "" {
+			continue
+		}
+		metas = append(metas, meta)
+	}
+
+	canonical := make(map[string]string, len(metas))
+	for _, meta := range metas {
+		canonical[meta.Key] = meta.Key
+	}
+	// Aliases take precedence over direct keys so an explicit metadata
+	// mapping wins over a legacy file with the same name.
+	for _, meta := range metas {
+		for _, alias := range meta.Aliases {
+			if alias != "" && alias != meta.Key {
+				canonical[alias] = meta.Key
+			}
+		}
+	}
+
+	ix.canonical = canonical
+	ix.loaded = true
+
+	resolved, ok := canonical[key]
+	return resolved, ok, nil
 }
 
 // JSONLStore implements Store using append-only JSONL files.
@@ -65,15 +205,131 @@ type SessionMeta struct {
 type JSONLStore struct {
 	dir   string
 	locks [numLockShards]sync.Mutex
+	index sessionIndex
+
+	// durableWrites keeps the original fsync-per-write durability. When
+	// false, message appends skip fsync and metadata files are replaced
+	// without fsync (still atomically, via temp + rename): files stay
+	// consistent after a crash, but the most recent writes may be lost on
+	// power failure. Intended for flash-constrained devices where the
+	// per-message fsync cost and flash wear are not acceptable.
+	durableWrites bool
+
+	// ledgerMu serializes appends to the usage ledger, which every session
+	// shares. See usage_ledger.go.
+	ledgerMu sync.Mutex
+}
+
+// StoreOption configures a JSONLStore created by NewJSONLStore.
+type StoreOption func(*JSONLStore)
+
+// WithDurableWrites controls whether writes are fsynced before they are
+// acknowledged. It defaults to true; see JSONLStore.durableWrites for the
+// trade-off when it is disabled.
+func WithDurableWrites(durable bool) StoreOption {
+	return func(s *JSONLStore) {
+		s.durableWrites = durable
+	}
 }
 
 // NewJSONLStore creates a new JSONL-backed store rooted at dir.
-func NewJSONLStore(dir string) (*JSONLStore, error) {
+func NewJSONLStore(dir string, opts ...StoreOption) (*JSONLStore, error) {
 	err := os.MkdirAll(dir, 0o755)
 	if err != nil {
 		return nil, fmt.Errorf("memory: create directory: %w", err)
 	}
-	return &JSONLStore{dir: dir}, nil
+	s := &JSONLStore{dir: dir, durableWrites: true}
+	for _, opt := range opts {
+		opt(s)
+	}
+	if err := s.repairSessionMetadata(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// repairSessionMetadata reconciles .meta.json files with the JSONL files they
+// describe. addMsg appends to the JSONL and updates metadata afterwards; a
+// crash between those writes leaves Count behind the real line count. Repairing
+// at startup keeps that drift from surviving the restart.
+func (s *JSONLStore) repairSessionMetadata() error {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return fmt.Errorf("memory: read session directory: %w", err)
+	}
+	var files []sessionFile
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".meta.json") {
+			continue
+		}
+		data, readErr := os.ReadFile(filepath.Join(s.dir, entry.Name()))
+		if readErr != nil {
+			log.Printf("memory: skipping unreadable meta %s during repair: %v", entry.Name(), readErr)
+			continue
+		}
+		var meta SessionMeta
+		if err := json.Unmarshal(data, &meta); err != nil {
+			log.Printf("memory: skipping corrupt meta %s during repair: %v", entry.Name(), err)
+			continue
+		}
+		if meta.Key == "" {
+			continue
+		}
+		repaired, err := s.repairSessionMeta(meta.Key, meta)
+		if err != nil {
+			log.Printf("memory: repairing session %q failed: %v", meta.Key, err)
+		}
+		files = append(files, sessionFile{key: meta.Key, meta: repaired, jsonlPath: s.jsonlPath(meta.Key)})
+	}
+	s.backfillUsage(files)
+	return nil
+}
+
+// repairSessionMeta rewrites metadata when its Count or Skip no longer match
+// the JSONL file. Callers must hold the session lock (or own the store before
+// it is shared). It returns the repaired metadata.
+func (s *JSONLStore) repairSessionMeta(key string, meta SessionMeta) (SessionMeta, error) {
+	rawCount, _, err := scanRetainedMessageLines(s.jsonlPath(key))
+	if err != nil {
+		return meta, err
+	}
+
+	changed := false
+	if meta.Key == "" {
+		meta.Key = key
+		changed = true
+	}
+	if meta.Count != rawCount {
+		meta.Count = rawCount
+		changed = true
+	}
+	if meta.Skip > meta.Count {
+		meta.Skip = meta.Count
+		changed = true
+	}
+	if meta.Skip < 0 {
+		meta.Skip = 0
+		changed = true
+	}
+	if rawCount > 0 && meta.CreatedAt.IsZero() {
+		if info, statErr := os.Stat(s.jsonlPath(key)); statErr == nil {
+			meta.CreatedAt = info.ModTime()
+			changed = true
+		}
+	}
+	if rawCount > 0 && meta.UpdatedAt.IsZero() {
+		if info, statErr := os.Stat(s.jsonlPath(key)); statErr == nil {
+			meta.UpdatedAt = info.ModTime()
+			changed = true
+		}
+	}
+	if !changed {
+		return meta, nil
+	}
+	if err := s.writeMeta(key, meta); err != nil {
+		return meta, err
+	}
+	return meta, nil
 }
 
 // sessionLock returns a mutex for the given session key.
@@ -86,11 +342,11 @@ func (s *JSONLStore) sessionLock(key string) *sync.Mutex {
 }
 
 func (s *JSONLStore) jsonlPath(key string) string {
-	return filepath.Join(s.dir, sanitizeKey(key)+".jsonl")
+	return sessionBasePath(s.dir, key) + ".jsonl"
 }
 
 func (s *JSONLStore) metaPath(key string) string {
-	return filepath.Join(s.dir, sanitizeKey(key)+".meta.json")
+	return sessionBasePath(s.dir, key) + ".meta.json"
 }
 
 // sanitizeKey converts a session key to a safe filename component.
@@ -127,14 +383,18 @@ func (s *JSONLStore) readMeta(key string) (SessionMeta, error) {
 }
 
 // writeMeta atomically writes the metadata file using the project's
-// standard WriteFileAtomic (temp + fsync + rename).
+// standard WriteFileAtomic (temp + fsync + rename). When durable writes are
+// disabled the file is still replaced atomically, but without fsync.
 func (s *JSONLStore) writeMeta(key string, meta SessionMeta) error {
 	if strings.TrimSpace(meta.Key) == "" {
 		meta.Key = key
 	}
-	data, err := json.MarshalIndent(meta, "", "  ")
+	data, err := json.Marshal(meta)
 	if err != nil {
 		return fmt.Errorf("memory: encode meta: %w", err)
+	}
+	if !s.durableWrites {
+		return fileutil.WriteFileAtomicNoSync(s.metaPath(key), data, 0o644)
 	}
 	return fileutil.WriteFileAtomic(s.metaPath(key), data, 0o644)
 }
@@ -183,6 +443,55 @@ func (s *JSONLStore) sessionExists(key string) bool {
 	return false
 }
 
+// DeleteSession removes a session's JSONL data and metadata files. Missing
+// files are ignored, so deleting an unknown session is a no-op. Used by
+// automatic session pruning.
+func (s *JSONLStore) DeleteSession(_ context.Context, sessionKey string) error {
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey == "" {
+		return nil
+	}
+	l := s.sessionLock(sessionKey)
+	l.Lock()
+	defer l.Unlock()
+
+	var firstErr error
+	for _, path := range []string{s.jsonlPath(sessionKey), s.metaPath(sessionKey)} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) && firstErr == nil {
+			firstErr = fmt.Errorf("memory: delete session file %s: %w", path, err)
+		}
+	}
+	if firstErr == nil {
+		s.index.remove(sessionKey)
+	}
+	return firstErr
+}
+
+// LastActivity returns when the session was last written: the newest of the
+// metadata update time and the modification time of its files. It returns the
+// zero time when the session is unknown. Used by automatic session pruning,
+// where the JSONL store (not the seahorse index) is the source of truth.
+func (s *JSONLStore) LastActivity(sessionKey string) time.Time {
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey == "" {
+		return time.Time{}
+	}
+	l := s.sessionLock(sessionKey)
+	l.Lock()
+	defer l.Unlock()
+
+	var last time.Time
+	if meta, err := s.readMeta(sessionKey); err == nil {
+		last = meta.UpdatedAt
+	}
+	for _, path := range []string{s.jsonlPath(sessionKey), s.metaPath(sessionKey)} {
+		if info, err := os.Stat(path); err == nil && info.ModTime().After(last) {
+			last = info.ModTime()
+		}
+	}
+	return last
+}
+
 // GetSessionMeta returns the current metadata snapshot for sessionKey.
 func (s *JSONLStore) GetSessionMeta(_ context.Context, sessionKey string) (SessionMeta, error) {
 	l := s.sessionLock(sessionKey)
@@ -191,6 +500,9 @@ func (s *JSONLStore) GetSessionMeta(_ context.Context, sessionKey string) (Sessi
 
 	meta, err := s.readMeta(sessionKey)
 	if err != nil {
+		return SessionMeta{}, err
+	}
+	if meta, err = s.repairSessionMeta(sessionKey, meta); err != nil {
 		return SessionMeta{}, err
 	}
 	meta.Scope = cloneRawJSON(meta.Scope)
@@ -216,15 +528,23 @@ func (s *JSONLStore) UpsertSessionMeta(
 	if err != nil {
 		return err
 	}
+	normalizedAliases := normalizeAliases(sessionKey, aliases)
+	if bytes.Equal(meta.Scope, scope) && slices.Equal(meta.Aliases, normalizedAliases) {
+		return nil
+	}
 	meta.Scope = cloneRawJSON(scope)
-	meta.Aliases = normalizeAliases(sessionKey, aliases)
+	meta.Aliases = normalizedAliases
 	now := time.Now()
 	if meta.CreatedAt.IsZero() {
 		meta.CreatedAt = now
 	}
 	meta.UpdatedAt = now
 
-	return s.writeMeta(sessionKey, meta)
+	if err := s.writeMeta(sessionKey, meta); err != nil {
+		return err
+	}
+	s.index.store(sessionKey, meta.Aliases)
+	return nil
 }
 
 // PromoteAliasHistory atomically promotes the first non-empty alias session
@@ -246,6 +566,18 @@ func (s *JSONLStore) PromoteAliasHistory(
 	}
 
 	aliases = normalizeAliases(sessionKey, aliases)
+
+	// Fast path for the common case: the canonical session already has
+	// visible content, so promotion cannot do anything. This avoids reading
+	// the canonical JSONL and repeating the check for every alias.
+	hasContent, err := s.canonicalHasVisibleContent(sessionKey)
+	if err != nil {
+		return false, err
+	}
+	if hasContent {
+		return false, nil
+	}
+
 	for _, alias := range aliases {
 		if isMainSessionAlias(alias) {
 			continue
@@ -253,6 +585,10 @@ func (s *JSONLStore) PromoteAliasHistory(
 		unlock := s.lockSessionPair(sessionKey, alias)
 		promoted, err := s.promoteAliasHistoryLocked(sessionKey, alias, scope, aliases)
 		unlock()
+		if promoted {
+			// The canonical metadata and its aliases changed.
+			s.index.invalidate()
+		}
 		if err != nil || promoted {
 			return promoted, err
 		}
@@ -298,66 +634,26 @@ func (s *JSONLStore) ResolveSessionKey(_ context.Context, sessionKey string) (st
 		return "", false, nil
 	}
 
-	hasDirectSession := s.sessionExists(sessionKey)
-	if hasDirectSession && shouldShortCircuitSessionResolve(sessionKey) {
-		return sessionKey, true, nil
+	if canonical, ok := s.index.lookup(sessionKey); ok {
+		return canonical, true, nil
 	}
 
-	entries, err := os.ReadDir(s.dir)
+	canonical, found, err := s.index.load(s.dir, sessionKey)
 	if err != nil {
-		return "", false, fmt.Errorf("memory: read sessions dir: %w", err)
+		return "", false, err
+	}
+	if found {
+		return canonical, true, nil
 	}
 
-	var directMetaMatch string
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".meta.json") {
-			continue
-		}
-
-		data, readErr := os.ReadFile(filepath.Join(s.dir, entry.Name()))
-		if readErr != nil {
-			log.Printf("memory: skipping unreadable meta %s: %v", entry.Name(), readErr)
-			continue
-		}
-
-		var meta SessionMeta
-		if err := json.Unmarshal(data, &meta); err != nil {
-			log.Printf("memory: skipping corrupt meta %s: %v", entry.Name(), err)
-			continue
-		}
-
-		if meta.Key == "" {
-			continue
-		}
-
-		if meta.Key == sessionKey {
-			directMetaMatch = meta.Key
-		}
-
-		for _, alias := range meta.Aliases {
-			if alias == sessionKey && meta.Key != sessionKey {
-				return meta.Key, true, nil
-			}
-		}
-	}
-
-	if directMetaMatch != "" {
-		return directMetaMatch, true, nil
-	}
-
-	if hasDirectSession {
+	// Preserve direct sessions that predate metadata files. This also covers
+	// keys created while the index was being built.
+	if s.sessionExists(sessionKey) {
+		s.index.store(sessionKey, nil)
 		return sessionKey, true, nil
 	}
 
 	return "", false, nil
-}
-
-func shouldShortCircuitSessionResolve(sessionKey string) bool {
-	sessionKey = strings.TrimSpace(strings.ToLower(sessionKey))
-	if sessionKey == "" {
-		return false
-	}
-	return !strings.ContainsAny(sessionKey, ":/\\")
 }
 
 func (s *JSONLStore) lockSessionPair(keyA, keyB string) func() {
@@ -393,7 +689,7 @@ func (s *JSONLStore) promoteAliasHistoryLocked(
 	if err != nil {
 		return false, err
 	}
-	canonicalHasContent, err := s.sessionHasVisibleContentLocked(sessionKey, canonicalMeta)
+	canonicalHasContent, err := s.canonicalMetaHasVisibleContent(sessionKey, canonicalMeta)
 	if err != nil {
 		return false, err
 	}
@@ -425,12 +721,22 @@ func (s *JSONLStore) promoteAliasHistoryLocked(
 	}
 	canonicalMeta.Scope = cloneRawJSON(scope)
 	canonicalMeta.Aliases = normalizeAliases(sessionKey, aliases)
+	canonicalMeta.ForkedFrom = aliasMeta.ForkedFrom
+	canonicalMeta.ForkIndex = aliasMeta.ForkIndex
+	canonicalMeta.ForkTitle = aliasMeta.ForkTitle
+	canonicalMeta.ForkDepth = aliasMeta.ForkDepth
 	canonicalMeta.Skip = 0
 	canonicalMeta.Count = len(aliasHistory)
 	canonicalMeta.UpdatedAt = now
 	if aliasSummary != "" {
 		canonicalMeta.Summary = aliasSummary
 	}
+	// The copied messages keep their usage fields, so the spend moves with the
+	// counters instead of being summed again from the copy. The alias stops
+	// reporting it once the canonical session holds it.
+	moved := usageOf(s.jsonlPath(alias), aliasMeta)
+	canonicalMeta.Usage = nonEmptyUsage(mergeUsage(usageOf(s.jsonlPath(sessionKey), canonicalMeta), moved))
+	canonicalMeta.UsageTracked = true
 
 	if err := s.rewriteJSONL(sessionKey, aliasHistory); err != nil {
 		return false, err
@@ -441,18 +747,43 @@ func (s *JSONLStore) promoteAliasHistoryLocked(
 		}
 		return false, err
 	}
+
+	aliasMeta.Usage = nil
+	aliasMeta.UsageTracked = true
+	if err := s.writeMeta(alias, aliasMeta); err != nil {
+		return true, fmt.Errorf("memory: clear promoted alias usage: %w", err)
+	}
 	return true, nil
 }
 
-func (s *JSONLStore) sessionHasVisibleContentLocked(sessionKey string, meta SessionMeta) (bool, error) {
-	if strings.TrimSpace(meta.Summary) != "" {
-		return true, nil
-	}
-	history, err := readMessages(s.jsonlPath(sessionKey), meta.Skip)
+func (s *JSONLStore) canonicalHasVisibleContent(sessionKey string) (bool, error) {
+	meta, err := s.readMeta(sessionKey)
 	if err != nil {
 		return false, err
 	}
-	return len(history) > 0, nil
+	return s.canonicalMetaHasVisibleContent(sessionKey, meta)
+}
+
+// canonicalMetaHasVisibleContent reports whether the canonical session has any
+// visible content without reading the whole JSONL. Count/Skip cover sessions
+// with current metadata; the file-size check keeps legacy metadata (where
+// Count may be missing) safe.
+func (s *JSONLStore) canonicalMetaHasVisibleContent(
+	sessionKey string,
+	meta SessionMeta,
+) (bool, error) {
+	if meta.Count > meta.Skip || strings.TrimSpace(meta.Summary) != "" {
+		return true, nil
+	}
+
+	info, err := os.Stat(s.jsonlPath(sessionKey))
+	if err == nil {
+		return info.Size() > 0, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, fmt.Errorf("memory: stat canonical jsonl: %w", err)
 }
 
 func (s *JSONLStore) readRawJSONL(sessionKey string) ([]byte, bool, error) {
@@ -485,30 +816,15 @@ func (s *JSONLStore) restoreRawJSONL(sessionKey string, data []byte, existed boo
 // cost of json.Unmarshal on logically truncated messages.
 // Malformed trailing lines (e.g. from a crash) are silently skipped.
 func readMessages(path string, skip int) ([]providers.Message, error) {
-	f, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return []providers.Message{}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("memory: open jsonl: %w", err)
-	}
-	defer f.Close()
+	msgs, _, err := readMessagesFile(path, skip)
+	return msgs, err
+}
 
-	var msgs []providers.Message
-	scanner := bufio.NewScanner(f)
-	// Allow large lines for tool results (read_file, web search, etc.).
-	scanner.Buffer(make([]byte, 0, 64*1024), maxLineSize)
-
-	lineNum := 0
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		lineNum++
-		if lineNum <= skip {
-			continue
-		}
+// readMessagesFile is readMessages plus whether the file exists, so callers
+// can distinguish a cleared session (empty file) from a missing one.
+func readMessagesFile(path string, skip int) ([]providers.Message, bool, error) {
+	msgs := []providers.Message{}
+	found, err := EachSessionLine(path, skip, func(i int, line []byte) bool {
 		var msg providers.Message
 		if err := json.Unmarshal(line, &msg); err != nil {
 			// Corrupt line — likely a partial write from a crash.
@@ -516,22 +832,18 @@ func readMessages(path string, skip int) ([]providers.Message, error) {
 			// fail the entire read; this is the standard JSONL
 			// recovery pattern.
 			log.Printf("memory: skipping corrupt line %d in %s: %v",
-				lineNum, filepath.Base(path), err)
-			continue
+				skip+i+1, filepath.Base(path), err)
+			return true
 		}
-		if messageutil.IsTransientAssistantThoughtMessage(msg) {
-			continue
+		if !messageutil.IsTransientAssistantThoughtMessage(msg) {
+			msgs = append(msgs, msg)
 		}
-		msgs = append(msgs, msg)
+		return true
+	})
+	if err != nil {
+		return nil, found, err
 	}
-	if scanner.Err() != nil {
-		return nil, fmt.Errorf("memory: scan jsonl: %w", scanner.Err())
-	}
-
-	if msgs == nil {
-		msgs = []providers.Message{}
-	}
-	return msgs, nil
+	return msgs, found, nil
 }
 
 // scanRetainedMessageLines returns the total number of non-empty raw JSONL
@@ -629,9 +941,12 @@ func (s *JSONLStore) addMsg(sessionKey string, msg providers.Message) error {
 	// durability guarantee of writeMeta and rewriteJSONL (which use
 	// WriteFileAtomic with fsync). Without Sync, a power loss could
 	// leave the append in the kernel page cache only — lost on reboot.
-	if syncErr := f.Sync(); syncErr != nil {
-		f.Close()
-		return fmt.Errorf("memory: sync jsonl: %w", syncErr)
+	// The store drops the Sync when durable writes are disabled.
+	if s.durableWrites {
+		if syncErr := f.Sync(); syncErr != nil {
+			f.Close()
+			return fmt.Errorf("memory: sync jsonl: %w", syncErr)
+		}
 	}
 	if closeErr := f.Close(); closeErr != nil {
 		return fmt.Errorf("memory: close jsonl: %w", closeErr)
@@ -647,6 +962,8 @@ func (s *JSONLStore) addMsg(sessionKey string, msg providers.Message) error {
 	}
 	meta.Count++
 	meta.UpdatedAt = now
+	s.recordUsage(sessionKey, &meta, msg)
+	s.recordLedger(sessionKey, msg)
 
 	return s.writeMeta(sessionKey, meta)
 }
@@ -765,6 +1082,10 @@ func (s *JSONLStore) SetHistory(
 	if meta.CreatedAt.IsZero() {
 		meta.CreatedAt = now
 	}
+	// The counters are left alone: they already cover every message appended
+	// before this call. Initializing them first keeps the spend of the messages
+	// this call drops.
+	s.ensureUsageTracked(sessionKey, &meta)
 	meta.Skip = 0
 	meta.Count = len(history)
 	meta.UpdatedAt = now
@@ -820,6 +1141,7 @@ func (s *JSONLStore) Compact(
 	// (uncompacted) file is still intact, so GetHistory reads from
 	// line 1 — returning previously-truncated messages rather than
 	// losing data. The next Compact or TruncateHistory corrects this.
+	s.ensureUsageTracked(sessionKey, &meta)
 	meta.Skip = 0
 	meta.Count = len(active)
 	meta.UpdatedAt = time.Now()

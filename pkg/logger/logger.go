@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/rs/zerolog"
 	"golang.org/x/term"
+
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
 )
 
 type LogLevel = zerolog.Level
@@ -27,17 +30,9 @@ const (
 )
 
 var (
-	logLevelNames = map[LogLevel]string{
-		DEBUG: "DEBUG",
-		INFO:  "INFO",
-		WARN:  "WARN",
-		ERROR: "ERROR",
-		FATAL: "FATAL",
-	}
-
 	currentLevel  = INFO
 	logger        zerolog.Logger
-	logFile       *os.File
+	logFile       io.WriteCloser
 	once          sync.Once
 	mu            sync.RWMutex
 	writers       []io.Writer
@@ -117,12 +112,6 @@ func SetLevel(level LogLevel) {
 	zerolog.SetGlobalLevel(level)
 }
 
-func SetConsoleLevel(level LogLevel) {
-	mu.Lock()
-	defer mu.Unlock()
-	logger = logger.Level(level)
-}
-
 func DisableConsole() {
 	mu.Lock()
 	defer mu.Unlock()
@@ -130,9 +119,12 @@ func DisableConsole() {
 	logger = logger.Output(io.MultiWriter(writers...))
 }
 
-func EnableConsole() {
+// RedirectConsole sends console log lines to w instead of stdout. Commands that
+// write machine-readable output use it so log lines cannot corrupt stdout.
+func RedirectConsole(w io.Writer) {
 	mu.Lock()
 	defer mu.Unlock()
+	consoleWriter.Out = w
 	writers[0] = consoleWriter
 	logger = logger.Output(io.MultiWriter(writers...))
 }
@@ -141,6 +133,13 @@ func GetLevel() LogLevel {
 	mu.RLock()
 	defer mu.RUnlock()
 	return currentLevel
+}
+
+// IsDebugEnabled reports whether DEBUG-level messages are currently emitted.
+// Call sites use it to skip building expensive debug payloads when the level
+// is above DEBUG.
+func IsDebugEnabled() bool {
+	return GetLevel() <= DEBUG
 }
 
 // ParseLevel converts a case-insensitive level name to a LogLevel.
@@ -177,11 +176,10 @@ func EnableFileLogging(filePath string) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
-		return fmt.Errorf("failed to create log directory: %w", err)
+	if len(writers) > 2 {
+		return fmt.Errorf("failed to configure file logging: unexpected writer count %d", len(writers))
 	}
-
-	newFile, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	newFile, err := newDefaultRotatingFile(filePath)
 	if err != nil {
 		return fmt.Errorf("failed to open log file: %w", err)
 	}
@@ -192,12 +190,11 @@ func EnableFileLogging(filePath string) error {
 	}
 
 	logFile = newFile
-
-	if len(writers) != 1 {
-		return fmt.Errorf("failed to configure file logging: %w", err)
+	if len(writers) == 1 {
+		writers = append(writers, logFile)
+	} else {
+		writers[1] = logFile
 	}
-
-	writers = append(writers, logFile)
 	logger = logger.Output(io.MultiWriter(writers...))
 
 	return nil
@@ -319,29 +316,44 @@ func logMessage(level LogLevel, component string, message string, fields map[str
 
 	appendFields(event, fields)
 
-	event.CallerSkipFrame(skip).Msg(message)
+	event.CallerSkipFrame(skip).Msg(redact.Text(message))
 }
 
 func appendFields(event *zerolog.Event, fields map[string]any) {
 	for k, v := range fields {
-		// Type switch to avoid double JSON serialization of strings
-		switch val := v.(type) {
-		case error:
-			event.Str(k, val.Error())
-		case string:
-			event.Str(k, val)
-		case int:
-			event.Int(k, val)
-		case int64:
-			event.Int64(k, val)
-		case float64:
-			event.Float64(k, val)
-		case bool:
-			event.Bool(k, val)
-		default:
-			event.Interface(k, v) // Fallback for struct, slice and maps
-		}
+		appendRedactedField(event, k, v)
 	}
+}
+
+// appendRedactedField writes one structured log field after masking
+// credentials. Errors, strings and byte slices are redacted textually;
+// composite values are marshaled first so secrets nested in structs and maps
+// are masked too. Logging must never be a credential leak path.
+func appendRedactedField(event *zerolog.Event, key string, value any) {
+	switch val := value.(type) {
+	case error:
+		value = val.Error()
+	case []byte:
+		value = string(val)
+	}
+	if text, ok := value.(string); ok {
+		event.Str(key, redact.Text(text))
+		return
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		event.Str(key, redact.Text(fmt.Sprintf("%v", value)))
+		return
+	}
+	// The heuristic rules work on text, not on JSON: one can swallow a closing
+	// brace or replace a number with a bare marker. Never write invalid JSON
+	// into the log line; keep the redacted text as a string.
+	raw := []byte(redact.Text(string(data)))
+	if json.Valid(raw) {
+		event.RawJSON(key, raw)
+		return
+	}
+	event.Str(key, string(raw))
 }
 
 func Debug(message string) {
@@ -354,10 +366,6 @@ func DebugC(component string, message string) {
 
 func Debugf(message string, ss ...any) {
 	logMessage(DEBUG, "", fmt.Sprintf(message, ss...), nil)
-}
-
-func DebugF(message string, fields map[string]any) {
-	logMessage(DEBUG, "", message, fields)
 }
 
 func DebugCF(component string, message string, fields map[string]any) {
@@ -424,22 +432,6 @@ func ErrorCF(component string, message string, fields map[string]any) {
 	logMessage(ERROR, component, message, fields)
 }
 
-func Fatal(message string) {
-	logMessage(FATAL, "", message, nil)
-}
-
-func FatalC(component string, message string) {
-	logMessage(FATAL, component, message, nil)
-}
-
 func Fatalf(message string, ss ...any) {
 	logMessage(FATAL, "", fmt.Sprintf(message, ss...), nil)
-}
-
-func FatalF(message string, fields map[string]any) {
-	logMessage(FATAL, "", message, fields)
-}
-
-func FatalCF(component string, message string, fields map[string]any) {
-	logMessage(FATAL, component, message, fields)
 }

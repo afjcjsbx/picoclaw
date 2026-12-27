@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 func promptBuildRequestForTurn(
@@ -25,8 +25,11 @@ func promptBuildRequestForTurn(
 		ChatID:            ts.chatID,
 		SenderID:          ts.opts.Dispatch.SenderID(),
 		SenderDisplayName: ts.opts.SenderDisplayName,
+		SessionKey:        ts.sessionKey,
 		ActiveSkills:      activeSkillNames(ts.agent, ts.opts),
 		Overlays:          promptOverlaysForOptions(ts.opts),
+
+		SuppressSubagentGuidance: ts.opts.SuppressSubagentGuidance,
 	}
 	hasCallableTools := true
 	if ts.profile.Enabled {
@@ -71,51 +74,6 @@ func turnProfileNativeSearchCallable(
 	return ok && nativeProvider.SupportsNativeSearch()
 }
 
-func promptBuildRequestForProcessOptions(
-	agent *AgentInstance,
-	opts processOptions,
-	history []providers.Message,
-	summary string,
-	currentMessage string,
-	media []string,
-) PromptBuildRequest {
-	req := PromptBuildRequest{
-		History:           history,
-		Summary:           summary,
-		CurrentMessage:    currentMessage,
-		Media:             append([]string(nil), media...),
-		Channel:           opts.Channel,
-		ChatID:            opts.ChatID,
-		SenderID:          opts.SenderID,
-		SenderDisplayName: opts.SenderDisplayName,
-		ActiveSkills:      activeSkillNames(agent, opts),
-		Overlays:          promptOverlaysForOptions(opts),
-	}
-	profile := opts.TurnProfile
-	hasCallableTools := true
-	if profile.Enabled && agent != nil {
-		hasCallableTools = turnProfileHasCallableTools(profile, agent.Tools.ToProviderDefs())
-	}
-	if turnProfileSystemPromptOff(profile) {
-		req.SuppressDefaultSystemPrompt = true
-		req.SuppressSkillContext = true
-		req.ToolUseFallback = hasCallableTools
-	}
-	if profile.Enabled && !hasCallableTools {
-		req.SuppressToolUseRule = true
-	}
-	if turnProfileSkillsOff(profile) {
-		req.SuppressSkillContext = true
-	}
-	if turnProfileCustomSkills(profile) {
-		req.AllowedSkills = append([]string(nil), profile.AllowedSkills...)
-	}
-	if profile.Enabled && profile.ToolsMode == config.TurnProfileModeCustom {
-		req.AllowedTools = append([]string(nil), profile.AllowedTools...)
-	}
-	return req
-}
-
 func promptOverlaysForOptions(opts processOptions) []PromptPart {
 	systemPrompt := strings.TrimSpace(opts.SystemPromptOverride)
 	if systemPrompt == "" {
@@ -127,10 +85,8 @@ func promptOverlaysForOptions(opts processOptions) []PromptPart {
 			ID:      "instruction.subturn_profile",
 			Layer:   PromptLayerInstruction,
 			Slot:    PromptSlotWorkspace,
-			Source:  PromptSource{ID: PromptSourceSubTurnProfile, Name: "subturn.profile"},
-			Title:   "SubTurn System Instructions",
+			Source:  PromptSource{ID: PromptSourceSubTurnProfile},
 			Content: systemPrompt,
-			Stable:  false,
 			Cache:   PromptCacheNone,
 		},
 	}
@@ -206,10 +162,12 @@ func toolResultPromptMessage(content, toolCallID string, media []string) provide
 	return promptMessageWithMetadata(msg, PromptLayerTurn, PromptSlotToolResult, PromptSourceToolResult)
 }
 
+const toolImageFollowUpContent = "[Loaded image from tool result above]"
+
 func toolImageFollowUpPromptMessage(media []string) providers.Message {
 	msg := providers.Message{
 		Role:    "user",
-		Content: "[Loaded image from tool result above]",
+		Content: toolImageFollowUpContent,
 	}
 	if len(media) > 0 {
 		msg.Media = append([]string(nil), media...)

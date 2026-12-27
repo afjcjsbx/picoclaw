@@ -14,11 +14,14 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/skills"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 type ContextBuilder struct {
@@ -26,8 +29,17 @@ type ContextBuilder struct {
 	skillsLoader   *skills.SkillsLoader
 	memory         *MemoryStore
 	splitOnMarker  bool
-	agentDiscovery func(agentID string) []AgentDescriptor
 	promptRegistry *PromptRegistry
+
+	isolationBoundary         *isolation.Boundary
+	restrictToWorkspace       bool
+	allowReadOutsideWorkspace bool
+
+	// Bootstrap prompt caps. Zero means use the config defaults. They apply to
+	// AGENT.md/AGENTS.md, SOUL.md and IDENTITY.md; USER.md is injected through
+	// the memory block and is bounded by MemoryConfig.UserCharLimit.
+	bootstrapMaxChars      int
+	bootstrapMaxTotalChars int
 
 	// Cache for system prompt to avoid rebuilding on every call.
 	// This fixes issue #607: repeated reprocessing of the entire context.
@@ -46,14 +58,18 @@ type ContextBuilder struct {
 	// build time. This catches nested file creations/deletions/mtime changes
 	// that may not update the top-level skill root directory mtime.
 	skillFilesAtCache map[string]time.Time
+
+	// memorySnapshots freezes the memory block of the prompt per session. The
+	// memory files change on disk at once, but a session keeps the block it
+	// started with, so its provider prompt cache survives memory writes; the
+	// next session (or /clear) sees the new content.
+	memoryMu        sync.Mutex
+	memorySnapshots map[string]string
 }
 
-func (cb *ContextBuilder) WithToolDiscovery(useBM25, useRegex bool) *ContextBuilder {
-	if useBM25 || useRegex {
-		if err := cb.RegisterPromptContributor(toolDiscoveryPromptContributor{
-			useBM25:  useBM25,
-			useRegex: useRegex,
-		}); err != nil {
+func (cb *ContextBuilder) WithToolDiscovery(enabled bool) *ContextBuilder {
+	if enabled {
+		if err := cb.RegisterPromptContributor(toolDiscoveryPromptContributor{enabled: true}); err != nil {
 			logger.WarnCF(
 				"agent",
 				"Failed to register tool discovery prompt contributor",
@@ -66,8 +82,56 @@ func (cb *ContextBuilder) WithToolDiscovery(useBM25, useRegex bool) *ContextBuil
 	return cb
 }
 
+// WithMemoryConfig sets the limits and switches of the injected memory block.
+func (cb *ContextBuilder) WithMemoryConfig(cfg config.MemoryConfig) *ContextBuilder {
+	cb.memory.cfg = cfg
+	return cb
+}
+
+// WithBootstrapLimits overrides the per-file and total character caps applied
+// to the workspace bootstrap files in the system prompt. Non-positive values
+// fall back to the config defaults.
+func (cb *ContextBuilder) WithBootstrapLimits(maxChars, maxTotalChars int) *ContextBuilder {
+	cb.bootstrapMaxChars = maxChars
+	cb.bootstrapMaxTotalChars = maxTotalChars
+	cb.InvalidateCache()
+	return cb
+}
+
+// WithIsolation snapshots the active subprocess isolation boundary and the
+// workspace file-tool policy used by the system prompt. The prompt is static, so
+// a later isolation configuration change requires rebuilding the ContextBuilder
+// (config reload creates a new agent registry and does that automatically).
+func (cb *ContextBuilder) WithIsolation(
+	cfg config.IsolationConfig,
+	restrictToWorkspace, allowReadOutsideWorkspace bool,
+) *ContextBuilder {
+	cb.restrictToWorkspace = restrictToWorkspace
+	cb.allowReadOutsideWorkspace = allowReadOutsideWorkspace
+	cb.isolationBoundary = nil
+	if boundary, ok := isolation.DescribeBoundary(cb.workspace, cfg); ok {
+		cb.isolationBoundary = &boundary
+	}
+	cb.InvalidateCache()
+	return cb
+}
+
 func (cb *ContextBuilder) WithSplitOnMarker(enabled bool) *ContextBuilder {
 	cb.splitOnMarker = enabled
+	return cb
+}
+
+// WithSubagentGuidance adds the concise "when to delegate" policy for agents
+// that expose the spawn tool. Turn profiles that hide spawn automatically omit
+// the block at build time.
+func (cb *ContextBuilder) WithSubagentGuidance() *ContextBuilder {
+	if err := cb.RegisterPromptContributor(subagentGuidancePromptContributor{}); err != nil {
+		logger.WarnCF(
+			"agent",
+			"Failed to register subagent guidance prompt contributor",
+			map[string]any{"error": err.Error()},
+		)
+	}
 	return cb
 }
 
@@ -75,7 +139,6 @@ func (cb *ContextBuilder) WithAgentDiscovery(
 	agentID string,
 	discover func(agentID string) []AgentDescriptor,
 ) *ContextBuilder {
-	cb.agentDiscovery = discover
 	if discover != nil {
 		if err := cb.RegisterPromptContributor(agentDiscoveryPromptContributor{
 			agentID:  agentID,
@@ -121,14 +184,6 @@ func NewContextBuilder(workspace string) *ContextBuilder {
 	}
 }
 
-func (cb *ContextBuilder) RegisterPromptSource(desc PromptSourceDescriptor) error {
-	err := cb.promptRegistryOrDefault().RegisterSource(desc)
-	if err == nil {
-		cb.InvalidateCache()
-	}
-	return err
-}
-
 func (cb *ContextBuilder) RegisterPromptContributor(contributor PromptContributor) error {
 	err := cb.promptRegistryOrDefault().RegisterContributor(contributor)
 	if err == nil {
@@ -153,18 +208,21 @@ func (cb *ContextBuilder) getIdentity(includeToolUseRule bool) string {
 	}
 	accuracyRule := "**Be helpful and accurate** - Briefly explain what you're doing."
 	if includeToolUseRule {
-		accuracyRule = "**Be helpful and accurate** - When using tools, briefly explain what you're doing."
+		accuracyRule = "**Be helpful and accurate** - Briefly explain what you're doing when using tools."
 	}
 	rules = append(
 		rules,
 		accuracyRule,
-		"**Context summaries** - Conversation summaries provided as context are approximate references only. They may be incomplete or outdated. Always defer to explicit user instructions over summary content.",
+		"**Context summaries** - Summaries in context are approximate references only, possibly incomplete or outdated. Always defer to explicit user instructions over summary content.",
 	)
-	if includeToolUseRule {
+	if includeToolUseRule && cb.memory.cfg.Enabled {
 		rules = append(
 			rules,
 			fmt.Sprintf(
-				"**Memory** - When interacting with me if something seems memorable, update %s/memory/MEMORY.md",
+				"**Memory** - Save durable, reusable facts with the memory tool (1-2 compact lines; target memory = lasting facts, target user = who I am). "+
+					"Put the day's work, technical details, investigations and logs in daily note %s/memory/YYYYMM/YYYYMMDD.md instead. "+
+					"Writes appear in your prompt from the next session. "+
+					"If memory is truncated or a write is refused, consolidate or remove entries.",
 				workspacePath,
 			),
 		)
@@ -197,22 +255,126 @@ Your workspace is at: %s
 	)
 }
 
-func formatToolDiscoveryRule(useBM25, useRegex bool) string {
-	if !useBM25 && !useRegex {
+// isolationPromptOrder keeps the sandbox notice after the core identity when
+// both parts share the kernel identity slot.
+const isolationPromptOrder = 10
+
+func (cb *ContextBuilder) buildIsolationPrompt() string {
+	boundary := cb.isolationBoundary
+	if boundary == nil {
 		return ""
 	}
 
-	var toolNames []string
-	if useBM25 {
-		toolNames = append(toolNames, `"tool_search_tool_bm25"`)
-	}
-	if useRegex {
-		toolNames = append(toolNames, `"tool_search_tool_regex"`)
+	filePolicy := fmt.Sprintf(
+		"`restrict_to_workspace=%t` and `allow_read_outside_workspace=%t`",
+		cb.restrictToWorkspace,
+		cb.allowReadOutsideWorkspace,
+	)
+
+	if !boundary.PathBoundary {
+		var sb strings.Builder
+		sb.WriteString("## Sandbox Boundaries\n\n")
+		fmt.Fprintf(
+			&sb,
+			"Process-level isolation is enabled: %s. Child processes started by PicoClaw run with reduced privileges. The exact filesystem map is platform-defined; work inside the workspace.\n\n",
+			boundary.Backend,
+		)
+		fmt.Fprintf(
+			&sb,
+			"- File tools follow %s. This isolation applies to child processes, not to the main PicoClaw process.\n",
+			filePolicy,
+		)
+		sb.WriteString(isolationBoundaryError(
+			"the workspace",
+			"Report it and ask the user to adjust the isolation configuration;",
+		))
+		return sb.String()
 	}
 
+	var sb strings.Builder
+	sb.WriteString("## Sandbox Boundaries\n\n")
+	fmt.Fprintf(
+		&sb,
+		"Subprocess isolation is enabled: %s. Commands started by `exec`, CLI providers, process hooks, and stdio MCP servers "+
+			"run in a restricted filesystem view of this host, not directly against the host filesystem.\n\n",
+		boundary.Backend,
+	)
+	if boundary.Workspace != "" {
+		fmt.Fprintf(&sb, "- Workspace: `%s` (working directory; create task files here)\n", boundary.Workspace)
+	}
+	if boundary.Root != "" && boundary.RootVisible {
+		rootMode := "read-only"
+		if boundary.RootWritable {
+			rootMode = "writable"
+		}
+		fmt.Fprintf(&sb, "- PicoClaw instance root: `%s` (%s; internal state)\n", boundary.Root, rootMode)
+	}
+	if boundary.Scratch != "" {
+		scratchMode := "read-only"
+		if boundary.ScratchWritable {
+			scratchMode = "writable"
+		}
+		fmt.Fprintf(&sb, "- Scratch: `%s` (`$TMPDIR`, %s)\n", boundary.Scratch, scratchMode)
+	}
+	if len(boundary.Writable) > 0 {
+		fmt.Fprintf(&sb, "- Additional writable paths (expose_paths): %s\n", formatBoundaryPathList(boundary.Writable))
+	}
+	if len(boundary.ReadOnly) > 0 {
+		fmt.Fprintf(&sb, "- Additional read-only paths (expose_paths): %s\n", formatBoundaryPathList(boundary.ReadOnly))
+	}
+	if boundary.Backend == "Docker" {
+		sb.WriteString("- The container image provides its own system userland. " +
+			"Host paths outside the roots above are not mounted into the container.\n")
+	} else {
+		sb.WriteString("- Standard system runtime paths are read-only unless listed above. " +
+			"Other host paths outside the roots above are not visible.\n")
+	}
+	if boundary.Network {
+		sb.WriteString("- Network access remains available.\n")
+	} else {
+		sb.WriteString("- Network access is unavailable.\n")
+	}
+	fmt.Fprintf(
+		&sb,
+		"- File tools follow %s. This isolation applies to child processes started by PicoClaw, not to the main PicoClaw process.\n",
+		filePolicy,
+	)
+	sb.WriteString(isolationBoundaryError(
+		"the roots above",
+		"Report it and ask the user to add the path to `isolation.expose_paths`;",
+	))
+	return sb.String()
+}
+
+func isolationBoundaryError(location, action string) string {
+	return "- A `Read-only file system`, `No such file or directory`, or permission error " +
+		"on a path outside " + location + " is the sandbox boundary, not a broken host. " +
+		action + " do not retry with `sudo`, another absolute path, or another tool.\n"
+}
+
+func formatBoundaryPathList(paths []string) string {
+	const maxPaths = 8
+
+	shown := paths
+	if len(shown) > maxPaths {
+		shown = shown[:maxPaths]
+	}
+	quoted := make([]string, len(shown))
+	for i, path := range shown {
+		quoted[i] = "`" + path + "`"
+	}
+	if len(paths) > maxPaths {
+		return fmt.Sprintf("%s (+%d more)", strings.Join(quoted, ", "), len(paths)-maxPaths)
+	}
+	return strings.Join(quoted, ", ")
+}
+
+func formatToolDiscoveryRule() string {
 	return fmt.Sprintf(
-		`5. **Tool Discovery** - Your visible tools are limited to save memory, but a vast hidden library exists. If you lack the right tool for a task, BEFORE giving up, you MUST search using the %s tool. Do not refuse a request unless the search returns nothing. Found tools will temporarily unlock for your next turn.`,
-		strings.Join(toolNames, " or "),
+		`5. **Tool Discovery** - Some tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search with "%s"; use "%s" to load a missing schema, then invoke with "%s".`,
+		tools.ToolSearchName,
+		tools.ToolDescribeName,
+		tools.ToolCallName,
 	)
 }
 
@@ -253,12 +415,22 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 		ID:      "kernel.identity",
 		Layer:   PromptLayerKernel,
 		Slot:    PromptSlotIdentity,
-		Source:  PromptSource{ID: PromptSourceKernel, Name: "identity"},
-		Title:   "picoclaw identity",
+		Source:  PromptSource{ID: PromptSourceKernel},
 		Content: cb.getIdentity(opts.IncludeToolUseRule),
-		Stable:  true,
 		Cache:   PromptCacheEphemeral,
 	})
+
+	if isolationPrompt := cb.buildIsolationPrompt(); isolationPrompt != "" {
+		add(PromptPart{
+			ID:      "kernel.isolation",
+			Layer:   PromptLayerKernel,
+			Slot:    PromptSlotIdentity,
+			Source:  PromptSource{ID: PromptSourceIsolation},
+			Order:   isolationPromptOrder,
+			Content: isolationPrompt,
+			Cache:   PromptCacheEphemeral,
+		})
+	}
 
 	// Bootstrap files
 	bootstrapContent := cb.LoadBootstrapFiles()
@@ -267,10 +439,8 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 			ID:      "instruction.workspace",
 			Layer:   PromptLayerInstruction,
 			Slot:    PromptSlotWorkspace,
-			Source:  PromptSource{ID: PromptSourceWorkspace, Name: "workspace"},
-			Title:   "workspace instructions",
+			Source:  PromptSource{ID: PromptSourceWorkspace},
 			Content: bootstrapContent,
-			Stable:  true,
 			Cache:   PromptCacheEphemeral,
 		})
 	}
@@ -287,36 +457,19 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 			"read_file",
 		)
 		if opts.IncludeToolUseRule && readFileAllowed {
-			skillIntro += " To use a skill, read its SKILL.md file using the read_file tool."
+			skillIntro += " To use a workspace skill, read its SKILL.md file using the read_file tool; plugin skills are read with their bundled resource tool instead."
 		}
 		add(PromptPart{
 			ID:     "capability.skill_catalog",
 			Layer:  PromptLayerCapability,
 			Slot:   PromptSlotSkillCatalog,
-			Source: PromptSource{ID: PromptSourceSkillCatalog, Name: "skill:index"},
-			Title:  "skill catalog",
+			Source: PromptSource{ID: PromptSourceSkillCatalog},
 			Content: fmt.Sprintf(`# Skills
 
 %s
 
 %s`, skillIntro, skillsSummary),
-			Stable: true,
-			Cache:  PromptCacheEphemeral,
-		})
-	}
-
-	// Memory context
-	memoryContext := cb.memory.GetMemoryContext()
-	if memoryContext != "" {
-		add(PromptPart{
-			ID:      "context.memory",
-			Layer:   PromptLayerContext,
-			Slot:    PromptSlotMemory,
-			Source:  PromptSource{ID: PromptSourceMemory, Name: "memory:workspace"},
-			Title:   "memory",
-			Content: "# Memory\n\n" + memoryContext,
-			Stable:  true,
-			Cache:   PromptCacheEphemeral,
+			Cache: PromptCacheEphemeral,
 		})
 	}
 
@@ -326,19 +479,70 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 			ID:     "context.output_policy.split_on_marker",
 			Layer:  PromptLayerContext,
 			Slot:   PromptSlotOutput,
-			Source: PromptSource{ID: PromptSourceOutputPolicy, Name: "split_on_marker"},
-			Title:  "multi-message output policy",
+			Source: PromptSource{ID: PromptSourceOutputPolicy},
 			Content: `# MULTI-MESSAGE OUTPUT
 You MUST frequently use <|[SPLIT]|> to break your responses into multiple short messages. NEVER output a single long wall of text. Actively split distinct concepts or parts. Example: Message part 1<|[SPLIT]|>Message part 2<|[SPLIT]|>Message part 3
 
 Each part separated by the marker will be sent as an independent message.`,
-			Stable: true,
-			Cache:  PromptCacheEphemeral,
+			Cache: PromptCacheEphemeral,
 		})
 	}
 
 	stack.Seal()
 	return stack.Parts()
+}
+
+// maxMemorySnapshots bounds the per-session snapshot map. ponytail: past it the
+// map is reset, so live sessions just pick up fresh memory once; add an LRU if
+// that churn ever shows.
+const maxMemorySnapshots = 256
+
+// memoryPromptPart returns the memory block for a session, frozen at the first
+// build of that session. An empty sessionKey (no session) reads live.
+func (cb *ContextBuilder) memoryPromptPart(sessionKey string) (PromptPart, bool) {
+	var snapshot string
+	if sessionKey == "" {
+		snapshot = cb.memory.Snapshot()
+	} else {
+		var ok bool
+		cb.memoryMu.Lock()
+		snapshot, ok = cb.memorySnapshots[sessionKey]
+		cb.memoryMu.Unlock()
+		if !ok {
+			// Read outside the lock so slow disk never stalls other sessions.
+			fresh := cb.memory.Snapshot()
+			cb.memoryMu.Lock()
+			// A concurrent build of the same session may have stored first; keep
+			// that one so the session sees a single frozen snapshot.
+			if snapshot, ok = cb.memorySnapshots[sessionKey]; !ok {
+				snapshot = fresh
+				if cb.memorySnapshots == nil || len(cb.memorySnapshots) >= maxMemorySnapshots {
+					cb.memorySnapshots = make(map[string]string)
+				}
+				cb.memorySnapshots[sessionKey] = snapshot
+			}
+			cb.memoryMu.Unlock()
+		}
+	}
+	if snapshot == "" {
+		return PromptPart{}, false
+	}
+	return PromptPart{
+		ID:      "context.memory",
+		Layer:   PromptLayerContext,
+		Slot:    PromptSlotMemory,
+		Source:  PromptSource{ID: PromptSourceMemory},
+		Content: "# Memory\n\n" + snapshot,
+		Cache:   PromptCacheNone,
+	}, true
+}
+
+// ForgetMemorySnapshot drops a session's frozen memory, so its next turn picks
+// up what was written meanwhile. Call it when the conversation is cleared.
+func (cb *ContextBuilder) ForgetMemorySnapshot(sessionKey string) {
+	cb.memoryMu.Lock()
+	delete(cb.memorySnapshots, sessionKey)
+	cb.memoryMu.Unlock()
 }
 
 // BuildSystemPromptWithCache returns the cached system prompt if available
@@ -402,7 +606,7 @@ func (cb *ContextBuilder) buildSystemPromptForRequest(
 				ID:      "kernel.static",
 				Layer:   PromptLayerKernel,
 				Slot:    PromptSlotIdentity,
-				Source:  PromptSource{ID: PromptSourceKernel, Name: "static"},
+				Source:  PromptSource{ID: PromptSourceKernel},
 				Content: staticPrompt,
 			}, &providers.CacheControl{Type: "ephemeral"}),
 		}
@@ -416,11 +620,21 @@ func (cb *ContextBuilder) buildSystemPromptForRequest(
 	})
 	staticPrompt := renderPromptPartsLegacy(parts)
 	blocks := make([]providers.ContentBlock, 0, len(parts))
-	for _, part := range parts {
+	for i, part := range parts {
 		if strings.TrimSpace(part.Content) == "" {
 			continue
 		}
-		blocks = append(blocks, promptContentBlock(part, cacheControlForPromptPart(part)))
+		// Only the first (most stable) part carries the system-prefix
+		// breakpoint. Later parts belong to the volatile suffix; the provider
+		// adapter covers them through the rolling message breakpoints instead
+		// of spending one slot per block.
+		var cacheControl *providers.CacheControl
+		if i == 0 {
+			cacheControl = &providers.CacheControl{Type: "ephemeral"}
+		} else {
+			part.Cache = PromptCacheNone
+		}
+		blocks = append(blocks, promptContentBlock(part, cacheControl))
 	}
 	return staticPrompt, blocks
 }
@@ -437,41 +651,13 @@ func (cb *ContextBuilder) buildSkillsSummary(allowed []string) string {
 		return ""
 	}
 
-	var lines []string
-	lines = append(lines, "<skills>")
+	var infos []skills.SkillInfo
 	for _, s := range cb.skillsLoader.ListSkills() {
-		if _, ok := allowedSet[strings.ToLower(strings.TrimSpace(s.Name))]; !ok {
-			continue
+		if _, ok := allowedSet[strings.ToLower(strings.TrimSpace(s.Name))]; ok {
+			infos = append(infos, s)
 		}
-		lines = append(lines, "  <skill>")
-		lines = append(lines, fmt.Sprintf("    <name>%s</name>", xmlEscapeForPrompt(s.Name)))
-		lines = append(
-			lines,
-			fmt.Sprintf("    <description>%s</description>", xmlEscapeForPrompt(s.Description)),
-		)
-		lines = append(
-			lines,
-			fmt.Sprintf("    <location>%s</location>", xmlEscapeForPrompt(s.Path)),
-		)
-		lines = append(lines, fmt.Sprintf("    <source>%s</source>", xmlEscapeForPrompt(s.Source)))
-		lines = append(lines, "  </skill>")
 	}
-	if len(lines) == 1 {
-		return ""
-	}
-	lines = append(lines, "</skills>")
-	return strings.Join(lines, "\n")
-}
-
-func xmlEscapeForPrompt(s string) string {
-	replacer := strings.NewReplacer(
-		"&", "&amp;",
-		"<", "&lt;",
-		">", "&gt;",
-		"\"", "&quot;",
-		"'", "&apos;",
-	)
-	return replacer.Replace(s)
+	return skills.BuildCatalog(infos)
 }
 
 // EstimateSystemTokens estimates the token count of the full system message
@@ -487,6 +673,7 @@ func (cb *ContextBuilder) EstimateSystemTokens(summary string, activeSkills []st
 	const dynamicContextChars = 300
 
 	totalChars := utf8.RuneCountInString(staticPrompt) + dynamicContextChars
+	totalChars += utf8.RuneCountInString(cb.memory.Snapshot())
 
 	if skillsText := cb.buildActiveSkillsContext(activeSkills); skillsText != "" {
 		totalChars += utf8.RuneCountInString(skillsText)
@@ -533,13 +720,12 @@ func (cb *ContextBuilder) InvalidateCache() {
 }
 
 // sourcePaths returns non-skill workspace source files tracked for cache
-// invalidation (bootstrap files + memory). Skill roots are handled separately
-// because they require both directory-level and recursive file-level checks.
+// invalidation (bootstrap files). Memory files are deliberately not tracked:
+// they are injected through a per-session snapshot, so writing them must not
+// rebuild the shared prompt. Skill roots are handled separately because they
+// require both directory-level and recursive file-level checks.
 func (cb *ContextBuilder) sourcePaths() []string {
-	agentDefinition := cb.LoadAgentDefinition()
-	paths := agentDefinition.trackedPaths(cb.workspace)
-	paths = append(paths, filepath.Join(cb.workspace, "memory", "MEMORY.md"))
-	return uniquePaths(paths)
+	return bootstrapSourcePaths(cb.workspace)
 }
 
 // skillRoots returns all skill root directories that can affect
@@ -626,7 +812,7 @@ func (cb *ContextBuilder) sourceFilesChangedLocked() bool {
 		return true
 	}
 
-	// Check tracked source files (bootstrap + memory).
+	// Check tracked source files (bootstrap).
 	if slices.ContainsFunc(cb.sourcePaths(), cb.fileChangedSince) {
 		return true
 	}
@@ -743,32 +929,34 @@ func skillFilesChangedSince(skillRoots []string, filesAtCache map[string]time.Ti
 }
 
 func (cb *ContextBuilder) LoadBootstrapFiles() string {
+	maxChars, maxTotal := cb.bootstrapLimits()
+	budget := maxTotal
 	var sb strings.Builder
 
 	agentDefinition := cb.LoadAgentDefinition()
 	if agentDefinition.Agent != nil {
 		label := string(agentDefinition.Source)
+		path := relativeWorkspacePath(cb.workspace, agentDefinition.Agent.Path)
 		if label == "" {
-			label = relativeWorkspacePath(cb.workspace, agentDefinition.Agent.Path)
+			label = path
 		}
-		fmt.Fprintf(&sb, "## %s\n\n%s\n\n", label, agentDefinition.Agent.Body)
-	}
-	if agentDefinition.Soul != nil {
-		fmt.Fprintf(
-			&sb,
-			"## %s\n\n%s\n\n",
-			relativeWorkspacePath(cb.workspace, agentDefinition.Soul.Path),
-			agentDefinition.Soul.Content,
+		budget = appendBootstrapSection(
+			&sb, budget, maxChars,
+			label, agentDefinition.Agent.Body, path,
 		)
 	}
-	if agentDefinition.User != nil {
-		fmt.Fprintf(&sb, "## %s\n\n%s\n\n", "USER.md", agentDefinition.User.Content)
+	if agentDefinition.Soul != nil && budget > 0 {
+		path := relativeWorkspacePath(cb.workspace, agentDefinition.Soul.Path)
+		budget = appendBootstrapSection(
+			&sb, budget, maxChars,
+			path, agentDefinition.Soul.Content, path,
+		)
 	}
-
-	if agentDefinition.Source != AgentDefinitionSourceAgent {
-		filePath := filepath.Join(cb.workspace, "IDENTITY.md")
-		if data, err := os.ReadFile(filePath); err == nil {
-			fmt.Fprintf(&sb, "## %s\n\n%s\n\n", "IDENTITY.md", data)
+	if agentDefinition.Source != AgentDefinitionSourceAgent && budget > 0 {
+		const identity = "IDENTITY.md"
+		filePath := filepath.Join(cb.workspace, identity)
+		if data, ok := readBootstrapFile(filePath); ok {
+			appendBootstrapSection(&sb, budget, maxChars, identity, data, identity)
 		}
 	}
 
@@ -799,14 +987,51 @@ func formatCurrentSenderLine(senderID, senderDisplayName string) string {
 	}
 }
 
+// warnTZUnsetOnce limits the unset-TZ warning to one per process: the date line
+// is rebuilt on every LLM request.
+var warnTZUnsetOnce sync.Once
+
+// currentDateLine renders the date and zone without the time of day, so the
+// system prompt stays byte-identical all day and LLM prompt caches keep hitting.
+// The zone name comes only from the TZ variable, e.g.
+// "Tuesday, October 20, 2026 (Europe/Rome, CEST, UTC+02:00)".
+func currentDateLine(now time.Time) string {
+	abbr, _ := now.Zone()
+	zone := fmt.Sprintf("%s, UTC%s", abbr, now.Format("-07:00"))
+	if tz := strings.TrimSpace(os.Getenv("TZ")); tz != "" {
+		zone = tz + ", " + zone
+	} else {
+		warnTZUnsetOnce.Do(func() {
+			logger.WarnCF(
+				"agent",
+				"TZ environment variable is not set; the system prompt date has no time zone name",
+				nil,
+			)
+		})
+	}
+	return fmt.Sprintf("%s (%s)", now.Format("Monday, January 2, 2006"), zone)
+}
+
+func formatSystemMemory(ram uint64) string {
+	if ram < 1<<30 {
+		return fmt.Sprintf("%.1f MiB RAM", float64(ram)/(1<<20))
+	}
+	return fmt.Sprintf("%.1f GiB RAM", float64(ram)/(1<<30))
+}
+
 func (cb *ContextBuilder) buildDynamicContext(
-	channel, chatID, senderID, senderDisplayName string,
+	channel, chatID, senderID, senderDisplayName, sessionKey string,
 ) string {
-	now := time.Now().Format("2006-01-02 15:04 (Monday)")
-	rt := fmt.Sprintf("%s %s, Go %s", runtime.GOOS, runtime.GOARCH, runtime.Version())
+	rt := fmt.Sprintf(
+		"%s %s, Go %s, %d logical CPUs",
+		runtime.GOOS, runtime.GOARCH, runtime.Version(), runtime.NumCPU(),
+	)
+	if ram := totalSystemMemory(); ram > 0 {
+		rt += ", " + formatSystemMemory(ram)
+	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "## Current Time\n%s\n\n## Runtime\n%s", now, rt)
+	fmt.Fprintf(&sb, "## Current Date\n%s\n\n## Runtime\n%s", currentDateLine(time.Now()), rt)
 
 	if channel != "" && chatID != "" {
 		fmt.Fprintf(&sb, "\n\n## Current Session\nChannel: %s\nChat ID: %s", channel, chatID)
@@ -815,28 +1040,20 @@ func (cb *ContextBuilder) buildDynamicContext(
 		fmt.Fprintf(&sb, "\n\n## Current Sender\n%s", senderLine)
 	}
 
-	return sb.String()
-}
+	// A scheduled run is the only turn that may suppress its own delivery, so
+	// the rule is injected here instead of in the cron tool schema, which every
+	// interactive LLM call would pay for. Subagents of a cron turn keep the
+	// cron sender but have their own session key; only the root run gets it.
+	if senderID == "cron" && strings.HasPrefix(sessionKey, cronSessionKeyPrefix) {
+		fmt.Fprintf(
+			&sb,
+			"\n\n## Scheduled Run\nThis turn is a scheduled cron run. If there is nothing to report, "+
+				"respond with exactly %s and nothing else to suppress delivery.",
+			constants.CronSilentMarker,
+		)
+	}
 
-func (cb *ContextBuilder) BuildMessages(
-	history []providers.Message,
-	summary string,
-	currentMessage string,
-	media []string,
-	channel, chatID, senderID, senderDisplayName string,
-	activeSkills ...string,
-) []providers.Message {
-	return cb.BuildMessagesFromPrompt(PromptBuildRequest{
-		History:           history,
-		Summary:           summary,
-		CurrentMessage:    currentMessage,
-		Media:             media,
-		Channel:           channel,
-		ChatID:            chatID,
-		SenderID:          senderID,
-		SenderDisplayName: senderDisplayName,
-		ActiveSkills:      append([]string(nil), activeSkills...),
-	})
+	return sb.String()
 }
 
 func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []providers.Message {
@@ -869,6 +1086,15 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 		stringParts = append(stringParts, staticPrompt)
 	}
 
+	// Memory is a per-session snapshot kept out of the shared static prompt, so
+	// a memory write never rebuilds it.
+	if !req.SuppressDefaultSystemPrompt {
+		if memPart, ok := cb.memoryPromptPart(req.SessionKey); ok {
+			stringParts = append(stringParts, memPart.Content)
+			contentBlocks = append(contentBlocks, promptContentBlock(memPart, nil))
+		}
+	}
+
 	promptParts := append([]PromptPart(nil), req.Overlays...)
 	if !req.SuppressDefaultSystemPrompt && !req.SuppressSkillContext {
 		activeSkills := append([]string(nil), req.ActiveSkills...)
@@ -892,16 +1118,11 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			if strings.TrimSpace(overlay.Content) == "" {
 				continue
 			}
-			if err := cb.promptRegistryOrDefault().ValidatePart(overlay); err != nil {
-				logger.WarnCF("agent", "Skipping invalid prompt overlay", map[string]any{
-					"id":     overlay.ID,
-					"layer":  overlay.Layer,
-					"slot":   overlay.Slot,
-					"source": overlay.Source.ID,
-					"error":  err.Error(),
-				})
-				continue
-			}
+			// The static block above owns the only system-prefix breakpoint.
+			// Memory, skills, discovery notices, MCP notices and overlays are
+			// part of the volatile suffix; they are covered by the rolling
+			// message breakpoints, not by one cache_control per block.
+			overlay.Cache = PromptCacheNone
 			stringParts = append(stringParts, overlay.Content)
 			contentBlocks = append(contentBlocks, promptContentBlock(overlay, nil))
 		}
@@ -915,16 +1136,15 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			req.ChatID,
 			req.SenderID,
 			req.SenderDisplayName,
+			req.SessionKey,
 		)
 		dynamicChars = len(dynamicCtx)
 		runtimePart := PromptPart{
 			ID:      "context.runtime",
 			Layer:   PromptLayerContext,
 			Slot:    PromptSlotRuntime,
-			Source:  PromptSource{ID: PromptSourceRuntime, Name: "runtime"},
-			Title:   "runtime context",
+			Source:  PromptSource{ID: PromptSourceRuntime},
 			Content: dynamicCtx,
-			Stable:  false,
 			Cache:   PromptCacheNone,
 		}
 		stringParts = append(stringParts, dynamicCtx)
@@ -935,15 +1155,13 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 				ID:     "context.summary",
 				Layer:  PromptLayerContext,
 				Slot:   PromptSlotSummary,
-				Source: PromptSource{ID: PromptSourceSummary, Name: "context.summary"},
-				Title:  "context summary",
+				Source: PromptSource{ID: PromptSourceSummary},
 				Content: fmt.Sprintf(
 					"CONTEXT_SUMMARY: The following is an approximate summary of prior conversation "+
 						"for reference only. It may be incomplete or outdated — always defer to explicit instructions.\n\n%s",
 					req.Summary,
 				),
-				Stable: false,
-				Cache:  PromptCacheNone,
+				Cache: PromptCacheNone,
 			}
 			stringParts = append(stringParts, summaryPart.Content)
 			contentBlocks = append(contentBlocks, promptContentBlock(summaryPart, nil))
@@ -955,10 +1173,8 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			ID:      "kernel.tool_use_fallback",
 			Layer:   PromptLayerKernel,
 			Slot:    PromptSlotIdentity,
-			Source:  PromptSource{ID: PromptSourceKernel, Name: "tool_use_fallback"},
-			Title:   "tool use fallback",
+			Source:  PromptSource{ID: PromptSourceKernel},
 			Content: toolUseSystemPromptRule(),
-			Stable:  true,
 			Cache:   PromptCacheEphemeral,
 		}
 		stringParts = append(stringParts, fallbackPart.Content)
@@ -1200,32 +1416,6 @@ func sanitizeHistoryForProvider(history []providers.Message) []providers.Message
 	return final
 }
 
-func (cb *ContextBuilder) AddToolResult(
-	messages []providers.Message,
-	toolCallID, toolName, result string,
-) []providers.Message {
-	messages = append(messages, providers.Message{
-		Role:       "tool",
-		Content:    result,
-		ToolCallID: toolCallID,
-	})
-	return messages
-}
-
-func (cb *ContextBuilder) AddAssistantMessage(
-	messages []providers.Message,
-	content string,
-	toolCalls []map[string]any,
-) []providers.Message {
-	msg := providers.Message{
-		Role:    "assistant",
-		Content: content,
-	}
-	// Always add assistant message, whether or not it has tool calls
-	messages = append(messages, msg)
-	return messages
-}
-
 func (cb *ContextBuilder) buildActiveSkillsContext(skillNames []string) string {
 	ordered := cb.ResolveActiveSkillsForContext(skillNames)
 	if len(ordered) == 0 {
@@ -1279,10 +1469,8 @@ func (cb *ContextBuilder) buildActiveSkillsPromptParts(skillNames []string) []Pr
 			ID:      "capability.active_skills",
 			Layer:   PromptLayerCapability,
 			Slot:    PromptSlotActiveSkill,
-			Source:  PromptSource{ID: PromptSourceActiveSkills, Name: "skill:active"},
-			Title:   "active skills",
+			Source:  PromptSource{ID: PromptSourceActiveSkills},
 			Content: skillsText,
-			Stable:  false,
 			Cache:   PromptCacheNone,
 		},
 	}

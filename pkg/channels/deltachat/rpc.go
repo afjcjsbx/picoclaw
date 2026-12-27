@@ -9,7 +9,8 @@ import (
 	"os/exec"
 	"sync"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 // rpcRequest is a single JSON-RPC 2.0 request. Delta Chat uses positional
@@ -55,7 +56,9 @@ type rpcClient struct {
 // begins the background read loop.
 func startRPC(serverPath, dataDir string) (*rpcClient, error) {
 	cmd := exec.Command(serverPath)
-	cmd.Env = append(cmd.Environ(), "DC_ACCOUNTS_PATH="+dataDir)
+	// When isolation is enabled, pass only the base allowed set plus the
+	// required accounts directory; when disabled, full parent env is kept.
+	cmd.Env = append(isolation.InheritedEnv(), "DC_ACCOUNTS_PATH="+dataDir)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -68,7 +71,7 @@ func startRPC(serverPath, dataDir string) (*rpcClient, error) {
 	// Let the server's logs flow to our stderr for easy diagnostics.
 	cmd.Stderr = logWriter{}
 
-	if err := cmd.Start(); err != nil {
+	if err := isolation.Start(cmd); err != nil {
 		return nil, fmt.Errorf("start deltachat-rpc-server (%s): %w", serverPath, err)
 	}
 
@@ -176,6 +179,7 @@ func (c *rpcClient) close() {
 	if c.cmd != nil && c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
 		_ = c.cmd.Wait()
+		isolation.Release(c.cmd)
 	}
 }
 

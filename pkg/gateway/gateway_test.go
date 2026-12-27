@@ -12,10 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/agent"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/agent"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/health"
 )
 
 func TestRun_StartupFailuresReturnErrorAndEmitStructuredLog(t *testing.T) {
@@ -286,6 +287,40 @@ func TestShutdownGatewayClosesMessageBus(t *testing.T) {
 	}
 }
 
+func TestHeartbeatToolResult(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		response    string
+		wantSilent  bool
+		wantForUser string
+	}{
+		{name: "ok sentinel", response: "HEARTBEAT_OK", wantSilent: true},
+		{name: "ok sentinel with spaces", response: "  HEARTBEAT_OK \n", wantSilent: true},
+		{name: "empty", response: "", wantSilent: true},
+		{name: "whitespace only", response: "   ", wantSilent: true},
+		{name: "quick task answer", response: "It is 12:00", wantSilent: false, wantForUser: "It is 12:00"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			result := heartbeatToolResult(tt.response)
+			if result == nil {
+				t.Fatal("heartbeatToolResult() = nil")
+			}
+			if result.Silent != tt.wantSilent {
+				t.Fatalf("Silent = %v, want %v", result.Silent, tt.wantSilent)
+			}
+			if result.ForUser != tt.wantForUser {
+				t.Fatalf("ForUser = %q, want %q", result.ForUser, tt.wantForUser)
+			}
+		})
+	}
+}
+
 func receiveGatewayRuntimeEvent(t *testing.T, ch <-chan runtimeevents.Event) runtimeevents.Event {
 	t.Helper()
 
@@ -295,5 +330,44 @@ func receiveGatewayRuntimeEvent(t *testing.T, ch <-chan runtimeevents.Event) run
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for gateway runtime event")
 		return runtimeevents.Event{}
+	}
+}
+
+func TestExecuteReload_RejectsInvalidConfigAndResetsFlag(t *testing.T) {
+	msgBus := bus.NewMessageBus()
+	al := agent.NewAgentLoop(
+		config.DefaultConfig(),
+		msgBus,
+		&startupBlockedProvider{reason: "not used"},
+	)
+	t.Cleanup(al.Close)
+
+	runningServices := &services{}
+	runningServices.reloading.Store(true)
+	runningServices.HealthServer = health.NewServer("127.0.0.1", 0, "")
+
+	badCfg := config.DefaultConfig()
+	badCfg.Gateway.Port = 0
+
+	err := executeReload(context.Background(), al, badCfg, "", nil, runningServices, msgBus, false, false)
+	if err == nil {
+		t.Fatal("executeReload() with an invalid config = nil, want error")
+	}
+	if !strings.Contains(err.Error(), "config pre-check failed") {
+		t.Fatalf("executeReload() error = %v, want config pre-check failure", err)
+	}
+	if runningServices.reloading.Load() {
+		t.Fatal("reloading flag was not reset after a rejected reload")
+	}
+
+	status := runningServices.HealthServer.GetReloadStatus()
+	if status.Generation != 1 {
+		t.Fatalf("reload generation = %d, want 1", status.Generation)
+	}
+	if status.InProgress {
+		t.Fatal("reload status still in progress after executeReload returned")
+	}
+	if !strings.Contains(status.LastError, "config pre-check failed") {
+		t.Fatalf("reload last_error = %q, want config pre-check failure", status.LastError)
 	}
 }

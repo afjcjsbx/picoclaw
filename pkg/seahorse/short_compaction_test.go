@@ -77,8 +77,8 @@ func newTestCompactionEngineWithStore(
 }
 
 // mockCompleteFn returns a simple summary for testing
-var mockCompleteFn CompleteFn = func(ctx context.Context, prompt string, opts CompleteOptions) (string, error) {
-	return "Mock summary of the conversation segment.", nil
+var mockCompleteFn CompleteFn = func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
+	return "Mock summary of the conversation segment.", "", nil
 }
 
 func TestNeedsCompaction(t *testing.T) {
@@ -185,6 +185,114 @@ func TestCompactLeafNoCandidate(t *testing.T) {
 	}
 }
 
+func TestCompactLeafProtectsActiveTurnMessages(t *testing.T) {
+	ce, s, convID := newTestCompactionEngine(t)
+	ctx := context.Background()
+
+	// Older history that may be summarized.
+	for i := 0; i < 40; i++ {
+		m, _ := s.AddMessage(ctx, convID, "assistant", fmt.Sprintf("old context %d", i), 100)
+		s.AppendContextMessage(ctx, convID, m.ID)
+	}
+
+	// Active turn: the user instruction followed by many tool results. The
+	// instruction must survive even though it is older than FreshTailCount.
+	instruction, _ := s.AddMessage(ctx, convID, "user", "APRI LA PR ADESSO", 20)
+	s.AppendContextMessage(ctx, convID, instruction.ID)
+	for i := 0; i < 39; i++ {
+		m, _ := s.AddMessage(ctx, convID, "tool", fmt.Sprintf("tool result %d", i), 100)
+		s.AppendContextMessage(ctx, convID, m.ID)
+	}
+
+	result, err := ce.Compact(ctx, convID, CompactInput{ProtectTailMessages: 40})
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if result.LeafSummaries == 0 {
+		t.Fatal("expected the older history to be compacted")
+	}
+
+	items, err := s.GetContextItems(ctx, convID)
+	if err != nil {
+		t.Fatalf("GetContextItems: %v", err)
+	}
+	foundInstruction := false
+	for _, item := range items {
+		if item.ItemType == "message" && item.MessageID == instruction.ID {
+			foundInstruction = true
+			break
+		}
+	}
+	if !foundInstruction {
+		t.Fatal("active-turn user message was folded into a summary")
+	}
+}
+
+func TestCompactUntilUnderProtectsActiveTurnMessages(t *testing.T) {
+	ce, s, convID := newTestCompactionEngine(t)
+	ctx := context.Background()
+
+	for i := 0; i < 40; i++ {
+		m, _ := s.AddMessage(ctx, convID, "assistant", fmt.Sprintf("old context %d", i), 100)
+		s.AppendContextMessage(ctx, convID, m.ID)
+	}
+	instruction, _ := s.AddMessage(ctx, convID, "user", "ISTRUZIONE ATTIVA", 20)
+	s.AppendContextMessage(ctx, convID, instruction.ID)
+	for i := 0; i < 39; i++ {
+		m, _ := s.AddMessage(ctx, convID, "tool", fmt.Sprintf("tool result %d", i), 100)
+		s.AppendContextMessage(ctx, convID, m.ID)
+	}
+
+	// Force path (context-overflow retry) must still respect the active turn.
+	if _, err := ce.CompactUntilUnder(ctx, convID, 1, 40); err != nil {
+		t.Fatalf("CompactUntilUnder: %v", err)
+	}
+
+	items, err := s.GetContextItems(ctx, convID)
+	if err != nil {
+		t.Fatalf("GetContextItems: %v", err)
+	}
+	for _, item := range items {
+		if item.ItemType == "message" && item.MessageID == instruction.ID {
+			return
+		}
+	}
+	t.Fatal("active-turn user message was compacted by CompactUntilUnder")
+}
+
+func TestTruncateSummaryPreservesLatestUserAndToolResults(t *testing.T) {
+	var messages []Message
+	for i := 0; i < 30; i++ {
+		messages = append(messages, Message{
+			Role:    "assistant",
+			Content: strings.Repeat("old output that should be truncated first ", 80),
+		})
+	}
+	messages = append(
+		messages,
+		Message{
+			Role:    "user",
+			Content: "ULTIMA ISTRUZIONE: apri la PR " + strings.Repeat("dettaglio ", 500),
+		},
+		Message{Role: "assistant", Content: "STATO TASK: branch pushato, manca la PR"},
+		Message{Role: "tool", Content: "ULTIMO TOOL RESULT: ec8a3be4a"},
+	)
+
+	got := truncateSummary(messages)
+	if !strings.Contains(got, "ULTIMA ISTRUZIONE") {
+		t.Fatalf("latest user message missing from fallback summary:\n%s", got)
+	}
+	if !strings.Contains(got, "STATO TASK") {
+		t.Fatalf("latest task state missing from fallback summary:\n%s", got)
+	}
+	if !strings.Contains(got, "ULTIMO TOOL RESULT") {
+		t.Fatalf("latest tool result missing from fallback summary:\n%s", got)
+	}
+	if len(got) > maxTruncatedSummaryBytes+64 {
+		t.Fatalf("fallback summary too large: %d bytes", len(got))
+	}
+}
+
 func TestCompactCondensed(t *testing.T) {
 	ce, s, convID := newTestCompactionEngine(t)
 	ctx := context.Background()
@@ -280,10 +388,10 @@ func TestCompactCondensedDoesNotOrphanSummaryWhenCandidatesRemovedConcurrently(t
 	barrier1.Add(1) // CompleteFn signals when called
 	barrier2.Add(1) // test signals when context_items removed
 
-	slowComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, error) {
+	slowComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
 		barrier1.Done() // signal: LLM called, candidates selected
 		barrier2.Wait() // wait: test removes context_items
-		return "Condensed summary.", nil
+		return "Condensed summary.", "", nil
 	}
 
 	ce, cancel := newTestCompactionEngineWithStore(s, slowComplete)
@@ -299,7 +407,7 @@ func TestCompactCondensedDoesNotOrphanSummaryWhenCandidatesRemovedConcurrently(t
 	}
 	resultCh := make(chan compactResult, 1)
 	go func() {
-		sid, err := ce.compactCondensed(context.Background(), convID)
+		sid, err := ce.compactCondensed(context.Background(), convID, "", false)
 		resultCh <- compactResult{summaryID: sid, err: err}
 	}()
 
@@ -335,7 +443,10 @@ func TestCompactCondensedDoesNotOrphanSummaryWhenCandidatesRemovedConcurrently(t
 	// With the bug: returns non-nil summaryID even though context_items has no matching ordinals
 	// The fix: should return nil when startOrd == -1
 	if res.summaryID != nil {
-		t.Errorf("compactCondensed returned summaryID=%s, want nil (orphan created)", *res.summaryID)
+		t.Errorf(
+			"compactCondensed returned summaryID=%s, want nil (orphan created)",
+			*res.summaryID,
+		)
 
 		// Verify the orphan exists in DB
 		summary, _ := s.GetSummary(context.Background(), *res.summaryID)
@@ -350,7 +461,9 @@ func TestCompactCondensedDoesNotOrphanSummaryWhenCandidatesRemovedConcurrently(t
 				}
 			}
 			if !found {
-				t.Error("condensed summary exists in DB but not in context_items — orphan confirmed")
+				t.Error(
+					"condensed summary exists in DB but not in context_items — orphan confirmed",
+				)
 			}
 		}
 	}
@@ -463,7 +576,7 @@ func TestCompactCondensedUsesSelectOldestChunk(t *testing.T) {
 	s.AppendContextMessage(ctx, convID, msg.ID)
 
 	// Run compactCondensed
-	result, err := ce.compactCondensed(ctx, convID)
+	result, err := ce.compactCondensed(ctx, convID, "", false)
 	if err != nil {
 		t.Fatalf("compactCondensed: %v", err)
 	}
@@ -510,7 +623,7 @@ func TestCompactCondensedUsesOrdinalAwareSelection(t *testing.T) {
 		s.AppendContextMessage(ctx, convID, m.ID)
 	}
 
-	chunk, err := ce.selectOldestChunkAtDepth(ctx, convID, 0)
+	chunk, err := ce.selectOldestChunkAtDepth(ctx, convID, 0, false)
 	if err != nil {
 		t.Fatalf("selectOldestChunkAtDepth: %v", err)
 	}
@@ -521,6 +634,152 @@ func TestCompactCondensedUsesOrdinalAwareSelection(t *testing.T) {
 		if s.Depth != 0 {
 			t.Errorf("got depth %d, want 0", s.Depth)
 		}
+	}
+}
+
+func TestSelectOldestChunkAtDepthSkipsOversizedSummary(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	conv, _ := s.GetOrCreateConversation(ctx, "test:oversized-condense")
+	convID := conv.ConversationID
+
+	huge, _ := s.CreateSummary(ctx, CreateSummaryInput{
+		ConversationID: convID, Kind: SummaryKindLeaf, Content: "huge", TokenCount: LeafChunkTokens + 1,
+	})
+	if err := s.AppendContextSummary(ctx, convID, huge.SummaryID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < CondensedMinFanout; i++ {
+		sum, _ := s.CreateSummary(ctx, CreateSummaryInput{
+			ConversationID: convID, Kind: SummaryKindLeaf, Content: "leaf", TokenCount: 500,
+		})
+		if err := s.AppendContextSummary(ctx, convID, sum.SummaryID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < FreshTailCount; i++ {
+		m, _ := s.AddMessage(ctx, convID, "user", "fresh", 1)
+		if err := s.AppendContextMessage(ctx, convID, m.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ce, cancel := newTestCompactionEngineWithStore(s, mockCompleteFn)
+	defer cancel()
+	chunk, err := ce.selectOldestChunkAtDepth(ctx, convID, 0, false)
+	if err != nil {
+		t.Fatalf("selectOldestChunkAtDepth: %v", err)
+	}
+	if len(chunk) != CondensedMinFanout {
+		t.Fatalf(
+			"chunk len = %d, want %d after skipping oversized summary",
+			len(chunk),
+			CondensedMinFanout,
+		)
+	}
+}
+
+func TestCompactCondensedKeepsSkippedOversizedSummaryBeforeNewSummary(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	conv, _ := s.GetOrCreateConversation(ctx, "test:condensed-order")
+	convID := conv.ConversationID
+
+	first, _ := s.CreateSummary(ctx, CreateSummaryInput{
+		ConversationID: convID, Kind: SummaryKindLeaf, Content: "first", TokenCount: 500,
+	})
+	if err := s.AppendContextSummary(ctx, convID, first.SummaryID); err != nil {
+		t.Fatal(err)
+	}
+	oversized, _ := s.CreateSummary(ctx, CreateSummaryInput{
+		ConversationID: convID, Kind: SummaryKindLeaf, Content: "oversized", TokenCount: LeafChunkTokens + 1,
+	})
+	if err := s.AppendContextSummary(ctx, convID, oversized.SummaryID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < CondensedMinFanout-1; i++ {
+		sum, _ := s.CreateSummary(ctx, CreateSummaryInput{
+			ConversationID: convID, Kind: SummaryKindLeaf, Content: "leaf", TokenCount: 500,
+		})
+		if err := s.AppendContextSummary(ctx, convID, sum.SummaryID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < FreshTailCount; i++ {
+		m, _ := s.AddMessage(ctx, convID, "user", "fresh", 1)
+		if err := s.AppendContextMessage(ctx, convID, m.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ce, cancel := newTestCompactionEngineWithStore(s, mockCompleteFn)
+	defer cancel()
+	summaryID, err := ce.compactCondensed(ctx, convID, "", false)
+	if err != nil {
+		t.Fatalf("compactCondensed: %v", err)
+	}
+	if summaryID == nil {
+		t.Fatal("expected a condensed summary")
+	}
+
+	items, err := s.GetContextItems(ctx, convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newOrdinal, oversizedOrdinal int
+	for _, item := range items {
+		switch item.SummaryID {
+		case *summaryID:
+			newOrdinal = item.Ordinal
+		case oversized.SummaryID:
+			oversizedOrdinal = item.Ordinal
+		}
+	}
+	if newOrdinal <= oversizedOrdinal {
+		t.Fatalf(
+			"condensed ordinal = %d, want after skipped oversized summary ordinal %d",
+			newOrdinal,
+			oversizedOrdinal,
+		)
+	}
+}
+
+func TestCompactCondensedDiscardsNonShrinkingSummary(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	conv, _ := s.GetOrCreateConversation(ctx, "test:no-shrink")
+	convID := conv.ConversationID
+	for i := 0; i < CondensedMinFanout; i++ {
+		sum, _ := s.CreateSummary(ctx, CreateSummaryInput{
+			ConversationID: convID, Kind: SummaryKindLeaf, Content: "leaf", TokenCount: 500,
+		})
+		if err := s.AppendContextSummary(ctx, convID, sum.SummaryID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < FreshTailCount; i++ {
+		m, _ := s.AddMessage(ctx, convID, "user", "fresh", 1)
+		if err := s.AppendContextMessage(ctx, convID, m.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	largeComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
+		return strings.Repeat("x", 10000), "", nil
+	}
+	ce, cancel := newTestCompactionEngineWithStore(s, largeComplete)
+	defer cancel()
+	before, _ := s.GetSummariesByConversation(ctx, convID)
+	id, err := ce.compactCondensed(ctx, convID, "", false)
+	if err != nil {
+		t.Fatalf("compactCondensed: %v", err)
+	}
+	if id != nil {
+		t.Fatal("expected non-shrinking condensed summary to be discarded")
+	}
+	after, _ := s.GetSummariesByConversation(ctx, convID)
+	if len(after) != len(before) {
+		t.Fatalf("non-shrinking summary was persisted: before=%d after=%d", len(before), len(after))
 	}
 }
 
@@ -556,7 +815,7 @@ func TestSelectOldestChunkAtDepthBreaksOnMessage(t *testing.T) {
 		s.AppendContextMessage(ctx, convID, m.ID)
 	}
 
-	chunk, _ := ce.selectOldestChunkAtDepth(ctx, convID, 0)
+	chunk, _ := ce.selectOldestChunkAtDepth(ctx, convID, 0, false)
 	if len(chunk) > 3 {
 		t.Errorf("chunk length = %d, want <= 3 (message breaks chain)", len(chunk))
 	}
@@ -585,7 +844,7 @@ func TestSelectOldestChunkAtDepthMinTokens(t *testing.T) {
 	}
 
 	// Should return nil because total tokens (250) < 2000 minimum
-	chunk, err := ce.selectOldestChunkAtDepth(ctx, convID, 0)
+	chunk, err := ce.selectOldestChunkAtDepth(ctx, convID, 0, false)
 	if err != nil {
 		t.Fatalf("selectOldestChunkAtDepth: %v", err)
 	}
@@ -620,7 +879,7 @@ func TestSelectOldestChunkAtDepthPassesMinTokens(t *testing.T) {
 	}
 
 	// Should return chunk because total tokens (2500) >= 2000
-	chunk, err := ce.selectOldestChunkAtDepth(ctx, convID, 0)
+	chunk, err := ce.selectOldestChunkAtDepth(ctx, convID, 0, false)
 	if err != nil {
 		t.Fatalf("selectOldestChunkAtDepth: %v", err)
 	}
@@ -638,7 +897,7 @@ func TestGenerateLeafSummary(t *testing.T) {
 		{Role: "assistant", Content: "hi there", TokenCount: 5},
 	}
 
-	content, err := ce.generateLeafSummary(ctx, msgs, "")
+	content, _, err := ce.generateLeafSummary(ctx, msgs, "", "")
 	if err != nil {
 		t.Fatalf("generateLeafSummary: %v", err)
 	}
@@ -650,10 +909,10 @@ func TestGenerateLeafSummary(t *testing.T) {
 func TestGenerateLeafSummaryEscalationToAggressive(t *testing.T) {
 	// Level 1 returns summary that's too large (tokens >= input), should escalate to level 2
 	var calls []string
-	escalateComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, error) {
+	escalateComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
 		if contains(prompt, "Aggressive summary policy") {
 			calls = append(calls, "aggressive")
-			return "Short aggressive summary.", nil
+			return "Short aggressive summary.", "", nil
 		}
 		calls = append(calls, "normal")
 		// Return a very long summary to trigger escalation
@@ -661,7 +920,7 @@ func TestGenerateLeafSummaryEscalationToAggressive(t *testing.T) {
 		for i := range longContent {
 			longContent[i] = 'x'
 		}
-		return string(longContent), nil
+		return string(longContent), "", nil
 	}
 
 	s := openTestStore(t)
@@ -672,7 +931,7 @@ func TestGenerateLeafSummaryEscalationToAggressive(t *testing.T) {
 		{Role: "assistant", Content: "response", TokenCount: 10},
 	}
 
-	content, err := ce.generateLeafSummary(context.Background(), msgs, "")
+	content, _, err := ce.generateLeafSummary(context.Background(), msgs, "", "")
 	if err != nil {
 		t.Fatalf("generateLeafSummary: %v", err)
 	}
@@ -702,13 +961,13 @@ func TestGenerateLeafSummaryEscalatesWhenLevel1MissesTarget(t *testing.T) {
 	var calls []string
 	normalContent := strings.Repeat("n", 1000)    // ~404 tokens: below input, above target
 	aggressiveContent := strings.Repeat("a", 450) // ~184 tokens: within aggressive target
-	escalateComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, error) {
+	escalateComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
 		if contains(prompt, "Aggressive summary policy") {
 			calls = append(calls, "aggressive")
-			return aggressiveContent, nil
+			return aggressiveContent, "", nil
 		}
 		calls = append(calls, "normal")
-		return normalContent, nil
+		return normalContent, "", nil
 	}
 
 	s := openTestStore(t)
@@ -719,7 +978,7 @@ func TestGenerateLeafSummaryEscalatesWhenLevel1MissesTarget(t *testing.T) {
 		{Role: "assistant", Content: "response", TokenCount: 500},
 	}
 
-	content, err := ce.generateLeafSummary(context.Background(), msgs, "")
+	content, _, err := ce.generateLeafSummary(context.Background(), msgs, "", "")
 	if err != nil {
 		t.Fatalf("generateLeafSummary: %v", err)
 	}
@@ -734,11 +993,11 @@ func TestGenerateLeafSummaryEscalatesWhenLevel1MissesTarget(t *testing.T) {
 func TestGenerateLeafSummaryAcceptsContentAtTargetBoundary(t *testing.T) {
 	exactTargetContent := strings.Repeat("x", 488) // (488 + 12) * 2 / 5 = 200 tokens
 	var aggressiveCalled bool
-	complete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, error) {
+	complete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
 		if contains(prompt, "Aggressive summary policy") {
 			aggressiveCalled = true
 		}
-		return exactTargetContent, nil
+		return exactTargetContent, "", nil
 	}
 
 	s := openTestStore(t)
@@ -749,7 +1008,7 @@ func TestGenerateLeafSummaryAcceptsContentAtTargetBoundary(t *testing.T) {
 		{Role: "assistant", Content: "response", TokenCount: 286},
 	}
 
-	content, err := ce.generateLeafSummary(context.Background(), msgs, "")
+	content, _, err := ce.generateLeafSummary(context.Background(), msgs, "", "")
 	if err != nil {
 		t.Fatalf("generateLeafSummary: %v", err)
 	}
@@ -763,8 +1022,8 @@ func TestGenerateLeafSummaryAcceptsContentAtTargetBoundary(t *testing.T) {
 
 func TestGenerateLeafSummaryEscalationToTruncation(t *testing.T) {
 	// Both normal and aggressive return empty, should escalate to level 3 truncation
-	emptyComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, error) {
-		return "", nil
+	emptyComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
+		return "", "", nil
 	}
 
 	s := openTestStore(t)
@@ -775,7 +1034,7 @@ func TestGenerateLeafSummaryEscalationToTruncation(t *testing.T) {
 		{Role: "assistant", Content: "response text here", TokenCount: 10},
 	}
 
-	content, err := ce.generateLeafSummary(context.Background(), msgs, "")
+	content, _, err := ce.generateLeafSummary(context.Background(), msgs, "", "")
 	if err != nil {
 		t.Fatalf("generateLeafSummary: %v", err)
 	}
@@ -797,7 +1056,7 @@ func TestGenerateCondensedSummary(t *testing.T) {
 		{SummaryID: "sum_b", Content: "second summary", TokenCount: 100},
 	}
 
-	content, err := ce.generateCondensedSummary(ctx, summaries)
+	content, _, err := ce.generateCondensedSummary(ctx, summaries, "")
 	if err != nil {
 		t.Fatalf("generateCondensedSummary: %v", err)
 	}
@@ -808,8 +1067,8 @@ func TestGenerateCondensedSummary(t *testing.T) {
 
 func TestGenerateCondensedSummaryEscalation(t *testing.T) {
 	// When LLM returns empty, should fall back to deterministic concatenation
-	emptyComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, error) {
-		return "", nil
+	emptyComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
+		return "", "", nil
 	}
 
 	s := openTestStore(t)
@@ -820,7 +1079,7 @@ func TestGenerateCondensedSummaryEscalation(t *testing.T) {
 		{SummaryID: "sum_b", Content: "second summary text", TokenCount: 50},
 	}
 
-	content, err := ce.generateCondensedSummary(context.Background(), summaries)
+	content, _, err := ce.generateCondensedSummary(context.Background(), summaries, "")
 	if err != nil {
 		t.Fatalf("generateCondensedSummary: %v", err)
 	}
@@ -830,15 +1089,98 @@ func TestGenerateCondensedSummaryEscalation(t *testing.T) {
 	}
 }
 
+func TestCompactionPersistsSummarizerModel(t *testing.T) {
+	complete := func(_ context.Context, _ string, _ CompleteOptions) (string, string, error) {
+		return "short summary", "qwen-low", nil
+	}
+
+	t.Run("leaf", func(t *testing.T) {
+		ce, s, convID := newTestCompactionEngine(t)
+		ce.complete = complete
+		ctx := context.Background()
+		for i := 0; i < 40; i++ {
+			m, _ := s.AddMessage(ctx, convID, "user", "message content for compaction test", 100)
+			s.AppendContextMessage(ctx, convID, m.ID)
+		}
+		if _, err := ce.Compact(ctx, convID, CompactInput{}); err != nil {
+			t.Fatalf("Compact: %v", err)
+		}
+		summaries, err := s.GetSummariesByConversation(ctx, convID)
+		if err != nil {
+			t.Fatalf("GetSummariesByConversation: %v", err)
+		}
+		if len(summaries) == 0 {
+			t.Fatal("expected a leaf summary")
+		}
+		for _, sum := range summaries {
+			if sum.Model != "qwen-low" {
+				t.Fatalf("summary model = %q, want qwen-low", sum.Model)
+			}
+		}
+	})
+
+	t.Run("condensed", func(t *testing.T) {
+		s := openTestStore(t)
+		ce, cancel := newTestCompactionEngineWithStore(s, complete)
+		defer cancel()
+		ctx := context.Background()
+		conv, err := s.GetOrCreateConversation(ctx, "test:condensed-model")
+		if err != nil {
+			t.Fatalf("GetOrCreateConversation: %v", err)
+		}
+		convID := conv.ConversationID
+		for i := 0; i < CondensedMinFanout; i++ {
+			now := time.Now().UTC()
+			sum, sumErr := s.CreateSummary(ctx, CreateSummaryInput{
+				ConversationID: convID,
+				Kind:           SummaryKindLeaf,
+				Depth:          0,
+				Content:        fmt.Sprintf("leaf summary %d", i),
+				TokenCount:     1000,
+				EarliestAt:     &now,
+				LatestAt:       &now,
+			})
+			if sumErr != nil {
+				t.Fatalf("CreateSummary: %v", sumErr)
+			}
+			s.AppendContextSummary(ctx, convID, sum.SummaryID)
+		}
+		for i := 0; i < FreshTailCount; i++ {
+			m, _ := s.AddMessage(ctx, convID, "user", "fresh message", 10)
+			s.AppendContextMessage(ctx, convID, m.ID)
+		}
+		if _, compactErr := ce.compactCondensed(ctx, convID, "", false); compactErr != nil {
+			t.Fatalf("compactCondensed: %v", compactErr)
+		}
+		summaries, err := s.GetSummariesByConversation(ctx, convID)
+		if err != nil {
+			t.Fatalf("GetSummariesByConversation: %v", err)
+		}
+		foundCondensed := false
+		for _, sum := range summaries {
+			if sum.Kind != SummaryKindCondensed {
+				continue
+			}
+			foundCondensed = true
+			if sum.Model != "qwen-low" {
+				t.Fatalf("condensed summary model = %q, want qwen-low", sum.Model)
+			}
+		}
+		if !foundCondensed {
+			t.Fatal("expected a condensed summary")
+		}
+	})
+}
+
 // --- Async Condensed Compaction (Phase 2) ---
 
 func TestCompactAsyncReturnsBeforeCondensed(t *testing.T) {
 	// Use a slow CompleteFn to verify Compact returns before condensed finishes
 	var callCount int32
-	slowComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, error) {
+	slowComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
 		atomic.AddInt32(&callCount, 1)
 		time.Sleep(500 * time.Millisecond) // simulate slow LLM
-		return "Slow condensed summary.", nil
+		return "Slow condensed summary.", "", nil
 	}
 
 	s := openTestStore(t)
@@ -907,10 +1249,10 @@ func TestCompactAsyncReturnsBeforeCondensed(t *testing.T) {
 
 func TestCompactAsyncDedup(t *testing.T) {
 	var callCount int32
-	slowComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, error) {
+	slowComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
 		atomic.AddInt32(&callCount, 1)
 		time.Sleep(300 * time.Millisecond)
-		return "Slow condensed summary.", nil
+		return "Slow condensed summary.", "", nil
 	}
 
 	s := openTestStore(t)
@@ -974,7 +1316,7 @@ func TestCompactLeafForceBypassesFreshTail(t *testing.T) {
 	}
 
 	// Without force: should return nil (all in fresh tail)
-	summaryID, err := ce.compactLeaf(ctx, convID)
+	summaryID, err := ce.compactLeaf(ctx, convID, "")
 	if err != nil {
 		t.Fatalf("compactLeaf no-force: %v", err)
 	}
@@ -983,7 +1325,7 @@ func TestCompactLeafForceBypassesFreshTail(t *testing.T) {
 	}
 
 	// With force: should compact despite fresh tail protection
-	summaryID, err = ce.compactLeaf(ctx, convID, true)
+	summaryID, err = ce.compactLeaf(ctx, convID, "", true)
 	if err != nil {
 		t.Fatalf("compactLeaf force: %v", err)
 	}
@@ -1014,7 +1356,7 @@ func TestCompactLeafAccumulatesUpToLeafChunkTokens(t *testing.T) {
 		s.AppendContextMessage(ctx, convID, m.ID)
 	}
 
-	summaryID, err := ce.compactLeaf(ctx, convID)
+	summaryID, err := ce.compactLeaf(ctx, convID, "")
 	if err != nil {
 		t.Fatalf("compactLeaf: %v", err)
 	}
@@ -1035,4 +1377,107 @@ func TestCompactLeafAccumulatesUpToLeafChunkTokens(t *testing.T) {
 		t.Errorf("source tokens = %d, should be <= LeafChunkTokens (%d)",
 			summary.SourceMessageTokenCount, LeafChunkTokens)
 	}
+}
+
+func TestCompactNow_FocusReachesSummaryPrompt(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		prompts []string
+	)
+	record := func(_ context.Context, prompt string, _ CompleteOptions) (string, string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		prompts = append(prompts, prompt)
+		return "short summary", "", nil
+	}
+	ce, s, convID := newTestCompactionEngine(t)
+	ce.complete = record
+	ctx := context.Background()
+
+	// Enough messages outside the fresh tail for one leaf pass.
+	for i := 0; i < FreshTailCount+LeafMinFanout+2; i++ {
+		m, _ := s.AddMessage(ctx, convID, "user", fmt.Sprintf("message %d", i), 100)
+		s.AppendContextMessage(ctx, convID, m.ID)
+	}
+
+	res, err := ce.CompactNow(ctx, convID, "database migration")
+	if err != nil {
+		t.Fatalf("CompactNow: %v", err)
+	}
+	if res.LeafSummaries != 1 {
+		t.Fatalf("LeafSummaries = %d, want 1", res.LeafSummaries)
+	}
+	if len(prompts) == 0 {
+		t.Fatal("expected the summarizer to be called")
+	}
+	for _, p := range prompts {
+		if !strings.Contains(p, "<focus>\ndatabase migration\n</focus>") {
+			t.Fatalf("prompt missing focus block:\n%s", p)
+		}
+	}
+}
+
+func TestCompactNow_NoFocusLeavesPromptUntouched(t *testing.T) {
+	var prompt string
+	ce, s, convID := newTestCompactionEngine(t)
+	ce.complete = func(_ context.Context, p string, _ CompleteOptions) (string, string, error) {
+		prompt = p
+		return "short summary", "", nil
+	}
+	ctx := context.Background()
+	for i := 0; i < FreshTailCount+LeafMinFanout+2; i++ {
+		m, _ := s.AddMessage(ctx, convID, "user", fmt.Sprintf("message %d", i), 100)
+		s.AppendContextMessage(ctx, convID, m.ID)
+	}
+
+	if _, err := ce.CompactNow(ctx, convID, ""); err != nil {
+		t.Fatalf("CompactNow: %v", err)
+	}
+	if prompt == "" || strings.Contains(prompt, "<focus>") {
+		t.Fatalf("expected a prompt without focus block, got:\n%s", prompt)
+	}
+}
+
+func TestCompactNow_NothingToCompact(t *testing.T) {
+	ce, s, convID := newTestCompactionEngine(t)
+	ctx := context.Background()
+	m, _ := s.AddMessage(ctx, convID, "user", "hi", 5)
+	s.AppendContextMessage(ctx, convID, m.ID)
+
+	res, err := ce.CompactNow(ctx, convID, "anything")
+	if err != nil {
+		t.Fatalf("CompactNow: %v", err)
+	}
+	if res.LeafSummaries+res.CondensedSummaries != 0 {
+		t.Fatalf("expected no summaries, got %+v", res)
+	}
+}
+
+func TestCompactNowReportsCondensedInProgress(t *testing.T) {
+	ce, _, convID := newTestCompactionEngine(t)
+	ctx := context.Background()
+
+	// Hold the condensed slot as an automatic loop would.
+	ce.condensing.Store(convID, struct{}{})
+	defer ce.condensing.Delete(convID)
+
+	result, err := ce.CompactNowWithBudget(ctx, convID, "", 0)
+	if err != nil {
+		t.Fatalf("CompactNowWithBudget: %v", err)
+	}
+	if !result.CondensedInProgress {
+		t.Fatalf("CondensedInProgress = false, want true: %+v", result)
+	}
+}
+
+// compactLeaf compresses the oldest contiguous message chunk into a leaf
+// summary without active-turn protection; force bypasses FreshTailCount.
+func (e *CompactionEngine) compactLeaf(
+	ctx context.Context,
+	convID int64,
+	instructions string,
+	force ...bool,
+) (*string, error) {
+	useForce := len(force) > 0 && force[0]
+	return e.compactLeafProtected(ctx, convID, instructions, 0, useForce)
 }

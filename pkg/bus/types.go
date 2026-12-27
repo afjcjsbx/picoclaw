@@ -1,5 +1,7 @@
 package bus
 
+import "github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
+
 // SenderInfo provides structured sender identity information.
 type SenderInfo struct {
 	Platform    string `json:"platform,omitempty"`     // "telegram", "discord", "slack", ...
@@ -16,9 +18,10 @@ type InboundContext struct {
 	Channel string `json:"channel"`
 	Account string `json:"account,omitempty"`
 
-	ChatID   string `json:"chat_id"`
-	ChatType string `json:"chat_type,omitempty"` // direct / group / channel
-	TopicID  string `json:"topic_id,omitempty"`
+	ChatID         string `json:"chat_id"`
+	ChatType       string `json:"chat_type,omitempty"` // direct / group / channel
+	TopicID        string `json:"topic_id,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"` // channel-specific conversation root
 
 	SpaceID   string `json:"space_id,omitempty"`
 	SpaceType string `json:"space_type,omitempty"` // guild / team / workspace / tenant
@@ -42,6 +45,12 @@ type InboundMessage struct {
 	Media      []string       `json:"media,omitempty"`
 	MediaScope string         `json:"media_scope,omitempty"` // media lifecycle scope
 	SessionKey string         `json:"session_key"`
+	AgentID    string         `json:"agent_id,omitempty"`
+
+	// GoalContinuation marks a synthetic /goal continuation turn so it is
+	// never injected into the steering queue of an active turn.
+	GoalContinuation bool `json:"-"`
+	GoalRound        int  `json:"-"`
 
 	// Convenience mirrors derived from Context for runtime consumers.
 	Channel   string `json:"channel"`
@@ -66,11 +75,19 @@ type OutboundScope struct {
 type ContextUsage struct {
 	UsedTokens        int `json:"used_tokens"`
 	TotalTokens       int `json:"total_tokens"`        // model context window
-	HistoryTokens     int `json:"history_tokens"`      // history-message tokens only (what maybeSummarize checks)
+	HistoryTokens     int `json:"history_tokens"`      // history-message tokens only
 	CompressAtTokens  int `json:"compress_at_tokens"`  // hard budget compression threshold (contextWindow - maxTokens)
-	SummarizeAtTokens int `json:"summarize_at_tokens"` // soft summarization trigger (vs history tokens)
+	SummarizeAtTokens int `json:"summarize_at_tokens"` // soft summarization trigger (vs used tokens)
 	UsedPercent       int `json:"used_percent"`        // 0-100, relative to compressAt
 }
+
+// TokenUsage describes provider-reported token counts for an assistant reply.
+// It is carried on outbound messages so non-streaming channels can display the
+// same usage metadata that streaming channels receive from their streamer.
+//
+// The type lives in protocoltypes next to UsageInfo so the conversion between
+// the canonical accounting shape and this transport shape has a single owner.
+type TokenUsage = protocoltypes.TokenUsage
 
 type OutboundMessage struct {
 	Channel          string         `json:"channel"`
@@ -82,6 +99,7 @@ type OutboundMessage struct {
 	Content          string         `json:"content"`
 	ReplyToMessageID string         `json:"reply_to_message_id,omitempty"`
 	ContextUsage     *ContextUsage  `json:"context_usage,omitempty"`
+	Usage            *TokenUsage    `json:"usage,omitempty"`
 }
 
 // MediaPart describes a single media attachment to send.

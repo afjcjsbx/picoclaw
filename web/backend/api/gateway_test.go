@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/auth"
-	"github.com/sipeed/picoclaw/pkg/config"
-	ppid "github.com/sipeed/picoclaw/pkg/pid"
-	"github.com/sipeed/picoclaw/web/backend/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/auth"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	ppid "github.com/afjcjsbx/picoclaw/pkg/pid"
+	"github.com/afjcjsbx/picoclaw/web/backend/utils"
 )
 
 func startLongRunningProcess(t *testing.T) *exec.Cmd {
@@ -98,6 +98,7 @@ func resetGatewayTestState(t *testing.T) {
 	originalHealthGet := gatewayHealthGet
 	originalProcessMatcher := gatewayProcessMatcher
 	originalExecCommand := gatewayExecCommand
+	originalKillProcessGroup := gatewayKillProcessGroup
 	originalRestartGracePeriod := gatewayRestartGracePeriod
 	originalRestartForceKillWindow := gatewayRestartForceKillWindow
 	originalRestartPollInterval := gatewayRestartPollInterval
@@ -106,6 +107,7 @@ func resetGatewayTestState(t *testing.T) {
 		gatewayHealthGet = originalHealthGet
 		gatewayProcessMatcher = originalProcessMatcher
 		gatewayExecCommand = originalExecCommand
+		gatewayKillProcessGroup = originalKillProcessGroup
 		gatewayRestartGracePeriod = originalRestartGracePeriod
 		gatewayRestartForceKillWindow = originalRestartForceKillWindow
 		gatewayRestartPollInterval = originalRestartPollInterval
@@ -113,6 +115,7 @@ func resetGatewayTestState(t *testing.T) {
 		gateway.mu.Lock()
 		gateway.cmd = nil
 		gateway.pidData = nil
+		gateway.ipc = false
 		gateway.owned = false
 		gateway.bootDefaultModel = ""
 		gateway.bootConfigSignature = ""
@@ -661,6 +664,93 @@ func TestGatewayStartReady_LocalModelWithoutAPIKey(t *testing.T) {
 	}
 	if ready {
 		t.Fatalf("gatewayStartReady() ready = true, want false without a running local service")
+	}
+	if !strings.Contains(reason, "not reachable") {
+		t.Fatalf("gatewayStartReady() reason = %q, want contains %q", reason, "not reachable")
+	}
+}
+
+func TestGatewayStartReady_LocalModelUnreachableWithReadyFallback(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+	resetModelProbeHooks(t)
+
+	probeOpenAICompatibleModelFunc = func(apiBase, modelID, apiKey string) bool {
+		return false
+	}
+
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	cfg.ModelList = []*config.ModelConfig{
+		{
+			ModelName: "local-vllm",
+			Model:     "vllm/custom-model",
+			APIBase:   "http://localhost:8000/v1",
+		},
+		{
+			ModelName: "remote-fallback",
+			Provider:  "openai",
+			Model:     "gpt-4o",
+			APIBase:   "https://api.example.com/v1",
+		},
+	}
+	cfg.ModelList[1].SetAPIKey("remote-key")
+	cfg.Agents.Defaults.ModelName = "local-vllm"
+	cfg.Agents.Defaults.ModelFallbacks = []string{"remote-fallback"}
+	if err = config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig() error = %v", err)
+	}
+
+	h := NewHandler(configPath)
+	ready, reason, err := h.gatewayStartReady()
+	if err != nil {
+		t.Fatalf("gatewayStartReady() error = %v", err)
+	}
+	if !ready {
+		t.Fatalf("gatewayStartReady() ready = false, want true with a ready fallback (reason=%q)", reason)
+	}
+}
+
+func TestGatewayStartReady_LocalModelUnreachableWithUnreadyFallback(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+	resetModelProbeHooks(t)
+
+	probeOpenAICompatibleModelFunc = func(apiBase, modelID, apiKey string) bool {
+		return false
+	}
+
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	cfg.ModelList = []*config.ModelConfig{
+		{
+			ModelName: "local-vllm",
+			Model:     "vllm/custom-model",
+			APIBase:   "http://localhost:8000/v1",
+		},
+		{
+			ModelName: "local-fallback",
+			Model:     "lmstudio/custom-model",
+			APIBase:   "http://localhost:1234/v1",
+		},
+	}
+	cfg.Agents.Defaults.ModelName = "local-vllm"
+	cfg.Agents.Defaults.ModelFallbacks = []string{"local-fallback"}
+	if err = config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig() error = %v", err)
+	}
+
+	h := NewHandler(configPath)
+	ready, reason, err := h.gatewayStartReady()
+	if err != nil {
+		t.Fatalf("gatewayStartReady() error = %v", err)
+	}
+	if ready {
+		t.Fatal("gatewayStartReady() ready = true, want false when no fallback is reachable")
 	}
 	if !strings.Contains(reason, "not reachable") {
 		t.Fatalf("gatewayStartReady() reason = %q, want contains %q", reason, "not reachable")
@@ -1965,6 +2055,18 @@ func TestConfigSignatureChangesWithDefaultProvider(t *testing.T) {
 	}
 }
 
+func TestChannelSignaturesIncludeCommandsEnabled(t *testing.T) {
+	cfg := config.DefaultConfig()
+	before := strings.Join(computeChannelSignatures(cfg.Channels), "\n")
+
+	cfg.Channels.Get(config.ChannelTelegram).CommandsEnabled = boolPointer(false)
+	after := strings.Join(computeChannelSignatures(cfg.Channels), "\n")
+
+	if before == after {
+		t.Fatal("channel signatures should change when commands_enabled changes")
+	}
+}
+
 func TestGatewayStatusRequiresRestartAfterWebSearchConfigChange(t *testing.T) {
 	resetGatewayTestState(t)
 
@@ -1973,7 +2075,7 @@ func TestGatewayStatusRequiresRestartAfterWebSearchConfigChange(t *testing.T) {
 	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
 	cfg.ModelList[0].SetAPIKey("test-key")
 	cfg.Tools.Web.Enabled = true
-	cfg.Tools.Web.Provider = "sogou"
+	cfg.Tools.Web.Provider = "keenable"
 	if err := config.SaveConfig(configPath, cfg); err != nil {
 		t.Fatalf("SaveConfig() error = %v", err)
 	}
@@ -1999,7 +2101,7 @@ func TestGatewayStatusRequiresRestartAfterWebSearchConfigChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
-	updatedCfg.Tools.Web.Provider = "duckduckgo"
+	updatedCfg.Tools.Web.Provider = "firecrawl"
 	if err := config.SaveConfig(configPath, updatedCfg); err != nil {
 		t.Fatalf("SaveConfig() error = %v", err)
 	}
@@ -2312,6 +2414,9 @@ func TestGatewayRestartKeepsOldProcessWhenItDoesNotExitInTime(t *testing.T) {
 	gatewayRestartGracePeriod = 150 * time.Millisecond
 	gatewayRestartForceKillWindow = 150 * time.Millisecond
 	gatewayRestartPollInterval = 10 * time.Millisecond
+	// Pretend the force-kill succeeded while leaving the process alive, so the
+	// test exercises the "old gateway did not exit" error path.
+	gatewayKillProcessGroup = func(*exec.Cmd) error { return nil }
 
 	gateway.mu.Lock()
 	gateway.cmd = cmd
@@ -2337,6 +2442,43 @@ func TestGatewayRestartKeepsOldProcessWhenItDoesNotExitInTime(t *testing.T) {
 	}
 	if status != "running" {
 		t.Fatalf("runtimeStatus = %q, want %q", status, "running")
+	}
+}
+
+func TestGatewayRestartForceKillsWithProcessGroupHelper(t *testing.T) {
+	resetGatewayTestState(t)
+
+	if runtime.GOOS == "windows" {
+		t.Skip("TERM handling differs on Windows")
+	}
+
+	cmd := startIgnoringTermProcess(t)
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	})
+
+	gatewayRestartGracePeriod = 100 * time.Millisecond
+	gatewayRestartForceKillWindow = time.Second
+	gatewayRestartPollInterval = 10 * time.Millisecond
+
+	called := false
+	gatewayKillProcessGroup = func(c *exec.Cmd) error {
+		called = true
+		killErr := c.Process.Kill()
+		// Model the launcher's wait goroutine so the process is reaped and the
+		// restart path can observe the exit.
+		_ = c.Wait()
+		return killErr
+	}
+
+	if err := stopGatewayProcessForRestart(cmd); err != nil {
+		t.Fatalf("stopGatewayProcessForRestart() error = %v", err)
+	}
+	if !called {
+		t.Fatal("expected restart timeout to force-kill through gatewayKillProcessGroup")
 	}
 }
 

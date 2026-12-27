@@ -1,3 +1,7 @@
+---
+lang: zh
+description: "统一 pkg/agent 包的文件命名，解决 loop_ 前缀造成的命名混乱与职责边界不清，并给出重命名后的文件布局。"
+---
 # Agent 文件重命名计划
 
 ## 目标
@@ -79,7 +83,6 @@ pkg/agent/
 │              Turn Coordinator (turn_coord.go)           │
 │  - runTurn(): 主协调器                                  │
 │  - abortTurn(): 中止                                  │
-│  - askSideQuestion(): 侧问                             │
 │  - selectCandidates(): 模型选择                        │
 └─────────────────────────────────────────────────────────┘
                           │

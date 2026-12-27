@@ -3,6 +3,8 @@
 package utils
 
 import (
+	"errors"
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -25,4 +27,17 @@ func ApplyLauncherProcAttrs(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.HideWindow = true
+}
+
+// KillLauncherProcessGroup force-kills a launcher-managed child on Windows,
+// where process groups are not used by the launcher.
+func KillLauncherProcessGroup(cmd *exec.Cmd) error {
+	if cmd == nil || cmd.Process == nil {
+		return nil
+	}
+	err := cmd.Process.Kill()
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return nil
 }

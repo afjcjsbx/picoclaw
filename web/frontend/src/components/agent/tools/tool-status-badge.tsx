@@ -13,11 +13,10 @@ export function ToolStatusBadge({ status }: ToolStatusBadgeProps) {
   return (
     <span
       className={cn(
-        "shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium tracking-wide sm:text-[11px]",
+        "border-border font-label inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 text-[10px] font-medium tracking-wide uppercase",
         status === "enabled" &&
-          "bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400",
-        status === "blocked" &&
-          "bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400",
+          "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+        status === "blocked" && "bg-pc-yellow/10 text-brand",
         status === "disabled" &&
           "bg-muted text-muted-foreground/80 dark:bg-muted-foreground/20 dark:text-muted-foreground",
       )}

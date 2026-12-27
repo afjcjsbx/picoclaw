@@ -4,12 +4,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestProbeLocalModelAvailability_OpenAICompatibleIncludesAPIKey(t *testing.T) {
@@ -55,6 +53,31 @@ func TestProbeOpenAICompatibleModel_SupportsBareArrayModels(t *testing.T) {
 	}
 }
 
+func TestProbeModelConnectivity_AllowsSlowRemoteModelsEndpoint(t *testing.T) {
+	const delay = 900 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(delay)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":[{"id":"gpt-4o-mini"}]}`)
+	}))
+	defer srv.Close()
+
+	model := &config.ModelConfig{
+		ModelName: "slow-remote",
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		APIBase:   srv.URL + "/v1",
+	}
+	model.SetAPIKey("test-key")
+
+	if !probeModelConnectivity(model) {
+		t.Fatal("probeModelConnectivity() = false, want true when endpoint takes longer than local probe timeout")
+	}
+	if probeOpenAICompatibleModel(srv.URL+"/v1", "gpt-4o-mini", "test-key") {
+		t.Fatal("probeOpenAICompatibleModel() = true, want local probe to keep the short timeout")
+	}
+}
+
 func TestRequiresRuntimeProbe_LMStudio(t *testing.T) {
 	if !requiresRuntimeProbe(&config.ModelConfig{
 		Model: "lmstudio/openai/gpt-oss-20b",
@@ -96,6 +119,82 @@ func TestModelProbeAPIBase_GPT4FreeDefault(t *testing.T) {
 	got := modelProbeAPIBase(&config.ModelConfig{Model: "gpt4free/gpt-4o-mini"})
 	if got != "http://localhost:1337/v1" {
 		t.Fatalf("modelProbeAPIBase(gpt4free) = %q, want %q", got, "http://localhost:1337/v1")
+	}
+}
+
+func TestProbeLocalModelAvailability_AnthropicUsesTCPProbe(t *testing.T) {
+	originalTCPProbe := probeTCPServiceFunc
+	originalOpenAIProbe := probeOpenAICompatibleModelFunc
+	defer func() {
+		probeTCPServiceFunc = originalTCPProbe
+		probeOpenAICompatibleModelFunc = originalOpenAIProbe
+	}()
+
+	const apiBase = "http://127.0.0.1:18099"
+	tcpCalled := false
+	openAICalled := false
+	probeTCPServiceFunc = func(got string) bool {
+		tcpCalled = true
+		if got != apiBase {
+			t.Fatalf("TCP probe apiBase = %q, want %q", got, apiBase)
+		}
+		return true
+	}
+	probeOpenAICompatibleModelFunc = func(string, string, string) bool {
+		openAICalled = true
+		return true
+	}
+
+	model := &config.ModelConfig{
+		ModelName: "local-claude-5",
+		Model:     "anthropic-messages/claude-sonnet-5-5",
+		APIBase:   apiBase,
+	}
+	model.SetAPIKey("test-key")
+
+	if !probeLocalModelAvailability(model) {
+		t.Fatal("probeLocalModelAvailability(anthropic-messages) = false, want true")
+	}
+	if !tcpCalled {
+		t.Fatal("TCP probe was not called for a local Anthropic endpoint")
+	}
+	if openAICalled {
+		t.Fatal("OpenAI /models probe must not be used for a local Anthropic endpoint")
+	}
+}
+
+func TestProbeModelConnectivity_AnthropicUsesNativeHeaders(t *testing.T) {
+	const apiKey = "test-key"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Fatalf("path = %q, want %q", r.URL.Path, "/v1/models")
+		}
+		if got := r.URL.Query().Get("limit"); got != "1000" {
+			t.Fatalf("limit = %q, want %q", got, "1000")
+		}
+		if got := r.Header.Get("X-Api-Key"); got != apiKey {
+			t.Fatalf("X-Api-Key = %q, want %q", got, apiKey)
+		}
+		if got := r.Header.Get("Anthropic-Version"); got != anthropicAPIVersion {
+			t.Fatalf("Anthropic-Version = %q, want %q", got, anthropicAPIVersion)
+		}
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Fatalf("Authorization = %q, want empty", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":[{"id":"claude-sonnet-5-5"}]}`)
+	}))
+	defer srv.Close()
+
+	model := &config.ModelConfig{
+		ModelName: "anthropic-5",
+		Model:     "anthropic-messages/claude-sonnet-5-5",
+		APIBase:   srv.URL,
+	}
+	model.SetAPIKey(apiKey)
+
+	if !probeModelConnectivity(model) {
+		t.Fatal("probeModelConnectivity(anthropic) = false, want true")
 	}
 }
 
@@ -218,7 +317,7 @@ func TestModelProbeCacheKey_IgnoresDisplayAndConnectionFields(t *testing.T) {
 	}
 }
 
-func TestProbeLocalModelAvailability_SuccessBackoff(t *testing.T) {
+func TestProbeLocalModelAvailability_CachesTTL(t *testing.T) {
 	resetModelProbeHooks(t)
 
 	now := time.Unix(1700000000, 0)
@@ -236,6 +335,7 @@ func TestProbeLocalModelAvailability_SuccessBackoff(t *testing.T) {
 		APIBase:   "http://127.0.0.1:8000/v1",
 	}
 
+	// First call fires the probe.
 	if !probeLocalModelAvailability(model) {
 		t.Fatal("first probe result = false, want true")
 	}
@@ -243,39 +343,34 @@ func TestProbeLocalModelAvailability_SuccessBackoff(t *testing.T) {
 		t.Fatalf("probe calls after first probe = %d, want 1", calls)
 	}
 
+	// Immediate re-check uses cache.
 	if !probeLocalModelAvailability(model) {
 		t.Fatal("cached probe result = false, want true")
 	}
 	if calls != 1 {
-		t.Fatalf("probe calls after immediate re-check = %d, want 1", calls)
+		t.Fatalf("probe calls after immediate re-check = %d, want 1 (should be cached)", calls)
 	}
 
-	now = now.Add(modelProbeSuccessBaseInterval)
+	// Just before TTL expiry still cached.
+	now = now.Add(modelProbeCacheTTL - time.Millisecond)
 	if !probeLocalModelAvailability(model) {
-		t.Fatal("second probe result = false, want true")
+		t.Fatal("probe result just before TTL = false, want true")
+	}
+	if calls != 1 {
+		t.Fatalf("probe calls before TTL expiry = %d, want 1", calls)
+	}
+
+	// At or after TTL expiry, probe fires again.
+	now = now.Add(time.Millisecond)
+	if !probeLocalModelAvailability(model) {
+		t.Fatal("probe result after TTL expiry = false, want true")
 	}
 	if calls != 2 {
-		t.Fatalf("probe calls after success backoff window = %d, want 2", calls)
-	}
-
-	now = now.Add(modelProbeSuccessBaseInterval)
-	if !probeLocalModelAvailability(model) {
-		t.Fatal("cached result after doubled backoff = false, want true")
-	}
-	if calls != 2 {
-		t.Fatalf("probe calls before doubled backoff expires = %d, want 2", calls)
-	}
-
-	now = now.Add(modelProbeSuccessBaseInterval)
-	if !probeLocalModelAvailability(model) {
-		t.Fatal("third probe result = false, want true")
-	}
-	if calls != 3 {
-		t.Fatalf("probe calls after doubled backoff expires = %d, want 3", calls)
+		t.Fatalf("probe calls after TTL expiry = %d, want 2", calls)
 	}
 }
 
-func TestProbeLocalModelAvailability_FailureBackoff(t *testing.T) {
+func TestProbeLocalModelAvailability_CachesFailure(t *testing.T) {
 	resetModelProbeHooks(t)
 
 	now := time.Unix(1700000100, 0)
@@ -300,144 +395,21 @@ func TestProbeLocalModelAvailability_FailureBackoff(t *testing.T) {
 		t.Fatalf("probe calls after first failure = %d, want 1", calls)
 	}
 
+	// Immediate re-check uses cache.
 	if probeLocalModelAvailability(model) {
 		t.Fatal("cached failed probe result = true, want false")
 	}
 	if calls != 1 {
-		t.Fatalf("probe calls after immediate failed re-check = %d, want 1", calls)
+		t.Fatalf("probe calls after immediate re-check = %d, want 1 (should be cached)", calls)
 	}
 
-	now = now.Add(modelProbeFailureBaseInterval)
+	// After TTL, failure re-probes.
+	now = now.Add(modelProbeCacheTTL)
 	if probeLocalModelAvailability(model) {
-		t.Fatal("second failed probe result = true, want false")
+		t.Fatal("re-probe after TTL = true, want false")
 	}
 	if calls != 2 {
-		t.Fatalf("probe calls after failure backoff window = %d, want 2", calls)
-	}
-
-	now = now.Add(modelProbeFailureBaseInterval)
-	if probeLocalModelAvailability(model) {
-		t.Fatal("cached failure after doubled backoff = true, want false")
-	}
-	if calls != 2 {
-		t.Fatalf("probe calls before doubled failure backoff expires = %d, want 2", calls)
-	}
-
-	now = now.Add(modelProbeFailureBaseInterval)
-	if probeLocalModelAvailability(model) {
-		t.Fatal("third failed probe result = true, want false")
-	}
-	if calls != 3 {
-		t.Fatalf("probe calls after doubled failure backoff expires = %d, want 3", calls)
-	}
-}
-
-func TestProbeLocalModelAvailability_ResultFlipResetsBackoff(t *testing.T) {
-	resetModelProbeHooks(t)
-
-	now := time.Unix(1700000200, 0)
-	modelProbeNowFunc = func() time.Time { return now }
-
-	results := []bool{true, false, false}
-	index := 0
-	probeOpenAICompatibleModelFunc = func(apiBase, modelID, apiKey string) bool {
-		if index >= len(results) {
-			return false
-		}
-		result := results[index]
-		index++
-		return result
-	}
-
-	model := &config.ModelConfig{
-		ModelName: "local-vllm",
-		Model:     "vllm/custom-model",
-		APIBase:   "http://127.0.0.1:8000/v1",
-	}
-
-	if !probeLocalModelAvailability(model) {
-		t.Fatal("first probe result = false, want true")
-	}
-
-	now = now.Add(modelProbeSuccessBaseInterval)
-	if probeLocalModelAvailability(model) {
-		t.Fatal("second probe result = true, want false")
-	}
-
-	now = now.Add(modelProbeFailureBaseInterval)
-	if probeLocalModelAvailability(model) {
-		t.Fatal("third probe result = true, want false")
-	}
-
-	if index != 3 {
-		t.Fatalf("probe invocations = %d, want 3", index)
-	}
-}
-
-func TestProbeLocalModelAvailability_DeduplicatesInflightProbe(t *testing.T) {
-	resetModelProbeHooks(t)
-
-	now := time.Unix(1700000300, 0)
-	modelProbeNowFunc = func() time.Time { return now }
-
-	var calls int32
-	probeStarted := make(chan struct{})
-	releaseProbe := make(chan struct{})
-
-	probeOpenAICompatibleModelFunc = func(apiBase, modelID, apiKey string) bool {
-		if atomic.AddInt32(&calls, 1) == 1 {
-			close(probeStarted)
-		}
-		<-releaseProbe
-		return true
-	}
-
-	model := &config.ModelConfig{
-		ModelName: "local-vllm",
-		Model:     "vllm/custom-model",
-		APIBase:   "http://127.0.0.1:8000/v1",
-	}
-
-	const workers = 8
-	var wg sync.WaitGroup
-	results := make(chan bool, workers)
-	workerStarted := make(chan struct{}, workers)
-
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			workerStarted <- struct{}{}
-			results <- probeLocalModelAvailability(model)
-		}()
-	}
-
-	for range workers {
-		<-workerStarted
-	}
-
-	select {
-	case <-probeStarted:
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("probe did not start in time")
-	}
-
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("concurrent probe calls = %d, want 1", got)
-	}
-
-	close(releaseProbe)
-	wg.Wait()
-	close(results)
-
-	for result := range results {
-		if !result {
-			t.Fatal("deduplicated probe result = false, want true")
-		}
-	}
-
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("final probe calls = %d, want 1", got)
+		t.Fatalf("probe calls after TTL expiry = %d, want 2", calls)
 	}
 }
 
@@ -456,5 +428,90 @@ func TestOllamaModelMatches_WithTagRequiresExactTag(t *testing.T) {
 	}
 	if !ollamaModelMatches("llama3", "llama3") {
 		t.Fatal("ollamaModelMatches() = false, want true when both candidate and request omit tag (latest)")
+	}
+}
+
+func TestProbeGeminiModel_HeaderAuth(t *testing.T) {
+	const apiKey = "test-gemini-key"
+	called := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called++
+		if r.URL.Path != "/v1beta/models" {
+			t.Fatalf("path = %q, want %q", r.URL.Path, "/v1beta/models")
+		}
+		if got := r.Header.Get("X-Goog-Api-Key"); got != apiKey {
+			http.Error(w, "missing auth", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(
+			`{"models":[{"name":"models/gemini-3-flash-preview"},{"name":"models/gemini-2.5-flash"}]}`,
+		))
+	}))
+	defer srv.Close()
+
+	got := probeGeminiModel(srv.URL+"/v1beta", "gemini-3-flash-preview", apiKey)
+	if !got {
+		t.Fatal("probeGeminiModel() = false, want true with valid x-goog-api-key header")
+	}
+	if called != 1 {
+		t.Fatalf("handler called %d times, want 1", called)
+	}
+}
+
+func TestProbeGeminiModel_QueryParamAuth(t *testing.T) {
+	const apiKey = "test-gemini-key"
+	called := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called++
+		if r.URL.Path != "/v1beta/models" {
+			t.Fatalf("path = %q, want %q", r.URL.Path, "/v1beta/models")
+		}
+		// First call: header auth (no key header) -> 401
+		// Second call: query param auth -> success
+		if r.Header.Get("X-Goog-Api-Key") != "" {
+			http.Error(w, "missing auth", http.StatusUnauthorized)
+			return
+		}
+		if got := r.URL.Query().Get("key"); got != apiKey {
+			http.Error(w, "missing auth", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-3.5-flash-lite"}]}`))
+	}))
+	defer srv.Close()
+
+	got := probeGeminiModel(srv.URL+"/v1beta", "gemini-3.5-flash-lite", apiKey)
+	if !got {
+		t.Fatal("probeGeminiModel() = false, want true with valid key query param")
+	}
+	if called != 2 {
+		t.Fatalf("handler called %d times, want 2 (header auth fails, then query param succeeds)", called)
+	}
+}
+
+func TestProbeGeminiModel_WithModelsPrefix(t *testing.T) {
+	const apiKey = "test-gemini-key"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-3.1-flash-lite"}]}`))
+	}))
+	defer srv.Close()
+
+	// Should match with models/ prefix stripped
+	got := probeGeminiModel(srv.URL+"/v1beta", "gemini-3.1-flash-lite", apiKey)
+	if !got {
+		t.Fatal("probeGeminiModel() = false, want true when API returns models/ prefix")
+	}
+}
+
+func TestProbeGeminiModel_EmptyKeyFails(t *testing.T) {
+	got := probeGeminiModel("https://generativelanguage.googleapis.com/v1beta", "gemini-3-flash-preview", "")
+	if got {
+		t.Fatal("probeGeminiModel() = true, want false when api key is empty")
 	}
 }

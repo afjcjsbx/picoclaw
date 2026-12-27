@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
 )
 
 func TestIsTrustedDirectSender(t *testing.T) {
@@ -150,7 +150,10 @@ func TestUntrustedMessageRemainsWrappedInSessionHistory(t *testing.T) {
 		t.Fatalf("first processMessage() error = %v", err)
 	}
 
-	history := al.GetRegistry().GetDefaultAgent().Sessions.GetHistory(sessionKey)
+	history, err := al.GetRegistry().GetDefaultAgent().Sessions.GetHistory(context.Background(), sessionKey)
+	if err != nil {
+		t.Fatalf("GetHistory() error = %v", err)
+	}
 	var wrapped string
 	for _, historyMsg := range history {
 		if historyMsg.Role == "user" && strings.Contains(historyMsg.Content, "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"") {

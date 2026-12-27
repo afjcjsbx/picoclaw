@@ -8,10 +8,10 @@ import (
 // Build-time variables injected via ldflags during build process.
 // These are set by the Makefile or .goreleaser.yaml using the -X flag:
 //
-//	-X github.com/sipeed/picoclaw/pkg/config.Version=<version>
-//	-X github.com/sipeed/picoclaw/pkg/config.GitCommit=<commit>
-//	-X github.com/sipeed/picoclaw/pkg/config.BuildTime=<timestamp>
-//	-X github.com/sipeed/picoclaw/pkg/config.GoVersion=<go-version>
+//	-X github.com/afjcjsbx/picoclaw/pkg/config.Version=<version>
+//	-X github.com/afjcjsbx/picoclaw/pkg/config.GitCommit=<commit>
+//	-X github.com/afjcjsbx/picoclaw/pkg/config.BuildTime=<timestamp>
+//	-X github.com/afjcjsbx/picoclaw/pkg/config.GoVersion=<go-version>
 var (
 	Version   = "dev" // Default value when not built with ldflags
 	GitCommit string  // Git commit SHA (short)
@@ -36,6 +36,24 @@ func FormatBuildInfo() (string, string) {
 		goVer = runtime.Version()
 	}
 	return build, goVer
+}
+
+// CurrentBuildInfo returns the build metadata compiled into this binary.
+// It is the source of truth for the build_info block written to config files.
+func CurrentBuildInfo() BuildInfo {
+	return BuildInfo{
+		Version:   Version,
+		GitCommit: GitCommit,
+		BuildTime: BuildTime,
+		GoVersion: effectiveGoVersion(),
+	}
+}
+
+func effectiveGoVersion() string {
+	if GoVersion != "" {
+		return GoVersion
+	}
+	return runtime.Version()
 }
 
 // GetVersion returns the version string

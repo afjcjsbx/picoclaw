@@ -1,3 +1,6 @@
+---
+description: "How the PicoClaw hook system works as implemented today: hook kinds, the lifecycle events they observe, and how to register one."
+---
 # Hook System Guide
 
 This document describes the hook system that is implemented in the current repository, not the older design draft.
@@ -36,7 +39,7 @@ Hooks can return different actions to control the flow:
 | --- | --- | --- |
 | `continue` | All interceptors | Pass through without modification |
 | `modify` | `before_llm`, `after_llm`, `before_tool`, `after_tool` | Modify request/response and continue |
-| `respond` | `before_tool` | Return a tool result directly, skip actual tool execution |
+| `respond` | `before_tool` | Return a tool result directly, skip actual tool execution. Also skips `approve_tool` and `after_tool`. |
 | `deny_tool` | `before_tool` | Deny tool execution, return error message |
 | `abort_turn` | All interceptors | Abort the current turn |
 | `hard_abort` | All interceptors | Force stop the entire agent loop |
@@ -54,6 +57,16 @@ When a hook returns `respond` with a `HookResult`, the agent loop:
 2. Uses the provided result as if the tool had executed
 3. Continues the turn normally with the result
 
+Because `respond` provides the final result, both `approve_tool` and `after_tool`
+are skipped for that tool call. This is a deliberate design decision (the hook
+supplies the answer), and it also means `respond` bypasses `ApproveTool`
+approval checks. Use `deny_tool` when you want to reject a tool instead of
+answering it.
+
+Note on `before_llm` tool injection: a hook may add new tool definitions in
+`before_llm` (additive injection). It cannot remove or rewrite definitions that
+were already present; those are preserved by the host.
+
 Example (Go in-process hook):
 
 ```go
@@ -63,7 +76,7 @@ func (h *MyHook) BeforeTool(
 ) (*agent.ToolCallHookRequest, agent.HookDecision, error) {
     if call.Tool == "my_plugin_tool" {
         next := call.Clone()
-        next.HookResult = &tools.ToolResult{
+        next.HookResult = &toolshared.ToolResult{
             ForLLM:  "Plugin tool executed successfully",
             Silent:  false,
             IsError: false,
@@ -109,6 +122,19 @@ Global defaults live under `hooks.defaults`:
 - `approval_timeout_ms`
 
 Note: the current implementation does not support per-process-hook `timeout_ms`. Timeouts are global defaults.
+
+## Failure Handling
+
+Policy interception stages fail closed by default:
+
+- `before_tool` — if an interceptor returns an error or exceeds `interceptor_timeout_ms`, the tool call is denied with `deny_tool` instead of continuing. The decision carries `outcome: "hook_error"` for an error or `outcome: "hook_timeout"` for a timeout; a caller cancellation carries `outcome: "hook_canceled"` and is recorded separately from a hook timeout; an explicit policy decision from a healthy hook carries `outcome: "denied"`. A failing guard decides immediately and is not bypassed by a later hook.
+- `before_llm` — an interceptor error, timeout, or caller cancellation aborts the turn with `abort_turn` and the same `hook_error` / `hook_timeout` / `hook_canceled` outcome values; an explicit abort from a healthy hook carries `outcome: "denied"`.
+- `after_llm` / `after_tool` — these post-processing/observational stages fail open: an error or timeout leaves the current response or result unchanged and later after-stage hooks still run.
+- `approve_tool` — approval hooks always fail closed (`approved: false`) on error or timeout.
+
+An observation-oriented policy hook that must not block work can explicitly opt out with `fail_open: true` on a process hook or plugin hook, or `HookRegistration.FailOpen = true` for in-process hooks. The default is `false` (fail closed). `fail_open` only affects `before_tool` and `before_llm`; approval and after-stage behavior is fixed as described above.
+
+When a policy hook denies a tool call, the `agent.tool.exec_skipped` runtime event exposes the decision outcome as `hook_outcome` (`denied`, `hook_error`, `hook_timeout`, or `hook_canceled`).
 
 ## Quick Start
 
@@ -195,9 +221,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/agent"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/agent"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 type ExampleLoggerHookOptions struct {
@@ -351,68 +377,13 @@ if err := al.MountHook(agent.NamedHook("example-logger", hook)); err != nil {
 }
 ```
 
-### If You Also Want Config Mounting
-
-The hook system supports builtin hooks, but that requires you to compile the factory into your binary. In practice, that means you need registration code like this alongside the hook definition above:
-
-```go
-package myhooks
-
-import (
-	"context"
-	"encoding/json"
-	"fmt"
-
-	"github.com/sipeed/picoclaw/pkg/agent"
-	"github.com/sipeed/picoclaw/pkg/config"
-)
-
-func init() {
-	if err := agent.RegisterBuiltinHook("example_logger", func(
-		ctx context.Context,
-		spec config.BuiltinHookConfig,
-	) (any, error) {
-		_ = ctx
-
-		var opts ExampleLoggerHookOptions
-		if len(spec.Config) > 0 {
-			if err := json.Unmarshal(spec.Config, &opts); err != nil {
-				return nil, fmt.Errorf("decode example_logger config: %w", err)
-			}
-		}
-		return NewExampleLoggerHook(opts), nil
-	}); err != nil {
-		panic(err)
-	}
-}
-```
-
-Only after you register that builtin will the following config work:
-
-```json
-{
-  "hooks": {
-    "enabled": true,
-    "builtins": {
-      "example_logger": {
-        "enabled": true,
-        "priority": 10,
-        "config": {
-          "log_file": "/tmp/picoclaw-hook-example-logger.log",
-          "log_events": true
-        }
-      }
-    }
-  }
-}
-```
-
 ### How To Observe It
 
 - If `log_file` is set, each hook call is appended as JSON Lines
 - If `log_file` is not set, the hook still writes summaries to the gateway log
 - Requests that only hit the LLM path usually show `before_llm` and `after_llm`
 - Requests that trigger tools usually also show `before_tool`, `approve_tool`, and `after_tool`
+- With `max_parallel_tool_calls` > 1, all `before_tool`/`approve_tool` calls of a parallel segment run first, in call order, then the tools run concurrently, then `after_tool` runs per call in call order. See [Parallel Tool Calls](../parallel-tool-calls.md)
 - If `log_events=true`, you will also see `event`
 
 Typical log lines:
@@ -689,12 +660,6 @@ The host does not currently accept new RPCs initiated by the process hook. In pr
 
 ## Configuration Fields
 
-### `hooks.builtins.<name>`
-
-- `enabled`
-- `priority`
-- `config`
-
 ### `hooks.processes.<name>`
 
 - `enabled`
@@ -705,14 +670,21 @@ The host does not currently accept new RPCs initiated by the process hook. In pr
 - `dir`
 - `env`
 - `observe`
+  Runtime event kinds to subscribe to. Each entry is a kind string such as
+  `agent.turn.end` or a legacy alias. The values `"*"` and `"all"` (and the
+  empty string `""`) subscribe to every runtime event kind. All families
+  (`channel.*`, `bus.*`, `gateway.*`, `mcp.*`, and `agent.*`) are observable;
+  see [Runtime Events](../runtime-events.md) for the full catalog.
 - `intercept`
+- `fail_open`
+  Optional boolean (default `false`). When `false`, a `before_tool` or `before_llm` hook error or timeout fails closed: tool execution is denied or the turn is aborted. Set `true` to make the host continue after that hook's error or timeout instead.
 
 ## Troubleshooting
 
 If a hook looks like it is not firing, check these in order:
 
 1. `hooks.enabled`
-2. Whether the target builtin or process hook is `enabled`
+2. Whether the target process hook is `enabled`
 3. Whether the process-hook `command` path is correct
 4. Whether you are watching the correct log file
 5. Whether the current request actually reached the stage you care about

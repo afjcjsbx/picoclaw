@@ -9,23 +9,19 @@ export function Stats({ stats }: { stats: SkillStatItem[] }) {
   return (
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       {stats.map((stat) => (
-        <Card
-          key={stat.key}
-          size="sm"
-          className="border-border/40 bg-card/40 hover:bg-card gap-3 shadow-sm transition-all hover:shadow-md"
-        >
+        <Card key={stat.key} size="sm" className="border-border bg-card gap-3">
           <CardContent className="flex items-center justify-between pt-4">
             <div className="space-y-1">
-              <div className="text-muted-foreground text-[11px] font-semibold tracking-wider uppercase">
+              <div className="text-muted-foreground font-label text-[10px] font-medium tracking-[0.07em] uppercase">
                 {stat.label}
               </div>
-              <div className="text-2xl font-bold tracking-tight">
+              <div className="font-display text-2xl font-medium tracking-[-0.02em]">
                 {stat.count}
               </div>
             </div>
             <div
               className={cn(
-                "rounded-xl p-2.5 shadow-sm ring-1 ring-white/10 ring-inset",
+                "border-border bg-surface rounded-md border p-2.5",
                 getOriginAccentClasses(stat.origin),
               )}
             >

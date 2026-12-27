@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
 )
 
 type (
@@ -13,6 +13,8 @@ type (
 	LLMResponse            = protocoltypes.LLMResponse
 	StreamChunk            = protocoltypes.StreamChunk
 	UsageInfo              = protocoltypes.UsageInfo
+	TokenUsage             = protocoltypes.TokenUsage
+	ModelUsage             = protocoltypes.ModelUsage
 	Message                = protocoltypes.Message
 	ToolDefinition         = protocoltypes.ToolDefinition
 	ToolFunctionDefinition = protocoltypes.ToolFunctionDefinition
@@ -71,6 +73,15 @@ type ThinkingCapable interface {
 	SupportsThinking() bool
 }
 
+// ReasoningReplayCapable is an optional interface for providers that know
+// whether assistant reasoning_content is sent back to the model on replay.
+// Providers that strip it (for example opencode-go's OpenAI-compatible chat
+// route) should return false so context estimators do not count tokens the
+// model never receives.
+type ReasoningReplayCapable interface {
+	ReplaysReasoningContent() bool
+}
+
 // NativeSearchCapable is an optional interface for providers that support
 // built-in web search during LLM inference (e.g. OpenAI web_search_preview,
 // xAI Grok search). When the active provider implements this interface and
@@ -93,6 +104,11 @@ const (
 	FailoverContextOverflow FailoverReason = "context_overflow"
 	FailoverOverloaded      FailoverReason = "overloaded"
 	FailoverUnknown         FailoverReason = "unknown"
+	// FailoverUnusable marks a delivered response that cannot be used as an
+	// answer (for example empty content or a truncating finish_reason). The
+	// provider itself is healthy, so the candidate is tried again on the next
+	// request and the fallback chain advances to its backup.
+	FailoverUnusable FailoverReason = "unusable"
 )
 
 // FailoverError wraps an LLM provider error with classification metadata.
@@ -101,7 +117,12 @@ type FailoverError struct {
 	Provider string
 	Model    string
 	Status   int
-	Wrapped  error
+	// BillingUnverified marks a billing classification inferred from a message
+	// that can also describe a non-billing rejection. The fallback still runs,
+	// but the candidate gets a standard cooldown instead of the long billing
+	// bench.
+	BillingUnverified bool
+	Wrapped           error
 }
 
 func (e *FailoverError) Error() string {
@@ -117,10 +138,4 @@ func (e *FailoverError) Unwrap() error {
 // Non-retriable: Format errors (bad request structure, image dimension/size).
 func (e *FailoverError) IsRetriable() bool {
 	return e.Reason != FailoverFormat && e.Reason != FailoverContextOverflow
-}
-
-// ModelConfig holds primary model and fallback list.
-type ModelConfig struct {
-	Primary   string
-	Fallbacks []string
 }

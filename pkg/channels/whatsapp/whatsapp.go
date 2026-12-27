@@ -9,17 +9,24 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/identity"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/identity"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/wsutil"
+)
+
+const (
+	whatsAppReadTimeout    = 90 * time.Second
+	whatsAppWriteTimeout   = 10 * time.Second
+	whatsAppReconnectDelay = 2 * time.Second
 )
 
 type WhatsAppChannel struct {
 	*channels.BaseChannel
-	conn      *websocket.Conn
+	conn      *wsutil.Conn
 	config    *config.WhatsAppSettings
 	url       string
 	ctx       context.Context
@@ -57,22 +64,10 @@ func (c *WhatsAppChannel) Start(ctx context.Context) error {
 
 	c.ctx, c.cancel = context.WithCancel(ctx)
 
-	dialer := websocket.DefaultDialer
-	dialer.HandshakeTimeout = 10 * time.Second
-
-	conn, resp, err := dialer.Dial(c.url, nil)
-	if resp != nil {
-		_ = resp.Body.Close()
-	}
-	if err != nil {
+	if err := c.connect(); err != nil {
 		c.cancel()
-		return fmt.Errorf("failed to connect to WhatsApp bridge: %w", err)
+		return err
 	}
-
-	c.mu.Lock()
-	c.conn = conn
-	c.connected = true
-	c.mu.Unlock()
 
 	c.SetRunning(true)
 	logger.InfoC("whatsapp", "WhatsApp channel connected")
@@ -80,6 +75,44 @@ func (c *WhatsAppChannel) Start(ctx context.Context) error {
 	go c.listen()
 
 	return nil
+}
+
+func (c *WhatsAppChannel) connect() error {
+	conn, err := wsutil.Dial(c.ctx, c.url, nil, 10*time.Second)
+	if err != nil {
+		return fmt.Errorf("failed to connect to WhatsApp bridge: %w", err)
+	}
+
+	c.configureConn(conn)
+
+	c.mu.Lock()
+	oldConn := c.conn
+	c.conn = conn
+	c.connected = true
+	c.mu.Unlock()
+
+	if oldConn != nil && oldConn != conn {
+		_ = oldConn.Close()
+	}
+
+	return nil
+}
+
+func (c *WhatsAppChannel) configureConn(conn *wsutil.Conn) {
+	_ = conn.SetReadDeadline(time.Now().Add(whatsAppReadTimeout))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(whatsAppReadTimeout))
+	})
+	conn.SetPingHandler(func(appData string) error {
+		if err := conn.SetReadDeadline(time.Now().Add(whatsAppReadTimeout)); err != nil {
+			return err
+		}
+		return conn.WriteControl(
+			websocket.PongMessage,
+			[]byte(appData),
+			time.Now().Add(whatsAppWriteTimeout),
+		)
+	})
 }
 
 func (c *WhatsAppChannel) Stop(ctx context.Context) error {
@@ -138,12 +171,9 @@ func (c *WhatsAppChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		return nil, fmt.Errorf("failed to marshal message: %w", err)
 	}
 
-	_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
-		_ = c.conn.SetWriteDeadline(time.Time{})
 		return nil, fmt.Errorf("whatsapp send: %w", channels.ErrTemporary)
 	}
-	_ = c.conn.SetWriteDeadline(time.Time{})
 
 	return nil, nil
 }
@@ -154,42 +184,70 @@ func (c *WhatsAppChannel) listen() {
 		case <-c.ctx.Done():
 			return
 		default:
-			c.mu.Lock()
-			conn := c.conn
-			c.mu.Unlock()
+		}
 
-			if conn == nil {
-				time.Sleep(1 * time.Second)
-				continue
-			}
-
-			_, message, err := conn.ReadMessage()
-			if err != nil {
-				logger.ErrorCF("whatsapp", "WhatsApp read error", map[string]any{
+		conn := c.currentConn()
+		if conn == nil {
+			if err := c.connect(); err != nil {
+				logger.WarnCF("whatsapp", "WhatsApp reconnect failed", map[string]any{
 					"error": err.Error(),
 				})
-				time.Sleep(2 * time.Second)
+				if !c.waitBeforeReconnect() {
+					return
+				}
 				continue
 			}
+			logger.InfoC("whatsapp", "WhatsApp channel reconnected")
+			continue
+		}
 
-			var msg map[string]any
-			if err := json.Unmarshal(message, &msg); err != nil {
-				logger.ErrorCF("whatsapp", "Failed to unmarshal WhatsApp message", map[string]any{
-					"error": err.Error(),
-				})
-				continue
-			}
+		_, message, err := conn.ReadMessage()
+		if err != nil {
+			logger.ErrorCF("whatsapp", "WhatsApp read error", map[string]any{
+				"error": err.Error(),
+			})
+			c.disconnectConn(conn)
+			continue
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(whatsAppReadTimeout))
 
-			msgType, ok := msg["type"].(string)
-			if !ok {
-				continue
-			}
+		var msg map[string]any
+		if err := json.Unmarshal(message, &msg); err != nil {
+			logger.ErrorCF("whatsapp", "Failed to unmarshal WhatsApp message", map[string]any{
+				"error": err.Error(),
+			})
+			continue
+		}
 
-			if msgType == "message" {
-				c.handleIncomingMessage(msg)
-			}
+		msgType, ok := msg["type"].(string)
+		if !ok {
+			continue
+		}
+
+		if msgType == "message" {
+			go c.handleIncomingMessage(msg)
 		}
 	}
+}
+
+func (c *WhatsAppChannel) currentConn() *wsutil.Conn {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn
+}
+
+func (c *WhatsAppChannel) disconnectConn(conn *wsutil.Conn) {
+	c.mu.Lock()
+	if c.conn == conn {
+		c.conn = nil
+		c.connected = false
+	}
+	c.mu.Unlock()
+	_ = conn.Close()
+}
+
+func (c *WhatsAppChannel) waitBeforeReconnect() bool {
+	return wsutil.Wait(c.ctx, whatsAppReconnectDelay)
 }
 
 func (c *WhatsAppChannel) handleIncomingMessage(msg map[string]any) {

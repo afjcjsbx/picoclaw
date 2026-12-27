@@ -1,3 +1,8 @@
+---
+lang: zh
+title: "提供商与模型配置"
+description: "如果你想看 agent 分发和轻量模型路由的完整示例，请看 路由使用指南。该设计同时支持多 Agent 场景，提供灵活的 Provider 选择：."
+---
 # 🔌 提供商与模型配置
 
 > 返回 [README](../project/README.zh.md)
@@ -122,7 +127,9 @@
 | `api_base` | string | 否 | 覆盖默认的 API 端点 URL |
 | `proxy` | string | 否 | 此模型条目的 HTTP 代理 URL |
 | `user_agent` | string | 否 | 自定义 `User-Agent` 请求头（支持 OpenAI 兼容、Gemini、Anthropic 和 Azure provider） |
+| `session_header` | string | 否 | 携带稳定会话 ID 的 HTTP 请求头名称。支持 OpenAI 兼容、OpenAI Responses、Anthropic Messages 和 OpenCode Go provider；其他 provider 会记录警告并忽略。留空表示不启用。 |
 | `request_timeout` | int | 否 | 请求超时时间（秒），默认值因 provider 而异 |
+| `provider_sort` | string | 否 | OpenRouter provider 路由偏好：`price`、`throughput` 或 `latency`。其他 provider 会忽略该字段。留空使用 OpenRouter 默认路由。 |
 | `streaming.enabled` | bool | 否 | 是否允许此模型条目尝试 provider 流式请求，默认 `false`。它只表达模型/端点能力 opt-in，实际还需要当前 channel 的 `settings.streaming.enabled` 同时开启 |
 | `max_tokens_field` | string | 否 | 覆盖请求体中 max tokens 的字段名（如 o1 模型使用 `max_completion_tokens`） |
 | `thinking_level` | string | 否 | 扩展思考级别：`off`、`low`、`medium`、`high`、`xhigh` 或 `adaptive` |
@@ -133,6 +140,33 @@
 | `enabled` | bool | 否 | 是否启用此模型条目（默认：`true`） |
 
 不需要流式时请省略 `streaming` 配置块。写 `"streaming": {"enabled": false}` 是可选的，手写或生成配置时都不需要。
+
+#### OpenRouter Provider 路由
+
+OpenRouter 可以将同一个模型路由到多个上游 provider。在模型条目中设置
+`provider_sort` 即可指定 PicoClaw 请求 OpenRouter 使用的排序策略：
+
+| `provider_sort` | 优化目标 |
+|-----------------|----------|
+| `latency` | 最低首 token 延迟（TTFT），适合交互式流式聊天 |
+| `throughput` | 最高每秒生成 token 数，适合长文本生成、编程和批处理 |
+| `price` | 最低价格，适合成本敏感的场景 |
+
+```json
+{
+  "model_name": "openrouter-fast",
+  "provider": "openrouter",
+  "model": "openai/gpt-5.4",
+  "provider_sort": "throughput",
+  "api_keys": ["sk-or-your-key"]
+}
+```
+
+PicoClaw 会在 chat completions 请求中发送 `"provider": {"sort": "<value>"}`。
+该设置仅对 OpenRouter 生效（`openrouter` provider 或 `openrouter.ai` API
+base），其他 provider 会忽略。若 `extra_body` 中已有 `provider` 对象，
+PicoClaw 会将排序值合并进去并保留 `order`、`only` 等现有路由字段；显式设置的
+`extra_body.provider.sort` 优先级更高。
 
 #### `provider` / `model` 解析规则
 
@@ -337,8 +371,8 @@ PicoClaw 按下面的规则解析 `provider` 和最终发给上游的模型 ID�
 #### 自动模型失败切换（Cascade）
 
 当你在 Agent 的模型设置里配置 `primary` + `fallbacks` 时，PicoClaw 已经支持自动失败切换。
-运行时 fallback 链会在可重试错误时切到下一个候选（例如 HTTP `429`、配额/限流错误、超时错误）。
-同时会对每个候选应用 cooldown，避免对刚失败的目标立即重试。
+每个候选会先对瞬时错误（例如 HTTP `429`、5xx、网络错误、超时）按递增退避重试（`max_llm_retries`，默认 `2`；`llm_retry_backoff_secs`，默认 `2` 秒）。
+只有这些重试全部失败后，运行时才会切到下一个候选，并把失败的候选放入 cooldown。认证、计费等非瞬时错误会跳过重试并立即切换。
 
 ```json
 {
@@ -538,7 +572,7 @@ picoclaw agent -m "你好"
         "api_key": "BSA...",
         "max_results": 5
       },
-      "duckduckgo": {
+      "keenable": {
         "enabled": true,
         "max_results": 5
       },

@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 type PatternClusterer interface {
@@ -177,7 +177,7 @@ func (c *LLMPatternClusterer) BuildPatterns(
 		},
 		{
 			Role:    "user",
-			Content: buildPatternClusterPrompt(workspace, tasks, existing),
+			Content: buildPatternClusterPrompt(ctx, workspace, tasks, existing),
 		},
 	}, nil, model, map[string]any{"temperature": 0})
 	if err != nil || resp == nil || strings.TrimSpace(resp.Content) == "" {
@@ -249,7 +249,7 @@ func (c *LLMPatternClusterer) BuildPatternsWithEvidence(
 		},
 		{
 			Role:    "user",
-			Content: buildPatternClusterPrompt(workspace, evidenceTasks, existing),
+			Content: buildPatternClusterPrompt(ctx, workspace, evidenceTasks, existing),
 		},
 	}, nil, model, map[string]any{"temperature": 0})
 	if err != nil || resp == nil || strings.TrimSpace(resp.Content) == "" {
@@ -287,7 +287,7 @@ func (c *LLMPatternClusterer) BuildPatternsWithEvidence(
 			minSuccessRatio,
 		)
 	}
-	patterns, clusteredIDs := c.validateAndBuildPatternsWithEvidence(
+	patterns, clusteredIDs, complete := c.validateAndBuildPatternsWithEvidence(
 		workspace,
 		payload.Clusters,
 		successfulTasks,
@@ -295,6 +295,24 @@ func (c *LLMPatternClusterer) BuildPatternsWithEvidence(
 		existing,
 		minSuccessRatio,
 	)
+	if !complete {
+		// The LLM omitted some acceptable evidence tasks from its clusters.
+		// Keeping the partial result is unsafe: leaving failed tasks out of a
+		// cluster inflates its success ratio and lets it pass the threshold.
+		// Distrust the whole result and run the deterministic clusterer, which
+		// derives the ratio from the full evidence, instead of silently
+		// learning nothing for this run. The trade-off is that valid LLM
+		// clusters are discarded along with the incomplete ones.
+		return buildFallbackPatternsWithEvidence(
+			ctx,
+			fallback,
+			workspace,
+			successfulTasks,
+			evidenceTasks,
+			existing,
+			minSuccessRatio,
+		)
+	}
 	return patterns, clusteredIDs, nil
 }
 
@@ -464,7 +482,7 @@ func (c *LLMPatternClusterer) validateAndBuildPatternsWithEvidence(
 	evidenceTasks []LearningRecord,
 	existing []LearningRecord,
 	minSuccessRatio float64,
-) ([]LearningRecord, []string) {
+) ([]LearningRecord, []string, bool) {
 	evidenceByID := make(map[string]LearningRecord, len(evidenceTasks))
 	for _, task := range evidenceTasks {
 		evidenceByID[task.ID] = task
@@ -529,25 +547,23 @@ func (c *LLMPatternClusterer) validateAndBuildPatternsWithEvidence(
 		clusteredIDs = append(clusteredIDs, collectRecordIDs(clusterEvidence)...)
 	}
 	if len(assigned) != len(evidenceByID) {
-		return nil, nil
+		return nil, nil, false
 	}
-	return patterns, clusteredIDs
+	return patterns, clusteredIDs, true
 }
 
 func parseLLMClusterResponse(content string) (llmClusterResponse, bool) {
-	normalized := strings.TrimSpace(content)
-	normalized = strings.TrimPrefix(normalized, "```json")
-	normalized = strings.TrimPrefix(normalized, "```")
-	normalized = strings.TrimSuffix(normalized, "```")
-	normalized = strings.TrimSpace(normalized)
-	var payload llmClusterResponse
-	if err := json.Unmarshal([]byte(normalized), &payload); err != nil {
-		return llmClusterResponse{}, false
-	}
-	return payload, true
+	return decodeLLMObject("cluster", content, func(payload llmClusterResponse) bool {
+		return payload.Clusters != nil
+	})
 }
 
-func buildPatternClusterPrompt(workspace string, tasks []LearningRecord, existing []LearningRecord) string {
+func buildPatternClusterPrompt(
+	ctx context.Context,
+	workspace string,
+	tasks []LearningRecord,
+	existing []LearningRecord,
+) string {
 	type taskPayload struct {
 		ID                 string `json:"id"`
 		Summary            string `json:"summary"`
@@ -560,10 +576,12 @@ func buildPatternClusterPrompt(workspace string, tasks []LearningRecord, existin
 	}
 	payload := struct {
 		Instruction      string           `json:"instruction"`
+		Focus            string           `json:"focus,omitempty"`
 		ExistingPatterns []patternPayload `json:"existing_patterns,omitempty"`
 		Tasks            []taskPayload    `json:"tasks"`
 	}{
 		Instruction: "Group tasks that have the same reusable task meaning. Use existing pattern labels when they fit. Labels must be lowercase hyphenated and must not include concrete values.",
+		Focus:       FocusFromContext(ctx),
 	}
 	for _, pattern := range existing {
 		if pattern.WorkspaceID != workspace {
@@ -729,4 +747,17 @@ func labelSummary(label string) string {
 		return "Learned task pattern."
 	}
 	return strings.ToUpper(label[:1]) + label[1:] + "."
+}
+
+func collectRecordIDs(cluster []LearningRecord) []string {
+	ids := make([]string, 0, len(cluster))
+	for _, record := range cluster {
+		ids = append(ids, record.ID)
+	}
+	return ids
+}
+
+func stableRuleID(workspaceID, key string) string {
+	sum := sha1.Sum([]byte(workspaceID + "\x00" + key))
+	return "rule-" + hex.EncodeToString(sum[:6])
 }

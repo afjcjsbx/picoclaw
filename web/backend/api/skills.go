@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/skills"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 const defaultInstallSkillRegistry = "github"
@@ -38,6 +38,7 @@ type skillSupportItem struct {
 	RegistryURL      string `json:"registry_url,omitempty"`
 	InstalledVersion string `json:"installed_version,omitempty"`
 	InstalledAt      int64  `json:"installed_at,omitempty"`
+	PluginID         string `json:"plugin_id,omitempty"`
 }
 
 type skillDetailResponse struct {
@@ -152,7 +153,7 @@ func (h *Handler) handleGetSkill(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		content, err := loadSkillContent(skillItem.Path)
+		content, err := loadSkillContentForItem(cfg, skillItem)
 		if err != nil {
 			http.Error(w, "Skill content not found", http.StatusNotFound)
 			return
@@ -502,7 +503,19 @@ func (h *Handler) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 			matchedNonWorkspace = true
 			continue
 		}
-		if err := os.RemoveAll(filepath.Dir(skill.Path)); err != nil {
+		dirPath := filepath.Clean(filepath.Dir(skill.Path))
+		workspaceDir := filepath.Clean(cfg.WorkspacePath())
+		// A symlinked skill dir is unlinked, never followed: RemoveAll leaves the
+		// target alone, so only its parent needs to stay inside the workspace.
+		guardPath := dirPath
+		if fi, lerr := os.Lstat(dirPath); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			guardPath = filepath.Dir(dirPath)
+		}
+		if !isWithinDir(guardPath, workspaceDir) {
+			http.Error(w, "path escapes workspace directory", http.StatusBadRequest)
+			return
+		}
+		if err := os.RemoveAll(dirPath); err != nil {
 			http.Error(w, fmt.Sprintf("Failed to delete skill: %v", err), http.StatusInternalServerError)
 			return
 		}
@@ -516,6 +529,27 @@ func (h *Handler) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Error(w, "Skill not found", http.StatusNotFound)
+}
+
+// isWithinDir reports whether dirPath is parentDir or a proper subdirectory of
+// it, after resolving symlinks. A skill loader path must never be allowed to
+// point RemoveAll outside the workspace.
+func isWithinDir(dirPath, parentDir string) bool {
+	if !strings.HasPrefix(dirPath, parentDir+string(os.PathSeparator)) && dirPath != parentDir {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(dirPath)
+	if err != nil {
+		// The path does not exist yet or cannot be resolved; the lexical check
+		// above is the only available answer.
+		return true
+	}
+	resolvedParent, err := filepath.EvalSymlinks(parentDir)
+	if err != nil {
+		return true
+	}
+	return strings.HasPrefix(resolved, resolvedParent+string(os.PathSeparator)) ||
+		resolved == resolvedParent
 }
 
 func newSkillsLoader(workspace string) *skills.SkillsLoader {
@@ -550,7 +584,19 @@ func buildSkillSupportItems(cfg *config.Config) ([]skillSupportItem, error) {
 		}
 		items = append(items, item)
 	}
+
+	items = append(items, pluginSkillItems(cfg)...)
 	return items, nil
+}
+
+func loadSkillContentForItem(cfg *config.Config, item skillSupportItem) (string, error) {
+	if item.PluginID == "" {
+		return loadSkillContent(item.Path)
+	}
+	if body, ok := pluginSkillBody(cfg, item); ok {
+		return body, nil
+	}
+	return "", fs.ErrNotExist
 }
 
 func buildWorkspaceSkillItemsByDirectory(cfg *config.Config) (map[string]skillSupportItem, error) {

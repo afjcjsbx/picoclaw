@@ -1,10 +1,13 @@
+---
+description: "Steering allows injecting messages into an already-running agent loop, interrupting it between tool calls without waiting for the entire cycle to complete."
+---
 # Steering
 
 Steering allows injecting messages into an already-running agent loop, interrupting it between tool calls without waiting for the entire cycle to complete.
 
 ## How it works
 
-When the agent is executing a sequence of tool calls (e.g. the model requested 3 tools in a single turn), steering checks the queue **after each tool** completes. If it finds queued messages:
+When the agent is executing a sequence of tool calls (e.g. the model requested 3 tools in a single turn), steering checks the queue **after each tool** completes (after the whole segment when [parallel tool calls](parallel-tool-calls.md) are enabled and the tools ran concurrently). If it finds queued messages:
 
 1. The remaining tools are **skipped** and receive `"Skipped due to queued user message."` as their result
 2. The steering messages are **injected into the conversation context**
@@ -109,7 +112,7 @@ Steering is checked at the following points in the agent cycle:
 1. **At loop start** — before the first LLM call, to catch messages enqueued during setup
 2. **After every tool completes** — including the first and the last. If steering is found and there are remaining tools, they are all skipped immediately
 3. **After a direct LLM response** — if a new steering message arrived while the model was generating a non-tool response, the loop continues instead of returning a stale answer
-4. **Right before the turn is finalized** — if steering arrived at the very end of the turn, the agent immediately starts a continuation turn instead of leaving the message orphaned in the queue
+4. **After the turn finishes** — when the agent runs under `Run()`, the dispatcher drains any steering queued after the last in-loop poll and immediately starts a continuation turn via `Continue()` instead of leaving the message orphaned. This drain lives in the `Run()` path: callers using `ProcessDirect...` directly must call `Continue()` themselves to pick up messages queued at the very end of a turn.
 
 ## Why remaining tools are skipped
 
@@ -184,6 +187,12 @@ This design enables **parallel processing of messages from different sessions** 
 - Audio messages are transcribed within the worker that processes the turn, so the agent receives text
 - `system` inbound messages are processed immediately and do not trigger steering
 
+## Slash commands during an active turn
+
+Registered commands marked `ReadOnly` (`/start`, `/help`, `/show`, `/list`, `/check`, `/context`, `/usage`, `/export`, `/subagents`) execute immediately and publish their normal reply. They are not added to the steering queue.
+
+`/stop` remains a special hard-abort path. Commands that change session or runtime state (`/clear`, `/compact`, `/switch`, `/use`, `/voice`, `/reload`) are rejected with a message asking the user to run `/stop` first. When the inbound channel has `commands_enabled: false`, every slash command, including `/stop`, is rejected before active-turn handling and is never enqueued as steering. Other unknown slash-prefixed text is still treated as a normal message when commands are enabled, so it follows the steering or idle passthrough path. `/stop` also terminates foreground exec commands that steering moved to a background session for the same conversation; explicit `background=true` jobs are left running.
+
 ## Steering with media
 
 Steering messages can include `Media` refs, just like normal inbound user
@@ -192,6 +201,7 @@ messages.
 - The original `media://` refs are preserved in session history via `AddFullMessage`
 - Before the next provider call, steering messages go through the normal media resolution pipeline
 - Image refs are converted to data URLs for multimodal providers; non-image refs are resolved the same way as standard inbound media
+- Audio refs are converted to data URLs when the active model accepts audio input natively; otherwise they are transcribed before steering injection
 
 This applies both to in-turn steering and to idle-session continuation through
 `Continue()`.

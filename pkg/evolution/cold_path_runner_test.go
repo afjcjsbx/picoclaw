@@ -31,7 +31,7 @@ func TestColdPathRunner_QueuesPendingRunForWorkspace(t *testing.T) {
 		started: make(chan string, 4),
 		release: make(chan struct{}, 4),
 	}
-	runner := NewColdPathRunner(runtime)
+	runner := NewColdPathRunnerWithErrorHandler(runtime, nil)
 	defer runner.Close()
 
 	if scheduled := runner.Trigger("workspace-a"); !scheduled {
@@ -86,7 +86,7 @@ func TestColdPathRunner_CloseCancelsActiveRunAndDropsPendingWork(t *testing.T) {
 		started: make(chan string, 4),
 		release: make(chan struct{}, 4),
 	}
-	runner := NewColdPathRunner(runtime)
+	runner := NewColdPathRunnerWithErrorHandler(runtime, nil)
 
 	if scheduled := runner.Trigger("workspace-a"); !scheduled {
 		t.Fatal("expected first trigger to be scheduled")

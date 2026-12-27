@@ -7,16 +7,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestNewSlackWebhookChannel_Validation(t *testing.T) {
@@ -133,6 +132,39 @@ func TestSlackWebhookChannel_Send(t *testing.T) {
 	require.Len(t, blocks, 1)
 }
 
+func TestSlackWebhookChannel_DrainsSuccessBody(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	cfg := &config.SlackWebhookSettings{
+		Webhooks: map[string]config.SlackWebhookTarget{
+			"default": {WebhookURL: *config.NewSecureString(server.URL)},
+		},
+	}
+	ch, err := NewSlackWebhookChannel(
+		&config.Channel{Enabled: true},
+		cfg,
+		bus.NewMessageBus(),
+	)
+	require.NoError(t, err)
+
+	baseClient := server.Client()
+	tracker := &trackingTransport{rt: baseClient.Transport}
+	baseClient.Transport = tracker
+	ch.client = baseClient
+
+	require.NoError(t, ch.Start(context.Background()))
+	_, err = ch.Send(context.Background(), bus.OutboundMessage{Content: "Test"})
+	require.NoError(t, err)
+
+	require.NotNil(t, tracker.body)
+	assert.Equal(t, len("ok"), tracker.body.read)
+	assert.True(t, tracker.body.closed)
+}
+
 func TestSlackWebhookChannel_FallbackToDefault(t *testing.T) {
 	var requestCount atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -219,63 +251,35 @@ func TestSlackWebhookChannel_ErrorClassification(t *testing.T) {
 	}
 }
 
-func TestSplitText_ChunkSizeLimit(t *testing.T) {
-	tests := []struct {
-		name   string
-		input  string
-		maxLen int
-	}{
-		{
-			name:   "plain text",
-			input:  strings.Repeat("a", 5000),
-			maxLen: 3000,
-		},
-		{
-			name:   "text with code block",
-			input:  "```\n" + strings.Repeat("x", 5000) + "\n```",
-			maxLen: 3000,
-		},
-		{
-			name: "multiple code blocks",
-			input: "text\n```\n" + strings.Repeat(
-				"code ",
-				800,
-			) + "\n```\nmore text\n```\n" + strings.Repeat(
-				"more ",
-				800,
-			) + "\n```",
-			maxLen: 3000,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			chunks := splitText(tt.input, tt.maxLen)
-			for i, chunk := range chunks {
-				runeLen := len([]rune(chunk))
-				assert.LessOrEqual(t, runeLen, tt.maxLen,
-					"chunk %d has %d runes, exceeds max %d", i, runeLen, tt.maxLen)
-			}
-		})
-	}
+type trackingTransport struct {
+	rt   http.RoundTripper
+	body *trackedBody
 }
 
-func TestSplitText_FenceIntegrity(t *testing.T) {
-	input := "```\n" + strings.Repeat("line of code\n", 300) + "```"
-
-	chunks := splitText(input, 3000)
-	require.Greater(t, len(chunks), 1, "expected multiple chunks")
-
-	for i, chunk := range chunks {
-		openCount := strings.Count(chunk, "```")
-		assert.Equal(t, 0, openCount%2,
-			"chunk %d has unbalanced fence markers (count=%d)", i, openCount)
+func (t *trackingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.rt.RoundTrip(req)
+	if err != nil {
+		return resp, err
 	}
+	body := &trackedBody{ReadCloser: resp.Body}
+	resp.Body = body
+	t.body = body
+	return resp, nil
 }
 
-func TestSplitText_ShortText(t *testing.T) {
-	input := "short text"
-	chunks := splitText(input, 3000)
-	require.Len(t, chunks, 1)
-	assert.Equal(t, input, chunks[0])
+type trackedBody struct {
+	io.ReadCloser
+	read   int
+	closed bool
+}
+
+func (t *trackedBody) Read(p []byte) (int, error) {
+	n, err := t.ReadCloser.Read(p)
+	t.read += n
+	return n, err
+}
+
+func (t *trackedBody) Close() error {
+	t.closed = true
+	return t.ReadCloser.Close()
 }

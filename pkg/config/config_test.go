@@ -2,16 +2,19 @@ package config
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sipeed/picoclaw/pkg/credential"
+	"github.com/afjcjsbx/picoclaw/pkg/credential"
 )
 
 // mustSetupSSHKey generates a temporary Ed25519 SSH key in t.TempDir() and sets
@@ -295,6 +298,107 @@ func TestDefaultConfig_MCPMaxInlineTextChars(t *testing.T) {
 	}
 }
 
+func TestDefaultConfig_ArtifactRetention(t *testing.T) {
+	cfg := DefaultConfig()
+	if got := cfg.Tools.GetArtifactMaxFiles(); got != DefaultArtifactMaxFiles {
+		t.Fatalf("DefaultConfig().Tools.GetArtifactMaxFiles() = %d, want %d", got, DefaultArtifactMaxFiles)
+	}
+	if got := cfg.Tools.GetArtifactMaxAge(); got != DefaultArtifactMaxAgeHours*time.Hour {
+		t.Fatalf("DefaultConfig().Tools.GetArtifactMaxAge() = %s, want %s",
+			got, DefaultArtifactMaxAgeHours*time.Hour)
+	}
+}
+
+func TestConfig_TruncationLimits(t *testing.T) {
+	cfg := DefaultConfig()
+	if got := cfg.Tools.Exec.GetMaxOutputChars(); got != DefaultExecMaxOutputChars {
+		t.Fatalf(
+			"DefaultConfig().Tools.Exec.GetMaxOutputChars() = %d, want %d",
+			got,
+			DefaultExecMaxOutputChars,
+		)
+	}
+	if got := cfg.Tools.ReadFile.GetMaxLines(); got != DefaultReadFileMaxLines {
+		t.Fatalf(
+			"DefaultConfig().Tools.ReadFile.GetMaxLines() = %d, want %d",
+			got,
+			DefaultReadFileMaxLines,
+		)
+	}
+	if got := cfg.Tools.ReadFile.GetMaxLineLength(); got != DefaultReadFileMaxLineLength {
+		t.Fatalf(
+			"DefaultConfig().Tools.ReadFile.GetMaxLineLength() = %d, want %d",
+			got,
+			DefaultReadFileMaxLineLength,
+		)
+	}
+
+	// Zero values fall back to the defaults instead of disabling the caps.
+	var (
+		zeroExec ExecConfig
+		zeroRead ReadFileToolConfig
+	)
+	if got := zeroExec.GetMaxOutputChars(); got != DefaultExecMaxOutputChars {
+		t.Fatalf("zero ExecConfig.GetMaxOutputChars() = %d, want %d", got, DefaultExecMaxOutputChars)
+	}
+	if got := zeroRead.GetMaxLines(); got != DefaultReadFileMaxLines {
+		t.Fatalf("zero ReadFileToolConfig.GetMaxLines() = %d, want %d", got, DefaultReadFileMaxLines)
+	}
+	if got := zeroRead.GetMaxLineLength(); got != DefaultReadFileMaxLineLength {
+		t.Fatalf(
+			"zero ReadFileToolConfig.GetMaxLineLength() = %d, want %d",
+			got,
+			DefaultReadFileMaxLineLength,
+		)
+	}
+}
+
+func TestDefaultConfig_ExecTimeout(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Tools.Exec.TimeoutSeconds != DefaultExecTimeoutSeconds {
+		t.Fatalf(
+			"DefaultConfig().Tools.Exec.TimeoutSeconds = %d, want %d",
+			cfg.Tools.Exec.TimeoutSeconds,
+			DefaultExecTimeoutSeconds,
+		)
+	}
+	if got := cfg.Tools.Exec.GetTimeoutSeconds(); got != DefaultExecTimeoutSeconds {
+		t.Fatalf("GetTimeoutSeconds() = %d, want %d", got, DefaultExecTimeoutSeconds)
+	}
+
+	// Zero values fall back to the default instead of disabling the timeout.
+	if got := (ExecConfig{}).GetTimeoutSeconds(); got != DefaultExecTimeoutSeconds {
+		t.Fatalf("zero ExecConfig.GetTimeoutSeconds() = %d, want %d", got, DefaultExecTimeoutSeconds)
+	}
+	if got := (ExecConfig{TimeoutSeconds: 42}).GetTimeoutSeconds(); got != 42 {
+		t.Fatalf("ExecConfig.GetTimeoutSeconds() = %d, want 42", got)
+	}
+}
+
+func TestReadFileToolConfig_EffectiveMode(t *testing.T) {
+	tests := []struct {
+		mode string
+		want string
+	}{
+		{mode: "", want: ReadFileModeAuto},
+		{mode: "auto", want: ReadFileModeAuto},
+		{mode: "AUTO", want: ReadFileModeAuto},
+		{mode: "lines", want: ReadFileModeLines},
+		{mode: " Lines ", want: ReadFileModeLines},
+		{mode: "bytes", want: ReadFileModeBytes},
+		{mode: "unknown", want: ReadFileModeAuto},
+	}
+	for _, tt := range tests {
+		if got := (ReadFileToolConfig{Mode: tt.mode}).EffectiveMode(); got != tt.want {
+			t.Errorf("EffectiveMode(%q) = %q, want %q", tt.mode, got, tt.want)
+		}
+	}
+
+	if got := DefaultConfig().Tools.ReadFile.EffectiveMode(); got != ReadFileModeAuto {
+		t.Fatalf("default read_file mode = %q, want %q", got, ReadFileModeAuto)
+	}
+}
+
 func TestDefaultConfig_EvolutionDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 
@@ -304,10 +408,56 @@ func TestDefaultConfig_EvolutionDefaults(t *testing.T) {
 	assert.Equal(t, 2, cfg.Evolution.MinTaskCount)
 	assert.Equal(t, 0.7, cfg.Evolution.MinSuccessRatio)
 	assert.Equal(t, "after_turn", cfg.Evolution.ColdPathTrigger)
+	assert.Equal(t, 10, cfg.Evolution.ReviewEveryTurns)
+	assert.Equal(t, 10, cfg.Evolution.ReviewEveryToolCalls)
+	assert.Equal(t, 15, cfg.Evolution.MinIdleMinutes)
+	assert.Equal(t, 24, cfg.Evolution.IntervalHours)
+	assert.Equal(t, 64_000, cfg.Evolution.MaxInputChars)
+	assert.Equal(t, 64, cfg.Evolution.MaxCallsPerRun)
+	assert.True(t, cfg.Evolution.SkipWhenBusy)
 	assert.Equal(t, 2, cfg.Evolution.EffectiveMinTaskCount())
 	assert.Equal(t, 0.7, cfg.Evolution.EffectiveMinSuccessRatio())
 	assert.False(t, cfg.Evolution.RunsColdPathAutomatically())
-	assert.False(t, cfg.Evolution.AutoAppliesDrafts())
+	assert.False(t, cfg.Evolution.EffectiveMode() == "apply")
+}
+
+func TestEvolutionConfig_EffectiveCadence(t *testing.T) {
+	cfg := EvolutionConfig{
+		ReviewEveryTurns:     -1,
+		ReviewEveryToolCalls: 4,
+		MinIdleMinutes:       0,
+		IntervalHours:        8,
+	}
+	assert.Equal(t, 0, cfg.EffectiveReviewEveryTurns())
+	assert.Equal(t, 4, cfg.EffectiveReviewEveryToolCalls())
+	assert.Equal(t, 0, cfg.EffectiveMinIdleMinutes())
+	assert.Equal(t, 8, cfg.EffectiveIntervalHours())
+}
+
+func TestEvolutionConfig_CadenceRoundTripsZero(t *testing.T) {
+	cfg := EvolutionConfig{Enabled: true, Mode: "draft"}
+	data, err := json.Marshal(cfg)
+	assert.NoError(t, err)
+	assert.Contains(t, string(data), `"review_every_turns":0`)
+	assert.Contains(t, string(data), `"review_every_tool_calls":0`)
+	assert.Contains(t, string(data), `"min_idle_minutes":0`)
+	assert.Contains(t, string(data), `"interval_hours":0`)
+}
+
+func TestEvolutionConfig_EffectiveLLMBudget(t *testing.T) {
+	cfg := EvolutionConfig{
+		Model:          "aux-model",
+		MaxInputChars:  -1,
+		MaxCallsPerRun: 12,
+		SkipWhenBusy:   false,
+	}
+	assert.Equal(t, 0, cfg.EffectiveMaxInputChars())
+	assert.Equal(t, 12, cfg.EffectiveMaxCallsPerRun())
+	data, err := json.Marshal(cfg)
+	assert.NoError(t, err)
+	assert.Contains(t, string(data), `"model":"aux-model"`)
+	assert.Contains(t, string(data), `"max_input_chars":0`)
+	assert.Contains(t, string(data), `"skip_when_busy":false`)
 }
 
 func TestEvolutionConfig_EffectiveMode(t *testing.T) {
@@ -447,13 +597,17 @@ func TestEvolutionConfig_ModeSemantics(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.wantRunsCold, tt.cfg.RunsColdPathAutomatically())
-			assert.Equal(t, tt.wantAutoApply, tt.cfg.AutoAppliesDrafts())
+			assert.Equal(t, tt.wantAutoApply, tt.cfg.EffectiveMode() == "apply")
 		})
 	}
 }
 
 func TestEvolutionConfig_ColdPathTriggerMode(t *testing.T) {
-	assert.Equal(t, "after_turn", (EvolutionConfig{Enabled: true, Mode: "draft"}).ColdPathTriggerMode())
+	assert.Equal(
+		t,
+		"after_turn",
+		(EvolutionConfig{Enabled: true, Mode: "draft"}).ColdPathTriggerMode(),
+	)
 	assert.True(t, (EvolutionConfig{Enabled: true, Mode: "draft"}).RunsColdPathAfterTurn())
 	assert.False(t, (EvolutionConfig{Enabled: true, Mode: "draft"}).RunsColdPathScheduled())
 
@@ -472,8 +626,36 @@ func TestEvolutionConfig_ColdPathTriggerMode(t *testing.T) {
 	assert.False(t, manual.RunsColdPathAutomatically())
 }
 
+func TestEvolutionConfig_EffectiveMinSuccessRatioFallsBackOutsideValidRange(t *testing.T) {
+	above := EvolutionConfig{MinSuccessRatio: 1.5}
+	assert.Equal(t, 0.7, above.EffectiveMinSuccessRatio())
+
+	percent := EvolutionConfig{MinSuccessRatio: 70}
+	assert.Equal(t, 0.7, percent.EffectiveMinSuccessRatio())
+
+	legacyAbove := EvolutionConfig{MinSuccessRate: 2}
+	assert.Equal(t, 0.7, legacyAbove.EffectiveMinSuccessRatio())
+
+	negative := EvolutionConfig{MinSuccessRatio: -0.1}
+	assert.Equal(t, 0.7, negative.EffectiveMinSuccessRatio())
+
+	nan := EvolutionConfig{MinSuccessRatio: math.NaN()}
+	assert.Equal(t, 0.7, nan.EffectiveMinSuccessRatio())
+
+	upperBound := EvolutionConfig{MinSuccessRatio: 1}
+	assert.Equal(t, 1.0, upperBound.EffectiveMinSuccessRatio())
+
+	inRange := EvolutionConfig{MinSuccessRatio: 0.7}
+	assert.Equal(t, 0.7, inRange.EffectiveMinSuccessRatio())
+}
+
 func TestEvolutionConfig_NewThresholdNamesPreferLegacyAliases(t *testing.T) {
-	cfg := EvolutionConfig{MinTaskCount: 4, MinSuccessRatio: 0.9, MinCaseCount: 1, MinSuccessRate: 0.2}
+	cfg := EvolutionConfig{
+		MinTaskCount:    4,
+		MinSuccessRatio: 0.9,
+		MinCaseCount:    1,
+		MinSuccessRate:  0.2,
+	}
 	assert.Equal(t, 4, cfg.EffectiveMinTaskCount())
 	assert.Equal(t, 0.9, cfg.EffectiveMinSuccessRatio())
 
@@ -533,7 +715,7 @@ func TestLoadConfig_EvolutionEnabledWithoutModeUsesObserveSemantics(t *testing.T
 	assert.Equal(t, "", cfg.Evolution.Mode)
 	assert.Equal(t, "observe", cfg.Evolution.EffectiveMode())
 	assert.False(t, cfg.Evolution.RunsColdPathAutomatically())
-	assert.False(t, cfg.Evolution.AutoAppliesDrafts())
+	assert.False(t, cfg.Evolution.EffectiveMode() == "apply")
 }
 
 func TestLoadConfig_EvolutionExplicitApplyModeAutoApplies(t *testing.T) {
@@ -559,7 +741,7 @@ func TestLoadConfig_EvolutionExplicitApplyModeAutoApplies(t *testing.T) {
 	assert.Equal(t, "apply", cfg.Evolution.Mode)
 	assert.Equal(t, "apply", cfg.Evolution.EffectiveMode())
 	assert.True(t, cfg.Evolution.RunsColdPathAutomatically())
-	assert.True(t, cfg.Evolution.AutoAppliesDrafts())
+	assert.True(t, cfg.Evolution.EffectiveMode() == "apply")
 }
 
 func TestSaveConfig_DisabledEvolutionOmitsApplyMode(t *testing.T) {
@@ -603,13 +785,14 @@ func TestSaveConfig_DisabledEvolutionOmitsApplyMode(t *testing.T) {
 	}
 	assert.True(t, loaded.Evolution.Enabled)
 	assert.Equal(t, "observe", loaded.Evolution.EffectiveMode())
-	assert.False(t, loaded.Evolution.AutoAppliesDrafts())
+	assert.False(t, loaded.Evolution.EffectiveMode() == "apply")
 }
 
 func TestLoadConfig_MCPMaxInlineTextChars(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
 	raw := `{
+		"version": 3,
 		"tools": {
 			"mcp": {
 				"enabled": true,
@@ -627,6 +810,53 @@ func TestLoadConfig_MCPMaxInlineTextChars(t *testing.T) {
 	}
 	if got := cfg.Tools.MCP.GetMaxInlineTextChars(); got != 2048 {
 		t.Fatalf("cfg.Tools.MCP.GetMaxInlineTextChars() = %d, want 2048", got)
+	}
+}
+
+func TestLoadConfig_ArtifactRetention(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	raw := `{
+		"version": 3,
+		"tools": {
+			"artifact_max_files": 12,
+			"artifact_max_age_hours": 3
+		}
+	}`
+	if err := os.WriteFile(configPath, []byte(raw), 0o644); err != nil {
+		t.Fatalf("WriteFile(configPath): %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if got := cfg.Tools.GetArtifactMaxFiles(); got != 12 {
+		t.Fatalf("cfg.Tools.GetArtifactMaxFiles() = %d, want 12", got)
+	}
+	if got := cfg.Tools.GetArtifactMaxAge(); got != 3*time.Hour {
+		t.Fatalf("cfg.Tools.GetArtifactMaxAge() = %s, want 3h", got)
+	}
+}
+
+func TestLoadConfig_ArtifactRetentionDefaultsWhenAbsent(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	raw := `{"version":3,"tools": {"exec": {"enabled": true}}}`
+	if err := os.WriteFile(configPath, []byte(raw), 0o644); err != nil {
+		t.Fatalf("WriteFile(configPath): %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if got := cfg.Tools.GetArtifactMaxFiles(); got != DefaultArtifactMaxFiles {
+		t.Fatalf("cfg.Tools.GetArtifactMaxFiles() = %d, want default %d", got, DefaultArtifactMaxFiles)
+	}
+	if got := cfg.Tools.GetArtifactMaxAge(); got != DefaultArtifactMaxAgeHours*time.Hour {
+		t.Fatalf("cfg.Tools.GetArtifactMaxAge() = %s, want default %s",
+			got, DefaultArtifactMaxAgeHours*time.Hour)
 	}
 }
 
@@ -695,7 +925,8 @@ func TestAgentConfig_ParsesDispatchRules(t *testing.T) {
 	if rule.Name != "support-vip" || rule.Agent != "support" {
 		t.Fatalf("rule = %+v", rule)
 	}
-	if rule.When.Channel != "telegram" || rule.When.Chat != "group:-100123" || rule.When.Sender != "12345" {
+	if rule.When.Channel != "telegram" || rule.When.Chat != "group:-100123" ||
+		rule.When.Sender != "12345" {
 		t.Fatalf("rule.When = %+v", rule.When)
 	}
 	if rule.When.Mentioned == nil || !*rule.When.Mentioned {
@@ -839,7 +1070,11 @@ func TestLoadConfig_PrefersDispatchRulesOverLegacyBindings(t *testing.T) {
 		t.Fatalf("Dispatch.Rules len = %d, want 1", len(cfg.Agents.Dispatch.Rules))
 	}
 	if cfg.Agents.Dispatch.Rules[0].Name != "explicit" {
-		t.Fatalf("Dispatch.Rules[0].Name = %q, want %q", cfg.Agents.Dispatch.Rules[0].Name, "explicit")
+		t.Fatalf(
+			"Dispatch.Rules[0].Name = %q, want %q",
+			cfg.Agents.Dispatch.Rules[0].Name,
+			"explicit",
+		)
 	}
 }
 
@@ -895,6 +1130,32 @@ func TestDefaultConfig_HeartbeatEnabled(t *testing.T) {
 
 	if !cfg.Heartbeat.Enabled {
 		t.Error("Heartbeat should be enabled by default")
+	}
+}
+
+func TestPowerConfigLowPowerProfile(t *testing.T) {
+	var power PowerConfig
+	if got := power.EffectiveHeartbeatInterval(30); got != 30 {
+		t.Fatalf("normal heartbeat interval = %d, want 30", got)
+	}
+	if got := power.ScalePollInterval(2 * time.Second); got != 2*time.Second {
+		t.Fatalf("normal poll interval = %v, want 2s", got)
+	}
+
+	power.LowPower = true
+	if got := power.EffectiveHeartbeatInterval(30); got != 120 {
+		t.Fatalf("default low-power heartbeat interval = %d, want 120", got)
+	}
+	if got := power.ScalePollInterval(2 * time.Second); got != 10*time.Second {
+		t.Fatalf("default low-power poll interval = %v, want 10s", got)
+	}
+	power.LowPowerHeartbeatInterval = 90
+	power.PollIntervalMultiplier = 3
+	if got := power.EffectiveHeartbeatInterval(120); got != 120 {
+		t.Fatalf("low-power profile shortened normal interval to %d", got)
+	}
+	if got := power.ScalePollInterval(2 * time.Second); got != 6*time.Second {
+		t.Fatalf("configured low-power poll interval = %v, want 6s", got)
 	}
 }
 
@@ -1041,7 +1302,10 @@ func TestDefaultConfig_DeltaChatExample(t *testing.T) {
 		t.Fatalf("deltachat settings type = %T, want *DeltaChatSettings", decoded)
 	}
 	if settings.Email != "@nine.testrun.org" {
-		t.Fatalf("DefaultConfig().deltachat.settings.email = %q, want @nine.testrun.org", settings.Email)
+		t.Fatalf(
+			"DefaultConfig().deltachat.settings.email = %q, want @nine.testrun.org",
+			settings.Email,
+		)
 	}
 	if settings.DisplayName == "" {
 		t.Fatal("DefaultConfig().deltachat.settings.display_name should be populated")
@@ -1071,7 +1335,11 @@ func TestConfigExample_DeltaChatExample(t *testing.T) {
 		t.Fatal("config.example.json deltachat channel should be disabled")
 	}
 	if deltachat.Type != ChannelDeltaChat {
-		t.Fatalf("config.example.json deltachat.type = %q, want %q", deltachat.Type, ChannelDeltaChat)
+		t.Fatalf(
+			"config.example.json deltachat.type = %q, want %q",
+			deltachat.Type,
+			ChannelDeltaChat,
+		)
 	}
 	if !deltachat.GroupTrigger.MentionOnly {
 		t.Fatal("config.example.json deltachat should use mention-only group trigger")
@@ -1184,8 +1452,11 @@ func TestDefaultConfig_WebTools(t *testing.T) {
 	if len(cfg.Tools.Web.Brave.APIKeys) != 0 {
 		t.Error("Brave API key should be empty by default")
 	}
-	if cfg.Tools.Web.DuckDuckGo.MaxResults != 5 {
-		t.Error("Expected DuckDuckGo MaxResults 5, got ", cfg.Tools.Web.DuckDuckGo.MaxResults)
+	if cfg.Tools.Web.Keenable.MaxResults != 5 {
+		t.Error("Expected Keenable MaxResults 5, got ", cfg.Tools.Web.Keenable.MaxResults)
+	}
+	if cfg.Tools.Web.Firecrawl.MaxResults != 5 {
+		t.Error("Expected Firecrawl MaxResults 5, got ", cfg.Tools.Web.Firecrawl.MaxResults)
 	}
 }
 
@@ -1301,7 +1572,9 @@ func TestSaveConfig_PreservesDisabledTelegramPlaceholder(t *testing.T) {
 	}
 	bc := loaded.Channels.Get("telegram")
 	if bc != nil && bc.Placeholder.Enabled {
-		t.Fatal("telegram placeholder should remain disabled after SaveConfig/LoadConfig round-trip")
+		t.Fatal(
+			"telegram placeholder should remain disabled after SaveConfig/LoadConfig round-trip",
+		)
 	}
 }
 
@@ -1323,8 +1596,12 @@ func TestSaveConfig_PreservesExplicitDisabledPicoStreaming(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile failed: %v", err)
 	}
-	if !strings.Contains(string(data), `"streaming"`) || !strings.Contains(string(data), `"enabled": false`) {
-		t.Fatalf("saved config should preserve explicit disabled pico streaming, got:\n%s", string(data))
+	if !strings.Contains(string(data), `"streaming"`) ||
+		!strings.Contains(string(data), `"enabled": false`) {
+		t.Fatalf(
+			"saved config should preserve explicit disabled pico streaming, got:\n%s",
+			string(data),
+		)
 	}
 
 	loaded, err := LoadConfig(path)
@@ -1344,7 +1621,9 @@ func TestSaveConfig_PreservesExplicitDisabledPicoStreaming(t *testing.T) {
 		t.Fatalf("pico settings type = %T, want *PicoSettings", decoded)
 	}
 	if settings.Streaming.Enabled {
-		t.Fatal("explicit disabled pico streaming should remain disabled after SaveConfig/LoadConfig round-trip")
+		t.Fatal(
+			"explicit disabled pico streaming should remain disabled after SaveConfig/LoadConfig round-trip",
+		)
 	}
 }
 
@@ -1407,6 +1686,103 @@ func TestSaveConfig_FiltersVirtualModels(t *testing.T) {
 	}
 }
 
+// findPrimaryModel returns the non-virtual model_list entry with the given name.
+func findPrimaryModel(t *testing.T, cfg *Config, name string) *ModelConfig {
+	t.Helper()
+	for _, m := range cfg.ModelList {
+		if m.ModelName == name && !m.IsVirtual() {
+			return m
+		}
+	}
+	t.Fatalf("model %q not found in model_list", name)
+	return nil
+}
+
+// TestSaveConfig_PreservesMultiKeyAPIKeys verifies that a LoadConfig/SaveConfig
+// round trip keeps every api_key of a multi-key model (including file://
+// references), keeps its enabled flag and does not persist or duplicate the
+// fallbacks generated by expandMultiKeyModels (issue #3373).
+func TestSaveConfig_PreservesMultiKeyAPIKeys(t *testing.T) {
+	t.Setenv("PICOCLAW_KEY_PASSPHRASE", "")
+	t.Setenv("PICOCLAW_SSH_KEY_PATH", "")
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	secPath := filepath.Join(dir, SecurityConfigFile)
+	if err := os.WriteFile(filepath.Join(dir, "k1.txt"), []byte("sk-1"), 0o600); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	cfgJSON := `{
+  "version": 3,
+  "model_list": [
+    {"model_name": "gpt-4", "model": "openai/gpt-4o", "enabled": true, "fallbacks": ["other"]},
+    {"model_name": "other", "model": "openai/gpt-4o-mini"}
+  ]
+}`
+	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	secYAML := `model_list:
+  gpt-4:0:
+    api_keys:
+      - "file://k1.txt"
+      - "sk-2"
+      - "sk-3"
+`
+	if err := os.WriteFile(secPath, []byte(secYAML), 0o600); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+
+	wantKeys := []string{"sk-1", "sk-2", "sk-3"}
+	wantFallbacks := []string{"gpt-4__key_1", "gpt-4__key_2", "other"}
+
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	// Two load/save cycles: generated fallbacks must neither be persisted nor
+	// accumulate, and SaveConfig must leave the runtime config untouched.
+	for cycle := 1; cycle <= 2; cycle++ {
+		for range 2 {
+			if err = SaveConfig(cfgPath, cfg); err != nil {
+				t.Fatalf("cycle %d: SaveConfig: %v", cycle, err)
+			}
+		}
+		assert.Equal(t, wantFallbacks, findPrimaryModel(t, cfg, "gpt-4").Fallbacks,
+			"cycle %d: SaveConfig must not modify runtime fallbacks", cycle)
+
+		cfg, err = LoadConfig(cfgPath)
+		if err != nil {
+			t.Fatalf("cycle %d: LoadConfig: %v", cycle, err)
+		}
+		primary := findPrimaryModel(t, cfg, "gpt-4")
+		assert.Equal(t, wantKeys, primary.APIKeys.Values(), "cycle %d: api_keys", cycle)
+		assert.Equal(t, "sk-1", primary.APIKey(), "cycle %d: primary api_key", cycle)
+		assert.True(t, primary.Enabled, "cycle %d: primary must stay enabled", cycle)
+		assert.Equal(t, wantFallbacks, primary.Fallbacks, "cycle %d: fallbacks", cycle)
+	}
+
+	secRaw, err := os.ReadFile(secPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", secPath, err)
+	}
+	for _, want := range []string{"file://k1.txt", "sk-2", "sk-3"} {
+		if !strings.Contains(string(secRaw), want) {
+			t.Errorf(".security.yml must keep api_key %q", want)
+		}
+	}
+	if strings.Contains(string(secRaw), "__key_") {
+		t.Error(".security.yml must not reference generated __key_N models")
+	}
+	cfgRaw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", cfgPath, err)
+	}
+	if strings.Contains(string(cfgRaw), "__key_") {
+		t.Error("config.json must not reference generated __key_N models")
+	}
+}
+
 // TestConfig_Complete verifies all config fields are set
 func TestConfig_Complete(t *testing.T) {
 	cfg := DefaultConfig()
@@ -1432,8 +1808,8 @@ func TestConfig_Complete(t *testing.T) {
 	if !cfg.Heartbeat.Enabled {
 		t.Error("Heartbeat should be enabled by default")
 	}
-	if !cfg.Tools.Exec.AllowRemote {
-		t.Error("Exec.AllowRemote should be true by default")
+	if cfg.Tools.Exec.AllowRemote {
+		t.Error("Exec.AllowRemote should be false by default")
 	}
 }
 
@@ -1448,6 +1824,9 @@ func TestDefaultConfig_WebProviderIsAuto(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Tools.Web.Provider != "auto" {
 		t.Fatalf("DefaultConfig().Tools.Web.Provider = %q, want auto", cfg.Tools.Web.Provider)
+	}
+	if cfg.Tools.Web.MultiConcurrency != 3 {
+		t.Fatalf("DefaultConfig().Tools.Web.MultiConcurrency = %d, want 3", cfg.Tools.Web.MultiConcurrency)
 	}
 }
 
@@ -1481,7 +1860,7 @@ func TestLoadConfig_ToolFeedbackDefaultsFalseWhenUnset(t *testing.T) {
 	configPath := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(
 		configPath,
-		[]byte(`{"version":1,"agents":{"defaults":{"workspace":"./workspace"}}}`),
+		[]byte(`{"version":3,"agents":{"defaults":{"workspace":"./workspace"}}}`),
 		0o600,
 	); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
@@ -1497,14 +1876,16 @@ func TestLoadConfig_ToolFeedbackDefaultsFalseWhenUnset(t *testing.T) {
 		)
 	}
 	if cfg.Agents.Defaults.ToolFeedback.SeparateMessages {
-		t.Fatal("agents.defaults.tool_feedback.separate_messages should remain false when unset in config file")
+		t.Fatal(
+			"agents.defaults.tool_feedback.separate_messages should remain false when unset in config file",
+		)
 	}
 }
 
 func TestLoadConfig_WebPreferNativeDefaultsTrueWhenUnset(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(configPath, []byte(`{"version":1,"tools":{"web":{"enabled":true}}}`), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte(`{"version":3,"tools":{"web":{"enabled":true}}}`), 0o600); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
 	}
 
@@ -1520,7 +1901,8 @@ func TestLoadConfig_WebPreferNativeDefaultsTrueWhenUnset(t *testing.T) {
 func TestLoadConfig_WebPreferNativeCanBeDisabled(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(configPath, []byte(`{"tools":{"web":{"prefer_native":false}}}`), 0o600); err != nil {
+	raw := `{"version":3,"tools":{"web":{"prefer_native":false}}}`
+	if err := os.WriteFile(configPath, []byte(raw), 0o600); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
 	}
 
@@ -1548,12 +1930,6 @@ func TestLoadConfig_SyntaxErrorReportsLineAndColumn(t *testing.T) {
 	if !strings.Contains(err.Error(), "syntax error at line 5, column 23") {
 		t.Fatalf("expected line/column diagnostic, got %q", err.Error())
 	}
-	if !strings.Contains(err.Error(), "\"enabled\": true,,") {
-		t.Fatalf("expected source snippet in diagnostic, got %q", err.Error())
-	}
-	if !strings.Contains(err.Error(), "^") {
-		t.Fatalf("expected caret marker in diagnostic, got %q", err.Error())
-	}
 }
 
 func TestLoadConfig_TypeErrorReportsFieldPath(t *testing.T) {
@@ -1574,12 +1950,6 @@ func TestLoadConfig_TypeErrorReportsFieldPath(t *testing.T) {
 	if !strings.Contains(err.Error(), "fetch_limit_bytes") {
 		t.Fatalf("expected field name in diagnostic, got %q", err.Error())
 	}
-	if !strings.Contains(err.Error(), "\"fetch_limit_bytes\": \"oops\"") {
-		t.Fatalf("expected source snippet in diagnostic, got %q", err.Error())
-	}
-	if !strings.Contains(err.Error(), "^") {
-		t.Fatalf("expected caret marker in diagnostic, got %q", err.Error())
-	}
 }
 
 func TestLoadConfig_UnknownFieldsReportsExactPaths(t *testing.T) {
@@ -1594,15 +1964,105 @@ func TestLoadConfig_UnknownFieldsReportsExactPaths(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected unknown field error, got nil")
 	}
-	if !strings.Contains(err.Error(), "tools.weeb") || !strings.Contains(err.Error(), "tools.web.fatch_limit_bytes") {
+	if !strings.Contains(err.Error(), "tools.weeb") ||
+		!strings.Contains(err.Error(), "tools.web.fatch_limit_bytes") {
 		t.Fatalf("expected exact unknown field paths, got %q", err.Error())
 	}
 }
 
-func TestDefaultConfig_ExecAllowRemoteEnabled(t *testing.T) {
+func TestLoadConfig_AcceptsRemovedMaxInlineResultChars(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	raw := `{
+		"version": 3,
+		"tools": {
+			"max_inline_result_chars": 2048,
+			"exec": {
+				"enabled": true
+			}
+		}
+	}`
+	if err := os.WriteFile(configPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want a config that still loads", err)
+	}
+	if !cfg.Tools.Exec.Enabled {
+		t.Fatal("known fields around the removed key were not loaded")
+	}
+}
+
+func TestLoadConfig_AcceptsRemovedMCPDiscoverySwitches(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	raw := `{
+		"version": 3,
+		"tools": {
+			"mcp": {
+				"enabled": true,
+				"discovery": {
+					"enabled": true,
+					"ttl": 5,
+					"max_search_results": 5,
+					"use_bm25": true,
+					"use_regex": false
+				}
+			}
+		}
+	}`
+	if err := os.WriteFile(configPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want a config that still loads", err)
+	}
+	if !cfg.Tools.MCP.Discovery.Enabled {
+		t.Fatal("known fields around the removed keys were not loaded")
+	}
+	if cfg.Tools.MCP.Discovery.TTL != 5 || cfg.Tools.MCP.Discovery.MaxSearchResults != 5 {
+		t.Fatalf(
+			"discovery settings around the removed keys were not loaded: ttl=%d max_search_results=%d",
+			cfg.Tools.MCP.Discovery.TTL,
+			cfg.Tools.MCP.Discovery.MaxSearchResults,
+		)
+	}
+}
+
+func TestLoadConfig_AcceptsRemovedWebSearchScrapers(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	raw := `{
+		"version": 3,
+		"tools": {
+			"web": {
+				"provider": "auto",
+				"sogou": {"enabled": true, "max_results": 5},
+				"duckduckgo": {"enabled": false, "max_results": 5},
+				"firecrawl": {"enabled": true, "max_results": 5}
+			}
+		}
+	}`
+	if err := os.WriteFile(configPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want a config that still loads", err)
+	}
+	if cfg.Tools.Web.Provider != "auto" || !cfg.Tools.Web.Firecrawl.Enabled {
+		t.Fatalf("known web settings around removed fields were not loaded: %+v", cfg.Tools.Web)
+	}
+}
+
+func TestDefaultConfig_ExecAllowRemoteDisabled(t *testing.T) {
 	cfg := DefaultConfig()
-	if !cfg.Tools.Exec.AllowRemote {
-		t.Fatal("DefaultConfig().Tools.Exec.AllowRemote should be true")
+	if cfg.Tools.Exec.AllowRemote {
+		t.Fatal("DefaultConfig().Tools.Exec.AllowRemote should be false")
 	}
 }
 
@@ -1617,6 +2077,66 @@ func TestDefaultConfig_FilterMinLength(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Tools.FilterMinLength != 8 {
 		t.Fatalf("DefaultConfig().Tools.FilterMinLength = %d, want 8", cfg.Tools.FilterMinLength)
+	}
+}
+
+func TestDefaultConfig_TodoDisabled(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Tools.Todo.Enabled {
+		t.Fatal("DefaultConfig().Tools.Todo.Enabled should be false")
+	}
+	if cfg.Tools.IsToolEnabled("todo") {
+		t.Fatal("DefaultConfig().Tools.IsToolEnabled(todo) should be false")
+	}
+}
+
+func TestLoadConfig_TodoCanBeEnabled(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	raw := "{\n  \"version\": 2,\n  \"tools\": {\n    \"todo\": {\n      \"enabled\": true\n    }\n  }\n}\n"
+	if err := os.WriteFile(configPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if !cfg.Tools.Todo.Enabled {
+		t.Fatal("LoadConfig().Tools.Todo.Enabled should be true")
+	}
+	if !cfg.Tools.IsToolEnabled("todo") {
+		t.Fatal("LoadConfig().Tools.IsToolEnabled(todo) should be true")
+	}
+}
+
+func TestDefaultConfig_ReactionDisabled(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Tools.Reaction.Enabled {
+		t.Fatal("DefaultConfig().Tools.Reaction.Enabled should be false")
+	}
+	if cfg.Tools.IsToolEnabled("reaction") {
+		t.Fatal("DefaultConfig().Tools.IsToolEnabled(reaction) should be false")
+	}
+}
+
+func TestLoadConfig_ReactionCanBeEnabled(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	raw := "{\n  \"version\": 2,\n  \"tools\": {\n    \"reaction\": {\n      \"enabled\": true\n    }\n  }\n}\n"
+	if err := os.WriteFile(configPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if !cfg.Tools.Reaction.Enabled {
+		t.Fatal("LoadConfig().Tools.Reaction.Enabled should be true")
+	}
+	if !cfg.Tools.IsToolEnabled("reaction") {
+		t.Fatal("LoadConfig().Tools.IsToolEnabled(reaction) should be true")
 	}
 }
 
@@ -1697,6 +2217,50 @@ func TestDefaultConfig_CronCommandAllowedRemotesEmpty(t *testing.T) {
 	}
 }
 
+func TestDefaultConfig_CronMaxConcurrent(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Tools.Cron.MaxConcurrent != DefaultCronMaxConcurrent {
+		t.Fatalf(
+			"DefaultConfig().Tools.Cron.MaxConcurrent = %d, want %d",
+			cfg.Tools.Cron.MaxConcurrent, DefaultCronMaxConcurrent,
+		)
+	}
+}
+
+func TestLoadConfig_CronMaxConcurrentDefaultsAndOverride(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+
+	if err := os.WriteFile(configPath, []byte(`{"version":3}`), 0o600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if cfg.Tools.Cron.MaxConcurrent != DefaultCronMaxConcurrent {
+		t.Fatalf(
+			"tools.cron.max_concurrent = %d when unset, want %d",
+			cfg.Tools.Cron.MaxConcurrent, DefaultCronMaxConcurrent,
+		)
+	}
+
+	if err = os.WriteFile(
+		configPath,
+		[]byte(`{"version":3,"tools":{"cron":{"max_concurrent":0}}}`),
+		0o600,
+	); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+	cfg, err = LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if cfg.Tools.Cron.MaxConcurrent != 0 {
+		t.Fatalf("tools.cron.max_concurrent = %d, want 0 (unlimited)", cfg.Tools.Cron.MaxConcurrent)
+	}
+}
+
 func TestDefaultConfig_HooksDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	if !cfg.Hooks.Enabled {
@@ -1720,10 +2284,10 @@ func TestDefaultConfig_LogLevel(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_ExecAllowRemoteDefaultsTrueWhenUnset(t *testing.T) {
+func TestLoadConfig_ExecAllowRemoteDefaultsFalseWhenUnset(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(configPath, []byte(`{"version":1,"tools":{"exec":{"enable_deny_patterns":true}}}`),
+	if err := os.WriteFile(configPath, []byte(`{"version":3,"tools":{"exec":{"enable_deny_patterns":true}}}`),
 		0o600); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
 	}
@@ -1732,8 +2296,28 @@ func TestLoadConfig_ExecAllowRemoteDefaultsTrueWhenUnset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig() error: %v", err)
 	}
+	if cfg.Tools.Exec.AllowRemote {
+		t.Fatal("tools.exec.allow_remote should default to false when unset in config file")
+	}
+}
+
+func TestLoadConfig_ExecAllowRemoteExplicitTrueIsPreserved(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(
+		configPath,
+		[]byte(`{"version":3,"tools":{"exec":{"allow_remote":true}}}`),
+		0o600,
+	); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
 	if !cfg.Tools.Exec.AllowRemote {
-		t.Fatal("tools.exec.allow_remote should remain true when unset in config file")
+		t.Fatal("tools.exec.allow_remote explicit true should be preserved")
 	}
 }
 
@@ -1742,7 +2326,7 @@ func TestLoadConfig_CronAllowCommandDefaultsTrueWhenUnset(t *testing.T) {
 	configPath := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(
 		configPath,
-		[]byte(`{"version":1,"tools":{"cron":{"exec_timeout_minutes":5}}}`),
+		[]byte(`{"version":3,"tools":{"cron":{"exec_timeout_minutes":5}}}`),
 		0o600,
 	); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
@@ -1762,7 +2346,7 @@ func TestLoadConfig_CronCommandAllowedRemotes(t *testing.T) {
 	configPath := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(
 		configPath,
-		[]byte(`{"version":1,"tools":{"cron":{"command_allowed_remotes":["telegram:1234567890","discord"]}}}`),
+		[]byte(`{"version":3,"tools":{"cron":{"command_allowed_remotes":["telegram:1234567890","discord"]}}}`),
 		0o600,
 	); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
@@ -1774,11 +2358,19 @@ func TestLoadConfig_CronCommandAllowedRemotes(t *testing.T) {
 	}
 	want := []string{"telegram:1234567890", "discord"}
 	if len(cfg.Tools.Cron.CommandAllowedRemotes) != len(want) {
-		t.Fatalf("CommandAllowedRemotes = %#v, want %#v", cfg.Tools.Cron.CommandAllowedRemotes, want)
+		t.Fatalf(
+			"CommandAllowedRemotes = %#v, want %#v",
+			cfg.Tools.Cron.CommandAllowedRemotes,
+			want,
+		)
 	}
 	for i := range want {
 		if cfg.Tools.Cron.CommandAllowedRemotes[i] != want[i] {
-			t.Fatalf("CommandAllowedRemotes = %#v, want %#v", cfg.Tools.Cron.CommandAllowedRemotes, want)
+			t.Fatalf(
+				"CommandAllowedRemotes = %#v, want %#v",
+				cfg.Tools.Cron.CommandAllowedRemotes,
+				want,
+			)
 		}
 	}
 }
@@ -1787,8 +2379,9 @@ func TestLoadConfig_WebToolsProxy(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.json")
 	configJSON := `{
-  "agents": {"defaults":{"workspace":"./workspace","model":"gpt4","max_tokens":8192,"max_tool_iterations":20}},
-  "model_list": [{"model_name":"gpt4","model":"openai/gpt-5.4","api_key":"x"}],
+  "version": 3,
+  "agents": {"defaults":{"workspace":"./workspace","model_name":"gpt4","max_tokens":8192,"max_tool_iterations":20}},
+  "model_list": [{"model_name":"gpt4","model":"openai/gpt-5.4","api_keys":["x"]}],
   "tools": {"web":{"proxy":"http://127.0.0.1:7890"}}
 }`
 	if err := os.WriteFile(configPath, []byte(configJSON), 0o600); err != nil {
@@ -1808,7 +2401,7 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.json")
 	configJSON := `{
-  "version": 1,
+  "version": 3,
   "hooks": {
     "processes": {
       "review-gate": {
@@ -1820,7 +2413,8 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
           "HOOK_MODE": "rewrite"
         },
         "observe": ["turn_start", "turn_end"],
-        "intercept": ["before_tool", "approve_tool"]
+        "intercept": ["before_tool", "approve_tool"],
+        "fail_open": true
       }
     },
     "builtins": {
@@ -1868,6 +2462,9 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
 	if len(processCfg.Intercept) != 2 || processCfg.Intercept[1] != "approve_tool" {
 		t.Fatalf("Intercept = %v", processCfg.Intercept)
 	}
+	if !processCfg.FailOpen {
+		t.Fatal("expected fail_open to be true")
+	}
 
 	builtinCfg, ok := cfg.Hooks.Builtins["audit"]
 	if !ok {
@@ -1892,12 +2489,6 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
 func TestDefaultConfig_SummarizationThresholds(t *testing.T) {
 	cfg := DefaultConfig()
 
-	if cfg.Agents.Defaults.SummarizeMessageThreshold != 20 {
-		t.Errorf(
-			"SummarizeMessageThreshold = %d, want 20",
-			cfg.Agents.Defaults.SummarizeMessageThreshold,
-		)
-	}
 	if cfg.Agents.Defaults.SummarizeTokenPercent != 75 {
 		t.Errorf("SummarizeTokenPercent = %d, want 75", cfg.Agents.Defaults.SummarizeTokenPercent)
 	}
@@ -1908,6 +2499,25 @@ func TestDefaultConfig_SessionDimensions(t *testing.T) {
 
 	if len(cfg.Session.Dimensions) != 1 || cfg.Session.Dimensions[0] != "chat" {
 		t.Errorf("Session.Dimensions = %v, want [chat]", cfg.Session.Dimensions)
+	}
+}
+
+func TestSessionConfig_DurableWritesEnabled(t *testing.T) {
+	var cfg SessionConfig
+	if !cfg.DurableWritesEnabled() {
+		t.Error("DurableWritesEnabled() = false for zero config, want true (default)")
+	}
+
+	enabled := true
+	cfg.DurableWrites = &enabled
+	if !cfg.DurableWritesEnabled() {
+		t.Error("DurableWritesEnabled() = false with durable_writes=true, want true")
+	}
+
+	disabled := false
+	cfg.DurableWrites = &disabled
+	if cfg.DurableWritesEnabled() {
+		t.Error("DurableWritesEnabled() = true with durable_writes=false, want false")
 	}
 }
 
@@ -2132,7 +2742,8 @@ func TestConfig_UnmarshalIsolation(t *testing.T) {
 	if len(cfg.Isolation.ExposePaths) != 1 {
 		t.Fatalf("ExposePaths len = %d, want 1", len(cfg.Isolation.ExposePaths))
 	}
-	if got := cfg.Isolation.ExposePaths[0]; got.Source != "/src" || got.Target != "/dst" || got.Mode != "ro" {
+	if got := cfg.Isolation.ExposePaths[0]; got.Source != "/src" || got.Target != "/dst" ||
+		got.Mode != "ro" {
 		t.Fatalf("ExposePaths[0] = %+v, want source=/src target=/dst mode=ro", got)
 	}
 }
@@ -2319,17 +2930,20 @@ func TestLoadConfig_TelegramPlaceholderTextAcceptsSingleString(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
 	data := `{
-		"version": 1,
-		"agents": { "defaults": { "workspace": "", "model": "", "max_tokens": 0, "max_tool_iterations": 0 } },
+		"version": 3,
+		"agents": { "defaults": { "workspace": "", "model_name": "", "max_tokens": 0, "max_tool_iterations": 0 } },
 		"session": {},
-		"channels": {
+		"channel_list": {
 			"telegram": {
+				"type": "telegram",
 				"enabled": true,
-				"bot_token": "",
-				"allow_from": [],
 				"placeholder": {
 					"enabled": true,
 					"text": "Thinking..."
+				},
+				"settings": {
+					"bot_token": "",
+					"allow_from": []
 				}
 			}
 		},
@@ -2427,7 +3041,7 @@ func TestSaveConfig_EncryptsPlaintextAPIKey(t *testing.T) {
 func TestLoadConfig_NoSealWithoutPassphrase(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	data := `{"model_list":[{"model_name":"test","model":"openai/gpt-4","api_key":"sk-plaintext"}]}`
+	data := `{"version":3,"model_list":[{"model_name":"test","model":"openai/gpt-4","api_keys":["sk-plaintext"]}]}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -2454,7 +3068,7 @@ func TestLoadConfig_FileRefNotSealed(t *testing.T) {
 	if err := os.WriteFile(keyFile, []byte("sk-from-file"), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	data := `{"version":1,"model_list":[{"model_name":"test","model":"openai/gpt-4"}]}`
+	data := `{"version":3,"model_list":[{"model_name":"test","model":"openai/gpt-4"}]}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -2616,10 +3230,11 @@ func TestLoadConfig_MixedKeys_NoPassphrase(t *testing.T) {
 		t.Fatalf("setup: %v", err)
 	}
 	mixed, _ := json.Marshal(map[string]any{
+		"version": 3,
 		"model_list": []map[string]any{
-			{"model_name": "enc", "model": "openai/gpt-4", "api_key": encValue},
-			{"model_name": "plain", "model": "openai/gpt-4", "api_key": "sk-plain"},
-			{"model_name": "file", "model": "openai/gpt-4", "api_key": "file://api.key"},
+			{"model_name": "enc", "model": "openai/gpt-4", "api_keys": []string{encValue}},
+			{"model_name": "plain", "model": "openai/gpt-4", "api_keys": []string{"sk-plain"}},
+			{"model_name": "file", "model": "openai/gpt-4", "api_keys": []string{"file://api.key"}},
 		},
 	})
 	if err = os.WriteFile(cfgPath, mixed, 0o600); err != nil {
@@ -2704,8 +3319,9 @@ func TestLoadConfig_UsesPassphraseProvider(t *testing.T) {
 	}
 
 	raw, _ := json.Marshal(map[string]any{
+		"version": 3,
 		"model_list": []map[string]any{
-			{"model_name": "test", "model": "openai/gpt-4", "api_key": encrypted},
+			{"model_name": "test", "model": "openai/gpt-4", "api_keys": []string{encrypted}},
 		},
 	})
 	if err = os.WriteFile(cfgPath, raw, 0o600); err != nil {
@@ -2731,7 +3347,7 @@ func TestLoadConfig_UsesPassphraseProvider(t *testing.T) {
 func TestConfigParsesLogLevel(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	data := `{"version":1,"gateway":{"log_level":"debug"}}`
+	data := `{"version":3,"gateway":{"log_level":"debug"}}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -2748,7 +3364,7 @@ func TestConfigParsesLogLevel(t *testing.T) {
 func TestConfigLogLevelEmpty(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	data := `{"version":1}`
+	data := `{"version":3}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -2766,7 +3382,7 @@ func TestConfigLogLevelEmpty(t *testing.T) {
 func TestResolveGatewayLogLevel(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	data := `{"version":1,"gateway":{"log_level":"debug"}}`
+	data := `{"version":3,"gateway":{"log_level":"debug"}}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -2779,7 +3395,7 @@ func TestResolveGatewayLogLevel(t *testing.T) {
 func TestResolveGatewayLogLevel_UsesEnvOverrideAndNormalizesInvalid(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	data := `{"version":1,"gateway":{"log_level":"debug"}}`
+	data := `{"version":3,"gateway":{"log_level":"debug"}}`
 	if err := os.WriteFile(cfgPath, []byte(data), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -2791,7 +3407,37 @@ func TestResolveGatewayLogLevel_UsesEnvOverrideAndNormalizesInvalid(t *testing.T
 
 	t.Setenv("PICOCLAW_LOG_LEVEL", "garbage")
 	if got := ResolveGatewayLogLevel(cfgPath); got != DefaultGatewayLogLevel {
-		t.Fatalf("ResolveGatewayLogLevel() with invalid env override = %q, want %q", got, DefaultGatewayLogLevel)
+		t.Fatalf(
+			"ResolveGatewayLogLevel() with invalid env override = %q, want %q",
+			got,
+			DefaultGatewayLogLevel,
+		)
+	}
+}
+
+func TestResolveGatewayLogRotation(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(
+		cfgPath,
+		[]byte(`{"version":3,"gateway":{"log_max_size_mb":8,"log_max_backups":7}}`),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if size, backups := ResolveGatewayLogRotation(cfgPath); size != 8 || backups != 7 {
+		t.Fatalf("rotation = (%d MiB, %d backups), want (8 MiB, 7 backups)", size, backups)
+	}
+	t.Setenv("PICOCLAW_GATEWAY_LOG_MAX_SIZE_MB", "4")
+	t.Setenv("PICOCLAW_GATEWAY_LOG_MAX_BACKUPS", "0")
+	if size, backups := ResolveGatewayLogRotation(cfgPath); size != 4 || backups != 0 {
+		t.Fatalf("env rotation = (%d MiB, %d backups), want (4 MiB, 0 backups)", size, backups)
+	}
+	t.Setenv("PICOCLAW_GATEWAY_LOG_MAX_SIZE_MB", "2048")
+	t.Setenv("PICOCLAW_GATEWAY_LOG_MAX_BACKUPS", "-1")
+	if size, backups := ResolveGatewayLogRotation(cfgPath); size != DefaultGatewayLogMaxSizeMB ||
+		backups != DefaultGatewayLogMaxBackups {
+		t.Fatalf("invalid rotation = (%d MiB, %d backups), want defaults (%d MiB, %d backups)",
+			size, backups, DefaultGatewayLogMaxSizeMB, DefaultGatewayLogMaxBackups)
 	}
 }
 
@@ -3103,7 +3749,10 @@ func TestFilterSensitiveData_AllTokenTypes(t *testing.T) {
 			Skills: SkillsToolsConfig{
 				Github: SkillsGithubConfig{Token: *NewSecureString("github-token-xyz")},
 				Registries: SkillsRegistriesConfig{
-					&SkillRegistryConfig{Name: "clawhub", AuthToken: *NewSecureString("clawhub-auth-token")},
+					&SkillRegistryConfig{
+						Name:      "clawhub",
+						AuthToken: *NewSecureString("clawhub-auth-token"),
+					},
 				},
 			},
 		},
@@ -3230,7 +3879,11 @@ func TestMakeBackup_AlsoBacksSecurityFile(t *testing.T) {
 	secPath := securityPath(configPath)
 
 	os.WriteFile(configPath, []byte(`{"version":2}`), 0o600)
-	os.WriteFile(secPath, []byte(`model_list:\n  test:0:\n    api_keys:\n      - "sk-test"\n`), 0o600)
+	os.WriteFile(
+		secPath,
+		[]byte(`model_list:\n  test:0:\n    api_keys:\n      - "sk-test"\n`),
+		0o600,
+	)
 
 	if err := MakeBackup(configPath); err != nil {
 		t.Fatalf("MakeBackup: %v", err)
@@ -3336,7 +3989,11 @@ func TestMakeBackup_SameDateSuffix(t *testing.T) {
 		t.Fatal("security backup file not found")
 	}
 	if configDate != secDate {
-		t.Errorf("config backup date = %q, security backup date = %q, should match", configDate, secDate)
+		t.Errorf(
+			"config backup date = %q, security backup date = %q, should match",
+			configDate,
+			secDate,
+		)
 	}
 }
 
@@ -3384,4 +4041,338 @@ func testChannelsConfigWithTokens() ChannelsConfig {
 		channels[def.name] = bc
 	}
 	return channels
+}
+
+func TestSessionPruneConfig_DefaultsAreDisabledAndOmittedFromJSON(t *testing.T) {
+	cfg := DefaultConfig()
+
+	assert.True(t, cfg.Session.Prune.IsZero())
+	assert.False(t, cfg.Session.Prune.Enabled)
+	assert.False(t, cfg.Session.Prune.IsActive())
+	assert.True(t, cfg.Session.Prune.VacuumEnabled(), "vacuum defaults to on")
+	assert.Equal(t, 60, cfg.Session.Prune.EffectiveCheckIntervalMinutes())
+
+	data, err := json.Marshal(cfg)
+	assert.NoError(t, err)
+	var raw map[string]any
+	assert.NoError(t, json.Unmarshal(data, &raw))
+	session, ok := raw["session"].(map[string]any)
+	assert.True(t, ok, "session section should be present for the default dimensions")
+	assert.NotContains(t, session, "prune", "an unconfigured prune block must not be saved")
+}
+
+func TestSessionPruneConfig_SurvivesMarshalWithoutOtherSessionSettings(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Session.Dimensions = nil
+	cfg.Session.Prune = SessionPruneConfig{Enabled: true, MaxAgeDays: 30}
+
+	data, err := json.Marshal(cfg)
+	assert.NoError(t, err)
+
+	var raw map[string]any
+	assert.NoError(t, json.Unmarshal(data, &raw))
+	session, ok := raw["session"].(map[string]any)
+	if !assert.True(t, ok, "session section with only prune settings must still be saved: %s", data) {
+		return
+	}
+	prune, ok := session["prune"].(map[string]any)
+	if !assert.True(t, ok, "prune block missing: %s", data) {
+		return
+	}
+	assert.Equal(t, true, prune["enabled"])
+	assert.EqualValues(t, 30, prune["max_age_days"])
+}
+
+func TestSessionPruneConfig_JSONRoundTrip(t *testing.T) {
+	vacuum := false
+	cfg := DefaultConfig()
+	cfg.Session.Prune = SessionPruneConfig{
+		Enabled:              true,
+		MaxAgeDays:           7,
+		MaxSessions:          50,
+		MaxDBSizeMB:          128,
+		CheckIntervalMinutes: 15,
+		Vacuum:               &vacuum,
+	}
+
+	data, err := json.Marshal(cfg)
+	assert.NoError(t, err)
+
+	var got Config
+	assert.NoError(t, json.Unmarshal(data, &got))
+	assert.Equal(t, cfg.Session.Prune.Enabled, got.Session.Prune.Enabled)
+	assert.Equal(t, 7, got.Session.Prune.MaxAgeDays)
+	assert.Equal(t, 50, got.Session.Prune.MaxSessions)
+	assert.Equal(t, 128, got.Session.Prune.MaxDBSizeMB)
+	assert.Equal(t, 15, got.Session.Prune.EffectiveCheckIntervalMinutes())
+	assert.False(t, got.Session.Prune.VacuumEnabled())
+	assert.True(t, got.Session.Prune.IsActive())
+	// Other session settings are unaffected by the custom marshaler.
+	assert.Equal(t, []string{"chat"}, got.Session.Dimensions)
+}
+
+func TestSessionPruneConfig_EnvOverrides(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	data, err := json.Marshal(DefaultConfig())
+	assert.NoError(t, err)
+	assert.NoError(t, os.WriteFile(path, data, 0o600))
+
+	t.Setenv("PICOCLAW_HOME", dir)
+	t.Setenv("PICOCLAW_SESSION_PRUNE_ENABLED", "true")
+	t.Setenv("PICOCLAW_SESSION_PRUNE_MAX_AGE_DAYS", "7")
+	t.Setenv("PICOCLAW_SESSION_PRUNE_MAX_SESSIONS", "25")
+	t.Setenv("PICOCLAW_SESSION_PRUNE_MAX_DB_SIZE_MB", "64")
+	t.Setenv("PICOCLAW_SESSION_PRUNE_CHECK_INTERVAL_MINUTES", "5")
+	t.Setenv("PICOCLAW_SESSION_PRUNE_VACUUM", "false")
+
+	cfg, err := LoadConfig(path)
+	assert.NoError(t, err)
+	prune := cfg.Session.Prune
+	assert.True(t, prune.Enabled)
+	assert.Equal(t, 7, prune.MaxAgeDays)
+	assert.Equal(t, 25, prune.MaxSessions)
+	assert.Equal(t, 64, prune.MaxDBSizeMB)
+	assert.Equal(t, 5, prune.EffectiveCheckIntervalMinutes())
+	assert.False(t, prune.VacuumEnabled())
+}
+
+func TestSessionConfig_DurableWritesEnvOverride(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	data, err := json.Marshal(DefaultConfig())
+	assert.NoError(t, err)
+	assert.NoError(t, os.WriteFile(path, data, 0o600))
+
+	t.Setenv("PICOCLAW_HOME", dir)
+	t.Setenv("PICOCLAW_SESSION_DURABLE_WRITES", "false")
+
+	cfg, err := LoadConfig(path)
+	assert.NoError(t, err)
+	assert.False(t, cfg.Session.DurableWritesEnabled())
+}
+
+func TestLoadConfigRejectsNullModelListEntry(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	t.Setenv("PICOCLAW_HOME", dir)
+
+	data := []byte(`{"version":3,"agents":{"defaults":{"model_name":"x"}},"model_list":[null]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	_, err := LoadConfig(path)
+	if err == nil {
+		t.Fatal("LoadConfig accepted a null model_list entry")
+	}
+	if !strings.Contains(err.Error(), "model_list[0]: model entry is null") {
+		t.Fatalf("LoadConfig error = %v, want a null-entry error", err)
+	}
+}
+
+func TestSaveConfig_PreservesDisabledLLMRetryOptions(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "config.json")
+
+	cfg := DefaultConfig()
+	cfg.Agents.Defaults.LLMRetryOnEmptyContent = false
+	cfg.Agents.Defaults.LLMRetryOnFinishReasons = []string{}
+	if err := SaveConfig(path, cfg); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	if !strings.Contains(string(data), `"llm_retry_on_empty_content": false`) {
+		t.Fatalf("saved config should persist llm_retry_on_empty_content=false, got: %s", string(data))
+	}
+	if !strings.Contains(string(data), `"llm_retry_on_finish_reasons": []`) {
+		t.Fatalf("saved config should persist an empty finish-reason list, got: %s", string(data))
+	}
+
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if loaded.Agents.Defaults.LLMRetryOnEmptyContent {
+		t.Fatal("llm_retry_on_empty_content=false must survive a save/load round-trip")
+	}
+	if len(loaded.Agents.Defaults.LLMRetryOnFinishReasons) != 0 {
+		t.Fatalf(
+			"llm_retry_on_finish_reasons = %v after reload, want empty",
+			loaded.Agents.Defaults.LLMRetryOnFinishReasons,
+		)
+	}
+}
+
+func TestMemoryConfigDefaultsAndOverrides(t *testing.T) {
+	load := func(t *testing.T, body string) MemoryConfig {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.Agents.Defaults.Memory
+	}
+
+	// A config written before the memory block existed keeps memory on.
+	m := load(t, `{"version": 3, "agents": {"defaults": {"model_name": "x"}}}`)
+	if !m.Enabled || !m.DailyNotesEnabled || m.GetMemoryCharLimit() != 2200 || m.GetUserCharLimit() != 1375 ||
+		m.GetRecentDailyNotesCount() != 3 || m.GetDailyNotesCharLimit() != 1000 {
+		t.Errorf("unexpected defaults: %+v", m)
+	}
+
+	m = load(t, `{"version": 3, "agents": {"defaults": {"model_name": "x",
+		"memory": {"memory_enabled": false, "memory_char_limit": 500, "recent_daily_notes_count": 2}}}}`)
+	if m.Enabled || m.GetMemoryCharLimit() != 500 || m.GetRecentDailyNotesCount() != 2 || m.GetUserCharLimit() != 1375 {
+		t.Errorf("unexpected overrides: %+v", m)
+	}
+}
+
+func TestDefaultConfig_LoadVideoDisabled(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Tools.IsToolEnabled("load_video") {
+		t.Fatal("load_video needs a video-capable model and must be off by default")
+	}
+	if lv := cfg.Tools.LoadVideo; lv.TimeoutSeconds != 180 || lv.Temperature == nil || *lv.Temperature != 0.1 {
+		t.Fatalf("load_video defaults = %+v, want timeout 180 and temperature 0.1", lv)
+	}
+	cfg.Tools.LoadVideo.Enabled = true
+	if !cfg.Tools.IsToolEnabled("load_video") {
+		t.Fatal("IsToolEnabled(load_video) should follow tools.load_video.enabled")
+	}
+}
+
+func TestConfigExample_LoadVideoMatchesDefaults(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "config.example.json"))
+	if err != nil {
+		t.Fatalf("ReadFile(config.example.json) error: %v", err)
+	}
+	var example Config
+	if err := json.Unmarshal(data, &example); err != nil {
+		t.Fatalf("Unmarshal(config.example.json) error: %v", err)
+	}
+	got, want := example.Tools.LoadVideo, DefaultConfig().Tools.LoadVideo
+	if got.Enabled != want.Enabled || got.ModelName != want.ModelName ||
+		got.TimeoutSeconds != want.TimeoutSeconds ||
+		got.Temperature == nil || *got.Temperature != *want.Temperature {
+		t.Fatalf("config.example.json tools.load_video = %+v, defaults = %+v", got, want)
+	}
+}
+
+func TestDefaultConfig_SessionSearchEnabled(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, name := range []string{"session_search", "session_history"} {
+		if !cfg.Tools.IsToolEnabled(name) {
+			t.Fatalf("%s must be on by default", name)
+		}
+	}
+	if got := cfg.Tools.SessionSearch.Visibility; got != SessionVisibilityChat {
+		t.Fatalf("visibility = %q, want %q", got, SessionVisibilityChat)
+	}
+
+	// One switch governs both tools: session_history must not fail open.
+	if err := cfg.Tools.SetToolEnabled("session_search", false); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools.IsToolEnabled("session_history") {
+		t.Fatal("session_history must follow tools.session_search.enabled")
+	}
+}
+
+func TestConfigExample_SessionSearchMatchesDefaults(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "config.example.json"))
+	if err != nil {
+		t.Fatalf("ReadFile(config.example.json) error: %v", err)
+	}
+	var example Config
+	if err := json.Unmarshal(data, &example); err != nil {
+		t.Fatalf("Unmarshal(config.example.json) error: %v", err)
+	}
+	if got, want := example.Tools.SessionSearch, DefaultConfig().Tools.SessionSearch; got != want {
+		t.Fatalf("config.example.json tools.session_search = %+v, defaults = %+v", got, want)
+	}
+}
+
+func TestMessageToolsConfig_TargetsAcceptNumericChatID(t *testing.T) {
+	var cfg MessageToolsConfig
+	err := json.Unmarshal([]byte(`{
+		"targets": {
+			"me":    {"channel": "telegram", "chat_id": 123456789},
+			"topic": {"channel": "telegram", "chat_id": "-1001234567890/8", "from": ["pico"]}
+		}
+	}`), &cfg)
+	require.NoError(t, err)
+	assert.Equal(t, FlexibleString("123456789"), cfg.Targets["me"].ChatID)
+	assert.Equal(t, FlexibleString("-1001234567890/8"), cfg.Targets["topic"].ChatID)
+	assert.Equal(t, []string{"pico"}, cfg.Targets["topic"].From)
+}
+
+func TestValidateMessageTargets(t *testing.T) {
+	newConfig := func(alias string, target MessageTarget) *Config {
+		cfg := &Config{Channels: ChannelsConfig{"telegram": {Enabled: true}}}
+		cfg.Tools.Message.Targets = map[string]MessageTarget{alias: target}
+		return cfg
+	}
+	valid := MessageTarget{Channel: "telegram", ChatID: "123"}
+
+	tests := []struct {
+		name    string
+		cfg     *Config
+		wantErr string
+	}{
+		{"valid", newConfig("me", valid), ""},
+		{"no targets", &Config{}, ""},
+		{"empty alias", newConfig("", valid), "alias must be non-empty"},
+		{"alias with whitespace", newConfig("my chat", valid), "contain no whitespace"},
+		{"empty channel", newConfig("me", MessageTarget{ChatID: "123"}), "channel must be"},
+		{"padded channel", newConfig("me", MessageTarget{Channel: " telegram", ChatID: "123"}), "channel must be"},
+		{
+			"unknown channel",
+			newConfig("me", MessageTarget{Channel: "telgram", ChatID: "123"}),
+			`"telgram" is not in channel_list`,
+		},
+		{"empty chat id", newConfig("me", MessageTarget{Channel: "telegram"}), "chat_id must be non-empty"},
+		{
+			"padded chat id",
+			newConfig("me", MessageTarget{Channel: "telegram", ChatID: " 1"}),
+			"chat_id must be non-empty",
+		},
+		{
+			"blank from entry",
+			newConfig("me", MessageTarget{Channel: "telegram", ChatID: "1", From: []string{" "}}),
+			"empty entries",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.cfg.ValidateMessageTargets()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+func TestMessageTarget_UsableFrom(t *testing.T) {
+	target := MessageTarget{Channel: "telegram", ChatID: "-100/8", From: []string{"pico", "discord:77"}}
+
+	assert.True(t, target.UsableFrom("cli", ""), "internal channels may always use a target")
+	assert.True(t, target.UsableFrom("subagent", "x"))
+	assert.True(t, target.UsableFrom("telegram", "-100/8"), "the destination chat may use its own target")
+	assert.True(t, target.UsableFrom("pico", "pico:s1"), "listed channel")
+	assert.True(t, target.UsableFrom("discord", "77"), "listed chat")
+	assert.False(t, target.UsableFrom("discord", "78"), "unlisted chat")
+	assert.False(t, target.UsableFrom("telegram", "999"), "another chat of the destination channel")
+	assert.False(t, target.UsableFrom("", ""), "no session")
 }

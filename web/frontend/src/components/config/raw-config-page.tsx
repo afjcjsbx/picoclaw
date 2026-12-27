@@ -7,6 +7,7 @@ import { toast } from "sonner"
 
 import { launcherFetch } from "@/api/http"
 import { ConfigChangeNotice } from "@/components/config-change-notice"
+import { JsonConfigEditor } from "@/components/config/json-config-editor"
 import { PageHeader } from "@/components/page-header"
 import {
   AlertDialog,
@@ -20,7 +21,6 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { Textarea } from "@/components/ui/textarea"
 import { showSaveSuccessOrRestartToast } from "@/lib/restart-required"
 import { refreshGatewayState } from "@/store/gateway"
 
@@ -156,18 +156,14 @@ export function RawConfigPage() {
                   className="shrink-0"
                 />
               )}
-              <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg border shadow-sm">
-                <Textarea
-                  value={effectiveEditorValue}
-                  onChange={(e) => {
-                    setEditorValue(e.target.value)
-                    setIsDirty(true)
-                  }}
-                  wrap="off"
-                  className="h-full min-h-0 resize-none overflow-auto border-0 bg-transparent px-4 py-3 font-mono text-sm [overflow-wrap:normal] whitespace-pre shadow-none focus-visible:ring-0"
-                  placeholder={t("pages.config.json_placeholder")}
-                />
-              </div>
+              <JsonConfigEditor
+                value={effectiveEditorValue}
+                onChange={(value) => {
+                  setEditorValue(value)
+                  setIsDirty(true)
+                }}
+                placeholder={t("pages.config.json_placeholder")}
+              />
               <div className="flex shrink-0 justify-end gap-2">
                 <Button
                   variant="outline"

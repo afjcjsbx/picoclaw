@@ -34,8 +34,8 @@ func TestCompactUntilUnderIterationCap(t *testing.T) {
 	}
 
 	// A completeFn that always succeeds but returns non-reducing content
-	mockComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, error) {
-		return "Summary that doesn't reduce tokens much.", nil
+	mockComplete := func(ctx context.Context, prompt string, opts CompleteOptions) (string, string, error) {
+		return "Summary that doesn't reduce tokens much.", "", nil
 	}
 
 	ce, cancel := newTestCompactionEngineWithStore(s, mockComplete)
