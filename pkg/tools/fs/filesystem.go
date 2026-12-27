@@ -693,33 +693,41 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		return readDedupResult(status, hits, path)
 	}
 
-	// Read a small prefix to detect protected artifact files: the marker means
-	// every page read from this file must stay wrapped as untrusted external
-	// content.
-	head := make([]byte, len(security.ExternalArtifactMarker))
-	headN, headErr := io.ReadFull(file, head)
-	if headErr != nil && headErr != io.EOF && !errors.Is(headErr, io.ErrUnexpectedEOF) {
-		return ErrorResult(fmt.Sprintf("failed to read file: %v", headErr))
-	}
-	head = head[:headN]
-	isProtectedArtifact := bytes.HasPrefix(head, []byte(security.ExternalArtifactMarker))
-
+	markerLen := len(security.ExternalArtifactMarker)
 	var reader io.Reader = file
-	if seeker, ok := file.(io.Seeker); ok {
-		if _, err = seeker.Seek(offset, io.SeekStart); err != nil {
-			return ErrorResult(fmt.Sprintf("failed to seek to offset %d: %v", offset, err))
+	isProtectedArtifact := false
+	if offset > 0 {
+		// Pages that do not start at byte 0 need the file prefix to know
+		// whether this is a protected artifact; a page at offset 0 can detect
+		// the marker from its own probe bytes without another read.
+		head := make([]byte, markerLen)
+		headN, headErr := io.ReadFull(file, head)
+		if headErr != nil && headErr != io.EOF && !errors.Is(headErr, io.ErrUnexpectedEOF) {
+			return ErrorResult(fmt.Sprintf("failed to read file: %v", headErr))
 		}
-	} else {
-		reader = io.MultiReader(bytes.NewReader(head), file)
-		if _, err = io.CopyN(io.Discard, reader, offset); err != nil {
-			return ErrorResult(fmt.Sprintf("failed to advance to offset %d: %v", offset, err))
+		head = head[:headN]
+		isProtectedArtifact = bytes.HasPrefix(head, []byte(security.ExternalArtifactMarker))
+		if seeker, ok := file.(io.Seeker); ok {
+			if _, err = seeker.Seek(offset, io.SeekStart); err != nil {
+				return ErrorResult(fmt.Sprintf("failed to seek to offset %d: %v", offset, err))
+			}
+		} else {
+			reader = io.MultiReader(bytes.NewReader(head), file)
+			if _, err = io.CopyN(io.Discard, reader, offset); err != nil {
+				return ErrorResult(fmt.Sprintf("failed to advance to offset %d: %v", offset, err))
+			}
 		}
 	}
 
 	// read length+1 bytes to reliably detect whether more content exists
 	// without relying on totalSize (which may be -1 for non-seekable streams).
-	// This avoids the false-positive TRUNCATED message on the last page.
-	probe := make([]byte, length+1)
+	// This avoids the false-positive TRUNCATED message on the last page. At
+	// offset 0 also read enough to see an artifact marker on tiny pages.
+	probeLen := length + 1
+	if offset == 0 && probeLen < int64(markerLen) {
+		probeLen = int64(markerLen)
+	}
+	probe := make([]byte, probeLen)
 	n, err := io.ReadFull(reader, probe)
 	// FIX: io.ReadFull returns io.ErrUnexpectedEOF for partial reads (0 < n < len),
 	// and io.EOF only when n == 0. Both are normal terminal conditions — only
@@ -727,8 +735,11 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 	if err != nil && err != io.EOF && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return ErrorResult(fmt.Sprintf("failed to read file content: %v", err))
 	}
+	if offset == 0 {
+		isProtectedArtifact = bytes.HasPrefix(probe[:n], []byte(security.ExternalArtifactMarker))
+	}
 
-	// hasMore is true only when we actually got the extra probe byte.
+	// hasMore is true only when we actually got more than the requested bytes.
 	hasMore := int64(n) > length
 	data := probe[:min(int64(n), length)]
 
@@ -1061,7 +1072,7 @@ func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 func newReadFileResult(content string, isProtectedArtifact bool) *ToolResult {
 	if isProtectedArtifact {
 		content = security.WrapExternalContent(
-			content, security.WrapOptions{Source: security.SourceAPI, IncludeWarning: true},
+			content, security.WrapOptions{IncludeWarning: true},
 		)
 	}
 	return NewToolResult(content)
