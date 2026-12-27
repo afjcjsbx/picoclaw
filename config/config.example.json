@@ -292,6 +292,19 @@
         "app_token": "xapp-YOUR-APP-TOKEN"
       }
     },
+    "mattermost": {
+      "enabled": false,
+      "type": "mattermost",
+      "allow_from": [],
+      "group_trigger": {
+        "mention_only": true
+      },
+      "reasoning_channel_id": "",
+      "settings": {
+        "base_url": "http://localhost:8065",
+        "bot_token": "YOUR-MATTERMOST-BOT-TOKEN"
+      }
+    },
     "matrix": {
       "enabled": false,
       "type": "matrix",

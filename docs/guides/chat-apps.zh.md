@@ -1,7 +1,7 @@
 ---
 lang: zh
 title: "聊天应用配置"
-description: "PicoClaw 支持多种聊天平台，使您的 Agent 能够连接到任何地方，包括 Telegram、Discord、WhatsApp、微信、QQ、钉钉、LINE、企业微信、飞书、Slack、IRC、OneBot、MQTT、MaixCam 等。"
+description: "PicoClaw 支持多种聊天平台，使您的 Agent 能够连接到任何地方，包括 Telegram、Discord、WhatsApp、微信、QQ、钉钉、LINE、企业微信、飞书、Slack、Mattermost、IRC、OneBot、MQTT、MaixCam 等。"
 ---
 # 💬 聊天应用配置
 
@@ -9,7 +9,7 @@ description: "PicoClaw 支持多种聊天平台，使您的 Agent 能够连接�
 
 ## 💬 聊天应用集成 (Chat Apps)
 
-PicoClaw 支持多种聊天平台，使您的 Agent 能够连接到任何地方，包括 Telegram、Discord、WhatsApp、微信、QQ、钉钉、LINE、企业微信、飞书、Slack、IRC、OneBot、MQTT、MaixCam 等。
+PicoClaw 支持多种聊天平台，使您的 Agent 能够连接到任何地方，包括 Telegram、Discord、WhatsApp、微信、QQ、钉钉、LINE、企业微信、飞书、Slack、Mattermost、IRC、OneBot、MQTT、MaixCam 等。
 
 > **注意**: 依赖 HTTP 回调的渠道共用同一个 Gateway HTTP 服务器（`gateway.host`:`gateway.port`，默认 `127.0.0.1:18790`），无需为每个渠道单独配置端口。飞书、钉钉、企业微信这类 Socket/Stream 模式渠道不依赖共享 webhook 服务器来接收入站消息。
 
@@ -22,6 +22,7 @@ PicoClaw 支持多种聊天平台，使您的 Agent 能够连接到任何地方�
 | **WhatsApp**         | ⭐ 简单     | 原生 (QR 扫码) 或 Bridge URL              | [查看文档](#whatsapp)                                                                 |
 | **微信 (Weixin)**    | ⭐ 简单     | 原生扫码（腾讯 iLink API）                | [查看文档](#weixin)                                                                   |
 | **Slack**            | ⭐ 简单     | **Socket Mode** (无需公网 IP)，企业级支持 | [查看文档](../channels/slack/README.zh.md)                                                                    |
+| **Mattermost**       | ⭐ 简单     | WebSocket 事件 + REST API v4，支持自建       | [查看文档](../channels/mattermost/README.zh.md)                                                               |
 | **Matrix**           | ⭐⭐ 中等   | 联邦协议，支持自建 homeserver 与公开服务器 | [查看文档](../channels/matrix/README.zh.md)                                                                  |
 | **QQ**               | ⭐⭐ 中等   | 官方机器人 API，适合国内社群              | [查看文档](../channels/qq/README.zh.md)                                                                       |
 | **钉钉 (DingTalk)**  | ⭐⭐ 中等   | Stream 模式无需公网，企业办公首选         | [查看文档](../channels/dingtalk/README.zh.md)                                                                 |
@@ -412,6 +413,48 @@ QQ 开放平台提供了一键创建 OpenClaw 兼容机器人的页面：
 ```bash
 picoclaw gateway
 ```
+
+</details>
+
+<a id="mattermost"></a>
+<details>
+<summary><b>Mattermost</b></summary>
+
+**1. 创建 Bot 账号**
+
+* 在 Mattermost 打开 **系统控制台 → 集成 → Bot 账号**（或使用 `mmctl bot create`）
+* 创建 Bot 并复制 **Access Token**，将 Bot 加入需要参与的团队和频道
+
+**2. 配置**
+
+```json
+{
+  "channel_list": {
+    "mattermost": {
+      "enabled": true,
+      "type": "mattermost",
+      "allow_from": ["YOUR_MATTERMOST_USER_ID"],
+      "group_trigger": {
+        "mention_only": true
+      },
+      "settings": {
+        "base_url": "https://chat.example.com",
+        "bot_token": "YOUR_MATTERMOST_BOT_TOKEN"
+      }
+    }
+  }
+}
+```
+
+> 建议将 `bot_token` 放在 `.security.yml` 而不是 `config.json`。无需公网 Webhook：PicoClaw 通过 Mattermost WebSocket 接收事件并使用 REST API v4 发送消息。
+
+**3. 运行**
+
+```bash
+picoclaw gateway
+```
+
+> 字段、环境变量、目标格式与安全说明请参考 [Mattermost 渠道指南](../channels/mattermost/README.zh.md)。
 
 </details>
 

@@ -70,6 +70,7 @@ Available channel tags:
 | `channel_irc` | IRC |
 | `channel_line` | LINE |
 | `channel_matrix` | Matrix |
+| `channel_mattermost` | Mattermost |
 | `channel_maixcam` | MaixCam |
 | `channel_mqtt` | MQTT |
 | `channel_onebot` | OneBot |

@@ -670,6 +670,7 @@
       "telegram": "Telegram",
       "discord": "Discord",
       "slack": "Slack",
+      "mattermost": "Mattermost",
       "feishu": "Feishu",
       "dingtalk": "DingTalk",
       "line": "LINE",

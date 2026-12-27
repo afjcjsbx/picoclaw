@@ -12,6 +12,7 @@ import (
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/irc"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/line"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/maixcam"
+	_ "github.com/afjcjsbx/picoclaw/pkg/channels/mattermost"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/mqtt"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/onebot"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/pico"

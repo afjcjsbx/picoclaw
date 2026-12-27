@@ -26,6 +26,7 @@ const CHANNEL_SECRET_FIELDS: Record<string, string[]> = {
   telegram: ["token"],
   discord: ["token"],
   slack: ["bot_token", "app_token"],
+  mattermost: ["bot_token"],
   feishu: ["app_secret", "encrypt_key", "verification_token"],
   dingtalk: ["client_secret"],
   line: ["channel_secret", "channel_access_token"],

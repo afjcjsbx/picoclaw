@@ -351,6 +351,7 @@ PicoClaw 通过 `model_list` 配置支持 30+ LLM Provider。使用 `protocol/mo
 | **微信** | 简单（原生扫码） | iLink API | [指南](https://afjcjsbx.github.io/picoclaw/guides/chat-apps.html#weixin) |
 | **QQ** | 简单（AppID + AppSecret） | WebSocket | [指南](https://afjcjsbx.github.io/picoclaw/channels/qq/) |
 | **Slack** | 简单（bot + app token） | Socket Mode | [指南](https://afjcjsbx.github.io/picoclaw/channels/slack/) |
+| **Mattermost** | 简单（服务器地址 + bot token） | WebSocket + REST | [指南](https://afjcjsbx.github.io/picoclaw/channels/mattermost/) |
 | **Matrix** | 中等（homeserver + token） | Sync API | [指南](https://afjcjsbx.github.io/picoclaw/channels/matrix/) |
 | **Delta Chat** | 简单（chatmail 或现有账户） | JSON-RPC（email/E2EE） | [指南](https://afjcjsbx.github.io/picoclaw/channels/deltachat/) |
 | **钉钉** | 中等（client credentials） | Stream | [指南](https://afjcjsbx.github.io/picoclaw/channels/dingtalk/) |

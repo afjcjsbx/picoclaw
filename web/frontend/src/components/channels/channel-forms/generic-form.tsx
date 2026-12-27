@@ -114,6 +114,7 @@ export function GenericForm({
   const buildHint = (key: string): string => {
     const descriptions: Record<string, string> = {
       ws_url: t("channels.form.desc.wsUrl"),
+      base_url: t("channels.form.desc.baseUrl"),
       reconnect_interval: t("channels.form.desc.reconnectInterval"),
       bridge_url: t("channels.form.desc.bridgeUrl"),
       session_store_path: t("channels.form.desc.sessionStorePath"),

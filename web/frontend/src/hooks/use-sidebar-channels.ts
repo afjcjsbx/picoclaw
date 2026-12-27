@@ -31,6 +31,7 @@ import { gatewayAtom } from "@/store/gateway"
 const DEFAULT_VISIBLE_CHANNELS = 4
 const CHANNEL_IMPORTANCE_TAIL = [
   "slack",
+  "mattermost",
   "line",
   "wecom",
   "dingtalk",
@@ -72,6 +73,7 @@ const CHANNEL_ICON_MAP: Record<
   telegram: IconBrandTelegram,
   discord: IconBrandDiscord,
   slack: IconBrandSlack,
+  mattermost: IconMessages,
   feishu: IconLark,
   dingtalk: IconBrandDingtalk,
   line: IconBrandLine,
