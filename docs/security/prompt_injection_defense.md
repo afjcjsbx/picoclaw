@@ -1,11 +1,25 @@
 # Prompt injection defense
 
-PicoClaw wraps web results, MCP text results, and inbound messages from groups,
-channels, and unrecognized direct senders in a nonce-marked boundary. The body
-is passed through after chat-template tokens and forged boundary markers are
-neutralized. Suspicious phrases are logged for monitoring; they never block a
-result. This is defense in depth, not a guarantee that every model will follow
-the boundary.
+PicoClaw wraps untrusted external content in a nonce-marked boundary before it
+reaches the model:
+
+- web search and web fetch results, including persisted truncated web artifacts;
+- MCP text and error results, large MCP artifacts, and plugin MCP tool results;
+- inbound messages from groups/channels and unrecognized direct senders;
+- plugin MCP hook context appended to a prompt, hook-respond tool results, and
+  tool results replaced by an `after_tool` hook;
+- A2A tool results and inbound A2A channel messages (always untrusted);
+- session recall results (`session_search` and `session_history`).
+
+The body is sanitized before wrapping: model chat-template special tokens and
+forged boundary markers are neutralized, including both `EXTERNAL_UNTRUSTED_CONTENT`
+and `UNTRUSTED_EXTERNAL_CONTENT` spellings, arbitrary marker attributes,
+fullwidth characters, angle-bracket homoglyphs, and zero-width characters.
+Suspicious phrases are logged for monitoring; they never block a result. This is
+defense in depth, not a guarantee that every model will follow the boundary.
+
+Persisted untrusted artifacts carry a provenance marker and are wrapped again on
+every `read_file` page, so reading an artifact later cannot bypass the boundary.
 
 ## Trust policy
 
@@ -16,18 +30,21 @@ channel messages remain untrusted even when their sender is allowlisted. On an
 open channel, use `allow_from` with the owner's IDs if only the owner should
 retain trusted-DM behavior.
 
-Hook session keys can be classified with `security.ResolveHookExternalContentSource`;
-the current hook RPC path does not expose a stable source session key to the
-agent loop, so hook-specific wrapping is not wired separately.
+Inbound A2A channel messages are always untrusted: the A2A channel authenticates
+remote peers with bearer tokens rather than `allow_from`, so those messages do
+not inherit trusted-direct behavior. Local process hooks remain trusted host
+configuration; external context they inject through the hook context and
+hook-respond paths is wrapped when `wrap_hook_context` is enabled.
 
 ## Configuration
 
 Under `tools.prompt_injection`, `enabled` is the master switch. `wrap_web`,
-`wrap_untrusted_channels`, and `wrap_mcp_results` control each ingress family.
-`log_suspicious` enables warning logs and `max_wrapped_chars` limits the
-sanitized input body in runes before it is wrapped; keeping the envelope intact
-prevents truncation from removing its closing marker. Environment overrides use
-the `PICOCLAW_TOOLS_PROMPT_INJECTION_` prefix.
+`wrap_untrusted_channels`, `wrap_mcp_results`, `wrap_hook_context`,
+`wrap_a2a`, and `wrap_recall` control each ingress family. `log_suspicious`
+enables warning logs and `max_wrapped_chars` limits the sanitized input body in
+runes before it is wrapped; keeping the envelope intact prevents truncation
+from removing its closing marker. Environment overrides use the
+`PICOCLAW_TOOLS_PROMPT_INJECTION_` prefix.
 
 Defaults enable all protection for configs loaded through PicoClaw because the
 loader overlays user values onto `DefaultConfig`. When constructing `Config`

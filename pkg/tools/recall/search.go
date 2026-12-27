@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/memory"
 	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
@@ -119,9 +120,9 @@ func (t *SearchTool) browse(ctx context.Context, sessions []session, limit int, 
 		head += ", truncated by deadline"
 	}
 	if shown == 0 {
-		return done(head + "\nNo other sessions found.")
+		return t.st.done(head + "\nNo other sessions found.")
 	}
-	return done(head + "\n" + p.String() + "read: session_history session=<ref>")
+	return t.st.done(head + "\n" + p.String() + "read: session_history session=<ref>")
 }
 
 type hit struct {
@@ -207,9 +208,9 @@ func (t *SearchTool) search(
 		head += ", truncated"
 	}
 	if p.Len() == 0 {
-		return done(head + "\nNo matches. Current session excluded; try fewer or different keywords.")
+		return t.st.done(head + "\nNo matches. Current session excluded; try fewer or different keywords.")
 	}
-	return done(head + "\n" + p.String() + "read: session_history session=<ref>")
+	return t.st.done(head + "\n" + p.String() + "read: session_history session=<ref>")
 }
 
 // scan returns up to limit matching user/assistant messages of one session, in
@@ -298,7 +299,13 @@ func plural(n int, word string) string {
 // NewSessionTools builds both tools over one agent's sessions directory.
 // visibility is "chat" (default), "channel" or "agent"; an unknown value
 // behaves like "chat".
-func NewSessionTools(dir, visibility string) (*SearchTool, *HistoryTool) {
+func NewSessionTools(
+	dir, visibility string,
+	promptInjection ...config.PromptInjectionConfig,
+) (*SearchTool, *HistoryTool) {
 	st := newStore(dir, visibility)
+	if len(promptInjection) > 0 {
+		st.promptInjection = promptInjection[0]
+	}
 	return &SearchTool{st: st}, &HistoryTool{st: st}
 }

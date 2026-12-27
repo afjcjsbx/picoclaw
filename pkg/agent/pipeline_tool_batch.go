@@ -15,6 +15,7 @@ import (
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 	"github.com/afjcjsbx/picoclaw/pkg/tools"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
@@ -951,6 +952,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 	if !hookResult.ResponseHandled {
 		exec.allResponsesHandled = false
 	}
+	hookResult.ForLLM = wrapHookContext(al.GetConfig(), hookResult.ForLLM, security.SourceHook, toolName)
 
 	// A hook-respond result bypasses tool execution, so apply the
 	// large-result spill here too (no-op for already-bounded results).
@@ -1018,6 +1020,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	}
 
 	if al.hooks != nil {
+		originalForLLM := toolResult.ForLLM
 		toolResp, decision := al.hooks.AfterTool(b.turnCtx, &ToolResultHookResponse{
 			Meta:      ts.eventMeta("runTurn", "turn.tool.after"),
 			Context:   cloneTurnContext(ts.turnCtx),
@@ -1034,6 +1037,11 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 				}
 				if toolResp.Result != nil {
 					toolResult = toolResp.Result
+					if toolResult.ForLLM != originalForLLM {
+						toolResult.ForLLM = wrapHookContext(
+							al.GetConfig(), toolResult.ForLLM, security.SourceHook, toolName,
+						)
+					}
 				}
 			}
 		case HookActionAbortTurn:

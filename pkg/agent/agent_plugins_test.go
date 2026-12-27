@@ -890,6 +890,9 @@ func TestPluginMCPHookBoundsInjectedContext(t *testing.T) {
 	al, cfg, _, _, cleanup := newTestAgentLoop(t)
 	defer cleanup()
 	defer al.Close()
+	cfg.Tools.PromptInjection = config.PromptInjectionConfig{
+		Enabled: true, WrapHookContext: true, WrapMCPResults: true, MaxWrappedChars: 65536,
+	}
 	root := agentPluginFixture(t, cfg, "")
 	if err := os.MkdirAll(filepath.Join(root, "com.afjcjsbx.picoclaw"), 0o700); err != nil {
 		t.Fatal(err)
@@ -932,22 +935,21 @@ func TestPluginMCPHookBoundsInjectedContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(next.Messages) != 1 || !strings.HasPrefix(next.Messages[0].Content, "hello\n\n<mcp_hook_context>") {
-		t.Fatalf("recall context was not appended: %q", next.Messages[0].Content)
+	if len(next.Messages) != 1 {
+		t.Fatalf("messages = %d, want 1", len(next.Messages))
 	}
-	const open, closeTag = "<mcp_hook_context>", "</mcp_hook_context>"
-	start := strings.Index(next.Messages[0].Content, open)
-	end := strings.Index(next.Messages[0].Content, closeTag)
-	if start < 0 || end < start {
-		t.Fatalf("recall context block missing: %q", next.Messages[0].Content)
+	content := next.Messages[0].Content
+	if !strings.HasPrefix(content, "hello\n\n") ||
+		!strings.Contains(content, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) ||
+		!strings.Contains(content, "Source: Plugin Hook") {
+		t.Fatalf("recall context was not wrapped and appended: %q", content)
 	}
-	block := next.Messages[0].Content[start+len(open) : end]
-	if got := len(block); got > 12200 {
-		t.Fatalf("injected context block is %d bytes, want <= 12200", got)
+	if got := len(strings.TrimPrefix(content, "hello\n\n")); got > 12600 {
+		t.Fatalf("injected context block is %d bytes, want <= 12600", got)
 	} else {
 		t.Logf("injected context block: %d bytes", got)
 	}
-	if lines := strings.Count(block, "Remembered fact"); lines < 100 {
+	if lines := strings.Count(content, "Remembered fact"); lines < 100 {
 		t.Fatalf("injected context block lost the recalled payload: %d fact lines", lines)
 	}
 }

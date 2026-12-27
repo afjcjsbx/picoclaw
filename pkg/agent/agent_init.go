@@ -196,7 +196,8 @@ func registerSharedTools(
 		if _, legacy := al.contextManager.(*legacyContextManager); legacy &&
 			!cfg.EphemeralSessions && cfg.Tools.IsToolEnabled("session_search") {
 			search, history := recalltools.NewSessionTools(
-				filepath.Join(agent.Workspace, "sessions"), cfg.Tools.SessionSearch.Visibility)
+				filepath.Join(agent.Workspace, "sessions"), cfg.Tools.SessionSearch.Visibility,
+				cfg.Tools.PromptInjection)
 			agent.Tools.Register(search)
 			agent.Tools.Register(history)
 		}
@@ -416,7 +417,7 @@ func registerSharedTools(
 		}
 
 		// A2A tools exist only when remote agents are configured (a2a_agents).
-		for _, tool := range integrationtools.NewA2ATools(cfg.A2AAgents) {
+		for _, tool := range integrationtools.NewA2ATools(cfg.A2AAgents, cfg.Tools.PromptInjection) {
 			agent.Tools.Register(tool)
 		}
 

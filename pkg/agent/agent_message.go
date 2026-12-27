@@ -334,7 +334,7 @@ func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) (string, bool)
 		}
 		content := security.TruncateSanitizedExternalContent(msg.Content, pi.MaxWrappedChars)
 		return security.WrapSanitizedExternalContent(content, security.WrapOptions{
-			Source: security.SourceChannelMetadata, Sender: msg.SenderID, IncludeWarning: true,
+			Source: security.SourceChannelMessage, Sender: msg.SenderID, IncludeWarning: true,
 		}), true
 	}
 	return msg.Content, false
@@ -353,6 +353,11 @@ func isTrustedDirectSender(cfg *config.Config, msg bus.InboundMessage) bool {
 	}
 	if constants.IsInternalChannel(channelName) {
 		return true
+	}
+	// The A2A channel authenticates remote peers with bearer tokens, not with
+	// allow_from; its inbound messages always remain untrusted external content.
+	if strings.EqualFold(channelName, config.ChannelA2A) {
+		return false
 	}
 	if cfg == nil || msg.Context.ChatType != "direct" || channelName == "" || senderID == "" {
 		return false

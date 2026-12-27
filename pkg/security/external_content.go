@@ -1,6 +1,7 @@
 package security
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"regexp"
@@ -9,43 +10,41 @@ import (
 	"unicode/utf8"
 )
 
-type HookExternalContentSource string
-
-const (
-	HookEmail   HookExternalContentSource = "email"
-	HookGmail   HookExternalContentSource = "gmail"
-	HookWebhook HookExternalContentSource = "webhook"
-)
-
-func ResolveHookExternalContentSource(sessionKey string) (HookExternalContentSource, bool) {
-	n := strings.ToLower(strings.TrimSpace(sessionKey))
-	if strings.HasPrefix(n, "hook:gmail:") {
-		return HookGmail, true
-	}
-	if strings.HasPrefix(n, "hook:") {
-		return HookWebhook, true
-	}
-	return "", false
-}
-
-func IsExternalHookSession(sessionKey string) bool {
-	_, ok := ResolveHookExternalContentSource(sessionKey)
-	return ok
-}
-
 type ExternalContentSource string
 
 // MCPArtifactMarker records the provenance of large MCP responses saved to disk.
 const MCPArtifactMarker = "[[MCP_EXTERNAL_UNTRUSTED_ARTIFACT]]\n"
+
+// ExternalArtifactMarker records the provenance of other untrusted content
+// persisted to disk (for example a truncated web_fetch page).
+const ExternalArtifactMarker = "[[EXTERNAL_UNTRUSTED_ARTIFACT]]\n"
+
+// ProtectedArtifactMarkerLen is the maximum byte length of a protected artifact
+// marker prefix that readers need to inspect.
+func ProtectedArtifactMarkerLen() int {
+	return max(len(MCPArtifactMarker), len(ExternalArtifactMarker))
+}
+
+// HasProtectedArtifactMarker reports whether data begins with a marker for
+// persisted untrusted content.
+func HasProtectedArtifactMarker(data []byte) bool {
+	return bytes.HasPrefix(data, []byte(MCPArtifactMarker)) ||
+		bytes.HasPrefix(data, []byte(ExternalArtifactMarker))
+}
 
 const (
 	SourceEmail           ExternalContentSource = "email"
 	SourceWebhook         ExternalContentSource = "webhook"
 	SourceAPI             ExternalContentSource = "api"
 	SourceBrowser         ExternalContentSource = "browser"
+	SourceChannelMessage  ExternalContentSource = "channel_message"
 	SourceChannelMetadata ExternalContentSource = "channel_metadata"
 	SourceWebSearch       ExternalContentSource = "web_search"
 	SourceWebFetch        ExternalContentSource = "web_fetch"
+	SourcePluginHook      ExternalContentSource = "plugin_hook"
+	SourceHook            ExternalContentSource = "hook"
+	SourceA2A             ExternalContentSource = "a2a"
+	SourceRecall          ExternalContentSource = "recall"
 	SourceUnknown         ExternalContentSource = "unknown"
 )
 
@@ -87,11 +86,16 @@ func SanitizeModelSpecialTokens(content string) string {
 }
 
 var (
-	markerOpenRE  = regexp.MustCompile(`(?i)<<<\s*EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id=\\*"[^"]*")?\s*>>>`)
+	markerOpenRE  = regexp.MustCompile(`(?i)<<<\s*EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT[^>]*>>>`)
 	markerCloseRE = regexp.MustCompile(
-		`(?i)<<<\s*END[\s_]+EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id=\\*"[^"]*")?\s*>>>`,
+		`(?i)<<<\s*END[\s_]+EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT[^>]*>>>`,
 	)
-	markerHintRE = regexp.MustCompile(`(?i)external[\s_]+untrusted[\s_]+content`)
+	markerHeadRE = regexp.MustCompile(
+		`(?i)<<<\s*(END[\s_]+)?(?:EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT|UNTRUSTED[\s_]+EXTERNAL[\s_]+CONTENT)`,
+	)
+	markerHintRE = regexp.MustCompile(
+		`(?i)(?:external[\s_]+untrusted|untrusted[\s_]+external)[\s_]+content`,
+	)
 )
 
 func foldMarkerRune(r rune) string {
@@ -100,7 +104,7 @@ func foldMarkerRune(r rune) string {
 		return "<"
 	case r == 0xFF1E || r == 0x232A || r == 0x3009 || r == 0x203A || r == 0x27E9 || r == 0xFE65 || r == 0x00BB || r == 0x300B || r == 0x02C3 || r == 0x276D || r == 0x276F || r == 0x27EB || r == 0x27ED || r == 0x27EF:
 		return ">"
-	case r >= 0xFF21 && r <= 0xFF3A, r >= 0xFF41 && r <= 0xFF5A:
+	case r >= 0xFF01 && r <= 0xFF5E:
 		return string(r - 0xFEE0)
 	case r == 0x200B || r == 0x200C || r == 0x200D || r == 0x2060 || r == 0xFEFF || r == 0x00AD:
 		return ""
@@ -129,17 +133,25 @@ func replaceMarkers(content string) string {
 		return content
 	}
 	var matches []markerMatch
-	for _, re := range []*regexp.Regexp{markerOpenRE, markerCloseRE} {
+	for _, loc := range markerHeadRE.FindAllStringSubmatchIndex(f, -1) {
+		if len(loc) < 2 {
+			continue
+		}
+		// Like NullClaw's marker matcher, neutralize the whole spoofed marker
+		// up to its closing ">>>" regardless of attributes in between.
+		rel := strings.Index(f[loc[1]:], ">>>")
+		if rel < 0 {
+			continue
+		}
+		end := loc[1] + rel + len(">>>")
+		start := origStart[loc[0]]
+		lastByte := origStart[end-1]
+		_, width := utf8.DecodeRuneInString(content[lastByte:])
 		replacement := "[[MARKER_SANITIZED]]"
-		if re == markerCloseRE {
+		if len(loc) >= 4 && loc[2] >= 0 {
 			replacement = "[[END_MARKER_SANITIZED]]"
 		}
-		for _, span := range re.FindAllStringIndex(f, -1) {
-			start := origStart[span[0]]
-			lastByte := origStart[span[1]-1]
-			_, width := utf8.DecodeRuneInString(content[lastByte:])
-			matches = append(matches, markerMatch{start, lastByte + width, replacement})
-		}
+		matches = append(matches, markerMatch{start, lastByte + width, replacement})
 	}
 	sort.Slice(matches, func(i, j int) bool { return matches[i].start < matches[j].start })
 	var out strings.Builder
@@ -180,12 +192,22 @@ func sourceLabel(source ExternalContentSource) string {
 		return "API"
 	case SourceBrowser:
 		return "Browser"
+	case SourceChannelMessage:
+		return "Channel message"
 	case SourceChannelMetadata:
 		return "Channel metadata"
 	case SourceWebSearch:
 		return "Web Search"
 	case SourceWebFetch:
 		return "Web Fetch"
+	case SourcePluginHook:
+		return "Plugin Hook"
+	case SourceHook:
+		return "Hook"
+	case SourceA2A:
+		return "A2A"
+	case SourceRecall:
+		return "Recall"
 	}
 	return "External"
 }

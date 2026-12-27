@@ -2521,9 +2521,10 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 	if truncated {
 		truncatedStr = "true"
 	}
+	previewLen := len(text)
 	header := fmt.Sprintf(
 		"URL: %s\nStatus: %d\nExtractor: %s\nTruncated: %s\nLength: %d\n\n",
-		urlStr, resp.StatusCode, extractor, truncatedStr, len(text),
+		urlStr, resp.StatusCode, extractor, truncatedStr, previewLen,
 	)
 	text = wrapWebContent(text, t.promptInjection, security.SourceWebFetch)
 
@@ -2531,7 +2532,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		ForLLM: header + text,
 		ForUser: fmt.Sprintf(
 			"Fetched %d bytes from %s (extractor: %s, truncated: %v)",
-			len(text),
+			previewLen,
 			urlStr,
 			extractor,
 			truncated,
@@ -2547,8 +2548,20 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		// preview stays at the caller's maxChars when it fits the inline
 		// budget; ForceArtifact persists the full text even when it would
 		// otherwise fit under that budget.
-		toolResult.FullText = fullText
-		toolResult.FullTextHeadEnd, toolResult.FullTextTailStart = headEnd, tailStart
+		if t.promptInjection.Enabled && t.promptInjection.WrapWeb {
+			// The artifact is re-read through the file tools later, so keep
+			// its provenance marker and boundary with the persisted copy.
+			toolResult.FullText = security.ExternalArtifactMarker + security.WrapExternalContent(
+				fullText,
+				security.WrapOptions{Source: security.SourceWebFetch, IncludeWarning: true},
+			)
+			// Preview offsets refer to the raw page, not the protected copy.
+			toolResult.FullTextHeadEnd = 0
+			toolResult.FullTextTailStart = 0
+		} else {
+			toolResult.FullText = fullText
+			toolResult.FullTextHeadEnd, toolResult.FullTextTailStart = headEnd, tailStart
+		}
 		toolResult.ForceArtifact = true
 	}
 	return toolResult

@@ -179,7 +179,12 @@ func (al *AgentLoop) publishPlugin(
 			agentTool.SetPromptInjectionConfig(cfg.Tools.PromptInjection)
 			if register(agentTool, hidden) {
 				registeredMCP = true
-				mcpTools[tool.Server+"\x00"+tool.RemoteName()] = agentTool
+				// Hook actions parse the raw MCP result (JSON decisions, recall
+				// payloads, approvals); inject context through wrapHookContext
+				// only when a hook hands it to the model.
+				mcpTools[tool.Server+"\x00"+tool.RemoteName()] = tool.ForAgent(
+					agent.Workspace, cfg.Tools.MCP.GetMaxInlineTextChars(), al.runtimeEvents,
+				)
 			}
 		}
 		mcpToolsByAgent[id] = mcpTools

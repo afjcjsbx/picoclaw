@@ -693,16 +693,16 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		return readDedupResult(status, hits, path)
 	}
 
-	// Read a small prefix to detect protected MCP artifact files: the marker
-	// means every page read from this file must stay wrapped as untrusted
-	// external content.
-	head := make([]byte, len(security.MCPArtifactMarker))
+	// Read a small prefix to detect protected artifact files: the marker means
+	// every page read from this file must stay wrapped as untrusted external
+	// content.
+	head := make([]byte, security.ProtectedArtifactMarkerLen())
 	headN, headErr := io.ReadFull(file, head)
 	if headErr != nil && headErr != io.EOF && !errors.Is(headErr, io.ErrUnexpectedEOF) {
 		return ErrorResult(fmt.Sprintf("failed to read file: %v", headErr))
 	}
 	head = head[:headN]
-	isMCPArtifact := bytes.HasPrefix(head, []byte(security.MCPArtifactMarker))
+	isProtectedArtifact := security.HasProtectedArtifactMarker(head)
 
 	var reader io.Reader = file
 	if seeker, ok := file.(io.Seeker); ok {
@@ -782,7 +782,7 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 	// reaches the model. The header above is built from the raw byte counts,
 	// so the reported range and the pagination offsets stay valid.
 	t.dedup.record(dedupKey)
-	return newReadFileResult(header+"\n\n"+redactSecrets(string(data)), isMCPArtifact)
+	return newReadFileResult(header+"\n\n"+redactSecrets(string(data)), isProtectedArtifact)
 }
 
 func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
@@ -849,7 +849,7 @@ func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		return ErrorResult(fmt.Sprintf("failed to read file: %v", readErr))
 	}
 	sample = sample[:sampleN]
-	isMCPArtifact := bytes.HasPrefix(sample, []byte(security.MCPArtifactMarker))
+	isProtectedArtifact := security.HasProtectedArtifactMarker(sample)
 	if isBinaryReadFileData(sample) {
 		return ErrorResult(
 			"file appears to be binary; switch read_file mode to 'bytes' for byte-based inspection",
@@ -1055,11 +1055,11 @@ func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		})
 
 	t.dedup.record(dedupKey)
-	return newReadFileResult(header+"\n\n"+content.String(), isMCPArtifact)
+	return newReadFileResult(header+"\n\n"+content.String(), isProtectedArtifact)
 }
 
-func newReadFileResult(content string, isMCPArtifact bool) *ToolResult {
-	if isMCPArtifact {
+func newReadFileResult(content string, isProtectedArtifact bool) *ToolResult {
+	if isProtectedArtifact {
 		content = security.WrapExternalContent(
 			content, security.WrapOptions{Source: security.SourceAPI, IncludeWarning: true},
 		)

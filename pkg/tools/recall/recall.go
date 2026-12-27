@@ -24,8 +24,10 @@ import (
 	"unicode"
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/memory"
 	"github.com/afjcjsbx/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 	sessionpkg "github.com/afjcjsbx/picoclaw/pkg/session"
 	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
@@ -85,8 +87,9 @@ const (
 // store is the read side shared by both tools: one agent's sessions directory
 // plus the visibility rule.
 type store struct {
-	dir        string
-	visibility visibilityMode
+	dir             string
+	visibility      visibilityMode
+	promptInjection config.PromptInjectionConfig
 }
 
 // newStore builds a store over dir. "chat" (default and the safest fallback)
@@ -492,7 +495,23 @@ func pageLimit(ctx context.Context) int {
 
 // done is the result of a recall tool: bounded by pageLimit, so it is
 // self-paged and never spilled to an artifact.
-func done(text string) *toolshared.ToolResult {
+func (s *store) done(text string) *toolshared.ToolResult {
+	if s != nil {
+		pi := s.promptInjection
+		if pi.Enabled && pi.WrapRecall {
+			if pi.LogSuspicious {
+				if hits := security.DetectSuspiciousPatterns(text); len(hits) > 0 {
+					logger.WarnCF("security", "suspicious pattern in recall content", map[string]any{
+						"source": security.SourceRecall, "patterns": hits,
+					})
+				}
+			}
+			text = security.TruncateSanitizedExternalContent(text, pi.MaxWrappedChars)
+			text = security.WrapSanitizedExternalContent(text, security.WrapOptions{
+				Source: security.SourceRecall, IncludeWarning: true,
+			})
+		}
+	}
 	res := toolshared.NewToolResult(text)
 	res.SelfPaged = true
 	return res
