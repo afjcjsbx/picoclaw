@@ -53,6 +53,11 @@ func TestStripInvisibleUnicode(t *testing.T) {
 			in:   tagChar + bidiRLO,
 			want: "",
 		},
+		{
+			name: "expanded invisible format set is removed",
+			in:   "a\u200Bb\u2060c\u2061d\uFEFFe\u00ADf\u034Fg\u061Ch\u180Ei\u3164j\uFFA0k\uFFF9l",
+			want: "abcdefghijkl",
+		},
 	}
 
 	for _, tt := range tests {

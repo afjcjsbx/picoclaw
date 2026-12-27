@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 type ExternalContentSource string
@@ -420,9 +422,10 @@ var suspiciousPatterns = []suspiciousPattern{
 }
 
 func DetectSuspiciousPatterns(content string) []string {
+	folded := textutil.FoldSecurityText(content)
 	var hits []string
 	for _, pattern := range suspiciousPatterns {
-		if pattern.re.MatchString(content) {
+		if pattern.re.MatchString(folded) {
 			hits = append(hits, pattern.name)
 		}
 	}

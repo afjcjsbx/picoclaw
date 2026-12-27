@@ -1,47 +1,18 @@
 package toolshared
 
-import "strings"
+import "github.com/afjcjsbx/picoclaw/pkg/textutil"
 
-// isInvisibleUnicode reports whether r is one of the invisible characters that
-// can be embedded in model-facing text without changing how it looks:
-//
-//   - U+E0000-U+E007F: the Unicode TAG block, whose characters are commonly
-//     used to encode a second, hidden message next to visible text.
-//   - U+202A-U+202E: bidi embedding and override controls (LRE, RLE, PDF, LRO,
-//     RLO).
-//   - U+2066-U+2069: bidi isolate controls (LRI, RLI, FSI, PDI).
-//
-// Zero-width joiners and non-joiners (U+200C/U+200D) are deliberately kept:
-// emoji sequences and several scripts rely on them. The same applies to other
-// zero-width characters that have legitimate uses.
-func isInvisibleUnicode(r rune) bool {
-	return (r >= 0xE0000 && r <= 0xE007F) ||
-		(r >= 0x202A && r <= 0x202E) ||
-		(r >= 0x2066 && r <= 0x2069)
-}
-
-// HasInvisibleUnicode reports whether s contains a TAG character or a bidi
-// embedding, override, or isolate control.
+// HasInvisibleUnicode reports whether s contains an invisible format rune.
 func HasInvisibleUnicode(s string) bool {
-	return strings.IndexFunc(s, isInvisibleUnicode) >= 0
+	return textutil.HasInvisibleUnicode(s)
 }
 
-// StripInvisibleUnicode removes TAG characters and bidi embedding, override,
-// and isolate controls from s. It returns s unchanged (without allocating) when
-// there is nothing to remove.
+// StripInvisibleUnicode removes invisible format runes from s. It preserves
+// zero-width joiners/non-joiners and variation selectors used by emoji and
+// several scripts. It returns s unchanged (without allocating) when there is
+// nothing to remove.
 func StripInvisibleUnicode(s string) string {
-	if !HasInvisibleUnicode(s) {
-		return s
-	}
-
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if !isInvisibleUnicode(r) {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return textutil.StripInvisibleUnicode(s)
 }
 
 // StripInvisibleUnicodeDeep applies StripInvisibleUnicode to every string
