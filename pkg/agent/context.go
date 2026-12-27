@@ -1066,12 +1066,7 @@ func (cb *ContextBuilder) buildDynamicContext(
 	fmt.Fprintf(&sb, "## Current Date\n%s\n\n## Runtime\n%s", currentDateLine(time.Now()), rt)
 
 	if channel != "" && chatID != "" {
-		fmt.Fprintf(
-			&sb,
-			"\n\n## Current Session\nChannel: %s\nChat ID: %s",
-			security.SanitizeHeaderValue(channel, security.DefaultHeaderMaxRunes),
-			security.SanitizeHeaderValue(chatID, security.DefaultHeaderMaxRunes),
-		)
+		fmt.Fprintf(&sb, "\n\n## Current Session\nChannel: %s\nChat ID: %s", channel, chatID)
 	}
 	if senderLine := formatCurrentSenderLine(senderID, senderDisplayName); senderLine != "" {
 		fmt.Fprintf(&sb, "\n\n## Current Sender\n%s", senderLine)

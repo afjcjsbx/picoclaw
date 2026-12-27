@@ -23,13 +23,15 @@ func SanitizeHeaderValue(value string, maxRunes int) string {
 	if maxRunes <= 0 {
 		maxRunes = DefaultHeaderMaxRunes
 	}
-	value = sanitizeExternalContentText(textutil.StripInvisibleUnicode(value))
 	var out strings.Builder
 	out.Grow(min(len(value), maxRunes*4))
 	written := 0
 	pendingSpace := false
 	wroteAny := false
 	for _, r := range value {
+		if textutil.IsInvisibleRune(r) {
+			continue
+		}
 		if unicode.IsControl(r) || unicode.IsSpace(r) {
 			if wroteAny {
 				pendingSpace = true
@@ -51,5 +53,6 @@ func SanitizeHeaderValue(value string, maxRunes int) string {
 		written++
 		wroteAny = true
 	}
-	return out.String()
+	sanitized := sanitizeExternalContentText(out.String())
+	return textutil.TruncateRunesWithSuffix(sanitized, maxRunes, "")
 }
