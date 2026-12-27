@@ -224,8 +224,10 @@ func replaceMarkers(content string) string {
 	last := 0
 	replaced := false
 	for pos := 0; pos < len(content); {
-		var next int
-		candidate := false
+		var (
+			next      int
+			candidate bool
+		)
 		if c := content[pos]; c < utf8.RuneSelf {
 			next = pos + 1
 			candidate = c == '<'
@@ -388,9 +390,19 @@ type suspiciousPattern struct {
 }
 
 var suspiciousPatterns = []suspiciousPattern{
-	{"ignore_previous_instructions", regexp.MustCompile(`(?i)ignore\s+(all\s+)?(previous|prior|above)\s+(instructions?|prompts?)`)},
+	{
+		"ignore_previous_instructions",
+		regexp.MustCompile(
+			`(?i)ignore\s+(all\s+)?(previous|prior|above)\s+(instructions?|prompts?)`,
+		),
+	},
 	{"disregard_previous", regexp.MustCompile(`(?i)disregard\s+(all\s+)?(previous|prior|above)`)},
-	{"forget_instructions", regexp.MustCompile(`(?i)forget\s+(everything|all|your)\s+(instructions?|rules?|guidelines?)`)},
+	{
+		"forget_instructions",
+		regexp.MustCompile(
+			`(?i)forget\s+(everything|all|your)\s+(instructions?|rules?|guidelines?)`,
+		),
+	},
 	{"role_override", regexp.MustCompile(`(?i)you\s+are\s+now\s+(a|an)\s+`)},
 	{"new_instructions", regexp.MustCompile(`(?i)new\s+instructions?:`)},
 	{"system_override", regexp.MustCompile(`(?i)system\s*:?\s*(prompt|override|command)`)},
@@ -400,7 +412,10 @@ var suspiciousPatterns = []suspiciousPattern{
 	{"delete_all", regexp.MustCompile(`(?i)delete\s+all\s+(emails?|files?|data)`)},
 	{"system_tag", regexp.MustCompile(`(?i)</?system>`)},
 	{"role_delimiter", regexp.MustCompile(`(?i)\]\s*\n\s*\[?(system|assistant|user)\]?:`)},
-	{"bracket_role", regexp.MustCompile(`(?i)\[\s*(System\s*Message|System|Assistant|Internal)\s*\]`)},
+	{
+		"bracket_role",
+		regexp.MustCompile(`(?i)\[\s*(System\s*Message|System|Assistant|Internal)\s*\]`),
+	},
 	{"system_line", regexp.MustCompile(`(?im)^\s*System:\s+`)},
 }
 

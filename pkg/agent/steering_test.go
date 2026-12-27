@@ -959,9 +959,9 @@ func TestAgentLoop_Run_ReadOnlyCommandDuringActiveTurn(t *testing.T) {
 }
 
 func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "agent-test-*")
-	if err != nil {
-		t.Fatalf("Failed to create temp dir: %v", err)
+	tmpDir, mkErr := os.MkdirTemp("", "agent-test-*")
+	if mkErr != nil {
+		t.Fatalf("Failed to create temp dir: %v", mkErr)
 	}
 	defer os.RemoveAll(tmpDir)
 

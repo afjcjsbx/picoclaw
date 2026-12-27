@@ -368,7 +368,12 @@ func TestWebFetchWrapsPreviewAndProtectedArtifact(t *testing.T) {
 		t.Fatalf("web_fetch artifact should store the marker plus raw payload: %q", result.FullText)
 	}
 	if result.FullTextHeadEnd < markerLen || result.FullTextTailStart < result.FullTextHeadEnd {
-		t.Fatalf("protected artifact offsets = (%d,%d), marker=%d", result.FullTextHeadEnd, result.FullTextTailStart, markerLen)
+		t.Fatalf(
+			"protected artifact offsets = (%d,%d), marker=%d",
+			result.FullTextHeadEnd,
+			result.FullTextTailStart,
+			markerLen,
+		)
 	}
 }
 

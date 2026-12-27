@@ -50,7 +50,10 @@ func TestReadFile_ProtectedMCPArtifactPages(t *testing.T) {
 				read = func(args map[string]any) *ToolResult { return tool.Execute(context.Background(), args) }
 				args = map[string]any{"path": alias, "offset": instructionOffset, "length": 25}
 			} else {
-				tool := NewReadFileLinesTool(workspace, true, MaxReadFileSize, DefaultReadFileMaxLines, DefaultReadFileMaxLineLength)
+				tool := NewReadFileLinesTool(
+					workspace, true, MaxReadFileSize,
+					DefaultReadFileMaxLines, DefaultReadFileMaxLineLength,
+				)
 				read = func(args map[string]any) *ToolResult { return tool.Execute(context.Background(), args) }
 				args = map[string]any{"path": alias, "start_line": instructionLine, "max_lines": 1}
 			}
