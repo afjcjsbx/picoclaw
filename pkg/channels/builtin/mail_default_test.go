@@ -1,9 +1,9 @@
-//go:build !custom_channels || !channel_mail
+//go:build !custom_channels
 
 package builtin_test
 
 import "testing"
 
-func TestMailFactoryNotRegisteredUnlessSelected(t *testing.T) {
-	assertMailFactoryRegistration(t, false)
+func TestMailFactoryRegisteredByDefault(t *testing.T) {
+	assertMailFactoryRegistration(t, true)
 }

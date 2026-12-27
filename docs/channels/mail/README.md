@@ -8,15 +8,14 @@ PicoClaw can talk over e-mail. It reads a mailbox over IMAP (IDLE push when the 
 
 ## 🛠️ Build
 
-Mail is **opt-in** and is not included in the standard binary. Build a custom
-binary with the `channel_mail` tag:
+Mail is included in standard builds. To build a custom binary that registers
+only the mail driver, use `custom_channels` with the `channel_mail` tag:
 
 ```bash
 make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_mail'
 ```
 
-This example registers only the mail driver. Add any other `channel_<name>` tags
-you need to the same `GO_BUILD_TAGS` list; see
+Add any other `channel_<name>` tags you need to the same `GO_BUILD_TAGS` list; see
 [Custom Builds](../../guides/custom-builds).
 
 ## 🚀 Quick Start
