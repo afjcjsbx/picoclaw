@@ -1070,11 +1070,12 @@ func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 }
 
 func newReadFileResult(content string, isProtectedArtifact bool) *ToolResult {
-	res := NewToolResult(content)
 	if isProtectedArtifact {
-		res.MarkExternalContent("", security.TrustUntrusted, true)
+		content = security.WrapExternalContent(
+			content, security.WrapOptions{IncludeWarning: true},
+		)
 	}
-	return res
+	return NewToolResult(content)
 }
 
 // Execute reads one page and marks it as self-paged: the page is bounded by the

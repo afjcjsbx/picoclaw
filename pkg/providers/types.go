@@ -23,7 +23,6 @@ type (
 	ContentBlock           = protocoltypes.ContentBlock
 	CacheControl           = protocoltypes.CacheControl
 	Attachment             = protocoltypes.Attachment
-	ExternalContent        = protocoltypes.ExternalContent
 )
 
 type LLMProvider interface {

@@ -1120,7 +1120,6 @@ func cloneProviderMessages(messages []providers.Message) []providers.Message {
 	cloned := make([]providers.Message, len(messages))
 	for i, msg := range messages {
 		cloned[i] = msg
-		cloned[i].ExternalContent = cloneExternalContent(msg.ExternalContent)
 		if len(msg.Media) > 0 {
 			cloned[i].Media = append([]string(nil), msg.Media...)
 		}
@@ -1203,7 +1202,6 @@ func cloneToolResult(result *toolshared.ToolResult) *toolshared.ToolResult {
 	}
 
 	cloned := *result
-	cloned.ExternalContent = cloneExternalContent(result.ExternalContent)
 	if len(result.Media) > 0 {
 		cloned.Media = append([]string(nil), result.Media...)
 	}

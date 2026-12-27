@@ -7,9 +7,9 @@ import (
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
-// markRetrievedContent marks a raw seahorse retrieval result for wrapping at
-// provider projection time.
-func markRetrievedContent(
+// wrapRetrievedContent wraps seahorse retrieval output before it enters the
+// session history and model context.
+func wrapRetrievedContent(
 	result *toolshared.ToolResult,
 	raw string,
 	pi config.PromptInjectionConfig,
@@ -18,12 +18,19 @@ func markRetrievedContent(
 	if result == nil || !pi.Enabled || !pi.WrapRecall {
 		return result
 	}
-	if pi.LogSuspicious {
-		if hits := security.DetectSuspiciousPatterns(raw); len(hits) > 0 {
-			logger.WarnCF("security", "suspicious pattern in seahorse content", map[string]any{
-				"source": "seahorse", "tool": toolName, "patterns": hits,
-			})
-		}
+	wrapped, hits := security.WrapConfiguredExternalContent(raw, security.WrapPolicy{
+		Enabled:          true,
+		Source:           security.SourceSeahorse,
+		Trust:            security.TrustUntrusted,
+		IncludeWarning:   true,
+		MaxChars:         pi.MaxWrappedChars,
+		DetectSuspicious: pi.LogSuspicious,
+	})
+	result.ForLLM = wrapped
+	if len(hits) > 0 {
+		logger.WarnCF("security", "suspicious pattern in seahorse content", map[string]any{
+			"source": "seahorse", "tool": toolName, "patterns": hits,
+		})
 	}
-	return result.MarkExternalContent(security.SourceSeahorse, security.TrustUntrusted, true)
+	return result
 }

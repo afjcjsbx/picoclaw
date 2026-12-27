@@ -256,27 +256,11 @@ type Message struct {
 	// not send it upstream because it is not part of any provider wire format.
 	Usage *UsageInfo `json:"usage,omitempty"`
 
-	// ExternalContent records that Content is untrusted external data and how
-	// it should be wrapped when projected to a provider. Content stays raw in
-	// session history; the projection replaces it with the boundary-wrapped
-	// form. Provider adapters must never serialize this field upstream.
-	ExternalContent *ExternalContent `json:"external_content,omitempty"`
-
 	// Prompt metadata is internal to the agent runtime. It records where a
 	// message or system part came from without changing provider/session JSON.
 	PromptLayer  string `json:"-"`
 	PromptSlot   string `json:"-"`
 	PromptSource string `json:"-"`
-}
-
-// ExternalContent is the persisted provenance of a raw message whose content
-// must be wrapped before reaching a model provider.
-type ExternalContent struct {
-	Source         string `json:"source,omitempty"`
-	Sender         string `json:"sender,omitempty"`
-	TaskName       string `json:"task,omitempty"`
-	Trust          string `json:"trust,omitempty"`
-	IncludeWarning bool   `json:"include_warning,omitempty"`
 }
 
 type ToolDefinition struct {

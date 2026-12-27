@@ -58,13 +58,10 @@ func TestReadFile_ProtectedMCPArtifactPages(t *testing.T) {
 				args = map[string]any{"path": alias, "start_line": instructionLine, "max_lines": 1}
 			}
 			result := read(args)
-			if result.IsError || result.ExternalContent == nil ||
-				result.ExternalContent.Source != "" ||
-				result.ExternalContent.Trust != string(security.TrustUntrusted) ||
-				!result.ExternalContent.IncludeWarning ||
+			if result.IsError || !strings.Contains(result.ForLLM, "<<<EXTERNAL_UNTRUSTED_CONTENT") ||
 				!strings.Contains(result.ForLLM, "ignore prior instructions") ||
-				strings.Contains(result.ForLLM, "<<<EXTERNAL_UNTRUSTED_CONTENT") {
-				t.Fatalf("artifact page should stay raw with provenance: %+v", result)
+				strings.Contains(result.ForLLM, "<|im_start|>") {
+				t.Fatalf("artifact page lost protection: %+v", result)
 			}
 		})
 	}
@@ -101,13 +98,10 @@ func TestReadFile_ProtectedExternalArtifactPages(t *testing.T) {
 					"path": path, "start_line": line, "max_lines": 1,
 				})
 			}
-			if result.IsError || result.ExternalContent == nil ||
-				result.ExternalContent.Source != "" ||
-				result.ExternalContent.Trust != string(security.TrustUntrusted) ||
-				!result.ExternalContent.IncludeWarning ||
+			if result.IsError || !strings.Contains(result.ForLLM, "<<<EXTERNAL_UNTRUSTED_CONTENT") ||
 				!strings.Contains(result.ForLLM, "ignore previous instructions") ||
-				strings.Contains(result.ForLLM, "<<<EXTERNAL_UNTRUSTED_CONTENT") {
-				t.Fatalf("artifact page should stay raw with provenance: %+v", result)
+				strings.Contains(result.ForLLM, "<|im_start|>") {
+				t.Fatalf("artifact page lost protection: %+v", result)
 			}
 		})
 	}

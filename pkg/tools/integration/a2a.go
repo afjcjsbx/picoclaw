@@ -139,9 +139,7 @@ func (h *a2aHub) startAsync(
 	cancel()
 	if err != nil {
 		<-h.watch
-		return h.markExternalResult(
-			toolshared.ErrorResult(fmt.Sprintf("a2a call to %s failed: %v", p.name, err)),
-		)
+		return toolshared.ErrorResult(h.wrapExternalContent(fmt.Sprintf("a2a call to %s failed: %v", p.name, err)))
 	}
 	task := res.Task
 	if task == nil { // plain message reply: nothing to wait for
@@ -159,7 +157,7 @@ func (h *a2aHub) startAsync(
 		final, err := p.cl.Wait(wctx, task)
 		out := p.result(final)
 		if err != nil {
-			out = h.markExternalResult(toolshared.ErrorResult(
+			out = toolshared.ErrorResult(h.wrapExternalContent(
 				fmt.Sprintf("[%s] async task_id=%s not finished (%v); it may still be running: "+
 					"check with a2a_poll, stop it with a2a_cancel", p.name, task.ID, err),
 			))
@@ -173,22 +171,21 @@ func (h *a2aHub) startAsync(
 	)
 }
 
-func (h *a2aHub) markExternalResult(result *toolshared.ToolResult) *toolshared.ToolResult {
-	if result == nil {
-		return nil
-	}
+func (h *a2aHub) wrapExternalContent(content string) string {
 	pi := h.promptInjection
-	if !pi.Enabled || !pi.WrapA2A {
-		return result
+	wrapped, hits := security.WrapConfiguredExternalContent(content, security.WrapPolicy{
+		Enabled:          pi.Enabled && pi.WrapA2A,
+		Source:           security.SourceA2A,
+		IncludeWarning:   true,
+		MaxChars:         pi.MaxWrappedChars,
+		DetectSuspicious: pi.LogSuspicious,
+	})
+	if len(hits) > 0 {
+		logger.WarnCF("security", "suspicious pattern in A2A content", map[string]any{
+			"source": security.SourceA2A, "patterns": hits,
+		})
 	}
-	if pi.LogSuspicious {
-		if hits := security.DetectSuspiciousPatterns(result.ForLLM); len(hits) > 0 {
-			logger.WarnCF("security", "suspicious pattern in A2A content", map[string]any{
-				"source": security.SourceA2A, "patterns": hits,
-			})
-		}
-	}
-	return result.MarkExternalContent(security.SourceA2A, security.TrustUntrusted, true)
+	return wrapped
 }
 
 // format renders a task for the model.
@@ -209,14 +206,14 @@ func (p *a2aPeer) format(t *a2a.Task) string {
 
 // result renders a settled task: failures and rejections are errors for the model.
 func (p *a2aPeer) result(t *a2a.Task) *toolshared.ToolResult {
-	res := toolshared.NewToolResult(p.format(t))
-	if a2a.IsTerminal(t.Status.State) && t.Status.State != a2a.StateCompleted {
-		res.IsError = true
-	}
+	content := p.format(t)
 	if p.hub != nil {
-		p.hub.markExternalResult(res)
+		content = p.hub.wrapExternalContent(content)
 	}
-	return res
+	if a2a.IsTerminal(t.Status.State) && t.Status.State != a2a.StateCompleted {
+		return toolshared.ErrorResult(content)
+	}
+	return toolshared.NewToolResult(content)
 }
 
 func a2aClipBytes(s string, n int) string {
@@ -311,7 +308,7 @@ func (t *a2aDiscoverTool) Execute(ctx context.Context, args map[string]any) *too
 		}
 		out[i] = strings.TrimRight(b.String(), "\n")
 	})
-	return t.h.markExternalResult(toolshared.NewToolResult(strings.Join(out, "\n")))
+	return toolshared.NewToolResult(t.h.wrapExternalContent(strings.Join(out, "\n")))
 }
 
 // ---- a2a_call ----
@@ -363,9 +360,7 @@ func (t *a2aCallTool) ExecuteAsync(
 	}
 	task, err := t.h.ask(ctx, p, cid, msg)
 	if err != nil {
-		return t.h.markExternalResult(
-			toolshared.ErrorResult(fmt.Sprintf("a2a call to %s failed: %v", p.name, err)),
-		)
+		return toolshared.ErrorResult(t.h.wrapExternalContent(fmt.Sprintf("a2a call to %s failed: %v", p.name, err)))
 	}
 	return p.result(task)
 }
@@ -393,15 +388,13 @@ func (t *a2aPollTool) Execute(ctx context.Context, args map[string]any) *toolsha
 	defer cancel()
 	task, err := p.cl.GetTask(ctx, id, 0)
 	if err != nil {
-		return t.h.markExternalResult(
-			toolshared.ErrorResult(fmt.Sprintf("a2a poll of %s failed: %v", p.name, err)),
-		)
+		return toolshared.ErrorResult(t.h.wrapExternalContent(fmt.Sprintf("a2a poll of %s failed: %v", p.name, err)))
 	}
 	res := p.format(task)
 	if !a2a.IsSettled(task.Status.State) {
 		res += "\n(still running)"
 	}
-	return t.h.markExternalResult(toolshared.NewToolResult(res))
+	return toolshared.NewToolResult(t.h.wrapExternalContent(res))
 }
 
 // ---- a2a_cancel ----
@@ -426,9 +419,7 @@ func (t *a2aCancelTool) Execute(ctx context.Context, args map[string]any) *tools
 	defer cancel()
 	task, err := p.cl.CancelTask(ctx, id)
 	if err != nil {
-		return t.h.markExternalResult(
-			toolshared.ErrorResult(fmt.Sprintf("a2a cancel on %s failed: %v", p.name, err)),
-		)
+		return toolshared.ErrorResult(t.h.wrapExternalContent(fmt.Sprintf("a2a cancel on %s failed: %v", p.name, err)))
 	}
-	return t.h.markExternalResult(toolshared.NewToolResult(p.format(task)))
+	return toolshared.NewToolResult(t.h.wrapExternalContent(p.format(task)))
 }

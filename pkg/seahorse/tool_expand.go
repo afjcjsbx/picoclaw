@@ -145,5 +145,5 @@ func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *toolshar
 		return toolshared.ErrorResult(fmt.Sprintf("failed to marshal expand result: %v", err))
 	}
 	raw := string(data)
-	return markRetrievedContent(toolshared.NewToolResult(raw), raw, t.promptInjection, t.Name())
+	return wrapRetrievedContent(toolshared.NewToolResult(raw), raw, t.promptInjection, t.Name())
 }

@@ -69,9 +69,9 @@ func (p *Pipeline) CallLLM(
 		exec.providerToolDefs = filtered
 	}
 
-	exec.callMessages = projectMessagesForProvider(exec.messages, p.promptInjectionConfig(), ts.sessionKey)
+	exec.callMessages = exec.messages
 	if exec.gracefulTerminal {
-		exec.callMessages = append(append([]providers.Message(nil), exec.callMessages...), ts.interruptHintMessage())
+		exec.callMessages = append(append([]providers.Message(nil), exec.messages...), ts.interruptHintMessage())
 		exec.providerToolDefs = nil
 		ts.markGracefulTerminalUsed()
 	}
@@ -209,11 +209,6 @@ func (p *Pipeline) CallLLM(
 		toolDefsForCall []providers.ToolDefinition,
 	) (*providers.LLMResponse, error) {
 		usedFallbackChain = false
-		// Rebuilt prompts (compaction retries) still carry raw messages with
-		// ExternalContent metadata; project them at the provider boundary.
-		// Messages already projected for this call have no metadata left, so
-		// hook additions and retries are never wrapped twice.
-		messagesForCall = projectMessagesForProvider(messagesForCall, p.promptInjectionConfig(), ts.sessionKey)
 		providerCtx, providerCancel := context.WithCancel(turnCtx)
 		ts.setProviderCancel(providerCancel)
 		defer func() {
@@ -1177,13 +1172,6 @@ func chatWithDuration(
 	resp, err := llm.Chat(ctx, messages, tools, model, options)
 	recordProviderDuration(resp, time.Since(start))
 	return resp, err
-}
-
-func (p *Pipeline) promptInjectionConfig() config.PromptInjectionConfig {
-	if p == nil || p.Cfg == nil {
-		return config.PromptInjectionConfig{}
-	}
-	return p.Cfg.Tools.PromptInjection
 }
 
 // callCandidateWithRetry performs one fallback candidate call and retries

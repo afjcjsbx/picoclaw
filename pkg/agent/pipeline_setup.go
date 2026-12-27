@@ -138,8 +138,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 
 	if !ts.opts.NoHistory && (strings.TrimSpace(ts.userMessage) != "" || len(ts.media) > 0) {
 		rootMsg := userPromptMessage(ts.userMessage, ts.media)
-		rootMsg.ExternalContent = cloneExternalContent(ts.userExternalContent)
-		if len(rootMsg.Media) > 0 || rootMsg.ExternalContent != nil {
+		if len(rootMsg.Media) > 0 {
 			warnSessionStoreError(ts.sessionKey, "add full message",
 				ts.agent.Sessions.AddFullMessage(ctx, ts.sessionKey, rootMsg))
 		} else {

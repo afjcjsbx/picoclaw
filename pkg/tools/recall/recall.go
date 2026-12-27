@@ -496,21 +496,24 @@ func pageLimit(ctx context.Context) int {
 // done is the result of a recall tool: bounded by pageLimit, so it is
 // self-paged and never spilled to an artifact.
 func (s *store) done(text string) *toolshared.ToolResult {
-	res := toolshared.NewToolResult(text)
-	res.SelfPaged = true
 	if s != nil {
 		pi := s.promptInjection
-		if pi.Enabled && pi.WrapRecall {
-			if pi.LogSuspicious {
-				if hits := security.DetectSuspiciousPatterns(text); len(hits) > 0 {
-					logger.WarnCF("security", "suspicious pattern in recall content", map[string]any{
-						"source": security.SourceRecall, "patterns": hits,
-					})
-				}
-			}
-			res.MarkExternalContent(security.SourceRecall, security.TrustUntrusted, true)
+		wrapped, hits := security.WrapConfiguredExternalContent(text, security.WrapPolicy{
+			Enabled:          pi.Enabled && pi.WrapRecall,
+			Source:           security.SourceRecall,
+			IncludeWarning:   true,
+			MaxChars:         pi.MaxWrappedChars,
+			DetectSuspicious: pi.LogSuspicious,
+		})
+		text = wrapped
+		if len(hits) > 0 {
+			logger.WarnCF("security", "suspicious pattern in recall content", map[string]any{
+				"source": security.SourceRecall, "patterns": hits,
+			})
 		}
 	}
+	res := toolshared.NewToolResult(text)
+	res.SelfPaged = true
 	return res
 }
 

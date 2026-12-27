@@ -7,9 +7,7 @@ reaches the model:
 - MCP text and error results, large MCP artifacts, and plugin MCP tool results;
 - inbound messages from groups/channels and unrecognized direct senders;
 - plugin MCP hook context appended to a prompt, hook-respond tool results, and
-  tool results replaced by an `after_tool` hook (hook wrapping is idempotent on
-  an existing authentic envelope, and raw hook results carry provenance for a
-  single envelope at provider projection);
+  tool results replaced by an `after_tool` hook;
 - A2A tool results and inbound A2A channel messages (always untrusted);
 - session recall results (`session_search` and `session_history`);
 - seahorse retrieval results (`short_grep`, `short_expand`), stored memory
@@ -34,16 +32,15 @@ marks, leetspeak, and common Cyrillic/Greek confusables before matching; hits
 are logged for monitoring and never block a result. This is defense in depth,
 not a guarantee that every model will follow the boundary.
 
-Raw external content is what session history and audit retain. Inbound messages
-and tool results store the raw text plus provenance metadata; the nonce-marked
-boundary is applied only when projecting the request to the model provider.
-This keeps stored content readable, avoids re-wrapping the same payload across
-turns, and leaves the provider projection as the single wrapping boundary.
+External content is wrapped once when it enters the agent: inbound channel
+messages, tool results, stored memory and context summaries are wrapped before
+they are stored in session history. Every model call therefore sees the same
+boundary, including compaction summarizers, and token estimates match the
+request without re-wrapping payloads on each turn.
 
 Persisted untrusted artifacts carry a provenance marker with the raw payload;
-`read_file` tags every protected page with provenance and the boundary is
-applied once in the provider projection, so reading an artifact later cannot
-bypass the boundary and artifacts are not double-wrapped.
+`read_file` wraps every protected page once at read time, so reading an artifact
+later cannot bypass the boundary and artifacts are not double-wrapped.
 
 ## Trust policy
 

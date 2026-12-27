@@ -10,7 +10,7 @@ import (
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
-func TestSeahorseToolsMarkRetrievedContent(t *testing.T) {
+func TestSeahorseToolsWrapRetrievedContent(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	conv, _ := s.GetOrCreateConversation(ctx, "test:wrap-tools")
@@ -23,10 +23,10 @@ func TestSeahorseToolsMarkRetrievedContent(t *testing.T) {
 	grep.SetPromptInjectionConfig(pi)
 	result := grep.Execute(toolCtx, map[string]any{"pattern": "needle"})
 	if result.IsError || !strings.Contains(result.ForLLM, "needle") ||
-		strings.Contains(result.ForLLM, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) ||
-		result.ExternalContent == nil || result.ExternalContent.Source != "seahorse" ||
-		result.ExternalContent.Trust != "untrusted" || !result.ExternalContent.IncludeWarning {
-		t.Fatalf("short_grep result should stay raw with provenance: %+v", result)
+		!strings.Contains(result.ForLLM, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) ||
+		!strings.Contains(result.ForLLM, "Source: Seahorse") ||
+		strings.Contains(result.ForLLM, "<|im_start|>") {
+		t.Fatalf("short_grep result should be wrapped and sanitized: %+v", result)
 	}
 
 	expand := NewExpandTool(re)
@@ -36,10 +36,10 @@ func TestSeahorseToolsMarkRetrievedContent(t *testing.T) {
 		"all_conversations": true,
 	})
 	if result.IsError || !strings.Contains(result.ForLLM, "needle") ||
-		strings.Contains(result.ForLLM, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) ||
-		result.ExternalContent == nil || result.ExternalContent.Source != "seahorse" ||
-		result.ExternalContent.Trust != "untrusted" || !result.ExternalContent.IncludeWarning {
-		t.Fatalf("short_expand result should stay raw with provenance: %+v", result)
+		!strings.Contains(result.ForLLM, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) ||
+		!strings.Contains(result.ForLLM, "Source: Seahorse") ||
+		strings.Contains(result.ForLLM, "<|im_start|>") {
+		t.Fatalf("short_expand result should be wrapped and sanitized: %+v", result)
 	}
 }
 

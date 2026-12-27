@@ -1081,19 +1081,17 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 	}
 
 	foundLateMessage := false
+	var wrappedLateMessage string
 	for _, msg := range secondMessages {
 		if msg.Role == "user" && strings.Contains(msg.Content, "late append [REMOVED_SPECIAL_TOKEN]") &&
-			strings.Contains(msg.Content, "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"") &&
-			strings.Contains(msg.Content, "Source: Channel message") {
-			if strings.Contains(msg.Content, "<|im_start|>") {
-				t.Fatalf("wrapped late message kept raw special token: %q", msg.Content)
-			}
+			strings.Contains(msg.Content, "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"") {
 			foundLateMessage = true
+			wrappedLateMessage = msg.Content
 			break
 		}
 	}
 	if !foundLateMessage {
-		t.Fatal("expected queued late message to be wrapped in the automatic follow-up turn provider payload")
+		t.Fatal("expected queued late message to be wrapped in the automatic follow-up turn")
 	}
 	key, _, ok := al.resolveSteeringTarget(late)
 	if !ok {
@@ -1103,18 +1101,12 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetHistory() error = %v", err)
 	}
-	foundRawLate := false
 	for _, msg := range history {
-		if strings.Contains(msg.Content, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) {
-			t.Fatalf("session history persisted wrapped late content: %+v", msg)
-		}
-		if msg.Role == "user" && msg.Content == late.Content {
-			foundRawLate = true
+		if msg.Role == "user" && msg.Content == wrappedLateMessage {
+			return
 		}
 	}
-	if !foundRawLate {
-		t.Fatal("raw late message missing from session history")
-	}
+	t.Fatal("wrapped late message missing from session history")
 }
 
 func TestAgentLoop_Run_QueuedVoiceMessageIsTranscribedBeforeSteering(t *testing.T) {
