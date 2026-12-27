@@ -1,12 +1,6 @@
 package textutil
 
-import (
-	"strings"
-	"unicode"
-	"unicode/utf8"
-
-	"golang.org/x/text/unicode/norm"
-)
+import "strings"
 
 // IsInvisibleRune reports whether r is a format or filler character that can
 // carry hidden text or alter prompt delimiters without a visible glyph.
@@ -38,10 +32,6 @@ func IsInvisibleRune(r rune) bool {
 	return false
 }
 
-func isInvisibleRuneForDetection(r rune) bool {
-	return IsInvisibleRune(r) || r == 0x200C || r == 0x200D
-}
-
 // HasInvisibleUnicode reports whether s contains an invisible format rune.
 func HasInvisibleUnicode(s string) bool {
 	return strings.IndexFunc(s, IsInvisibleRune) >= 0
@@ -56,15 +46,6 @@ func StripInvisibleUnicode(s string) string {
 	return stripInvisibleRunes(s, IsInvisibleRune)
 }
 
-// StripInvisibleUnicodeForDetection removes invisible runes including
-// zero-width joiners so obfuscated keywords compare as contiguous text.
-func StripInvisibleUnicodeForDetection(s string) string {
-	if strings.IndexFunc(s, isInvisibleRuneForDetection) < 0 {
-		return s
-	}
-	return stripInvisibleRunes(s, isInvisibleRuneForDetection)
-}
-
 func stripInvisibleRunes(s string, drop func(rune) bool) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -72,63 +53,6 @@ func stripInvisibleRunes(s string, drop func(rune) bool) string {
 		if !drop(r) {
 			b.WriteRune(r)
 		}
-	}
-	return b.String()
-}
-
-var securityHomoglyphs = map[rune]rune{
-	// Common leetspeak substitutions.
-	'0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't', '8': 'b', '@': 'a',
-	// Cyrillic lookalikes.
-	'а': 'a', 'в': 'b', 'с': 'c', 'е': 'e', 'н': 'h', 'к': 'k', 'м': 'm',
-	'о': 'o', 'р': 'p', 'т': 't', 'х': 'x', 'у': 'y', 'і': 'i', 'ј': 'j',
-	'ѕ': 's', 'ԁ': 'd', 'ԛ': 'q', 'ԝ': 'w', 'һ': 'h', 'ӏ': 'l',
-	// Greek lookalikes.
-	'α': 'a', 'β': 'b', 'ε': 'e', 'ζ': 'z', 'η': 'h', 'ι': 'i', 'κ': 'k',
-	'μ': 'm', 'ν': 'n', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x',
-	'ω': 'w', 'ϲ': 'c', 'ϳ': 'j', 'ϱ': 'p',
-}
-
-// FoldSecurityText normalizes text for advisory suspicious-pattern matching:
-// invisible characters are removed, compatibility forms are NFKD-decomposed,
-// combining marks are dropped, and common confusables are mapped to ASCII.
-// The result is only used for detection, never shown to the model.
-func FoldSecurityText(s string) string {
-	if s == "" {
-		return s
-	}
-	needsFold := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= utf8.RuneSelf {
-			needsFold = true
-			break
-		}
-		switch c {
-		case '0', '1', '3', '4', '5', '7', '8', '@':
-			needsFold = true
-		}
-		if needsFold {
-			break
-		}
-	}
-	if !needsFold {
-		return s
-	}
-	stripped := StripInvisibleUnicodeForDetection(s)
-	decomposed := norm.NFKD.String(stripped)
-	var b strings.Builder
-	b.Grow(len(decomposed))
-	for _, r := range decomposed {
-		if unicode.Is(unicode.Mn, r) {
-			continue
-		}
-		lower := unicode.ToLower(r)
-		if mapped, ok := securityHomoglyphs[lower]; ok {
-			b.WriteRune(mapped)
-			continue
-		}
-		b.WriteRune(lower)
 	}
 	return b.String()
 }

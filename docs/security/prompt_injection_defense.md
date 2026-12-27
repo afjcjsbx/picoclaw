@@ -25,10 +25,9 @@ The body is sanitized before wrapping: model chat-template special tokens and
 forged boundary markers are neutralized, including both `EXTERNAL_UNTRUSTED_CONTENT`
 and `UNTRUSTED_EXTERNAL_CONTENT` spellings, arbitrary marker attributes,
 fullwidth characters, angle-bracket homoglyphs, and zero-width characters.
-Suspicious-phrase detection folds invisibles, compatibility forms, combining
-marks, leetspeak, and common Cyrillic/Greek confusables before matching; hits
-are logged for monitoring and never block a result. This is defense in depth,
-not a guarantee that every model will follow the boundary.
+Suspicious-phrase detection matches the wrapped text directly; hits are logged
+for monitoring and never block a result. This is defense in depth, not a
+guarantee that every model will follow the boundary.
 
 External content is wrapped once when it enters the agent: inbound channel
 messages, tool results, stored memory and context summaries are wrapped before
