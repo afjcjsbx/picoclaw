@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/constants"
 	"github.com/afjcjsbx/picoclaw/pkg/cron"
@@ -1929,6 +1930,88 @@ func TestCronTool_ExecuteJobReportsCommandDeliveryFailure(t *testing.T) {
 	if executor.deliveredText == "" {
 		t.Fatal("command output was not handed to the synchronous deliverer")
 	}
+}
+
+func TestCronTool_ExecuteJobQueuesResultWhenRecipientUnavailable(t *testing.T) {
+	cause := fmt.Errorf(
+		"no active connections for session sess-1: %w: %w",
+		channels.ErrSendFailed,
+		channels.ErrRecipientUnavailable,
+	)
+	executor := &stubJobExecutor{response: "daily report", deliverErr: cause}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+
+	tool.cronService.SetOnJob(func(job *cron.CronJob) (string, error) {
+		return tool.ExecuteJob(context.Background(), job)
+	})
+	if err := tool.cronService.Start(); err != nil {
+		t.Fatalf("Start() error: %v", err)
+	}
+	t.Cleanup(tool.cronService.Stop)
+
+	job := addTestCronJob(t, tool, "offline-webui", "pico", "pico:sess-1", "")
+	if err := tool.cronService.RunJob(job.ID); err != nil {
+		t.Fatalf("RunJob() error: %v", err)
+	}
+	waitCronJobDone(t, tool, job.ID)
+
+	current, ok := tool.cronService.GetJob(job.ID)
+	if !ok {
+		t.Fatal("job disappeared")
+	}
+	if current.State.LastStatus != "ok" || current.State.LastError != "" {
+		t.Fatalf("job state = %+v, want ok without error", current.State)
+	}
+
+	pending := tool.cronService.PendingDeliveries()
+	if len(pending) != 1 {
+		t.Fatalf("pending deliveries = %+v, want 1", pending)
+	}
+	if pending[0].JobID != job.ID || pending[0].Channel != "pico" ||
+		pending[0].To != "pico:sess-1" || pending[0].Content != "daily report" {
+		t.Fatalf("pending delivery = %+v, want the cron response", pending[0])
+	}
+}
+
+func TestCronTool_QueuedResultRetriesWhenRecipientReachable(t *testing.T) {
+	cause := fmt.Errorf(
+		"no active connections for session sess-1: %w",
+		channels.ErrSendFailed,
+	)
+	executor := &stubJobExecutor{response: "queued reply", deliverErr: cause}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+
+	job := &cron.CronJob{ID: "job-offline"}
+	job.Payload.Channel = "pico"
+	job.Payload.To = "pico:sess-1"
+	job.Payload.Message = "report"
+
+	mustExecuteJobOK(t, tool, job)
+	if pending := tool.cronService.PendingDeliveries(); len(pending) != 1 {
+		t.Fatalf("pending deliveries = %+v, want 1", pending)
+	}
+
+	// The recipient becomes reachable before the service starts retrying.
+	executor.deliverErr = nil
+	if err := tool.cronService.Start(); err != nil {
+		t.Fatalf("Start() error: %v", err)
+	}
+	t.Cleanup(tool.cronService.Stop)
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(tool.cronService.PendingDeliveries()) == 0 {
+			if executor.deliveredText != "queued reply" ||
+				executor.deliveredChan != "pico" ||
+				executor.deliveredChatID != "pico:sess-1" {
+				t.Fatalf("queued delivery = (%q, %s, %s), want queued reply to pico:sess-1",
+					executor.deliveredText, executor.deliveredChan, executor.deliveredChatID)
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("queued result was not delivered after recipient became reachable")
 }
 
 // TestCronTool_ExecuteJobReportsAgentDeliveryFailure pins the same for agent

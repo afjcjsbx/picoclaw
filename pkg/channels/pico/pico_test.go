@@ -1241,6 +1241,62 @@ func TestRemoveConnection_CleansBothIndexes(t *testing.T) {
 	}
 }
 
+func TestSend_ToolActivityWithoutConnectionsIsIgnored(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	for _, kind := range []string{
+		MessageKindToolCalls,
+		MessageKindToolResult,
+		MessageKindToolFeedback,
+		MessageKindThought,
+	} {
+		_, err := ch.Send(context.Background(), bus.OutboundMessage{
+			ChatID:  "pico:disconnected-session",
+			Content: "activity",
+			Context: bus.InboundContext{
+				Channel: "pico",
+				ChatID:  "pico:disconnected-session",
+				Raw:     map[string]string{"message_kind": kind},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Send(%s) without connections error = %v, want nil", kind, err)
+		}
+	}
+}
+
+func TestSend_UserMessageWithoutConnectionsReportsRecipientUnavailable(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	_, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:disconnected-session",
+		Content: "important result",
+		Context: bus.InboundContext{Channel: "pico", ChatID: "pico:disconnected-session"},
+	})
+	if !errors.Is(err, channels.ErrSendFailed) || !errors.Is(err, channels.ErrRecipientUnavailable) {
+		t.Fatalf("Send() error = %v, want ErrSendFailed and ErrRecipientUnavailable", err)
+	}
+}
+
+func TestBroadcastToSession_ToolCardsWithoutConnectionsReturnNil(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	for _, kind := range []string{MessageKindToolCalls, MessageKindToolResult} {
+		if err := ch.broadcastToSession("pico:s-target", newMessage(TypeMessageCreate, map[string]any{
+			PayloadKeyKind: kind,
+		})); err != nil {
+			t.Fatalf("broadcastToSession(%s) error = %v, want nil", kind, err)
+		}
+	}
+}
+
 func TestBroadcastToSession_TargetsOnlyRequestedSession(t *testing.T) {
 	ch := newTestPicoChannel(t)
 

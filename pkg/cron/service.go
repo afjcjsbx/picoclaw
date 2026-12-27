@@ -78,12 +78,32 @@ type CronJob struct {
 	DeleteAfterRun bool         `json:"deleteAfterRun"`
 }
 
+// CronPendingDelivery is a job result that could not be delivered because the
+// destination had no live connection. It is persisted in jobs.json so a
+// background run is recorded as successful and the reply is delivered when the
+// recipient reconnects.
+type CronPendingDelivery struct {
+	ID              string `json:"id"`
+	JobID           string `json:"jobId,omitempty"`
+	Channel         string `json:"channel"`
+	To              string `json:"to"`
+	Content         string `json:"content"`
+	CreatedAtMS     int64  `json:"createdAtMs"`
+	Attempts        int    `json:"attempts,omitempty"`
+	NextAttemptAtMS int64  `json:"nextAttemptAtMs,omitempty"`
+	LastError       string `json:"lastError,omitempty"`
+}
+
 type CronStore struct {
-	Version int       `json:"version"`
-	Jobs    []CronJob `json:"jobs"`
+	Version           int                   `json:"version"`
+	Jobs              []CronJob             `json:"jobs"`
+	PendingDeliveries []CronPendingDelivery `json:"pendingDeliveries,omitempty"`
 }
 
 type JobHandler func(job *CronJob) (string, error)
+
+// PendingDeliveryHandler attempts to deliver one queued cron result.
+type PendingDeliveryHandler func(delivery CronPendingDelivery) error
 
 const (
 	// cronRunHistoryLimit caps how many past runs are retained per job.
@@ -97,6 +117,11 @@ const (
 	maxCronErrorBytes = 1024
 	// cronErrorTruncatedSuffix marks an error shortened to maxCronErrorBytes.
 	cronErrorTruncatedSuffix = "… [truncated]"
+	// cronPendingDeliveryLimit bounds the persisted outbox so repeated runs
+	// while a channel stays offline cannot grow jobs.json without bound.
+	cronPendingDeliveryLimit = 64
+	cronPendingRetryInitial  = time.Second
+	cronPendingRetryMax      = time.Minute
 )
 
 var (
@@ -134,6 +159,10 @@ type CronService struct {
 	// guarded by mu.
 	maxConcurrent int
 	activeJobs    int
+	// pendingHandler delivers queued results when their recipient is reachable.
+	// pendingRunning prevents overlapping retry passes. Guarded by mu.
+	pendingHandler PendingDeliveryHandler
+	pendingRunning bool
 }
 
 func NewCronService(storePath string, onJob JobHandler) *CronService {
@@ -216,19 +245,29 @@ func (cs *CronService) runLoop(stopChan chan struct{}) {
 		cs.mu.RLock()
 		nextWake := cs.getNextWakeMS()
 		handlerAvailable := cs.onJob != nil
+		pendingWake, pendingAvailable := cs.getNextPendingWakeMS()
 		cs.mu.RUnlock()
+
+		var wake *int64
+		if handlerAvailable && nextWake != nil {
+			wake = nextWake
+		}
+		if pendingAvailable && (wake == nil || pendingWake < *wake) {
+			pendingCopy := pendingWake
+			wake = &pendingCopy
+		}
 
 		var delay time.Duration
 		now := time.Now().UnixMilli()
 
-		if nextWake == nil || !handlerAvailable {
+		if wake == nil {
 			// No jobs, or no handler to run them: sleep for a long time (or
 			// until a job or handler is installed). Staying idle instead of
 			// waking on a due time that cannot be consumed also avoids a hot
 			// loop when occurrences pile up while the handler is missing.
 			delay = time.Hour
 		} else {
-			diff := *nextWake - now
+			diff := *wake - now
 			if diff <= 0 {
 				delay = 0
 			} else {
@@ -258,6 +297,7 @@ func (cs *CronService) runLoop(stopChan chan struct{}) {
 			cs.mu.Unlock()
 		case <-timer.C:
 			cs.checkJobs()
+			cs.retryPendingDeliveries()
 		}
 	}
 }
@@ -738,6 +778,185 @@ func (cs *CronService) getNextWakeMS() *int64 {
 		}
 	}
 	return nextWake
+}
+
+// getNextPendingWakeMS returns the earliest pending delivery attempt time.
+// Callers hold cs.mu (read or write).
+func (cs *CronService) getNextPendingWakeMS() (int64, bool) {
+	if cs.pendingHandler == nil || len(cs.store.PendingDeliveries) == 0 {
+		return 0, false
+	}
+	var next int64
+	for _, delivery := range cs.store.PendingDeliveries {
+		if delivery.NextAttemptAtMS == 0 {
+			return 0, true
+		}
+		if next == 0 || delivery.NextAttemptAtMS < next {
+			next = delivery.NextAttemptAtMS
+		}
+	}
+	return next, true
+}
+
+// SetPendingDeliveryHandler installs the callback used to retry persisted
+// pending deliveries. Passing nil disables retries.
+func (cs *CronService) SetPendingDeliveryHandler(handler PendingDeliveryHandler) {
+	cs.mu.Lock()
+	cs.pendingHandler = handler
+	cs.mu.Unlock()
+	cs.notify()
+}
+
+// QueuePendingDelivery persists a job result for later delivery when the
+// destination channel is temporarily unavailable.
+func (cs *CronService) QueuePendingDelivery(
+	jobID, channel, to, content string,
+) (CronPendingDelivery, error) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+
+	cs.syncFromDiskUnsafe()
+	now := time.Now().UnixMilli()
+	delivery := CronPendingDelivery{
+		ID:              generateID(),
+		JobID:           jobID,
+		Channel:         channel,
+		To:              to,
+		Content:         content,
+		CreatedAtMS:     now,
+		NextAttemptAtMS: now + cronPendingRetryInitial.Milliseconds(),
+	}
+	previous := append([]CronPendingDelivery(nil), cs.store.PendingDeliveries...)
+	cs.store.PendingDeliveries = append(cs.store.PendingDeliveries, delivery)
+	if overflow := len(cs.store.PendingDeliveries) - cronPendingDeliveryLimit; overflow > 0 {
+		cs.store.PendingDeliveries = append(
+			[]CronPendingDelivery(nil),
+			cs.store.PendingDeliveries[overflow:]...,
+		)
+		log.Printf("[cron] pending delivery queue full, dropped %d oldest result(s)", overflow)
+	}
+	if err := cs.saveStoreUnsafe(); err != nil {
+		// Keep the queue consistent with disk when persistence fails.
+		cs.store.PendingDeliveries = previous
+		return CronPendingDelivery{}, err
+	}
+	cs.notify()
+	return delivery, nil
+}
+
+// PendingDeliveries returns a copy of the persisted outbox.
+func (cs *CronService) PendingDeliveries() []CronPendingDelivery {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	if len(cs.store.PendingDeliveries) == 0 {
+		return nil
+	}
+	out := make([]CronPendingDelivery, len(cs.store.PendingDeliveries))
+	copy(out, cs.store.PendingDeliveries)
+	return out
+}
+
+// retryPendingDeliveries starts one pass over due queued results.
+func (cs *CronService) retryPendingDeliveries() {
+	now := time.Now().UnixMilli()
+
+	cs.mu.Lock()
+	if !cs.running || cs.pendingHandler == nil || cs.pendingRunning {
+		cs.mu.Unlock()
+		return
+	}
+	due := make([]CronPendingDelivery, 0, len(cs.store.PendingDeliveries))
+	for _, delivery := range cs.store.PendingDeliveries {
+		if delivery.NextAttemptAtMS == 0 || delivery.NextAttemptAtMS <= now {
+			due = append(due, delivery)
+		}
+	}
+	if len(due) == 0 {
+		cs.mu.Unlock()
+		return
+	}
+	cs.pendingRunning = true
+	handler := cs.pendingHandler
+	cs.mu.Unlock()
+
+	go func() {
+		defer func() {
+			cs.mu.Lock()
+			cs.pendingRunning = false
+			cs.mu.Unlock()
+			cs.notify()
+		}()
+		for _, delivery := range due {
+			if err := handler(delivery); err != nil {
+				cs.recordPendingDeliveryFailure(delivery.ID, err)
+				continue
+			}
+			cs.completePendingDelivery(delivery.ID)
+		}
+	}()
+}
+
+func (cs *CronService) completePendingDelivery(id string) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	cs.syncFromDiskUnsafe()
+
+	kept := cs.store.PendingDeliveries[:0]
+	var delivered *CronPendingDelivery
+	for i := range cs.store.PendingDeliveries {
+		delivery := cs.store.PendingDeliveries[i]
+		if delivery.ID == id {
+			copyDelivery := delivery
+			delivered = &copyDelivery
+			continue
+		}
+		kept = append(kept, delivery)
+	}
+	cs.store.PendingDeliveries = kept
+	if delivered == nil {
+		return
+	}
+	log.Printf(
+		"[cron] ✓ delivered queued result for job %s to %s:%s",
+		delivered.JobID, delivered.Channel, delivered.To,
+	)
+	if err := cs.saveStoreUnsafe(); err != nil {
+		log.Printf("[cron] failed to save store after pending delivery: %v", err)
+	}
+}
+
+func (cs *CronService) recordPendingDeliveryFailure(id string, cause error) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	cs.syncFromDiskUnsafe()
+
+	for i := range cs.store.PendingDeliveries {
+		delivery := &cs.store.PendingDeliveries[i]
+		if delivery.ID != id {
+			continue
+		}
+		delivery.Attempts++
+		delivery.LastError = sanitizeCronError(cause)
+		delivery.NextAttemptAtMS = time.Now().UnixMilli() + pendingRetryBackoff(delivery.Attempts).Milliseconds()
+		if err := cs.saveStoreUnsafe(); err != nil {
+			log.Printf("[cron] failed to save pending delivery failure: %v", err)
+		}
+		return
+	}
+}
+
+func pendingRetryBackoff(attempts int) time.Duration {
+	delay := cronPendingRetryInitial
+	for i := 1; i < attempts; i++ {
+		delay *= 2
+		if delay >= cronPendingRetryMax {
+			return cronPendingRetryMax
+		}
+	}
+	if delay > cronPendingRetryMax {
+		return cronPendingRetryMax
+	}
+	return delay
 }
 
 func (cs *CronService) Load() error {
@@ -1223,6 +1442,11 @@ func sanitizeStoreErrors(store *CronStore) {
 		for j := range state.RunHistory {
 			state.RunHistory[j].Error = sanitizeCronErrorText(state.RunHistory[j].Error)
 		}
+	}
+	for i := range store.PendingDeliveries {
+		store.PendingDeliveries[i].LastError = sanitizeCronErrorText(
+			store.PendingDeliveries[i].LastError,
+		)
 	}
 }
 

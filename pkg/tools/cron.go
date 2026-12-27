@@ -11,9 +11,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/constants"
 	"github.com/afjcjsbx/picoclaw/pkg/cron"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
@@ -72,7 +74,7 @@ func NewCronTool(
 		// promoted to a tracked background session at the exec foreground cap.
 		execTool.DisableBackgroundPromotion()
 	}
-	return &CronTool{
+	tool := &CronTool{
 		cronService:           cronService,
 		executor:              executor,
 		msgBus:                msgBus,
@@ -80,7 +82,11 @@ func NewCronTool(
 		allowCommand:          allowCommand,
 		execEnabled:           execEnabled,
 		commandAllowedRemotes: commandAllowedRemotes,
-	}, nil
+	}
+	if cronService != nil {
+		cronService.SetPendingDeliveryHandler(tool.deliverPending)
+	}
+	return tool, nil
 }
 
 // Name returns the tool name
@@ -841,14 +847,14 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 			output := "Error executing scheduled command: command execution is disabled by tools.cron.allow_command"
 			return output, errors.Join(
 				fmt.Errorf("scheduled command not executed: command execution is disabled by tools.cron.allow_command"),
-				t.publishJobOutput(channel, chatID, output),
+				t.publishJobOutput(job.ID, channel, chatID, output),
 			)
 		}
 		if !t.execEnabled || t.execTool == nil {
 			output := "Error executing scheduled command: command execution is disabled"
 			return output, errors.Join(
 				fmt.Errorf("scheduled command not executed: command execution is disabled"),
-				t.publishJobOutput(channel, chatID, output),
+				t.publishJobOutput(job.ID, channel, chatID, output),
 			)
 		}
 
@@ -861,7 +867,7 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 			output := "Error executing scheduled command: " + detail
 			return output, errors.Join(
 				fmt.Errorf("scheduled command blocked: %s", detail),
-				t.publishJobOutput(channel, chatID, output),
+				t.publishJobOutput(job.ID, channel, chatID, output),
 			)
 		}
 
@@ -888,7 +894,7 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 			output := fmt.Sprintf("Error executing scheduled command: %s", detail)
 			return output, errors.Join(
 				fmt.Errorf("scheduled command failed: %s", detail),
-				t.publishJobOutput(channel, chatID, output),
+				t.publishJobOutput(job.ID, channel, chatID, output),
 			)
 		}
 
@@ -899,7 +905,7 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 		}
 
 		output := fmt.Sprintf("Scheduled command '%s' executed:\n%s", job.Payload.Command, result.ForUser)
-		if err := t.publishJobOutput(channel, chatID, output); err != nil {
+		if err := t.publishJobOutput(job.ID, channel, chatID, output); err != nil {
 			return "", fmt.Errorf("cron job %s: %w", job.ID, err)
 		}
 		return "ok", nil
@@ -928,6 +934,14 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 	deliverCtx, deliverCancel := context.WithTimeout(ctx, cronDeliveryTimeout)
 	defer deliverCancel()
 	if err := t.executor.DeliverResponse(deliverCtx, channel, chatID, sessionKey, response); err != nil {
+		if queued, queueErr := t.queuePendingDelivery(job.ID, channel, chatID, response, err); queued {
+			return "ok", nil
+		} else if queueErr != nil {
+			return "", fmt.Errorf(
+				"cron job %s: deliver response to %s:%s: %w (persist pending result failed: %v)",
+				job.ID, channel, chatID, err, queueErr,
+			)
+		}
 		return "", fmt.Errorf("cron job %s: deliver response to %s:%s: %w", job.ID, channel, chatID, err)
 	}
 	return "ok", nil
@@ -943,6 +957,73 @@ const (
 	cronDeliveryTimeout = 2 * time.Minute
 )
 
+// isQueueableCronDeliveryError reports whether a channel failure means the
+// recipient is unreachable right now (for example a disconnected Pico WebUI
+// session). Such results are persisted and retried instead of marking the
+// completed job as errored.
+func isQueueableCronDeliveryError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, bus.ErrBusClosed) {
+		return false
+	}
+	if errors.Is(err, channels.ErrRecipientUnavailable) ||
+		errors.Is(err, channels.ErrSendFailed) ||
+		errors.Is(err, channels.ErrNotRunning) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "no active connections") ||
+		strings.Contains(text, "recipient unavailable") ||
+		strings.Contains(text, "not connected") ||
+		strings.Contains(text, "offline")
+}
+
+// queuePendingDelivery persists content in the cron outbox when the channel
+// cannot currently reach the recipient.
+func (t *CronTool) queuePendingDelivery(
+	jobID, channel, chatID, content string,
+	cause error,
+) (bool, error) {
+	if t.cronService == nil || !isQueueableCronDeliveryError(cause) {
+		return false, nil
+	}
+	if _, err := t.cronService.QueuePendingDelivery(jobID, channel, chatID, content); err != nil {
+		return false, err
+	}
+	logger.WarnCF("cron", "Queued cron result because recipient is unavailable", map[string]any{
+		"job_id":  jobID,
+		"channel": channel,
+		"chat_id": chatID,
+		"error":   cause.Error(),
+	})
+	return true, nil
+}
+
+// deliverPending retries one persisted queued result.
+func (t *CronTool) deliverPending(delivery cron.CronPendingDelivery) error {
+	ctx, cancel := context.WithTimeout(context.Background(), cronDeliveryTimeout)
+	defer cancel()
+
+	if t.executor != nil {
+		if queued, ok := t.executor.(interface {
+			DeliverQueuedResponse(ctx context.Context, channel, chatID, content string) error
+		}); ok {
+			return queued.DeliverQueuedResponse(ctx, delivery.Channel, delivery.To, delivery.Content)
+		}
+		return t.executor.DeliverMessage(ctx, delivery.Channel, delivery.To, delivery.Content)
+	}
+	if t.msgBus != nil {
+		return t.msgBus.PublishOutbound(ctx, bus.OutboundMessage{
+			Context: bus.NewOutboundContext(delivery.Channel, delivery.To, ""),
+			Content: delivery.Content,
+		})
+	}
+	return errors.New("no executor available for queued cron result")
+}
+
 // publishJobOutput reports a command job result to the job's channel and
 // returns the delivery error, so a result nobody received is not recorded as
 // "ok".
@@ -950,23 +1031,31 @@ const (
 // The publish deliberately does not inherit the run's context: a job that
 // failed or was canceled still has to report its outcome, so it gets its own
 // budget instead of a context that may already be done.
-func (t *CronTool) publishJobOutput(channel, chatID, content string) error {
+func (t *CronTool) publishJobOutput(jobID, channel, chatID, content string) error {
+	var err error
 	if t.executor != nil {
 		deliverCtx, deliverCancel := context.WithTimeout(context.Background(), cronDeliveryTimeout)
 		defer deliverCancel()
-		if err := t.executor.DeliverMessage(deliverCtx, channel, chatID, content); err != nil {
-			return fmt.Errorf("deliver job output to %s:%s: %w", channel, chatID, err)
+		if err = t.executor.DeliverMessage(deliverCtx, channel, chatID, content); err != nil {
+			err = fmt.Errorf("deliver job output to %s:%s: %w", channel, chatID, err)
 		}
+	} else {
+		pubCtx, pubCancel := context.WithTimeout(context.Background(), cronOutputPublishTimeout)
+		defer pubCancel()
+		if err = t.msgBus.PublishOutbound(pubCtx, bus.OutboundMessage{
+			Context: bus.NewOutboundContext(channel, chatID, ""),
+			Content: content,
+		}); err != nil {
+			err = fmt.Errorf("deliver job output to %s:%s: %w", channel, chatID, err)
+		}
+	}
+	if err == nil {
 		return nil
 	}
-
-	pubCtx, pubCancel := context.WithTimeout(context.Background(), cronOutputPublishTimeout)
-	defer pubCancel()
-	if err := t.msgBus.PublishOutbound(pubCtx, bus.OutboundMessage{
-		Context: bus.NewOutboundContext(channel, chatID, ""),
-		Content: content,
-	}); err != nil {
-		return fmt.Errorf("deliver job output to %s:%s: %w", channel, chatID, err)
+	if queued, queueErr := t.queuePendingDelivery(jobID, channel, chatID, content, err); queued {
+		return nil
+	} else if queueErr != nil {
+		return fmt.Errorf("%w (persist pending result failed: %v)", err, queueErr)
 	}
-	return nil
+	return err
 }

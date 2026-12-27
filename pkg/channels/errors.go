@@ -23,6 +23,12 @@ var (
 	// ErrSendFailed indicates a permanent failure (e.g. invalid chat ID, 4xx non-429).
 	// Manager will not retry.
 	ErrSendFailed = errors.New("send failed")
+
+	// ErrRecipientUnavailable indicates the destination exists but has no live
+	// connection (for example a Pico WebUI session with no attached WebSocket).
+	// Callers such as cron can queue the result for later delivery instead of
+	// treating the run as failed.
+	ErrRecipientUnavailable = errors.New("recipient unavailable")
 )
 
 // RateLimitError reports a platform rate limit together with the wait the
