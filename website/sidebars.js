@@ -53,6 +53,7 @@ const sidebars = {
         d('channels/matrix/README', 'Matrix'),
         d('channels/deltachat/README', 'Delta Chat'),
         d('channels/line/README', 'LINE'),
+        d('channels/sms/README', 'SMS (Twilio)'),
         d('channels/vk/README', 'VK'),
         d('channels/mqtt/README', 'MQTT'),
         d('channels/a2a/README', 'A2A (Agent2Agent)'),

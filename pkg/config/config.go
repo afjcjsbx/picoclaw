@@ -1329,6 +1329,18 @@ type LINESettings struct {
 	WebhookPath        string       `json:"webhook_path"                  yaml:"-"                              env:"PICOCLAW_CHANNELS_LINE_WEBHOOK_PATH"`
 }
 
+// SMSSettings configures the Twilio SMS channel.
+// Inbound messages arrive on the shared Gateway webhook (default /webhook/sms)
+// and are authenticated with Twilio's X-Twilio-Signature header.
+type SMSSettings struct {
+	AccountSID          string       `json:"account_sid"                     yaml:"-"                    env:"PICOCLAW_CHANNELS_SMS_ACCOUNT_SID"`
+	AuthToken           SecureString `json:"auth_token,omitzero"             yaml:"auth_token,omitempty" env:"PICOCLAW_CHANNELS_SMS_AUTH_TOKEN"`
+	PhoneNumber         string       `json:"phone_number"                    yaml:"-"                    env:"PICOCLAW_CHANNELS_SMS_PHONE_NUMBER"`
+	WebhookURL          string       `json:"webhook_url,omitempty"           yaml:"-"                    env:"PICOCLAW_CHANNELS_SMS_WEBHOOK_URL"`
+	WebhookPath         string       `json:"webhook_path,omitempty"          yaml:"-"                    env:"PICOCLAW_CHANNELS_SMS_WEBHOOK_PATH"`
+	InsecureNoSignature bool         `json:"insecure_no_signature,omitempty" yaml:"-"                    env:"PICOCLAW_CHANNELS_SMS_INSECURE_NO_SIGNATURE"`
+}
+
 type OneBotSettings struct {
 	WSUrl             string       `json:"ws_url"                yaml:"-"                      env:"PICOCLAW_CHANNELS_ONEBOT_WS_URL"`
 	AccessToken       SecureString `json:"access_token,omitzero" yaml:"access_token,omitempty" env:"PICOCLAW_CHANNELS_ONEBOT_ACCESS_TOKEN"`

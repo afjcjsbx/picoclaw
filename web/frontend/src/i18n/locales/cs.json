@@ -673,6 +673,7 @@
       "feishu": "Feishu",
       "dingtalk": "DingTalk",
       "line": "LINE",
+      "sms": "SMS (Twilio)",
       "qq": "QQ",
       "onebot": "OneBot",
       "wecom": "WeCom",

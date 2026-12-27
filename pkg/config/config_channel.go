@@ -40,6 +40,7 @@ const (
 	ChannelTeamsWebHook   = "teams_webhook"
 	ChannelMQTT           = "mqtt"
 	ChannelSlackWebHook   = "slack_webhook"
+	ChannelSMS            = "sms"
 	ChannelA2A            = "a2a"
 )
 
@@ -678,6 +679,7 @@ var channelSettingsFactory = map[string]any{
 	ChannelTeamsWebHook:   (TeamsWebhookSettings{}),
 	ChannelMQTT:           (MQTTSettings{}),
 	ChannelSlackWebHook:   (SlackWebhookSettings{}),
+	ChannelSMS:            (SMSSettings{}),
 	ChannelA2A:            (A2ASettings{}),
 }
 

@@ -356,6 +356,7 @@ PicoClaw 通过 `model_list` 配置支持 30+ LLM Provider。使用 `protocol/mo
 | **钉钉** | 中等（client credentials） | Stream | [指南](https://afjcjsbx.github.io/picoclaw/channels/dingtalk/) |
 | **飞书 / Lark** | 中等（App ID + Secret） | WebSocket/SDK | [指南](https://afjcjsbx.github.io/picoclaw/channels/feishu/) |
 | **LINE** | 中等（credentials + webhook） | Webhook | [指南](https://afjcjsbx.github.io/picoclaw/channels/line/) |
+| **SMS (Twilio)** | 中等（Account SID + Auth Token + webhook） | Webhook + REST API | [指南](https://afjcjsbx.github.io/picoclaw/channels/sms/) |
 | **企业微信** | 简单（扫码登录或手动配置） | WebSocket | [指南](https://afjcjsbx.github.io/picoclaw/channels/wecom/) |
 | **VK** | 简单（群组 token） | Long Poll | [指南](https://afjcjsbx.github.io/picoclaw/channels/vk/) |
 | **IRC** | 中等（server + nick） | IRC 协议 | [指南](https://afjcjsbx.github.io/picoclaw/guides/chat-apps.html#irc) |

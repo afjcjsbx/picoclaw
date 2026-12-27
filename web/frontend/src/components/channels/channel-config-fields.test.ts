@@ -30,3 +30,12 @@ describe("A2A channel config", () => {
     )
   })
 })
+
+describe("SMS channel config", () => {
+  it("initializes hidden auth token editor state", () => {
+    const config = buildEditConfig("sms", { account_sid: "AC123" })
+
+    expect(config._auth_token).toBe("")
+    expect(config.auth_token).toBe("")
+  })
+})

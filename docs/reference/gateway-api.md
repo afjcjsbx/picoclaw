@@ -31,6 +31,7 @@ Linux 使用权限为 0700 的用户目录，套接字权限为 0600。Windows �
 | `GET` | `/pico/ws` | Pico channel WebSocket (only when the `pico` channel is enabled) | Pico token |
 | `GET`/`HEAD` | `/pico/media/{id}` | Attachment download (`content-disposition: inline` for images) | Pico token |
 | `POST` | `/webhook/line` | LINE channel webhook; path configurable via `LINE.webhook_path` | LINE signature |
+| `POST` | `/webhook/sms` | Twilio SMS channel webhook; path configurable via `sms.settings.webhook_path` | `X-Twilio-Signature` |
 
 Notes:
 
