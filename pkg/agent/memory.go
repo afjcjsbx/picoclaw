@@ -95,6 +95,7 @@ func (ms *MemoryStore) readBounded(path string, limit int) string {
 	wrapped, hits := security.WrapConfiguredExternalContent(text, security.WrapPolicy{
 		Enabled:          pi.Enabled && pi.WrapRecall,
 		Source:           security.SourceMemory,
+		Trust:            security.TrustUnknown,
 		IncludeWarning:   true,
 		MaxChars:         pi.MaxWrappedChars,
 		DetectSuspicious: pi.LogSuspicious,

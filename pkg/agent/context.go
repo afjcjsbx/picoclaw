@@ -108,6 +108,7 @@ func (cb *ContextBuilder) wrapSummary(summary string, logSuspicious bool) string
 	wrapped, hits := security.WrapConfiguredExternalContent(summary, security.WrapPolicy{
 		Enabled:          pi.Enabled && pi.WrapRecall,
 		Source:           security.SourceSummary,
+		Trust:            security.TrustUnknown,
 		IncludeWarning:   true,
 		MaxChars:         pi.MaxWrappedChars,
 		DetectSuspicious: pi.LogSuspicious,
@@ -1005,8 +1006,8 @@ func (cb *ContextBuilder) LoadBootstrapFiles() string {
 // See: https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching
 // See: https://platform.openai.com/docs/guides/prompt-caching
 func formatCurrentSenderLine(senderID, senderDisplayName string) string {
-	senderID = strings.TrimSpace(senderID)
-	senderDisplayName = strings.TrimSpace(senderDisplayName)
+	senderID = security.SanitizeHeaderValue(senderID, security.DefaultHeaderMaxRunes)
+	senderDisplayName = security.SanitizeHeaderValue(senderDisplayName, security.DefaultHeaderMaxRunes)
 
 	switch {
 	case senderDisplayName != "" && senderID != "":
@@ -1067,7 +1068,12 @@ func (cb *ContextBuilder) buildDynamicContext(
 	fmt.Fprintf(&sb, "## Current Date\n%s\n\n## Runtime\n%s", currentDateLine(time.Now()), rt)
 
 	if channel != "" && chatID != "" {
-		fmt.Fprintf(&sb, "\n\n## Current Session\nChannel: %s\nChat ID: %s", channel, chatID)
+		fmt.Fprintf(
+			&sb,
+			"\n\n## Current Session\nChannel: %s\nChat ID: %s",
+			security.SanitizeHeaderValue(channel, security.DefaultHeaderMaxRunes),
+			security.SanitizeHeaderValue(chatID, security.DefaultHeaderMaxRunes),
+		)
 	}
 	if senderLine := formatCurrentSenderLine(senderID, senderDisplayName); senderLine != "" {
 		fmt.Fprintf(&sb, "\n\n## Current Sender\n%s", senderLine)

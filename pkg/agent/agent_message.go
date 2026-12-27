@@ -427,7 +427,11 @@ func systemOrigin(chatID string) (channel, id string) {
 
 // systemMessageText is how a system notice reads in the conversation.
 func systemMessageText(msg bus.InboundMessage) string {
-	return fmt.Sprintf("[System: %s] %s", msg.SenderID, msg.Content)
+	return fmt.Sprintf(
+		"[System: %s] %s",
+		security.SanitizeHeaderValue(msg.SenderID, security.DefaultHeaderMaxRunes),
+		msg.Content,
+	)
 }
 
 func (al *AgentLoop) processSystemMessage(
