@@ -21,7 +21,6 @@ func wrapRetrievedContent(
 	wrapped, hits := security.WrapConfiguredExternalContent(raw, security.WrapPolicy{
 		Enabled:          true,
 		Source:           security.SourceSeahorse,
-		Trust:            security.TrustUntrusted,
 		IncludeWarning:   true,
 		MaxChars:         pi.MaxWrappedChars,
 		DetectSuspicious: pi.LogSuspicious,

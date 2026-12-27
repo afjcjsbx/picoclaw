@@ -93,8 +93,7 @@ func TestMemoryToolWrapsOverLimitEntries(t *testing.T) {
 	})
 	if !res.IsError || !strings.Contains(res.ForLLM, "entry fact") ||
 		!strings.Contains(res.ForLLM, "<<<EXTERNAL_UNTRUSTED_CONTENT") ||
-		!strings.Contains(res.ForLLM, "Source: Memory") ||
-		!strings.Contains(res.ForLLM, "Trust: unknown") {
+		!strings.Contains(res.ForLLM, "Source: Memory") {
 		t.Fatalf("over-limit memory result should be wrapped: %+v", res)
 	}
 }

@@ -108,7 +108,6 @@ func (cb *ContextBuilder) wrapSummary(summary string, logSuspicious bool) string
 	wrapped, hits := security.WrapConfiguredExternalContent(summary, security.WrapPolicy{
 		Enabled:          pi.Enabled && pi.WrapRecall,
 		Source:           security.SourceSummary,
-		Trust:            security.TrustUnknown,
 		IncludeWarning:   true,
 		MaxChars:         pi.MaxWrappedChars,
 		DetectSuspicious: pi.LogSuspicious,

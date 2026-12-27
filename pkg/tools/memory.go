@@ -65,7 +65,6 @@ func (t *MemoryTool) wrapStoredResult(result *toolshared.ToolResult) *toolshared
 	wrapped, hits := security.WrapConfiguredExternalContent(result.ForLLM, security.WrapPolicy{
 		Enabled:          true,
 		Source:           security.SourceMemory,
-		Trust:            security.TrustUnknown,
 		IncludeWarning:   true,
 		MaxChars:         pi.MaxWrappedChars,
 		DetectSuspicious: pi.LogSuspicious,

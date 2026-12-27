@@ -42,9 +42,6 @@ func TestContextWrapsStoredMemoryAndSummary(t *testing.T) {
 	if strings.Contains(system, "<|im_start|>") {
 		t.Fatalf("system prompt kept raw special token: %s", system)
 	}
-	if strings.Count(system, "Trust: unknown") < 2 {
-		t.Fatalf("memory/summary trust metadata missing: %s", system)
-	}
 }
 
 func TestFormatCurrentSenderLineSanitizesMetadata(t *testing.T) {

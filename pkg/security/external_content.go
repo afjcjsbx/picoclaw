@@ -281,30 +281,10 @@ func sanitizeExternalContentText(content string) string {
 	return sanitizeModelSpecialTokens(replaceMarkers(content))
 }
 
-type TrustLevel string
-
-const (
-	TrustUntrusted TrustLevel = "untrusted"
-	TrustUnknown   TrustLevel = "unknown"
-	TrustTrusted   TrustLevel = "trusted"
-)
-
-func trustLabel(trust TrustLevel) string {
-	switch trust {
-	case TrustUnknown:
-		return "unknown"
-	case TrustTrusted:
-		return "trusted"
-	default:
-		return "untrusted"
-	}
-}
-
 type WrapOptions struct {
 	Source         ExternalContentSource
 	Sender         string
 	TaskName       string
-	Trust          TrustLevel
 	IncludeWarning bool
 }
 
@@ -368,8 +348,6 @@ func WrapSanitizedExternalContent(content string, opts WrapOptions) string {
 	out.WriteString(id)
 	out.WriteString("\">>>\nSource: ")
 	out.WriteString(sourceLabel(opts.Source))
-	out.WriteString("\nTrust: ")
-	out.WriteString(trustLabel(opts.Trust))
 	out.WriteByte('\n')
 	for _, line := range []string{metadataLine("Task: ", opts.TaskName), metadataLine("From: ", opts.Sender)} {
 		if line != "" {
@@ -390,7 +368,6 @@ type WrapPolicy struct {
 	Source           ExternalContentSource
 	Sender           string
 	TaskName         string
-	Trust            TrustLevel
 	IncludeWarning   bool
 	MaxChars         int
 	DetectSuspicious bool
@@ -411,7 +388,6 @@ func WrapConfiguredExternalContent(content string, policy WrapPolicy) (string, [
 		Source:         policy.Source,
 		Sender:         policy.Sender,
 		TaskName:       policy.TaskName,
-		Trust:          policy.Trust,
 		IncludeWarning: policy.IncludeWarning,
 	}), hits
 }

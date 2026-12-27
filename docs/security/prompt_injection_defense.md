@@ -14,13 +14,12 @@ reaches the model:
   files injected into the system prompt, over-limit memory tool entries, and
   legacy/seahorse context summaries.
 
-Each boundary header carries `Source:` and `Trust:` metadata (`untrusted` for
-external ingress, `unknown` for mixed-provenance stored memory/summaries), and
-single-line metadata values are passed through the shared header sanitizer
-(control/newline removal, invisible-character stripping, whitespace collapse,
-and truncation). Boundary ids are random nonces generated at wrap time, so
-external content cannot forge a valid id; wrapped content is stored once, so
-the envelope stays stable across prompt rebuilds and provider cache hits.
+Each boundary header carries a `Source:` label, and single-line metadata values
+are passed through the shared header sanitizer (control/newline removal,
+invisible-character stripping, whitespace collapse, and truncation). Boundary
+ids are random nonces generated at wrap time, so external content cannot forge
+a valid id; wrapped content is stored once, so the envelope stays stable across
+prompt rebuilds and provider cache hits.
 
 The body is sanitized before wrapping: model chat-template special tokens and
 forged boundary markers are neutralized, including both `EXTERNAL_UNTRUSTED_CONTENT`

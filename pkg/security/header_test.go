@@ -22,16 +22,3 @@ func TestSanitizeHeaderValue(t *testing.T) {
 		t.Fatalf("blank header = %q, want empty", got)
 	}
 }
-
-func TestWrapTrustMetadata(t *testing.T) {
-	w := WrapExternalContent("payload", WrapOptions{Source: SourceWebFetch})
-	if !strings.Contains(w, "\nTrust: untrusted\n") {
-		t.Fatalf("default trust missing: %s", w)
-	}
-	w = WrapSanitizedExternalContent("payload", WrapOptions{
-		Source: SourceSummary, Trust: TrustUnknown,
-	})
-	if !strings.Contains(w, "\nTrust: unknown\n") {
-		t.Fatalf("unknown trust missing: %s", w)
-	}
-}
