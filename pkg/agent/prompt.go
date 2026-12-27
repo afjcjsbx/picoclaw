@@ -27,6 +27,7 @@ const (
 	PromptSlotHierarchy    PromptSlot = "hierarchy"
 	PromptSlotWorkspace    PromptSlot = "workspace"
 	PromptSlotTooling      PromptSlot = "tooling"
+	PromptSlotGuardrails   PromptSlot = "guardrails"
 	PromptSlotMCP          PromptSlot = "mcp"
 	PromptSlotSkillCatalog PromptSlot = "skill_catalog"
 	PromptSlotActiveSkill  PromptSlot = "active_skill"
@@ -57,6 +58,7 @@ const (
 	PromptSourceToolRegistry   PromptSourceID = "tool_registry:native"
 	PromptSourceToolDiscovery  PromptSourceID = "tool_registry:discovery"
 	PromptSourceSubagent       PromptSourceID = "tool_registry:subagent"
+	PromptSourceGuardrails     PromptSourceID = "guardrails:runtime"
 	PromptSourceOutputPolicy   PromptSourceID = "runtime.output"
 	PromptSourceSubTurnProfile PromptSourceID = "subturn.profile"
 	PromptSourceUserMessage    PromptSourceID = "turn:user_message"
@@ -259,6 +261,8 @@ func slotPriority(slot PromptSlot) int {
 		return 990
 	case PromptSlotWorkspace:
 		return 900
+	case PromptSlotGuardrails:
+		return 890
 	case PromptSlotTooling:
 		return 800
 	case PromptSlotMCP:
