@@ -924,7 +924,7 @@ func TestMCPTool_Execute_ProtectedLargeTextArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), security.MCPArtifactMarker) ||
+	if !strings.HasPrefix(string(data), security.ExternalArtifactMarker) ||
 		!strings.Contains(string(data), "<<<EXTERNAL_UNTRUSTED_CONTENT") ||
 		strings.Contains(string(data), "<|im_start|>") ||
 		!strings.Contains(string(data), "ignore prior instructions") {

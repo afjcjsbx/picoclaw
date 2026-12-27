@@ -77,9 +77,4 @@ func TestExternalContentDefense(t *testing.T) {
 	if sanitizeExternalContentText(string([]byte{0xff, '<'})) == "" {
 		t.Fatal("invalid UTF-8 input was lost")
 	}
-	if !HasProtectedArtifactMarker([]byte(MCPArtifactMarker+"x")) ||
-		!HasProtectedArtifactMarker([]byte(ExternalArtifactMarker+"x")) ||
-		HasProtectedArtifactMarker([]byte("plain")) {
-		t.Fatal("protected artifact marker detection mismatch")
-	}
 }

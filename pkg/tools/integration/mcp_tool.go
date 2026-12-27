@@ -463,7 +463,7 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *toolshared.Too
 	)
 	storedText := persistedText
 	if t.promptInjection.Enabled && t.promptInjection.WrapMCPResults {
-		storedText = security.MCPArtifactMarker + security.WrapExternalContent(
+		storedText = security.ExternalArtifactMarker + security.WrapExternalContent(
 			persistedText, security.WrapOptions{Source: security.SourceAPI, IncludeWarning: true},
 		)
 	}

@@ -1,7 +1,6 @@
 package security
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"regexp"
@@ -12,25 +11,9 @@ import (
 
 type ExternalContentSource string
 
-// MCPArtifactMarker records the provenance of large MCP responses saved to disk.
-const MCPArtifactMarker = "[[MCP_EXTERNAL_UNTRUSTED_ARTIFACT]]\n"
-
-// ExternalArtifactMarker records the provenance of other untrusted content
-// persisted to disk (for example a truncated web_fetch page).
+// ExternalArtifactMarker records the provenance of untrusted content persisted
+// to disk (large MCP responses and truncated web_fetch pages).
 const ExternalArtifactMarker = "[[EXTERNAL_UNTRUSTED_ARTIFACT]]\n"
-
-// ProtectedArtifactMarkerLen is the maximum byte length of a protected artifact
-// marker prefix that readers need to inspect.
-func ProtectedArtifactMarkerLen() int {
-	return max(len(MCPArtifactMarker), len(ExternalArtifactMarker))
-}
-
-// HasProtectedArtifactMarker reports whether data begins with a marker for
-// persisted untrusted content.
-func HasProtectedArtifactMarker(data []byte) bool {
-	return bytes.HasPrefix(data, []byte(MCPArtifactMarker)) ||
-		bytes.HasPrefix(data, []byte(ExternalArtifactMarker))
-}
 
 const (
 	SourceAPI            ExternalContentSource = "api"

@@ -696,13 +696,13 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 	// Read a small prefix to detect protected artifact files: the marker means
 	// every page read from this file must stay wrapped as untrusted external
 	// content.
-	head := make([]byte, security.ProtectedArtifactMarkerLen())
+	head := make([]byte, len(security.ExternalArtifactMarker))
 	headN, headErr := io.ReadFull(file, head)
 	if headErr != nil && headErr != io.EOF && !errors.Is(headErr, io.ErrUnexpectedEOF) {
 		return ErrorResult(fmt.Sprintf("failed to read file: %v", headErr))
 	}
 	head = head[:headN]
-	isProtectedArtifact := security.HasProtectedArtifactMarker(head)
+	isProtectedArtifact := bytes.HasPrefix(head, []byte(security.ExternalArtifactMarker))
 
 	var reader io.Reader = file
 	if seeker, ok := file.(io.Seeker); ok {
@@ -849,7 +849,7 @@ func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		return ErrorResult(fmt.Sprintf("failed to read file: %v", readErr))
 	}
 	sample = sample[:sampleN]
-	isProtectedArtifact := security.HasProtectedArtifactMarker(sample)
+	isProtectedArtifact := bytes.HasPrefix(sample, []byte(security.ExternalArtifactMarker))
 	if isBinaryReadFileData(sample) {
 		return ErrorResult(
 			"file appears to be binary; switch read_file mode to 'bytes' for byte-based inspection",
