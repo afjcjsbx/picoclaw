@@ -69,7 +69,7 @@ func (p *Pipeline) CallLLM(
 		exec.providerToolDefs = filtered
 	}
 
-	exec.callMessages = projectMessagesForProvider(exec.messages, p.promptInjectionConfig())
+	exec.callMessages = projectMessagesForProvider(exec.messages, p.promptInjectionConfig(), ts.sessionKey)
 	if exec.gracefulTerminal {
 		exec.callMessages = append(append([]providers.Message(nil), exec.callMessages...), ts.interruptHintMessage())
 		exec.providerToolDefs = nil
@@ -213,7 +213,7 @@ func (p *Pipeline) CallLLM(
 		// ExternalContent metadata; project them at the provider boundary.
 		// Messages already projected for this call have no metadata left, so
 		// hook additions and retries are never wrapped twice.
-		messagesForCall = projectMessagesForProvider(messagesForCall, p.promptInjectionConfig())
+		messagesForCall = projectMessagesForProvider(messagesForCall, p.promptInjectionConfig(), ts.sessionKey)
 		providerCtx, providerCancel := context.WithCancel(turnCtx)
 		ts.setProviderCancel(providerCancel)
 		defer func() {

@@ -100,7 +100,7 @@ func (cb *ContextBuilder) WithPromptInjectionConfig(cfg config.PromptInjectionCo
 	return cb
 }
 
-func (cb *ContextBuilder) wrapSummary(summary string, logSuspicious bool) string {
+func (cb *ContextBuilder) wrapSummary(sessionKey, summary string, logSuspicious bool) string {
 	if strings.TrimSpace(summary) == "" {
 		return summary
 	}
@@ -112,6 +112,7 @@ func (cb *ContextBuilder) wrapSummary(summary string, logSuspicious bool) string
 		IncludeWarning:   true,
 		MaxChars:         pi.MaxWrappedChars,
 		DetectSuspicious: pi.LogSuspicious,
+		SessionKey:       sessionKey,
 	})
 	if logSuspicious && len(hits) > 0 {
 		logger.WarnCF("security", "suspicious pattern in context summary", map[string]any{
@@ -543,7 +544,7 @@ func (cb *ContextBuilder) memoryPromptPart(sessionKey string) (PromptPart, bool)
 		cb.memoryMu.Unlock()
 		if !ok {
 			// Read outside the lock so slow disk never stalls other sessions.
-			fresh := cb.memory.Snapshot()
+			fresh := cb.memory.SnapshotForSession(sessionKey)
 			cb.memoryMu.Lock()
 			// A concurrent build of the same session may have stored first; keep
 			// that one so the session sees a single frozen snapshot.
@@ -727,7 +728,7 @@ func (cb *ContextBuilder) EstimateSystemTokens(summary string, activeSkills []st
 	}
 
 	if summary != "" {
-		summary = cb.wrapSummary(summary, false)
+		summary = cb.wrapSummary("", summary, false)
 		// Matches the CONTEXT_SUMMARY: prefix added in BuildMessages
 		const summaryPrefix = "CONTEXT_SUMMARY: The following is an approximate summary of prior conversation " +
 			"for reference only. It may be incomplete or outdated — always defer to explicit instructions.\n\n"
@@ -1190,7 +1191,7 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 		contentBlocks = append(contentBlocks, promptContentBlock(runtimePart, nil))
 
 		if req.Summary != "" {
-			summary := cb.wrapSummary(req.Summary, true)
+			summary := cb.wrapSummary(req.SessionKey, req.Summary, true)
 			summaryPart := PromptPart{
 				ID:     "context.summary",
 				Layer:  PromptLayerContext,

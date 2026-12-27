@@ -50,9 +50,15 @@ func TestExternalContentDefense(t *testing.T) {
 	if len(markerOpenRE.FindAllString(attack, -1)) != 1 || len(markerCloseRE.FindAllString(attack, -1)) != 1 {
 		t.Fatalf("forged boundary escaped sanitization: %s", attack)
 	}
+	same := WrapExternalContent("payload", WrapOptions{Source: SourceWebFetch, IncludeWarning: true})
+	otherScope := WrapExternalContent(
+		"payload",
+		WrapOptions{Source: SourceWebFetch, IncludeWarning: true, SessionKey: "session-b"},
+	)
+	otherContent := WrapExternalContent("other", WrapOptions{Source: SourceWebFetch, IncludeWarning: true})
 	if !strings.Contains(w, externalContentWarning) ||
-		w == WrapExternalContent("payload", WrapOptions{Source: SourceWebFetch, IncludeWarning: true}) {
-		t.Fatal("warning missing or nonce reused")
+		w != same || w == otherScope || w == otherContent {
+		t.Fatal("warning missing or boundary id not stable per session/content")
 	}
 	if strings.Contains(
 		WrapSanitizedExternalContent("x", WrapOptions{Source: SourceWebSearch}),

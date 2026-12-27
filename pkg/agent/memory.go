@@ -76,8 +76,8 @@ func (ms *MemoryStore) dailyNotePath(t time.Time) string {
 }
 
 // readBounded reads path and fits it to limit characters. It returns "" when
-// the file is missing or blank.
-func (ms *MemoryStore) readBounded(path string, limit int) string {
+// the file is missing or blank. sessionKey scopes the stable boundary id.
+func (ms *MemoryStore) readBounded(path string, limit int, sessionKey string) string {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return ""
@@ -99,6 +99,7 @@ func (ms *MemoryStore) readBounded(path string, limit int) string {
 		IncludeWarning:   true,
 		MaxChars:         pi.MaxWrappedChars,
 		DetectSuspicious: pi.LogSuspicious,
+		SessionKey:       sessionKey,
 	})
 	if len(hits) > 0 {
 		logger.WarnCF("security", "suspicious pattern in memory content", map[string]any{
@@ -110,11 +111,11 @@ func (ms *MemoryStore) readBounded(path string, limit int) string {
 
 // recentDailyNotes returns the daily notes of the last N days, newest first,
 // each bounded to limit characters.
-func (ms *MemoryStore) recentDailyNotes(days, limit int) string {
+func (ms *MemoryStore) recentDailyNotes(days, limit int, sessionKey string) string {
 	var notes []string
 	for i := range days {
 		path := ms.dailyNotePath(time.Now().AddDate(0, 0, -i))
-		if note := ms.readBounded(path, limit); note != "" {
+		if note := ms.readBounded(path, limit, sessionKey); note != "" {
 			notes = append(notes, note)
 		}
 	}
@@ -125,6 +126,12 @@ func (ms *MemoryStore) recentDailyNotes(days, limit int) string {
 // the user profile and recent daily notes, each within its configured limit.
 // It returns "" when there is nothing to show.
 func (ms *MemoryStore) Snapshot() string {
+	return ms.SnapshotForSession("")
+}
+
+// SnapshotForSession renders the memory block with boundary ids scoped to the
+// session, keeping the wrapped block stable across prompt rebuilds.
+func (ms *MemoryStore) SnapshotForSession(sessionKey string) string {
 	var sections []string
 	add := func(title, text string) {
 		if text != "" {
@@ -132,13 +139,15 @@ func (ms *MemoryStore) Snapshot() string {
 		}
 	}
 	if ms.cfg.Enabled {
-		add("Long-term Memory", ms.readBounded(ms.memoryFile, ms.cfg.GetMemoryCharLimit()))
+		add("Long-term Memory", ms.readBounded(ms.memoryFile, ms.cfg.GetMemoryCharLimit(), sessionKey))
 	}
-	add("USER.md", ms.readBounded(ms.userFile, ms.cfg.GetUserCharLimit()))
+	add("USER.md", ms.readBounded(ms.userFile, ms.cfg.GetUserCharLimit(), sessionKey))
 	if ms.cfg.DailyNotesEnabled {
 		add(
 			"Recent Daily Notes",
-			ms.recentDailyNotes(ms.cfg.GetRecentDailyNotesCount(), ms.cfg.GetDailyNotesCharLimit()),
+			ms.recentDailyNotes(
+				ms.cfg.GetRecentDailyNotesCount(), ms.cfg.GetDailyNotesCharLimit(), sessionKey,
+			),
 		)
 	}
 	return strings.Join(sections, "\n\n---\n\n")

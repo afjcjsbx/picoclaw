@@ -18,7 +18,10 @@ Each boundary header carries `Source:` and `Trust:` metadata (`untrusted` for
 external ingress, `unknown` for mixed-provenance stored memory/summaries), and
 single-line metadata values are passed through the shared header sanitizer
 (control/newline removal, invisible-character stripping, whitespace collapse,
-and truncation).
+and truncation). Boundary ids are derived deterministically from the session
+scope and sanitized content with a process-local key, so the same message or
+summary keeps a byte-identical envelope across prompt rebuilds while external
+content cannot forge a valid id.
 
 The body is sanitized before wrapping: model chat-template special tokens and
 forged boundary markers are neutralized, including both `EXTERNAL_UNTRUSTED_CONTENT`

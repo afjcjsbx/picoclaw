@@ -43,7 +43,11 @@ func externalContentWrapEnabled(pi config.PromptInjectionConfig, source string) 
 // projectExternalMessage wraps one raw message carrying persisted external
 // content provenance. It returns a copy with the boundary applied and clears
 // the metadata so the projected slice is never wrapped a second time.
-func projectExternalMessage(msg providers.Message, pi config.PromptInjectionConfig) providers.Message {
+func projectExternalMessage(
+	msg providers.Message,
+	pi config.PromptInjectionConfig,
+	sessionKey string,
+) providers.Message {
 	ext := msg.ExternalContent
 	if ext == nil {
 		return msg
@@ -60,6 +64,7 @@ func projectExternalMessage(msg providers.Message, pi config.PromptInjectionConf
 		Trust:          security.TrustLevel(ext.Trust),
 		IncludeWarning: ext.IncludeWarning,
 		MaxChars:       pi.MaxWrappedChars,
+		SessionKey:     sessionKey,
 	})
 	msg.Content = wrapped
 	msg.ExternalContent = nil
@@ -72,13 +77,14 @@ func projectExternalMessage(msg providers.Message, pi config.PromptInjectionConf
 func projectMessagesForProvider(
 	messages []providers.Message,
 	pi config.PromptInjectionConfig,
+	sessionKey string,
 ) []providers.Message {
 	if len(messages) == 0 {
 		return messages
 	}
 	projected := make([]providers.Message, len(messages))
 	for i, msg := range messages {
-		projected[i] = projectExternalMessage(msg, pi)
+		projected[i] = projectExternalMessage(msg, pi, sessionKey)
 	}
 	return projected
 }

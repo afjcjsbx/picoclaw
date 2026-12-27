@@ -25,7 +25,7 @@ func TestProjectMessagesForProviderWrapsCopyWithRawSourceIntact(t *testing.T) {
 		},
 	}}
 
-	projected := projectMessagesForProvider(raw, pi)
+	projected := projectMessagesForProvider(raw, pi, "session-a")
 	if len(projected) != 1 {
 		t.Fatalf("projected length = %d, want 1", len(projected))
 	}
@@ -50,11 +50,17 @@ func TestProjectMessagesForProviderWrapsCopyWithRawSourceIntact(t *testing.T) {
 	if strings.Contains(got.Content, "<|im_start|>") {
 		t.Fatalf("projected content kept raw special token: %q", got.Content)
 	}
-	if again := projectMessagesForProvider(projected, pi); !reflect.DeepEqual(again, projected) {
+	if again := projectMessagesForProvider(projected, pi, "session-a"); !reflect.DeepEqual(again, projected) {
 		t.Fatalf("projection is not idempotent:\nfirst: %+v\nsecond: %+v", projected, again)
 	}
+	if repeated := projectMessagesForProvider(raw, pi, "session-a"); repeated[0].Content != got.Content {
+		t.Fatalf("same session/content projection changed:\nfirst: %q\nsecond: %q", got.Content, repeated[0].Content)
+	}
+	if otherSession := projectMessagesForProvider(raw, pi, "session-b"); otherSession[0].Content == got.Content {
+		t.Fatal("projection reused boundary id across sessions")
+	}
 
-	disabled := projectMessagesForProvider(raw, config.PromptInjectionConfig{Enabled: true})
+	disabled := projectMessagesForProvider(raw, config.PromptInjectionConfig{Enabled: true}, "session-a")
 	if disabled[0].Content != raw[0].Content || disabled[0].ExternalContent != nil {
 		t.Fatalf("disabled source should project raw content: %+v", disabled[0])
 	}

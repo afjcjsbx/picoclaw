@@ -7,11 +7,21 @@ import (
 )
 
 // wrapHookContext wraps external content supplied by a hook or plugin in the
-// configured nonce-marked boundary. Local process hooks remain trusted host
-// configuration; this is for external data they inject into the model context.
+// configured boundary. Local process hooks remain trusted host configuration;
+// this is for external data they inject into the model context.
 func wrapHookContext(
 	cfg *config.Config,
 	content string,
+	source security.ExternalContentSource,
+	taskName string,
+) string {
+	return wrapHookContextForSession(cfg, "", content, source, taskName)
+}
+
+// wrapHookContextForSession scopes the stable boundary id to the session.
+func wrapHookContextForSession(
+	cfg *config.Config,
+	sessionKey, content string,
 	source security.ExternalContentSource,
 	taskName string,
 ) string {
@@ -29,6 +39,7 @@ func wrapHookContext(
 		IncludeWarning:   true,
 		MaxChars:         pi.MaxWrappedChars,
 		DetectSuspicious: pi.LogSuspicious,
+		SessionKey:       sessionKey,
 	})
 	if len(hits) > 0 {
 		logger.WarnCF(
